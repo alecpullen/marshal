@@ -984,6 +984,10 @@ func daemonUnitSpecInstanceWithConfig(inst daemon.Instance, webbridgeOverride, h
 		// opt-in, read from the user config above: no project file and no
 		// forwarded request decides them ([daemon] studio_drain_control).
 		StudioDrainControl: cfg.Daemon.StudioDrainControl,
+		// How long the audit log is kept ([daemon] audit_retention_days,
+		// who-did-what D4). The unit writes it only where it differs from the
+		// daemon's own default.
+		AuditRetentionDays: cfg.Daemon.AuditRetentionDays,
 		AgentTransport:     agentTransport,
 		SecretsKey:         paths.SecretsKey,
 	}, cfg.Daemon.Retired, nil

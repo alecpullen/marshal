@@ -591,6 +591,14 @@ func specFromArgs(inst Instance, argv []string, home string) (UnitSpec, error) {
 			spec.AgentTransport = value
 		case "--studio-drain-control":
 			spec.StudioDrainControl = true
+		case "--audit-retention-days":
+			if days, err := strconv.Atoi(value); err == nil {
+				spec.AuditRetentionDays = days
+			} else {
+				// Not a number this daemon wrote: keep it as the operator's
+				// own argument rather than silently dropping it.
+				spec.Carried = append(spec.Carried, name, value)
+			}
 		case "--secrets":
 			// The spec renders --secrets only as "local" beside a key file; any
 			// other backend is the unit's own and is carried as written.

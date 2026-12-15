@@ -509,6 +509,10 @@ const (
 	AgentTransportPipe = "pipe"
 )
 
+// DefaultAuditRetentionDays is how long an audit log month file is kept when
+// the operator says nothing ([daemon] audit_retention_days, who-did-what D4).
+const DefaultAuditRetentionDays = 90
+
 // DaemonConfig is the local daemon's user settings (P4 D7a).
 type DaemonConfig struct {
 	// IdleSessionTimeout ends a daemon session with no viewer and no run
@@ -567,6 +571,12 @@ type DaemonConfig struct {
 	// and a request forwarded from another host is decided by the daemon that
 	// would do the work. Default false.
 	StudioDrainControl bool `toml:"studio_drain_control"`
+	// AuditRetentionDays is how long an audit log month file is kept
+	// (docs/who-did-what/design.md D4). Records go to
+	// <stateDir>/audit/YYYY-MM.jsonl, and a file older than this is removed at
+	// start-up and once a day. Zero keeps everything, which is the only way to
+	// ask for no removal; a negative value is refused at load. Default 90.
+	AuditRetentionDays int `toml:"audit_retention_days"`
 	// Retired lists the retired [daemon] keys a file still sets, sorted:
 	// studio_addr, join_url, join_name, join_ca_file. No code reads their
 	// values any more (one-daemon D10, D6); the list is what lets Diagnose

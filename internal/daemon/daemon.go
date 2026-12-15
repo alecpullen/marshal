@@ -5,8 +5,11 @@ package daemon
 
 import (
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
+
+	"marshal/internal/app/config"
 )
 
 const (
@@ -110,6 +113,12 @@ type UnitSpec struct {
 	// --studio-drain-control only where it is on, so a unit that predates the
 	// setting renders byte-for-byte what it always did.
 	StudioDrainControl bool // written as --studio-drain-control
+	// AuditRetentionDays is how long an audit log month file is kept
+	// ([daemon] audit_retention_days, who-did-what D4). It is written as
+	// --audit-retention-days when it is not the default, so a unit installed
+	// before the setting existed renders byte-for-byte what it always did and
+	// the daemon's own default — 90 days — applies.
+	AuditRetentionDays int // written as --audit-retention-days when not the default
 	// AgentTransport is how a host agent and a project child are run: "pipe"
 	// keeps the stdio pipes, and empty is the daemon's own default, the socket
 	// transport ([daemon] agent_transport). It is written as --agent-transport
@@ -265,6 +274,13 @@ func (u UnitSpec) Args() []string {
 	if u.StudioDrainControl {
 		args = append(args, "--studio-drain-control")
 	}
+	// How long the audit log is kept (who-did-what D4). The flag is written
+	// only where the operator chose something other than the daemon's own
+	// default, so a unit installed before the setting existed renders
+	// byte-for-byte what it always did.
+	if u.AuditRetentionDays != 0 && u.AuditRetentionDays != config.DefaultAuditRetentionDays {
+		args = append(args, "--audit-retention-days", strconv.Itoa(u.AuditRetentionDays))
+	}
 	if u.StudioDir != "" {
 		args = append(args, "--studio-dir", u.StudioDir)
 	}
@@ -299,6 +315,7 @@ var ownedFlags = map[string]bool{
 	"--studio-dir":           true,
 	"--agent-transport":      true,
 	"--secrets-key-file":     true,
+	"--audit-retention-days": true,
 	"--studio-drain-control": false,
 	"--oauth-refresh":        false,
 	"--tunnels":              false,

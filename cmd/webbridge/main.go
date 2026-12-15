@@ -86,6 +86,9 @@ type config struct {
 	// may ask this daemon for, and withdraw, a durable restart. Off unless the
 	// destination's own config says so.
 	studioDrainControl bool
+	// auditRetentionDays is [daemon] audit_retention_days: how long an audit
+	// log month file is kept. Zero keeps every record (who-did-what D4).
+	auditRetentionDays int
 	marshalBin         string
 	cwdRoot            string
 	projects           []string
@@ -220,6 +223,15 @@ func parseConfig(args []string, stderr io.Writer) (config, error) {
 		return config{}, fmt.Errorf("WEBBRIDGE_IDLE_SESSION_TIMEOUT: %w", err)
 	}
 	idleSessionTimeout := fs.Duration("idle-session-timeout", idleTimeoutDefault, "how long a project session with no viewer and no run lives on (0 never ends one)")
+	// A count that does not parse is a configuration error for the same reason
+	// the durations above are: a daemon that quietly kept everything, or
+	// nothing, would be answering a question the operator did not ask.
+	auditRetentionDefault, err := strconv.Atoi(envOr("WEBBRIDGE_AUDIT_RETENTION_DAYS", strconv.Itoa(configDefaultAuditRetentionDays)))
+	if err != nil || auditRetentionDefault < 0 {
+		return config{}, fmt.Errorf("WEBBRIDGE_AUDIT_RETENTION_DAYS: %q is not a count of days", envOr("WEBBRIDGE_AUDIT_RETENTION_DAYS", ""))
+	}
+	auditRetentionDays := fs.Int("audit-retention-days", auditRetentionDefault,
+		"days an audit log month file is kept; 0 keeps every record ([daemon] audit_retention_days; default: 90)")
 	// The boolean flag reads its variable the same way, before it is
 	// declared: a variable that does not parse is a configuration error.
 	oauthRefreshDefault, err := strconv.ParseBool(envOr("WEBBRIDGE_OAUTH_REFRESH", "false"))
@@ -248,7 +260,7 @@ func parseConfig(args []string, stderr io.Writer) (config, error) {
 	if fs.NArg() > 0 {
 		return config{}, fmt.Errorf("unknown argument %q", fs.Arg(0))
 	}
-	cfg := config{socket: *socket, webListen: *webListen, webGroup: *webGroup, webIdentityHeader: *webIdentityHeader, webIdentityNameHeader: *webIdentityNameHeader, webProxySecretFile: *webProxySecretFile, previewAddr: *previewAddr, previewURL: *previewURL, projectsDir: *projectsDir, studioDrainControl: *studioDrainControl, marshalBin: *marshalBin, cwdRoot: *cwdRoot, projects: projects, workspace: *workspace, stateDir: *stateDir, agentEnv: agentEnv, maxConcurrent: *maxConcurrent, maxDiskMB: *maxDiskMB, maxCloneMB: *maxCloneMB,
+	cfg := config{socket: *socket, webListen: *webListen, webGroup: *webGroup, webIdentityHeader: *webIdentityHeader, webIdentityNameHeader: *webIdentityNameHeader, webProxySecretFile: *webProxySecretFile, previewAddr: *previewAddr, previewURL: *previewURL, projectsDir: *projectsDir, studioDrainControl: *studioDrainControl, auditRetentionDays: *auditRetentionDays, marshalBin: *marshalBin, cwdRoot: *cwdRoot, projects: projects, workspace: *workspace, stateDir: *stateDir, agentEnv: agentEnv, maxConcurrent: *maxConcurrent, maxDiskMB: *maxDiskMB, maxCloneMB: *maxCloneMB,
 		secrets: *secrets, secretsKeyFile: *secretsKeyFile, baoAddr: *baoAddr, baoMount: *baoMount,
 		baoRoleIDFile: *baoRoleIDFile, baoSecretIDFile: *baoSecretIDFile, baoCAFile: *baoCAFile, egress: *egress, publicURL: *publicURL,
 		idleSessionTimeout: *idleSessionTimeout, oauthRefresh: *oauthRefresh, tunnels: *tunnels, studioDir: *studioDir,
@@ -598,6 +610,13 @@ var activationGateHold func()
 // socketReadyTimeout bounds how long a gated start waits for its own listener to
 // answer before it refuses to report readiness.
 const socketReadyTimeout = 10 * time.Second
+
+// configDefaultAuditRetentionDays is how long an audit log month file is kept
+// when neither the unit's flag nor its variable says otherwise. It is the same
+// default config.DefaultAuditRetentionDays gives an operator
+// ([daemon] audit_retention_days, who-did-what D4), stated here because this
+// binary takes its settings from flags rather than from the config file.
+const configDefaultAuditRetentionDays = 90
 
 // bootIDBytes is the entropy in one process generation's identity: an activation
 // is reported ready by a later generation than the one that recorded it, and a
@@ -1579,6 +1598,11 @@ func runWithFactoryRecovery(ctx context.Context, args []string, stdout, stderr i
 	// here and nowhere per request: a forwarded request is decided by this
 	// daemon, never by the caller's headers or a project's settings.
 	api.SetStudioDrainControl(cfg.studioDrainControl)
+	// How long the audit log is kept ([daemon] audit_retention_days,
+	// who-did-what D4). Setting it sweeps once, at start-up; the daily sweep
+	// below is the other half of the same retention rule.
+	api.SetAuditRetention(time.Duration(cfg.auditRetentionDays) * 24 * time.Hour)
+	go api.SweepAuditDaily(streamCtx)
 
 	// Previews get a listener, and so an origin, of their own: a page the
 	// agent serves must not share storage with the UI. It observes the same

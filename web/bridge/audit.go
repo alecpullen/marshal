@@ -2,12 +2,22 @@ package bridge
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"marshal/web/bridge/contract"
 )
 
 // Audit event names. Only security-relevant actions are recorded: a log
@@ -116,15 +126,88 @@ type AuditEvent struct {
 	Bytes int64 `json:"bytes,omitempty"`
 }
 
-// AuditLog is an append-only JSONL store.
+// AuditRecord is contract.AuditRecord: one state-changing request the daemon
+// answered (docs/who-did-what/design.md D4). It shares the month file with the
+// security events above, and a line is told apart by the surface it carries:
+// every request record names one, and no event does.
+type AuditRecord = contract.AuditRecord
+
+// AuditPage is contract.AuditPage: GET /api/audit's answer.
+type AuditPage = contract.AuditPage
+
+// The surfaces a record may name.
+const (
+	AuditSurfaceSocket = contract.AuditSurfaceSocket
+	AuditSurfaceWeb    = contract.AuditSurfaceWeb
+	AuditSurfaceMCP    = contract.AuditSurfaceMCP
+)
+
+// AuditLog is an append-only JSONL store. One directory holds both the
+// security events and the request records, one file a month, because they are
+// one log: what changed and who changed it are the same question (D4).
 type AuditLog struct {
 	dir      string
 	maxBytes int64
-	mu       sync.Mutex
+	// retention is how long a month file is kept ([daemon]
+	// audit_retention_days). Zero keeps everything. It is set once before
+	// serving (SetRetention) and read by Sweep.
+	retention time.Duration
+	mu        sync.Mutex
+	// lastErr is the newest write or sweep failure, so the daemon's health can
+	// report that records are being lost without the failing request itself
+	// paying for it (task 1). It is nil until something fails.
+	lastErr atomic.Pointer[auditFailure]
+}
+
+// auditFailure is the newest failure to write or to sweep: when, and what.
+type auditFailure struct {
+	At  time.Time
+	Err string
 }
 
 func NewAuditLog(stateDir string) *AuditLog {
 	return &AuditLog{dir: filepath.Join(stateDir, "audit"), maxBytes: defaultAuditMaxBytes}
+}
+
+// SetRetention sets how long a month file is kept. A zero or negative duration
+// keeps every file: retention is the only removal this log ever performs, and
+// an operator who asks for none gets none (D4).
+func (a *AuditLog) SetRetention(d time.Duration) {
+	a.mu.Lock()
+	a.retention = d
+	a.mu.Unlock()
+}
+
+// Retention is the retention window this log keeps.
+func (a *AuditLog) Retention() time.Duration {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.retention
+}
+
+// Failure reports the newest write or sweep failure, and whether there is one.
+// A daemon that cannot write its audit log keeps answering requests; it says
+// so here (task 1).
+func (a *AuditLog) Failure() (time.Time, string, bool) {
+	if f := a.lastErr.Load(); f != nil {
+		return f.At, f.Err, true
+	}
+	return time.Time{}, "", false
+}
+
+// noteFailure remembers err as the newest failure, and never fails a caller
+// that was already going to answer its request.
+func (a *AuditLog) noteFailure(err error) {
+	if err == nil {
+		return
+	}
+	a.lastErr.Store(&auditFailure{At: time.Now().UTC(), Err: err.Error()})
+}
+
+// forgetFailure clears a remembered failure once a write has succeeded, so the
+// health report describes the log as it is rather than as it once was.
+func (a *AuditLog) forgetFailure() {
+	a.lastErr.Store(nil)
 }
 
 // currentAuditName is the active file for a moment in time.
@@ -135,28 +218,72 @@ func currentAuditName(t time.Time) string {
 // Append writes one record. It stamps TS so callers cannot backdate.
 func (a *AuditLog) Append(e AuditEvent) error {
 	e.TS = time.Now().UTC()
+	return a.writeLine(e.TS, e)
+}
+
+// AppendRecord writes one state-changing request's record (D4). Every record
+// names its surface, which is what tells it from a security event in the same
+// file.
+func (a *AuditLog) AppendRecord(rec AuditRecord) error {
+	now := time.Now().UTC()
+	rec.TS = now.Format(time.RFC3339Nano)
+	return a.writeLine(now, rec)
+}
+
+// writeLine appends v to the month file for at, as one line in one write call.
+//
+// One lock covers the whole append, so two requests finishing at the same
+// instant cannot interleave: a reader never sees half a record. The file is
+// opened 0600 and the directory 0700 — the log names who did what, which is not
+// for another account on the machine.
+//
+// The line reaches the kernel before the caller answers its request, but it is
+// not fsynced: one fsync per request is a disk round trip on every mutation,
+// and the record this protects is a fact about a change the request has not
+// yet reported. A daemon that loses the last few records to a power cut loses
+// them from the same instant as the response that was in flight.
+func (a *AuditLog) writeLine(at time.Time, v any) error {
+	line, err := json.Marshal(v)
+	if err != nil {
+		a.noteFailure(fmt.Errorf("bridge: encode audit record: %w", err))
+		return err
+	}
+	line = append(line, '\n')
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if err := os.MkdirAll(a.dir, 0o700); err != nil {
-		return fmt.Errorf("bridge: create audit dir: %w", err)
+		err = fmt.Errorf("bridge: create audit dir: %w", err)
+		a.noteFailure(err)
+		return err
 	}
-	path := filepath.Join(a.dir, currentAuditName(e.TS))
+	path := filepath.Join(a.dir, currentAuditName(at))
 	if err := a.rotateIfNeeded(path); err != nil {
+		a.noteFailure(err)
 		return err
 	}
 
-	line, err := json.Marshal(e)
-	if err != nil {
-		return fmt.Errorf("bridge: encode audit event: %w", err)
-	}
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
-		return fmt.Errorf("bridge: open audit log: %w", err)
+		err = fmt.Errorf("bridge: open audit log: %w", err)
+		a.noteFailure(err)
+		return err
 	}
-	defer f.Close()
-	_, err = f.Write(append(line, '\n'))
-	return err
+	if _, err := f.Write(line); err != nil {
+		err = fmt.Errorf("bridge: write audit log: %w", err)
+		a.noteFailure(err)
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		err = fmt.Errorf("bridge: close audit log: %w", err)
+		a.noteFailure(err)
+		return err
+	}
+	// One good line after a failure means the disk, the directory or the
+	// mount is back: the health report describes the log as it is.
+	a.forgetFailure()
+	return nil
 }
 
 // rotateIfNeeded renames a full file aside so the active one stays
@@ -205,10 +332,337 @@ func (a *AuditLog) Tail(n int) ([]AuditEvent, error) {
 		if json.Unmarshal(sc.Bytes(), &e) != nil {
 			continue // a torn final line must not break the feed
 		}
+		if e.Event == "" {
+			// A request record shares the file and has no event name; this
+			// feed is the security events, and a record is read by Records.
+			continue
+		}
 		out = append(out, e)
 		if len(out) > n {
 			out = out[1:]
 		}
 	}
 	return out, sc.Err()
+}
+
+// auditFileName is one month file, with or without its roll suffix.
+var auditFileName = regexp.MustCompile(`^(\d{4}-\d{2})\.jsonl(?:\.(\d+))?$`)
+
+// auditFile is one file in the audit directory, in newest-first order.
+type auditFile struct {
+	name string
+	// month is the "YYYY-MM" the file belongs to, and roll is 0 for the
+	// active file, 1 for the first file rolled aside, and so on. Within one
+	// month a higher roll is older: the active file is being written now.
+	month string
+	roll  int
+}
+
+// auditFiles lists the log's month files, newest first. A directory that is
+// missing, or that is not a directory at all because nothing could ever be
+// written to it, has no files to list: reading a broken log answers nothing
+// rather than failing the read.
+func (a *AuditLog) auditFiles() ([]auditFile, error) {
+	if info, err := os.Stat(a.dir); err != nil || !info.IsDir() {
+		return nil, nil
+	}
+	entries, err := os.ReadDir(a.dir)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]auditFile, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		m := auditFileName.FindStringSubmatch(e.Name())
+		if m == nil {
+			continue
+		}
+		roll := 0
+		if m[2] != "" {
+			roll, err = strconv.Atoi(m[2])
+			if err != nil {
+				continue
+			}
+		}
+		out = append(out, auditFile{name: e.Name(), month: m[1], roll: roll})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].month != out[j].month {
+			return out[i].month > out[j].month
+		}
+		return out[i].roll < out[j].roll
+	})
+	return out, nil
+}
+
+// auditCursor is where a page stopped: the file, and the line to resume at,
+// walking downward. It is inclusive, so the line it names is the next record
+// considered.
+func auditCursor(name string, line int) string {
+	return name + ":" + strconv.Itoa(line)
+}
+
+// parseAuditCursor splits a cursor this log wrote. A cursor it cannot read is
+// no cursor: a caller who mangles one starts from the newest record rather than
+// being refused, because a read must never fail over a paging token.
+func parseAuditCursor(cursor string) (string, int, bool) {
+	name, line, ok := strings.Cut(strings.TrimSpace(cursor), ":")
+	if !ok || name == "" {
+		return "", 0, false
+	}
+	n, err := strconv.Atoi(line)
+	if err != nil || n < 0 {
+		return "", 0, false
+	}
+	return name, n, true
+}
+
+// AuditQuery narrows a read of the log (D5). Every field is optional: a query
+// with none is the newest page.
+type AuditQuery struct {
+	// Since and Until bound the records by when they were answered, inclusive.
+	// A zero time does not bound.
+	Since, Until time.Time
+	// Actor matches a record's actor by kind ("owner", "person", "client", …)
+	// or by name (the person the proxy named, a client's id).
+	Actor string
+	// Surface, Project and Item match those fields exactly.
+	Surface string
+	Project string
+	Item    string
+	// Limit is the page size; zero asks for the default, and a value past the
+	// maximum is cut to it.
+	Limit int
+	// Cursor is the token a previous page answered with. Empty starts at the
+	// newest record.
+	Cursor string
+}
+
+// defaultAuditPage and maxAuditPage bound one read. The log is read by a
+// person, in a screen that loads the next page as they scroll.
+const (
+	defaultAuditPage = 50
+	maxAuditPage     = 200
+)
+
+// Records answers one page of the log, newest first, with the cursor for the
+// next page ("" when this was the last).
+//
+// The walk is newest month first and, within a file, last line first: appends
+// only ever land at the end, so a page read while a request is being recorded
+// sees the records before it and none after.
+func (a *AuditLog) Records(q AuditQuery) ([]AuditRecord, string, error) {
+	files, err := a.auditFiles()
+	if err != nil {
+		return nil, "", err
+	}
+	limit := q.Limit
+	if limit <= 0 {
+		limit = defaultAuditPage
+	}
+	if limit > maxAuditPage {
+		limit = maxAuditPage
+	}
+	startName, startLine, haveStart := parseAuditCursor(q.Cursor)
+
+	out := make([]AuditRecord, 0, limit)
+	started := !haveStart
+	for _, f := range files {
+		if !started {
+			if f.name != startName {
+				continue
+			}
+			started = true
+		}
+		lines, err := readAuditLines(filepath.Join(a.dir, f.name))
+		if err != nil {
+			return out, "", err
+		}
+		from := len(lines) - 1
+		if haveStart && f.name == startName && startLine < len(lines) {
+			from = startLine
+		}
+		for i := from; i >= 0; i-- {
+			rec, ok := decodeAuditRecord(lines[i])
+			if !ok || !recordMatches(rec, q) {
+				continue
+			}
+			if len(out) == limit {
+				return out, auditCursor(f.name, i), nil
+			}
+			out = append(out, rec)
+		}
+	}
+	return out, "", nil
+}
+
+// readAuditLines returns a file's lines, trimmed of their newline. A file that
+// vanished between the listing and the read is empty rather than an error: a
+// sweep may remove it while a page is being walked.
+func readAuditLines(path string) ([][]byte, error) {
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	lines := make([][]byte, 0, 64)
+	for _, line := range strings.Split(string(raw), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		lines = append(lines, []byte(line))
+	}
+	return lines, nil
+}
+
+// decodeAuditRecord reads one line as a request record, and reports whether it
+// is one. A line carrying no surface is a security event, which this reader
+// does not answer.
+func decodeAuditRecord(line []byte) (AuditRecord, bool) {
+	var rec AuditRecord
+	if json.Unmarshal(line, &rec) != nil {
+		return rec, false // a torn final line must not break the page
+	}
+	if strings.TrimSpace(rec.Surface) == "" {
+		return rec, false
+	}
+	return rec, true
+}
+
+// recordMatches reports whether rec passes q's filters. The cursor is the
+// walk's business, not a filter.
+func recordMatches(r AuditRecord, q AuditQuery) bool {
+	if q.Surface != "" && r.Surface != q.Surface {
+		return false
+	}
+	if q.Project != "" && r.Project != q.Project {
+		return false
+	}
+	if q.Item != "" && r.Item != q.Item {
+		return false
+	}
+	if q.Actor != "" && r.Actor.Kind != q.Actor && r.Actor.Name != q.Actor {
+		return false
+	}
+	if !q.Since.IsZero() || !q.Until.IsZero() {
+		ts, err := time.Parse(time.RFC3339Nano, r.TS)
+		if err != nil {
+			return false
+		}
+		if !q.Since.IsZero() && ts.Before(q.Since) {
+			return false
+		}
+		if !q.Until.IsZero() && ts.After(q.Until) {
+			return false
+		}
+	}
+	return true
+}
+
+// Sweep removes the month files older than the retention window, and nothing
+// else: a file it does not recognise, a directory beside them, and the active
+// month all stay. It runs at start-up and once a day (D4).
+//
+// Age is the file's own modification time, which a record's append refreshes,
+// so a month that is still being written is never swept away by its name.
+func (a *AuditLog) Sweep(now time.Time) (int, error) {
+	a.mu.Lock()
+	retention := a.retention
+	a.mu.Unlock()
+	if retention <= 0 {
+		return 0, nil
+	}
+	entries, err := os.ReadDir(a.dir)
+	if os.IsNotExist(err) {
+		return 0, nil
+	}
+	if err != nil {
+		a.noteFailure(err)
+		return 0, err
+	}
+	cutoff := now.Add(-retention)
+	removed := 0
+	for _, e := range entries {
+		if e.IsDir() || !auditFileName.MatchString(e.Name()) {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue // removed under us, or unreadable: nothing to sweep
+		}
+		if !info.ModTime().Before(cutoff) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(a.dir, e.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+			a.noteFailure(err)
+			return removed, err
+		}
+		removed++
+	}
+	return removed, nil
+}
+
+// The server's side of retention: the log it records into, the window it keeps,
+// and the two sweeps D4 asks for — one at start-up and one a day.
+
+// auditLog is the log this server records into. It is the fleet's, so a bridge
+// that keeps no fleet state keeps no audit log, and recording is a no-op rather
+// than a failure.
+func (s *Server) auditLog() *AuditLog {
+	if s.fleet == nil {
+		return nil
+	}
+	return s.fleet.audit
+}
+
+// SetAuditRetention sets how long the audit log is kept and sweeps once, at
+// start-up (D4). Zero keeps every record.
+func (s *Server) SetAuditRetention(d time.Duration) {
+	log := s.auditLog()
+	if log == nil {
+		return
+	}
+	log.SetRetention(d)
+	s.SweepAudit()
+}
+
+// SweepAudit applies the retention window once, and reports how many files it
+// removed. A sweep that fails is logged and never fails anything else: a log
+// larger than the operator asked for is not a reason to stop serving.
+func (s *Server) SweepAudit() int {
+	log := s.auditLog()
+	if log == nil {
+		return 0
+	}
+	removed, err := log.Sweep(time.Now())
+	if err != nil {
+		slog.Default().Warn("bridge: audit retention sweep failed", "err", err)
+	}
+	return removed
+}
+
+// auditSweepEvery is how often the retention sweep runs after start-up. D4 says
+// once a day; the ticker starts a full interval later, so a daemon that
+// restarts often still sweeps once per day of uptime rather than on every
+// start.
+const auditSweepEvery = 24 * time.Hour
+
+// SweepAuditDaily applies the retention window once a day until ctx is
+// canceled. It is the second half of D4's rule: SetAuditRetention sweeps at
+// start-up, and this keeps a long-running daemon from writing past the window.
+func (s *Server) SweepAuditDaily(ctx context.Context) {
+	t := time.NewTicker(auditSweepEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			s.SweepAudit()
+		}
+	}
 }

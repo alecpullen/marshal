@@ -194,6 +194,11 @@ jobs:
             echo "the instance made no token: the suite cannot run" >&2
             exit 1
           fi
+          # GitHub masks only the values it took from `secrets`, and this one was
+          # made at run time, so a failure that dumps the environment would print
+          # it. Masking keeps the job's promise that the token is never written
+          # where it could be read back.
+          echo "::add-mask::$token"
           {
             echo "MARSHAL_FORGE_LIVE_URL=http://127.0.0.1:$port"
             echo "MARSHAL_FORGE_LIVE_PRODUCT=${{ matrix.product }}"
@@ -226,6 +231,10 @@ jobs:
             echo "the instance made no registration token: no runner, no job log" >&2
             exit 1
           fi
+          # This one is handed to the runner container on its command line, so an
+          # error that echoes the command would print it. Masked for the same
+          # reason as the instance's token.
+          echo "::add-mask::$token"
           gateway="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' "$name")"
           if [ "${{ matrix.runner_env_only }}" = "true" ]; then
             # act_runner registers from these variables alone and daemonises.

@@ -8,17 +8,19 @@ import (
 	"time"
 )
 
-// The delivery choice: what a continued run does once the completion merged
-// its delivery pull request (contract.FactoryDeliveryChoice).
+// The delivery choice: what a run does once its delivery pull request merged
+// while it was going (contract.FactoryDeliveryChoice).
 //
-// The completion's merge batch may keep a run alive after it merged the run's
-// own delivery pull request (factoryDeliveryMergeContinued). The closure pass
-// then asks the person what the continued run does next, and this command is
-// the answer: the run ends here (finish), continues on a new branch off the
-// target's head in a new pull request (new_pr), or hands its work over to a
-// new draft and ends (hand_over). Until it is answered the item stops exactly
-// as any other question stops it; once it is answered the closure pass has
-// nothing left to ask (factoryClosureRecorded).
+// A merge the person's own Complete and merge did not make leaves the run their
+// to decide about (factoryClosureModeOf): the closure pass records the merge and
+// asks what the run does next, and this command is the answer: the run ends here
+// (finish), continues on a new branch off the target's head in a new pull
+// request (new_pr), or hands its work over to a new draft and ends (hand_over).
+// Until it is answered the item stops exactly as any other question stops it;
+// once it is answered the closure pass has nothing left to ask
+// (factoryClosureRecorded). A merge the person's own Complete and merge made
+// raises no question at all: it finishes the run where the merge left it
+// (factoryBeginClosure).
 
 // factoryDeliveryChoices are the choices a delivery_choice makes, in the order
 // a client offers them.
@@ -211,8 +213,8 @@ func factoryApplyDeliveryChoice(i *FactoryItem, c FactoryCommand, p *factoryPrin
 // preparedError says, and an effect still in flight or a worker not parked
 // makes the item stopping instead, so the stop pass parks the workers and
 // settles it closed. factoryBeginClosure closes an externally closed pull
-// request with it; the finish and hand_over choices close a run the person
-// ended with it.
+// request with it, and finishes the run the person's own Complete and merge
+// ended; the finish and hand_over choices close a run the person ended with it.
 func factorySettleClosedRun(i *FactoryItem, preparedError string) {
 	i.State = "closed"
 	i.Decision = nil

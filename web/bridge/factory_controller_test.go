@@ -368,6 +368,9 @@ func TestFactoryActiveTickClosesPRDespiteCIError(t *testing.T) {
 		dst.Branch = "marshal/factory/item"
 		dst.PRs = []FactoryPR{{Number: 1, NodeID: "node", HeadRef: dst.Branch, BaseRef: "main", State: "open", Draft: true, HeadSHA: "head", BaseSHA: "base"}}
 		dst.Effects = []FactoryEffect{{ID: "park", Kind: "park", WorkerRole: "implementer", Status: "completed"}}
+		// The person recorded the completion, so the merge has nothing left for
+		// them to decide and the item closes (factoryClosureModeOf).
+		dst.Completion = &FactoryCompletion{Status: "complete"}
 		return nil
 	}, time.Now())
 	if err != nil {
@@ -652,8 +655,11 @@ func TestFactoryActivePRMovement(t *testing.T) {
 					t.Fatalf("advanced moved PR: %+v %v", e, err)
 				}
 				if movement == "closed" {
-					if n.State != "closed" {
-						t.Fatalf("state=%s", n.State)
+					// The run is still going, so the merge is the person's to decide
+					// about: the derivation records it and stops on the delivery
+					// question instead of closing the item (factoryClosureModeOf).
+					if n.State != "needs_input" || n.Decision == nil || n.Decision.Kind != "delivery_decision" {
+						t.Fatalf("state=%s decision=%+v", n.State, n.Decision)
 					}
 				} else if n.Decision == nil || n.Decision.Kind != "conflict" {
 					t.Fatalf("decision=%+v", n.Decision)
@@ -1590,6 +1596,14 @@ func TestFactoryExternalClosureCleansWorkers(t *testing.T) {
 				d.Workers = []FactoryWorker{{AgentID: "implementer", Role: "implementer"}, {AgentID: "reviewer", Role: "reviewer"}}
 				d.PRs = []FactoryPR{{Number: 1, State: "open"}}
 				d.Effects = []FactoryEffect{{ID: "review", Kind: "review", WorkerRole: "reviewer", Status: "completed"}}
+				if state == "merged" {
+					// A merge of an item whose completion is recorded has nothing
+					// left for the person to decide, so it takes the closing path
+					// this test is about (factoryClosureModeOf). A merge of a run
+					// still going asks instead, and is covered by
+					// TestCompletionForgeMergeAsksWhatTheRunDoes.
+					d.Completion = &FactoryCompletion{Status: "complete"}
+				}
 				return nil
 			}, time.Now())
 			if err != nil {

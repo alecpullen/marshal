@@ -611,12 +611,21 @@ class ModelFixture {
               : _json(host.budget!.toJson()),
         );
       // An item opened is read whole by its id: the one route that is not a
-      // summary.
+      // summary. Its status is read on its own (fast statuses spec D1), and an
+      // item without one answers the route's own word for that.
       for (final item in host.factoryItems) {
         bridge.reply(
           'GET',
           '/api/factory/items/${item.id}',
           _json({'item': item.toJson()}),
+        );
+        final status = host.factoryStatuses[item.id];
+        bridge.reply(
+          'GET',
+          '/api/factory/items/${item.id}/status',
+          status == null
+              ? const FakeReply(404, body: '{"error":"unknown factory item"}')
+              : _json(status.toJson()),
         );
       }
       final transport = box.transport;
@@ -703,8 +712,12 @@ class ModelFixture {
       );
 
   /// Makes [host]'s bridge refuse `GET path` with [status] from now on.
-  void fail(String host, String path, {int status = 500}) => bridges[host]!
-      .reply('GET', path, FakeReply(status, body: '{"error":"not available"}'));
+  void fail(
+    String host,
+    String path, {
+    int status = 500,
+    String body = '{"error":"not available"}',
+  }) => bridges[host]!.reply('GET', path, FakeReply(status, body: body));
 
   /// Sends one fleet delta, as the bridge's own frame, to [host]'s stream.
   void delta(String host, Map<String, Object?> json) {

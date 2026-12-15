@@ -5320,6 +5320,7 @@ class DaemonInfo {
     this.restart,
     this.drain,
     this.studioDir,
+    this.identity,
     this.recovery,
     this.checks,
     this.serviceArgs,
@@ -5374,6 +5375,11 @@ class DaemonInfo {
   /// StudioDir is the directory the Studio is served from, or "" when the
   /// daemon found none (one-daemon D12).
   final String? studioDir;
+  /// Identity is whether the web listener attributes a request to the person
+  /// the operator's proxy names, whether it trusts the header that carries
+  /// them, and why not when it does not (who-did-what D2). It reports no
+  /// names, so a listener that is not trusted never leaks one.
+  final DaemonIdentity? identity;
   /// Recovery is the fleet's start-up recovery, when this daemon keeps
   /// retained agents: the capacity it admits work with and how much retained
   /// work is in each state. It is absent on a daemon that keeps no fleet, on
@@ -5441,6 +5447,10 @@ class DaemonInfo {
         DrainStatus.fromJson,
       ),
       studioDir: json['studioDir'] as String?,
+      identity: _objectOrNull(
+        json['identity'],
+        DaemonIdentity.fromJson,
+      ),
       recovery: _objectOrNull(
         json['recovery'],
         DaemonRecovery.fromJson,
@@ -5498,6 +5508,9 @@ class DaemonInfo {
     if (studioDir != null) {
       json['studioDir'] = studioDir;
     }
+    if (identity != null) {
+      json['identity'] = identity!.toJson();
+    }
     if (recovery != null) {
       json['recovery'] = recovery!.toJson();
     }
@@ -5508,6 +5521,42 @@ class DaemonInfo {
     }
     if (serviceArgs != null) {
       json['serviceArgs'] = serviceArgs!;
+    }
+    return json;
+  }
+}
+
+/// DaemonIdentity is what a daemon reports about the person behind the proxy
+/// (who-did-what D2): whether an identity header is configured, whether this
+/// listener trusts the header that carries it, and why not when it does not.
+/// It reports no names: a field naming anyone would leak who is signed in, and
+/// the Studio shows who *you* are from your own request, not from a document
+/// anyone can read.
+class DaemonIdentity {
+  const DaemonIdentity({
+    required this.configured,
+    required this.trusted,
+    this.reason,
+  });
+
+  final bool configured;
+  final bool trusted;
+  final String? reason;
+
+  factory DaemonIdentity.fromJson(Map<String, dynamic> json) {
+    return DaemonIdentity(
+      configured: json['configured'] as bool,
+      trusted: json['trusted'] as bool,
+      reason: json['reason'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['configured'] = configured;
+    json['trusted'] = trusted;
+    if (reason != null) {
+      json['reason'] = reason;
     }
     return json;
   }
@@ -10385,6 +10434,8 @@ class FactoryEffect {
     required this.expectedHead,
     required this.expectedBase,
     required this.createdAt,
+    this.turnID,
+    this.preTurn,
     this.delegated,
     this.resumeTo,
   });
@@ -10401,6 +10452,19 @@ class FactoryEffect {
   final String expectedHead;
   final String expectedBase;
   final String createdAt;
+  /// TurnID names the worker turn this effect dispatched, read from
+  /// session/turn right after the prompt was admitted. A daemon that reattaches
+  /// after a restart asks the agent for this turn: a step whose turn is still
+  /// running stays in flight, and one whose turn finished is collected from the
+  /// transcript instead of raising the recovery decision (fast restart, R2
+  /// decision 5 and 6). It is empty for an effect that started no turn, and
+  /// omitted then, so a record journalled before it existed keeps its bytes.
+  final String? turnID;
+  /// PreTurn is what the dispatcher read from the stack before the prompt: the
+  /// last assistant message's identity and the stack's length then. Collecting
+  /// a finished turn resolves its report from the same "new final message since
+  /// before" that Execute read, so both reach the same outcome.
+  final FactoryPreTurn? preTurn;
   /// Delegated is the turn's launched child work while it is not proven
   /// settled, and the waiting state Studio shows beside the effect's status.
   /// It is omitted when nil, so a record journalled before delegated turns
@@ -10431,6 +10495,11 @@ class FactoryEffect {
       expectedHead: json['expectedHead'] as String,
       expectedBase: json['expectedBase'] as String,
       createdAt: json['createdAt'] as String,
+      turnID: json['turnId'] as String?,
+      preTurn: _objectOrNull(
+        json['preTurn'],
+        FactoryPreTurn.fromJson,
+      ),
       delegated: _objectOrNull(
         json['delegated'],
         FactoryDelegatedTurn.fromJson,
@@ -10452,11 +10521,60 @@ class FactoryEffect {
     json['expectedHead'] = expectedHead;
     json['expectedBase'] = expectedBase;
     json['createdAt'] = createdAt;
+    if (turnID != null) {
+      json['turnId'] = turnID;
+    }
+    if (preTurn != null) {
+      json['preTurn'] = preTurn!.toJson();
+    }
     if (delegated != null) {
       json['delegated'] = delegated!.toJson();
     }
     if (resumeTo != null) {
       json['resumeTo'] = resumeTo;
+    }
+    return json;
+  }
+}
+
+/// FactoryPreTurn is the pre-turn state a worker effect recorded before its
+/// prompt: the identity of the last assistant message the transcript held, how
+/// many nodes the stack had, and the subagent children it already showed. A turn
+/// collected after a restart resolves its report against these, exactly as the
+/// turn's own dispatcher did — including telling a child the turn launched from
+/// one an earlier turn had already accounted for.
+class FactoryPreTurn {
+  const FactoryPreTurn({
+    this.oldFinalID,
+    this.stackIndex,
+    this.children,
+  });
+
+  final String? oldFinalID;
+  final int? stackIndex;
+  final List<int>? children;
+
+  factory FactoryPreTurn.fromJson(Map<String, dynamic> json) {
+    return FactoryPreTurn(
+      oldFinalID: json['oldFinalId'] as String?,
+      stackIndex: (json['stackIndex'] as num?)?.toInt(),
+      children: _listOrNull(
+        json['children'],
+        (value) => (value as num).toInt(),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (oldFinalID != null) {
+      json['oldFinalId'] = oldFinalID;
+    }
+    if (stackIndex != null) {
+      json['stackIndex'] = stackIndex;
+    }
+    if (children != null) {
+      json['children'] = children!;
     }
     return json;
   }
@@ -10704,6 +10822,7 @@ class FactoryProvenance {
     this.workerID,
     this.role,
     this.authorityOrigin,
+    this.actor,
   });
 
   final String clientID;
@@ -10723,6 +10842,12 @@ class FactoryProvenance {
   final String? workerID;
   final String? role;
   final String? authorityOrigin;
+  /// Actor is who made the request (who-did-what D3): the person the operator's
+  /// proxy named, the socket's owner, an MCP client, a session, or an
+  /// unidentified caller. It is nil on an entry written before actors existed,
+  /// and on one written by a path that records no actor, so those bytes are
+  /// unchanged.
+  final Actor? actor;
 
   factory FactoryProvenance.fromJson(Map<String, dynamic> json) {
     return FactoryProvenance(
@@ -10737,6 +10862,10 @@ class FactoryProvenance {
       workerID: json['workerId'] as String?,
       role: json['role'] as String?,
       authorityOrigin: json['authorityOrigin'] as String?,
+      actor: _objectOrNull(
+        json['actor'],
+        Actor.fromJson,
+      ),
     );
   }
 
@@ -10766,6 +10895,9 @@ class FactoryProvenance {
     }
     if (authorityOrigin != null) {
       json['authorityOrigin'] = authorityOrigin;
+    }
+    if (actor != null) {
+      json['actor'] = actor!.toJson();
     }
     return json;
   }
@@ -14924,6 +15056,86 @@ class CommitStatusContexts {
     json['contexts'] = contexts;
     if (error != null) {
       json['error'] = error;
+    }
+    return json;
+  }
+}
+
+/// Actor is who a request is attributed to. Name is the person's name as the
+/// proxy wrote it, an MCP client's ID, or a session's; it is empty for the
+/// owner and for an unidentified caller.
+///
+/// It is optional wherever it appears, because a record written before actors
+/// existed carries none: a reader must treat absence as "nobody said", never as
+/// "the owner did it".
+class Actor {
+  const Actor({
+    required this.kind,
+    this.name,
+  });
+
+  final String kind;
+  final String? name;
+
+  factory Actor.fromJson(Map<String, dynamic> json) {
+    return Actor(
+      kind: json['kind'] as String,
+      name: json['name'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['kind'] = kind;
+    if (name != null) {
+      json['name'] = name;
+    }
+    return json;
+  }
+}
+
+/// CallerIdentity is what GET /api/identity answers: who this daemon attributes
+/// the asking request to, and whether the proxy's identity header is trusted on
+/// the listener it came through (who-did-what D1, D2).
+///
+/// It is caller-scoped by construction — the name in it is the caller's own —
+/// which is why it may report one where the shared daemon document reports
+/// none. The Studio's Access section reads it to say who you are signed in as.
+class CallerIdentity {
+  const CallerIdentity({
+    required this.actor,
+    required this.configured,
+    required this.trusted,
+    this.reason,
+  });
+
+  final Actor actor;
+  /// Configured reports whether the operator named an identity header at all.
+  final bool configured;
+  /// Trusted reports whether this listener believes the header it names.
+  final bool trusted;
+  /// Reason says why not, when a header is configured and not trusted.
+  final String? reason;
+
+  factory CallerIdentity.fromJson(Map<String, dynamic> json) {
+    return CallerIdentity(
+      actor: _object(
+        json['actor'],
+        Actor.fromJson,
+      ),
+      configured: json['configured'] as bool,
+      trusted: json['trusted'] as bool,
+      reason: json['reason'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['actor'] = actor.toJson();
+    json['configured'] = configured;
+    json['trusted'] = trusted;
+    if (reason != null) {
+      json['reason'] = reason;
     }
     return json;
   }
@@ -23054,6 +23266,7 @@ class SendReceipt {
     this.stopReason,
     this.acceptedAt,
     this.updatedAt,
+    this.actor,
     this.rawEnums = const {},
   });
 
@@ -23079,6 +23292,11 @@ class SendReceipt {
   final int? acceptedAt;
   /// UpdatedAt is when the state last changed, Unix milliseconds.
   final int? updatedAt;
+  /// Actor is who asked for this send (who-did-what D3): the person the
+  /// operator's proxy named, the socket's owner, or an unidentified caller.
+  /// It is nil on a receipt written before actors existed, and on a bridge
+  /// that records none, so those bytes are unchanged.
+  final Actor? actor;
 
   /// The wire text of each enum field this build has no value
   /// for, keyed by JSON name, so a round trip keeps it.
@@ -23107,6 +23325,10 @@ class SendReceipt {
       stopReason: json['stopReason'] as String?,
       acceptedAt: (json['acceptedAt'] as num?)?.toInt(),
       updatedAt: (json['updatedAt'] as num?)?.toInt(),
+      actor: _objectOrNull(
+        json['actor'],
+        Actor.fromJson,
+      ),
       rawEnums: rawEnums,
     );
   }
@@ -23132,6 +23354,9 @@ class SendReceipt {
     }
     if (updatedAt != null) {
       json['updatedAt'] = updatedAt;
+    }
+    if (actor != null) {
+      json['actor'] = actor!.toJson();
     }
     return json;
   }

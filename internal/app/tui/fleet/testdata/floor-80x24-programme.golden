@@ -1,24 +1,24 @@
 ╭─ Floor ──────────────────────────────── Programme─╮╭─ Item ──────────────────╮
-│ The queue spec (2)                                ││ Merge the queue view    │
-│ Draft the queue view                           3h ││                         │
-│   ▰▱▱▱▱ Ship the plan?             ⏎ Review plans ││ now       Ready to      │
-│ Build the queue view                           2h ││           merge         │
-│   ▰▱▱▱▱ Waits for draft the queue…                ││                         │
-│ Other work items (4)                              ││                         │
-│ Land the queue view                        1h 30m ││                         │
-│   ▰▰▱▱▱ Implementing                              ││                         │
-│ Wait on CI                                    20m ││                         │
+│ The queue spec (2)                                ││ Ready to merge          │
+│ Draft the queue view                           3h ││ Merge the queue view    │
+│   ▰▱▱▱▱ Ship the plan?             ⏎ Review plans ││ #412                    │
+│ Build the queue view                           2h ││                         │
+│   ▰▱▱▱▱ Waits for draft the queue…                ││ The work is ready to f… │
+│ Other work items (4)                              ││ 1 pull request          │
+│ Land the queue view                        1h 30m ││ [1] Complete            │
+│   ▰▰▱▱▱ Implementing                              ││ [2] Merge and complete  │
+│ Wait on CI                                    20m ││ [3] Reopen              │
 │   ▰▰▰▱▱ Waiting for checks to sta…                ││                         │
-│ Merge the queue view                          45m ││                         │
-│   ▰▰▰▰▰ Ready to merge             ⏎ Complete     ││                         │
+│ Merge the queue view                          45m ││ Stage                   │
+│   ▰▰▰▰▰ Ready to merge             ⏎ Complete     ││ ▰▰▰▰▰ Ready             │
 │ Ship the queue view                         18:13 ││                         │
-│   ▰▰▰▰▰ Merged and completed                      ││                         │
+│   ▰▰▰▰▰ Merged and completed                      ││ Pull request            │
+│                                                   ││ #412 open               │
 │                                                   ││                         │
-│                                                   ││                         │
-│                                                   ││                         │
-│                                                   ││                         │
-│                                                   ││                         │
-│                                                   ││                         │
-│                                                   ││                         │
-╰───────────────────────────────────────────────────╯╰─────────────────────────╯
+│                                                   ││ History                 │
+│                                                   ││ 20:13  The work is rea… │
+│                                                   ││ 19:13  2 checks passed  │
+│                                                   ││ 18:13  publish          │
+╰───────────────────────────────────────────────────╯│                         │
+▹ Workers · 1 of 2 lanes busy · 1 needs you · 2 runn…╰─────────────────────────╯
 local ●  1 need you · 1 waiting on checks · 1 running · 1 queued    ?help q quit

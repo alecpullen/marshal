@@ -38,6 +38,22 @@ class _EnvironmentDesignerState extends State<EnvironmentDesigner> {
   }
 
   @override
+  void didUpdateWidget(EnvironmentDesigner old) {
+    super.didUpdateWidget(old);
+    if (identical(old.model, widget.model)) return;
+    // The host's model was replaced under a designer that is still on screen:
+    // the listener, the field and the log follow the model the widget holds
+    // now, or the panes would keep hearing the one nobody reads.
+    old.model.removeListener(_sync);
+    widget.model.addListener(_sync);
+    _source.value = TextEditingValue(text: widget.model.source);
+    _lastSelected = null;
+    _log?.dispose();
+    _log = null;
+    _sync();
+  }
+
+  @override
   void dispose() {
     widget.model.removeListener(_sync);
     _source.dispose();
@@ -243,6 +259,10 @@ class _EnvironmentDesignerState extends State<EnvironmentDesigner> {
         ],
         if (model.saveError != null) ...[
           Text(model.saveError!, style: e.body.tint(e.err)),
+          const SizedBox(height: Space.s12),
+        ],
+        if (model.publishError != null) ...[
+          Text(model.publishError!, style: e.body.tint(e.err)),
           const SizedBox(height: Space.s12),
         ],
         Wrap(

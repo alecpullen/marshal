@@ -219,6 +219,10 @@ class ChangesModel extends ChangeNotifier {
   /// disposed notifier.
   bool _disposed = false;
 
+  /// The refresh this model's reads belong to: a slower earlier read never
+  /// overwrites a newer one.
+  int _refreshSeq = 0;
+
   /// Whether a gate run is in flight.
   bool get runningGate => _runningGate;
 
@@ -321,31 +325,71 @@ class ChangesModel extends ChangeNotifier {
   Future<void> refresh() async {
     final client = _client;
     if (client == null) return;
+    // A read is this refresh's own: a slower earlier one never overwrites the
+    // answer of a newer one.
+    final seq = ++_refreshSeq;
     _status = ChangesStatus.loading;
     failureMessage = null;
     _notify();
     try {
       final result = await client.diff(agentId);
-      final record = await client.gate(agentId);
-      final message = await client.commitDraft(agentId);
-      final session = sessionId;
-      final steps = session == null
-          ? const StepDiffs(steps: [])
-          : await client.stepDiffs(session);
+      if (seq != _refreshSeq) return;
+      // The change set is what the tab is for, so it is kept before the reads
+      // beside it: a gate or a step list the bridge refuses must not hide the
+      // diff the person came for.
       diff = result.diff ?? '';
       _fileDiffs = null;
       files = result.files;
-      gate = record?.result;
-      gateRanAt = record == null ? null : DateTime.tryParse(record.at);
-      draft = message;
-      this.steps = steps.steps;
-      comments = await client.reviewComments(agentId);
-      _status = ChangesStatus.ready;
     } catch (error) {
+      if (seq != _refreshSeq) return;
       _status = ChangesStatus.failed;
       failureMessage = describeFailure(error);
+      _notify();
+      return;
     }
+    await _readBeside(seq, client);
+    if (seq != _refreshSeq) return;
+    _status = ChangesStatus.ready;
     _notify();
+  }
+
+  /// Reads the parts beside the change set — the gate, the drafted message,
+  /// the step diffs and the comments — each on its own. A part the bridge
+  /// refuses keeps what it last said rather than failing the whole read.
+  Future<void> _readBeside(int seq, BridgeClient client) async {
+    try {
+      final record = await client.gate(agentId);
+      if (_disposed || seq != _refreshSeq) return;
+      gate = record?.result;
+      gateRanAt = record == null ? null : DateTime.tryParse(record.at);
+    } catch (_) {
+      // The gate keeps whatever it last said.
+    }
+    try {
+      final message = await client.commitDraft(agentId);
+      if (_disposed || seq != _refreshSeq) return;
+      draft = message;
+    } catch (_) {
+      // The drafted message keeps what it last said.
+    }
+    final session = sessionId;
+    if (session != null) {
+      try {
+        final read = await client.stepDiffs(session);
+        if (_disposed || seq != _refreshSeq) return;
+        steps = read.steps;
+      } catch (_) {
+        // The step grouping keeps what it last said; the whole diff still
+        // draws.
+      }
+    }
+    try {
+      final read = await client.reviewComments(agentId);
+      if (_disposed || seq != _refreshSeq) return;
+      comments = read;
+    } catch (_) {
+      // The comments keep what they last said.
+    }
   }
 
   /// Runs the gate now: POST …/verify, then the record it answers with.

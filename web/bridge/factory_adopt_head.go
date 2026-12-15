@@ -84,20 +84,60 @@ func factoryApplyAdoptHead(i *FactoryItem, c FactoryCommand, p *factoryPrincipal
 		return fmt.Errorf("%w: pull request #%d already stands on the head the factory recorded", ErrFactoryConflict, ev.Link.Number)
 	}
 	previous := recorded.HeadSHA
-	recorded.HeadSHA = ev.Link.HeadSHA
-	if strings.TrimSpace(ev.Link.BaseSHA) != "" {
-		recorded.BaseSHA = ev.Link.BaseSHA
-	}
 	i.History = append(i.History, p.event("pr_head_adopted",
 		fmt.Sprintf("adopted head %s for pull request #%d, replacing %s: %s",
 			factorySeedShortSHA(ev.Link.HeadSHA), ev.Link.Number, factorySeedShortSHA(previous), reason),
 		i.Decision.ID, now))
+	factoryHeadAdopted(i, ev.Link.HeadSHA, ev.Link.BaseSHA, now)
+	return nil
+}
+
+// factoryHeadAdopted moves the item onto a head the journal adopted, whether a
+// person's command or the factory's own observation made the adoption (design
+// D2). The pull request's head becomes that head, and the base is recorded too
+// when the forge reports one.
+//
+// The adopted head becomes the round's own. That is what makes the rest of the
+// run follow it: the checks the item waits on are the adopted head's, a review of
+// the head the adoption replaced reads as a review of an older head and runs
+// again, and the ready step compares the pull request with the adopted head
+// rather than with the one it replaced. Without it the ready step stopped the
+// item a second time, as "PR revision changed after review": the eight stops that
+// followed a head a person had just adopted in the week to 15 December.
+//
+// The adopted head has not been checked, so the item stands where CI and the
+// review are read, and the ready step derives itself once they pass.
+func factoryHeadAdopted(i *FactoryItem, head, base string, now time.Time) {
+	recorded := &i.PRs[len(i.PRs)-1]
+	recorded.HeadSHA = head
+	if strings.TrimSpace(base) != "" {
+		recorded.BaseSHA = base
+	}
+	if len(i.Rounds) > 0 {
+		factoryRoundMovesTo(&i.Rounds[len(i.Rounds)-1], head)
+	}
 	i.Decision = nil
-	// The adopted head has not been checked, so the item stands where CI and
-	// the review are read, and the ready step derives itself once they pass.
-	i.State = "checking"
 	// The head the item now waits on was pushed outside the factory, so no
 	// publish completion dates this wait either: the adoption does.
-	i.History = append(i.History, FactoryEvent{At: now, Kind: factoryEventChecksStarted, Message: "the adopted head waits on its checks"})
-	return nil
+	factoryChecksStarted(i, now, "the adopted head waits on its checks")
+}
+
+// factoryAdoptForwardHead records the head a push moved the item's delivery pull
+// request onto, as the factory's own adoption of it (design D2). A head that
+// descends from the head the journal recorded is a push on the top of the
+// factory's own work, so the factory takes it rather than stopping a person for
+// it, and the adopted head's checks and a review of it follow exactly as a
+// person's adoption's do.
+//
+// Nothing else about the pull request has moved: its identity, its branch, its
+// base and the remote branch's head are the ones the journal recorded, because
+// that is what factoryPRHeadAdvanced proved before this was called. A head that
+// does not descend from the recorded one — a force-push or a reset — never reaches
+// this function: it stays the person's to adopt.
+func factoryAdoptForwardHead(i *FactoryItem, observed FactoryPR, now time.Time) {
+	previous := i.PRs[len(i.PRs)-1].HeadSHA
+	i.History = append(i.History, FactoryEvent{At: now, Kind: "pr_head_adopted",
+		Message: fmt.Sprintf("the factory adopted head %s for pull request #%d, replacing %s: it descends from the head the factory recorded, so it is the item's own work",
+			factorySeedShortSHA(observed.HeadSHA), observed.Number, factorySeedShortSHA(previous))})
+	factoryHeadAdopted(i, observed.HeadSHA, observed.BaseSHA, now)
 }

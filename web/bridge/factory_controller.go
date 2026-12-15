@@ -586,6 +586,42 @@ func factoryPRBaseAdvanced(i FactoryItem, o FactoryObservation) bool {
 	return ok && o.BaseAdvance.From == from && o.BaseAdvance.To == o.PR.BaseSHA
 }
 
+// factoryHeadAdvanceCandidate answers the head the journal recorded for the
+// item's delivery PR when the forge reports a different one and nothing else
+// about the pull request has changed: the same pull request on the same branch
+// and the same base, still open, and the remote branch standing on exactly the
+// head the forge reports. That is what a push on top of the factory's head looks
+// like, whoever made it. Whether it descends from the recorded head — a forward
+// move, as opposed to a force-push or a reset — is a git question the observation
+// answers (FactoryObservation.HeadAdvance); this says only that it is the one
+// worth asking (design D2).
+func factoryHeadAdvanceCandidate(i FactoryItem, observed FactoryPR, remoteHead string) (string, bool) {
+	if len(i.PRs) == 0 || len(i.Approvals) == 0 || !factoryPRMatches(i, observed) || observed.State != "open" {
+		return "", false
+	}
+	recorded := i.PRs[len(i.PRs)-1]
+	if recorded.HeadSHA == "" || observed.HeadSHA == "" || observed.HeadSHA == recorded.HeadSHA {
+		return "", false
+	}
+	if remoteHead != observed.HeadSHA {
+		return "", false
+	}
+	return recorded.HeadSHA, true
+}
+
+// factoryPRHeadAdvanced reports whether the head the forge reports for the
+// delivery PR descends from the head the journal recorded: a push on top of the
+// factory's own work, which the factory adopts rather than stopping for (design
+// D2). A head that does not descend from the recorded one is the person's, and so
+// is one the bridge's git could not settle, so neither is adopted here.
+func factoryPRHeadAdvanced(i FactoryItem, o FactoryObservation) bool {
+	if o.PR == nil || o.HeadAdvance == nil {
+		return false
+	}
+	from, ok := factoryHeadAdvanceCandidate(i, *o.PR, o.RemoteHead)
+	return ok && o.HeadAdvance.From == from && o.HeadAdvance.To == o.PR.HeadSHA
+}
+
 // factoryRoundPRBase is the base the forge reports for the pull request that
 // stands behind round r. Normally it is the round's own base. A conflict repair
 // moves the round onto the target branch's head, but a forge reports a pull
@@ -1082,6 +1118,17 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				// Past the patience the base falls to the check below, as a
 				// base git did not prove always has.
 			}
+		}
+		// A head that moved forward from the head the journal recorded — another
+		// push on top of the factory's own — is the item's own work, not a change
+		// outside factory ownership: the factory adopts it exactly as a person's
+		// adopt_head does (design D2), and its checks and a review of it follow
+		// from the next boundary. A head that does not descend from the recorded
+		// one, or one the bridge's git could not settle, is the person's, and
+		// falls to the check below as it always has.
+		if factoryPRHeadAdvanced(i, observed) {
+			factoryAdoptForwardHead(&i, *observed.PR, now)
+			p = i.PRs[len(i.PRs)-1]
 		}
 		// A stacked item's base is a branch its needs move, and the forge never
 		// moves the base it reported, so a difference the stack itself explains

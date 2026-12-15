@@ -287,6 +287,7 @@ func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (Factory
 				}
 			}
 			o.BaseAdvance, o.BaseUnproven = f.baseAdvance(ctx, item, p, o.RemoteHead)
+			o.HeadAdvance = f.headAdvance(ctx, item, p, o.RemoteHead)
 		}
 	} else if item.Branch != "" {
 		p, e := forge.FindFactoryPR(ctx, repo, item.Branch, factoryPRBase(item), cred)
@@ -341,6 +342,34 @@ func (f *factoryEffects) baseAdvance(ctx context.Context, item FactoryItem, p Fa
 		return nil, true
 	}
 	return nil, false
+}
+
+// headAdvance asks the bridge's git whether the head the forge reports for the
+// item's delivery PR descends from the head the journal recorded for it, when
+// that is the one way the pull request differs from the record
+// (factoryHeadAdvanceCandidate). It is the base's question asked of the head
+// (design D2): a head that descends from the recorded one is a push on top of
+// the factory's own work, which the factory adopts; a head that does not descend
+// from it is the person's, and so is one git could not settle, so only a proof
+// is answered here and the two noes fall to the ownership check as they always
+// did. The question costs a refresh of the mirror, so it is asked only where the
+// answer can be used: on an item that is stopped on nothing and has no step in
+// flight.
+func (f *factoryEffects) headAdvance(ctx context.Context, item FactoryItem, p FactoryPR, remoteHead string) *FactoryBaseAdvance {
+	if f.git == nil || item.Decision != nil {
+		return nil
+	}
+	if n := len(item.Effects); n > 0 && item.Effects[n-1].Status != "completed" {
+		return nil
+	}
+	from, ok := factoryHeadAdvanceCandidate(item, p, remoteHead)
+	if !ok {
+		return nil
+	}
+	if f.git.HeadDescent(ctx, item, from, p.HeadSHA) != factoryBaseDescends {
+		return nil
+	}
+	return &FactoryBaseAdvance{From: from, To: p.HeadSHA}
 }
 
 // targetHead reads the head of the item's approved target branch from the

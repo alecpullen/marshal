@@ -267,15 +267,25 @@ func factoryCapRunes(s string, max int) string {
 // A cut that says nothing reads as the whole input, which is how a review's
 // input pack came to end mid-sentence with no way to tell what was left out
 // (design D5). The line names how much was shown, how much there was, and where
-// the whole input is in the worker's checkout — the seed writes the plan and the
-// spec there, so a reader can always go on from the rest.
-func factorySynthInput(itemID, name, text string, max int) string {
+// the whole input is.
+//
+// The seed runs once, with the first approval's plan and spec (factory_git.go),
+// so the checkout copy exists for revision 1 alone: naming it from a later
+// revision would send a reader to the older plan its own seed wrote. The notice
+// gates on the revision exactly as the prompt does (factorySourcePrompt), and a
+// later revision says where the rest really is — the approval the turn ran
+// under, which the seed never copied into the checkout.
+func factorySynthInput(itemID, name string, revision uint64, text string, max int) string {
 	runes := []rune(text)
 	if max <= 0 || len(runes) <= max {
 		return factoryCapRunes(text, max)
 	}
-	return fmt.Sprintf("%s\n\n[This input was shortened: the first %d of %d characters are shown. The whole input is at %s in your checkout.]",
-		string(runes[:max]), max, len(runes), factorySeedFilePath(itemID, name))
+	where := fmt.Sprintf("The whole input is at %s in your checkout.", factorySeedFilePath(itemID, name))
+	if revision > 1 {
+		where = fmt.Sprintf("The whole input is revision %d of this item's approved plan; the seed wrote no copy of it to the checkout.", revision)
+	}
+	return fmt.Sprintf("%s\n\n[This input was shortened: the first %d of %d characters are shown. %s]",
+		string(runes[:max]), max, len(runes), where)
 }
 
 // synthesizeReport turns one finished turn into its canonical report: it builds
@@ -348,7 +358,7 @@ func (w *factoryWorkers) factorySynthRequest(ctx context.Context, item FactoryIt
 		RecentAssistantMessages: turn.Recent,
 	}
 	if approval, ok := factorySynthApprovalOf(item, effect); ok {
-		req.Plan = factorySynthInput(item.ID, "plan.md", approval.Plan, factorySynthPlanMaxRunes)
+		req.Plan = factorySynthInput(item.ID, "plan.md", approval.Revision, approval.Plan, factorySynthPlanMaxRunes)
 		req.Routing = factoryWorkerRoute(approval.Config.ImplementerRouting, "implementer")
 	}
 	if worker.Role == "reviewer" {

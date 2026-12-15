@@ -1547,6 +1547,18 @@ func (s *Server) factoryToolSubmissionApproval(c MCPClient, projectID string, pl
 // the policy lock and the approval is journalled under it, so the assertion the
 // call made is checked again at the append that acts on it.
 func (s *Server) factoryToolSubmissionApprove(r *http.Request, c MCPClient, projectID string, item FactoryItem, requestID, authority string) (FactoryItem, error) {
+	// The inputs the draft records are checked here, as factory_approve_and_queue
+	// and the command route check them: a submit that approves is one more place
+	// a draft can be approved, and a repeat of the call — whose plan-create is
+	// spent, so its sources were not read again — would otherwise approve a
+	// commit the mirror can no longer supply (design D5). The check runs before
+	// the policy lock, so its refusal reaches the caller with the reason rather
+	// than from inside an append.
+	if checker, ok := s.factory.(factoryApprovalInputChecker); ok {
+		if err := checker.CheckApprovalInputs(r.Context(), item); err != nil {
+			return FactoryItem{}, err
+		}
+	}
 	cmd := FactoryCommand{RequestID: requestID, Kind: "approve", ExpectedVersion: item.Version}
 	if binding, builtin := s.marshalBindingFor(c.ID); builtin {
 		if projectID != binding.ProjectID {

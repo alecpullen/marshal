@@ -4,6 +4,7 @@ package bridge
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -94,6 +95,88 @@ func TestApprovalRefusesAnUnreachableInput(t *testing.T) {
 				t.Fatalf("the item was approved anyway: state %s, %d approvals", stored.State, len(stored.Approvals))
 			}
 		})
+	}
+}
+
+// newSourcedMCPFactoryFixture builds the submit tool's fixture over a reachable
+// local repository, so a plan of a submission can name a source the bridge can
+// read: the defaults fixture's own repository URL is a constructed forge that is
+// never called.
+func newSourcedMCPFactoryFixture(t *testing.T, grant MCPFactoryProjectGrant) (*mcpFactoryToolFixture, *sourceFixture) {
+	t.Helper()
+	sourced := newSourceCreateFixture(t)
+	f := sourced.factoryDefaultsFixture
+	projectID, ok := f.fleet.ws.ProjectID(f.root)
+	if !ok {
+		t.Fatal("a registered project has no factory id")
+	}
+	fx := &factoryMCPFixture{factoryDefaultsFixture: f, projectID: projectID, dir: filepath.Dir(f.store.file.Name())}
+	fx.addClient(t, "c1", grant)
+	grant.ProjectID = projectID
+	id, token := testAddClient(t, f.srv, MCPClient{ID: "c1", Name: "claude", FactoryGrants: []MCPFactoryProjectGrant{grant}})
+	return &mcpFactoryToolFixture{factoryMCPFixture: fx, clientID: id, token: token}, sourced.remote
+}
+
+// TestSubmitPlansRefusesAnUnreachableInputOnRepeat: a submission that approves
+// is one more place a draft is approved. Its first attempt reads the sources it
+// names, but a repeat of the same call replays each plan from the journal — no
+// source is read again — and then approves whatever its draft has come to
+// record. The check the other approval surfaces make has to run there too, or a
+// draft whose recorded commit has gone is queued and its worker stops mid-run,
+// which is exactly what design D5 keeps out of a run.
+func TestSubmitPlansRefusesAnUnreachableInputOnRepeat(t *testing.T) {
+	f, remote := newSourcedMCPFactoryFixture(t, fullGrant())
+	remote.commit(t, "docs/x", map[string]string{"docs/plan.md": "the approved plan\n"})
+
+	config := f.submitConfig()
+	// The second plan acknowledges no CI, so its approval is refused and the
+	// loop stops there, leaving it a draft: the repeat has something to approve.
+	unacknowledged := f.submitConfig()
+	delete(unacknowledged, "noRequiredCiAcknowledged")
+	sourced := f.submittedPlan("ui", map[string]any{
+		"config": unacknowledged, "plan": "",
+		"planSource": map[string]any{"ref": "docs/x", "path": "docs/plan.md"},
+	})
+	args := f.submitArgs("feature-input-check",
+		f.submittedPlan("api", map[string]any{"config": config}), sourced)
+	args["approve"] = map[string]any{"authority": factoryAuthorityUserDirected}
+
+	plans := submittedPlans(t, factoryToolOK(t, f.srv, f.token, factoryToolSubmitPlans, args))
+	if plans[0]["state"] != "approved" || plans[1]["state"] != "draft" {
+		t.Fatalf("the first attempt answered %v, want the first approved and the second a draft", plans)
+	}
+	uiID := plans[1]["itemId"].(string)
+
+	// The draft is fixed the way a person fixes it, and its recorded input moves
+	// to a commit the mirror cannot fetch — a force-push between two attempts.
+	missing := strings.Repeat("1a", 20)
+	item, err := f.store.Get(uiID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	written, err := f.store.Update(item.ID, "fix-ui", item.Version, json.RawMessage(`{"rewrite":true}`), func(dst *FactoryItem) error {
+		dst.Draft.Config.NoRequiredCIAcknowledged = true
+		dst.Draft.PlanFrom = &FactorySource{Ref: "docs/x", Path: "docs/plan.md", Commit: missing, Blob: "b10b"}
+		return nil
+	}, time.Now())
+	if err != nil {
+		t.Fatalf("fix the draft: %v", err)
+	}
+
+	resumed := submittedPlans(t, factoryToolOK(t, f.srv, f.token, factoryToolSubmitPlans, args))
+	if resumed[1]["state"] != "draft" {
+		t.Fatalf("the repeat approved a draft whose input the repository cannot supply: %v", resumed[1])
+	}
+	refused, _ := resumed[1]["refused"].(string)
+	if !strings.Contains(refused, missing[:12]) || !strings.Contains(refused, "docs/plan.md") {
+		t.Fatalf("the refusal %q does not name the input and the commit", refused)
+	}
+	stored, err := f.store.Get(uiID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.State != "draft" || len(stored.Approvals) != 0 || stored.Version != written.Version {
+		t.Fatalf("the refused approval left %s at version %d with %d approvals", stored.State, stored.Version, len(stored.Approvals))
 	}
 }
 

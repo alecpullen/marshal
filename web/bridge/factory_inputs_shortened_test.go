@@ -45,6 +45,35 @@ func TestShortenedInputSaysSo(t *testing.T) {
 	}
 }
 
+// TestShortenedReplacementInputNamesNoSeededCopy: the seed writes the plan and
+// the spec once, from the first approval (factory_git.go), so a later revision's
+// plan has no copy in the checkout. Its notice still says it was shortened and
+// how much it showed, but it names the revision the rest is in — pointing at
+// docs/marshal-factory/<item>/plan.md would send a reader to the older plan the
+// seed actually wrote.
+func TestShortenedReplacementInputNamesNoSeededCopy(t *testing.T) {
+	i := loopItem()
+	plan := strings.Repeat("y", factorySynthPlanMaxRunes+500)
+	i.Approvals[0].Revision = 2
+	i.Approvals[0].Plan = plan
+
+	w := &factoryWorkers{}
+	req := w.factorySynthRequest(context.Background(), i, FactoryEffect{
+		ID: "op-1", Kind: "review", ApprovalRevision: 2, ExpectedBase: "base", ExpectedHead: "head",
+	}, FactoryWorker{Role: "reviewer"}, factoryTurnOutput{})
+
+	tail := req.Plan[len(req.Plan)-260:]
+	if !strings.Contains(tail, "shortened") || !strings.Contains(tail, "8192") {
+		t.Fatalf("a cut replacement input does not say it was shortened:\n%s", tail)
+	}
+	if strings.Contains(req.Plan, "docs/marshal-factory/item/plan.md") {
+		t.Fatalf("a revision the seed never wrote claims a copy in the checkout:\n%s", tail)
+	}
+	if !strings.Contains(tail, "revision 2") {
+		t.Fatalf("the notice does not name where the rest is:\n%s", tail)
+	}
+}
+
 // TestInputWithinItsBoundIsUnchanged proves nothing is added to an input the
 // pack fits: the notice appears only where a cut actually happened.
 func TestInputWithinItsBoundIsUnchanged(t *testing.T) {

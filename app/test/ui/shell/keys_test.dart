@@ -438,7 +438,7 @@ void main() {
   testWidgets('⌘K from the composer keeps draft and does not navigate', (
     tester,
   ) async {
-    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.physicalSize = const Size(800, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
 
@@ -490,6 +490,11 @@ void main() {
     // `⌘K` never navigates away from the thread and preserves the draft.
     expect(find.byType(ThreadComposer), findsOneWidget);
     expect(find.text('half a thought'), findsOneWidget);
+    final search = find.descendant(
+      of: find.byType(Sidebar),
+      matching: find.byType(EditableText),
+    );
+    expect(tester.widget<EditableText>(search).focusNode.hasFocus, isTrue);
   });
 
   testWidgets('opening a thread reads its access', (tester) async {

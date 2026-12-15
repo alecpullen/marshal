@@ -143,6 +143,10 @@ radius; `design_rules_test.dart` continues to fail on off-scale literals.
   (`overflow_test.dart` must pass at `390px`, `800px`, `1440px`, and text
   scale `2.0`).
 
+**Projects and threads** opens the shared navigation panel from the rail or
+the top app bar. The panel docks beside the Floor on desktop, where the Floor
+responds to the remaining width. See the [navigation design](design-system.md#navigation).
+
 ## 4. Data truthfulness (zero fake bridge fields)
 
 Every widget on the Factory Floor projects strictly from existing bridge

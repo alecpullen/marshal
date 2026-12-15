@@ -1939,12 +1939,15 @@ class BridgeClient {
   /// says.
   ///
   /// Two different answers arrive as 404, and they are not the same thing. A
-  /// bridge that predates the route answers `factory status is not available`,
-  /// so the result says [FactoryItemStatusRead.routeMissing] and the caller
-  /// reads [factoryStatuses] instead. An item with no status line — a
-  /// discarded draft never ran, so there is no step, worker or checkout to
-  /// describe — answers `unknown factory item`: a null status from a bridge
-  /// that does serve the route, which no fallback is owed for.
+  /// bridge that predates the route has no handler, so its mux answers plain
+  /// `404 page not found`; anything but the item word below says
+  /// [FactoryItemStatusRead.routeMissing] and the caller reads
+  /// [factoryStatuses] instead. (The current bridge answers `factory status is
+  /// not available` when its transport cannot derive statuses at all, which
+  /// lands in the same place.) An item with no status line — a discarded draft
+  /// never ran, so there is no step, worker or checkout to describe — answers
+  /// `unknown factory item`: a null status from a bridge that does serve the
+  /// route, which no fallback is owed for.
   Future<FactoryItemStatusRead> factoryItemStatus(String id) async {
     late final Response response;
     try {

@@ -710,8 +710,12 @@ class ModelFixture {
       );
 
   /// Makes [host]'s bridge refuse `GET path` with [status] from now on.
-  void fail(String host, String path, {int status = 500}) => bridges[host]!
-      .reply('GET', path, FakeReply(status, body: '{"error":"not available"}'));
+  void fail(
+    String host,
+    String path, {
+    int status = 500,
+    String body = '{"error":"not available"}',
+  }) => bridges[host]!.reply('GET', path, FakeReply(status, body: body));
 
   /// Sends one fleet delta, as the bridge's own frame, to [host]'s stream.
   void delta(String host, Map<String, Object?> json) {

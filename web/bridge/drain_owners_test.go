@@ -500,10 +500,21 @@ func TestDrainOwnerInventory(t *testing.T) {
 	}
 
 	// The destination registers the work, so the parent releases the transfer and
-	// the destination is accounted for again.
+	// the destination is accounted for again. Releasing it and the controller's
+	// own view of it are two steps — the status still reads installing until the
+	// release is applied — so poll for the status to settle rather than sampling
+	// it the instant `finish` returns, which is what made this fail under load.
 	d.finish(res)
-	if b, ok := drainBlockers(c.Status())[destination]; ok {
-		t.Fatalf("the destination is still a blocker after registering the work: %+v", b)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		b, ok := drainBlockers(c.Status())[destination]
+		if !ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the destination is still a blocker after registering the work: %+v", b)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 
 	// A viewer reconnecting to existing work is not new work: resolving the child

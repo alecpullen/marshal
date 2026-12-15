@@ -77,6 +77,13 @@ func TestRunnerCopyFromConcurrentWithRunTask(t *testing.T) {
 		}
 	}()
 
+	// The loop must be running before the turns start. On a saturated machine
+	// this goroutine can go unscheduled until after the turns have finished and
+	// stop is closed: then nothing races, the count stays at zero, and the
+	// failure names the reload rather than the harness. Waiting for the first
+	// install is what makes the race the test is named for actually happen.
+	waitForInstalls(t, &reloads, 1)
+
 	for i := 0; i < 3; i++ {
 		if _, err := runner.RunTask(context.Background(), fmt.Sprintf("read the files %d", i)); err != nil {
 			close(stop)
@@ -86,10 +93,6 @@ func TestRunnerCopyFromConcurrentWithRunTask(t *testing.T) {
 	}
 	close(stop)
 	wg.Wait()
-
-	if atomic.LoadInt64(&reloads) == 0 {
-		t.Fatal("the reload loop never handed an install over")
-	}
 
 	// The live runner survived the concurrent phase and still runs a turn.
 	if _, err := runner.RunTask(context.Background(), "final turn"); err != nil {
@@ -440,4 +443,20 @@ func TestGenerationIsInUseDoesNotRaceWithAdoption(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	close(stop)
 	wg.Wait()
+}
+
+// waitForInstalls blocks until the reload loop has handed at least n installs
+// over, and fails if it never does. A loop that never ran would otherwise read
+// as a loop that raced cleanly, so this waits rather than letting the test pass
+// on nothing; the deadline turns the same starvation into a legible failure
+// instead of a hang.
+func waitForInstalls(t *testing.T, reloads *int64, n int64) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for atomic.LoadInt64(reloads) < n {
+		if time.Now().After(deadline) {
+			t.Fatalf("the reload loop handed over %d installs, want at least %d", atomic.LoadInt64(reloads), n)
+		}
+		time.Sleep(time.Millisecond)
+	}
 }

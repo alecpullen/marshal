@@ -311,7 +311,9 @@ func (f *Fleet) Prune() (reclaimed int64, err error) {
 	// own, via enforceDisk — cannot reclaim what it is still building.
 	// The snapshot is copied under provMu and released before any walk:
 	// provMu is a leaf, so taking it while already holding pruneMu is
-	// the only nesting it ever appears in.
+	// the only nesting it ever appears in. The walk is longer than the
+	// snapshot is current, so each directory is checked against the
+	// in-flight set again as it is deleted.
 	inFlight := f.provisioningSnapshot()
 	live := f.liveMirrors(inFlight)
 	for dir := range f.workspaceMountedMirrors() {
@@ -333,7 +335,7 @@ func (f *Fleet) Prune() (reclaimed int64, err error) {
 				continue
 			}
 			dir := filepath.Join(reposDir, entry.Name())
-			if live[dir] {
+			if live[dir] || f.isProvisioningMirror(dir) {
 				continue
 			}
 			n, err := removeTree(dir)
@@ -359,7 +361,11 @@ func (f *Fleet) Prune() (reclaimed int64, err error) {
 			}
 			dir := filepath.Join(workDir, entry.Name())
 			agentID := entry.Name()
-			if liveAgents[agentID] {
+			// Asked again per entry: the snapshot above is older than this
+			// walk, and a spawn that registered after it has a tree on disk
+			// this very listing can see. Removing that tree is how a prune
+			// turned a spawn's `git clone` into exit 128 under load.
+			if liveAgents[agentID] || f.isProvisioning(agentID) {
 				continue
 			}
 			if unreadableLegacy || legacyTrees[agentID] {

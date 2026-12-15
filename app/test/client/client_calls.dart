@@ -138,6 +138,9 @@ const Map<String, String> clientCalls = {
       'does not publish',
   'factoryItem': 'live/factory_test.dart',
   'factoryItems': 'live/factory_test.dart',
+  'factoryItemStatus':
+      'requests only: one item\'s status needs a worker or a retained '
+      'checkout the fixture never starts',
   'factoryItemSummaries': 'live/factory_test.dart · FactoryStore.refresh',
   'factoryQueue':
       'requests only: the queue reads the scheduler the fixture does not run',

@@ -405,6 +405,14 @@ func (s *Server) daemon(w http.ResponseWriter, r *http.Request) {
 	// (who-did-what D2). It is the listener's own state, reported without a
 	// name: the Studio learns who *you* are from your request, not from this.
 	out.Identity = s.identityState()
+	// Whether the audit log is being written (who-did-what D4). A daemon that
+	// cannot append keeps serving; this is where it says so.
+	out.AuditError = ""
+	if log := s.auditLog(); log != nil {
+		if _, detail, ok := log.Failure(); ok {
+			out.AuditError = detail
+		}
+	}
 	// The preview listener's own address, for a caller that reaches it
 	// through a way of its own: it names it back as the origin of the links
 	// it issues (one-daemon open question 1).

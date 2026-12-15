@@ -1325,6 +1325,10 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 		if !factoryDecode(w, r, &cmd) {
 			return
 		}
+		// The command's kind and the caller's request id are the two facts the
+		// edge cannot see: they are in the body this handler just decoded, and
+		// neither the body nor anything else in it is kept (who-did-what D4).
+		noteRequestDetail(r, cmd.Kind, cmd.RequestID)
 		item, err := api.Command(r.Context(), id, cmd)
 		if err != nil {
 			current := uint64(0)

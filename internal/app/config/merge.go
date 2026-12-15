@@ -451,6 +451,16 @@ func merge(cfg *Config, file configFile) error {
 		// opt-in. A boolean merges by being set, so an explicit false reaches
 		// the daemon the next install writes as plainly as an explicit true.
 		set(&cfg.Daemon.StudioDrainControl, file.Daemon.StudioDrainControl)
+		// How long the audit log is kept (who-did-what D4). Zero is a real
+		// choice — keep everything — so it merges like any other value, and a
+		// negative one is meaningless rather than a way to spell zero.
+		if file.Daemon.AuditRetentionDays != nil {
+			if *file.Daemon.AuditRetentionDays < 0 {
+				return fmt.Errorf("parse daemon.audit_retention_days: %d is negative; use 0 to keep every record",
+					*file.Daemon.AuditRetentionDays)
+			}
+			cfg.Daemon.AuditRetentionDays = *file.Daemon.AuditRetentionDays
+		}
 		// The four retired keys (one-daemon D10, D6) are no longer read:
 		// studio_addr, join_url, join_name and join_ca_file only name
 		// themselves in Retired, so the user can be told to drop them. Every

@@ -191,6 +191,7 @@ func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (Facto
 		Choices          json.RawMessage   `json:"choices"`
 		PersonOnly       *bool             `json:"personOnly"`
 		Remaining        []string          `json:"remaining"`
+		LeftForPerson    []string          `json:"leftForPerson"`
 		Narration        *FactoryNarration `json:"narration"`
 		BaseSHA          string            `json:"-"`
 		HeadSHA          string            `json:"-"`
@@ -336,7 +337,7 @@ func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (Facto
 			return nil
 		}
 		return *wire.Findings
-	}(), Narration: wire.Narration, Remaining: wire.Remaining, Choices: choices, PersonOnly: personOnly}, nil
+	}(), Narration: wire.Narration, Remaining: wire.Remaining, LeftForPerson: factoryCleanLeftForPerson(wire.LeftForPerson), Choices: choices, PersonOnly: personOnly}, nil
 }
 
 // factoryFindingTitleMaxRunes bounds a title derived from a finding's body,
@@ -633,6 +634,27 @@ func factoryBuiltOnCut(s string) string {
 	return string(runes[:factoryBuiltOnMaxRunes]) + "…"
 }
 
+// factoryReviewerVerifyPrompt is what a reviewer is told about running commands
+// under the verify grant its spawn carries (design D3). It replaces the
+// read-only ask-mode sentence a reviewer used to get, which left running a check
+// with no route but a mode request that also grants editing.
+//
+// It is fixed text, never per-turn: the review prompt is a cache-stable prefix
+// for the reviewer's session, so nothing here varies with the turn. It names no
+// check state, because the reviewer starts on the pushed head while the required
+// checks are still running (design C3).
+const factoryReviewerVerifyPrompt = "You may run commands to check a claim, but you cannot change the code. " +
+	"The required checks run the full suites on this head separately, so run targeted checks — one test, a small reproduction, one package's build — rather than the whole suite. " +
+	"For a visible change, scripts/ui-shots.sh renders the affected screens and image.view shows them. " +
+	"Editing the code under review would make your report describe something that is not the pull request.\n"
+
+// factoryReviewerScopePrompt is the one sentence that settles which review
+// procedure a factory reviewer follows (design D6). The repository's review
+// procedure — AGENTS.md's paragraph and
+// .marshal/skills/marshal-reviewing-work.md — is written for a review a person
+// asks for; a factory reviewer that loads it anyway is told here which wins.
+const factoryReviewerScopePrompt = "This is a factory review: the repository's review procedure is for a review a person asks for, and where the two differ this prompt wins.\n"
+
 // factoryReviewSeveritiesPrompt tells a reviewer what the three severities
 // mean, and what each one does. Only blocking and should-fix findings send the
 // change back for repair (decision C1): a nit is recorded in the pull request
@@ -655,6 +677,17 @@ func factoryDelegationCap(settings FactorySubagentSettings) int {
 	return settings.Concurrency
 }
 
+// factoryDelegationModelSentence tells a worker which model its children run on,
+// so it does not ask for another (design D7). An approval that names no model
+// leaves children on the worker's own route, which is what they inherit, and the
+// sentence says the rule that follows from that.
+func factoryDelegationModelSentence(settings FactorySubagentSettings) string {
+	if settings.Model == "" {
+		return "Your children run on the model this session runs on. A child on another model is refused by the factory, so do not ask for one.\n"
+	}
+	return "Your children run on " + settings.Model + ". A child on another model is refused by the factory, so do not ask for one.\n"
+}
+
 // factoryImplementerDelegationSection is what an implementer whose approved
 // snapshot enables subagents is told about delegating. The plan's own
 // "Parallel-safe with" marks say what may run in parallel; this section says
@@ -668,6 +701,7 @@ func factoryImplementerDelegationSection(settings FactorySubagentSettings) strin
 	var b strings.Builder
 	b.WriteString("Delegation:\n")
 	fmt.Fprintf(&b, "This approval allows subagents, up to %d at a time. A plan task marked \"Parallel-safe with\" another may be given to a child instead of done here; tasks the plan does not mark that way stay yours, in plan order.\n", factoryDelegationCap(settings))
+	b.WriteString(factoryDelegationModelSentence(settings))
 	b.WriteString("- Commit whatever the children need first, then call agent.run once per task, one task per child. Leave the workspace at its default: each child gets its own isolated worktree and branch.\n")
 	b.WriteString("- Tell each child to commit its own task, using the plan's commit title for that task.\n")
 	b.WriteString("- When a child finishes, inspect its candidate commit. Then either integrate it with agent.integrate, or abandon it with agent.discard and do that task yourself.\n")
@@ -688,6 +722,7 @@ func factoryReviewerDelegationSection(settings FactorySubagentSettings) string {
 	var b strings.Builder
 	b.WriteString("Delegation:\n")
 	fmt.Fprintf(&b, "This approval allows subagents, up to %d at a time. A large review may be split by area: give each child a disjoint set of paths and dispatch it with agent.run, passing \"workspace\": \"shared\" so it reads the checkout you are reviewing.\n", factoryDelegationCap(settings))
+	b.WriteString(factoryDelegationModelSentence(settings))
 	b.WriteString("Tell every child to read only and edit nothing. Merge their findings into your one report and remove what they duplicate; the findings you report are yours.\n")
 	return b.String()
 }
@@ -816,7 +851,7 @@ func factoryRepairReviewSection(item FactoryItem, effect FactoryEffect) string {
 // stacked item is built on, and is read only for a review: a reviewer sees what
 // its candidate stands on, and an implementer never gets that section.
 func BuildFactoryPrompt(item FactoryItem, effect FactoryEffect, builtOn ...factoryBuiltOn) (string, error) {
-	return buildFactoryPrompt(item, effect, nil, builtOn)
+	return buildFactoryPrompt(item, effect, nil, builtOn, false)
 }
 
 // BuildFactoryRepairPrompt is BuildFactoryPrompt for a turn that follows a
@@ -827,10 +862,10 @@ func BuildFactoryPrompt(item FactoryItem, effect FactoryEffect, builtOn ...facto
 // children is the session's projection, never the rejected decision's prose: the
 // decision says a report was refused, while the session's record says of what.
 func BuildFactoryRepairPrompt(item FactoryItem, effect FactoryEffect, children []FactoryRepairChild, builtOn ...factoryBuiltOn) (string, error) {
-	return buildFactoryPrompt(item, effect, children, builtOn)
+	return buildFactoryPrompt(item, effect, children, builtOn, false)
 }
 
-func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []FactoryRepairChild, builtOn []factoryBuiltOn) (string, error) {
+func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []FactoryRepairChild, builtOn []factoryBuiltOn, resumedFromYield bool) (string, error) {
 	if effect.ID == "" || (effect.Kind != "implement" && effect.Kind != "review") {
 		return "", fmt.Errorf("factory: unsupported prompt effect")
 	}
@@ -840,6 +875,12 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 	a := item.Approvals[len(item.Approvals)-1]
 	var b strings.Builder
 	fmt.Fprintf(&b, "Factory operation ID: %s\nTask: %s\nApproved plan:\n%s\n", effect.ID, item.Title, a.Plan)
+	if resumedFromYield {
+		// The step the operator paused for a daemon update is sent again on the
+		// new build: the round and the checkout's work are kept, so the turn
+		// carries on rather than starting over (fast restart 5, R5 decision 4).
+		b.WriteString("This step was paused for a daemon update before it finished. Your checkout already holds the work done so far: carry on from where you stopped, rather than starting again.\n")
+	}
 	b.WriteString(factorySourcePrompt("Plan", a.PlanFrom))
 	// A review is built from the approved plan, the spec, the round's base and
 	// head, the reviewer's instructions and this approval's earlier findings —
@@ -849,14 +890,22 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 	fmt.Fprintf(&b, "Approved spec:\n%s\n", a.Spec)
 	b.WriteString(factorySourcePrompt("Spec", a.SpecFrom))
 	if effect.Kind == "review" {
-		fmt.Fprintf(&b, "Review base SHA: %s\nCandidate head SHA: %s\nReviewer instructions:\n%s\nRead the diff and approved inputs. Use ask mode; do not edit files. Report in plain markdown whether every input you needed was readable — naming any input you could not read and why — a concise verdict summary, and every finding you have, with its severity (blocking, should-fix or nit), title, file path, line number when it applies, and explanation; when there are no findings, say so explicitly. If you are blocked, state that human input is needed, with the question and the reason.\n", effect.ExpectedBase, effect.ExpectedHead, a.Config.ReviewerInstructions)
+		fmt.Fprintf(&b, "Review base SHA: %s\nCandidate head SHA: %s\nReviewer instructions:\n%s\nRead the diff and approved inputs. Report in plain markdown whether every input you needed was readable — naming any input you could not read and why — a concise verdict summary, and every finding you have, with its severity (blocking, should-fix or nit), title, file path, line number when it applies, and explanation; when there are no findings, say so explicitly. If you are blocked, state that human input is needed, with the question and the reason.\n", effect.ExpectedBase, effect.ExpectedHead, a.Config.ReviewerInstructions)
+		b.WriteString(factoryReviewerVerifyPrompt)
+		b.WriteString(factoryReviewerScopePrompt)
 		b.WriteString(factoryReviewerDelegationSection(a.ReviewerSubagents))
 		b.WriteString(factoryReviewSeveritiesPrompt)
 		b.WriteString(factoryReviewerNeedsInputPrompt)
 		b.WriteString(factoryBuiltOnSection(builtOn))
 		b.WriteString(factoryRepairReviewSection(item, effect))
 	} else {
-		b.WriteString("Implement the approved scope and run the relevant tests. Do not push or merge. If you are blocked, say plainly that human input is needed, and state the specific question and why you need it answered.\n")
+		// The lead-in defers to the rules below rather than standing on its own:
+		// "if you are blocked, ask" left unchanged above the rules that settle
+		// the blocked cases a worker meets most (access, unrelated CI, whether
+		// to ship) is the same contradiction the choices paragraph carried, one
+		// line earlier (design D4).
+		b.WriteString("Implement the approved scope and run the relevant tests. Do not push or merge. If you are blocked on something the rules below do not settle, say plainly that human input is needed, and state the specific question and why you need it answered.\n")
+		b.WriteString(factoryImplementerStopsPrompt)
 		b.WriteString("Write a clear plain-markdown engineering report for the pull request description. Cover the issue and the proposed solution (the issue and approach are required), the existing behaviour the change alters, the alternatives and trade-offs you considered, the implementation choice you made, how you verified it (the commands and tests you ran and their outcomes), and the change's limitations — naming every subagent you discarded, if you delegated. Short code excerpts are welcome, each under its repository-relative file path.\n")
 		b.WriteString(factoryImplementerDelegationSection(a.ImplementerSubagents))
 		b.WriteString(factoryPrePushSection(item, effect))
@@ -873,30 +922,17 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 			if !found {
 				return "", fmt.Errorf("factory: missing previous round evidence")
 			}
-			if prev.Implementation != nil && prev.Implementation.Outcome == "partial" {
+			causes := factoryRoundCausesOf(item, effect.Round, factoryEffectAt(item, effect.ID))
+			if causes.HandBack != nil {
 				// Nothing was rejected: the earlier round handed its work back
 				// on purpose, so this turn continues it from what it left
-				// rather than diagnosing evidence of a failure.
+				// rather than diagnosing evidence of a failure. Anything else
+				// the round also owes is still named beside it (design D4).
 				b.WriteString(factoryContinuationSection(prev))
+				b.WriteString(factoryRoundCausesSection(item, causes))
 			} else {
 				fmt.Fprintf(&b, "Repair round %d from reviewed head %s. Diagnose and address the combined evidence below.\n", effect.Round, prev.HeadSHA)
-				if target, ok := factoryConflictRepairTarget(item, effect); ok {
-					branch := factoryTargetBranch(item)
-					fmt.Fprintf(&b, "The delivery pull request conflicts with its target branch %s, so the forge runs no checks on it until the conflict is resolved. Merge commit %s of %s into your branch: run git fetch origin %s, then git merge %s. Always merge; never rebase and never force-push. Resolve the conflicts so that both sides' intent is kept: what the target branch changed and what this work changed. Run the relevant tests, and commit the merge. Do not push; the factory publishes your commit.\n", branch, target, branch, branch, target)
-				}
-				if _, newBase, reason, ok := factoryRestackConflict(item, effect); ok {
-					fmt.Fprintf(&b, "This item is built on other ready work that moved, and the factory could not replay this item's own commits onto it: %s. Merge commit %s into your branch: run git merge %s in the checkout (the commit is already there; if git does not know it, run git fetch origin %s first). Always merge; never rebase and never force-push, because the branch's published commits must stay exactly as they are and your merge commit has to descend from them. Resolve each conflict so that both sides' intent is kept — what this item changed and what its needs changed — run the relevant tests, and commit the merge. Do not push; the factory publishes your commit.\n", reason, newBase, newBase, factoryPRBase(item))
-				}
-				if prev.CI != nil {
-					for _, check := range prev.CI.Checks {
-						if check.Conclusion == "failure" || check.Conclusion == "error" {
-							fmt.Fprintf(&b, "CI failure %s (%s): %s\n", check.Key.Name, check.URL, check.LogTail)
-						}
-					}
-				}
-				if prev.Review != nil {
-					b.WriteString(factoryRepairFindingsSection(prev.Review))
-				}
+				b.WriteString(factoryRoundCausesSection(item, causes))
 				b.WriteString(factoryUnintegratedSection(unintegrated))
 				b.WriteString("For failed checks, reproduce or investigate before changing code. If not reproducible or infrastructure is suspected, return needs_input with reason not_reproducible or infrastructure_suspected. Do not disable checks to claim success.\n")
 			}
@@ -1046,37 +1082,70 @@ func factoryAnsweredQuestionSection(item FactoryItem, effect FactoryEffect) stri
 			break
 		}
 	}
+	return factoryAnsweredQuestionAt(item, at)
+}
+
+// factoryAnsweredQuestionAt is factoryAnsweredQuestionSection for the effect at
+// position at in the journal, which is what the round's causes are derived from
+// as well: one body, so the prompt and the derivation never disagree about
+// whether this turn carries an answer.
+func factoryAnsweredQuestionAt(item FactoryItem, at int) string {
+	asker, ok := factoryQuestionAt(item, at)
+	if !ok {
+		return ""
+	}
+	for h := len(item.History) - 1; h >= 0; h-- {
+		ev := item.History[h]
+		if ev.EffectID != asker.ID {
+			continue
+		}
+		// A person's answer and the factory's own are both answers to this
+		// question, and the step the answer unblocks is shown either one;
+		// only the words differ, because they say who decided (factory
+		// reliability finding 9).
+		if ev.Kind == factoryAnswerKind {
+			// The choices come from the report that asked, never from the
+			// item's decision: the answer command clears i.Decision, so by
+			// the time this section is built the decision is already gone
+			// (design C5).
+			return factoryAnsweredQuestionText(asker.Outcome.Report, ev.Message, false)
+		}
+		if ev.Kind == factoryAnswerPolicyKind {
+			return factoryAnsweredQuestionText(asker.Outcome.Report, ev.Message, true)
+		}
+	}
+	return ""
+}
+
+// factoryQuestionAt is the implement or review effect whose question the turn at
+// position at carries: the newest one before it, when its report asked for
+// input. It is the question itself, whether or not it has been answered yet —
+// the derivation needs it either way, because a question is why the round after
+// it exists while the answer is what the prompt names.
+func factoryQuestionAt(item FactoryItem, at int) (*FactoryEffect, bool) {
 	for n := at - 1; n >= 0; n-- {
 		asker := item.Effects[n]
 		if asker.Kind != "implement" && asker.Kind != "review" {
 			continue
 		}
 		if asker.Outcome == nil || asker.Outcome.Report == nil || asker.Outcome.Report.Outcome != "needs_input" {
-			return ""
+			return nil, false
 		}
-		for h := len(item.History) - 1; h >= 0; h-- {
-			ev := item.History[h]
-			if ev.EffectID != asker.ID {
-				continue
-			}
-			// A person's answer and the factory's own are both answers to this
-			// question, and the step the answer unblocks is shown either one;
-			// only the words differ, because they say who decided (factory
-			// reliability finding 9).
-			if ev.Kind == factoryAnswerKind {
-				// The choices come from the report that asked, never from the
-				// item's decision: the answer command clears i.Decision, so by
-				// the time this section is built the decision is already gone
-				// (design C5).
-				return factoryAnsweredQuestionText(asker.Outcome.Report, ev.Message, false)
-			}
-			if ev.Kind == factoryAnswerPolicyKind {
-				return factoryAnsweredQuestionText(asker.Outcome.Report, ev.Message, true)
-			}
-		}
-		return ""
+		return &item.Effects[n], true
 	}
-	return ""
+	return nil, false
+}
+
+// factoryEffectAt is the position of the effect named id in the journal, or the
+// position it would take when it is not journalled yet: a prompt can be built
+// for an effect the caller derived and has not appended.
+func factoryEffectAt(i FactoryItem, id string) int {
+	for n := range i.Effects {
+		if i.Effects[n].ID == id {
+			return n
+		}
+	}
+	return len(i.Effects)
 }
 
 // factoryDeliveryBriefSection tells the implementer of the round a new_pr
@@ -1212,10 +1281,44 @@ func factoryRepairFindingsSection(review *FactoryReport) string {
 // carries are the bridge's to stamp, so neither role is asked for one.
 func factoryReportFieldsPrompt(kind string) string {
 	if kind == "review" {
-		return "Finish with that review as plain markdown; no JSON block is required, because the factory structures the report from what you write. Keep every finding and its severity in your review, and say explicitly when there are none.\n" + factoryChoicesPrompt
+		return "Finish with that review as plain markdown; no JSON block is required, because the factory structures the report from what you write. Keep every finding and its severity in your review, and say explicitly when there are none.\n" + factoryChoicesPrompt(kind)
 	}
 	return "Finish with that report as plain markdown; no JSON block is required, because the factory structures the report from what you write. Include the issue and the approach, what the change alters, how you verified it, and its limitations.\n" +
-		"If the plan cannot be finished in this turn, commit what is done and report `partial` with the remaining work, each item one piece of plan work in your own words: the factory continues this same session from your commits. Never report the plan finished for work you did not finish; an honest hand-back is continued, while a report that calls unfinished work finished is not.\n" + factoryChoicesPrompt
+		"If the plan cannot be finished in this turn, commit what is done and report `partial` with the remaining work, each item one piece of plan work in your own words: the factory continues this same session from your commits. Never report the plan finished for work you did not finish; an honest hand-back is continued, while a report that calls unfinished work finished is not.\n" + factoryChoicesPrompt(kind)
+}
+
+// factoryImplementerStopsPrompt is the implementer's standing rules for the
+// questions a person is never stopped for (design D4). They are fixed text, so
+// the prompt prefix stays cache-stable, and they settle the stops a week of
+// strix's factory raised most often: access no worker has, a CI failure in code
+// the branch does not touch, whether to ship work that is done, and asking
+// without a recommendation.
+//
+// Access is the rule the shared choices paragraph used to contradict: it named
+// missing access as a reason to stop, and an implementer has no way to give
+// itself a token or a machine. The step it cannot do is carried instead as left
+// for a person, on the item, in the pull request's body and in the Studio.
+const factoryImplementerStopsPrompt = "Settle these yourself; never stop the round for them:\n" +
+	"- Access you do not have — a push, a token, a machine, a live service, a release tag: do everything else, list each step you could not do and what it needs as left for a person, and complete.\n" +
+	"- A CI failure in code this branch does not touch: say so in your report as unrelated, and complete. Do not ask, and do not fix code this branch does not own.\n" +
+	"- Shipping: never ask whether to ship. A round with nothing left to repair reports complete, and the review decides.\n" +
+	"- Asking: when you must ask, mark a recommended choice, unless the question is about product intent or scope.\n"
+
+// factoryChoicesOfferPrompt is the half of the choices guidance both roles
+// share: the ways forward are written under the question, one line each, and a
+// recommendation never widens the work.
+const factoryChoicesOfferPrompt = "When you stop for the person and know the ways forward, list two to four of them under your question, each a short label to tap with an optional one-sentence note, and mark your own pick \"(recommended)\", so the person can choose one instead of typing it. Mark a recommendation only for an option that stays inside this item's approved plan and scope; never recommend one that widens the work.\n"
+
+// factoryChoicesPersonOnlyPrompt is the half that says which questions are the
+// person's alone. A reviewer may name access it does not have: an input it
+// cannot read is a review that cannot be given. An implementer may not — design
+// D4 sends a step it lacks access for into its report as left for a person — so
+// it is told that here rather than left with the reviewer's wording.
+func factoryChoicesPersonOnlyPrompt(kind string) string {
+	if kind == "implement" {
+		return "Say plainly when only a person can decide, and why: the question turns on product intent, it would change the approved scope, it would edit another feature's files, or the plan and the spec conflict. Missing access is not that question: it is left for a person in your report. Say nothing of the kind when the question is one you could settle yourself by taking your recommendation: the factory then takes it and you carry on, and the person sees what was chosen.\n"
+	}
+	return "Say plainly when only a person can decide, and why: the question turns on product intent, it would change the approved scope, the plan and the spec conflict, it needs access you do not have, or it would edit another feature's files. Say nothing of the kind when the question is one you could settle yourself by taking your recommendation: the factory then takes it and you carry on, and the person sees what was chosen.\n"
 }
 
 // factoryChoicesPrompt is the one paragraph both roles' fields list closes
@@ -1237,42 +1340,150 @@ func factoryReportFieldsPrompt(kind string) string {
 // exactly the questions whose answer changes what the work is. Every other
 // question is one the worker would have answered itself had it been allowed to
 // continue, so the factory takes the recommendation and carries on.
-const factoryChoicesPrompt = "When you stop for the person and know the ways forward, list two to four of them under your question, each a short label to tap with an optional one-sentence note, and mark your own pick \"(recommended)\", so the person can choose one instead of typing it. Mark a recommendation only for an option that stays inside this item's approved plan and scope; never recommend one that widens the work.\n" +
-	"Say plainly when only a person can decide, and why: the question turns on product intent, it would change the approved scope, the plan and the spec conflict, it needs access you do not have, or it would edit another feature's files. Say nothing of the kind when the question is one you could settle yourself by taking your recommendation: the factory then takes it and you carry on, and the person sees what was chosen.\n"
+func factoryChoicesPrompt(kind string) string {
+	return factoryChoicesOfferPrompt + factoryChoicesPersonOnlyPrompt(kind)
+}
 
-// factoryConflictRepairTarget reports whether the implement effect is a
-// conflict repair's round, and the target branch commit it merges. Such a round
-// follows the resume that was derived with the pr_conflicting event.
-func factoryConflictRepairTarget(item FactoryItem, effect FactoryEffect) (string, bool) {
-	for n := 1; n < len(item.Effects); n++ {
-		if item.Effects[n].ID == effect.ID {
-			// An update whose merge git could not make hands the same repair
-			// to the implementer, on the target it tried to merge.
-			if target, ok := factoryUpdateConflict(&item.Effects[n-1]); ok {
-				return target, true
+// factoryRoundCauses is every reason a repair round exists, derived in one place
+// from the journal (design D4). A round may have several causes — a conflict
+// found while a hand-back was in flight, a failed check beside an answered
+// question — and the prompt names each of them rather than the first it finds.
+//
+// The derivation reads the journal only: the conflict from the newest conflict
+// no merge has answered, the previous round's findings and failed checks from
+// that round, the question and its answer from the asker the answer names, the
+// interruption from the turn that ended with no report, and the hand-back from
+// the round that handed work back. Nothing here reads the effect the prompt is
+// for, which is what makes a granted round say what it is for however many parks
+// and resumes stand between it and the reason it was asked for.
+type factoryRoundCauses struct {
+	// Conflict is the target commit an owed delivery-pull-request conflict
+	// merges, or empty when no conflict is owed.
+	Conflict string
+	// Restack is the restack whose rebase git could not apply, when the item is
+	// built on work that moved and its own commits could not be replayed.
+	Restack *FactoryEffect
+	// Checks are the previous round's failed checks, and Findings its review.
+	Checks   []FactoryCheck
+	Findings *FactoryReport
+	// Question is the question this turn carries: the worker's own words from
+	// the report that asked for input. The prompt names it through the answered
+	// question section, which shows the answer once there is one; the round
+	// exists because the worker asked, so the question alone is a cause while
+	// the item waits for the person.
+	Question string
+	// Interrupted is why the previous turn ended with no report: a restart, a
+	// recovery or a confirmed-stopped worker settled it.
+	Interrupted string
+	// HandBack is the previous round's report when it handed the rest of the
+	// plan back on purpose.
+	HandBack *FactoryReport
+}
+
+// any reports whether the round has a cause it can state at all.
+func (c factoryRoundCauses) any() bool {
+	return c.Conflict != "" || c.Restack != nil || len(c.Checks) > 0 || c.Findings != nil ||
+		c.Question != "" || c.Interrupted != "" || c.HandBack != nil
+}
+
+// factoryRoundCausesOf derives the causes of the round numbered round, for the
+// effect at position at in the journal — the position the implement effect holds,
+// or the one it would take when it has not been journalled yet.
+//
+// A first implementation repairs nothing: it is the work itself, so it has no
+// cause to state and the prompt is the plain one it always was.
+func factoryRoundCausesOf(i FactoryItem, round, at int) factoryRoundCauses {
+	var c factoryRoundCauses
+	if round <= 1 {
+		return c
+	}
+	c.Question = factoryAnsweredQuestionAt(i, at)
+	if asker, ok := factoryQuestionAt(i, at); ok && c.Question == "" {
+		// The answer is not journalled yet — a park derives the step it resumes
+		// into before the person answers — so the question itself is what says
+		// the round has a cause.
+		c.Question = asker.Outcome.Report.Question
+	}
+	if target, ok := factoryConflictRepairTarget(i); ok {
+		c.Conflict = target
+	}
+	c.Restack = factoryRestackConflict(i, at)
+	prev, ok := factoryRoundBefore(i, round)
+	if !ok {
+		return c
+	}
+	if prev.Implementation != nil && prev.Implementation.Outcome == "partial" {
+		c.HandBack = prev.Implementation
+	}
+	if prev.Review != nil && len(prev.Review.Findings) > 0 {
+		c.Findings = prev.Review
+	}
+	if prev.CI != nil {
+		for _, check := range prev.CI.Checks {
+			if check.Conclusion == "failure" || check.Conclusion == "error" {
+				c.Checks = append(c.Checks, check)
 			}
-			return factoryConflictResume(item, item.Effects[n-1])
 		}
+	}
+	if why, ok := factoryInterruptedRound(i, prev); ok {
+		c.Interrupted = why
+	}
+	return c
+}
+
+// factoryInterruptedRound is why the round before this one ended with no report,
+// and whether it did: a turn a restart, a recovery or a confirmed-stopped worker
+// settled — or one whose process died mid-turn — published nothing and reported
+// nothing, so the next turn is told the round's own work is what it continues
+// rather than being handed a failure it cannot see.
+func factoryInterruptedRound(i FactoryItem, prev FactoryRound) (string, bool) {
+	if prev.Implementation != nil || prev.ImplementEffectID == "" {
+		return "", false
+	}
+	for _, e := range i.Effects {
+		if e.ID != prev.ImplementEffectID {
+			continue
+		}
+		if e.Status != "completed" || e.Outcome == nil || e.Outcome.Report != nil || e.Outcome.Error == "" {
+			return "", false
+		}
+		return e.Outcome.Error, true
 	}
 	return "", false
 }
 
-// factoryRestackConflict reports whether the implement effect is the turn a
-// restack's conflict became, with the base the item stands on, the base its
-// commits are replayed from, and the reason the restack named — which carries
-// the conflicting paths. Such a round follows the restack effect directly
-// (spec §4.3), or follows the attempts of it that failed before publishing
-// anything, with a park and a resume between them.
-func factoryRestackConflict(item FactoryItem, effect FactoryEffect) (oldBase, newBase, reason string, ok bool) {
-	for n := 1; n < len(item.Effects); n++ {
-		if item.Effects[n].ID != effect.ID {
-			continue
-		}
-		prev := factoryRestackRepairBefore(item, n)
-		if prev == nil {
-			return "", "", "", false
-		}
-		return prev.ExpectedBase, prev.Outcome.BaseSHA, prev.Outcome.Error, true
+// factoryRoundCausesSection names, in the prompt, each cause the round has. It
+// renders nothing at all when there is none, so a prompt for a reason the
+// factory cannot state is byte for byte the prompt it always was — and the
+// controller raises a decision rather than sending one (design D4).
+func factoryRoundCausesSection(item FactoryItem, c factoryRoundCauses) string {
+	var b strings.Builder
+	if c.Conflict != "" {
+		branch := factoryTargetBranch(item)
+		fmt.Fprintf(&b, "The delivery pull request conflicts with its target branch %s, so the forge runs no checks on it until the conflict is resolved. Merge commit %s of %s into your branch: run git fetch origin %s, then git merge %s. Always merge; never rebase and never force-push. Resolve the conflicts so that both sides' intent is kept: what the target branch changed and what this work changed. Run the relevant tests, and commit the merge. Do not push; the factory publishes your commit.\n", branch, c.Conflict, branch, branch, c.Conflict)
 	}
-	return "", "", "", false
+	if c.Restack != nil {
+		newBase, reason := c.Restack.Outcome.BaseSHA, c.Restack.Outcome.Error
+		fmt.Fprintf(&b, "This item is built on other ready work that moved, and the factory could not replay this item's own commits onto it: %s. Merge commit %s into your branch: run git merge %s in the checkout (the commit is already there; if git does not know it, run git fetch origin %s first). Always merge; never rebase and never force-push, because the branch's published commits must stay exactly as they are and your merge commit has to descend from them. Resolve each conflict so that both sides' intent is kept — what this item changed and what its needs changed — run the relevant tests, and commit the merge. Do not push; the factory publishes your commit.\n", reason, newBase, newBase, factoryPRBase(item))
+	}
+	if c.Interrupted != "" {
+		fmt.Fprintf(&b, "An earlier turn of this round ended without a report: %s. Read what that turn left in the checkout before you change anything, and finish the round from there rather than starting it again.\n", c.Interrupted)
+	}
+	for _, check := range c.Checks {
+		fmt.Fprintf(&b, "CI failure %s (%s): %s\n", check.Key.Name, check.URL, check.LogTail)
+	}
+	if c.Findings != nil {
+		b.WriteString(factoryRepairFindingsSection(c.Findings))
+	}
+	return b.String()
+}
+
+// factoryRestackConflict is the restack whose rebase git could not apply and
+// whose repair the effect at position at still owes, or nil when there is none.
+// Such a round follows the restack effect directly (spec §4.3), or follows the
+// attempts of it that failed before publishing anything, with a park and a
+// resume between them — the journal is what says the repair is still owed, so
+// nothing about it depends on the step beside the implement.
+func factoryRestackConflict(i FactoryItem, at int) *FactoryEffect {
+	return factoryRestackRepairBefore(i, at)
 }

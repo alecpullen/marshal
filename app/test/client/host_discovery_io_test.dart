@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:marshal_app/src/client/app_mode.dart';
 import 'package:marshal_app/src/client/host.dart';
 import 'package:marshal_app/src/client/host_discovery_io.dart';
 import 'package:marshal_app/src/client/preference_store.dart';
@@ -70,8 +71,14 @@ esac
     },
   };
 
-  /// Every call the script ran, in the order it ran them.
-  Future<List<String>> calls() => File('${dir.path}/calls').readAsLines();
+  /// Every call the script ran, in the order it ran them. A script that was
+  /// never spawned has written no file at all, which is no calls rather than
+  /// an error: "the binary was not run" is a thing a test asserts.
+  Future<List<String>> calls() async {
+    final file = File('${dir.path}/calls');
+    if (!file.existsSync()) return const [];
+    return file.readAsLines();
+  }
 
   test('the local daemon comes first, then each host', () async {
     final binary = await fakeMarshal(
@@ -356,6 +363,121 @@ esac
     );
 
     expect([for (final host in hosts) host.name], ['strix']);
+  });
+
+  // Native apps D3, task 1: in connect mode there is no local daemon, so the
+  // binary is never run and the list is only the addresses the person added.
+  group('connect mode', () {
+    test('never runs the marshal binary', () async {
+      final binary = await fakeMarshal(
+        statusDocument(
+          '${dir.path}/daemon.sock',
+          hosts: [
+            {
+              'name': 'box',
+              'ssh': 'me@box',
+              'state': 'live',
+              'socket': '${dir.path}/box.sock',
+              'since': 1763300000000,
+            },
+          ],
+        ),
+      );
+
+      await discoverHosts(
+        cli: DaemonCli(binary: binary),
+        mode: AppMode.connect,
+      );
+
+      expect(
+        await calls(),
+        isEmpty,
+        reason: 'connect mode has no daemon to ask, so nothing is spawned',
+      );
+    });
+
+    test('answers only the addresses the person added', () async {
+      // The daemon the fixture would report is deliberately a live one with a
+      // live tunnel: if either leaked into the answer, this test says so.
+      final binary = await fakeMarshal(
+        statusDocument(
+          '${dir.path}/daemon.sock',
+          hosts: [
+            {
+              'name': 'box',
+              'ssh': 'me@box',
+              'state': 'live',
+              'socket': '${dir.path}/box.sock',
+              'since': 1763300000000,
+            },
+          ],
+        ),
+      );
+      final urls = UrlHosts(_MemoryPreferences())
+        ..add(
+          UrlHost(
+            name: 'strix',
+            url: Uri.parse('https://strix.tailnet.ts.net'),
+          ),
+        );
+
+      final hosts = await discoverHosts(
+        cli: DaemonCli(binary: binary),
+        urls: urls,
+        mode: AppMode.connect,
+      );
+
+      expect([for (final host in hosts) host.name], ['strix']);
+      expect(
+        hosts.single.url,
+        Uri.parse('https://strix.tailnet.ts.net'),
+        reason: 'the address is the way in',
+      );
+    });
+
+    test('with no address added, reaches nothing at all', () async {
+      final binary = await fakeMarshal(statusDocument('${dir.path}/d.sock'));
+
+      final hosts = await discoverHosts(
+        cli: DaemonCli(binary: binary),
+        mode: AppMode.connect,
+      );
+
+      expect(hosts, isEmpty);
+    });
+  });
+
+  // A start takes *run here* without asking when a daemon already answers, so
+  // nobody using the app today meets the question (task 1).
+  group('whether a daemon already answers', () {
+    test('is true when one is running with a socket', () async {
+      final binary = await fakeMarshal(
+        statusDocument('${dir.path}/daemon.sock'),
+      );
+
+      expect(await localDaemonAnswers(cli: DaemonCli(binary: binary)), isTrue);
+    });
+
+    test('is false when the daemon is installed but silent', () async {
+      final binary = await fakeMarshal({
+        'schemaVersion': 1,
+        'answering': false,
+        'service': {'installed': true, 'running': false, 'pid': 0},
+        'linger': {'supported': true, 'enabled': false},
+      });
+
+      expect(await localDaemonAnswers(cli: DaemonCli(binary: binary)), isFalse);
+    });
+
+    test('is false when there is no marshal binary to ask', () async {
+      expect(
+        await localDaemonAnswers(
+          cli: DaemonCli(binary: '${dir.path}/not-a-marshal'),
+        ),
+        isFalse,
+        reason: 'a machine with no Marshal is exactly where the app asks',
+      );
+    });
   });
 }
 

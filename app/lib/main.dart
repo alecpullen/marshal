@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart' show Listenable, kIsWeb;
 
+import 'src/client/app_mode.dart';
 import 'src/client/bridge_client.dart';
 import 'src/client/contract.g.dart';
 import 'src/client/fleet_profiles.dart';
@@ -15,11 +16,14 @@ import 'src/client/transport.dart';
 import 'src/client/url_hosts.dart';
 import 'src/menu/desktop_stub.dart'
     if (dart.library.io) 'src/menu/desktop.dart';
+import 'src/menu/model.dart'
+    show TrayHostLine, TrayReach, trayUnavailablePreference;
 import 'src/model/access_model.dart';
 import 'src/model/agents_model.dart';
 import 'src/model/agent_registry_model.dart';
 import 'src/model/backlog_model.dart';
 import 'src/model/bots_model.dart';
+import 'src/model/child_thread_model.dart';
 import 'src/model/clients_model.dart';
 import 'src/model/connections_model.dart';
 import 'src/model/environment_model.dart';
@@ -76,6 +80,7 @@ import 'src/ui/automations/schedules_tab.dart';
 import 'src/ui/automations/watch_form.dart';
 import 'src/ui/automations/watches_tab.dart';
 import 'src/ui/inspector/host.dart';
+import 'src/ui/first_run/first_run_screen.dart';
 import 'src/ui/kit/kit.dart';
 import 'src/ui/library/library_place.dart';
 import 'src/ui/library/mcp_tab.dart';
@@ -118,7 +123,17 @@ Future<void> main() async {
   // "Getting set up" card does not come back for a host that was ready before.
   final preferenceStore = openPreferenceStore();
   final urlHosts = UrlHosts(preferenceStore);
-  final hosts = HostRegistry(discovery: () => discoverHosts(urls: urlHosts));
+  // Whether this desktop app runs Marshal here or reaches one elsewhere (D3).
+  // It is this device's choice, kept beside the addresses it added, and
+  // discovery reads it on every pass: *connect* answers only those addresses
+  // and never runs the marshal binary at all.
+  final appMode = AppModeStore(preferenceStore);
+  final hosts = HostRegistry(
+    discovery: () => discoverHosts(
+      urls: urlHosts,
+      mode: appMode.runsHere ? AppMode.runHere : AppMode.connect,
+    ),
+  );
   final store = FleetStore(
     hosts,
     setupMemory: SetupMemory(
@@ -179,449 +194,568 @@ Future<void> main() async {
     PullsStore(hosts, store),
     client: (name) => _clientFor(hosts, name),
   );
+  // The one question a first start asks (native apps D3): a machine with no
+  // choice saved and no daemon already answering is offered the two ways in
+  // before anything else. A saved choice, or a daemon already answering here,
+  // never sees it — which is what keeps somebody who uses the app today from
+  // meeting a question they never had.
+  final start = startOf(
+    saved: appMode.mode,
+    localDaemonAnswers: appMode.mode == null && await localDaemonAnswers(),
+  );
+  // The home switch below reads this, never its own comparison: a build that
+  // cannot keep a choice asks nothing, because the answer would be forgotten,
+  // and the rule that a start which resolved already never asks lives in
+  // `asksFirst` beside `startOf` where it is tested (task 1).
+  final askFirst = appMode.supported && asksFirst(start, appMode.mode);
+
   // Automations, Library and Settings (F7): their sections read one bridge,
   // so each keeps one set of models per host, built when a person first opens
-  // that host's place.
+  // that host's place. A browser was served by the daemon it reaches, so the
+  // mode row — and the question behind it — is a desktop's alone (D3).
   final sections = _Sections(
     hosts: hosts,
     store: store,
     preferences: preferences,
     signals: signals,
     urlHosts: urlHosts,
+    mode: kIsWeb ? null : appMode,
+    stopDaemon: kIsWeb ? null : stopLocalDaemon,
+    trayUnavailable: kIsWeb
+        ? null
+        : () => preferenceStore?.read(trayUnavailablePreference),
   );
   // The appearance and density General sets are the window's, so the root is
   // what listens: every screen is drawn under the theme the person chose, not
   // only the one they chose it on.
+  //
+  // A first start that finds no daemon and no saved choice gets one question
+  // instead of the Studio (native apps D3): the app listens to the mode too, so
+  // the answer replaces the question with the Studio it chose.
   runApp(
     AnimatedBuilder(
-      animation: preferences,
+      animation: Listenable.merge([preferences, appMode]),
       builder: (context, _) => EmberApp(
         brightness: preferences.brightness,
-        home: Studio(
-          density: preferences.density,
-          // The Floor's grouping and its folded groups are this device's own
-          // (floor-attention D4, D10): they go through the same store the
-          // appearance and density do, so a reload opens on the same list.
-          readPreference: preferenceStore?.read,
-          writePreference: preferenceStore?.write,
-          store: store,
-          inbox: inbox,
-          pulls: pulls,
-          factory: factory,
-          // The Floor's queue, one per host (queue spec §8): its lanes, the
-          // ranked waiting list and the edges the view draws and its ranking
-          // and approval actions write. The shell keeps the model for the
-          // screen's lifetime.
-          queueFor: (host) => QueueModel(hosts, factory, host: host),
-          read: readFleet,
-          // The Overview's activity feed and the spend figures, read from the
-          // selected set of hosts — the switcher's scope, or the whole fleet —
-          // one request per host over that host's own client, which a browser
-          // reaches through the daemon's forwarded `/api/hosts/<name>/…`
-          // route (remote-studio F06). Each figure keeps its source and the
-          // time it was read; two aliases that reach one daemon contribute
-          // once; a host that could not answer leaves the total labelled
-          // partial rather than silently smaller.
-          readAudit: (selected) => readFleetAudit(hosts, selected),
-          readUsage: (selected, {String by = 'project'}) =>
-              readFleetUsage(hosts, selected, by: by),
-          // The place the page's own address names: an old hash route from the
-          // Svelte Studio, or this build's own path (F8 decision 2). A
-          // desktop has no page, so its window opens the Overview.
-          startPage: kIsWeb ? startPlaceFromPage(Uri.base) : null,
-          memory: memory,
-          automationsFor: sections.automations,
-          libraryFor: sections.library,
-          settingsFor: sections.settings,
-          // The screen's one way of opening a place, offered to the sections
-          // it builds here: a blocker in Settings › Hosts opens its work on
-          // the host that owns it, through the same guard every place asks
-          // (durable restart, plan 6 task 2).
-          onNavigation: sections.attachNavigation,
-          signals: signals,
-          // A thread place opens its own session's transcript on the client
-          // that reaches its host (F3): the same client the inbox answers with.
-          // A session is opened on the bridge before it is followed, because a
-          // session the project no longer holds is closed and reopened rather
-          // than read (P7 decision 5); an agent's is followed as it is.
-          threadStore: (thread) {
-            final client = _clientFor(hosts, thread.host);
-            return StackStore(
-              client,
-              thread.id,
-              opener: thread.kind == threads.ThreadKind.session
-                  ? () => client.openSession(thread.id)
-                  : null,
-            );
-          },
-          // A factory worker's child is read by its own id on the worker's
-          // client. It passes no opener: opening a child's transcript is a
-          // read, and never reopens or resumes the worker's session (the
-          // bridge refuses to start a factory worker from a read anyway).
-          subagentStore: (thread, subagentId) {
-            final client = _clientFor(hosts, thread.host);
-            return StackStore(client, thread.id, subagentId: subagentId);
-          },
-          // A factory worker with no running agent has no session to follow:
-          // the bridge refuses that read so it cannot start the worker behind
-          // its item. Its stored transcript is read another way, and starts
-          // nothing.
-          parkedTranscriptFor: (host, agentId) {
-            final client = _clientFor(hosts, host);
-            return ParkedTranscriptStore(
-              () => client.factoryWorkerTranscript(agentId),
-            );
-          },
-          composerFor: (thread, view) => ComposerModel.forSession(
-            _clientFor(hosts, thread.host),
-            thread.id,
-            view: view,
-            // The composer posts to this thread's own host, and a receipt a
-            // daemon that is updating answers names that host (durable
-            // restart, plan 6 task 3). Without it the receipt drew "Queued"
-            // with no machine named and nothing to open.
-            host: thread.host,
-            // The paperclip opens the host's own file dialog. The composer
-            // decides whether what came back is text: a filter would refuse a
-            // text file that has no extension and offer a binary named .txt.
-            pick: pickTextFile,
-          ),
-          // The new-work dialog starts on the thread's own host and may start
-          // on any other that answers with a project (spec D10, P8 plan 2
-          // decision 6).
-          newWorkFor: (host, project) {
-            final routes = _newWorkRoutes(hosts, store);
-            // What each host still needs before its first agent can run, read
-            // from the store: the composer blocks Start on a host that cannot
-            // run one and names the step, instead of starting a thread that
-            // would sit idle (first run, decision 3).
-            final setups = {
-              for (final name in routes.keys) name: store.setup(name),
-            };
-            if (routes.isEmpty) {
-              // Nothing answers with a project: the dialog still opens on the
-              // thread's own host, which is what F6 built.
-              return NewWorkModel.forProject(
-                _newWorkProject(store, host, project),
-                _clientFor(hosts, host),
-                host: host,
-                setup: store.setup(host),
-              );
-            }
-            // The thread's host opens it, then the first live host — which is
-            // what All hosts reads — then the first host that answers with a
-            // project. The shell's own scope is not plumbed into this closure,
-            // so a scope naming a later host still opens on the first live
-            // one.
-            final scope = placeHost(store.hosts, null);
-            final open = routes.containsKey(host)
-                ? host
-                : (scope != null && routes.containsKey(scope)
-                      ? scope
-                      : routes.keys.first);
-            return NewWorkModel.forHosts(
-              host: open,
-              routes: routes,
-              project: _newWorkProject(store, open, project),
-              setups: setups,
-            );
-          },
-          // Makes a project from the sidebar's plus (new-project.md): it
-          // starts on one host and may move to any other, so the model holds
-          // every host's client.
-          newProjectFor: (host) => NewProjectModel(
-            clients: {
-              for (final owner in hosts.hosts) owner.name: owner.client,
-            },
-            host: host,
-          ),
-          // Marshal's destination (agent-first Studio, task 5): one model per
-          // host, reading that host's coordinated tasks and attention over its
-          // own client. The task it read last is remembered through the same
-          // preference store the project memory uses, so the sidebar entry
-          // resumes it after a reload. The catalogue of host-qualified projects
-          // is the fleet's, read when a draft's picker first offers it
-          // (federation plan 4, task 4).
-          marshalFor: (host) => studioMarshalModel(
-            hosts: hosts,
-            host: host,
-            read: preferenceStore?.read,
-            save: preferenceStore?.write,
-          ),
-          // Whether this session may read one project's factory work, which is
-          // what offers the Floor's *Ask Marshal* on an item (factory-manager
-          // design D10): the project's Marshal access `read`, which GET
-          // /api/marshal/access answers. A project this host does not list, an
-          // identity it does not carry, and a read that fails all offer nothing
-          // rather than a conversation that could not answer.
-          canAskMarshal: (host, root) async {
-            BridgeClient? client;
-            for (final owner in hosts.hosts) {
-              if (owner.name == host) {
-                client = owner.client;
-                break;
-              }
-            }
-            if (client == null) return false;
-            for (final project in store.projects(host: host)) {
-              if (project.root != root) continue;
-              final projectID = project.mcpProjectID;
-              if (projectID == null || projectID.isEmpty) return false;
-              try {
-                final view = await client.marshalAccess(projectId: projectID);
-                return view.effective.read ?? false;
-              } catch (_) {
-                return false;
-              }
-            }
-            return false;
-          },
-          // A project thread's handoff (agent-first Studio, tasks 7-8): the
-          // coordinated task its work was handed to, the assignments and the
-          // result reported back. The route is keyed by the project's canonical
-          // daemon id, which the fleet's project list is what carries, so a
-          // project this host does not list draws no band rather than a link
-          // that could not resolve.
-          sourceHandoffFor: (host, thread) {
-            final client = _clientFor(hosts, host);
-            for (final project in store.projects(host: host)) {
-              if (project.root != thread.project) continue;
-              final projectID = project.mcpProjectID;
-              if (projectID == null || projectID.isEmpty) return null;
-              return SourceHandoffModel.forClient(
-                client,
-                host: host,
-                projectId: projectID,
-                threadId: thread.id,
-              );
-            }
-            return null;
-          },
-          // A thread's Share mints a read-only status link for its agent on
-          // the client that reaches its host (F7 decision 7): a running
-          // thread's id is its agent id, which the route takes.
-          shareFor: (host, agentId) =>
-              ShareModel(_clientFor(hosts, host), agentId: agentId),
-          // A thread's inspector reads the five models its tabs draw on the
-          // client that reaches its host (F9 decision 4). A thread's id is
-          // both its agent id and its session id, and the root is the project
-          // its files are read under.
-          //
-          // A session's Inspect reopens it before reading again, as its
-          // transcript does: the bridge answers a node only for a session it
-          // tracks (P7 decision 5).
-          inspectorFor: (host, thread) {
-            final client = _clientFor(hosts, host);
-            final models = ThreadInspectorModels(
-              client,
-              agentId: thread.id,
-              sessionId: thread.id,
-              root: thread.project,
-              opener: thread.kind == threads.ThreadKind.session
-                  ? () => client.openSession(thread.id)
-                  : null,
-            );
-            return ThreadInspector(
-              state: InspectorState(),
-              body: (tab) => inspectorBody(models, tab),
-              start: models.start,
-              // The composer's "@" menu searches the same files this tab
-              // draws, so a mention is a path the person can see.
-              files: () => models.files.knownFiles,
-              dispose: () {
-                models.dispose();
-              },
-            );
-          },
-          // The handoff review of a plan (F6 decision 8): what it inherits is
-          // the project's factory defaults, read from the project's settings —
-          // the document the project page edits — when the person hands the
-          // plan off. A project that cannot be read still opens the sheet on
-          // the host alone, because the review must open rather than fail: its
-          // fields then say the project states them not, and the person
-          // chooses the rest. The action creates the item through the one store
-          // that reads the factory.
-          //
-          // A review opened from a planning thread brings the capture it was
-          // reviewed from: the sheet shows that evidence, and the draft is
-          // posted through the snapshot's handoff route, so the bridge's frozen
-          // bytes and verified hashes are what the item is built from. The
-          // new-work dialog passes no capture and keeps the create route.
-          handoffFor:
-              (
-                host,
-                project,
-                title,
-                plan,
-                spec, {
-                agentID,
-                snapshot,
-                draft,
-              }) async {
-                final client = _clientFor(hosts, host);
-                var defaults = const ProjectDefaults();
-                try {
-                  final settings = await client.projectSettings(project);
-                  defaults = ProjectDefaults.fromSettings(settings.settings);
-                } catch (_) {
-                  // The sheet opens stating what the project does not; a
-                  // settings read must not leave the plan unhanded.
-                }
-                // The version this review is bound to: the combined one the
-                // bridge composes, so a settings change made while the review
-                // is open is noticed at approval rather than frozen unread. A
-                // read that fails leaves the review unbound, never blocked.
-                String? version;
-                try {
-                  version = await client.factorySettingsVersion(project);
-                } catch (_) {
-                  version = null;
-                }
-                // What the host offers a handoff: its repositories, the
-                // credentials they are reached with and the profiles it
-                // serves, read together because each is a shape the choices
-                // join the others to. A read that fails still opens the sheet,
-                // which says what could not be read and blocks approval: a
-                // review that refuses to open states nothing.
-                HandoffChoices choices;
-                try {
-                  final answers = await Future.wait<Object>([
-                    client.repos(),
-                    client.credentials(),
-                    client.models(),
-                  ]);
-                  choices = HandoffChoices.of(
-                    repos: answers[0] as List<Repo>,
-                    credentials: answers[1] as List<Credential>,
-                    models: answers[2] as ModelsConfig,
+        home: askFirst
+            ? FirstRunScreen(
+                onRunHere: () async {
+                  await installLocalDaemon();
+                  appMode.choose(AppMode.runHere);
+                },
+                onConnect: (name, address) async {
+                  final url = urlHostAddress(address);
+                  if (url == null) {
+                    return const FirstRunAnswer.failed(
+                      'That is not an address. Use the one the daemon’s proxy '
+                      'publishes, such as https://box.tailnet.ts.net',
+                    );
+                  }
+                  final answer = await probeUrlHost(url);
+                  final failure = answer.failure;
+                  if (failure != null) return FirstRunAnswer.failed(failure);
+                  final given = name.trim();
+                  urlHosts.add(
+                    UrlHost(name: given.isEmpty ? url.host : given, url: url),
                   );
-                } catch (error) {
-                  choices = HandoffChoices(failure: describeFailure(error));
-                }
-                // A review that is not bound to a capture is kept as a working
-                // draft: it autosaves into the project's drafts, and approving
-                // converts that draft rather than posting a second handoff
-                // beside it. A capture-bound review keeps its own route and
-                // saves nothing, because its plan and spec are the capture's.
-                final DraftsModel? drafts = snapshot == null
-                    ? draftsOn(client, project)
-                    : null;
-                // Reopening a draft from the composer's menu adopts exactly
-                // the version the bridge holds, so the sheet's edits go back to
-                // that draft rather than to a new one.
-                if (drafts != null && draft != null) drafts.adopt(draft);
-                return HandoffModel(
-                  defaults: defaults,
-                  projectRoot: project,
-                  title: title,
-                  plan: plan,
-                  spec: spec,
-                  choices: choices,
-                  drafts: drafts,
-                  restoring: draft?.content,
-                  settingsVersion: version,
-                  readSettingsVersion: (root) =>
-                      client.factorySettingsVersion(root),
-                  create: (request) => factory.create(host, request),
-                  reviewedSnapshot: snapshot,
-                  agentID: agentID,
-                  handoffSnapshot: (agent, snapshotID, request) =>
-                      factory.handoff(host, agent, snapshotID, request),
-                );
-              },
-          // One project's working drafts, for the composer's Drafts menu: the
-          // same store a review opened from that composer autosaves into.
-          draftsFor: (host, project) =>
-              draftsOn(_clientFor(hosts, host), project),
-          // A planning thread's plan handoff (external agents plan 5, task 7):
-          // the plan begins as the thread's newest answer, the files offered
-          // are its own worktree's change, and the freeze is the capture route
-          // that reads that worktree. A thread with no worktree offers no
-          // files — its plan can still go, as documents alone — and a thread
-          // that is not planning never builds a handoff at all.
-          planHandoffFor: (host, thread, lastAnswer) {
-            final client = _clientFor(hosts, host);
-            var isolated = false;
-            for (final agent in store.agents(host: host)) {
-              if (agent.id == thread.id) isolated = agent.isolated ?? false;
-            }
-            return PlanHandoffModel(
-              agentID: thread.id,
-              lastAnswer: lastAnswer,
-              changed: isolated ? () => client.diff(thread.id) : null,
-              capture: (request) => client.freezePlan(thread.id, request),
-            );
-          },
-          // Answers a plan run's question, for a run opened from a project
-          // page's list (F6 decision 12).
-          answerRunFor: (host, agentID, answer) =>
-              _clientFor(hosts, host).answerRun(agentID, answer),
-          // A plan run's lanes name the roles they drew, read from the same
-          // session's roster (F6 decision 11). The bridge resolves an agent id
-          // to its session, so the run's thread id is what the route takes.
-          rosterFor: (host, agentID) =>
-              _clientFor(hosts, host).sessionRoster(agentID),
-          // A typed link (plan 3.1): a planner or a plan run, named by its id
-          // alone, which no fleet list carries. The read and its four answers
-          // live in the model, so the screen and the tests share one
-          // implementation of "found, missing, refused, or no answer".
-          ownerFor: (host, place) => readOwner(_clientFor(hosts, host), place),
-          // The project page (F6 decision 12): its settings are one document
-          // read with the ETag that names it, so a save that names a tag the
-          // bridge no longer holds is refused rather than overwriting a change
-          // the person has not seen. Its runs are the runs of this project, read
-          // from the same client.
-          projectFor: (host, root) {
-            final client = _clientFor(hosts, host);
-            return ProjectModel(
-              root: root,
-              name: projectName(root),
-              read: () => client.projectSettings(root),
-              write: (settings, etag) =>
-                  client.putProjectSettings(root, settings, etag: etag),
-              readHealth: () => client.projectHealth(root),
-              readRuns: () async => [
-                for (final run in await client.runs())
-                  if (run.project == root) run,
-              ],
-              discover: (repoID) => client.discoverRepo(repoID),
-              // The Automations tab lists what this project actually has: its
-              // own schedules, and the watches its agents started. The fleet
-              // already knows which project an agent belongs to.
-              readSchedules: client.schedules,
-              readWatches: client.watches,
-              // The Defaults tab's Agent row offers this host's configured
-              // agents, read from the same client as the rest of the page.
-              readAgents: () => client.externalAgents(root: root),
-              // The Defaults tab's model pickers offer the refs this host
-              // serves, read the same way the retry card reads them.
-              readModels: () => retryModelChoices(client),
-              // The expected-checks editor writes checks for the project's own
-              // forge: its repository says which one, and a Gitea or Forgejo
-              // repository reports CI as commit statuses.
-              readRepos: client.repos,
-              readStatusContexts: (repoID, branch) =>
-                  client.statusContexts(repoID, branch: branch),
-              projectOfAgent: (agentID) {
-                for (final agent in store.agents()) {
-                  if (agent.id == agentID) return agent.project;
-                }
-                return null;
-              },
-            );
-          },
-          // A project's backlog (queue spec §8): the ranked work that is not a
-          // plan yet, read and written through the same host's client.
-          backlogFor: (host, root) =>
-              BacklogModel(_clientFor(hosts, host), projectRoot: root),
-        ),
+                  appMode.choose(AppMode.connect);
+                  return FirstRunAnswer.answered(version: answer.version);
+                },
+              )
+            : Studio(
+                density: preferences.density,
+                // The Floor's grouping and its folded groups are this device's own
+                // (floor-attention D4, D10): they go through the same store the
+                // appearance and density do, so a reload opens on the same list.
+                readPreference: preferenceStore?.read,
+                writePreference: preferenceStore?.write,
+                store: store,
+                inbox: inbox,
+                pulls: pulls,
+                factory: factory,
+                // The Floor's queue, one per host (queue spec §8): its lanes, the
+                // ranked waiting list and the edges the view draws and its ranking
+                // and approval actions write. The shell keeps the model for the
+                // screen's lifetime.
+                queueFor: (host) => QueueModel(hosts, factory, host: host),
+                read: readFleet,
+                // The Overview's activity feed and the spend figures, read from the
+                // selected set of hosts — the switcher's scope, or the whole fleet —
+                // one request per host over that host's own client, which a browser
+                // reaches through the daemon's forwarded `/api/hosts/<name>/…`
+                // route (remote-studio F06). Each figure keeps its source and the
+                // time it was read; two aliases that reach one daemon contribute
+                // once; a host that could not answer leaves the total labelled
+                // partial rather than silently smaller.
+                readAudit: (selected) => readFleetAudit(hosts, selected),
+                readUsage: (selected, {String by = 'project'}) =>
+                    readFleetUsage(hosts, selected, by: by),
+                // The place the page's own address names: an old hash route from the
+                // Svelte Studio, or this build's own path (F8 decision 2). A
+                // desktop has no page, so its window opens the Overview.
+                startPage: kIsWeb ? startPlaceFromPage(Uri.base) : null,
+                memory: memory,
+                automationsFor: sections.automations,
+                libraryFor: sections.library,
+                settingsFor: sections.settings,
+                // The screen's one way of opening a place, offered to the sections
+                // it builds here: a blocker in Settings › Hosts opens its work on
+                // the host that owns it, through the same guard every place asks
+                // (durable restart, plan 6 task 2).
+                onNavigation: sections.attachNavigation,
+                signals: signals,
+                // A thread place opens its own session's transcript on the client
+                // that reaches its host (F3): the same client the inbox answers with.
+                // A session is opened on the bridge before it is followed, because a
+                // session the project no longer holds is closed and reopened rather
+                // than read (P7 decision 5); an agent's is followed as it is.
+                threadStore: (thread) {
+                  final client = _clientFor(hosts, thread.host);
+                  return StackStore(
+                    client,
+                    thread.id,
+                    opener: thread.kind == threads.ThreadKind.session
+                        ? () => client.openSession(thread.id)
+                        : null,
+                  );
+                },
+                // A factory worker's child is read by its own id on the worker's
+                // client. It passes no opener: opening a child's transcript is a
+                // read, and never reopens or resumes the worker's session (the
+                // bridge refuses to start a factory worker from a read anyway).
+                subagentStore: (thread, subagentId) {
+                  final client = _clientFor(hosts, thread.host);
+                  return StackStore(client, thread.id, subagentId: subagentId);
+                },
+                // A subagent's own screen (agent control, decisions 1–3): the
+                // model reads the parent's tree for the child's state, and
+                // steers or cancels it on the host's client.
+                childThreadFor: (thread, subagentId, parent, child) {
+                  final client = hosts.hosts
+                      .firstWhere((host) => host.name == thread.host)
+                      .client;
+                  return ChildThreadModel(
+                    sessionId: thread.id,
+                    subagentId: subagentId,
+                    parent: parent,
+                    store: child,
+                    steer: (message, requestId) => client.steerSubagent(
+                      thread.id,
+                      subagentId,
+                      SubagentSteerRequest(
+                        requestID: requestId,
+                        message: message,
+                      ),
+                    ),
+                    cancel: () => client.cancelSubagent(thread.id, subagentId),
+                  );
+                },
+                // Deleting a conversation is the bridge's own route (agent
+                // control, decision 5): the client of the host that holds it
+                // removes the session, and the shell leaves for the project.
+                deleteSessionFor: (host, sessionID) => hosts.hosts
+                    .firstWhere((candidate) => candidate.name == host)
+                    .client
+                    .deleteSession(sessionID),
+                // A factory worker with no running agent has no session to follow:
+                // the bridge refuses that read so it cannot start the worker behind
+                // its item. Its stored transcript is read another way, and starts
+                // nothing.
+                parkedTranscriptFor: (host, agentId) {
+                  final client = _clientFor(hosts, host);
+                  return ParkedTranscriptStore(
+                    () => client.factoryWorkerTranscript(agentId),
+                  );
+                },
+                composerFor: (thread, view) => ComposerModel.forSession(
+                  _clientFor(hosts, thread.host),
+                  thread.id,
+                  view: view,
+                  // The composer posts to this thread's own host, and a receipt a
+                  // daemon that is updating answers names that host (durable
+                  // restart, plan 6 task 3). Without it the receipt drew "Queued"
+                  // with no machine named and nothing to open.
+                  host: thread.host,
+                  // The paperclip opens the host's own file dialog. The composer
+                  // decides whether what came back is text: a filter would refuse a
+                  // text file that has no extension and offer a binary named .txt.
+                  pick: pickTextFile,
+                ),
+                // The new-work dialog starts on the thread's own host and may start
+                // on any other that answers with a project (spec D10, P8 plan 2
+                // decision 6).
+                newWorkFor: (host, project) {
+                  final routes = _newWorkRoutes(hosts, store);
+                  // What each host still needs before its first agent can run, read
+                  // from the store: the composer blocks Start on a host that cannot
+                  // run one and names the step, instead of starting a thread that
+                  // would sit idle (first run, decision 3).
+                  final setups = {
+                    for (final name in routes.keys) name: store.setup(name),
+                  };
+                  if (routes.isEmpty) {
+                    // Nothing answers with a project: the dialog still opens on the
+                    // thread's own host, which is what F6 built.
+                    return NewWorkModel.forProject(
+                      _newWorkProject(store, host, project),
+                      _clientFor(hosts, host),
+                      host: host,
+                      setup: store.setup(host),
+                    );
+                  }
+                  // The thread's host opens it, then the first live host — which is
+                  // what All hosts reads — then the first host that answers with a
+                  // project. The shell's own scope is not plumbed into this closure,
+                  // so a scope naming a later host still opens on the first live
+                  // one.
+                  final scope = placeHost(store.hosts, null);
+                  final open = routes.containsKey(host)
+                      ? host
+                      : (scope != null && routes.containsKey(scope)
+                            ? scope
+                            : routes.keys.first);
+                  return NewWorkModel.forHosts(
+                    host: open,
+                    routes: routes,
+                    project: _newWorkProject(store, open, project),
+                    setups: setups,
+                  );
+                },
+                // Makes a project from the sidebar's plus (new-project.md): it
+                // starts on one host and may move to any other, so the model holds
+                // every host's client.
+                newProjectFor: (host) => NewProjectModel(
+                  clients: {
+                    for (final owner in hosts.hosts) owner.name: owner.client,
+                  },
+                  host: host,
+                ),
+                // Marshal's destination (agent-first Studio, task 5): one model per
+                // host, reading that host's coordinated tasks and attention over its
+                // own client. The task it read last is remembered through the same
+                // preference store the project memory uses, so the sidebar entry
+                // resumes it after a reload. The catalogue of host-qualified projects
+                // is the fleet's, read when a draft's picker first offers it
+                // (federation plan 4, task 4).
+                marshalFor: (host) => studioMarshalModel(
+                  hosts: hosts,
+                  host: host,
+                  read: preferenceStore?.read,
+                  save: preferenceStore?.write,
+                ),
+                // Whether this session may read one project's factory work, which is
+                // what offers the Floor's *Ask Marshal* on an item (factory-manager
+                // design D10): the project's Marshal access `read`, which GET
+                // /api/marshal/access answers. A project this host does not list, an
+                // identity it does not carry, and a read that fails all offer nothing
+                // rather than a conversation that could not answer.
+                canAskMarshal: (host, root) async {
+                  BridgeClient? client;
+                  for (final owner in hosts.hosts) {
+                    if (owner.name == host) {
+                      client = owner.client;
+                      break;
+                    }
+                  }
+                  if (client == null) return false;
+                  for (final project in store.projects(host: host)) {
+                    if (project.root != root) continue;
+                    final projectID = project.mcpProjectID;
+                    if (projectID == null || projectID.isEmpty) return false;
+                    try {
+                      final view = await client.marshalAccess(
+                        projectId: projectID,
+                      );
+                      return view.effective.read ?? false;
+                    } catch (_) {
+                      return false;
+                    }
+                  }
+                  return false;
+                },
+                // A project thread's handoff (agent-first Studio, tasks 7-8): the
+                // coordinated task its work was handed to, the assignments and the
+                // result reported back. The route is keyed by the project's canonical
+                // daemon id, which the fleet's project list is what carries, so a
+                // project this host does not list draws no band rather than a link
+                // that could not resolve.
+                sourceHandoffFor: (host, thread) {
+                  final client = _clientFor(hosts, host);
+                  for (final project in store.projects(host: host)) {
+                    if (project.root != thread.project) continue;
+                    final projectID = project.mcpProjectID;
+                    if (projectID == null || projectID.isEmpty) return null;
+                    return SourceHandoffModel.forClient(
+                      client,
+                      host: host,
+                      projectId: projectID,
+                      threadId: thread.id,
+                    );
+                  }
+                  return null;
+                },
+                // A thread's Share mints a read-only status link for its agent on
+                // the client that reaches its host (F7 decision 7): a running
+                // thread's id is its agent id, which the route takes.
+                shareFor: (host, agentId) =>
+                    ShareModel(_clientFor(hosts, host), agentId: agentId),
+                // A thread's inspector reads the five models its tabs draw on the
+                // client that reaches its host (F9 decision 4). A thread's id is
+                // both its agent id and its session id, and the root is the project
+                // its files are read under.
+                //
+                // A session's Inspect reopens it before reading again, as its
+                // transcript does: the bridge answers a node only for a session it
+                // tracks (P7 decision 5).
+                inspectorFor: (host, thread) {
+                  final client = _clientFor(hosts, host);
+                  final models = ThreadInspectorModels(
+                    client,
+                    agentId: thread.id,
+                    sessionId: thread.id,
+                    root: thread.project,
+                    opener: thread.kind == threads.ThreadKind.session
+                        ? () => client.openSession(thread.id)
+                        : null,
+                  );
+                  return ThreadInspector(
+                    state: InspectorState(),
+                    body: (tab) => inspectorBody(models, tab),
+                    start: models.start,
+                    // The composer's "@" menu searches the same files this tab
+                    // draws, so a mention is a path the person can see.
+                    files: () => models.files.knownFiles,
+                    dispose: () {
+                      models.dispose();
+                    },
+                  );
+                },
+                // The handoff review of a plan (F6 decision 8): what it inherits is
+                // the project's factory defaults, read from the project's settings —
+                // the document the project page edits — when the person hands the
+                // plan off. A project that cannot be read still opens the sheet on
+                // the host alone, because the review must open rather than fail: its
+                // fields then say the project states them not, and the person
+                // chooses the rest. The action creates the item through the one store
+                // that reads the factory.
+                //
+                // A review opened from a planning thread brings the capture it was
+                // reviewed from: the sheet shows that evidence, and the draft is
+                // posted through the snapshot's handoff route, so the bridge's frozen
+                // bytes and verified hashes are what the item is built from. The
+                // new-work dialog passes no capture and keeps the create route.
+                handoffFor:
+                    (
+                      host,
+                      project,
+                      title,
+                      plan,
+                      spec, {
+                      agentID,
+                      snapshot,
+                      draft,
+                    }) async {
+                      final client = _clientFor(hosts, host);
+                      var defaults = const ProjectDefaults();
+                      try {
+                        final settings = await client.projectSettings(project);
+                        defaults = ProjectDefaults.fromSettings(
+                          settings.settings,
+                        );
+                      } catch (_) {
+                        // The sheet opens stating what the project does not; a
+                        // settings read must not leave the plan unhanded.
+                      }
+                      // The version this review is bound to: the combined one the
+                      // bridge composes, so a settings change made while the review
+                      // is open is noticed at approval rather than frozen unread. A
+                      // read that fails leaves the review unbound, never blocked.
+                      String? version;
+                      try {
+                        version = await client.factorySettingsVersion(project);
+                      } catch (_) {
+                        version = null;
+                      }
+                      // What the host offers a handoff: its repositories, the
+                      // credentials they are reached with and the profiles it
+                      // serves, read together because each is a shape the choices
+                      // join the others to. A read that fails still opens the sheet,
+                      // which says what could not be read and blocks approval: a
+                      // review that refuses to open states nothing.
+                      HandoffChoices choices;
+                      try {
+                        final answers = await Future.wait<Object>([
+                          client.repos(),
+                          client.credentials(),
+                          client.models(),
+                        ]);
+                        choices = HandoffChoices.of(
+                          repos: answers[0] as List<Repo>,
+                          credentials: answers[1] as List<Credential>,
+                          models: answers[2] as ModelsConfig,
+                        );
+                      } catch (error) {
+                        choices = HandoffChoices(
+                          failure: describeFailure(error),
+                        );
+                      }
+                      // A review that is not bound to a capture is kept as a working
+                      // draft: it autosaves into the project's drafts, and approving
+                      // converts that draft rather than posting a second handoff
+                      // beside it. A capture-bound review keeps its own route and
+                      // saves nothing, because its plan and spec are the capture's.
+                      final DraftsModel? drafts = snapshot == null
+                          ? draftsOn(client, project)
+                          : null;
+                      // Reopening a draft from the composer's menu adopts exactly
+                      // the version the bridge holds, so the sheet's edits go back to
+                      // that draft rather than to a new one.
+                      if (drafts != null && draft != null) drafts.adopt(draft);
+                      return HandoffModel(
+                        defaults: defaults,
+                        projectRoot: project,
+                        title: title,
+                        plan: plan,
+                        spec: spec,
+                        choices: choices,
+                        drafts: drafts,
+                        restoring: draft?.content,
+                        settingsVersion: version,
+                        readSettingsVersion: (root) =>
+                            client.factorySettingsVersion(root),
+                        create: (request) => factory.create(host, request),
+                        reviewedSnapshot: snapshot,
+                        agentID: agentID,
+                        handoffSnapshot: (agent, snapshotID, request) =>
+                            factory.handoff(host, agent, snapshotID, request),
+                      );
+                    },
+                // One project's working drafts, for the composer's Drafts menu: the
+                // same store a review opened from that composer autosaves into.
+                draftsFor: (host, project) =>
+                    draftsOn(_clientFor(hosts, host), project),
+                // A planning thread's plan handoff (external agents plan 5, task 7):
+                // the plan begins as the thread's newest answer, the files offered
+                // are its own worktree's change, and the freeze is the capture route
+                // that reads that worktree. A thread with no worktree offers no
+                // files — its plan can still go, as documents alone — and a thread
+                // that is not planning never builds a handoff at all.
+                planHandoffFor: (host, thread, lastAnswer) {
+                  final client = _clientFor(hosts, host);
+                  var isolated = false;
+                  for (final agent in store.agents(host: host)) {
+                    if (agent.id == thread.id) {
+                      isolated = agent.isolated ?? false;
+                    }
+                  }
+                  return PlanHandoffModel(
+                    agentID: thread.id,
+                    lastAnswer: lastAnswer,
+                    changed: isolated ? () => client.diff(thread.id) : null,
+                    capture: (request) => client.freezePlan(thread.id, request),
+                  );
+                },
+                // Answers a plan run's question, for a run opened from a project
+                // page's list (F6 decision 12).
+                answerRunFor: (host, agentID, answer) =>
+                    _clientFor(hosts, host).answerRun(agentID, answer),
+                // A plan run's lanes name the roles they drew, read from the same
+                // session's roster (F6 decision 11). The bridge resolves an agent id
+                // to its session, so the run's thread id is what the route takes.
+                rosterFor: (host, agentID) =>
+                    _clientFor(hosts, host).sessionRoster(agentID),
+                // A typed link (plan 3.1): a planner or a plan run, named by its id
+                // alone, which no fleet list carries. The read and its four answers
+                // live in the model, so the screen and the tests share one
+                // implementation of "found, missing, refused, or no answer".
+                ownerFor: (host, place) =>
+                    readOwner(_clientFor(hosts, host), place),
+                // The project page (F6 decision 12): its settings are one document
+                // read with the ETag that names it, so a save that names a tag the
+                // bridge no longer holds is refused rather than overwriting a change
+                // the person has not seen. Its runs are the runs of this project, read
+                // from the same client.
+                projectFor: (host, root) {
+                  final client = _clientFor(hosts, host);
+                  return ProjectModel(
+                    root: root,
+                    name: projectName(root),
+                    read: () => client.projectSettings(root),
+                    write: (settings, etag) =>
+                        client.putProjectSettings(root, settings, etag: etag),
+                    readHealth: () => client.projectHealth(root),
+                    readRuns: () async => [
+                      for (final run in await client.runs())
+                        if (run.project == root) run,
+                    ],
+                    discover: (repoID) => client.discoverRepo(repoID),
+                    // The Automations tab lists what this project actually has: its
+                    // own schedules, and the watches its agents started. The fleet
+                    // already knows which project an agent belongs to.
+                    readSchedules: client.schedules,
+                    readWatches: client.watches,
+                    // The Defaults tab's Agent row offers this host's configured
+                    // agents, read from the same client as the rest of the page.
+                    readAgents: () => client.externalAgents(root: root),
+                    // The Defaults tab's model pickers offer the refs this host
+                    // serves, read the same way the retry card reads them.
+                    readModels: () => retryModelChoices(client),
+                    // The expected-checks editor writes checks for the project's own
+                    // forge: its repository says which one, and a Gitea or Forgejo
+                    // repository reports CI as commit statuses.
+                    readRepos: client.repos,
+                    readStatusContexts: (repoID, branch) =>
+                        client.statusContexts(repoID, branch: branch),
+                    projectOfAgent: (agentID) {
+                      for (final agent in store.agents()) {
+                        if (agent.id == agentID) return agent.project;
+                      }
+                      return null;
+                    },
+                  );
+                },
+                // A project's backlog (queue spec §8): the ranked work that is not a
+                // plan yet, read and written through the same host's client.
+                backlogFor: (host, root) =>
+                    BacklogModel(_clientFor(hosts, host), projectRoot: root),
+              ),
       ),
     ),
   );
   factory.start();
   signals.start();
-  await startTray();
+  // The tray follows the mode (native apps D3): run here keeps the menu it
+  // always had, and connect reports what this app can reach of each address it
+  // holds and runs no daemon command at all. A desktop with no menu-bar item —
+  // a Linux session without AppIndicator — keeps running as the window, and
+  // the reason is written once for Settings to say.
+  await startTray(
+    mode: kIsWeb ? null : appMode,
+    hosts: () => trayHostLines(hosts),
+    onTrayUnavailable: (reason) =>
+        preferenceStore?.write(trayUnavailablePreference, reason),
+  );
 }
+
+/// What this app can reach of each address it holds, in the tray's four words
+/// (native apps D3).
+///
+/// It is read from the fleet's own reach — the stream each host follows — so
+/// the tray and the Studio never disagree about whether a host is answering.
+List<TrayHostLine> trayHostLines(HostRegistry hosts) => [
+  for (final host in hosts.hosts)
+    TrayHostLine(name: host.name, reach: _trayReach(host.reach)),
+];
+
+/// The fleet's reach in the tray's words. A host still dialling has not
+/// answered, which is the same thing the menu can say of one that has stopped:
+/// nothing is reachable at that address just now.
+TrayReach _trayReach(HostReach reach) => switch (reach) {
+  HostReach.live => TrayReach.connected,
+  HostReach.stale => TrayReach.stale,
+  HostReach.unauthorized => TrayReach.signedOut,
+  HostReach.unreachable || HostReach.connecting => TrayReach.unreachable,
+};
 
 /// The place the page at [page] names, as this build reads it (F8 decision 2).
 ///
@@ -914,6 +1048,9 @@ class _Sections {
     required this.preferences,
     required this.signals,
     required this.urlHosts,
+    required this.mode,
+    required this.stopDaemon,
+    required this.trayUnavailable,
   }) {
     _automations = PerHost<_Automations>(
       (host) => _Automations(
@@ -938,6 +1075,9 @@ class _Sections {
         preferences: preferences,
         registry: hosts,
         urlHosts: urlHosts,
+        mode: mode,
+        stopDaemon: stopDaemon,
+        trayUnavailable: trayUnavailable,
       ),
       dispose: (models) => models.dispose(),
     );
@@ -958,6 +1098,21 @@ class _Sections {
   /// preferences (native apps D1). One store under every host, as the fleet's
   /// host list is one.
   final UrlHosts urlHosts;
+
+  /// Whether this app runs Marshal here or connects elsewhere (native apps
+  /// D3), or null in a browser, which never chose. One store under every host,
+  /// as the fleet's host list is one.
+  final AppModeStore? mode;
+
+  /// Stops this machine's daemon, or null in a build that runs none. Settings'
+  /// mode row asks before leaving *run here*, and this is what acts on the
+  /// answer.
+  final Future<void> Function()? stopDaemon;
+
+  /// Why this desktop shows no menu-bar item, or null when it has one (native
+  /// apps D3, task 3). Read when Settings builds its rows, so a reason the tray
+  /// only learned at startup is what the section says.
+  final String? Function()? trayUnavailable;
 
   /// Every host's signals, re-read whenever an Automations section writes:
   /// the Overview's card and the inbox's asks are that read's (spec D4).
@@ -1332,6 +1487,9 @@ class _Settings {
     required this.preferences,
     required HostRegistry registry,
     required UrlHosts urlHosts,
+    required AppModeStore? mode,
+    required Future<void> Function()? stopDaemon,
+    required this.trayUnavailable,
   }) : hosts = studioHostsModel(
          store: store,
          registry: registry,
@@ -1350,6 +1508,13 @@ class _Settings {
        factory = FactorySettingsModel(client),
        general = GeneralModel(
          preferences: preferences,
+         // The mode row is a desktop's (native apps D3): a browser was served
+         // by the daemon it reaches, so it never chose and has nothing to
+         // choose. The stop is the tray's own Stop, so the mode row runs the
+         // command the menu runs and nothing else.
+         mode: mode,
+         stopDaemon: stopDaemon,
+         trayUnavailable: trayUnavailable,
          keyboard: [for (final key in threadKeys) (key.key, key.description)],
          daemonReader: client.daemon,
        ) {
@@ -1395,6 +1560,11 @@ class _Settings {
 
   final FactorySettingsModel factory;
   final GeneralModel general;
+
+  /// Why this desktop shows no menu-bar item, or null when it has one (native
+  /// apps D3, task 3). It is read when General's rows are built, so the reason
+  /// the tray learned at startup is what the section says.
+  final String? Function()? trayUnavailable;
 
   /// Disposes the eleven models this set built, and nothing that is not its
   /// own: the store, the preferences and the host registry are the window's.

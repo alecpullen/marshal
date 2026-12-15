@@ -457,6 +457,13 @@ type FactoryReport struct {
 	// omitted otherwise, so a report journalled before hand-backs existed
 	// keeps its bytes.
 	Remaining []string `json:"remaining,omitempty"`
+	// LeftForPerson is what the round could not do and left for a person: a
+	// step it has no access for, one whose machine or service it does not have.
+	// Each entry is the step and what it needs, in the turn's own words (design
+	// D4). The steps are reported on a finished round, never asked about, so a
+	// list does not make the report a question. It is omitted when empty and
+	// appended last, so a report journalled before it existed keeps its bytes.
+	LeftForPerson []string `json:"leftForPerson,omitempty"`
 }
 
 // FactoryNarration is the engineer's account of the change: the issue and the
@@ -607,6 +614,12 @@ type FactoryEffect struct {
 	// resolved. It is empty on every other effect, and omitted then, so a
 	// record journalled before it existed keeps its bytes.
 	ResumeTo string `json:"resumeTo,omitempty"`
+	// YieldRequested is the operator's request, recorded before the turn is
+	// paused, that this running worker turn yield at a safe point instead of
+	// being waited for (fast restart 5, R5). It is set only on a dispatched
+	// implement or review turn while a drain asked for a yield, and it is what
+	// turns that turn's `cancelled` ending into `yielded` instead of a failure.
+	YieldRequested bool `json:"yieldRequested,omitempty"`
 }
 
 // FactoryPreTurn is the pre-turn state a worker effect recorded before its
@@ -663,6 +676,12 @@ type FactoryOutcome struct {
 	// base. A bridge-internal carrier, never on the wire: the controller reads
 	// it to name the conflicting needs by title when it raises the decision.
 	StackConflict []string `json:"-"`
+	// ReviewerDirtyPaths is the paths a review's own checks left changed in the
+	// reviewer's checkout, which the bridge reset to the reviewed head before
+	// the reviewer was parked (design D4). A bridge-internal carrier, never on
+	// the wire: the controller journals the event from it, and the line the
+	// review's summary carries is already inside the report.
+	ReviewerDirtyPaths []string `json:"-"`
 }
 
 // FactoryDecision is the question a work item stops on: its kind, the words a
@@ -877,6 +896,15 @@ type FactoryItem struct {
 	// the whole journal on every read (factory queue priority design D2), never
 	// stored here.
 	Priority string `json:"priority,omitempty"`
+	// LeftForPerson is what the item's workers could not do and left for a
+	// person, gathered from their reports so no step is forgotten after the
+	// merge (design D4): a push, a token, a machine, a live service. Each entry
+	// is the step and what it needs, in the worker's own words. A later round
+	// that reports the steps still open replaces the list, so one a worker did
+	// is dropped, and a round that says nothing leaves it as it was. It is
+	// omitted when empty, so an item journalled before it existed replays
+	// unchanged.
+	LeftForPerson []string `json:"leftForPerson,omitempty"`
 }
 
 // FactoryItemSummary is one work item as the list surfaces read it: what

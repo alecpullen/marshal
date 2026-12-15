@@ -71,6 +71,14 @@ type DaemonInfo struct {
 	// Unlike Checks this field is not sanitized, and it is omitted when the
 	// process was started with no arguments or on a daemon older than it.
 	ServiceArgs []string `json:"serviceArgs,omitempty"`
+	// AuditError is why the audit log is not being written, when it is not
+	// (docs/who-did-what/design.md D4). A daemon that cannot append still
+	// answers every request — failing a change because its record could not be
+	// written would turn a full disk into an outage — so this is where an
+	// operator learns that records are being lost. It is absent while the log
+	// is healthy, and a reader must treat absence as "no failure reported"
+	// rather than as proof that nothing failed.
+	AuditError string `json:"auditError,omitempty"`
 }
 
 // DaemonIdentity is what a daemon reports about the person behind the proxy
@@ -692,6 +700,11 @@ type DrainStatus struct {
 	// away from, newest last: one restart that installed three fixes can say
 	// what it replaced.
 	SupersededFrom []string `json:"supersededFrom,omitempty"`
+	// Yield is whether the operator asked this operation to yield running
+	// Factory worker turns at a safe point rather than wait for them (R5). It is
+	// never set on its own, and once set it stays set: withdrawing the operation
+	// is the way to take it back.
+	Yield bool `json:"yield,omitempty"`
 }
 
 // DrainBlockerHeld is the work that held a drain longest: what kind of hold it

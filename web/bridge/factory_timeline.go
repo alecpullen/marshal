@@ -12,9 +12,9 @@ import (
 // the person's time, and it is read from what the controller writes rather than
 // guessed: every kind factoryDecision and factoryQuestionDecision journal —
 // question, recovery, worker_failed, invalid_result, exhausted, no_progress,
-// not_converging, conflict, restack_conflict, need_conflict, need_failed,
-// ci_unavailable, retarget_unavailable, repeated_failure and delivery_decision
-// — with the two exceptions noted below.
+// not_converging, nothing_to_repair, conflict, restack_conflict,
+// need_conflict, need_failed, ci_unavailable, retarget_unavailable,
+// repeated_failure and delivery_decision — with the two exceptions noted below.
 //
 // ci_wait is deliberately absent. The same kind journals two different things:
 // the note that the checks of a pushed head are taking longer than the wait
@@ -31,13 +31,16 @@ import (
 // rebase git could not apply — so the event's EffectID is what tells the two
 // apart.
 var factoryTimelineDecisionKinds = map[string]bool{
-	"question":             true,
-	"recovery":             true,
-	"worker_failed":        true,
-	"invalid_result":       true,
-	"exhausted":            true,
-	"no_progress":          true,
-	"not_converging":       true,
+	"question":       true,
+	"recovery":       true,
+	"worker_failed":  true,
+	"invalid_result": true,
+	"exhausted":      true,
+	"no_progress":    true,
+	"not_converging": true,
+	// nothing_to_repair: the round was granted but the journal owes nothing it
+	// could repair, so no implementer is sent (design D4).
+	"nothing_to_repair":    true,
 	"conflict":             true,
 	"restack_conflict":     true,
 	"need_conflict":        true,

@@ -2025,6 +2025,66 @@ void main() {
     },
   );
 
+  test('a paused agent needs you, and continuing overrides it', () async {
+    BudgetReport budget({bool overridden = false}) => BudgetReport(
+      budgets: const Budgets(
+        dailyUSD: 10,
+        perAgentUSD: 2,
+        onDailyCap: 'pause',
+        onAgentCap: 'pause',
+      ),
+      daily: const BudgetDaily(
+        day: '2026-11-17',
+        spentUSD: 2.4,
+        blocked: false,
+      ),
+      agents: [
+        BudgetAgentSpend(
+          agentID: 'a-1',
+          spentUSD: 2.4,
+          paused: true,
+          overridden: overridden,
+        ),
+      ],
+      loaded: true,
+    );
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        agents: [agent(id: 'a-1', name: 'Tidy the fixtures')],
+        queue: const [],
+        budget: budget(),
+      ),
+    ]);
+    final inbox = await inboxFor(fixture);
+
+    final ask = inbox.asks.singleWhere(
+      (candidate) => candidate.kind == AskKind.budgetPaused,
+    );
+    expect(ask.title, 'Tidy the fixtures stopped at its budget');
+    expect(ask.body, 'Spent \$2.40 of \$2.00 per agent.');
+    expect(
+      [for (final action in ask.actions) action.label],
+      ['Continue past the budget'],
+    );
+    // It is not a block: nothing is waiting on the answer but the agent's own
+    // next turn.
+    expect(ask.blocking, isFalse);
+
+    fixture.servePost('local', '/api/agents/a-1/budget/override', {
+      'status': 'ok',
+    });
+    fixture.serve('local', '/api/budgets', budget(overridden: true).toJson());
+    await inbox.answer(ask, ask.actions.single);
+    await eventually(
+      () => inbox.asks.every(
+        (candidate) => candidate.kind != AskKind.budgetPaused,
+      ),
+      reason: 'an overridden agent is not paused any more',
+    );
+  });
+
   // A worker's request names the session it came from, and a request's id is
   // unique only within one: the card is built on the request's own session, a
   // question carries the options the agent framed, and an answer in flight
@@ -2181,3 +2241,23 @@ void main() {
     });
   });
 }
+
+/// The budget report one paused agent is read from.
+BudgetReport budgetReportWith({required bool overridden}) => BudgetReport(
+  budgets: const Budgets(
+    dailyUSD: 10,
+    perAgentUSD: 2,
+    onDailyCap: 'pause',
+    onAgentCap: 'pause',
+  ),
+  daily: const BudgetDaily(day: '2026-11-17', spentUSD: 2.4, blocked: false),
+  agents: [
+    BudgetAgentSpend(
+      agentID: 'a-1',
+      spentUSD: 2.4,
+      paused: true,
+      overridden: overridden,
+    ),
+  ],
+  loaded: true,
+);

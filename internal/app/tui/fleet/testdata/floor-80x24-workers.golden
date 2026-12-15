@@ -1,0 +1,24 @@
+╭─ Floor ─────────────────────────────── Waiting on─╮╭─ Item ──────────────────╮
+│ Ready to merge (1)                                ││ Ready to merge          │
+│ Merge the queue view                          45m ││ Merge the queue view    │
+│   ▰▰▰▰▰ Ready to merge             ⏎ Complete     ││ #412                    │
+│ Waiting on you (1)                                ││                         │
+│ Draft the queue view                           3h ││ The work is ready to f… │
+│   ▰▱▱▱▱ Ship the plan?             ⏎ Review plans ││ 1 pull request          │
+│ Agents working (1)                                ││ [1] Complete            │
+│ Land the queue view                        1h 30m ││ [2] Merge and complete  │
+│   ▰▰▱▱▱ Implementing                              ││ [3] Reopen              │
+│ Waiting on checks (1)                             ││                         │
+│ Wait on CI                                    20m ││ Stage                   │
+│   ▰▰▰▱▱ Waiting for checks to sta…                ││ ▰▰▰▰▰ Ready             │
+│ Queued (1)                                        ││                         │
+│   ↓ more                                          ││ Pull request            │
+╰───────────────────────────────────────────────────╯│ #412 open               │
+╭─ Workers ────────────────────────────────────── 4─╮│                         │
+│ Agent       Waiting for you                    2m ││ History                 │
+│ Agent       Working                            0m ││ 20:13  The work is rea… │
+│ Implementer item-wor Land the queue vi…    2h 15m ││ 19:13  2 checks passed  │
+│ Reviewer    item-che Last: gh pr checks        2m ││ 18:13  publish          │
+│   ↓ more                                          ││                         │
+╰───────────────────────────────────────────────────╯╰─────────────────────────╯
+local ●  1 need you · 1 waiting on checks · 1 running · 1 queued    ?help q quit

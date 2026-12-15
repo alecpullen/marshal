@@ -1621,7 +1621,10 @@ func validateFactoryItem(i FactoryItem) error {
 		switch e.Status {
 		case "prepared", "dispatched", "uncertain":
 			unsettled++
-		case "completed":
+		case "completed", "yielded":
+			// A yielded step is settled without being completed or failed: the
+			// operator paused it for a daemon update and it resumes in the same
+			// round (fast restart 5, R5 decision 4).
 		default:
 			return fmt.Errorf("invalid effect status")
 		}

@@ -213,6 +213,29 @@ prints. A runner needs three things to get there, which is what the job sets up:
   container creation — with a log that arrives correctly and holds no step
   output at all.
 
+## The pre-rollout gate
+
+Two of this plan's verification runs cannot happen where the code is written:
+they need a token that a session is not given, and a push that publishes the
+job. Both are therefore gated here, as steps a person runs before a rollout —
+Marshal's move to the home Gitea, or NearArc's Forgejo going live. Neither is a
+required check, and neither blocks a pull request.
+
+| Run | How | Passes when |
+| --- | --- | --- |
+| the named instance, by hand | `MARSHAL_FORGE_LIVE_TOKEN=… scripts/forge-conformance.sh <url> <product> <owner>` | exit `0`, `11 passed, 0 failed`, and the probe line naming the product and version that instance actually reported |
+| the job, in CI | the first push that carries it: `Forge conformance (gitea)` and `(forgejo)` | both legs green, and the step summary saying whether the Actions job-log check was covered — read it, not the job's colour |
+
+For the home Gitea the probe line to expect is `product "gitea", version
+"28.4.0"` (see above), with `--workflow` worth asking for once a runner is
+registered: its API description carries the job-log read, so F2's best evidence
+is available there rather than the status-description fallback.
+
+The by-hand report is pasted into the rollout's record with the token never
+shown. A run that fails is a finding, not a formality: the suite already changed
+the forge once (see the delete below), and a `failed` behaviour or a `SKIP` with
+no reason is the same kind of evidence.
+
 ## Findings from the first live runs
 
 Live runs are for finding things. These came out of the first ones (Gitea

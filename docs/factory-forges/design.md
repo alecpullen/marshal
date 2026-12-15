@@ -17,7 +17,7 @@ need them:
 | 1. A forge-neutral factory | The factory asks a forge what it can do instead of requiring GitHub, and a shared behaviour suite says what every factory forge must do. | — | Done |
 | 2. The Gitea factory forge | A Gitea repository runs the whole factory lifecycle: draft, CI with logs, ready, retarget, merge. | 1 | Implemented; live check (task 6) outstanding |
 | 3. The Forgejo factory forge | Forgejo is its own forge kind, with a capability probe that adapts to the instance in front of it, customized ones included. | 2 | Done |
-| 4. Live forge conformance | The behaviour suite runs against real Gitea and Forgejo servers in CI, and against a named instance on demand. | 2, 3 | Implemented; the home-instance run is outstanding |
+| 4. Live forge conformance | The behaviour suite runs against real Gitea and Forgejo servers in CI, and against a named instance on demand. | 2, 3 | Implemented; its two live runs are pre-rollout gates |
 | 5. Gitea and Forgejo in the Studio | A person connects a Gitea or Forgejo repository to the factory from the Studio, and nothing there says GitHub when it means "the forge". | 1 | Done |
 
 ## Findings
@@ -289,7 +289,9 @@ Plans 1 and 4 implemented this decision.
   How to run the suite and how to read its report is
   [`conformance.md`](conformance.md). The CI job is not a required check: a
   forge change is not blocked on a container, and the job is where an
-  instance-shaped change shows up first.
+  instance-shaped change shows up first. That document's pre-rollout gate
+  records where the two runs needing a token and a push happen: by hand,
+  before a rollout, not in the pull request that lands the code.
 
 ## Non-goals
 

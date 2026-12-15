@@ -16,4 +16,10 @@ bool get isPhone => impl.isPhone;
 /// Whether this build runs Marshal on this machine: the tray, the local
 /// daemon, the SSH tunnels it keeps. A phone never does; nor does a browser,
 /// which reaches the daemon that served the page.
-bool get runsLocalDaemon => !isPhone;
+///
+/// It is answered by the implementation and not derived from [isPhone]: a
+/// browser is not a phone and still runs no daemon, so `!isPhone` would answer
+/// "yes" on the web and contradict this doc. Two spellings of one question
+/// eventually disagree — the same reason the tray and the tunnels ask it here
+/// rather than testing `kIsWeb || isPhone` at each site.
+bool get runsLocalDaemon => impl.runsLocalDaemon;

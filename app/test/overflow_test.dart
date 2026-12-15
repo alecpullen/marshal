@@ -12,7 +12,9 @@ void main() {
   const widths = [390.0, 800.0, 1440.0];
   const scales = [1.0, 2.0];
 
-  for (final screen in screens) {
+  // The views beside the screens: they draw inside another screen and show no
+  // data state, but the same shapes apply to them.
+  for (final screen in [...screens, ...views]) {
     for (final MapEntry(key: name, value: build) in screen.cases.entries) {
       for (final width in widths) {
         for (final scale in scales) {
@@ -61,7 +63,7 @@ void main() {
     (size: Size(800, 360), scale: 1.3),
   ];
 
-  for (final screen in screens) {
+  for (final screen in [...screens, ...views]) {
     for (final MapEntry(key: name, value: build) in screen.cases.entries) {
       testWidgets('${screen.name} ($name) fits a phone, both ways', (
         tester,

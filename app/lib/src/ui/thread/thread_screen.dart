@@ -598,9 +598,18 @@ class _ThreadScreenState extends State<ThreadScreen> {
     builder: (context, constraints) => Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // A head takes at most two fifths of the body: the conversation under
-        // it keeps its own room, and the band scrolls what does not fit.
-        _pullHeader(maxHeight: constraints.maxHeight * 2 / 5),
+        // A head takes two fifths of the body when there is not a window's
+        // worth of height to give it, and `Layout.inspector` when there is:
+        // a phone held sideways leaves the whole thread 296 points, where a
+        // head at its full cap would leave the conversation none and overflow
+        // the column (native apps 3, task 2). A window keeps the cap it had
+        // before, so this is not a change to every screen shorter than 1000
+        // points — the phone is the case that needed it.
+        _pullHeader(
+          maxHeight: constraints.maxHeight < Layout.narrow
+              ? constraints.maxHeight * 2 / 5
+              : Layout.inspector,
+        ),
         Expanded(
           // An empty transcript with something waiting on the person is not
           // empty: the transcript still draws, so its pinned-ask path shows

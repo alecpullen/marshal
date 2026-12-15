@@ -7,3 +7,9 @@ library;
 
 /// Whether this build is the phone app.
 bool get isPhone => false;
+
+/// Whether this build runs Marshal on this machine.
+///
+/// A browser reaches the daemon that served the page, so it runs none: the
+/// answer is no, not `!isPhone`.
+bool get runsLocalDaemon => false;

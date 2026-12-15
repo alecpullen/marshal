@@ -13,9 +13,18 @@ plugins {
 // and never enter the repository. A build without them — a developer's, or CI's
 // debug APK on a pull request — falls back to the debug key, which installs but
 // is not what a release is signed with.
-val keystore: Properties? = file("key.properties").takeIf { it.exists() }?.let {
-    Properties().apply { it.inputStream().use { stream -> load(stream) } }
-}
+//
+// It is read from the *root* project, because that is where it is written: a
+// bare `file("key.properties")` resolves against the `:app` module directory
+// (`android/app/`), where nothing writes it, so the release job used to fall
+// back to the debug key while its artifact check passed and the unsigned APK
+// was attached to the release. `storeFile` stays relative to this module
+// (`../keys/release.jks`), which is where the job puts the keystore.
+val keystore: Properties? = rootProject.file("key.properties")
+    .takeIf { it.exists() }
+    ?.let {
+        Properties().apply { it.inputStream().use { stream -> load(stream) } }
+    }
 
 android {
     namespace = "dev.marshal.app"

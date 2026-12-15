@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart'
-    show TargetPlatform, defaultTargetPlatform, setEquals;
+    show TargetPlatform, defaultTargetPlatform, kIsWeb, setEquals;
 import 'package:flutter/services.dart'
     show Clipboard, ClipboardData, SystemNavigator;
 
@@ -1279,6 +1279,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   bool _read = false;
   String? _failure;
   int _readGeneration = 0;
+
+  /// The lifecycle state the app reported last, so a resume can tell a return
+  /// from the background (a real reconnect) from a regained focus (an alt-tab,
+  /// a browser tab clicked again), which must not redial anything.
+  AppLifecycleState _lifecycle = AppLifecycleState.resumed;
   int _reportGeneration = 0;
   Set<String>? _reportHosts;
 
@@ -1650,9 +1655,23 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// 3, task 2). The streams are dialled again, and the fleet is read once —
   /// nothing is reloaded, so the place, the drafts and the open session stay as
   /// they were.
+  ///
+  /// Only a return from the *background* counts. Every regained focus reports
+  /// `inactive → resumed` — an alt-tab on a desktop, a return to a browser tab
+  /// — and redialling every host's stream and re-reading the fleet on each of
+  /// those would make an app that reconnects whenever a window is clicked.
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    final previous = _lifecycle;
+    _lifecycle = state;
     if (state != AppLifecycleState.resumed) return;
+    // `paused` (Android, iOS) and `hidden` (the desktop and the web) are the
+    // states that mean the screen stopped being used rather than merely losing
+    // the keyboard, so those are the ones a resume answers.
+    if (previous != AppLifecycleState.paused &&
+        previous != AppLifecycleState.hidden) {
+      return;
+    }
     unawaited(_resumed());
   }
 
@@ -1941,7 +1960,15 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// The order is the one a person expects: the item they opened closes, then
   /// Settings returns to the place it was entered from, then any place returns
   /// to the Floor. The Floor itself has nothing behind it.
+  ///
+  /// It answers on an Android *app* alone. `defaultTargetPlatform` follows the
+  /// browser's operating system on the web, so an Android browser would
+  /// otherwise have its own Back key pressed into service here — pushing a
+  /// history entry to the Floor instead of leaving the page, which is what a
+  /// browser's Back is for. A browser's Back walks the places its address
+  /// wrote, so this leaves it alone.
   VoidCallback? _backAction() {
+    if (kIsWeb) return null;
     if (defaultTargetPlatform != TargetPlatform.android) return null;
     if (_floorSelection != null) return () => _showFloorItem(null, null);
     if (_place.kind == PlaceKind.settings) return _leaveSettings;

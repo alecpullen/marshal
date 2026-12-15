@@ -368,6 +368,31 @@ jobs:
             --build-name "${APP_VERSION#v}" \
             --build-number "$GITHUB_RUN_NUMBER" \
             --dart-define=APP_VERSION="${APP_VERSION#v}"
+      - name: The APK carries the release signature
+        run: |
+          set -euo pipefail
+          apk="app/build/app/outputs/flutter-apk/app-release.apk"
+          test -f "$apk"
+          # apksigner ships with the build-tools the runner image carries.
+          apksigner="$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/*/apksigner | sort -V | tail -1)"
+          certs="$("$apksigner" verify --print-certs "$apk")"
+          echo "$certs"
+          # The guards above prove the secrets exist; this proves the build
+          # used them. A keystore path the module cannot read falls back to the
+          # debug key silently, and a stale or wrong keystore secret would
+          # otherwise publish a green release no installed app can update.
+          if grep -qi 'debug' <<<"$certs"; then
+            echo "the release APK is signed with the debug key, not the release" \
+              "keystore: check android/key.properties where build.gradle.kts" \
+              "reads it (the module's root project)" >&2
+            exit 1
+          fi
+          if [ -n "${ANDROID_RELEASE_CERT_SHA256:-}" ] \
+            && ! grep -qi "${ANDROID_RELEASE_CERT_SHA256//:/}" <<<"${certs//:/}"; then
+            echo "the release APK's certificate is not the documented release" \
+              "identity; a phone would refuse it as an update" >&2
+            exit 1
+          fi
       - name: Attach it to the release
         run: |
           set -euo pipefail

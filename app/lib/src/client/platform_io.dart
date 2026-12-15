@@ -9,3 +9,7 @@ import 'dart:io';
 /// `platform.dart`, so the phone build is a fact the composition root knows
 /// rather than a binary that fails to spawn when a menu is drawn.
 bool get isPhone => Platform.isAndroid;
+
+/// Whether this build runs Marshal on this machine: a native build that is not
+/// the phone app has the binary, the socket and the tray.
+bool get runsLocalDaemon => !Platform.isAndroid;

@@ -11,7 +11,7 @@ narrow screen. There is no second client to keep in step.
 
 - **Application id**: `dev.marshal.app`. It is the app's identity as well as its
   name: a phone will only install an update signed with the same key.
-- **Minimum Android**: 8.0 (API 24), which is Flutter 3.50's own floor.
+- **Minimum Android**: 7.0 (API 24), which is Flutter 3.50's own floor.
 - **Transport**: HTTPS only. There is no clear-text exception in the manifest,
   because a daemon published by `tailscale serve` has a valid certificate.
 
@@ -44,6 +44,13 @@ from four repository secrets — `ANDROID_KEYSTORE_BASE64`,
 `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`. The
 keystore and its passwords never enter the repository. A release run without
 them fails by name rather than publishing an APK no installed app could update.
+
+The job does not trust a green build: after building, it runs
+`apksigner verify --print-certs` on the APK and fails if the certificate is the
+debug key's, because a keystore path the module cannot read falls back to the
+debug key silently. Set the optional `ANDROID_RELEASE_CERT_SHA256` secret to
+the release certificate's SHA-256 digest and the job checks the identity too —
+that is the same guarantee a phone applies when it installs an update.
 
 ## Add a host
 

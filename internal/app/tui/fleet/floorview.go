@@ -260,7 +260,9 @@ func (m Model) floorFooter() string {
 	}
 	health := m.floorHealthLine()
 
-	keys := "j/k move  g " + m.grouping.title() + "  F agents"
+	// The g hint names what g does — the grouping it goes to — not the one on
+	// screen, which the list's own header already carries.
+	keys := "j/k move  g " + m.grouping.next().title() + "  F agents"
 	if _, ok := m.selectedFloorRow(); ok {
 		keys += "  ⏎ open"
 	}

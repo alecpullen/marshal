@@ -114,11 +114,11 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.moveCursor(-1)
 	case "J":
 		// The diff scrolls a row at a time while its tab is shown.
-		if m.focus == focusRight && m.tab == diffTab {
+		if m.layout == layoutAgents && m.focus == focusRight && m.tab == diffTab {
 			m.scrollDiff(1)
 		}
 	case "K":
-		if m.focus == focusRight && m.tab == diffTab {
+		if m.layout == layoutAgents && m.focus == focusRight && m.tab == diffTab {
 			m.scrollDiff(-1)
 		}
 	case "1":
@@ -130,14 +130,19 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "z":
 		m.zoom = !m.zoom
 	case "/":
-		// The filter is the Agents panel's, so it starts there.
-		m.focus = focusAgents
-		m.filtering = true
+		// The filter is the Agents panel's, so it starts there — and only in
+		// the agents layout. The Floor does not draw that panel, so a filter
+		// opened on it would swallow every printable key and narrow a list
+		// nobody can see.
+		if m.layout == layoutAgents {
+			m.focus = focusAgents
+			m.filtering = true
+		}
 	case "r":
 		// The Diff tab's reads are retried by hand: a read that failed clears
 		// what it asked for, and this issues it again. Retrying on every state
 		// tick would hammer a bridge that is failing.
-		if m.focus == focusRight && m.tab == diffTab {
+		if m.layout == layoutAgents && m.focus == focusRight && m.tab == diffTab {
 			m.diff.agent = ""
 			m.diff.path = ""
 		}

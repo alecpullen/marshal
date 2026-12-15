@@ -18,12 +18,13 @@ import 'package:marshal_app/src/model/work_item_model.dart' show Stage;
 /// re-derives them; see `testdata/floor-groups/README.md`.
 void main() {
   final dir = Directory('../testdata/floor-groups');
-  final cases = dir
-      .listSync()
-      .whereType<File>()
-      .where((file) => file.path.endsWith('.json'))
-      .toList()
-    ..sort((a, b) => a.path.compareTo(b.path));
+  final cases =
+      dir
+          .listSync()
+          .whereType<File>()
+          .where((file) => file.path.endsWith('.json'))
+          .toList()
+        ..sort((a, b) => a.path.compareTo(b.path));
 
   test('the shared cases are where both suites look for them', () {
     expect(
@@ -46,27 +47,25 @@ void main() {
       );
 
       final want = (raw['groups'] as List).cast<Map<String, dynamic>>();
-      expect(
-        groups.map((group) => group.key).toList(),
-        [for (final group in want) group['key']],
-        reason: 'group keys',
-      );
-      expect(
-        groups.map((group) => group.title).toList(),
-        [for (final group in want) group['title']],
-        reason: 'group titles',
-      );
+      expect(groups.map((group) => group.key).toList(), [
+        for (final group in want) group['key'],
+      ], reason: 'group keys');
+      expect(groups.map((group) => group.title).toList(), [
+        for (final group in want) group['title'],
+      ], reason: 'group titles');
 
       for (var i = 0; i < want.length; i++) {
         final got = groups[i];
         final expected = want[i];
-        expect(
-          got.rows.map((row) => row.order.item.id).toList(),
-          [for (final row in (expected['rows'] as List)) (row as Map)['item']],
-          reason: '${expected['key']} rows',
-        );
+        expect(got.rows.map((row) => row.order.item.id).toList(), [
+          for (final row in (expected['rows'] as List)) (row as Map)['item'],
+        ], reason: '${expected['key']} rows');
         if (expected.containsKey('blockerLine')) {
-          expect(got.blockerLine, expected['blockerLine'], reason: 'blocker line');
+          expect(
+            got.blockerLine,
+            expected['blockerLine'],
+            reason: 'blocker line',
+          );
         }
         if (expected.containsKey('mergedLine')) {
           expect(got.mergedLine, expected['mergedLine'], reason: 'merged line');
@@ -111,12 +110,13 @@ class _Case {
   List<FloorOrderSummary> get orders {
     final base = (raw['base'] as Map?)?.cast<String, dynamic>() ?? const {};
     final items = (raw['orders'] as List).cast<Map<String, dynamic>>();
-    return [
-      for (final order in items) _order(order, base),
-    ];
+    return [for (final order in items) _order(order, base)];
   }
 
-  FloorOrderSummary _order(Map<String, dynamic> order, Map<String, dynamic> base) {
+  FloorOrderSummary _order(
+    Map<String, dynamic> order,
+    Map<String, dynamic> base,
+  ) {
     final item = FactoryItem.fromJson({
       ...base,
       ...(order['item'] as Map).cast<String, dynamic>(),
@@ -145,7 +145,8 @@ class _Case {
   /// What the bridge derived for each item, by item id: a status it does not
   /// name is an item the bridge said nothing about.
   Map<(String, String), FactoryItemStatus> get statuses {
-    final named = (raw['statuses'] as Map?)?.cast<String, dynamic>() ?? const {};
+    final named =
+        (raw['statuses'] as Map?)?.cast<String, dynamic>() ?? const {};
     return {
       for (final entry in named.entries)
         (host, entry.key): FactoryItemStatus.fromJson({

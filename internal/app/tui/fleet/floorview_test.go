@@ -434,6 +434,98 @@ func TestTheHealthLineIsInTheStatusLine(t *testing.T) {
 	}
 }
 
+// TestTheFloorListKeepsOnlyOpenWorkAndTodaysMerges pins the attention list's
+// membership (D1): every open item, and the ones that merged today. An item
+// that ended — closed, stopped, discarded — or merged before today has no next
+// move to report, so it draws no row.
+func TestTheFloorListKeepsOnlyOpenWorkAndTodaysMerges(t *testing.T) {
+	sc := floorGolden{name: "floor-100x30", width: 100, height: 30}
+	m := floorModel(t, sc)
+
+	base := contract.FactoryItemSummary{
+		RepoID:      "repo-1",
+		ProjectRoot: "/repo/marshal",
+		HostID:      "local",
+		ApprovedAt:  fleetNow.Add(-30 * time.Hour),
+	}
+	// merged is an item whose pull request merged and whose completion says so
+	// at at: the record is the merge's own time.
+	merged := func(id, state string, at time.Time) contract.FactoryItemSummary {
+		item := base
+		item.ID, item.Title, item.State = id, id, state
+		item.UpdatedAt = at
+		item.PRs = []contract.FactoryPR{{
+			Number:  410,
+			URL:     "https://forge.test/o/r/pull/410",
+			NodeID:  "node-410",
+			HeadRef: "factory/" + id,
+			BaseRef: "main",
+			HeadSHA: "head-410",
+			BaseSHA: "base-1",
+			State:   "merged",
+		}}
+		item.Completion = &contract.FactoryCompletion{
+			Status:  "complete",
+			Records: []contract.FactoryCompletionRecord{{ID: "rec-" + id, At: at, Actor: "you", Goal: "ship it"}},
+		}
+		return item
+	}
+	ended := func(id, state string) contract.FactoryItemSummary {
+		item := base
+		item.ID, item.Title, item.State = id, id, state
+		item.UpdatedAt = fleetNow.Add(-48 * time.Hour)
+		return item
+	}
+
+	m.state.Factory.Items = append(m.state.Factory.Items,
+		merged("item-merged-today", "ready", fleetNow.Add(-2*time.Hour)),
+		merged("item-merged-yesterday", "ready", fleetNow.Add(-26*time.Hour)),
+		ended("item-closed", "closed"),
+		ended("item-stopped", "stopped"),
+		ended("item-discarded", "discarded"),
+		// A closed item that merged today is still today's news.
+		merged("item-closed-today", "closed", fleetNow.Add(-time.Hour)),
+	)
+
+	_, rows := m.floorLines()
+	listed := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		listed[row.Order.Item.ID] = true
+	}
+	for _, id := range []string{"item-closed", "item-stopped", "item-discarded", "item-merged-yesterday"} {
+		if listed[id] {
+			t.Errorf("the Floor lists %s; an item that ended before today has no next move", id)
+		}
+	}
+	for _, id := range []string{"item-merged-today", "item-closed-today"} {
+		if !listed[id] {
+			t.Errorf("the Floor drops %s; an item that merged today is still today's news", id)
+		}
+	}
+	// An open item from the scene is untouched by the rule.
+	if !listed["item-working"] {
+		t.Error("the Floor drops an open item")
+	}
+
+	// The rule the filter is built on, said plainly.
+	if m.now().UTC() != fleetNow {
+		t.Fatalf("the list is not on the fixed clock: %v", m.now())
+	}
+	today := merged("item-today", "ready", fleetNow.Add(-time.Hour))
+	if !floorMergedToday(today, fleetNow) {
+		t.Error("an item that merged an hour ago is not today's")
+	}
+	if floorMergedToday(merged("item-yesterday", "ready", fleetNow.Add(-26*time.Hour)), fleetNow) {
+		t.Error("an item that merged 26 hours ago is today's")
+	}
+	if floorMergedToday(today, fleetNow.Add(48*time.Hour)) {
+		t.Error("an item merged two days before the clock reads is today's")
+	}
+	if floorHistoricalItem(today) {
+		t.Error("a ready item that merged is history; only closed, stopped and discarded are")
+	}
+}
+
 // TestTheFloorRowsCarryTheStageStrip pins D5's row: the title, the five-cell
 // stage strip, Now, For and the row's key hint.
 func TestTheFloorRowsCarryTheStageStrip(t *testing.T) {
@@ -443,11 +535,14 @@ func TestTheFloorRowsCarryTheStageStrip(t *testing.T) {
 	if len(rows) == 0 {
 		t.Fatal("the Floor has no rows")
 	}
+	// A row draws its title in the wide row's title cell and clips what does
+	// not fit, so the list carries exactly that much of each title.
+	inner := max(m.width-4, 1)
+	titleW, _ := floorWideWidths(inner)
 	body := ansi.Strip(strings.Join(splitLines(m.panelFloorList(m.width, 30)), "\n"))
 	for _, row := range rows {
-		title := floorTitleOf(row.Order)
-		if !strings.Contains(body, cut(title, len([]rune(title)))) {
-			continue
+		if want := cut(floorTitleOf(row.Order), titleW); !strings.Contains(body, want) {
+			t.Errorf("the list does not carry the row's title %q", want)
 		}
 	}
 	// The strip is five cells, drawn from the progress glyphs.

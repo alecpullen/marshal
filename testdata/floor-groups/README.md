@@ -46,8 +46,11 @@ is the whole point of the directory (Floor design D3).
 ```
 
 `stage` and `status` are the Studio's derived values for the item, so a case
-pins the list rules alone: `floor_model.dart`'s `_summarize` is not duplicated
-in Go, and a case never has to re-derive a stage from a state.
+pins the list rules alone. The Go port does carry its own copy of
+`floor_model.dart`'s derivations — `floorOrders`, `floorStageOf`,
+`floorThreadStatusOf` and `floorSummaryLabel` — but a case never asks either
+side to re-derive them: it states them as inputs, so the cases cross-check the
+list rules, not the derivations.
 
 `item` is shallow-merged over `base` in both readers, so a case states only the
 fields its rules read. `statuses` is keyed by item id; an item it does not name

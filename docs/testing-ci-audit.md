@@ -2,22 +2,104 @@
 
 ## What runs
 
-Pull requests and pushes to `main` run three independent GitHub Actions jobs:
+Pull requests and pushes to `main` run seven GitHub Actions jobs
+(`.github/workflows/go-checks.yml`). The Go, app and remote-operator jobs wait
+for the first — *What this change affects* — and follow the flags it sets; the
+other four start at once and run as before. A pull request runs only what its
+diff can reach; a push to `main` and the release run everything. See *What a
+pull request runs* below.
 
-- The Go suite, without the Go test result cache and with package execution
-  serialized, followed by `go vet`. CI excludes the 12 named wall-clock latency
-  budget tests listed below. It includes `test/daemon`, bridge and ACP
-  integration tests, architectural boundaries, and security-related behavior.
-- Scripted usability scenarios against a freshly built Marshal binary and a
-  test-owned provider. A missing binary is an error; reports are uploaded even
-  when a test fails.
-- The web UI's locked dependencies, Vitest suite and production build. The
-  generated assets must match the committed files embedded by the bridge.
+- **What this change affects** — `scripts/ci/changes.sh` reads the changed
+  files and sets the `go`, `app` and `all` flags the other jobs follow.
+- **Go tests and vet** — the Go suite, without the Go test result cache,
+  followed by `go vet`. CI excludes the 12 named wall-clock latency budget
+  tests listed below. It includes `test/daemon`, bridge and ACP integration
+  tests, architectural boundaries, and security-related behavior.
+- **The update helper's fixture** — `scripts/dev-daemon-drain_test.sh` against
+  fake tools in a throwaway checkout; no service, no network, no C toolchain.
+- **Scripted usability** — scenarios against a freshly built Marshal binary and
+  a test-owned provider. A missing binary is an error; reports are uploaded
+  even when a test fails.
+- **App tests and Studio build** — the app's pure-Dart tests, the drain journey
+  on a GTK desktop build, the Studio's web build, the check that its CanvasKit
+  engine is local rather than a CDN, and a smoke test that has a real daemon
+  serve it.
+- **Remote operator acceptance** — `scripts/e2e` group J against two real
+  daemons and an SSH forward; it consumes the Studio the app job built.
+- **Installer and release config** — the installer's uninstall gate,
+  `goreleaser check`, and an archive packed from a stand-in Studio.
 
 A version tag calls the same checks before GoReleaser creates a **draft**
 release. Publishing the draft remains a manual step; container publishing is
 not configured. CI does not configure GitHub branch protection: require the
-three check jobs on `main` in repository settings if merges must be gated.
+check jobs on `main` in repository settings if merges must be gated.
+
+## What a pull request runs
+
+A factory pull request used to wait 12–19 minutes for two jobs it could not
+fail: the whole `-p=1` Go suite for a diff that changed no Go, and eight
+runner-minutes of Flutter for a diff that changed no Dart. The first job of
+every run now decides what the rest run. The rules are
+`docs/ci-speed/design.md` C1; the selector is `scripts/ci/changes.sh` and its
+test is `scripts/ci/changes_test.sh`.
+
+- **Run everything** (`all=true`) when a module file at the repository root
+  (`go.mod`, `go.sum`, `go.work`, `go.work.sum`), anything under `.github/`,
+  `scripts/test.sh` or `scripts/ci/` changed, and on a push to `main` and on
+  `workflow_call` (the release). A *nested* module — the two usability
+  fixtures — is Go work but does not redraw the build: nothing outside its own
+  directory imports it.
+- **Go work** when a changed file is one a Go package owns: walking up from it
+  reaches a directory that holds a tracked `*.go` file. That deliberately
+  covers `testdata/`, `//go:embed` sources, cgo files and the package's own
+  non-Go fixtures, and it does not classify by suffix alone. It also covers the
+  files a package's *tests read without owning* — `docs/tools/*.md`, read by
+  `internal/app`'s `TestToolsDocumentationDrift`, `.marshal/skills/*.md`, read
+  by `internal/skills`'s project-skill tests, and the generated
+  `app/lib/src/client/contract.g.dart`, read by
+  `web/bridge/contract/dartgen`'s currency test. No walk-up reaches those, so
+  `scripts/ci/changes.sh` names them and `scripts/test.sh`'s
+  `packages_for_files` maps them back to the package whose test reads them; a
+  change to any of them otherwise passes the Go job without running the test
+  that can fail on it. The Go job then
+  runs `scripts/test.sh changed --base <the pull request's merge base>`, so the
+  packages tested are the ones the mode already selects — changed packages
+  plus every package that imports them, test variants included.
+- **App work** when `app/`, `web/bridge/`, `cmd/webbridge/`, `share/marshal/`,
+  the workflow, `scripts/ui-shots.sh`, `scripts/studio-smoke.sh`,
+  `scripts/compress-studio.sh` or `scripts/e2e/` changed — the webbridge trees
+  and the last four because the app and acceptance jobs build or execute them:
+  the app job compiles `./cmd/webbridge` and serves the Studio through it, and
+  the acceptance job boots both binaries as real daemons. The
+  remote operator job follows the app job, because it serves the Studio the app
+  job builds.
+- **Every check still reports.** A job with nothing to run executes one step
+  that says why and passes. A required check that never reports holds the
+  factory's item in `checking` forever, so "skip the job" is not an option;
+  "run the job and skip its steps" is. `go vet ./...` (16 seconds) runs on
+  every pull request, so a diff no package can reach still compiles.
+
+The selector is a shell script over `git`, with no marketplace action and no
+toolchain: it reads paths on stdin and prints three `$GITHUB_OUTPUT` lines. It
+takes well under a second here (five runs, `git diff | changes.sh`, each
+reported 0.00s), and its 27-case test takes 0.20s, so the decision costs less
+than starting a runner step. Both scripts are `shellcheck`-clean and run under
+dash, which is what the runner's `sh` is. The `changes` job needs `fetch-depth: 0` — a
+pull request is diffed against its base, and `git merge-base` needs the history
+that joins the two — and so does the Go job, which hands that base to
+`scripts/test.sh changed`. That is the trade: one full-history checkout per job
+instead of a file list threaded between jobs through `scripts/test.sh`'s
+contract.
+
+What this does **not** yet record is the effect measured on real pull requests.
+The design's expectations — a Go-only pull request down from about 22
+runner-minutes to a few, each job's own time — are unverified on CI. Task 5 of
+plan 1 would have observed three proof pull requests (docs-only, Go-only, app);
+the operator waived it, so none is opened and the numbers stay the target, not
+the result. **The first real pull requests after this merges are the
+measurement**: each runs this workflow from its own head, so the `changes` job
+and the gating are live for it. Their per-job times and the four required
+checks belong here when they land.
 
 ## Suite size and local feedback
 

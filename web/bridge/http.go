@@ -404,8 +404,8 @@ func socketOnly(path string) bool {
 		// The durable restart's mutations: a drain is the daemon owner's
 		// decision, so a request forwarded from the network never carries one
 		// (plan 5 task 1). A supersede retargets a waiting drain, which is the
-		// same decision (R7).
-		daemonDrainStartPath, daemonDrainWithdrawPath, daemonDrainSupersedePath:
+		// same decision (R7), and a yield shortens the wait for it (R5).
+		daemonDrainStartPath, daemonDrainWithdrawPath, daemonDrainSupersedePath, daemonDrainYieldPath:
 		return true
 	}
 	_, ok := agentAttachID(path)
@@ -421,6 +421,7 @@ func socketOnly(path string) bool {
 const (
 	daemonUpdateStartPath    = "/api/daemon/update/start"
 	daemonUpdateWithdrawPath = "/api/daemon/update/withdraw"
+	daemonUpdateYieldPath    = "/api/daemon/update/yield"
 )
 
 // SetStudioDrainControl records this destination's opt-in to the Studio's
@@ -491,6 +492,25 @@ func (s *Server) studioWithdrawDrain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.withdrawDrain(w, r)
+}
+
+// studioYieldDrain is the Studio's *Pause running work now* (R5): the socket's
+// yield mutation, offered to a browser on the same host-level opt-in as the
+// start and the withdrawal.
+//
+// It takes only the instance and the operation, and it is never the default: the
+// operator asks for it, and the durable-restart screens offer it only while a
+// full drain is waiting on Factory turns.
+func (s *Server) studioYieldDrain(w http.ResponseWriter, r *http.Request) {
+	if !s.studioDrainOffered() {
+		studioDrainAbsent(w)
+		return
+	}
+	var req daemonDrainYieldRequest
+	if !studioDrainBody(w, r, &req) {
+		return
+	}
+	s.yieldDrain(w, r)
 }
 
 // studioDrainBody reads one Studio drain mutation's body once, checks it
@@ -576,6 +596,12 @@ func (s *Server) SocketHandler() http.Handler {
 			// Retargeting a waiting drain is the third mutation of the same
 			// decision, and the socket serves it for the same reason (R7).
 			s.supersedeDrain(w, r)
+			return
+		}
+		if r.URL.Path == daemonDrainYieldPath {
+			// Asking the waiting drain to yield is the fourth mutation of the
+			// same decision, and the socket serves it for the same reason (R5).
+			s.yieldDrain(w, r)
 			return
 		}
 		if r.URL.Path == daemonHostsPath {
@@ -686,6 +712,10 @@ func (s *Server) routes() {
 	// (SetStudioDrainControl).
 	s.mux.HandleFunc("POST "+daemonUpdateStartPath, s.studioStartDrain)
 	s.mux.HandleFunc("POST "+daemonUpdateWithdrawPath, s.studioWithdrawDrain)
+	// *Pause running work now* (R5) is the third Studio action on the same
+	// destination opt-in, so it takes the same route family and the same body
+	// rule: the instance and the operation, and nothing else.
+	s.mux.HandleFunc("POST "+daemonUpdateYieldPath, s.studioYieldDrain)
 	// The hosts this daemon keeps a tunnel to (one-daemon D10): the list the
 	// tunnel helper last reported, and the forward to each host's socket. Both
 	// are /api/ routes, so both listeners serve them.

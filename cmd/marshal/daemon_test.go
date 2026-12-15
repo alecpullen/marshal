@@ -58,12 +58,15 @@ type fakeDaemonClient struct {
 	// restart's mutations, and drainStarts and drainWithdrawals record what
 	// reached them. Like pinCalls these are pointers because the fake is copied
 	// into the seam: an untouched slice is proof the command never asked.
-	startDrain       func(instanceID, targetID string, observed uint64) (daemon.DrainStatus, error)
-	withdrawDrain    func(instanceID, drainID string) (daemon.DrainStatus, error)
-	supersedeDrain   func(instanceID, drainID, targetID string) (daemon.DrainStatus, error)
-	drainStarts      *[]drainStartCall
-	drainWithdrawals *[]drainWithdrawCall
-	drainSupersedes  *[]drainSupersedeCall
+	startDrain          func(instanceID, targetID string, observed uint64) (daemon.DrainStatus, error)
+	startDrainWithYield func(instanceID, targetID string, observed uint64, yield bool) (daemon.DrainStatus, error)
+	withdrawDrain       func(instanceID, drainID string) (daemon.DrainStatus, error)
+	supersedeDrain      func(instanceID, drainID, targetID string) (daemon.DrainStatus, error)
+	setDrainYield       func(instanceID, drainID string) (daemon.DrainStatus, error)
+	drainStarts         *[]drainStartCall
+	drainWithdrawals    *[]drainWithdrawCall
+	drainSupersedes     *[]drainSupersedeCall
+	drainYields         *[]drainYieldCall
 }
 
 // pinCall is one Pin the fake saw.
@@ -2979,6 +2982,13 @@ type drainStartCall struct {
 	instanceID string
 	targetID   string
 	observed   uint64
+	yield      bool
+}
+
+// drainYieldCall is one yield request the fake daemon saw.
+type drainYieldCall struct {
+	instanceID string
+	drainID    string
 }
 
 // drainWithdrawCall is one withdrawal the fake daemon saw.
@@ -2997,13 +3007,33 @@ type drainSupersedeCall struct {
 // StartDrain is the fake's scripted compare-and-start. The call is recorded on
 // the caller's slice because the fake is copied into the seam.
 func (c fakeDaemonClient) StartDrain(ctx context.Context, instanceID, targetID string, observed uint64) (daemon.DrainStatus, error) {
+	return c.StartWithYield(ctx, instanceID, targetID, observed, false)
+}
+
+// StartWithYield is the fake's scripted compare-and-start plus the operator's
+// yield request (R5).
+func (c fakeDaemonClient) StartWithYield(ctx context.Context, instanceID, targetID string, observed uint64, yield bool) (daemon.DrainStatus, error) {
 	if c.drainStarts != nil {
-		*c.drainStarts = append(*c.drainStarts, drainStartCall{instanceID: instanceID, targetID: targetID, observed: observed})
+		*c.drainStarts = append(*c.drainStarts, drainStartCall{instanceID: instanceID, targetID: targetID, observed: observed, yield: yield})
+	}
+	if c.startDrainWithYield != nil {
+		return c.startDrainWithYield(instanceID, targetID, observed, yield)
 	}
 	if c.startDrain != nil {
 		return c.startDrain(instanceID, targetID, observed)
 	}
 	return daemon.DrainStatus{}, errors.New("the fake daemon was not scripted to start a drain")
+}
+
+// SetDrainYield is the fake's scripted yield request on a waiting drain.
+func (c fakeDaemonClient) SetDrainYield(ctx context.Context, instanceID, drainID string) (daemon.DrainStatus, error) {
+	if c.drainYields != nil {
+		*c.drainYields = append(*c.drainYields, drainYieldCall{instanceID: instanceID, drainID: drainID})
+	}
+	if c.setDrainYield != nil {
+		return c.setDrainYield(instanceID, drainID)
+	}
+	return daemon.DrainStatus{}, errors.New("the fake daemon was not scripted to yield a drain")
 }
 
 // WithdrawDrain is the fake's scripted withdrawal.

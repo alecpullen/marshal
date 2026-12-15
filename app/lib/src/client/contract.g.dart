@@ -6750,6 +6750,7 @@ class DrainStatus {
     this.activatedAt,
     this.longestBlocker,
     this.supersededFrom,
+    this.yield,
     this.rawEnums = const {},
   });
 
@@ -6800,6 +6801,11 @@ class DrainStatus {
   /// away from, newest last: one restart that installed three fixes can say
   /// what it replaced.
   final List<String>? supersededFrom;
+  /// Yield is whether the operator asked this operation to yield running
+  /// Factory worker turns at a safe point rather than wait for them (R5). It is
+  /// never set on its own, and once set it stays set: withdrawing the operation
+  /// is the way to take it back.
+  final bool? yield;
 
   /// The wire text of each enum field this build has no value
   /// for, keyed by JSON name, so a round trip keeps it.
@@ -6845,6 +6851,7 @@ class DrainStatus {
         json['supersededFrom'],
         (value) => value as String,
       ),
+      yield: json['yield'] as bool?,
       rawEnums: rawEnums,
     );
   }
@@ -6886,6 +6893,9 @@ class DrainStatus {
     }
     if (supersededFrom != null) {
       json['supersededFrom'] = supersededFrom!;
+    }
+    if (yield != null) {
+      json['yield'] = yield;
     }
     return json;
   }

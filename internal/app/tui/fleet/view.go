@@ -954,6 +954,8 @@ func (m Model) helpScreen() string {
 		"v                run the gate (Info tab)",
 		"F                switch between the agents and the Floor",
 		"g                cycle the Floor's grouping (Floor layout)",
+		"t                switch the Floor between its list and its timeline",
+		"← / →            walk the selected item's spans (timeline)",
 		"w                open or close the Floor's workers (Floor layout)",
 		"p                open or close the parked workers (Floor layout)",
 		"h                the factory's health (Floor layout)",

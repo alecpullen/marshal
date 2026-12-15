@@ -266,6 +266,123 @@ func (a *factoryAPI) factorySourceBlob(ctx context.Context, mirror, commit, rel 
 	return strings.TrimSpace(string(out)), nil
 }
 
+// factoryApprovalInput is one input a draft records: the field it fills and the
+// record of where its text was read. A plan or a spec given as inline text
+// records none, so it is no input at all.
+type factoryApprovalInput struct {
+	Field  string
+	Source FactorySource
+	// Text is the approved bytes of this input: the plan or spec text the
+	// bridge read from Source at its commit. The seed writes exactly these,
+	// because they are what the approval bound.
+	Text string
+}
+
+// factoryApprovalInputs answers the inputs an approval records, plan first. They
+// are what D5 makes the approval verify and the seed commit: text the bridge
+// read at a commit, which a worker's clone may not hold.
+func factoryApprovalInputs(plan, spec string, planFrom, specFrom *FactorySource) []factoryApprovalInput {
+	out := make([]factoryApprovalInput, 0, 2)
+	if planFrom != nil {
+		out = append(out, factoryApprovalInput{Field: "plan", Source: *planFrom, Text: plan})
+	}
+	if specFrom != nil {
+		out = append(out, factoryApprovalInput{Field: "spec", Source: *specFrom, Text: spec})
+	}
+	return out
+}
+
+// factoryDraftInputs is factoryApprovalInputs for the draft an approval would
+// write: the same two fields, before they are bound.
+func factoryDraftInputs(d FactoryCreate) []factoryApprovalInput {
+	return factoryApprovalInputs(d.Plan, d.Spec, d.PlanFrom, d.SpecFrom)
+}
+
+// factoryApprovalInputChecker is the part of the factory service an approval
+// needs when the inputs a draft records must be verified against the repository.
+// It is asked of the service rather than declared on FactoryAPI, so a transport
+// that only serves the journal routes — and every fake standing in for one —
+// keeps implementing FactoryAPI unchanged.
+type factoryApprovalInputChecker interface {
+	CheckApprovalInputs(context.Context, FactoryItem) error
+}
+
+// CheckApprovalInputs is factoryCheckApprovalInputs for a transport.
+func (a *factoryAPI) CheckApprovalInputs(ctx context.Context, item FactoryItem) error {
+	return a.factoryCheckApprovalInputs(ctx, item.Draft)
+}
+
+// factoryCheckApprovalInputs refuses an approval whose recorded inputs the
+// repository cannot supply (design D5). A draft's text was read at a commit when
+// it was composed; by the time it is approved that commit may have been
+// force-pushed away, pruned, or never fetched into this bridge's mirror at all.
+// A worker starting from such an approval stops mid-run, far from anyone who can
+// fix it, so the refusal belongs at the approval, naming the input and the
+// commit that could not be read.
+//
+// An input that is where the draft says it is changes nothing: the approval is
+// applied exactly as it always was.
+func (a *factoryAPI) factoryCheckApprovalInputs(ctx context.Context, d FactoryCreate) error {
+	inputs := factoryDraftInputs(d)
+	if len(inputs) == 0 {
+		return nil
+	}
+	if a.fleet == nil || a.fleet.ws == nil || a.fleet.git == nil {
+		return fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable)
+	}
+	repo, ok := a.fleet.ws.Repo(d.Config.RepoID)
+	if !ok || repo.URL == "" {
+		return factoryConfigRefusal("config.repoId", "repository is not registered", nil)
+	}
+	cred, err := a.fleet.creds.Resolve(ctx, DefaultOwnerID, repo.CredRef)
+	if err != nil {
+		slog.Default().Warn("webbridge: factory approval input credential unavailable",
+			"repo", repo.ID, "err", err)
+		return factoryConfigRefusal("config.repoId", "the repository's credential is unavailable", err)
+	}
+	mirror, err := a.fleet.git.EnsureMirrorCapped(ctx, a.fleet.stateDir, repo.URL, cred, a.fleet.limits.MaxCloneMB<<20)
+	if err != nil {
+		slog.Default().Warn("webbridge: factory approval input mirror unavailable",
+			"repo", repo.ID, "err", err)
+		return factoryConfigRefusal("config.repoId", "the repository's mirror is unavailable", err)
+	}
+	for _, input := range inputs {
+		// The refusal names the field the draft stated, so the person reads
+		// which of the two inputs to fix.
+		name := input.Field + "Source"
+		rel, err := factorySourcePath(input.Source.Path)
+		if err != nil {
+			return factoryConfigRefusal(name, err.Error(), nil)
+		}
+		commit := strings.TrimSpace(input.Source.Commit)
+		if !plannerCommitPattern.MatchString(commit) {
+			return factoryConfigRefusal(name, fmt.Sprintf("no commit is recorded for %s", rel), nil)
+		}
+		// The commit has to be fetchable, not merely known: a ref that moved on
+		// leaves the recorded commit on no branch the mirror can reach.
+		if err := a.fleet.factoryFetchBranch(ctx, repo, mirror, strings.TrimSpace(input.Source.Ref), commit); err != nil {
+			slog.Default().Warn("webbridge: factory approval input commit unavailable",
+				"field", name, "path", rel, "commit", commit, "repo", repo.ID, "err", err)
+			return factoryConfigRefusal(name,
+				fmt.Sprintf("%s at commit %s is not in the repository", rel, factorySeedShortSHA(commit)), err)
+		}
+		// A commit the mirror holds can still lack the file the draft named:
+		// the record and the repository have to agree about both.
+		_, present, err := newFactoryGit(a.fleet).baseFileAt(ctx, mirror, commit, rel)
+		if err != nil {
+			slog.Default().Warn("webbridge: factory approval input unreadable",
+				"field", name, "path", rel, "commit", commit, "repo", repo.ID, "err", err)
+			return factoryConfigRefusal(name,
+				fmt.Sprintf("%s at commit %s could not be read", rel, factorySeedShortSHA(commit)), err)
+		}
+		if !present {
+			return factoryConfigRefusal(name,
+				fmt.Sprintf("%s is not in commit %s", rel, factorySeedShortSHA(commit)), nil)
+		}
+	}
+	return nil
+}
+
 // factorySourceRefReason is what a client is told when a ref cannot be read: a
 // branch names a branch, a full commit id names a commit.
 func factorySourceRefReason(ref string) string {

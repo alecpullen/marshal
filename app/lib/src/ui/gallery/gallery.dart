@@ -829,6 +829,18 @@ class _GalleryState extends State<Gallery> {
         AskAction('Dismiss', onTap: () {}),
       ],
     ),
+    // An agent stopped at its own cap (agent control, decision 4). It does not
+    // block: the work is already stopped, and the one action lets it continue.
+    AskCard(
+      kind: AskKind.budgetPaused,
+      title: 'Fixture cleanup stopped at its budget',
+      body: 'Spent \$2.40 of \$2.00 per agent.',
+      waiting: '4m',
+      source: 'marshal › Fixture cleanup',
+      actions: [
+        AskAction('Continue past the budget', primary: true, onTap: () {}),
+      ],
+    ),
   ];
 
   static const _fixChoices = [

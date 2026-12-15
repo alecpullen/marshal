@@ -300,6 +300,9 @@ type Fleet struct {
 
 	// ctl is the lazily started control agent (see control.go).
 	ctl *controlRuntime
+	// planUsage keeps the newest subscription-plan reading per provider that
+	// this host's agents have reported (see planusage.go).
+	planUsage planUsageHolder
 	// usage is the monthly spend ledger; budgets enforce caps over it.
 	usage   *UsageLog
 	budgets *budgetState
@@ -578,6 +581,10 @@ func (f *Fleet) SetFactoryController(c *FactoryController) {
 	// A worker parked on a request only a person answers is a wait on the
 	// person, which the queue reads from the fleet (factory_worker_ask.go).
 	c.SetWorkerAsk(f.factoryWorkerAsk)
+	// A request the factory itself answers — a reviewer's mode request, a child
+	// on a model its approval does not allow — is read and refused here rather
+	// than parked on a person (factory_worker_request.go).
+	c.SetWorkerRequest(f.factoryWorkerRequest, f.factoryRefuseWorkerRequest)
 	// The factory's items may already carry pull requests from before the
 	// bridge kept records; they are added here rather than from the poller's
 	// start, which may already have run with no controller to ask.
@@ -920,7 +927,10 @@ func (f *Fleet) endProvisioning(id string) {
 // provisioningSnapshot copies the in-flight set. Prune consults the
 // copy rather than the map so it never holds provMu across a walk: a
 // spawn registering before the snapshot is protected for the whole
-// prune, and one registering after it has created no state yet.
+// prune. The copy is not enough on its own — a spawn that registers
+// after it still creates its tree before the walk reaches that
+// directory — so Prune asks isProvisioning again per entry, at the
+// moment it deletes.
 func (f *Fleet) provisioningSnapshot() map[string]string {
 	f.provMu.Lock()
 	defer f.provMu.Unlock()
@@ -929,6 +939,33 @@ func (f *Fleet) provisioningSnapshot() map[string]string {
 		out[id] = mirror
 	}
 	return out
+}
+
+// isProvisioning reports whether a spawn is still in flight, asked per
+// directory at the moment Prune deletes it: the snapshot a prune walks
+// with was taken before the walk, and a walk over a real state
+// directory (mirrors first, then work trees) can outlive a spawn that
+// started after it. provMu is a leaf lock, so this nests under pruneMu
+// without adding an order.
+func (f *Fleet) isProvisioning(id string) bool {
+	f.provMu.Lock()
+	defer f.provMu.Unlock()
+	_, ok := f.provisioning[id]
+	return ok
+}
+
+// isProvisioningMirror reports whether a mirror belongs to a spawn still
+// in flight, for the same reason isProvisioning re-asks about a tree:
+// a spawn cloning its mirror mid-walk has state no snapshot explains.
+func (f *Fleet) isProvisioningMirror(dir string) bool {
+	f.provMu.Lock()
+	defer f.provMu.Unlock()
+	for _, mirror := range f.provisioning {
+		if mirror == dir {
+			return true
+		}
+	}
+	return false
 }
 
 // newAgentID mints the bridge-side identifier for an agent. It is
@@ -1352,6 +1389,10 @@ func (f *Fleet) startRuntime(ctx context.Context, a Agent) (*agentRuntime, error
 		child.OnRestart = func() {
 			drain.bind(owner, "agent "+a.ID, child.Generation())
 			drain.install(context.Background(), owner, child, reg)
+			// The hold was the old process's own state, so the replacement is
+			// unheld: a person's hold lasts until they resume it or the agent's
+			// child restarts (agent control, decision 6).
+			f.forgetHold(a.ID)
 			if restarted != nil {
 				restarted()
 			}
@@ -1680,7 +1721,9 @@ type SpawnOptions struct {
 	// session/new's routing parameter.
 	Routing json.RawMessage
 	// Subagents, when set, is the resolved child-settings snapshot the new
-	// session binds, forwarded as session/new's subagentSettings. Nil sends
+	// session binds, forwarded as session/new's subagentSettings. Only a
+	// factory worker's spawn sets it, and its children are pinned to it: the
+	// session refuses a child on any other model (design D7). Nil sends
 	// nothing, so a spawn that resolved no snapshot keeps the runtime's own
 	// defaults and its frame stays byte-for-byte what it always was.
 	Subagents *FactorySubagentSettings
@@ -2277,7 +2320,7 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 	// this session alone. Sending nothing is not the same as sending zeros:
 	// an absent key is what every spawn sent before this field existed.
 	if opts.Subagents != nil {
-		params["subagentSettings"] = *opts.Subagents
+		params["subagentSettings"] = pinFactorySessionSubagents(*opts.Subagents)
 	}
 	// One combined starting policy goes to session/new. The requested tuple
 	// (which the caller already merged over the project's defaults) wins over

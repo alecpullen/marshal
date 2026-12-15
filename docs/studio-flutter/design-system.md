@@ -174,7 +174,7 @@ Rules:
 | Reading column | 760 maximum |
 | Page | 1180 maximum; 860 for a single list |
 | Page padding | 24 sides, 20 top |
-| Narrow | below 760: sidebar becomes a drawer |
+| Narrow | below 760: the navigation panel fills the page beneath the app bar |
 | Medium | below 1080: inspector becomes a sheet |
 
 Rules:
@@ -250,7 +250,7 @@ sidebar's rows are its sections, in the design's order under a `Back` row
 (F7 decision 7): a section is a place, so its row is filled while that section
 is open, and the page beside the sidebar draws the open section alone.
 
-### Navigation (updated for Factory Floor)
+### Navigation
 
 Desktop (`width >= Layout.narrow`) uses the **Slim Icon Rail** (`Rail`,
 `Layout.rail` = 52px) as its primary chrome, except when **Settings** is open
@@ -261,13 +261,19 @@ resolves to it) is the default home place. The rail holds **Factory floor**,
 count), **Automations**, **Library**, **Settings**, and a trailing **Open
 Fleet in TUI** shortcut (`marshal fleet`) at the foot.
 
-Below `Layout.narrow`, the rail collapses to a compact top app bar with a
-drawer toggle opening the `Sidebar` panel, **New**, and **Needs you** one tap
-away. The `Sidebar` and `nav_model.dart` preserve two tiers (`Factory floor`,
-`Marshal`, `Overview`, `Needs you`, `Pull requests` above the project tree;
-`Automations`, `Library`, and `Settings` at its foot), and every legacy deep
-link (`/overview`, `/inbox`, `/pulls`, `/project/...`, `/conversation/...`,
-`/thread/...`, `/marshal/...`) continues to resolve.
+**Projects and threads** opens the same `Sidebar` at every width. On desktop
+the toggle sits at the top of the rail and docks the panel beside the page.
+It stays open as people navigate. Below `Layout.narrow` the toggle sits in the
+top app bar beside **New** and **Needs you**. The panel fills the space below
+the bar and closes when a destination opens. **⌘K** opens the panel and
+focuses its search.
+
+The panel shows the host switcher and search, then **Factory floor**,
+**Marshal**, **Overview**, **Needs you**, and **Pull requests** above the
+project tree and its current and earlier threads. **Automations**, **Library**,
+**Settings**, and **Open Fleet in TUI** appear at its foot. Existing deep links
+(`/overview`, `/inbox`, `/pulls`, `/project/...`, `/conversation/...`,
+`/thread/...`, `/marshal/...`) continue to resolve.
 
 Marshal is the agent-first Studio's own conversation (task 5): a host-local
 coordinated task whose links name the task (`/marshal/<host>/<task>`) and whose
@@ -312,6 +318,13 @@ cannot make draws Merge disabled under a `Tip` that names what brings it
 (`PrActions.mergeNote`), never as a button that would fail. `AskKind.pull` is
 the ask a fix that could not finish leaves: the pull request and the check,
 what was tried, and Open, Try again and Dismiss.
+
+Added in agent control: `AskKind.budgetPaused`, the ask an agent stopped at its
+own cap leaves. It is non-blocking — the work is already stopped, and nothing
+waits on the answer but the agent's next turn — so it carries no attention
+border, and its one action is `Continue past the budget`. The same ask is drawn
+as the card in the Inbox and as a banner above that agent's composer, so the
+words and the action cannot disagree (decision 4).
 
 Added in F6: `StageStrip` and `ActivityRow`, the work item's thread. The strip
 is a fact, not a control, and it has five stages and no sixth (Checks was
@@ -480,7 +493,11 @@ rebuilds never reaches it:
 ## 9. Behaviour
 
 - **Tooltips.** Every icon-only control, status dot, chip with an icon, bar
-  and strip has one. On a touch screen, where there is no hover, a tip opens on
+  and strip has one. With a mouse, a tip opens after 500 ms over its target
+  and closes as soon as the pointer leaves. The bubble sits below the target
+  with an 8 px gap and flips above when only that side has room. It stays
+  within the viewport and lets clicks and scrolling go
+  through to the content underneath. On a touch screen, a tip opens on
   a tap when its target does not itself act on a tap — plain text, a dot, a bar
   — and on a long press when it does: a button, a link, a row, so the tip never
   takes the press that answers an ask. The kit's default is the second case,

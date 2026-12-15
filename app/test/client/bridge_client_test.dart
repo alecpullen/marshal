@@ -463,6 +463,46 @@ void main() {
     expect(fake.requests.single.uri, '/api/budgets');
   });
 
+  test('providerUsage reads the plan usage route', () async {
+    fake.reply(
+      'GET',
+      '/api/models/usage',
+      const FakeReply(
+        200,
+        body:
+            '{"providers":[{"provider":"codex","plan":"plus",'
+            '"windows":[{"label":"5 hours","used":0.5,'
+            '"resetsAt":"2026-12-13T12:00:00Z"}],'
+            '"observedAt":"2026-12-13T10:00:00Z","source":"response",'
+            '"ageSeconds":90},'
+            '{"provider":"ollama-cloud","balances":[{"label":"included",'
+            '"remaining":72.5,"allowance":100,"currency":"USD"}],'
+            '"ageSeconds":150,"error":"the endpoint answered 503"}]}',
+      ),
+    );
+
+    final usage = await client.providerUsage();
+
+    expect(usage.providers.map((entry) => entry.provider), [
+      'codex',
+      'ollama-cloud',
+    ]);
+    final codex = usage.providers.first;
+    expect(codex.plan, 'plus');
+    expect(codex.ageSeconds, 90);
+    expect(codex.windows!.single.label, '5 hours');
+    expect(codex.windows!.single.used, 0.5);
+    expect(codex.balances, isNull);
+    // The failed poll keeps its last good reading in view, with the error
+    // beside it, so a client shows a stale number rather than an empty meter.
+    final ollama = usage.providers.last;
+    expect(ollama.balances!.single.remaining, 72.5);
+    expect(ollama.balances!.single.allowance, 100);
+    expect(ollama.error, 'the endpoint answered 503');
+    expect(fake.requests.single.method, 'GET');
+    expect(fake.requests.single.uri, '/api/models/usage');
+  });
+
   test('recentPrompts decodes the prompts', () async {
     fake.reply(
       'GET',
@@ -1775,6 +1815,75 @@ void main() {
     });
     expect(reply.drain, isNull, reason: 'the host answered no status');
     expect(reply.refused, isFalse);
+  });
+
+  test('steerSubagent posts the request to the child’s route', () async {
+    fake.reply(
+      'POST',
+      '/api/sessions/s-1/subagents/7/steer',
+      const FakeReply(200, body: '{"requestId":"req-1","status":"accepted"}'),
+    );
+
+    final result = await client.steerSubagent(
+      's-1',
+      7,
+      const SubagentSteerRequest(requestID: 'req-1', message: 'try the tests'),
+    );
+
+    expect(result.requestID, 'req-1');
+    // An acceptance is all the bridge claims: the child may settle before it
+    // reads the instruction.
+    expect(result.status, 'accepted');
+    final request = fake.requests.single;
+    expect(request.method, 'POST');
+    expect(request.uri, '/api/sessions/s-1/subagents/7/steer');
+    expect(jsonDecode(request.body), {
+      'requestId': 'req-1',
+      'message': 'try the tests',
+    });
+  });
+
+  test('cancelSubagent posts to the child’s cancel route', () async {
+    fake.reply(
+      'POST',
+      '/api/sessions/s-1/subagents/7/cancel',
+      const FakeReply(200, body: '{"cancelled":true}'),
+    );
+
+    final result = await client.cancelSubagent('s-1', 7);
+
+    expect(result.cancelled, isTrue);
+    final request = fake.requests.single;
+    expect(request.method, 'POST');
+    expect(request.uri, '/api/sessions/s-1/subagents/7/cancel');
+  });
+
+  test('overrideBudget posts to the agent’s override route', () async {
+    fake.reply(
+      'POST',
+      '/api/agents/a-1/budget/override',
+      const FakeReply(200, body: '{"status":"ok"}'),
+    );
+
+    await client.overrideBudget('a-1');
+
+    final request = fake.requests.single;
+    expect(request.method, 'POST');
+    expect(request.uri, '/api/agents/a-1/budget/override');
+  });
+
+  test('deleteSession deletes by id', () async {
+    fake.reply(
+      'DELETE',
+      '/api/sessions/s-1',
+      const FakeReply(200, body: '{"status":"deleted"}'),
+    );
+
+    await client.deleteSession('s-1');
+
+    final request = fake.requests.single;
+    expect(request.method, 'DELETE');
+    expect(request.uri, '/api/sessions/s-1');
   });
 
   test('a failed receipt probe is asked again, not remembered', () async {

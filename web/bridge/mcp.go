@@ -282,6 +282,12 @@ func writeRPC(w http.ResponseWriter, id json.RawMessage, result any, e *rpcError
 // which the transport uses for the failures it answers before a method runs.
 func writeRPCStatus(w http.ResponseWriter, status int, id json.RawMessage, result any, e *rpcError) {
 	if e != nil {
+		// A tool refusal is answered on an HTTP 200, so the audit record of
+		// that call learns why from here: the writer the recorder wrapped is
+		// the only place the reason passes on its way out (who-did-what D4).
+		if n, ok := w.(interface{ noteRefusal(string) }); ok {
+			n.noteRefusal(e.Message)
+		}
 		writeJSON(w, status, rpcResponse{JSONRPC: "2.0", ID: id, Error: e})
 		return
 	}

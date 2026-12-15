@@ -422,7 +422,7 @@ func factoryRestackRepairBefore(i FactoryItem, n int) *FactoryEffect {
 		e := i.Effects[k]
 		switch e.Kind {
 		case "publish":
-			if e.Status == "completed" && (e.Outcome == nil || e.Outcome.Error == "") {
+			if e.Status == "completed" && (e.Outcome == nil || e.Outcome.Error == "") && factoryPublishPushed(i, e.ID) {
 				return nil
 			}
 		case "restack":
@@ -475,6 +475,18 @@ func factoryRoundAwaitsAnswer(i FactoryItem) bool {
 // conflicted. The full base is named because the turn rebases onto it.
 func factoryRestackConflictReason(base string, paths []string) string {
 	return fmt.Sprintf("rebasing onto %s conflicts in %s", base, strings.Join(paths, ", "))
+}
+
+// factoryRestackOffBaseReason says, for the implementer that merges it, why a
+// restack could not replay the branch: the branch does not stand on the base the
+// journal recorded for it, so it takes the new base by a merge. The paths a merge
+// would conflict in are named as a rebase's conflict names them; with none, the
+// merge is clean and the sentence says the branch is off its base instead.
+func factoryRestackOffBaseReason(newBase, oldBase string, paths []string) string {
+	if len(paths) > 0 {
+		return factoryRestackConflictReason(newBase, paths)
+	}
+	return fmt.Sprintf("the branch does not stand on %s, the base the factory recorded for it, so it cannot be rebased onto %s", factorySeedShortSHA(oldBase), newBase)
 }
 
 // factoryRestackRepairStandsOnBase reports whether the item's newest restack is

@@ -176,6 +176,13 @@ type Record struct {
 	// FullReason is why a full drain cannot hand over, in the operator's terms.
 	// It is empty for a hand-over.
 	FullReason string `json:"fullReason,omitempty"`
+	// Yield is the operator's request that running Factory worker turns stop at
+	// a safe point instead of being waited for (R5). It is set only by an
+	// explicit request and never by a drain on its own, and it cannot be unset:
+	// withdrawing the operation is the way to take it back. A settled record
+	// therefore keeps reporting it — the request was made — while the phase says
+	// whether anything is still waiting on it.
+	Yield bool `json:"yield,omitempty"`
 }
 
 // The two kinds of drain (fast restart, R3), as the record and the status name

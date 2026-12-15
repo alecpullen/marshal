@@ -152,7 +152,7 @@ func TestFactoryReviewerPromptKeepsFindingsOutOfNeedsInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(implement, "If you are blocked, say plainly that human input is needed, and state the specific question and why you need it answered.") {
+	if !strings.Contains(implement, "If you are blocked on something the rules below do not settle, say plainly that human input is needed, and state the specific question and why you need it answered.") {
 		t.Fatalf("the implementer's blocked rule changed: %s", implement)
 	}
 	if strings.Contains(implement, "Return needs_input only for") || strings.Contains(implement, "still unresolved") {

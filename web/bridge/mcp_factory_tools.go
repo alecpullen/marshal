@@ -1547,6 +1547,18 @@ func (s *Server) factoryToolSubmissionApproval(c MCPClient, projectID string, pl
 // the policy lock and the approval is journalled under it, so the assertion the
 // call made is checked again at the append that acts on it.
 func (s *Server) factoryToolSubmissionApprove(r *http.Request, c MCPClient, projectID string, item FactoryItem, requestID, authority string) (FactoryItem, error) {
+	// The inputs the draft records are checked here, as factory_approve_and_queue
+	// and the command route check them: a submit that approves is one more place
+	// a draft can be approved, and a repeat of the call — whose plan-create is
+	// spent, so its sources were not read again — would otherwise approve a
+	// commit the mirror can no longer supply (design D5). The check runs before
+	// the policy lock, so its refusal reaches the caller with the reason rather
+	// than from inside an append.
+	if checker, ok := s.factory.(factoryApprovalInputChecker); ok {
+		if err := checker.CheckApprovalInputs(r.Context(), item); err != nil {
+			return FactoryItem{}, err
+		}
+	}
 	cmd := FactoryCommand{RequestID: requestID, Kind: "approve", ExpectedVersion: item.Version}
 	if binding, builtin := s.marshalBindingFor(c.ID); builtin {
 		if projectID != binding.ProjectID {
@@ -2189,6 +2201,16 @@ func (s *Server) factoryToolApproveAndQueue(w http.ResponseWriter, r *http.Reque
 			writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeUnsupported, Field: entries.field(at),
 				Message: "select expected CI checks or acknowledge none are required"})
 			return
+		}
+		// The inputs the draft read from the repository are checked here, with
+		// the other checks a draft passes before it is approved. This loop runs
+		// before the policy lock, so the refusal reaches the caller with its
+		// reason while the draft is still fixable (design D5).
+		if checker, ok := s.factory.(factoryApprovalInputChecker); ok {
+			if err := checker.CheckApprovalInputs(r.Context(), item); err != nil {
+				writeFactoryToolFailure(w, id, factoryFailureOf(err))
+				return
+			}
 		}
 		items = append(items, item)
 		if !seenRepo[item.RepoID] {

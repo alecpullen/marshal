@@ -51,14 +51,19 @@ func (m Model) floorColumnWidths() (left, right int) {
 	return m.width - right, right
 }
 
-// floorScreen draws the Floor layout: the list, the workers section under it,
-// the selected item's detail and the footer, which carries the factory's health
-// line.
+// floorScreen draws the Floor layout: the list or the timeline, the workers
+// section under whichever is shown, the selected item's detail and the footer,
+// which carries the factory's health line and, in the timeline, the span under
+// its second cursor.
 func (m Model) floorScreen() string {
 	avail := m.height - footerRows
 	left, right := m.floorColumnWidths()
 	listH, workersH := m.floorLeftHeights(avail)
-	leftLines := splitLines(m.panelFloorList(left, listH))
+	panel := m.panelFloorList(left, listH)
+	if m.view == floorViewTimeline {
+		panel = m.panelFloorTimeline(left, listH)
+	}
+	leftLines := splitLines(panel)
 	if workersH > 0 {
 		leftLines = append(leftLines, splitLines(m.panelFloorWorkers(left, workersH))...)
 	}
@@ -233,8 +238,20 @@ func (m Model) floorFooter() string {
 	health := m.floorHealthLine()
 
 	// The g hint names what g does — the grouping it goes to — not the one on
-	// screen, which the list's own header already carries.
-	lead := "j/k move  g " + m.grouping.next().title()
+	// screen, which the list's own header already carries. t names the view it
+	// switches to, for the same reason. j/k carries no verb: the two keys are
+	// the whole hint, and the columns they save let the ask's action keys, the
+	// view switch and the section's keys all fit at a hundred columns.
+	lead := "j/k  g " + m.grouping.next().title()
+	if m.view == floorViewTimeline {
+		// The timeline is grouped by programme whatever the grouping is, so its
+		// lead names the second cursor instead.
+		lead = "j/k  ←/→ span"
+	}
+	view := "  t timeline"
+	if m.view == floorViewTimeline {
+		view = "  t list"
+	}
 	// The section's own keys sit between the list's and the panel's, and they
 	// are the ones that yield first when the line is short: reaching an item and
 	// answering its ask is what the rest of the row is for (plan 3 task 2,
@@ -247,6 +264,15 @@ func (m Model) floorFooter() string {
 	tail := "  F agents"
 	if _, ok := m.selectedFloorRow(); ok {
 		tail += "  ⏎ open"
+	}
+	// The span under the timeline's second cursor keeps its own cells: it is
+	// what the person asked for by pressing ← or →, and it is repeated nowhere
+	// else, while the keys are repeated in the help overlay.
+	spanWords := ""
+	if m.view == floorViewTimeline {
+		if words, ok := m.floorSpanWords(); ok {
+			spanWords = words
+		}
 	}
 	// In the Floor layout the right panel has no tabs, so the number keys mean
 	// the ask's actions there, and the footer says so (plan 3, task 2).
@@ -273,19 +299,53 @@ func (m Model) floorFooter() string {
 			left = head + "  " + muted.Render(health)
 		}
 	}
+	// fitsMiddle reports whether the footer can hold left, the middle and the
+	// hints together: the health line keeps its cells before either of the
+	// middle's own parts does (factory-legibility D10).
+	fitsMiddle := func(middle string) bool {
+		return ansi.StringWidth(left)+ansi.StringWidth(middle)+ansi.StringWidth(hints)+2 <= m.width
+	}
+
+	// The span under the timeline's second cursor is what the person asked for
+	// by pressing ← or →, and it is repeated nowhere else, while the keys are
+	// repeated in the help overlay. So the span's words keep their cells before
+	// the keys do: both where both fit, the span alone where only one does.
+	span := ""
+	if spanWords != "" {
+		span = "  " + chrome.TertiaryStyle().Render(spanWords)
+	}
+
 	// Give the health line its cells before the keys: a footer that hides how
 	// much of the factory wants the person, to name keys nobody is pressing, has
 	// the two the wrong way round. The section's own hints go before the whole
 	// row does, and the whole row goes before the health line is cut.
-	middle := ""
+	keys := ""
 	if showKeys {
-		for _, candidate := range []string{lead + workers + tail, lead + tail} {
+		for _, candidate := range []string{lead + view + workers + tail, lead + view + tail} {
 			rendered := "  " + chrome.TertiaryStyle().Render(candidate)
-			if room := m.width - ansi.StringWidth(rendered) - ansi.StringWidth(hints) - 2; ansi.StringWidth(left) <= room {
-				middle = rendered
+			if fitsMiddle(span + rendered) {
+				keys = rendered
 				break
 			}
+			// A row too long to sit beside the span may still fit on its own,
+			// for a span whose words are too long for any width.
+			if keys == "" && fitsMiddle(rendered) {
+				keys = rendered
+			}
 		}
+	}
+
+	// The span goes before the keys, and the keys before nothing: a footer that
+	// dropped a read-out the person asked for, to name keys the help overlay
+	// repeats, has the two the wrong way round.
+	middle := ""
+	switch {
+	case span != "" && keys != "" && fitsMiddle(span+keys):
+		middle = span + keys
+	case span != "" && fitsMiddle(span):
+		middle = span
+	case fitsMiddle(keys):
+		middle = keys
 	}
 	room := m.width - ansi.StringWidth(middle) - ansi.StringWidth(hints) - 2
 	if room < 1 && m.statusText() != "" {
@@ -333,6 +393,9 @@ func (m *Model) toggleLayout() tea.Cmd {
 	}
 	if m.fleet != nil {
 		m.fleet.ShowFloor(m.layout == layoutFloor)
+		// Leaving the Floor stops the timeline's reads with it: the view is on
+		// screen only as part of the Floor (D5, D6).
+		m.showTimeline()
 	}
 	return nil
 }

@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
+import '../client/bridge_client.dart';
 import '../client/contract.g.dart';
 import '../client/event_stream.dart';
 import '../client/host.dart';
@@ -139,6 +140,27 @@ class FactoryStore extends ChangeNotifier {
   // statuses could not be read keeps the ones it had while its items stay
   // readable.
   final _statuses = <String, Map<String, FactoryItemStatus>>{};
+
+  /// Hosts whose bridge does not serve one item's status route, per host
+  /// lifetime (fast statuses spec D2). An older daemon answers the route with
+  /// 404, and every change on that host is then answered by the full statuses
+  /// read, as it was before the route existed.
+  final _itemStatusMissing = <Host>{};
+
+  /// One item's line applied from that item's own read, and the statuses
+  /// generation the read was kicked at, per host lifetime and item. A whole
+  /// statuses read started before the kick may derive from a journal that
+  /// predates the change, so its map must not put the older line back when it
+  /// lands: a delta at or above that read's generation is merged over it, and
+  /// one below it is dropped, because a read that started later derives after
+  /// the change and carries it (fast statuses spec D2).
+  final _itemStatusDeltas =
+      <Host, Map<String, ({FactoryItemStatus? status, int generation})>>{};
+
+  /// The one-item status read in flight per host lifetime and item. Two frames
+  /// for one item are read one after the other, so the answer to the newer
+  /// change cannot land first and then be overwritten by the older one.
+  final _itemStatusReads = <(Host, String), Future<void>>{};
 
   /// The last timeline each item served, by `host|id`. A failure keeps the
   /// answer and records why beside it; [timelineIsStale] is true only when
@@ -966,11 +988,118 @@ class FactoryStore extends ChangeNotifier {
     try {
       final statuses = await owner.client.factoryStatuses();
       if (!_isCurrent(owner, _FactoryRead.statuses, generation)) return;
-      _statuses[owner.name] = statuses;
+      final deltas = _itemStatusDeltas[owner];
+      if (deltas == null || deltas.isEmpty) {
+        _statuses[owner.name] = statuses;
+      } else {
+        // An item read on its own while this read was in flight changed after
+        // this derivation began, so its line is newer than anything this map
+        // can carry and is merged over it. A delta this read started after is
+        // the other way round: this read was derived from a journal that
+        // already held its change, so its map is the newer answer.
+        final merged = {...statuses};
+        final superseded = <String>[];
+        for (final entry in deltas.entries) {
+          if (entry.value.generation < generation) {
+            superseded.add(entry.key);
+            continue;
+          }
+          final status = entry.value.status;
+          if (status == null) {
+            merged.remove(entry.key);
+          } else {
+            merged[entry.key] = status;
+          }
+        }
+        for (final id in superseded) {
+          deltas.remove(id);
+        }
+        _statuses[owner.name] = Map.unmodifiable(merged);
+        if (deltas.isEmpty) _itemStatusDeltas.remove(owner);
+      }
       notifyListeners();
     } catch (_) {
       // Kept as it was: an outage says nothing about what was last derived.
     }
+  }
+
+  /// Reads one changed item's status after the item itself was read (fast
+  /// statuses spec D2).
+  ///
+  /// Two changes to one item are read one after the other, in the order the
+  /// frames arrived: the newer answer is the one that is applied last, so a
+  /// slow read of an older version cannot undo a fast read of a newer one.
+  Future<void> _readItemStatus(Host owner, String id) {
+    final key = (owner, id);
+    final previous = _itemStatusReads[key];
+    late final Future<void> current;
+    current = (previous ?? Future<void>.value())
+        .then((_) => _fetchItemStatus(owner, id))
+        .whenComplete(() {
+          if (identical(_itemStatusReads[key], current)) {
+            _itemStatusReads.remove(key);
+          }
+        });
+    _itemStatusReads[key] = current;
+    return current;
+  }
+
+  /// Reads one item's status and applies it under the fences the whole
+  /// statuses read holds.
+  ///
+  /// It follows a detail read instead of the whole statuses read. The bridge
+  /// derives one item in a moment where every item on a busy factory takes tens
+  /// of seconds, and a change that waited for the whole read left the Floor's
+  /// row in its old section for a minute or more while the item's own dot had
+  /// already moved.
+  ///
+  /// A bridge that does not serve the route — an older daemon — answers 404,
+  /// and that host is remembered as such: its changes are answered by the full
+  /// statuses read, which stays the way that host's statuses move.
+  Future<void> _fetchItemStatus(Host owner, String id) async {
+    final name = owner.name;
+    if (!_isCurrentOwner(owner)) return;
+    // The whole statuses read that is newest when this one is kicked. If one is
+    // in flight it may have derived from a journal that predates the change, so
+    // this answer is kept beside it and merged over it. If one starts after
+    // this point, it derives from a journal that holds the change, which makes
+    // its map the newer answer and this one moot.
+    final generation = _generationOf(owner, _FactoryRead.statuses);
+    if (!_itemStatusMissing.contains(owner)) {
+      final FactoryItemStatusRead read;
+      try {
+        read = await owner.client.factoryItemStatus(id);
+      } catch (_) {
+        // A status read that failed says nothing new: the item keeps the status
+        // it had, and the poll is the recovery.
+        return;
+      }
+      if (!_isCurrentOwner(owner)) return;
+      if (_generationOf(owner, _FactoryRead.statuses) != generation) return;
+      if (!read.routeMissing) {
+        final held = _statuses[name] ?? const <String, FactoryItemStatus>{};
+        final status = read.status;
+        // The line replaces this item's entry alone: every other item's status
+        // is what the last read derived, and one item's change says nothing
+        // about them. An item with no status line (a discarded draft) has no
+        // entry either, which the full read omits for the same reason.
+        final next = {...held};
+        if (status == null) {
+          next.remove(id);
+        } else {
+          next[id] = status;
+        }
+        _statuses[name] = Map.unmodifiable(next);
+        _itemStatusDeltas.putIfAbsent(owner, () => {})[id] = (
+          status: status,
+          generation: generation,
+        );
+        notifyListeners();
+        return;
+      }
+      _itemStatusMissing.add(owner);
+    }
+    await _readRoute(_FactoryRead.statuses, [owner]);
   }
 
   Future<void> _readHealth(Host owner, int generation) async {
@@ -2514,7 +2643,10 @@ class FactoryStore extends ChangeNotifier {
     // row. [_readItems] keeps a newer held row, so the detail is not lost, and
     // no second list read is asked for here.
     if (_started && isActiveItem(item)) _schedule(activePoll);
-    unawaited(_readRoute(_FactoryRead.statuses, [owner]));
+    // The item moved, so its status line is read again — that item's alone,
+    // which is what moves its row between the Floor's sections in seconds
+    // (fast statuses spec D2).
+    unawaited(_readItemStatus(owner, id));
     _drainItemReads(owner);
     notifyListeners();
   }
@@ -2578,6 +2710,12 @@ class FactoryStore extends ChangeNotifier {
     _commandGenerations.remove(owner);
     _timelineShown.remove(owner);
     _openTimelineSince.removeWhere((key, _) => identical(key.$1, owner));
+    // A host that is added again is read afresh, so nothing is remembered
+    // about whether the bridge it had served the one-item status route, nor
+    // which of its items were read on their own.
+    _itemStatusMissing.remove(owner);
+    _itemStatusReads.removeWhere((key, _) => identical(key.$1, owner));
+    _itemStatusDeltas.remove(owner);
     // The requests themselves finish; their Host fence keeps the answers out.
     _timelineReads.remove(owner);
     _progressPending.remove(owner);

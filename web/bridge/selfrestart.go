@@ -99,6 +99,13 @@ func (f *Fleet) restartBarrier(ctx context.Context, passive bool, version string
 		if st.Target == nil || st.Target.ID == "" {
 			return restartDecision{Waiting: []string{"the drain records no target pair"}}
 		}
+		if st.Yield {
+			// The operator asked running Factory worker turns to stop at a safe
+			// point rather than be waited for (R5). Each one the bridge can still
+			// reach is held and ended; a turn that does not reach its boundary is
+			// left running, so the barrier below waits for it as it always did.
+			f.yieldFactoryTurns(ctx)
+		}
 		after, err := d.c.TryActivate(d.inst, st.OperationID, st.Target.ID)
 		switch {
 		case err == nil:
@@ -786,15 +793,22 @@ const (
 	daemonDrainStartPath     = "/api/daemon/drain/start"
 	daemonDrainWithdrawPath  = "/api/daemon/drain/withdraw"
 	daemonDrainSupersedePath = "/api/daemon/drain/supersede"
+	daemonDrainYieldPath     = "/api/daemon/drain/yield"
 )
 
 // daemonDrainStartRequest is POST /api/daemon/drain/start's body: the instance
 // the caller believes it is talking to and the staged pair it asks for. The
 // revision it observed rides If-Match, so a request the daemon cannot compare
 // is refused rather than guessed at.
+//
+// Yield asks the new operation to pause running Factory worker turns at a safe
+// point rather than wait for them (R5). It is omitted on every drain that did
+// not ask, so a request that never mentions it records exactly what it always
+// did.
 type daemonDrainStartRequest struct {
 	InstanceID string `json:"instanceId"`
 	TargetID   string `json:"targetId"`
+	Yield      bool   `json:"yield,omitempty"`
 }
 
 // daemonDrainWithdrawRequest is POST /api/daemon/drain/withdraw's body: the
@@ -813,6 +827,17 @@ type daemonDrainSupersedeRequest struct {
 	InstanceID string `json:"instanceId"`
 	DrainID    string `json:"drainId"`
 	TargetID   string `json:"targetId"`
+}
+
+// daemonDrainYieldRequest is POST /api/daemon/drain/yield's body: the instance
+// and the one waiting operation the caller asks to yield running Factory worker
+// turns at a safe point (R5).
+//
+// It takes only those two identities: a yield is a request on an operation that
+// is already recorded, and it carries no pair, no path and no force option.
+type daemonDrainYieldRequest struct {
+	InstanceID string `json:"instanceId"`
+	DrainID    string `json:"drainId"`
 }
 
 // drainAnswer is what both routes answer: the operation the daemon
@@ -897,7 +922,7 @@ func (s *Server) startDrain(w http.ResponseWriter, r *http.Request) {
 	// The kind of the operation is decided over the agents running now, so the
 	// facts are published before the request that decides it (fast restart, R3).
 	s.fleet.refreshDrainAgents()
-	st, err := d.c.Start(req.InstanceID, catalog.Selected.Pair, s.fleet.runningPair(catalog), observed)
+	st, err := d.c.StartWithYield(req.InstanceID, catalog.Selected.Pair, s.fleet.runningPair(catalog), observed, req.Yield)
 	if err != nil {
 		s.writeDrainRefusal(w, d, st, err)
 		return
@@ -1015,6 +1040,47 @@ func (s *Server) supersedeDrain(w http.ResponseWriter, r *http.Request) {
 	}
 	// Nothing is asked of an owner: every gate that was closed stays closed, and
 	// every acknowledgement its owner gave stays current.
+	writeJSON(w, http.StatusOK, drainAnswer{Drain: s.drainStatusOf(d)})
+}
+
+// yieldDrain serves POST /api/daemon/drain/yield: it records the operator's
+// request that the one waiting operation the caller names yield running Factory
+// worker turns at a safe point (R5).
+//
+// It is socket-only like the other three drain mutations, and it takes only the
+// instance and the operation: a yield never names a pair, a path or a force
+// option, and it is never the default. A repeat reports the operation without
+// writing another revision, and an operation that has committed past waiting
+// refuses it rather than pretending to shorten it.
+func (s *Server) yieldDrain(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		writeJSON(w, http.StatusMethodNotAllowed, drainAnswer{Error: "a drain yield is a POST"})
+		return
+	}
+	d := s.drainAccount()
+	if d == nil {
+		writeJSON(w, http.StatusNotImplemented, drainAnswer{Error: "this daemon does not serve durable restarts"})
+		return
+	}
+
+	var req daemonDrainYieldRequest
+	if !s.decodeDrainBody(w, r, &req) {
+		return
+	}
+	if strings.TrimSpace(req.DrainID) == "" || strings.TrimSpace(req.InstanceID) == "" {
+		writeJSON(w, http.StatusBadRequest, drainAnswer{
+			Drain: s.drainStatusOf(d),
+			Error: "a drain yield needs the instance and the operation it shortens",
+		})
+		return
+	}
+
+	st, err := d.c.SetYield(req.InstanceID, req.DrainID)
+	if err != nil {
+		s.writeDrainRefusal(w, d, st, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, drainAnswer{Drain: s.drainStatusOf(d)})
 }
 

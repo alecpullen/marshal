@@ -100,24 +100,30 @@ jobs:
           go-version-file: go.mod
       # A push to `main` and the release run everything, as before: they are
       # where the whole tree is proved, and a narrowed run there would let a
-      # break in one package hide behind a change to another.
+      # break in one package hide behind a change to another. `scripts/test.sh`
+      # is the runner, so this step and a local `scripts/test.sh full` are the
+      # same run: the packages go four at a time — what this runner holds — and
+      # the serial group alone after them, with its membership and each entry's
+      # reason in the script's `serial_packages`. The 12 laptop latency budgets
+      # stay excluded by name, because a shared runner cannot honour an
+      # absolute millisecond threshold.
       - name: Go tests, the whole suite (excluding laptop latency budgets)
         if: needs.changes.outputs.all == 'true'
         run: |
-          CGO_ENABLED=1 go test -p=1 ./... -count=1 -timeout 20m \
-            -skip "$LATENCY_SKIP"
+          CGO_ENABLED=1 scripts/test.sh full -skip "$LATENCY_SKIP"
       # A pull request runs the packages its diff can reach and every package
       # that imports one of them: `scripts/test.sh changed` maps the files to
       # the packages that own them (`//go:embed` and `testdata/` included) and
       # closes over `go list -test -deps`. It names what it selected, and when
       # no Go package is affected it says so and exits 0 rather than failing or
-      # silently widening.
+      # silently widening. The selected packages run in the same two phases the
+      # whole suite does, so the serial group runs alone here too.
       - name: Go tests, the packages this change affects (excluding laptop latency budgets)
         if: needs.changes.outputs.all != 'true' && needs.changes.outputs.go == 'true'
         run: |
           CGO_ENABLED=1 scripts/test.sh changed \
             --base "${{ needs.changes.outputs.base }}" \
-            -p=1 -skip "$LATENCY_SKIP"
+            -skip "$LATENCY_SKIP"
       # A required check must always report, so a diff no Go package can see
       # arrives as a pass with its reason rather than as silence.
       - name: Nothing in the Go suite this change can reach

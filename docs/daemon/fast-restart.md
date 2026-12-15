@@ -259,7 +259,11 @@ the new build at its own next quiet moment, without a global freeze.
 
 ### R5. Yield at a safe point, on request
 
-**Status: planned.**
+**Status: done.** The record and its status carry `Yield`;
+`marshal daemon restart --drain --yield` sets it when the request is made and
+`--yield-drain ID` sets it on a drain already waiting, as does the Studio's
+host-level action on the same opt-in. A yield that cannot be recorded is a
+refusal, never a plain restart.
 
 Some changes cannot hand over: an incompatible pair, or a fix that must reach
 a turn already running. For these, the operator may ask the drain to yield

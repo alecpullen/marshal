@@ -128,6 +128,15 @@ func (s *Server) mcpToolCall(w http.ResponseWriter, r *http.Request, c MCPClient
 		writeRPC(w, req.ID, nil, &rpcError{rpcInvalidParams, "parse arguments"})
 		return
 	}
+	// One record per state-changing tool call, under the tool's name and the
+	// client's own id (who-did-what D4): /mcp's envelope names the tool, so a
+	// record made at the edge would name the endpoint and nothing else. A
+	// read-only tool and a dry run record nothing.
+	rec := s.beginToolCall(r, c, p.Name, p.Arguments)
+	if rec != nil {
+		defer rec.commit()
+		w = rec.wrap(w)
+	}
 
 	switch p.Name {
 	case "spawn":

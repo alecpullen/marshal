@@ -49,11 +49,15 @@ import 'package:marshal_app/src/client/contract.g.dart'
         AuditEvent,
         DiskStatus,
         WireCall,
+        WireCompletion,
         WireMessage,
         WireNode,
         WireReceipt,
         WireStep,
-        WireTool;
+        WireTool,
+        SubagentCancelResult,
+        SubagentSteerResult;
+import 'package:marshal_app/src/client/app_mode.dart';
 import 'package:marshal_app/src/client/fleet_profiles.dart';
 import 'package:marshal_app/src/client/host.dart' show HostKind, HostReach;
 import 'package:marshal_app/src/client/preference_store.dart';
@@ -123,6 +127,7 @@ import 'package:marshal_app/src/ui/automations/recipes_tab.dart';
 import 'package:marshal_app/src/ui/automations/schedules_tab.dart';
 import 'package:marshal_app/src/ui/automations/watches_tab.dart';
 import 'package:marshal_app/src/ui/debug/connection_check.dart';
+import 'package:marshal_app/src/ui/first_run/first_run_screen.dart';
 import 'package:marshal_app/src/ui/fleet/recovery_panel.dart';
 import 'package:marshal_app/src/ui/floor/floor_item_view.dart';
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
@@ -181,6 +186,7 @@ import 'package:marshal_app/src/client/bridge_client.dart'
 import 'package:marshal_app/src/client/transport.dart'
     show BridgeFailure, Request, Response, Transport;
 import 'package:marshal_app/src/model/backlog_model.dart';
+import 'package:marshal_app/src/model/child_thread_model.dart';
 import 'package:marshal_app/src/model/drafts_model.dart';
 import 'package:marshal_app/src/model/handoff_choices.dart';
 import 'package:marshal_app/src/model/handoff_model.dart';
@@ -1773,6 +1779,9 @@ Widget _settings({
   );
   final general = GeneralModel.fixture(
     preferences: preferences,
+    // The mode row (native apps D3): a desktop chose a mode, so the row is
+    // drawn, and the state below is the one in force.
+    mode: AppModeStore(_MemoryPreferences())..choose(AppMode.runHere),
     keyboard: [for (final key in threadKeys) (key.key, key.description)],
     daemon: _daemonInfo,
     now: () => shellNow,
@@ -2247,6 +2256,21 @@ final _daemonInfo = DaemonInfo(
   hosts: const [],
 );
 
+/// The first-run question (native apps D3, task 2): the two ways in, drawn as a
+/// person sees them before anything is chosen.
+///
+/// [failure] is the words a URL that failed the check comes back with, which is
+/// the state a fixture pins: the fields are kept and the reason sits under
+/// them.
+Widget _firstRun({StateKind? state, String? failure}) => FirstRunScreen(
+  onRunHere: () async {},
+  onConnect: (name, address) async => failure == null
+      ? const FirstRunAnswer.answered(version: '0.9.1')
+      : FirstRunAnswer.failed(failure),
+  state: state,
+  initialFailure: failure,
+);
+
 /// Who the daemon attributes this caller to, as the three states read
 /// (who-did-what D2): the proxy named someone and is believed, no identity
 /// header is configured, and one is configured but not trusted here.
@@ -2300,6 +2324,33 @@ final screens = <ScreenCase>[
           now: DateTime.utc(2026, 11, 17, 4, 12),
           state: kind,
           onRetry: () {},
+        ),
+    },
+  ),
+  // Native apps D3, task 2: the one question a desktop asks on its first
+  // start. The second case is a URL that failed the check, which is the state
+  // a person meets when the address does not answer as a Marshal daemon.
+  ScreenCase(
+    name: 'first run',
+    ready: () => _firstRun(),
+    states: {
+      for (final kind in requiredStates) kind: () => _firstRun(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'first run · a URL that failed the check',
+    ready: () => _firstRun(
+      failure:
+          'the proxy at box.tailnet.ts.net asked for a browser sign-in, which '
+          'this app cannot do yet',
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _firstRun(
+          state: kind,
+          failure:
+              'the proxy at box.tailnet.ts.net asked for a browser sign-in, '
+              'which this app cannot do yet',
         ),
     },
   ),
@@ -2649,6 +2700,32 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _workItemScreen(state: kind),
+    },
+  ),
+  // The steps a worker could not do and left for a person (design D4): the
+  // page lists them under their own heading, and a ready item counts them in
+  // its Ready to merge row, so nothing is forgotten after the merge.
+  ScreenCase(
+    name: 'work item · left for a person',
+    ready: () =>
+        _workItemScreen(itemState: 'ready', leftForPerson: leftForPersonSteps),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workItemScreen(
+          state: kind,
+          itemState: 'ready',
+          leftForPerson: leftForPersonSteps,
+        ),
+    },
+  ),
+  // The same order with nothing left for a person: no heading and nothing
+  // counted, which is the page every item drew before the list existed.
+  ScreenCase(
+    name: 'work item · nothing left for a person',
+    ready: () => _workItemScreen(itemState: 'ready'),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workItemScreen(state: kind, itemState: 'ready'),
     },
   ),
   // A ready item whose merge waits on a need (factory reliability 10): the
@@ -3573,6 +3650,37 @@ final screens = <ScreenCase>[
         kind: () => _threadScreen(state: kind, pull: _threadPull()),
     },
   ),
+  // The two states a hold or a budget pause puts the thread in (agent control,
+  // decisions 4 and 6): a banner above the composer, and the held line under
+  // the header.
+  ScreenCase(
+    name: 'thread · stopped at its budget',
+    ready: () => _threadScreen(asks: [_budgetAsk()]),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _threadScreen(state: kind, asks: [_budgetAsk()]),
+    },
+  ),
+  ScreenCase(
+    name: 'thread · held',
+    ready: () => _threadScreen(held: true, holdBy: 'person,terminal'),
+    states: {
+      for (final kind in requiredStates)
+        kind: () =>
+            _threadScreen(state: kind, held: true, holdBy: 'person,terminal'),
+    },
+  ),
+  // A subagent's own screen, in each of the four states its parent's tree can
+  // put it in (agent control, decisions 1–2).
+  for (final childState in ChildState.values)
+    ScreenCase(
+      name: 'a subagent’s thread · ${childState.name}',
+      ready: () => _childScreen(childState: childState),
+      states: {
+        for (final kind in requiredStates)
+          kind: () => _childScreen(childState: childState, state: kind),
+      },
+    ),
   ScreenCase(
     name: 'thread · a send the drain queued',
     ready: () => _threadScreen(
@@ -4049,6 +4157,9 @@ Widget _threadScreen({
   model.ThreadRef? thread,
   StackStore? store,
   Widget? composer,
+  List<model.Ask> asks = const [],
+  bool held = false,
+  String holdBy = '',
 }) => ThreadScreen(
   thread: thread ?? _threadRef,
   store: store ?? StackStore.seeded(_threadSnapshot()),
@@ -4057,7 +4168,159 @@ Widget _threadScreen({
   pull: pull,
   state: state,
   composer: composer,
+  asks: asks,
+  held: held,
+  holdBy: holdBy,
+  now: _threadNow,
 );
+
+/// The clock the thread's asks are read against, so a registered ask is
+/// waiting rather than future-dated.
+final _threadNow = DateTime.utc(2026, 11, 17, 12);
+
+/// The ask an agent stopped at its own budget raises on its thread (agent
+/// control, decision 4): the same words the Inbox shows, above the composer.
+model.Ask _budgetAsk() => model.Ask(
+  host: 'local',
+  id: model.budgetAskID(_threadRef.id),
+  kind: model.AskKind.budgetPaused,
+  thread: _threadRef,
+  title: 'Clean up the fixtures stopped at its budget',
+  body: 'Spent \$2.40 of \$2.00 per agent.',
+  actions: const [
+    model.AskAction(
+      'Continue past the budget',
+      primary: true,
+      kind: model.AskActionKind.overrideBudget,
+    ),
+  ],
+  since: DateTime.utc(2026, 11, 17, 11),
+  source: AskSource.fleet,
+  scope: AskScope.everyone,
+);
+
+/// The parent's transcript with the finished `agent.run` row that started
+/// subagent 7, the band's running card for it while it is live, and — once
+/// the child is past running — the completion that ended it (agent control,
+/// decision 2: a child's state is read from the parent's tree, and the row
+/// cannot say it — the call returned when the child started).
+StackSnapshot _childParentSnapshot(ChildState state) => StackSnapshot(
+  sessionID: 's-1',
+  rev: 4,
+  roots: const ['turn:9'],
+  nodes: [
+    WireNode(
+      id: 'turn:9',
+      kind: 'turn',
+      children: [
+        'tool:9',
+        if (state == ChildState.finished || state == ChildState.failed)
+          'completion:9',
+      ],
+    ),
+    const WireNode(
+      id: 'tool:9',
+      kind: 'tool',
+      parent: 'turn:9',
+      tool: WireTool(
+        name: 'agent.run',
+        display: 'Subagent',
+        verb: 'ran',
+        subagentID: 7,
+        calls: [
+          WireCall(
+            callID: 'c1',
+            target: 'the callers scan',
+            summaryLine: 'started as subagent 7',
+          ),
+        ],
+      ),
+    ),
+    // The band lists the work still running; `sub:<id>` is a live child's
+    // card. It is a projection, so it is deliberately not a root.
+    WireNode(
+      id: 'band',
+      kind: 'band',
+      band: contract.WireBand(
+        done: 0,
+        total: 0,
+        entities: state == ChildState.running || state == ChildState.stopping
+            ? const [
+                contract.WireBandEntity(
+                  ref: 'sub:7',
+                  label: '#7 Subagent',
+                  detail: 'Reading the callers',
+                ),
+              ]
+            : null,
+      ),
+    ),
+    if (state == ChildState.finished || state == ChildState.failed)
+      WireNode(
+        id: 'completion:9',
+        kind: 'completion',
+        parent: 'turn:9',
+        completion: WireCompletion(
+          source: 'subagent',
+          id: 'sub-7',
+          subagentID: 7,
+          label: 'Subagent',
+          outcome: state == ChildState.failed ? 'failed' : 'completed',
+          failed: state == ChildState.failed,
+        ),
+      ),
+  ],
+);
+
+/// The child's own transcript, as its own store holds it.
+StackSnapshot _childSnapshot() => StackSnapshot(
+  sessionID: 's-1',
+  subagentID: 7,
+  rev: 1,
+  roots: const ['step:7'],
+  nodes: const [
+    WireNode(
+      id: 'step:7',
+      kind: 'step',
+      live: true,
+      step: WireStep(
+        headline: 'Reading the callers of the changed symbol',
+        startedAt: 1000,
+      ),
+    ),
+  ],
+);
+
+/// A subagent's own screen in one of its four states (agent control,
+/// decisions 1–3): the parent's header, the breadcrumb under it, Back, and the
+/// child's transcript read from its own store. [state] is the transcript's
+/// data state, which draws the state message in place of the conversation.
+Widget _childScreen({required ChildState childState, StateKind? state}) {
+  final parent = StackStore.seeded(_childParentSnapshot(childState));
+  final store = StackStore.seeded(_childSnapshot());
+  final child = ChildThreadModel(
+    sessionId: 's-1',
+    subagentId: 7,
+    parent: parent,
+    store: store,
+    steer: (message, requestId) async =>
+        SubagentSteerResult(requestID: requestId, status: 'accepted'),
+    cancel: () async => const SubagentCancelResult(cancelled: true),
+  );
+  // Stopping is the model's own path: the cancel is acknowledged and the
+  // completion has not arrived, which is exactly what the fixture asks for.
+  if (childState == ChildState.stopping) unawaited(child.requestCancel());
+  return ThreadScreen(
+    thread: _threadRef,
+    store: store,
+    view: ThreadViewState(),
+    state: state,
+    child: child,
+    parentTitle: 'Clean up the test fixtures',
+    onBack: () {},
+    onOpenSubagent: (_) {},
+  );
+}
 
 /// A thread's composer as it draws what a daemon that is updating made of the
 /// last send (durable restart, plan 6 task 3): the work it durably recorded and
@@ -4252,6 +4515,7 @@ contract.FactoryItem _workItem({
   Map<String, Object?>? planFrom,
   Map<String, Object?>? specFrom,
   String? discardedReason,
+  List<String> leftForPerson = const [],
   // Whether the history names who did each thing, as a journal written after
   // actors existed does (who-did-what D3).
   bool named = false,
@@ -4507,6 +4771,7 @@ contract.FactoryItem _workItem({
                 },
             },
         ],
+  if (leftForPerson.isNotEmpty) 'leftForPerson': leftForPerson,
   'createdAt': '2026-11-17T03:40:00Z',
   'approvedAt': '2026-11-17T03:45:00Z',
   'updatedAt': '2026-11-17T04:05:00Z',
@@ -4517,6 +4782,14 @@ contract.FactoryItem _workItem({
 /// factory starts the reviewer when it pushes.
 contract.FactoryItem reviewingBesideChecksItem() =>
     _workItem(reviewingBesideChecks: true);
+
+/// The steps a worker could not do and left for a person (design D4): a
+/// release tag, a machine and a registry token it has no access for.
+const List<String> leftForPersonSteps = [
+  'Push the release tag (needs a push token)',
+  'Run the suite on Fedora (needs a Fedora machine)',
+  'Publish the package (needs a registry token)',
+];
 
 /// What the bridge wrote when [decisionKind] stopped the item, in the
 /// fixture's own words: the evidence a stop card and an activity entry keep
@@ -4649,6 +4922,7 @@ Widget _workItemScreen({
   String? discardedReason,
   bool named = false,
   List<WorkerAskView> workerAsk = const [],
+  List<String> leftForPerson = const [],
 }) => WorkItemScreen(
   item: wmodel.WorkItemView.of(
     'local',
@@ -4669,6 +4943,7 @@ Widget _workItemScreen({
       planFrom: planFrom,
       specFrom: specFrom,
       discardedReason: discardedReason,
+      leftForPerson: leftForPerson,
       named: named,
     ),
     items: items,

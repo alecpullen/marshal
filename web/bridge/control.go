@@ -112,7 +112,7 @@ func (f *Fleet) control(ctx context.Context) (*controlRuntime, error) {
 
 // controlHandshake runs initialize and opens the control session.
 func (f *Fleet) controlHandshake(ctx context.Context, c *controlRuntime) error {
-	raw, err := c.child.Request(ctx, "initialize", map[string]any{"protocolVersion": 1})
+	raw, err := c.child.Request(ctx, "initialize", bridgeInitializeParams())
 	if err != nil {
 		return fmt.Errorf("bridge: control initialize: %w", err)
 	}

@@ -113,6 +113,11 @@ type SynthesizeReportResult struct {
 	// one entry per piece of work, in the turn's own words. It is present only
 	// on a partial outcome, and a partial outcome requires it.
 	Remaining []string `json:"remaining,omitempty"`
+	// LeftForPerson is what the turn could not do and left for a person: a
+	// step it has no access for, or one whose machine or service it does not
+	// have. Each entry is the step and what it needs, in the turn's own words.
+	// It rides on a finished turn and never makes one a question (design D4).
+	LeftForPerson []string `json:"leftForPerson,omitempty"`
 	// Choices are the ways forward a needs_input turn offered the person, in
 	// the order the worker gave them. A completed turn carries none: choices
 	// describe a question nobody was asked (factory-question-choices C1).

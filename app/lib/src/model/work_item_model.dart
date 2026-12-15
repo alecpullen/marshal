@@ -438,6 +438,12 @@ String? activitySentence(FactoryItem item, FactoryEvent event) {
           'the implementer will merge it';
     case 'parked_waiting':
       return 'The worker was parked while the item waits';
+    case 'reviewer_checkout_dirty':
+      // A review's checks changed the checkout and the bridge reset it before
+      // the reviewer was parked (reviewer verify D4). The bridge's message names
+      // the paths, and stays the entry's detail.
+      return 'The review’s checks changed the checkout; it was reset before the '
+          'reviewer was parked';
     case 'operator_attestation':
       return 'You said the worker had stopped';
     case 'answer_by_policy':
@@ -513,6 +519,18 @@ const nowLabel = 'Now';
 const latestActivityLabel = 'Latest activity';
 const showAllActivityLabel = 'Show all';
 
+/// The heading the steps a worker could not do are listed under, and the row a
+/// ready item counts them in (design D4). They are constants because the screen
+/// and the model both name them, and the Studio's item panel is where a person
+/// reads what is still theirs to do after the merge.
+const leftForPersonLabel = 'Left for a person';
+const readyToMergeRowName = 'Ready to merge';
+
+/// How many steps are left for a person, in the words the Ready to merge row
+/// carries them (design D4).
+String leftForPersonCountWords(int count) =>
+    count == 1 ? '1 step left for a person' : '$count steps left for a person';
+
 /// How many history entries the page shows above the fold, newest first
 /// (D6): the rest are behind [showAllActivityLabel].
 const latestActivityCount = 5;
@@ -580,6 +598,14 @@ List<NowRow> nowOf(FactoryItem item, FactoryItemStatus? status, DateTime now) {
             : '${_passedChecks(checks)} of ${checks.length} checks passed',
       ),
     );
+  }
+
+  final left = item.leftForPerson ?? const <String>[];
+  if (item.state == 'ready' && left.isNotEmpty) {
+    // The work is ready to merge, and the steps its workers could not do are
+    // the person's (design D4): the row says how many before they merge, so
+    // nothing is forgotten afterwards.
+    rows.add(NowRow(readyToMergeRowName, leftForPersonCountWords(left.length)));
   }
 
   final unpushed = status?.unpushed ?? 0;
@@ -654,6 +680,10 @@ String whoActed(FactoryItem item, FactoryEvent event) {
   // (factory reliability finding 9). A policy decision is by definition not a
   // person's answer, so it is named ahead of any actor the entry carries.
   if (event.kind == 'answer_by_policy') return 'The factory';
+  // The factory refusing a child's model is the same policy deciding: a
+  // `worker_model_refused` entry matches no role prefix, so without this it
+  // would be shown with the person as the actor.
+  if (event.kind == 'worker_model_refused') return 'The factory';
   final named = actorWords(event.provenance?.actor);
   if (named != null) return named;
   for (final effect in item.effects) {
@@ -2504,6 +2534,7 @@ class WorkItemView {
     this.discarded,
     this.planFrom,
     this.specFrom,
+    this.leftForPerson = const [],
   });
 
   /// The conflict with the base the factory found and has not finished
@@ -2514,6 +2545,12 @@ class WorkItemView {
   /// The page a link opens reads it: "Discarded on {date} by {who}", with the
   /// person's note under it (factory-authoring 1 §D4).
   final FactoryDiscard? discarded;
+
+  /// The steps the item's workers could not do and left for a person — a push,
+  /// a token, a machine, a live service — in their own words (design D4). The
+  /// page lists them under their own heading and a ready item counts them
+  /// beside Ready to merge, so nothing is forgotten after the merge.
+  final List<String> leftForPerson;
 
   /// Where the plan and the spec were read from, when the request named a file
   /// instead of sending text (factory-authoring 4 D2). Null on every draft and
@@ -2600,6 +2637,7 @@ class WorkItemView {
       ],
       activity: activityOf(item),
       now: nowOf(item, status, now ?? DateTime.now()),
+      leftForPerson: item.leftForPerson ?? const [],
       conflict: conflictOfItem(item),
       asks: asksOf(host, item, items: items, held: held, status: status),
       // The requests this item's workers are parked on, as the bridge's

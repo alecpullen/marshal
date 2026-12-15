@@ -240,15 +240,47 @@ def register(s: Suite) -> None:
     def audit(c: Ctx) -> None:
         r = c.client.get("/api/audit?limit=5")
         body = s.expect_ok(r, request="GET /api/audit")
-        s.expect(isinstance(body, list), "audit is not a list", response=body)
-        s.expect(len(body) <= 5, f"audit returned {len(body)} rows for limit=5", response=body)
+        # The request log is an object: one page of records, newest first, and
+        # the cursor that asks for the next page (who-did-what D5).
+        s.expect_keys(body, ["records"], request="GET /api/audit")
+        records = body["records"]
+        s.expect(
+            isinstance(records, list),
+            "audit page's records is not a list",
+            response=body,
+        )
+        s.expect(
+            len(records) <= 5,
+            f"audit returned {len(records)} records for limit=5",
+            response=body,
+        )
+
+    def audit_events(c: Ctx) -> None:
+        r = c.client.get("/api/audit/events?limit=5")
+        body = s.expect_ok(r, request="GET /api/audit/events")
+        s.expect(
+            isinstance(body, list),
+            "audit events is not a list",
+            response=body,
+        )
+        s.expect(
+            len(body) <= 5,
+            f"audit events returned {len(body)} rows for limit=5",
+            response=body,
+        )
 
     def audit_limit_is_bounded(c: Ctx) -> None:
         r = c.client.get("/api/audit?limit=100000")
         body = s.expect_ok(r, request="GET /api/audit?limit=100000")
+        records = body.get("records") if isinstance(body, dict) else None
         s.expect(
-            len(body) <= 1000,
-            f"audit returned {len(body)} rows for a huge limit",
+            isinstance(records, list),
+            "audit page's records is not a list",
+            response=body,
+        )
+        s.expect(
+            len(records) <= 200,
+            f"audit returned {len(records)} records for a huge limit",
             response=body,
         )
 
@@ -294,6 +326,7 @@ def register(s: Suite) -> None:
         ("resolve an unknown question", question_unknown),
         ("disk", disk),
         ("audit", audit),
+        ("audit events", audit_events),
         ("audit limit is bounded", audit_limit_is_bounded),
         ("runs list", runs_list),
         ("unknown run", run_unknown),

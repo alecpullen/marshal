@@ -434,6 +434,7 @@ func writeSections(file *configFile, cfg Config, def Config) {
 			ProjectsDir:           strutil.Ptr(cfg.Daemon.ProjectsDir),
 			AgentTransport:        strutil.Ptr(cfg.Daemon.AgentTransport),
 			StudioDrainControl:    strutil.Ptr(cfg.Daemon.StudioDrainControl),
+			AuditRetentionDays:    strutil.Ptr(cfg.Daemon.AuditRetentionDays),
 		}
 	}
 	if cfg.Web != def.Web {

@@ -47,7 +47,8 @@ issues, and so does a route the client issues that has no row.
 | POST | `/api/agents/X/terminal/X/release` | terminalRelease |  |
 | POST | `/api/agents/X/terminal/X/resize` | terminalResize |  |
 | POST | `/api/agents/X/verify` | verify |  |
-| GET | `/api/audit` | audit |  |
+| GET | `/api/audit/events` | audit | the daemon's security events; `/api/audit` answers the request log (who-did-what D5) |
+| GET | `/api/audit` | — | dropped: no Studio screen reads the request log yet; the Settings Audit screen is plan 3 |
 | GET | `/api/automations/ci/history` | ciHistory |  |
 | GET | `/api/automations/ci/history/X` | ciHistoryEntry |  |
 | GET | `/api/automations/review/drafts` | reviewDrafts |  |

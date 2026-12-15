@@ -204,9 +204,15 @@ class BridgeClient {
         query: {'range': range, 'by': by},
       );
 
-  /// GET /api/audit?limit=: the audit log, oldest first.
-  Future<List<AuditEvent>> audit({int limit = 50}) =>
-      _listOf('/api/audit', AuditEvent.fromJson, query: {'limit': '$limit'});
+  /// GET /api/audit/events?limit=: the daemon's security events, oldest first.
+  ///
+  /// The whole audit log — every state-changing request, filtered and paged —
+  /// is GET /api/audit, which answers an object (who-did-what D5).
+  Future<List<AuditEvent>> audit({int limit = 50}) => _listOf(
+    '/api/audit/events',
+    AuditEvent.fromJson,
+    query: {'limit': '$limit'},
+  );
 
   /// GET /api/disk: the bytes each part of the state directory takes.
   Future<DiskStatus> disk() => _objectOf('/api/disk', DiskStatus.fromJson);

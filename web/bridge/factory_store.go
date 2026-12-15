@@ -1990,6 +1990,13 @@ func (s *FactoryStore) CreateResolved(req, resolved FactoryCreate, now time.Time
 	return s.createResolved(req, resolved, nil, now)
 }
 
+// CreateResolvedFrom stores a draft journalled under the actor its request was
+// attributed to (who-did-what D3). The actor is attribution only: the replay
+// identity is still req, so a retry of the same request answers the same item.
+func (s *FactoryStore) CreateResolvedFrom(req, resolved FactoryCreate, p *factoryPrincipal, now time.Time) (FactoryItem, error) {
+	return s.createResolved(req, resolved, p, now)
+}
+
 // CreateAuthorized stores a handoff an authenticated MCP client proposed,
 // journaling its provenance in the same append that creates the item: there is
 // no second audit write that could succeed behind a failed create, or fail

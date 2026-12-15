@@ -5844,8 +5844,14 @@ func TestSetRefreshesOpenBrowserRegression(t *testing.T) {
 	}
 
 	// Mutate a different setting through the browser; before the fix this save
-	// wrote the browser's stale pre-/set config back to disk.
-	m = sendKey(m, tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
+	// wrote the browser's stale pre-/set config back to disk. The write runs off
+	// the Update goroutine and lands through SaveDoneMsg, so settle the call
+	// queue rather than draining with sendKey: drainCmds gives a command 20ms
+	// and then treats it as a cursor blink, so a project save that outlasts that
+	// window (a loaded CI runner) left the toggle unapplied and failed the
+	// assertion below on timing alone.
+	updated, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
+	m = settleCalls(t, mustModel(t, updated), cmd)
 
 	if stateOf(m).Config.Tools.Shell.AllowNetwork != true {
 		t.Fatal("/set shell.allow_network on was reverted by the browser save")

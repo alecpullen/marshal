@@ -740,6 +740,12 @@ type FactoryProvenance struct {
 	WorkerID        string `json:"workerId,omitempty"`
 	Role            string `json:"role,omitempty"`
 	AuthorityOrigin string `json:"authorityOrigin,omitempty"`
+	// Actor is who made the request (who-did-what D3): the person the operator's
+	// proxy named, the socket's owner, an MCP client, a session, or an
+	// unidentified caller. It is nil on an entry written before actors existed,
+	// and on one written by a path that records no actor, so those bytes are
+	// unchanged.
+	Actor *Actor `json:"actor,omitempty"`
 }
 
 type FactoryEvent struct {

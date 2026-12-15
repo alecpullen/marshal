@@ -327,6 +327,15 @@ class BridgeClient {
   Future<List<StatusLink>> statusLinks() =>
       _listOf('/api/status-links', StatusLink.fromJson);
 
+  /// GET /api/identity: who this daemon attributes *this* caller to, and
+  /// whether the proxy's identity header is trusted on the listener the request
+  /// came through (who-did-what D1, D2).
+  ///
+  /// It is caller-scoped on purpose: `/api/daemon` reports the trust state and
+  /// names nobody, so this is the only place the Studio can read who *you* are.
+  Future<CallerIdentity> identity() =>
+      _objectOf('/api/identity', CallerIdentity.fromJson);
+
   /// POST /api/status-links: makes one, and answers the only copy of its URL.
   Future<StatusLinkCreated> createStatusLink(
     String agentId, {
@@ -1947,6 +1956,58 @@ class BridgeClient {
     return FactoryItem.fromJson(body['item'] as Map<String, dynamic>);
   }
 
+  /// GET /api/factory/items/{id}/status: what the bridge derives about this
+  /// one item — why it stopped, what it continues into, and what its worker
+  /// and retained checkout hold (fast statuses spec D1). The route answers the
+  /// single `FactoryItemStatus` the full statuses read carries for that item,
+  /// computed by the same function, so the two can never disagree.
+  ///
+  /// It is read instead of [factoryStatuses] after an item changes: one item's
+  /// derivation takes a moment where every item's takes tens of seconds on a
+  /// busy factory, and the Floor's row moves to its new section on what it
+  /// says.
+  ///
+  /// Two different answers arrive as 404, and they are not the same thing. A
+  /// bridge that predates the route has no handler, so its mux answers plain
+  /// `404 page not found`; anything but the item word below says
+  /// [FactoryItemStatusRead.routeMissing] and the caller reads
+  /// [factoryStatuses] instead. (The current bridge answers `factory status is
+  /// not available` when its transport cannot derive statuses at all, which
+  /// lands in the same place.) An item with no status line — a discarded draft
+  /// never ran, so there is no step, worker or checkout to describe — answers
+  /// `unknown factory item`: a null status from a bridge that does serve the
+  /// route, which no fallback is owed for.
+  Future<FactoryItemStatusRead> factoryItemStatus(String id) async {
+    late final Response response;
+    try {
+      response = await _transport.send(
+        Request(path: '/api/factory/items/${Uri.encodeComponent(id)}/status'),
+      );
+    } on BridgeFailure catch (failure) {
+      if (failure.status != 404) rethrow;
+      return _noItemStatus(failure.message);
+    }
+    if (response.status == 404) {
+      return _noItemStatus(bridgeFailure(404, response.body).message);
+    }
+    if (!response.ok) throw bridgeFailure(response.status, response.body);
+    return FactoryItemStatusRead(
+      status: FactoryItemStatus.fromJson(_object(response)),
+    );
+  }
+
+  /// A 404 from the one-item status route. The route names an item that has no
+  /// status line; anything else is a bridge that does not serve it (fast
+  /// statuses spec D2).
+  static FactoryItemStatusRead _noItemStatus(String message) =>
+      message == _unknownFactoryItem
+      ? const FactoryItemStatusRead()
+      : const FactoryItemStatusRead(routeMissing: true);
+
+  /// What the item routes say for an id the bridge does not hold, or holds
+  /// with no such record. It is a word to read, never a reason to guess.
+  static const _unknownFactoryItem = 'unknown factory item';
+
   /// GET /api/factory/items/{id}/timeline?since=…: the item's spans of work
   /// and waiting in the requested window. [since] is sent as RFC 3339 UTC.
   ///
@@ -1964,14 +2025,14 @@ class BridgeClient {
         ),
       );
     } on BridgeFailure catch (failure) {
-      if (failure.status != 404 || failure.message == 'unknown factory item') {
+      if (failure.status != 404 || failure.message == _unknownFactoryItem) {
         rethrow;
       }
       return _unavailableFactoryTimeline(id);
     }
     if (response.status == 404) {
       final failure = bridgeFailure(response.status, response.body);
-      if (failure.message == 'unknown factory item') throw failure;
+      if (failure.message == _unknownFactoryItem) throw failure;
       return _unavailableFactoryTimeline(id);
     }
     if (!response.ok) throw bridgeFailure(response.status, response.body);
@@ -2684,6 +2745,26 @@ class BridgeClient {
   }) async {
     await _send(Request(method: 'PUT', path: path, query: query, body: body));
   }
+}
+
+/// What GET /api/factory/items/{id}/status answered (fast statuses spec D2):
+/// one item's derived status, an item that has none, or a bridge that does not
+/// serve the route at all.
+///
+/// The last two are both a 404 and mean opposite things — "this item has no
+/// status line" against "this bridge says nothing about any single item" — so
+/// they are told apart here rather than in every caller.
+class FactoryItemStatusRead {
+  const FactoryItemStatusRead({this.status, this.routeMissing = false});
+
+  /// The status the bridge derived for the item, or null when it has none: a
+  /// discarded draft never ran, so there is no step, worker or checkout to
+  /// describe, and the full statuses read omits it too.
+  final FactoryItemStatus? status;
+
+  /// The bridge does not serve the one-item route: an older daemon, whose
+  /// statuses can only be read all at once.
+  final bool routeMissing;
 }
 
 /// The capability a daemon advertises when it records an ordinary send under

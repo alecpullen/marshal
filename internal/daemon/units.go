@@ -31,6 +31,9 @@ func ValidateUnitSpec(u UnitSpec) error {
 		{"previewURL", u.PreviewURL},
 		{"projectsDir", u.ProjectsDir},
 		{"studioDir", u.StudioDir},
+		{"webIdentityHeader", u.WebIdentityHeader},
+		{"webIdentityNameHeader", u.WebIdentityNameHeader},
+		{"webProxySecretFile", u.WebProxySecretFile},
 	}
 	for _, f := range fields {
 		if err := checkNoNewline(f.name, f.value); err != nil {

@@ -170,6 +170,10 @@ class TrayApp {
 
   Future<void> _show() async {
     final menu = _connects
+        // `_connectHosts()` records a failed read in `_failure`, and
+        // `failure: _failure` reads it back: the two arguments are ordered
+        // because Dart evaluates them left to right, so reordering them would
+        // show "no host added yet" over a read that failed.
         ? connectMenuFor(
             hosts: _connectHosts(),
             launchAtLogin: _launchAtLogin,

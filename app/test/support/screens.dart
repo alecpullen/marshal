@@ -1748,7 +1748,11 @@ RegistryInstall _installIn(String state) => switch (state) {
 
 /// The Settings place, with the sections this build has and the rest planned.
 /// [section] is the index in the design's order: 0 Hosts … 9 General.
-Widget _settings({int section = 0, StateKind? state}) {
+Widget _settings({
+  int section = 0,
+  StateKind? state,
+  contract.CallerIdentity? identity = _signedInAsAlice,
+}) {
   final preferences = GeneralPreferences();
   final hosts = HostsModel.fixture(
     [
@@ -1970,6 +1974,7 @@ Widget _settings({int section = 0, StateKind? state}) {
         expiresAt: '2026-11-18T03:00:00Z',
       ),
     ],
+    identity: identity,
     now: () => shellNow,
   );
   final secrets = SecretsModel.fixture(
@@ -2260,6 +2265,31 @@ Widget _firstRun({StateKind? state, String? failure}) => FirstRunScreen(
       : FirstRunAnswer.failed(failure),
   state: state,
   initialFailure: failure,
+);
+
+/// Who the daemon attributes this caller to, as the three states read
+/// (who-did-what D2): the proxy named someone and is believed, no identity
+/// header is configured, and one is configured but not trusted here.
+const _signedInAsAlice = contract.CallerIdentity(
+  actor: contract.Actor(kind: 'person', name: 'alice'),
+  configured: true,
+  trusted: true,
+);
+
+const _noIdentityConfigured = contract.CallerIdentity(
+  actor: contract.Actor(kind: 'unidentified'),
+  configured: false,
+  trusted: false,
+  reason: 'no identity header is configured ([daemon] web_identity_header)',
+);
+
+const _identityNotTrusted = contract.CallerIdentity(
+  actor: contract.Actor(kind: 'unidentified'),
+  configured: true,
+  trusted: false,
+  reason:
+      'the web listener is a loopback address and no proxy secret is set '
+      '([daemon] web_proxy_secret)',
 );
 
 /// The registry of screens. F0 has one, the gallery; each later phase adds
@@ -2732,6 +2762,16 @@ final screens = <ScreenCase>[
       for (final kind in requiredStates)
         kind: () =>
             _workItemScreen(state: kind, itemState: 'draft', discardable: true),
+    },
+  ),
+  // An item whose journal names who did each thing (who-did-what D3): the
+  // timeline says "alice", and an event with no person reads as it did before.
+  ScreenCase(
+    name: 'work item · who did it',
+    ready: () => _workItemScreen(named: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workItemScreen(state: kind, named: true),
     },
   ),
   // The confirmation that action opens, with the drafts that go with it: a
@@ -3478,6 +3518,36 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _settings(section: 9, state: kind),
+    },
+  ),
+  // The three things Access can say about who you are (who-did-what D2): the
+  // proxy named you and is believed, it names nobody, and it names somebody
+  // this listener cannot believe.
+  ScreenCase(
+    name: 'settings · access · signed in',
+    ready: () => _settings(section: 9, identity: _signedInAsAlice),
+    states: {
+      for (final kind in requiredStates)
+        kind: () =>
+            _settings(section: 9, state: kind, identity: _signedInAsAlice),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · access · identity not configured',
+    ready: () => _settings(section: 9, identity: _noIdentityConfigured),
+    states: {
+      for (final kind in requiredStates)
+        kind: () =>
+            _settings(section: 9, state: kind, identity: _noIdentityConfigured),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · access · identity not trusted',
+    ready: () => _settings(section: 9, identity: _identityNotTrusted),
+    states: {
+      for (final kind in requiredStates)
+        kind: () =>
+            _settings(section: 9, state: kind, identity: _identityNotTrusted),
     },
   ),
   ScreenCase(
@@ -4229,6 +4299,9 @@ contract.FactoryItem _workItem({
   Map<String, Object?>? planFrom,
   Map<String, Object?>? specFrom,
   String? discardedReason,
+  // Whether the history names who did each thing, as a journal written after
+  // actors existed does (who-did-what D3).
+  bool named = false,
 }) => contract.FactoryItem.fromJson({
   'id': id,
   'title': title,
@@ -4430,6 +4503,14 @@ contract.FactoryItem _workItem({
             'kind': 'created',
             'message': 'the draft was created',
             'effectId': '',
+            if (named)
+              'provenance': {
+                'clientId': '',
+                'projectId': '',
+                'action': '',
+                'requestId': 'req-1',
+                'actor': {'kind': 'person', 'name': 'alice'},
+              },
           },
           {
             'sequence': 2,
@@ -4438,16 +4519,39 @@ contract.FactoryItem _workItem({
             'message': 'the implementer started',
             'effectId': 'effect-implementer',
           },
+          if (named)
+            {
+              'sequence': 3,
+              'at': '2026-11-17T04:00:00Z',
+              'kind': 'approve',
+              'message': 'draft approved and queued',
+              'effectId': '',
+              'provenance': {
+                'clientId': '',
+                'projectId': '',
+                'action': '',
+                'requestId': 'req-2',
+                'actor': {'kind': 'person', 'name': 'alice'},
+              },
+            },
           // The event that ends a draft (factory-authoring 1 D1): the page a
           // discarded item is left as reads who ended it, when, and why from
           // here rather than from a field of its own.
           if (discardedReason != null)
             {
-              'sequence': 3,
+              'sequence': 4,
               'at': '2026-11-17T04:10:00Z',
               'kind': 'discarded',
               'message': discardedReason,
               'effectId': '',
+              if (named)
+                'provenance': {
+                  'clientId': '',
+                  'projectId': '',
+                  'action': '',
+                  'requestId': 'req-3',
+                  'actor': {'kind': 'person', 'name': 'bob'},
+                },
             },
         ],
   'createdAt': '2026-11-17T03:40:00Z',
@@ -4590,6 +4694,7 @@ Widget _workItemScreen({
   bool discardable = false,
   List<DiscardDependent> dependents = const [],
   String? discardedReason,
+  bool named = false,
   List<WorkerAskView> workerAsk = const [],
 }) => WorkItemScreen(
   item: wmodel.WorkItemView.of(
@@ -4611,6 +4716,7 @@ Widget _workItemScreen({
       planFrom: planFrom,
       specFrom: specFrom,
       discardedReason: discardedReason,
+      named: named,
     ),
     items: items,
     status: status,

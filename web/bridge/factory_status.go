@@ -2,6 +2,9 @@ package bridge
 
 import (
 	"context"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -207,11 +210,18 @@ func (f *Fleet) factoryWorkerFacts(ctx context.Context, i FactoryItem) (worker *
 		// keeps its worker facts and says nothing about a tree it cannot find.
 		return worker, "", 0, false
 	}
-	out, err := f.git.runCtx(ctx, a.Project, Credential{}, "rev-parse", "HEAD")
+	// The head is read from git's own files, which costs no process: this runs
+	// for every item on every poll (fast statuses spec D3). The process is the
+	// fallback for a checkout whose files this cannot follow, never the path a
+	// steady read takes.
+	head, err := factoryCheckoutHead(a.Project)
 	if err != nil {
-		return worker, "", 0, false
+		out, runErr := f.git.runCtx(ctx, a.Project, Credential{}, "rev-parse", "HEAD")
+		if runErr != nil {
+			return worker, "", 0, false
+		}
+		head = strings.TrimSpace(string(out))
 	}
-	head = strings.TrimSpace(string(out))
 
 	// Unpushed is measured against the head the delivery pull request carries: a
 	// commit in the checkout that the pull request does not have is work the
@@ -226,24 +236,254 @@ func (f *Fleet) factoryWorkerFacts(ctx context.Context, i FactoryItem) (worker *
 	if prHead == "" {
 		return worker, head, 0, false
 	}
-	out, err = f.git.runCtx(ctx, a.Project, Credential{}, "rev-list", "--count", prHead+"..HEAD")
-	if err != nil {
-		return worker, head, 0, false
-	}
-	n, err := strconv.Atoi(strings.TrimSpace(string(out)))
-	if err != nil {
+	n, ok := f.factoryUnpushedCount(ctx, a.Project, head, prHead)
+	if !ok {
 		return worker, head, 0, false
 	}
 	return worker, head, n, true
 }
 
-// factoryStatusReader is what the status route needs of the factory service. It
+// factoryCheckoutHead reads the HEAD a checkout is on from git's own files,
+// without starting a process (fast statuses spec D3).
+//
+// A status read is made for every item on every poll, and two git processes per
+// item is what made the full read take tens of seconds on a busy host. The head
+// is written down: HEAD names a ref or holds a sha, a symbolic ref names a file
+// under the git directory (or the packed-refs file behind it), and a worktree's
+// .git is a file naming the git directory it shares its refs with. Reading those
+// files is the whole answer, and it costs no fork.
+//
+// When the files cannot be read — a checkout that is gone, a git directory this
+// cannot follow, a future layout — the error is reported and the caller falls
+// back to `git rev-parse`: the files are the fast path, never the only path.
+func factoryCheckoutHead(project string) (string, error) {
+	gitDir, err := factoryGitDir(project)
+	if err != nil {
+		return "", err
+	}
+	raw, err := os.ReadFile(filepath.Join(gitDir, "HEAD"))
+	if err != nil {
+		return "", fmt.Errorf("read %s: %w", filepath.Join(gitDir, "HEAD"), err)
+	}
+	head := strings.TrimSpace(string(raw))
+	const refPrefix = "ref: "
+	if !strings.HasPrefix(head, refPrefix) {
+		// A detached HEAD holds the sha itself, and nothing is followed.
+		if !factoryObjectName(head) {
+			return "", fmt.Errorf("%s holds neither a ref nor a sha: %q", filepath.Join(gitDir, "HEAD"), head)
+		}
+		return head, nil
+	}
+	return factoryRefValue(gitDir, strings.TrimSpace(strings.TrimPrefix(head, refPrefix)))
+}
+
+// factoryGitDir answers the directory a checkout's git state lives in: .git
+// itself when it is a directory, and the directory a .git file names when it is
+// not, which is what a worktree and a submodule have.
+func factoryGitDir(project string) (string, error) {
+	dotGit := filepath.Join(project, ".git")
+	info, err := os.Stat(dotGit)
+	if err != nil {
+		return "", err
+	}
+	if info.IsDir() {
+		return dotGit, nil
+	}
+	raw, err := os.ReadFile(dotGit)
+	if err != nil {
+		return "", err
+	}
+	const prefix = "gitdir:"
+	line := strings.TrimSpace(string(raw))
+	if !strings.HasPrefix(line, prefix) {
+		return "", fmt.Errorf("%s names no git directory: %q", dotGit, line)
+	}
+	target := strings.TrimSpace(strings.TrimPrefix(line, prefix))
+	if !filepath.IsAbs(target) {
+		// A .git file's path is relative to the checkout that holds it.
+		target = filepath.Join(project, target)
+	}
+	return filepath.Clean(target), nil
+}
+
+// factoryCommonDir answers the directory a git directory shares its refs with.
+// A worktree's own directory holds its HEAD and an index, and a commondir file
+// naming the repository's git directory, which is where every ref lives. A
+// checkout that names none is its own common directory.
+func factoryCommonDir(gitDir string) string {
+	raw, err := os.ReadFile(filepath.Join(gitDir, "commondir"))
+	if err != nil {
+		return gitDir
+	}
+	common := strings.TrimSpace(string(raw))
+	if common == "" {
+		return gitDir
+	}
+	if !filepath.IsAbs(common) {
+		// As with a .git file, a commondir is relative to the directory holding it.
+		common = filepath.Join(gitDir, common)
+	}
+	return filepath.Clean(common)
+}
+
+// factoryRefValue answers the sha a ref names, reading the loose ref first and
+// the packed-refs file behind it second, which is the order git itself reads
+// them in.
+//
+// The worktree's own directory is read before the common one because a
+// per-worktree ref (refs/bisect, for instance) lives there; an ordinary branch
+// is only in the common directory.
+func factoryRefValue(gitDir, ref string) (string, error) {
+	if !factoryRefName(ref) {
+		return "", fmt.Errorf("HEAD names %q, which is not a ref path", ref)
+	}
+	dirs := []string{gitDir}
+	if common := factoryCommonDir(gitDir); common != gitDir {
+		dirs = append(dirs, common)
+	}
+	for _, dir := range dirs {
+		raw, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(ref)))
+		if err != nil {
+			continue
+		}
+		if value := strings.TrimSpace(string(raw)); factoryObjectName(value) {
+			return value, nil
+		}
+	}
+	for _, dir := range dirs {
+		if sha, ok := factoryPackedRef(dir, ref); ok {
+			return sha, nil
+		}
+	}
+	return "", fmt.Errorf("the ref %s is in neither the loose refs nor packed-refs", ref)
+}
+
+// factoryPackedRef answers the sha a packed-refs file gives the ref, and
+// whether it names it at all. A packed-refs line is `<sha> <ref>`, with `#`
+// comments and `^` peeled-tag lines around them.
+func factoryPackedRef(dir, ref string) (string, bool) {
+	raw, err := os.ReadFile(filepath.Join(dir, "packed-refs"))
+	if err != nil {
+		return "", false
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "^") {
+			continue
+		}
+		sha, name, ok := strings.Cut(line, " ")
+		if !ok || !factoryObjectName(sha) || strings.TrimSpace(name) != ref {
+			continue
+		}
+		return sha, true
+	}
+	return "", false
+}
+
+// factoryRefName reports whether a ref read out of a HEAD file is one this may
+// follow: a relative path under refs/, never one that climbs out of the git
+// directory it is joined to.
+func factoryRefName(ref string) bool {
+	if ref == "" || filepath.IsAbs(ref) || strings.ContainsAny(ref, "\\\x00") {
+		return false
+	}
+	for _, part := range strings.Split(ref, "/") {
+		if part == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+// factoryObjectName reports whether s is a git object name: the sha-1 and
+// sha-256 forms are both accepted, because a repository may be created with
+// either.
+func factoryObjectName(s string) bool {
+	if len(s) != 40 && len(s) != 64 {
+		return false
+	}
+	for _, c := range s {
+		switch {
+		case c >= '0' && c <= '9', c >= 'a' && c <= 'f':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// factoryUnpushedCount answers how many commits the checkout has that the pull
+// request's head does not, keeping the answer per checkout until one of the two
+// heads it was taken between moves (fast statuses spec D3).
+//
+// The count is a `git rev-list --count` walk, which is the one process a steady
+// status read would otherwise still start per item. It is a pure function of the
+// two heads, so it is kept keyed on them: the walk is taken again only when the
+// worker commits or the pull request is updated, and every poll in between reads
+// the answer it already has.
+//
+// A count that could not be taken is not kept, so a checkout that is momentarily
+// unreadable is retried on the next read rather than reported as settled.
+func (f *Fleet) factoryUnpushedCount(ctx context.Context, project, head, prHead string) (int, bool) {
+	if n, ok := f.factoryCachedUnpushed(project, head, prHead); ok {
+		return n, true
+	}
+	out, err := f.git.runCtx(ctx, project, Credential{}, "rev-list", "--count", prHead+"..HEAD")
+	if err != nil {
+		return 0, false
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil {
+		return 0, false
+	}
+	f.factoryKeepUnpushed(project, head, prHead, n)
+	return n, true
+}
+
+// factoryCachedUnpushed answers a count already taken between these two heads,
+// and whether it is there.
+func (f *Fleet) factoryCachedUnpushed(project, head, prHead string) (int, bool) {
+	f.unpushedMu.Lock()
+	defer f.unpushedMu.Unlock()
+	entry, ok := f.unpushed[project]
+	if !ok || entry.head != head || entry.prHead != prHead {
+		return 0, false
+	}
+	return entry.count, true
+}
+
+// factoryKeepUnpushed keeps a count, replacing whatever the checkout held
+// before: one entry per checkout, so a busy host's journal cannot grow it by
+// polling.
+func (f *Fleet) factoryKeepUnpushed(project, head, prHead string, count int) {
+	f.unpushedMu.Lock()
+	defer f.unpushedMu.Unlock()
+	if f.unpushed == nil {
+		f.unpushed = make(map[string]factoryUnpushed)
+	}
+	f.unpushed[project] = factoryUnpushed{head: head, prHead: prHead, count: count}
+}
+
+// factoryUnpushed is one checkout's kept count and the two heads it was taken
+// between: the checkout's HEAD, and the head the delivery pull request carries.
+type factoryUnpushed struct {
+	head   string
+	prHead string
+	count  int
+}
+
+// factoryStatusReader is what the status routes need of the factory service. It
 // is asked of the concrete API rather than added to FactoryAPI, so a transport
 // that only serves the journal routes — and every fake that stands in for one —
-// keeps implementing FactoryAPI unchanged, and the route answers empty
-// statuses for it.
+// keeps implementing FactoryAPI unchanged, and the routes answer empty statuses
+// for it.
+//
+// Status is the one item's answer, and the full read is the same function run
+// over the journal: a client that reads one item after its frame cannot be told
+// something the poll would contradict (fast statuses spec D1).
 type factoryStatusReader interface {
 	Statuses(context.Context) FactoryStatuses
+	Status(ctx context.Context, id string) (FactoryItemStatus, error)
 }
 
 // statusNow is the instant a served `next` is derived at.
@@ -280,61 +520,104 @@ func (a *factoryAPI) Statuses(ctx context.Context) FactoryStatuses {
 	// item reads the queue the others make, and the pass must not see two
 	// different journals.
 	all := a.store.List()
-	items := func() []FactoryItem { return all }
+	queue := a.controller.queueContextFor(all)
 	for _, item := range all {
-		if item.State == "discarded" {
-			// A discarded draft never ran, so there is no step, worker or
-			// checkout to describe. It has no status line (spec 1 D4).
-			continue
+		if st, ok := a.factoryItemStatus(ctx, item, queue, now); ok {
+			out.Statuses[item.ID] = st
 		}
-		next := factoryResumeTo(item, now)
-		st := FactoryItemStatus{
-			ItemID:           item.ID,
-			Cause:            factoryStopCause(item),
-			Next:             next,
-			NextRound:        factoryNextRound(item, next),
-			RetryNeedsRounds: factoryRetryNeedsRounds(item, next),
-			Actions:          factoryAdmittedActions(item, nil, items, now),
-		}
-		if continuing, ok := factoryContinuing(item); ok {
-			// The item is working through a hand-back: the status line says how
-			// much of the plan is left rather than showing a finished round.
-			st.Continuing = continuing
-		}
-		live := false
-		if a.fleet != nil {
-			for _, w := range item.Workers {
-				if _, err := a.fleet.runtimeForAgent(w.AgentID); err == nil {
-					live = true
-					break
-				}
-			}
-		}
-		st.Actions = factoryKeepStopWorker(st.Actions, live)
-		if a.fleet != nil {
-			st.Worker, st.CheckoutHead, st.Unpushed, st.UnpushedKnown = a.fleet.factoryWorkerFacts(ctx, item)
-			st.Held = a.fleet.factoryHold(item)
-		}
-		if a.controller != nil {
-			st.WaitingOn, st.WaitingSince = a.controller.factoryWaitingOn(item, now)
-			// The request the worker is parked on travels with the status the
-			// item page already reads, so a person answers it there and the
-			// card leaves on the next read that no longer reports it. An item
-			// holding its own decision asks through that, not through the
-			// worker's request.
-			if st.WaitingOn == contract.FactoryWaitingPerson && item.Decision == nil {
-				st.Asks = a.controller.factoryWorkersAsking(item)
-			}
-			if obs, at, ok := a.controller.LastObservation(item.ID); ok {
-				if obs.PR != nil {
-					st.Mergeable = obs.PR.Mergeable
-				}
-				st.ObservedAt = at
-			}
-		}
-		out.Statuses[item.ID] = st
 	}
 	return out
+}
+
+// Status derives one item's status, the same answer the full read carries for
+// it (fast statuses spec D1).
+//
+// It is the same function the full read calls per item, so the two cannot
+// disagree: a client that reads one item after its frame is told exactly what
+// the next poll will say for that item. The item is read with the journal it
+// sits in, because the admitted actions are probed against the queue the other
+// items make.
+//
+// An unknown id, or an item with no status line, is ErrFactoryNotFound: a
+// discarded draft never ran, so it has no step, worker or checkout to describe
+// and the full read omits it (spec 1 D4). Answering a zero status for it would
+// draw a settled line for an item that has none.
+func (a *factoryAPI) Status(ctx context.Context, id string) (FactoryItemStatus, error) {
+	if a == nil || a.store == nil {
+		return FactoryItemStatus{}, ErrFactoryUnavailable
+	}
+	item, all, err := a.store.GetWithJournal(id)
+	if err != nil {
+		return FactoryItemStatus{}, err
+	}
+	queue := a.controller.queueContextFor(all)
+	st, ok := a.factoryItemStatus(ctx, item, queue, a.statusNow())
+	if !ok {
+		return FactoryItemStatus{}, ErrFactoryNotFound
+	}
+	return st, nil
+}
+
+// factoryItemStatus derives one item's status line, and reports whether the
+// item has one at all.
+//
+// It is the body both the full read and the single-item route call, so the two
+// answers are one answer. queue is what the queue's reasons derived once for
+// this read — the journal snapshot, the host's gates and the waits the
+// scheduler remembers — so the admitted actions and the wait are read from one
+// journal rather than re-read per item.
+func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, queue *factoryQueueContext, now time.Time) (FactoryItemStatus, bool) {
+	if item.State == "discarded" {
+		// A discarded draft never ran, so there is no step, worker or
+		// checkout to describe. It has no status line (spec 1 D4).
+		return FactoryItemStatus{}, false
+	}
+	next := factoryResumeTo(item, now)
+	st := FactoryItemStatus{
+		ItemID:           item.ID,
+		Cause:            factoryStopCause(item),
+		Next:             next,
+		NextRound:        factoryNextRound(item, next),
+		RetryNeedsRounds: factoryRetryNeedsRounds(item, next),
+		Actions:          factoryAdmittedActions(item, nil, queue.itemsFunc(), now),
+	}
+	if continuing, ok := factoryContinuing(item); ok {
+		// The item is working through a hand-back: the status line says how
+		// much of the plan is left rather than showing a finished round.
+		st.Continuing = continuing
+	}
+	live := false
+	if a.fleet != nil {
+		for _, w := range item.Workers {
+			if _, err := a.fleet.runtimeForAgent(w.AgentID); err == nil {
+				live = true
+				break
+			}
+		}
+	}
+	st.Actions = factoryKeepStopWorker(st.Actions, live)
+	if a.fleet != nil {
+		st.Worker, st.CheckoutHead, st.Unpushed, st.UnpushedKnown = a.fleet.factoryWorkerFacts(ctx, item)
+		st.Held = a.fleet.factoryHold(item)
+	}
+	if a.controller != nil {
+		st.WaitingOn, st.WaitingSince = queue.waitingOn(item, now)
+		// The request the worker is parked on travels with the status the
+		// item page already reads, so a person answers it there and the
+		// card leaves on the next read that no longer reports it. An item
+		// holding its own decision asks through that, not through the
+		// worker's request.
+		if st.WaitingOn == contract.FactoryWaitingPerson && item.Decision == nil {
+			st.Asks = a.controller.factoryWorkersAsking(item)
+		}
+		if obs, at, ok := a.controller.LastObservation(item.ID); ok {
+			if obs.PR != nil {
+				st.Mergeable = obs.PR.Mergeable
+			}
+			st.ObservedAt = at
+		}
+	}
+	return st, true
 }
 
 // factoryHold reports whether a drain is what keeps the item's next step from

@@ -348,8 +348,11 @@ class Recorder {
   }
 }
 
-/// Calls every method [BridgeClient] declares once, with placeholder
-/// arguments: the values only have to be encoded, not to exist on a host.
+/// Calls every method [BridgeClient] declares, once per distinct request it
+/// can send, with placeholder arguments: the values only have to be encoded,
+/// not to exist on a host. A method that sends more than one shape — a
+/// command's own path, a factory listing with and without a cursor — is called
+/// once for each, and never twice for the same one.
 Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   const root = '/root';
   const id = 'id-1';
@@ -483,7 +486,6 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
     ),
   );
 
-  await r.call('factoryItemSummaries', () => c.factoryItemSummaries());
   await r.call('factoryClosedItems', () => c.factoryClosedItems(limit: 5));
 
   // Schedules, recipes and watches.
@@ -807,18 +809,12 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   );
   await r.call('cancelSubagent', () => c.cancelSubagent('session-1', 7));
   await r.call('deleteSession', () => c.deleteSession('session-1'));
-  await r.call('commands', () => c.commands('session-1'));
-  await r.call(
-    'runCommand',
-    () => c.runCommand('session-1', 'review', const ['--all']),
-  );
   await r.call(
     'setMode',
     () => c.setMode('session-1', const ModeRequest(mode: 'build')),
   );
   await r.call('access', () => c.access('session-1'));
   await r.call('sessionRoster', () => c.sessionRoster('session-1'));
-  await r.call('commands', () => c.commands('session-1'));
   await r.call(
     'runCommand',
     () => c.runCommand('session-1', 'review', const ['--all']),

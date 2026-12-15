@@ -127,6 +127,7 @@ FactoryItem factoryItem({
   List<FactoryApproval> approvals = const [],
   FactoryDecision? decision,
   FactoryCompletion? completion,
+  Map<String, dynamic>? prePushCheck,
   DateTime? updatedAt,
   String? rank,
   FactorySubmissionRef? submission,
@@ -163,6 +164,7 @@ FactoryItem factoryItem({
       'maxRounds': 3,
       'ciPollSeconds': 30,
       'ciWaitSeconds': 900,
+      'prePushCheck': ?prePushCheck,
     },
     // Where the text was read from, when the request named a file instead of
     // sending it (factory-authoring 4 D2).

@@ -824,6 +824,22 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
   List<ProjectAgent> _agents = const [];
   List<ModelChoice> _models = const [];
 
+  /// Whether this model has been disposed: a read that answers after its page
+  /// closed has no listener left to tell.
+  bool _disposed = false;
+
+  @override
+  void notifyListeners() {
+    if (_disposed) return;
+    super.notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+
   /// The document the bridge last answered with, or null before the first
   /// read.
   ProjectSettings? get settings => _stored;
@@ -1033,6 +1049,7 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
     _loading = true;
     _error = null;
     notifyListeners();
+    var read = true;
     try {
       final version = await _read();
       _stored = version.settings;
@@ -1043,13 +1060,20 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
       _lastRead = _now();
       _loaded = true;
     } on BridgeFailure catch (failure) {
+      read = false;
       _error = describeFailure(failure);
     } catch (error) {
+      read = false;
       _error = describeFailure(error);
     } finally {
       _loading = false;
       notifyListeners();
     }
+    // A read that failed has nothing to attach these lists to: the page's own
+    // error state is what it draws, and asking for schedules and agents
+    // against a bridge that just refused the settings only piles up more
+    // failures.
+    if (!read) return;
     // The schedules and watches the Automations tab lists, and the agents the
     // Defaults tab's Agent row offers: read in the same load, and never
     // failing it. A list the bridge will not answer is empty, and the page's
@@ -1371,7 +1395,10 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
     _saveError = null;
     notifyListeners();
     await load();
-    if (edit == null || _stored == null) return;
+    // A reload that failed kept what it had; the edit is not marked dirty
+    // against settings nobody could read, because a save would write it over
+    // a document this page never saw.
+    if (edit == null || _stored == null || _error != null) return;
     _draft = edit;
     _saveState = SaveState.dirty;
     notifyListeners();

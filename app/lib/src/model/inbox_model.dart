@@ -662,6 +662,14 @@ class InboxModel extends ChangeNotifier {
                   'read here.'
             : e.message,
       );
+    } catch (e) {
+      // A transport failure, a refused socket or an answer this Studio cannot
+      // read is still an answer: the ask's outcome is unknown, not unhandled.
+      receipt = AskReceipt(
+        state: AskReceiptState.unknown,
+        host: host,
+        reason: describeFailure(e),
+      );
     }
     // A later link replaced this one while the read was in flight.
     if (_link != link) return receipt;

@@ -1845,6 +1845,64 @@ void main() {
     expect(request.method, 'DELETE');
     expect(request.uri, '/api/sessions/s-1');
   });
+
+  test('a failed receipt probe is asked again, not remembered', () async {
+    // A daemon that was restarting when it was asked is not a daemon without
+    // receipts: latching the failure off would leave every later send without
+    // its record for the life of the page.
+    fake.replyOnce(
+      'GET',
+      '/api/daemon',
+      const FakeReply(503, body: '{"error":"restarting"}'),
+    );
+    fake.reply(
+      'GET',
+      '/api/daemon',
+      const FakeReply(
+        200,
+        body:
+            '{"version":"0.9.1","profile":"local","pid":42,"startedAt":0,'
+            '"socket":"/tmp/daemon.sock","projects":[],"pinned":[],'
+            '"children":[],"hosts":[],"capabilities":["sendReceipts"]}',
+      ),
+    );
+
+    expect(
+      await client.recordsSends(),
+      isFalse,
+      reason: 'the probe failed, so nothing may be promised about this send',
+    );
+    expect(
+      await client.recordsSends(),
+      isTrue,
+      reason: 'the failure was not an answer, so the next ask probes again',
+    );
+  });
+
+  test('a send answered with non-JSON is a failure, not a delivery', () async {
+    // A proxy's error page in front of a restarting daemon reads like this.
+    // It proves nothing about the payload, so it must not be read as an
+    // acceptance.
+    fake.reply(
+      'POST',
+      '/api/sessions/s1/prompt',
+      const FakeReply(200, body: '<html>bad gateway</html>'),
+    );
+
+    await expectLater(
+      client.recordPrompt(
+        's1',
+        const PromptRequest(text: 'hello', requestID: 'req-1'),
+      ),
+      throwsA(
+        isA<BridgeFailure>().having(
+          (failure) => failure.message,
+          'message',
+          contains('not JSON'),
+        ),
+      ),
+    );
+  });
 }
 
 /// One backlog entry as the bridge answers it: every field a screen reads, so

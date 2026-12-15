@@ -143,9 +143,9 @@ func (c *FactoryController) clearLaneWant(id string) {
 // that a not-alongside partner's lane refused. It is the lane want's twin, kept
 // apart from it because it is no claim on a lane: an item whose partner holds
 // one could not use a free lane, and it must not hold one back from anyone
-// (factoryLaneWaitersAhead). It is memory, not journal, and stands exactly as a
-// lane want does: until the item's state moves, it is asked a question, takes a
-// lane, or does not renew it in time.
+// (laneWaitersAhead, in factory_queue_context.go). It is memory, not journal,
+// and stands exactly as a lane want does: until the item's state moves, it is
+// asked a question, takes a lane, or does not renew it in time.
 func (c *FactoryController) notePartnerWait(i, next FactoryItem) {
 	state := i.State
 	if factoryLaneStarted(i) {
@@ -167,18 +167,15 @@ func (c *FactoryController) clearPartnerWait(id string) {
 	c.obsMu.Unlock()
 }
 
+// The helpers below answer one item from a context of its own, for the callers
+// that ask about one item. A read that asks about many builds one context and
+// calls the (factoryQueueContext) methods instead (fast statuses spec D3).
+
 // factoryPartnerWaited reports whether the item is known to be waiting for a
 // not-alongside partner to give back its lane: a derivation was refused for it
 // and nothing has made that untrue since.
 func (c *FactoryController) factoryPartnerWaited(i FactoryItem) bool {
-	if c == nil {
-		return false
-	}
-	c.obsMu.Lock()
-	w, ok := c.obs.partnerWaits[i.ID]
-	pause := c.obs.pauseUntil
-	c.obsMu.Unlock()
-	return ok && c.factoryLaneWantStands(w, i, c.now(), pause)
+	return c.newQueueContext().partnerWaited(i)
 }
 
 // factoryLaneWanted reports whether the item is known to be waiting for a lane:
@@ -208,21 +205,7 @@ func (c *FactoryController) factorySlotWanted(i FactoryItem) bool {
 // when no want stands. A want recorded before the reason existed reads as a
 // lane wait, which is what every want was then.
 func (c *FactoryController) factoryWantReason(i FactoryItem) string {
-	if c == nil {
-		return ""
-	}
-	c.obsMu.Lock()
-	w, ok := c.obs.laneWants[i.ID]
-	pause := c.obs.pauseUntil
-	c.obsMu.Unlock()
-	if !ok || !c.factoryLaneWantStands(w, i, c.now(), pause) {
-		return ""
-	}
-	switch w.reason {
-	case factoryWaitDisk, factoryWaitSlot:
-		return w.reason
-	}
-	return factoryWaitLane
+	return c.newQueueContext().wantReason(i)
 }
 
 // factoryLaneFree reports whether the item may take a lane now: the lanes every
@@ -235,64 +218,7 @@ func (c *FactoryController) factoryWantReason(i FactoryItem) string {
 // The count is derived from the journal's items and the scheduler's remembered
 // wants every time it is asked; nothing about lanes is journalled.
 func (c *FactoryController) factoryLaneFree(itemID string) bool {
-	if c == nil || c.store == nil {
-		return 0 < c.factoryLanesNow()
-	}
-	items := c.store.List()
-	var self *FactoryItem
-	held := 0
-	for n := range items {
-		if items[n].ID == itemID {
-			self = &items[n]
-			continue
-		}
-		if factoryHoldsLane(items[n]) {
-			held++
-		}
-	}
-	free := c.factoryLanesNow() - held
-	if free <= 0 {
-		return false
-	}
-	if self == nil || factoryHoldsLane(*self) {
-		return true
-	}
-	return free > c.factoryLaneWaitersAhead(*self, items)
-}
-
-// factoryLaneWaitersAhead counts the items that hold no lane, are known to be
-// waiting for one, and have priority over self. An item whose not-alongside
-// partner holds a lane could not use a free lane, so it does not hold one back.
-func (c *FactoryController) factoryLaneWaitersAhead(self FactoryItem, items []FactoryItem) int {
-	c.obsMu.Lock()
-	wants := make(map[string]factoryLaneWant, len(c.obs.laneWants))
-	for id, w := range c.obs.laneWants {
-		wants[id] = w
-	}
-	pause := c.obs.pauseUntil
-	c.obsMu.Unlock()
-	if len(wants) == 0 {
-		return 0
-	}
-	now := c.now()
-	ahead := 0
-	for _, other := range items {
-		w, ok := wants[other.ID]
-		if !ok || other.ID == self.ID || !c.factoryLaneWantStands(w, other, now, pause) || !factoryLaneBefore(other, self) {
-			continue
-		}
-		blocked := false
-		for _, partner := range items {
-			if partner.ID != other.ID && factoryNotAlongsidePartner(other, partner) && factoryHoldsLane(partner) {
-				blocked = true
-				break
-			}
-		}
-		if !blocked {
-			ahead++
-		}
-	}
-	return ahead
+	return c.newQueueContext().laneFree(itemID)
 }
 
 // factorySameInSubstance reports whether next says nothing the journal's item

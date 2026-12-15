@@ -1507,14 +1507,23 @@ class BridgeClient {
   /// (contract CapabilitySendReceipts). Asked once per client: a daemon does
   /// not gain the capability while this app is running, and an older one that
   /// does not list it keeps the behaviour that predates receipts.
-  Future<bool> recordsSends() => _recordsSends ??= _readRecordsSends();
+  ///
+  /// A probe that failed is not an answer: it is forgotten so the next send
+  /// asks again, because a daemon that was restarting when it was asked must
+  /// not leave every later send without its receipt.
+  Future<bool> recordsSends() {
+    return _recordsSends ??= _readRecordsSends();
+  }
 
   Future<bool> _readRecordsSends() async {
     try {
       final info = await daemon();
       return info.capabilities?.contains(sendReceiptCapability) ?? false;
     } catch (_) {
-      // A daemon that cannot say is not one to promise a safe retry on.
+      // A daemon that cannot say is not one to promise a safe retry on — but
+      // only for this ask: the failure is dropped so a later send probes
+      // again rather than keeping receipts off for the client's lifetime.
+      _recordsSends = null;
       return false;
     }
   }
@@ -1527,7 +1536,18 @@ class BridgeClient {
     final response = await _transport.send(
       Request(method: 'POST', path: path, body: body),
     );
-    final decoded = response.body.isEmpty ? null : jsonDecode(response.body);
+    final Object? decoded;
+    try {
+      decoded = response.body.isEmpty ? null : jsonDecode(response.body);
+    } on FormatException catch (error) {
+      // A route that answered something that is not JSON proves nothing about
+      // the send — a proxy's error page in front of a restarting daemon reads
+      // exactly like this — so it is a failure, never a delivery.
+      throw BridgeFailure(
+        response.status,
+        'the bridge answered something that is not JSON: ${error.message}',
+      );
+    }
     final json = decoded is Map<String, dynamic>
         ? decoded
         : const <String, dynamic>{};

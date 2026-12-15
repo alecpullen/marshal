@@ -136,6 +136,11 @@ func benchFactoryJournal(tb testing.TB, n int) (*factoryAPI, *FactoryController)
 		checkout  bool
 		holdsLane bool
 		onNeed    bool
+		// approved gives the item an approval, which is what carries the plan
+		// and spec a real item holds: an approval duplicates both, so this is
+		// the payload the status read's deep copies are measured on.
+		approved bool
+		pr       bool
 	}
 	// A quarter of the journal is queued behind a need, eight items hold a
 	// lane, and the rest are implementing with a parked worker's checkout.
@@ -143,21 +148,27 @@ func benchFactoryJournal(tb testing.TB, n int) (*factoryAPI, *FactoryController)
 	for k := range shapes {
 		switch {
 		case k < 8:
-			shapes[k] = shape{state: "implementing", holdsLane: true, checkout: true}
+			shapes[k] = shape{state: "implementing", holdsLane: true, checkout: true, approved: true}
 		case k%4 == 0:
-			shapes[k] = shape{state: "queued", onNeed: true}
+			shapes[k] = shape{state: "queued", onNeed: true, approved: true}
 		case k%7 == 0:
-			shapes[k] = shape{state: "ready"}
+			shapes[k] = shape{state: "ready", approved: true, pr: true}
 		default:
-			shapes[k] = shape{state: "implementing", parked: true, checkout: true}
+			shapes[k] = shape{state: "implementing", parked: true, checkout: true, approved: true}
 		}
 	}
+
+	// The plan and spec a real item carries: a page or so of each, which every
+	// status read deep-copies once per admitted-action probe.
+	benchPlan := strings.Repeat("## step\nimplement the thing carefully, and check it.\n", 90)
+	benchSpec := strings.Repeat("The factory shall do the thing, and say what it did.\n", 60)
 
 	ids := make([]string, n)
 	for k := 0; k < n; k++ {
 		req := factoryReq()
 		req.RequestID = fmt.Sprintf("bench-%03d", k)
 		req.Title = fmt.Sprintf("item %03d", k)
+		req.Plan, req.Spec = benchPlan, benchSpec
 		item, err := store.Create(req, now)
 		if err != nil {
 			tb.Fatalf("create item %d: %v", k, err)
@@ -172,12 +183,22 @@ func benchFactoryJournal(tb testing.TB, n int) (*factoryAPI, *FactoryController)
 			if sh.onNeed {
 				dst.Needs = []string{ids[0]}
 			}
+			if sh.approved {
+				dst.Approvals = []FactoryApproval{{
+					Revision: 1, Plan: benchPlan, Spec: benchSpec,
+					PlanHash: FactoryPlanHash(benchPlan, benchSpec),
+					Config:   dst.Draft.Config, ApprovedAt: now,
+				}}
+				dst.ApprovedAt = now
+			}
+			if sh.checkout || sh.parked || sh.pr {
+				dst.PRs = []FactoryPR{{Number: k + 1, State: "open", HeadSHA: firstCommit, BaseSHA: "base"}}
+			}
 			if sh.checkout || sh.parked {
 				dst.Workers = []FactoryWorker{{
 					AgentID: agentID, SessionID: "session-" + agentID,
 					Role: "implementer", SpawnEffectID: "spawn", Parked: sh.parked,
 				}}
-				dst.PRs = []FactoryPR{{Number: k + 1, State: "open", HeadSHA: firstCommit, BaseSHA: "base"}}
 			}
 			return nil
 		}
@@ -219,6 +240,77 @@ func BenchmarkFactoryQueue(b *testing.B) {
 	for n := 0; n < b.N; n++ {
 		if got := ctl.Queue(); len(got.Items) == 0 {
 			b.Fatal("the queue answered no entries")
+		}
+	}
+}
+
+// benchSchedulerPasses starts the controller's own loop over the journal, so a
+// route can be measured while the scheduler is working the same items — which
+// is the question Task 1 asks of the profile: does a read wait on the pass?
+func benchSchedulerPasses(b *testing.B, ctl *FactoryController) {
+	b.Helper()
+	// Every pass looks again at once, so the routes are measured against a
+	// scheduler that is working rather than one asleep between polls.
+	ctl.after = func(time.Duration) <-chan time.Time { return time.After(time.Millisecond) }
+	ctl.admitAfterRecovery()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- ctl.Run(ctx) }()
+	b.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			b.Error("the scheduler did not stop")
+		}
+	})
+}
+
+// BenchmarkFactoryStatusesDuringAPass measures the full statuses read while the
+// scheduler runs passes over the same journal. The plan's Task 1 asks whether
+// the route waits on the pass's locks rather than doing its own work, and this
+// is that measurement: the numbers beside BenchmarkFactoryStatuses say whether a
+// running scheduler costs the read anything.
+func BenchmarkFactoryStatusesDuringAPass(b *testing.B) {
+	api, ctl := benchFactoryJournal(b, 250)
+	benchSchedulerPasses(b, ctl)
+	ctx := context.Background()
+	b.ResetTimer()
+	for n := 0; n < b.N; n++ {
+		if got := api.Statuses(ctx); len(got.Statuses) == 0 {
+			b.Fatal("the read answered no statuses")
+		}
+	}
+}
+
+// BenchmarkFactoryQueueDuringAPass measures the queue while the scheduler runs
+// passes over the same journal, for the same reason.
+func BenchmarkFactoryQueueDuringAPass(b *testing.B) {
+	_, ctl := benchFactoryJournal(b, 250)
+	benchSchedulerPasses(b, ctl)
+	b.ResetTimer()
+	for n := 0; n < b.N; n++ {
+		if got := ctl.Queue(); len(got.Items) == 0 {
+			b.Fatal("the queue answered no entries")
+		}
+	}
+}
+
+// BenchmarkFactoryItemStatus measures one item's status: the read the Studio
+// makes when a single item changes, rather than polling every status.
+func BenchmarkFactoryItemStatus(b *testing.B) {
+	api, _ := benchFactoryJournal(b, 250)
+	ctx := context.Background()
+	all := api.store.List()
+	id := all[len(all)/2].ID
+	b.ResetTimer()
+	for n := 0; n < b.N; n++ {
+		st, err := api.Status(ctx, id)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if st.ItemID != id {
+			b.Fatalf("answered %s, want %s", st.ItemID, id)
 		}
 	}
 }

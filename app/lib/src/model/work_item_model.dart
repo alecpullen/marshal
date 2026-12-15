@@ -38,18 +38,31 @@ bool isHistoricalItem(FactoryItem item) =>
 /// last recorded on the item — and a state this build does not know is shown
 /// under Plan rather than hidden, because an item that vanished from every
 /// stage would be work nobody can see.
+///
+/// The one exception is a delivery choice: its delivery pull request merged, so
+/// the work is at the end of the strip and the item waits on the person's
+/// choice, however the step it merged from is named (factory reliability,
+/// finding 3).
 Stage stageOf(FactoryItem item) => switch (item.state) {
   'draft' || 'queued' || 'preparing' => Stage.plan,
   'implementing' || 'repairing' => Stage.implement,
   'checking' => Stage.checks,
   'reviewing' => Stage.review,
   'ready' => Stage.ready,
-  'needs_input' || 'recovering' => _interruptedStage(item),
+  'needs_input' || 'recovering' =>
+    waitsOnDeliveryChoice(item) ? Stage.ready : _interruptedStage(item),
   // An ending item keeps the stage it reached: the end itself is a word
   // beside the strip, not a fifth stage.
   'stopping' || 'stopped' || 'closed' || 'discarded' => _endStage(item),
   _ => Stage.plan,
 };
+
+/// Whether [item] waits on the person's choice about the run that continues
+/// after its delivery pull request merged
+/// (`web/bridge/factory_controller.go`: `factoryDecision(i, "delivery_decision",
+/// …)`). The merge landed, so the item is implementing nothing.
+bool waitsOnDeliveryChoice(FactoryItem item) =>
+    item.decision?.kind == 'delivery_decision';
 
 /// The stage an interrupting state kept: the one the bridge recorded, or the
 /// one an item with a round was necessarily at.
@@ -280,6 +293,9 @@ String _headline(FactoryItem item, bool held) {
   }
   final stop = stopHeadline(decision?.kind);
   if (stop != null) return stop;
+  // A merged delivery waits on the person: the row says what it waits for, not
+  // the step it merged from (factory reliability, finding 3).
+  if (waitsOnDeliveryChoice(item)) return deliveryWaitingWords;
   if (conflictOfItem(item)?.state == ConflictState.repairing) {
     return conflictRepairingWords;
   }
@@ -1742,6 +1758,16 @@ const stageWordsOfChecks = 'Waiting for checks';
 /// the factory pushes, so the two run beside each other and the item says both.
 const reviewingWithChecksWords = 'Reviewing · checks running';
 
+/// What an item is called once its delivery pull request merged and the run
+/// waits on the person's choice about what it does next (factory reliability,
+/// finding 3). The merge landed, so the work is at the end of the strip and
+/// the item is implementing nothing, whichever step it merged from.
+const deliveryStageWords = 'Merged · Needs you';
+
+/// The same wait as one line, where a list says what an item is doing: the
+/// question a person has to answer, not the stage it passed through.
+const deliveryWaitingWords = 'Waiting for your delivery choice';
+
 /// Whether the item's reviewer is reading the head while the forge still runs
 /// that head's checks (design C3, decision 5). The round's CI evidence is what
 /// the factory recorded when it started the reviewer, so a round with no
@@ -2406,6 +2432,7 @@ class WorkItemView {
     required this.proposals,
     this.convergence,
     this.merge,
+    this.runActive = false,
     this.activeMerge,
     this.completionReceipt,
     this.decisionNeedID = '',
@@ -2525,6 +2552,7 @@ class WorkItemView {
       ],
       convergence: convergenceOf(item),
       merge: mergeTargetOf(item),
+      runActive: runActiveOfItem(item),
       activeMerge: activeMergeOf(item),
       completionReceipt: completionReceiptOf(item),
       decisionNeedID: item.decision?.needID ?? '',
@@ -2661,6 +2689,12 @@ class WorkItemView {
   /// offered and refused (F6 decision 5).
   final MergeTarget? merge;
 
+  /// Whether the item's own run still has a worker in a turn, judged from the
+  /// item the way the bridge judges it ([runActiveOfItem]). A merge asks what
+  /// happens to that run, and offers stopping it first; with none in flight the
+  /// merge finishes the item and asks nothing (factory reliability, finding 3).
+  final bool runActive;
+
   /// The merge batch currently running on the bridge, or null when none is
   /// active.
   final ActiveMerge? activeMerge;
@@ -2731,6 +2765,10 @@ class WorkItemView {
 
   /// The stage in the design system's words, with the end word beside it.
   String get stageWords {
+    // A merged delivery waits on the person, whatever step it merged from:
+    // saying "Implementing" would read as the run going on by itself
+    // (factory reliability, finding 3).
+    if (decisionKind == 'delivery_decision') return deliveryStageWords;
     final words = switch (stage) {
       Stage.plan => 'Planning',
       Stage.implement => 'Implementing',

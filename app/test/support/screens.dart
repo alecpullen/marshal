@@ -167,6 +167,7 @@ import 'package:marshal_app/src/ui/factory/convergence_card.dart'
     show acceptLabel;
 import 'package:marshal_app/src/ui/factory/edges_sheet.dart';
 import 'package:marshal_app/src/ui/factory/handoff_sheet.dart';
+import 'package:marshal_app/src/ui/factory/merge_run_sheet.dart';
 import 'package:marshal_app/src/ui/factory/run_screen.dart';
 import 'package:marshal_app/src/ui/factory/work_item_screen.dart';
 import 'package:marshal_app/src/ui/inbox/answerable_ask.dart';
@@ -2753,6 +2754,26 @@ final screens = <ScreenCase>[
         ),
     },
   ),
+  // A merged delivery waiting on its choice: the delivery pull request merged
+  // and the run waits on the person, so the item reads as merged rather than
+  // as work still going (factory reliability, finding 3).
+  ScreenCase(
+    name: 'work item · a merged delivery waiting on you',
+    ready: () => _workItemScreen(
+      decisionKind: 'delivery_decision',
+      deliveryChoice: true,
+      deliveryMerged: true,
+    ),
+    states: {
+      for (final state in requiredStates)
+        state: () => _workItemScreen(
+          state: state,
+          decisionKind: 'delivery_decision',
+          deliveryChoice: true,
+          deliveryMerged: true,
+        ),
+    },
+  ),
   // The run kept going in a new pull request after its delivery merged: the
   // item holds the record of that choice and waits on nothing.
   ScreenCase(
@@ -2780,6 +2801,17 @@ final screens = <ScreenCase>[
             branch: 'marshal/factory/item-8-r2',
           ),
         ),
+    },
+  ),
+  // The merge of a reviewed item whose own run is still in a turn: the
+  // confirmation asks what happens to that run, and stopping it is offered
+  // first, because a merge finishes the item (factory reliability, finding 3).
+  ScreenCase(
+    name: 'work item · merge with an active run',
+    ready: () => _mergeRunSheet(),
+    states: {
+      for (final state in requiredStates)
+        state: () => _workItemScreen(state: state, activeRun: true),
     },
   ),
   // An ownership conflict: the pull request's head moved outside the factory's
@@ -4092,11 +4124,22 @@ Widget _marshalPlace({StateKind? state, MarshalModel? model}) {
 /// [delivery] is the record of the choice the person made once the delivery
 /// pull request merged: the choice, when, the brief they gave, and for a new
 /// pull request the branch the work continues on.
+///
+/// [activeRun] leaves a worker in a turn — an implement step dispatched — so
+/// the item's merge asks what happens to that run (factory reliability,
+/// finding 3). It holds an open pull request too, since a merge with nothing to
+/// merge is not offered.
+///
+/// [deliveryMerged] is the item its delivery choice is asked on: its delivery
+/// pull request merged and the run waits on the person, so the item holds that
+/// merged pull request rather than an open one (factory reliability, finding 3).
 contract.FactoryItem _workItem({
   String itemState = 'needs_input',
   String? decisionKind = 'question',
   bool pull = false,
   bool legible = false,
+  bool activeRun = false,
+  bool deliveryMerged = false,
   bool reviewingBesideChecks = false,
   contract.FactoryDeliveryRecord? delivery,
   Map<String, Object?>? planFrom,
@@ -4215,7 +4258,7 @@ contract.FactoryItem _workItem({
       'subagents': {'enabled': false, 'concurrency': 0},
     },
   ],
-  'prs': pull
+  'prs': pull || deliveryMerged
       ? <Object?>[
           {
             'number': 412,
@@ -4225,27 +4268,41 @@ contract.FactoryItem _workItem({
             'baseRef': 'main',
             'headSha': 'head-412',
             'baseSha': 'base-1',
-            'state': 'open',
+            'state': deliveryMerged ? 'merged' : 'open',
             'draft': false,
           },
         ]
       : <Object?>[],
-  'effects': legible
-      ? <Object?>[
-          {
-            'id': 'effect-implementer',
-            'kind': 'implement',
-            'status': 'completed',
-            'workerRole': 'implementer',
-            'round': 1,
-            'approvalRevision': 1,
-            'worker': null,
-            'expectedHead': 'head-1',
-            'expectedBase': 'base-1',
-            'createdAt': '2026-11-17T03:50:00Z',
-          },
-        ]
-      : <Object?>[],
+  'effects': <Object?>[
+    if (legible)
+      {
+        'id': 'effect-implementer',
+        'kind': 'implement',
+        'status': 'completed',
+        'workerRole': 'implementer',
+        'round': 1,
+        'approvalRevision': 1,
+        'worker': null,
+        'expectedHead': 'head-1',
+        'expectedBase': 'base-1',
+        'createdAt': '2026-11-17T03:50:00Z',
+      },
+    // A step that starts a turn, dispatched: the run is working, so the item's
+    // merge asks what happens to it (factory reliability, finding 3).
+    if (activeRun)
+      {
+        'id': 'effect-run',
+        'kind': 'implement',
+        'status': 'dispatched',
+        'workerRole': 'implementer',
+        'round': 2,
+        'approvalRevision': 1,
+        'worker': null,
+        'expectedHead': 'head-2',
+        'expectedBase': 'base-1',
+        'createdAt': '2026-11-17T04:10:00Z',
+      },
+  ],
   'decision': decisionKind == null
       ? null
       : {
@@ -4383,14 +4440,6 @@ List<Object?> _legibilityHistory(String decisionKind) => <Object?>[
   },
 ];
 
-/// The work item's thread, or one of its §7 states.
-///
-/// [adoptHead] is the host's adoption: a host that cannot adopt draws none, so
-/// the ownership-conflict case offers one and its item holds a pull request
-/// whose head could be adopted (web/bridge/factory_adopt_head.go).
-///
-/// [deliveryChoice] is the host's answer to a delivery choice, which a host
-/// that cannot send one draws none of, as it draws no adoption.
 /// Where the sourced-spec fixture's text was read from (factory-authoring 4
 /// D2): a file at a commit on a branch, which the Plan tab names above the
 /// text and offers to re-read.
@@ -4412,6 +4461,21 @@ Widget _discardSheet() => discardSheetFor(
   ],
 );
 
+/// The work item's thread, or one of its §7 states.
+///
+/// [adoptHead] is the host's adoption: a host that cannot adopt draws none, so
+/// the ownership-conflict case offers one and its item holds a pull request
+/// whose head could be adopted (web/bridge/factory_adopt_head.go).
+///
+/// [deliveryChoice] is the host's answer to a delivery choice, which a host
+/// that cannot send one draws none of, as it draws no adoption.
+///
+/// [activeRun] leaves a worker in a turn and an open pull request, so the merge
+/// control asks what happens to that run (factory reliability, finding 3).
+///
+/// [deliveryMerged] is the item its delivery choice is asked on: its delivery
+/// pull request merged, so the item reads as a merge waiting on the person
+/// rather than as work still going (factory reliability, finding 3).
 Widget _workItemScreen({
   StateKind? state,
   String itemState = 'needs_input',
@@ -4419,8 +4483,10 @@ Widget _workItemScreen({
   contract.FactoryItemStatus? status,
   bool adoptHead = false,
   bool deliveryChoice = false,
+  bool deliveryMerged = false,
   bool stopWorker = false,
   bool legible = false,
+  bool activeRun = false,
   contract.FactoryDeliveryRecord? delivery,
   Map<String, Object?>? planFrom,
   Map<String, Object?>? specFrom,
@@ -4434,8 +4500,10 @@ Widget _workItemScreen({
     _workItem(
       itemState: itemState,
       decisionKind: decisionKind,
-      pull: adoptHead,
+      pull: adoptHead || activeRun,
       legible: legible,
+      activeRun: activeRun,
+      deliveryMerged: deliveryMerged,
       delivery: delivery,
       planFrom: planFrom,
       specFrom: specFrom,
@@ -6816,6 +6884,12 @@ Widget _edgesSheet({StateKind? state}) => SingleChildScrollView(
     onRetry: () {},
   ),
 );
+
+/// The merge confirmation's fixture: the question a reviewed item's merge asks
+/// while its own run is still in a turn (factory reliability, finding 3), with
+/// stopping the run offered first.
+Widget _mergeRunSheet() =>
+    mergeRunSheet(number: 412, base: 'main', onStop: () {}, onKeepGoing: () {});
 
 /// The approve-together sheet's fixture: one submission of two drafts and one
 /// draft made alone (queue spec §5.3, §5.4).

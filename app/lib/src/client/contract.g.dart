@@ -10372,6 +10372,7 @@ class FactoryEffect {
     required this.createdAt,
     this.delegated,
     this.resumeTo,
+    this.bootID,
   });
 
   /// Outcome retains accepted stop reasons and confirmed adapter evidence.
@@ -10396,6 +10397,13 @@ class FactoryEffect {
   /// resolved. It is empty on every other effect, and omitted then, so a
   /// record journalled before it existed keeps its bytes.
   final String? resumeTo;
+  /// BootID is the process generation that dispatched this effect, recorded as
+  /// the effect is sent. It is the factory's proof that a restart, and not the
+  /// step itself, left the effect in flight: an effect whose BootID differs
+  /// from the running daemon's boot was dispatched by a process that is gone
+  /// (design D1). It is empty on an effect that was never dispatched, and
+  /// omitted then, so a record journalled before it existed keeps its bytes.
+  final String? bootID;
 
   factory FactoryEffect.fromJson(Map<String, dynamic> json) {
     return FactoryEffect(
@@ -10421,6 +10429,7 @@ class FactoryEffect {
         FactoryDelegatedTurn.fromJson,
       ),
       resumeTo: json['resumeTo'] as String?,
+      bootID: json['bootId'] as String?,
     );
   }
 
@@ -10442,6 +10451,9 @@ class FactoryEffect {
     }
     if (resumeTo != null) {
       json['resumeTo'] = resumeTo;
+    }
+    if (bootID != null) {
+      json['bootId'] = bootID;
     }
     return json;
   }

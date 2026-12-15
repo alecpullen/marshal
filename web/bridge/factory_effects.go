@@ -62,6 +62,23 @@ func (f *factoryEffects) drainAccount() *Fleet {
 	return f.fleet
 }
 
+// FactoryBootID names the process generation this adapter dispatches under, so
+// an effect can record which boot sent it. It reads the daemon's drain
+// coordinator, which is where the activation that launched this process
+// journalled the boot id. A fleet with no coordinator — a test's, or a build
+// serving without durable restarts — names nothing, and every effect stays
+// bootless: no boot is no proof, which is the safe direction.
+func (f *factoryEffects) FactoryBootID() string {
+	if f == nil || f.fleet == nil {
+		return ""
+	}
+	d := f.fleet.drainOwners()
+	if d == nil {
+		return ""
+	}
+	return d.bootID
+}
+
 // factoryBridgeEffects are the effect kinds the bridge runs itself, in seconds:
 // a seed, a push, a pull request, a stack, a restack, an update. They are the
 // effects a restart drain keeps admitting while something longer holds it (R6),

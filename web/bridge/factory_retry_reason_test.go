@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -127,6 +128,73 @@ func TestRepairRequestReasonIsNotHeadedAsARetry(t *testing.T) {
 	effect = retryReasonStep(only)
 	if got := factoryRetryReasonSection(only, effect); !strings.Contains(got, "retried") {
 		t.Fatalf("a retry's reason is not headed as a retry: %q", got)
+	}
+}
+
+// TestRequestRepairStampsItsGrantAndEventAtOneInstant drives the repair request
+// through the controller's own path with a clock that advances on every reading,
+// as the wall clock does between two calls. RequestRepair journals the grant
+// and its "requested_repair" event; factoryGrantIsRepairRequest tells them
+// apart from a retry by that event sharing the grant's instant and reason, so
+// the two stamps have to be one reading, not two.
+func TestRequestRepairStampsItsGrantAndEventAtOneInstant(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	// The allowance is spent: one round allowed, one round run. RequestRepair
+	// buys the round and journals a grant that carries the person's reason.
+	req := factoryReq()
+	req.RequestID, req.Config.TargetBranch = "repair", "main"
+	created, err := s.Create(req, time.Now())
+	if err != nil {
+		t.Fatalf("create the item: %v", err)
+	}
+	spent, err := s.Update(created.ID, "repair-spent", created.Version, json.RawMessage(`{"spent":true}`), func(dst *FactoryItem) error {
+		a := FactoryApproval{Revision: 1, Plan: req.Plan, Spec: req.Spec, PlanHash: FactoryPlanHash(req.Plan, req.Spec), Config: req.Config, ApprovedAt: time.Now()}
+		w := FactoryWorker{AgentID: "implementer", SessionID: "session", Role: "implementer", SpawnEffectID: "spawn"}
+		dst.Approvals = []FactoryApproval{a}
+		dst.Grants = []FactoryGrant{{ID: "initial", AdditionalRounds: 1}}
+		dst.State = "needs_input"
+		dst.Branch = "marshal/factory/" + created.ID
+		dst.BaseSHA = "base"
+		dst.Workers = []FactoryWorker{w}
+		dst.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, ImplementEffectID: "implement-1", BaseSHA: "base"}}
+		dst.Effects = []FactoryEffect{
+			{ID: "spawn", Kind: "spawn", Status: "completed", WorkerRole: "implementer", Outcome: &FactoryOutcome{EffectID: "spawn", Confirmed: true, Worker: &w}},
+			{ID: "seed", Kind: "seed", Status: "completed", WorkerRole: "implementer"},
+			{ID: "implement-1", Kind: "implement", Status: "completed", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1, Worker: &w,
+				Outcome: &FactoryOutcome{EffectID: "implement-1", Confirmed: true, Error: "factory: report refused"}},
+		}
+		dst.Decision = &FactoryDecision{ID: "decision-1", Kind: "exhausted", Reason: "allowance spent"}
+		return nil
+	}, time.Now())
+	if err != nil {
+		t.Fatalf("shaping the spent item: %v", err)
+	}
+	tick := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { tick = tick.Add(time.Second); return tick }
+	c := NewFactoryController(s, nil, clock)
+
+	reason := "The last round broke the build on main; carry on from its commits."
+	saved, granted, err := c.RequestRepair(spent.ID, "request-repair-1", reason)
+	if err != nil {
+		t.Fatalf("RequestRepair: %v", err)
+	}
+	if !granted {
+		t.Fatal("RequestRepair did not grant the spent round")
+	}
+	grant, ok := factoryLatestPersonGrant(saved)
+	if !ok || grant.ID != "request-repair-1" || grant.Reason != reason {
+		t.Fatalf("the repair's grant = %+v, want the person's reason", grant)
+	}
+	if !factoryGrantIsRepairRequest(saved, grant) {
+		t.Fatalf("the repair request's grant reads as a retry: grant %+v, history %+v", grant, saved.History)
+	}
+	effect := FactoryEffect{ID: "implement-2", Kind: "implement", WorkerRole: "implementer", Round: 2, CreatedAt: grant.At.Add(time.Minute)}
+	if section := factoryRetryReasonSection(saved, effect); !strings.Contains(section, "asked for this repair") {
+		t.Fatalf("the repair request's reason is headed as a retry: %q", section)
 	}
 }
 

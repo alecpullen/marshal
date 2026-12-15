@@ -159,9 +159,6 @@ void main() {
     // rack keeps its place under the list.
     expect(find.byType(DagCanvas), findsNothing);
     expect(find.byType(WorkerRack), findsOneWidget);
-    // The assembly line's bays and cards are no longer drawn here (D1).
-    expect(find.byType(PipelineBay), findsNothing);
-    expect(find.byType(OrderCard), findsNothing);
   });
 
   testWidgets('the header shows the attention line', (tester) async {
@@ -283,7 +280,8 @@ void main() {
   );
 
   testWidgets(
-    'tapping OrderCard fires onSelectOrder and rack slot fires onAttachTui',
+    'tapping an attention row fires onSelectOrder and rack slot fires '
+    'onAttachTui',
     (tester) async {
       final floor = sampleFloor();
       (String, String)? selectedOrder;
@@ -323,7 +321,8 @@ void main() {
   );
 
   testWidgets(
-    'tapping an order card at 800px selects it and opens the item as a modal',
+    'tapping an attention row at 800px selects it and opens the item as a '
+    'modal',
     (tester) async {
       final floor = sampleFloor();
       (String, String)? selected;
@@ -414,6 +413,36 @@ void main() {
       ),
       findsNothing,
     );
+  });
+
+  testWidgets('a pinned item stays beside the Timeline view', (tester) async {
+    final model = sampleFloor();
+    await pumpKit(
+      tester,
+      FloorScreen(
+        model: model,
+        now: now,
+        pinned: true,
+        onPinned: (_) {},
+        onSelectOrder: (_, _) {},
+        onAttachTui: (_) {},
+        itemBuilder: floorItemBuilder(now: now),
+      ),
+      width: 1440,
+      height: 900,
+    );
+
+    expect(find.byType(FloorItemView), findsOneWidget);
+
+    // D6 states it plainly: switching to the Timeline keeps the panel, and D8
+    // has a timeline row swap it. This Floor was given no rows, which is also
+    // the empty case that used to draw a bare axis with no words.
+    await tester.tap(find.text('Timeline'));
+    await tester.pump();
+
+    expect(find.text('Nothing to trace yet.'), findsOneWidget);
+    expect(find.byType(FloorItemView), findsOneWidget);
+    expect(find.byType(Sheet), findsNothing);
   });
 
   testWidgets('pop out returns the item to a modal', (tester) async {
@@ -644,11 +673,9 @@ void main() {
       expect(messages, contains(kind));
       if (kind == StateKind.empty) {
         expect(messages, [StateKind.empty]);
-        // An empty floor draws one empty state: no bays, no list and no rows
+        // An empty floor draws one empty state: no list and no rows
         // (floor-attention D1).
-        expect(find.byType(PipelineBay), findsNothing);
         expect(find.byType(FloorList), findsNothing);
-        expect(find.byType(OrderCard), findsNothing);
         expect(find.text('New work item'), findsOneWidget);
       }
     });
@@ -781,9 +808,7 @@ void main() {
       expect(find.byType(TelemetryBar), findsOneWidget);
       // The bays and their "Nothing in this station" lines are gone: an idle
       // floor is one empty state above its rack (floor-attention D1).
-      expect(find.byType(PipelineBay), findsNothing);
       expect(find.byType(FloorList), findsNothing);
-      expect(find.byType(OrderCard), findsNothing);
 
       final emptyState = tester.widget<StateMessage>(find.byType(StateMessage));
       expect(emptyState.kind, StateKind.empty);
@@ -817,7 +842,6 @@ void main() {
       height: 900,
     );
 
-    expect(find.byType(PipelineBay), findsNothing);
     expect(find.byType(StateMessage), findsOneWidget);
     expect(find.byType(WorkerRack), findsNothing);
   });
@@ -938,7 +962,6 @@ void main() {
       expect(find.byType(TelemetryBar), findsNothing);
       expect(find.text('Factory floor'), findsNothing);
       expect(find.text('Nothing on the floor'), findsOneWidget);
-      expect(find.byType(PipelineBay), findsNothing);
       expect(find.byType(StateMessage), findsOneWidget);
       expect(find.text('New work item'), findsOneWidget);
       expect(find.byType(WorkerRack), findsOneWidget);

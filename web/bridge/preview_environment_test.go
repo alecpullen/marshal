@@ -210,7 +210,7 @@ func TestPreviewFixRulesMatchTheContract(t *testing.T) {
 
 	// With no forge declared there is no instance to blame: the fix is the
 	// missing declaration, exactly as the discovery surface words it.
-	if got := previewFix(DiscoveryCapabilityUnsupported, false); got != "declare github or gitea for this repository" {
+	if got := previewFix(DiscoveryCapabilityUnsupported, false); got != "declare github, gitea or forgejo for this repository" {
 		t.Errorf("previewFix(unsupported, no forge declared) = %q, want the missing declaration", got)
 	}
 }

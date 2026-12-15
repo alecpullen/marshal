@@ -41,7 +41,9 @@ func cdTarget(op *ShellOperation, dir string) (string, bool) {
 	return filepath.Clean(next), true
 }
 
-// resolveTargets classifies every known operand of one operation.
+// resolveTargets classifies every known operand of one operation, and every
+// write target it carries on purpose (a redirect, or the operand of a
+// redirect-only statement).
 func (a *shellAnalyzer) resolveTargets(op *ShellOperation, dir string) {
 	for _, operand := range op.Operands {
 		if !operand.Known {
@@ -54,6 +56,26 @@ func (a *shellAnalyzer) resolveTargets(op *ShellOperation, dir string) {
 		}
 		scope, resolved := classifyShellPath(path, a.in)
 		op.Targets = append(op.Targets, ShellTarget{Word: operand, Path: resolved, Scope: scope})
+	}
+	// A redirect-only statement's every operand is a write.
+	if op.Redirect {
+		for _, target := range op.Targets {
+			target.Effect = ShellWrite
+			op.WriteTargets = append(op.WriteTargets, target)
+		}
+	}
+	for i := range op.WriteTargets {
+		word := op.WriteTargets[i].Word
+		if !word.Known {
+			op.WriteTargets[i].Scope = ShellScopeUnknown
+			continue
+		}
+		path := word.Value
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(dir, path)
+		}
+		scope, resolved := classifyShellPath(path, a.in)
+		op.WriteTargets[i].Path, op.WriteTargets[i].Scope = resolved, scope
 	}
 }
 

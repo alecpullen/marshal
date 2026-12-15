@@ -280,6 +280,13 @@ func (pe *PolicyEngine) toolRisk(name string) string {
 
 // evaluateShell applies the decision matrix to a parsed command.
 func (pe *PolicyEngine) evaluateShellInput(in Input, cfg config.Config, sessionRules []string, grants []session.PermissionGrant, rules []permissions.Rule) Evaluation {
+	// An Ask session holding the verify grant reads a repository script the
+	// command runs, so the gates below judge the work it does rather than the
+	// name it was started by (D1). Act is untouched: it keeps the conservative
+	// "unknown executable" confirmation for the same script.
+	if in.ActorState.Mode == interaction.ModeAsk && in.ActorState.Verify {
+		in.Shell = expandVerifyScripts(in, in.Shell, 0)
+	}
 	// A command with statements but no analyzed operations is not a proven
 	// read: it means the walker missed something. Fail closed instead of
 	// allowing it. A command with nothing to run (empty, comments only) stays a
@@ -317,11 +324,21 @@ func (pe *PolicyEngine) evaluateShellInput(in Input, cfg config.Config, sessionR
 
 	// Ask admits only positively read-only operations. This ceiling runs
 	// before every allow rule so no explicit classification can lift it.
+	//
+	// A verify grant widens that ceiling to build and test runs whose writes
+	// stay outside the workspace (D1), and to nothing else: the file tools are
+	// refused earlier, and the refusal below names the effect that refused
+	// the command rather than telling the reader to ask for Act (D1, D5).
 	if in.ActorState.Mode == interaction.ModeAsk && effects&^ShellRead != 0 {
-		return Evaluation{
-			Decision: DecisionDeny,
-			Required: CapabilityRequirement{Act: true},
-			Reasons:  append(reasons, PolicyReason{Code: ReasonRequiresAct, Message: "Ask admits only read-only operations"}),
+		if !in.ActorState.Verify {
+			return Evaluation{
+				Decision: DecisionDeny,
+				Required: CapabilityRequirement{Act: true},
+				Reasons:  append(reasons, PolicyReason{Code: ReasonRequiresAct, Message: "Ask admits only read-only operations"}),
+			}
+		}
+		if reason, ok := verifyShellAdmits(in); !ok {
+			return Evaluation{Decision: DecisionDeny, Reasons: append(reasons, reason)}
 		}
 	}
 

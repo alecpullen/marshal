@@ -1430,8 +1430,8 @@ class _GalleryState extends State<Gallery> {
     ],
   );
 
-  /// Factory Floor primitives: Surface, Rail, TelemetryBar, PipelineBay,
-  /// OrderCard, DagCanvas, WorkerRack, and TuiAttachBtn.
+  /// Factory Floor primitives: Surface, Rail, TelemetryBar, DagCanvas,
+  /// WorkerRack, and TuiAttachBtn.
   List<Widget> _factoryFloor(Ember e) => [
     _row([
       Surface(
@@ -1505,39 +1505,6 @@ class _GalleryState extends State<Gallery> {
         ),
       ),
     ),
-    PipelineBay(
-      ordinal: '02',
-      label: 'Build',
-      count: 2,
-      children: [
-        OrderCard(
-          code: 'WO-12',
-          project: 'marshal',
-          title: 'Factory Floor kit primitives',
-          status: Status.running,
-          doneSteps: 2,
-          totalSteps: 4,
-          progressLabel: '2/4 PRs',
-          summaryLabel: 'Implementer active',
-          summaryStatus: Status.running,
-          selected: true,
-          onTap: _noop,
-        ),
-        OrderCard(
-          code: 'WO-13',
-          project: 'web',
-          title: 'Bridge contract parity checks',
-          status: Status.needsYou,
-          doneSteps: 1,
-          totalSteps: 3,
-          progressLabel: '1/3 PRs',
-          summaryLabel: 'Decision waiting',
-          summaryStatus: Status.needsYou,
-          onTap: _noop,
-        ),
-      ],
-    ),
-    const PipelineBay(ordinal: '04', label: 'Ship', count: 0, children: []),
     DagCanvas(
       nodes: [
         DagNodeData(

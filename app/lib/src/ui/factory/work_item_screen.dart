@@ -5,6 +5,7 @@ import '../../model/model_choices.dart';
 import '../../model/pulls_model.dart';
 import '../../model/thread_ref.dart';
 import '../../model/work_item_model.dart';
+import '../inbox/answerable_ask.dart';
 import '../kit/kit.dart';
 import '../pulls/pull_facts.dart';
 import 'activity_block.dart';
@@ -159,6 +160,8 @@ class WorkItemScreen extends StatefulWidget {
     this.onAdoptHead,
     this.onStopWorker,
     this.onDeliveryChoice,
+    this.workerAsks = const [],
+    this.onAnswerWorkerAsk,
   });
 
   final WorkItemView item;
@@ -290,6 +293,17 @@ class WorkItemScreen extends StatefulWidget {
   /// (`web/bridge/factory_controller.go`). The decision it answers is the
   /// item's own, as the adoption's is.
   final Future<void> Function(String choice, String brief)? onDeliveryChoice;
+
+  /// The requests this item's workers are parked on, each with the role of the
+  /// worker holding it, in the order the bridge reported them (factory
+  /// reliability finding 7). They are drawn above the item's own asks: a
+  /// request a worker waits on is answered where the item is shown, which is
+  /// where a person is told the item needs them.
+  final List<WorkerAskView> workerAsks;
+
+  /// Answers a worker's request, the way the inbox answers one. Null leaves the
+  /// card drawn without a control that would do nothing.
+  final AnswerAsk? onAnswerWorkerAsk;
 
   @override
   State<WorkItemScreen> createState() => _WorkItemScreenState();
@@ -428,6 +442,19 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
           status: _status(item),
           endWord: item.endWord,
         ),
+        if (widget.workerAsks.isNotEmpty) ...[
+          const SizedBox(height: Space.s16),
+          for (final (index, view) in widget.workerAsks.indexed) ...[
+            if (index > 0) const SizedBox(height: Space.s8),
+            WorkerAskCard(
+              key: ValueKey(workerAskKey(view.ask)),
+              role: view.role,
+              ask: view.ask,
+              now: _now,
+              onAnswer: widget.onAnswerWorkerAsk,
+            ),
+          ],
+        ],
         if (item.asks.isNotEmpty ||
             item.completionReceipt != null ||
             (widget.conflict?.isNotEmpty ?? false) ||

@@ -520,8 +520,7 @@ func (a *factoryAPI) Statuses(ctx context.Context) FactoryStatuses {
 	// item reads the queue the others make, and the pass must not see two
 	// different journals.
 	all := a.store.List()
-	var queue *factoryQueueContext
-	queue = a.controller.queueContextFor(all)
+	queue := a.controller.queueContextFor(all)
 	for _, item := range all {
 		if st, ok := a.factoryItemStatus(ctx, item, queue, now); ok {
 			out.Statuses[item.ID] = st
@@ -603,6 +602,14 @@ func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, qu
 	}
 	if a.controller != nil {
 		st.WaitingOn, st.WaitingSince = queue.waitingOn(item, now)
+		// The request the worker is parked on travels with the status the
+		// item page already reads, so a person answers it there and the
+		// card leaves on the next read that no longer reports it. An item
+		// holding its own decision asks through that, not through the
+		// worker's request.
+		if st.WaitingOn == contract.FactoryWaitingPerson && item.Decision == nil {
+			st.Asks = a.controller.factoryWorkersAsking(item)
+		}
 		if obs, at, ok := a.controller.LastObservation(item.ID); ok {
 			if obs.PR != nil {
 				st.Mergeable = obs.PR.Mergeable

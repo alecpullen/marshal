@@ -7,6 +7,8 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/host.dart';
 import 'package:marshal_app/src/client/host_discovery_io.dart';
+import 'package:marshal_app/src/client/preference_store.dart';
+import 'package:marshal_app/src/client/url_hosts.dart';
 import 'package:marshal_app/src/daemon/cli.dart';
 
 import '../support/fake_bridge.dart';
@@ -249,4 +251,86 @@ esac
 
     expect(await calls(), ['daemon status --json']);
   });
+
+  test(
+    'the addresses the person added follow the daemon and its tunnels',
+    () async {
+      // A host by its address is this device's own, reached over HTTPS at that
+      // address (native apps D1) — after the ones the daemon knows, so the host
+      // a person is working on is where they left it.
+      final binary = await fakeMarshal(
+        statusDocument(
+          '${dir.path}/daemon.sock',
+          hosts: [
+            {
+              'name': 'box',
+              'ssh': 'me@box',
+              'state': 'live',
+              'socket': '${dir.path}/box.sock',
+              'since': 1763300000000,
+            },
+          ],
+        ),
+      );
+      final urls = UrlHosts(_MemoryPreferences())
+        ..add(
+          UrlHost(
+            name: 'strix',
+            url: Uri.parse('https://strix.tailnet.ts.net'),
+          ),
+        );
+
+      final hosts = await discoverHosts(
+        cli: DaemonCli(binary: binary),
+        urls: urls,
+      );
+
+      expect(
+        [for (final host in hosts) host.name],
+        [localHostName, 'box', 'strix'],
+      );
+      final strix = hosts.singleWhere((host) => host.name == 'strix');
+      expect(strix.kind, HostKind.server);
+      expect(strix.url, Uri.parse('https://strix.tailnet.ts.net'));
+      expect(
+        strix.destination,
+        isNull,
+        reason: 'a host reached at an address has no SSH destination',
+      );
+    },
+  );
+
+  test('an address is listed when no daemon answers at all', () async {
+    // A phone runs no daemon, and a desktop may be told to reach a Marshal
+    // elsewhere: the hosts the person added are still theirs to see, and a
+    // host that does not answer is discovered all the same (F1 decision 8).
+    final binary = await fakeMarshal({
+      'schemaVersion': 1,
+      'answering': false,
+      'service': {'installed': true, 'running': false, 'pid': 0},
+      'linger': {'supported': true, 'enabled': false},
+    });
+    final urls = UrlHosts(_MemoryPreferences())
+      ..add(
+        UrlHost(name: 'strix', url: Uri.parse('https://strix.tailnet.ts.net')),
+      );
+
+    final hosts = await discoverHosts(
+      cli: DaemonCli(binary: binary),
+      urls: urls,
+    );
+
+    expect([for (final host in hosts) host.name], ['strix']);
+  });
+}
+
+/// This device's preference store, in memory.
+class _MemoryPreferences implements PreferenceStore {
+  final Map<String, String> written = {};
+
+  @override
+  String? read(String key) => written[key];
+
+  @override
+  void write(String key, String value) => written[key] = value;
 }

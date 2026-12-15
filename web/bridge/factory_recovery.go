@@ -583,6 +583,15 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 			if provider, ok := factoryProviderLimitedDispatch(item, e); ok && !c.executing(e.ID) {
 				return c.settleProviderLimitRecovery(item, e, provider)
 			}
+			// A restart the factory can prove took this effect is recovered by
+			// the factory itself, the way its kind allows (design D1). It comes
+			// before everything below that reads the turn's own progress: a
+			// process that died holding the turn cannot have advanced it, so
+			// its continuation state, its "did not run" reading and its
+			// unconfirmed-outcome question are all beside the point.
+			if saved, recovered, err := c.reconcileRestartCasualty(ctx, item, e, obs); recovered || err != nil {
+				return saved, err
+			}
 			// A turn that handed back delegated work is reconciled against the
 			// continuation it journaled, never against the observation alone.
 			if e.Delegated != nil {
@@ -976,16 +985,26 @@ func factoryStateAfterRecovery(e FactoryEffect) string {
 	}
 }
 
+// factoryLastAttested reports whether the item's newest effect is one an
+// attestation settled: a person's, or the factory's own after a restart. Both
+// start the same fresh resume — the worker stopped, so the next step resumes it
+// from its saved session in the checkout it kept — and the difference is only
+// who decided it, which the journal's own entry records.
 func factoryLastAttested(i FactoryItem) bool {
 	if len(i.Effects) == 0 {
 		return false
 	}
 	e := i.Effects[len(i.Effects)-1]
-	if e.Status != "completed" || e.Outcome == nil || e.Outcome.Confirmed || !strings.HasPrefix(e.Outcome.Error, "operator attested previous worker stopped: ") {
+	kind, ok := factoryAttestedEffect(e)
+	if !ok {
 		return false
 	}
+	want := "operator_attestation"
+	if kind == factoryRestartAttestation {
+		want = factoryAttestationKind
+	}
 	for _, h := range i.History {
-		if h.Kind == "operator_attestation" && h.EffectID == e.ID {
+		if h.Kind == want && h.EffectID == e.ID {
 			return true
 		}
 	}

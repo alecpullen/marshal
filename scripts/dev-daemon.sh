@@ -646,7 +646,7 @@ if [ "$studio" -eq 1 ]; then
 	# where the command runs, and share/marshal/studio is one of the two places
 	# the daemon looks — beside the binaries, which is what this checkout is.
 	echo "building the Studio into share/marshal/studio with ${flutter_cmd[*]}"
-	(cd app && "${flutter_cmd[@]}" build web --wasm --base-href / --no-web-resources-cdn --output ../share/marshal/studio)
+	(cd app && "${flutter_cmd[@]}" build web --wasm --web-content-hash --base-href / --no-web-resources-cdn --output ../share/marshal/studio)
 	sh scripts/compress-studio.sh share/marshal/studio
 	publish_studio
 fi

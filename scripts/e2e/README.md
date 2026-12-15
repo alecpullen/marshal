@@ -45,7 +45,7 @@ acceptance journey is about *which* daemon answers:
 
 ```bash
 CGO_ENABLED=1 go build ./cmd/marshal ./cmd/webbridge
-cd app && flutter build web --wasm --base-href / --no-web-resources-cdn --output ../share/marshal/studio && cd ..
+cd app && flutter build web --wasm --web-content-hash --base-href / --no-web-resources-cdn --output ../share/marshal/studio && cd ..
 python3 scripts/e2e/run_e2e.py --groups J --remote-operator -v
 ```
 

@@ -53,12 +53,12 @@ def measure(page, url, renderer, reload):
             raise RuntimeError("Startup view still present after the first frame")
         paths = {entry["path"] for entry in startup["resources"]}
         if renderer == "js":
-            expected = {"/main.dart.js"}
+            entrypoint = r"/main\.dart(?:\.[0-9a-f]{8})?\.js"
             engine = any(path.endswith("/canvaskit.wasm") for path in paths)
         else:
-            expected = {"/main.dart.wasm"}
+            entrypoint = r"/main\.dart(?:\.[0-9a-f]{8})?\.wasm"
             engine = any(re.search(r"/skwasm[^/]*\.wasm$", path) for path in paths)
-        if not expected <= paths or not engine:
+        if not any(re.fullmatch(entrypoint, path) for path in paths) or not engine:
             raise RuntimeError(f"Unexpected app or engine for {renderer}: {sorted(paths)}")
 
         # Use the page clock for input and the Queue tab's semantic selection.

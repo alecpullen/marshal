@@ -27,4 +27,4 @@
 │                                                                ││                                │
 ╰────────────────────────────────────────────────────────────────╯│                                │
 ▹ Workers                                                         ╰────────────────────────────────╯
-local ●  j/k move  g Programme  w workers  h health  F agents                           ?help q quit
+local ●  j/k  g Programme  t timeline  w workers  h health  F agents                    ?help q quit

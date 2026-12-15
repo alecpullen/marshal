@@ -131,8 +131,8 @@ func floorRackSlots(host string, orders []floorOrder, agents []contract.AgentSta
 	// The fleet's own sessions, which no item holds: a running or waiting one
 	// is a worker of the floor too, and the Studio's rack lists it in the live
 	// group as "Planner" or "Agent" (buildWorkerRack's independentAgents). The
-	// rack keeps the agents statusOfAgent calls running or needs you, and needs
-	// you covers a pending request as well as either awaiting state.
+	// rack keeps the agents statusOfAgent reports running or needs-you, and
+	// needs-you covers a pending request as well as either awaiting state.
 	for _, agent := range agents {
 		if agent.ID == "" || seenAgentIDs[agent.ID] {
 			continue
@@ -324,7 +324,7 @@ func floorLaneSlots(queue *contract.FactoryQueueStatus, orders []floorOrder) []f
 // drawn as running.
 func floorWorkerSlotStatus(order floorOrder, worker contract.FactoryWorker, agent *contract.AgentStatus) floorThreadStatus {
 	if decision := order.Item.Decision; decision != nil {
-		if decision.EffectID == worker.SpawnEffectID || worker.AgentID == floorWorkerIDOf(order.Item) {
+		if decision.EffectID == worker.SpawnEffectID || worker.AgentID == floorSummaryWorkerIDOf(order.Item) {
 			return floorNeedsYou
 		}
 	}
@@ -394,9 +394,10 @@ func floorStatusOfWorkerState(state floorWorkerState, item floorThreadStatus) fl
 	return item
 }
 
-// floorWorkerIDOf is the agent of the item's latest worker
-// (work_item_model.dart's workerIDOf).
-func floorWorkerIDOf(item contract.FactoryItemSummary) string {
+// floorSummaryWorkerIDOf is the agent of the item's latest worker, from the
+// slimmer record the list carries (work_item_model.dart's workerIDOf, over the
+// summary; floorWorkerIDOf reads the same field from the full one).
+func floorSummaryWorkerIDOf(item contract.FactoryItemSummary) string {
 	if len(item.Workers) == 0 {
 		return ""
 	}

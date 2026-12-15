@@ -47,6 +47,25 @@ void main() {
     expect(socket.bridge.requests.single.uri, '/api/daemon');
   });
 
+  // The fixture dials with no bound so a fake clock can own its timers (see
+  // support/sockets.dart); this is the shape the app itself builds, so the
+  // default bound reaches a real connection here. A bound short enough to
+  // break a working dial would fail, which is what applying it means.
+  test('the app’s own connect bound still reaches a live bridge', () async {
+    expect(unixConnectTimeout, greaterThan(Duration.zero));
+    final transport = unixTransport(socket.socketPath);
+    fake.reply(
+      'GET',
+      '/api/daemon',
+      const FakeReply(200, body: '{"version":"0.9.1"}'),
+    );
+
+    final response = await transport.send(const Request(path: '/api/daemon'));
+
+    expect(response.status, 200);
+    expect(response.body, '{"version":"0.9.1"}');
+  });
+
   test('a 304 to a named validator is an answer, not a failure', () async {
     fake.reply('GET', '/api/factory/items', const FakeReply(304));
 

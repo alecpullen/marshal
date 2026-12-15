@@ -11,6 +11,12 @@ import (
 // handleKey applies one key press. While the filter input is open it owns the
 // printable keys, so a letter typed into the filter never acts on the screen.
 func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	// A refusal's sentence stays in the status line until the next key (Floor
+	// plan 3, task 2): the person reads the bridge's words, then gets on with
+	// it.
+	if m.status.sticky {
+		m.status = statusLine{}
+	}
 	// ctrl+c quits from everywhere, the filter input included.
 	if msg.String() == "ctrl+c" {
 		return m, m.quit()
@@ -40,6 +46,11 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.modal != nil {
 		return m.modal.update(m, msg)
 	}
+	// The Floor's answer input owns every key while it is open, so a typed
+	// answer can carry any letter (Floor plan 3, task 2).
+	if m.answerFor.item != "" {
+		return m.floorAnswerKey(msg)
+	}
 	// An open approval answers y and n, and esc closes it (decision 4).
 	// Everything else falls through to the screen. The prompt is drawn only
 	// for the selected agent, so it answers only while its agent is selected.
@@ -59,12 +70,10 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch msg.Code {
 	case tea.KeyDown:
 		m.moveCursor(1)
-		cmd := m.syncDiff()
-		return m, cmd
+		return m, tea.Batch(m.syncDiff(), m.syncFloorDetail())
 	case tea.KeyUp:
 		m.moveCursor(-1)
-		cmd := m.syncDiff()
-		return m, cmd
+		return m, tea.Batch(m.syncDiff(), m.syncFloorDetail())
 	case tea.KeyEnter:
 		// ⏎ settles an intake item in Needs you (decision 8); on any other
 		// row it opens that row. The filter has already taken its own Enter
@@ -76,11 +85,15 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			if m.focus == focusWorkers && m.workersOpen {
 				return m.openWorker()
 			}
+			// The Floor's row opens its item in the detail panel; the item's
+			// own actions are on the number keys there (Floor design D1, D5,
+			// plan 3).
 			if _, ok := m.selectedFloorRow(); ok {
 				// The item's own detail is what the list's ⏎ opens, so the
 				// health panel yields its place to it.
 				m.healthOpen = false
 				m.focus = focusRight
+				return m, m.syncFloorDetail()
 			}
 			return m, nil
 		}
@@ -132,8 +145,10 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.verifySelected()
 	case "j":
 		m.moveCursor(1)
+		return m, tea.Batch(m.syncDiff(), m.syncFloorDetail())
 	case "k":
 		m.moveCursor(-1)
+		return m, tea.Batch(m.syncDiff(), m.syncFloorDetail())
 	case "J":
 		// The diff scrolls a row at a time while its tab is shown.
 		if m.layout == layoutAgents && m.focus == focusRight && m.tab == diffTab {
@@ -143,12 +158,20 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.layout == layoutAgents && m.focus == focusRight && m.tab == diffTab {
 			m.scrollDiff(-1)
 		}
-	case "1":
-		m.tab = 1
-	case "2":
-		m.tab = diffTab
-	case "3":
-		m.tab = 3
+	case "1", "2", "3", "4", "5", "6", "7", "8", "9":
+		// In the Floor layout the right panel has no tabs, so the number keys
+		// mean the ask's actions there (Floor plan 3, task 2).
+		if m.layout == layoutFloor {
+			return m.floorActionKey(int(msg.String()[0] - '0'))
+		}
+		switch msg.String() {
+		case "1":
+			m.tab = 1
+		case "2":
+			m.tab = diffTab
+		case "3":
+			m.tab = 3
+		}
 	case "z":
 		m.zoom = !m.zoom
 	case "/":

@@ -1,24 +1,24 @@
 ╭─ Floor ─────────────────────────────── Waiting on─╮╭─ Item ──────────────────╮
-│ Ready to merge (1)                                ││ Merge the queue view    │
-│ Merge the queue view                          45m ││                         │
-│   ▰▰▰▰▰ Ready to merge             ⏎ Complete     ││ now       Ready to      │
-│ Waiting on you (1)                                ││           merge         │
-│ Draft the queue view                           3h ││                         │
-│   ▰▱▱▱▱ Ship the plan?             ⏎ Review plans ││                         │
-│ Agents working (1)                                ││                         │
-│ Land the queue view                        1h 30m ││                         │
-│   ▰▰▱▱▱ Implementing                              ││                         │
+│ Ready to merge (1)                                ││ Ready to merge          │
+│ Merge the queue view                          45m ││ Merge the queue view    │
+│   ▰▰▰▰▰ Ready to merge             ⏎ Complete     ││ #412                    │
+│ Waiting on you (1)                                ││                         │
+│ Draft the queue view                           3h ││ The work is ready to f… │
+│   ▰▱▱▱▱ Ship the plan?             ⏎ Review plans ││ 1 pull request          │
+│ Agents working (1)                                ││ [1] Complete            │
+│ Land the queue view                        1h 30m ││ [2] Merge and complete  │
+│   ▰▰▱▱▱ Implementing                              ││ [3] Reopen              │
 │ Waiting on checks (1)                             ││                         │
-│ Wait on CI                                    20m ││                         │
-│   ▰▰▰▱▱ Waiting for checks to sta…                ││                         │
+│ Wait on CI                                    20m ││ Stage                   │
+│   ▰▰▰▱▱ Waiting for checks to sta…                ││ ▰▰▰▰▰ Ready             │
 │ Queued (1)                                        ││                         │
-│ Build the queue view                           2h ││                         │
-│   ▰▱▱▱▱ Waits for draft the queue…                ││                         │
+│ Build the queue view                           2h ││ Pull request            │
+│   ▰▱▱▱▱ Waits for draft the queue…                ││ #412 open               │
 │ Merged today (1)                                  ││                         │
-│ Ship the queue view                         18:13 ││                         │
-│   ▰▰▰▰▰ Merged and completed                      ││                         │
-│                                                   ││                         │
-│                                                   ││                         │
+│ Ship the queue view                         18:13 ││ History                 │
+│   ▰▰▰▰▰ Merged and completed                      ││ 20:13  The work is rea… │
+│                                                   ││ 19:13  2 checks passed  │
+│                                                   ││ 18:13  publish          │
 ╰───────────────────────────────────────────────────╯│                         │
 ▹ Workers · 1 of 2 lanes busy · 1 needs you · 2 runn…╰─────────────────────────╯
 local ●  1 need you · 1 waiting on checks · 1 running · 1 queued    ?help q quit

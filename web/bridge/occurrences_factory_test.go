@@ -114,7 +114,7 @@ func TestOccurrenceLedgerReadsAFactoryDecision(t *testing.T) {
 	if ask.Thread != item.ID {
 		t.Errorf("thread = %q, want the item's own id %q", ask.Thread, item.ID)
 	}
-	if want := "/thread/" + occurrenceLocalHost + "/" + item.ID; ask.Destination != want {
+	if want := factoryFloorLink(occurrenceLocalHost, item.ID); ask.Destination != want {
 		t.Errorf("destination = %q, want %q", ask.Destination, want)
 	}
 	if !strings.HasPrefix(ask.Ask, "Restack the CLI") {
@@ -267,8 +267,8 @@ func TestOccurrenceFactoryDecisionIsDeliveredOnce(t *testing.T) {
 	if !strings.Contains(got.body.Ask, "Restack the CLI") {
 		t.Errorf("notification ask = %q, want the item's own words", got.body.Ask)
 	}
-	if got.body.URL != occ.URL || !strings.Contains(got.body.URL, "/thread/"+occurrenceLocalHost+"/"+item.ID) {
-		t.Errorf("notification url = %q, want the item's thread at the home origin", got.body.URL)
+	if got.body.URL != occ.URL || !strings.Contains(got.body.URL, factoryFloorLink(occurrenceLocalHost, item.ID)) {
+		t.Errorf("notification url = %q, want the item's Floor link at the home origin", got.body.URL)
 	}
 
 	// An unchanged journal is not a second notification.

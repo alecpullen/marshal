@@ -3329,6 +3329,7 @@ class CoordinatorTask {
     required this.projects,
     this.scope,
     this.host,
+    this.factoryCursor,
     required this.createdAt,
     required this.updatedAt,
     this.rawEnums = const {},
@@ -3354,6 +3355,11 @@ class CoordinatorTask {
   /// Host is the serving daemon's identity (its socket path), so a client can
   /// tell this task apart from one with the same ID on another host.
   final String? host;
+  /// FactoryCursor is where this conversation's factory catch-up last read to
+  /// (factory-manager design D9). It is opaque, it is the bridge's to write —
+  /// factory_changes stores the cursor it answers when a session bound to this
+  /// task asks without one — and it is absent from a task that has never read.
+  final String? factoryCursor;
   final String createdAt;
   final String updatedAt;
 
@@ -3387,6 +3393,7 @@ class CoordinatorTask {
         (value) => _object(value, CoordinatorScopeEntry.fromJson),
       ),
       host: json['host'] as String?,
+      factoryCursor: json['factoryCursor'] as String?,
       createdAt: json['createdAt'] as String,
       updatedAt: json['updatedAt'] as String,
       rawEnums: rawEnums,
@@ -3413,6 +3420,9 @@ class CoordinatorTask {
     }
     if (host != null) {
       json['host'] = host;
+    }
+    if (factoryCursor != null) {
+      json['factoryCursor'] = factoryCursor;
     }
     json['createdAt'] = createdAt;
     json['updatedAt'] = updatedAt;

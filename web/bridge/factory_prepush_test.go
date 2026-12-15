@@ -710,3 +710,150 @@ func TestUpdatePrePushFailureReachesTheImplementer(t *testing.T) {
 		t.Fatalf("the prompt does not name the target it must merge:\n%s", prompt)
 	}
 }
+
+// prepushPublishFixture builds what a publish effect runs against: a bare
+// remote, an implementer's checkout on the item's own branch, and a started
+// child, so the round's commit goes through session/commit as it does in
+// production.
+func prepushPublishFixture(t *testing.T) (*factoryEffects, FactoryItem, FactoryWorker, string) {
+	t.Helper()
+	bare := newBareRepoFixture(t)
+	work := filepath.Join(t.TempDir(), "checkout")
+	gitText(t, "", "clone", bare, work)
+	gitText(t, work, "config", "user.email", "test@example.com")
+	gitText(t, work, "config", "user.name", "Test")
+	base := gitText(t, work, "rev-parse", "HEAD")
+
+	item := FactoryItem{
+		ID:        "item-1",
+		RepoID:    "repo",
+		Branch:    "marshal/factory/item-1",
+		BaseSHA:   base,
+		Approvals: []FactoryApproval{{Plan: "line 1\n", Spec: "spec\n"}},
+		Rounds:    []FactoryRound{{Number: 1, ApprovalRevision: 1, BaseSHA: base, HeadSHA: base}},
+		PRs:       []FactoryPR{{Number: 1, HeadRef: "marshal/factory/item-1", BaseRef: "main", HeadSHA: base, State: "open", Draft: true}},
+	}
+	worker := FactoryWorker{AgentID: "agent-1", SessionID: "s-1", Role: "implementer", SpawnEffectID: "spawn-1"}
+
+	ws := NewWorkspace(filepath.Join(t.TempDir(), "fleet.json"))
+	if err := ws.PutRepo(Repo{ID: "repo", URL: bare, Branch: "main", OwnerID: DefaultOwnerID}); err != nil {
+		t.Fatal(err)
+	}
+	a := Agent{ID: worker.AgentID, SessionID: worker.SessionID, Project: work, SourceKind: "git", SourceRef: "repo", FactoryItemID: item.ID, FactoryRole: worker.Role, FactorySpawnEffectID: worker.SpawnEffectID}
+	if err := ws.PutAgent(a); err != nil {
+		t.Fatal(err)
+	}
+	fleet := NewFleet(ws, "", nil, t.TempDir(), Limits{}, "")
+	t.Cleanup(fleet.Close)
+
+	tr := &captureTransport{onRequest: func(method string) error {
+		if method == "session/commit" {
+			gitText(t, work, "add", "-A")
+			gitText(t, work, "commit", "-m", "Implement factory work for "+item.ID)
+		}
+		return nil
+	}}
+	c := &Child{Transport: tr}
+	r := NewRegistry(c)
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Stop)
+	r.track(worker.SessionID, AgentPath(work))
+	rt := &agentRuntime{id: worker.AgentID, root: work, sessionID: worker.SessionID, child: c, reg: r, sourceKind: "git"}
+	fleet.runtimes[worker.AgentID] = rt
+	fleet.sessionAgent[worker.SessionID] = worker.AgentID
+
+	// The item's branch already stands at the base on the remote, so the publish
+	// expects exactly the head it reads, as production does.
+	gitText(t, work, "checkout", "-B", item.Branch, "main")
+	gitText(t, work, "push", "origin", item.Branch)
+	return NewFactoryEffects(fleet).(*factoryEffects), item, worker, work
+}
+
+// TestPublishPrePushCheckGatesThePush drives the publish effect itself, so the
+// order Decision 3 asks for — commit, check, then push — is pinned where it is
+// written, not only in the runner and the controller.
+func TestPublishPrePushCheckGatesThePush(t *testing.T) {
+	t.Run("a passing check lets the round be pushed", func(t *testing.T) {
+		fx, item, worker, work := prepushPublishFixture(t)
+		// The check records whether the round's commit had already happened when
+		// it ran. It writes that answer outside the checkout, because a file
+		// inside it would leave the tree dirty at publish time.
+		marker := filepath.Join(t.TempDir(), "marker")
+		script := filepath.Join(t.TempDir(), "check.sh")
+		body := "#!/bin/sh\n" +
+			"if git cat-file -e HEAD:impl.txt 2>/dev/null; then echo committed-before-check > " + marker + "; fi\n" +
+			"exit 0\n"
+		if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		item.Approvals[0].Config.PrePushCheck = &FactoryPrePushCheck{Command: []string{script}}
+		if err := os.WriteFile(filepath.Join(work, "impl.txt"), []byte("the implementer's work\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		e := FactoryEffect{ID: "publish-1", Kind: "publish", Status: "dispatched", WorkerRole: "implementer", Worker: &worker, Round: 1, ApprovalRevision: 1, ExpectedBase: item.BaseSHA}
+		out, err := fx.Execute(context.Background(), item, e)
+		if err != nil {
+			t.Fatalf("publish with a passing check: %v", err)
+		}
+		if out.StopReason != "" {
+			t.Fatalf("a passing check stopped the publish: %+v", out)
+		}
+		if out.HeadSHA == "" || out.HeadSHA == item.BaseSHA {
+			t.Fatalf("head = %q, want the round's new head", out.HeadSHA)
+		}
+		if out.PrePush == nil || !out.PrePush.Passed {
+			t.Fatalf("the outcome did not record the passing check: %+v", out.PrePush)
+		}
+		// The check ran after the round's commit, so the implementer's file was
+		// already in HEAD when it looked.
+		if b, err := os.ReadFile(marker); err != nil || strings.TrimSpace(string(b)) != "committed-before-check" {
+			t.Fatalf("the check did not see the round committed first: %v %q", err, b)
+		}
+		remote := gitText(t, work, "ls-remote", "origin", "refs/heads/"+item.Branch)
+		if !strings.HasPrefix(remote, out.HeadSHA) {
+			t.Fatalf("the remote is at %q, want the pushed head %s", remote, out.HeadSHA)
+		}
+	})
+
+	t.Run("a failing check pushes nothing", func(t *testing.T) {
+		fx, item, worker, work := prepushPublishFixture(t)
+		script := filepath.Join(t.TempDir(), "check.sh")
+		if err := os.WriteFile(script, []byte("#!/bin/sh\necho 'FAIL: the round does not build'\nexit 1\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		item.Approvals[0].Config.PrePushCheck = &FactoryPrePushCheck{Command: []string{script}}
+		if err := os.WriteFile(filepath.Join(work, "impl.txt"), []byte("the implementer's work\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		e := FactoryEffect{ID: "publish-1", Kind: "publish", Status: "dispatched", WorkerRole: "implementer", Worker: &worker, Round: 1, ApprovalRevision: 1, ExpectedBase: item.BaseSHA}
+		out, err := fx.Execute(context.Background(), item, e)
+		if err != nil {
+			t.Fatalf("a failing check is not an error: %v", err)
+		}
+		if out.StopReason != factoryPrePushFailed || !out.Confirmed {
+			t.Fatalf("outcome %+v, want a pre-push failure", out)
+		}
+		if out.HeadSHA != "" || out.TreeSHA != "" {
+			t.Fatalf("outcome %+v claims a push that never happened", out)
+		}
+		if !strings.Contains(out.Output, "FAIL: the round does not build") {
+			t.Fatalf("the failure's output was lost: %q", out.Output)
+		}
+		if out.PrePush == nil || out.PrePush.Passed {
+			t.Fatalf("the outcome did not record the failed check: %+v", out.PrePush)
+		}
+		// The round's work was committed before the check ran — that is the order
+		// the decision asks for — and none of it reached the remote.
+		if got := gitText(t, work, "rev-parse", "HEAD"); got == item.BaseSHA {
+			t.Fatalf("the round was never committed before the check ran")
+		}
+		remote := gitText(t, work, "ls-remote", "origin", "refs/heads/"+item.Branch)
+		if !strings.HasPrefix(remote, item.BaseSHA) {
+			t.Fatalf("the branch was pushed to %q, want it where it was", remote)
+		}
+	})
+}

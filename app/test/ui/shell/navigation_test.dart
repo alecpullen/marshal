@@ -157,6 +157,11 @@ void main() {
           ),
         );
 
+        // Settings opens expanded; the person may still collapse it there.
+        if (!expanded) {
+          await tester.tap(find.byTooltip('Collapse the navigation'));
+          await tester.pump();
+        }
         expect(find.byType(NavPanel), findsOneWidget);
         expect(find.byType(Sidebar), findsOneWidget);
         expect(
@@ -177,6 +182,42 @@ void main() {
       },
     );
   }
+
+  testWidgets('entering Settings expands the panel on a wide window', (
+    tester,
+  ) async {
+    await window(tester, 1440);
+    await tester.pumpWidget(shellAt(const Place.floor()));
+    expect(tester.getSize(find.byType(NavPanel)).width, Layout.rail);
+
+    await tester.pumpWidget(
+      shellAt(const Place(PlaceKind.settings, section: 'models')),
+    );
+    await tester.pump();
+    expect(tester.getSize(find.byType(NavPanel)).width, Layout.sidebar);
+    expect(inPanel(find.text('Agents')), findsOneWidget);
+
+    // Moving between sections keeps the person's choice.
+    await tester.tap(find.byTooltip('Collapse the navigation'));
+    await tester.pump();
+    await tester.pumpWidget(
+      shellAt(const Place(PlaceKind.settings, section: 'agents')),
+    );
+    await tester.pump();
+    expect(tester.getSize(find.byType(NavPanel)).width, Layout.rail);
+  });
+
+  testWidgets('a narrow window keeps its drawer closed on entering Settings', (
+    tester,
+  ) async {
+    await window(tester, 390);
+    await tester.pumpWidget(shellAt(const Place.floor()));
+    await tester.pumpWidget(
+      shellAt(const Place(PlaceKind.settings, section: 'models')),
+    );
+    await tester.pump();
+    expect(find.byType(NavPanel), findsNothing);
+  });
 
   testWidgets('Settings rows have the main panel\'s metrics', (tester) async {
     await window(tester, 1440);

@@ -756,13 +756,14 @@ void main() {
 
     await tester.tap(find.byTooltip('Settings'));
     await tester.pump();
-    // Slim, Settings' sections are icons and the way out is one of them.
-    expect(find.byTooltip('Back'), findsOneWidget);
+    // Entering Settings expands the panel, so the way out is its labelled
+    // first row.
+    expect(find.text('Back'), findsOneWidget);
 
-    await tester.tap(find.byTooltip('Back'));
+    await tester.tap(find.text('Back'));
     await tester.pump();
 
-    expect(find.byTooltip('Back'), findsNothing);
+    expect(find.text('Back'), findsNothing);
     expect(
       tester
           .widget<NavPanel>(find.byType(NavPanel))
@@ -774,11 +775,14 @@ void main() {
 
     // Back returns wherever the person came from, not only where the Studio
     // opened: from Needs you, it goes back to Needs you.
-    await tester.tap(find.byTooltip('Needs you'));
+    // Settings left the panel expanded, so its rows are labelled.
+    Finder row(String label) =>
+        find.descendant(of: find.byType(NavPanel), matching: find.text(label));
+    await tester.tap(row('Needs you'));
     await tester.pump();
-    await tester.tap(find.byTooltip('Settings'));
+    await tester.tap(row('Settings'));
     await tester.pump();
-    await tester.tap(find.byTooltip('Back'));
+    await tester.tap(row('Back'));
     await tester.pump();
 
     expect(

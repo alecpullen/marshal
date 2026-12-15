@@ -359,6 +359,37 @@ class _ShellState extends State<Shell> {
 
   DateTime get _now => widget.now ?? DateTime.now();
 
+  /// Whether the window is wide enough for the panel to stand beside the page
+  /// rather than be a drawer over it.
+  bool get _wide => MediaQuery.sizeOf(context).width >= Layout.narrow;
+
+  /// Whether the first place's panel has been settled; see
+  /// [didChangeDependencies].
+  bool _panelSettled = false;
+
+  /// Settings opens with its sections named: entering it expands the panel
+  /// on a wide window, whichever way it was left. The person may still
+  /// collapse it there. A narrow window keeps its drawer closed until asked.
+  void _expandForSettings() {
+    if (widget.place.kind == PlaceKind.settings && _wide) _panel = true;
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // The window's width is first readable here, so a Studio opened straight
+    // into Settings expands here rather than in initState.
+    if (_panelSettled) return;
+    _panelSettled = true;
+    _expandForSettings();
+  }
+
+  @override
+  void didUpdateWidget(Shell old) {
+    super.didUpdateWidget(old);
+    if (old.place.kind != PlaceKind.settings) _expandForSettings();
+  }
+
   @override
   void initState() {
     super.initState();

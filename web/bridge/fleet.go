@@ -1346,6 +1346,10 @@ func (f *Fleet) startRuntime(ctx context.Context, a Agent) (*agentRuntime, error
 		child.OnRestart = func() {
 			drain.bind(owner, "agent "+a.ID, child.Generation())
 			drain.install(context.Background(), owner, child, reg)
+			// The hold was the old process's own state, so the replacement is
+			// unheld: a person's hold lasts until they resume it or the agent's
+			// child restarts (agent control, decision 6).
+			f.forgetHold(a.ID)
 			if restarted != nil {
 				restarted()
 			}

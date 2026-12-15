@@ -34,6 +34,7 @@ AgentStatus agent({
   String? provider,
   String? preset,
   List<WorkerSubagent>? subagents,
+  bool? held,
 }) => AgentStatus(
   id: id,
   project: project,
@@ -52,6 +53,7 @@ AgentStatus agent({
   provider: provider,
   preset: preset,
   subagents: subagents,
+  held: held,
   updatedAt: (lastActive ?? DateTime.utc(2026, 11, 17, 4)).toIso8601String(),
 );
 
@@ -708,6 +710,20 @@ class ModelFixture {
           delay: delay,
         ),
       );
+
+  /// Replaces what [host]'s bridge answers `POST path` with from now on.
+  ///
+  /// [serve] is the read side; an action a model takes — an override, a
+  /// retry — is a POST, and a test that expects one has to answer it.
+  void servePost(String host, String path, Object body) => bridges[host]!.reply(
+    'POST',
+    path,
+    FakeReply(
+      200,
+      headers: const {'content-type': 'application/json'},
+      body: jsonEncode(body),
+    ),
+  );
 
   /// Makes [host]'s bridge refuse `GET path` with [status] from now on.
   void fail(

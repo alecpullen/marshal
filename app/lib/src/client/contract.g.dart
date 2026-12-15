@@ -26267,6 +26267,56 @@ class SubagentCancelResult {
   }
 }
 
+/// HoldRequest is POST /api/agents/{id}/hold's body: the person's hold on one
+/// agent. It is one of the holds the bridge combines, beside each terminal's
+/// (agent control, decision 6).
+class HoldRequest {
+  const HoldRequest({
+    required this.on,
+  });
+
+  final bool on;
+
+  factory HoldRequest.fromJson(Map<String, dynamic> json) {
+    return HoldRequest(
+      on: json['on'] as bool,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['on'] = on;
+    return json;
+  }
+}
+
+/// SubagentSteerRequest is POST /api/sessions/{id}/subagents/{subagentId}/steer's
+/// body. The route names the session and the child; the body carries the one
+/// instruction and the ID that makes a retry the same delivery.
+class SubagentSteerRequest {
+  const SubagentSteerRequest({
+    required this.requestID,
+    required this.message,
+  });
+
+  final String requestID;
+  final String message;
+
+  factory SubagentSteerRequest.fromJson(Map<String, dynamic> json) {
+    return SubagentSteerRequest(
+      requestID: json['requestId'] as String,
+      message: json['message'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['requestId'] = requestID;
+    json['message'] = message;
+    return json;
+  }
+}
+
 /// WatchSample is one reading of a watch's condition.
 class WatchSample {
   const WatchSample({

@@ -58,6 +58,11 @@ const linkWidthKey = 'w';
 /// The query key a link carries the inspector's tab under.
 const linkTabKey = 't';
 
+/// The query key a thread link carries a subagent's id under: the same place
+/// with one child's transcript open in it, so a reload returns to the child
+/// (agent control, decision 1).
+const linkSubagentKey = 'subagent';
+
 /// The query key a Floor link names its open item under (floor-attention D10):
 /// `/floor?item=<id>`, or `/floor?item=<host>/<id>` for another host, so a
 /// notification lands on the ask it is about.
@@ -174,6 +179,25 @@ class Place {
   /// the place names the run and lets the shell read it back.
   const Place.run({String? host, required String id})
     : this(PlaceKind.run, host: host, id: id);
+
+  /// A thread's subagent, inside its parent's place (agent control, decision
+  /// 1): the same thread with one child's transcript open, named by the query
+  /// so a reload and Back return to it.
+  Place.withSubagent({String? host, required String id, required int subagent})
+    : this(
+        PlaceKind.thread,
+        host: host,
+        id: id,
+        query: {linkSubagentKey: '$subagent'},
+      );
+
+  /// The child transcript this thread place names, or null for the parent's.
+  int? get subagent {
+    final raw = query[linkSubagentKey];
+    if (raw == null) return null;
+    final id = int.tryParse(raw);
+    return id == null || id <= 0 ? null : id;
+  }
 
   /// The Floor with [host]'s [id] open (floor-attention D10):
   /// `/floor?item=<host>/<id>`, or `/floor?item=<id>` for the local host.
@@ -410,7 +434,12 @@ Map<String, String> linkQuery(String path) {
   final out = <String, String>{};
   try {
     final params = Uri.splitQueryString(path.substring(start + 1, end));
-    for (final key in const [linkWidthKey, linkTabKey, linkItemKey]) {
+    for (final key in const [
+      linkWidthKey,
+      linkTabKey,
+      linkSubagentKey,
+      linkItemKey,
+    ]) {
       final value = params[key];
       if (value != null && value.isNotEmpty) out[key] = value;
     }

@@ -1056,7 +1056,7 @@ void main() {
 
     expect(find.byType(Rail), findsOneWidget);
     expect(find.byType(Sidebar), findsNothing);
-    expect(find.byTooltip('Projects and threads'), findsNothing);
+    expect(find.byTooltip('Projects and threads'), findsOneWidget);
     expect(find.byTooltip('Factory floor'), findsOneWidget);
     expect(find.byTooltip('Needs you'), findsOneWidget);
     expect(find.byTooltip('Pull requests'), findsOneWidget);
@@ -1064,6 +1064,83 @@ void main() {
     expect(find.byTooltip('Library'), findsOneWidget);
     expect(find.byTooltip('Settings'), findsOneWidget);
     expect(find.byTooltip('Open Fleet in TUI'), findsOneWidget);
+  });
+
+  for (final width in [390.0, 800.0, 1440.0]) {
+    testWidgets('the shared navigation shows projects and work at $width', (
+      tester,
+    ) async {
+      tester.view.physicalSize = Size(width, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final (shell, opened) = shellAt(const Place.floor());
+      await tester.pumpWidget(
+        EmberApp(brightness: Brightness.light, home: shell),
+      );
+
+      await tester.tap(find.byTooltip('Projects and threads'));
+      await tester.pump();
+      final sidebar = find.byType(Sidebar);
+      Finder row(String name) =>
+          find.descendant(of: sidebar, matching: find.text(name));
+
+      for (final name in [
+        'Marshal',
+        'Overview',
+        'PROJECTS',
+        'Automations',
+        'Library',
+        'Open Fleet in TUI',
+      ]) {
+        expect(row(name), findsOneWidget);
+      }
+      final running = find.widgetWithText(
+        ThreadRow,
+        'Reliable session recovery',
+      );
+      expect(tester.widget<ThreadRow>(running).status, Status.running);
+      await tester.tap(running);
+      await tester.pump();
+      expect(opened, [const Place(PlaceKind.thread, host: 'local', id: 'a-1')]);
+      if (width >= Layout.narrow) {
+        expect(sidebar, findsOneWidget);
+        await tester.tap(find.byTooltip('Close the navigation'));
+        await tester.pump();
+      }
+      expect(sidebar, findsNothing);
+    });
+  }
+
+  testWidgets('navigation footer is reachable on a short phone', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 430);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final (shell, opened) = shellAt(const Place.floor());
+    await tester.pumpWidget(
+      EmberApp(brightness: Brightness.light, home: shell),
+    );
+
+    await tester.tap(find.byTooltip('Projects and threads'));
+    await tester.pump();
+    final library = find.text('Library');
+    await tester.scrollUntilVisible(
+      library,
+      160,
+      scrollable: find.descendant(
+        of: find.byType(Sidebar),
+        matching: find.descendant(
+          of: find.byType(CustomScrollView),
+          matching: find.byType(Scrollable),
+        ),
+      ),
+    );
+    await tester.tap(library);
+    await tester.pump();
+
+    expect(opened, [const Place(PlaceKind.library)]);
+    expect(find.byType(Sidebar), findsNothing);
   });
 
   testWidgets('typing filters the sidebar to what matches', (tester) async {

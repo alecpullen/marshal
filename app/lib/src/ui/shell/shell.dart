@@ -349,7 +349,7 @@ class _ShellState extends State<Shell> {
   /// The host the tree shows, or null for every host.
   String? _host;
 
-  /// The narrow layout's navigation panel is open.
+  /// The shared navigation panel is open.
   bool _panel = false;
 
   DateTime get _now => widget.now ?? DateTime.now();
@@ -378,25 +378,64 @@ class _ShellState extends State<Shell> {
       _host = null;
     }
     final narrow = MediaQuery.sizeOf(context).width < Layout.narrow;
-    if (!narrow) {
-      final useSidebar = widget.place.kind == PlaceKind.settings;
-      return Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (useSidebar) ...[
-            SizedBox(width: Layout.sidebar, child: _sidebar(inPanel: false)),
-            const Hairline.vertical(),
-          ] else
-            _rail(),
-          Expanded(child: _content()),
-        ],
-      );
-    }
-    return Column(
+    final layout = narrow
+        ? Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _appBar(),
+              Expanded(child: _panel ? _sidebar(inPanel: true) : _content()),
+            ],
+          )
+        : _desktop();
+    return Actions(
+      actions: {
+        FocusSearchIntent: CallbackAction<FocusSearchIntent>(
+          onInvoke: (_) {
+            final search = widget.searchFocus;
+            if (search == null || widget.place.kind == PlaceKind.settings) {
+              return null;
+            }
+            if (!_panel) setState(() => _panel = true);
+            search.requestFocus();
+            return null;
+          },
+        ),
+      },
+      child: Focus(autofocus: true, child: layout),
+    );
+  }
+
+  Widget _desktop() {
+    final settings = widget.place.kind == PlaceKind.settings;
+    final expanded = _panel && !settings;
+    return Row(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _appBar(),
-        Expanded(child: _panel ? _sidebar(inPanel: true) : _content()),
+        if (!settings) _rail(),
+        if (settings || expanded) ...[
+          SizedBox(
+            width: Layout.sidebar,
+            child: _sidebar(inPanel: expanded),
+          ),
+          const Hairline.vertical(),
+        ],
+        Expanded(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final media = MediaQuery.of(context);
+              // Docking the panel can make the page narrow enough to need
+              // compact controls and a sheet inspector.
+              return MediaQuery(
+                data: expanded
+                    ? media.copyWith(
+                        size: Size(constraints.maxWidth, media.size.height),
+                      )
+                    : media,
+                child: _content(),
+              );
+            },
+          ),
+        ),
       ],
     );
   }
@@ -410,6 +449,11 @@ class _ShellState extends State<Shell> {
 
   Widget _rail() => Rail(
     items: [
+      RailItem(
+        icon: _panel ? Glyphs.xmark : Glyphs.sidebar_left,
+        tooltip: _panelTooltip,
+        onTap: _togglePanel,
+      ),
       RailItem(
         icon: Glyphs.square_grid_2x2,
         tooltip: 'Factory floor',
@@ -455,18 +499,32 @@ class _ShellState extends State<Shell> {
       RailItem(
         icon: Glyphs.chevron_right_square,
         tooltip: 'Open Fleet in TUI',
-        onTap: () {
-          final cmd = tuiFleetCommand(host: _host);
-          final onAttach = widget.onAttachTui;
-          if (onAttach != null) {
-            onAttach(cmd);
-          } else {
-            unawaited(Clipboard.setData(ClipboardData(text: cmd)));
-          }
-        },
+        onTap: _openFleetInTui,
       ),
     ],
   );
+
+  String get _panelTooltip =>
+      _panel ? 'Close the navigation' : 'Projects and threads';
+
+  void _togglePanel() => setState(() => _panel = !_panel);
+
+  void _closeNarrowPanel() {
+    if (_panel && MediaQuery.sizeOf(context).width < Layout.narrow) {
+      setState(() => _panel = false);
+    }
+  }
+
+  void _openFleetInTui() {
+    _closeNarrowPanel();
+    final command = tuiFleetCommand(host: _host);
+    final onAttach = widget.onAttachTui;
+    if (onAttach != null) {
+      onAttach(command);
+    } else {
+      unawaited(Clipboard.setData(ClipboardData(text: command)));
+    }
+  }
 
   Widget _sidebar({required bool inPanel}) => Sidebar(
     nav: widget.nav,
@@ -477,6 +535,7 @@ class _ShellState extends State<Shell> {
     onSelect: (place) => _leave(() => _select(place)),
     onAddProject: widget.onAddProject,
     onNew: widget.onNew == null ? null : () => _leave(widget.onNew!),
+    onOpenFleetInTui: _openFleetInTui,
     // Settings' Back row is a way out of a place like any other, so it asks
     // the one guard through [_leave] as the rows do (design-system.md §9).
     onLeaveSettings: widget.onLeaveSettings == null
@@ -586,7 +645,7 @@ class _ShellState extends State<Shell> {
       }
     }
     if (!mounted) return;
-    setState(() => _panel = false);
+    _closeNarrowPanel();
     go();
   }
 
@@ -604,10 +663,8 @@ class _ShellState extends State<Shell> {
               children: [
                 IconBtn(
                   _panel ? Glyphs.xmark : Glyphs.sidebar_left,
-                  tooltip: _panel
-                      ? 'Close the navigation'
-                      : 'Projects and threads',
-                  onTap: () => setState(() => _panel = !_panel),
+                  tooltip: _panelTooltip,
+                  onTap: _togglePanel,
                 ),
                 const SizedBox(width: Space.s6),
                 Expanded(
@@ -1897,17 +1954,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                   return null;
                 },
               ),
-              // `⌘K` is the one key a text field does not keep (f9-parity
-              // decision 6): moving the keyboard to the search loses nothing
-              // typed, so this asks no guard and works from a composer.
-              FocusSearchIntent: CallbackAction<FocusSearchIntent>(
-                onInvoke: (_) {
-                  _searchFocus.requestFocus();
-                  return null;
-                },
-              ),
             },
-            child: Focus(autofocus: true, child: shell),
+            child: shell,
           ),
         );
       },

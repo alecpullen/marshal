@@ -141,7 +141,7 @@ func TestFactoryReviewerPromptKeepsFindingsOutOfNeedsInput(t *testing.T) {
 	}
 	for _, want := range []string{
 		"including an earlier finding that is still unresolved, in a complete review at its severity",
-		"Return needs_input only for a decision only the person can make: product intent, scope, a conflict between the plan and the spec, or missing access.",
+		"Return needs_input only for a decision only the person can make: product intent, scope, a conflict between the plan and the spec, missing access, or editing another feature's files.",
 		"Example: an earlier should-fix that is still open is a finding.",
 	} {
 		if !strings.Contains(review, want) {

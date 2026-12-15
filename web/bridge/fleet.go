@@ -39,6 +39,16 @@ var ErrUnknownAgent = errors.New("bridge: unknown agent")
 // tree it made, so nothing it started survives: the spawn did not happen.
 var ErrNoAgentSlot = errors.New("wait for an agent slot")
 
+// ErrFactoryNoSlot is a factory spawn or resume that found every agent slot
+// taken and did not wait for one. A scheduling pass must never wait: it
+// dispatches its effects synchronously, and the workers it started earlier in
+// the same pass stay idle until it sends their prompts, so the slot a blocked
+// pass waits for is one nothing will release (factory reliability finding 2).
+//
+// Nothing started, so nothing was persisted and no tree is left behind: the
+// step is a wait a later pass retries, never an uncertain outcome.
+var ErrFactoryNoSlot = errors.New("no agent slot free")
+
 // ErrUnknownPending is returned for an intake submission id the workspace
 // does not hold — already approved, denied, or expired. The HTTP layer
 // maps it to 404.
@@ -1654,6 +1664,12 @@ type SpawnOptions struct {
 	// because an automation is not a person choosing where its work happens.
 	Agent      string
 	AgentTitle string
+	// NoSlotWait claims the concurrency slot without waiting for one, and
+	// refuses with ErrFactoryNoSlot when every slot is taken. Only the
+	// factory sets it: a scheduling pass has nobody to wait for, because the
+	// workers it started in the same pass are idle until it sends their
+	// prompts. Every other spawn waits as it always has.
+	NoSlotWait bool
 }
 
 // gitSource is the resolved remote source for a spawn, or a local path.
@@ -2108,15 +2124,25 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 	// Bound the wait for a slot. Agents beyond the limit wait rather than
 	// being rejected, but an HTTP caller has no deadline of its own, so
 	// an unbounded wait here is indistinguishable from a hung bridge.
-	slotWait := f.slotWait
-	if slotWait <= 0 {
-		slotWait = spawnSlotTimeout
-	}
-	slotCtx, cancelSlot := context.WithTimeout(ctx, slotWait)
-	defer cancelSlot()
-	if err := f.slots.acquire(slotCtx); err != nil {
-		cleanTree()
-		return "", fmt.Errorf("%w: all %d are in use after %s: %v", ErrNoAgentSlot, f.slots.limit, slotWait, err)
+	// A factory spawn does not wait at all: the pass that dispatches it is the
+	// only thing that could give a slot back, and it is stopped here while it
+	// waits (ErrFactoryNoSlot).
+	if opts.NoSlotWait {
+		if !f.slots.tryAcquire() {
+			cleanTree()
+			return "", fmt.Errorf("%w: all %d are in use", ErrFactoryNoSlot, f.slots.limit)
+		}
+	} else {
+		slotWait := f.slotWait
+		if slotWait <= 0 {
+			slotWait = spawnSlotTimeout
+		}
+		slotCtx, cancelSlot := context.WithTimeout(ctx, slotWait)
+		defer cancelSlot()
+		if err := f.slots.acquire(slotCtx); err != nil {
+			cleanTree()
+			return "", fmt.Errorf("%w: all %d are in use after %s: %v", ErrNoAgentSlot, f.slots.limit, slotWait, err)
+		}
 	}
 	if tag != nil {
 		// Persist ownership before any runtime can begin work.
@@ -3366,6 +3392,24 @@ func (f *Fleet) Pause(id string) error {
 // intent they had before with none — never a record that claims to be running
 // with nothing behind it.
 func (f *Fleet) Resume(ctx context.Context, id string) error {
+	return f.resume(ctx, id, true)
+}
+
+// ResumeFactoryWorker restarts a parked factory worker without waiting for an
+// agent slot, answering ErrFactoryNoSlot when every slot is taken.
+//
+// It is the factory's own entry: a scheduling pass that waited for a slot would
+// wait for work it had itself started and not yet prompted, so the step it wants
+// a slot for would never run (factory reliability finding 2). The step is left
+// prepared and a later pass retries it. An operator's Resume is unchanged: it
+// waits.
+func (f *Fleet) ResumeFactoryWorker(ctx context.Context, id string) error {
+	return f.resume(ctx, id, false)
+}
+
+// resume is the one restart path, with the slot claim the caller asked for: a
+// wait for one, or a refusal when none is free.
+func (f *Fleet) resume(ctx context.Context, id string, waitForSlot bool) error {
 	release, err := f.beginLifecycle(ctx, id)
 	if err != nil {
 		return err
@@ -3411,9 +3455,16 @@ func (f *Fleet) Resume(ctx context.Context, id string) error {
 				"agent", id, "err", err)
 		}
 	}
-	if err := f.slots.acquire(ctx); err != nil {
+	if waitForSlot {
+		if err := f.slots.acquire(ctx); err != nil {
+			revert()
+			return fmt.Errorf("wait for an agent slot: %w", err)
+		}
+	} else if !f.slots.tryAcquire() {
+		// The factory's own resume: nothing started, so the item's step stays
+		// prepared and a later pass retries it (ErrFactoryNoSlot).
 		revert()
-		return fmt.Errorf("wait for an agent slot: %w", err)
+		return fmt.Errorf("%w: all %d are in use", ErrFactoryNoSlot, f.slots.limit)
 	}
 	rt, err := f.startRuntime(ctx, a)
 	if err != nil {

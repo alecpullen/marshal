@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -96,6 +97,10 @@ func (w *Workspace) RemoveSchedule(id string) error {
 	delete(w.schedules, id)
 	return w.save()
 }
+
+// skippedResultPrefix starts the LastResult of a run skipped because the
+// previous run was still active.
+const skippedResultPrefix = "skipped: "
 
 // schedulerState tracks runs in flight, by schedule id.
 type schedulerState struct {
@@ -232,7 +237,7 @@ func (f *Fleet) runSchedule(ctx context.Context, id string, now time.Time) (stri
 	}
 	if _, running := f.sched.inflight[id]; running {
 		f.sched.mu.Unlock()
-		f.updateSchedule(id, func(s *Schedule) { s.LastResult = "skipped: previous run active" })
+		f.updateSchedule(id, func(s *Schedule) { s.LastResult = skippedResultPrefix + "previous run active" })
 		return "", errScheduleActive
 	}
 	f.sched.inflight[id] = "starting"
@@ -266,11 +271,18 @@ func (f *Fleet) runSchedule(ctx context.Context, id string, now time.Time) (stri
 		// OnDone releases the slot before it records its result, so a slot
 		// still held means the result has not been written yet. A very
 		// short run that already finished keeps its own result.
+		//
+		// An overlapping tick can record its skip before this write runs
+		// (the skip needs only the in-flight entry, which is already set),
+		// so the skip is kept rather than replaced by "running": the run is
+		// active either way, and the skip is the fact that was observed.
 		f.sched.mu.Lock()
 		defer f.sched.mu.Unlock()
 		if _, running := f.sched.inflight[id]; running {
 			f.sched.inflight[id] = agentID
-			s.LastResult = "running"
+			if !strings.HasPrefix(s.LastResult, skippedResultPrefix) {
+				s.LastResult = "running"
+			}
 		}
 	})
 	return agentID, nil

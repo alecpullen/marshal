@@ -18,7 +18,7 @@ need them:
 | 2. The Gitea factory forge | A Gitea repository runs the whole factory lifecycle: draft, CI with logs, ready, retarget, merge. | 1 | Implemented; live check (task 6) outstanding |
 | 3. The Forgejo factory forge | Forgejo is its own forge kind, with a capability probe that adapts to the instance in front of it, customized ones included. | 2 | Done |
 | 4. Live forge conformance | The behaviour suite runs against real Gitea and Forgejo servers in CI, and against a named instance on demand. | 2, 3 | Implemented; the home-instance run is outstanding |
-| 5. Gitea and Forgejo in the Studio | A person connects a Gitea or Forgejo repository to the factory from the Studio, and nothing there says GitHub when it means "the forge". | 1 | |
+| 5. Gitea and Forgejo in the Studio | A person connects a Gitea or Forgejo repository to the factory from the Studio, and nothing there says GitHub when it means "the forge". | 1 | Done |
 
 ## Findings
 
@@ -194,6 +194,14 @@ The mismatch is a notice, never a refusal: the probe records the product the
 instance reports, and when that disagrees with the declaration the record (and
 the preflight's log line) says which kind to declare. The declaration itself is
 left alone for the person to correct.
+
+The Studio's connection sheet offers GitHub, Gitea and Forgejo, and requires
+the API base for the latter two (pre-filled as `https://<host>/api/v1` from
+the repository URL). Plan 5 added the `forgejo` kind to the bridge's
+`ForgeFor`, `DiscoveryForgeFor` and `PreviewForgeFor` as the shared Gitea
+implementation, so the kind a person chooses registers and is what refusals
+and capability reports name; plan 3 added the instance probe that fills the
+report's product and version.
 
 ### F7. Probing the instance — done
 

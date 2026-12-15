@@ -300,3 +300,33 @@ func TestWaitingOnPersonForAReadyItemWithADecisionSinceTheDecision(t *testing.T)
 		t.Fatalf("waitingSince = %s, want the decision's %s", since, asked)
 	}
 }
+
+// TestWaitingOnWorkerForAReadyItemWhoseMergeIsUnderWay proves a ready item the
+// person has already completed — its merge batch is authorized and active — is
+// no longer the person's move: the factory is merging it. Before, the ready
+// rule reported it as waiting on the person, so pressing Complete and merge
+// moved the item into Waiting on you.
+func TestWaitingOnWorkerForAReadyItemWhoseMergeIsUnderWay(t *testing.T) {
+	x := newWaitingFixture(t)
+	ready := time.Date(2026, 12, 12, 8, 0, 0, 0, time.UTC)
+	authorized := time.Date(2026, 12, 12, 8, 30, 0, 0, time.UTC)
+	i := statusItem(t, x.store, "ready-merging", func(dst *FactoryItem) error {
+		dst.State = "ready"
+		dst.Effects = []FactoryEffect{{ID: "effect-ready", Kind: "set_ready", Status: "completed", CreatedAt: ready}}
+		dst.Completion = &FactoryCompletion{Batch: &FactoryMergeBatch{ID: "batch-1", RequestID: "req-1", State: "active", Steps: []FactoryMergeStep{
+			{RepoID: "repo", Number: 1, NodeID: "node-1", HeadSHA: "head", BaseRef: "main", Strategy: "squash", State: "unattempted"},
+		}}}
+		dst.History = []FactoryEvent{
+			{At: ready, Kind: "effect_completed", EffectID: "effect-ready", Message: "set_ready"},
+			{At: authorized, Kind: "completion_batch_authorized", Message: "squash merge of #1"},
+		}
+		return nil
+	})
+	on, since := x.waitingOf(t, i.ID)
+	if on != contract.FactoryWaitingWorker {
+		t.Fatalf("waitingOn = %q, want %q for a ready item whose merge is under way", on, contract.FactoryWaitingWorker)
+	}
+	if !since.Equal(authorized) {
+		t.Fatalf("waitingSince = %s, want the authorization's %s", since, authorized)
+	}
+}

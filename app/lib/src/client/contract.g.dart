@@ -9805,6 +9805,7 @@ class FactoryReport {
     required this.findings,
     this.narration,
     this.choices,
+    this.personOnly,
     this.remaining,
   });
 
@@ -9823,6 +9824,18 @@ class FactoryReport {
   /// bridge (design C1, C2). It is omitted when empty and appended last, so a
   /// report journalled before it existed replays unchanged.
   final List<FactoryChoice>? choices;
+  /// PersonOnly says that only a person can decide the question the report
+  /// asked. It is set for a question whose answer changes what the work is
+  /// rather than how it is done: product intent, a change to the approved
+  /// scope, a conflict between the plan and the spec, access the worker does
+  /// not have, or an edit to another feature's files. It is absent — the
+  /// factory's own default — for a question the worker could settle itself by
+  /// taking its recommended choice, which is what lets the factory carry on
+  /// with that choice instead of stopping for a person (factory reliability
+  /// finding 9). A report with no recommendation and no choices is unaffected:
+  /// there is nothing for the factory to take, so the question waits whatever
+  /// this says.
+  final bool? personOnly;
   /// Remaining is what a partial implementer turn says is left of the plan:
   /// one entry per piece of plan work, in the turn's own words. It is present
   /// only on the `partial` outcome, which is an implementer's deliberate
@@ -9853,6 +9866,7 @@ class FactoryReport {
         json['choices'],
         (value) => _object(value, FactoryChoice.fromJson),
       ),
+      personOnly: json['personOnly'] as bool?,
       remaining: _listOrNull(
         json['remaining'],
         (value) => value as String,
@@ -9880,6 +9894,9 @@ class FactoryReport {
       json['choices'] = [
         for (final value in choices!) value.toJson(),
       ];
+    }
+    if (personOnly != null) {
+      json['personOnly'] = personOnly;
     }
     if (remaining != null) {
       json['remaining'] = remaining!;
@@ -10435,6 +10452,7 @@ class FactoryDecision {
     this.needID,
     required this.createdAt,
     this.choices,
+    this.personOnly,
   });
 
   final String id;
@@ -10454,6 +10472,12 @@ class FactoryDecision {
   /// decision journalled before it existed, so replay is unchanged and a
   /// reader that meets none draws the free reply alone.
   final List<FactoryChoice>? choices;
+  /// PersonOnly is the asking report's own flag, copied here with the choices:
+  /// true means only a person can decide, so the factory never answers this
+  /// question with a recommendation of its own. It is absent on every other
+  /// kind, and on every decision journalled before it existed, so replay is
+  /// unchanged and an absent flag reads as "the factory may answer it".
+  final bool? personOnly;
 
   factory FactoryDecision.fromJson(Map<String, dynamic> json) {
     return FactoryDecision(
@@ -10468,6 +10492,7 @@ class FactoryDecision {
         json['choices'],
         (value) => _object(value, FactoryChoice.fromJson),
       ),
+      personOnly: json['personOnly'] as bool?,
     );
   }
 
@@ -10486,6 +10511,9 @@ class FactoryDecision {
       json['choices'] = [
         for (final value in choices!) value.toJson(),
       ];
+    }
+    if (personOnly != null) {
+      json['personOnly'] = personOnly;
     }
     return json;
   }
@@ -12393,19 +12421,31 @@ class FactoryHostSettings {
 
 /// FactoryHostSettingsState is GET /api/factory/host-settings's answer: the
 /// stored settings, the host's agent-slot limit, the lanes actually in use —
-/// min(lanes, slotLimit) — and the ETag naming the exact stored bytes.
+/// min(lanes, slotLimit / the workers one item can hold) — and the ETag naming
+/// the exact stored bytes.
 class FactoryHostSettingsState {
   const FactoryHostSettingsState({
     required this.settings,
     required this.slotLimit,
     required this.effective,
+    required this.laneCeiling,
+    this.effectiveReason,
     required this.eTag,
   });
 
   final FactoryHostSettings settings;
   final int slotLimit;
-  /// min(lanes, slotLimit)
+  /// min(lanes, laneCeiling)
   final int effective;
+  /// LaneCeiling is the most lanes this host's slots can run: one item per
+  /// lane, and one item per the workers it can hold at once. A client caps a
+  /// lane count at it without having to know that rule.
+  final int laneCeiling;
+  /// EffectiveReason says why Effective is below Settings.Lanes — the host's
+  /// slot count and the workers one work item can hold at once — so a person
+  /// who stored more lanes than the host can run is told what happened to
+  /// them. It is empty when nothing capped the count.
+  final String? effectiveReason;
   final String eTag;
 
   factory FactoryHostSettingsState.fromJson(Map<String, dynamic> json) {
@@ -12416,6 +12456,8 @@ class FactoryHostSettingsState {
       ),
       slotLimit: (json['slotLimit'] as num).toInt(),
       effective: (json['effective'] as num).toInt(),
+      laneCeiling: (json['laneCeiling'] as num).toInt(),
+      effectiveReason: json['effectiveReason'] as String?,
       eTag: json['etag'] as String,
     );
   }
@@ -12425,6 +12467,10 @@ class FactoryHostSettingsState {
     json['settings'] = settings.toJson();
     json['slotLimit'] = slotLimit;
     json['effective'] = effective;
+    json['laneCeiling'] = laneCeiling;
+    if (effectiveReason != null) {
+      json['effectiveReason'] = effectiveReason;
+    }
     json['etag'] = eTag;
     return json;
   }
@@ -12468,9 +12514,13 @@ class FactoryQueueStatus {
 /// FactoryQueueEntry is one item's place in the queue: the rank it is ordered
 /// by, whether it holds a lane, and why it is waiting when it is not running.
 ///
-/// Waiting is one of lane, disk, need, not_alongside, provider, ci or person,
-/// and empty when the item is not waiting. On names the items a need or a
-/// not_alongside wait refers to; every other reason names none.
+/// Waiting is one of lane, disk, need, not_alongside, provider, slot, ci or
+/// person, and empty when the item is not waiting. On names the items a need or
+/// a not_alongside wait refers to; every other reason names none.
+///
+/// A slot wait is a step that needs an agent slot and found none: its lane is
+/// free behind the question, and a slot comes back when a worker elsewhere
+/// finishes. It is neither a lane wait nor a person's move.
 ///
 /// A provider wait is an item the scheduler holds back because the model
 /// provider its next turn runs on is paused after a limit (HTTP 429, usage or
@@ -12496,7 +12546,7 @@ class FactoryQueueEntry {
   final String itemID;
   final String? rank;
   final bool lane;
-  /// lane | disk | need | not_alongside | provider | ci | person
+  /// lane | disk | need | not_alongside | provider | slot | ci | person
   final String? waiting;
   /// the items a need or not_alongside wait names
   final List<String>? on;
@@ -13771,6 +13821,7 @@ class FactoryHealth {
   const FactoryHealth({
     required this.scheduler,
     required this.lastPassAt,
+    this.passStartedAt,
     required this.failures,
     this.lastError,
     required this.lastErrorAt,
@@ -13787,6 +13838,12 @@ class FactoryHealth {
   /// none has. It is the last good pass and not the last attempt, so an
   /// outage does not make a stale pass look current.
   final String lastPassAt;
+  /// PassStartedAt is when the pass now running began, or absent when no pass
+  /// is running. It is what tells a pass that has not returned from a host
+  /// that has not finished its first pass: a client compares it against a
+  /// threshold and says the scheduler is stuck past it (reliability finding
+  /// 2). Absent rather than zero, so an older client ignores it.
+  final String? passStartedAt;
   /// Failures is the run of consecutive passes that failed, or 0 when the
   /// last pass was good.
   final int failures;
@@ -13817,6 +13874,7 @@ class FactoryHealth {
     return FactoryHealth(
       scheduler: json['scheduler'] as String,
       lastPassAt: json['lastPassAt'] as String,
+      passStartedAt: json['passStartedAt'] as String?,
       failures: (json['failures'] as num).toInt(),
       lastError: json['lastError'] as String?,
       lastErrorAt: json['lastErrorAt'] as String,
@@ -13837,6 +13895,9 @@ class FactoryHealth {
     final json = <String, dynamic>{};
     json['scheduler'] = scheduler;
     json['lastPassAt'] = lastPassAt;
+    if (passStartedAt != null) {
+      json['passStartedAt'] = passStartedAt;
+    }
     json['failures'] = failures;
     if (lastError != null) {
       json['lastError'] = lastError;
@@ -14423,6 +14484,147 @@ class MergeRequest {
     final json = <String, dynamic>{};
     if (commitMessage != null) {
       json['commitMessage'] = commitMessage;
+    }
+    return json;
+  }
+}
+
+/// ForgeCapability is one operation in a repository's factory capability
+/// report: whether the forge performs it for this repository, why not when it
+/// does not, and whether the factory needs it at all.
+///
+/// The words come from the forge's own report (web/bridge/factory_forge.go),
+/// so a refusal shown here says what the instance said rather than a generic
+/// "unsupported".
+class ForgeCapability {
+  const ForgeCapability({
+    required this.operation,
+    required this.supported,
+    this.reason,
+    required this.required,
+  });
+
+  final String operation;
+  final bool supported;
+  final String? reason;
+  /// Required is whether the factory lifecycle cannot run without this
+  /// operation. The rest are optional: a forge without one is used for what
+  /// it has, and the operation that needs it is refused when reached.
+  final bool required;
+
+  factory ForgeCapability.fromJson(Map<String, dynamic> json) {
+    return ForgeCapability(
+      operation: json['operation'] as String,
+      supported: json['supported'] as bool,
+      reason: json['reason'] as String?,
+      required: json['required'] as bool,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['operation'] = operation;
+    json['supported'] = supported;
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    json['required'] = required;
+    return json;
+  }
+}
+
+/// ForgeCapabilities is GET /api/repos/{id}/factory-capabilities' answer: what
+/// one registered repository's forge can do for the factory (Factory F1).
+///
+/// A forge that could not be asked — no token credential, an instance that did
+/// not answer — is not an HTTP failure: the route answers 200 with Error set
+/// and no operations, so the Studio can show the reason beside the repository
+/// instead of an error page. Product and Version are the probed instance's own,
+/// empty until a forge probe reports them (design F7).
+class ForgeCapabilities {
+  const ForgeCapabilities({
+    required this.forge,
+    this.product,
+    this.version,
+    required this.operations,
+    this.error,
+  });
+
+  final String forge;
+  final String? product;
+  final String? version;
+  final List<ForgeCapability> operations;
+  final String? error;
+
+  factory ForgeCapabilities.fromJson(Map<String, dynamic> json) {
+    return ForgeCapabilities(
+      forge: json['forge'] as String,
+      product: json['product'] as String?,
+      version: json['version'] as String?,
+      operations: _list(
+        json['operations'],
+        (value) => _object(value, ForgeCapability.fromJson),
+      ),
+      error: json['error'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['forge'] = forge;
+    if (product != null) {
+      json['product'] = product;
+    }
+    if (version != null) {
+      json['version'] = version;
+    }
+    json['operations'] = [
+      for (final value in operations) value.toJson(),
+    ];
+    if (error != null) {
+      json['error'] = error;
+    }
+    return json;
+  }
+}
+
+/// CommitStatusContexts is GET /api/repos/{id}/status-contexts' answer: the
+/// commit status contexts seen on the branch's recent commits, for a person to
+/// pick expected checks from (design F2).
+///
+/// An empty Contexts means the commits carry no statuses — a real answer, not a
+/// failure. A forge or credential that could not be read answers with Error
+/// set, so the Studio can say why the list is unavailable.
+class CommitStatusContexts {
+  const CommitStatusContexts({
+    this.branch,
+    required this.contexts,
+    this.error,
+  });
+
+  final String? branch;
+  final List<String> contexts;
+  final String? error;
+
+  factory CommitStatusContexts.fromJson(Map<String, dynamic> json) {
+    return CommitStatusContexts(
+      branch: json['branch'] as String?,
+      contexts: _list(
+        json['contexts'],
+        (value) => value as String,
+      ),
+      error: json['error'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (branch != null) {
+      json['branch'] = branch;
+    }
+    json['contexts'] = contexts;
+    if (error != null) {
+      json['error'] = error;
     }
     return json;
   }
@@ -19941,6 +20143,7 @@ class FactoryDefaults {
     this.implementerSubagents,
     this.reviewerSubagents,
     this.followUpReviewerRouting,
+    this.autoAnswerRecommendation,
   });
 
   final String? targetBranch;
@@ -19956,6 +20159,12 @@ class FactoryDefaults {
   final FactorySubagentOverrides? implementerSubagents;
   final FactorySubagentOverrides? reviewerSubagents;
   final Object? followUpReviewerRouting;
+  /// AutoAnswerRecommendation lets the factory answer a worker's question
+  /// with the worker's own in-scope recommendation instead of waiting for a
+  /// person. A question the worker marked person-only is never answered this
+  /// way. Nil means the default, which is on, so a project that says nothing
+  /// gets the behaviour and can still turn it off.
+  final bool? autoAnswerRecommendation;
 
   factory FactoryDefaults.fromJson(Map<String, dynamic> json) {
     return FactoryDefaults(
@@ -19981,6 +20190,7 @@ class FactoryDefaults {
         FactorySubagentOverrides.fromJson,
       ),
       followUpReviewerRouting: json['followUpReviewerRouting'],
+      autoAnswerRecommendation: json['autoAnswerRecommendation'] as bool?,
     );
   }
 
@@ -20026,6 +20236,9 @@ class FactoryDefaults {
     }
     if (followUpReviewerRouting != null) {
       json['followUpReviewerRouting'] = followUpReviewerRouting;
+    }
+    if (autoAnswerRecommendation != null) {
+      json['autoAnswerRecommendation'] = autoAnswerRecommendation;
     }
     return json;
   }

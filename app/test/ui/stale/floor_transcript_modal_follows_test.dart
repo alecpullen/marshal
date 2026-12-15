@@ -1,3 +1,5 @@
+import 'package:marshal_app/src/model/floor_list_model.dart'
+    show floorFoldedPreference, floorFoldedValue;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/factory_store.dart';
@@ -58,6 +60,9 @@ void main() {
           store: fixture.store,
           inbox: inboxModel,
           factory: factoryStore,
+          readPreference: (key) => key == floorFoldedPreference
+              ? floorFoldedValue(const {'rack': false, 'rack:parked': false})
+              : null,
           threadStore: (thread) => StackStore.seeded(
             StackSnapshot(
               sessionID: thread.id,

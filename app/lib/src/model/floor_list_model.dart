@@ -10,7 +10,7 @@
 import 'package:flutter/foundation.dart';
 
 import '../client/contract.g.dart';
-import 'floor_model.dart' show FloorOrderSummary;
+import 'floor_model.dart' show FloorOrderSummary, workerAskReason;
 import 'thread_ref.dart';
 import 'work_item_model.dart'
     show
@@ -334,7 +334,7 @@ List<FloorListRow> _rows(
         nowLine: _nowLine(order, status, group, titles),
         programmeLine: _programmeLine(order),
         action: switch (group) {
-          FloorWaitGroup.you => _actionOf(order.item),
+          FloorWaitGroup.you => _actionOf(order),
           FloorWaitGroup.ready => completeLabel,
           _ => null,
         },
@@ -348,6 +348,29 @@ List<FloorListRow> _rows(
 String _titleOf(FloorOrderSummary order) {
   final title = order.item.title.trim();
   return title.isEmpty ? order.item.id : title;
+}
+
+/// Who has [order]'s next move, as a [FloorWaitGroup] (D2, D3): the grouping
+/// plan 3's rows use, for a surface that has the order but not its row — the
+/// item the Floor opened (D5).
+///
+/// [status] is the bridge's own answer when the caller has one; an order it
+/// says nothing about falls back to the thread's status and carries no age,
+/// as a row does. Null when the item belongs to no group at all (merged before
+/// today, or merged, closed or draft with nothing to show).
+FloorWaitGroup? floorWaitGroupOf(
+  FloorOrderSummary order, {
+  FactoryItemStatus? status,
+  required DateTime now,
+}) {
+  final merged = _isMerged(order.item);
+  final mergedAt = merged ? _mergedAt(order.item) : null;
+  return _waitGroupOf(
+    order,
+    status,
+    merged: merged,
+    mergedToday: merged && mergedAt != null && _isToday(mergedAt, now),
+  );
 }
 
 /// Who has [order]'s next move, as a group, or null when the list leaves it
@@ -378,8 +401,14 @@ FloorWaitGroup? _waitGroupOf(
     // A ready item the bridge says waits on the person has no decision to
     // answer, only the finish ask; one that holds a decision, such as a failed
     // merge, is answered before it is merged, so it stays in Waiting on you.
+    //
+    // A worker parked on a request is the person's move of another kind: the
+    // request is answered before anything is merged, so such an item stays in
+    // Waiting on you however its pull request reads.
     'person' =>
-      _readyToMerge(order.item) ? FloorWaitGroup.ready : FloorWaitGroup.you,
+      _readyToMerge(order.item) && order.workerAsk == null
+          ? FloorWaitGroup.ready
+          : FloorWaitGroup.you,
     'worker' => FloorWaitGroup.working,
     // D3 puts a forge the factory cannot read in Waiting on checks: the item
     // is waiting on the forge's answer like it waits on CI's.
@@ -488,6 +517,12 @@ String _nowLine(
       if (question.isNotEmpty) return question;
       final reason = _firstLine(decision?.reason ?? '');
       if (reason.isNotEmpty) return reason;
+      // An item with no decision waits on its worker agent's own request when
+      // the bridge's queue says so: the row says what is asked, in the words
+      // the queue's reason uses.
+      if ((order.workerAsk?.text ?? '').trim().isNotEmpty) {
+        return workerAskReason(order.workerAsk);
+      }
       return 'Waits for you';
     case FloorWaitGroup.working:
       // The worker's last activity, as the card already words it.
@@ -576,6 +611,11 @@ String _lower(String title) =>
     title.isEmpty ? title : title[0].toLowerCase() + title.substring(1);
 
 /// `"<programme> · <n of m> · #<pr>"`, parts left out when unknown.
+///
+/// A row draws it under its title and so does the item view's header, so the
+/// same item never names its programme two ways.
+String floorProgrammeLine(FloorOrderSummary order) => _programmeLine(order);
+
 String _programmeLine(FloorOrderSummary order) {
   final parts = <String>[];
   final submission = order.item.submission;
@@ -592,10 +632,11 @@ String _programmeLine(FloorOrderSummary order) {
 }
 
 /// The row's one primary action, for an item waiting on you (D3).
-String _actionOf(FactoryItem item) {
+String _actionOf(FloorOrderSummary order) {
+  final item = order.item;
   if (item.state == 'draft') return 'Review plans';
   final decision = item.decision;
-  if (decision == null) return 'Open';
+  if (decision == null) return order.workerAsk == null ? 'Open' : 'Answer';
   if (decision.kind == 'question') return 'Answer';
   if (_retryable(decision.kind)) return 'Retry';
   return 'Open';

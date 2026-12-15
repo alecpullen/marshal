@@ -3,6 +3,7 @@ import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/floor_list_model.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
+import 'package:marshal_app/src/model/queue_model.dart';
 import 'package:marshal_app/src/model/work_item_model.dart'
     show Stage, completeLabel;
 
@@ -983,6 +984,175 @@ void main() {
         }),
         'Waits for its turn',
       );
+    });
+  });
+  // A worker agent parked on a request only a person answers: the bridge's
+  // queue reports it as `ask`, and the row says what is asked in the words the
+  // queue's own reason uses, never the bare "Waits for you".
+  group('a worker that asks', () {
+    Map<String, Object?> ask({
+      String kind = 'approval',
+      String text = 'Subagent will use glm-5.3-flash. Approve?',
+    }) => {
+      'agentId': 'agent-reviewer',
+      'role': 'reviewer',
+      'kind': kind,
+      'requestId': 'req-1',
+      'text': text,
+      'since': '2026-12-12T09:00:00Z',
+    };
+
+    /// The Floor's orders for one reviewing item the queue says waits on the
+    /// person, joined with [entry]'s ask the way the shell joins the queue.
+    List<FloorOrderSummary> ordersWith({
+      Map<String, Object?>? ask,
+      String state = 'reviewing',
+      FactoryDecision? decision,
+    }) {
+      final item = factoryItem(
+        id: 'item-1',
+        title: 'Factory reliability 2',
+        state: state,
+        decision: decision,
+      );
+      return buildFloorModel(
+        items: [(host: 'strix', item: item)],
+        independentAgents: const [],
+        hosts: const <HostCapacity>[],
+        needsYouCount: 0,
+        readyPullCount: 0,
+        queueHost: 'strix',
+        queueRows: [
+          QueueRow(
+            entry: FactoryQueueEntry.fromJson({
+              'itemId': 'item-1',
+              'lane': true,
+              'waiting': 'person',
+              'ask': ?ask,
+            }),
+            item: item,
+            on: const [],
+          ),
+        ],
+      ).allOrders;
+    }
+
+    FloorListRow rowOf(
+      List<FloorOrderSummary> orders, {
+      String waitingOn = 'person',
+    }) {
+      final statuses = {
+        for (final order in orders)
+          (order.host, order.item.id): statusOf(
+            id: order.item.id,
+            waitingOn: waitingOn,
+            waitingSince: now
+                .subtract(const Duration(hours: 2))
+                .toIso8601String(),
+          ),
+      };
+      return floorListGroups(
+        orders,
+        statuses,
+        FloorGrouping.waitingOn,
+        now,
+      ).expand((group) => group.rows).single;
+    }
+
+    test('the row says what is asked, as the queue\'s reason does', () {
+      final row = rowOf(ordersWith(ask: ask()));
+
+      expect(row.group, FloorWaitGroup.you);
+      expect(
+        row.nowLine,
+        'Waiting for you: Subagent will use glm-5.3-flash. Approve?',
+      );
+      expect(row.action, 'Answer');
+      expect(row.order.workerAsk?.agentID, 'agent-reviewer');
+      expect(row.order.workerAsk?.kind, PendingKind.pendingApproval);
+    });
+
+    test('a question reads the same way', () {
+      final row = rowOf(
+        ordersWith(
+          ask: ask(kind: 'question', text: 'Keep the old shim?'),
+        ),
+      );
+
+      expect(row.nowLine, 'Waiting for you: Keep the old shim?');
+      expect(row.order.workerAsk?.kind, PendingKind.pendingQuestion);
+    });
+
+    test('an ask with no text is still just "Waits for you"', () {
+      final row = rowOf(ordersWith(ask: ask(text: '')));
+
+      expect(row.nowLine, 'Waits for you');
+      expect(row.action, 'Answer');
+    });
+
+    test('a person wait the queue gave no ask for says nothing more', () {
+      final row = rowOf(ordersWith());
+
+      expect(row.order.workerAsk, isNull);
+      expect(row.nowLine, 'Waits for you');
+      expect(row.action, 'Open');
+    });
+
+    test('an item holding a decision shows the decision, not an ask', () {
+      final row = rowOf(
+        ordersWith(
+          ask: ask(),
+          state: 'needs_input',
+          decision: question('Ship it?'),
+        ),
+      );
+
+      expect(row.nowLine, 'Ship it?');
+    });
+
+    test('a ready item whose worker asks is answered, not merged', () {
+      final row = rowOf(ordersWith(ask: ask(), state: 'ready'));
+
+      expect(row.group, FloorWaitGroup.you);
+      expect(row.action, 'Answer');
+    });
+
+    test('an item the queue joined to no ask is never given one', () {
+      final orders = buildFloorModel(
+        items: [(host: 'strix', item: factoryItem(id: 'item-1'))],
+        independentAgents: const [],
+        hosts: const <HostCapacity>[],
+        needsYouCount: 0,
+        readyPullCount: 0,
+      ).allOrders;
+
+      expect(orders.single.workerAsk, isNull);
+    });
+
+    test('an ask of another host\'s queue is not joined', () {
+      final item = factoryItem(id: 'item-1', state: 'reviewing');
+      final orders = buildFloorModel(
+        items: [(host: 'other', item: item)],
+        independentAgents: const [],
+        hosts: const <HostCapacity>[],
+        needsYouCount: 0,
+        readyPullCount: 0,
+        queueHost: 'strix',
+        queueRows: [
+          QueueRow(
+            entry: FactoryQueueEntry.fromJson({
+              'itemId': 'item-1',
+              'lane': true,
+              'waiting': 'person',
+              'ask': ask(),
+            }),
+            item: item,
+            on: const [],
+          ),
+        ],
+      ).allOrders;
+
+      expect(orders.single.workerAsk, isNull);
     });
   });
 }

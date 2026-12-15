@@ -230,6 +230,132 @@ void main() {
       );
     });
 
+    test('a policy answer names the choice it took and the options it passed '
+        'over', () {
+      // The factory took the worker's own in-scope recommendation and cleared
+      // the question, so the card that offered every choice goes with it. The
+      // options are still journalled on the report that asked, and the answer
+      // names that report's effect (factory reliability finding 9).
+      final asked = FactoryEffect.fromJson({
+        'id': 'effect-1',
+        'kind': 'implement',
+        'status': 'completed',
+        'workerRole': 'implementer',
+        'round': 1,
+        'approvalRevision': 1,
+        'worker': null,
+        'expectedHead': 'head-1',
+        'expectedBase': 'base-1',
+        'createdAt': '2026-11-17T09:10:00Z',
+        'outcome': {
+          'effectId': 'effect-1',
+          'stopReason': 'completed',
+          'error': '',
+          'headSha': 'head-1',
+          'treeSha': 'tree-1',
+          'baseSha': 'base-1',
+          'worker': null,
+          'pr': null,
+          'confirmed': true,
+          'report': {
+            'operationId': 'effect-1',
+            'outcome': 'needs_input',
+            'summary': '',
+            'question': 'Should the guard also cover the batch path?',
+            'reason': 'The plan is silent on the batch path.',
+            'baseSha': 'base-1',
+            'headSha': 'head-1',
+            'inputsAccessible': true,
+            'findings': <Object?>[],
+            'choices': [
+              {'label': 'Leave the batch path alone', 'recommended': true},
+              {'label': 'Cover the batch path too'},
+            ],
+          },
+        },
+      });
+      final entry = activityOf(
+        factoryItem(
+          effects: [asked],
+          history: [
+            factoryEvent(
+              1,
+              'answer_by_policy',
+              'Leave the batch path alone',
+              effectId: 'effect-1',
+            ),
+          ],
+        ),
+      ).single;
+
+      expect(
+        entry.text,
+        'The factory took its own recommendation: Leave the batch path alone',
+      );
+      expect(entry.detail, 'Also offered: Cover the batch path too');
+      expect(entry.who, 'The factory');
+    });
+
+    test('a policy answer with nothing passed over keeps the bridge’s words', () {
+      // One choice was offered and taken: there is no other option to name, so
+      // the entry keeps the detail it always had rather than an empty line.
+      final chosenOnly = FactoryEffect.fromJson({
+        'id': 'effect-1',
+        'kind': 'implement',
+        'status': 'completed',
+        'workerRole': 'implementer',
+        'round': 1,
+        'approvalRevision': 1,
+        'worker': null,
+        'expectedHead': 'head-1',
+        'expectedBase': 'base-1',
+        'createdAt': '2026-11-17T09:10:00Z',
+        'outcome': {
+          'effectId': 'effect-1',
+          'stopReason': 'completed',
+          'error': '',
+          'headSha': 'head-1',
+          'treeSha': 'tree-1',
+          'baseSha': 'base-1',
+          'worker': null,
+          'pr': null,
+          'confirmed': true,
+          'report': {
+            'operationId': 'effect-1',
+            'outcome': 'needs_input',
+            'summary': '',
+            'question': 'Which inspection?',
+            'reason': 'the plan names one',
+            'baseSha': 'base-1',
+            'headSha': 'head-1',
+            'inputsAccessible': true,
+            'findings': <Object?>[],
+            'choices': [
+              {'label': 'The tree', 'recommended': true},
+            ],
+          },
+        },
+      });
+      final entry = activityOf(
+        factoryItem(
+          effects: [chosenOnly],
+          history: [
+            factoryEvent(
+              1,
+              'answer_by_policy',
+              'The tree',
+              effectId: 'effect-1',
+            ),
+          ],
+        ),
+      ).single;
+      expect(
+        entry.detail,
+        'The tree',
+        reason: 'nothing was passed over, so the bridge’s message stands',
+      );
+    });
+
     test('a provider limit says which provider stopped which turn', () {
       final entry = entryOf(
         'provider_limited',
@@ -1533,9 +1659,9 @@ void main() {
       expect(copy.explanation, contains('kept in the checkout'));
     });
 
-    test('a forge stop says GitHub', () {
+    test('a forge stop names the forge, not one product', () {
       final copy = stopCopyOf('ci_unavailable', 'forge_unreachable');
-      expect(copy.title, "GitHub can't be reached");
+      expect(copy.title, "The forge can't be reached");
       expect(copy.explanation, contains('pull request'));
     });
 
@@ -1543,7 +1669,7 @@ void main() {
       final copy = stopCopyOf('ci_unavailable', 'forge_retrying');
       expect(
         copy.title,
-        'GitHub has been unreachable for a while',
+        'The forge has been unreachable for a while',
         reason:
             'a stop that clears itself is not the same stop as a dead forge',
       );
@@ -1564,7 +1690,7 @@ void main() {
       final blocked = stopCopyOf('ci_unavailable', 'checks_blocked');
       final unreachable = stopCopyOf('ci_unavailable', 'forge_unreachable');
       expect(blocked.title, "The checks can't pass as they are");
-      expect(unreachable.title, "GitHub can't be reached");
+      expect(unreachable.title, "The forge can't be reached");
       expect(blocked.explanation, isNot(unreachable.explanation));
     });
 

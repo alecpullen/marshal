@@ -199,7 +199,9 @@ func ForgeFor(r Repo, c *http.Client) (Forge, error) {
 		// share one implementation of what they have in common. The kinds are
 		// still separate, because the instances diverge — most of all in
 		// Actions — and the probe of the instance is what decides which of
-		// those operations exist here (design F6, F7).
+		// those operations exist here (design F6, F7). The kind stays on the
+		// repository, so refusals and capability reports name the product the
+		// person chose.
 		return newForgejoForge(c), nil
 	default:
 		return nil, errNoForge

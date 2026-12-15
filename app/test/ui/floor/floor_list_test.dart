@@ -503,9 +503,11 @@ void main() {
     // open: it folds by no default.
     expect(find.byType(WorkerRack), findsOneWidget);
 
-    await tester.ensureVisible(find.text('Workers'));
+    // The group's heading and the rack's own line both say Workers; the
+    // heading is the first.
+    await tester.ensureVisible(find.text('Workers').first);
     await tester.pump();
-    await tester.tap(find.text('Workers'));
+    await tester.tap(find.text('Workers').first);
     await tester.pump();
 
     expect(find.byType(WorkerRack), findsNothing);

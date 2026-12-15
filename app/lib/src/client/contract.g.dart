@@ -26744,6 +26744,7 @@ class DiskStatus {
     required this.floor,
     required this.free,
     required this.freeKnown,
+    this.measuring,
   });
 
   final int repos;
@@ -26762,6 +26763,10 @@ class DiskStatus {
   final int floor;
   final int free;
   final bool freeKnown;
+  /// Measuring is true while a fresher measurement is being taken: the
+  /// figures are the newest there are, from MeasuredAt, and a zero MeasuredAt
+  /// means none has finished yet.
+  final bool? measuring;
 
   factory DiskStatus.fromJson(Map<String, dynamic> json) {
     return DiskStatus(
@@ -26775,6 +26780,7 @@ class DiskStatus {
       floor: (json['floor'] as num).toInt(),
       free: (json['free'] as num).toInt(),
       freeKnown: json['freeKnown'] as bool,
+      measuring: json['measuring'] as bool?,
     );
   }
 
@@ -26790,6 +26796,9 @@ class DiskStatus {
     json['floor'] = floor;
     json['free'] = free;
     json['freeKnown'] = freeKnown;
+    if (measuring != null) {
+      json['measuring'] = measuring;
+    }
     return json;
   }
 }

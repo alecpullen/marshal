@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import '../client/bridge_client.dart';
@@ -119,8 +121,39 @@ class UsageModel extends SectionModel<UsageRow> {
     if (client == null) return _rows();
     _report = await client.usage(range: _range, by: _by);
     _events = await client.audit();
-    _disk = await client.disk();
+    // The disk is read beside the list, not before it: a host's measurement
+    // can take minutes, and the spend and the audit log are ready long before.
+    unawaited(_readDisk(client));
     return _rows();
+  }
+
+  /// How long to wait before asking again while the host is measuring.
+  static const diskPoll = Duration(seconds: 5);
+
+  Timer? _diskTimer;
+
+  /// Reads the disk, and while the host says it is measuring, reads it again
+  /// every [diskPoll] until the measurement is current.
+  Future<void> _readDisk(BridgeClient client) async {
+    _diskTimer?.cancel();
+    try {
+      final disk = await client.disk();
+      if (isDisposed) return;
+      _disk = disk;
+      replaceItems(_rows());
+      if (disk.measuring == true) {
+        _diskTimer = Timer(diskPoll, () => unawaited(_readDisk(client)));
+      }
+    } catch (_) {
+      // The disk row is one row of the section: a host that cannot answer it
+      // leaves the row out rather than failing the spend and the audit log.
+    }
+  }
+
+  @override
+  void dispose() {
+    _diskTimer?.cancel();
+    super.dispose();
   }
 
   @override
@@ -254,8 +287,10 @@ class UsageModel extends SectionModel<UsageRow> {
           kind: UsageRowKind.disk,
           id: 'disk',
           name: 'Disk',
-          description:
-              '${bytes(disk.repos)} of mirrors · ${bytes(disk.work)} of work',
+          description: disk.measuring == true && disk.total == 0
+              ? 'Measuring the state directory…'
+              : '${bytes(disk.repos)} of mirrors · ${bytes(disk.work)} of work'
+                    '${disk.measuring == true ? ' · measuring again' : ''}',
           value: '${bytes(disk.total)} of ${disk.budgetMB} MB',
           facts: [
             ('Mirrors', bytes(disk.repos)),

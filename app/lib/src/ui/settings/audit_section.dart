@@ -173,12 +173,13 @@ class _AuditFilters extends StatelessWidget {
               ),
           ],
           anchor: (context, toggle) => Btn(
-            model.item.isEmpty ? 'Item: every one' : 'Item: ${_itemLabel(model)}',
+            model.item.isEmpty
+                ? 'Item: every one'
+                : 'Item: ${_itemLabel(model)}',
             onTap: toggle,
           ),
         ),
-        if (model.filtered)
-          Btn('Clear the filters', onTap: model.clearFilters),
+        if (model.filtered) Btn('Clear the filters', onTap: model.clearFilters),
       ],
     );
   }
@@ -230,7 +231,9 @@ class _More extends StatelessWidget {
           Align(
             alignment: Alignment.centerLeft,
             child: Btn(
-              model.loadingMore ? 'Reading older records…' : 'Read older records',
+              model.loadingMore
+                  ? 'Reading older records…'
+                  : 'Read older records',
               onTap: model.loadingMore ? null : model.loadMore,
             ),
           ),

@@ -39,7 +39,11 @@ Map<String, dynamic> record({
 
 /// What a test says the Studio holds, so an id is named by its title.
 class _Titles implements AuditTitles {
-  const _Titles({this.items = const {}, this.sessions = const {}, this.projects = const {}});
+  const _Titles({
+    this.items = const {},
+    this.sessions = const {},
+    this.projects = const {},
+  });
 
   final Map<String, String> items;
   final Map<String, String> sessions;
@@ -82,8 +86,11 @@ void main() {
         ),
       );
 
-  AuditLogModel modelOf({AuditTitles? titles}) =>
-      AuditLogModel(client, titles: titles, now: () => DateTime.utc(2026, 12, 14, 4));
+  AuditLogModel modelOf({AuditTitles? titles}) => AuditLogModel(
+    client,
+    titles: titles,
+    now: () => DateTime.utc(2026, 12, 14, 4),
+  );
 
   test('the first page loads', () async {
     page([
@@ -204,7 +211,12 @@ void main() {
 
   test('a route the table does not name still reads', () async {
     page([
-      record(route: 'POST /api/something/new', ids: const {}, item: null, kind: null),
+      record(
+        route: 'POST /api/something/new',
+        ids: const {},
+        item: null,
+        kind: null,
+      ),
     ]);
     final model = modelOf();
     addTearDown(model.dispose);
@@ -215,52 +227,58 @@ void main() {
     expect(model.items.single.detail, 'POST /api/something/new');
   });
 
-  test('an id is named by its short id when the Studio does not hold it', () async {
-    page([record(item: '0123456789abcdef')]);
-    final model = modelOf();
-    addTearDown(model.dispose);
+  test(
+    'an id is named by its short id when the Studio does not hold it',
+    () async {
+      page([record(item: '0123456789abcdef')]);
+      final model = modelOf();
+      addTearDown(model.dispose);
 
-    await model.load();
+      await model.load();
 
-    expect(model.items.single.what, 'approved 01234567');
-  });
+      expect(model.items.single.what, 'approved 01234567');
+    },
+  );
 
-  test('a session and a project are named by the titles the Studio holds', () async {
-    page([
-      record(
-        route: 'POST /api/sessions/{id}/prompt',
-        ids: const {'id': 's-1'},
-        item: null,
-        kind: null,
-      ),
-      record(
-        ts: '2026-12-14T02:00:00Z',
-        route: 'POST /api/projects',
-        ids: const {},
-        project: '/home/alice/widgets',
-        item: null,
-        kind: null,
-      ),
-    ]);
-    final model = modelOf(
-      titles: const _Titles(
-        projects: {'/home/alice/widgets': 'Widgets'},
-        sessions: {'s-1': 'Widgets checkout fix'},
-      ),
-    );
-    addTearDown(model.dispose);
+  test(
+    'a session and a project are named by the titles the Studio holds',
+    () async {
+      page([
+        record(
+          route: 'POST /api/sessions/{id}/prompt',
+          ids: const {'id': 's-1'},
+          item: null,
+          kind: null,
+        ),
+        record(
+          ts: '2026-12-14T02:00:00Z',
+          route: 'POST /api/projects',
+          ids: const {},
+          project: '/home/alice/widgets',
+          item: null,
+          kind: null,
+        ),
+      ]);
+      final model = modelOf(
+        titles: const _Titles(
+          projects: {'/home/alice/widgets': 'Widgets'},
+          sessions: {'s-1': 'Widgets checkout fix'},
+        ),
+      );
+      addTearDown(model.dispose);
 
-    await model.load();
+      await model.load();
 
-    // A session is named by the title the Studio holds for it.
-    expect(model.items.first.what, 'sent a prompt to Widgets checkout fix');
-    expect(model.items.first.subject, AuditSubject.session);
-    // A project is named by its title, and by its last path segment when no
-    // title is held.
-    expect(model.items.last.what, 'added project Widgets');
-    expect(model.items.last.subject, AuditSubject.project);
-    expect(model.projects, [('/home/alice/widgets', 'Widgets')]);
-  });
+      // A session is named by the title the Studio holds for it.
+      expect(model.items.first.what, 'sent a prompt to Widgets checkout fix');
+      expect(model.items.first.subject, AuditSubject.session);
+      // A project is named by its title, and by its last path segment when no
+      // title is held.
+      expect(model.items.last.what, 'added project Widgets');
+      expect(model.items.last.subject, AuditSubject.project);
+      expect(model.projects, [('/home/alice/widgets', 'Widgets')]);
+    },
+  );
 
   test('an agent that is no session is named by its short id', () async {
     page([
@@ -331,7 +349,14 @@ void main() {
         status: 200,
         reason: 'the item is not a draft',
       ),
-      record(ts: '2026-12-14T02:00:00Z', surface: 'mcp', route: 'POST /mcp', ids: const {}, item: null, kind: null),
+      record(
+        ts: '2026-12-14T02:00:00Z',
+        surface: 'mcp',
+        route: 'POST /mcp',
+        ids: const {},
+        item: null,
+        kind: null,
+      ),
     ]);
     final model = modelOf();
     addTearDown(model.dispose);
@@ -346,7 +371,15 @@ void main() {
 
   test('two MCP clients are two people, each filtered by its own id', () async {
     page([
-      record(actorKind: 'client', actorName: 'neararc-cli', surface: 'mcp', route: 'POST /mcp', ids: const {}, item: null, kind: null),
+      record(
+        actorKind: 'client',
+        actorName: 'neararc-cli',
+        surface: 'mcp',
+        route: 'POST /mcp',
+        ids: const {},
+        item: null,
+        kind: null,
+      ),
       record(
         ts: '2026-12-14T02:00:00Z',
         actorKind: 'client',

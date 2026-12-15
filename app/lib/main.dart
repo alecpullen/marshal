@@ -1460,12 +1460,10 @@ class _Sections {
           // A record names the item, session or project it changed; opening
           // one is the same leave any place asks (who-did-what D5). A build
           // with no way out draws the record as a fact.
-          onOpenItem: (id) => _open?.call(
-            Place(PlaceKind.thread, host: host, id: id),
-          ),
-          onOpenSession: (id) => _open?.call(
-            Place(PlaceKind.thread, host: host, id: id),
-          ),
+          onOpenItem: (id) =>
+              _open?.call(Place(PlaceKind.thread, host: host, id: id)),
+          onOpenSession: (id) =>
+              _open?.call(Place(PlaceKind.thread, host: host, id: id)),
           onOpenProject: (root) =>
               _open?.call(Place.conversation(host: host, id: root)),
         ),

@@ -1787,8 +1787,7 @@ class _FixtureAuditTitles implements AuditTitles {
   String? session(String id) => null;
 
   @override
-  String? project(String root) =>
-      root == '/srv/widgets' ? 'widgets' : null;
+  String? project(String root) => root == '/srv/widgets' ? 'widgets' : null;
 }
 
 /// What the audit fixture says changed on this host, newest first, with a
@@ -2216,11 +2215,13 @@ Widget _settings({
   // 2): a person approving work over the web listener, the owner adding a host
   // over the socket, an MCP client calling a tool, a project added, and one
   // refusal that says why.
-  final audit = auditLog ?? AuditLogModel.fixture(
-    records: _auditRecords,
-    titles: const _FixtureAuditTitles(),
-    now: () => shellNow,
-  );
+  final audit =
+      auditLog ??
+      AuditLogModel.fixture(
+        records: _auditRecords,
+        titles: const _FixtureAuditTitles(),
+        now: () => shellNow,
+      );
   final notifications = NotificationsModel.fixture(
     webhooks: const [
       NotifyWebhook(

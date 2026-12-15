@@ -135,23 +135,64 @@ const auditWording = <String, AuditWording>{
   // neararc called marshal_work_item".
   'POST /mcp': AuditWording('called'),
   // Projects, sessions and agents.
-  'POST /api/projects': AuditWording('added project', subject: AuditSubject.project),
-  'DELETE /api/projects': AuditWording('removed project', subject: AuditSubject.project),
+  'POST /api/projects': AuditWording(
+    'added project',
+    subject: AuditSubject.project,
+  ),
+  'DELETE /api/projects': AuditWording(
+    'removed project',
+    subject: AuditSubject.project,
+  ),
   'POST /api/sessions': AuditWording('started a session'),
-  'POST /api/sessions/{id}/prompt': AuditWording('sent a prompt to', subject: AuditSubject.session),
-  'POST /api/sessions/{id}/cancel': AuditWording('cancelled', subject: AuditSubject.session),
-  'POST /api/sessions/{id}/steer': AuditWording('steered', subject: AuditSubject.session),
-  'POST /api/sessions/{id}/mode': AuditWording('changed the mode of', subject: AuditSubject.session),
-  'DELETE /api/sessions/{id}': AuditWording('deleted', subject: AuditSubject.session),
+  'POST /api/sessions/{id}/prompt': AuditWording(
+    'sent a prompt to',
+    subject: AuditSubject.session,
+  ),
+  'POST /api/sessions/{id}/cancel': AuditWording(
+    'cancelled',
+    subject: AuditSubject.session,
+  ),
+  'POST /api/sessions/{id}/steer': AuditWording(
+    'steered',
+    subject: AuditSubject.session,
+  ),
+  'POST /api/sessions/{id}/mode': AuditWording(
+    'changed the mode of',
+    subject: AuditSubject.session,
+  ),
+  'DELETE /api/sessions/{id}': AuditWording(
+    'deleted',
+    subject: AuditSubject.session,
+  ),
   'POST /api/agents': AuditWording('started an agent'),
-  'POST /api/agents/{id}/merge': AuditWording('merged', subject: AuditSubject.agent),
-  'POST /api/agents/{id}/discard': AuditWording('discarded', subject: AuditSubject.agent),
-  'POST /api/agents/{id}/pause': AuditWording('paused', subject: AuditSubject.agent),
-  'POST /api/agents/{id}/resume': AuditWording('resumed', subject: AuditSubject.agent),
-  'POST /api/agents/{id}/hold': AuditWording('held', subject: AuditSubject.agent),
-  'POST /api/agents/{id}/exit': AuditWording('exited', subject: AuditSubject.agent),
+  'POST /api/agents/{id}/merge': AuditWording(
+    'merged',
+    subject: AuditSubject.agent,
+  ),
+  'POST /api/agents/{id}/discard': AuditWording(
+    'discarded',
+    subject: AuditSubject.agent,
+  ),
+  'POST /api/agents/{id}/pause': AuditWording(
+    'paused',
+    subject: AuditSubject.agent,
+  ),
+  'POST /api/agents/{id}/resume': AuditWording(
+    'resumed',
+    subject: AuditSubject.agent,
+  ),
+  'POST /api/agents/{id}/hold': AuditWording(
+    'held',
+    subject: AuditSubject.agent,
+  ),
+  'POST /api/agents/{id}/exit': AuditWording(
+    'exited',
+    subject: AuditSubject.agent,
+  ),
   // What a person answers, and what a client is allowed to do.
-  'POST /api/permissions/{toolCallId}': AuditWording('answered a permission request'),
+  'POST /api/permissions/{toolCallId}': AuditWording(
+    'answered a permission request',
+  ),
   'POST /api/questions/{questionId}': AuditWording('answered a question'),
   'POST /api/pending/{id}/approve': AuditWording('approved intake'),
   'POST /api/pending/{id}/deny': AuditWording('denied intake'),
@@ -170,7 +211,9 @@ const auditWording = <String, AuditWording>{
   'DELETE /api/repos/{id}': AuditWording('removed a repository'),
   'POST /api/network/decisions': AuditWording('answered a network request'),
   'PUT /api/notifications': AuditWording('changed where Marshal reaches you'),
-  'POST /api/notifications/test': AuditWording('tested where Marshal reaches you'),
+  'POST /api/notifications/test': AuditWording(
+    'tested where Marshal reaches you',
+  ),
   'POST /api/schedules': AuditWording('added a schedule'),
   'PUT /api/schedules/{id}': AuditWording('changed a schedule'),
   'DELETE /api/schedules/{id}': AuditWording('removed a schedule'),
@@ -429,7 +472,8 @@ class AuditLogModel extends SectionModel<AuditRow> {
     final seen = <String, String>{};
     for (final row in items) {
       if (row.project.isEmpty) continue;
-      seen[row.project] = _titles.project(row.project) ?? _projectName(row.project);
+      seen[row.project] =
+          _titles.project(row.project) ?? _projectName(row.project);
     }
     final keys = seen.keys.toList()..sort();
     return [for (final key in keys) (key, seen[key]!)];
@@ -441,7 +485,8 @@ class AuditLogModel extends SectionModel<AuditRow> {
     final seen = <String, String>{};
     for (final row in items) {
       if (row.subject != AuditSubject.item || row.subjectId.isEmpty) continue;
-      seen[row.subjectId] = _titles.item(row.subjectId) ?? shortItemID(row.subjectId);
+      seen[row.subjectId] =
+          _titles.item(row.subjectId) ?? shortItemID(row.subjectId);
     }
     final keys = seen.keys.toList()..sort();
     return [for (final key in keys) (key, seen[key]!)];
@@ -564,9 +609,7 @@ class AuditLogModel extends SectionModel<AuditRow> {
   Future<AuditRow> persist(AuditRow item) async => item;
 
   /// The rows the held records read as.
-  List<AuditRow> _rows() => [
-    for (final record in _records) _row(record),
-  ];
+  List<AuditRow> _rows() => [for (final record in _records) _row(record)];
 
   /// One record, worded.
   AuditRow _row(AuditRecord record) {
@@ -591,7 +634,10 @@ class AuditLogModel extends SectionModel<AuditRow> {
       person: auditActorValue(record.actor),
       what: name.isEmpty ? word : '$word $name',
       detail: route.isEmpty
-          ? [record.method ?? '', record.route ?? ''].where((s) => s.isNotEmpty).join(' ')
+          ? [
+              record.method ?? '',
+              record.route ?? '',
+            ].where((s) => s.isNotEmpty).join(' ')
           : route,
       at: at,
       age: relativeAge(at, _now()),
@@ -642,7 +688,10 @@ class AuditLogModel extends SectionModel<AuditRow> {
       ),
       AuditSubject.session => (AuditSubject.session, _first([ids['id']])),
       AuditSubject.agent => (AuditSubject.agent, _first([ids['id']])),
-      AuditSubject.host => (AuditSubject.host, _first([ids['name'], ids['id']])),
+      AuditSubject.host => (
+        AuditSubject.host,
+        _first([ids['name'], ids['id']]),
+      ),
     };
   }
 

@@ -880,7 +880,7 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 				b.WriteString(factoryContinuationSection(prev))
 			} else {
 				fmt.Fprintf(&b, "Repair round %d from reviewed head %s. Diagnose and address the combined evidence below.\n", effect.Round, prev.HeadSHA)
-				if target, ok := factoryConflictRepairTarget(item, effect); ok {
+				if target, ok := factoryConflictRepairTarget(item); ok {
 					branch := factoryTargetBranch(item)
 					fmt.Fprintf(&b, "The delivery pull request conflicts with its target branch %s, so the forge runs no checks on it until the conflict is resolved. Merge commit %s of %s into your branch: run git fetch origin %s, then git merge %s. Always merge; never rebase and never force-push. Resolve the conflicts so that both sides' intent is kept: what the target branch changed and what this work changed. Run the relevant tests, and commit the merge. Do not push; the factory publishes your commit.\n", branch, target, branch, branch, target)
 				}
@@ -1239,23 +1239,6 @@ func factoryReportFieldsPrompt(kind string) string {
 // continue, so the factory takes the recommendation and carries on.
 const factoryChoicesPrompt = "When you stop for the person and know the ways forward, list two to four of them under your question, each a short label to tap with an optional one-sentence note, and mark your own pick \"(recommended)\", so the person can choose one instead of typing it. Mark a recommendation only for an option that stays inside this item's approved plan and scope; never recommend one that widens the work.\n" +
 	"Say plainly when only a person can decide, and why: the question turns on product intent, it would change the approved scope, the plan and the spec conflict, it needs access you do not have, or it would edit another feature's files. Say nothing of the kind when the question is one you could settle yourself by taking your recommendation: the factory then takes it and you carry on, and the person sees what was chosen.\n"
-
-// factoryConflictRepairTarget reports whether the implement effect is a
-// conflict repair's round, and the target branch commit it merges. Such a round
-// follows the resume that was derived with the pr_conflicting event.
-func factoryConflictRepairTarget(item FactoryItem, effect FactoryEffect) (string, bool) {
-	for n := 1; n < len(item.Effects); n++ {
-		if item.Effects[n].ID == effect.ID {
-			// An update whose merge git could not make hands the same repair
-			// to the implementer, on the target it tried to merge.
-			if target, ok := factoryUpdateConflict(&item.Effects[n-1]); ok {
-				return target, true
-			}
-			return factoryConflictResume(item, item.Effects[n-1])
-		}
-	}
-	return "", false
-}
 
 // factoryRestackConflict reports whether the implement effect is the turn a
 // restack's conflict became, with the base the item stands on, the base its

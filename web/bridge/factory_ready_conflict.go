@@ -102,6 +102,54 @@ func factoryReadyConflictTarget(i FactoryItem, o FactoryObservation) string {
 	return strings.TrimSpace(o.TargetHead)
 }
 
+// factoryConflictRepairTarget is the target branch commit the implementer's turn
+// merges because the delivery pull request conflicts, and whether a conflict is
+// owed at all (design D4).
+//
+// It is read from the journal's newest unanswered conflict, never from the step
+// beside the implement effect. A conflict outlives the effect that first saw it:
+// a stop for the allowance, the person's grant, the park that hands the lane
+// back and the resume that ends the wait all stand between it and the turn, and
+// the round the grant buys is still the round the conflict asked for. Reading it
+// from the adjacent effect is what made a granted repair change nothing, because
+// after a park and a resume the effect beside the implement is a plain resume.
+//
+// A conflict is answered when a publish completes after it — the merge the
+// repair made landed — and by nothing else: a park, a resume and a failed turn
+// leave it owed, and an effect that ended without publishing never answered it.
+func factoryConflictRepairTarget(i FactoryItem) (string, bool) {
+	found := -1
+	for n, ev := range i.History {
+		switch {
+		case ev.Kind == "pr_conflicting", ev.Kind == factoryEventUpdateConflict:
+			found = n
+		case ev.Kind == "effect_completed" && ev.Message == "publish":
+			found = -1
+		}
+	}
+	if found < 0 {
+		return "", false
+	}
+	id := i.History[found].EffectID
+	for n := range i.Effects {
+		if i.Effects[n].ID != id {
+			continue
+		}
+		e := &i.Effects[n]
+		// An update whose merge git could not make names the target it tried to
+		// merge; a resume derived for a delivery conflict names it as the base
+		// the repair stands on.
+		if target, ok := factoryUpdateConflict(e); ok {
+			return target, true
+		}
+		if e.Kind == "resume" && e.ExpectedBase != "" {
+			return e.ExpectedBase, true
+		}
+		break
+	}
+	return "", false
+}
+
 // factoryConflictBudgetReason says why a conflict repair cannot start for want
 // of a round, in words for the person who can grant one.
 func factoryConflictBudgetReason(i FactoryItem) string {

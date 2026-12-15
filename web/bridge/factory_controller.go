@@ -1757,14 +1757,10 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			prev := i.Rounds[len(i.Rounds)-1]
 			// A conflict repair of a ready item follows a round that was reviewed
 			// and passed: that round is what conflicts now, so it is the reason
-			// for a new round and never for readiness.
-			repairing := false
-			if last != nil {
-				_, repairing = factoryConflictResume(i, *last)
-			}
-			if _, ok := factoryUpdateConflict(last); ok {
-				repairing = true
-			}
+			// for a new round and never for readiness. The conflict is the
+			// journal's newest unanswered one, so a grant, a park and a resume
+			// between it and this turn change nothing (design D4).
+			_, repairing := factoryConflictRepairTarget(i)
 			if factoryRestackRepairPending(i) != nil {
 				repairing = true
 			}
@@ -1793,13 +1789,14 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 		}
 		if kind == "implement" && round > factoryAllowance(i) && !factoryRestackRepair(last) && factoryRestackRepairPending(i) == nil {
 			reason := "implementation round allowance exhausted"
+			// A conflict the journal still owes a merge of is what the round
+			// would be for, so the stop says so rather than that the count ran
+			// out: the person granting one must know it buys the repair (design
+			// D4).
+			if _, owed := factoryConflictRepairTarget(i); owed {
+				reason = factoryConflictBudgetReason(i)
+			}
 			if last != nil {
-				if _, repairing := factoryConflictResume(i, *last); repairing {
-					reason = factoryConflictBudgetReason(i)
-				}
-				if _, repairing := factoryUpdateConflict(last); repairing {
-					reason = factoryConflictBudgetReason(i)
-				}
 				// A hand-back that has no round left to continue in is the
 				// person's question, and the list it handed back is what they
 				// need to answer it.
@@ -1811,13 +1808,11 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			return i, nil, nil
 		}
 		if kind == "implement" && last != nil {
-			// A round that follows a conflict repair's resume stands on the
-			// target head that resume recorded, whatever the delivery PR says
-			// now: the forge recomputes mergeability when a branch moves.
-			if target, ok := factoryConflictResume(i, *last); ok {
-				base = target
-			}
-			if target, ok := factoryUpdateConflict(last); ok {
+			// A round that answers a conflict the journal still owes stands on
+			// the target head that conflict named, whatever the delivery PR says
+			// now and however many parks and resumes stand between them: the
+			// forge recomputes mergeability when a branch moves.
+			if target, ok := factoryConflictRepairTarget(i); ok {
 				base = target
 			}
 			if factoryRestackRepair(last) {
@@ -1956,22 +1951,6 @@ func factoryDropFailedRound(i *FactoryItem) {
 			return
 		}
 	}
-}
-
-// factoryConflictResume reports whether e is the resume of a conflict repair
-// and the target commit that repair merges. The repair is marked by the
-// pr_conflicting event the resume was derived with, and the commit is the base
-// the resume carries.
-func factoryConflictResume(i FactoryItem, e FactoryEffect) (string, bool) {
-	if e.Kind != "resume" || e.ExpectedBase == "" {
-		return "", false
-	}
-	for _, ev := range i.History {
-		if ev.Kind == "pr_conflicting" && ev.EffectID == e.ID {
-			return e.ExpectedBase, true
-		}
-	}
-	return "", false
 }
 
 // factoryRestackRepair reports whether e is a restack whose rebase git could not

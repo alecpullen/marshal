@@ -531,6 +531,55 @@ func TestFactoryRevisionExistingAllowanceEnforced(t *testing.T) {
 	}
 }
 
+// TestFactoryRevisionActivationKeepsSubagents checks an amendment changes the
+// approved text and nothing else the work was approved under: the subagent
+// settings the active revision froze ride into the activated one. An approval
+// that dropped them is journalled in the legacy shape, without the two keys,
+// binds nothing for the workers started under it, and is an object the
+// Studio's decoder once could not read.
+func TestFactoryRevisionActivationKeepsSubagents(t *testing.T) {
+	f := newRevisionFixture(t)
+	implementer := FactorySubagentSettings{Enabled: true, Model: "provider/implementer-child", Concurrency: 2}
+	reviewer := FactorySubagentSettings{Enabled: true, Model: "provider/reviewer-child", Concurrency: 1}
+	revisionState(t, f, "subagents", func(dst *FactoryItem) error {
+		// Approvals are append-only, so the settings arrive the way a route
+		// change carries them: a newer revision of the same text.
+		next := dst.Approvals[len(dst.Approvals)-1]
+		next.Revision++
+		next.ImplementerSubagents, next.ReviewerSubagents = implementer, reviewer
+		next.RouteOnly = true
+		dst.Approvals = append(dst.Approvals, next)
+		return nil
+	})
+	revisionImplementingItem(t, f)
+	proposed, err := f.propose("rev-subagents", "plan v2\n", "spec v2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	authorized, err := f.command(authorizeCommand(proposed.Proposals[0], "amend", "wait_safe"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	activated, err := f.ctl.activateRevision(authorized, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := activated.Approvals[len(activated.Approvals)-1]
+	if got.Plan != "plan v2\n" {
+		t.Fatalf("the amendment did not activate: %+v", got)
+	}
+	if got.ImplementerSubagents != implementer || got.ReviewerSubagents != reviewer {
+		t.Fatalf("activated approval froze implementer %+v and reviewer %+v, want %+v and %+v", got.ImplementerSubagents, got.ReviewerSubagents, implementer, reviewer)
+	}
+	raw, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"implementerSubagents"`) || !strings.Contains(string(raw), `"reviewerSubagents"`) {
+		t.Fatalf("activated approval was written in the legacy shape: %s", raw)
+	}
+}
+
 // TestFactoryRevisionFollowUpIdempotentRecovery checks the durable follow-up
 // intent: one confirmation creates one draft linked to its source, a replay
 // creates nothing, and a lost association is reconciled after a restart without

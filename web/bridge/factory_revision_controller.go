@@ -466,10 +466,22 @@ func (c *FactoryController) activateRevision(item FactoryItem, n int) (FactoryIt
 		if len(dst.Effects) > 0 && dst.Effects[len(dst.Effects)-1].Status != "completed" {
 			return ErrFactoryConflict
 		}
-		approval := FactoryApproval{Revision: active.Revision + 1, Plan: p.Plan, Spec: p.Spec, PlanHash: factoryApprovalHash(
-
-			p.Plan,
-			p.Spec, active.EditSnapshot), Config: active.Config, EditSnapshot: factoryCloneSnapshot(active.EditSnapshot), ApprovedAt: now}
+		// The amendment changes the approved text and nothing else the work
+		// was approved under, so the subagent settings the active revision
+		// froze ride along, as a route change carries them. Dropped, the
+		// approval would be journalled in the legacy shape and bind nothing
+		// for the workers started under it.
+		approval := FactoryApproval{
+			Revision:             active.Revision + 1,
+			Plan:                 p.Plan,
+			Spec:                 p.Spec,
+			PlanHash:             factoryApprovalHash(p.Plan, p.Spec, active.EditSnapshot),
+			Config:               active.Config,
+			EditSnapshot:         factoryCloneSnapshot(active.EditSnapshot),
+			ImplementerSubagents: active.ImplementerSubagents,
+			ReviewerSubagents:    active.ReviewerSubagents,
+			ApprovedAt:           now,
+		}
 
 		dst.Approvals = append(dst.Approvals, approval)
 		p.Status = "activated"

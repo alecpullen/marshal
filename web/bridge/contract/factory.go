@@ -254,9 +254,12 @@ type FactoryApproval struct {
 	// the draft's override, resolved when the approval was written. They are
 	// values, not pointers, because an approval states what was approved.
 	// An approval journalled before they existed carries the zero value and
-	// keeps its bytes; nothing re-derives them for it.
-	ImplementerSubagents FactorySubagentSettings `json:"implementerSubagents"`
-	ReviewerSubagents    FactorySubagentSettings `json:"reviewerSubagents"`
+	// keeps its bytes; nothing re-derives them for it. Such an approval is
+	// written without the two keys (MarshalJSON), so the wire marks them
+	// optional: omitempty never omits a struct here, it tells a client the key
+	// may be absent.
+	ImplementerSubagents FactorySubagentSettings `json:"implementerSubagents,omitempty"`
+	ReviewerSubagents    FactorySubagentSettings `json:"reviewerSubagents,omitempty"`
 	ApprovedAt           time.Time               `json:"approvedAt"`
 	// RouteOnly marks a revision a set_route command appended: it differs from
 	// the revision before it in its routes alone, so the review, the checks and
@@ -354,7 +357,7 @@ type FactoryWorker struct {
 	// zero value for both, and FactoryWorker's marshalling keeps that worker's
 	// record byte-identical so an older journal still replays.
 	ApprovalRevision uint64                  `json:"approvalRevision,omitempty"`
-	Subagents        FactorySubagentSettings `json:"subagents"`
+	Subagents        FactorySubagentSettings `json:"subagents,omitempty"`
 }
 
 type FactoryPR struct {

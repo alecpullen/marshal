@@ -338,6 +338,17 @@ func (f *Fleet) sweepOwnRestart(ctx context.Context, now time.Time) {
 // daemonHolds lists what keeps the daemon from restarting at now: every
 // project child's busy lines, the quiet lines when quiet is true, and the
 // running agents (decision 1). The caller holds sweepMu.
+//
+// Under a hand-over those lines are not holds. The work they name runs inside an
+// agent that outlives the re-exec, so the restart moves it rather than ending it,
+// and the coordinator's final barrier is what decides — it refuses on everything
+// the bridge itself is running, and on any agent whose own gate is not answered
+// (fast restart, R3, Decision 3). Reporting the carried work here as well would
+// make a hand-over impossible: this list is read before the barrier is asked, so
+// a turn in flight would keep the restart waiting for itself.
+//
+// What is kept is the anomaly: a project that does not answer is not the agent's
+// own work, and nothing else would report it.
 func (f *Fleet) daemonHolds(ctx context.Context, now time.Time, quiet bool) []string {
 	var lines []string
 	seen := make(map[string]bool)
@@ -348,6 +359,7 @@ func (f *Fleet) daemonHolds(ctx context.Context, now time.Time, quiet bool) []st
 		seen[line] = true
 		lines = append(lines, line)
 	}
+	carried := f.handoverInFlight()
 
 	children := f.projectChildSnapshot()
 	// Root order, so the first hold a caller reports is the same one twice.
@@ -367,6 +379,9 @@ func (f *Fleet) daemonHolds(ctx context.Context, now time.Time, quiet bool) []st
 			add("project " + root + " did not answer")
 			continue
 		}
+		if carried {
+			continue
+		}
 		for _, line := range state.Busy {
 			add(line)
 		}
@@ -375,6 +390,9 @@ func (f *Fleet) daemonHolds(ctx context.Context, now time.Time, quiet bool) []st
 		}
 	}
 
+	if carried {
+		return lines
+	}
 	for _, a := range f.Snapshot() {
 		name := a.Name
 		if name == "" {
@@ -388,6 +406,18 @@ func (f *Fleet) daemonHolds(ctx context.Context, now time.Time, quiet bool) []st
 		}
 	}
 	return lines
+}
+
+// handoverInFlight reports whether the operation recorded on this instance would
+// be a hand-over under the agents running right now: the work they hold moves with
+// them, so a restart does not wait for it. A full drain, and no operation at all,
+// answer false, and both keep the pre-hand-over behaviour exactly.
+func (f *Fleet) handoverInFlight() bool {
+	d := f.drainOwners()
+	if d == nil {
+		return false
+	}
+	return d.c.liveKind() == drainstate.KindHandover
 }
 
 // fireSelfRestart checks the own binary, announces and sends; it answers the

@@ -1717,6 +1717,27 @@ func (c *drainCoordinator) reserveLocked(kind, parent, owner string, carried boo
 // client that lost the answer can safely repeat it. An ambiguous transfer is
 // not completed at all — it stays a blocker until somebody can say where the
 // work went.
+// CarryReservation marks one admission's reservation as work a hand-over moves
+// rather than waits for (fast restart, R3, Decision 3).
+//
+// The reservation itself stays, and the work it accounts for is still owned
+// until its outcome is recorded: only what a *hand-over* decides changes. A full
+// drain waits for it exactly as before, which is why this is a mark and never a
+// release. It is taken when the work it admits has begun running inside an agent
+// that outlives the daemon — before that it is a process being created, which a
+// re-exec ends.
+func (c *drainCoordinator) CarryReservation(instanceID, reservationID string) (contract.DrainStatus, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.checkInstance(instanceID); err != nil {
+		return c.statusLocked(), err
+	}
+	if r, ok := c.reservations[reservationID]; ok {
+		r.Carried = true
+	}
+	return c.statusLocked(), nil
+}
+
 func (c *drainCoordinator) CompleteReservation(instanceID, reservationID string) (contract.DrainStatus, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

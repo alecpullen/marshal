@@ -181,6 +181,20 @@ func (a intakeAdmission) released() {
 	a.start.drain.finish(a.start.res)
 }
 
+// carried marks the admission's reservation as work a hand-over moves rather
+// than waits for (fast restart, R3, Decision 3).
+//
+// It is taken once the work this admission guards has reached an agent that
+// outlives the daemon. It never releases: the reservation still accounts for the
+// work until its outcome is recorded, so a full drain waits for it as it always
+// did, and a fleet with no coordinator has nothing to mark.
+func (a intakeAdmission) carried() {
+	if a.start.res == nil || a.start.drain == nil {
+		return
+	}
+	a.start.drain.carry(a.start.res)
+}
+
 // admitIntake is root admission: it decides, before the first side effect of
 // one independently submitted operation, whether it may start, whether its work
 // is already recorded, or whether it has to wait.
@@ -250,6 +264,26 @@ func (f *Fleet) admitIntake(key intakeKey) (intakeAdmission, error) {
 func (f *Fleet) intakeGateClosed() bool {
 	d := f.drainOwners()
 	return d != nil && d.busy()
+}
+
+// recoveryGateClosed reports whether a drain defers the restore of retained
+// records. It is intakeGateClosed without a hand-over's opening fence.
+//
+// That fence keeps *new work* out until the carried agents' gates are open, and
+// it is the reason the order in a hand-over is reattach-then-open (fast restart,
+// R3, Decision 4). Retained records are not new work: restoring them is how this
+// process reconnects to the agents it must open, so deferring them on the fence
+// they exist to lift would be a daemon that never admits anything again. A drain
+// that has not settled still defers the whole pass, exactly as before.
+func (f *Fleet) recoveryGateClosed() bool {
+	d := f.drainOwners()
+	if d == nil {
+		return false
+	}
+	if d.closing.Load() {
+		return true
+	}
+	return unsettledDrainPhase(d.c.Status().Phase)
 }
 
 // admissionClosed is the gate a fresh bridge-owned launch answers with: nil
@@ -938,7 +972,7 @@ func (f *Fleet) resumeHeldFirstTurn(ctx context.Context, key intakeKey, rec held
 	if !admission.started() {
 		return false
 	}
-	f.deliverFirstTurn(key, *rec.Request, rec.AgentID, admission.released)
+	f.deliverFirstTurn(key, *rec.Request, rec.AgentID, admission)
 	return true
 }
 
@@ -1300,7 +1334,7 @@ func (f *Fleet) submit(ctx context.Context, req SpawnRequest, key intakeKey) (Su
 		}
 		return SubmitResult{PendingID: held.ID, AgentID: id, Status: intakeHeldStatus, DrainID: held.DrainID}, nil
 	}
-	f.deliverFirstTurn(key, req, id, admission.released)
+	f.deliverFirstTurn(key, req, id, admission)
 	return SubmitResult{AgentID: id, Status: "running"}, nil
 }
 
@@ -1319,11 +1353,18 @@ func (f *Fleet) submit(ctx context.Context, req SpawnRequest, key intakeKey) (Su
 // or a delivery that failed. Keeping it open until then is what stops an
 // activation from committing over a turn that has been dispatched but that no
 // owner has registered yet.
-func (f *Fleet) deliverFirstTurn(key intakeKey, req SpawnRequest, agentID string, release func()) {
+//
+// The admission is marked carried once its turn has reached an agent that
+// outlives the daemon — a socket-served one — because from that moment the work
+// it accounts for is the agent's own turn, which a hand-over moves rather than
+// waits for (fast restart, R3, Decision 3). It is a mark and not a release: the
+// reservation still accounts for the work until its outcome is recorded, so a
+// full drain waits for it exactly as it always did. Until the owner exists, the
+// reservation holds: a spawn is the bridge creating a process, and a re-exec
+// would end one.
+func (f *Fleet) deliverFirstTurn(key intakeKey, req SpawnRequest, agentID string, admission intakeAdmission) {
 	if strings.TrimSpace(agentID) == "" || strings.TrimSpace(req.Prompt) == "" {
-		if release != nil {
-			release()
-		}
+		admission.released()
 		return
 	}
 	go func() {
@@ -1331,14 +1372,15 @@ func (f *Fleet) deliverFirstTurn(key intakeKey, req SpawnRequest, agentID string
 		// accepted turn, a refused one, or a delivery that failed. Releasing it
 		// before the prompt has reached the owner is what let an activation
 		// commit over work no owner had registered yet.
-		if release != nil {
-			defer release()
-		}
+		defer admission.released()
 		rt, err := f.RuntimeForSession(agentID)
 		if err != nil {
 			slog.Default().Warn("webbridge: a submission's first turn was not delivered",
 				"agent", agentID, "err", err)
 			return
+		}
+		if rt.child != nil && rt.child.socketServed() {
+			admission.carried()
 		}
 		err = rt.reg.Prompt(context.Background(), f.sessionIDFor(rt), req.Prompt)
 		if err == nil || !ownerDrainRefusal(err) {

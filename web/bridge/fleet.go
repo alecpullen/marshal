@@ -3907,6 +3907,22 @@ func (d *fleetDrain) bind(owner, name string, epoch uint64) {
 // finish releases the reservation a spawn took, once the owner has the work or
 // refused it before admitting anything. Completion is idempotent in the
 // coordinator, so a path that gives up and one that succeeds both call it.
+// carry marks one admission's reservation as work a hand-over moves rather than
+// waits for (fast restart, R3, Decision 3): the turn it admits is running inside
+// an agent that outlives the daemon, so the next process picks it up instead of
+// the drain waiting for it to finish.
+//
+// It marks and never releases: the reservation still accounts for the work until
+// its outcome is recorded, so a full drain waits for it exactly as it did before.
+func (d *fleetDrain) carry(res *drainReservation) {
+	if d == nil || res == nil {
+		return
+	}
+	if _, err := d.c.CarryReservation(d.inst, res.ID); err != nil {
+		slog.Default().Warn("webbridge: a carried admission could not be marked", "reservation", res.ID, "err", err)
+	}
+}
+
 func (d *fleetDrain) finish(res *drainReservation) {
 	if d == nil || res == nil {
 		return

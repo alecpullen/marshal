@@ -41,6 +41,23 @@ func (c *drainCoordinator) recordedKind() string {
 	return c.rec.Kind
 }
 
+// liveKind is how the operation in flight would end right now, under the agents
+// running at this moment, or "" when no operation is in flight.
+//
+// It is the live plan and not the recorded one, because the two answer different
+// questions: the record is how a settled operation ended, and this is whether the
+// work running now will be carried or waited for. The restart paths read it to
+// decide which holds are the bridge's own — a re-exec ends those — and which
+// belong to an agent that keeps running (fast restart, R3).
+func (c *drainCoordinator) liveKind() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.held {
+		return ""
+	}
+	return c.planLocked(c.rec.Target).Kind
+}
+
 // noteHandoverActivation marks a process that started into an activation a
 // hand-over committed, so admission stays shut until the gates it carried are
 // open again (fast restart, R3, Decision 4).

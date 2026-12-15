@@ -175,11 +175,11 @@ func (f *Fleet) reattachFactoryWorker(ctx context.Context, item FactoryItem, w F
 		return ErrFactoryUncertain
 	}
 	if !child.Containerized && !f.hostWorkerReattachable(child) {
-		// A host worker whose socket-served agent is gone kept no turn: its
-		// saved session is restored on a fresh runtime the way a parked resume
-		// restores it, unless something was in flight. Anything that is not
-		// reattachable keeps today's rule, where a host worker's process died
-		// with the daemon.
+		// No record names a live process, so there is nothing to reconnect to: a
+		// host worker's saved session is restored on a fresh runtime the way a
+		// parked resume restores it, unless something was in flight. Anything
+		// that is not reattachable keeps today's rule, where a host worker's
+		// process died with the daemon.
 		if !factoryHostWorkerRestorable(item) {
 			return ErrFactoryUncertain
 		}
@@ -228,6 +228,21 @@ func (f *Fleet) reattachFactoryWorker(ctx context.Context, item FactoryItem, w F
 		}
 		return err
 	}
+	if !child.Containerized && rt != nil && rt.project == nil && rt.child != nil && !rt.child.SocketReattached() {
+		// The pre-check said a live process was recorded, but this runtime is a
+		// fresh process with no session: the agent died in the gap and the
+		// record only looked alive. Loading the saved session into a new process
+		// would claim an outcome for whatever turn the dead agent was running —
+		// exactly what the recovery decision exists to settle.
+		//
+		// An agent whose session lives on its project's shared child has no
+		// socket-served child of its own to judge: the child either kept the
+		// sessions or it is gone, and that is the project child's own reattach.
+		if !factoryHostWorkerRestorable(item) {
+			f.discardFailedFactoryRuntime(a.ID, rt)
+			return ErrFactoryUncertain
+		}
+	}
 	if err := f.restoreSession(ctx, rt, a); err != nil {
 		f.releaseAgent(a.ID, false)
 		return err
@@ -235,12 +250,19 @@ func (f *Fleet) reattachFactoryWorker(ctx context.Context, item FactoryItem, w F
 	return nil
 }
 
-// hostWorkerReattachable reports whether a host worker's agent is still running
-// on its own control socket, so reattachFactoryWorker can reconnect to it rather
-// than restore its saved session on a new process (fast restart, R1).
+// hostWorkerReattachable reports whether a host worker's agent may still be
+// running on its own control socket, so reattachFactoryWorker can try to
+// reconnect to it rather than restore its saved session on a new process (fast
+// restart, R1).
 //
-// The record is what makes it possible: it names the process, and a process that
-// is gone answers false. A worker on pipes has no record at all.
+// This is a hint, not the proof. It reads the record and asks whether its
+// process exists, which a zombie the previous image never reaped passes; and it
+// must not dial, because a key this image already serves — a project child it
+// started — answers one connection at a time and would make a live agent look
+// gone. The proof is the reattach itself: after the runtime starts,
+// reattachFactoryWorker asks the child whether it reattached
+// (Child.SocketReattached) and applies the old decision when it did not. A
+// worker on pipes has no record at all, so it answers false here.
 func (f *Fleet) hostWorkerReattachable(child *Child) bool {
 	if child == nil || !f.socketServed() || child.Socket == nil {
 		return false

@@ -228,6 +228,23 @@ func (c *Child) socketServed() bool {
 	return ok
 }
 
+// SocketReattached reports whether this child's current generation reattached to
+// a recorded socket-served process, rather than starting a new one. It is how a
+// caller that must not claim an outcome for a killed turn distinguishes the
+// agent that answered from a fresh process standing in for it: a record's
+// process ID answers "alive" for a zombie the previous daemon image never
+// reaped (fast restart, R1).
+func (c *Child) SocketReattached() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	tr := c.transport
+	c.mu.Unlock()
+	st, ok := tr.(*socketTransport)
+	return ok && st.reusedProcess()
+}
+
 // keepaliveInterval is how often the bridge pings a quiet child so the
 // agent's idle deadline (internal/acp idleDeadlineConn, 10 min) never
 // fires on a healthy connection. A ping is an unknown-method

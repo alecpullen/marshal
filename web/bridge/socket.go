@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -36,6 +37,48 @@ const (
 // that needs a short window passes the flag to the agent it starts; nothing in
 // this process shortens it for every agent.
 const agentOrphanAfter = 10 * time.Minute
+
+// sweepAgentRecords removes the records and sockets of agents whose process is
+// gone, so the records of keys this image never opens do not lie around for
+// good (fast restart, R1: "At start-up, a record whose process is gone is
+// removed, with its socket").
+//
+// A record whose process is alive is never touched: that agent is one the new
+// daemon reattaches to when it opens that key. An unreadable record names no
+// process to keep and is removed where it stands; `Open` would have replaced it
+// at its own key's expense, which a key nothing opens never reaches.
+func sweepAgentRecords(stateDir string) {
+	if stateDir == "" {
+		return
+	}
+	dir := filepath.Join(stateDir, agentRecordDir)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		// No records yet is the ordinary case for a state directory that has
+		// never run a socket-served agent.
+		return
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		path := filepath.Join(dir, entry.Name())
+		rec, err := readAgentRecord(path)
+		if err != nil {
+			// The socket's path is unknown, so only the record can go. Its
+			// socket, if one is left, the agent's own orphan window ends.
+			_ = os.Remove(path)
+			continue
+		}
+		if processAlive(rec.PID) {
+			continue
+		}
+		if rec.Socket != "" {
+			_ = os.Remove(rec.Socket)
+		}
+		_ = os.Remove(path)
+	}
+}
 
 // agentRecord is one running socket-served agent, as the daemon remembers it.
 // It is the only route back to a process the daemon did not itself start after
@@ -103,6 +146,10 @@ type socketTransport struct {
 	lost chan struct{}
 	// record is what this generation wrote, nil before the first Open.
 	record *agentRecord
+	// reused reports whether this generation reattached to a recorded process
+	// rather than starting one, so a caller that must not confuse the two can
+	// ask after Open what actually happened.
+	reused bool
 
 	// dialTimeout overrides how long Open waits for a freshly started agent to
 	// bind its socket, and reattachWait overrides the shorter wait for one it
@@ -182,9 +229,31 @@ func (s *socketTransport) Open() (io.WriteCloser, io.ReadCloser, io.ReadCloser, 
 func (s *socketTransport) streams(conn net.Conn, rec *agentRecord, cmd *exec.Cmd) (io.WriteCloser, io.ReadCloser, io.ReadCloser, error) {
 	lost := make(chan struct{})
 	s.mu.Lock()
-	s.cmd, s.conn, s.lost, s.record = cmd, conn, lost, rec
+	s.cmd, s.conn, s.lost, s.record, s.reused = cmd, conn, lost, rec, cmd == nil
 	s.mu.Unlock()
 	return writeHalf{conn}, &readHalf{c: conn, lost: lost}, io.NopCloser(emptyReader{}), nil
+}
+
+// reusedProcess reports whether this generation reattached to a recorded
+// process instead of starting one. It is how a caller that must not claim an
+// outcome for a killed turn tells "the agent answered" from "a fresh process now
+// stands in for it", which the record alone cannot: a process ID answers alive
+// for an unreaped zombie.
+func (s *socketTransport) reusedProcess() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.reused
+}
+
+// signalTarget reports whether a record still names the process a stop may
+// signal: it is alive, and it is still its own process group leader, which is
+// what makes -PID the group that stop must reach. A PID reused after the agent
+// died answers one of those false, so a stop never signals a stranger's group.
+func signalTarget(rec agentRecord) bool {
+	if !processAlive(rec.PID) {
+		return false
+	}
+	return processGroupOf(rec.PID) == rec.PID
 }
 
 // reattach returns the connection to a still-running recorded agent, or nil
@@ -406,6 +475,13 @@ func (s *socketTransport) Signal(sig os.Signal) error {
 	if rec == nil {
 		return nil
 	}
+	if !signalTarget(*rec) {
+		// The process behind the record is gone, or its id now names something
+		// that never was the agent's group. Nothing to signal; the record goes
+		// as any other stop removes it.
+		s.removeRecord(*rec)
+		return nil
+	}
 	err := signalProcessGroup(rec.PID, sig)
 	s.removeRecord(*rec)
 	return err
@@ -418,6 +494,10 @@ func (s *socketTransport) Kill() error {
 	rec := s.record
 	s.mu.Unlock()
 	if rec == nil {
+		return nil
+	}
+	if !signalTarget(*rec) {
+		s.removeRecord(*rec)
 		return nil
 	}
 	err := killProcessGroup(rec.PID)

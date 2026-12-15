@@ -26,6 +26,12 @@ type ListenOptions struct {
 	// Empty means none: the agent still serves the method, and answers with
 	// the empty token no record matches.
 	Token string
+	// Containerized marks an agent whose viewers are relayed from a container:
+	// its viewer socket is named in the environment rather than on the command
+	// line (ViewersEnv), and its viewers are held to the container allowlist. A
+	// host agent and a project child are not, so their viewers keep the surface
+	// a --viewers child always had (fast restart, R1).
+	Containerized bool
 	// OrphanAfter ends the process once it has had no connection and no work
 	// for this long, so an agent whose record was lost does not run forever.
 	// Zero never ends it.
@@ -223,8 +229,11 @@ func listenAndServeWithConfig(ctx context.Context, ln net.Listener, cfg runConfi
 // ListenAndServeWithViewers is ListenAndServe plus a viewer socket at viewers,
 // every viewer on the allowlist (decisions 4 and 5). The viewer socket binds
 // first, so a viewer cannot arrive before the host that serves it.
+//
+// Its callers are containers, whose viewers are a relay; a host agent that
+// serves viewers passes Containerized: false itself (fast restart, R1).
 func ListenAndServeWithViewers(ctx context.Context, network, addr, viewers string, stderr io.Writer) error {
-	return ListenAndServeWithViewersOptions(ctx, network, addr, viewers, ListenOptions{}, stderr)
+	return ListenAndServeWithViewersOptions(ctx, network, addr, viewers, ListenOptions{Containerized: true}, stderr)
 }
 
 // ListenAndServeWithViewersOptions is ListenAndServeWithViewers with the
@@ -266,26 +275,30 @@ func ListenAndServeWithViewersOptions(ctx context.Context, network, addr, viewer
 			opts = append(opts, app.WithTrustResolver(trust.NewHeadlessResolver(trustStore, log)), app.WithHosts(hosts))
 			return app.StartRuntime(ctx, opts...)
 		},
-		lister:          newPerCwdLister(),
-		shutdown:        connectionShutdownTimeout,
-		logger:          log,
-		viewers:         viewerLn,
-		restrictViewers: true,
-		agentToken:      opts.Token,
-		orphanAfter:     opts.OrphanAfter,
+		lister:      newPerCwdLister(),
+		shutdown:    connectionShutdownTimeout,
+		logger:      log,
+		viewers:     viewerLn,
+		agentToken:  opts.Token,
+		orphanAfter: opts.OrphanAfter,
+		// Only a container's agent is held to the container allowlist: its
+		// viewers are a relay from a container (decision 4). A host agent's and
+		// a project child's viewers are the owner's own clients, so they keep
+		// the surface a --viewers child always had.
+		restrictViewers: opts.Containerized,
 	}
-	// A project child keeps the shape RunWithViewers gives it (fast restart,
-	// R1): its start record, its hold, the trust root it answers for and its own
-	// wake resume all survive the move to a control socket. Its viewers are the
-	// owner's own clients rather than a container relay, so they are not held to
-	// the container allowlist; only a container's agent is (decision 4).
-	if projectCfg, ok := projectChildRunConfig(log, home, trustStore, hosts); ok {
-		cfg.record = projectCfg.record
-		cfg.hold = projectCfg.hold
-		cfg.projectRoot = projectCfg.projectRoot
-		cfg.dataDir = projectCfg.dataDir
-		cfg.resumeDetached = projectCfg.resumeDetached
-		cfg.restrictViewers = false
+	// A viewer-serving host that is not a container keeps the shape
+	// RunWithViewers gives it (fast restart, R1): its hold, the trust root it
+	// answers for and its own wake resume all survive the move to a control
+	// socket, plus a start record when the bridge marked it a project child.
+	// Only a container's agent, whose viewers are a relay, has none of them.
+	if !opts.Containerized {
+		hostCfg := viewerHostRunConfig(log, home, trustStore, hosts, projectChildMarked())
+		cfg.record = hostCfg.record
+		cfg.hold = hostCfg.hold
+		cfg.projectRoot = hostCfg.projectRoot
+		cfg.dataDir = hostCfg.dataDir
+		cfg.resumeDetached = hostCfg.resumeDetached
 	}
 	err = listenAndServeWithConfig(ctx, ln, cfg)
 	return errors.Join(err, closeHosts(hosts))

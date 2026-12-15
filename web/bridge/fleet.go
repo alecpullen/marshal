@@ -661,6 +661,12 @@ func NewFleet(ws *Workspace, marshalBin string, agentEnv map[string]string, stat
 		f.git = g
 	}
 	f.netlog = NewNetLog(stateDir)
+	// The records and sockets of agents that died with the process image that
+	// ran them are removed once, here: a key this image never opens would
+	// otherwise keep its record for good, and spec R1 promises the sweep
+	// (fast restart, R1). An agent that is still running keeps its record,
+	// because the new image reattaches to it when it opens that key.
+	sweepAgentRecords(stateDir)
 	f.blockedSeen = make(map[string]time.Time)
 	f.blockedPending = make(map[string]networkBlockDelta)
 	f.spawnClaimLocks = make(map[string]*sync.Mutex)

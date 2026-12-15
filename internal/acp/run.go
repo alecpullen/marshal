@@ -58,9 +58,10 @@ type runConfig struct {
 	// viewers is a viewer socket beside --listen; nil for none.
 	viewers net.Listener
 
-	// restrictViewers puts the container allowlist on every viewer: only a
-	// container runs --listen, so there is no unrestricted pairing
-	// (decision 4).
+	// restrictViewers puts the container allowlist on every viewer: a
+	// container's viewers are a relay from a container, and only a container's
+	// agent is given this (decision 4). A host agent and a project child serve
+	// their owner's own clients and are not restricted (fast restart, R1).
 	restrictViewers bool
 
 	// record is what this child started from, for a project child the bridge

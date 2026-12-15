@@ -1945,6 +1945,13 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			// bridge's git did not prove descends from the recorded one.
 			if observed.PR != nil && len(i.Rounds) > 0 && (!factoryPRMatches(i, *observed.PR) || observed.PR.HeadSHA != i.Rounds[len(i.Rounds)-1].HeadSHA || observed.PR.BaseSHA != factoryRoundPRBase(i, i.Rounds[len(i.Rounds)-1])) {
 				factoryDecision(&i, "conflict", "PR revision changed after review", now)
+			} else if factoryReadyEvidenceDraftOwed(i, observed) && factoryJournalPRNotDraft(i) {
+				// The round is reviewed and green on the factory's own pull
+				// request, at its head over the base the round stands on, and
+				// the draft the ready step reads is the one thing missing: the
+				// item is not left with nothing to do, and the ready step
+				// derives again once the pull request is a draft.
+				return i, factoryDraftForStep(&i, "set_ready", now), nil
 			} else {
 				i.State = "checking"
 			}
@@ -2483,14 +2490,35 @@ func factoryDraftForNeeds(i FactoryItem, effectID string) (string, bool) {
 	return "", false
 }
 
+// factoryReadyEvidence reports whether everything the ready step reads holds:
+// the pull request is the item's own, open and a draft, at the round's head on
+// the base the round stands on; the round is reviewed and its checks passed
+// there.
 func factoryReadyEvidence(i FactoryItem, o FactoryObservation) bool {
+	return factoryReadyEvidenceOn(i, o, true)
+}
+
+// factoryReadyEvidenceDraftOwed reports whether the ready step's evidence
+// holds in every part but the draft: the pull request is the item's own, open
+// and not a draft, at the round's head on the base the round stands on; the
+// round is reviewed and its checks passed there. The draft is the one thing
+// the ready step still lacks, and the pull request is the factory's own, so
+// returning it to draft and reading it ready again is safe.
+func factoryReadyEvidenceDraftOwed(i FactoryItem, o FactoryObservation) bool {
+	return factoryReadyEvidenceOn(i, o, false)
+}
+
+// factoryReadyEvidenceOn is the ready step's evidence with the draft flag it
+// reads: true asks for a draft pull request, and false for one that is not a
+// draft.
+func factoryReadyEvidenceOn(i FactoryItem, o FactoryObservation, draft bool) bool {
 	if len(i.Rounds) == 0 || len(i.PRs) == 0 || o.PR == nil || o.CI == nil {
 		return false
 	}
 	r := i.Rounds[len(i.Rounds)-1]
 	p := o.PR
 	conf := i.Approvals[len(i.Approvals)-1].Config
-	if !factoryPRMatches(i, *p) || p.State != "open" || !p.Draft || p.HeadSHA == "" || p.BaseSHA == "" || p.HeadSHA != r.HeadSHA || !factoryPRBaseSeen(i, r, p.BaseSHA) || o.CI.HeadSHA != r.HeadSHA || !factoryRoundReviewed(i, r) {
+	if !factoryPRMatches(i, *p) || p.State != "open" || p.Draft != draft || p.HeadSHA == "" || p.BaseSHA == "" || p.HeadSHA != r.HeadSHA || !factoryPRBaseSeen(i, r, p.BaseSHA) || o.CI.HeadSHA != r.HeadSHA || !factoryRoundReviewed(i, r) {
 		return false
 	}
 	status, _ := EvaluateFactoryCI(*o.CI, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged)

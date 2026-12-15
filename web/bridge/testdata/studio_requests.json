@@ -1193,6 +1193,13 @@
     "body": []
   },
   {
+    "method": "providerUsage",
+    "http": "GET",
+    "path": "/api/models/usage",
+    "query": [],
+    "body": []
+  },
+  {
     "method": "prune",
     "http": "POST",
     "path": "/api/prune",

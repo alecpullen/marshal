@@ -3794,6 +3794,20 @@ func waitWorkUntil(t *testing.T, cond func() bool, what string) {
 	}
 }
 
+// waitWorkSettled waits for every detached command to finish and for each
+// completion's first durable save to have been attempted. RunningCount alone is
+// not enough: a completion marks itself settling before its terminal state
+// becomes observable and clears the mark only after the exit sink returns, so
+// the coordinator legitimately defers a terminal fact whose save is still in
+// flight. A reconcile inside that window drops the item from the history, which
+// is what made a loaded machine report a short page.
+func waitWorkSettled(t *testing.T, jm *native.JobManager, what string) {
+	t.Helper()
+	waitWorkUntil(t, func() bool {
+		return jm.RunningCount() == 0 && len(jm.Snapshot().Settling) == 0
+	}, what)
+}
+
 func workItemBySource(snap viewmodel.WorkSnapshot, kind, sourceID string) (viewmodel.WorkItem, bool) {
 	for _, it := range snap.Items {
 		if it.Kind == kind && it.SourceID == sourceID {
@@ -3884,7 +3898,7 @@ func TestWorkCoordinatorAllActiveAndBoundedTerminalDetails(t *testing.T) {
 			t.Fatalf("Launch %d: %v", i, err)
 		}
 	}
-	waitWorkUntil(t, func() bool { return jm.RunningCount() == 0 }, "the instant jobs to settle")
+	waitWorkSettled(t, jm, "the instant jobs to settle")
 	if _, err := jm.Launch(context.Background(), native.LaunchSpec{Command: "blocking", Detached: true}); err != nil {
 		t.Fatalf("Launch blocking: %v", err)
 	}
@@ -4211,7 +4225,7 @@ func TestWorkInspectUsesExactReportAndBoundedOutput(t *testing.T) {
 	if _, err := jm.Launch(context.Background(), native.LaunchSpec{Command: "loud", Detached: true}); err != nil {
 		t.Fatalf("Launch: %v", err)
 	}
-	waitWorkUntil(t, func() bool { return jm.RunningCount() == 0 }, "the loud job to settle")
+	waitWorkSettled(t, jm, "the loud job to settle")
 
 	wc := newWorkCoordinator(context.Background(), state, workSources{Jobs: jm}, clock.now)
 	t.Cleanup(wc.close)

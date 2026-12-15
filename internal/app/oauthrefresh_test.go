@@ -160,6 +160,36 @@ func (b *recordingBuilder) workerAt(t *testing.T, i int) *fakeWorker {
 	}
 }
 
+// awaitStarted waits until n workers have started and returns the last of them.
+// A built worker is not a started one: a config that changes while it is read is
+// rebuilt, and the build it replaced is dropped without anything running it. So
+// the index'th build can be a worker no one starts, and a test that waits on that
+// one never sees it start — which is what a loaded machine, which widens that
+// window, reports as a timeout.
+func (b *recordingBuilder) awaitStarted(t *testing.T, n int) *fakeWorker {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		b.mu.Lock()
+		var started []*fakeWorker
+		for _, w := range b.workers {
+			select {
+			case <-w.started:
+				started = append(started, w)
+			default:
+			}
+		}
+		b.mu.Unlock()
+		if len(started) >= n {
+			return started[n-1]
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("only %d worker(s) started, want %d", len(started), n)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func waitClosed(t *testing.T, ch chan struct{}, what string) {
 	t.Helper()
 	select {
@@ -473,8 +503,7 @@ func TestTheHelperReleasesWhenNoProviderIsLeft(t *testing.T) {
 	})
 	defer cancel()
 
-	first := builder.workerAt(t, 0)
-	waitClosed(t, first.started, "the worker to start")
+	first := builder.awaitStarted(t, 1)
 
 	writeUserConfig(t, home, 5*time.Second, noProvidersConfig)
 	waitClosed(t, first.stopped, "the worker to stop when its provider is gone")
@@ -483,10 +512,11 @@ func TestTheHelperReleasesWhenNoProviderIsLeft(t *testing.T) {
 		return releases == 1
 	})
 
-	// Naming the provider again takes the lease a second time.
+	// Naming the provider again takes the lease a second time. The worker waited
+	// for is the second one that starts, not the second one built: a build the
+	// helper throws away never starts.
 	writeUserConfig(t, home, 10*time.Second, oneProviderConfig)
-	again := builder.workerAt(t, 1)
-	waitClosed(t, again.started, "the worker to start again")
+	builder.awaitStarted(t, 2)
 	waitFor(t, "the lease to be taken again", func() bool {
 		grants, _ := lease.counts()
 		return grants == 2

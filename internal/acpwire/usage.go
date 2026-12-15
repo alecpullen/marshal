@@ -13,6 +13,12 @@ const MethodProviderUsage = "config/provider_usage"
 type ProviderUsageParams struct {
 	SessionID string `json:"sessionId"`
 	Provider  string `json:"provider,omitempty"`
+	// NoPoll answers only what this host's responses carried, and never asks a
+	// provider's endpoint. The daemon's project children answer this way: one
+	// agent per host polls, so a provider's own limit is spent once per host
+	// rather than once per running child (subscription usage plan 2, decision
+	// 2).
+	NoPoll bool `json:"noPoll,omitempty"`
 }
 
 // ProviderUsageResult is config/provider_usage's answer: one entry per

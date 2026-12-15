@@ -5992,8 +5992,19 @@ func TestRuntimeCommandLifecycleSurvivesReloadAndSettlesOnce(t *testing.T) {
 		t.Fatalf("stored output = %q, want the command's final output", exits[0].Output)
 	}
 	// The count the status line reads is back to zero: no phantom running work.
-	if got := rt.State.RunningJobsCount(); got != 0 {
-		t.Fatalf("running jobs after settlement = %d, want 0", got)
+	// The decrement follows the completion record on its own goroutine, so it is
+	// waited for rather than sampled: a read taken a moment early saw the job still
+	// counted on a loaded machine.
+	cleared := time.Now().Add(5 * time.Second)
+	for {
+		got := rt.State.RunningJobsCount()
+		if got == 0 {
+			break
+		}
+		if time.Now().After(cleared) {
+			t.Fatalf("running jobs after settlement = %d, want 0", got)
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 

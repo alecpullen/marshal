@@ -300,6 +300,9 @@ type Fleet struct {
 
 	// ctl is the lazily started control agent (see control.go).
 	ctl *controlRuntime
+	// planUsage keeps the newest subscription-plan reading per provider that
+	// this host's agents have reported (see planusage.go).
+	planUsage planUsageHolder
 	// usage is the monthly spend ledger; budgets enforce caps over it.
 	usage   *UsageLog
 	budgets *budgetState
@@ -918,7 +921,10 @@ func (f *Fleet) endProvisioning(id string) {
 // provisioningSnapshot copies the in-flight set. Prune consults the
 // copy rather than the map so it never holds provMu across a walk: a
 // spawn registering before the snapshot is protected for the whole
-// prune, and one registering after it has created no state yet.
+// prune. The copy is not enough on its own — a spawn that registers
+// after it still creates its tree before the walk reaches that
+// directory — so Prune asks isProvisioning again per entry, at the
+// moment it deletes.
 func (f *Fleet) provisioningSnapshot() map[string]string {
 	f.provMu.Lock()
 	defer f.provMu.Unlock()
@@ -927,6 +933,33 @@ func (f *Fleet) provisioningSnapshot() map[string]string {
 		out[id] = mirror
 	}
 	return out
+}
+
+// isProvisioning reports whether a spawn is still in flight, asked per
+// directory at the moment Prune deletes it: the snapshot a prune walks
+// with was taken before the walk, and a walk over a real state
+// directory (mirrors first, then work trees) can outlive a spawn that
+// started after it. provMu is a leaf lock, so this nests under pruneMu
+// without adding an order.
+func (f *Fleet) isProvisioning(id string) bool {
+	f.provMu.Lock()
+	defer f.provMu.Unlock()
+	_, ok := f.provisioning[id]
+	return ok
+}
+
+// isProvisioningMirror reports whether a mirror belongs to a spawn still
+// in flight, for the same reason isProvisioning re-asks about a tree:
+// a spawn cloning its mirror mid-walk has state no snapshot explains.
+func (f *Fleet) isProvisioningMirror(dir string) bool {
+	f.provMu.Lock()
+	defer f.provMu.Unlock()
+	for _, mirror := range f.provisioning {
+		if mirror == dir {
+			return true
+		}
+	}
+	return false
 }
 
 // newAgentID mints the bridge-side identifier for an agent. It is

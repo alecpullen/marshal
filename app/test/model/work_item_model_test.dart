@@ -258,9 +258,11 @@ void main() {
       );
       expect(attested.detail, contains('boot-2'));
       expect(
-        entryOf('factory_restart_recovered', 'a restart left the review in '
-            'flight (boot boot-2); the review runs again for the same head')
-            .text,
+        entryOf(
+          'factory_restart_recovered',
+          'a restart left the review in '
+              'flight (boot boot-2); the review runs again for the same head',
+        ).text,
         'Recovered after a restart',
       );
     });

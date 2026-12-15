@@ -73,6 +73,22 @@ type fakeFleet struct {
 
 	discards   []string
 	discardErr error
+
+	// The factory part: the reads and the command the Floor drives.
+	factoryItems    []string // the ids FactoryItem read
+	factoryItem     acpclient.FactoryItemView
+	factoryItemErr  error
+	factoryCommands []factoryCommandCall
+	factoryAnswer   contract.FactoryItem
+	factoryErr      error
+	floorShowings   []bool
+}
+
+// factoryCommandCall is one FactoryCommand call: the item it named and the
+// command it carried.
+type factoryCommandCall struct {
+	id  string
+	cmd contract.FactoryCommand
 }
 
 // permissionAnswer is one AnswerPermission call: the request it answered and
@@ -199,6 +215,21 @@ func (f *fakeFleet) Discard(_ context.Context, agentID string) error {
 	f.discards = append(f.discards, agentID)
 	return f.discardErr
 }
+
+// FactoryItem records the id it read and answers the view the test set.
+func (f *fakeFleet) FactoryItem(_ context.Context, id string) (acpclient.FactoryItemView, error) {
+	f.factoryItems = append(f.factoryItems, id)
+	return f.factoryItem, f.factoryItemErr
+}
+
+// FactoryCommand records the command and answers the item the test set.
+func (f *fakeFleet) FactoryCommand(_ context.Context, id string, cmd contract.FactoryCommand) (contract.FactoryItem, error) {
+	f.factoryCommands = append(f.factoryCommands, factoryCommandCall{id: id, cmd: cmd})
+	return f.factoryAnswer, f.factoryErr
+}
+
+// ShowFloor records whether the Floor was shown.
+func (f *fakeFleet) ShowFloor(shown bool) { f.floorShowings = append(f.floorShowings, shown) }
 
 // fire signals a change the way the client does.
 func (f *fakeFleet) fire() {

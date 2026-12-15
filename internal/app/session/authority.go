@@ -40,7 +40,7 @@ func (s *State) ownerState() *State {
 // effectiveCeiling is the immutable ceiling this state may run within.
 func (s *State) effectiveCeiling() interaction.Ceiling {
 	if s.interactionOwner == nil {
-		return interaction.Ceiling{Act: true, Auto: true, System: true}
+		return interaction.Ceiling{Act: true, Auto: true, System: true, Verify: true}
 	}
 	return s.interactionCeiling
 }

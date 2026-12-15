@@ -456,7 +456,7 @@ func TestOperatorRoutesKeepSentTextOutOfTheStore(t *testing.T) {
 		SessionID: "s-1", Operation: contract.SendOperationPrompt, RequestID: "send-1",
 		// The fingerprint is what tells the exact text the agent already has
 		// from a draft the operator edited after sending it.
-		Fingerprint: sendFingerprint(contract.SendOperationPrompt, "already sent"),
+		Fingerprint: sendFingerprint(contract.SendOperationPrompt, contract.PromptRequest{Text: "already sent"}),
 		State:       contract.SendAccepted,
 	}}
 

@@ -5,6 +5,9 @@ import (
 )
 
 func (s *Server) recipeList(w http.ResponseWriter, r *http.Request) {
+	if !s.requireFleet(w) {
+		return
+	}
 	recs, err := s.fleet.recipes.List()
 	if err != nil {
 		writeErr(w, err)
@@ -14,6 +17,9 @@ func (s *Server) recipeList(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) recipeGet(w http.ResponseWriter, r *http.Request) {
+	if !s.requireFleet(w) {
+		return
+	}
 	rec, err := s.fleet.recipes.Get(r.PathValue("name"))
 	if err != nil {
 		writeErr(w, err)
@@ -23,6 +29,9 @@ func (s *Server) recipeGet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) recipePut(w http.ResponseWriter, r *http.Request) {
+	if !s.requireFleet(w) {
+		return
+	}
 	var rec Recipe
 	if !decodeJSON(w, r, &rec) {
 		return
@@ -42,6 +51,9 @@ func (s *Server) recipePut(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) recipeDelete(w http.ResponseWriter, r *http.Request) {
+	if !s.requireFleet(w) {
+		return
+	}
 	name := r.PathValue("name")
 	if err := s.fleet.recipes.Delete(name); err != nil {
 		writeErr(w, err)
@@ -52,6 +64,9 @@ func (s *Server) recipeDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) recipeCopy(w http.ResponseWriter, r *http.Request) {
+	if !s.requireFleet(w) {
+		return
+	}
 	var body struct {
 		Name string `json:"name"`
 	}
@@ -68,6 +83,9 @@ func (s *Server) recipeCopy(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) recipeRun(w http.ResponseWriter, r *http.Request) {
+	if !s.requireFleet(w) {
+		return
+	}
 	var body struct {
 		Project string            `json:"project"`
 		RepoID  string            `json:"repoId"`

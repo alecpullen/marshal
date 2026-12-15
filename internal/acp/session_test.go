@@ -1590,6 +1590,88 @@ func TestSessionNewAppliesPolicy(t *testing.T) {
 	}
 }
 
+// TestSessionNewPolicyVerifyIsReported pins D1's session half: a session
+// created in Ask with verify carries the grant in what it reports, and the
+// grant does not turn Ask into an editing mode.
+func TestSessionNewPolicyVerifyIsReported(t *testing.T) {
+	rt := policyTestRuntime()
+	m := policyTestManager(t, rt)
+
+	got, err := m.Create(context.Background(), policyNewParams(t, `{"mode":"ask","verify":true}`))
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	resp, ok := got.(SessionResponse)
+	if !ok {
+		t.Fatalf("response = %#v, want SessionResponse", got)
+	}
+	if resp.Mode != "ask" || !resp.Verify {
+		t.Fatalf("response = %#v, want ask with verify reported", resp)
+	}
+	if resp.Auto || resp.System {
+		t.Fatalf("verify session also reported Auto/System: %#v", resp)
+	}
+	st := rt.State.InteractionState()
+	if st.Mode != "ask" || !st.Verify {
+		t.Fatalf("committed state = %+v, want ask with verify", st)
+	}
+}
+
+// TestSessionNewVerifyOnlyPolicyIsApplied pins the patch guard: a policy that
+// names no mode still commits the grant. web/bridge sends exactly this shape
+// for a spawn that asks for verify and names no mode, so a guard that looked
+// only at mode, auto and system would drop the grant on the floor.
+func TestSessionNewVerifyOnlyPolicyIsApplied(t *testing.T) {
+	rt := policyTestRuntime()
+	m := policyTestManager(t, rt)
+
+	got, err := m.Create(context.Background(), policyNewParams(t, `{"verify":true}`))
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	resp, ok := got.(SessionResponse)
+	if !ok || !resp.Verify {
+		t.Fatalf("response = %#v, want verify reported", got)
+	}
+	if st := rt.State.InteractionState(); !st.Verify {
+		t.Fatalf("committed state = %+v, want the verify grant applied", st)
+	}
+}
+
+// TestSessionNewPolicyVerifyAbsentByDefault pins that a session that asks for
+// nothing gets nothing: the grant is opt-in, exactly as Auto is.
+func TestSessionNewPolicyVerifyAbsentByDefault(t *testing.T) {
+	rt := policyTestRuntime()
+	m := policyTestManager(t, rt)
+
+	got, err := m.Create(context.Background(), policyNewParams(t, `{"mode":"ask"}`))
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if resp, ok := got.(SessionResponse); !ok || resp.Verify {
+		t.Fatalf("response = %#v, want ask without verify", got)
+	}
+}
+
+// TestSessionNewPolicyVerifyOnActIsAccepted pins that verify beside Act is a
+// real value the session reports, and that it leaves the Act tuple alone.
+func TestSessionNewPolicyVerifyOnActIsAccepted(t *testing.T) {
+	rt := policyTestRuntime()
+	m := policyTestManager(t, rt)
+
+	got, err := m.Create(context.Background(), policyNewParams(t, `{"mode":"act","verify":true}`))
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	resp, ok := got.(SessionResponse)
+	if !ok || resp.Mode != "act" || !resp.Verify {
+		t.Fatalf("response = %#v, want act with verify accepted", got)
+	}
+	if resp.Mode != "act" {
+		t.Fatalf("response mode %q lost the Act editing mode", resp.Mode)
+	}
+}
+
 func TestSessionNewPolicyAllowOnlyKeepsMode(t *testing.T) {
 	rt := policyTestRuntime()
 	before := rt.State.InteractionState().Mode

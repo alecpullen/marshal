@@ -1,0 +1,123 @@
+{
+  "name": "ready to merge: a stacked item comes after its need",
+  "host": "strix",
+  "now": "2026-12-12T12:00:00Z",
+  "grouping": "waitingOn",
+  "base": {
+    "id": "item",
+    "title": "Work item",
+    "state": "ready",
+    "stage": "",
+    "repoId": "repo-1",
+    "projectRoot": "/home/u/alpha",
+    "hostId": "local",
+    "branch": "factory/item",
+    "baseSha": "base-1",
+    "version": 1,
+    "draft": {
+      "requestId": "req-1",
+      "title": "Work item",
+      "plan": "",
+      "spec": "",
+      "config": {
+        "repoId": "repo-1",
+        "projectRoot": "/home/u/alpha",
+        "hostId": "local",
+        "targetBranch": "main",
+        "workspace": "",
+        "native": true,
+        "implementerRouting": null,
+        "reviewerRouting": null,
+        "reviewerInstructions": "",
+        "implementerAuto": true,
+        "expectedChecks": [],
+        "noRequiredCiAcknowledged": true,
+        "maxRounds": 3,
+        "ciPollSeconds": 30,
+        "ciWaitSeconds": 900
+      }
+    },
+    "createdAt": "2026-12-12T01:00:00Z",
+    "approvedAt": "2026-12-12T01:05:00Z",
+    "updatedAt": "2026-12-12T10:00:00Z"
+  },
+  "orders": [
+    {
+      "stage": "ready",
+      "status": "ready",
+      "summary": "Ready",
+      "item": { "id": "item-base", "title": "Land the queue view", "state": "ready" }
+    },
+    {
+      "stage": "ready",
+      "status": "ready",
+      "summary": "Ready",
+      "item": {
+        "id": "item-stacked",
+        "title": "Build on the queue view",
+        "state": "ready",
+        "stack": {
+          "baseBranch": "factory/item-base",
+          "kind": "need",
+          "state": "stacked",
+          "needs": [{ "itemId": "item-base", "headSha": "head-base" }]
+        }
+      }
+    },
+    {
+      "stage": "ready",
+      "status": "needsYou",
+      "summary": "Ship it?",
+      "item": {
+        "id": "item-decided",
+        "title": "Answer before merging",
+        "state": "ready",
+        "decision": {
+          "id": "dec-1",
+          "kind": "conflict",
+          "question": "",
+          "reason": "The merge conflicts with the base",
+          "effectId": "effect-1",
+          "createdAt": "2026-12-12T05:00:00Z"
+        }
+      }
+    }
+  ],
+  "statuses": {
+    "item-base": { "waitingOn": "person", "waitingSince": "2026-12-12T11:00:00Z" },
+    "item-stacked": { "waitingOn": "person", "waitingSince": "2026-12-12T10:00:00Z" },
+    "item-decided": { "waitingOn": "person", "waitingSince": "2026-12-12T09:00:00Z" }
+  },
+  "groups": [
+    {
+      "key": "ready",
+      "title": "Ready to merge",
+      "rows": [
+        {
+          "item": "item-base",
+          "for": "1h",
+          "now": "Ready to merge",
+          "action": "Complete"
+        },
+        {
+          "item": "item-stacked",
+          "for": "2h",
+          "now": "Ready to merge after land the queue view",
+          "action": "Complete"
+        }
+      ]
+    },
+    {
+      "key": "you",
+      "title": "Waiting on you",
+      "rows": [
+        {
+          "item": "item-decided",
+          "for": "3h",
+          "now": "The merge conflicts with the base",
+          "action": "Retry"
+        }
+      ]
+    }
+  ]
+}

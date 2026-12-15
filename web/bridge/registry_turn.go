@@ -232,12 +232,20 @@ type promptOutcome struct {
 // turn to end. Wait consumes its result. It is PromptResult split in two so a
 // caller can observe the turn's identity while it runs.
 func (r *Registry) StartPrompt(ctx context.Context, id, text string) (*promptHandle, error) {
+	return r.StartPromptBlocks(ctx, id, []map[string]any{{"type": "text", "text": text}})
+}
+
+// StartPromptBlocks is StartPrompt for a prompt already built as ACP content
+// blocks, so PromptRequest's attachments and mentions take the same
+// non-blocking path. The registry still owns admission, the busy mark and the
+// turn's end.
+func (r *Registry) StartPromptBlocks(ctx context.Context, id string, blocks []map[string]any) (*promptHandle, error) {
 	if _, ok := r.lookup(id); !ok {
 		return nil, ErrUnknownSession
 	}
 	params := map[string]any{
 		"sessionId": id,
-		"prompt":    []map[string]string{{"type": "text", "text": text}},
+		"prompt":    blocks,
 	}
 	if r.OnPrompt != nil {
 		r.OnPrompt(id)

@@ -166,6 +166,9 @@ func (f *Fleet) listRuns() []runListEntry {
 }
 
 func (s *Server) listRuns(w http.ResponseWriter, r *http.Request) {
+	if !s.requireFleet(w) {
+		return
+	}
 	writeJSON(w, http.StatusOK, s.fleet.listRuns())
 }
 

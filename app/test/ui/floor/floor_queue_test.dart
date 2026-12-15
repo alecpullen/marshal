@@ -4,6 +4,7 @@ import 'package:marshal_app/src/client/host.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
 import 'package:marshal_app/src/model/queue_model.dart';
+import 'package:marshal_app/src/ui/floor/floor_list.dart';
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 
@@ -253,8 +254,9 @@ void main() {
 
     expect(find.text('Last updated 1m ago'), findsOneWidget);
     expect(find.text('queue is down'), findsOneWidget);
-    // The rack and the last queue rows each name the orders again.
-    expect(find.text('Running order'), findsNWidgets(2));
+    // The rack is closed, so only the attention list and the last queue rows
+    // name the orders; the lane the rack would add is not drawn.
+    expect(find.text('Running order'), findsOneWidget);
     expect(find.text('Order wo-2'), findsNWidgets(2));
     expect(find.byType(RankedList), findsOneWidget);
   });
@@ -312,7 +314,7 @@ void main() {
     expect(find.byType(RankedList), findsNothing);
   });
 
-  testWidgets('the bays return from the queue through the header', (
+  testWidgets('the list returns from the queue through the header', (
     tester,
   ) async {
     final model = floor(
@@ -322,10 +324,10 @@ void main() {
     await pumpKit(tester, screen(model), width: 1440, height: 900);
     expect(find.byType(RankedList), findsOneWidget);
 
-    await tester.tap(find.text('Assembly line'));
+    await tester.tap(find.text('List'));
     await tester.pump();
 
-    expect(find.byType(PipelineBay), findsNWidgets(5));
+    expect(find.byType(FloorList), findsOneWidget);
     expect(find.byType(RankedList), findsNothing);
   });
 }

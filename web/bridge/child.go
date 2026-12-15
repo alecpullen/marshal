@@ -118,6 +118,13 @@ type requestResult struct {
 	err    error
 }
 
+// inboundRequest is one child request registered in Child.inbound: the cancel
+// func that ends it, behind a pointer whose identity tells a superseded
+// registration from its successor when the child reuses an id.
+type inboundRequest struct {
+	cancel context.CancelFunc
+}
+
 // Child supervises one `marshal acp` process. It owns the stdio pipes,
 // correlates responses to outbound requests by JSON-RPC id, routes
 // inbound notifications (and method-less child frames) to callbacks,
@@ -202,9 +209,13 @@ type Child struct {
 	pending map[int]chan requestResult
 
 	// inbound is each child request in flight, by its id's compact JSON, so a
-	// $/cancel_request can end the one it names. Guarded by inboundMu.
+	// $/cancel_request can end the one it names. Guarded by inboundMu. The
+	// value is a registration, not a bare cancel func, because a child may
+	// reuse an id while an earlier request is still in flight: the pointer
+	// says which registration an entry belongs to, so a superseded request's
+	// cleanup leaves its successor's entry alone.
 	inboundMu sync.Mutex
-	inbound   map[string]context.CancelFunc
+	inbound   map[string]*inboundRequest
 
 	stderrMu sync.Mutex
 	stderr   bytes.Buffer // bounded tail of the child's stderr
@@ -288,7 +299,7 @@ func (c *Child) Start() error {
 	c.pending = make(map[int]chan requestResult)
 	c.pendMu.Unlock()
 	c.inboundMu.Lock()
-	c.inbound = make(map[string]context.CancelFunc)
+	c.inbound = make(map[string]*inboundRequest)
 	c.inboundMu.Unlock()
 	c.mu.Unlock()
 	if err := c.spawn(); err != nil {
@@ -390,7 +401,11 @@ func (c *Child) stopConfirmed() error {
 		_ = stdin.Close()
 	}
 	err := c.signalCurrentResult(syscall.SIGTERM)
-	if err != nil {
+	if err != nil && !errors.Is(err, os.ErrProcessDone) {
+		// A missing transport, or one that refuses the signal, is not
+		// confirmable. A process that has already exited is: the signal raced
+		// the exit, and c.done closes on its own, so fall through and wait for
+		// it rather than reporting a stop this runtime cannot confirm.
 		return err
 	}
 	kill := time.AfterFunc(stopGrace, c.killCurrent)
@@ -717,10 +732,10 @@ func (c *Child) handleCancelRequest(params json.RawMessage) {
 	}
 	key := compactID(p.ID)
 	c.inboundMu.Lock()
-	cancel, ok := c.inbound[key]
+	req, ok := c.inbound[key]
 	c.inboundMu.Unlock()
 	if ok {
-		cancel()
+		req.cancel()
 	}
 }
 
@@ -786,10 +801,18 @@ func (c *Child) readLoop(r io.Reader) {
 				// raw id is answered back unchanged.
 				key := compactID(idRaw)
 				ctx, cancel := context.WithCancel(c.generationContext())
+				req := &inboundRequest{cancel: cancel}
 				c.inboundMu.Lock()
-				c.inbound[key] = cancel
+				prior := c.inbound[key]
+				c.inbound[key] = req
 				c.inboundMu.Unlock()
-				go c.answerRequest(ctx, key, idRaw, method, probe["params"])
+				if prior != nil {
+					// The child reused an id while the earlier request was
+					// still in flight: end the one being superseded rather
+					// than leave it running until the generation does.
+					prior.cancel()
+				}
+				go c.answerRequest(ctx, req, key, idRaw, method, probe["params"])
 				continue
 			}
 			if c.OnNotification == nil {
@@ -858,11 +881,22 @@ func (c *Child) readLoop(r io.Reader) {
 // answerRequest invokes OnRequest for one child-initiated request and writes
 // the JSON-RPC response back under the request's own raw id, byte for byte.
 // Runs on its own goroutine. It removes its own inbound entry when the
-// handler returns, so a later cancel for this id names nothing.
-func (c *Child) answerRequest(ctx context.Context, key string, id json.RawMessage, method string, params json.RawMessage) {
+// handler returns, so a later cancel for this id names nothing — but only
+// the entry it registered: a child that reused the id while this request was
+// superseded must keep its successor's registration, or a later
+// $/cancel_request would miss a live request.
+//
+// The request's own cancel func is deferred here for the same reason: readLoop
+// registers it for a later $/cancel_request, and nothing else ever releases it,
+// so without this every answered request leaks its context until the child
+// stops.
+func (c *Child) answerRequest(ctx context.Context, req *inboundRequest, key string, id json.RawMessage, method string, params json.RawMessage) {
+	defer req.cancel()
 	defer func() {
 		c.inboundMu.Lock()
-		delete(c.inbound, key)
+		if c.inbound[key] == req {
+			delete(c.inbound, key)
+		}
 		c.inboundMu.Unlock()
 	}()
 	result, err := c.OnRequest(ctx, method, params)

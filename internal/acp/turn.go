@@ -1463,6 +1463,7 @@ func (m *TurnManager) resolveAccessRequest(ctx context.Context, sessionID string
 					"mode":            committed.Mode,
 					"auto":            committed.Auto,
 					"system_access":   committed.System,
+					"verify":          committed.Verify,
 					"access_revision": committed.Revision,
 				},
 			})

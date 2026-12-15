@@ -407,8 +407,12 @@ func (f *Fleet) ResumeFactoryWorkerFresh(ctx context.Context, item FactoryItem, 
 		}
 		snapshot = &subagents
 	}
-	if err := f.slots.acquire(ctx); err != nil {
-		return FactoryWorker{}, err
+	if !f.slots.tryAcquire() {
+		// A factory step claims its slot without waiting: the pass that
+		// dispatched it is the only thing that could release one, and it is
+		// blocked here while it waits (factory reliability finding 2). Nothing
+		// has started yet, so the item's step stays prepared for a later pass.
+		return FactoryWorker{}, fmt.Errorf("%w: all %d are in use", ErrFactoryNoSlot, f.slots.limit)
 	}
 	rt, err := f.startRuntime(ctx, a)
 	if err != nil {

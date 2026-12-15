@@ -84,10 +84,13 @@ func modeAccessStateFrom(s session.AccessState) ModeAccessState {
 }
 
 // interactionStateFromAccess projects the compatibility snapshot onto the
-// canonical committed wire state used by mode_changed announcements.
+// canonical committed wire state used by mode_changed announcements. It takes
+// verify from the snapshot rather than from ModeAccessState, which keeps the
+// request/choice tuple's shape: a grant announced without it would report the
+// session's verify as off on every system or editing grant.
 func interactionStateFromAccess(s session.AccessState) InteractionState {
 	m := modeAccessStateFrom(s)
-	return InteractionState{Mode: m.Mode, Auto: m.Auto, System: m.System, Revision: m.Revision}
+	return InteractionState{Mode: m.Mode, Auto: m.Auto, System: m.System, Verify: s.Verify, Revision: m.Revision}
 }
 
 // canonicalEditingChoice maps retired capability spellings to normal Act.

@@ -143,6 +143,11 @@ type SendReceipt struct {
 	AcceptedAt int64 `json:"acceptedAt,omitempty"`
 	// UpdatedAt is when the state last changed, Unix milliseconds.
 	UpdatedAt int64 `json:"updatedAt,omitempty"`
+	// Actor is who asked for this send (who-did-what D3): the person the
+	// operator's proxy named, the socket's owner, or an unidentified caller.
+	// It is nil on a receipt written before actors existed, and on a bridge
+	// that records none, so those bytes are unchanged.
+	Actor *Actor `json:"actor,omitempty"`
 }
 
 // SendAnswer is what a prompt or steer that carried a request ID answers: the

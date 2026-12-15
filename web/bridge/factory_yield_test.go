@@ -90,8 +90,8 @@ func (f *turnFixture) methods() []string {
 	return out
 }
 
-// indexOf is the first position of method in methods, or -1.
-func indexOf(methods []string, method string) int {
+// methodIndex is the first position of method in methods, or -1.
+func methodIndex(methods []string, method string) int {
 	for i, m := range methods {
 		if m == method {
 			return i
@@ -248,7 +248,7 @@ func TestYieldWaitsForTheRunningToolCall(t *testing.T) {
 		t.Fatalf("yieldTurn: %v", err)
 	}
 	methods := fx.methods()
-	hold, cancel := indexOf(methods, "session/hold"), indexOf(methods, "session/cancel")
+	hold, cancel := methodIndex(methods, "session/hold"), methodIndex(methods, "session/cancel")
 	if hold < 0 || cancel < 0 {
 		t.Fatalf("methods = %v, want a hold and a cancel", methods)
 	}
@@ -293,7 +293,7 @@ func TestYieldLeavesATurnThatNeverReachesTheBoundaryRunning(t *testing.T) {
 		t.Fatal("yieldTurn = nil, want a turn that never reached a boundary left running")
 	}
 	methods := fx.methods()
-	if indexOf(methods, "session/cancel") >= 0 {
+	if methodIndex(methods, "session/cancel") >= 0 {
 		t.Fatalf("methods = %v, want no cancel of a turn that never reached a safe point", methods)
 	}
 	// The hold it did take is released, so the turn keeps running.
@@ -337,7 +337,7 @@ func TestInteractiveTurnIsNotYielded(t *testing.T) {
 	if err := fx.workers().yieldTurn(context.Background(), fx.item, effect); err == nil {
 		t.Fatal("yieldTurn = nil, want a refusal for an effect that names no turn")
 	}
-	if methods := fx.methods(); indexOf(methods, "session/hold") >= 0 {
+	if methods := fx.methods(); methodIndex(methods, "session/hold") >= 0 {
 		t.Fatalf("methods = %v, want nothing held for a turn that is not a worker turn", methods)
 	}
 
@@ -350,7 +350,7 @@ func TestInteractiveTurnIsNotYielded(t *testing.T) {
 	if err := fx.workers().yieldTurn(context.Background(), fx.item, withTurn); err == nil {
 		t.Fatal("yieldTurn = nil, want a refusal for a worker this item does not own")
 	}
-	if methods := fx.methods(); indexOf(methods, "session/hold") >= 0 {
+	if methods := fx.methods(); methodIndex(methods, "session/hold") >= 0 {
 		t.Fatalf("methods = %v, want nothing held for a foreign session", methods)
 	}
 }
@@ -480,7 +480,7 @@ func TestYieldSkipsADelegatedTurnWaitingOnChildren(t *testing.T) {
 	}
 
 	fx.fleet.yieldFactoryTurns(context.Background())
-	if methods := fx.methods(); indexOf(methods, "session/hold") >= 0 {
+	if methods := fx.methods(); methodIndex(methods, "session/hold") >= 0 {
 		t.Fatalf("methods = %v, want nothing held: the work is on the child sessions", methods)
 	}
 	saved, err := fx.store.Get(fx.item.ID)

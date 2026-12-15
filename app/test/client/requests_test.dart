@@ -912,6 +912,7 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   await r.call('factoryStatuses', c.factoryStatuses);
   await r.call('factoryHealth', c.factoryHealth);
   await r.call('factoryItem', () => c.factoryItem('item-1'));
+  await r.call('factoryItemStatus', () => c.factoryItemStatus('item-1'));
   await r.call(
     'factoryTimeline',
     () => c.factoryTimeline('item-1', since: DateTime.utc(2026, 12, 12, 4, 2)),

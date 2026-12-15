@@ -645,6 +645,13 @@
     "body": []
   },
   {
+    "method": "factoryItemStatus",
+    "http": "GET",
+    "path": "/api/factory/items/item-1/status",
+    "query": [],
+    "body": []
+  },
+  {
     "method": "factoryItemSummaries",
     "http": "GET",
     "path": "/api/factory/items",

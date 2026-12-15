@@ -96,3 +96,14 @@ Re-read every anchor below on `main` before starting: line numbers move. Plans
 The CI job's green run, task 4's report, `shellcheck`, and
 `CGO_ENABLED=1 go test ./web/...` without the tag, which must not need a
 server.
+
+*Amended in execution:* the two live verification runs — the CI job's green
+run on the pull request and task 4's report from the home Gitea — are the
+pre-rollout gate the operator accepted, rather than runs this session can
+make: a session is given no token for the named instance and does not push.
+Both are written down with what passes in
+`docs/factory-forges/conformance.md` ("The pre-rollout gate"). The ci-speed
+selection exists in this tree (`scripts/ci/changes.sh`, the `changes` job);
+the job keeps its own path scope instead of joining it, because the selector's
+`go`/`app`/`all` answers would boot both container legs on every Go change
+while a change to these docs or the by-hand script would select nothing.

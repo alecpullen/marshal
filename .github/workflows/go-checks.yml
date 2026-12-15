@@ -176,11 +176,15 @@ jobs:
   # instance-shaped change shows up before a rollout picks it up.
   #
   # It runs on every push to `main`, and on the pull requests that can move a
-  # forge: the bridge's forge code, this suite, this workflow, or the by-hand
-  # script. The ci-speed selection the design mentions does not exist in this
-  # tree yet; when it does, its own condition joins the scope step below. Until
-  # then a pull request can ask for the job by carrying the
-  # `forge-conformance` label.
+  # forge: the bridge's forge code, this suite, this workflow, these docs or the
+  # by-hand script. The ci-speed selection the design mentions exists in this
+  # tree (`scripts/ci/changes.sh`, the `changes` job), and this job does not
+  # join it: its answers (`go`, `app`, `all`) are per whole-suite and per app,
+  # so `go` would boot both container legs on every Go pull request, while a
+  # change to `docs/factory-forges/` or `scripts/forge-conformance.sh` selects
+  # nothing at all. The scope step below is the narrower selector the plan's
+  # "pull requests that change the forge code or the suite" means, and a pull
+  # request can ask for the job by carrying the `forge-conformance` label.
   forge-conformance:
     name: Forge conformance (${{ matrix.product }})
     # Never from the release workflow's `workflow_call`: the release gates on
@@ -299,13 +303,20 @@ jobs:
             -e "${prefix}__actions__ENABLED=true" \
             -e "${prefix}__log__LEVEL=warn" \
             "${{ matrix.image }}"
+          version=""
           for _ in $(seq 1 90); do
-            if curl -fsS -o /dev/null "http://127.0.0.1:$port/api/v1/version"; then
+            if version="$(curl -fsS --max-time 10 "http://127.0.0.1:$port/api/v1/version")"; then
               break
             fi
+            version=""
             sleep 2
           done
-          echo "instance: $(curl -fsS "http://127.0.0.1:$port/api/v1/version")"
+          if [ -z "$version" ]; then
+            echo "the instance did not answer on 127.0.0.1:$port within 180s" >&2
+            docker logs "$name" 2>&1 | tail -20 || true
+            exit 1
+          fi
+          echo "instance: $version"
           # An admin and a token made from inside the container: no web setup,
           # no sign-up, and the token is never written where it could be read
           # back after the job.
@@ -391,7 +402,7 @@ jobs:
           for _ in $(seq 1 30); do
             if [ -n "${{ matrix.runner_ready_path }}" ]; then
               # Gitea publishes the runners it has; that is the whole answer.
-              ready="$(curl -fsS -H "Authorization: token $MARSHAL_FORGE_LIVE_TOKEN" \
+              ready="$(curl -fsS --max-time 10 -H "Authorization: token $MARSHAL_FORGE_LIVE_TOKEN" \
                 "http://127.0.0.1:$port${{ matrix.runner_ready_path }}" || true)"
               case "$ready" in
                 *'"id"'*) echo "MARSHAL_FORGE_LIVE_WORKFLOW=1" >> "$GITHUB_ENV"
@@ -431,12 +442,14 @@ jobs:
           printf '%s\n' "$out"
           if printf '%s\n' "$out" | grep -q -- '--- SKIP: TestLiveForgeJobLogs'; then
             why="$(printf '%s\n' "$out" \
-              | sed -n 's/^ *[a-z_]*\.go:[0-9]*: no Actions runner was promised: //p' \
+              | sed -n -e 's/^ *[a-z_]*\.go:[0-9]*: no Actions runner was promised: //p' \
+                       -e 's/^ *[a-z_]*\.go:[0-9]*: no Actions job log: //p' \
               | head -1)"
             {
               echo "### Actions job logs: not covered"
               echo
-              echo "No runner registered, so the job-log behaviour was not exercised here."
+              echo "The job-log behaviour was not exercised here: no runner registered,"
+              echo "or the instance's API description carries no job-log read."
               echo "Against an instance with a runner: \`scripts/forge-conformance.sh --workflow\`."
               echo
               echo "> ${why:-no reason given}"

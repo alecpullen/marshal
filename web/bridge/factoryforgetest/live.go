@@ -105,8 +105,11 @@ func liveConfigFromEnv() (liveConfig, error) {
 		return cfg, fmt.Errorf("%s is %q, want %q or %q", LiveProductEnv, cfg.product, bridge.ForgeProductGitea, bridge.ForgeProductForgejo)
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme == "" || u.Host == "" {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return cfg, fmt.Errorf("%s is %q, want an absolute http(s) URL such as https://git.example.com", LiveURLEnv, raw)
+	}
+	if u.Path != "" && u.Path != "/" {
+		return cfg, fmt.Errorf("%s is %q: give the instance's address with no path, because the API is read from its origin (%s://%s/api/v1)", LiveURLEnv, raw, u.Scheme, u.Host)
 	}
 	cfg.origin = u.Scheme + "://" + u.Host
 	return cfg, nil
@@ -159,18 +162,10 @@ type liveServer struct {
 	labels map[string]string
 	// prs maps a pull request number onto its head branch.
 	prs map[int]string
-	// seed is each seed branch and the commit Reset returns it to.
-	seed map[string]string
-	// created is every branch the driver pushed, in the order it pushed them,
-	// so Reset removes exactly what a behaviour added.
-	created []string
-	// createdSet is the same names, for the lookup that keeps created unique.
-	createdSet map[string]bool
-	// tags are the labels a head was published under, each a tag on its commit
-	// so the instance can answer the forge's question about that name.
-	tags []string
-	// tagsSet keeps tags unique as it is filled.
-	tagsSet map[string]bool
+	// operations is what the probe found the instance's API offers, when it
+	// answered; nil when the probe could not read the instance, so a read that
+	// is missing from the map is not mistaken for one that was never asked.
+	operations map[bridge.FactoryForgeOperation]bool
 }
 
 // repo is the repository the suite serves: the scratch repository, declared as
@@ -226,14 +221,11 @@ func (l *liveServer) Unarranged(behaviour string) (string, bool) {
 func newLiveServer(t *testing.T, cfg liveConfig) *liveServer {
 	t.Helper()
 	l := &liveServer{
-		t:          t,
-		cfg:        cfg,
-		client:     &http.Client{Timeout: 60 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: cfg.insecure}}},
-		labels:     map[string]string{},
-		prs:        map[int]string{},
-		seed:       map[string]string{},
-		createdSet: map[string]bool{},
-		tagsSet:    map[string]bool{},
+		t:      t,
+		cfg:    cfg,
+		client: &http.Client{Timeout: 60 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: cfg.insecure}}},
+		labels: map[string]string{},
+		prs:    map[int]string{},
 	}
 	l.login = l.tokenUser(t)
 	l.owner = cfg.owner
@@ -341,7 +333,7 @@ func (l *liveServer) clone(t *testing.T) {
 func (l *liveServer) seedBranches(t *testing.T) {
 	t.Helper()
 	// base.txt is the file the conflicting arrangement changes on both sides.
-	sha := l.pushFiles(t, "main", "main", map[string]string{
+	l.pushFiles(t, "main", "main", map[string]string{
 		"base.txt": "the line both branches start from\n",
 	}, "conformance: the base both branches start from")
 	l.call(t, http.MethodPost, l.repoPath()+"/branches", map[string]any{
@@ -349,14 +341,12 @@ func (l *liveServer) seedBranches(t *testing.T) {
 		"old_branch_name": "main",
 	}, http.StatusCreated)
 	l.mustGit("fetch", "--quiet", "origin", "release")
-	l.seed["main"] = sha
-	l.seed["release"] = sha
 }
 
 // remote is where git pushes: the instance's own HTTP address for the scratch
 // repository. The token is never part of it.
 func (l *liveServer) remote() string {
-	return l.cfg.origin + "/" + l.owner + "/" + l.name + ".git"
+	return l.cfg.origin + "/" + url.PathEscape(l.owner) + "/" + url.PathEscape(l.name) + ".git"
 }
 
 // repoPath is the API path of the scratch repository.
@@ -388,10 +378,6 @@ func (l *liveServer) Reset() {
 	l.seedBranches(l.t)
 	l.labels = map[string]string{}
 	l.prs = map[int]string{}
-	l.created = nil
-	l.createdSet = map[string]bool{}
-	l.tags = nil
-	l.tagsSet = map[string]bool{}
 }
 
 // awaitRepoGone waits until the instance no longer answers for the scratch
@@ -505,10 +491,6 @@ func (l *liveServer) Checks(head string, checks ...Check) {
 // asks it to.
 func (l *liveServer) tagHead(label, sha string) {
 	l.mustGit("push", "--quiet", "--force", "origin", sha+":refs/tags/"+label)
-	if !l.tagsSet[label] {
-		l.tagsSet[label] = true
-		l.tags = append(l.tags, label)
-	}
 }
 
 // Truncate is not arrangeable on a live instance: it serves every report it
@@ -842,18 +824,7 @@ func (l *liveServer) pushFiles(t *testing.T, branch, from string, files map[stri
 	l.mustGit("commit", "--quiet", "--allow-empty", "-m", message)
 	sha := l.mustGit("rev-parse", "HEAD")
 	l.mustGit("push", "--quiet", "--force", "origin", branch)
-	if !l.createdSet[branch] && branch != "main" && branch != "release" {
-		l.createdSet[branch] = true
-		l.created = append(l.created, branch)
-	}
 	return sha
-}
-
-// setBranch moves a branch to a commit directly, which is how Reset puts the
-// seed branches back.
-func (l *liveServer) setBranch(branch, sha string) {
-	l.mustGit("push", "--quiet", "--force", "origin", sha+":refs/heads/"+branch)
-	l.mustGit("update-ref", "refs/heads/"+branch, sha)
 }
 
 // headFile is the file a head label commits, so two heads and two labels never
@@ -897,6 +868,7 @@ func (l *liveServer) reportInstance(t *testing.T, repo bridge.Repo, cred bridge.
 		for _, op := range probe.Operations {
 			present[bridge.FactoryForgeOperation(op)] = true
 		}
+		l.operations = present
 		var have, lack []string
 		for _, op := range bridge.FactoryForgeOperations {
 			if present[op] {
@@ -959,6 +931,15 @@ func LiveJobLogs(t *testing.T) {
 	l, ok := s.Server.(*liveServer)
 	if !ok {
 		t.Fatal("the live job-log check needs the live driver")
+	}
+	// A failed check carries the job's log only where the instance's Actions API
+	// offers the job-log read (design F2). Where it does not — Forgejo 13's
+	// published description carries none — the forge reports the status's
+	// description and link instead, which is the documented fallback and not a
+	// forge defect, so the behaviour is skipped with the reason rather than
+	// failed for asking an instance for something its API does not serve.
+	if l.operations != nil && !l.operations[bridge.FactoryOperationCILogs] {
+		t.Skipf("no Actions job log: this instance's API description carries no job-log read, so a failed check carries the status description and link instead (design F2)")
 	}
 	l.jobLogs(t, s)
 }

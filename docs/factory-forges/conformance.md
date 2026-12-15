@@ -40,8 +40,10 @@ scripts/forge-conformance.sh [--workflow] [--token-env NAME] [--insecure] URL PR
 
 - The token is read from `MARSHAL_FORGE_LIVE_TOKEN`, or from the variable
   `--token-env` names. It is never printed, never passed on a command line, and
-  never written to a file. The suite resolves it from the environment through
-  the same credential store a run does, so it exists in the process only.
+  never written to a file by the script or the suite; in CI the job hands it to
+  the suite through the runner's own environment file, masked first. The suite
+  resolves it from the environment through the same credential store a run does,
+  so it exists in the process only.
 - The run makes its own scratch repository
   (`<owner>/marshal-forge-conformance-<hex>`), pushes to it, posts commit
   statuses to it, and **removes it at the end — pass or fail**. Nothing else on
@@ -49,8 +51,14 @@ scripts/forge-conformance.sh [--workflow] [--token-env NAME] [--insecure] URL PR
 - `--insecure` accepts the instance's own certificate chain (a self-signed
   host). It never weakens the token check: the token still has to work.
 - `--workflow` also checks that a failed commit status carries the log of the
-  Actions job behind it. It needs a runner registered with the instance, so it
-  is off by default and the report says so when it is off.
+  Actions job behind it. It pays off only where the probe reports the `CI logs`
+  operation (the instance's API description carries the job-log read) and a
+  runner is registered with the instance; where the description lacks it — as
+  Forgejo 13's does — the check reports itself not covered with that reason
+  rather than failing, and the run still exits 0. It is off by default and the
+  report says so when it is off.
+- The run needs `go` and `git` on PATH; confirming a conflict uses
+  `git merge-tree --write-tree`, so git must be 2.38 or newer.
 
 Exit status: `0` every behaviour this instance can be given held, `1` at least
 one failed, `2` the run could not be made (bad arguments, no token, no
@@ -114,13 +122,19 @@ forge conformance: every behaviour this instance can be given held.
   endpoints answered), which factory operations it has, and which it **lacks**.
   That last line is the one that matters for a customized instance: an operation
   the factory needs and the instance does not have is a refusal a person should
-  hear before a rollout, not during one.
+  hear before a rollout, not during one. The version sample above (`1.26.4`) is
+  what the first container run reported; a current Gitea container and the home
+  instance answer `28.4.0` (see above), and the probe line of any run is the
+  authority for what actually ran.
 - **`PASS`** is a behaviour the forge showed on this instance. **`FAIL`** is a
   behaviour it did not; the run prints the reason under `failures:` and exits 1.
 - **`SKIP`** is a state a real server cannot be given, with the reason indented
   under it. It is not a pass and not a failure: see below.
 - **`behaviours:`** counts the outcome lines above, so the summary cannot say
-  anything the table does not.
+  anything the table does not. It counts rows rather than named behaviours: a
+  behaviour with states of its own (`reports mergeability`) has its own row and
+  one row per state it was given, so eleven passing rows there are nine passing
+  behaviours.
 
 ## What a live server cannot be given
 
@@ -158,11 +172,17 @@ current Forgejo, one matrix leg each:
   masked with `::add-mask::` and written to the job's environment through the
   runner's own environment file; the job writes no file of its own.
 - The job runs on every push to `main`, and on a pull request that changes the
-  bridge's forge code, this suite, this workflow, these docs or the by-hand
-  script — or one carrying the `forge-conformance` label. It does not run from
-  the release workflow's `workflow_call`, so a container flake cannot turn a
-  release red. It is **not a required check**: a forge change is not blocked on
-  a container, but the job is where an instance-shaped change shows up first.
+  bridge's forge code, this suite, this workflow, these docs
+  (`docs/factory-forges/`) or the by-hand script — or one carrying the
+  `forge-conformance` label. It does not join the repository's ci-speed
+  selection (`scripts/ci/changes.sh`, the `changes` job): that selector's
+  answers (`go`, `app`, `all`) are per whole-suite and per app, so `go` would
+  boot both container legs on every Go pull request and a change to these docs
+  or the script would select nothing; the scope step is the narrower selector.
+  It does not run from the release workflow's `workflow_call`, so a container
+  flake cannot turn a release red. It is **not a required check**: a forge
+  change is not blocked on a container, but the job is where an instance-shaped
+  change shows up first.
 - A pull request that changes none of those stands the job down, which is a
   green job that ran nothing: read its log rather than its colour.
 
@@ -172,9 +192,14 @@ A job log needs a real Actions run, and a run needs a runner registered with the
 instance. The job registers one best-effort (`gitea/act_runner` for Gitea,
 `forgejo-runner` for Forgejo) and, when a runner appears within 150 seconds, the
 log check runs; when it does not, the step fails without failing the job and
-`TestLiveForgeJobLogs` reports itself uncovered. This is decision 3's fallback:
-the log behaviour is covered where a runner is reliable, and the run says which
-way it went instead of quietly leaving it out.
+`TestLiveForgeJobLogs` reports itself uncovered. A runner alone is not enough:
+the instance's API has to offer the job-log read too. Where its published
+description carries none — Forgejo 13's does not — the driver skips the log
+behaviour with that reason (the instance-shaped limitation F2's fallback is for),
+the leg stays green, and the step summary records it as not covered. This is
+decision 3's fallback: the log behaviour is covered where a runner is reliable
+and the instance offers the read, and the run says which way it went instead of
+quietly leaving it out.
 
 The two runners are not interchangeable, and the matrix carries a field for
 each difference rather than hiding it in a conditional:

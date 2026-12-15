@@ -199,30 +199,40 @@ grep -E '^ +[a-z_]+\.go:[0-9]+: ' "$out" | sed -e 's/^ *[a-z_]*\.go:[0-9]*: //' 
 
 echo
 echo "behaviour outcomes:"
-# `go test -v` streams a test's own log before its status line, so a skip's
-# reason arrives one line ahead of the `--- SKIP:` row it belongs to: it is
-# buffered here and printed under that row, never under the one after it.
+# `go test -v` streams a subtest's log line (including its skip reason) as the
+# subtest runs, but prints the `--- SKIP:` rows together when the parent
+# finishes: the two are not adjacent, and with two or more skips a single
+# buffered reason mispairs them. So the reason is keyed by the `=== RUN` name
+# that precedes it, and looked up under the row with that name.
 awk '
-	/--- (PASS|SKIP|FAIL): TestLiveForgeConformance\// {
-		line = $0
-		outcome = line
-		sub(/^.*--- /, "", outcome)
-		sub(/:.*/, "", outcome)
-		name = line
-		sub(/^.*--- [A-Z]+: /, "", name)
-		sub(/ \(.*/, "", name)
-		sub(/^TestLiveForgeConformance\//, "", name)
-		gsub(/_/, " ", name)
-		printf "  %-4s %s\n", outcome, name
-		if (outcome == "SKIP" && reason != "") {
-			printf "       why: %s\n", reason
-		}
-		reason = ""
+	/^=== RUN   TestLiveForgeConformance\// {
+		cur = $0
+		sub(/^=== RUN   /, "", cur)
 		next
 	}
 	/this server cannot arrange it: / {
 		reason = $0
 		sub(/^.*this server cannot arrange it: /, "", reason)
+		if (cur != "") {
+			why[cur] = reason
+		}
+		next
+	}
+	/--- (PASS|SKIP|FAIL): TestLiveForgeConformance\// {
+		line = $0
+		outcome = line
+		sub(/^.*--- /, "", outcome)
+		sub(/:.*/, "", outcome)
+		key = line
+		sub(/^.*--- [A-Z]+: /, "", key)
+		sub(/ \(.*/, "", key)
+		name = key
+		sub(/^TestLiveForgeConformance\//, "", name)
+		gsub(/_/, " ", name)
+		printf "  %-4s %s\n", outcome, name
+		if (outcome == "SKIP" && why[key] != "") {
+			printf "       why: %s\n", why[key]
+		}
 		next
 	}
 ' "$out"
@@ -246,7 +256,8 @@ fi
 
 if [ "$workflow" = yes ]; then
 	if grep -qE '^ *--- SKIP: TestLiveForgeJobLogs' "$out"; then
-		echo "Actions job logs: not checked (no runner)"
+		echo "Actions job logs: not checked"
+		sed -n 's/^ *[a-z_]*\.go:[0-9]*: no Actions /  why: no Actions /p' "$out" | head -1
 	elif grep -qE '^ *--- PASS: TestLiveForgeJobLogs' "$out"; then
 		echo "Actions job logs: the failed check carried the job's own log"
 	else

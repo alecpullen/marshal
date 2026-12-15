@@ -647,6 +647,13 @@ const factoryReviewerVerifyPrompt = "You may run commands to check a claim, but 
 	"For a visible change, scripts/ui-shots.sh renders the affected screens and image.view shows them. " +
 	"Editing the code under review would make your report describe something that is not the pull request.\n"
 
+// factoryReviewerScopePrompt is the one sentence that settles which review
+// procedure a factory reviewer follows (design D6). The repository's review
+// procedure — AGENTS.md's paragraph and
+// .marshal/skills/marshal-reviewing-work.md — is written for a review a person
+// asks for; a factory reviewer that loads it anyway is told here which wins.
+const factoryReviewerScopePrompt = "This is a factory review: the repository's review procedure is for a review a person asks for, and where the two differ this prompt wins.\n"
+
 // factoryReviewSeveritiesPrompt tells a reviewer what the three severities
 // mean, and what each one does. Only blocking and should-fix findings send the
 // change back for repair (decision C1): a nit is recorded in the pull request
@@ -878,6 +885,7 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 	if effect.Kind == "review" {
 		fmt.Fprintf(&b, "Review base SHA: %s\nCandidate head SHA: %s\nReviewer instructions:\n%s\nRead the diff and approved inputs. Report in plain markdown whether every input you needed was readable — naming any input you could not read and why — a concise verdict summary, and every finding you have, with its severity (blocking, should-fix or nit), title, file path, line number when it applies, and explanation; when there are no findings, say so explicitly. If you are blocked, state that human input is needed, with the question and the reason.\n", effect.ExpectedBase, effect.ExpectedHead, a.Config.ReviewerInstructions)
 		b.WriteString(factoryReviewerVerifyPrompt)
+		b.WriteString(factoryReviewerScopePrompt)
 		b.WriteString(factoryReviewerDelegationSection(a.ReviewerSubagents))
 		b.WriteString(factoryReviewSeveritiesPrompt)
 		b.WriteString(factoryReviewerNeedsInputPrompt)

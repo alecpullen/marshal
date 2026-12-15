@@ -43,6 +43,29 @@ func TestFactoryReviewPromptGrantsChecksButNotEdits(t *testing.T) {
 	}
 }
 
+// TestFactoryReviewPromptIsTheFactoryReviewProcedure: the repository's review
+// procedure is for a review a person asks for, so a reviewer that loads it anyway
+// is told in one sentence which of the two wins (design D6).
+func TestFactoryReviewPromptIsTheFactoryReviewProcedure(t *testing.T) {
+	i := loopItem()
+	review, err := BuildFactoryPrompt(i, *factoryNext(&i, "review", "reviewer", 1, time.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "This is a factory review: the repository's review procedure is for a review a person asks for, and where the two differ this prompt wins."
+	if got := strings.Count(review, want); got != 1 {
+		t.Fatalf("the reviewer prompt carries the scope sentence %d times, want 1: %s", got, review)
+	}
+	// It is the reviewer's sentence: an implementer reviews nothing.
+	implement, err := BuildFactoryPrompt(i, *factoryNext(&i, "implement", "implementer", 1, time.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(implement, want) {
+		t.Fatalf("the implementer prompt carries the reviewer's scope sentence: %s", implement)
+	}
+}
+
 // TestFactoryReviewPromptCarriesNoCIState pins design C3: the reviewer starts
 // on the pushed head while the checks are still running, so no check name,
 // conclusion or log tail reaches its prompt.

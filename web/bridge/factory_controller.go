@@ -977,6 +977,29 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 		factoryDecision(&i, "ci_unavailable", "PR ownership evidence unavailable: "+observed.Error, now)
 		return i, nil, nil
 	}
+	// A pull request the forge moved onto the item's own target branch — which a
+	// forge does when the branch a stacked item was opened on is deleted after the
+	// need it was built on merged — is the retarget the factory's own pass makes,
+	// not a change outside factory ownership. It is recorded where that pass
+	// records it (pr_retargeted), the item carries on standing on the target, and
+	// the restack onto that branch's head follows at the next boundary (design
+	// D2). A retarget anywhere else is still somebody else's, and the ownership
+	// check below stops the item for it.
+	if observed.Error == "" && observed.PR != nil && factoryForgeRetarget(view, i, *observed.PR) {
+		ready := i.State == "ready"
+		factoryAcceptRetarget(&i, view, *observed.PR, now)
+		if ready {
+			// A ready pull request is never rewritten under its reviewer or its
+			// checks: it returns to draft first, and the restack follows the
+			// completed draft.
+			e := factoryNext(&i, "set_draft", "", 0, now)
+			i.State = "checking"
+			return i, e, nil
+		}
+		// Nothing more is derived on this pass: the item stands on the base the
+		// journal now names, and the next boundary derives the restack onto it.
+		return i, nil, nil
+	}
 	// A stacked item whose base a need moved is restacked at this boundary
 	// rather than conflicted (spec §4.3): no implement or review is in flight by
 	// now, which is what makes this the boundary — unless the newest round's

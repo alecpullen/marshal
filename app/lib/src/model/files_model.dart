@@ -96,6 +96,25 @@ class FilesModel extends ChangeNotifier {
   /// directory is expanded.
   List<FileEntry> children(String path) => _children[path] ?? const [];
 
+  /// Every file path this model already knows, sorted: the flat list a
+  /// composer's `@` menu searches.
+  ///
+  /// A directory's entries are known once it has been opened, so a thread
+  /// nobody has browsed knows only what a fixture seeded. Offering a path the
+  /// agent cannot open would be worse than offering fewer, so this never
+  /// guesses at a directory it has not read.
+  List<String> get knownFiles {
+    final out = <String>{..._files.keys};
+    for (final entry in _children.entries) {
+      for (final child in entry.value) {
+        if (child.dir) continue;
+        out.add(entry.key.isEmpty ? child.name : '${entry.key}/${child.name}');
+      }
+    }
+    final paths = out.toList()..sort();
+    return paths;
+  }
+
   /// Whether [path] is open.
   bool expanded(String path) => _expanded.contains(path);
 

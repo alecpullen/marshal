@@ -130,6 +130,18 @@ jobs:
       - run: flutter pub get
       - run: flutter analyze
       - run: flutter test
+      # The Studio's client against a real bridge (real-bridge plan, task 2).
+      # The Go test builds and seeds the server, serves it on a unix socket and
+      # runs `flutter test test/live` against it with the socket and the seed
+      # file as --dart-defines. The suite is opt-in by design, so this variable
+      # — not a convention — is what makes it a required check: without it the
+      # Go test skips and a wire mismatch ships.
+      #
+      # It runs from the repository root, where the module is, rather than from
+      # the job's `app` working directory.
+      - name: The Studio's client against a real bridge
+        working-directory: .
+        run: MARSHAL_STUDIO_LIVE=1 go test ./web/bridge -run TestStudioAgainstTheBridge -count=1 -v
       # The two-device Studio drain journey (release acceptance plan 7, task 2)
       # through the real widgets on a device. What it needs is what a GTK
       # desktop build needs — clang, cmake, ninja, pkg-config, the GTK headers,
@@ -153,7 +165,9 @@ jobs:
       # engine from this server instead of gstatic, so a private network that
       # cannot reach the CDN still starts it.
       - name: Build the Studio for /
-        run: flutter build web --base-href / --no-web-resources-cdn --output ../share/marshal/studio
+        run: |
+          flutter build web --wasm --base-href / --no-web-resources-cdn --output ../share/marshal/studio
+          sh ../scripts/compress-studio.sh ../share/marshal/studio
       # What this asks, and why it is not a hostname grep. A correct
       # `--no-web-resources-cdn` build still spells gstatic out in three
       # places: the bootstrap keeps the CDN URL in the dead branch beside the
@@ -175,15 +189,19 @@ jobs:
         working-directory: .
         run: |
           studio=share/marshal/studio
+          # Flutter selects the engine at runtime. Both paths must ship.
+          for asset in main.dart.wasm main.dart.mjs canvaskit/skwasm.wasm main.dart.js; do
+            test -s "$studio/$asset" || { echo "Missing Studio asset $asset" >&2; exit 1; }
+          done
           engine="$studio/canvaskit/canvaskit.wasm"
           if [ ! -f "$engine" ]; then
             echo "the Studio build ships no local CanvasKit engine: $engine is not a regular file, so the Studio fetches its engine from a CDN at run time. Build it with:" >&2
-            echo "  cd app && flutter build web --base-href / --no-web-resources-cdn --output ../share/marshal/studio" >&2
+            echo "  cd app && flutter build web --wasm --base-href / --no-web-resources-cdn --output ../share/marshal/studio" >&2
             exit 1
           fi
           if ! grep -q '"useLocalCanvasKit":true' "$studio/flutter_bootstrap.js"; then
             echo "the Studio build does not name its own CanvasKit engine: $studio/flutter_bootstrap.js carries no \"useLocalCanvasKit\":true, so it fetches the engine from a CDN at run time. Build it with:" >&2
-            echo "  cd app && flutter build web --base-href / --no-web-resources-cdn --output ../share/marshal/studio" >&2
+            echo "  cd app && flutter build web --wasm --base-href / --no-web-resources-cdn --output ../share/marshal/studio" >&2
             exit 1
           fi
       # For inspecting what this job built. The release builds its own Studio,

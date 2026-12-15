@@ -44,7 +44,24 @@ type factoryLaneWant struct {
 	state string
 	// at is when the item last found no lane for the step.
 	at time.Time
+	// reason is why the step did not run: factoryWaitLane when every lane is
+	// held, factoryWaitDisk when the host has less free space than its disk
+	// floor. A want is one wait either way, so the queue reads the same
+	// remembered step and reports the reason the gate gave.
+	reason string
 }
+
+// The reasons a gated step did not run, as the queue reports them.
+const (
+	factoryWaitLane = "lane"
+	factoryWaitDisk = "disk"
+	// factoryWaitSlot is a step that found no agent slot: the host's lanes were
+	// free, but every slot behind them was taken — by this factory's own workers
+	// or by agents it did not start. It is not a lane wait, because a freed lane
+	// would not let the step run, and it is not the person's: a slot comes free
+	// when a worker finishes (factory reliability finding 2).
+	factoryWaitSlot = "slot"
+)
 
 // factoryLaneStarted reports whether the item has already started: it has a
 // worker, a round or a pull request of its own, or it is past the queued state.
@@ -95,6 +112,13 @@ func (c *FactoryController) factoryLaneWantStands(w factoryLaneWant, i FactoryIt
 // found no lane free. next is the item as derived, whose state is the one the
 // item is in once the evidence is journalled.
 func (c *FactoryController) noteLaneWant(i, next FactoryItem) {
+	c.noteStepWant(i, next, factoryWaitLane)
+}
+
+// noteStepWant remembers that the item's derivation reached a step the gate
+// refused, and why. A disk refusal is remembered the same way a lane one is:
+// the queue reads the same want and says which reason the gate gave.
+func (c *FactoryController) noteStepWant(i, next FactoryItem, reason string) {
 	state := i.State
 	if factoryLaneStarted(i) {
 		state = next.State
@@ -105,7 +129,7 @@ func (c *FactoryController) noteLaneWant(i, next FactoryItem) {
 	if c.obs.laneWants == nil {
 		c.obs.laneWants = map[string]factoryLaneWant{}
 	}
-	c.obs.laneWants[i.ID] = factoryLaneWant{state: state, at: now}
+	c.obs.laneWants[i.ID] = factoryLaneWant{state: state, at: now, reason: reason}
 }
 
 // clearLaneWant forgets the item's want.
@@ -158,16 +182,47 @@ func (c *FactoryController) factoryPartnerWaited(i FactoryItem) bool {
 }
 
 // factoryLaneWanted reports whether the item is known to be waiting for a lane:
-// a derivation found none for it and nothing has made that untrue since.
+// a derivation found none for it and nothing has made that untrue since. A want
+// remembered for the disk floor is not a lane wait, so it answers false here
+// and true from factoryDiskWanted.
 func (c *FactoryController) factoryLaneWanted(i FactoryItem) bool {
+	return c.factoryWantReason(i) == factoryWaitLane
+}
+
+// factoryDiskWanted reports whether the item is known to be waiting on the
+// host's disk floor: a derivation reached a spawn and the host had less free
+// space than its floor, and nothing has made that untrue since.
+func (c *FactoryController) factoryDiskWanted(i FactoryItem) bool {
+	return c.factoryWantReason(i) == factoryWaitDisk
+}
+
+// factorySlotWanted reports whether the item is known to be waiting for an agent
+// slot: its step needed one, none was free, and nothing has made that untrue
+// since. A want is one remembered wait whichever gate refused it, so the queue
+// reads the same memory the lane and disk reasons do.
+func (c *FactoryController) factorySlotWanted(i FactoryItem) bool {
+	return c.factoryWantReason(i) == factoryWaitSlot
+}
+
+// factoryWantReason answers why the item's step is remembered as gated, or ""
+// when no want stands. A want recorded before the reason existed reads as a
+// lane wait, which is what every want was then.
+func (c *FactoryController) factoryWantReason(i FactoryItem) string {
 	if c == nil {
-		return false
+		return ""
 	}
 	c.obsMu.Lock()
 	w, ok := c.obs.laneWants[i.ID]
 	pause := c.obs.pauseUntil
 	c.obsMu.Unlock()
-	return ok && c.factoryLaneWantStands(w, i, c.now(), pause)
+	if !ok || !c.factoryLaneWantStands(w, i, c.now(), pause) {
+		return ""
+	}
+	switch w.reason {
+	case factoryWaitDisk, factoryWaitSlot:
+		return w.reason
+	}
+	return factoryWaitLane
 }
 
 // factoryLaneFree reports whether the item may take a lane now: the lanes every

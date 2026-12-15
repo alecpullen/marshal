@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -50,8 +51,14 @@ func TestFactoryBaseAdvancedAlongTheTargetIsRecorded(t *testing.T) {
 	if got.BaseSHA != "base" || got.Rounds[0].BaseSHA != "base" {
 		t.Fatalf("the item's base %q and round base %q moved; only the PR's base may", got.BaseSHA, got.Rounds[0].BaseSHA)
 	}
-	if e != nil || got.State != "checking" {
-		t.Fatalf("the item did not go on waiting for its checks: effect=%+v state=%s", e, got.State)
+	// The item carries on: the recorded base is kept, and the round's reviewer
+	// starts on the head the item published, beside the checks rather than after
+	// them (design C3, decision 1).
+	if e == nil || e.Kind != "spawn" || e.WorkerRole != "reviewer" {
+		t.Fatalf("the item did not carry on into a review of its head: effect=%+v state=%s", e, got.State)
+	}
+	if e.ExpectedHead != "head" {
+		t.Fatalf("the reviewer was started on %q, want the head the round published", e.ExpectedHead)
 	}
 
 	// The next read reports the same base, which is now the record: nothing is
@@ -222,13 +229,22 @@ func TestFactoryRetryRecoversAnItemStoppedOnAnAdvancedBase(t *testing.T) {
 	if got.PRs[0].BaseSHA != "main-tip" || !factoryHistoryHas(got, "pr_base_advanced") {
 		t.Fatalf("the advanced base was not recorded after the retry: %+v", got.PRs[0])
 	}
-	if e != nil || got.State != "checking" {
-		t.Fatalf("the retried item does not wait for its checks: effect=%+v state=%s", e, got.State)
+	if e == nil || e.Kind != "spawn" || e.WorkerRole != "reviewer" {
+		t.Fatalf("the retried item did not carry on into a review of its head: effect=%+v state=%s", e, got.State)
 	}
+	if e.ExpectedHead != "merged-main-head" {
+		t.Fatalf("the reviewer was started on %q, want the head the retry published", e.ExpectedHead)
+	}
+	// The reviewer is already reading that head when the checks pass: the item
+	// waits for the review, and nothing stops it (design C3, decision 2).
 	d.i = got
 	passed := d.observe("clean", "main-tip", "")
 	passed.CI = passedCI("merged-main-head")
-	d.step("spawn", passed)
+	again, next, err := AdvanceFactory(d.i, passed, d.now)
+	if err != nil || next != nil || again.Decision != nil {
+		t.Fatalf("the checks passing beside the review: effect=%+v decision=%+v err=%v", next, again.Decision, err)
+	}
+	d.i = again
 	d.noDecision()
 }
 
@@ -280,8 +296,10 @@ func TestFactoryBaseAdvanceKeepsForeignChangesAConflict(t *testing.T) {
 	}
 }
 
-// TestFactoryBaseAdvanceCandidateSkipsAStack keeps a stacked item on its own
-// rules: its base is a branch its needs move, which the stack explains.
+// TestFactoryBaseAdvanceCandidateSkipsAStack keeps an item stacked on a branch
+// its needs move on its own rules: its base is a branch the journal moves,
+// which the stack explains. An item stacked on the target is an unstacked
+// item's equal, because its base is the target and the target moves.
 func TestFactoryBaseAdvanceCandidateSkipsAStack(t *testing.T) {
 	d := newRepairDriver(t)
 	obs := advancedObservation(d, "main-tip")
@@ -289,8 +307,14 @@ func TestFactoryBaseAdvanceCandidateSkipsAStack(t *testing.T) {
 		t.Fatal("an unstacked pull request moved only in its base is not a candidate")
 	}
 	d.i.Stack = &FactoryStack{Kind: factoryStackTarget, BaseBranch: "main"}
-	if _, ok := factoryBaseAdvanceCandidate(d.i, *obs.PR, obs.RemoteHead); ok {
-		t.Fatal("a stacked item was offered the target-advance rule")
+	if _, ok := factoryBaseAdvanceCandidate(d.i, *obs.PR, obs.RemoteHead); !ok {
+		t.Fatal("an item stacked on the target was refused the target-advance rule")
+	}
+	for _, kind := range []string{factoryStackNeed, factoryStackIntegration} {
+		d.i.Stack = &FactoryStack{Kind: kind, BaseBranch: "marshal/factory/need"}
+		if _, ok := factoryBaseAdvanceCandidate(d.i, *obs.PR, obs.RemoteHead); ok {
+			t.Fatalf("an item stacked on a %s branch was offered the target-advance rule", kind)
+		}
 	}
 }
 
@@ -385,8 +409,15 @@ func TestFactoryObserveProvesABaseThatAdvanced(t *testing.T) {
 	}
 
 	h.base = unrelated
-	if o, err = h.effects.Observe(context.Background(), i); err != nil || o.BaseAdvance != nil {
-		t.Fatalf("a base on another line: advance=%+v err=%v", o.BaseAdvance, err)
+	if o, err = h.effects.Observe(context.Background(), i); err != nil || o.BaseAdvance != nil || o.BaseUnproven {
+		t.Fatalf("a base on another line: advance=%+v unproven=%v err=%v", o.BaseAdvance, o.BaseUnproven, err)
+	}
+
+	// A base the mirror does not have even after a refresh is not disproved:
+	// the observation says it could not tell, and the controller waits.
+	h.base = "0123456789abcdef0123456789abcdef01234567"
+	if o, err = h.effects.Observe(context.Background(), i); err != nil || o.BaseAdvance != nil || !o.BaseUnproven {
+		t.Fatalf("a base the mirror lacks: advance=%+v unproven=%v err=%v", o.BaseAdvance, o.BaseUnproven, err)
 	}
 
 	h.base = moved
@@ -394,5 +425,61 @@ func TestFactoryObserveProvesABaseThatAdvanced(t *testing.T) {
 	factoryDecision(&stopped, "conflict", "stopped", time.Now())
 	if o, err = h.effects.Observe(context.Background(), stopped); err != nil || o.BaseAdvance != nil {
 		t.Fatalf("a stopped item: advance=%+v err=%v", o.BaseAdvance, err)
+	}
+}
+
+// TestFactoryGitBaseDescentSeparatesDisprovedFromUnknown is what keeps a
+// momentary failure from stopping an item: git answers "diverged" only when it
+// had both commits and the older one is not an ancestor. A refresh of the mirror
+// that failed, or a commit the mirror does not have even after a refresh, is
+// "unknown", and the controller waits on it.
+func TestFactoryGitBaseDescentSeparatesDisprovedFromUnknown(t *testing.T) {
+	bare := newBareRepoFixture(t)
+	work := filepath.Join(t.TempDir(), "work")
+	gitText(t, "", "clone", bare, work)
+	gitText(t, work, "config", "user.email", "fixture@example.com")
+	gitText(t, work, "config", "user.name", "Fixture")
+	old := gitText(t, work, "rev-parse", "HEAD")
+	gitText(t, work, "commit", "--allow-empty", "-m", "main moves")
+	gitText(t, work, "push", "origin", "HEAD:main")
+	moved := gitText(t, work, "rev-parse", "HEAD")
+	gitText(t, work, "checkout", "--orphan", "other")
+	gitText(t, work, "commit", "--allow-empty", "-m", "an unrelated line")
+	gitText(t, work, "push", "origin", "HEAD:refs/heads/other")
+	unrelated := gitText(t, work, "rev-parse", "HEAD")
+
+	ws := NewWorkspace(filepath.Join(t.TempDir(), "fleet.json"))
+	if err := ws.PutRepo(Repo{ID: "repo", URL: bare, Branch: "main", OwnerID: DefaultOwnerID}); err != nil {
+		t.Fatal(err)
+	}
+	fleet := NewFleet(ws, "", nil, t.TempDir(), Limits{}, "")
+	t.Cleanup(func() { fleet.Close() })
+	g := newFactoryGit(fleet)
+	item := FactoryItem{ID: "item", RepoID: "repo", Branch: "marshal/factory/item"}
+	ctx := context.Background()
+
+	for name, tc := range map[string]struct {
+		old, new string
+		want     factoryBaseProof
+	}{
+		"descends":                 {old, moved, factoryBaseDescends},
+		"another line":             {old, unrelated, factoryBaseDiverged},
+		"the reverse order":        {moved, old, factoryBaseDiverged},
+		"the same commit":          {old, old, factoryBaseDiverged},
+		"a name, not a commit":     {old, "main", factoryBaseDiverged},
+		"a commit nobody has":      {old, "0123456789abcdef0123456789abcdef01234567", factoryBaseUnknown},
+		"an older base nobody has": {"0123456789abcdef0123456789abcdef01234567", moved, factoryBaseUnknown},
+	} {
+		if got := g.BaseDescent(ctx, item, tc.old, tc.new); got != tc.want {
+			t.Fatalf("%s: proof = %d, want %d", name, got, tc.want)
+		}
+	}
+
+	// The remote goes away: the mirror cannot be refreshed, which proves nothing.
+	if err := os.RemoveAll(bare); err != nil {
+		t.Fatal(err)
+	}
+	if got := g.BaseDescent(ctx, item, old, moved); got != factoryBaseUnknown {
+		t.Fatalf("a mirror that could not be refreshed: proof = %d, want unknown", got)
 	}
 }

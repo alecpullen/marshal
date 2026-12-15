@@ -25,6 +25,15 @@ type (
 	FactoryCreate = contract.FactoryCreate
 	// FactoryApproval is contract.FactoryApproval.
 	FactoryApproval = contract.FactoryApproval
+	// FactorySourceRef is contract.FactorySourceRef: a file at a ref, as a
+	// create or an update names it (a request option, never journalled).
+	FactorySourceRef = contract.FactorySourceRef
+	// FactorySource is contract.FactorySource: where a draft's plan or spec was
+	// read from.
+	FactorySource = contract.FactorySource
+	// FactorySourceRefresh is contract.FactorySourceRefresh: one field a
+	// refreshSources update re-read.
+	FactorySourceRefresh = contract.FactorySourceRefresh
 	// FactoryGrant is contract.FactoryGrant.
 	FactoryGrant = contract.FactoryGrant
 	// FactoryWorker is contract.FactoryWorker.
@@ -35,6 +44,8 @@ type (
 	FactoryCheckKey = contract.FactoryCheckKey
 	// FactoryCheck is contract.FactoryCheck.
 	FactoryCheck = contract.FactoryCheck
+	// FactoryChoice is contract.FactoryChoice.
+	FactoryChoice = contract.FactoryChoice
 	// FactoryCI is contract.FactoryCI.
 	FactoryCI = contract.FactoryCI
 	// FactoryReport is contract.FactoryReport.
@@ -53,6 +64,12 @@ type (
 	FactoryOutcome = contract.FactoryOutcome
 	// FactoryDecision is contract.FactoryDecision.
 	FactoryDecision = contract.FactoryDecision
+	// FactoryDeliveryChoice is contract.FactoryDeliveryChoice: the payload of
+	// the `delivery_choice` command.
+	FactoryDeliveryChoice = contract.FactoryDeliveryChoice
+	// FactoryDeliveryRecord is contract.FactoryDeliveryRecord: the item's
+	// durable record of the choice its person made.
+	FactoryDeliveryRecord = contract.FactoryDeliveryRecord
 	// FactoryItemStatus is contract.FactoryItemStatus: the status a client is
 	// served beside the journal record. It is derived on request and never
 	// stored, so it has no place in the journal.
@@ -83,6 +100,12 @@ type (
 	FactoryQueueStatus = contract.FactoryQueueStatus
 	// FactoryQueueEntry is contract.FactoryQueueEntry.
 	FactoryQueueEntry = contract.FactoryQueueEntry
+	// FactoryWorkerAsk is contract.FactoryWorkerAsk.
+	FactoryWorkerAsk = contract.FactoryWorkerAsk
+	// FactoryWorkerAskQuestion is contract.FactoryWorkerAskQuestion.
+	FactoryWorkerAskQuestion = contract.FactoryWorkerAskQuestion
+	// FactoryWorkerAskOption is contract.FactoryWorkerAskOption.
+	FactoryWorkerAskOption = contract.FactoryWorkerAskOption
 	// FactoryQueueCommand is contract.FactoryQueueCommand.
 	FactoryQueueCommand = contract.FactoryQueueCommand
 	// FactoryDiscardItem is contract.FactoryDiscardItem: one draft a discard
@@ -92,6 +115,13 @@ type (
 	FactoryDiscardRequest = contract.FactoryDiscardRequest
 	// FactoryDiscardResult is contract.FactoryDiscardResult.
 	FactoryDiscardResult = contract.FactoryDiscardResult
+	// FactorySourcesRefreshRequest is contract.FactorySourcesRefreshRequest:
+	// what a refresh of a draft's recorded sources says, which is the request id
+	// and the version the caller read.
+	FactorySourcesRefreshRequest = contract.FactorySourcesRefreshRequest
+	// FactorySourcesRefreshResult is contract.FactorySourcesRefreshResult: the
+	// draft as the refresh left it, and the fields whose file moved.
+	FactorySourcesRefreshResult = contract.FactorySourcesRefreshResult
 	// FactoryContentDigest is contract.FactoryContentDigest: the size and
 	// digest of one item's plan and specification. A real create, replacement
 	// or submission answers it beside each item and a dry run answers it
@@ -277,6 +307,12 @@ type FactoryObservation struct {
 	// ancestry could not be established. It is bridge-internal and never
 	// serialized.
 	BaseAdvance *FactoryBaseAdvance `json:"-"`
+	// BaseUnproven is set instead when the one difference is there but git could
+	// not say whether the base descends: a refresh that failed, or a commit the
+	// mirror does not have yet. It is no disproof, so the controller waits for a
+	// later pass (factoryBaseProofPatience) and does not stop the item. It is
+	// bridge-internal and never serialized.
+	BaseUnproven bool `json:"-"`
 	// Branch is the branch the implementer's checkout has checked out, empty
 	// when HEAD is detached (a rebase detaches it) or the read failed.
 	// InProgress says the checkout is in the middle of a rebase or a merge.
@@ -326,6 +362,12 @@ type factoryPrincipal struct {
 	WorkerID        string
 	Role            string
 	AuthorityOrigin string
+	// MergeStanding is the record the standing merge authority this operation
+	// ran under was made of, when it ran under one. The journal words it into
+	// the merge's history entry, so a standing merge can be told apart from a
+	// confirmed one afterwards (factory-manager design D6, decision 6). It is
+	// set by the admission, never by a caller.
+	MergeStanding *MergeStandingGrant
 }
 
 // provenance renders the attribution a journal entry carries. decisionID names
@@ -389,7 +431,7 @@ func marshalScopedRequestID(instanceID, projectID, sessionID, workerID, requestI
 // holds that authority.
 func (b MarshalSessionBinding) principal(capability string, access MarshalFactoryAccess) factoryPrincipal {
 	authority := ""
-	if chosen := access.authorityFor(capability); chosen != nil {
+	if chosen := marshalAuthorityFor(access, capability); chosen != nil {
 		authority = *chosen
 	}
 	return factoryPrincipal{

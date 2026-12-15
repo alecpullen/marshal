@@ -25,6 +25,7 @@ class HostSpec {
     required this.client,
     this.via,
     this.destination,
+    this.url,
   });
 
   final String name;
@@ -36,6 +37,11 @@ class HostSpec {
 
   /// The SSH destination this host is reached over, or null.
   final String? destination;
+
+  /// The address this host is reached at, when the person added it by one —
+  /// `https://box.tailnet.ts.net` — or null for a host found through a daemon
+  /// (native apps D1).
+  final Uri? url;
 }
 
 /// Finds the hosts this build can reach.
@@ -57,6 +63,7 @@ class Host extends ChangeNotifier {
     required this.fleet,
     this.via,
     this.destination,
+    this.url,
   });
 
   final String name;
@@ -69,8 +76,35 @@ class Host extends ChangeNotifier {
   /// The SSH destination this host is reached over, or null.
   final String? destination;
 
+  /// The address this host is reached at, when the person added it by one —
+  /// `https://box.tailnet.ts.net` — or null for a host found through a daemon
+  /// (native apps D1).
+  final Uri? url;
+
   /// The fleet stream this host follows.
   final EventStream fleet;
+
+  Future<String>? _daemonIdentity;
+  int _identityGeneration = 0;
+
+  /// The stable identity shared by this host's fleet reports. Drop it on a
+  /// reach transition after first contact, when the endpoint could be replaced.
+  Future<String> daemonIdentity() async {
+    final generation = _identityGeneration;
+    final pending = _daemonIdentity ??= _readDaemonIdentity();
+    final String identity;
+    try {
+      identity = await pending;
+    } catch (_) {
+      if (generation != _identityGeneration) return daemonIdentity();
+      if (identical(_daemonIdentity, pending)) _daemonIdentity = null;
+      rethrow;
+    }
+    return generation == _identityGeneration ? identity : daemonIdentity();
+  }
+
+  Future<String> _readDaemonIdentity() async =>
+      (await client.daemon()).instanceID ?? '';
 
   /// What the app can reach of this host now.
   HostReach get reach => _reach;
@@ -109,6 +143,10 @@ class Host extends ChangeNotifier {
         _lastContact == null ? HostReach.connecting : HostReach.unreachable,
     };
     if (next == _reach) return;
+    if (_reach != HostReach.connecting) {
+      _identityGeneration++;
+      _daemonIdentity = null;
+    }
     _reach = next;
     notifyListeners();
   }
@@ -157,6 +195,7 @@ class HostRegistry extends ChangeNotifier {
         fleet: _fleetFor(spec.client),
         via: spec.via,
         destination: spec.destination,
+        url: spec.url,
       );
       host.start();
       _hosts.add(host);

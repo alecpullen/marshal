@@ -1,0 +1,1985 @@
+[
+  {
+    "method": "access",
+    "http": "GET",
+    "path": "/api/sessions/session-1/access",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "addHost",
+    "http": "POST",
+    "path": "/api/hosts",
+    "query": [],
+    "body": [
+      "name",
+      "ssh"
+    ]
+  },
+  {
+    "method": "addReviewComment",
+    "http": "POST",
+    "path": "/api/agents/agent-1/review/comments",
+    "query": [],
+    "body": [
+      "body",
+      "line",
+      "path",
+      "quote",
+      "side"
+    ]
+  },
+  {
+    "method": "agentInstall",
+    "http": "GET",
+    "path": "/api/external-agents/registry/install",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "agentRegistry",
+    "http": "GET",
+    "path": "/api/external-agents/registry",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "agents",
+    "http": "GET",
+    "path": "/api/agents",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "allowExternalAgents",
+    "http": "PUT",
+    "path": "/api/external-agents/projects",
+    "query": [],
+    "body": [
+      "allowed",
+      "root"
+    ]
+  },
+  {
+    "method": "answerPermission",
+    "http": "POST",
+    "path": "/api/permissions/tool-1",
+    "query": [],
+    "body": [
+      "approved"
+    ]
+  },
+  {
+    "method": "answerQuestion",
+    "http": "POST",
+    "path": "/api/questions/question-1",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "answerRun",
+    "http": "POST",
+    "path": "/api/runs/agent-1/answer",
+    "query": [],
+    "body": [
+      "answer"
+    ]
+  },
+  {
+    "method": "approveIntake",
+    "http": "POST",
+    "path": "/api/pending/id-1/approve",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "audit",
+    "http": "GET",
+    "path": "/api/audit",
+    "query": [
+      "limit"
+    ],
+    "body": []
+  },
+  {
+    "method": "backlog",
+    "http": "GET",
+    "path": "/api/factory/backlog",
+    "query": [
+      "project"
+    ],
+    "body": []
+  },
+  {
+    "method": "budgets",
+    "http": "GET",
+    "path": "/api/budgets",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "cancel",
+    "http": "POST",
+    "path": "/api/sessions/session-1/cancel",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "cancelAgentInstall",
+    "http": "DELETE",
+    "path": "/api/external-agents/registry/install",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "ciHistory",
+    "http": "GET",
+    "path": "/api/automations/ci/history",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "ciHistoryEntry",
+    "http": "GET",
+    "path": "/api/automations/ci/history/entry-1",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "clients",
+    "http": "GET",
+    "path": "/api/clients",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "closeTerminal",
+    "http": "DELETE",
+    "path": "/api/agents/agent-1/terminal/terminal-1",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "commands",
+    "http": "GET",
+    "path": "/api/sessions/session-1/commands",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "commands",
+    "http": "GET",
+    "path": "/api/sessions/session-1/commands",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "commitDraft",
+    "http": "GET",
+    "path": "/api/agents/agent-1/commit-draft",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "confirmPlugin",
+    "http": "POST",
+    "path": "/api/library/plugins/confirm",
+    "query": [],
+    "body": [
+      "scanToken"
+    ]
+  },
+  {
+    "method": "confirmSkill",
+    "http": "POST",
+    "path": "/api/library/skills/confirm",
+    "query": [],
+    "body": [
+      "stagingToken"
+    ]
+  },
+  {
+    "method": "convertWorkingDraft",
+    "http": "POST",
+    "path": "/api/factory/working-drafts/draft-1/convert",
+    "query": [],
+    "body": [
+      "expectedVersion",
+      "requestId",
+      "settingsVersion"
+    ]
+  },
+  {
+    "method": "coordinatorAssignments",
+    "http": "GET",
+    "path": "/api/coordinator/tasks/task-1/assignments",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "coordinatorAttention",
+    "http": "GET",
+    "path": "/api/coordinator/tasks/task-1/attention",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "coordinatorSourceView",
+    "http": "GET",
+    "path": "/api/coordinator/sources/%2Froot/thread-1",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "coordinatorTask",
+    "http": "GET",
+    "path": "/api/coordinator/tasks/task-1",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "coordinatorTasks",
+    "http": "GET",
+    "path": "/api/coordinator/tasks",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "copyRecipe",
+    "http": "POST",
+    "path": "/api/recipes/review/copy",
+    "query": [],
+    "body": [
+      "name"
+    ]
+  },
+  {
+    "method": "createBacklogEntry",
+    "http": "POST",
+    "path": "/api/factory/backlog",
+    "query": [],
+    "body": [
+      "projectRoot",
+      "requestId",
+      "title"
+    ]
+  },
+  {
+    "method": "createClient",
+    "http": "POST",
+    "path": "/api/clients",
+    "query": [],
+    "body": [
+      "name"
+    ]
+  },
+  {
+    "method": "createCoordinatorTask",
+    "http": "POST",
+    "path": "/api/coordinator/tasks",
+    "query": [],
+    "body": [
+      "requestId"
+    ]
+  },
+  {
+    "method": "createEnvironment",
+    "http": "POST",
+    "path": "/api/workspaces",
+    "query": [],
+    "body": [
+      "from",
+      "name"
+    ]
+  },
+  {
+    "method": "createFactoryItem",
+    "http": "POST",
+    "path": "/api/factory/items",
+    "query": [],
+    "body": [
+      "config",
+      "plan",
+      "requestId",
+      "spec",
+      "title"
+    ]
+  },
+  {
+    "method": "createProject",
+    "http": "POST",
+    "path": "/api/projects/new",
+    "query": [],
+    "body": [
+      "kind",
+      "root"
+    ]
+  },
+  {
+    "method": "createStatusLink",
+    "http": "POST",
+    "path": "/api/status-links",
+    "query": [],
+    "body": [
+      "agentId",
+      "ttlHours"
+    ]
+  },
+  {
+    "method": "createWatch",
+    "http": "POST",
+    "path": "/api/watches",
+    "query": [],
+    "body": [
+      "spec"
+    ]
+  },
+  {
+    "method": "createWorkingDraft",
+    "http": "POST",
+    "path": "/api/factory/working-drafts",
+    "query": [],
+    "body": [
+      "content",
+      "projectRoot",
+      "requestId"
+    ]
+  },
+  {
+    "method": "credentials",
+    "http": "GET",
+    "path": "/api/credentials",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "daemon",
+    "http": "GET",
+    "path": "/api/daemon",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "deleteBacklogEntry",
+    "http": "DELETE",
+    "path": "/api/factory/backlog/entry-1",
+    "query": [],
+    "body": [
+      "expectedVersion",
+      "requestId"
+    ]
+  },
+  {
+    "method": "deleteClient",
+    "http": "DELETE",
+    "path": "/api/clients/client-1",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "deleteCredential",
+    "http": "DELETE",
+    "path": "/api/credentials/cred-1",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "deleteEnvironment",
+    "http": "DELETE",
+    "path": "/api/workspaces/env-1",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "deleteExternalAgentSecret",
+    "http": "DELETE",
+    "path": "/api/external-agents/agent-1/secrets/TOKEN",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "deleteMemory",
+    "http": "DELETE",
+    "path": "/api/library/memory/1",
+    "query": [
+      "project"
+    ],
+    "body": []
+  },
+  {
+    "method": "deleteOperatorDraft",
+    "http": "DELETE",
+    "path": "/api/operator/drafts",
+    "query": [],
+    "body": [
+      "daemon",
+      "expectedRevision",
+      "requestId",
+      "workId",
+      "workKind"
+    ]
+  },
+  {
+    "method": "deleteRecipe",
+    "http": "DELETE",
+    "path": "/api/recipes/review",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "deleteSchedule",
+    "http": "DELETE",
+    "path": "/api/schedules/schedule-1",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "deleteSecret",
+    "http": "DELETE",
+    "path": "/api/secrets/git/token",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "deleteWorkingDraft",
+    "http": "DELETE",
+    "path": "/api/factory/working-drafts/draft-1",
+    "query": [],
+    "body": [
+      "expectedVersion",
+      "requestId"
+    ]
+  },
+  {
+    "method": "denyIntake",
+    "http": "POST",
+    "path": "/api/pending/id-1/deny",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "diff",
+    "http": "GET",
+    "path": "/api/agents/agent-1/diff",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "discard",
+    "http": "POST",
+    "path": "/api/agents/agent-1/discard",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "discardPlugin",
+    "http": "POST",
+    "path": "/api/library/plugins/discard",
+    "query": [],
+    "body": [
+      "scanToken"
+    ]
+  },
+  {
+    "method": "discardReviewDraft",
+    "http": "POST",
+    "path": "/api/automations/review/drafts/draft-1/discard",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "discardSkill",
+    "http": "POST",
+    "path": "/api/library/skills/discard",
+    "query": [],
+    "body": [
+      "stagingToken"
+    ]
+  },
+  {
+    "method": "discoverRepo",
+    "http": "POST",
+    "path": "/api/repos/repo-1/discover",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "disk",
+    "http": "GET",
+    "path": "/api/disk",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "dismissOperatorAsk",
+    "http": "PUT",
+    "path": "/api/operator/dismissals",
+    "query": [],
+    "body": [
+      "daemon",
+      "dismissed",
+      "expectedRevision",
+      "occurrence",
+      "requestId"
+    ]
+  },
+  {
+    "method": "editReviewDraft",
+    "http": "PUT",
+    "path": "/api/automations/review/drafts/draft-1",
+    "query": [],
+    "body": [
+      "findings",
+      "summary"
+    ]
+  },
+  {
+    "method": "environment",
+    "http": "GET",
+    "path": "/api/workspaces/env-1",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "environmentBuildLog",
+    "http": "GET",
+    "path": "/api/workspaces/env-1/builds/1/events",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "environmentBuilds",
+    "http": "GET",
+    "path": "/api/workspaces/env-1/builds",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "environments",
+    "http": "GET",
+    "path": "/api/workspaces",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "exit",
+    "http": "POST",
+    "path": "/api/agents/agent-1/exit",
+    "query": [],
+    "body": [
+      "commitMessage"
+    ]
+  },
+  {
+    "method": "externalAgents",
+    "http": "GET",
+    "path": "/api/external-agents",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "factoryClosedItems",
+    "http": "GET",
+    "path": "/api/factory/items",
+    "query": [
+      "before",
+      "limit",
+      "state",
+      "view"
+    ],
+    "body": []
+  },
+  {
+    "method": "factoryCommand",
+    "http": "POST",
+    "path": "/api/factory/items/item-1/commands",
+    "query": [],
+    "body": [
+      "additionalRounds",
+      "answer",
+      "confirmPreviousWorkerStopped",
+      "decisionId",
+      "expectedVersion",
+      "kind",
+      "reason",
+      "replacement",
+      "requestId"
+    ]
+  },
+  {
+    "method": "factoryDiscard",
+    "http": "POST",
+    "path": "/api/factory/discard",
+    "query": [],
+    "body": [
+      "items",
+      "requestId"
+    ]
+  },
+  {
+    "method": "factoryGrant",
+    "http": "GET",
+    "path": "/api/clients/client-1/factory-grants/%2Froot",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "factoryHealth",
+    "http": "GET",
+    "path": "/api/factory/health",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "factoryHostSettings",
+    "http": "GET",
+    "path": "/api/factory/host-settings",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "factoryItem",
+    "http": "GET",
+    "path": "/api/factory/items/item-1",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "factoryItemSummaries",
+    "http": "GET",
+    "path": "/api/factory/items",
+    "query": [
+      "view"
+    ],
+    "body": []
+  },
+  {
+    "method": "factoryItems",
+    "http": "GET",
+    "path": "/api/factory/items",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "factoryQueue",
+    "http": "GET",
+    "path": "/api/factory/queue",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "factoryRefreshSources",
+    "http": "POST",
+    "path": "/api/factory/items/id-1/sources/refresh",
+    "query": [],
+    "body": [
+      "expectedVersion",
+      "requestId"
+    ]
+  },
+  {
+    "method": "factorySettingsVersion",
+    "http": "GET",
+    "path": "/api/factory/settings-version",
+    "query": [
+      "projectRoot"
+    ],
+    "body": []
+  },
+  {
+    "method": "factoryStatuses",
+    "http": "GET",
+    "path": "/api/factory/statuses",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "factoryTimeline",
+    "http": "GET",
+    "path": "/api/factory/items/item-1/timeline",
+    "query": [
+      "since"
+    ],
+    "body": []
+  },
+  {
+    "method": "factoryWorkerProgress",
+    "http": "GET",
+    "path": "/api/factory/items/item-1/progress",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "factoryWorkerTranscript",
+    "http": "GET",
+    "path": "/api/factory/workers/agent-1/transcript",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "fetchAgentRegistry",
+    "http": "POST",
+    "path": "/api/external-agents/registry/fetch",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "file",
+    "http": "GET",
+    "path": "/api/agents/agent-1/file",
+    "query": [
+      "path"
+    ],
+    "body": []
+  },
+  {
+    "method": "files",
+    "http": "GET",
+    "path": "/api/agents/agent-1/files",
+    "query": [
+      "path"
+    ],
+    "body": []
+  },
+  {
+    "method": "fixPull",
+    "http": "POST",
+    "path": "/api/pulls/pull-1/fix",
+    "query": [],
+    "body": [
+      "check"
+    ]
+  },
+  {
+    "method": "fleetEvents",
+    "http": "GET",
+    "path": "/api/events",
+    "query": [
+      "stream"
+    ],
+    "body": []
+  },
+  {
+    "method": "forgeCapabilities",
+    "http": "GET",
+    "path": "/api/repos/repo-1/factory-capabilities",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "freezePlan",
+    "http": "POST",
+    "path": "/api/agents/agent-1/plan/snapshots",
+    "query": [],
+    "body": [
+      "paths",
+      "plan",
+      "spec"
+    ]
+  },
+  {
+    "method": "gate",
+    "http": "GET",
+    "path": "/api/agents/agent-1/gate",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "handOffPlan",
+    "http": "POST",
+    "path": "/api/agents/agent-1/plan/snapshots/snapshot-1/handoff",
+    "query": [],
+    "body": [
+      "config",
+      "plan",
+      "requestId",
+      "spec",
+      "title"
+    ]
+  },
+  {
+    "method": "hosts",
+    "http": "GET",
+    "path": "/api/hosts",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "inbox",
+    "http": "GET",
+    "path": "/api/inbox",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "installExternalAgent",
+    "http": "POST",
+    "path": "/api/external-agents/registry/install",
+    "query": [],
+    "body": [
+      "archive",
+      "id",
+      "sha256",
+      "version"
+    ]
+  },
+  {
+    "method": "issueWebhookSecret",
+    "http": "POST",
+    "path": "/api/repos/repo-1/webhook-secret",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "issues",
+    "http": "GET",
+    "path": "/api/repos/repo-1/issues",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "lastRequest",
+    "http": "GET",
+    "path": "/api/sessions/session-1/last-request",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "marshalAccess",
+    "http": "GET",
+    "path": "/api/marshal/access",
+    "query": [
+      "projectId"
+    ],
+    "body": []
+  },
+  {
+    "method": "memory",
+    "http": "GET",
+    "path": "/api/library/memory",
+    "query": [
+      "project"
+    ],
+    "body": []
+  },
+  {
+    "method": "memorySuggestions",
+    "http": "GET",
+    "path": "/api/library/memory/suggestions",
+    "query": [
+      "project"
+    ],
+    "body": []
+  },
+  {
+    "method": "mergeAgent",
+    "http": "POST",
+    "path": "/api/agents/agent-1/merge",
+    "query": [],
+    "body": [
+      "commitMessage"
+    ]
+  },
+  {
+    "method": "models",
+    "http": "GET",
+    "path": "/api/models",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "networkAgents",
+    "http": "GET",
+    "path": "/api/network",
+    "query": [
+      "view"
+    ],
+    "body": []
+  },
+  {
+    "method": "networkDecision",
+    "http": "POST",
+    "path": "/api/network/decisions",
+    "query": [],
+    "body": [
+      "agentId",
+      "decision",
+      "host"
+    ]
+  },
+  {
+    "method": "networkHosts",
+    "http": "GET",
+    "path": "/api/network",
+    "query": [
+      "view"
+    ],
+    "body": []
+  },
+  {
+    "method": "networkPending",
+    "http": "GET",
+    "path": "/api/network/pending",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "networkRequests",
+    "http": "GET",
+    "path": "/api/network",
+    "query": [
+      "view"
+    ],
+    "body": []
+  },
+  {
+    "method": "newProjectOptions",
+    "http": "GET",
+    "path": "/api/projects/new",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "node",
+    "http": "GET",
+    "path": "/api/sessions/session-1/nodes/node-1",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "notificationOccurrence",
+    "http": "GET",
+    "path": "/api/notifications/occurrences/occurrence-1",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "notificationOccurrences",
+    "http": "GET",
+    "path": "/api/notifications/occurrences",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "notificationTest",
+    "http": "GET",
+    "path": "/api/notifications/tests/test-1",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "notifications",
+    "http": "GET",
+    "path": "/api/notifications",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "openSession",
+    "http": "POST",
+    "path": "/api/sessions/session-1/load",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "openTerminal",
+    "http": "POST",
+    "path": "/api/agents/agent-1/terminal",
+    "query": [],
+    "body": [
+      "cols",
+      "rows"
+    ]
+  },
+  {
+    "method": "operatorState",
+    "http": "GET",
+    "path": "/api/operator/state",
+    "query": [
+      "daemon"
+    ],
+    "body": []
+  },
+  {
+    "method": "patch",
+    "http": "GET",
+    "path": "/api/agents/agent-1/patch",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "pauseAgent",
+    "http": "POST",
+    "path": "/api/agents/agent-1/pause",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "pending",
+    "http": "GET",
+    "path": "/api/pending",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "planSnapshot",
+    "http": "GET",
+    "path": "/api/agents/agent-1/plan/snapshots/snapshot-1",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "plugins",
+    "http": "GET",
+    "path": "/api/library/plugins",
+    "query": [
+      "scope"
+    ],
+    "body": []
+  },
+  {
+    "method": "postReviewDraft",
+    "http": "POST",
+    "path": "/api/automations/review/drafts/draft-1/post",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "preview",
+    "http": "POST",
+    "path": "/api/agents/agent-1/preview/3000",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "previewSkill",
+    "http": "POST",
+    "path": "/api/library/skills/preview",
+    "query": [],
+    "body": [
+      "source"
+    ]
+  },
+  {
+    "method": "probeExternalAgent",
+    "http": "POST",
+    "path": "/api/external-agents/probe",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "probeProvider",
+    "http": "POST",
+    "path": "/api/models/probe",
+    "query": [],
+    "body": [
+      "name"
+    ]
+  },
+  {
+    "method": "projectCreation",
+    "http": "GET",
+    "path": "/api/projects/new/id-1",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "projectDocument",
+    "http": "GET",
+    "path": "/api/projects/settings",
+    "query": [
+      "root"
+    ],
+    "body": []
+  },
+  {
+    "method": "projectHealth",
+    "http": "GET",
+    "path": "/api/projects/health",
+    "query": [
+      "root"
+    ],
+    "body": []
+  },
+  {
+    "method": "projectSettings",
+    "http": "GET",
+    "path": "/api/projects/settings",
+    "query": [
+      "root"
+    ],
+    "body": []
+  },
+  {
+    "method": "projects",
+    "http": "GET",
+    "path": "/api/projects",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "promoteMemory",
+    "http": "POST",
+    "path": "/api/library/memory/1/promote",
+    "query": [
+      "project"
+    ],
+    "body": [
+      "scope"
+    ]
+  },
+  {
+    "method": "prompt",
+    "http": "POST",
+    "path": "/api/sessions/session-1/prompt",
+    "query": [],
+    "body": [
+      "text"
+    ]
+  },
+  {
+    "method": "providerTemplates",
+    "http": "GET",
+    "path": "/api/models/templates",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "prune",
+    "http": "POST",
+    "path": "/api/prune",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "publishEnvironment",
+    "http": "POST",
+    "path": "/api/workspaces/env-1/publish",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "pull",
+    "http": "GET",
+    "path": "/api/pulls/pull-1",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "pulls",
+    "http": "GET",
+    "path": "/api/pulls",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "pushConfig",
+    "http": "GET",
+    "path": "/api/push",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "putCredential",
+    "http": "POST",
+    "path": "/api/credentials",
+    "query": [],
+    "body": [
+      "id",
+      "kind"
+    ]
+  },
+  {
+    "method": "putFactoryGrant",
+    "http": "PUT",
+    "path": "/api/clients/client-1/factory-grants/%2Froot",
+    "query": [],
+    "body": [
+      "grant",
+      "version"
+    ]
+  },
+  {
+    "method": "putFactoryHostSettings",
+    "http": "PUT",
+    "path": "/api/factory/host-settings",
+    "query": [],
+    "body": [
+      "lanes"
+    ]
+  },
+  {
+    "method": "putMarshalAccessDefault",
+    "http": "PUT",
+    "path": "/api/marshal/access/default",
+    "query": [],
+    "body": [
+      "access",
+      "projectId",
+      "version"
+    ]
+  },
+  {
+    "method": "putMarshalAccessOverride",
+    "http": "PUT",
+    "path": "/api/marshal/access/override",
+    "query": [],
+    "body": [
+      "access",
+      "projectId",
+      "sessionId",
+      "version",
+      "workerId"
+    ]
+  },
+  {
+    "method": "putMarshalSelection",
+    "http": "PUT",
+    "path": "/api/marshal/access/selection",
+    "query": [],
+    "body": [
+      "projectId",
+      "sessionId",
+      "version"
+    ]
+  },
+  {
+    "method": "putProjectDocument",
+    "http": "PUT",
+    "path": "/api/projects/settings",
+    "query": [
+      "root"
+    ],
+    "body": [
+      "automations"
+    ]
+  },
+  {
+    "method": "putProjectSettings",
+    "http": "PUT",
+    "path": "/api/projects/settings",
+    "query": [
+      "root"
+    ],
+    "body": [
+      "intake"
+    ]
+  },
+  {
+    "method": "putSecret",
+    "http": "PUT",
+    "path": "/api/secrets/git/token",
+    "query": [],
+    "body": [
+      "value"
+    ]
+  },
+  {
+    "method": "recentPrompts",
+    "http": "GET",
+    "path": "/api/prompts/recent",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "recipes",
+    "http": "GET",
+    "path": "/api/recipes",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "recordPrompt",
+    "http": "POST",
+    "path": "/api/sessions/session-1/prompt",
+    "query": [],
+    "body": [
+      "requestId",
+      "text"
+    ]
+  },
+  {
+    "method": "recordSteer",
+    "http": "POST",
+    "path": "/api/sessions/session-1/steer",
+    "query": [],
+    "body": [
+      "text"
+    ]
+  },
+  {
+    "method": "recordsSends",
+    "http": "GET",
+    "path": "/api/daemon",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "registerRepo",
+    "http": "POST",
+    "path": "/api/repos",
+    "query": [],
+    "body": [
+      "id",
+      "ownerId",
+      "url"
+    ]
+  },
+  {
+    "method": "rememberOperatorDestination",
+    "http": "PUT",
+    "path": "/api/operator/destinations",
+    "query": [
+      "requestId"
+    ],
+    "body": [
+      "daemon",
+      "id",
+      "kind",
+      "project",
+      "title"
+    ]
+  },
+  {
+    "method": "removeHost",
+    "http": "DELETE",
+    "path": "/api/hosts/host-1",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "removePlugin",
+    "http": "DELETE",
+    "path": "/api/library/plugins/plugin-1",
+    "query": [
+      "scope"
+    ],
+    "body": []
+  },
+  {
+    "method": "removePushDevice",
+    "http": "DELETE",
+    "path": "/api/push/subscriptions/device-1",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "removeRepo",
+    "http": "DELETE",
+    "path": "/api/repos/repo-1",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "removeSkill",
+    "http": "DELETE",
+    "path": "/api/library/skills/skill-1",
+    "query": [
+      "scope"
+    ],
+    "body": []
+  },
+  {
+    "method": "repos",
+    "http": "GET",
+    "path": "/api/repos",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "resolveReviewComment",
+    "http": "POST",
+    "path": "/api/agents/agent-1/review/comments/comment-1/resolve",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "resumeAgent",
+    "http": "POST",
+    "path": "/api/agents/agent-1/resume",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "retryCoordinatorAssignment",
+    "http": "POST",
+    "path": "/api/coordinator/tasks/task-1/assignments/assignment-1/retry",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "reviewComments",
+    "http": "GET",
+    "path": "/api/agents/agent-1/review/comments",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "reviewDraft",
+    "http": "GET",
+    "path": "/api/automations/review/drafts/draft-1",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "reviewDrafts",
+    "http": "GET",
+    "path": "/api/automations/review/drafts",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "revokeStatusLink",
+    "http": "DELETE",
+    "path": "/api/status-links/link-1",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "rollbackExternalAgent",
+    "http": "POST",
+    "path": "/api/external-agents/registry/rollback",
+    "query": [],
+    "body": [
+      "agent"
+    ]
+  },
+  {
+    "method": "rotatePushKey",
+    "http": "POST",
+    "path": "/api/push/key/rotate",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "runCommand",
+    "http": "POST",
+    "path": "/api/sessions/session-1/commands/plan",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "runCommand",
+    "http": "POST",
+    "path": "/api/sessions/session-1/commands/review",
+    "query": [],
+    "body": [
+      "args"
+    ]
+  },
+  {
+    "method": "runRecipe",
+    "http": "POST",
+    "path": "/api/recipes/review/run",
+    "query": [],
+    "body": [
+      "inputs",
+      "project",
+      "ref",
+      "repoId"
+    ]
+  },
+  {
+    "method": "runReviewBot",
+    "http": "POST",
+    "path": "/api/automations/review/run",
+    "query": [],
+    "body": [
+      "number",
+      "repoId"
+    ]
+  },
+  {
+    "method": "runSchedule",
+    "http": "POST",
+    "path": "/api/schedules/schedule-1/run",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "runs",
+    "http": "GET",
+    "path": "/api/runs",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "saveBudgets",
+    "http": "PUT",
+    "path": "/api/budgets",
+    "query": [],
+    "body": [
+      "budgets"
+    ]
+  },
+  {
+    "method": "saveEnvironmentDraft",
+    "http": "PUT",
+    "path": "/api/workspaces/env-1/draft",
+    "query": [],
+    "body": [
+      "source"
+    ]
+  },
+  {
+    "method": "saveNotifications",
+    "http": "PUT",
+    "path": "/api/notifications",
+    "query": [],
+    "body": [
+      "webhooks"
+    ]
+  },
+  {
+    "method": "saveOperatorDraft",
+    "http": "PUT",
+    "path": "/api/operator/drafts",
+    "query": [],
+    "body": [
+      "daemon",
+      "expectedRevision",
+      "requestId",
+      "text",
+      "workId",
+      "workKind"
+    ]
+  },
+  {
+    "method": "savePushDevice",
+    "http": "PUT",
+    "path": "/api/push/subscriptions/device-1",
+    "query": [],
+    "body": [
+      "events",
+      "name"
+    ]
+  },
+  {
+    "method": "saveRecipe",
+    "http": "PUT",
+    "path": "/api/recipes/review",
+    "query": [],
+    "body": [
+      "kind",
+      "name",
+      "prompt"
+    ]
+  },
+  {
+    "method": "saveSchedule",
+    "http": "PUT",
+    "path": "/api/schedules/schedule-1",
+    "query": [],
+    "body": [
+      "cron",
+      "enabled",
+      "id",
+      "name",
+      "ownerId",
+      "recipe"
+    ]
+  },
+  {
+    "method": "saveWorkingDraft",
+    "http": "PUT",
+    "path": "/api/factory/working-drafts/draft-1",
+    "query": [],
+    "body": [
+      "content",
+      "expectedVersion",
+      "requestId"
+    ]
+  },
+  {
+    "method": "scanPlugin",
+    "http": "POST",
+    "path": "/api/library/plugins/scan",
+    "query": [],
+    "body": [
+      "source"
+    ]
+  },
+  {
+    "method": "schedules",
+    "http": "GET",
+    "path": "/api/schedules",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "secrets",
+    "http": "GET",
+    "path": "/api/secrets",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "secretsStatus",
+    "http": "GET",
+    "path": "/api/secrets/status",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "sendDraftToAuthor",
+    "http": "POST",
+    "path": "/api/automations/review/drafts/draft-1/send-to-author",
+    "query": [],
+    "body": [
+      "findingIds"
+    ]
+  },
+  {
+    "method": "sendReceipt",
+    "http": "GET",
+    "path": "/api/sessions/session-1/receipts",
+    "query": [
+      "operation",
+      "requestId"
+    ],
+    "body": []
+  },
+  {
+    "method": "sessionEvents",
+    "http": "GET",
+    "path": "/api/events",
+    "query": [
+      "sessionId"
+    ],
+    "body": []
+  },
+  {
+    "method": "sessionIndex",
+    "http": "GET",
+    "path": "/api/sessions/all",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "sessionRoster",
+    "http": "GET",
+    "path": "/api/sessions/session-1/roster",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "sessions",
+    "http": "GET",
+    "path": "/api/sessions",
+    "query": [
+      "cwd"
+    ],
+    "body": []
+  },
+  {
+    "method": "setExternalAgentSecret",
+    "http": "PUT",
+    "path": "/api/external-agents/agent-1/secrets/TOKEN",
+    "query": [],
+    "body": [
+      "value"
+    ]
+  },
+  {
+    "method": "setExternalAgents",
+    "http": "PUT",
+    "path": "/api/external-agents",
+    "query": [],
+    "body": [
+      "agents"
+    ]
+  },
+  {
+    "method": "setMemoryConfidence",
+    "http": "POST",
+    "path": "/api/library/memory/1/confidence",
+    "query": [
+      "project"
+    ],
+    "body": [
+      "confidence"
+    ]
+  },
+  {
+    "method": "setMode",
+    "http": "POST",
+    "path": "/api/sessions/session-1/mode",
+    "query": [],
+    "body": [
+      "mode"
+    ]
+  },
+  {
+    "method": "setModelOverrides",
+    "http": "PUT",
+    "path": "/api/models/overrides",
+    "query": [],
+    "body": [
+      "overrides"
+    ]
+  },
+  {
+    "method": "setProjectAutoFix",
+    "http": "GET",
+    "path": "/api/projects/settings",
+    "query": [
+      "root"
+    ],
+    "body": []
+  },
+  {
+    "method": "setProviderKey",
+    "http": "PUT",
+    "path": "/api/models/providers/provider-1/key",
+    "query": [],
+    "body": [
+      "key"
+    ]
+  },
+  {
+    "method": "setProviders",
+    "http": "PUT",
+    "path": "/api/models/providers",
+    "query": [],
+    "body": [
+      "providers"
+    ]
+  },
+  {
+    "method": "setRouting",
+    "http": "PUT",
+    "path": "/api/models/routing",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "skills",
+    "http": "GET",
+    "path": "/api/library/skills",
+    "query": [
+      "scope"
+    ],
+    "body": []
+  },
+  {
+    "method": "spawn",
+    "http": "POST",
+    "path": "/api/agents",
+    "query": [],
+    "body": [
+      "project"
+    ]
+  },
+  {
+    "method": "stack",
+    "http": "GET",
+    "path": "/api/sessions/session-1/stack",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "startBacklogEntry",
+    "http": "POST",
+    "path": "/api/factory/backlog/entry-1/start",
+    "query": [],
+    "body": [
+      "expectedVersion",
+      "requestId"
+    ]
+  },
+  {
+    "method": "startDrain",
+    "http": "POST",
+    "path": "/api/daemon/update/start",
+    "query": [],
+    "body": [
+      "instanceId",
+      "targetId"
+    ]
+  },
+  {
+    "method": "startEnvironmentBuild",
+    "http": "POST",
+    "path": "/api/workspaces/env-1/builds",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "statusContexts",
+    "http": "GET",
+    "path": "/api/repos/repo-1/status-contexts",
+    "query": [
+      "branch"
+    ],
+    "body": []
+  },
+  {
+    "method": "statusLinks",
+    "http": "GET",
+    "path": "/api/status-links",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "steer",
+    "http": "POST",
+    "path": "/api/sessions/session-1/steer",
+    "query": [],
+    "body": [
+      "text"
+    ]
+  },
+  {
+    "method": "stepDiffs",
+    "http": "GET",
+    "path": "/api/sessions/session-1/step-diffs",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "stopCoordinatorTask",
+    "http": "POST",
+    "path": "/api/coordinator/tasks/task-1/stop",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "stopPullFix",
+    "http": "POST",
+    "path": "/api/pulls/pull-1/fix/stop",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "stopWatch",
+    "http": "DELETE",
+    "path": "/api/watches/bridge/watch-1",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "subscribePush",
+    "http": "POST",
+    "path": "/api/push/subscriptions",
+    "query": [],
+    "body": [
+      "events",
+      "name",
+      "subscription"
+    ]
+  },
+  {
+    "method": "terminalEvents",
+    "http": "GET",
+    "path": "/api/agents/agent-1/terminal/terminal-1/events",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "terminalInput",
+    "http": "POST",
+    "path": "/api/agents/agent-1/terminal/terminal-1/input",
+    "query": [],
+    "body": [
+      "data"
+    ]
+  },
+  {
+    "method": "terminalRelease",
+    "http": "POST",
+    "path": "/api/agents/agent-1/terminal/terminal-1/release",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "terminalResize",
+    "http": "POST",
+    "path": "/api/agents/agent-1/terminal/terminal-1/resize",
+    "query": [],
+    "body": [
+      "cols",
+      "rows"
+    ]
+  },
+  {
+    "method": "testNotifications",
+    "http": "POST",
+    "path": "/api/notifications/test",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "testPushDevice",
+    "http": "POST",
+    "path": "/api/push/subscriptions/device-1/test",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "undoReroute",
+    "http": "POST",
+    "path": "/api/reroutes/reroute-1/undo",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "updateBacklogEntry",
+    "http": "PUT",
+    "path": "/api/factory/backlog/entry-1",
+    "query": [],
+    "body": [
+      "expectedVersion",
+      "requestId"
+    ]
+  },
+  {
+    "method": "usage",
+    "http": "GET",
+    "path": "/api/usage",
+    "query": [
+      "by",
+      "range"
+    ],
+    "body": []
+  },
+  {
+    "method": "verify",
+    "http": "POST",
+    "path": "/api/agents/agent-1/verify",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "watches",
+    "http": "GET",
+    "path": "/api/watches",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "withdrawDrain",
+    "http": "POST",
+    "path": "/api/daemon/update/withdraw",
+    "query": [],
+    "body": [
+      "drainId",
+      "instanceId"
+    ]
+  },
+  {
+    "method": "workingDraft",
+    "http": "GET",
+    "path": "/api/factory/working-drafts/draft-1",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "workingDrafts",
+    "http": "GET",
+    "path": "/api/factory/working-drafts",
+    "query": [
+      "projectRoot"
+    ],
+    "body": []
+  }
+]

@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
@@ -753,16 +752,9 @@ class AgentRegistryModel extends ChangeNotifier {
   /// another without reading prose.
   static String? _codeOf(Object error) {
     if (error is! BridgeFailure) return null;
-    try {
-      final decoded = jsonDecode(error.message);
-      if (decoded is Map<String, dynamic>) {
-        final code = decoded['code'];
-        if (code is String) return code;
-      }
-    } catch (_) {
-      // Not JSON: the body is the message, and carries no code.
-    }
-    return null;
+    // The transport parses the body, so the code arrives typed and no surface
+    // decodes JSON of its own (factory-authoring 2 §D2).
+    return error.code;
   }
 
   /// The words the search is filtered by.

@@ -90,6 +90,7 @@ class _GalleryState extends State<Gallery> {
         ..._section('Label', _labels()),
         ..._section('Tabs', _tabs()),
         ..._section('Segments', _segments()),
+        ..._section('ChoiceRow', _choiceRow()),
         ..._section('Activity', _activity()),
         ..._section('Lanes', _lanes()),
         ..._section('TaskGraph', _graphs()),
@@ -117,7 +118,11 @@ class _GalleryState extends State<Gallery> {
         ..._section('StateMessage', _states()),
         ..._section('Field', _fields()),
         ..._section('Menu', _menus()),
-        ..._section('Sheet', [Box(child: _sheet(context))]),
+        ..._section('SuggestionMenu', _suggestions()),
+        ..._section('Sheet', [
+          Box(child: _sheet(context)),
+          _fullHeightSheet(context),
+        ]),
         ..._section('Tip', [_tip(e)]),
         ..._section('Factory Floor', _factoryFloor(e)),
         ..._section('SectionPage', [_sectionPage()]),
@@ -323,7 +328,7 @@ class _GalleryState extends State<Gallery> {
         tooltip: 'Projects and threads',
         onTap: () {},
       ),
-      const IconBtn(Glyphs.mic, tooltip: 'Talking it through is planned'),
+      const IconBtn(Glyphs.paperclip, tooltip: 'Attach a text file'),
     ]),
   ];
 
@@ -413,6 +418,27 @@ class _GalleryState extends State<Gallery> {
       current: 4,
       status: Status.idle,
       endWord: 'Closed',
+    ),
+  ];
+
+  List<Widget> _choiceRow() => const [
+    ChoiceRow(
+      name: 'Create a draft',
+      description: 'Draft a change for a person to review',
+      value: 'On, from the built-in default',
+      choice: Choice.inherit,
+    ),
+    ChoiceRow(
+      name: 'Edit a draft',
+      description: 'Change a draft before it is reviewed',
+      value: 'Off, set here',
+      choice: Choice.off,
+    ),
+    ChoiceRow(
+      name: 'Answer a question',
+      description: 'Answer an agent’s question',
+      value: 'On, set here',
+      choice: Choice.on,
     ),
   ];
 
@@ -1159,6 +1185,27 @@ class _GalleryState extends State<Gallery> {
     ]),
   ];
 
+  /// The suggestion list a composer opens at the caret: some items, an empty
+  /// list, and one too long to show at once.
+  List<Widget> _suggestions() => [
+    _narrow(
+      Layout.sidebar,
+      SuggestionMenu(
+        items: const [
+          Suggestion(title: '/help', detail: 'Show the commands'),
+          Suggestion(title: '/review', detail: 'Review the working diff'),
+          Suggestion(title: '/model', detail: 'Change the model'),
+        ],
+        selected: 0,
+        onChoose: (_) {},
+      ),
+    ),
+    _narrow(
+      Layout.sidebar,
+      SuggestionMenu(items: const [], selected: 0, onChoose: (_) {}),
+    ),
+  ];
+
   /// The transcript rows (F3): what the user said, a step's header, its calls,
   /// the agent's words and output, the live row, and the field that drives it.
   List<Widget> _turnPrompts() => [
@@ -1383,8 +1430,8 @@ class _GalleryState extends State<Gallery> {
     ],
   );
 
-  /// Factory Floor primitives: Surface, Rail, TelemetryBar, PipelineBay,
-  /// OrderCard, DagCanvas, WorkerRack, and TuiAttachBtn.
+  /// Factory Floor primitives: Surface, Rail, TelemetryBar, DagCanvas,
+  /// WorkerRack, and TuiAttachBtn.
   List<Widget> _factoryFloor(Ember e) => [
     _row([
       Surface(
@@ -1458,39 +1505,6 @@ class _GalleryState extends State<Gallery> {
         ),
       ),
     ),
-    PipelineBay(
-      ordinal: '02',
-      label: 'Build',
-      count: 2,
-      children: [
-        OrderCard(
-          code: 'WO-12',
-          project: 'marshal',
-          title: 'Factory Floor kit primitives',
-          status: Status.running,
-          doneSteps: 2,
-          totalSteps: 4,
-          progressLabel: '2/4 PRs',
-          summaryLabel: 'Implementer active',
-          summaryStatus: Status.running,
-          selected: true,
-          onTap: _noop,
-        ),
-        OrderCard(
-          code: 'WO-13',
-          project: 'web',
-          title: 'Bridge contract parity checks',
-          status: Status.needsYou,
-          doneSteps: 1,
-          totalSteps: 3,
-          progressLabel: '1/3 PRs',
-          summaryLabel: 'Decision waiting',
-          summaryStatus: Status.needsYou,
-          onTap: _noop,
-        ),
-      ],
-    ),
-    const PipelineBay(ordinal: '04', label: 'Ship', count: 0, children: []),
     DagCanvas(
       nodes: [
         DagNodeData(
@@ -1532,8 +1546,21 @@ class _GalleryState extends State<Gallery> {
         DagEdgeData(from: 'ff-2', to: 'ff-3', status: Status.running),
       ],
     ),
+    // The rack closed: one line, which is what it is until it is opened.
+    const WorkerRack(
+      label: 'Workers',
+      summary: '8 of 8 lanes busy · 1 needs you · 4 running · 31 parked',
+      open: false,
+      onToggle: _noop,
+      slots: [],
+    ),
     WorkerRack(
       label: 'Workers',
+      summary: '2 of 3 lanes busy · 1 needs you · 1 running · 2 parked',
+      open: true,
+      onToggle: _noop,
+      parkedOpen: true,
+      onToggleParked: _noop,
       hint: 'Click a slot to open in TUI',
       slots: [
         RackSlotData(
@@ -1608,13 +1635,46 @@ class _GalleryState extends State<Gallery> {
           ],
         ),
         const RackSlotData(
-          slotCode: 'W3',
+          slotCode: 'L1',
           host: 'studio-box',
-          role: 'Reviewer · parked',
-          detail: 'WO-14 · Parked',
+          role: 'WO-12 · Rack collapse',
+          detail: 'Lane 1',
+          status: Status.running,
+          tooltip: 'Lane 1 · WO-12',
+          lane: true,
+          onTap: _noop,
+        ),
+        const RackSlotData(
+          slotCode: 'L2',
+          host: 'studio-box',
+          role: 'Empty',
+          detail: 'Lane 2',
           status: Status.idle,
-          tooltip: 'Parked: its session is saved',
-          summary: 'Parked · session saved',
+          stateWord: 'Free',
+          tooltip: 'Lane 2 · empty',
+          lane: true,
+        ),
+        // The parked group: a line each, the one whose item needs the person
+        // first, the status's word only on that one.
+        const RackSlotData(
+          slotCode: 'S03',
+          host: 'studio-box',
+          role: 'Reviewer',
+          detail: 'WO-14 · Decision',
+          status: Status.needsYou,
+          tooltip: 'Reviewer on studio-box · parked',
+          parked: true,
+          onTap: _noop,
+        ),
+        const RackSlotData(
+          slotCode: 'S04',
+          host: 'studio-box',
+          role: 'Implementer',
+          detail: 'WO-09 · Parked',
+          status: Status.idle,
+          tooltip: 'Implementer on studio-box · parked',
+          parked: true,
+          onTap: _noop,
         ),
       ],
     ),
@@ -1649,6 +1709,29 @@ class _GalleryState extends State<Gallery> {
     child: const Text(
       'The workspace and its 14 changed files are deleted. The branch on '
       'the forge is kept.',
+    ),
+  );
+
+  /// A full-height sheet at a phone's width (floor-attention D10): the handle
+  /// above the title, and the body holding the height under it.
+  ///
+  /// The gallery has no route to size it, so it is drawn in a frame of the
+  /// phone's own height and tells the sheet that width through `MediaQuery`,
+  /// which is what the sheet reads to decide it is narrow.
+  Widget _fullHeightSheet(BuildContext context) => MediaQuery(
+    data: MediaQuery.of(context)
+        .copyWith(size: const Size(Layout.phone, Layout.narrow)),
+    child: const SizedBox(
+      width: Layout.phone,
+      height: Layout.narrow,
+      child: Sheet(
+        title: 'Fix the flaky check',
+        fullHeightNarrow: true,
+        child: Text(
+          'The check fails on the retry, not the first run. A worker is '
+          'waiting on your answer before it changes the test.',
+        ),
+      ),
     ),
   );
 }

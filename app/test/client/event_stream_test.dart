@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/event_stream.dart';
 import 'package:marshal_app/src/client/transport.dart';
@@ -37,19 +38,24 @@ void main() {
 
   tearDown(() => stream.stop());
 
+  /// Lets the stream's microtasks settle after a line, a clock advance or a
+  /// transport event.
+  Future<void> settle() => pumpEventQueue();
+
   test('parses multi-line data', () async {
     stream.start();
-    await pumpEventQueue();
+    await settle();
     expect(stream.state.value, StreamState.connecting);
 
     // A heartbeat first: contact, but no event.
     send(transport.last, ': hb\n\n');
-    await pumpEventQueue();
+    await settle();
     expect(events, isEmpty, reason: 'a heartbeat is not an event');
     expect(stream.state.value, StreamState.live);
+    expect(stream.lastEventAt, clock.now());
 
     send(transport.last, 'id: 3\ndata: one\ndata: two\n\n');
-    await pumpEventQueue();
+    await settle();
 
     expect(events, hasLength(1));
     expect(events.single.id, 3);
@@ -58,21 +64,21 @@ void main() {
     expect(stream.lastEventAt, clock.now());
   });
 
-  test('resumes from the last id', () async {
+  test('resumes from the last complete event', () async {
     stream.start();
-    await pumpEventQueue();
+    await settle();
     expect(transport.requests, hasLength(1));
     expect(transport.requests.single.query, isNot(contains('lastEventId')));
 
     send(transport.last, 'id: 7\ndata: {"kind":"activity"}\n\n');
-    await pumpEventQueue();
+    await settle();
     await transport.last.close();
-    await pumpEventQueue();
+    await settle();
 
     // The drop starts the backoff; the retry carries the id it reached.
     expect(clock.waits.last, const Duration(milliseconds: 500));
     clock.advance(const Duration(milliseconds: 500));
-    await pumpEventQueue();
+    await settle();
 
     expect(transport.requests, hasLength(2));
     expect(transport.requests.last.query['lastEventId'], '7');
@@ -80,7 +86,7 @@ void main() {
 
   test('backs off and caps', () async {
     stream.start();
-    await pumpEventQueue();
+    await settle();
 
     // 500 ms, doubling, to 30 s, and no further.
     const want = [
@@ -95,142 +101,290 @@ void main() {
     ];
     for (final delay in want) {
       await transport.last.close();
-      await pumpEventQueue();
+      await settle();
       expect(clock.waits.last, delay, reason: 'the retry after a drop');
       clock.advance(delay);
-      await pumpEventQueue();
+      await settle();
     }
     expect(transport.requests, hasLength(want.length + 1));
   });
 
-  test('goes stale without events', () async {
+  test('contact resets the backoff', () async {
     stream.start();
-    await pumpEventQueue();
-    send(transport.last, 'id: 1\ndata: {"kind":"inbox"}\n\n');
-    await pumpEventQueue();
+    await settle();
+
+    await transport.last.close();
+    await settle();
+    clock.advance(const Duration(milliseconds: 500));
+    await settle();
+    await transport.last.close();
+    await settle();
+    expect(clock.waits.last, const Duration(seconds: 1));
+    clock.advance(const Duration(seconds: 1));
+    await settle();
+
+    // A heartbeat is contact, so the next drop is back at the first delay.
+    send(transport.last, ': hb\n\n');
+    await settle();
     expect(stream.state.value, StreamState.live);
+    await transport.last.close();
+    await settle();
+    expect(clock.waits.last, const Duration(milliseconds: 500));
+  });
+
+  test('retries after silence before the first line', () async {
+    stream.start();
+    await settle();
+    expect(transport.requests, hasLength(1));
+    expect(transport.cancellations, isEmpty);
+    expect(stream.lastEventAt, isNull);
+
+    clock.advance(const Duration(seconds: 10));
+    await settle();
+    expect(stream.state.value, StreamState.stale);
+    expect(transport.cancellations, hasLength(1));
+    expect(transport.cancellations.single, same(transport.requests.first));
+    expect(clock.waits.last, const Duration(milliseconds: 500));
+    // Staleness survives the backoff: the retry announces itself only when it
+    // actually starts.
+    expect(stream.state.value, StreamState.stale);
+
+    clock.advance(const Duration(milliseconds: 500));
+    await settle();
+    expect(transport.requests, hasLength(2));
+    expect(transport.requests.last.query, isNot(contains('lastEventId')));
+    expect(stream.state.value, StreamState.connecting);
+  });
+
+  test('retries after silence following a heartbeat', () async {
+    stream.start();
+    await settle();
+    send(transport.last, ': hb\n\n');
+    await settle();
+    expect(stream.state.value, StreamState.live);
+
+    clock.advance(const Duration(seconds: 10));
+    await settle();
+    expect(stream.state.value, StreamState.stale);
+    expect(transport.cancellations, hasLength(1));
+    expect(clock.waits.last, const Duration(milliseconds: 500));
+
+    clock.advance(const Duration(milliseconds: 500));
+    await settle();
+    expect(transport.requests, hasLength(2));
+    expect(transport.requests.last.query, isNot(contains('lastEventId')));
+  });
+
+  test('a heartbeat before the deadline restarts the watchdog', () async {
+    stream.start();
+    await settle();
+    send(transport.last, ': hb\n\n');
+    await settle();
 
     clock.advance(const Duration(seconds: 9));
-    await pumpEventQueue();
+    await settle();
     expect(stream.state.value, StreamState.live);
+    expect(transport.requests, hasLength(1));
 
-    clock.advance(const Duration(seconds: 1));
-    await pumpEventQueue();
-    expect(stream.state.value, StreamState.stale);
-  });
-
-  test('returns to live', () async {
-    stream.start();
-    await pumpEventQueue();
-    send(transport.last, 'id: 1\ndata: {"kind":"inbox"}\n\n');
-    await pumpEventQueue();
-    clock.advance(const Duration(seconds: 10));
-    await pumpEventQueue();
-    expect(stream.state.value, StreamState.stale);
-
-    // A heartbeat is contact: the connection is alive, whatever it carried.
     send(transport.last, ': hb\n\n');
-    await pumpEventQueue();
+    await settle();
+    expect(stream.lastEventAt, clock.now());
+
+    // The deadline from the first heartbeat has passed; the new one has not.
+    clock.advance(const Duration(seconds: 1));
+    await settle();
     expect(stream.state.value, StreamState.live);
+    expect(transport.cancellations, isEmpty);
+    expect(transport.requests, hasLength(1));
+
+    clock.advance(const Duration(seconds: 9));
+    await settle();
+    expect(stream.state.value, StreamState.stale);
+    expect(transport.cancellations, hasLength(1));
   });
 
-  test('stops on unauthorized', () async {
+  test('reconnects after a truncated event', () async {
     stream.start();
-    await pumpEventQueue();
-    transport.last.addError(Unauthorized());
-    await pumpEventQueue();
+    await settle();
 
+    // An id and a data line without a blank line are not an event: neither
+    // the payload nor the id belongs to the next attempt.
+    send(transport.last, 'id: 7\ndata: half');
+    await settle();
+    expect(events, isEmpty);
+    expect(stream.state.value, StreamState.live);
+
+    clock.advance(const Duration(seconds: 10));
+    await settle();
+    expect(stream.state.value, StreamState.stale);
+    expect(events, isEmpty);
+    expect(transport.cancellations, hasLength(1));
+
+    clock.advance(const Duration(milliseconds: 500));
+    await settle();
+    expect(transport.requests, hasLength(2));
+    expect(transport.requests.last.query, isNot(contains('lastEventId')));
+
+    send(transport.last, 'data: whole\n\n');
+    await settle();
+    expect(events, hasLength(1));
+    expect(events.single.id, 0);
+    expect(events.single.data, 'whole');
+    expect(events.single.data, isNot(contains('half')));
+  });
+
+  test('EOF mid-frame discards the pending event', () async {
+    stream.start();
+    await settle();
+    send(transport.last, 'id: 9\ndata: partial');
+    await settle();
+    expect(events, isEmpty);
+
+    await transport.last.close();
+    await settle();
+    expect(events, isEmpty);
+    expect(clock.waits.last, const Duration(milliseconds: 500));
+
+    clock.advance(const Duration(milliseconds: 500));
+    await settle();
+    expect(transport.requests, hasLength(2));
+    expect(transport.requests.last.query, isNot(contains('lastEventId')));
+
+    send(transport.last, 'data: fresh\n\n');
+    await settle();
+    expect(events, hasLength(1));
+    expect(events.single.id, 0);
+    expect(events.single.data, 'fresh');
+  });
+
+  test('stop while stalled does not retry', () async {
+    stream.start();
+    await settle();
+    final attempt = transport.requests.single;
+
+    stream.stop();
+    await settle();
     expect(stream.state.value, StreamState.stopped);
-    expect(transport.requests, hasLength(1), reason: 'no retry follows a 401');
-    expect(clock.waits, isEmpty);
+    expect(transport.cancellations, hasLength(1));
+    expect(transport.cancellations.single, same(attempt));
+
+    clock.advance(const Duration(seconds: 10));
+    clock.advance(const Duration(seconds: 1));
+    await settle();
+    expect(transport.requests, hasLength(1));
+    expect(stream.state.value, StreamState.stopped);
+    expect(clock.waits, hasLength(1), reason: 'no retry wait follows a stop');
+  });
+
+  test('stop/start while an old attempt unwinds keeps the new frame', () async {
+    // The old reader is deliberately left unwinding: local completion, not a
+    // prompt transport close, must end the attempt.
+    transport.closeOnCancel = false;
+    stream.start();
+    await settle();
+    final old = transport.last;
+    final oldRequest = transport.requests.single;
+    send(old, 'id: 4\ndata: old');
+    await settle();
+    expect(events, isEmpty);
+
+    stream.stop();
+    stream.start();
+    await settle();
+    expect(transport.requests, hasLength(2));
+    expect(transport.cancellations, hasLength(1));
+    expect(transport.cancellations.single, same(oldRequest));
+    expect(transport.last, isNot(same(old)));
+
+    send(transport.last, 'id: 5\ndata: new\n\n');
+    await settle();
+    expect(events, hasLength(1));
+    expect(events.single.id, 5);
+    expect(events.single.data, 'new');
+
+    // The stale reader's late bytes cannot join the replacement's frame.
+    old.add('data: late');
+    await settle();
+    expect(events, hasLength(1));
+  });
+
+  test(
+    'an unauthorized answer from the current attempt stops at once',
+    () async {
+      stream.start();
+      await settle();
+      final attempt = transport.requests.single;
+
+      transport.last.addError(Unauthorized());
+      await settle();
+      expect(stream.state.value, StreamState.stopped);
+      expect(transport.requests, hasLength(1));
+      expect(transport.cancellations, hasLength(1));
+      expect(transport.cancellations.single, same(attempt));
+      expect(
+        clock.waits.where((d) => d == const Duration(milliseconds: 500)),
+        isEmpty,
+        reason: 'a 401 is not followed by a retry',
+      );
+    },
+  );
+
+  test('an old attempt\'s late error cannot stop a replacement run', () async {
+    stream.start();
+    await settle();
+    final old = transport.last;
+
+    stream.stop();
+    stream.start();
+    // Delivered before the old subscription finishes unwinding: its guard
+    // must ignore a 401 that does not belong to the current attempt.
+    old.addError(Unauthorized());
+    await settle();
+
+    expect(stream.state.value, isNot(StreamState.stopped));
+    expect(transport.requests, hasLength(2));
+    send(transport.last, ': hb\n\n');
+    await settle();
+    expect(stream.state.value, StreamState.live);
+    expect(transport.requests, hasLength(2));
   });
 
   test('reports a replay gap', () async {
     stream.start();
-    await pumpEventQueue();
+    await settle();
     send(transport.last, 'id: 5\ndata: {"kind":"activity"}\n\n');
-    await pumpEventQueue();
+    await settle();
     expect(gaps, isEmpty);
 
     // The bridge cannot replay from 5: it nudges the client to refetch.
     send(transport.last, 'data: {"type":"replay_overflow"}\n\n');
-    await pumpEventQueue();
+    await settle();
     expect(gaps, hasLength(1));
     expect(events, hasLength(1), reason: 'the nudge is not an event');
 
     // The remembered id is reset, so the retry starts from the beginning.
     await transport.last.close();
-    await pumpEventQueue();
+    await settle();
     clock.advance(const Duration(milliseconds: 500));
-    await pumpEventQueue();
+    await settle();
     expect(transport.requests.last.query, isNot(contains('lastEventId')));
   });
 
-  test('stop cancels the connection it was reading', () async {
-    stream.start();
-    await pumpEventQueue();
-    expect(transport.cancelled, [false]);
+  // The production watchdog is a real timer, not the injected clock. Stopping
+  // a stream that has not said anything must release that timer with the read.
+  test('stop cancels the production watchdog timer', () {
+    fakeAsync((async) {
+      final localTransport = ScriptedTransport();
+      final localStream = EventStream(localTransport, '/api/events', jitter: 0);
+      localStream.start();
+      async.flushMicrotasks();
+      expect(async.pendingTimers, hasLength(1));
 
-    stream.stop();
-    await pumpEventQueue();
-
-    expect(
-      transport.cancelled.single,
-      isTrue,
-      reason:
-          'a stopped stream aborts its connection rather than leaving it '
-          'open on the bridge',
-    );
-  });
-
-  test('a stale run ignores a later 401 from its own connection', () async {
-    // A stop and a restart are what the Studio does when the daemon it reads
-    // changes. The old connection's failure belongs to the old generation: it
-    // must not stop the stream the restart just opened.
-    stream.start();
-    await pumpEventQueue();
-    final old = transport.last;
-
-    stream.stop();
-    stream.start();
-    await pumpEventQueue();
-    expect(transport.requests, hasLength(2));
-
-    old.addError(Unauthorized());
-    await pumpEventQueue();
-
-    expect(
-      stream.state.value,
-      isNot(StreamState.stopped),
-      reason: 'the stopped generation’s 401 says nothing about the new one',
-    );
-  });
-
-  test('reconnect drops a partial frame it never finished', () async {
-    stream.start();
-    await pumpEventQueue();
-
-    // A frame cut off by the drop: the id and a data line, no blank line.
-    send(transport.last, 'id: 9\ndata: half');
-    await pumpEventQueue();
-    expect(events, isEmpty);
-
-    await transport.last.close();
-    await pumpEventQueue();
-    clock.advance(const Duration(milliseconds: 500));
-    await pumpEventQueue();
-
-    send(transport.last, 'data: whole\n\n');
-    await pumpEventQueue();
-
-    expect(events, hasLength(1));
-    expect(
-      events.single.data,
-      'whole',
-      reason:
-          'the half-read frame must not run into the new connection’s '
-          'first event',
-    );
+      localStream.stop();
+      async.flushMicrotasks();
+      expect(async.pendingTimers, isEmpty);
+      expect(localStream.state.value, StreamState.stopped);
+    });
   });
 }
 
@@ -247,17 +401,20 @@ void send(StreamController<String> connection, String frame) {
   }
 }
 
-/// A [Transport] whose every connection is a stream the test writes to.
+/// A [Transport] whose every connection is a stream the test writes to. A
+/// cancellation ends that connection without needing test-written data.
 class ScriptedTransport implements Transport {
   /// One request per connection attempted, in order.
   final requests = <Request>[];
 
   final connections = <StreamController<String>>[];
 
-  /// One entry per connection, true once the stream's subscription was
-  /// cancelled: a stopped stream must abort the connection, not just stop
-  /// reading it.
-  final cancelled = <bool>[];
+  /// The requests whose cancellation was observed, in order.
+  final cancellations = <Request>[];
+
+  /// Whether cancellation closes the scripted connection. A test that leaves
+  /// an old reader unwinding can turn this off.
+  bool closeOnCancel = true;
 
   /// The newest connection.
   StreamController<String> get last => connections.last;
@@ -269,12 +426,17 @@ class ScriptedTransport implements Transport {
   @override
   Stream<String> lines(Request request) {
     requests.add(request);
-    final index = connections.length;
-    cancelled.add(false);
-    final connection = StreamController<String>(
-      onCancel: () => cancelled[index] = true,
-    );
+    final connection = StreamController<String>();
     connections.add(connection);
+    final cancellation = request.cancelled;
+    if (cancellation != null) {
+      unawaited(
+        cancellation.then((_) {
+          cancellations.add(request);
+          if (closeOnCancel && !connection.isClosed) connection.close();
+        }),
+      );
+    }
     return connection.stream;
   }
 }

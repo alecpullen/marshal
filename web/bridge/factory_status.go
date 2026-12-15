@@ -296,12 +296,35 @@ func (a *factoryAPI) Statuses(ctx context.Context) FactoryStatuses {
 			RetryNeedsRounds: factoryRetryNeedsRounds(item, next),
 			Actions:          factoryAdmittedActions(item, nil, items, now),
 		}
+		if continuing, ok := factoryContinuing(item); ok {
+			// The item is working through a hand-back: the status line says how
+			// much of the plan is left rather than showing a finished round.
+			st.Continuing = continuing
+		}
+		live := false
+		if a.fleet != nil {
+			for _, w := range item.Workers {
+				if _, err := a.fleet.runtimeForAgent(w.AgentID); err == nil {
+					live = true
+					break
+				}
+			}
+		}
+		st.Actions = factoryKeepStopWorker(st.Actions, live)
 		if a.fleet != nil {
 			st.Worker, st.CheckoutHead, st.Unpushed, st.UnpushedKnown = a.fleet.factoryWorkerFacts(ctx, item)
 			st.Held = a.fleet.factoryHold(item)
 		}
 		if a.controller != nil {
 			st.WaitingOn, st.WaitingSince = a.controller.factoryWaitingOn(item, now)
+			// The request the worker is parked on travels with the status the
+			// item page already reads, so a person answers it there and the
+			// card leaves on the next read that no longer reports it. An item
+			// holding its own decision asks through that, not through the
+			// worker's request.
+			if st.WaitingOn == contract.FactoryWaitingPerson && item.Decision == nil {
+				st.Asks = a.controller.factoryWorkersAsking(item)
+			}
 			if obs, at, ok := a.controller.LastObservation(item.ID); ok {
 				if obs.PR != nil {
 					st.Mergeable = obs.PR.Mergeable

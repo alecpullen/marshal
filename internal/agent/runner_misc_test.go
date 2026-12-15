@@ -660,26 +660,33 @@ func TestExhaustionWithoutValidActionFailsHard(t *testing.T) {
 	}
 }
 
+// TestExhaustionSalvageFailureReturnsError pins that a finalize call that fails
+// on its own account is reported as that failure. Returning
+// ErrMaxIterationsExceeded here claimed the model merely ran out of budget and
+// hid the transport error that actually ended the turn, which sent users looking
+// for a budget setting instead of at the provider.
 func TestExhaustionSalvageFailureReturnsError(t *testing.T) {
-	// Same setup as above, but the finalize model call itself errors ->
-	// original ErrMaxIterationsExceeded semantics must be preserved.
 	state := newTestState(t)
+	boom := errors.New("boom")
 	prov := &agenttest.ScriptedProvider{
 		Responses: []string{
 			`{"rationale":"loop","action":{"type":"tool_call","tool":"file.read","args":{"path":"a.go"}}}`,
 			`{"rationale":"loop","action":{"type":"tool_call","tool":"file.read","args":{"path":"b.go"}}}`,
 			`{"rationale":"loop","action":{"type":"tool_call","tool":"file.read","args":{"path":"c.go"}}}`,
 		},
-		Errs: []error{nil, nil, nil, errors.New("boom")},
+		Errs: []error{nil, nil, nil, boom},
 	}
 	r := NewRunner(prov, registry.New(), policy.NewEngine(&config.Config{}, nil), state, "test-model")
 	r.MaxToolIterations = 3
 	r.MaxRetries = 0
 	r.SetForceClass(string(ClassQuestion))
 
-	_, err := r.RunTask(context.Background(), "inspect a.go")
-	if !errors.Is(err, ErrMaxIterationsExceeded) {
-		t.Fatalf("err = %v, want ErrMaxIterationsExceeded", err)
+	task, err := r.RunTask(context.Background(), "inspect a.go")
+	if !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want the finalize failure (%v) surfaced", err, boom)
+	}
+	if task.Status != TaskStatusFailed {
+		t.Fatalf("task status = %q, want failed", task.Status)
 	}
 }
 
@@ -1871,5 +1878,66 @@ func TestWriteInvalidatesToolCache(t *testing.T) {
 	}
 	if reads != 2 {
 		t.Fatalf("read handler ran %d times, want 2 (the write must invalidate the cache)", reads)
+	}
+}
+
+// TestNativeToolCallEmptyIDGetsSyntheticID pins the ID repair for providers that
+// omit tool_call ids. Without it the runner keys the tool results by "", and the
+// provider rejects the next request because its assistant tool_calls and tool
+// messages no longer pair.
+func TestNativeToolCallEmptyIDGetsSyntheticID(t *testing.T) {
+	state := newTestState(t)
+	reg := registry.New()
+	if err := reg.Register(registry.Tool{
+		Name: "noop", Risk: registry.RiskReadOnly,
+		Handler: func(context.Context, registry.ToolCall) (registry.ToolResult, error) {
+			return registry.ToolResult{Summary: "ran", Content: "ok"}, nil
+		},
+	}); err != nil {
+		t.Fatalf("register noop: %v", err)
+	}
+	p := &agenttest.ScriptedProvider{
+		Responses: []string{"working", "Done."},
+		ToolCalls: [][]schema.ToolCall{
+			{{ID: "", Name: "noop", Args: json.RawMessage(`{}`)}},
+			nil,
+		},
+	}
+	r := NewRunner(p, reg, policy.NewEngine(&config.Config{}, nil), state, "test-model")
+	r.NativeTools = true
+	r.MaxToolIterations = 5
+	r.SetForceClass(string(ClassQuestion))
+
+	if _, err := r.RunTask(context.Background(), "use the tool"); err != nil {
+		t.Fatalf("RunTask err = %v", err)
+	}
+	// The second request carries both the assistant tool_call and its result.
+	if len(p.Requests) < 2 {
+		t.Fatalf("provider calls = %d, want the tool round trip", len(p.Requests))
+	}
+	msgs := p.Requests[1].Messages
+	callID := ""
+	for _, m := range msgs {
+		for _, tc := range m.ToolCalls {
+			if tc.Name != "noop" {
+				continue
+			}
+			if strings.TrimSpace(tc.ID) == "" {
+				t.Fatal("a native tool call reached the wire with an empty ID")
+			}
+			callID = tc.ID
+		}
+	}
+	if callID == "" {
+		t.Fatal("no noop tool call found on the replayed wire")
+	}
+	paired := false
+	for _, m := range msgs {
+		if m.Role == schema.RoleTool && m.ToolCallID == callID {
+			paired = true
+		}
+	}
+	if !paired {
+		t.Fatalf("no tool result paired with the synthetic call ID %q", callID)
 	}
 }

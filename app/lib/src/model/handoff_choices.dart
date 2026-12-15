@@ -28,10 +28,17 @@ class HandoffRepository {
   /// Why the factory cannot use it, in the sheet's words, or null.
   ///
   /// The order is the bridge's own preflight: a forge it cannot drive, then a
-  /// credential it cannot use. A repository it can use says nothing.
+  /// credential it cannot use. A repository it can use says nothing. Which
+  /// forge a repository declares decides nothing beyond whether the factory
+  /// has an implementation for it; the forge's own capability report (Settings
+  /// › Connections) is what says whether this repository can run the
+  /// lifecycle.
   String? get problem {
-    if (forge != 'github') {
-      return 'The factory works on GitHub repositories only.';
+    if (!factoryForges.contains(forge)) {
+      return forge.isEmpty
+          ? 'This repository declares no forge, so the factory cannot drive it.'
+          : 'The factory cannot drive a $forge repository yet. It works on '
+                'GitHub, Gitea and Forgejo repositories.';
     }
     return switch (credential) {
       RepositoryCredential.ready => null,
@@ -44,6 +51,11 @@ class HandoffRepository {
     };
   }
 }
+
+/// The forge kinds the factory can drive. A repository declaring any other is
+/// refused here, before a handoff is sent; whether it can run the whole
+/// lifecycle is its forge's capability report to answer.
+const factoryForges = {'github', 'gitea', 'forgejo'};
 
 /// What a host offers a handoff: its repositories and the models it serves.
 @immutable

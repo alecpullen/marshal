@@ -167,6 +167,26 @@ class _ForgeDetailState extends State<_ForgeDetail> {
   var _busy = false;
   String? _failure;
 
+  @override
+  void initState() {
+    super.initState();
+    // What the forge offers the factory is read when the repository is opened,
+    // not before its row exists: the answer is the forge's own, and asking is
+    // what decides how much of the factory this repository can run.
+    _askIfNeeded();
+  }
+
+  void _askIfNeeded() {
+    final id = widget.connection.id;
+    if (widget.model.capabilitiesOf(id) != null) return;
+    if (widget.model.capabilitiesLoading(id)) return;
+    // Asking replaces the model's rows, which must not happen while this
+    // detail is being built for the first time.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(widget.model.loadCapabilities(id));
+    });
+  }
+
   Future<void> _run(Future<void> Function() action) async {
     setState(() {
       _busy = true;
@@ -185,6 +205,16 @@ class _ForgeDetailState extends State<_ForgeDetail> {
     await _run(() => widget.model.removeRepository(connection.id));
     if (!mounted || _failure != null) return;
     Navigator.of(context).maybePop();
+  }
+
+  /// Whether the forge's report is missing or could not be read: the one case
+  /// where asking again is the next step. A fixture with no bridge has
+  /// nothing to ask, so it shows no button.
+  bool _needsAsking(String id) {
+    if (widget.model.capabilitiesLoading(id)) return true;
+    final report = widget.model.capabilitiesOf(id);
+    if (report == null) return widget.model.canWrite;
+    return !report.asked;
   }
 
   @override
@@ -207,6 +237,22 @@ class _ForgeDetailState extends State<_ForgeDetail> {
                 )
               else
                 _Fact(term, meaning),
+            if (_needsAsking(connection.id)) ...[
+              const SizedBox(height: Space.s8),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Btn(
+                  widget.model.capabilitiesLoading(connection.id)
+                      ? 'Asking the forge'
+                      : 'Ask the forge again',
+                  onTap: widget.model.capabilitiesLoading(connection.id)
+                      ? null
+                      : () => unawaited(
+                          widget.model.loadCapabilities(connection.id),
+                        ),
+                ),
+              ),
+            ],
             const SizedBox(height: Space.s12),
             _credentialChoice(connection),
             if (_addingCredential) ...[
@@ -359,7 +405,14 @@ class _ProviderDetailState extends State<_ProviderDetail> {
             for (final (term, meaning) in connection.facts)
               _Fact(term, meaning),
             const SizedBox(height: Space.s4),
-            if (probe != null) _ProbeAnswer(probe),
+            if (probe != null)
+              _ProbeAnswer(
+                answer: probe,
+                provider: connection.id,
+                defaultModel: widget.model.defaultModel,
+                onUseAsDefault: (model) =>
+                    widget.model.useAsDefault(connection.id, model),
+              ),
             if (error != null) ...[
               const SizedBox(height: Space.s8),
               Text(error, style: e.body.tint(e.err)),
@@ -417,15 +470,49 @@ class _ProviderDetailState extends State<_ProviderDetail> {
   }
 }
 
-/// What a probe answered: the models it found, or what went wrong.
-class _ProbeAnswer extends StatelessWidget {
-  const _ProbeAnswer(this.answer);
+/// What a probe answered: the models it found, or what went wrong. Each model
+/// can be made the default in one step — the slot write a start is decided by
+/// — and the model already in the slot says so instead of offering the
+/// action. Replacing another default asks first, naming what it replaces.
+class _ProbeAnswer extends StatefulWidget {
+  const _ProbeAnswer({
+    required this.answer,
+    required this.provider,
+    required this.defaultModel,
+    required this.onUseAsDefault,
+  });
 
   final ProbeAnswer answer;
+
+  /// The provider the models belong to: half of every slot reference.
+  final String provider;
+
+  /// The default slot's `<provider>/<model>`, or empty when it names none.
+  final String defaultModel;
+
+  final Future<void> Function(String model) onUseAsDefault;
+
+  @override
+  State<_ProbeAnswer> createState() => _ProbeAnswerState();
+}
+
+class _ProbeAnswerState extends State<_ProbeAnswer> {
+  /// The model a confirmation is open for, or null.
+  String? _replacing;
+
+  Future<void> _use(String model) async {
+    final current = widget.defaultModel;
+    if (current.isNotEmpty && current != '${widget.provider}/$model') {
+      setState(() => _replacing = model);
+      return;
+    }
+    await widget.onUseAsDefault(model);
+  }
 
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
+    final answer = widget.answer;
     if (answer.failed) {
       return Text(
         'The probe failed: ${answer.error}',
@@ -440,13 +527,50 @@ class _ProbeAnswer extends StatelessWidget {
           style: e.small.tint(e.muted),
         ),
         const SizedBox(height: Space.s4),
-        Text(
-          [
-            for (final (id, window) in answer.models)
-              '$id${window == null ? '' : ' · $window tokens'}',
-          ].join('\n'),
-          style: e.mono,
-        ),
+        for (final (id, window) in answer.models)
+          Padding(
+            padding: const EdgeInsets.only(bottom: Space.s4),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    id,
+                    style: e.mono,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                if (window != null)
+                  Padding(
+                    padding: const EdgeInsets.only(right: Space.s8),
+                    child: Text('$window tokens', style: e.small.tint(e.muted)),
+                  ),
+                if ('${widget.provider}/$id' == widget.defaultModel)
+                  Text('Default', style: e.small.tint(e.muted))
+                else
+                  Btn('Use as default', onTap: () => unawaited(_use(id))),
+              ],
+            ),
+          ),
+        if (_replacing != null)
+          Padding(
+            padding: const EdgeInsets.only(top: Space.s8),
+            child: ConfirmAction(
+              question:
+                  'Run ${widget.provider}/$_replacing instead of '
+                  '${widget.defaultModel}?',
+              loss:
+                  'The default slot is what an agent runs when it names no '
+                  'model. Everything that uses the default runs on '
+                  '${widget.provider}/$_replacing afterwards.',
+              confirmLabel: 'Use ${widget.provider}/$_replacing',
+              onConfirm: () {
+                final model = _replacing!;
+                setState(() => _replacing = null);
+                unawaited(widget.onUseAsDefault(model));
+              },
+              onCancel: () => setState(() => _replacing = null),
+            ),
+          ),
       ],
     );
   }

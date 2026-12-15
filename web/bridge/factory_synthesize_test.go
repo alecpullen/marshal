@@ -176,6 +176,148 @@ func TestFactorySynthesizeImplementerTurn(t *testing.T) {
 	}
 }
 
+// TestFactorySynthesizeNeedsInputCarriesChoices pins decisions C1 and C3 on the
+// path production takes — the host synthesizer, not a report built by hand: the
+// ways forward a worker offered in plain markdown reach the question report the
+// bridge stores, cleaned by exactly the rules a parsed report's choices are, so
+// the Studio can draw them and the worker's next prompt can name the one taken.
+func TestFactorySynthesizeNeedsInputCarriesChoices(t *testing.T) {
+	fx := newSynthFixture(t, "s1")
+	base, _, _ := delegatedRepo(t, fx.dw)
+	fx.dw.item.BaseSHA = base
+	fx.answer = func(factorySynthRequest) (factorySynthResponse, error) {
+		return factorySynthResponse{
+			Outcome:  "needs_input",
+			Question: "Which branch should the change target?",
+			Reason:   "The plan names two branches.",
+			Choices: []FactoryChoice{
+				{Label: " target the release branch ", Detail: " It is already cut. ", Recommended: true},
+				{Label: "target the main branch"},
+				// A repeated label and a second recommendation are the
+				// cleaner's to drop, not the report's to keep.
+				{Label: "TARGET the release branch", Recommended: true},
+			},
+		}, nil
+	}
+	fx.dw.script(t, 0,
+		synthTurnStack(t, "turn:1", "do the work", nil, ""),
+		synthTurnStack(t, "turn:2", "do the work", nil, "Which branch should I target? The release branch or main."),
+		nil)
+	effect := FactoryEffect{ID: "op1", Kind: "implement", Worker: &fx.dw.workers[0], ExpectedBase: base}
+	out, err := fx.workers.Execute(context.Background(), fx.dw.item, effect)
+	if err != nil {
+		t.Fatalf("a question was refused: %v", err)
+	}
+	if out.Report == nil || out.Report.Outcome != "needs_input" {
+		t.Fatalf("the synthesized question was not accepted: %+v", out.Report)
+	}
+	want := []FactoryChoice{
+		{Label: "target the release branch", Detail: "It is already cut.", Recommended: true},
+		{Label: "target the main branch"},
+	}
+	if len(out.Report.Choices) != len(want) {
+		t.Fatalf("choices = %+v, want %+v", out.Report.Choices, want)
+	}
+	for n := range want {
+		if out.Report.Choices[n] != want[n] {
+			t.Fatalf("choice %d = %+v, want %+v", n, out.Report.Choices[n], want[n])
+		}
+	}
+}
+
+// TestFactorySynthesizeNeedsInputCarriesPersonOnly pins factory reliability
+// finding 9 on the synthesis path, which is the path production takes: the
+// synthesizer transcribes the worker's own sentence about who can decide into
+// the report's flag, and the flag is kept only beside a choice list it could
+// qualify.
+func TestFactorySynthesizeNeedsInputCarriesPersonOnly(t *testing.T) {
+	flag := func(v bool) *bool { return &v }
+	for _, tc := range []struct {
+		name       string
+		personOnly *bool
+		choices    []FactoryChoice
+		want       bool
+	}{
+		{
+			name:    "an in-scope recommendation needs nobody",
+			choices: []FactoryChoice{{Label: "Leave the batch path alone", Recommended: true}, {Label: "Cover it too"}},
+			want:    false,
+		},
+		{
+			name:       "a question only a person can decide stays a person's",
+			personOnly: flag(true),
+			choices:    []FactoryChoice{{Label: "Leave the batch path alone", Recommended: true}, {Label: "Cover it too"}},
+			want:       true,
+		},
+		{
+			name:       "a flag with no choices is dropped",
+			personOnly: flag(true),
+			want:       false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newSynthFixture(t, "s1")
+			base, _, _ := delegatedRepo(t, fx.dw)
+			fx.dw.item.BaseSHA = base
+			fx.answer = func(factorySynthRequest) (factorySynthResponse, error) {
+				return factorySynthResponse{
+					Outcome:    "needs_input",
+					Question:   "Should the guard also cover the batch path?",
+					Reason:     "The plan is silent on the batch path.",
+					Choices:    tc.choices,
+					PersonOnly: tc.personOnly,
+				}, nil
+			}
+			fx.dw.script(t, 0,
+				synthTurnStack(t, "turn:1", "do the work", nil, ""),
+				synthTurnStack(t, "turn:2", "do the work", nil, "Should the guard also cover the batch path?"),
+				nil)
+			effect := FactoryEffect{ID: "op1", Kind: "implement", Worker: &fx.dw.workers[0], ExpectedBase: base}
+			out, err := fx.workers.Execute(context.Background(), fx.dw.item, effect)
+			if err != nil {
+				t.Fatalf("a question was refused: %v", err)
+			}
+			if out.Report == nil || out.Report.Outcome != "needs_input" {
+				t.Fatalf("the synthesized question was not accepted: %+v", out.Report)
+			}
+			if out.Report.PersonOnly != tc.want {
+				t.Fatalf("personOnly = %v, want %v", out.Report.PersonOnly, tc.want)
+			}
+		})
+	}
+}
+
+// TestFactorySynthesizedCompleteTurnDropsChoices pins the other side: a
+// completed turn never carries a question's choices, whatever the synthesizer
+// volunteered.
+func TestFactorySynthesizedCompleteTurnDropsChoices(t *testing.T) {
+	fx := newSynthFixture(t, "s1")
+	base, _, _ := delegatedRepo(t, fx.dw)
+	fx.dw.item.BaseSHA = base
+	fx.answer = func(factorySynthRequest) (factorySynthResponse, error) {
+		return factorySynthResponse{
+			Outcome: "complete", Summary: "added the guard",
+			Narration: &factorySynthNarration{Issue: "the issue", Approach: "the approach"},
+			Choices:   []FactoryChoice{{Label: "target the release branch"}, {Label: "target the main branch"}},
+		}, nil
+	}
+	fx.dw.script(t, 0,
+		synthTurnStack(t, "turn:1", "do the work", nil, ""),
+		synthTurnStack(t, "turn:2", "do the work", nil, "I added the guard and ran the tests."),
+		nil)
+	effect := FactoryEffect{ID: "op1", Kind: "implement", Worker: &fx.dw.workers[0], ExpectedBase: base}
+	out, err := fx.workers.Execute(context.Background(), fx.dw.item, effect)
+	if err != nil {
+		t.Fatalf("a completed turn was refused: %v", err)
+	}
+	if out.Report == nil || out.Report.Outcome != "complete" {
+		t.Fatalf("the report was not accepted: %+v", out.Report)
+	}
+	if len(out.Report.Choices) != 0 {
+		t.Fatalf("a completed turn carried choices: %+v", out.Report.Choices)
+	}
+}
+
 // TestFactorySynthesizeReviewerTurn pins decision D2 and the reviewer half of
 // Mode A: a review reported in plain markdown is synthesized on the item's
 // *implementer* route, told the range under review and the findings earlier
@@ -306,6 +448,110 @@ func TestFactorySynthesizeIncompleteIsNeverCompleted(t *testing.T) {
 	}
 	if out.Report != nil {
 		t.Fatalf("an incomplete turn produced a report: %+v", out.Report)
+	}
+}
+
+// A hand-back is a finished turn of a kind the factory can act on: the effect
+// completes with the report, its range read from the bridge's own evidence, and
+// nothing published. It is not the invalid result an incomplete turn is.
+func TestPartialSynthesisCompletesTheImplementEffect(t *testing.T) {
+	fx := newSynthFixture(t, "s1")
+	base, _, _ := delegatedRepo(t, fx.dw)
+	fx.dw.item.BaseSHA = base
+	fx.answer = func(factorySynthRequest) (factorySynthResponse, error) {
+		return factorySynthResponse{
+			Outcome:   "partial",
+			Summary:   "Task 1 landed; tasks 2 and 3 remain.",
+			Remaining: []string{" Task 2: the bridge's reading ", "   ", "Task 3: continuing"},
+		}, nil
+	}
+	fx.dw.script(t, 0,
+		synthTurnStack(t, "turn:1", "do the work", nil, ""),
+		synthTurnStack(t, "turn:2", "do the work", nil, "Task 1 of 3 committed; tasks 2 and 3 remain."),
+		nil)
+	effect := FactoryEffect{ID: "op1", Kind: "implement", Worker: &fx.dw.workers[0], ExpectedBase: base, Round: 1}
+	out, err := fx.workers.Execute(context.Background(), fx.dw.item, effect)
+	if err != nil {
+		t.Fatalf("a partial turn failed the effect: %v", err)
+	}
+	if out.Report == nil || out.Report.Outcome != "partial" {
+		t.Fatalf("report = %+v, want a partial outcome", out.Report)
+	}
+	if got, want := strings.Join(out.Report.Remaining, "|"), "Task 2: the bridge's reading|Task 3: continuing"; got != want {
+		t.Fatalf("Remaining = %q, want %q", got, want)
+	}
+	if out.Report.OperationID != effect.ID {
+		t.Fatalf("OperationID = %q, want %q", out.Report.OperationID, effect.ID)
+	}
+	// The range is the bridge's: the round's base, and never a head the model
+	// wrote. The end head is stamped when the effect completes, from the
+	// checkout the turn left, which is not this layer's to read yet.
+	if out.Report.BaseSHA != base || out.Report.HeadSHA != effect.ExpectedHead {
+		t.Fatalf("range = %q..%q, want %q..%q", out.Report.BaseSHA, out.Report.HeadSHA, base, effect.ExpectedHead)
+	}
+	if out.Report.Narration != nil {
+		t.Fatalf("a hand-back carries a narration: %+v", out.Report.Narration)
+	}
+	if !out.Confirmed {
+		t.Fatal("the hand-back was not confirmed")
+	}
+}
+
+// A worker's own final block may report a hand-back too: an older control agent
+// falls back to the parsed report, and it has to read the same fourth outcome.
+func TestParsedPartialReportIsAccepted(t *testing.T) {
+	text := "Committed task 1 and ran its tests.\n\n```json\n" +
+		`{"operationId":"op1","outcome":"partial","summary":"Task 1 landed.","remaining":["  Task 2: the bridge  ","Task 3: continuing"]}` +
+		"\n```\n"
+	report, err := ParseFactoryReport(text, "op1", "implementer", "base1", "head1")
+	if err != nil {
+		t.Fatalf("a parsed hand-back was refused: %v", err)
+	}
+	if report.Outcome != "partial" || report.Summary != "Task 1 landed." {
+		t.Fatalf("report = %+v", report)
+	}
+	if got, want := strings.Join(report.Remaining, "|"), "Task 2: the bridge|Task 3: continuing"; got != want {
+		t.Fatalf("Remaining = %q, want %q", got, want)
+	}
+	if report.BaseSHA != "base1" || report.HeadSHA != "head1" {
+		t.Fatalf("range = %q..%q, want the caller's", report.BaseSHA, report.HeadSHA)
+	}
+}
+
+// A hand-back with nothing left to do is not a hand-back: resuming a worker on
+// an empty list would be a round that cannot know what to change.
+func TestPartialWithoutRemainingIsInvalid(t *testing.T) {
+	effect := FactoryEffect{ID: "op1", Kind: "implement", ExpectedBase: "base1"}
+	if _, err := factoryReportFromSynthesis(factorySynthResponse{Outcome: "partial", Summary: "did some"}, effect, "implementer"); err == nil || !strings.Contains(err.Error(), "remaining") {
+		t.Fatalf("err = %v, want the missing remaining list to be refused", err)
+	}
+	if _, err := factoryReportFromSynthesis(factorySynthResponse{Outcome: "partial", Summary: "did some", Remaining: []string{"  "}}, effect, "implementer"); err == nil || !strings.Contains(err.Error(), "remaining") {
+		t.Fatalf("err = %v, want a blank remaining list to be refused", err)
+	}
+	// A review is never partial, whatever list it volunteers.
+	if _, err := factoryReportFromSynthesis(factorySynthResponse{Outcome: "partial", Summary: "read half", Remaining: []string{"the rest"}}, effect, "reviewer"); err == nil || !strings.Contains(err.Error(), "never partial") {
+		t.Fatalf("err = %v, want a partial review to be refused", err)
+	}
+
+	text := "```json\n" + `{"operationId":"op1","outcome":"partial","summary":"did some","remaining":[]}` + "\n```\n"
+	if _, err := ParseFactoryReport(text, "op1", "implementer", "base1", "head1"); err == nil || !strings.Contains(err.Error(), "remaining") {
+		t.Fatalf("err = %v, want a parsed hand-back without a list to be refused", err)
+	}
+}
+
+// The fourth outcome is additive: an incomplete turn is still a refusal, so a
+// turn that was cut off still stops for a person rather than resuming anything.
+func TestIncompleteStillStopsForAPerson(t *testing.T) {
+	effect := FactoryEffect{ID: "op1", Kind: "implement", ExpectedBase: "base1"}
+	report, err := factoryReportFromSynthesis(factorySynthResponse{Outcome: "incomplete", Reason: "the turn was cut off mid-edit"}, effect, "implementer")
+	if err == nil {
+		t.Fatalf("an incomplete turn completed the effect: %+v", report)
+	}
+	if !strings.Contains(err.Error(), "the turn was cut off mid-edit") {
+		t.Fatalf("err = %v, want the synthesizer's reason", err)
+	}
+	if report.Outcome != "" || report.Remaining != nil {
+		t.Fatalf("an incomplete turn produced a report: %+v", report)
 	}
 }
 

@@ -62,6 +62,33 @@ func (f *factoryEffects) drainAccount() *Fleet {
 	return f.fleet
 }
 
+// factoryBridgeEffects are the effect kinds the bridge runs itself, in seconds:
+// a seed, a push, a pull request, a stack, a restack, an update. They are the
+// effects a restart drain keeps admitting while something longer holds it (R6),
+// and the set is deliberately explicit.
+//
+// `restack` and `update` are the same class of work — the bridge replays the
+// item onto a base its needs moved to, or merges a target that moved into it,
+// and publishes the result — so a drain that admits one must admit the other.
+// The effect catalogue grows (both of these arrived after the first draft), and a
+// kind is only admitted here by being named here: `TestBridgeEffectKinds` names
+// every one, so a new kind is a decision rather than an omission.
+//
+// `spawn` is not one of them: it starts an agent, which a drain must not do. And
+// a worker's turn — `implement`, `review`, a continuation, a resume — is not
+// either: it goes through the ordinary gate, because a turn is exactly the work a
+// full drain waits for. Nor are `park`, `resume` or the pull-request state flips:
+// they change an agent's or a forge record's state rather than making progress,
+// and a drain is entitled to hold them.
+var factoryBridgeEffects = map[string]bool{
+	"seed":      true,
+	"publish":   true,
+	"create_pr": true,
+	"stack":     true,
+	"restack":   true,
+	"update":    true,
+}
+
 // admitDispatch reserves one Factory effect before the journal turns it from
 // prepared into dispatched.
 //
@@ -70,12 +97,20 @@ func (f *factoryEffects) drainAccount() *Fleet {
 // admission reservation of its own, which is exactly the work that would
 // otherwise be invisible to a drain. It is released only once the outcome is the
 // journal's, which is what "keep ownership until a durable outcome" means here.
+//
+// A bridge-run effect asks through the shorter admission, so a drain that is
+// waiting on a worker turn does not also stop the push that would let the item
+// reach CI. Every other effect — and a spawn above all — takes the ordinary gate.
 func (f *factoryEffects) admitDispatch(item FactoryItem, e FactoryEffect) (*drainReservation, error) {
 	fleet := f.drainAccount()
 	if fleet == nil {
 		return nil, nil
 	}
-	return fleet.admitEffect(intakeKey{Surface: intakeSurfaceFactory, ID: item.ID + "/" + e.ID})
+	key := intakeKey{Surface: intakeSurfaceFactory, ID: item.ID + "/" + e.ID}
+	if factoryBridgeEffects[e.Kind] {
+		return fleet.admitShortEffect(key, e.Kind)
+	}
+	return fleet.admitEffect(key)
 }
 
 // admitContinuation reserves the dependent worker prompt a settled delegated
@@ -126,7 +161,19 @@ func (f *factoryEffects) forge(ctx context.Context, item FactoryItem) (Repo, For
 		return Repo{}, nil, nil, Credential{}, err
 	}
 	factory, err := FactoryForgeFor(base)
-	return repo, base, factory, cred, err
+	if err != nil {
+		return repo, base, factory, cred, err
+	}
+	// A forge whose server cannot tell a conflict from a value it has not
+	// computed asks the factory's own checkout (design F4). The forge is built
+	// per call, so the answer is bound to this item's repository and to git as
+	// the bridge has it now.
+	if f.git != nil {
+		SetFactoryConflictConfirmation(base, func(ctx context.Context, head, baseSHA string) (bool, error) {
+			return f.git.ConfirmsConflict(ctx, item, head, baseSHA)
+		})
+	}
+	return repo, base, factory, cred, nil
 }
 
 // preview resolves the preview-environment source the description reads,
@@ -232,7 +279,7 @@ func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (Factory
 					o.TargetHead = sha
 				}
 			}
-			o.BaseAdvance = f.baseAdvance(ctx, item, p, o.RemoteHead)
+			o.BaseAdvance, o.BaseUnproven = f.baseAdvance(ctx, item, p, o.RemoteHead)
 		}
 	} else if item.Branch != "" {
 		p, e := forge.FindFactoryPR(ctx, repo, item.Branch, factoryPRBase(item), cred)
@@ -266,19 +313,27 @@ func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (Factory
 // item that is stopped on nothing and has no step in flight, which is the only
 // state advanceFactory reads the pull request's base in. Once the base is
 // recorded the candidate no longer holds, and nothing is asked again until the
-// target moves under another publish.
-func (f *factoryEffects) baseAdvance(ctx context.Context, item FactoryItem, p FactoryPR, remoteHead string) *FactoryBaseAdvance {
+// target moves under another publish. An answer git could not give (a refresh
+// that failed, a commit the mirror lacks) is reported as unproven, which is not
+// the same as disproved: the controller waits on it.
+func (f *factoryEffects) baseAdvance(ctx context.Context, item FactoryItem, p FactoryPR, remoteHead string) (advance *FactoryBaseAdvance, unproven bool) {
 	if f.git == nil || item.Decision != nil {
-		return nil
+		return nil, false
 	}
 	if n := len(item.Effects); n > 0 && item.Effects[n-1].Status != "completed" {
-		return nil
+		return nil, false
 	}
 	from, ok := factoryBaseAdvanceCandidate(item, p, remoteHead)
-	if !ok || !f.git.BaseAdvanced(ctx, item, from, p.BaseSHA) {
-		return nil
+	if !ok {
+		return nil, false
 	}
-	return &FactoryBaseAdvance{From: from, To: p.BaseSHA}
+	switch f.git.BaseDescent(ctx, item, from, p.BaseSHA) {
+	case factoryBaseDescends:
+		return &FactoryBaseAdvance{From: from, To: p.BaseSHA}, false
+	case factoryBaseUnknown:
+		return nil, true
+	}
+	return nil, false
 }
 
 // targetHead reads the head of the item's approved target branch from the
@@ -487,7 +542,10 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		if len(conflict) > 0 {
 			// Nothing was pushed: two needs cannot share one base, which is a
 			// question for the person rather than an uncertain outcome.
-			out.Error = factoryStackConflictReason(*item.Stack, conflict)
+			// The heads ride along so the controller, which holds the journal,
+			// writes the reason with each need's title (finishEffect).
+			out.StackConflict = conflict
+			out.Error = factoryStackConflictReason(nil, *item.Stack, conflict)
 			out.Confirmed = true
 			return out, nil
 		}
@@ -510,7 +568,10 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		if len(conflict) > 0 {
 			// The needs cannot share one base any more: that is the person's
 			// question, raised again exactly as the first stack raises it.
-			out.Error = factoryStackConflictReason(*item.Stack, conflict)
+			// The heads ride along so the controller, which holds the journal,
+			// writes the reason with each need's title (finishEffect).
+			out.StackConflict = conflict
+			out.Error = factoryStackConflictReason(nil, *item.Stack, conflict)
 			out.Confirmed = true
 			return out, nil
 		}
@@ -554,6 +615,16 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 			return o, err
 		}
 		return o, nil
+	case factoryRetireKind:
+		if e.Worker == nil {
+			return out, fmt.Errorf("%w: retire worker missing", ErrFactoryRefused)
+		}
+		if err := f.fleet.RetireFactoryWorker(ctx, item, *e.Worker); err != nil {
+			// A checkout that could not be removed is retried by the pass that
+			// journalled it (factory_retire.go), not raised as a question: the
+			// item is finished and nobody is waiting on it.
+			return out, fmt.Errorf("%w: retire: %v", ErrFactoryRefused, err)
+		}
 	case "park":
 		if e.Worker == nil {
 			return out, fmt.Errorf("%w: park worker missing", ErrFactoryRefused)
@@ -568,11 +639,11 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		if factoryFreshResume(item, e) {
 			w, err := f.fleet.ResumeFactoryWorkerFresh(ctx, item, *e.Worker)
 			if err != nil {
-				return out, fmt.Errorf("%w: fresh resume: %v", ErrFactoryUncertain, err)
+				return out, factoryResumeFailure(err)
 			}
 			out.Worker = &w
-		} else if err := f.fleet.Resume(ctx, e.Worker.AgentID); err != nil {
-			return out, fmt.Errorf("%w: resume: %v", ErrFactoryUncertain, err)
+		} else if err := f.fleet.ResumeFactoryWorker(ctx, e.Worker.AgentID); err != nil {
+			return out, factoryResumeFailure(err)
 		}
 	case "set_ready", "set_draft":
 		repo, baseForge, forge, cred, err := f.forge(ctx, item)
@@ -587,7 +658,7 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 			return out, fmt.Errorf("%w: PR precheck: %v", ErrFactoryUncertain, err)
 		}
 		stored := item.PRs[len(item.PRs)-1]
-		if before.Number != stored.Number || before.NodeID != stored.NodeID || before.State != "open" {
+		if before.Number != stored.Number || factoryForgeID(before) != factoryForgeID(stored) || before.State != "open" {
 			return out, fmt.Errorf("%w: PR identity or state changed", ErrFactoryRefused)
 		}
 		if e.Kind == "set_ready" && (!factoryPRMatches(item, before) || before.HeadSHA != e.ExpectedHead || !before.Draft || !factoryReadyBaseSeen(item, before.BaseSHA, e.ExpectedBase)) {
@@ -664,7 +735,7 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 			return out, fmt.Errorf("%w: PR postcheck: %v", ErrFactoryUncertain, err)
 		}
 		out.PR = &after
-		if after.Number != stored.Number || after.NodeID != stored.NodeID {
+		if after.Number != stored.Number || factoryForgeID(after) != factoryForgeID(stored) {
 			return out, fmt.Errorf("%w: PR identity changed after mutation", ErrFactoryUncertain)
 		}
 		if draft && !after.Draft {
@@ -720,14 +791,36 @@ func (f *factoryEffects) Cancel(ctx context.Context, item FactoryItem) error {
 }
 
 // factorySpawnFailure classifies a spawn that returned an error. One that never
-// got an agent slot persisted nothing, so it is a refusal the operator can
-// retry. Anything else may have left a worker behind, and stays uncertain until
-// recovery finds it or proves it absent.
+// got an agent slot persisted nothing, so it is a wait a later pass retries: it
+// is neither an uncertain outcome nor a refusal a person is asked to answer. A
+// spawn that waited out its own time for a slot (ErrNoAgentSlot) is the same
+// refusal it always was. Anything else may have left a worker behind, and stays
+// uncertain until recovery finds it or proves it absent.
 func factorySpawnFailure(err error) error {
+	if errors.Is(err, ErrFactoryNoSlot) {
+		return fmt.Errorf("%w: spawn: %v", ErrFactoryNoSlot, err)
+	}
 	if errors.Is(err, ErrNoAgentSlot) {
 		return fmt.Errorf("%w: spawn: %v", ErrFactoryRefused, err)
 	}
 	return fmt.Errorf("%w: spawn: %v", ErrFactoryUncertain, err)
+}
+
+// factoryResumeFailure classifies a resume that returned an error, on the same
+// rule: a resume that found no slot started nothing, so it is a wait the next
+// pass retries, while anything else may have left a runtime behind.
+func factoryResumeFailure(err error) error {
+	if errors.Is(err, ErrFactoryNoSlot) {
+		return fmt.Errorf("%w: resume: %v", ErrFactoryNoSlot, err)
+	}
+	return fmt.Errorf("%w: resume: %v", ErrFactoryUncertain, err)
+}
+
+// slotFree answers the controller's own question before it journals a dispatch:
+// whether a spawn or a resume would find an agent slot now. An adapter with no
+// fleet behind it has no slots to run out of, and answers yes.
+func (f *factoryEffects) slotFree() bool {
+	return f.fleet == nil || f.fleet.slots.available() > 0
 }
 
 // setError records a failed read on the observation, keeping the error beside

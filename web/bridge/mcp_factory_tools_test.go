@@ -55,6 +55,32 @@ func TestFactoryToolDecisionIsBounded(t *testing.T) {
 	}
 }
 
+// TestFactoryToolDecisionCarriesChoices pins decision C7: the get view of a
+// question decision carries the ways forward the worker offered, so an MCP
+// client told that a choice's label answers the question can see the labels.
+func TestFactoryToolDecisionCarriesChoices(t *testing.T) {
+	choices := []FactoryChoice{
+		{Label: "target the release branch", Recommended: true},
+		{Label: "target the main branch", Detail: "The release branch may not exist yet"},
+	}
+	view := factoryToolDecision(&FactoryDecision{ID: "d1", Kind: "question", Question: "which branch?", Reason: "two branches", Choices: choices})
+	if view == nil || len(view.Choices) != len(choices) {
+		t.Fatalf("the projected decision lost its choices: %+v", view)
+	}
+	if view.Choices[0] != choices[0] || view.Choices[1] != choices[1] {
+		t.Fatalf("choices = %+v, want %+v", view.Choices, choices)
+	}
+	// A decision without choices is unchanged on the wire, so an older client
+	// reads exactly what it always did.
+	raw, err := json.Marshal(factoryToolDecision(&FactoryDecision{ID: "d2", Kind: "retry"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "choices") {
+		t.Fatalf("a decision with no choices reports the key: %s", raw)
+	}
+}
+
 // proposal is the create_draft argument object for this fixture's project.
 func (f *mcpFactoryToolFixture) proposal(requestID string) map[string]any {
 	return map[string]any{
@@ -275,9 +301,9 @@ func TestMCPFactoryToolsListedWithSchemas(t *testing.T) {
 		factoryToolProjects:        nil,
 		factoryToolList:            {"projectId"},
 		factoryToolGet:             {"projectId", "itemId"},
-		factoryToolCreateDraft:     {"projectId", "requestId", "title", "plan", "spec", "config"},
+		factoryToolCreateDraft:     {"projectId", "requestId", "title", "config"},
 		factoryToolSubmitPlans:     {"projectId", "requestId", "title", "plans"},
-		factoryToolUpdateDraft:     {"projectId", "itemId", "requestId", "expectedVersion", "title", "plan", "spec", "config"},
+		factoryToolUpdateDraft:     {"projectId", "itemId", "requestId", "expectedVersion", "title", "config"},
 		factoryToolApproveAndQueue: {"projectId", "itemId", "requestId", "expectedVersion", "authority"},
 		factoryToolAccept:          {"projectId", "itemId", "requestId", "expectedVersion", "decisionId", "reason", "authority"},
 		factoryToolAnswerQuestion:  {"projectId", "itemId", "requestId", "expectedVersion", "decisionId", "answer", "authority"},
@@ -498,8 +524,8 @@ func TestMCPFactoryReadCreateUpdate(t *testing.T) {
 	if created["state"] != "draft" || created["version"].(float64) != 1 {
 		t.Fatalf("created %v, want a draft at version 1", created)
 	}
-	if link, _ := created["link"].(string); !strings.Contains(link, "#factory/") {
-		t.Fatalf("create returned link %q, want a Studio item link", created["link"])
+	if link, _ := created["link"].(string); !strings.Contains(link, "/floor?item=") {
+		t.Fatalf("create returned link %q, want a link that opens the item on the Floor", created["link"])
 	}
 	draft, _ := created["draft"].(map[string]any)
 	if draft["plan"] != "implement the thing" || draft["spec"] != "the specification" {
@@ -1755,8 +1781,8 @@ func TestMCPFactorySubmitPlansCreatesTheSet(t *testing.T) {
 		if _, refused := plan["refused"]; refused {
 			t.Fatalf("an unapproved plan reports a refusal: %v", plan)
 		}
-		if link, _ := plan["link"].(string); !strings.Contains(link, "/#factory/"+id) {
-			t.Fatalf("plan %q answered link %q, want one naming %s", keys[at], link, id)
+		if link, _ := plan["link"].(string); !strings.Contains(link, "/floor?item="+id) {
+			t.Fatalf("plan %q answered link %q, want one naming %s on the Floor", keys[at], link, id)
 		}
 	}
 

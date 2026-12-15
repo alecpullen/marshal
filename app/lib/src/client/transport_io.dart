@@ -4,6 +4,12 @@ import 'dart:io';
 
 import 'transport.dart';
 
+// A native build reaches a daemon two ways: down the local daemon's unix
+// socket, and over HTTPS at an address a proxy publishes (native apps D1). The
+// second is a file of its own because it is a different way in — no socket, a
+// real host, a certificate — and both answer the one interface.
+export 'transport_https_io.dart' show httpsTransport;
+
 /// The local daemon's transport: every request goes down [socketPath], whatever
 /// host the base URL names (internal/daemon/client.go does the same).
 Transport unixTransport(
@@ -43,9 +49,12 @@ Map<String, String> _headers(HttpClientResponse response) {
   return headers;
 }
 
-/// Reads a non-2xx answer and fails with it. A success is left to the caller.
+/// Reads a non-2xx answer and fails with it. A success is left to the caller,
+/// and so is a 304: it answers a request that named a validator, and it says
+/// the caller's copy is current, which is not a failure.
 Future<void> _check(HttpClientResponse response) async {
-  if (response.statusCode >= 200 && response.statusCode < 300) {
+  if (response.statusCode >= 200 && response.statusCode < 300 ||
+      response.statusCode == HttpStatus.notModified) {
     return;
   }
   final body = await response.transform(utf8.decoder).join();
@@ -89,11 +98,16 @@ class _UnixTransport implements Transport {
   Uri get _base => Uri.parse('http://localhost');
 
   Future<HttpClientResponse> _open(HttpClient client, Request request) async {
-    final httpRequest = await client.openUrl(
-      request.method,
-      _uri(_base, request),
-    );
-    return _writeBody(httpRequest, request).close();
+    try {
+      final httpRequest = await client.openUrl(
+        request.method,
+        _uri(_base, request),
+      );
+      return await _writeBody(httpRequest, request).close();
+    } on SocketException catch (error) {
+      // The socket is not there, or refused the connection: no daemon answered.
+      throw BridgeUnreachable(error);
+    }
   }
 
   @override
@@ -114,6 +128,25 @@ class _UnixTransport implements Transport {
     // uncaught error; here it is what the cancel asked for, and dropped.
     final client = _client();
     var cancelled = false;
+    var closed = false;
+    void closeClient({bool force = false}) {
+      if (closed) return;
+      closed = true;
+      client.close(force: force);
+    }
+
+    // The request's own cancellation token ends a silent connect or a silent
+    // body read before the bridge next writes (EventStream's stop and its
+    // watchdog complete it). Subscription cancel does the same immediately.
+    if (request.cancelled != null) {
+      unawaited(
+        request.cancelled!.then((_) {
+          cancelled = true;
+          closeClient(force: true);
+        }, onError: (Object _) {}),
+      );
+    }
+
     late final StreamController<String> controller;
 
     Future<void> pump() async {
@@ -124,14 +157,16 @@ class _UnixTransport implements Transport {
             in response
                 .transform(utf8.decoder)
                 .transform(const LineSplitter())) {
-          if (cancelled) return;
+          if (cancelled || controller.isClosed) return;
           controller.add(line);
         }
       } catch (error, stack) {
+        // A failure caused by our own cancel is what the cancel asked for; it
+        // has no reader left to reach. A real failure reaches the stream.
         if (cancelled || controller.isClosed) return;
         controller.addError(error, stack);
       } finally {
-        client.close(force: true);
+        closeClient(force: true);
         if (!controller.isClosed) await controller.close();
       }
     }
@@ -142,7 +177,7 @@ class _UnixTransport implements Transport {
         // Closing the client aborts a connection still in flight, so a stopped
         // stream lets go at once rather than when the daemon next writes.
         cancelled = true;
-        client.close(force: true);
+        closeClient(force: true);
       },
     );
     return controller.stream;

@@ -1,9 +1,12 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/marshal_model.dart';
+import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/thread_view_state.dart';
 
 /// One coordinated task, as each fixture names it.
@@ -630,6 +633,104 @@ void main() {
     expect(observed.remote, isFalse);
     expect(observed.recovery, MarshalRecovery.current);
     expect(observed.recoveryWords, isNull);
+  });
+
+  test('a decision entry served with a Floor link opens the Floor', () async {
+    // The link the bridge writes is the one the shared fixture pins
+    // (web/bridge/testdata/floor_links.json). The projection must open the
+    // Floor's item rather than drop the link: a decision is answered on the
+    // Floor, so an ask with nothing to tap cannot be answered at all
+    // (factory-manager D1/D10).
+    final doc = jsonDecode(
+      File('../web/bridge/testdata/floor_links.json').readAsStringSync(),
+    ) as Map<String, dynamic>;
+    final local = (doc['links'] as List<dynamic>)
+        .cast<Map<String, dynamic>>()
+        .firstWhere((entry) => (entry['host'] as String).isEmpty);
+    final link = local['link'] as String;
+    final id = local['id'] as String;
+
+    final routes = _Routes();
+    final model = routes.model(tasks: [task('a')]);
+    final opening = model.open(taskId: 'a');
+    await pumpEventQueue();
+    routes.attentionJobs.single.complete(
+      CoordinatorAttention(
+        taskID: 'a',
+        entries: [
+          CoordinatorAttentionEntry(
+            source: CoordinatorThreadRef(
+              projectID: '/home/u/alpha',
+              kind: 'item',
+              id: id,
+            ),
+            kind: CoordinatorAttentionKind.coordinatorAttentionDecision,
+            text: 'Work item thread stopped on a question',
+            ageSeconds: 60,
+            destination: link,
+          ),
+        ],
+        sources: const [],
+        allClear: false,
+        partial: false,
+        observedAt: '2026-11-21T10:00:00Z',
+      ),
+    );
+    await opening;
+
+    final entry = model.read!.entries.single;
+    // It is an ask — the same card, the same link — named for the factory,
+    // because it is answered on the Floor rather than in a thread (D1).
+    expect(entry.kind, MarshalEntryKind.decision);
+    expect(entry.kindLabel, factoryDecisionLabel);
+    expect(entry.kindLabel, 'Factory decision');
+    expect(entry.source.kind, 'item');
+    expect(entry.source.id, id);
+    final place = entry.place;
+    expect(place, isNotNull, reason: 'the decision lost its link');
+    expect(place!.kind, PlaceKind.floor);
+    expect(place.floorItem?.id, id);
+    expect(place.floorItem?.host, floorLocalHost);
+  });
+
+  test('decision entries keep the served order', () async {
+    final routes = _Routes();
+    final model = routes.model(tasks: [task('a')]);
+    final opening = model.open(taskId: 'a');
+    await pumpEventQueue();
+    // Oldest first, as the bridge serves them: the decision waited longest.
+    routes.attentionJobs.single.complete(
+      CoordinatorAttention(
+        taskID: 'a',
+        entries: [
+          for (final (kind, text) in [
+            (CoordinatorAttentionKind.coordinatorAttentionDecision, 'factory'),
+            (CoordinatorAttentionKind.coordinatorAttentionAsk, 'agent'),
+            (CoordinatorAttentionKind.coordinatorAttentionDecision, 'later'),
+          ])
+            CoordinatorAttentionEntry(
+              source: const CoordinatorThreadRef(
+                projectID: '/home/u/alpha',
+                kind: 'item',
+                id: 'item-8',
+              ),
+              kind: kind,
+              text: text,
+              ageSeconds: 60,
+            ),
+        ],
+        sources: const [],
+        allClear: false,
+        partial: false,
+        observedAt: '2026-11-21T10:00:00Z',
+      ),
+    );
+    await opening;
+
+    expect(
+      [for (final entry in model.read!.entries) entry.text],
+      ['factory', 'agent', 'later'],
+    );
   });
 
   test('a remote target is a decision its owner keeps', () async {

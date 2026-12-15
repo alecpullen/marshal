@@ -95,6 +95,34 @@ void main() {
     expect(fake.requests.single.uri, '/api/hosts');
   });
 
+  test('providerTemplates reads the catalog as a list', () async {
+    fake.reply(
+      'GET',
+      '/api/models/templates',
+      const FakeReply(
+        200,
+        body:
+            '[{"id":"lmstudio","label":"LM Studio","type":"openai",'
+            '"baseUrl":"http://localhost:1234/v1","local":true,'
+            '"toolCalling":true,"models":["qwen3-8b"]},'
+            '{"id":"openai","label":"OpenAI","type":"openai",'
+            '"keyEnv":"OPENAI_API_KEY","keyHint":"sk-..."}]',
+      ),
+    );
+
+    final templates = await client.providerTemplates();
+
+    expect(templates, hasLength(2));
+    expect(templates.first.id, 'lmstudio');
+    expect(templates.first.local, isTrue);
+    expect(templates.first.baseURL, 'http://localhost:1234/v1');
+    expect(templates.first.models, ['qwen3-8b']);
+    expect(templates.last.keyEnv, 'OPENAI_API_KEY');
+    expect(templates.last.local, isNull);
+    expect(fake.requests.single.method, 'GET');
+    expect(fake.requests.single.uri, '/api/models/templates');
+  });
+
   test('addHost posts the host and reads the list', () async {
     fake.reply(
       'POST',
@@ -340,6 +368,30 @@ void main() {
     expect(request.method, 'POST');
     expect(request.uri, '/api/permissions/tc-1');
     expect(request.body, '{"approved":true,"edited":"rm -rf ./build"}');
+  });
+
+  test('answerPermission names the session when it has one', () async {
+    fake.reply('POST', '/api/permissions/tc-1', const FakeReply(200));
+
+    await client.answerPermission(
+      'tc-1',
+      Decision(approved: true),
+      sessionId: 'sess 1',
+    );
+
+    expect(fake.requests.single.uri, '/api/permissions/tc-1?sessionId=sess+1');
+  });
+
+  test('answerQuestion names the session when it has one', () async {
+    fake.reply('POST', '/api/questions/q-1', const FakeReply(200));
+
+    await client.answerQuestion(
+      'q-1',
+      Answers(declined: true),
+      sessionId: 'sess_1',
+    );
+
+    expect(fake.requests.single.uri, '/api/questions/q-1?sessionId=sess_1');
   });
 
   test('answerQuestion posts the answers to its question', () async {
@@ -792,6 +844,74 @@ void main() {
       );
     },
   );
+
+  test('a timeline is read with an encoded id and a UTC since', () async {
+    fake.reply(
+      'GET',
+      '/api/factory/items/item%2Fone%20two/timeline',
+      const FakeReply(
+        200,
+        body:
+            '{"itemId":"item/one two",'
+            '"since":"2026-11-17T09:00:00Z",'
+            '"until":"2026-11-17T10:00:00Z",'
+            '"spans":[{"kind":"working",'
+            '"start":"2026-11-17T09:15:00Z",'
+            '"end":"2026-11-17T09:45:00Z","effectId":"effect-1"}],'
+            '"totals":{"working":1800}}',
+      ),
+    );
+
+    final timeline = await client.factoryTimeline(
+      'item/one two',
+      since: DateTime.parse('2026-11-17T11:00:00+02:00'),
+    );
+
+    expect(timeline.itemID, 'item/one two');
+    expect(timeline.spans.single.effectID, 'effect-1');
+    expect(timeline.totals, {'working': 1800});
+    expect(fake.requests.single.method, 'GET');
+    expect(
+      fake.requests.single.uri,
+      '/api/factory/items/item%2Fone%20two/timeline'
+      '?since=2026-11-17T09%3A00%3A00.000Z',
+    );
+  });
+
+  test('a host without the route gives an empty timeline', () async {
+    // The fake's unmatched-route 404 is what an older daemon's router sends:
+    // it does not carry the timeline route's unknown-item error.
+    final timeline = await client.factoryTimeline(
+      'item-1',
+      since: DateTime.utc(2026, 11, 17, 9),
+    );
+
+    expect(timeline.itemID, 'item-1');
+    expect(timeline.spans, isEmpty);
+    expect(timeline.totals, isEmpty);
+    expect(timeline.since, isEmpty);
+    expect(timeline.until, isEmpty);
+
+    // The same status with the route's own item error is a real missing item,
+    // not an older daemon, and follows factoryItem's ordinary failure path.
+    fake.reply(
+      'GET',
+      '/api/factory/items/item-1/timeline',
+      const FakeReply(404, body: '{"error":"unknown factory item"}'),
+    );
+    await expectLater(
+      client.factoryTimeline('item-1'),
+      throwsA(
+        isA<BridgeFailure>()
+            .having((failure) => failure.status, 'status', 404)
+            .having(
+              (failure) => failure.message,
+              'message',
+              'unknown factory item',
+            ),
+      ),
+    );
+  });
 
   // The capture-bound handoff route: a review posts the draft the person
   // approved, and the bridge rewrites its plan and specification from the
@@ -1337,7 +1457,7 @@ void main() {
         headers: {'etag': '"settings-7"'},
         body:
             '{"settings":{"lanes":3},"slotLimit":8,"effective":3,'
-            '"etag":"settings-7"}',
+            '"laneCeiling":4,"etag":"settings-7"}',
       ),
     );
 
@@ -1346,6 +1466,7 @@ void main() {
     expect(state.settings.lanes, 3);
     expect(state.slotLimit, 8);
     expect(state.effective, 3);
+    expect(state.laneCeiling, 4);
     expect(state.eTag, 'settings-7');
     expect(fake.requests.single.method, 'GET');
     expect(fake.requests.single.uri, '/api/factory/host-settings');
@@ -1358,8 +1479,8 @@ void main() {
       const FakeReply(
         200,
         body:
-            '{"settings":{"lanes":5},"slotLimit":8,"effective":5,'
-            '"etag":"settings-8"}',
+            '{"settings":{"lanes":5},"slotLimit":16,"effective":5,'
+            '"laneCeiling":8,"etag":"settings-8"}',
       ),
     );
 
@@ -1369,6 +1490,7 @@ void main() {
     );
 
     expect(state.settings.lanes, 5);
+    expect(state.laneCeiling, 8);
     expect(state.eTag, 'settings-8');
     final request = fake.requests.single;
     expect(request.method, 'PUT');

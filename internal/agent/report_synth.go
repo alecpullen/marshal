@@ -49,6 +49,10 @@ const (
 	// synthesizeFindingTitleMaxRunes bounds a title derived from a finding's
 	// body, the ellipsis included.
 	synthesizeFindingTitleMaxRunes = 80
+	// synthesizeMaxChoices bounds how many ways forward one question carries.
+	// It mirrors the bridge's own factoryChoiceMax: the caller keeps the first
+	// few anyway, and a bound here keeps a runaway answer small.
+	synthesizeMaxChoices = 4
 	// synthesizeToolName is the synthetic tool a Tier 2 provider is required to
 	// call, for backends that ignore ResponseFormat but honour ToolChoice.
 	synthesizeToolName = "emit_factory_report"
@@ -63,12 +67,27 @@ const (
 const synthesizeImplementerSchema = `{
   "type": "object",
   "additionalProperties": false,
-  "required": ["outcome", "summary", "question", "reason", "narration"],
+  "required": ["outcome", "summary", "question", "reason", "choices", "personOnly", "remaining", "narration"],
   "properties": {
-    "outcome": {"type": "string", "enum": ["complete", "needs_input", "incomplete"]},
+    "outcome": {"type": "string", "enum": ["complete", "needs_input", "incomplete", "partial"]},
     "summary": {"type": "string"},
     "question": {"type": "string"},
     "reason": {"type": "string"},
+    "choices": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["label", "detail", "recommended"],
+        "properties": {
+          "label": {"type": "string"},
+          "detail": {"type": "string"},
+          "recommended": {"type": "boolean"}
+        }
+      }
+    },
+    "personOnly": {"type": "boolean"},
+    "remaining": {"type": "array", "items": {"type": "string"}},
     "narration": {
       "type": "object",
       "additionalProperties": false,
@@ -106,12 +125,26 @@ const synthesizeImplementerSchema = `{
 const synthesizeReviewerSchema = `{
   "type": "object",
   "additionalProperties": false,
-  "required": ["outcome", "summary", "question", "reason", "inputsAccessible", "findings"],
+  "required": ["outcome", "summary", "question", "reason", "choices", "personOnly", "inputsAccessible", "findings"],
   "properties": {
     "outcome": {"type": "string", "enum": ["complete", "needs_input", "incomplete"]},
     "summary": {"type": "string"},
     "question": {"type": "string"},
     "reason": {"type": "string"},
+    "choices": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["label", "detail", "recommended"],
+        "properties": {
+          "label": {"type": "string"},
+          "detail": {"type": "string"},
+          "recommended": {"type": "boolean"}
+        }
+      }
+    },
+    "personOnly": {"type": "boolean"},
     "inputsAccessible": {"type": "boolean"},
     "findings": {
       "type": "array",
@@ -455,17 +488,24 @@ func synthesizeParse(raw []byte, role string) (acpwire.SynthesizeReportResult, e
 
 	outcome := strings.TrimSpace(res.Outcome)
 	switch outcome {
-	case acpwire.SynthesizeOutcomeComplete, acpwire.SynthesizeOutcomeNeedsInput, acpwire.SynthesizeOutcomeIncomplete:
+	case acpwire.SynthesizeOutcomeComplete, acpwire.SynthesizeOutcomeNeedsInput, acpwire.SynthesizeOutcomeIncomplete, acpwire.SynthesizeOutcomePartial:
 	case "":
-		return res, errors.New(`"outcome" is required and must be "complete", "needs_input" or "incomplete"`)
+		return res, errors.New(`"outcome" is required and must be "complete", "needs_input", "incomplete" or "partial"`)
 	default:
-		return res, fmt.Errorf(`"outcome" is %q, which is not "complete", "needs_input" or "incomplete"`, res.Outcome)
+		return res, fmt.Errorf(`"outcome" is %q, which is not "complete", "needs_input", "incomplete" or "partial"`, res.Outcome)
 	}
 	res.Outcome = outcome
+	// A review is given or it is not: there is no such thing as half a verdict,
+	// so the outcome that describes a hand-back is refused for that role even
+	// when a model offers it.
+	if role == acpwire.SynthesizeRoleReviewer && outcome == acpwire.SynthesizeOutcomePartial {
+		return res, errors.New(`a review is never "partial": use "complete" with the findings the review reached, or "incomplete" when it reached no verdict`)
+	}
 
 	res.Summary = strings.TrimSpace(res.Summary)
 	res.Question = strings.TrimSpace(res.Question)
 	res.Reason = strings.TrimSpace(res.Reason)
+	res.Remaining = synthesizeNormalizeRemaining(res.Remaining)
 
 	switch outcome {
 	case acpwire.SynthesizeOutcomeNeedsInput:
@@ -478,6 +518,16 @@ func synthesizeParse(raw []byte, role string) (acpwire.SynthesizeReportResult, e
 	case acpwire.SynthesizeOutcomeComplete:
 		if res.Summary == "" {
 			return res, errors.New(`outcome "complete" requires a non-empty "summary"`)
+		}
+	case acpwire.SynthesizeOutcomePartial:
+		// A hand-back is only useful if it says both what it finished and what
+		// is left: without the summary there is no account of the work, and
+		// without the list there is nothing to resume it with.
+		if res.Summary == "" {
+			return res, errors.New(`outcome "partial" requires a non-empty "summary": what the turn finished`)
+		}
+		if len(res.Remaining) == 0 {
+			return res, errors.New(`outcome "partial" requires a non-empty "remaining" list: what the turn left undone, one item per piece of plan work`)
 		}
 	case acpwire.SynthesizeOutcomeIncomplete:
 		if res.Reason == "" {
@@ -495,7 +545,60 @@ func synthesizeParse(raw []byte, role string) (acpwire.SynthesizeReportResult, e
 		}
 	}
 	synthesizeDropForeignFields(&res, role, outcome)
+	synthesizeNormalizeChoices(&res, outcome)
 	return res, nil
+}
+
+// synthesizeNormalizeRemaining trims a partial report's remaining list and
+// drops the entries that say nothing. An entry is one piece of plan work in the
+// turn's own words, so blank padding is not work; an item the model padded with
+// whitespace is the same item once trimmed.
+func synthesizeNormalizeRemaining(remaining []string) []string {
+	var kept []string
+	for _, item := range remaining {
+		if item = strings.TrimSpace(item); item != "" {
+			kept = append(kept, item)
+		}
+	}
+	return kept
+}
+
+// synthesizeNormalizeChoices trims the ways forward a turn offered and drops
+// the ones that say nothing.
+//
+// Only a needs_input report carries choices (factory-question-choices C1): a
+// completed turn's choices describe a question nobody was asked, so they are
+// discarded exactly like a foreign field. The caller applies its own bounds and
+// de-duplication when it stores the report, so this only removes what the
+// synthesizer left blank; a choice list is never a reason to reject a report.
+func synthesizeNormalizeChoices(res *acpwire.SynthesizeReportResult, outcome string) {
+	if outcome != acpwire.SynthesizeOutcomeNeedsInput {
+		res.Choices = nil
+		// personOnly describes a question, so a turn that asked none carries
+		// nothing a person-only flag could mean.
+		res.PersonOnly = nil
+		return
+	}
+	kept := make([]acpwire.SynthesizeChoice, 0, len(res.Choices))
+	for _, choice := range res.Choices {
+		choice.Label = strings.TrimSpace(choice.Label)
+		choice.Detail = strings.TrimSpace(choice.Detail)
+		if choice.Label == "" {
+			continue
+		}
+		if len(kept) == synthesizeMaxChoices {
+			break
+		}
+		kept = append(kept, choice)
+	}
+	if len(kept) == 0 {
+		kept = nil
+		// A question with no ways forward has nothing the factory could take,
+		// so a person-only flag beside it would only say the obvious. It is
+		// dropped here as the bridge drops it at parse time.
+		res.PersonOnly = nil
+	}
+	res.Choices = kept
 }
 
 // synthesizeDropForeignFields removes whatever the answer reported outside its
@@ -503,14 +606,19 @@ func synthesizeParse(raw []byte, role string) (acpwire.SynthesizeReportResult, e
 //
 // A strict json_schema requires every property it lists, so a structured-output
 // provider fills the fields its role has no use for with empty values: an
-// implementer's needs_input answer arrives with an empty narration, and a
-// reviewer's arrives with an empty findings array. Passing those through would
-// claim a write-up the turn never gave. Only a completed implementer carries a
-// narration, and only a reviewer carries findings and the accessibility answer.
+// implementer's needs_input answer arrives with an empty narration and an empty
+// remaining list, and a reviewer's arrives with an empty findings array.
+// Passing those through would claim a write-up the turn never gave, or a
+// hand-back it never made. Only a completed implementer carries a narration,
+// only a partial implementer carries what remains, and only a reviewer carries
+// findings and the accessibility answer.
 func synthesizeDropForeignFields(res *acpwire.SynthesizeReportResult, role, outcome string) {
 	if role != acpwire.SynthesizeRoleReviewer {
 		res.Findings = nil
 		res.InputsAccessible = nil
+	}
+	if outcome != acpwire.SynthesizeOutcomePartial {
+		res.Remaining = nil
 	}
 	if role != acpwire.SynthesizeRoleImplementer || outcome != acpwire.SynthesizeOutcomeComplete {
 		res.Narration = nil
@@ -789,7 +897,9 @@ Rules:
 - Quote the reviewer's own title, or use its first line; keep its path, line and body. Do not invent a finding, a file or a line number.
 - When the review says it could not read something it needed (a missing file, an unreadable diff, a truncated plan), set inputsAccessible to false and put a reason naming that input. Never report a review of a change the reviewer could not see.
 - findings is an empty array only when the reviewer completed the review and found nothing.
-- Use "needs_input" with a non-empty question and reason when the turn ended by asking the person something; use "incomplete" with a reason when the review was cut off or never reached a verdict. Never report "incomplete" work as "complete".`
+- Use "needs_input" with a non-empty question and reason when the turn ended by asking the person something; use "incomplete" with a reason when the review was cut off or never reached a verdict. Never report "incomplete" work as "complete".
+- When the question offered the person ways forward — a list of options, one of them the reviewer's own pick — copy each into choices: label (the words the person would tap, without any "(recommended)" marker the turn added), an optional one-sentence detail, and recommended true on the reviewer's own pick. Never invent a choice the turn did not offer; leave choices empty when it offered none.
+- Set personOnly true only when the turn said plainly that only a person can decide, and said why: the question turns on product intent, it would change the approved scope, the plan and the spec conflict, it needs access the reviewer does not have, or it would edit another feature's files. That is the turn's own sentence, not your judgement of the question: when it said nothing of the kind, leave personOnly false, because the factory then takes the recommended choice and the reviewer carries on. Never set personOnly true for an offer the turn expected a person to pick from.`
 	}
 
 	return `You turn a coding agent's finished turn into one JSON report. The agent already did the work; you are transcribing what it did, not doing it and not re-checking it.
@@ -798,8 +908,12 @@ Rules:
 
 Rules:
 - Use outcome "complete" only when the turn finished the task. It needs a summary of what changed and a narration: issue (the problem the change solves) and approach (what the change does about it), plus existingBehaviour, alternatives, tradeoffs, choice, verification and limitations wherever the turn shows them.
-- Never report "complete" for a turn that was cut off, stopped early, abandoned the task, or handed work back. Use "incomplete" with a reason saying which.
+- Use outcome "partial" when the turn handed work back on purpose: it finished part of the plan, committed that work, and said what is left. It needs a non-empty summary of what it finished and a non-empty "remaining" list, one entry per piece of plan work still to do, in the turn's own words. "I stopped at task 2; tasks 2b and 3 remain" is partial. Say what remains as work, not as an apology.
+- Use outcome "incomplete" when the turn did not reach a state it chose: it was cut off, its output stopped mid-sentence or ran out of room, it stopped without saying why, or its output cannot be read. That is a turn with no usable account of itself, and a person has to look at it.
+- These two are not interchangeable. A hand-back names what is left and can be resumed exactly where it stopped; a cut-off turn cannot be resumed, because nothing in it says what is missing. When the turn names what remains, answer "partial". When you cannot tell what it did or what is left, answer "incomplete". Never answer "complete" for either, and never answer "partial" for a turn you could not read.
 - Use "needs_input" with a non-empty question and reason when the turn ended by asking the person something or waiting on a decision.
+- When the question offered the person ways forward — a list of options, one of them the worker's own pick — copy each into choices: label (the words the person would tap, without any "(recommended)" marker the turn added), an optional one-sentence detail, and recommended true on the worker's own pick. Never invent a choice the turn did not offer; leave choices empty when it offered none.
+- Set personOnly true only when the turn said plainly that only a person can decide, and said why: the question turns on product intent, it would change the approved scope, the plan and the spec conflict, it needs access the worker does not have, or it would edit another feature's files. That is the turn's own sentence, not your judgement of the question: when it said nothing of the kind, leave personOnly false, because the factory then takes the recommended choice and the worker carries on. Never set personOnly true for an offer the turn expected a person to pick from.
 - Ground every field in the turn's own messages and the supplied git context. Do not invent files, commands, tests, results or commit subjects.
 - Copy any mention of a discarded or abandoned subagent into narration.limitations verbatim; the caller checks that accounting.
 - excerpts: at most 6, each with a repository-relative path exactly as the turn wrote it, an optional language tag, and the code itself. Leave out an excerpt whose path you are unsure of rather than guessing.`

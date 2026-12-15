@@ -25,6 +25,21 @@ const (
 	factoryNarrationMaxTotalRunes = 64_000
 )
 
+// A needs_input report may offer the person choices (design C1). The list is
+// cleaned, never a reason to reject the report (C2), so these bounds cut what
+// a worker sent rather than failing it.
+const (
+	// factoryChoiceMax is how many choices are kept: more than four is a menu,
+	// not a question.
+	factoryChoiceMax = 4
+	// factoryChoiceLabelMax bounds a choice's label in runes, the ellipsis
+	// included.
+	factoryChoiceLabelMax = 80
+	// factoryChoiceDetailMax bounds a choice's detail in runes, the ellipsis
+	// included.
+	factoryChoiceDetailMax = 280
+)
+
 // factoryReportBlock extracts the final JSON report block from a worker's
 // message and escapes control characters inside its string literals. It
 // prefers the last explicit ```json fence, falls back to the last bare ```
@@ -173,6 +188,9 @@ func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (Facto
 		Summary          string            `json:"summary"`
 		Question         string            `json:"question"`
 		Reason           string            `json:"reason"`
+		Choices          json.RawMessage   `json:"choices"`
+		PersonOnly       *bool             `json:"personOnly"`
+		Remaining        []string          `json:"remaining"`
 		Narration        *FactoryNarration `json:"narration"`
 		BaseSHA          string            `json:"-"`
 		HeadSHA          string            `json:"-"`
@@ -207,14 +225,33 @@ func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (Facto
 	if operationID == "" || wire.OperationID != operationID {
 		return FactoryReport{}, fmt.Errorf("factory: report operation does not match")
 	}
-	if wire.Outcome != "complete" && wire.Outcome != "needs_input" {
+	if wire.Outcome != "complete" && wire.Outcome != "needs_input" && wire.Outcome != "partial" {
 		return FactoryReport{}, fmt.Errorf("factory: unknown report outcome")
+	}
+	// A hand-back is an implementer's alone: half a review is no review, so a
+	// reviewer that reported one is refused rather than resumed against it.
+	if wire.Outcome == "partial" && role != "implementer" {
+		return FactoryReport{}, fmt.Errorf("factory: a review is never partial")
 	}
 	if wire.Outcome == "needs_input" && (strings.TrimSpace(wire.Question) == "" || strings.TrimSpace(wire.Reason) == "") {
 		return FactoryReport{}, fmt.Errorf("factory: needs_input requires question and reason")
 	}
 	if wire.Outcome == "complete" && strings.TrimSpace(wire.Summary) == "" {
 		return FactoryReport{}, fmt.Errorf("factory: completed report requires summary")
+	}
+	if wire.Outcome == "partial" {
+		// The same rule the synthesizer enforces: a hand-back says what it
+		// finished and what is left, or it is not a hand-back.
+		if strings.TrimSpace(wire.Summary) == "" {
+			return FactoryReport{}, fmt.Errorf("factory: a partial report requires a summary of what it finished")
+		}
+		wire.Remaining = factorySynthRemaining(wire.Remaining)
+		if len(wire.Remaining) == 0 {
+			return FactoryReport{}, fmt.Errorf("factory: a partial report requires a remaining list")
+		}
+		// The range is the bridge's fact, never the report's: a partial
+		// implementer's report states the round's range the caller named.
+		wire.BaseSHA, wire.HeadSHA = baseSHA, headSHA
 	}
 	if role != "implementer" && role != "reviewer" {
 		return FactoryReport{}, fmt.Errorf("factory: unknown worker role")
@@ -281,12 +318,25 @@ func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (Facto
 			return FactoryReport{}, err
 		}
 	}
+	// Choices belong to the question the worker stopped on (design C1), so a
+	// complete report's choices are ignored. A malformed list is cleaned, never
+	// a reason to refuse the report (C2).
+	var choices []FactoryChoice
+	personOnly := false
+	if wire.Outcome == "needs_input" {
+		choices = factoryDecodeChoices(wire.Choices)
+		// A question with nothing to take has nothing the flag could change, so
+		// it is never recorded as person-only without a list: the factory
+		// answers with a recommendation or it waits, and a flag beside no
+		// choices would only describe a choice the person cannot make.
+		personOnly = len(choices) > 0 && wire.PersonOnly != nil && *wire.PersonOnly
+	}
 	return FactoryReport{OperationID: wire.OperationID, Outcome: wire.Outcome, Summary: wire.Summary, Question: wire.Question, Reason: wire.Reason, BaseSHA: wire.BaseSHA, HeadSHA: wire.HeadSHA, InputsAccessible: wire.InputsAccessible != nil && *wire.InputsAccessible, Findings: func() []ReviewFinding {
 		if wire.Findings == nil {
 			return nil
 		}
 		return *wire.Findings
-	}(), Narration: wire.Narration}, nil
+	}(), Narration: wire.Narration, Remaining: wire.Remaining, Choices: choices, PersonOnly: personOnly}, nil
 }
 
 // factoryFindingTitleMaxRunes bounds a title derived from a finding's body,
@@ -303,19 +353,90 @@ func factoryFindingTitleFromBody(body string) string {
 		if line == "" {
 			continue
 		}
-		runes := []rune(line)
-		if len(runes) <= factoryFindingTitleMaxRunes {
-			return line
-		}
-		cut := runes[:factoryFindingTitleMaxRunes-1]
-		if !unicode.IsSpace(runes[factoryFindingTitleMaxRunes-1]) {
-			if at := strings.LastIndexFunc(string(cut), unicode.IsSpace); at > 0 {
-				cut = []rune(string(cut)[:at])
-			}
-		}
-		return strings.TrimRightFunc(string(cut), unicode.IsSpace) + "…"
+		return factoryCutAtWord(line, factoryFindingTitleMaxRunes)
 	}
 	return ""
+}
+
+// factoryCutAtWord trims s and, when it is longer than max runes, cuts it at a
+// word boundary so the result, its trailing "…" included, fits in max runes. A
+// cut with no word to break on keeps the hard cut, so one long unbroken token
+// still fits rather than being rejected.
+func factoryCutAtWord(s string, max int) string {
+	s = strings.TrimSpace(s)
+	runes := []rune(s)
+	if len(runes) <= max {
+		return s
+	}
+	cut := runes[:max-1]
+	if !unicode.IsSpace(runes[max-1]) {
+		if at := strings.LastIndexFunc(string(cut), unicode.IsSpace); at > 0 {
+			cut = []rune(string(cut)[:at])
+		}
+	}
+	return strings.TrimRightFunc(string(cut), unicode.IsSpace) + "…"
+}
+
+// factoryCleanChoices applies design C2 to the choices a needs_input report
+// offered: labels are trimmed and an empty one is dropped, a label repeating an
+// earlier one (ignoring case) is dropped, long label or detail text is cut at a
+// word boundary with "…", only the first four survive, and only the first
+// recommendation keeps its mark. Fewer than two choices is no choice at all,
+// so the list is dropped.
+//
+// Nothing here fails the report: a malformed list costs a person the buttons,
+// never the question, which is the whole decision. The result is what the
+// report and the question decision both carry.
+func factoryCleanChoices(in []FactoryChoice) []FactoryChoice {
+	out := make([]FactoryChoice, 0, len(in))
+	recommended := false
+	for _, choice := range in {
+		clean := FactoryChoice{
+			Label:  factoryCutAtWord(choice.Label, factoryChoiceLabelMax),
+			Detail: factoryCutAtWord(choice.Detail, factoryChoiceDetailMax),
+		}
+		if clean.Label == "" {
+			continue
+		}
+		repeated := false
+		for _, kept := range out {
+			if strings.EqualFold(kept.Label, clean.Label) {
+				repeated = true
+				break
+			}
+		}
+		if repeated {
+			continue
+		}
+		if choice.Recommended && !recommended {
+			clean.Recommended = true
+			recommended = true
+		}
+		out = append(out, clean)
+		if len(out) == factoryChoiceMax {
+			break
+		}
+	}
+	if len(out) < 2 {
+		return nil
+	}
+	return out
+}
+
+// factoryDecodeChoices reads a report's choices, treating any list it cannot
+// read as none at all. The list is a convenience the worker offers, so a shape
+// the bridge does not understand costs the person the buttons, never the
+// question (design C2): the decode has no error to return, and nothing here
+// can fail the report.
+func factoryDecodeChoices(raw json.RawMessage) []FactoryChoice {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	var choices []FactoryChoice
+	if err := json.Unmarshal(raw, &choices); err != nil {
+		return nil
+	}
+	return factoryCleanChoices(choices)
 }
 
 // validateFactoryNarration enforces the fixed bounds, the repository-relative
@@ -452,6 +573,21 @@ func factoryBuiltOnOf(need FactoryItem) factoryBuiltOn {
 	return out
 }
 
+// factorySourcePrompt names where an approved plan or spec was read from, so a
+// worker whose checkout does not carry that file knows why it is missing and
+// that the text above is the approved version (spec 4 D7).
+//
+// It renders nothing at all when the approval records no source, which is what
+// keeps the prompt of every item approved from inline text byte for byte what it
+// always was.
+func factorySourcePrompt(role string, from *FactorySource) string {
+	if from == nil {
+		return ""
+	}
+	return fmt.Sprintf("%s source: %s at commit %s (branch %s). It may not be on your branch; the text above is the approved version.\n",
+		role, from.Path, from.Commit, from.Ref)
+}
+
 // factoryBuiltOnSection renders what a stacked item's reviewer is told it builds
 // on: one paragraph per need, then the bound of the review. An empty list
 // renders nothing at all, so an item with no needs has the prompt it always had.
@@ -561,7 +697,7 @@ func factoryReviewerDelegationSection(settings FactorySubagentSettings) string {
 // belongs in a complete review at its severity, where it starts a repair round
 // by itself; needs_input is the person's alone to resolve.
 const factoryReviewerNeedsInputPrompt = "Report every finding, including an earlier finding that is still unresolved, in a complete review at its severity; a complete review with blocking or should-fix findings starts a repair by itself.\n" +
-	"Return needs_input only for a decision only the person can make: product intent, scope, a conflict between the plan and the spec, or missing access.\n" +
+	"Return needs_input only for a decision only the person can make: product intent, scope, a conflict between the plan and the spec, missing access, or editing another feature's files.\n" +
 	"If an input the review needs (the approved plan, a design document, the diff) cannot be read, return needs_input with the input named in reason; never complete a review with inputsAccessible false. When the person's answer tells you to go on without it, review what you can read, say in the summary what you could not, and report inputsAccessible true.\n" +
 	"Example: an earlier should-fix that is still open is a finding. Whether the change should also cover a feature the plan leaves out is the person's decision.\n"
 
@@ -604,7 +740,7 @@ func factoryRepairEvidenceOf(item FactoryItem, effect FactoryEffect) (factoryRep
 		if effect.Round > 0 && r.Number >= effect.Round {
 			continue
 		}
-		if r.ApprovalRevision != effect.ApprovalRevision {
+		if !factoryRevisionsAlike(item, r.ApprovalRevision, effect.ApprovalRevision) {
 			continue
 		}
 		if r.Review == nil || r.Review.Outcome != "complete" {
@@ -703,7 +839,15 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 	}
 	a := item.Approvals[len(item.Approvals)-1]
 	var b strings.Builder
-	fmt.Fprintf(&b, "Factory operation ID: %s\nTask: %s\nApproved plan:\n%s\nApproved spec:\n%s\n", effect.ID, item.Title, a.Plan, a.Spec)
+	fmt.Fprintf(&b, "Factory operation ID: %s\nTask: %s\nApproved plan:\n%s\n", effect.ID, item.Title, a.Plan)
+	b.WriteString(factorySourcePrompt("Plan", a.PlanFrom))
+	// A review is built from the approved plan, the spec, the round's base and
+	// head, the reviewer's instructions and this approval's earlier findings —
+	// and from nothing the checks produce. No CI state, check name or log tail
+	// reaches it (design C3, finding 3), which is what lets the factory start a
+	// reviewer on the pushed head while those checks are still running.
+	fmt.Fprintf(&b, "Approved spec:\n%s\n", a.Spec)
+	b.WriteString(factorySourcePrompt("Spec", a.SpecFrom))
 	if effect.Kind == "review" {
 		fmt.Fprintf(&b, "Review base SHA: %s\nCandidate head SHA: %s\nReviewer instructions:\n%s\nRead the diff and approved inputs. Use ask mode; do not edit files. Report in plain markdown whether every input you needed was readable — naming any input you could not read and why — a concise verdict summary, and every finding you have, with its severity (blocking, should-fix or nit), title, file path, line number when it applies, and explanation; when there are no findings, say so explicitly. If you are blocked, state that human input is needed, with the question and the reason.\n", effect.ExpectedBase, effect.ExpectedHead, a.Config.ReviewerInstructions)
 		b.WriteString(factoryReviewerDelegationSection(a.ReviewerSubagents))
@@ -728,31 +872,72 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 			if !found {
 				return "", fmt.Errorf("factory: missing previous round evidence")
 			}
-			fmt.Fprintf(&b, "Repair round %d from reviewed head %s. Diagnose and address the combined evidence below.\n", effect.Round, prev.HeadSHA)
-			if target, ok := factoryConflictRepairTarget(item, effect); ok {
-				branch := factoryTargetBranch(item)
-				fmt.Fprintf(&b, "The delivery pull request conflicts with its target branch %s, so the forge runs no checks on it until the conflict is resolved. Merge commit %s of %s into your branch: run git fetch origin %s, then git merge %s. Always merge; never rebase and never force-push. Resolve the conflicts so that both sides' intent is kept: what the target branch changed and what this work changed. Run the relevant tests, and commit the merge. Do not push; the factory publishes your commit.\n", branch, target, branch, branch, target)
-			}
-			if _, newBase, reason, ok := factoryRestackConflict(item, effect); ok {
-				fmt.Fprintf(&b, "This item is built on other ready work that moved, and the factory could not replay this item's own commits onto it: %s. Merge commit %s into your branch: run git merge %s in the checkout (the commit is already there; if git does not know it, run git fetch origin %s first). Always merge; never rebase and never force-push, because the branch's published commits must stay exactly as they are and your merge commit has to descend from them. Resolve each conflict so that both sides' intent is kept — what this item changed and what its needs changed — run the relevant tests, and commit the merge. Do not push; the factory publishes your commit.\n", reason, newBase, newBase, factoryPRBase(item))
-			}
-			if prev.CI != nil {
-				for _, check := range prev.CI.Checks {
-					if check.Conclusion == "failure" || check.Conclusion == "error" {
-						fmt.Fprintf(&b, "CI failure %s (%s): %s\n", check.Key.Name, check.URL, check.LogTail)
+			if prev.Implementation != nil && prev.Implementation.Outcome == "partial" {
+				// Nothing was rejected: the earlier round handed its work back
+				// on purpose, so this turn continues it from what it left
+				// rather than diagnosing evidence of a failure.
+				b.WriteString(factoryContinuationSection(prev))
+			} else {
+				fmt.Fprintf(&b, "Repair round %d from reviewed head %s. Diagnose and address the combined evidence below.\n", effect.Round, prev.HeadSHA)
+				if target, ok := factoryConflictRepairTarget(item, effect); ok {
+					branch := factoryTargetBranch(item)
+					fmt.Fprintf(&b, "The delivery pull request conflicts with its target branch %s, so the forge runs no checks on it until the conflict is resolved. Merge commit %s of %s into your branch: run git fetch origin %s, then git merge %s. Always merge; never rebase and never force-push. Resolve the conflicts so that both sides' intent is kept: what the target branch changed and what this work changed. Run the relevant tests, and commit the merge. Do not push; the factory publishes your commit.\n", branch, target, branch, branch, target)
+				}
+				if _, newBase, reason, ok := factoryRestackConflict(item, effect); ok {
+					fmt.Fprintf(&b, "This item is built on other ready work that moved, and the factory could not replay this item's own commits onto it: %s. Merge commit %s into your branch: run git merge %s in the checkout (the commit is already there; if git does not know it, run git fetch origin %s first). Always merge; never rebase and never force-push, because the branch's published commits must stay exactly as they are and your merge commit has to descend from them. Resolve each conflict so that both sides' intent is kept — what this item changed and what its needs changed — run the relevant tests, and commit the merge. Do not push; the factory publishes your commit.\n", reason, newBase, newBase, factoryPRBase(item))
+				}
+				if prev.CI != nil {
+					for _, check := range prev.CI.Checks {
+						if check.Conclusion == "failure" || check.Conclusion == "error" {
+							fmt.Fprintf(&b, "CI failure %s (%s): %s\n", check.Key.Name, check.URL, check.LogTail)
+						}
 					}
 				}
+				if prev.Review != nil {
+					b.WriteString(factoryRepairFindingsSection(prev.Review))
+				}
+				b.WriteString(factoryUnintegratedSection(unintegrated))
+				b.WriteString("For failed checks, reproduce or investigate before changing code. If not reproducible or infrastructure is suspected, return needs_input with reason not_reproducible or infrastructure_suspected. Do not disable checks to claim success.\n")
 			}
-			if prev.Review != nil {
-				b.WriteString(factoryRepairFindingsSection(prev.Review))
-			}
-			b.WriteString(factoryUnintegratedSection(unintegrated))
-			b.WriteString("For failed checks, reproduce or investigate before changing code. If not reproducible or infrastructure is suspected, return needs_input with reason not_reproducible or infrastructure_suspected. Do not disable checks to claim success.\n")
 		}
 	}
 	b.WriteString(factoryAnsweredQuestionSection(item, effect))
+	b.WriteString(factoryDeliveryBriefSection(item, effect))
 	b.WriteString(factoryReportFieldsPrompt(effect.Kind))
 	return b.String(), nil
+}
+
+// factoryContinuationSection is what a round that follows a hand-back is told:
+// what the earlier round finished, the work it said is left in its own words,
+// the commits the work stands on, and that the turn finishes the plan and
+// reports as usual. It replaces the repair evidence a rejection carries,
+// because nothing was rejected — the same session is simply continuing.
+func factoryContinuationSection(prev FactoryRound) string {
+	var b strings.Builder
+	b.WriteString("Continue the approved plan. An earlier round of this session finished part of it and handed the rest back.\n")
+	if impl := prev.Implementation; impl != nil {
+		if summary := strings.TrimSpace(impl.Summary); summary != "" {
+			fmt.Fprintf(&b, "What that round finished: %s\n", summary)
+		}
+		if impl.BaseSHA != "" || impl.HeadSHA != "" {
+			base, head := impl.BaseSHA, impl.HeadSHA
+			if base == "" {
+				base = "the item's base"
+			}
+			if head == "" {
+				head = "its own head"
+			}
+			fmt.Fprintf(&b, "Its work is committed and unpublished: the branch stands at %s over %s, so your next turn starts exactly where it stopped. Do not redo the work that is already committed.\n", head, base)
+		}
+		if len(impl.Remaining) > 0 {
+			b.WriteString("What is left, in that round's own words:\n")
+			for _, item := range impl.Remaining {
+				fmt.Fprintf(&b, "- %s\n", item)
+			}
+		}
+	}
+	b.WriteString("Finish the remaining items, run the relevant tests, and then report as usual: report the plan finished once it is, or hand back again with a fresh list of what is left if it still cannot be finished in one turn.\n")
+	return b.String()
 }
 
 // factoryUnintegratedSection renders, for a repair round, the subagents of the
@@ -816,13 +1001,129 @@ func factoryAnsweredQuestionSection(item FactoryItem, effect FactoryEffect) stri
 			return ""
 		}
 		for h := len(item.History) - 1; h >= 0; h-- {
-			if ev := item.History[h]; ev.Kind == "answer" && ev.EffectID == asker.ID {
-				return fmt.Sprintf("You asked: %s\nThe person answered: %s\nFollow the answer and do not ask the same question again.\n", asker.Outcome.Report.Question, ev.Message)
+			ev := item.History[h]
+			if ev.EffectID != asker.ID {
+				continue
+			}
+			// A person's answer and the factory's own are both answers to this
+			// question, and the step the answer unblocks is shown either one;
+			// only the words differ, because they say who decided (factory
+			// reliability finding 9).
+			if ev.Kind == factoryAnswerKind {
+				// The choices come from the report that asked, never from the
+				// item's decision: the answer command clears i.Decision, so by
+				// the time this section is built the decision is already gone
+				// (design C5).
+				return factoryAnsweredQuestionText(asker.Outcome.Report, ev.Message, false)
+			}
+			if ev.Kind == factoryAnswerPolicyKind {
+				return factoryAnsweredQuestionText(asker.Outcome.Report, ev.Message, true)
 			}
 		}
 		return ""
 	}
 	return ""
+}
+
+// factoryDeliveryBriefSection tells the implementer of the round a new_pr
+// delivery choice started what the person asked that round to do. The choice
+// journals a "delivery_continued_new_pr" event naming the spawn it prepared,
+// and the first implement after that spawn is the round the choice started:
+// that implement is shown the brief, and no later round is, because a later
+// round is a different piece of work. A second dispatch of the same effect (a
+// retry) is the same step and is shown it again. The section is per-item text
+// at the end of the prompt, after everything the item already carried, so a
+// prompt for an item that made no choice, or whose choice carried no brief, is
+// byte for byte what it was.
+func factoryDeliveryBriefSection(item FactoryItem, effect FactoryEffect) string {
+	if effect.Kind != "implement" || item.Delivery == nil || item.Delivery.Choice != "new_pr" {
+		return ""
+	}
+	brief := strings.TrimSpace(item.Delivery.Brief)
+	if brief == "" {
+		return ""
+	}
+	spawnID := ""
+	for h := len(item.History) - 1; h >= 0; h-- {
+		if ev := item.History[h]; ev.Kind == "delivery_continued_new_pr" && ev.EffectID != "" {
+			spawnID = ev.EffectID
+			break
+		}
+	}
+	if spawnID == "" {
+		return ""
+	}
+	at := -1
+	for n := range item.Effects {
+		if item.Effects[n].ID == spawnID {
+			at = n
+			break
+		}
+	}
+	for n := at + 1; n < len(item.Effects); n++ {
+		if item.Effects[n].Kind != "implement" {
+			continue
+		}
+		if item.Effects[n].ID != effect.ID {
+			return ""
+		}
+		return fmt.Sprintf("The person chose to continue this work in a new pull request after the delivery pull request merged, and asked that this round do the following: %s\n", brief)
+	}
+	return ""
+}
+
+// factoryAnsweredQuestionText renders the answer section: the question, the
+// choices the worker offered one per line with the worker's own pick marked,
+// and what was decided. A reply that is one of the offered labels is reported
+// as the choice, named by the stored label rather than the person's typed
+// casing, because that is the label the report and the record carry; anything
+// else is the person's own words, reported as an answer (design C5). A report
+// with no choices, or a free answer, renders exactly the text the section
+// always had.
+//
+// byPolicy is the factory having taken its own recommendation instead of a
+// person deciding (factory reliability finding 9). The two read the same way —
+// the question, the options, the one taken — and differ only in who is named,
+// so a worker is never told a person chose something nobody saw.
+func factoryAnsweredQuestionText(report *FactoryReport, answer string, byPolicy bool) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "You asked: %s\n", report.Question)
+	for _, choice := range report.Choices {
+		if choice.Recommended {
+			fmt.Fprintf(&b, "- %s (recommended)\n", choice.Label)
+			continue
+		}
+		fmt.Fprintf(&b, "- %s\n", choice.Label)
+	}
+	decided := func(label string) string {
+		if byPolicy {
+			return "The factory took your recommendation: " + label + "\n"
+		}
+		return "The person chose: " + label + "\n"
+	}
+	if label, ok := factoryChosenChoice(report.Choices, answer); ok {
+		b.WriteString(decided(label))
+	} else if byPolicy {
+		fmt.Fprintf(&b, "The factory answered: %s\n", answer)
+	} else {
+		fmt.Fprintf(&b, "The person answered: %s\n", answer)
+	}
+	b.WriteString("Follow the answer and do not ask the same question again.\n")
+	return b.String()
+}
+
+// factoryChosenChoice reports whether the person's answer is one of the choices
+// the worker offered, and which stored label it is. The comparison ignores case
+// and surrounding space, so a person retyping a label differently is still
+// understood as having chosen it.
+func factoryChosenChoice(choices []FactoryChoice, answer string) (string, bool) {
+	answer = strings.TrimSpace(answer)
+	for _, choice := range choices {
+		if strings.EqualFold(strings.TrimSpace(choice.Label), answer) {
+			return choice.Label, true
+		}
+	}
+	return "", false
 }
 
 // factoryRepairFindingsSection renders the previous review's findings for a
@@ -857,10 +1158,33 @@ func factoryRepairFindingsSection(review *FactoryReport) string {
 // carries are the bridge's to stamp, so neither role is asked for one.
 func factoryReportFieldsPrompt(kind string) string {
 	if kind == "review" {
-		return "Finish with that review as plain markdown; no JSON block is required, because the factory structures the report from what you write. Keep every finding and its severity in your review, and say explicitly when there are none.\n"
+		return "Finish with that review as plain markdown; no JSON block is required, because the factory structures the report from what you write. Keep every finding and its severity in your review, and say explicitly when there are none.\n" + factoryChoicesPrompt
 	}
-	return "Finish with that report as plain markdown; no JSON block is required, because the factory structures the report from what you write. Include the issue and the approach, what the change alters, how you verified it, and its limitations.\n"
+	return "Finish with that report as plain markdown; no JSON block is required, because the factory structures the report from what you write. Include the issue and the approach, what the change alters, how you verified it, and its limitations.\n" +
+		"If the plan cannot be finished in this turn, commit what is done and report `partial` with the remaining work, each item one piece of plan work in your own words: the factory continues this same session from your commits. Never report the plan finished for work you did not finish; an honest hand-back is continued, while a report that calls unfinished work finished is not.\n" + factoryChoicesPrompt
 }
+
+// factoryChoicesPrompt is the one paragraph both roles' fields list closes
+// with: a worker that knows the ways forward may offer them as choices, so a
+// person answering the question can pick one instead of typing it out, and it
+// says plainly when the question is one only a person can settle.
+//
+// It is worded for the plain-markdown report the worker actually writes — the
+// synthesizer copies the list it writes here into the report's choices, and
+// reads the sentence about who can decide into the report's person-only flag.
+// It follows the fields list rather than entering it, because the choices are
+// an addition to the question the worker asked, never something a report is
+// refused for (design C1, C2, C5).
+//
+// The two halves are what make a recommendation safe to act on without a
+// person (factory reliability finding 9). A recommendation is marked only for
+// an option that stays inside the item's approved plan and scope, so taking it
+// never widens the work; and "only a person can decide this" is said for
+// exactly the questions whose answer changes what the work is. Every other
+// question is one the worker would have answered itself had it been allowed to
+// continue, so the factory takes the recommendation and carries on.
+const factoryChoicesPrompt = "When you stop for the person and know the ways forward, list two to four of them under your question, each a short label to tap with an optional one-sentence note, and mark your own pick \"(recommended)\", so the person can choose one instead of typing it. Mark a recommendation only for an option that stays inside this item's approved plan and scope; never recommend one that widens the work.\n" +
+	"Say plainly when only a person can decide, and why: the question turns on product intent, it would change the approved scope, the plan and the spec conflict, it needs access you do not have, or it would edit another feature's files. Say nothing of the kind when the question is one you could settle yourself by taking your recommendation: the factory then takes it and you carry on, and the person sees what was chosen.\n"
 
 // factoryConflictRepairTarget reports whether the implement effect is a
 // conflict repair's round, and the target branch commit it merges. Such a round

@@ -3,6 +3,20 @@ import 'dart:async';
 import '../../model/fleet_store.dart' show describeFailure;
 import '../../model/queue_model.dart' show ProgrammeStep, ProgrammeStepState;
 import '../kit/kit.dart';
+import 'reason_sheet.dart';
+
+/// The approve-together sheet's discard action: a submission's drafts can be
+/// thrown away together, with the same confirmation the item's own page gives
+/// (factory-authoring 1 §4.3).
+const discardTogetherLabel = 'Discard these drafts';
+
+/// What that confirmation says sending it does.
+const discardTogetherIntro =
+    'Discard these drafts? They leave the Floor and the queue, and cannot be '
+    'undone.';
+
+/// Its reason field: a discard takes a note it does not need.
+const discardTogetherReasonHint = 'Why (optional)';
 
 /// The submission a draft belongs to (queue spec §5.4): the call that carried
 /// the feature's plans, and the draft's place in it.
@@ -97,6 +111,7 @@ class ApproveTogetherSheet extends StatefulWidget {
     required this.drafts,
     required this.approve,
     this.onEditEdges,
+    this.onDiscard,
     this.initialSubmission,
     this.state,
     this.stateDetail,
@@ -113,6 +128,11 @@ class ApproveTogetherSheet extends StatefulWidget {
   /// Opens the edges sheet for one draft and answers the draft as it now is,
   /// or null when the sheet was closed without saving.
   final Future<ApproveDraft?> Function(String itemID)? onEditEdges;
+
+  /// Discards the drafts the person chose, with the note they gave: the same
+  /// all-or-nothing request the item's own page sends, over a whole submission
+  /// (factory-authoring 1 §4.3). Null leaves the action off.
+  final Future<void> Function(List<String> ids, String reason)? onDiscard;
 
   /// The submission the sheet opens on: the group an ask names. Its drafts
   /// start selected.
@@ -223,12 +243,65 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
         if (!_isApproved(draft.id)) draft.id,
   ];
 
+  /// The drafts *Discard these drafts* would end: the selection, or the group
+  /// the sheet was opened on when nothing is selected.
+  ///
+  /// It is deliberately not "every unapproved draft the sheet lists": the
+  /// action belongs to one submission (factory-authoring 1 §4.3), and reaching
+  /// across the other groups and the loose stack would end work the person was
+  /// not looking at. A sheet opened on no group and holding no selection offers
+  /// nothing to discard.
+  List<String> get _discardTargets {
+    final selected = _selectedInOrder;
+    if (selected.isNotEmpty) return selected;
+    final open = widget.initialSubmission;
+    if (open == null) return const [];
+    return [
+      for (final draft in _drafts)
+        if (draft.submission?.id == open && !_isApproved(draft.id)) draft.id,
+    ];
+  }
+
   /// The selected unapproved ids in the order the sheet lists them.
   List<String> get _selectedInOrder => [
     for (final group in _groups)
       for (final draft in group.drafts)
         if (_selected.contains(draft.id) && !_isApproved(draft.id)) draft.id,
   ];
+
+  /// Asks why, then discards [ids] in one all-or-nothing request and closes the
+  /// sheet: none of them is left to approve (factory-authoring 1 §4.3).
+  ///
+  /// The reason is optional, so the sheet's primary is never disabled and an
+  /// empty note is sent as itself.
+  Future<void> _discard(List<String> ids) async {
+    if (_running || ids.isEmpty) return;
+    final count = ids.length;
+    final reason = await Sheet.show<String>(
+      context,
+      Sheet(
+        title: count == 1 ? 'Discard this draft?' : 'Discard $count drafts?',
+        child: ReasonSheet(
+          intro: discardTogetherIntro,
+          hint: discardTogetherReasonHint,
+          primary: count == 1 ? 'Discard draft' : 'Discard $count drafts',
+        ),
+      ),
+    );
+    // null is the sheet being closed; '' is a discard the person gave no note
+    // for, which is allowed.
+    if (reason == null || !mounted) return;
+    setState(() => _error = null);
+    try {
+      await widget.onDiscard?.call(ids, reason);
+      if (!mounted) return;
+      Navigator.of(context).maybePop();
+    } catch (error) {
+      // The refusal is the row's to show, in the bridge's own words, and the
+      // drafts stay where they are so the person can act again.
+      if (mounted) setState(() => _error = describeFailure(error));
+    }
+  }
 
   /// Runs the programme: one step per order as the bridge decides it.
   Future<void> _run(List<String> ids) async {
@@ -360,7 +433,7 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
       mainAxisSize: MainAxisSize.min,
       children: [
         Text(
-          'Each order is approved in the order its needs require. A refusal '
+          'Each work item is approved in the order its needs require. A refusal '
           'stops the rest, and you can start them again.',
           style: e.small.tint(e.muted),
         ),
@@ -420,6 +493,16 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
                   ? null
                   : () => _run(unapproved),
             ),
+            if (widget.onDiscard != null)
+              // The same drafts the approve buttons act on, thrown away
+              // instead: a submission that went wrong together goes together
+              // (factory-authoring 1 §4.3).
+              Btn(
+                discardTogetherLabel,
+                onTap: _running || _discardTargets.isEmpty
+                    ? null
+                    : () => _discard(_discardTargets),
+              ),
             Btn(
               'Close',
               onTap: _running ? null : () => Navigator.of(context).maybePop(),

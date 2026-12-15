@@ -16,9 +16,12 @@ var factoryMergeStrategies = map[string]bool{"merge": true, "squash": true, "reb
 
 // factoryApplyMergeCommand journals the ordered batch a user confirmed.
 //
-// The command is the user's own decision about pull requests they reviewed, so
-// it is a Studio command: an MCP client's grant names actions of a run, and
-// merging reviewed pull requests is not one of them.
+// The command is the person's own decision about pull requests they reviewed,
+// so it runs only under the merge capability: a principal admitted for
+// anything else is refused here, and admission itself — the receipt for this
+// exact item and head, or a standing grant the bridge recorded — is checked by
+// the authorizer under the policy lock (factory-manager design D6). Every gate
+// below is the factory's own and is unchanged.
 //
 // Everything the batch will rely on later is checked here against the journal
 // alone: the item's version (the store's own expected-version check), the order
@@ -30,7 +33,7 @@ var factoryMergeStrategies = map[string]bool{"merge": true, "squash": true, "reb
 // Nothing external happens in this mutation. The batch it stores is the
 // authorization every later step is driven under.
 func factoryApplyMergeCommand(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, now time.Time) error {
-	if p != nil {
+	if p != nil && p.Action != factoryCapabilityMerge {
 		return fmt.Errorf("%w: %s is not an action an MCP client may take", ErrFactoryConflict, c.Kind)
 	}
 	cmd := c.Completion
@@ -78,8 +81,24 @@ func factoryApplyMergeCommand(i *FactoryItem, c FactoryCommand, p *factoryPrinci
 		Steps:         steps,
 	}
 	i.Completion = &completion
-	i.History = append(i.History, p.event("completion_batch_authorized", factoryBatchAuthorization(steps, cmd.Strategy), "", now))
+	i.History = append(i.History, factoryBusinessOutcomeEvent(p, "completion_batch_authorized", factoryBatchAuthorization(steps, cmd.Strategy), now))
 	return nil
+}
+
+// factoryBusinessOutcomeEvent is the history entry a merge or a completion
+// writes: the attribution the principal carries and, under standing merge
+// authority, the grant it ran on.
+//
+// A standing merge is a different event from a confirmed one, and the journal
+// is where that difference has to survive (factory-manager design D6). Naming
+// the record also names who turned standing on and when, which is what a person
+// reading the history afterwards needs to check it.
+func factoryBusinessOutcomeEvent(p *factoryPrincipal, kind, message string, now time.Time) FactoryEvent {
+	if p != nil && p.Authority == factoryAuthorityStanding && p.MergeStanding != nil {
+		message += fmt.Sprintf(" on standing merge authority granted %s via %s",
+			p.MergeStanding.GrantedAt, p.MergeStanding.GrantedBy)
+	}
+	return p.event(kind, message, "", now)
 }
 
 // factoryMergeOrderRefusal refuses a merge of an item whose delivery pull
@@ -121,13 +140,17 @@ func factoryMergeSteps(i FactoryItem, completion FactoryCompletion, cmd *Factory
 	seen := make(map[string]bool, len(cmd.PRs))
 	steps := make([]FactoryMergeStep, 0, len(cmd.PRs))
 	for _, pr := range cmd.PRs {
-		if pr.Number <= 0 || strings.TrimSpace(pr.NodeID) == "" || strings.TrimSpace(pr.HeadSHA) == "" || strings.TrimSpace(pr.BaseRef) == "" {
-			return nil, fmt.Errorf("%w: every reviewed pull request names its number, node, head and base", errFactoryInput)
+		// The reviewed identity is the forge's own id, never a field only one
+		// forge has. A command from a client built before ForgeID existed names
+		// the node id, which is the same identity on the forge that gave it.
+		id := factoryCompletionPRID(pr)
+		if pr.Number <= 0 || id == "" || strings.TrimSpace(pr.HeadSHA) == "" || strings.TrimSpace(pr.BaseRef) == "" {
+			return nil, fmt.Errorf("%w: every reviewed pull request names its number, identity, head and base", errFactoryInput)
 		}
-		if seen[pr.NodeID] {
-			return nil, fmt.Errorf("%w: pull request %s is reviewed twice", errFactoryInput, pr.NodeID)
+		if seen[id] {
+			return nil, fmt.Errorf("%w: pull request %s is reviewed twice", errFactoryInput, id)
 		}
-		seen[pr.NodeID] = true
+		seen[id] = true
 		// The review has to describe a linked pull request of the configured
 		// repository, at exactly the head and base the user reviewed. A
 		// mismatch is the evidence having moved on, not bad input: the surface
@@ -135,7 +158,7 @@ func factoryMergeSteps(i FactoryItem, completion FactoryCompletion, cmd *Factory
 		if pr.RepoID != repoID {
 			return nil, fmt.Errorf("%w: pull request #%d is not the configured repository's; refresh the review", ErrFactoryConflict, pr.Number)
 		}
-		n, ok := factoryLinkIndex(completion.Links, pr.RepoID, pr.NodeID)
+		n, ok := factoryLinkIndex(completion.Links, pr.RepoID, id)
 		if !ok {
 			return nil, fmt.Errorf("%w: pull request #%d is not linked with its reviewed identity; refresh the review", ErrFactoryConflict, pr.Number)
 		}
@@ -152,6 +175,7 @@ func factoryMergeSteps(i FactoryItem, completion FactoryCompletion, cmd *Factory
 			RepoID:   pr.RepoID,
 			Number:   pr.Number,
 			NodeID:   pr.NodeID,
+			ForgeID:  id,
 			HeadSHA:  pr.HeadSHA,
 			BaseRef:  pr.BaseRef,
 			Strategy: cmd.Strategy,
@@ -176,21 +200,34 @@ func factoryMergeRunChoice(i FactoryItem, choice string) (string, error) {
 	return choice, nil
 }
 
+// factoryTurnEffectKinds are the steps that start or continue a worker's turn:
+// the work the bridge hands to an agent, and the only thing a merge has to
+// account for.
+//
+// Every other step the journal holds — park, set_ready, set_draft, publish,
+// seed, create_pr, restack, update, stack — moves the item between turns or
+// tidies its pull request. One of those in flight is not a run anybody is in,
+// which is why a merge of a reviewed item, whose park and set_ready steps are
+// routinely prepared when the person presses Merge, records no run choice
+// (factory reliability, finding 3).
+var factoryTurnEffectKinds = map[string]bool{"spawn": true, "resume": true, "implement": true, "review": true}
+
 // factoryBatchRunActive reports whether the item's own run is active, judged
-// from the journal alone: work the factory still owns, with a worker that is
-// running or an effect that is in flight. An item that is draft, closed or
-// stopped owns no run, and an unknown state does own one.
+// from the journal alone: work the factory still owns with a worker in a turn,
+// which is a step that starts or continues that turn, dispatched. A step
+// merely prepared waits for the scheduler and is nobody's turn yet. An item
+// that is draft, closed or stopped owns no run, and an unknown state does own
+// one.
+//
+// It is the same rule the Studio judges a run by (app/lib/src/model/
+// merge_target.dart), so the run choice the app sends is the one this refuses
+// without.
 func factoryBatchRunActive(i FactoryItem) bool {
 	if !factoryOwnsState(i.State) {
 		return false
 	}
-	for _, w := range i.Workers {
-		if !w.Parked {
-			return true
-		}
-	}
 	for _, e := range i.Effects {
-		if e.Status == "prepared" || e.Status == "dispatched" {
+		if e.Status == "dispatched" && factoryTurnEffectKinds[e.Kind] {
 			return true
 		}
 	}
@@ -223,9 +260,10 @@ func factoryBatchNextStep(b *FactoryMergeBatch) (int, bool) {
 
 // factoryMergeStepMerged reports whether pr proves the step's reviewed pull
 // request merged at exactly the reviewed identity. A closed or re-headed pull
-// request proves nothing of the kind.
+// request proves nothing of the kind. The identity is the forge's own id, so a
+// step written before ForgeID existed is compared the same way.
 func factoryMergeStepMerged(pr FactoryPR, step FactoryMergeStep) bool {
-	return pr.NodeID == step.NodeID && pr.HeadSHA == step.HeadSHA && pr.BaseRef == step.BaseRef && pr.State == "merged"
+	return factoryForgeID(pr) == factoryMergeStepID(step) && pr.HeadSHA == step.HeadSHA && pr.BaseRef == step.BaseRef && pr.State == "merged"
 }
 
 // factoryCompletionMergeForge opens the item's forge for a merge batch: the
@@ -389,7 +427,7 @@ func (c *FactoryController) retargetDependent(ctx context.Context, r factoryReta
 // and never blocks the dependent's work.
 func (c *FactoryController) deleteRetiredBaseBranch(ctx context.Context, item FactoryItem, forge Forge, repo Repo, cred Credential, branch string) error {
 	event := FactoryEvent{At: c.now(), Kind: "integration_branch_deleted", Message: branch}
-	deleter, ok := forge.(factoryBranchDeleter)
+	deleter, ok := forge.(FactoryBranchDeleter)
 	switch {
 	case !ok:
 		event.Kind, event.Message = "integration_branch_kept", branch+": the forge cannot delete a branch"
@@ -455,10 +493,8 @@ func (c *FactoryController) retargetForge(ctx context.Context, item FactoryItem)
 // item's merges. Whether a batch moved is read from the journal rather than
 // assumed, because the journal write is what authorizes every merge.
 //
-// Batches are served in queue rank order, so when several items wait to merge
-// into the same target the first ranked merges first, and the next one is
-// checked against the target that merge left (factory_merge_target.go): only
-// the item about to merge is ever sent to be brought up to date.
+// Batches are served in queue rank order. Each merge is conditional on its
+// own reviewed head, even when a preceding merge just advanced the base.
 func (c *FactoryController) advanceCompletionBatches(ctx context.Context) error {
 	if c == nil || c.store == nil {
 		return nil
@@ -528,7 +564,7 @@ func (c *FactoryController) reconcileCompletionStep(ctx context.Context, item Fa
 		reason = "the merge could not be observed: " + readErr.Error()
 	case pr.State == "closed":
 		reason = "pull request #" + fmt.Sprint(step.Number) + " is closed without merging"
-	case pr.NodeID != step.NodeID || pr.HeadSHA != step.HeadSHA || pr.BaseRef != step.BaseRef:
+	case factoryForgeID(pr) != factoryMergeStepID(step) || pr.HeadSHA != step.HeadSHA || pr.BaseRef != step.BaseRef:
 		reason = "pull request #" + fmt.Sprint(step.Number) + " no longer matches its reviewed identity"
 	}
 	return c.stopCompletionStep(item.ID, n, "uncertain", reason)
@@ -558,7 +594,7 @@ func (c *FactoryController) runCompletionStep(ctx context.Context, item FactoryI
 		// exactly as it is until the forge answers again.
 		return nil
 	}
-	if pr.NodeID != step.NodeID || pr.HeadSHA != step.HeadSHA || pr.BaseRef != step.BaseRef {
+	if factoryForgeID(pr) != factoryMergeStepID(step) || pr.HeadSHA != step.HeadSHA || pr.BaseRef != step.BaseRef {
 		return c.stopCompletionStep(item.ID, n, "failed", fmt.Sprintf("pull request #%d no longer matches its reviewed identity", step.Number))
 	}
 	if pr.State == "closed" {
@@ -570,20 +606,15 @@ func (c *FactoryController) runCompletionStep(ctx context.Context, item FactoryI
 		return c.confirmCompletionStep(item.ID, n, pr, "external merge")
 	}
 	if factoryDeliveryStep(item, step) {
-		// The checks the merge relies on describe the target branch they ran
-		// against. A target that moved since is not what they tested, so the
-		// merge is not sent: the factory brings the branch up to date and
-		// checks it again first (factory_merge_target.go).
-		current, target, err := c.mergeTargetCurrent(ctx, item)
-		switch {
-		case errors.Is(err, errFactoryConfig):
-			return c.stopCompletionStep(item.ID, n, "failed", err.Error())
-		case err != nil:
-			// A read repeats safely, and nothing was dispatched: the entry
-			// waits for the remote to answer again.
-			return nil
-		case !current:
-			return c.stopCompletionStepTargetMoved(item.ID, n, factoryMergeTargetMovedReason(item, step, target))
+		// Check the reviewed head, leaving conflicts and up-to-date branch
+		// requirements to the forge. Advancing the base alone costs no round.
+		ci, err := forge.ObserveFactoryCI(ctx, repo, step.HeadSHA, cred)
+		if err != nil || ci.HeadSHA != step.HeadSHA || len(item.Approvals) == 0 {
+			return c.stopCompletionStep(item.ID, n, "failed", fmt.Sprintf("cannot verify checks for pull request #%d at %s", step.Number, factorySeedShortSHA(step.HeadSHA)))
+		}
+		conf := item.Approvals[len(item.Approvals)-1].Config
+		if state, _ := EvaluateFactoryCI(ci, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged); state != "passed" {
+			return c.stopCompletionStep(item.ID, n, "failed", fmt.Sprintf("checks for pull request #%d at %s are %s", step.Number, factorySeedShortSHA(step.HeadSHA), state))
 		}
 	}
 	if wrote, err := c.setCompletionStepState(item.ID, n, "prepared", ""); err != nil || !wrote {
@@ -599,6 +630,7 @@ func (c *FactoryController) runCompletionStep(ctx context.Context, item FactoryI
 	mergeErr := merger.MergeFactoryPR(ctx, repo, FactoryPRMergeRequest{
 		Number:   step.Number,
 		NodeID:   step.NodeID,
+		ForgeID:  factoryMergeStepID(step),
 		HeadSHA:  step.HeadSHA,
 		BaseRef:  step.BaseRef,
 		Strategy: step.Strategy,
@@ -692,7 +724,7 @@ func (c *FactoryController) confirmCompletionStep(itemID string, n int, pr Facto
 		step.Result = result
 		batch.Steps[n] = step
 		completion.Batch = batch
-		if idx, ok := factoryLinkIndex(completion.Links, step.RepoID, step.NodeID); ok {
+		if idx, ok := factoryLinkIndex(completion.Links, step.RepoID, factoryMergeStepID(step)); ok {
 			completion.Links[idx].PR = pr
 			completion.Links[idx].ObservedAt = now
 			completion.Links[idx].Fresh = true
@@ -746,7 +778,7 @@ func (c *FactoryController) stopCompletionStepWith(itemID string, n int, state, 
 		dst.Completion = &completion
 		dst.History = append(dst.History, FactoryEvent{At: now, Kind: "completion_batch_stopped", Message: fmt.Sprintf("#%d %s: %s", step.Number, state, reason)})
 		if conflict {
-			if idx, ok := factoryLinkIndex(completion.Links, step.RepoID, step.NodeID); ok {
+			if idx, ok := factoryLinkIndex(completion.Links, step.RepoID, factoryMergeStepID(step)); ok {
 				completion.Links[idx].PR.Mergeable = "conflicting"
 				completion.Links[idx].ObservedAt = now
 				completion.Links[idx].Fresh = true

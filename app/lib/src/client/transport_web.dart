@@ -34,7 +34,7 @@ class WebTransport implements Transport {
   Future<Response> send(Request request) async {
     final response = await _fetch(request);
     await _check(response);
-    final body = (await response.text().toDart).toDart;
+    final body = await _text(response);
     final type = response.headers.get('content-type');
     // The ETag is what a conditional write names back, so a route that answers
     // one has to reach the client: a settings save re-reads on the value that
@@ -69,6 +69,17 @@ class WebTransport implements Transport {
         current.cancel().toDart.ignore();
         current.releaseLock();
       }
+    }
+
+    // The request's own cancellation token ends a read parked on a quiet
+    // stream when its owner (EventStream's stop or watchdog) completes it.
+    if (request.cancelled != null) {
+      unawaited(
+        request.cancelled!.then((_) {
+          cancelled = true;
+          abortRead();
+        }, onError: (Object _) {}),
+      );
     }
 
     Future<void> pump() async {
@@ -147,23 +158,48 @@ class WebTransport implements Transport {
       redirect: 'manual',
       signal: signal,
     );
+    if (signal != null) init.signal = signal;
     if (request.body != null) {
       headers.set('Content-Type', 'application/json');
       init.body = jsonEncode(request.body).toJS;
     }
-    return web.window.fetch(_url(request).toJS, init).toDart;
+    try {
+      return await web.window.fetch(_url(request).toJS, init).toDart;
+    } catch (error) {
+      // An attempt its owner aborted is the owner's own business: the abort
+      // error is left as it is. Any other rejection is a request that got no
+      // answer — the browser says only "Failed to fetch" for a dropped
+      // connection, a refused one, a timeout or a blocked request, and none of
+      // those is a reply from a daemon.
+      if (signal?.aborted ?? false) rethrow;
+      throw BridgeUnreachable(error);
+    }
+  }
+
+  /// Reads a whole body. A connection that drops after the headers rejects
+  /// the read, and that is an answer that never finished arriving: the same
+  /// [BridgeUnreachable] a request that got no headers is.
+  Future<String> _text(web.Response response) async {
+    try {
+      return (await response.text().toDart).toDart;
+    } catch (error) {
+      throw BridgeUnreachable(error);
+    }
   }
 
   /// Fails a non-2xx answer, with the daemon's own words when it sent some.
   Future<void> _check(web.Response response) async {
-    if (response.ok) return;
+    // A 304 answers a request that named a validator itself: the caller's copy
+    // is current, which is not a failure. (A request that names none is
+    // revalidated by the browser's own cache, and its script never sees one.)
+    if (response.ok || response.status == 304) return;
     // A manual redirect is opaque: its status is 0 and its body cannot be
     // read, so the words are this transport's own. It is the 401 path all the
     // same — nothing a retry does clears it (one-daemon D13).
     if (response.type == 'opaqueredirect') {
       throw bridgeFailure(401, signedOut);
     }
-    final body = (await response.text().toDart).toDart;
+    final body = await _text(response);
     throw bridgeFailure(response.status, body);
   }
 

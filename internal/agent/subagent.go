@@ -2,11 +2,13 @@ package agent
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"marshal/internal/app/session"
 	"marshal/internal/interaction"
@@ -118,11 +120,14 @@ type SubagentRequest struct {
 
 // SubagentModelPreview describes what model a subagent will use before it
 // runs, so the handler can ask for user consent when the cost differs from
-// the parent's model.
+// the parent's model. PricingKnown says whether Pricing is a stated rate at
+// all: an unpriced model (no override, no built-in entry) must not be read as
+// free, so the resolver reports knownness beside the rates.
 type SubagentModelPreview struct {
-	Model    string
-	Provider string
-	Pricing  pricing.ModelPricing
+	Model        string
+	Provider     string
+	Pricing      pricing.ModelPricing
+	PricingKnown bool
 }
 
 // SubagentModelResolver resolves the model a SubagentRequest would use
@@ -256,6 +261,11 @@ type subagentToolConfig struct {
 	parentModel    string
 	parentProvider string
 	parentPricing  pricing.ModelPricing
+	// parentPricingKnown records whether parentPricing is a stated rate
+	// (pricing.Known). An unpriced parent model must not be read as free:
+	// zero plus unknown says nothing about cost, and the consent gate stays
+	// quiet rather than inventing a paid-model upgrade.
+	parentPricingKnown bool
 
 	// consentMu serializes model-consent approvals. State.PendingApproval
 	// is a single slot; two concurrent agent.run calls that both need
@@ -305,6 +315,16 @@ func WithSubagentParentModel(model string, p pricing.ModelPricing) SubagentOptio
 func WithSubagentParentProvider(provider string) SubagentOption {
 	return func(cfg *subagentToolConfig) {
 		cfg.parentProvider = provider
+	}
+}
+
+// WithSubagentParentPricingKnown records whether the parent model has a
+// stated rate (pricing.Known). Without it the parent's zero rate stays
+// unknown — unpriced, not free — and the cost gate does not claim a paid
+// upgrade the prices cannot support.
+func WithSubagentParentPricingKnown(known bool) SubagentOption {
+	return func(cfg *subagentToolConfig) {
+		cfg.parentPricingKnown = known
 	}
 }
 
@@ -461,18 +481,26 @@ func NewSubagentTool(factory SubagentRunnerFactory, resolver SubagentModelResolv
 				state.ExitSubagentWork(workID)
 				return registry.ToolResult{}, fmt.Errorf("agent.run: resolve model: %w", err)
 			}
-			if modelChangeNeedsConsent(cfg.parentModel, cfg.parentProvider, preview.Model, preview.Provider, cfg.parentPricing, preview.Pricing) {
+			parent := modelPrice{rates: cfg.parentPricing, known: cfg.parentPricingKnown}
+			child := modelPrice{rates: preview.Pricing, known: preview.PricingKnown}
+			if modelChangeNeedsConsent(cfg.parentModel, cfg.parentProvider, preview.Model, preview.Provider, parent, child) {
 				// Serialize consent on the shared config: State.PendingApproval
 				// is a single slot, and two concurrent agent.run calls that
 				// both need consent would otherwise overwrite each other and
 				// strand the first caller's ResponseChan.
 				cfg.consentMu.Lock()
-				approved, denied := requestSubagentConsent(ctx, state, fmt.Sprintf("Subagent will use %s @ %s (different model/provider/cost than parent %s @ %s). Approve?", preview.Model, preview.Provider, cfg.parentModel, cfg.parentProvider))
+				approved, denied, consentErr := requestSubagentConsent(ctx, state, fmt.Sprintf("Subagent will use %s @ %s (different model/provider/cost than parent %s @ %s). Approve?", preview.Model, preview.Provider, cfg.parentModel, cfg.parentProvider))
 				cfg.consentMu.Unlock()
 				if !approved {
 					state.ExitSubagentWork(workID)
 					if denied {
 						return registry.ToolResult{}, fmt.Errorf("agent.run: user denied subagent model change to %s @ %s", preview.Model, preview.Provider)
+					}
+					if consentErr != nil {
+						// Wrapping preserves errors.Is, so a steering
+						// interruption of this wait reaches the caller as the
+						// steering signal instead of a plain consent failure.
+						return registry.ToolResult{}, fmt.Errorf("agent.run: consent request cancelled: %w", consentErr)
 					}
 					return registry.ToolResult{}, fmt.Errorf("agent.run: consent request cancelled")
 				}
@@ -601,18 +629,29 @@ func NewSubagentTool(factory SubagentRunnerFactory, resolver SubagentModelResolv
 		childUse, useErr := acquireChildWorkspaceUse(childCtx, record, string(workID))
 		if useErr != nil {
 			cancel()
+			// The card is already registered above, so this refusal has to settle
+			// it: leaving the view SubagentRunning would keep a zombie card whose
+			// done channel never closes (agent.await on it would block until the
+			// session ends) and whose stop group would leak for the life of the
+			// conversation. The dispatch never started, so the card fails with the
+			// lease error and nothing else happens to it.
 			state.ExitSubagentWork(workID)
 			cfg.workspaces.complete(ctx, state, record, subagentwork.OutcomeFailed, 0)
+			state.FinishSubagent(view.ID, "", fmt.Errorf("agent.run: lease the child workspace: %w", useErr))
+			state.ClearSubagentStopGroup(view.ID)
 			return registry.ToolResult{}, fmt.Errorf("agent.run: lease the child workspace: %w", useErr)
 		}
+		// releaseUse drops the child's shared root-use lease exactly once. Every
+		// settlement path calls it BEFORE announcing completion (ExitSubagentWork,
+		// FinishSubagent, which closes the done channel an agent.await caller is
+		// blocked on): a caller told the child is done may immediately run
+		// agent.integrate/agent.discard, which take the exclusive target lock and
+		// are refused with ErrTargetBusy while this lease is still held. The
+		// deferred call below is only a fallback for an early return.
+		releaseUse := sync.OnceFunc(func() { _ = childUse.Release(true) })
 		go func() {
 			defer cancel()
-			if childUse != nil {
-				// Registered first so it runs LAST: the lease covers the child's
-				// whole model lifetime, including the record, report and stop-group
-				// settlement below.
-				defer func() { _ = childUse.Release(true) }()
-			}
+			defer releaseUse()
 			// The completion path re-observes and settles its own copy of the
 			// record: the dispatch receipt below was built from the record as
 			// it stood at allocation, and sharing the variable would race the
@@ -653,6 +692,11 @@ func NewSubagentTool(factory SubagentRunnerFactory, resolver SubagentModelResolv
 					}
 					cfg.workspaces.complete(childCtx, state, completed, subagentwork.OutcomeFailed, panicReportID)
 					state.PushSubagentReport(panicReport)
+					// Release the workspace lease before the child is announced
+					// terminal: the caller unblocked by FinishSubagent may
+					// immediately run agent.integrate/agent.discard, which take
+					// the exclusive target lock.
+					releaseUse()
 					state.ExitSubagentWork(workID)
 					state.FinishSubagent(view.ID, "", fmt.Errorf("subagent %d panicked: %v", view.ID, r))
 					// Mirror the normal completion path: the panicked child's
@@ -768,6 +812,11 @@ func NewSubagentTool(factory SubagentRunnerFactory, resolver SubagentModelResolv
 			// there is no happens-before edge and the caller can race the
 			// report push / ExitSubagent.
 			state.PushSubagentReport(report)
+			// Release the workspace lease BEFORE the child is announced terminal.
+			// A WaitSubagent caller unblocks on FinishSubagent's done close and may
+			// immediately run agent.integrate/agent.discard, which take the
+			// exclusive target lock this shared lease refuses with ErrTargetBusy.
+			releaseUse()
 			state.ExitSubagentWork(workID)
 			state.FinishSubagent(view.ID, summary, runErr)
 			// The child finished on its own, so its explicit-stop group is done:
@@ -876,85 +925,196 @@ func decodeAgentRunArgs(tool registry.Tool, raw json.RawMessage) (agentRunArgs, 
 	return args, nil
 }
 
+// modelPrice is one side of a model-cost comparison: the rates Lookup
+// returned plus whether anyone actually stated them (a config override or a
+// built-in table entry). A zero rate with known == false is unpriced, not
+// free.
+type modelPrice struct {
+	rates pricing.ModelPricing
+	known bool
+}
+
+// knownFree reports whether this side is a known all-zero-rate model: the
+// local-inference case, where nobody is billed per token and the operator has
+// said so.
+func (p modelPrice) knownFree() bool {
+	return p.known && p.rates.InputPerMTokCents == 0 && p.rates.OutputPerMTokCents == 0
+}
+
+// knownPaid reports whether this side has a stated, non-zero rate.
+func (p modelPrice) knownPaid() bool {
+	return p.known && (p.rates.InputPerMTokCents != 0 || p.rates.OutputPerMTokCents != 0)
+}
+
+// moreThanDouble reports whether either rate is more than twice the other.
+// A zero rate is not a cheap rate, it is an unstated one, so a pair with a
+// zero on that side settles nothing.
+func moreThanDouble(a, b int64) bool {
+	if a == 0 || b == 0 {
+		return false
+	}
+	return b > 2*a || a > 2*b
+}
+
 // modelChangeNeedsConsent reports whether switching from the parent's model
 // to the child's model has cost implications that warrant asking the user.
 //
 // Consent is needed when:
 //   - The provider differs (different billing system). This is checked
 //     first and independently of pricing: two providers may have equal or
-//     unknown (zero) pricing tables, but a provider switch is still a
-//     different billing relationship the user should be asked about.
-//   - The parent's pricing is zero but the child's is non-zero (paid model
-//     spawned from a free/local one).
-//   - The child's rates are more than 2x the parent's in either direction
-//     (materially different cost tier).
+//     unknown pricing tables, but a provider switch is still a different
+//     billing relationship the user should be asked about.
+//   - The parent's price is KNOWN free and the child's is KNOWN paid (a paid
+//     model spawned from a free/local one).
+//   - Both prices are KNOWN and non-zero, and either rate is more than 2x the
+//     other (materially different cost tier on one provider).
 //
 // Same model string on the same provider never needs consent.
-func modelChangeNeedsConsent(parentModel, parentProvider, childModel, childProvider string, parentPricing, childPricing pricing.ModelPricing) bool {
+//
+// Anything involving an unknown price settles nothing: `pricing.Lookup`
+// returns zero both for a genuinely free model and for one nobody priced
+// (every model of a flat-fee subscription provider, ollama-cloud included, is
+// in the second group — it has no marginal per-token bill, so there is no
+// rate to state). Reading that zero as "free" invents a cost claim the
+// operator never made and parks a run on an approval nobody expects, so an
+// unknown price must neither trigger consent nor suppress the provider rule
+// above.
+func modelChangeNeedsConsent(parentModel, parentProvider, childModel, childProvider string, parent, child modelPrice) bool {
 	if parentModel == childModel && parentProvider == childProvider {
 		return false
 	}
 	if parentProvider != "" && childProvider != "" && parentProvider != childProvider {
 		return true
 	}
-	parentFree := parentPricing.InputPerMTokCents == 0 && parentPricing.OutputPerMTokCents == 0
-	childFree := childPricing.InputPerMTokCents == 0 && childPricing.OutputPerMTokCents == 0
-	if parentFree && !childFree {
+	if parent.knownFree() && child.knownPaid() {
 		return true
 	}
-	if !parentFree && !childFree {
-		if parentPricing.InputPerMTokCents > 0 {
-			if childPricing.InputPerMTokCents > 2*parentPricing.InputPerMTokCents ||
-				parentPricing.InputPerMTokCents > 2*childPricing.InputPerMTokCents {
-				return true
-			}
-		}
-		if parentPricing.OutputPerMTokCents > 0 {
-			if childPricing.OutputPerMTokCents > 2*parentPricing.OutputPerMTokCents ||
-				parentPricing.OutputPerMTokCents > 2*childPricing.OutputPerMTokCents {
-				return true
-			}
+	if parent.knownPaid() && child.knownPaid() {
+		if moreThanDouble(parent.rates.InputPerMTokCents, child.rates.InputPerMTokCents) ||
+			moreThanDouble(parent.rates.OutputPerMTokCents, child.rates.OutputPerMTokCents) {
+			return true
 		}
 	}
 	return false
 }
 
-// requestSubagentConsent sets a pending approval on the session state and
-// blocks until the user responds. Returns (true, false) when approved,
-// (false, true) when explicitly denied, and (false, false) when the
-// context is cancelled (e.g. shutdown). The approval uses the existing
-// PendingToolCall mechanism so the TUI renders the standard approve/deny
-// panel — the consent reason is displayed as the approval reason.
-func requestSubagentConsent(ctx context.Context, state *session.State, reason string) (approved, denied bool) {
-	if ctx.Err() != nil {
-		return false, false
+// subagentConsentIDPrefix starts every consent request's tool-call ID. Match a
+// consent by its Risk ("model-cost-consent"), not by this prefix.
+const subagentConsentIDPrefix = "subagent-model-consent-"
+
+// newSubagentConsentID returns a tool-call ID no other consent request shares.
+// The ID travels over ACP as the permission's toolCallId, and the bridge's
+// registry and fleet route an answer by that string alone, so a constant ID
+// made every agent's consent look like one request.
+func newSubagentConsentID() string {
+	return subagentConsentIDPrefix + rand.Text()
+}
+
+// requestSubagentConsent registers a consent prompt on the session state and
+// blocks until the user answers it. The prompt is registered as a canonical
+// approval (RegisterApproval) so it has a settle signal, exactly as an
+// ordinary tool approval does; the TUI renders the standard approve/deny panel
+// and the consent reason is displayed as the approval reason.
+//
+// It returns (approved, denied, err): approved is true only for an explicit
+// approval, denied is true only for an explicit denial, and err reports why
+// the wait ended without an answer. A cancelled prompt is never reported as a
+// denial — it comes back as (false, false, cause), so a steering interruption
+// reaches the caller as the steering signal and can be settled like any other
+// interrupted call rather than surfacing as "the user denied consent".
+func requestSubagentConsent(ctx context.Context, state *session.State, reason string) (approved, denied bool, err error) {
+	if cause := consentCancelCause(ctx); cause != nil {
+		return false, false, cause
 	}
 	if state.InteractionState().Auto {
-		return true, false
+		return true, false, nil
 	}
 	ch := make(chan session.UserApprovalDecision, 1)
 	tc := &session.PendingToolCall{
-		ID:           "subagent-model-consent",
+		ID:           newSubagentConsentID(),
 		Name:         "agent.run",
 		Args:         "",
 		Risk:         "model-cost-consent",
 		Reason:       reason,
 		ResponseChan: ch,
 	}
-	state.SetPendingApproval(tc)
-	defer state.SetPendingApproval(nil)
+	// Register the consent as a canonical prompt, as an ordinary tool approval
+	// is. An unregistered one has no settle signal, so when another screen (the
+	// TUI on the same agent) answered it, the permission request already sent
+	// to the bridge was never cancelled and stayed parked there.
+	// The slot holds one approval: when an ordinary tool approval occupies it,
+	// wait for it to clear, as the unregistered form used to replace it.
+	var key session.PromptKey
+	for {
+		var err error
+		if key, err = state.RegisterApproval(ctx, tc); err == nil {
+			break
+		}
+		if ctx.Err() != nil || session.SteeringRequested(ctx) {
+			return false, false, consentCancelCause(ctx)
+		}
+		select {
+		case <-ctx.Done():
+			return false, false, consentCancelCause(ctx)
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	defer state.ClearPrompt(key)
 	for {
 		changed := state.InteractionChanged()
 		if state.InteractionState().Auto {
-			return true, false
+			// Settle the registered prompt as approved rather than returning
+			// around it: an unsettled registration leaves the permission
+			// request parked on the bridge. The delivery below then answers
+			// this wait like any other decision.
+			_, _ = state.ResolveApproval(key, session.UserApprovalDecision{Approved: true}, nil)
 		}
 		select {
 		case d := <-ch:
-			return d.Approved, !d.Approved
+			if d.Canceled {
+				// A cancelled prompt is not a denial: never report it as one.
+				// Carry the cause so a steering interruption arrives as the
+				// steering signal and the caller settles the call the way every
+				// other interrupted call is settled.
+				return false, false, consentCancelCause(ctx)
+			}
+			return d.Approved, !d.Approved, nil
 		case <-ctx.Done():
-			return false, false
+			// Settle the registered prompt as interrupted with the reason the
+			// wait ended, so the bridge's permission request is not left parked
+			// and its own resolution is not fabricated here.
+			cause := consentCancelCause(ctx)
+			state.CancelPrompt(key, cause)
+			// An answer that already won the claim completes first and is never
+			// rolled back by the cancellation above; prefer it.
+			select {
+			case d := <-ch:
+				if !d.Canceled {
+					return d.Approved, !d.Approved, nil
+				}
+			default:
+			}
+			// Report WHY the wait ended. A steering interruption must come back
+			// as the steering signal, not as a generic "consent cancelled", so
+			// the caller's steeringStopped check recognises the user's own
+			// keystroke and settles the call the way every other interrupted
+			// call is settled.
+			return false, false, cause
 		case <-changed:
 			continue
 		}
 	}
+}
+
+// consentCancelCause reports why a consent wait must not continue: the steering
+// signal when the user's own interruption cancelled it, otherwise the context's
+// own error. Nil means the wait may run.
+func consentCancelCause(ctx context.Context) error {
+	if err := session.CheckSteering(ctx); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return nil
 }

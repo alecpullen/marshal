@@ -79,25 +79,50 @@ func waitForDaemon(t *testing.T, client *http.Client) bridge.DaemonInfo {
 // so a test waiting on web.sock names the published one.
 func waitForDaemonAt(t *testing.T, client *http.Client, host string) bridge.DaemonInfo {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	return waitForDaemonWithin(t, client, host, 5*time.Second, nil)
+}
+
+// waitForDaemonWithin is waitForDaemonAt with the wait named and, when detail
+// is given, the reason a slow start has to explain itself attached to the
+// failure. A daemon started as a subprocess is the case that needs it: the
+// process's own output is the only record of why it never answered, and a wait
+// sized for a quiet laptop reports a loaded runner's slow start as a dead one.
+func waitForDaemonWithin(t *testing.T, client *http.Client, host string, timeout time.Duration, detail func() string) bridge.DaemonInfo {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
 	var last error
 	for time.Now().Before(deadline) {
-		resp, err := client.Get("http://" + host + "/api/daemon")
-		if err != nil {
-			last = err
-		} else {
-			var info bridge.DaemonInfo
-			derr := json.NewDecoder(resp.Body).Decode(&info)
-			_ = resp.Body.Close()
-			if resp.StatusCode == http.StatusOK && derr == nil {
-				return info
-			}
-			last = fmt.Errorf("status %d, decode %v", resp.StatusCode, derr)
+		info, err := tryDaemon(client, host)
+		if err == nil {
+			return info
 		}
+		last = err
 		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatalf("the local daemon did not answer: %v", last)
+	if detail == nil {
+		t.Fatalf("the local daemon did not answer: %v", last)
+	} else {
+		t.Fatalf("the local daemon did not answer within %s: %v\n%s", timeout, last, detail())
+	}
 	return bridge.DaemonInfo{}
+}
+
+// tryDaemon asks the daemon at host for its report, once. It is the evidence
+// every readiness wait in this package is built on, so a fixture that has its
+// own deadline — or its own reason to stop waiting — polls this rather than
+// copying the request.
+func tryDaemon(client *http.Client, host string) (bridge.DaemonInfo, error) {
+	resp, err := client.Get("http://" + host + "/api/daemon")
+	if err != nil {
+		return bridge.DaemonInfo{}, err
+	}
+	defer resp.Body.Close()
+	var info bridge.DaemonInfo
+	derr := json.NewDecoder(resp.Body).Decode(&info)
+	if resp.StatusCode != http.StatusOK || derr != nil {
+		return bridge.DaemonInfo{}, fmt.Errorf("status %d, decode %v", resp.StatusCode, derr)
+	}
+	return info, nil
 }
 
 // TestTheDaemonsDefaults pins the one daemon's defaults (OD1): each applies

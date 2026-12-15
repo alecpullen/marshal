@@ -78,10 +78,22 @@ type factorySynthReviewContext struct {
 // factorySynthResponse is host/synthesize_report's result: the canonical report
 // fields, without the identifiers the caller stamps.
 type factorySynthResponse struct {
-	Outcome          string                 `json:"outcome"`
-	Summary          string                 `json:"summary"`
-	Question         string                 `json:"question"`
-	Reason           string                 `json:"reason"`
+	Outcome  string `json:"outcome"`
+	Summary  string `json:"summary"`
+	Question string `json:"question"`
+	Reason   string `json:"reason"`
+	// Choices are the ways forward a needs_input turn offered. The
+	// synthesizer transcribes them from the worker's message, and the bridge
+	// cleans them exactly as a parsed report's (factory-question-choices C1,
+	// C2).
+	Choices []FactoryChoice `json:"choices"`
+	// PersonOnly says that only a person can decide the question the turn
+	// asked: the synthesizer's reading of the turn's own sentence about who
+	// can decide, transcribed exactly as the worker wrote it. Absent means the
+	// turn would have proceeded on its recommendation (factory reliability
+	// finding 9).
+	PersonOnly       *bool                  `json:"personOnly"`
+	Remaining        []string               `json:"remaining"`
 	InputsAccessible *bool                  `json:"inputsAccessible"`
 	Findings         []factorySynthFinding  `json:"findings"`
 	Narration        *factorySynthNarration `json:"narration"`
@@ -422,7 +434,8 @@ const factoryReviewInputsQuestion = "The reviewer could not read an input it nee
 // factoryReportFromSynthesis turns a synthesized answer into the canonical
 // report: it stamps the operation the model never sees, enforces the safety
 // invariants, and validates the fields a downstream reader depends on. An
-// incomplete answer is never coerced into a finished one.
+// incomplete answer is never coerced into a finished one, and a hand-back is
+// never coerced into either.
 func factoryReportFromSynthesis(res factorySynthResponse, effect FactoryEffect, role string) (FactoryReport, error) {
 	report := FactoryReport{OperationID: effect.ID, Summary: res.Summary, Question: res.Question, Reason: res.Reason}
 	switch res.Outcome {
@@ -432,16 +445,37 @@ func factoryReportFromSynthesis(res factorySynthResponse, effect FactoryEffect, 
 			reason = "the synthesizer could not tell whether the turn finished"
 		}
 		return FactoryReport{}, fmt.Errorf("factory: synthesizer reported an incomplete turn: %s", reason)
+	case "partial":
+		// A hand-back is an implementer's alone: a review is given or it is
+		// not, and there is no half of one to resume. Its range is the bridge's
+		// own fact too — the caller stamps the round's base and the head the
+		// turn ended on, and the model never supplies either.
+		if role != "implementer" {
+			return FactoryReport{}, fmt.Errorf("factory: a review is never partial")
+		}
+		report.Outcome = "partial"
+		report.BaseSHA, report.HeadSHA = effect.ExpectedBase, effect.ExpectedHead
+		report.Remaining = factorySynthRemaining(res.Remaining)
 	case "complete", "needs_input":
 		report.Outcome = res.Outcome
 	default:
-		return FactoryReport{}, fmt.Errorf("factory: synthesized report outcome %q is not complete or needs_input", res.Outcome)
+		return FactoryReport{}, fmt.Errorf("factory: synthesized report outcome %q is not complete, needs_input, partial or incomplete", res.Outcome)
 	}
 	if report.Outcome == "needs_input" && (strings.TrimSpace(report.Question) == "" || strings.TrimSpace(report.Reason) == "") {
 		return FactoryReport{}, fmt.Errorf("factory: needs_input requires question and reason")
 	}
 	if report.Outcome == "complete" && strings.TrimSpace(report.Summary) == "" {
 		return FactoryReport{}, fmt.Errorf("factory: completed report requires summary")
+	}
+	if report.Outcome == "partial" {
+		// A hand-back that does not say both what it finished and what is left
+		// is not one: it would resume a worker with nothing to resume it on.
+		if strings.TrimSpace(report.Summary) == "" {
+			return FactoryReport{}, fmt.Errorf("factory: a partial report requires a summary of what it finished")
+		}
+		if len(report.Remaining) == 0 {
+			return FactoryReport{}, fmt.Errorf("factory: a partial report requires a remaining list")
+		}
 	}
 	// inputsAccessible is a reviewer's report of whether it could read every
 	// input it needed. An implementer is never asked for it, so a synthesizer
@@ -499,15 +533,42 @@ func factoryReportFromSynthesis(res factorySynthResponse, effect FactoryEffect, 
 		return FactoryReport{}, fmt.Errorf("factory: unknown worker role")
 	}
 	// A narration that arrives on a needs_input report is kept and validated
-	// like any other, so an oversized one never reaches the store.
-	if report.Narration == nil && res.Narration != nil {
+	// like any other, so an oversized one never reaches the store. A hand-back
+	// carries none: its account of the work is the summary and its remaining
+	// list, and nothing else the model volunteered belongs on the round.
+	if report.Outcome != "partial" && report.Narration == nil && res.Narration != nil {
 		narration := factorySynthNarrationOf(res.Narration)
 		if err := validateFactoryNarration(narration); err != nil {
 			return FactoryReport{}, err
 		}
 		report.Narration = narration
 	}
+	// A question's ways forward are the report's to carry, so the Studio can
+	// draw them and the worker's next prompt can name the one taken
+	// (factory-question-choices C1, C3, C5). The synthesizer transcribes them
+	// from the worker's plain markdown, and they are cleaned here by exactly
+	// the rules a parsed report's are, so a malformed list costs the buttons
+	// and never the question.
+	if report.Outcome == "needs_input" {
+		report.Choices = factoryCleanChoices(res.Choices)
+		// The flag travels with the choices it qualifies: with no list there is
+		// nothing for the factory to take, so there is nothing for it to say.
+		report.PersonOnly = len(report.Choices) > 0 && res.PersonOnly != nil && *res.PersonOnly
+	}
 	return report, nil
+}
+
+// factorySynthRemaining normalizes a hand-back's remaining list: each entry is
+// trimmed, and an entry that says nothing is dropped. An entry is one piece of
+// plan work in the turn's own words, so blank padding is not work.
+func factorySynthRemaining(remaining []string) []string {
+	var kept []string
+	for _, item := range remaining {
+		if item = strings.TrimSpace(item); item != "" {
+			kept = append(kept, item)
+		}
+	}
+	return kept
 }
 
 // factorySynthFindings normalizes a reviewer's synthesized findings with the

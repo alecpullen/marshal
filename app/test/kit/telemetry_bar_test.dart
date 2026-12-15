@@ -29,7 +29,7 @@ void main() {
     spendFraction: 0.42,
     spendTooltip: 'Daily spend: 42% of cap',
     filter: const Pill('All projects'),
-    primaryAction: Btn.primary('New work order', onTap: onAction ?? () {}),
+    primaryAction: Btn.primary('New work item', onTap: onAction ?? () {}),
   );
 
   for (final width in [390.0, 800.0, 1440.0]) {
@@ -49,7 +49,7 @@ void main() {
 
       expect(errors, isEmpty);
       expect(find.text('Factory floor'), findsOneWidget);
-      expect(find.text('New work order'), findsOneWidget);
+      expect(find.text('New work item'), findsOneWidget);
       expect(find.byType(Scrollable), findsNothing);
 
       if (width >= Layout.narrow) {
@@ -88,7 +88,7 @@ void main() {
     );
 
     await tester.tap(find.text('studio-box'));
-    await tester.tap(find.text('New work order'));
+    await tester.tap(find.text('New work item'));
     expect(hostTaps, 1);
     expect(actionTaps, 1);
   });
@@ -128,7 +128,7 @@ void main() {
                 subtitle: '3 active',
                 runningCount: 2,
                 filter: const Pill('All'),
-                primaryAction: Btn.primary('New order', onTap: () {}),
+                primaryAction: Btn.primary('New item', onTap: () {}),
               ),
             ),
           ),

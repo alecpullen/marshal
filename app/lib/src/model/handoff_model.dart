@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 
 import '../client/contract.g.dart';
+import '../client/transport.dart' show BridgeFailure;
 import 'drafts_model.dart';
 import 'expected_checks.dart';
 import 'fleet_store.dart' show describeFailure;
@@ -198,6 +199,7 @@ class HandoffModel extends ChangeNotifier {
     )?
     handoffSnapshot,
     String? failure,
+    String? failureField,
   }) : _title = title,
        _plan = plan,
        _spec = spec,
@@ -207,7 +209,8 @@ class HandoffModel extends ChangeNotifier {
        _reviewed = settingsVersion,
        _readVersion = readSettingsVersion,
        _overrides = {},
-       _failure = failure {
+       _failure = failure,
+       _failureField = failureField {
     // A review reopened from a working draft shows the draft's choices, not
     // the project's defaults: every non-blank field the draft stored becomes
     // this review's own value.
@@ -289,6 +292,7 @@ class HandoffModel extends ChangeNotifier {
   final Map<String, Object?> _overrides;
 
   String? _failure;
+  String? _failureField;
   FactoryItem? _created;
 
   /// Whether this review has been disposed: a create, save or conversion that
@@ -341,6 +345,12 @@ class HandoffModel extends ChangeNotifier {
 
   /// Why the last approval failed, in the bridge's words.
   String? get failure => _failure;
+
+  /// The request field the last refusal named, when it named one
+  /// (factory-authoring 2 D2): a JSON path such as `config.repoId`, `plan` or
+  /// `spec`, which the sheet maps to the control it draws. Null when the
+  /// refusal named none, and then [failure] is the whole answer.
+  String? get failureField => _failureField;
 
   /// The item the last [approve] created, if it created one.
   FactoryItem? get created => _created;
@@ -1018,6 +1028,7 @@ class HandoffModel extends ChangeNotifier {
       return null;
     }
     _failure = null;
+    _failureField = null;
     _convertedItemID = null;
     notifyListeners();
     // A review kept as a working draft is approved by converting that draft:
@@ -1034,12 +1045,22 @@ class HandoffModel extends ChangeNotifier {
           ? await handoff!(agent, snapshot.id, request)
           : await _create(request);
     } catch (error) {
-      _failure = describeFailure(error);
+      _noteFailure(error);
       notifyListeners();
       return null;
     }
     notifyListeners();
     return _created;
+  }
+
+  /// Records a refusal together with the field it names, when it names one
+  /// (factory-authoring 2 D2).
+  ///
+  /// The sheet puts the reason under the control for that field where it draws
+  /// one, and in its notice otherwise; keeping the field is what lets it choose.
+  void _noteFailure(Object error) {
+    _failure = describeFailure(error);
+    _failureField = error is BridgeFailure ? error.field : null;
   }
 
   /// Converts the working draft this review holds and reports what happened.
@@ -1069,7 +1090,7 @@ class HandoffModel extends ChangeNotifier {
     try {
       id = await store.convert(settingsVersion: _reviewed ?? _current);
     } catch (error) {
-      _failure = describeFailure(error);
+      _noteFailure(error);
       _conversionOutcome = DraftConversion.uncertain;
       notifyListeners();
       return null;
@@ -1079,6 +1100,7 @@ class HandoffModel extends ChangeNotifier {
       case DraftConversion.converted:
         _convertedItemID = id ?? store.itemID;
         _failure = null;
+        _failureField = null;
       case DraftConversion.refused:
         _failure = store.conversionWords ?? store.failure;
       case DraftConversion.uncertain:

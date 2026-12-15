@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1400,8 +1401,12 @@ func (rt *Runtime) Quiesce(ctx context.Context) error {
 			} else {
 				shutdownCtx, shutdownCancel = context.WithTimeout(context.Background(), jobShutdownTimeout)
 			}
-			defer shutdownCancel()
+			// Cancelled as soon as Shutdown returns rather than deferred: the
+			// timeout bounds the shutdown, and the rest of Quiesce — the join and
+			// the retries below — does not need it. Deferring it inside this
+			// block also kept the timer alive for the whole once-body.
 			jobErr = jm.Shutdown(shutdownCtx)
+			shutdownCancel()
 		}
 
 		// The join after the service's own shutdown is the terminal one: the
@@ -2098,6 +2103,11 @@ func startRuntime(ctx context.Context, runOpts options) (*Runtime, error) {
 			_ = database.Close()
 			return nil, fmt.Errorf("load existing session state: %w", loadErr)
 		}
+		// Restore the generation the transcript was last written under, so the
+		// builder attaches to that row instead of opening a duplicate seq=0 one
+		// and moving the replay boundary onto the newest message (which would
+		// drop the whole conversation from the next turn's history).
+		restoreResumedGeneration(database, state, logger)
 	}
 
 	autoloadSkills(cfg, skillIndex, state, logger)
@@ -2718,10 +2728,22 @@ func confirmMarshalUserDirection(ctx context.Context, state *session.State, chal
 	return receipt.ID, nil
 }
 
+// userDirectionIDPrefix starts every user-direction request's tool-call ID.
+// Nothing matches on it: the request's Name is mcp.<marshal studio server>.<action>.
+const userDirectionIDPrefix = "marshal-user-direction-"
+
+// newUserDirectionID returns a tool-call ID no other request shares. The ID
+// travels over ACP as the permission's toolCallId, and a bridge routes an
+// answer by that string alone, so a constant ID made every agent's request look
+// like one.
+func newUserDirectionID() string {
+	return userDirectionIDPrefix + rand.Text()
+}
+
 // requestMarshalUserDirectionApproval shows one built-in operation on the
 // session's existing approval surface and waits for the person's answer. It
-// mirrors the subagent consent path: the same PendingToolCall mechanism, the
-// same panel, and the same cancellation behaviour.
+// is a keyed canonical prompt (State.AskApproval), so an answer given on another
+// screen settles it everywhere, and each request has its own tool-call ID.
 //
 // summary is the endpoint's own sentence for the operation — the action and the
 // items by title — and it is what the person reads as the reason, because a
@@ -2737,27 +2759,14 @@ func requestMarshalUserDirectionApproval(ctx context.Context, state *session.Sta
 	if words := strings.TrimSpace(summary); words != "" {
 		reason = words
 	}
-	ch := make(chan session.UserApprovalDecision, 1)
-	state.SetPendingApproval(&session.PendingToolCall{
-		ID:           "marshal-user-direction",
-		Name:         "mcp." + mcp.MarshalStudioServerName + "." + action,
-		Args:         target,
-		Risk:         string(registry.RiskWorkspaceWrite),
-		Reason:       reason,
-		ResponseChan: ch,
+	decision, answered := state.AskApproval(ctx, &session.PendingToolCall{
+		ID:     newUserDirectionID(),
+		Name:   "mcp." + mcp.MarshalStudioServerName + "." + action,
+		Args:   target,
+		Risk:   string(registry.RiskWorkspaceWrite),
+		Reason: reason,
 	})
-	defer state.SetPendingApproval(nil)
-	for {
-		changed := state.InteractionChanged()
-		select {
-		case decision := <-ch:
-			return decision.Approved
-		case <-ctx.Done():
-			return false
-		case <-changed:
-			continue
-		}
-	}
+	return answered && decision.Approved
 }
 
 // autoloadSkills injects the configured always-on skills into the session
@@ -3025,15 +3034,21 @@ func (rt *Runtime) newSessionLocked(name string, replacing bool) (*session.State
 	if oldMCP != nil {
 		_ = oldMCP.Close()
 	}
-	if oldCommandService != nil && oldCommandService.manager != nil && oldCommandService != rt.CommandService {
-		sc, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = oldCommandService.manager.Shutdown(sc)
-	}
+	// Close the replaced conversation's watch manager BEFORE its command
+	// supervisor: watches may depend on jobs, so their goroutines must be
+	// joined first. This is the order Quiesce documents and uses. Each timeout
+	// context is cancelled as soon as its call returns rather than deferred, so
+	// a blocked close cannot leave a live timer behind for the rest of the
+	// function.
 	if oldWatchMgr != nil {
 		sc, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
 		_ = oldWatchMgr.Close(sc)
+		cancel()
+	}
+	if oldCommandService != nil && oldCommandService.manager != nil && oldCommandService != rt.CommandService {
+		sc, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = oldCommandService.manager.Shutdown(sc)
+		cancel()
 	}
 	if oldDesktopCloser != nil {
 		oldDesktopCloser()
@@ -4805,6 +4820,47 @@ func lastLine(s string) string {
 }
 
 // ── Bounded display boundaries ──────────────────────────────────────────────
+
+// restoreResumedGeneration attaches a resumed session's State to the rollover
+// generation its transcript was last written under.
+//
+// The generation row is the only durable record of where the current context
+// window begins. Without it the builder would open a fresh seq=0 row and put
+// the replay boundary on the newest message, leaving a resumed session with no
+// history and a duplicate generation alongside the real one.
+//
+// The boundary is reconstructed from the row's start time: every message
+// written before it belongs to an earlier generation and the row's seed digest
+// summarises them. Seq 0 spans the whole transcript, so it has no boundary.
+// A session with no rows at all (rollover newly enabled on an older session)
+// restores nothing, which the builder reads as "start at 0 and hide nothing".
+func restoreResumedGeneration(database *db.DB, state *session.State, logger *slog.Logger) {
+	if database == nil || state == nil {
+		return
+	}
+	generations, err := database.GenerationsForSession(state.SessionID())
+	if err != nil {
+		if logger != nil {
+			logger.Warn("resume: load generations failed; history will replay in full",
+				"error", err, "session_id", state.SessionID())
+		}
+		return
+	}
+	if len(generations) == 0 {
+		return
+	}
+	last := generations[len(generations)-1]
+
+	var startMsgID int64
+	if last.Seq > 0 {
+		for _, m := range state.Messages() {
+			if m.CreatedAt.Before(last.StartedAt) {
+				startMsgID = m.ID
+			}
+		}
+	}
+	state.RestoreGeneration(last.ID, last.Seq, last.SeedDigest, startMsgID)
+}
 
 func cleanWorkLabel(s string) string    { return progress.Clean(s, workLabelRunes, false) }
 func cleanWorkOwner(s string) string    { return progress.Clean(s, workOwnerRunes, false) }

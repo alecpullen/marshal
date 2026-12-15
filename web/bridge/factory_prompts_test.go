@@ -700,6 +700,109 @@ func reportFieldsAnchor(kind string) string {
 	return "Finish with that report as plain markdown"
 }
 
+// TestFactoryReportFieldsPromptOffersChoices pins decision C5's first half: the
+// fields list of either role closes with one sentence telling the worker it may
+// offer the person choices, in the plain markdown the report is written in, and
+// says it exactly once.
+func TestFactoryReportFieldsPromptOffersChoices(t *testing.T) {
+	const sentence = "When you stop for the person and know the ways forward, list two to four of them under your question, each a short label to tap with an optional one-sentence note, and mark your own pick \"(recommended)\", so the person can choose one instead of typing it."
+	for _, kind := range []string{"implement", "review"} {
+		prompt := factoryReportFieldsPrompt(kind)
+		if got := strings.Count(prompt, sentence); got != 1 {
+			t.Fatalf("the %s fields prompt carries the choices sentence %d times, want 1: %q", kind, got, prompt)
+		}
+		if fields := strings.Index(prompt, reportFieldsAnchor(kind)); fields < 0 || strings.Index(prompt, sentence) < fields {
+			t.Fatalf("the %s choices sentence does not follow the fields list: %q", kind, prompt)
+		}
+	}
+}
+
+// askedWithChoices is an item whose first implement reported needs_input with
+// the ways forward it offers, completed through the controller's own path. It is
+// askedItem with choices set on the report, which is what a worker that knows
+// its options returns.
+func askedWithChoices(t *testing.T, choices []FactoryChoice) FactoryItem {
+	t.Helper()
+	now := time.Now().UTC()
+	i := loopItem()
+	e := factoryNext(&i, "implement", "implementer", 1, now)
+	report := &FactoryReport{OperationID: e.ID, Outcome: "needs_input", Question: "which branch should it target?", Reason: "the plan names two branches", Choices: choices}
+	done, err := CompleteFactoryEffect(i, e.ID, FactoryOutcome{EffectID: e.ID, Confirmed: true, Report: report}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return done
+}
+
+// answeredPromptChoices are the choices the asking reports in this file offer:
+// one the worker picked and one it did not.
+var answeredPromptChoices = []FactoryChoice{
+	{Label: "target the release branch", Recommended: true},
+	{Label: "target the main branch", Detail: "The release branch may not exist yet"},
+}
+
+// nextImplementPromptAfterAnswer builds the prompt of the step the person's
+// answer unblocks, for an item that asked with choices.
+func nextImplementPromptAfterAnswer(t *testing.T, item FactoryItem) string {
+	t.Helper()
+	next, e, err := AdvanceFactory(item, FactoryObservation{}, time.Now().UTC())
+	if err != nil || e == nil || e.Kind != "implement" {
+		t.Fatalf("effect=%+v err=%v", e, err)
+	}
+	prompt, err := BuildFactoryPrompt(next, *e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return prompt
+}
+
+// TestFactoryPromptNamesTheChosenChoice pins decision C5's second half: the step
+// the answer unblocks is shown the choices the worker offered, and a reply that
+// is one of them is reported as the choice, named by the stored label rather
+// than the person's typed casing.
+func TestFactoryPromptNamesTheChosenChoice(t *testing.T) {
+	i := askedWithChoices(t, answeredPromptChoices)
+	i = answered(t, i, "  TARGET the Release Branch ")
+	prompt := nextImplementPromptAfterAnswer(t, i)
+	for _, want := range []string{
+		"You asked: which branch should it target?",
+		"- target the release branch (recommended)",
+		"- target the main branch",
+		"The person chose: target the release branch",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("the prompt does not name %q: %s", want, prompt)
+		}
+	}
+	if strings.Contains(prompt, "The person answered:") {
+		t.Fatalf("a chosen label was reported as a free answer: %s", prompt)
+	}
+	if strings.Contains(prompt, "TARGET the Release Branch") {
+		t.Fatalf("the person's casing reached the prompt instead of the stored label: %s", prompt)
+	}
+}
+
+// TestFactoryPromptKeepsAFreeAnswer pins that the choices never swallow an
+// answer of the person's own: an answer matching no label is reported as the
+// answer it is, and the choices are still listed as what was offered.
+func TestFactoryPromptKeepsAFreeAnswer(t *testing.T) {
+	i := askedWithChoices(t, answeredPromptChoices)
+	i = answered(t, i, "whichever the plan names")
+	prompt := nextImplementPromptAfterAnswer(t, i)
+	for _, want := range []string{
+		"- target the release branch (recommended)",
+		"- target the main branch",
+		"The person answered: whichever the plan names",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("the prompt does not name %q: %s", want, prompt)
+		}
+	}
+	if strings.Contains(prompt, "The person chose:") {
+		t.Fatalf("a free answer was reported as a choice: %s", prompt)
+	}
+}
+
 // TestFactoryFirstReviewPromptIsUnchanged pins the first half of decision C2: a
 // review with no completed earlier review under its approval is exactly the
 // prompt it always was. An earlier round that answered needs_input reported no
@@ -889,14 +992,15 @@ func TestFactoryImplementerPromptHasNoBuiltOn(t *testing.T) {
 // factoryImplementerPromptGolden and factoryReviewerPromptGolden are the
 // prompts BuildFactoryPrompt produces with delegation disabled: captured before
 // the delegation sections were added, then updated for main's reviewer
-// needs_input rule (#274) and the quoted operation ID (#278). D1 makes the section
+// needs_input rule (#274), the quoted operation ID (#278) and the choices
+// sentence both roles' fields list now carries (design C5). D1 makes the section
 // additive: a role whose approved snapshot enables no subagents must keep its
 // prompt byte for byte, and a role whose snapshot enables them must never get
 // the other role's section.
 const (
-	factoryImplementerPromptGolden = "Factory operation ID: item-1\nTask: title\nApproved plan:\n plan\n\nApproved spec:\nspec\nImplement the approved scope and run the relevant tests. Do not push or merge. If you are blocked, say plainly that human input is needed, and state the specific question and why you need it answered.\nWrite a clear plain-markdown engineering report for the pull request description. Cover the issue and the proposed solution (the issue and approach are required), the existing behaviour the change alters, the alternatives and trade-offs you considered, the implementation choice you made, how you verified it (the commands and tests you ran and their outcomes), and the change's limitations — naming every subagent you discarded, if you delegated. Short code excerpts are welcome, each under its repository-relative file path.\nFinish with that report as plain markdown; no JSON block is required, because the factory structures the report from what you write. Include the issue and the approach, what the change alters, how you verified it, and its limitations.\n"
+	factoryImplementerPromptGolden = "Factory operation ID: item-1\nTask: title\nApproved plan:\n plan\n\nApproved spec:\nspec\nImplement the approved scope and run the relevant tests. Do not push or merge. If you are blocked, say plainly that human input is needed, and state the specific question and why you need it answered.\nWrite a clear plain-markdown engineering report for the pull request description. Cover the issue and the proposed solution (the issue and approach are required), the existing behaviour the change alters, the alternatives and trade-offs you considered, the implementation choice you made, how you verified it (the commands and tests you ran and their outcomes), and the change's limitations — naming every subagent you discarded, if you delegated. Short code excerpts are welcome, each under its repository-relative file path.\nFinish with that report as plain markdown; no JSON block is required, because the factory structures the report from what you write. Include the issue and the approach, what the change alters, how you verified it, and its limitations.\nIf the plan cannot be finished in this turn, commit what is done and report `partial` with the remaining work, each item one piece of plan work in your own words: the factory continues this same session from your commits. Never report the plan finished for work you did not finish; an honest hand-back is continued, while a report that calls unfinished work finished is not.\nWhen you stop for the person and know the ways forward, list two to four of them under your question, each a short label to tap with an optional one-sentence note, and mark your own pick \"(recommended)\", so the person can choose one instead of typing it. Mark a recommendation only for an option that stays inside this item's approved plan and scope; never recommend one that widens the work.\nSay plainly when only a person can decide, and why: the question turns on product intent, it would change the approved scope, the plan and the spec conflict, it needs access you do not have, or it would edit another feature's files. Say nothing of the kind when the question is one you could settle yourself by taking your recommendation: the factory then takes it and you carry on, and the person sees what was chosen.\n"
 
-	factoryReviewerPromptGolden = "Factory operation ID: item-1\nTask: title\nApproved plan:\n plan\n\nApproved spec:\nspec\nReview base SHA: base\nCandidate head SHA: candidate\nReviewer instructions:\n\nRead the diff and approved inputs. Use ask mode; do not edit files. Report in plain markdown whether every input you needed was readable — naming any input you could not read and why — a concise verdict summary, and every finding you have, with its severity (blocking, should-fix or nit), title, file path, line number when it applies, and explanation; when there are no findings, say so explicitly. If you are blocked, state that human input is needed, with the question and the reason.\nGrade every finding with one of three severities:\n- blocking: the change breaks something, loses data, or cannot ship.\n- should-fix: a defect in behaviour the approved plan or spec requires, a regression, or a plan task left undone.\n- nit: everything else, including style, naming, comments, duplication, efficiency without a measured cost, and test shape.\nOnly blocking and should-fix findings send the change back for repair; nits are recorded in the pull request. Never grade a finding higher than it is in order to get it fixed.\nReport every finding, including an earlier finding that is still unresolved, in a complete review at its severity; a complete review with blocking or should-fix findings starts a repair by itself.\nReturn needs_input only for a decision only the person can make: product intent, scope, a conflict between the plan and the spec, or missing access.\nIf an input the review needs (the approved plan, a design document, the diff) cannot be read, return needs_input with the input named in reason; never complete a review with inputsAccessible false. When the person's answer tells you to go on without it, review what you can read, say in the summary what you could not, and report inputsAccessible true.\nExample: an earlier should-fix that is still open is a finding. Whether the change should also cover a feature the plan leaves out is the person's decision.\nFinish with that review as plain markdown; no JSON block is required, because the factory structures the report from what you write. Keep every finding and its severity in your review, and say explicitly when there are none.\n"
+	factoryReviewerPromptGolden = "Factory operation ID: item-1\nTask: title\nApproved plan:\n plan\n\nApproved spec:\nspec\nReview base SHA: base\nCandidate head SHA: candidate\nReviewer instructions:\n\nRead the diff and approved inputs. Use ask mode; do not edit files. Report in plain markdown whether every input you needed was readable — naming any input you could not read and why — a concise verdict summary, and every finding you have, with its severity (blocking, should-fix or nit), title, file path, line number when it applies, and explanation; when there are no findings, say so explicitly. If you are blocked, state that human input is needed, with the question and the reason.\nGrade every finding with one of three severities:\n- blocking: the change breaks something, loses data, or cannot ship.\n- should-fix: a defect in behaviour the approved plan or spec requires, a regression, or a plan task left undone.\n- nit: everything else, including style, naming, comments, duplication, efficiency without a measured cost, and test shape.\nOnly blocking and should-fix findings send the change back for repair; nits are recorded in the pull request. Never grade a finding higher than it is in order to get it fixed.\nReport every finding, including an earlier finding that is still unresolved, in a complete review at its severity; a complete review with blocking or should-fix findings starts a repair by itself.\nReturn needs_input only for a decision only the person can make: product intent, scope, a conflict between the plan and the spec, missing access, or editing another feature's files.\nIf an input the review needs (the approved plan, a design document, the diff) cannot be read, return needs_input with the input named in reason; never complete a review with inputsAccessible false. When the person's answer tells you to go on without it, review what you can read, say in the summary what you could not, and report inputsAccessible true.\nExample: an earlier should-fix that is still open is a finding. Whether the change should also cover a feature the plan leaves out is the person's decision.\nFinish with that review as plain markdown; no JSON block is required, because the factory structures the report from what you write. Keep every finding and its severity in your review, and say explicitly when there are none.\nWhen you stop for the person and know the ways forward, list two to four of them under your question, each a short label to tap with an optional one-sentence note, and mark your own pick \"(recommended)\", so the person can choose one instead of typing it. Mark a recommendation only for an option that stays inside this item's approved plan and scope; never recommend one that widens the work.\nSay plainly when only a person can decide, and why: the question turns on product intent, it would change the approved scope, the plan and the spec conflict, it needs access you do not have, or it would edit another feature's files. Say nothing of the kind when the question is one you could settle yourself by taking your recommendation: the factory then takes it and you carry on, and the person sees what was chosen.\n"
 )
 
 // factoryReviewPromptItem is the item the reviewer golden was captured from:
@@ -905,6 +1009,43 @@ func factoryReviewPromptItem() FactoryItem {
 	i := loopItem()
 	i.Rounds = []FactoryRound{{Number: 1, HeadSHA: "candidate"}}
 	return i
+}
+
+// An implementer is told how to hand work back before it can need to: if the
+// plan cannot be finished in one turn, commit what is done and report `partial`
+// with what remains, and never call unfinished work finished. A reviewer is
+// never partial, so it is told nothing of the kind.
+func TestImplementerPromptInvitesAHandBack(t *testing.T) {
+	i := loopItem()
+	implement, err := BuildFactoryPrompt(i, *factoryNext(&i, "implement", "implementer", 1, time.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"report `partial` with the remaining work",
+		"commit what is done",
+		"Never report the plan finished for work you did not finish",
+	} {
+		if !strings.Contains(implement, want) {
+			t.Fatalf("the implementer prompt does not say %q:\n%s", want, implement)
+		}
+	}
+	// The paragraph follows the report instruction and closes the prompt: a
+	// fast model reads what to do, and what to report, in order.
+	if fields, handback := strings.Index(implement, "Finish with that report as plain markdown"), strings.Index(implement, "report `partial`"); handback < fields {
+		t.Fatalf("the hand-back paragraph is before the report instruction (%d < %d)", handback, fields)
+	}
+
+	r := factoryReviewPromptItem()
+	review, err := BuildFactoryPrompt(r, *factoryNext(&r, "review", "reviewer", 1, time.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, unwanted := range []string{"`partial`", "hand-back", "commit what is done"} {
+		if strings.Contains(review, unwanted) {
+			t.Fatalf("the reviewer prompt carries the implementer's %q:\n%s", unwanted, review)
+		}
+	}
 }
 
 // TestFactoryPromptDelegationOnlyWhenEnabled pins D1 at the prompt: an approval
@@ -1380,6 +1521,54 @@ func TestParseFactoryReportAcceptsRawAndBareFencedJSON(t *testing.T) {
 			t.Fatalf("bare continuationId=%q, want %q", got, "cont-bare")
 		}
 	})
+}
+
+// TestPromptNamesTheSpecSource proves an approval that records where its spec
+// came from says so after the text, so a worker whose checkout does not carry
+// that file knows why it is missing and that the inline text is the one to
+// judge against (spec 4 D7).
+func TestPromptNamesTheSpecSource(t *testing.T) {
+	i := loopItem()
+	i.Approvals[0].SpecFrom = &FactorySource{Ref: "docs/x", Path: "docs/design.md", Commit: "1a2b3c4d5e6f", Blob: "b10b"}
+	e := factoryNext(&i, "review", "reviewer", 1, time.Now())
+	prompt, err := BuildFactoryPrompt(i, *e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "Spec source: docs/design.md at commit 1a2b3c4d5e6f (branch docs/x). It may not be on your branch; the text above is the approved version.\n"
+	if !strings.Contains(prompt, want) {
+		t.Fatalf("prompt does not carry the source sentence %q:\n%s", want, prompt)
+	}
+	if strings.Contains(prompt, "Plan source:") {
+		t.Fatalf("prompt names a plan source the approval does not record:\n%s", prompt)
+	}
+	// The sentence follows the spec text it describes.
+	if strings.Index(prompt, want) < strings.Index(prompt, "Approved spec:") {
+		t.Fatalf("the source sentence is not after the spec text:\n%s", prompt)
+	}
+}
+
+// TestPromptWithoutSourcesIsUnchanged proves an approval that records no source
+// writes the approved inputs exactly as the prompt always has: the same bytes,
+// in the same order, with no added line.
+func TestPromptWithoutSourcesIsUnchanged(t *testing.T) {
+	i := loopItem()
+	e := factoryNext(&i, "implement", "implementer", 1, time.Now())
+	prompt, err := BuildFactoryPrompt(i, *e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "Factory operation ID: " + e.ID + "\nTask: " + i.Title + "\nApproved plan:\n" + i.Draft.Plan + "\nApproved spec:\n" + i.Draft.Spec + "\n"
+	head := prompt
+	if len(head) > len(want) {
+		head = head[:len(want)]
+	}
+	if head != want {
+		t.Fatalf("the approved inputs are not the bytes they always were:\ngot  %q\nwant %q", head, want)
+	}
+	if strings.Contains(prompt, " source: ") {
+		t.Fatalf("a prompt with no recorded source names one:\n%s", prompt)
+	}
 }
 
 func TestFactoryRepairReviewPostCleanDeltaGuidance(t *testing.T) {

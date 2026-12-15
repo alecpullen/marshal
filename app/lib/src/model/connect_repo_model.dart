@@ -70,12 +70,53 @@ class ConnectRepoModel extends ChangeNotifier {
     return id.replaceAll(RegExp(r'^-+|-+$'), '');
   }
 
+  /// The API base a self-hosted forge needs, suggested from [url]'s host:
+  /// `https://<host>/api/v1`, which is where Gitea and Forgejo serve their
+  /// API. Empty when the URL names no host, so the person is asked for it
+  /// rather than given a base that cannot exist.
+  static String apiBaseFor(String url) {
+    final host = _hostOf(url);
+    return host.isEmpty ? '' : 'https://$host/api/v1';
+  }
+
+  /// Why [text] is not an API base, or null when it is one: an absolute
+  /// http(s) URL with a host. A Gitea or Forgejo repository cannot be
+  /// registered without one.
+  static String? apiBaseProblem(String text) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) {
+      return 'A Gitea or Forgejo repository needs its API base.';
+    }
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null || !uri.hasScheme || uri.host.isEmpty) {
+      return 'The API base is a full URL, like https://git.example.com/api/v1.';
+    }
+    if (uri.scheme != 'https' && uri.scheme != 'http') {
+      return 'The API base starts with https:// or http://.';
+    }
+    return null;
+  }
+
+  /// [url]'s host, from a scheme URL or an scp-like `git@host:owner/repo.git`
+  /// remote. Empty when the URL names none.
+  static String _hostOf(String url) {
+    final trimmed = url.trim();
+    if (trimmed.isEmpty) return '';
+    final parsed = Uri.tryParse(trimmed);
+    if (parsed != null && parsed.hasScheme && parsed.host.isNotEmpty) {
+      return parsed.host;
+    }
+    final scp = RegExp(r'^[^/@]+@([^/:]+):').firstMatch(trimmed);
+    return scp?.group(1) ?? '';
+  }
+
   /// Registers [url] under [id] through the bridge, and keeps what it answered.
   /// A refusal is kept in the bridge's words so the sheet can say what it said.
   Future<void> register({
     required String url,
     required String id,
     String forge = 'github',
+    String? apiBase,
     String? credRef,
     String? branch,
   }) async {
@@ -89,6 +130,7 @@ class ConnectRepoModel extends ChangeNotifier {
           url: url,
           ownerID: '',
           forge: forge,
+          apiBase: apiBase,
           credRef: credRef,
           branch: branch,
         ),

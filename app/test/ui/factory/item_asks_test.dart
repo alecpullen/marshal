@@ -11,7 +11,9 @@ import 'package:marshal_app/src/model/revision_model.dart';
 import 'package:marshal_app/src/model/work_item_model.dart';
 import 'package:marshal_app/src/model/model_choices.dart';
 import 'package:marshal_app/src/ui/factory/adopt_head_sheet.dart';
+import 'package:marshal_app/src/ui/factory/delivery_choice_sheet.dart';
 import 'package:marshal_app/src/ui/factory/item_asks.dart';
+import 'package:marshal_app/src/ui/factory/merge_run_sheet.dart';
 import 'package:marshal_app/src/ui/factory/pulls_tab.dart';
 import 'package:marshal_app/src/ui/factory/recovery_form.dart';
 import 'package:marshal_app/src/ui/factory/revision_sheet.dart';
@@ -41,6 +43,26 @@ void main() {
     'createdAt': '2026-11-17T11:00:00Z',
   });
 
+  /// A question that offers choices, one of them recommended: what the card
+  /// draws as option buttons before the free reply (factory-question-choices
+  /// C1, C6).
+  FactoryDecision choosing() => FactoryDecision.fromJson({
+    'id': 'decision-1',
+    'kind': 'question',
+    'question': 'Which inspection does the inspector show?',
+    'reason': 'the plan names both',
+    'effectId': 'effect-1',
+    'createdAt': '2026-11-17T11:00:00Z',
+    'choices': [
+      {'label': 'The tree', 'detail': 'shows where the work sits'},
+      {
+        'label': 'The activity',
+        'detail': 'shows what happened',
+        'recommended': true,
+      },
+    ],
+  });
+
   /// A completion the factory judged and found wanting, as it reports one.
   FactoryCompletion failedCompletion() => FactoryCompletion.fromJson({
     'status': 'failed',
@@ -63,6 +85,7 @@ void main() {
     FactoryCompletion? completion,
     List<FactoryPR> prs = const [],
     List<FactoryWorker> workers = const [],
+    List<FactoryEffect> effects = const [],
   }) => factoryItem(
     state: state,
     version: version,
@@ -70,6 +93,7 @@ void main() {
     completion: completion,
     prs: prs,
     workers: workers,
+    effects: effects,
     history: [factoryEvent(1, 'created', 'the draft was created')],
   );
 
@@ -108,7 +132,14 @@ void main() {
   }
 
   test('each ask posts its own command kind and fields', () async {
-    final subject = item(prs: [factoryPR()], workers: [factoryWorker()]);
+    // A run is active while a worker is in a turn: an implement step is
+    // dispatched. The merge names that as the choice the bridge demands
+    // (factory reliability, finding 3).
+    final subject = item(
+      prs: [factoryPR()],
+      workers: [factoryWorker()],
+      effects: [factoryEffect('implement')],
+    );
     final started = await start(subject);
     final store = started.store;
 
@@ -135,7 +166,11 @@ void main() {
     await store.stopItem('local', subject.id);
     expect(lastCommand(started.fixture)['kind'], 'stop');
 
-    await store.mergeAndComplete('local', subject.id);
+    await store.mergeAndComplete(
+      'local',
+      subject.id,
+      runChoice: mergeRunContinue,
+    );
     body = lastCommand(started.fixture);
     expect(body['kind'], 'merge_and_complete');
     final completion = body['completion'] as Map<String, dynamic>;
@@ -153,6 +188,55 @@ void main() {
       completion['runChoice'],
       'continue',
       reason: 'the item\u2019s run is active, so the bridge demands a choice',
+    );
+  });
+
+  test('a merge of an active run names no choice until the person picks one '
+      'and posts nothing', () async {
+    final subject = item(
+      state: 'ready',
+      prs: [factoryPR()],
+      workers: [factoryWorker()],
+      effects: [factoryEffect('implement')],
+    );
+    final started = await start(subject);
+
+    expect(
+      () => started.store.mergeAndComplete('local', subject.id),
+      throwsA(isA<StateError>()),
+      reason: 'the run is working, and nothing was said about it',
+    );
+    expect(
+      started.fixture.requests('local').where((r) => r.method == 'POST'),
+      isEmpty,
+      reason:
+          'the bridge answers an undecided run with 409, so nothing is sent',
+    );
+  });
+
+  test('a merge with no run in flight names no run choice', () async {
+    // The December 14 shape: the reviewed item's workers are parked and its
+    // only open steps are park and set_ready, so the merge is not asked to
+    // decide about a run and sends no choice (factory reliability, finding 3).
+    final subject = item(
+      state: 'ready',
+      prs: [factoryPR()],
+      workers: [factoryWorker(parked: true)],
+      effects: [
+        factoryEffect('park', status: 'prepared'),
+        factoryEffect('set_ready', status: 'prepared'),
+      ],
+    );
+    final started = await start(subject);
+
+    await started.store.mergeAndComplete('local', subject.id);
+
+    final completion =
+        lastCommand(started.fixture)['completion'] as Map<String, dynamic>;
+    expect(
+      completion.containsKey('runChoice'),
+      isFalse,
+      reason: 'no run is in a turn, so there is nothing to decide about',
     );
   });
 
@@ -255,6 +339,21 @@ void main() {
     );
   });
 
+  test('stopping the worker names the decision it answers', () async {
+    final subject = item(
+      state: 'recovering',
+      workers: [factoryWorker(agentId: 'agent-1')],
+    );
+    final started = await start(subject);
+
+    await started.store.stopWorker('local', subject.id, 'decision-3');
+
+    final body = lastCommand(started.fixture);
+    expect(body['kind'], 'stop_worker');
+    expect(body['decisionId'], 'decision-3');
+    expect(body['reason'], isNotEmpty);
+  });
+
   test('an attestation names the worker', () async {
     final subject = item(
       state: 'recovering',
@@ -305,6 +404,48 @@ void main() {
       width: 1000,
       height: 2000,
     );
+    await tester.enterText(find.byType(EditableText), 'the rounds');
+    await tester.pump();
+    await tester.tap(find.text('Answer'));
+    await tester.pump();
+    expect(answered, 'the rounds');
+  });
+
+  testWidgets('tapping a choice answers with its label', (tester) async {
+    String? answered;
+    await pumpKit(
+      tester,
+      WorkItemScreen(
+        item: WorkItemView.of('local', item(pending: choosing())),
+        now: now,
+        onAnswer: (answer) async => answered = answer,
+      ),
+      width: 1000,
+      height: 2000,
+    );
+
+    // The recommended one, so the answer must be its label without the suffix
+    // the button is drawn with (factory-question-choices C6).
+    await tester.tap(find.text('The activity (recommended)'));
+    await tester.pump();
+    expect(answered, 'The activity');
+  });
+
+  testWidgets('typing still answers beside the choices', (tester) async {
+    String? answered;
+    await pumpKit(
+      tester,
+      WorkItemScreen(
+        item: WorkItemView.of('local', item(pending: choosing())),
+        now: now,
+        onAnswer: (answer) async => answered = answer,
+      ),
+      width: 1000,
+      height: 2000,
+    );
+
+    // The reply is not disabled by the choices being there, and it sends what
+    // was typed rather than a label (C4: free text stays available).
     await tester.enterText(find.byType(EditableText), 'the rounds');
     await tester.pump();
     await tester.tap(find.text('Answer'));
@@ -820,6 +961,141 @@ void main() {
     expect(reconciles, [false, true]);
   });
 
+  FactoryItemStatus liveWorkerStatus() => FactoryItemStatus(
+    itemID: 'item-1',
+    retryNeedsRounds: false,
+    unpushed: 0,
+    unpushedKnown: false,
+    observedAt: '2026-11-17T09:45:00Z',
+    waitingSince: '2026-11-17T09:45:00Z',
+    actions: const ['retry', 'stop', 'reconcile', 'recover', 'stop_worker'],
+  );
+
+  testWidgets('a live worker is stopped after the confirmation', (
+    tester,
+  ) async {
+    var stops = 0;
+    var reconciles = 0;
+    await pumpKit(
+      tester,
+      ItemAsks(
+        item: WorkItemView.of(
+          'local',
+          item(
+            state: 'recovering',
+            pending: unknownOutcome(),
+            workers: [factoryWorker(agentId: 'agent-1')],
+          ),
+          status: liveWorkerStatus(),
+        ),
+        now: now,
+        onReconcile: ({bool stopped = false}) async => reconciles++,
+        onStopWorker: () async => stops++,
+      ),
+      width: 900,
+      height: 1800,
+    );
+
+    // The attestation the bridge would refuse is not on the card.
+    expect(find.text(workerStoppedLabel), findsNothing);
+
+    await tester.tap(find.text(stopWorkerLabel));
+    await tester.pump();
+    // What ends and what is kept is said before anything is sent.
+    expect(find.text(stopWorkerLoss), findsOneWidget);
+    expect(stops, 0, reason: 'nothing is sent before the person says');
+
+    await tester.tap(find.widgetWithText(Btn, stopWorkerLabel).last);
+    await tester.pump();
+    expect(stops, 1);
+    expect(reconciles, 0, reason: 'the stop is its own command');
+  });
+
+  testWidgets('keeping the worker running sends nothing', (tester) async {
+    var stops = 0;
+    await pumpKit(
+      tester,
+      ItemAsks(
+        item: WorkItemView.of(
+          'local',
+          item(
+            state: 'recovering',
+            pending: unknownOutcome(),
+            workers: [factoryWorker(agentId: 'agent-1')],
+          ),
+          status: liveWorkerStatus(),
+        ),
+        now: now,
+        onStopWorker: () async => stops++,
+      ),
+      width: 900,
+      height: 1800,
+    );
+
+    await tester.tap(find.text(stopWorkerLabel));
+    await tester.pump();
+    await tester.tap(find.text('Keep it'));
+    await tester.pump();
+    expect(find.text(stopWorkerLoss), findsNothing);
+    expect(stops, 0);
+  });
+
+  testWidgets('a worker the bridge would not stop says why', (tester) async {
+    await pumpKit(
+      tester,
+      ItemAsks(
+        item: WorkItemView.of(
+          'local',
+          item(
+            state: 'recovering',
+            pending: unknownOutcome(),
+            workers: [factoryWorker(agentId: 'agent-1')],
+          ),
+          status: liveWorkerStatus(),
+        ),
+        now: now,
+        onStopWorker: () async =>
+            throw StateError('the worker is in the middle of a turn'),
+      ),
+      width: 900,
+      height: 1800,
+    );
+
+    await tester.tap(find.text(stopWorkerLabel));
+    await tester.pump();
+    await tester.tap(find.widgetWithText(Btn, stopWorkerLabel).last);
+    await tester.pumpAndSettle();
+    // The bridge's refusal is shown in its own words, with the choice offered
+    // again, and nothing claims the worker stopped.
+    expect(find.textContaining('in the middle of a turn'), findsOneWidget);
+    expect(find.text('Try again'), findsOneWidget);
+  });
+
+  testWidgets('a host that cannot stop a worker draws no such action', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      ItemAsks(
+        item: WorkItemView.of(
+          'local',
+          item(
+            state: 'recovering',
+            pending: unknownOutcome(),
+            workers: [factoryWorker(agentId: 'agent-1')],
+          ),
+          status: liveWorkerStatus(),
+        ),
+        now: now,
+      ),
+      width: 900,
+      height: 1800,
+    );
+
+    expect(find.text(stopWorkerLabel), findsNothing);
+    expect(find.text(checkAgainLabel), findsOneWidget);
+  });
+
   testWidgets('a failure is never offered an answer', (tester) async {
     await pumpKit(
       tester,
@@ -853,7 +1129,7 @@ void main() {
         ),
         now: now,
         onComplete: () async => calls.add('complete'),
-        onMergeAndComplete: () async => calls.add('merge'),
+        onMergeAndComplete: (runChoice) async => calls.add('merge'),
         onReopen: () async => calls.add('reopen'),
       ),
       width: 1000,
@@ -867,6 +1143,146 @@ void main() {
     expect(calls, ['merge']);
   });
 
+  testWidgets('a merge of an active run asks, stopping first, and sends the '
+      'answer the person picked', (tester) async {
+    final choices = <String>[];
+    await pumpKit(
+      tester,
+      WorkItemScreen(
+        item: WorkItemView.of(
+          'local',
+          item(
+            state: 'ready',
+            prs: [factoryPR()],
+            workers: [factoryWorker()],
+            effects: [factoryEffect('implement')],
+          ),
+        ),
+        now: now,
+        onComplete: () async {},
+        onMergeAndComplete: (runChoice) async => choices.add(runChoice),
+        onReopen: () async {},
+      ),
+      width: 1000,
+      height: 2000,
+    );
+
+    await tester.tap(find.text('Merge and complete'));
+    await tester.pumpAndSettle();
+
+    // The item's run is in a turn, so the merge asks what happens to it rather
+    // than deciding (factory reliability, finding 3).
+    expect(find.text(mergeRunSheetTitle), findsOneWidget);
+    expect(choices, isEmpty, reason: 'nothing is sent before the answer');
+    expect(
+      tester.widget<Btn>(find.widgetWithText(Btn, mergeRunStopLabel)).primary,
+      isTrue,
+      reason: 'stopping is offered first',
+    );
+
+    await tester.tap(find.text(mergeRunStopLabel));
+    await tester.pumpAndSettle();
+    expect(choices, [mergeRunStop]);
+  });
+
+  testWidgets('keeping the run going sends continue', (tester) async {
+    final choices = <String>[];
+    await pumpKit(
+      tester,
+      WorkItemScreen(
+        item: WorkItemView.of(
+          'local',
+          item(
+            state: 'ready',
+            prs: [factoryPR()],
+            workers: [factoryWorker()],
+            effects: [factoryEffect('implement')],
+          ),
+        ),
+        now: now,
+        onComplete: () async {},
+        onMergeAndComplete: (runChoice) async => choices.add(runChoice),
+        onReopen: () async {},
+      ),
+      width: 1000,
+      height: 2000,
+    );
+
+    await tester.tap(find.text('Merge and complete'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(mergeRunKeepGoingLabel));
+    await tester.pumpAndSettle();
+
+    expect(choices, [mergeRunContinue]);
+  });
+
+  testWidgets('closing the merge confirmation sends nothing', (tester) async {
+    final choices = <String>[];
+    await pumpKit(
+      tester,
+      WorkItemScreen(
+        item: WorkItemView.of(
+          'local',
+          item(
+            state: 'ready',
+            prs: [factoryPR()],
+            workers: [factoryWorker()],
+            effects: [factoryEffect('implement')],
+          ),
+        ),
+        now: now,
+        onComplete: () async {},
+        onMergeAndComplete: (runChoice) async => choices.add(runChoice),
+        onReopen: () async {},
+      ),
+      width: 1000,
+      height: 2000,
+    );
+
+    await tester.tap(find.text('Merge and complete'));
+    await tester.pumpAndSettle();
+    // The sheet is dismissed the way a person dismisses it: a tap outside it.
+    await tester.tapAt(const Offset(4, 4));
+    await tester.pumpAndSettle();
+
+    expect(choices, isEmpty, reason: 'a merge nobody answered is not sent');
+    expect(find.text(mergeRunSheetTitle), findsNothing);
+  });
+
+  testWidgets('a merge with no run in flight asks nothing', (tester) async {
+    // The December 14 shape: workers parked, and only park and set_ready open.
+    final choices = <String>[];
+    await pumpKit(
+      tester,
+      WorkItemScreen(
+        item: WorkItemView.of(
+          'local',
+          item(
+            state: 'ready',
+            prs: [factoryPR()],
+            workers: [factoryWorker(parked: true)],
+            effects: [
+              factoryEffect('park', status: 'prepared'),
+              factoryEffect('set_ready', status: 'prepared'),
+            ],
+          ),
+        ),
+        now: now,
+        onComplete: () async {},
+        onMergeAndComplete: (runChoice) async => choices.add(runChoice),
+        onReopen: () async {},
+      ),
+      width: 1000,
+      height: 2000,
+    );
+
+    await tester.tap(find.text('Merge and complete'));
+    await tester.pumpAndSettle();
+
+    expect(find.text(mergeRunSheetTitle), findsNothing);
+    expect(choices, ['']);
+  });
+
   testWidgets('a merge with no reviewed pull request is disabled, with the '
       'reason, and takes no action', (tester) async {
     var merges = 0;
@@ -876,7 +1292,7 @@ void main() {
         item: WorkItemView.of('local', item(state: 'ready')),
         now: now,
         onComplete: () async {},
-        onMergeAndComplete: () async => merges++,
+        onMergeAndComplete: (_) async => merges++,
         onReopen: () async {},
       ),
       width: 1000,
@@ -1136,6 +1552,244 @@ void main() {
     );
   });
 
+  /// A delivery decision: the completion merged the delivery pull request,
+  /// and the person says what the continued run does next
+  /// (web/bridge/factory_controller.go).
+  FactoryDecision deliveryDecision() => FactoryDecision.fromJson({
+    'id': 'decision-10',
+    'kind': 'delivery_decision',
+    'question': '',
+    'reason': 'the completion merged delivery pull request #412',
+    'effectId': 'effect-1',
+    'createdAt': '2026-11-17T11:00:00Z',
+  });
+
+  test(
+    'a delivery choice posts its decision, its choice and its brief',
+    () async {
+      final subject = item(state: 'needs_input', pending: deliveryDecision());
+      final started = await start(subject);
+
+      await started.store.deliveryChoice(
+        'local',
+        subject.id,
+        'decision-10',
+        'new_pr',
+        brief: 'Add the docs',
+      );
+      var body = lastCommand(started.fixture);
+      expect(body['kind'], 'delivery_choice');
+      expect(
+        body['decisionId'],
+        'decision-10',
+        reason: 'the choice answers the decision the item is stopped on',
+      );
+      expect(body['delivery'], {'choice': 'new_pr', 'brief': 'Add the docs'});
+      expect(
+        body['expectedVersion'],
+        subject.version,
+        reason: 'the command names the version the person decided against',
+      );
+
+      // A choice with no brief sends no brief field: the wire's brief is optional.
+      await started.store.deliveryChoice(
+        'local',
+        subject.id,
+        'decision-10',
+        'finish',
+      );
+      body = lastCommand(started.fixture);
+      expect(body['delivery'], {'choice': 'finish'});
+    },
+  );
+
+  testWidgets(
+    'a delivery choice is finished at once, and the other two ask for a brief',
+    (tester) async {
+      final sent = <(String, String)>[];
+      await pumpKit(
+        tester,
+        ItemAsks(
+          item: WorkItemView.of(
+            'local',
+            item(state: 'needs_input', pending: deliveryDecision()),
+          ),
+          now: now,
+          onDeliveryChoice: (choice, brief) async => sent.add((choice, brief)),
+        ),
+        width: 900,
+        height: 1800,
+      );
+
+      // Finish is the card's one primary: it changes nothing on the forge, so
+      // it is sent at once with no brief.
+      expect(find.text(finishHereLabel), findsOneWidget);
+      expect(
+        tester.widget<Btn>(find.widgetWithText(Btn, finishHereLabel)).primary,
+        isTrue,
+      );
+      await tester.tap(find.text(finishHereLabel));
+      await tester.pumpAndSettle();
+      expect(sent, [('finish', '')]);
+
+      // The other two choices open the sheet for their brief, and send
+      // nothing until it does.
+      await tester.tap(find.text(newPullRequestLabel));
+      await tester.pumpAndSettle();
+      expect(find.byType(DeliveryChoiceSheet), findsOneWidget);
+      expect(
+        find.text(deliverySheetTitle(newPullRequestLabel)),
+        findsOneWidget,
+      );
+      expect(sent, hasLength(1));
+    },
+  );
+
+  testWidgets(
+    'a merged delivery reads as waiting on you, with its three answers',
+    (tester) async {
+      await pumpKit(
+        tester,
+        WorkItemScreen(
+          item: WorkItemView.of(
+            'local',
+            item(
+              state: 'needs_input',
+              pending: deliveryDecision(),
+              prs: [factoryPR(state: 'merged')],
+            ),
+          ),
+          now: now,
+          onDeliveryChoice: (choice, brief) async {},
+        ),
+        width: 900,
+        height: 1800,
+      );
+
+      // The delivery pull request merged, so the item waits on the person. It
+      // must not read as implementing, which says the run is going on by
+      // itself (factory reliability, finding 3).
+      expect(find.text(deliveryStageWords), findsOneWidget);
+      expect(find.textContaining('Implementing'), findsNothing);
+      // And the card is the delivery choice's own, with its three answers: a
+      // question, not a stop.
+      expect(find.text(deliveryAskTitle), findsOneWidget);
+      for (final label in const [
+        finishHereLabel,
+        newPullRequestLabel,
+        handOverLabel,
+      ]) {
+        expect(find.text(label), findsOneWidget);
+      }
+    },
+  );
+
+  testWidgets(
+    'a host that cannot answer a delivery choice draws none of them',
+    (tester) async {
+      await pumpKit(
+        tester,
+        ItemAsks(
+          item: WorkItemView.of(
+            'local',
+            item(state: 'needs_input', pending: deliveryDecision()),
+          ),
+          now: now,
+        ),
+        width: 900,
+        height: 1800,
+      );
+
+      expect(find.text(finishHereLabel), findsNothing);
+      expect(find.text(newPullRequestLabel), findsNothing);
+      expect(find.text(handOverLabel), findsNothing);
+      expect(
+        find.text('the completion merged delivery pull request #412'),
+        findsOneWidget,
+        reason: 'the bridge\u2019s own sentence is still the card\u2019s body',
+      );
+    },
+  );
+
+  testWidgets(
+    'a refused finish says the bridge\u2019s reason and is offered again',
+    (tester) async {
+      const refusal = 'the delivery pull request is still open';
+      await pumpKit(
+        tester,
+        ItemAsks(
+          item: WorkItemView.of(
+            'local',
+            item(state: 'needs_input', pending: deliveryDecision()),
+          ),
+          now: now,
+          onDeliveryChoice: (choice, brief) async => throw BridgeFailure(
+            409,
+            jsonEncode({'error': refusal, 'code': 'conflict'}),
+          ),
+        ),
+        width: 900,
+        height: 1800,
+      );
+
+      await tester.tap(find.text(finishHereLabel));
+      await tester.pumpAndSettle();
+
+      // The bridge's own words beneath the card, and the choice still there
+      // to take again (§7), as a refused adoption is.
+      expect(find.text(refusal), findsOneWidget);
+      expect(find.text(finishHereLabel), findsOneWidget);
+    },
+  );
+
+  testWidgets('a refusal that lands after the sheet closed is still said', (
+    tester,
+  ) async {
+    const refusal = 'the target branch\u2019s head could not be read';
+    final answer = Completer<void>();
+    await pumpKit(
+      tester,
+      ItemAsks(
+        item: WorkItemView.of(
+          'local',
+          item(state: 'needs_input', pending: deliveryDecision()),
+        ),
+        now: now,
+        onDeliveryChoice: (choice, brief) => answer.future,
+      ),
+      width: 900,
+      height: 1800,
+    );
+
+    await tester.tap(find.text(newPullRequestLabel));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(
+        of: find.byType(DeliveryChoiceSheet),
+        matching: find.text(newPullRequestLabel),
+      ),
+    );
+    await tester.pump();
+    // The card or the sheet, or both, says the choice is in flight.
+    expect(find.text('Sending\u2026'), findsWidgets);
+
+    // The person closes the sheet while the bridge is still thinking.
+    await tester.tapAt(const Offset(4, 4));
+    await tester.pumpAndSettle();
+    expect(find.byType(DeliveryChoiceSheet), findsNothing);
+
+    answer.completeError(
+      BridgeFailure(409, jsonEncode({'error': refusal, 'code': 'conflict'})),
+    );
+    await tester.pumpAndSettle();
+
+    // Said on the card, in the bridge's words, with the choice offered
+    // again (§7): a refusal that shows nowhere reads as a choice taken.
+    expect(find.text(refusal), findsOneWidget);
+    expect(find.text(newPullRequestLabel), findsOneWidget);
+    expect(find.text('Sending\u2026'), findsNothing);
+  });
+
   /// The thread of [subject] — the fixture item unless one is named — with
   /// [pulls], its Pull requests tab open.
   Future<void> openPulls(
@@ -1351,7 +2005,7 @@ void main() {
         ),
         now: now,
         onComplete: () async => calls++,
-        onMergeAndComplete: () async => calls++,
+        onMergeAndComplete: (_) async => calls++,
         onReopen: () async => calls++,
       ),
       width: 1000,

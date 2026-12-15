@@ -56,6 +56,8 @@ import 'package:marshal_app/src/client/contract.g.dart'
         WireTool;
 import 'package:marshal_app/src/client/fleet_profiles.dart';
 import 'package:marshal_app/src/client/host.dart' show HostKind, HostReach;
+import 'package:marshal_app/src/client/preference_store.dart';
+import 'package:marshal_app/src/client/url_hosts.dart' show UrlHost, UrlHosts;
 import 'package:marshal_app/src/model/attention.dart';
 import 'package:marshal_app/src/model/bots_model.dart';
 import 'package:marshal_app/src/model/clients_model.dart';
@@ -74,7 +76,9 @@ import 'package:marshal_app/src/model/fleet_recovery.dart'
 import 'package:marshal_app/src/model/factory_settings_model.dart';
 import 'package:marshal_app/src/model/fleet_store.dart'
     show HostTunnel, HostView;
+import 'package:marshal_app/src/model/floor_list_model.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
+import 'package:marshal_app/src/model/floor_timeline_model.dart';
 import 'package:marshal_app/src/model/plan_progress.dart';
 import 'package:marshal_app/src/model/general_model.dart';
 import 'package:marshal_app/src/model/hosts_model.dart';
@@ -98,7 +102,9 @@ import 'package:marshal_app/src/model/plan_snapshot.dart';
 import 'package:marshal_app/src/model/queue_model.dart';
 import 'package:marshal_app/src/model/run_model.dart';
 import 'package:marshal_app/src/model/recipes_model.dart';
+import 'package:marshal_app/src/model/setup_model.dart';
 import 'package:marshal_app/src/model/schedules_model.dart';
+import 'package:marshal_app/src/model/session_access_model.dart';
 import 'package:marshal_app/src/model/source_state.dart';
 import 'package:marshal_app/src/model/parked_transcript_store.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
@@ -118,6 +124,7 @@ import 'package:marshal_app/src/ui/automations/schedules_tab.dart';
 import 'package:marshal_app/src/ui/automations/watches_tab.dart';
 import 'package:marshal_app/src/ui/debug/connection_check.dart';
 import 'package:marshal_app/src/ui/fleet/recovery_panel.dart';
+import 'package:marshal_app/src/ui/floor/floor_item_view.dart';
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/floor/parked_transcript_body.dart';
 import 'package:marshal_app/src/ui/gallery/gallery.dart';
@@ -125,6 +132,7 @@ import 'package:marshal_app/src/ui/library/library_place.dart';
 import 'package:marshal_app/src/ui/library/mcp_tab.dart';
 import 'package:marshal_app/src/ui/library/memory_tab.dart';
 import 'package:marshal_app/src/ui/library/plugins_tab.dart';
+import 'package:marshal_app/src/ui/library/sessions_tab.dart';
 import 'package:marshal_app/src/ui/library/skills_tab.dart';
 import 'package:marshal_app/src/ui/settings/connections_section.dart';
 import 'package:marshal_app/src/ui/settings/environment_designer.dart';
@@ -159,8 +167,10 @@ import 'package:marshal_app/src/ui/factory/convergence_card.dart'
     show acceptLabel;
 import 'package:marshal_app/src/ui/factory/edges_sheet.dart';
 import 'package:marshal_app/src/ui/factory/handoff_sheet.dart';
+import 'package:marshal_app/src/ui/factory/merge_run_sheet.dart';
 import 'package:marshal_app/src/ui/factory/run_screen.dart';
 import 'package:marshal_app/src/ui/factory/work_item_screen.dart';
+import 'package:marshal_app/src/ui/inbox/answerable_ask.dart';
 import 'package:marshal_app/src/ui/thread/plan_handoff_sheet.dart';
 import 'package:marshal_app/src/ui/thread/thread_composer.dart';
 import 'package:marshal_app/src/ui/thread/thread_screen.dart';
@@ -180,7 +190,6 @@ import 'package:marshal_app/src/model/project_model.dart';
 import 'package:marshal_app/src/model/model_choices.dart';
 import 'package:marshal_app/src/ui/new_work/project_composer.dart';
 
-import '../ui/floor/rack_fixture.dart' show partnerWaitFloor;
 import '../model/support.dart'
     show
         agent,
@@ -189,6 +198,10 @@ import '../model/support.dart'
         factoryItem,
         factoryRound,
         factoryWorker;
+import '../ui/floor/rack_fixture.dart'
+    show busyRackFloor, manyParkedRackFloor, partnerWaitFloor;
+import 'floor_list.dart'
+    show factoryStatusOf, floorGroupsOf, floorItemBuilder, floorItemFor;
 
 /// One screen the enforcement tests pump: its ready state with fixture data,
 /// and one case for each §7 state it handles.
@@ -485,7 +498,10 @@ final List<SourceState> _staleSources = [
 
 /// The Overview's fixture: two asks, one running thread, one project, two
 /// hosts and today's spend.
-OverviewModel _overviewModel({bool stale = false}) => OverviewModel(
+OverviewModel _overviewModel({
+  bool stale = false,
+  List<HostSetup> setups = const [],
+}) => OverviewModel(
   needsYou: [
     _overviewAsk(
       'tc-1',
@@ -542,6 +558,7 @@ OverviewModel _overviewModel({bool stale = false}) => OverviewModel(
     capUSD: 10,
     blocked: false,
   ),
+  setups: setups,
 );
 
 Widget _inbox({StateKind? state}) => Inbox(
@@ -580,45 +597,46 @@ Widget _inbox({StateKind? state}) => Inbox(
   onAnswer: (_, _, {reply, answers}) {},
 );
 
-Widget _overview({StateKind? state}) => Overview(
-  overview: _overviewModel(stale: state == StateKind.stale),
-  now: shellNow,
-  hosts: shellHosts,
-  pulls: [
-    _pull(number: 131, title: 'Quiet capture mode', group: PullGroup.ready),
-    _pull(
-      number: 132,
-      title: 'Fix flaky calendar test',
-      group: PullGroup.failing,
-      checkSummary: '1 failing: unit',
-      checks: const [
-        PullCheckView('build', PullCheckState.passed),
-        PullCheckView('unit', PullCheckState.failed),
+Widget _overview({StateKind? state, List<HostSetup> setups = const []}) =>
+    Overview(
+      overview: _overviewModel(stale: state == StateKind.stale, setups: setups),
+      now: shellNow,
+      hosts: shellHosts,
+      pulls: [
+        _pull(number: 131, title: 'Quiet capture mode', group: PullGroup.ready),
+        _pull(
+          number: 132,
+          title: 'Fix flaky calendar test',
+          group: PullGroup.failing,
+          checkSummary: '1 failing: unit',
+          checks: const [
+            PullCheckView('build', PullCheckState.passed),
+            PullCheckView('unit', PullCheckState.failed),
+          ],
+        ),
       ],
-    ),
-  ],
-  automations: [
-    TrippedWatch(
-      host: 'local',
-      name: 'the gate',
-      agent: 'Agent a-1',
-      action: 'Reroutes default to local/deepseek',
-      age: '4m',
-    ),
-    TrippedWatch(
-      host: 'studio',
-      name: 'the queue',
-      agent: 'studio',
-      action: 'Notifies you',
-      age: '12m',
-    ),
-  ],
-  manyHosts: true,
-  state: state,
-  onRetry: () {},
-  onSelect: (_) {},
-  onAnswer: (_, _, {reply, answers}) {},
-);
+      automations: [
+        TrippedWatch(
+          host: 'local',
+          name: 'the gate',
+          agent: 'Agent a-1',
+          action: 'Reroutes default to local/deepseek',
+          age: '4m',
+        ),
+        TrippedWatch(
+          host: 'studio',
+          name: 'the queue',
+          agent: 'studio',
+          action: 'Notifies you',
+          age: '12m',
+        ),
+      ],
+      manyHosts: true,
+      state: state,
+      onRetry: () {},
+      onSelect: (_) {},
+      onAnswer: (_, _, {reply, answers}) {},
+    );
 
 /// The schedules the Automations fixture lists: one that ran, one paused.
 SchedulesModel _schedulesFixture() => SchedulesModel.fixture(const [
@@ -868,12 +886,47 @@ Widget _library({StateKind? state, int tab = 0}) {
       ),
     ],
   );
+  final sessions = SessionAccessModel.fixture(
+    const [
+      contract.ProjectStatus(
+        root: '/home/u/marshal',
+        available: true,
+        trust: contract.TrustState.trustTrusted,
+        isolation: 'available',
+        mcpProjectID: '111986a217d85cb5',
+      ),
+    ],
+    projectView: contract.MarshalAccessView(
+      state: 'connected',
+      projectID: '111986a217d85cb5',
+      default_: contract.MarshalAccessLayer(
+        access: contract.MarshalFactoryAccess(),
+        version: 'v1',
+      ),
+      effective: const contract.MarshalFactoryAccess(
+        read: true,
+        createDraft: true,
+        editDraft: false,
+        answerQuestion: false,
+        approveAndQueue: false,
+        approvalAuthority: 'none',
+        operate: false,
+        operateAuthority: 'none',
+      ),
+      editable: true,
+    ),
+    sessions: const [
+      contract.SessionSummary(sessionID: 'sess_1', title: 'A session'),
+    ],
+  );
   return LibraryPlace(
     skills: (tabs, state) => SkillsTab(model: skills, tabs: tabs, state: state),
     plugins: (tabs, state) =>
         PluginsTab(model: plugins, tabs: tabs, state: state),
     mcp: (tabs, state) => McpTab(model: clients, tabs: tabs, state: state),
     memory: (tabs, state) => MemoryTab(model: memory, tabs: tabs, state: state),
+    sessions: (tabs, state) =>
+        SessionsTab(model: sessions, tabs: tabs, state: state),
     tab: tab,
     state: state,
   );
@@ -1183,6 +1236,95 @@ Widget _hostsRelayed() {
     now: shellNow,
   );
 }
+
+/// This device's preference store, in memory, which is where a host added by
+/// its address lives (native apps D1).
+class _MemoryPreferences implements PreferenceStore {
+  final Map<String, String> _values = {};
+
+  @override
+  String? read(String key) => _values[key];
+
+  @override
+  void write(String key, String value) => _values[key] = value;
+}
+
+/// The address the fixture's own host is reached at: the daemon's published
+/// `web_url`, a tailnet name no test resolves.
+final _strixUrl = Uri.parse('https://strix.tailnet.ts.net');
+
+/// A host the person added by its address (native apps D1): its detail says it
+/// is reached over HTTPS at that address, and what this app can reach of it.
+///
+/// [reach] is the one the fleet reports: a host that answers, one that has
+/// stopped, and one whose proxy asked for a browser sign-in this app cannot
+/// give it (D2).
+Widget _hostsUrl({HostReach reach = HostReach.live}) {
+  final strix = HostView(
+    name: 'strix',
+    kind: HostKind.server,
+    reach: reach,
+    lastContact: reach == HostReach.live
+        ? shellNow
+        : shellNow.subtract(const Duration(minutes: 4)),
+    url: _strixUrl,
+  );
+  final urls = UrlHosts(_MemoryPreferences())
+    ..add(UrlHost(name: 'strix', url: _strixUrl));
+  return SingleChildScrollView(
+    // The section always opens a detail in a sheet, which scrolls its body
+    // (kit/sheet.dart): the fixture does the same.
+    child: HostDetail(
+      model: HostsModel.fixture(
+        [shellHosts.first, strix],
+        urlHosts: urls,
+        probeUrl: _fixtureProbe,
+      ),
+      host: strix,
+      now: shellNow,
+    ),
+  );
+}
+
+/// What the fixture's addresses answer: a Marshal daemon, as the real read
+/// would report it. Nothing is dialled — a fixture draws the state a read
+/// leaves behind, and the read itself is tested against a real server.
+Future<UrlHostAnswer> _fixtureProbe(Uri url) async =>
+    const UrlHostAnswer.answered(version: '0.9.1', profile: 'default');
+
+/// The add-by-address sheet (native apps D1), as a person sees it before an
+/// address is read: the name, the address, and the two things they can do.
+Widget _hostsAddUrl() => Sheet(
+  title: 'Add a host by its address',
+  actions: [Btn('Cancel', onTap: () {})],
+  child: HostUrlForm(
+    model: HostsModel.fixture(
+      shellHosts,
+      urlHosts: UrlHosts(_MemoryPreferences()),
+      probeUrl: _fixtureProbe,
+    ),
+  ),
+);
+
+/// The add-by-address sheet after an address that wanted a browser sign-in: the
+/// words the read returned, and the fields kept (D2).
+Widget _hostsAddUrlSignIn() => Sheet(
+  title: 'Add a host by its address',
+  actions: [Btn('Cancel', onTap: () {})],
+  child: HostUrlForm(
+    model: HostsModel.fixture(
+      shellHosts,
+      urlHosts: UrlHosts(_MemoryPreferences()),
+      probeUrl: (url) async => const UrlHostAnswer.failed(
+        'this address asks for a browser sign-in, which this app cannot do '
+        'yet (it sent the app to https://authentik.example.com/start)',
+      ),
+    ),
+    initialFailure:
+        'this address asks for a browser sign-in, which this app cannot do '
+        'yet (it sent the app to https://authentik.example.com/start)',
+  ),
+);
 
 /// One host's daemon update, as its detail draws it (durable-restart-drain
 /// § Marshal Studio): the build it runs and has staged, where the operation
@@ -1643,12 +1785,38 @@ Widget _settings({int section = 0, StateKind? state}) {
         ownerID: 'owner-1',
         forge: 'github',
       ),
+      // A Forgejo instance that answers: the report says what it offers.
+      Repo(
+        id: 'acme-gitea-widgets',
+        url: 'https://git.example.com/acme/widgets.git',
+        apiBase: 'https://git.example.com/api/v1',
+        credRef: 'deploy',
+        ownerID: 'owner-1',
+        forge: 'forgejo',
+      ),
+      // A Gitea instance missing an operation the factory needs.
+      Repo(
+        id: 'neararc-app',
+        url: 'https://code.neararc.example/app.git',
+        apiBase: 'https://code.neararc.example/api/v1',
+        credRef: 'deploy',
+        ownerID: 'owner-1',
+        forge: 'gitea',
+      ),
       // One that cannot push yet, so the section draws what needs the person.
       Repo(
         id: 'acme-internal-tools-with-a-long-name',
         url: 'github.com/acme/internal-tools',
         ownerID: 'owner-1',
         forge: 'github',
+      ),
+      // A self-hosted forge with no credential: it cannot be asked at all.
+      Repo(
+        id: 'mirror-only',
+        url: 'https://git.example.com/acme/mirror.git',
+        apiBase: 'https://git.example.com/api/v1',
+        ownerID: 'owner-1',
+        forge: 'gitea',
       ),
     ],
     credentials: const [
@@ -1660,6 +1828,46 @@ Widget _settings({int section = 0, StateKind? state}) {
       ),
     ],
     models: _settingsModels,
+    capabilities: const {
+      'acme-gitea-widgets': ForgeCapabilityReport(
+        forge: 'forgejo',
+        product: 'Forgejo',
+        version: '9.0.1',
+        operations: [
+          ForgeOperation(name: 'observe CI', supported: true, required: true),
+          ForgeOperation(name: 'CI logs', supported: true, required: false),
+          ForgeOperation(name: 'find', supported: true, required: true),
+          ForgeOperation(name: 'read', supported: true, required: true),
+          ForgeOperation(name: 'draft', supported: true, required: true),
+          ForgeOperation(
+            name: 'merge with head guard',
+            supported: true,
+            required: true,
+          ),
+        ],
+      ),
+      'neararc-app': ForgeCapabilityReport(
+        forge: 'gitea',
+        product: 'Gitea',
+        version: '1.26.4',
+        operations: [
+          ForgeOperation(name: 'observe CI', supported: true, required: true),
+          ForgeOperation(name: 'find', supported: true, required: true),
+          ForgeOperation(name: 'read', supported: true, required: true),
+          ForgeOperation(name: 'draft', supported: true, required: true),
+          ForgeOperation(
+            name: 'merge with head guard',
+            supported: false,
+            required: true,
+            reason: 'merge is disabled on this instance',
+          ),
+        ],
+      ),
+      'mirror-only': ForgeCapabilityReport(
+        forge: 'gitea',
+        error: 'gitea credential unavailable',
+      ),
+    },
   );
   final models = ModelsModel.fixture(_settingsModels);
   final environments = EnvironmentsModel.fixture(
@@ -1700,6 +1908,11 @@ Widget _settings({int section = 0, StateKind? state}) {
       total: 943718400,
       measuredAt: '2026-11-17T04:00:00Z',
       budgetMB: 4096,
+      factoryLive: 419430400,
+      factoryAwaiting: 104857600,
+      floor: 5368709120,
+      free: 21474836480,
+      freeKnown: true,
     ),
     now: () => shellNow,
   );
@@ -1715,6 +1928,13 @@ Widget _settings({int section = 0, StateKind? state}) {
         id: 'wh-2',
         url: 'https://hooks.example.com/second',
         events: ['budget'],
+      ),
+      // A destination someone unticked every event from: its row has to say
+      // that it receives nothing.
+      NotifyWebhook(
+        id: 'wh-3',
+        url: 'https://hooks.example.com/silent',
+        events: [],
       ),
     ],
     secretRefs: const ['vault:notify/signing'],
@@ -1736,6 +1956,7 @@ Widget _settings({int section = 0, StateKind? state}) {
     ),
   );
   final access = AccessModel.fixture(
+    viaWebListener: true,
     links: const [
       StatusLink(
         id: 'sl-1',
@@ -2073,11 +2294,79 @@ final screens = <ScreenCase>[
       for (final kind in requiredStates) kind: () => _overview(state: kind),
     },
   ),
+  // A first run (first-run plan, task 3): the "Getting set up" card, on a new
+  // host, on a host with a provider and no default, and on two hosts in
+  // different states.
+  ScreenCase(
+    name: 'overview · getting set up',
+    ready: () =>
+        _overview(setups: const [HostSetup(host: 'laptop', reachable: true)]),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _overview(
+          state: kind,
+          setups: const [HostSetup(host: 'laptop', reachable: true)],
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'overview · a provider and no default',
+    ready: () => _overview(
+      setups: const [
+        HostSetup(host: 'laptop', reachable: true, providers: {'local'}),
+      ],
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _overview(
+          state: kind,
+          setups: const [
+            HostSetup(host: 'laptop', reachable: true, providers: {'local'}),
+          ],
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'overview · two hosts setting up',
+    ready: () => _overview(
+      setups: const [
+        HostSetup(host: 'laptop', reachable: true),
+        HostSetup(
+          host: 'studio',
+          reachable: true,
+          providers: {'local'},
+          defaultModel: 'local/qwen3-8b',
+        ),
+      ],
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _overview(state: kind, setups: const []),
+    },
+  ),
   ScreenCase(
     name: 'factory floor',
     ready: () => _floorScreen(),
     states: {
       for (final kind in requiredStates) kind: () => _floorScreen(state: kind),
+    },
+  ),
+  // The Floor's Timeline view (floor-attention D8): every item's last twelve
+  // hours on one axis, grouped by programme, at a desk and at 390.
+  ScreenCase(
+    name: 'floor · timeline',
+    ready: () => _floorTimeline(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorTimeline(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'floor · timeline (narrow)',
+    ready: () => _floorTimeline(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorTimeline(state: kind),
     },
   ),
   // A worker card's children (factory subagents, D5): the counts line, the rows
@@ -2115,6 +2404,156 @@ final screens = <ScreenCase>[
         kind: () => _floorWith(partnerWaitFloor(now: shellNow), state: kind),
     },
   ),
+  // The worker rack folds (the rack's collapse): one summary line by default,
+  // the running workers and lanes when opened, and the parked sessions in a
+  // group of their own that is closed until it is opened.
+  ScreenCase(
+    name: 'floor · worker rack (collapsed)',
+    ready: () => _floorWith(manyParkedRackFloor(now: shellNow)),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorWith(manyParkedRackFloor(now: shellNow), state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'floor · worker rack (expanded)',
+    ready: () => _floorWith(
+      busyRackFloor(now: shellNow),
+      foldOverrides: const {'rack': false},
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorWith(
+          busyRackFloor(now: shellNow),
+          state: kind,
+          foldOverrides: const {'rack': false},
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'floor · worker rack (many parked)',
+    ready: () => _floorWith(
+      manyParkedRackFloor(now: shellNow),
+      foldOverrides: const {'rack': false},
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorWith(
+          manyParkedRackFloor(now: shellNow),
+          state: kind,
+          foldOverrides: const {'rack': false},
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'floor · worker rack (parked group opened)',
+    ready: () => _floorWith(
+      manyParkedRackFloor(now: shellNow),
+      foldOverrides: const {'rack': false, 'rack:parked': false},
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorWith(
+          manyParkedRackFloor(now: shellNow),
+          state: kind,
+          foldOverrides: const {'rack': false, 'rack:parked': false},
+        ),
+    },
+  ),
+  // The attention list (floor-attention D3): every item grouped by who has the
+  // next move, with one health line, at a desk and at 390.
+  ScreenCase(
+    name: 'floor · attention list',
+    ready: () => _floorAttention(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorAttention(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'floor · attention list (narrow)',
+    ready: () => _floorAttention(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorAttention(state: kind),
+    },
+  ),
+  // The Ready to merge group above Waiting on you, with an item stacked on
+  // another that has to merge first, at a desk and at 390.
+  ScreenCase(
+    name: 'floor · attention list · ready to merge',
+    ready: () => _floorAttention(withReady: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorAttention(withReady: true, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'floor · attention list · ready to merge (narrow)',
+    ready: () => _floorAttention(withReady: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorAttention(withReady: true, state: kind),
+    },
+  ),
+  // A factory worker parked on a request for the person (the queue's `ask`):
+  // the list's row says what is asked, and the item's panel answers it, for a
+  // tool approval and for a question, at a desk and at 390.
+  ScreenCase(
+    name: 'floor · a reviewer asks for an approval',
+    ready: () => _floorWorkerAsk(question: false),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorWorkerAsk(question: false, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'floor · a worker asks a question',
+    ready: () => _floorWorkerAsk(question: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorWorkerAsk(question: true, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'floor item panel · a reviewer asks for an approval',
+    ready: () => _workerAskPanel(question: false),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorWorkerAsk(question: false, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'floor item panel · a worker asks a question',
+    ready: () => _workerAskPanel(question: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorWorkerAsk(question: true, state: kind),
+    },
+  ),
+  // The one item surface (floor-attention D5, D6, D10): pinned beside the list,
+  // as a wide modal in two columns, and as the phone's one-column sheet.
+  ScreenCase(
+    name: 'floor · an item pinned to the side',
+    ready: () => _floorPinned(),
+    states: {
+      for (final kind in requiredStates) kind: () => _floorPinned(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'floor item · a wide modal',
+    ready: () => _floorItemModal(),
+    states: {
+      for (final kind in requiredStates) kind: () => _floorScreen(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'floor item · a phone sheet',
+    ready: () => _floorItemSheet(),
+    states: {
+      for (final kind in requiredStates) kind: () => _floorScreen(state: kind),
+    },
+  ),
   // The factory itself unwell (legibility plan 4): a stopped scheduler and a
   // new build waiting to load, above the assembly line.
   ScreenCase(
@@ -2122,6 +2561,17 @@ final screens = <ScreenCase>[
     ready: () => _floorUnwell(),
     states: {
       for (final kind in requiredStates) kind: () => _floorUnwell(state: kind),
+    },
+  ),
+  // One scheduling pass has not returned (factory reliability finding 2): the
+  // scheduler is inside it, so no work is being started, and the Floor says so
+  // past the threshold the bridge warns at.
+  ScreenCase(
+    name: 'floor · a pass is stuck',
+    ready: () => _floorPassStuck(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorPassStuck(state: kind),
     },
   ),
   ScreenCase(
@@ -2171,14 +2621,91 @@ final screens = <ScreenCase>[
         kind: () => _workItemScreen(state: kind),
     },
   ),
+  // A worker parked on a request for the person (factory reliability finding
+  // 7): the item page draws the request where the item is shown, naming the
+  // worker that waits, so a person told the item needs them has it to answer
+  // there.
+  ScreenCase(
+    name: 'work item · a reviewer waits on a consent',
+    ready: () => _workItemScreen(workerAsk: _reviewerConsent),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workItemScreen(state: kind, workerAsk: _reviewerConsent),
+    },
+  ),
+  // Two workers parked at once — the implementer asks a question and the
+  // reviewer waits on a consent. Both cards carry the same request id, which is
+  // unique only within a session, so the page proves the keys do not collide.
+  ScreenCase(
+    name: 'work item · two workers wait',
+    ready: () => _workItemScreen(workerAsk: _twoWorkerAsks),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workItemScreen(state: kind, workerAsk: _twoWorkerAsks),
+    },
+  ),
+  // A draft with the action that ends it (factory-authoring 1 §4.3): the
+  // control is offered on a draft alone, and a host that wired no action draws
+  // a page that only reads.
+  ScreenCase(
+    name: 'work item · a draft to discard',
+    ready: () => _workItemScreen(itemState: 'draft', discardable: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () =>
+            _workItemScreen(state: kind, itemState: 'draft', discardable: true),
+    },
+  ),
+  // The confirmation that action opens, with the drafts that go with it: a
+  // dependent that cannot travel is named with what to do about it. Its state
+  // cases are the page it is opened from, which is where a state is shown — a
+  // sheet has no data of its own to be loading.
+  ScreenCase(
+    name: 'work item · the discard confirmation',
+    ready: _discardSheet,
+    states: {
+      for (final kind in requiredStates)
+        kind: () =>
+            _workItemScreen(state: kind, itemState: 'draft', discardable: true),
+    },
+  ),
+  // The page a discarded draft is left as: it says who ended it and why, keeps
+  // its plan, and offers no actions (factory-authoring 1 D4).
+  ScreenCase(
+    name: 'work item · discarded',
+    ready: () => _workItemScreen(
+      itemState: 'discarded',
+      discardedReason: 'the plan was written for the wrong repository',
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workItemScreen(
+          state: kind,
+          itemState: 'discarded',
+          discardedReason: 'the plan was written for the wrong repository',
+        ),
+    },
+  ),
+  // A draft built from files, whose Plan tab says where each came from and
+  // offers to re-read them (factory-authoring 4 D2).
+  ScreenCase(
+    name: 'work item · a sourced spec',
+    ready: () => _workItemScreen(itemState: 'draft', specFrom: _specSource),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workItemScreen(
+          state: kind,
+          itemState: 'draft',
+          specFrom: _specSource,
+        ),
+    },
+  ),
   // What a work item waits for, one case per decision kind (factory decision
-  // 7): a failure it retries, an outcome nobody knows that it reconciles, and
-  // a delivery choice it cannot answer. The question it answers is the case
-  // above.
+  // 7): a failure it retries, and an outcome nobody knows that it reconciles.
+  // The question it answers is the case above.
   for (final (name, kind) in const [
     ('a failure', 'worker_failed'),
     ('an unknown outcome', 'recovery'),
-    ('a delivery choice', 'delivery_decision'),
   ])
     ScreenCase(
       name: 'work item · $name',
@@ -2188,6 +2715,105 @@ final screens = <ScreenCase>[
           state: () => _workItemScreen(state: state, decisionKind: kind),
       },
     ),
+  // An unknown outcome whose worker's runtime is still live: the attestation
+  // would be refused, so the card offers to stop the worker and record it
+  // stopped instead (web/bridge/factory_stop_worker.go).
+  ScreenCase(
+    name: 'work item · a live worker to stop',
+    ready: () => _workItemScreen(
+      decisionKind: 'recovery',
+      stopWorker: true,
+      status: _liveWorkerStatus(),
+    ),
+    states: {
+      for (final state in requiredStates)
+        state: () => _workItemScreen(
+          state: state,
+          decisionKind: 'recovery',
+          stopWorker: true,
+          status: _liveWorkerStatus(),
+        ),
+    },
+  ),
+  // A delivery choice: the completion merged the delivery pull request, and
+  // the person says what the continued run does next — finish here, keep going
+  // in a new pull request, or hand over to a new item, the last two with a
+  // brief. A host that cannot send one draws none of the three; this one can.
+  ScreenCase(
+    name: 'work item · a delivery choice',
+    ready: () => _workItemScreen(
+      decisionKind: 'delivery_decision',
+      deliveryChoice: true,
+    ),
+    states: {
+      for (final state in requiredStates)
+        state: () => _workItemScreen(
+          state: state,
+          decisionKind: 'delivery_decision',
+          deliveryChoice: true,
+        ),
+    },
+  ),
+  // A merged delivery waiting on its choice: the delivery pull request merged
+  // and the run waits on the person, so the item reads as merged rather than
+  // as work still going (factory reliability, finding 3).
+  ScreenCase(
+    name: 'work item · a merged delivery waiting on you',
+    ready: () => _workItemScreen(
+      decisionKind: 'delivery_decision',
+      deliveryChoice: true,
+      deliveryMerged: true,
+    ),
+    states: {
+      for (final state in requiredStates)
+        state: () => _workItemScreen(
+          state: state,
+          decisionKind: 'delivery_decision',
+          deliveryChoice: true,
+          deliveryMerged: true,
+        ),
+    },
+  ),
+  // The run kept going in a new pull request after its delivery merged: the
+  // item holds the record of that choice and waits on nothing.
+  ScreenCase(
+    name: 'work item · a delivery chosen',
+    ready: () => _workItemScreen(
+      itemState: 'implementing',
+      decisionKind: null,
+      delivery: const contract.FactoryDeliveryRecord(
+        choice: 'new_pr',
+        brief: 'Add the docs the review asked for',
+        at: '2026-11-17T04:10:00Z',
+        branch: 'marshal/factory/item-8-r2',
+      ),
+    ),
+    states: {
+      for (final state in requiredStates)
+        state: () => _workItemScreen(
+          state: state,
+          itemState: 'implementing',
+          decisionKind: null,
+          delivery: const contract.FactoryDeliveryRecord(
+            choice: 'new_pr',
+            brief: 'Add the docs the review asked for',
+            at: '2026-11-17T04:10:00Z',
+            branch: 'marshal/factory/item-8-r2',
+          ),
+        ),
+    },
+  ),
+  // The merge of a reviewed item whose own run is still in a turn: the
+  // confirmation asks what happens to that run, and stopping it is offered
+  // first, because a merge finishes the item (factory reliability, finding 3).
+  ScreenCase(
+    name: 'work item · merge with an active run',
+    ready: () => _mergeRunSheet(),
+    states: {
+      for (final state in requiredStates)
+        state: () => _workItemScreen(state: state, activeRun: true),
+    },
+  ),
   // An ownership conflict: the pull request's head moved outside the factory's
   // journal, so the card offers adopting the head the forge reports beside its
   // retry (web/bridge/factory_adopt_head.go).
@@ -2311,6 +2937,15 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _stoppedScreen(state: kind),
+    },
+  ),
+  // A step that failed the same way three times (journal-size design J3).
+  ScreenCase(
+    name: 'work item · failing repeatedly',
+    ready: () => _stoppedScreen(item: _repeatedFailureItem()),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stoppedScreen(state: kind, item: _repeatedFailureItem()),
     },
   ),
   // The plan a planning thread hands to the factory (external agents plan 5,
@@ -2493,6 +3128,14 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'library · sessions',
+    ready: () => _library(tab: 4),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _library(tab: 4, state: kind),
+    },
+  ),
+  ScreenCase(
     name: 'settings · hosts',
     ready: () => _settings(section: 0),
     states: {
@@ -2519,6 +3162,49 @@ final screens = <ScreenCase>[
   ScreenCase(
     name: 'settings · hosts · down',
     ready: () => _hostsDown(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 0, state: kind),
+    },
+  ),
+  // A host the person added by its address (native apps D1, D2): one that
+  // answers, one that has stopped, and one whose proxy asked for a browser
+  // sign-in this app cannot give it.
+  ScreenCase(
+    name: 'settings · hosts · address',
+    ready: () => _hostsUrl(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 0, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · hosts · address unreachable',
+    ready: () => _hostsUrl(reach: HostReach.unreachable),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 0, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · hosts · address sign-in',
+    ready: () => _hostsUrl(reach: HostReach.unauthorized),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 0, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · hosts · add by address',
+    ready: () => _hostsAddUrl(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 0, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · hosts · add by address · sign-in',
+    ready: () => _hostsAddUrlSignIn(),
     states: {
       for (final kind in requiredStates)
         kind: () => _settings(section: 0, state: kind),
@@ -2808,6 +3494,83 @@ final screens = <ScreenCase>[
         kind: () => _threadScreen(
           state: kind,
           composer: _drainComposer(placement: DraftPlacement.kept),
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'thread · a command result',
+    ready: () => _threadScreen(
+      composer: _commandComposer(
+        command: 'help',
+        result: const CommandOutput(
+          text: 'The commands are /help, /review and /model.',
+        ),
+      ),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _threadScreen(
+          state: kind,
+          composer: _commandComposer(
+            command: 'help',
+            result: const CommandOutput(
+              text: 'The commands are /help, /review and /model.',
+            ),
+          ),
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'thread · a command panel',
+    ready: () => _threadScreen(
+      composer: _commandComposer(
+        command: 'help',
+        result: const CommandOutput(
+          title: 'Commands',
+          footer: 'esc closes',
+          rows: [
+            CommandOutputRow(header: 'Chat'),
+            CommandOutputRow(text: '/help', detail: 'Show the commands'),
+            CommandOutputRow(
+              text: '/review',
+              detail: 'Review the working diff',
+            ),
+          ],
+        ),
+      ),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _threadScreen(
+          state: kind,
+          composer: _commandComposer(
+            command: 'help',
+            result: const CommandOutput(
+              title: 'Commands',
+              footer: 'esc closes',
+              rows: [
+                CommandOutputRow(header: 'Chat'),
+                CommandOutputRow(text: '/help', detail: 'Show the commands'),
+                CommandOutputRow(
+                  text: '/review',
+                  detail: 'Review the working diff',
+                ),
+              ],
+            ),
+          ),
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'thread · a command refused',
+    ready: () => _threadScreen(
+      composer: _commandComposer(failure: 'Wait for the turn to finish.'),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _threadScreen(
+          state: kind,
+          composer: _commandComposer(failure: 'Wait for the turn to finish.'),
         ),
     },
   ),
@@ -3220,6 +3983,24 @@ Widget _drainComposer({required DraftPlacement placement}) {
   return ThreadComposer(model: model, view: view, onOpenHost: (_) {});
 }
 
+/// A thread's composer with a command's answer under it (composer decision 2):
+/// the text it produced, the panel of rows it produced, or the bridge's
+/// refusal — a command sent while a turn is running says to wait.
+Widget _commandComposer({
+  CommandOutput? result,
+  String? command,
+  String? failure,
+}) {
+  final view = ThreadViewState();
+  final model = ComposerModel.fixture(
+    view: view,
+    lastResult: result,
+    lastResultCommand: command,
+    failure: failure,
+  );
+  return ThreadComposer(model: model, view: view);
+}
+
 /// One coordinated task as the Marshal fixture names it.
 MarshalTask _marshalTask(
   String id,
@@ -3262,6 +4043,19 @@ MarshalRead _marshalRead({bool clear = false}) => MarshalRead(
               id: 'pr-2',
             ),
             place: const Place(PlaceKind.pulls),
+          ),
+          // A factory item whose next move is the person's (factory-manager
+          // design D1): it draws as an ask and is named for the factory.
+          MarshalEntry(
+            kind: MarshalEntryKind.decision,
+            text: 'Work item thread stopped on a question',
+            age: const Duration(hours: 5),
+            source: const MarshalSourceRef(
+              projectId: 'p-alpha',
+              kind: 'item',
+              id: 'item-8',
+            ),
+            place: const Place(PlaceKind.thread, host: 'local', id: 'item-8'),
           ),
         ],
   sources: const [
@@ -3319,20 +4113,43 @@ Widget _marshalPlace({StateKind? state, MarshalModel? model}) {
 ///
 /// [decisionKind] is the kind of decision it waits on, which decides what its
 /// ask offers (factory decision 7): a question is answered, a failure retried,
-/// an unknown outcome reconciled, and a delivery choice stated.
+/// an unknown outcome reconciled, and a delivery choice answered one of three
+/// ways. Null leaves it with no decision, as a run that went on after its
+/// delivery choice is.
 ///
 /// [pull] gives it one open pull request, which is what an adoption needs: the
 /// bridge refuses a head adoption for an item with no pull request whose head it
 /// could adopt (web/bridge/factory_adopt_head.go).
+///
+/// [delivery] is the record of the choice the person made once the delivery
+/// pull request merged: the choice, when, the brief they gave, and for a new
+/// pull request the branch the work continues on.
+///
+/// [activeRun] leaves a worker in a turn — an implement step dispatched — so
+/// the item's merge asks what happens to that run (factory reliability,
+/// finding 3). It holds an open pull request too, since a merge with nothing to
+/// merge is not offered.
+///
+/// [deliveryMerged] is the item its delivery choice is asked on: its delivery
+/// pull request merged and the run waits on the person, so the item holds that
+/// merged pull request rather than an open one (factory reliability, finding 3).
 contract.FactoryItem _workItem({
-  String decisionKind = 'question',
+  String itemState = 'needs_input',
+  String? decisionKind = 'question',
   bool pull = false,
   bool legible = false,
+  bool activeRun = false,
+  bool deliveryMerged = false,
+  bool reviewingBesideChecks = false,
+  contract.FactoryDeliveryRecord? delivery,
+  Map<String, Object?>? planFrom,
+  Map<String, Object?>? specFrom,
+  String? discardedReason,
 }) => contract.FactoryItem.fromJson({
   'id': 'item-8',
   'title': 'Work item thread',
-  'state': 'needs_input',
-  'stage': 'implement',
+  'state': reviewingBesideChecks ? 'reviewing' : itemState,
+  'stage': reviewingBesideChecks ? 'review' : 'implement',
   'repoId': 'repo-1',
   'projectRoot': '/home/u/alpha',
   'hostId': 'local',
@@ -3344,6 +4161,10 @@ contract.FactoryItem _workItem({
     'title': 'Work item thread',
     'plan': '## Task 1\nRead the item.\n## Task 2\nApprove it.\n',
     'spec': 'Ship the work item thread.',
+    // Where the text was read from, when the draft was built from a file
+    // (factory-authoring 4 D2): the Plan tab says so above the text.
+    'planFrom': ?planFrom,
+    'specFrom': ?specFrom,
     'config': {
       'repoId': 'repo-1',
       'projectRoot': '/home/u/alpha',
@@ -3385,29 +4206,44 @@ contract.FactoryItem _workItem({
             'logTail': '',
             'observedAt': '2026-11-17T04:00:00Z',
           },
+          // The reviewer starts when the factory pushes, so the checks of the
+          // head it reads can still be running (design C3, decision 5).
+          if (reviewingBesideChecks)
+            {
+              'key': {'kind': 'check_run', 'name': 'build', 'appId': 7},
+              'id': 'check-build',
+              'sha': 'head-1',
+              'status': 'in_progress',
+              'conclusion': '',
+              'url': '',
+              'logTail': '',
+              'observedAt': '2026-11-17T04:00:00Z',
+            },
         ],
         'complete': true,
         'observedAt': '2026-11-17T04:00:00Z',
       },
       'implementation': null,
-      'review': {
-        'operationId': 'effect-reviewer',
-        'outcome': 'approved',
-        'summary': 'One finding.',
-        'question': '',
-        'reason': '',
-        'baseSha': 'base-1',
-        'headSha': 'head-1',
-        'inputsAccessible': true,
-        'findings': <Object?>[
-          {
-            'severity': 'minor',
-            'path': 'app/lib/src/ui/factory/work_item_screen.dart',
-            'line': 42,
-            'title': 'Name the stage in words',
-          },
-        ],
-      },
+      'review': reviewingBesideChecks
+          ? null
+          : {
+              'operationId': 'effect-reviewer',
+              'outcome': 'approved',
+              'summary': 'One finding.',
+              'question': '',
+              'reason': '',
+              'baseSha': 'base-1',
+              'headSha': 'head-1',
+              'inputsAccessible': true,
+              'findings': <Object?>[
+                {
+                  'severity': 'minor',
+                  'path': 'app/lib/src/ui/factory/work_item_screen.dart',
+                  'line': 42,
+                  'title': 'Name the stage in words',
+                },
+              ],
+            },
       'startedAt': '2026-11-17T03:50:00Z',
       'finishedAt': '2026-11-17T04:00:00Z',
     },
@@ -3422,7 +4258,7 @@ contract.FactoryItem _workItem({
       'subagents': {'enabled': false, 'concurrency': 0},
     },
   ],
-  'prs': pull
+  'prs': pull || deliveryMerged
       ? <Object?>[
           {
             'number': 412,
@@ -3432,37 +4268,73 @@ contract.FactoryItem _workItem({
             'baseRef': 'main',
             'headSha': 'head-412',
             'baseSha': 'base-1',
-            'state': 'open',
+            'state': deliveryMerged ? 'merged' : 'open',
             'draft': false,
           },
         ]
       : <Object?>[],
-  'effects': legible
-      ? <Object?>[
-          {
-            'id': 'effect-implementer',
-            'kind': 'implement',
-            'status': 'completed',
-            'workerRole': 'implementer',
-            'round': 1,
-            'approvalRevision': 1,
-            'worker': null,
-            'expectedHead': 'head-1',
-            'expectedBase': 'base-1',
-            'createdAt': '2026-11-17T03:50:00Z',
-          },
-        ]
-      : <Object?>[],
-  'decision': {
-    'id': 'decision-1',
-    'kind': decisionKind,
-    'question': 'Which inspection does the inspector show?',
-    'reason': 'the plan names both',
-    'effectId': 'effect-implementer',
-    'createdAt': '2026-11-17T04:05:00Z',
-  },
+  'effects': <Object?>[
+    if (legible)
+      {
+        'id': 'effect-implementer',
+        'kind': 'implement',
+        'status': 'completed',
+        'workerRole': 'implementer',
+        'round': 1,
+        'approvalRevision': 1,
+        'worker': null,
+        'expectedHead': 'head-1',
+        'expectedBase': 'base-1',
+        'createdAt': '2026-11-17T03:50:00Z',
+      },
+    // A step that starts a turn, dispatched: the run is working, so the item's
+    // merge asks what happens to it (factory reliability, finding 3).
+    if (activeRun)
+      {
+        'id': 'effect-run',
+        'kind': 'implement',
+        'status': 'dispatched',
+        'workerRole': 'implementer',
+        'round': 2,
+        'approvalRevision': 1,
+        'worker': null,
+        'expectedHead': 'head-2',
+        'expectedBase': 'base-1',
+        'createdAt': '2026-11-17T04:10:00Z',
+      },
+  ],
+  'decision': decisionKind == null
+      ? null
+      : {
+          'id': 'decision-1',
+          'kind': decisionKind,
+          // A delivery decision is journalled with no question, only the
+          // sentence naming the pull request that merged (factory_delivery.go).
+          'question': decisionKind == 'delivery_decision'
+              ? ''
+              : 'Which inspection does the inspector show?',
+          'reason': decisionKind == 'delivery_decision'
+              ? 'the completion merged delivery pull request #412; decide '
+                    'what the continued run does next'
+              : 'the plan names both',
+          'effectId': 'effect-implementer',
+          'createdAt': '2026-11-17T04:05:00Z',
+          // A question's choices are drawn as option buttons before the free
+          // reply (factory-question-choices C6), which the narrow-width check
+          // covers.
+          if (decisionKind == 'question')
+            'choices': <Object?>[
+              {'label': 'The tree', 'detail': 'shows where the work sits'},
+              {
+                'label': 'The activity',
+                'detail': 'shows what happened',
+                'recommended': true,
+              },
+            ],
+        },
+  if (delivery != null) 'delivery': delivery.toJson(),
   'history': legible
-      ? _legibilityHistory(decisionKind)
+      ? _legibilityHistory(decisionKind ?? '')
       : <Object?>[
           {
             'sequence': 1,
@@ -3478,11 +4350,28 @@ contract.FactoryItem _workItem({
             'message': 'the implementer started',
             'effectId': 'effect-implementer',
           },
+          // The event that ends a draft (factory-authoring 1 D1): the page a
+          // discarded item is left as reads who ended it, when, and why from
+          // here rather than from a field of its own.
+          if (discardedReason != null)
+            {
+              'sequence': 3,
+              'at': '2026-11-17T04:10:00Z',
+              'kind': 'discarded',
+              'message': discardedReason,
+              'effectId': '',
+            },
         ],
   'createdAt': '2026-11-17T03:40:00Z',
   'approvedAt': '2026-11-17T03:45:00Z',
   'updatedAt': '2026-11-17T04:05:00Z',
 });
+
+/// A work order whose reviewer reads the head while the forge still runs that
+/// head's checks (design C3, decision 5): the item says both, because the
+/// factory starts the reviewer when it pushes.
+contract.FactoryItem reviewingBesideChecksItem() =>
+    _workItem(reviewingBesideChecks: true);
 
 /// What the bridge wrote when [decisionKind] stopped the item, in the
 /// fixture's own words: the evidence a stop card and an activity entry keep
@@ -3551,25 +4440,86 @@ List<Object?> _legibilityHistory(String decisionKind) => <Object?>[
   },
 ];
 
+/// Where the sourced-spec fixture's text was read from (factory-authoring 4
+/// D2): a file at a commit on a branch, which the Plan tab names above the
+/// text and offers to re-read.
+const _specSource = <String, Object?>{
+  'ref': 'docs/x',
+  'path': 'docs/spec.md',
+  'commit': '9f8e7d6c5b4a3210',
+  'blob': 'blob-1',
+};
+
+/// The confirmation a discard of a draft with dependents is asked in
+/// (factory-authoring 1 §4.3): the two drafts that go with it, and the note
+/// nobody has to write.
+Widget _discardSheet() => discardSheetFor(
+  itemID: 'item-8',
+  dependents: const [
+    (id: 'item-9', title: 'Plan nine', isDraft: true),
+    (id: 'item-10', title: 'Plan ten', isDraft: true),
+  ],
+);
+
 /// The work item's thread, or one of its §7 states.
 ///
 /// [adoptHead] is the host's adoption: a host that cannot adopt draws none, so
 /// the ownership-conflict case offers one and its item holds a pull request
 /// whose head could be adopted (web/bridge/factory_adopt_head.go).
+///
+/// [deliveryChoice] is the host's answer to a delivery choice, which a host
+/// that cannot send one draws none of, as it draws no adoption.
+///
+/// [activeRun] leaves a worker in a turn and an open pull request, so the merge
+/// control asks what happens to that run (factory reliability, finding 3).
+///
+/// [deliveryMerged] is the item its delivery choice is asked on: its delivery
+/// pull request merged, so the item reads as a merge waiting on the person
+/// rather than as work still going (factory reliability, finding 3).
 Widget _workItemScreen({
   StateKind? state,
-  String decisionKind = 'question',
+  String itemState = 'needs_input',
+  String? decisionKind = 'question',
   contract.FactoryItemStatus? status,
   bool adoptHead = false,
+  bool deliveryChoice = false,
+  bool deliveryMerged = false,
+  bool stopWorker = false,
   bool legible = false,
+  bool activeRun = false,
+  contract.FactoryDeliveryRecord? delivery,
+  Map<String, Object?>? planFrom,
+  Map<String, Object?>? specFrom,
+  bool discardable = false,
+  List<DiscardDependent> dependents = const [],
+  String? discardedReason,
+  List<WorkerAskView> workerAsk = const [],
 }) => WorkItemScreen(
   item: wmodel.WorkItemView.of(
     'local',
-    _workItem(decisionKind: decisionKind, pull: adoptHead, legible: legible),
+    _workItem(
+      itemState: itemState,
+      decisionKind: decisionKind,
+      pull: adoptHead || activeRun,
+      legible: legible,
+      activeRun: activeRun,
+      deliveryMerged: deliveryMerged,
+      delivery: delivery,
+      planFrom: planFrom,
+      specFrom: specFrom,
+      discardedReason: discardedReason,
+    ),
     status: status,
   ),
   state: state,
   now: shellNow,
+  // The drafts a discard would carry with it, and the action itself: a host
+  // that wired none gets a page that only reads (factory-authoring 1 §4.3).
+  dependents: dependents,
+  onDiscard: discardable ? (_, _) async {} : null,
+  onRefreshSources: specFrom == null && planFrom == null
+      ? null
+      : () async => const <wmodel.WorkItemSourceRefresh>[],
   // The models a retry may route the implementer to, as its host serves
   // them (factory decision 7).
   models: [
@@ -3577,7 +4527,66 @@ Widget _workItemScreen({
     ModelChoice(ref: 'local/deep', provider: 'local', model: 'deep'),
   ],
   onAdoptHead: adoptHead ? (_) async {} : null,
+  onStopWorker: stopWorker ? () async {} : null,
+  onDeliveryChoice: deliveryChoice ? (choice, brief) async {} : null,
+  // The workers parked on a request for the person, as the item page draws
+  // them (factory reliability finding 7).
+  workerAsks: workerAsk,
+  onAnswerWorkerAsk: workerAsk.isEmpty
+      ? null
+      : (ask, action, {reply, answers}) async {},
 );
+
+/// A reviewer parked on the subagent model-cost consent, as the item page draws
+/// it: an approval on the worker's own session (factory reliability finding 7).
+final List<WorkerAskView> _reviewerConsent = [
+  (
+    role: 'reviewer',
+    ask: model.Ask(
+      host: 'local',
+      id: 'tc-9',
+      sessionId: 'sess-rev',
+      kind: model.AskKind.approval,
+      thread: null,
+      title: 'Subagent will use glm-5.3-flash. Approve?',
+      body: '',
+      actions: const [
+        model.AskAction('Approve once', primary: true),
+        model.AskAction('Deny'),
+      ],
+      since: shellNow.subtract(const Duration(minutes: 20)),
+      source: AskSource.fleet,
+      scope: AskScope.everyone,
+    ),
+  ),
+];
+
+/// Two workers parked at once, each on the same per-session counter id: the
+/// implementer asks a question and the reviewer waits on a consent. The id is
+/// deliberately shared, because a tool call's id is unique only within its
+/// session (factory reliability finding 7).
+final List<WorkerAskView> _twoWorkerAsks = [
+  _reviewerConsent.single,
+  (
+    role: 'implementer',
+    ask: model.Ask(
+      host: 'local',
+      id: 'tc-9',
+      sessionId: 'sess-impl',
+      kind: model.AskKind.question,
+      thread: null,
+      title: 'Which branch?',
+      body: '',
+      actions: const [
+        model.AskAction('Reply', kind: model.AskActionKind.reply),
+      ],
+      questions: const [model.AskQuestion(text: 'Which branch?')],
+      since: shellNow.subtract(const Duration(minutes: 8)),
+      source: AskSource.fleet,
+      scope: AskScope.everyone,
+    ),
+  ),
+];
 
 /// What the bridge derived about [_workItem], as a card reads it
 /// (factory-legibility D1): its cause, the step it continues into, and whether
@@ -3591,8 +4600,10 @@ contract.FactoryItemStatus _workItemStatus({
   bool unpushedKnown = false,
   String mergeable = '',
   contract.FactoryWorkerStatus? worker,
+  List<String>? actions,
 }) => contract.FactoryItemStatus(
   itemID: 'item-8',
+  actions: actions,
   cause: cause,
   next: next,
   nextRound: nextRound,
@@ -3603,6 +4614,17 @@ contract.FactoryItemStatus _workItemStatus({
   worker: worker,
   observedAt: '2026-11-17T04:05:00Z',
   waitingSince: '2026-11-17T04:05:00Z',
+);
+
+/// The status of an item whose worker has a runtime the bridge cannot let the
+/// person attest away: it names stop_worker among the actions it admits.
+contract.FactoryItemStatus _liveWorkerStatus() => _workItemStatus(
+  worker: const contract.FactoryWorkerStatus(
+    agentID: 'agent-imp',
+    role: 'implementer',
+    state: 'live',
+  ),
+  actions: const ['retry', 'stop', 'reconcile', 'recover', 'stop_worker'],
 );
 
 /// One finding a review recorded (design C5): the severity the bridge kept, the
@@ -3901,6 +4923,26 @@ contract.FactoryItem _exhaustedOnABlocker() => _stoppedItem(
         'The retry keeps the rounds the item already spent',
         'app/lib/src/ui/factory/recovery_form.dart',
         149,
+      ),
+    ]),
+  ],
+);
+
+/// A step that failed the same way three times in a row (journal-size design
+/// J3): the card names the situation and the body is the bridge's own reason —
+/// the step, the count and the error as the worker reported it.
+contract.FactoryItem _repeatedFailureItem() => _stoppedItem(
+  kind: 'repeated_failure',
+  reason:
+      'restack failed 3 times in a row with the same error: rebasing onto '
+      '1f2e3d4 conflicts in app/lib/src/ui/factory/item_asks.dart',
+  rounds: [
+    _stopRound(1, [
+      _stopFinding(
+        'should-fix',
+        'The loop that restacked the same conflict is not interrupted',
+        'web/bridge/factory_controller.go',
+        475,
       ),
     ]),
   ],
@@ -4521,7 +5563,8 @@ ProjectModel _projectModel() => ProjectModel(
 );
 
 /// The bridge's answer for the fixture's backlog, as JSON: two entries the
-/// person and a client added, one started and one finished.
+/// person and a client added, one started, one finished, and one the bridge
+/// filed from a review finding.
 const _backlogEntries =
     '{"entries":['
     '{"id":"entry-1","projectRoot":"/home/u/alpha","title":"Tidy the docs",'
@@ -4538,7 +5581,15 @@ const _backlogEntries =
     '"createdAt":"2026-11-15T04:00:00Z","updatedAt":"2026-11-16T04:00:00Z"},'
     '{"id":"entry-4","projectRoot":"/home/u/alpha","title":"Ship the intake",'
     '"rank":"a3","state":"done","source":{"kind":"person"},"version":3,'
-    '"createdAt":"2026-11-14T04:00:00Z","updatedAt":"2026-11-16T04:00:00Z"}'
+    '"createdAt":"2026-11-14T04:00:00Z","updatedAt":"2026-11-16T04:00:00Z"},'
+    '{"id":"entry-5","projectRoot":"/home/u/alpha","title":"Name it plainly",'
+    '"notes":"call it done\\n\\n- Where: internal/x.go:42\\n- Severity: nit\\n'
+    '- Item: Draft the intake (item-1)\\n- Round: 1, head head-1",'
+    '"tags":["review","nit"],"rank":"a4","state":"open",'
+    '"links":[{"kind":"finding","ref":"item-1/1/0","title":"Name it plainly"},'
+    '{"kind":"item","ref":"item-1","title":"Draft the intake"}],'
+    '"source":{"kind":"factory"},"version":1,'
+    '"createdAt":"2026-11-16T06:00:00Z","updatedAt":"2026-11-16T06:00:00Z"}'
     ']}';
 
 /// A transport that answers the backlog route and nothing else: the fixture's
@@ -4995,20 +6046,443 @@ FactoryItem _submittedDraft({
   return FactoryItem.fromJson(json);
 }
 
+/// The attention list of the morning of 12 December (floor-attention D3): a
+/// question a person must answer, a restack the factory could not read, the
+/// plan queued behind the question and today's two merges — grouped by who has
+/// the next move, with one health line.
+///
+/// The folded groups are the width's own defaults, resolved by the screen: the
+/// narrow registration is drawn narrower, so it opens what a phone opens.
+/// [state] draws the §7 data state around the list.
+///
+/// [withReady] adds two ready items, one stacked on the other, which make the
+/// *Ready to merge* group: the stacked one has waited longest and sorts after
+/// the base it stands on.
+Widget _floorAttention({StateKind? state, bool withReady = false}) {
+  FactoryItem decided(
+    String id,
+    String title,
+    contract.FactoryDecision decision,
+  ) => factoryItem(
+    id: id,
+    title: title,
+    state: 'needs_input',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+    decision: decision,
+  );
+
+  /// An item today merged: its pull request is merged, and it last changed an
+  /// hour before the pinned clock, so it belongs in *Merged today* and nowhere
+  /// else.
+  FactoryItem mergedToday(String id, String title, int number) => factoryItem(
+    id: id,
+    title: title,
+    state: 'closed',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+    updatedAt: shellNow.subtract(const Duration(hours: 1)),
+    prs: [
+      contract.FactoryPR.fromJson({
+        'number': number,
+        'url': 'https://forge.test/acme/marshal/pull/$number',
+        'nodeId': 'node-$number',
+        'headRef': 'factory/$id',
+        'baseRef': 'main',
+        'headSha': 'sha$number',
+        'baseSha': 'sha${number - 1}',
+        'state': 'merged',
+        'draft': false,
+      }),
+    ],
+  );
+
+  final model = buildFloorModel(
+    items: [
+      (
+        host: 'strix',
+        item: decided(
+          'wo-answer',
+          'Restack the capture branch',
+          contract.FactoryDecision.fromJson({
+            'id': 'dec-answer',
+            'kind': 'question',
+            'question': 'Should the capture branch keep the old shim?',
+            'reason': '',
+            'effectId': '',
+            'createdAt': shellNow
+                .subtract(const Duration(hours: 6))
+                .toIso8601String(),
+          }),
+        ),
+      ),
+      (
+        host: 'strix',
+        item: decided(
+          'wo-lost',
+          'Restack after the rebase',
+          contract.FactoryDecision.fromJson({
+            'id': 'dec-lost',
+            'kind': 'recovery',
+            'question': '',
+            'reason': 'factory effect outcome uncertain: restack',
+            'effectId': 'restack-2',
+            'createdAt': shellNow
+                .subtract(const Duration(hours: 5))
+                .toIso8601String(),
+          }),
+        ),
+      ),
+      (
+        host: 'strix',
+        item: factoryItem(
+          id: 'wo-chain',
+          title: 'Chain the capture plans',
+          state: 'queued',
+          project: '/home/u/marshal',
+          repo: 'acme/marshal',
+          needs: const ['wo-answer'],
+        ),
+      ),
+      if (withReady) ...[
+        (
+          host: 'strix',
+          item: factoryItem(
+            id: 'wo-top',
+            title: 'Show the capture mode',
+            state: 'ready',
+            project: '/home/u/marshal',
+            repo: 'acme/marshal',
+            stack: contract.FactoryStack.fromJson({
+              'baseBranch': 'factory/wo-base',
+              'kind': 'need',
+              'state': 'stacked',
+              'needs': [
+                {'itemId': 'wo-base', 'headSha': 'sha-base', 'merged': false},
+              ],
+            }),
+          ),
+        ),
+        (
+          host: 'strix',
+          item: factoryItem(
+            id: 'wo-base',
+            title: 'Add the capture mode',
+            state: 'ready',
+            project: '/home/u/marshal',
+            repo: 'acme/marshal',
+          ),
+        ),
+      ],
+      (
+        host: 'strix',
+        item: mergedToday('wo-merged-1', 'Capture the shim', 288),
+      ),
+      (
+        host: 'strix',
+        item: mergedToday('wo-merged-2', 'Retire the old capture path', 289),
+      ),
+    ],
+    independentAgents: const [],
+    hosts: const <HostCapacity>[],
+    needsYouCount: 0,
+    readyPullCount: 0,
+    lanes: 3,
+    held: 1,
+    queueHost: 'strix',
+    now: shellNow,
+  );
+
+  final statuses = {
+    ('strix', 'wo-answer'): factoryStatusOf(
+      'wo-answer',
+      waitingOn: 'person',
+      since: shellNow.subtract(const Duration(hours: 6)),
+    ),
+    ('strix', 'wo-lost'): factoryStatusOf(
+      'wo-lost',
+      waitingOn: 'person',
+      since: shellNow.subtract(const Duration(hours: 5)),
+    ),
+    ('strix', 'wo-chain'): factoryStatusOf(
+      'wo-chain',
+      waitingOn: 'need',
+      since: shellNow.subtract(const Duration(hours: 4)),
+    ),
+    if (withReady) ...{
+      ('strix', 'wo-top'): factoryStatusOf(
+        'wo-top',
+        waitingOn: 'person',
+        since: shellNow.subtract(const Duration(hours: 3)),
+      ),
+      ('strix', 'wo-base'): factoryStatusOf(
+        'wo-base',
+        waitingOn: 'person',
+        since: shellNow.subtract(const Duration(hours: 1)),
+      ),
+    },
+    ('strix', 'wo-merged-1'): factoryStatusOf('wo-merged-1', waitingOn: 'none'),
+    ('strix', 'wo-merged-2'): factoryStatusOf('wo-merged-2', waitingOn: 'none'),
+  };
+
+  return FloorScreen(
+    model: model,
+    now: shellNow,
+    state: state,
+    staleAge: state == StateKind.stale ? '4m' : null,
+    groups: floorListGroups(
+      model.allOrders,
+      statuses,
+      FloorGrouping.waitingOn,
+      shellNow,
+    ),
+    health: const FloorHealthLine(
+      scheduler: 'running',
+      lostNow: 1,
+      lanesBusy: 1,
+      lanes: 3,
+      lostRecent: Duration.zero,
+    ),
+    onRetry: () {},
+    onNewWorkOrder: () {},
+    onSelectOrder: (_, _) {},
+    onSelectProject: (_) {},
+    onSelectHost: (_) {},
+    onAttachTui: (_) {},
+    onOpenTranscript: (_, _) {},
+  );
+}
+
+/// "Factory reliability 2" (PR #444) with its reviewer parked on a request for
+/// the person, as the bridge's queue reports it: the attention list's row says
+/// what is asked, and the item's panel draws the request as an ask card with its
+/// actions. [question] makes the request a question rather than a tool approval.
+///
+({FloorModel model, FloorOrderSummary order}) _workerAskFloor({
+  required bool question,
+}) {
+  final item = factoryItem(
+    id: 'wo-rel2',
+    title: 'Factory reliability 2',
+    state: 'reviewing',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+    workers: [
+      factoryWorker(agentId: 'ag-rev', sessionId: 'sess-rev', role: 'reviewer'),
+    ],
+    prs: [
+      contract.FactoryPR.fromJson({
+        'number': 444,
+        'url': 'https://forge.test/acme/marshal/pull/444',
+        'nodeId': 'node-444',
+        'headRef': 'factory/wo-rel2',
+        'baseRef': 'main',
+        'headSha': 'sha444',
+        'baseSha': 'sha443',
+        'state': 'open',
+        'draft': false,
+      }),
+    ],
+  );
+  final model = buildFloorModel(
+    items: [(host: 'strix', item: item)],
+    independentAgents: const [],
+    hosts: const <HostCapacity>[],
+    needsYouCount: 1,
+    readyPullCount: 0,
+    lanes: 3,
+    held: 1,
+    queueHost: 'strix',
+    selectedItemId: item.id,
+    now: shellNow,
+    queueRows: [
+      QueueRow(
+        entry: contract.FactoryQueueEntry.fromJson({
+          'itemId': item.id,
+          'rank': 'a0',
+          'lane': true,
+          'waiting': 'person',
+          'ask': {
+            'agentId': 'ag-rev',
+            'role': 'reviewer',
+            'kind': question ? 'question' : 'approval',
+            'requestId': question ? 'q-4' : 'tc-4',
+            'text': question
+                ? 'Should the capture branch keep the old shim?'
+                : 'Subagent will use glm-5.3-flash. Approve?',
+            'since': shellNow
+                .subtract(const Duration(minutes: 38))
+                .toIso8601String(),
+          },
+        }),
+        item: item,
+        on: const [],
+      ),
+    ],
+  );
+  return (model: model, order: model.allOrders.single);
+}
+
+/// The ask the inbox gives that request: the same card, actions and words an
+/// agent's own request has there.
+model.Ask _workerAskCard(FloorOrderSummary order, {required bool question}) {
+  final asked = order.workerAsk!;
+  return model.Ask(
+    host: order.host,
+    id: asked.requestID,
+    kind: question ? model.AskKind.question : model.AskKind.approval,
+    thread: null,
+    title: asked.text ?? '',
+    body: '',
+    actions: question
+        ? const [model.AskAction('Reply', kind: model.AskActionKind.reply)]
+        : const [
+            model.AskAction('Approve once', primary: true),
+            model.AskAction('Deny'),
+          ],
+    questions: question
+        ? [model.AskQuestion(text: asked.text ?? '')]
+        : const [],
+    since: DateTime.parse(asked.since),
+    source: AskSource.fleet,
+    scope: AskScope.everyone,
+  );
+}
+
+FloorItemView _workerAskPanelView(
+  FloorOrderSummary order, {
+  required bool question,
+}) => FloorItemView(
+  order: order,
+  status: FloorWaitGroup.you,
+  now: shellNow,
+  pinned: false,
+  itemView: wmodel.WorkItemView.of(order.host, order.item),
+  workerAsk: _workerAskCard(order, question: question),
+  workerAskRole: 'reviewer',
+  onAnswerWorkerAsk: (ask, action, {reply, answers}) {},
+  onAttachTui: (_) {},
+  onOpenTranscript: () {},
+  onOpenFullPage: () {},
+);
+
+Widget _floorWorkerAsk({required bool question, StateKind? state}) {
+  final (:model, :order) = _workerAskFloor(question: question);
+  final statuses = {
+    ('strix', order.item.id): factoryStatusOf(
+      order.item.id,
+      waitingOn: 'person',
+      since: shellNow.subtract(const Duration(minutes: 38)),
+    ),
+  };
+  return FloorScreen(
+    model: model,
+    now: shellNow,
+    state: state,
+    staleAge: state == StateKind.stale ? '4m' : null,
+    groups: floorListGroups(
+      model.allOrders,
+      statuses,
+      FloorGrouping.waitingOn,
+      shellNow,
+    ),
+    health: const FloorHealthLine(
+      scheduler: 'running',
+      lostNow: 0,
+      lanesBusy: 1,
+      lanes: 3,
+      lostRecent: Duration.zero,
+    ),
+    itemBuilder: (
+      order, {
+      required status,
+      required pinned,
+      required twoColumns,
+      required scrollToAsk,
+      required showTitle,
+      required onOpenItem,
+      onTogglePin,
+      onClose,
+    }) => _workerAskPanelView(order, question: question),
+    onRetry: () {},
+    onNewWorkOrder: () {},
+    onSelectOrder: (_, _) {},
+    onSelectProject: (_) {},
+    onSelectHost: (_) {},
+    onAttachTui: (_) {},
+    onOpenTranscript: (_, _) {},
+  );
+}
+
+/// The item's panel on its own, as the sheet and the pinned modal draw it. The
+/// panel reads nothing of its own, so its §7 states are the Floor's around it.
+Widget _workerAskPanel({required bool question}) {
+  final (:model, :order) = _workerAskFloor(question: question);
+  return SingleChildScrollView(
+    child: _workerAskPanelView(order, question: question),
+  );
+}
+
 Widget _floorScreen({StateKind? state}) =>
     _floorWith(_floorModel(), state: state);
+
+/// The Floor with an item pinned to the side (floor-attention D5, D6): one
+/// column beside the list, and the list still usable beside it.
+Widget _floorPinned({StateKind? state}) =>
+    _floorWith(_floorModel(), state: state, pinned: true, itemBuilder: true);
+
+/// The item alone, as the wide modal draws it (D5): two columns, the activity
+/// on the right. Below `Layout.medium` the host never opens the item in two
+/// columns — a phone gets the one-column sheet — so the fixture asks the width
+/// the way `FloorScreen` does rather than pinning the flag on.
+Widget _floorItemModal() {
+  final order = _floorModel().selectedOrder!;
+  return SingleChildScrollView(
+    child: Padding(
+      padding: const EdgeInsets.all(Space.s16),
+      child: Builder(
+        builder: (context) => floorItemFor(
+          order,
+          now: shellNow,
+          twoColumns: MediaQuery.sizeOf(context).width >= Layout.medium,
+        ),
+      ),
+    ),
+  );
+}
+
+/// The item alone, as the phone's sheet draws it (D10): one column, the ask
+/// first.
+Widget _floorItemSheet() {
+  final order = _floorModel().selectedOrder!;
+  return SingleChildScrollView(
+    child: Padding(
+      padding: const EdgeInsets.all(Space.s16),
+      child: floorItemFor(order, now: shellNow),
+    ),
+  );
+}
 
 /// One Floor over [model], with the callbacks every Floor fixture wires.
 Widget _floorWith(
   FloorModel model, {
   StateKind? state,
   Set<String> openChildren = const {},
+  Map<String, bool>? foldOverrides,
+  bool pinned = false,
+  bool itemBuilder = false,
 }) => FloorScreen(
   model: model,
   now: shellNow,
+  groups: floorGroupsOf(model, shellNow),
+  foldOverrides: foldOverrides,
   state: state,
   staleAge: state == StateKind.stale ? '4m' : null,
   openChildren: openChildren,
+  pinned: pinned,
+  itemBuilder: itemBuilder ? floorItemBuilder(now: shellNow) : null,
+  onPinned: (_) {},
+  onCloseOrder: () {},
   onRetry: () {},
   onNewWorkOrder: () {},
   onSelectOrder: (_, _) {},
@@ -5017,6 +6491,182 @@ Widget _floorWith(
   onAttachTui: (_) {},
   onOpenTranscript: (_, _) {},
 );
+
+/// The Floor's Timeline view on the morning of 12 December (floor-attention
+/// D8): the span the factory lost overnight, a person who has not answered, an
+/// item working now and one queued behind it — in one programme and one item
+/// standing alone, so both a programme heading and *Other work items* are
+/// drawn, with the axis above them.
+///
+/// The shapes are the real morning's: a lost span several hours long, and a
+/// person span still open at the right edge.
+Widget _floorTimeline({StateKind? state}) {
+  final now = DateTime.utc(2026, 12, 12, 11, 30);
+  final programme = contract.FactorySubmissionRef.fromJson({
+    'id': 'sub-intake',
+    'title': 'Intake labels',
+    'position': 1,
+    'size': 3,
+  });
+  final items = [
+    factoryItem(
+      id: 'fa-lost',
+      title: 'Restack the config loader',
+      state: 'needs_input',
+      project: '/home/u/marshal',
+      repo: 'acme/marshal',
+      submission: programme,
+      updatedAt: now,
+    ),
+    factoryItem(
+      id: 'fa-person',
+      title: 'Answer the reviewer about the retry',
+      state: 'needs_input',
+      project: '/home/u/marshal',
+      repo: 'acme/marshal',
+      submission: programme,
+      updatedAt: now,
+    ),
+    factoryItem(
+      id: 'fa-work',
+      title: 'Draw the attention list',
+      state: 'implementing',
+      project: '/home/u/marshal',
+      repo: 'acme/marshal',
+      submission: programme,
+      workers: [
+        factoryWorker(
+          agentId: 'ag-work',
+          sessionId: 'sess-work',
+          role: 'implementer',
+        ),
+      ],
+      updatedAt: now,
+    ),
+    factoryItem(
+      id: 'fa-alone',
+      title: 'Tidy the build scripts',
+      state: 'queued',
+      project: '/home/u/widgets',
+      repo: 'acme/widgets',
+      updatedAt: now,
+    ),
+  ];
+  final model = buildFloorModel(
+    items: [for (final item in items) (host: 'studio-box', item: item)],
+    independentAgents: const [],
+    hosts: const [],
+    needsYouCount: 0,
+    readyPullCount: 0,
+    now: now,
+  );
+  contract.FactoryTimeline timeline(
+    String id,
+    List<Map<String, Object?>> spans,
+    Map<String, int> totals,
+  ) => contract.FactoryTimeline.fromJson({
+    'itemId': id,
+    'since': '2026-12-11T23:30:00Z',
+    'until': '2026-12-12T11:30:00Z',
+    'spans': spans,
+    'totals': totals,
+  });
+  const open = '0001-01-01T00:00:00Z';
+  final timelines = <String, contract.FactoryTimeline>{
+    'fa-lost': timeline(
+      'fa-lost',
+      [
+        {
+          'kind': 'lost',
+          'start': '2026-12-11T23:35:00Z',
+          'end': '2026-12-12T08:55:00Z',
+        },
+        {
+          'kind': 'working',
+          'start': '2026-12-12T08:55:00Z',
+          'end': '2026-12-12T09:20:00Z',
+        },
+        {
+          'kind': 'checks',
+          'start': '2026-12-12T09:20:00Z',
+          'end': '2026-12-12T10:05:00Z',
+        },
+        {'kind': 'lost', 'start': '2026-12-12T10:05:00Z', 'end': open},
+      ],
+      {'lost': 33600, 'working': 1500, 'checks': 2700},
+    ),
+    'fa-person': timeline(
+      'fa-person',
+      [
+        {
+          'kind': 'reviewing',
+          'start': '2026-12-12T01:00:00Z',
+          'end': '2026-12-12T02:10:00Z',
+        },
+        {'kind': 'person', 'start': '2026-12-12T02:10:00Z', 'end': open},
+      ],
+      {'reviewing': 4200, 'person': 33600},
+    ),
+    'fa-work': timeline(
+      'fa-work',
+      [
+        {
+          'kind': 'queued',
+          'start': '2026-12-11T23:30:00Z',
+          'end': '2026-12-12T10:40:00Z',
+        },
+        {'kind': 'working', 'start': '2026-12-12T10:40:00Z', 'end': open},
+      ],
+      {'queued': 40200, 'working': 3000},
+    ),
+    'fa-alone': timeline(
+      'fa-alone',
+      [
+        {'kind': 'queued', 'start': '2026-12-12T09:00:00Z', 'end': open},
+      ],
+      {'queued': 9000},
+    ),
+  };
+  return FloorScreen(
+    model: model,
+    now: now,
+    showTimeline: true,
+    groups: floorListGroups(
+      model.allOrders,
+      const {},
+      FloorGrouping.waitingOn,
+      now,
+    ),
+    timelineGroups: floorTimelineRows(
+      model.allOrders,
+      (_, id) => timelines[id],
+      FloorRange.twelveHours,
+      now,
+      (_, _) {},
+    ),
+    timelineRange: FloorRange.twelveHours,
+    timelineState: state,
+    // Only a failure says why it failed: the empty case says there is nothing
+    // to trace, in its own words, rather than a route error.
+    timelineDetail: switch (state) {
+      null || StateKind.loading || StateKind.empty => null,
+      _ =>
+        'The item timelines could not be read: the bridge said no such route.',
+    },
+    timelineStaleAge: '4m',
+    onTimelineRange: (_) {},
+    onRetryTimeline: () {},
+    onNewWorkOrder: () {},
+    onSelectOrder: (_, _) {},
+    onSelectProject: (_) {},
+    onSelectHost: (_) {},
+    onAttachTui: (_) {},
+    onOpenTranscript: (_, _) {},
+    onPinned: (_) {},
+    onCloseOrder: () {},
+    onRetry: () {},
+  );
+}
 
 /// The children an implementer reports, as its card lists them: a failed child
 /// first, one that finished and was merged, and two still running with the
@@ -5137,6 +6787,45 @@ Widget _floorUnwell({StateKind? state}) => FloorScreen(
   onOpenTranscript: (_, _) {},
 );
 
+/// The Floor while one scheduling pass has run far past the time a pass takes
+/// (factory reliability finding 2): the scheduler is inside that pass, so no
+/// work is being started.
+///
+/// The row is built by [factoryHealthRows] from a real health answer rather
+/// than written out here, so it cannot drift from what the Floor draws: the
+/// pass began at 01:50 UTC, two hours and twenty-two minutes before
+/// [shellNow], and the sentence and its age are whatever the model makes of
+/// that.
+Widget _floorPassStuck({StateKind? state}) => FloorScreen(
+  model: _floorModel(
+    health: factoryHealthRows(
+      'studio-box',
+      contract.FactoryHealth(
+        scheduler: 'running',
+        lastPassAt: '',
+        passStartedAt: shellNow
+            .subtract(const Duration(hours: 2, minutes: 22))
+            .toIso8601String(),
+        failures: 0,
+        lastErrorAt: '',
+        forgePausedTil: '',
+        failingItems: 0,
+      ),
+      shellNow,
+    ),
+  ),
+  now: shellNow,
+  state: state,
+  staleAge: state == StateKind.stale ? '4m' : null,
+  onRetry: () {},
+  onNewWorkOrder: () {},
+  onSelectOrder: (_, _) {},
+  onSelectProject: (_) {},
+  onSelectHost: (_) {},
+  onAttachTui: (_) {},
+  onOpenTranscript: (_, _) {},
+);
+
 /// The parked-worker transcript in [status]. A held transcript is the thread
 /// fixture's, read 4m before the screen's clock.
 Widget _parkedTranscript(ParkedTranscriptStatus status) {
@@ -5195,6 +6884,12 @@ Widget _edgesSheet({StateKind? state}) => SingleChildScrollView(
     onRetry: () {},
   ),
 );
+
+/// The merge confirmation's fixture: the question a reviewed item's merge asks
+/// while its own run is still in a turn (factory reliability, finding 3), with
+/// stopping the run offered first.
+Widget _mergeRunSheet() =>
+    mergeRunSheet(number: 412, base: 'main', onStop: () {}, onKeepGoing: () {});
 
 /// The approve-together sheet's fixture: one submission of two drafts and one
 /// draft made alone (queue spec §5.3, §5.4).

@@ -444,6 +444,10 @@ abstract final class Sizes {
   /// The least a `TimeTrack` span is drawn wide, so one short step stays
   /// visible on a range of hours.
   static const double span = 4;
+
+  /// A full-height sheet's drag handle: 40 wide and 5 thick (§5, §9).
+  static const double sheetHandleWidth = 40;
+  static const double sheetHandleHeight = 5;
 }
 
 /// §4 — the layout widths.
@@ -488,4 +492,9 @@ abstract final class Layout {
 
   /// Docked Factory Floor station inspector drawer width.
   static const double inspectorFloor = 360;
+
+  /// The width the design is checked at below `Layout.narrow`: a phone held in
+  /// one hand (floor-attention D10, §11). It is the narrow window the gallery
+  /// draws its narrow specimens in, and the width `overflow_test.dart` uses.
+  static const double phone = 390;
 }

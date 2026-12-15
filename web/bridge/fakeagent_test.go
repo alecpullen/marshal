@@ -35,11 +35,22 @@ type fakeAgent struct {
 	// registry's config methods name a refusal by code.
 	refusals map[string]*childError
 	// caps replaces the capabilities initialize advertises.
-	caps     map[string]any
+	caps map[string]any
+	// answers records the responses the bridge wrote to requests this fake
+	// issued, so a test can assert what a parked permission or question was
+	// answered with rather than only that a route accepted the answer.
+	answers  []capturedAnswer
 	sessions int
 	gens     int
 	writeMu  sync.Mutex
 	out      io.WriteCloser
+}
+
+// capturedAnswer is one response the bridge wrote to a request this fake
+// issued: the id it answers and the frame it wrote, result included.
+type capturedAnswer struct {
+	ID   string `json:"id"`
+	Body string `json:"body"`
 }
 
 func newFakeAgent() *fakeAgent { return &fakeAgent{results: map[string]any{}} }
@@ -81,7 +92,26 @@ func (a *fakeAgent) serveAs(conn int, r io.Reader, w io.WriteCloser) {
 			Method string          `json:"method"`
 			Params json.RawMessage `json:"params"`
 		}
-		if json.Unmarshal(sc.Bytes(), &req) != nil || req.Method == "" {
+		if json.Unmarshal(sc.Bytes(), &req) != nil {
+			continue
+		}
+		if req.Method == "" {
+			// No method with an id: the bridge answering a request this fake
+			// issued, which is how a parked permission or question is resolved
+			// (registry.go awaitPermission → the Child's reply). Recording it
+			// is what lets a test assert the decision that reached the agent.
+			// The id is recorded as the string it is, not as the raw JSON token:
+			// a raw token keeps its quotes, and a test comparing ids would
+			// silently never match.
+			if len(req.ID) > 0 {
+				var id string
+				if err := json.Unmarshal(req.ID, &id); err != nil {
+					id = string(req.ID)
+				}
+				a.mu.Lock()
+				a.answers = append(a.answers, capturedAnswer{ID: id, Body: sc.Text()})
+				a.mu.Unlock()
+			}
 			continue
 		}
 		a.mu.Lock()
@@ -153,6 +183,28 @@ func (a *fakeAgent) notify(method string, params any) {
 	if a.out != nil {
 		_ = json.NewEncoder(a.out).Encode(map[string]any{"jsonrpc": "2.0", "method": method, "params": params})
 	}
+}
+
+// request sends a request the *agent* issues — a parked permission or
+// question — which the bridge answers once a person decides. Its reply is
+// recorded in answers, so a test can assert the decision itself.
+func (a *fakeAgent) request(id, method string, params any) {
+	a.writeMu.Lock()
+	defer a.writeMu.Unlock()
+	if a.out == nil {
+		return
+	}
+	_ = json.NewEncoder(a.out).Encode(map[string]any{
+		"jsonrpc": "2.0", "id": id, "method": method, "params": params,
+	})
+}
+
+// answersSeen returns the replies the bridge wrote to this fake's own
+// requests, in arrival order.
+func (a *fakeAgent) answersSeen() []capturedAnswer {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]capturedAnswer(nil), a.answers...)
 }
 
 // die hangs up the current generation, as a crashed agent would.

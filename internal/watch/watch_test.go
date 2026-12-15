@@ -3,12 +3,15 @@ package watch
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"marshal/internal/pubsub"
 	"marshal/internal/tools/native"
 )
 
@@ -1149,5 +1152,166 @@ func TestSampleErrorAfterStopNeverResurrectsTheWatch(t *testing.T) {
 		if e.State == StateError {
 			t.Fatalf("a retired watch republished %s: %+v", e.State, e)
 		}
+	}
+}
+
+// TestRunJobWatchSubscribesBeforeCheckingTerminal pins the ordering that closes
+// the lost-transition window: the job subscription must exist before the
+// goroutine's initial terminal check. Check-then-subscribe drops a transition
+// that lands between them — the check saw the job running, and the event was
+// published before anyone was listening — so the watch never fires.
+func TestRunJobWatchSubscribesBeforeCheckingTerminal(t *testing.T) {
+	var mu sync.Mutex
+	lookups, subscribes := 0, 0
+	lookupBeforeSubscribe := false
+
+	events := make(chan pubsub.Event[native.JobEvent], 4)
+	reports := make(chan Report, 4)
+
+	m := newTestManager(t, Deps{
+		JobLookup: func(id string) (native.JobInfo, bool) {
+			mu.Lock()
+			lookups++
+			// The first lookup is Start's registration validation. Every
+			// later one is the job goroutine's initial state check, which
+			// must already have a subscriber behind it.
+			if lookups > 1 && subscribes == 0 {
+				lookupBeforeSubscribe = true
+			}
+			mu.Unlock()
+			return native.JobInfo{ID: id, Status: native.StatusRunning}, true
+		},
+		SubscribeJobs: func(ctx context.Context) (<-chan pubsub.Event[native.JobEvent], func()) {
+			mu.Lock()
+			subscribes++
+			mu.Unlock()
+			return events, func() {}
+		},
+		OnFire: func(r Report) { reports <- r },
+	})
+
+	if _, _, err := m.Start(Spec{Name: "job", Kind: KindJob, JobID: "job-1"}); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		mu.Lock()
+		ready := subscribes > 0 && lookups > 1
+		mu.Unlock()
+		if ready {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the job watch goroutine never subscribed and checked")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	mu.Lock()
+	bad := lookupBeforeSubscribe
+	mu.Unlock()
+	if bad {
+		t.Fatal("the job watch checked terminal state before subscribing: a transition landing between the two is lost")
+	}
+
+	// The transition that would have been lost: published into the buffer the
+	// loop already holds. It must fire the watch without a second check.
+	events <- pubsub.Event[native.JobEvent]{
+		Payload: native.JobEvent{Jobs: []native.JobInfo{{ID: "job-1", Status: native.StatusCompleted}}},
+	}
+
+	select {
+	case r := <-reports:
+		if !strings.Contains(r.Sample, "status=completed") {
+			t.Fatalf("fire sample = %q, want status=completed", r.Sample)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the buffered terminal transition never fired the watch")
+	}
+}
+
+// TestRunJobWatchMissingJobAutoStopsAndReleasesSlot pins that a job which has
+// vanished by the time the watch goroutine looks is retired, not left holding
+// one of the MaxWatches slots. One error sample can never reach the
+// consecutive-error budget, so the old path kept the registration forever.
+func TestRunJobWatchMissingJobAutoStopsAndReleasesSlot(t *testing.T) {
+	var lookups int32
+	events := make(chan pubsub.Event[native.JobEvent], 1)
+	reports := make(chan Report, 4)
+
+	m := newTestManager(t, Deps{
+		JobLookup: func(id string) (native.JobInfo, bool) {
+			// The job exists at registration (Start validates it) and is gone
+			// by the time the goroutine takes its initial look.
+			if atomic.AddInt32(&lookups, 1) == 1 {
+				return native.JobInfo{ID: id, Status: native.StatusRunning}, true
+			}
+			return native.JobInfo{}, false
+		},
+		SubscribeJobs: func(ctx context.Context) (<-chan pubsub.Event[native.JobEvent], func()) {
+			return events, func() {}
+		},
+		OnFire: func(r Report) { reports <- r },
+	})
+
+	id, _, err := m.Start(Spec{Name: "job", Kind: KindJob, JobID: "job-gone"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case r := <-reports:
+		if !r.AutoRemoved || !r.IsError {
+			t.Fatalf("report = %+v, want an auto-removed error report", r)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("a watch on a vanished job never reported")
+	}
+
+	// The registration is gone, so its slot is free again.
+	if _, err := m.Status(id); err == nil {
+		t.Fatalf("watch %s is still registered after its job vanished (slot leak)", id)
+	}
+	if n := len(m.List()); n != 0 {
+		t.Fatalf("List() = %d watches, want 0", n)
+	}
+}
+
+// TestSampleFileResolvesRelativePathAgainstDirFn pins that a relative file path
+// is resolved against the session's working directory. Unresolved, the glob is
+// evaluated against the process's own cwd, matches nothing, and the watch never
+// fires on the file the caller named.
+func TestSampleFileResolvesRelativePathAgainstDirFn(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "pkg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, "pkg", "watch.go")
+	if err := os.WriteFile(target, []byte("package pkg"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	s := sourceSampler{deps: Deps{DirFn: func() string { return dir }}}
+
+	rel, err := s.Sample(context.Background(), &watch{id: "w1", name: "rel", kind: KindFile, path: filepath.Join("pkg", "*.go")})
+	if err != nil {
+		t.Fatalf("relative sample: %v", err)
+	}
+	if !rel.Exists || rel.Hash == "" {
+		t.Fatalf("relative path sample = %+v, want a match under %s", rel, dir)
+	}
+
+	// An absolute path is used as given: DirFn is not prefixed onto it, and
+	// both forms hash the same file to the same value.
+	abs, err := s.Sample(context.Background(), &watch{id: "w2", name: "abs", kind: KindFile, path: target})
+	if err != nil {
+		t.Fatalf("absolute sample: %v", err)
+	}
+	if !abs.Exists {
+		t.Fatalf("absolute path sample = %+v, want a match", abs)
+	}
+	if abs.Hash != rel.Hash {
+		t.Fatalf("relative and absolute samples hashed the same file differently: %q vs %q", rel.Hash, abs.Hash)
 	}
 }

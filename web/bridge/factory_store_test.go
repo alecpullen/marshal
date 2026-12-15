@@ -1,13 +1,17 @@
 package bridge
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"marshal/web/bridge/contract"
 )
 
 func factoryReq() FactoryCreate {
@@ -397,8 +401,9 @@ func TestFactoryHostSettingsRefusesAStaleETag(t *testing.T) {
 }
 
 // TestFactoryHostSettingsAboveTheSlotLimitIsCapped pins the cap: a stored lane
-// count above the host's agent-slot limit is honoured as the limit and reported
-// as such, and the stored value is kept, so raising the limit restores it.
+// count above what the host's slots can run is honoured as the ceiling and
+// reported as such, and the stored value is kept, so raising the limit restores
+// it.
 func TestFactoryHostSettingsAboveTheSlotLimitIsCapped(t *testing.T) {
 	s, err := OpenFactoryStore(t.TempDir())
 	if err != nil {
@@ -415,13 +420,18 @@ func TestFactoryHostSettingsAboveTheSlotLimitIsCapped(t *testing.T) {
 	if state.Settings.Lanes != 6 {
 		t.Fatalf("stored lanes = %d, want the written 6", state.Settings.Lanes)
 	}
-	if state.SlotLimit != 2 || state.Effective != 2 {
-		t.Fatalf("state = %+v, want slot limit 2 and 2 effective lanes", state)
+	// Two slots hold one work item of two workers, so the host runs one lane
+	// however many were stored.
+	if state.SlotLimit != 2 || state.LaneCeiling != 1 || state.Effective != 1 {
+		t.Fatalf("state = %+v, want slot limit 2, ceiling 1 and 1 effective lane", state)
+	}
+	if state.EffectiveReason == "" {
+		t.Fatal("a stored count above the ceiling was capped without saying why")
 	}
 	if state.ETag != etag {
 		t.Fatalf("state etag = %q, want %q", state.ETag, etag)
 	}
-	// A value below the limit runs as it stands.
+	// A value below the ceiling runs as it stands, and nothing explains it.
 	settings, etag, err = s.PutHostSettings(FactoryHostSettings{Lanes: 1}, etag)
 	if err != nil {
 		t.Fatal(err)
@@ -429,9 +439,92 @@ func TestFactoryHostSettingsAboveTheSlotLimitIsCapped(t *testing.T) {
 	if state = c.factoryHostSettingsState(settings, etag); state.Effective != 1 {
 		t.Fatalf("state = %+v, want 1 effective lane", state)
 	}
-	// A controller that was never told the limit reports the fleet's default.
-	if plain := NewFactoryController(s, nil, nil); plain.factoryHostSettingsState(FactoryHostSettings{Lanes: 9}, etag).Effective != factoryDefaultSlotLimit {
+	if state.EffectiveReason != "" {
+		t.Fatalf("a count nothing capped was explained: %q", state.EffectiveReason)
+	}
+	// A controller that was never told the limit reports the fleet's default,
+	// capped by the same rule.
+	plain := NewFactoryController(s, nil, nil).factoryHostSettingsState(FactoryHostSettings{Lanes: 9}, etag)
+	if plain.SlotLimit != factoryDefaultSlotLimit {
 		t.Fatalf("a controller with no slot limit did not default to %d", factoryDefaultSlotLimit)
+	}
+	if want := factoryDefaultSlotLimit / factoryMaxWorkersPerItem; plain.Effective != want {
+		t.Fatalf("effective lanes = %d with no slot limit set, want %d", plain.Effective, want)
+	}
+}
+
+// TestFactoryLanesAreCappedByTheWorkersAnItemHolds is task 2 of the factory
+// reliability plan: the lanes a host runs are its slots divided by the workers
+// one item can hold at once, never below one, because a lane that promised the
+// slot count would promise the host more workers than it has slots — 16 lanes on
+// 16 slots asked for up to 32 agents and the pass that asked for them blocked
+// (finding 2).
+func TestFactoryLanesAreCappedByTheWorkersAnItemHolds(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		slots   int
+		stored  int
+		lanes   int
+		ceiling int
+	}{
+		{name: "one slot still runs one lane", slots: 1, stored: 4, lanes: 1, ceiling: 1},
+		{name: "two slots are one item", slots: 2, stored: 4, lanes: 1, ceiling: 1},
+		{name: "three slots are one item", slots: 3, stored: 4, lanes: 1, ceiling: 1},
+		{name: "four slots are two items", slots: 4, stored: 4, lanes: 2, ceiling: 2},
+		{name: "eight slots are four items", slots: 8, stored: 8, lanes: 4, ceiling: 4},
+		{name: "the incident's sixteen", slots: 16, stored: 16, lanes: 8, ceiling: 8},
+		{name: "a stored count under the ceiling stands", slots: 16, stored: 3, lanes: 3, ceiling: 8},
+		{name: "one stored lane stands", slots: 16, stored: 1, lanes: 1, ceiling: 8},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := OpenFactoryStore(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			c := NewFactoryController(s, nil, nil)
+			c.SetSlotLimit(tc.slots)
+			if got := c.effectiveLanes(tc.stored); got != tc.lanes {
+				t.Fatalf("%d slots run %d lanes for a stored %d, want %d", tc.slots, got, tc.stored, tc.lanes)
+			}
+			state := c.factoryHostSettingsState(FactoryHostSettings{Lanes: tc.stored}, "etag")
+			if state.LaneCeiling != tc.ceiling {
+				t.Fatalf("%d slots report a ceiling of %d, want %d", tc.slots, state.LaneCeiling, tc.ceiling)
+			}
+			// The cap reduces the count that runs, never the count stored.
+			if state.Settings.Lanes != tc.stored {
+				t.Fatalf("the stored %d lanes became %d", tc.stored, state.Settings.Lanes)
+			}
+			capped := tc.stored > tc.lanes
+			if capped != (state.EffectiveReason != "") {
+				t.Fatalf("capped=%v with reason %q", capped, state.EffectiveReason)
+			}
+		})
+	}
+}
+
+// TestFactoryLanesCapReasonNamesWhatCappedIt holds the sentence to the two
+// numbers a person can act on: the host's slots, and the workers one item holds.
+func TestFactoryLanesCapReasonNamesWhatCappedIt(t *testing.T) {
+	reason := factoryLanesCapReason(16, 8, 16)
+	for _, want := range []string{"8 lanes", "16 agent slots", "2 workers", "16 lanes you stored"} {
+		if !strings.Contains(reason, want) {
+			t.Fatalf("the reason does not name %q: %s", want, reason)
+		}
+	}
+	if got := factoryLanesCapReason(4, 4, 16); got != "" {
+		t.Fatalf("an uncapped count was explained: %q", got)
+	}
+	// A host of one slot says so in the singular, and still names the worker
+	// count that made one lane of it.
+	one := factoryLanesCapReason(4, 1, 1)
+	for _, want := range []string{"runs 1 lane", "1 agent slot", "2 workers"} {
+		if !strings.Contains(one, want) {
+			t.Fatalf("the one-slot reason does not name %q: %s", want, one)
+		}
+	}
+	if factorySlotsPerLane() != factoryMaxWorkersPerItem {
+		t.Fatalf("a lane claims %d slots but an item holds %d workers", factorySlotsPerLane(), factoryMaxWorkersPerItem)
 	}
 }
 
@@ -475,4 +568,235 @@ func TestFactoryStoreReplaysPreSliceEntryWithoutNarration(t *testing.T) {
 	if got.Rounds[0].Implementation.Narration != nil {
 		t.Fatalf("pre-slice report gained a narration: %+v", got.Rounds[0].Implementation.Narration)
 	}
+}
+
+type liveDeltaKey struct {
+	itemID  string
+	version uint64
+	resync  bool
+}
+
+type liveDeltaSink struct {
+	mu     sync.Mutex
+	deltas []contract.FactoryItemDelta
+}
+
+func newLiveDeltaSink() *liveDeltaSink { return &liveDeltaSink{} }
+
+func (s *liveDeltaSink) sink(v any) {
+	d, ok := v.(contract.FactoryItemDelta)
+	if !ok {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.deltas = append(s.deltas, d)
+}
+
+func (s *liveDeltaSink) snapshot() []contract.FactoryItemDelta {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]contract.FactoryItemDelta(nil), s.deltas...)
+}
+
+func liveFactoryDeltaKey(d contract.FactoryItemDelta) liveDeltaKey {
+	return liveDeltaKey{itemID: d.ItemID, version: d.Version, resync: d.Resync}
+}
+
+func liveFactoryItemDelta(id string, version uint64) contract.FactoryItemDelta {
+	return contract.FactoryItemDelta{Kind: contract.DeltaFactoryItem, ItemID: id, Version: version}
+}
+
+func liveFactoryResyncDelta() contract.FactoryItemDelta {
+	return contract.FactoryItemDelta{Kind: contract.DeltaFactoryItem, Resync: true}
+}
+
+func liveFactoryDeltaCount(s *liveDeltaSink, want contract.FactoryItemDelta) int {
+	n := 0
+	for _, got := range s.snapshot() {
+		if got == want {
+			n++
+		}
+	}
+	return n
+}
+
+func liveFactoryUntil(t *testing.T, what string, check func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if check() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+func liveFactoryWait(t *testing.T, s *liveDeltaSink, want contract.FactoryItemDelta) {
+	t.Helper()
+	liveFactoryUntil(t, "factory live delta "+string(want.Kind), func() bool {
+		return liveFactoryDeltaCount(s, want) > 0
+	})
+}
+
+func liveFactoryWaitItem(t *testing.T, s *liveDeltaSink, id string, version uint64) {
+	t.Helper()
+	liveFactoryWait(t, s, liveFactoryItemDelta(id, version))
+}
+
+func liveFactoryWaitResync(t *testing.T, s *liveDeltaSink) {
+	t.Helper()
+	liveFactoryWait(t, s, liveFactoryResyncDelta())
+}
+
+func liveFactoryAssertExactly(t *testing.T, s *liveDeltaSink, want ...contract.FactoryItemDelta) {
+	t.Helper()
+	got := s.snapshot()
+	if len(got) != len(want) {
+		t.Fatalf("factory live deltas = %+v, want %+v", got, want)
+	}
+	counts := make(map[liveDeltaKey]int, len(got))
+	for _, d := range got {
+		counts[liveFactoryDeltaKey(d)]++
+	}
+	for _, d := range want {
+		counts[liveFactoryDeltaKey(d)]--
+	}
+	for key, n := range counts {
+		if n != 0 {
+			t.Fatalf("factory live delta %+v appeared %d times too often; got %+v", key, n, got)
+		}
+	}
+}
+
+func liveFactoryClose(t *testing.T, s *FactoryStore) {
+	t.Helper()
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if s.liveDone == nil {
+		return
+	}
+	select {
+	case <-s.liveDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("factory live drain did not stop on Close")
+	}
+}
+
+func liveFactoryStore(t *testing.T, dirs ...string) (*FactoryStore, *liveDeltaSink) {
+	t.Helper()
+	dir := t.TempDir()
+	if len(dirs) > 0 {
+		dir = dirs[0]
+	}
+	s, err := OpenFactoryStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sink := newLiveDeltaSink()
+	s.attachLiveSink(sink.sink)
+	return s, sink
+}
+
+func TestFactoryLiveDurability(t *testing.T) {
+	s, sink := liveFactoryStore(t)
+	now := time.Now().UTC()
+
+	draft, err := s.Create(factoryReqNamed("live-create", "live create"), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	liveFactoryWaitItem(t, sink, draft.ID, 1)
+
+	controller := NewFactoryController(s, &loopEffects{store: s}, func() time.Time { return now })
+	approved, err := controller.Command(context.Background(), draft.ID, FactoryCommand{
+		RequestID: "live-approve", Kind: "approve", ExpectedVersion: draft.Version,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	liveFactoryWaitItem(t, sink, draft.ID, approved.Version)
+
+	discardable, err := s.Create(factoryReqNamed("live-discard-draft", "live discard draft"), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	liveFactoryWaitItem(t, sink, discardable.ID, 1)
+	discarded, err := discardDraft(t, controller, discardable.ID, "live-discard", "the split was wrong")
+	if err != nil {
+		t.Fatal(err)
+	}
+	liveFactoryWaitItem(t, sink, discardable.ID, discarded.Version)
+
+	if _, err := controller.Command(context.Background(), draft.ID, FactoryCommand{
+		RequestID: "live-stale", Kind: "approve", ExpectedVersion: 1,
+	}); !errors.Is(err, ErrFactoryConflict) {
+		t.Fatalf("stale command = %v, want ErrFactoryConflict", err)
+	}
+	replayed, err := s.Create(factoryReqNamed("live-create", "live create"), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replayed.ID != draft.ID || replayed.Version != draft.Version {
+		t.Fatalf("replayed create = %+v, want %+v", replayed, draft)
+	}
+
+	dir := filepath.Dir(s.file.Name())
+	liveFactoryClose(t, s)
+	liveFactoryAssertExactly(t, sink,
+		liveFactoryItemDelta(draft.ID, 1),
+		liveFactoryItemDelta(draft.ID, approved.Version),
+		liveFactoryItemDelta(discardable.ID, 1),
+		liveFactoryItemDelta(discardable.ID, discarded.Version),
+	)
+
+	reopened, reopenedSink := liveFactoryStore(t, dir)
+	liveFactoryClose(t, reopened)
+	liveFactoryAssertExactly(t, reopenedSink)
+
+	unsynced, unsyncedSink := liveFactoryStore(t, dir)
+	unsynced.sync = func() error { return errors.New("sync failed") }
+	if _, err := unsynced.Create(factoryReqNamed("live-failed-sync", "live failed sync"), now); !errors.Is(err, ErrFactoryUnavailable) {
+		t.Fatalf("failed sync = %v, want ErrFactoryUnavailable", err)
+	}
+	liveFactoryClose(t, unsynced)
+	liveFactoryAssertExactly(t, unsyncedSink)
+
+	batch, batchSink := liveFactoryStore(t)
+	first := factoryReqNamed("live-batch-first", "live batch first")
+	a, err := batch.Create(first, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := factoryReqNamed("live-batch-second", "live batch second")
+	b, err := batch.Create(second, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	liveFactoryWaitItem(t, batchSink, a.ID, 1)
+	liveFactoryWaitItem(t, batchSink, b.ID, 1)
+	writes := 0
+	realWrite := batch.write
+	batch.write = func(line []byte) (int, error) {
+		writes++
+		if writes == 2 {
+			return 0, errors.New("disk full")
+		}
+		return realWrite(line)
+	}
+	_, err = batch.Discard(FactoryDiscardRequest{RequestID: "live-batch", Items: []FactoryDiscardItem{
+		{ID: a.ID, ExpectedVersion: a.Version},
+		{ID: b.ID, ExpectedVersion: b.Version},
+	}}, nil, now)
+	if !errors.Is(err, ErrFactoryUnavailable) {
+		t.Fatalf("partial batch = %v, want ErrFactoryUnavailable", err)
+	}
+	liveFactoryClose(t, batch)
+	liveFactoryAssertExactly(t, batchSink,
+		liveFactoryItemDelta(a.ID, 1),
+		liveFactoryItemDelta(b.ID, 1),
+		liveFactoryItemDelta(a.ID, 2),
+	)
 }

@@ -101,6 +101,11 @@
     "name": "test",
     "appId": 7
   },
+  "FactoryChoice": {
+    "label": "Show the rounds",
+    "detail": "The strip lists every round and what each one changed.",
+    "recommended": true
+  },
   "FactoryCommand": {
     "requestId": "req-answer-1",
     "kind": "answer",
@@ -310,7 +315,18 @@
     "question": "Should the inspector show the rounds or the review?",
     "reason": "the plan names both",
     "effectId": "effect-implementer",
-    "createdAt": "2026-11-17T09:40:00Z"
+    "createdAt": "2026-11-17T09:40:00Z",
+    "choices": [
+      {
+        "label": "Show the rounds",
+        "detail": "The strip lists every round and what each one changed.",
+        "recommended": true
+      },
+      {
+        "label": "Show the review",
+        "detail": "The strip opens on the newest review's findings."
+      }
+    ]
   },
   "FactoryEvent": {
     "sequence": 1,
@@ -380,6 +396,7 @@
   "FactoryHealth": {
     "scheduler": "running",
     "lastPassAt": "2026-11-17T09:55:00Z",
+    "passStartedAt": "2026-11-17T09:58:00Z",
     "failures": 2,
     "lastError": "tick: item item-1 could not be advanced",
     "lastErrorAt": "2026-11-17T09:56:00Z",

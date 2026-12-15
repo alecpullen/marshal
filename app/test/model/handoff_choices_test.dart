@@ -145,31 +145,29 @@ void main() {
     expect(_only(choices).credential, RepositoryCredential.none);
   });
 
-  test('a repository on another forge says the factory is GitHub only', () {
+  test('a Gitea repository is one the factory can drive', () {
     final choices = HandoffChoices.of(
       repos: [_repo(credRef: 'cred-1', forge: 'gitea')],
       credentials: [_credential()],
       models: _models(),
     );
 
-    expect(
-      _only(choices).problem,
-      'The factory works on GitHub repositories only.',
-    );
+    expect(_only(choices).problem, isNull);
   });
 
   test('the forge is stated before the credential', () {
     // The bridge refuses a forge it cannot drive before it ever looks at the
     // credential, and the sheet says the first thing that stops it.
     final choices = HandoffChoices.of(
-      repos: [_repo(forge: 'gitea')],
+      repos: [_repo(forge: 'bitbucket')],
       credentials: const [],
       models: _models(),
     );
 
     expect(
       _only(choices).problem,
-      'The factory works on GitHub repositories only.',
+      'The factory cannot drive a bitbucket repository yet. It works on '
+      'GitHub, Gitea and Forgejo repositories.',
     );
   });
 

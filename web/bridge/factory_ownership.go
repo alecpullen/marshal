@@ -14,6 +14,20 @@ import (
 func factoryOwnsState(state string) bool {
 	return state != "draft" && state != "closed" && state != "stopped" && state != "discarded"
 }
+
+// factoryBranchOwned reports whether the item's branch is one the factory made
+// for it, which is what every ownership check reads before a checkout is driven.
+// The branch an item is created on is always its own. So is the one a new_pr
+// delivery choice moved the work to (factoryDeliveryBranch), but only while
+// the item stands on the branch its delivery record names: a record naming
+// another branch makes none of them the item's own.
+func factoryBranchOwned(i FactoryItem) bool {
+	if i.Branch == "marshal/factory/"+i.ID {
+		return true
+	}
+	d := i.Delivery
+	return d != nil && d.Choice == "new_pr" && d.Branch != "" && i.Branch == d.Branch
+}
 func factoryItemOwnsAgent(i FactoryItem, agentID string) bool {
 	for _, w := range i.Workers {
 		if w.AgentID == agentID {
@@ -129,11 +143,12 @@ func (f *Fleet) factoryRestoreRoute(a Agent) json.RawMessage {
 
 // reattachFactoryWorker brings an exact persisted, unparked factory worker back
 // after a daemon restart. A containerized worker is reattached only to an
-// already running container. A host worker's process died with the daemon, so
-// there is no live turn left to confirm: when no effect of the item is in
-// flight, its saved session is restored on a fresh runtime the way a parked
-// resume restores it (see restoreHostFactoryWorker). A host worker whose turn
-// may have been running stays interrupted for the recovery decision.
+// already running container. A host worker whose socket-served agent is still
+// running is reattached to that process the same way, so the turn it kept is
+// kept. A host worker whose agent is gone kept no turn: when no effect of the
+// item is in flight, its saved session is restored on a fresh runtime the way a
+// parked resume restores it (see restoreHostFactoryWorker), and otherwise the
+// item keeps the recovery decision.
 func (f *Fleet) reattachFactoryWorker(ctx context.Context, item FactoryItem, w FactoryWorker) error {
 	if w.Parked {
 		return nil
@@ -146,11 +161,25 @@ func (f *Fleet) reattachFactoryWorker(ctx context.Context, item FactoryItem, w F
 	if _, err := f.runtimeForAgent(w.AgentID); err == nil {
 		return nil
 	}
+	if a.FactoryParked {
+		// The agent record says the worker was given back, which is what the
+		// stop of a worker's runtime writes before the item's own journal
+		// records the park. A parked worker has no runtime by design: bringing
+		// one back here would undo the stop the person asked for, and the
+		// attestation that follows it would be refused again for the runtime it
+		// had just seen go.
+		return nil
+	}
 	child, err := f.newRuntime(a)
 	if err != nil || child == nil {
 		return ErrFactoryUncertain
 	}
-	if !child.Containerized {
+	if !child.Containerized && !f.hostWorkerReattachable(child) {
+		// No record names a live process, so there is nothing to reconnect to: a
+		// host worker's saved session is restored on a fresh runtime the way a
+		// parked resume restores it, unless something was in flight. Anything
+		// that is not reattachable keeps today's rule, where a host worker's
+		// process died with the daemon.
 		if !factoryHostWorkerRestorable(item) {
 			return ErrFactoryUncertain
 		}
@@ -161,23 +190,31 @@ func (f *Fleet) reattachFactoryWorker(ctx context.Context, item FactoryItem, w F
 		}
 		return err
 	}
-	transport, ok := child.Transport.(*containerTransport)
-	if !ok {
-		return ErrFactoryUncertain
-	}
-	names, err := transport.listAgentContainers()
-	if err != nil {
-		return err
-	}
-	found := false
-	for _, name := range names {
-		if name == transport.cfg.Name {
-			found = true
+	if child.Containerized {
+		// A containerized worker is reattached only to an already running
+		// container. A host worker is proved live by its record above, so it
+		// has no container to look for.
+		transport, ok := child.Transport.(*containerTransport)
+		if !ok {
+			return ErrFactoryUncertain
+		}
+		names, err := transport.listAgentContainers()
+		if err != nil {
+			return err
+		}
+		found := false
+		for _, name := range names {
+			if name == transport.cfg.Name {
+				found = true
+			}
+		}
+		if !found {
+			return ErrFactoryUncertain
 		}
 	}
-	if !found {
-		return ErrFactoryUncertain
-	}
+	// The agent is still running — a recorded process answers its token, or the
+	// container is up — so the runtime below reattaches to it instead of
+	// starting a duplicate (fast restart, R1).
 	if err := f.slots.acquire(ctx); err != nil {
 		return err
 	}
@@ -191,11 +228,50 @@ func (f *Fleet) reattachFactoryWorker(ctx context.Context, item FactoryItem, w F
 		}
 		return err
 	}
+	if !child.Containerized && rt != nil && rt.project == nil && rt.child != nil && !rt.child.SocketReattached() {
+		// The pre-check said a live process was recorded, but this runtime is a
+		// fresh process with no session: the agent died in the gap and the
+		// record only looked alive. Loading the saved session into a new process
+		// would claim an outcome for whatever turn the dead agent was running —
+		// exactly what the recovery decision exists to settle.
+		//
+		// An agent whose session lives on its project's shared child has no
+		// socket-served child of its own to judge: the child either kept the
+		// sessions or it is gone, and that is the project child's own reattach.
+		if !factoryHostWorkerRestorable(item) {
+			f.discardFailedFactoryRuntime(a.ID, rt)
+			return ErrFactoryUncertain
+		}
+	}
 	if err := f.restoreSession(ctx, rt, a); err != nil {
 		f.releaseAgent(a.ID, false)
 		return err
 	}
 	return nil
+}
+
+// hostWorkerReattachable reports whether a host worker's agent may still be
+// running on its own control socket, so reattachFactoryWorker can try to
+// reconnect to it rather than restore its saved session on a new process (fast
+// restart, R1).
+//
+// This is a hint, not the proof. It reads the record and asks whether its
+// process exists, which a zombie the previous image never reaped passes; and it
+// must not dial, because a key this image already serves — a project child it
+// started — answers one connection at a time and would make a live agent look
+// gone. The proof is the reattach itself: after the runtime starts,
+// reattachFactoryWorker asks the child whether it reattached
+// (Child.SocketReattached) and applies the old decision when it did not. A
+// worker on pipes has no record at all, so it answers false here.
+func (f *Fleet) hostWorkerReattachable(child *Child) bool {
+	if child == nil || !f.socketServed() || child.Socket == nil {
+		return false
+	}
+	rec, err := readAgentRecord(agentRecordPath(child.Socket.StateDir, child.Socket.Key))
+	if err != nil {
+		return false
+	}
+	return processAlive(rec.PID)
 }
 
 // factoryHostWorkerRestorable reports whether an item's unparked host worker can
@@ -291,9 +367,8 @@ func (f *Fleet) ResumeFactoryWorkerFresh(ctx context.Context, item FactoryItem, 
 		return FactoryWorker{}, ErrFactoryConflict
 	}
 	if f.git != nil {
-		_, _, branch, _, err := newFactoryGit(f).state(ctx, a.Project)
-		if err != nil || branch != item.Branch {
-			return FactoryWorker{}, fmt.Errorf("%w: retained checkout branch unconfirmed", ErrFactoryConflict)
+		if err := f.confirmRetainedFactoryCheckout(ctx, a.Project, previous.Role, item.Branch); err != nil {
+			return FactoryWorker{}, err
 		}
 	}
 	child, err := f.newRuntime(a)
@@ -332,8 +407,12 @@ func (f *Fleet) ResumeFactoryWorkerFresh(ctx context.Context, item FactoryItem, 
 		}
 		snapshot = &subagents
 	}
-	if err := f.slots.acquire(ctx); err != nil {
-		return FactoryWorker{}, err
+	if !f.slots.tryAcquire() {
+		// A factory step claims its slot without waiting: the pass that
+		// dispatched it is the only thing that could release one, and it is
+		// blocked here while it waits (factory reliability finding 2). Nothing
+		// has started yet, so the item's step stays prepared for a later pass.
+		return FactoryWorker{}, fmt.Errorf("%w: all %d are in use", ErrFactoryNoSlot, f.slots.limit)
 	}
 	rt, err := f.startRuntime(ctx, a)
 	if err != nil {
@@ -426,4 +505,53 @@ func (f *Fleet) ResumeFactoryWorkerFresh(ctx context.Context, item FactoryItem, 
 	previous.Subagents = subagents
 	succeeded = true
 	return previous, nil
+}
+
+// confirmRetainedFactoryCheckout confirms the checkout a fresh resume retains
+// is still the one the factory owns for this role. It reads the checkout and
+// changes nothing.
+//
+// The branch is the implementer's ownership evidence: its checkout must be on
+// the item's branch, and one on another branch, detached or unreadable is not
+// the factory's to resume. A reviewer owns no branch. SpawnFactoryWorker cuts
+// its checkout at the round's head, a commit, which leaves HEAD detached, and
+// nothing moves it afterwards: the review effect refuses a checkout whose head
+// moved rather than moving it (factoryWorkers.Execute), and Seed, Publish,
+// Restack and MergeTarget are the implementer's alone. A reviewer's checkout is
+// therefore confirmed as a readable checkout with a detached HEAD. One put on
+// a branch by hand was moved outside factory ownership, and is refused exactly
+// as an implementer's off-branch checkout is.
+func (f *Fleet) confirmRetainedFactoryCheckout(ctx context.Context, dir, role, branch string) error {
+	g := newFactoryGit(f)
+	head, err := g.git(ctx, dir, "rev-parse", "HEAD")
+	if err != nil {
+		return fmt.Errorf("%w: retained checkout HEAD unreadable: %v", ErrFactoryConflict, err)
+	}
+	if _, err := g.git(ctx, dir, "rev-parse", "HEAD^{tree}"); err != nil {
+		return fmt.Errorf("%w: retained checkout tree unreadable: %v", ErrFactoryConflict, err)
+	}
+	// A checkout is a working tree as well: the status read fails in a bare
+	// repository, which resolves HEAD and its tree but has nothing to resume a
+	// worker into. What the tree holds is not judged here; a fresh resume
+	// continues the work the retained checkout already carries.
+	if _, err := g.git(ctx, dir, "status", "--porcelain", "--untracked-files=all"); err != nil {
+		return fmt.Errorf("%w: retained checkout working tree unreadable: %v", ErrFactoryConflict, err)
+	}
+	// symbolic-ref exits non-zero when HEAD is not a symbolic ref, which a
+	// detached HEAD is not; a checkout the three reads above resolved leaves no
+	// other reason for it to fail.
+	current, branchErr := g.git(ctx, dir, "symbolic-ref", "--quiet", "--short", "HEAD")
+	if role == "reviewer" {
+		if branchErr == nil {
+			return fmt.Errorf("%w: retained reviewer checkout is on branch %s, not detached", ErrFactoryConflict, current)
+		}
+		return nil
+	}
+	if branchErr != nil {
+		return fmt.Errorf("%w: retained checkout branch unconfirmed: detached at %s, not on %s", ErrFactoryConflict, factorySeedShortSHA(head), branch)
+	}
+	if current != branch {
+		return fmt.Errorf("%w: retained checkout branch unconfirmed: on %s, not %s", ErrFactoryConflict, current, branch)
+	}
+	return nil
 }

@@ -907,10 +907,22 @@ def register(s: Suite) -> None:
             response=blockers,
         )
         blocker = named[0]
+        # A turn parked on an approval is counted as waiting on a person rather
+        # than as running, so the drain can say whose answer it waits for. It
+        # must still be counted: zero of both would read as nothing to wait for.
+        counted = int(blocker.get("running") or 0) + int(blocker.get("waiting") or 0)
         s.expect(
-            int(blocker.get("running") or 0) >= 1,
-            f"the blocker reports {blocker.get('running')!r} running operations for a parked "
-            "turn: zero would read as nothing to wait for",
+            counted >= 1,
+            f"the blocker reports {blocker.get('running')!r} running and "
+            f"{blocker.get('waiting')!r} waiting operations for a parked turn: zero would "
+            "read as nothing to wait for",
+            response=blocker,
+        )
+        s.expect(
+            int(blocker.get("needsPerson") or 0) >= 1,
+            f"the blocker reports {blocker.get('needsPerson')!r} operations needing a person "
+            "for a turn parked on an approval: the drain would not say whose answer it "
+            "waits for",
             response=blocker,
         )
         # Following it to its work: the session it names answers on that host.

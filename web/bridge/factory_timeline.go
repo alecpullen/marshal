@@ -13,8 +13,8 @@ import (
 // guessed: every kind factoryDecision and factoryQuestionDecision journal —
 // question, recovery, worker_failed, invalid_result, exhausted, no_progress,
 // not_converging, conflict, restack_conflict, need_conflict, need_failed,
-// ci_unavailable, retarget_unavailable and delivery_decision — with the two
-// exceptions noted below.
+// ci_unavailable, retarget_unavailable, repeated_failure and delivery_decision
+// — with the two exceptions noted below.
 //
 // ci_wait is deliberately absent. The same kind journals two different things:
 // the note that the checks of a pushed head are taking longer than the wait
@@ -44,6 +44,7 @@ var factoryTimelineDecisionKinds = map[string]bool{
 	"need_failed":          true,
 	"ci_unavailable":       true,
 	"retarget_unavailable": true,
+	"repeated_failure":     true,
 	"delivery_decision":    true,
 }
 
@@ -493,6 +494,12 @@ func factoryTimelineDecisionEnd(i FactoryItem, n int) (time.Time, bool) {
 // retry, recover, approve and accept — and the controller journals restack_not_run
 // or a `*_cleared` note when it ends a wait itself.
 //
+// answer_by_policy is one of those: the factory took the worker's own
+// recommendation, so the person stopped being waited on at that entry rather
+// than at the first effect after it. Without it a policy-answered question's
+// person span ran on into the resumed step — seconds in the ordinary case, and
+// the whole hold when the resume had to wait for a free lane.
+//
 // Two entries it writes for a wait it ends after seeing the world itself are
 // named here too: stop_observed_idle, where a stop found the turn and its child
 // work terminal and cleared the recovery decision that had asked about them, and
@@ -500,7 +507,7 @@ func factoryTimelineDecisionEnd(i FactoryItem, n int) (time.Time, bool) {
 // decision with it. Both are the moment the person stopped being waited on.
 func factoryTimelineClearsDecision(kind string) bool {
 	switch kind {
-	case "answer", "retry", "recover", "approve", "accept", "restack_not_run", "stop_observed_idle", "pr_closed":
+	case "answer", "answer_by_policy", "retry", "recover", "approve", "accept", "restack_not_run", "stop_observed_idle", "pr_closed":
 		return true
 	}
 	return strings.HasSuffix(kind, "_cleared")

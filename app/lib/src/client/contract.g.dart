@@ -1006,6 +1006,7 @@ class PendingRequest {
   const PendingRequest({
     required this.kind,
     required this.id,
+    this.sessionID,
     this.params,
     this.at,
     this.rawEnums = const {},
@@ -1015,6 +1016,10 @@ class PendingRequest {
   final PendingKind kind;
   /// ID is the toolCallId or questionId to POST the resolution to.
   final String id;
+  /// SessionID is the session that issued the request. An id is only
+  /// unique within its session (two agents can both park "skillgate-x"), so
+  /// the resolution is POSTed with it as the sessionId query parameter.
+  final String? sessionID;
   /// Params is the original request payload, verbatim.
   final Object? params;
   /// At is when the bridge first saw the request parked, in Unix
@@ -1035,6 +1040,7 @@ class PendingRequest {
     return PendingRequest(
       kind: kind,
       id: json['id'] as String,
+      sessionID: json['sessionId'] as String?,
       params: json['params'],
       at: (json['at'] as num?)?.toInt(),
       rawEnums: rawEnums,
@@ -1045,6 +1051,9 @@ class PendingRequest {
     final json = <String, dynamic>{};
     json['kind'] = rawEnums['kind'] ?? kind.wire;
     json['id'] = id;
+    if (sessionID != null) {
+      json['sessionId'] = sessionID;
+    }
     if (params != null) {
       json['params'] = params;
     }
@@ -1917,15 +1926,15 @@ class BacklogLink {
   }
 }
 
-/// BacklogSource is who asked for an entry: the person, or an MCP client by its
-/// id.
+/// BacklogSource is who asked for an entry: the person, an MCP client by its
+/// id, or the bridge itself for an entry it filed from a review finding.
 class BacklogSource {
   const BacklogSource({
     required this.kind,
     this.clientID,
   });
 
-  /// person | client
+  /// person | client | factory
   final String kind;
   final String? clientID;
 
@@ -2437,6 +2446,11 @@ class MCPFactoryProjectGrant {
     this.assessPlanChanges,
     this.approveRoutineRevision,
     this.backlog,
+    this.operate,
+    this.operateAuthority,
+    this.merge,
+    this.mergeAuthority,
+    this.mergeStanding,
     this.rawEnums = const {},
   });
 
@@ -2456,6 +2470,22 @@ class MCPFactoryProjectGrant {
   /// optional for the same reason: a grant written before it existed round
   /// trips unchanged, and absent grants nothing.
   final bool? backlog;
+  /// Operate admits the run controls — retry, stop, reconcile, drop a need,
+  /// adopt a head, recover and discard — through factory_act
+  /// (factory-manager design D4), and OperateAuthority is its own authority
+  /// choice, separate from approval's on purpose: a grant that may approve
+  /// work may not thereby restart or stop what is already running. Both are
+  /// optional, so a grant written before them round trips unchanged and an
+  /// absent one grants nothing.
+  final bool? operate;
+  final ApprovalAuthority? operateAuthority;
+  /// Merge is the business-outcome capability — merging an item's reviewed
+  /// pull requests, completing it and reopening it — with an authority of its
+  /// own (factory-manager design D6). Nothing implies it: not standing
+  /// approval, not standing operate, not Autonomous.
+  final bool? merge;
+  final ApprovalAuthority? mergeAuthority;
+  final MergeStandingGrant? mergeStanding;
 
   /// The wire text of each enum field this build has no value
   /// for, keyed by JSON name, so a round trip keeps it.
@@ -2468,6 +2498,16 @@ class MCPFactoryProjectGrant {
     if (approvalAuthority == ApprovalAuthority.unknown) {
       rawEnums['approvalAuthority'] = approvalAuthorityWire;
     }
+    final operateAuthorityWire = json['operateAuthority'] as String?;
+    final operateAuthority = _enumOrNull(operateAuthorityWire, ApprovalAuthority.fromWire);
+    if (operateAuthority == ApprovalAuthority.unknown) {
+      rawEnums['operateAuthority'] = operateAuthorityWire!;
+    }
+    final mergeAuthorityWire = json['mergeAuthority'] as String?;
+    final mergeAuthority = _enumOrNull(mergeAuthorityWire, ApprovalAuthority.fromWire);
+    if (mergeAuthority == ApprovalAuthority.unknown) {
+      rawEnums['mergeAuthority'] = mergeAuthorityWire!;
+    }
     return MCPFactoryProjectGrant(
       projectID: json['projectId'] as String,
       read: json['read'] as bool,
@@ -2479,6 +2519,14 @@ class MCPFactoryProjectGrant {
       assessPlanChanges: json['assessPlanChanges'] as bool?,
       approveRoutineRevision: json['approveRoutineRevision'] as bool?,
       backlog: json['backlog'] as bool?,
+      operate: json['operate'] as bool?,
+      operateAuthority: operateAuthority,
+      merge: json['merge'] as bool?,
+      mergeAuthority: mergeAuthority,
+      mergeStanding: _objectOrNull(
+        json['mergeStanding'],
+        MergeStandingGrant.fromJson,
+      ),
       rawEnums: rawEnums,
     );
   }
@@ -2500,6 +2548,53 @@ class MCPFactoryProjectGrant {
     }
     if (backlog != null) {
       json['backlog'] = backlog;
+    }
+    if (operate != null) {
+      json['operate'] = operate;
+    }
+    if (operateAuthority != null) {
+      json['operateAuthority'] = rawEnums['operateAuthority'] ?? operateAuthority!.wire;
+    }
+    if (merge != null) {
+      json['merge'] = merge;
+    }
+    if (mergeAuthority != null) {
+      json['mergeAuthority'] = rawEnums['mergeAuthority'] ?? mergeAuthority!.wire;
+    }
+    if (mergeStanding != null) {
+      json['mergeStanding'] = mergeStanding!.toJson();
+    }
+    return json;
+  }
+}
+
+/// MergeStandingGrant is the record a standing merge authority is made of: which
+/// surface granted it and when. A stored `standing` with no record is treated as
+/// user-directed, so this record is what makes standing mean standing.
+class MergeStandingGrant {
+  const MergeStandingGrant({
+    this.grantedAt,
+    this.grantedBy,
+  });
+
+  final String? grantedAt;
+  /// studio | tui
+  final String? grantedBy;
+
+  factory MergeStandingGrant.fromJson(Map<String, dynamic> json) {
+    return MergeStandingGrant(
+      grantedAt: json['grantedAt'] as String?,
+      grantedBy: json['grantedBy'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (grantedAt != null) {
+      json['grantedAt'] = grantedAt;
+    }
+    if (grantedBy != null) {
+      json['grantedBy'] = grantedBy;
     }
     return json;
   }
@@ -2568,6 +2663,281 @@ class PutGrantRequest {
     final json = <String, dynamic>{};
     json['grant'] = grant.toJson();
     json['version'] = version;
+    return json;
+  }
+}
+
+/// CommandInfo is one entry GET /api/sessions/{id}/commands lists. Kind is
+/// "headless" (runs through session/command), "prompt" (PromptBody is sent as a
+/// turn's text) or "tui_only"; the bridge does not list the last, so a client
+/// sees it only from an agent that answered before the filter existed.
+class CommandInfo {
+  const CommandInfo({
+    required this.name,
+    required this.description,
+    this.args,
+    this.group,
+    required this.kind,
+    this.hidden,
+    this.tuiOnly,
+    this.hasHandler,
+    this.promptBody,
+  });
+
+  final String name;
+  final String description;
+  final String? args;
+  final String? group;
+  final String kind;
+  final bool? hidden;
+  final bool? tuiOnly;
+  final bool? hasHandler;
+  final String? promptBody;
+
+  factory CommandInfo.fromJson(Map<String, dynamic> json) {
+    return CommandInfo(
+      name: json['name'] as String,
+      description: json['description'] as String,
+      args: json['args'] as String?,
+      group: json['group'] as String?,
+      kind: json['kind'] as String,
+      hidden: json['hidden'] as bool?,
+      tuiOnly: json['tuiOnly'] as bool?,
+      hasHandler: json['hasHandler'] as bool?,
+      promptBody: json['promptBody'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['name'] = name;
+    json['description'] = description;
+    if (args != null) {
+      json['args'] = args;
+    }
+    if (group != null) {
+      json['group'] = group;
+    }
+    json['kind'] = kind;
+    if (hidden != null) {
+      json['hidden'] = hidden;
+    }
+    if (tuiOnly != null) {
+      json['tuiOnly'] = tuiOnly;
+    }
+    if (hasHandler != null) {
+      json['hasHandler'] = hasHandler;
+    }
+    if (promptBody != null) {
+      json['promptBody'] = promptBody;
+    }
+    return json;
+  }
+}
+
+/// CommandList is GET /api/sessions/{id}/commands' answer: the session's
+/// commands in the agent's order. Commands is never null.
+class CommandList {
+  const CommandList({
+    required this.commands,
+  });
+
+  final List<CommandInfo> commands;
+
+  factory CommandList.fromJson(Map<String, dynamic> json) {
+    return CommandList(
+      commands: _list(
+        json['commands'],
+        (value) => _object(value, CommandInfo.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['commands'] = [
+      for (final value in commands) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// CommandRun is a POST /api/sessions/{id}/commands/{name} body: the words that
+/// follow the command's name, split as the terminal splits them.
+class CommandRun {
+  const CommandRun({
+    this.args,
+  });
+
+  final List<String>? args;
+
+  factory CommandRun.fromJson(Map<String, dynamic> json) {
+    return CommandRun(
+      args: _listOrNull(
+        json['args'],
+        (value) => value as String,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (args != null) {
+      json['args'] = args!;
+    }
+    return json;
+  }
+}
+
+/// CommandResult is a command's output: plain Text for the transcript, or a Doc
+/// the client renders as a panel. AgentGoal, when set, is a user turn the
+/// client submits after rendering Text.
+class CommandResult {
+  const CommandResult({
+    this.text,
+    this.doc,
+    this.agentGoal,
+  });
+
+  final String? text;
+  final WireDoc? doc;
+  final String? agentGoal;
+
+  factory CommandResult.fromJson(Map<String, dynamic> json) {
+    return CommandResult(
+      text: json['text'] as String?,
+      doc: _objectOrNull(
+        json['doc'],
+        WireDoc.fromJson,
+      ),
+      agentGoal: json['agentGoal'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (text != null) {
+      json['text'] = text;
+    }
+    if (doc != null) {
+      json['doc'] = doc!.toJson();
+    }
+    if (agentGoal != null) {
+      json['agentGoal'] = agentGoal;
+    }
+    return json;
+  }
+}
+
+/// WireDoc is a command's structured panel.
+class WireDoc {
+  const WireDoc({
+    this.title,
+    this.fullFrame,
+    this.footer,
+    this.rows,
+  });
+
+  final String? title;
+  final bool? fullFrame;
+  final String? footer;
+  final List<WireRow>? rows;
+
+  factory WireDoc.fromJson(Map<String, dynamic> json) {
+    return WireDoc(
+      title: json['title'] as String?,
+      fullFrame: json['fullFrame'] as bool?,
+      footer: json['footer'] as String?,
+      rows: _listOrNull(
+        json['rows'],
+        (value) => _object(value, WireRow.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (title != null) {
+      json['title'] = title;
+    }
+    if (fullFrame != null) {
+      json['fullFrame'] = fullFrame;
+    }
+    if (footer != null) {
+      json['footer'] = footer;
+    }
+    if (rows != null) {
+      json['rows'] = [
+        for (final value in rows!) value.toJson(),
+      ];
+    }
+    return json;
+  }
+}
+
+/// WireRow is one entry in a WireDoc. Exactly one shape applies: a section
+/// header (Header set), an action (ActionID set: Enter runs it through
+/// session/command_action, and ActionLabel is the right cell), a drill-in
+/// (Children set), or a read-only title and detail.
+class WireRow {
+  const WireRow({
+    this.header,
+    this.text,
+    this.detail,
+    this.desc,
+    this.actionLabel,
+    this.actionID,
+    this.children,
+  });
+
+  final String? header;
+  final String? text;
+  final String? detail;
+  final String? desc;
+  final String? actionLabel;
+  final String? actionID;
+  final List<WireRow>? children;
+
+  factory WireRow.fromJson(Map<String, dynamic> json) {
+    return WireRow(
+      header: json['header'] as String?,
+      text: json['text'] as String?,
+      detail: json['detail'] as String?,
+      desc: json['desc'] as String?,
+      actionLabel: json['actionLabel'] as String?,
+      actionID: json['actionId'] as String?,
+      children: _listOrNull(
+        json['children'],
+        (value) => _object(value, WireRow.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (header != null) {
+      json['header'] = header;
+    }
+    if (text != null) {
+      json['text'] = text;
+    }
+    if (detail != null) {
+      json['detail'] = detail;
+    }
+    if (desc != null) {
+      json['desc'] = desc;
+    }
+    if (actionLabel != null) {
+      json['actionLabel'] = actionLabel;
+    }
+    if (actionID != null) {
+      json['actionId'] = actionID;
+    }
+    if (children != null) {
+      json['children'] = [
+        for (final value in children!) value.toJson(),
+      ];
+    }
     return json;
   }
 }
@@ -2684,6 +3054,75 @@ class CredentialInput {
   }
 }
 
+/// ForgeProbe is what a probe of a repository's forge instance recorded, in the
+/// instance's own terms: the product it reports itself as (gitea or forgejo), its
+/// version, and which of the factory's operations its API offers (design F7).
+/// Notice says what a person should change when the declaration and the instance
+/// disagree. It is written by the bridge and read-only on the wire: a repository
+/// registers a forge, never a probe result.
+class ForgeProbe {
+  const ForgeProbe({
+    this.product,
+    this.version,
+    this.operations,
+    this.source,
+    this.notice,
+    this.probedAt,
+  });
+
+  final String? product;
+  final String? version;
+  /// Operations names the factory operations the instance's API offers, in
+  /// the factory's own words, so a refusal can repeat them.
+  final List<String>? operations;
+  /// Source says how the answer was reached: "description" when the instance's
+  /// published API description decided it, "endpoints" when it serves none and
+  /// the read-only endpoints answered instead.
+  final String? source;
+  /// Notice is what a person should change, such as declaring the kind the
+  /// instance actually reports. Empty when the declaration agrees.
+  final String? notice;
+  /// ProbedAt is when the answer was read.
+  final String? probedAt;
+
+  factory ForgeProbe.fromJson(Map<String, dynamic> json) {
+    return ForgeProbe(
+      product: json['product'] as String?,
+      version: json['version'] as String?,
+      operations: _listOrNull(
+        json['operations'],
+        (value) => value as String,
+      ),
+      source: json['source'] as String?,
+      notice: json['notice'] as String?,
+      probedAt: json['probedAt'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (product != null) {
+      json['product'] = product;
+    }
+    if (version != null) {
+      json['version'] = version;
+    }
+    if (operations != null) {
+      json['operations'] = operations!;
+    }
+    if (source != null) {
+      json['source'] = source;
+    }
+    if (notice != null) {
+      json['notice'] = notice;
+    }
+    if (probedAt != null) {
+      json['probedAt'] = probedAt;
+    }
+    return json;
+  }
+}
+
 /// Repo is one registered repository: GET /api/repos' row and POST /api/repos'
 /// body (web/bridge/workspace.go).
 class Repo {
@@ -2699,6 +3138,7 @@ class Repo {
     this.watchLabel,
     this.lastPolled,
     this.lastPollErr,
+    this.probe,
   });
 
   final String id;
@@ -2706,7 +3146,10 @@ class Repo {
   final String? branch;
   final String? credRef;
   final String ownerID;
-  /// Forge names the hosting provider's API family: github or gitea.
+  /// Forge names the hosting provider's API family: github, gitea or
+  /// forgejo. Gitea and Forgejo share one implementation of the API they
+  /// have in common and each is its own kind, because the instances
+  /// diverge (design F6).
   final String? forge;
   /// APIBase overrides the API root for a self-hosted instance.
   final String? apiBase;
@@ -2717,6 +3160,10 @@ class Repo {
   /// LastPolled and LastPollErr are what the poller last did.
   final String? lastPolled;
   final String? lastPollErr;
+  /// Probe is what the last probe of the instance recorded: the product it
+  /// reports, its version and which operations its API offers (design F7).
+  /// It is read-only on the wire.
+  final ForgeProbe? probe;
 
   factory Repo.fromJson(Map<String, dynamic> json) {
     return Repo(
@@ -2731,6 +3178,10 @@ class Repo {
       watchLabel: json['watchLabel'] as String?,
       lastPolled: json['lastPolled'] as String?,
       lastPollErr: json['lastPollErr'] as String?,
+      probe: _objectOrNull(
+        json['probe'],
+        ForgeProbe.fromJson,
+      ),
     );
   }
 
@@ -2762,6 +3213,9 @@ class Repo {
     }
     if (lastPollErr != null) {
       json['lastPollErr'] = lastPollErr;
+    }
+    if (probe != null) {
+      json['probe'] = probe!.toJson();
     }
     return json;
   }
@@ -2875,6 +3329,7 @@ class CoordinatorTask {
     required this.projects,
     this.scope,
     this.host,
+    this.factoryCursor,
     required this.createdAt,
     required this.updatedAt,
     this.rawEnums = const {},
@@ -2900,6 +3355,11 @@ class CoordinatorTask {
   /// Host is the serving daemon's identity (its socket path), so a client can
   /// tell this task apart from one with the same ID on another host.
   final String? host;
+  /// FactoryCursor is where this conversation's factory catch-up last read to
+  /// (factory-manager design D9). It is opaque, it is the bridge's to write —
+  /// factory_changes stores the cursor it answers when a session bound to this
+  /// task asks without one — and it is absent from a task that has never read.
+  final String? factoryCursor;
   final String createdAt;
   final String updatedAt;
 
@@ -2933,6 +3393,7 @@ class CoordinatorTask {
         (value) => _object(value, CoordinatorScopeEntry.fromJson),
       ),
       host: json['host'] as String?,
+      factoryCursor: json['factoryCursor'] as String?,
       createdAt: json['createdAt'] as String,
       updatedAt: json['updatedAt'] as String,
       rawEnums: rawEnums,
@@ -2959,6 +3420,9 @@ class CoordinatorTask {
     }
     if (host != null) {
       json['host'] = host;
+    }
+    if (factoryCursor != null) {
+      json['factoryCursor'] = factoryCursor;
     }
     json['createdAt'] = createdAt;
     json['updatedAt'] = updatedAt;
@@ -4858,6 +5322,7 @@ class DaemonInfo {
     this.studioDir,
     this.recovery,
     this.checks,
+    this.serviceArgs,
   });
 
   final String version;
@@ -4922,6 +5387,15 @@ class DaemonInfo {
   /// client shows the surface only where the daemon fills it, and it holds
   /// no secret of any kind.
   final List<DaemonCheck>? checks;
+  /// ServiceArgs are the arguments this process was started with, its program
+  /// omitted: what `marshal daemon status` compares the installed unit's own
+  /// against, so a flag an operator changed in the unit is reported as what
+  /// the next restart applies rather than staying silent (fast-restart R9).
+  /// They are the operator's own argv as it reached this process, so they hold
+  /// whatever it passed — paths, and the values of flags like --agent-env.
+  /// Unlike Checks this field is not sanitized, and it is omitted when the
+  /// process was started with no arguments or on a daemon older than it.
+  final List<String>? serviceArgs;
 
   factory DaemonInfo.fromJson(Map<String, dynamic> json) {
     return DaemonInfo(
@@ -4975,6 +5449,10 @@ class DaemonInfo {
         json['checks'],
         (value) => _object(value, DaemonCheck.fromJson),
       ),
+      serviceArgs: _listOrNull(
+        json['serviceArgs'],
+        (value) => value as String,
+      ),
     );
   }
 
@@ -5027,6 +5505,9 @@ class DaemonInfo {
       json['checks'] = [
         for (final value in checks!) value.toJson(),
       ];
+    }
+    if (serviceArgs != null) {
+      json['serviceArgs'] = serviceArgs!;
     }
     return json;
   }
@@ -6157,6 +6638,7 @@ class DrainBlocker {
     this.generation,
     required this.running,
     this.waiting,
+    this.needsPerson,
     this.installing,
     this.detail,
     this.work,
@@ -6178,6 +6660,12 @@ class DrainBlocker {
   /// is written as zero: a client must not read a missing count as none.
   final int running;
   final int? waiting;
+  /// NeedsPerson is how many of the Waiting operations are parked on an
+  /// approval or question only a person can answer. They are not running and
+  /// will not finish by themselves: the drain waits until someone answers
+  /// (or stops the work), and Detail names which request and where. Work, when
+  /// set for such a blocker, is the session holding the first of them.
+  final int? needsPerson;
   /// Installing is true while the owner has not installed its gate yet: it is
   /// still admitting new work, rather than waiting for the work it has. Status
   /// distinguishes the two because they need different things from the reader.
@@ -6195,6 +6683,7 @@ class DrainBlocker {
       generation: (json['generation'] as num?)?.toInt(),
       running: (json['running'] as num).toInt(),
       waiting: (json['waiting'] as num?)?.toInt(),
+      needsPerson: (json['needsPerson'] as num?)?.toInt(),
       installing: json['installing'] as bool?,
       detail: json['detail'] as String?,
       work: _objectOrNull(
@@ -6216,6 +6705,9 @@ class DrainBlocker {
     json['running'] = running;
     if (waiting != null) {
       json['waiting'] = waiting;
+    }
+    if (needsPerson != null) {
+      json['needsPerson'] = needsPerson;
     }
     if (installing != null) {
       json['installing'] = installing;
@@ -6255,6 +6747,9 @@ class DrainStatus {
     this.reason,
     this.action,
     this.blockers,
+    this.activatedAt,
+    this.longestBlocker,
+    this.supersededFrom,
     this.rawEnums = const {},
   });
 
@@ -6294,6 +6789,17 @@ class DrainStatus {
   /// own order. It is empty when no owner reported one, which is not the same
   /// as every owner being sealed: see DrainBlocker.
   final List<DrainBlocker>? blockers;
+  /// ActivatedAt is when the operation's activation committed, in Unix
+  /// milliseconds, and is zero while it has not. With ObservedAt and the
+  /// record's request time it is what makes a deploy's cost measurable.
+  final int? activatedAt;
+  /// LongestBlocker is the work that held this operation longest, and for how
+  /// long. It is display-only, and it survives the process that measured it.
+  final DrainBlockerHeld? longestBlocker;
+  /// SupersededFrom names the earlier targets this operation was retargeted
+  /// away from, newest last: one restart that installed three fixes can say
+  /// what it replaced.
+  final List<String>? supersededFrom;
 
   /// The wire text of each enum field this build has no value
   /// for, keyed by JSON name, so a round trip keeps it.
@@ -6330,6 +6836,15 @@ class DrainStatus {
         json['blockers'],
         (value) => _object(value, DrainBlocker.fromJson),
       ),
+      activatedAt: (json['activatedAt'] as num?)?.toInt(),
+      longestBlocker: _objectOrNull(
+        json['longestBlocker'],
+        DrainBlockerHeld.fromJson,
+      ),
+      supersededFrom: _listOrNull(
+        json['supersededFrom'],
+        (value) => value as String,
+      ),
       rawEnums: rawEnums,
     );
   }
@@ -6362,6 +6877,52 @@ class DrainStatus {
       json['blockers'] = [
         for (final value in blockers!) value.toJson(),
       ];
+    }
+    if (activatedAt != null) {
+      json['activatedAt'] = activatedAt;
+    }
+    if (longestBlocker != null) {
+      json['longestBlocker'] = longestBlocker!.toJson();
+    }
+    if (supersededFrom != null) {
+      json['supersededFrom'] = supersededFrom!;
+    }
+    return json;
+  }
+}
+
+/// DrainBlockerHeld is the work that held a drain longest: what kind of hold it
+/// was ("owner", or the reservation kind for bridge-admitted work), its name for
+/// a reader, and how many seconds it lasted.
+class DrainBlockerHeld {
+  const DrainBlockerHeld({
+    this.kind,
+    this.name,
+    this.seconds,
+  });
+
+  final String? kind;
+  final String? name;
+  final int? seconds;
+
+  factory DrainBlockerHeld.fromJson(Map<String, dynamic> json) {
+    return DrainBlockerHeld(
+      kind: json['kind'] as String?,
+      name: json['name'] as String?,
+      seconds: (json['seconds'] as num?)?.toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (kind != null) {
+      json['kind'] = kind;
+    }
+    if (name != null) {
+      json['name'] = name;
+    }
+    if (seconds != null) {
+      json['seconds'] = seconds;
     }
     return json;
   }
@@ -8577,6 +9138,103 @@ class FactoryConfig {
   }
 }
 
+/// FactorySourceRef is one file at one ref, as a create or an update names it:
+/// the branch or full commit id to read at, and the repository-relative path to
+/// read. It is a request option only — the bridge reads the file, stores its
+/// text in Plan or Spec, and records where it came from as a FactorySource — so
+/// a ref is never journalled.
+class FactorySourceRef {
+  const FactorySourceRef({
+    required this.ref,
+    required this.path,
+  });
+
+  final String ref;
+  final String path;
+
+  factory FactorySourceRef.fromJson(Map<String, dynamic> json) {
+    return FactorySourceRef(
+      ref: json['ref'] as String,
+      path: json['path'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['ref'] = ref;
+    json['path'] = path;
+    return json;
+  }
+}
+
+/// FactorySource is where a draft's plan or specification was read from: the ref
+/// the request named, the path, the commit that ref resolved to at the time, and
+/// the blob that commit holds at that path.
+///
+/// The text is stored beside it in Plan and Spec exactly as if it had been sent,
+/// so approval still binds the bytes while the record says where they came from.
+class FactorySource {
+  const FactorySource({
+    required this.ref,
+    required this.path,
+    required this.commit,
+    required this.blob,
+  });
+
+  final String ref;
+  final String path;
+  final String commit;
+  final String blob;
+
+  factory FactorySource.fromJson(Map<String, dynamic> json) {
+    return FactorySource(
+      ref: json['ref'] as String,
+      path: json['path'] as String,
+      commit: json['commit'] as String,
+      blob: json['blob'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['ref'] = ref;
+    json['path'] = path;
+    json['commit'] = commit;
+    json['blob'] = blob;
+    return json;
+  }
+}
+
+/// FactorySourceRefresh is one field a refreshSources update re-read: which field
+/// (plan or spec), the commit the draft recorded, and the commit it now reads.
+class FactorySourceRefresh {
+  const FactorySourceRefresh({
+    required this.field,
+    required this.oldCommit,
+    required this.newCommit,
+  });
+
+  final String field;
+  final String oldCommit;
+  final String newCommit;
+
+  factory FactorySourceRefresh.fromJson(Map<String, dynamic> json) {
+    return FactorySourceRefresh(
+      field: json['field'] as String,
+      oldCommit: json['oldCommit'] as String,
+      newCommit: json['newCommit'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['field'] = field;
+    json['oldCommit'] = oldCommit;
+    json['newCommit'] = newCommit;
+    return json;
+  }
+}
+
 class FactoryCreate {
   const FactoryCreate({
     required this.requestID,
@@ -8588,6 +9246,12 @@ class FactoryCreate {
     this.needs,
     this.notAlongside,
     this.backlogEntryID,
+    this.planSource,
+    this.specSource,
+    this.planFrom,
+    this.specFrom,
+    this.refreshSources,
+    this.submissionID,
   });
 
   final String requestID;
@@ -8607,6 +9271,28 @@ class FactoryCreate {
   final List<String>? needs;
   final List<String>? notAlongside;
   final String? backlogEntryID;
+  /// PlanSource and SpecSource are request options only: a client may name a
+  /// file in the item's repository instead of sending its text. The bridge
+  /// reads it, stores the text in Plan or Spec, and records where it came from
+  /// in PlanFrom or SpecFrom. They are cleared before a draft is stored, so a
+  /// journal never carries them.
+  final FactorySourceRef? planSource;
+  final FactorySourceRef? specSource;
+  /// PlanFrom and SpecFrom record where the stored text was read from, when
+  /// the request named a source. They are optional, so a draft written before
+  /// sources existed — and one composed from inline text — keeps its bytes.
+  final FactorySource? planFrom;
+  final FactorySource? specFrom;
+  /// RefreshSources asks an update to re-read every source the draft records,
+  /// at the ref each recorded, and replace the text where it moved. It is a
+  /// request option only, like the two sources above.
+  final bool? refreshSources;
+  /// SubmissionID names the submission this draft belongs to. On a create it is
+  /// part of the request, so it is part of the replay identity, and the draft
+  /// joins that submission at its next position. On a replace it is a request
+  /// option that the journal's identity does not hash: the item's own ref moves,
+  /// and an absent field leaves it where it is.
+  final String? submissionID;
 
   factory FactoryCreate.fromJson(Map<String, dynamic> json) {
     return FactoryCreate(
@@ -8631,6 +9317,24 @@ class FactoryCreate {
         (value) => value as String,
       ),
       backlogEntryID: json['backlogEntryId'] as String?,
+      planSource: _objectOrNull(
+        json['planSource'],
+        FactorySourceRef.fromJson,
+      ),
+      specSource: _objectOrNull(
+        json['specSource'],
+        FactorySourceRef.fromJson,
+      ),
+      planFrom: _objectOrNull(
+        json['planFrom'],
+        FactorySource.fromJson,
+      ),
+      specFrom: _objectOrNull(
+        json['specFrom'],
+        FactorySource.fromJson,
+      ),
+      refreshSources: json['refreshSources'] as bool?,
+      submissionID: json['submissionId'] as String?,
     );
   }
 
@@ -8653,6 +9357,24 @@ class FactoryCreate {
     if (backlogEntryID != null) {
       json['backlogEntryId'] = backlogEntryID;
     }
+    if (planSource != null) {
+      json['planSource'] = planSource!.toJson();
+    }
+    if (specSource != null) {
+      json['specSource'] = specSource!.toJson();
+    }
+    if (planFrom != null) {
+      json['planFrom'] = planFrom!.toJson();
+    }
+    if (specFrom != null) {
+      json['specFrom'] = specFrom!.toJson();
+    }
+    if (refreshSources != null) {
+      json['refreshSources'] = refreshSources;
+    }
+    if (submissionID != null) {
+      json['submissionId'] = submissionID;
+    }
     return json;
   }
 }
@@ -8662,17 +9384,26 @@ class FactoryApproval {
     required this.revision,
     required this.plan,
     required this.spec,
+    this.planFrom,
+    this.specFrom,
     required this.planHash,
     required this.config,
     this.editSnapshot,
     required this.implementerSubagents,
     required this.reviewerSubagents,
     required this.approvedAt,
+    this.routeOnly,
   });
 
   final int revision;
   final String plan;
   final String spec;
+  /// PlanFrom and SpecFrom are copied from the draft when it is approved, so
+  /// the prompt and the Studio can still say where the approved text came
+  /// from. They are not part of the approved identity: factoryApprovalHash
+  /// binds the bytes, and it is unchanged by their presence.
+  final FactorySource? planFrom;
+  final FactorySource? specFrom;
   /// PlanHash binds the exact plan, spec and selection this revision was
   /// approved with (see factoryApprovalHash). An approval without a snapshot
   /// holds the digest it always has.
@@ -8688,12 +9419,27 @@ class FactoryApproval {
   final FactorySubagentSettings implementerSubagents;
   final FactorySubagentSettings reviewerSubagents;
   final String approvedAt;
+  /// RouteOnly marks a revision a set_route command appended: it differs from
+  /// the revision before it in its routes alone, so the review, the checks and
+  /// the amendment base written against that earlier revision still describe
+  /// the approved work. A revision a retry or an amendment appended never
+  /// carries it, and an approval written before it existed decodes to false
+  /// and keeps its bytes.
+  final bool? routeOnly;
 
   factory FactoryApproval.fromJson(Map<String, dynamic> json) {
     return FactoryApproval(
       revision: (json['revision'] as num).toInt(),
       plan: json['plan'] as String,
       spec: json['spec'] as String,
+      planFrom: _objectOrNull(
+        json['planFrom'],
+        FactorySource.fromJson,
+      ),
+      specFrom: _objectOrNull(
+        json['specFrom'],
+        FactorySource.fromJson,
+      ),
       planHash: json['planHash'] as String,
       config: _object(
         json['config'],
@@ -8712,6 +9458,7 @@ class FactoryApproval {
         FactorySubagentSettings.fromJson,
       ),
       approvedAt: json['approvedAt'] as String,
+      routeOnly: json['routeOnly'] as bool?,
     );
   }
 
@@ -8720,6 +9467,12 @@ class FactoryApproval {
     json['revision'] = revision;
     json['plan'] = plan;
     json['spec'] = spec;
+    if (planFrom != null) {
+      json['planFrom'] = planFrom!.toJson();
+    }
+    if (specFrom != null) {
+      json['specFrom'] = specFrom!.toJson();
+    }
     json['planHash'] = planHash;
     json['config'] = config.toJson();
     if (editSnapshot != null) {
@@ -8728,6 +9481,9 @@ class FactoryApproval {
     json['implementerSubagents'] = implementerSubagents.toJson();
     json['reviewerSubagents'] = reviewerSubagents.toJson();
     json['approvedAt'] = approvedAt;
+    if (routeOnly != null) {
+      json['routeOnly'] = routeOnly;
+    }
     return json;
   }
 }
@@ -8823,6 +9579,7 @@ class FactoryPR {
     required this.number,
     required this.url,
     required this.nodeID,
+    this.forgeID,
     required this.headRef,
     required this.baseRef,
     required this.headSHA,
@@ -8835,6 +9592,14 @@ class FactoryPR {
   final int number;
   final String url;
   final String nodeID;
+  /// ForgeID is the forge's own stable identity for the pull request: GitHub's
+  /// node id, or the numeric id a Gitea-like forge gives it. It is what the
+  /// factory keys a pull request by, so identity never depends on a field only
+  /// one forge has. NodeID stays beside it because GitHub's own GraphQL calls
+  /// are asked for one. It is omitted when empty, so a journal written before
+  /// it existed keeps its bytes; a reader fills it from NodeID
+  /// (factoryForgeID).
+  final String? forgeID;
   final String headRef;
   final String baseRef;
   final String headSHA;
@@ -8854,6 +9619,7 @@ class FactoryPR {
       number: (json['number'] as num).toInt(),
       url: json['url'] as String,
       nodeID: json['nodeId'] as String,
+      forgeID: json['forgeId'] as String?,
       headRef: json['headRef'] as String,
       baseRef: json['baseRef'] as String,
       headSHA: json['headSha'] as String,
@@ -8869,6 +9635,9 @@ class FactoryPR {
     json['number'] = number;
     json['url'] = url;
     json['nodeId'] = nodeID;
+    if (forgeID != null) {
+      json['forgeId'] = forgeID;
+    }
     json['headRef'] = headRef;
     json['baseRef'] = baseRef;
     json['headSha'] = headSHA;
@@ -8998,6 +9767,41 @@ class FactoryCI {
   }
 }
 
+/// FactoryChoice is one way forward a worker offers with a needs_input report
+/// (factory-question-choices C1). Label is what the person taps; it is also
+/// the answer text when chosen.
+class FactoryChoice {
+  const FactoryChoice({
+    required this.label,
+    this.detail,
+    this.recommended,
+  });
+
+  final String label;
+  final String? detail;
+  final bool? recommended;
+
+  factory FactoryChoice.fromJson(Map<String, dynamic> json) {
+    return FactoryChoice(
+      label: json['label'] as String,
+      detail: json['detail'] as String?,
+      recommended: json['recommended'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['label'] = label;
+    if (detail != null) {
+      json['detail'] = detail;
+    }
+    if (recommended != null) {
+      json['recommended'] = recommended;
+    }
+    return json;
+  }
+}
+
 class FactoryReport {
   const FactoryReport({
     required this.operationID,
@@ -9010,6 +9814,9 @@ class FactoryReport {
     required this.inputsAccessible,
     required this.findings,
     this.narration,
+    this.choices,
+    this.personOnly,
+    this.remaining,
   });
 
   final String operationID;
@@ -9022,6 +9829,30 @@ class FactoryReport {
   final bool inputsAccessible;
   final List<ReviewFinding> findings;
   final FactoryNarration? narration;
+  /// Choices is what the worker offered the person when it stopped on a
+  /// needs_input report: the ways forward it already weighed, cleaned by the
+  /// bridge (design C1, C2). It is omitted when empty and appended last, so a
+  /// report journalled before it existed replays unchanged.
+  final List<FactoryChoice>? choices;
+  /// PersonOnly says that only a person can decide the question the report
+  /// asked. It is set for a question whose answer changes what the work is
+  /// rather than how it is done: product intent, a change to the approved
+  /// scope, a conflict between the plan and the spec, access the worker does
+  /// not have, or an edit to another feature's files. It is absent — the
+  /// factory's own default — for a question the worker could settle itself by
+  /// taking its recommended choice, which is what lets the factory carry on
+  /// with that choice instead of stopping for a person (factory reliability
+  /// finding 9). A report with no recommendation and no choices is unaffected:
+  /// there is nothing for the factory to take, so the question waits whatever
+  /// this says.
+  final bool? personOnly;
+  /// Remaining is what a partial implementer turn says is left of the plan:
+  /// one entry per piece of plan work, in the turn's own words. It is present
+  /// only on the `partial` outcome, which is an implementer's deliberate
+  /// hand-back — work committed, the rest named — and never a review. It is
+  /// omitted otherwise, so a report journalled before hand-backs existed
+  /// keeps its bytes.
+  final List<String>? remaining;
 
   factory FactoryReport.fromJson(Map<String, dynamic> json) {
     return FactoryReport(
@@ -9041,6 +9872,15 @@ class FactoryReport {
         json['narration'],
         FactoryNarration.fromJson,
       ),
+      choices: _listOrNull(
+        json['choices'],
+        (value) => _object(value, FactoryChoice.fromJson),
+      ),
+      personOnly: json['personOnly'] as bool?,
+      remaining: _listOrNull(
+        json['remaining'],
+        (value) => value as String,
+      ),
     );
   }
 
@@ -9059,6 +9899,17 @@ class FactoryReport {
     ];
     if (narration != null) {
       json['narration'] = narration!.toJson();
+    }
+    if (choices != null) {
+      json['choices'] = [
+        for (final value in choices!) value.toJson(),
+      ];
+    }
+    if (personOnly != null) {
+      json['personOnly'] = personOnly;
+    }
+    if (remaining != null) {
+      json['remaining'] = remaining!;
     }
     return json;
   }
@@ -9592,6 +10443,9 @@ class FactoryOutcome {
 ///   - conflict, need_failed, need_conflict, ci_wait, ci_unavailable and
 ///     retarget_unavailable: the item's pull request, its needs, its checks or
 ///     its delivery target need a person;
+///   - repeated_failure: the step the factory was about to send failed the same
+///     way three times in a row, so a person either sends it again or stops the
+///     item (journal-size design J3);
 ///   - delivery_decision: a continued run's delivery pull request merged and a
 ///     person decides what the run does next.
 ///
@@ -9607,6 +10461,8 @@ class FactoryDecision {
     required this.effectID,
     this.needID,
     required this.createdAt,
+    this.choices,
+    this.personOnly,
   });
 
   final String id;
@@ -9621,6 +10477,17 @@ class FactoryDecision {
   /// replays unchanged, and a reader that meets one falls back to Reason.
   final String? needID;
   final String createdAt;
+  /// Choices is the asking report's choice list, copied here for a `question`
+  /// decision (design C3). It is empty for every other kind, and for every
+  /// decision journalled before it existed, so replay is unchanged and a
+  /// reader that meets none draws the free reply alone.
+  final List<FactoryChoice>? choices;
+  /// PersonOnly is the asking report's own flag, copied here with the choices:
+  /// true means only a person can decide, so the factory never answers this
+  /// question with a recommendation of its own. It is absent on every other
+  /// kind, and on every decision journalled before it existed, so replay is
+  /// unchanged and an absent flag reads as "the factory may answer it".
+  final bool? personOnly;
 
   factory FactoryDecision.fromJson(Map<String, dynamic> json) {
     return FactoryDecision(
@@ -9631,6 +10498,11 @@ class FactoryDecision {
       effectID: json['effectId'] as String,
       needID: json['needId'] as String?,
       createdAt: json['createdAt'] as String,
+      choices: _listOrNull(
+        json['choices'],
+        (value) => _object(value, FactoryChoice.fromJson),
+      ),
+      personOnly: json['personOnly'] as bool?,
     );
   }
 
@@ -9645,6 +10517,14 @@ class FactoryDecision {
       json['needId'] = needID;
     }
     json['createdAt'] = createdAt;
+    if (choices != null) {
+      json['choices'] = [
+        for (final value in choices!) value.toJson(),
+      ];
+    }
+    if (personOnly != null) {
+      json['personOnly'] = personOnly;
+    }
     return json;
   }
 }
@@ -9931,6 +10811,7 @@ class FactoryItem {
     this.decision,
     required this.history,
     this.completion,
+    this.delivery,
     required this.createdAt,
     required this.approvedAt,
     required this.updatedAt,
@@ -9977,6 +10858,11 @@ class FactoryItem {
   /// item journalled before completion existed replays unchanged, and a nil
   /// record (or one whose status is empty) is open.
   final FactoryCompletion? completion;
+  /// Delivery records the choice the person made once the run's delivery pull
+  /// request merged: the run ends, continues in a new pull request, or hands
+  /// over to a new item. It is optional, so an item journalled before the
+  /// choice existed replays unchanged.
+  final FactoryDeliveryRecord? delivery;
   final String createdAt;
   final String approvedAt;
   final String updatedAt;
@@ -10059,6 +10945,10 @@ class FactoryItem {
         json['completion'],
         FactoryCompletion.fromJson,
       ),
+      delivery: _objectOrNull(
+        json['delivery'],
+        FactoryDeliveryRecord.fromJson,
+      ),
       createdAt: json['createdAt'] as String,
       approvedAt: json['approvedAt'] as String,
       updatedAt: json['updatedAt'] as String,
@@ -10126,6 +11016,9 @@ class FactoryItem {
     if (completion != null) {
       json['completion'] = completion!.toJson();
     }
+    if (delivery != null) {
+      json['delivery'] = delivery!.toJson();
+    }
     json['createdAt'] = createdAt;
     json['approvedAt'] = approvedAt;
     json['updatedAt'] = updatedAt;
@@ -10151,6 +11044,362 @@ class FactoryItem {
   }
 }
 
+/// FactoryItemSummary is one work item as the list surfaces read it: what
+/// `GET /api/factory/items?view=summary` answers for each item, in place of the
+/// whole record `FactoryItem` carries.
+///
+/// The whole record grows with every round, effect and journal entry an item
+/// accumulates; on a factory that has run for weeks the list was tens of
+/// megabytes and a phone polled it every five seconds. A summary is bounded:
+/// its size does not depend on how many rounds the item has run. The Studio
+/// reads the list as summaries and fetches the full record, by id, when an item
+/// is opened (`GET /api/factory/items/{id}`, unchanged).
+///
+/// The JSON is a subset of FactoryItem's with the same names, so a client that
+/// reads a FactoryItem reads a summary, with these differences:
+///
+///   - Rounds holds the item's latest round only, with its narration and check
+///     log tails left out, and RoundCount says how many there are.
+///   - Approvals holds the latest approval only, without its plan and spec text.
+///     Draft is the draft without its plan and spec text. PlanHead and PlanTasks
+///     stand for the plan text that Draft or the latest approval would carry.
+///   - Effects holds the effects a list surface reads: the latest, any still
+///     prepared or dispatched, each worker's spawn effect, and each worker's
+///     latest delegated turn, with their reports left out.
+///   - History holds the journal's tail, from the oldest of the markers a list
+///     reads (a wait for checks, a conflict) or the last twenty entries, at most
+///     two hundred.
+///   - Proposals, and every free-text body (spec, plan, narration, finding
+///     bodies, log tails), are left out. Everything else is the item's own.
+///
+/// Which field is here is decided by who reads it. The audit of
+/// app/lib/src/model/, in the order a reader appears:
+///
+///   - floor_model.dart (an order's card, its stage strip and its summary line):
+///     State, Stage, Title, ProjectRoot, RepoID, Decision, Completion, PRs,
+///     Workers, RoundCount and the latest round's CI checks and review (the
+///     checks that failed, the findings a repair answers), the approval's or
+///     the draft's Config (MaxRounds, TargetBranch), the latest approval's
+///     Revision, PlanHead and PlanTasks (the plan stage's line), History
+///     (a conflict being repaired, a long checks wait).
+///   - rack_model.dart (the worker rack): Workers, Effects (a worker's spawn
+///     effect for its state, a delegated turn that is waiting), Title,
+///     ProjectRoot, PlanTasks (the plan-task count a worker's progress is read
+///     against).
+///   - queue_model.dart, nav_model.dart, inbox_model.dart (the queue, the
+///     project lists and the asks): ID, Title, State, ProjectRoot, RepoID, Rank,
+///     Needs, NotAlongside, Submission, Stack, Decision, Completion, UpdatedAt,
+///     CreatedAt, ApprovedAt, Version, PlanHead for a draft's approval ask.
+///   - work_item_model.dart (status, stage, the ask an item raises): the fields
+///     above, and the latest round's review and CI, the latest effect, and the
+///     latest approval's Revision.
+///   - factory_store.dart (polling, commands, the checks a project editor
+///     offers): Version, State, Workers, PRs, Completion, and the latest round's
+///     CI checks.
+///   - merge_target.dart: Effects' status, Workers, Completion.
+///
+/// A field a list surface starts to read has to be added here on purpose; one
+/// that only the item page reads (the rounds' history, narration, the plan and
+/// spec text, the whole journal, proposals) is read from the full record, which
+/// the Studio fetches when the item is opened.
+///
+/// The summary list leaves out closed and discarded items by default, because
+/// they are the bulk of a long-running factory and no list surface draws them:
+/// a closed item that a listed item needs is kept, so the need resolves. Closed
+/// items are read through the paged request (`state=closed`, newest first). The
+/// full list (no `view`) stays available: it is what older Studio builds and
+/// clients that read evidence off the list call, and it is retired only when
+/// no supported build still sends it.
+class FactoryItemSummary {
+  const FactoryItemSummary({
+    required this.id,
+    required this.title,
+    required this.state,
+    required this.stage,
+    required this.repoID,
+    required this.projectRoot,
+    required this.hostID,
+    required this.branch,
+    required this.baseSHA,
+    required this.version,
+    required this.draft,
+    required this.approvals,
+    required this.grants,
+    required this.rounds,
+    required this.workers,
+    required this.pRs,
+    required this.effects,
+    this.decision,
+    required this.history,
+    this.completion,
+    this.delivery,
+    required this.createdAt,
+    required this.approvedAt,
+    required this.updatedAt,
+    this.rank,
+    this.needs,
+    this.notAlongside,
+    this.backlogEntryID,
+    this.submission,
+    this.stack,
+    required this.roundCount,
+    required this.planHead,
+    required this.planTasks,
+  });
+
+  final String id;
+  final String title;
+  final String state;
+  final String stage;
+  final String repoID;
+  final String projectRoot;
+  final String hostID;
+  final String branch;
+  final String baseSHA;
+  final int version;
+  /// Draft is the draft without its plan and spec text; PlanHead and PlanTasks
+  /// stand for the plan.
+  final FactoryCreate draft;
+  /// Approvals is the latest approval alone, without its plan and spec text.
+  final List<FactoryApproval> approvals;
+  final List<FactoryGrant> grants;
+  /// Rounds is the latest round alone; RoundCount is how many the item has.
+  final List<FactoryRound> rounds;
+  final List<FactoryWorker> workers;
+  final List<FactoryPR> pRs;
+  final List<FactoryEffect> effects;
+  final FactoryDecision? decision;
+  final List<FactoryEvent> history;
+  /// Completion and Delivery are the item's own: both are small.
+  final FactoryCompletion? completion;
+  final FactoryDeliveryRecord? delivery;
+  final String createdAt;
+  final String approvedAt;
+  final String updatedAt;
+  final String? rank;
+  /// The queue's edges and the submission and stack an item belongs to.
+  final List<String>? needs;
+  final List<String>? notAlongside;
+  final String? backlogEntryID;
+  final FactorySubmissionRef? submission;
+  final FactoryStack? stack;
+  /// RoundCount is how many rounds the item has run, of which Rounds holds
+  /// the latest.
+  final int roundCount;
+  /// PlanHead is the first line of the plan that is not a heading, trimmed and
+  /// cut to 240 characters, and PlanTasks the numbers its `## Task N` headings
+  /// name, in order and each once. The plan is the latest approval's, else the
+  /// draft's. They are what a list reads of the plan text.
+  final String planHead;
+  final List<int> planTasks;
+
+  factory FactoryItemSummary.fromJson(Map<String, dynamic> json) {
+    return FactoryItemSummary(
+      id: json['id'] as String,
+      title: json['title'] as String,
+      state: json['state'] as String,
+      stage: json['stage'] as String,
+      repoID: json['repoId'] as String,
+      projectRoot: json['projectRoot'] as String,
+      hostID: json['hostId'] as String,
+      branch: json['branch'] as String,
+      baseSHA: json['baseSha'] as String,
+      version: (json['version'] as num).toInt(),
+      draft: _object(
+        json['draft'],
+        FactoryCreate.fromJson,
+      ),
+      approvals: _list(
+        json['approvals'],
+        (value) => _object(value, FactoryApproval.fromJson),
+      ),
+      grants: _list(
+        json['grants'],
+        (value) => _object(value, FactoryGrant.fromJson),
+      ),
+      rounds: _list(
+        json['rounds'],
+        (value) => _object(value, FactoryRound.fromJson),
+      ),
+      workers: _list(
+        json['workers'],
+        (value) => _object(value, FactoryWorker.fromJson),
+      ),
+      pRs: _list(
+        json['prs'],
+        (value) => _object(value, FactoryPR.fromJson),
+      ),
+      effects: _list(
+        json['effects'],
+        (value) => _object(value, FactoryEffect.fromJson),
+      ),
+      decision: _objectOrNull(
+        json['decision'],
+        FactoryDecision.fromJson,
+      ),
+      history: _list(
+        json['history'],
+        (value) => _object(value, FactoryEvent.fromJson),
+      ),
+      completion: _objectOrNull(
+        json['completion'],
+        FactoryCompletion.fromJson,
+      ),
+      delivery: _objectOrNull(
+        json['delivery'],
+        FactoryDeliveryRecord.fromJson,
+      ),
+      createdAt: json['createdAt'] as String,
+      approvedAt: json['approvedAt'] as String,
+      updatedAt: json['updatedAt'] as String,
+      rank: json['rank'] as String?,
+      needs: _listOrNull(
+        json['needs'],
+        (value) => value as String,
+      ),
+      notAlongside: _listOrNull(
+        json['notAlongside'],
+        (value) => value as String,
+      ),
+      backlogEntryID: json['backlogEntryId'] as String?,
+      submission: _objectOrNull(
+        json['submission'],
+        FactorySubmissionRef.fromJson,
+      ),
+      stack: _objectOrNull(
+        json['stack'],
+        FactoryStack.fromJson,
+      ),
+      roundCount: (json['roundCount'] as num).toInt(),
+      planHead: json['planHead'] as String,
+      planTasks: _list(
+        json['planTasks'],
+        (value) => (value as num).toInt(),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['title'] = title;
+    json['state'] = state;
+    json['stage'] = stage;
+    json['repoId'] = repoID;
+    json['projectRoot'] = projectRoot;
+    json['hostId'] = hostID;
+    json['branch'] = branch;
+    json['baseSha'] = baseSHA;
+    json['version'] = version;
+    json['draft'] = draft.toJson();
+    json['approvals'] = [
+      for (final value in approvals) value.toJson(),
+    ];
+    json['grants'] = [
+      for (final value in grants) value.toJson(),
+    ];
+    json['rounds'] = [
+      for (final value in rounds) value.toJson(),
+    ];
+    json['workers'] = [
+      for (final value in workers) value.toJson(),
+    ];
+    json['prs'] = [
+      for (final value in pRs) value.toJson(),
+    ];
+    json['effects'] = [
+      for (final value in effects) value.toJson(),
+    ];
+    json['decision'] = decision?.toJson();
+    json['history'] = [
+      for (final value in history) value.toJson(),
+    ];
+    if (completion != null) {
+      json['completion'] = completion!.toJson();
+    }
+    if (delivery != null) {
+      json['delivery'] = delivery!.toJson();
+    }
+    json['createdAt'] = createdAt;
+    json['approvedAt'] = approvedAt;
+    json['updatedAt'] = updatedAt;
+    if (rank != null) {
+      json['rank'] = rank;
+    }
+    if (needs != null) {
+      json['needs'] = needs!;
+    }
+    if (notAlongside != null) {
+      json['notAlongside'] = notAlongside!;
+    }
+    if (backlogEntryID != null) {
+      json['backlogEntryId'] = backlogEntryID;
+    }
+    if (submission != null) {
+      json['submission'] = submission!.toJson();
+    }
+    if (stack != null) {
+      json['stack'] = stack!.toJson();
+    }
+    json['roundCount'] = roundCount;
+    json['planHead'] = planHead;
+    json['planTasks'] = planTasks;
+    return json;
+  }
+}
+
+/// FactoryItemPage is the paged answer for `GET /api/factory/items?view=summary
+/// &amp;state=closed`: closed items, newest first, and the cursor that asks for the
+/// ones after them. NextBefore is empty on the last page.
+class FactoryItemPage {
+  const FactoryItemPage({
+    required this.items,
+    this.nextBefore,
+    required this.total,
+    this.closedWorkerIDs,
+  });
+
+  final List<FactoryItemSummary> items;
+  final String? nextBefore;
+  final int total;
+  /// ClosedWorkerIDs is the agent id of every worker of the closed items the
+  /// default list leaves out. A worker is the factory's own agent for ever, and
+  /// a client that lists agents separately needs to know which ones these are
+  /// without reading the closed items to find out. It is set on the default
+  /// list only.
+  final List<String>? closedWorkerIDs;
+
+  factory FactoryItemPage.fromJson(Map<String, dynamic> json) {
+    return FactoryItemPage(
+      items: _list(
+        json['items'],
+        (value) => _object(value, FactoryItemSummary.fromJson),
+      ),
+      nextBefore: json['nextBefore'] as String?,
+      total: (json['total'] as num).toInt(),
+      closedWorkerIDs: _listOrNull(
+        json['closedWorkerIds'],
+        (value) => value as String,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['items'] = [
+      for (final value in items) value.toJson(),
+    ];
+    if (nextBefore != null) {
+      json['nextBefore'] = nextBefore;
+    }
+    json['total'] = total;
+    if (closedWorkerIDs != null) {
+      json['closedWorkerIds'] = closedWorkerIDs!;
+    }
+    return json;
+  }
+}
+
 class FactoryCommand {
   const FactoryCommand({
     required this.requestID,
@@ -10166,6 +11415,7 @@ class FactoryCommand {
     required this.confirmPreviousWorkerStopped,
     this.revision,
     this.completion,
+    this.delivery,
     this.queue,
     this.settingsVersion,
     this.head,
@@ -10197,6 +11447,10 @@ class FactoryCommand {
   /// leaves it nil, so a command those kinds do not carry marshals as it
   /// always did.
   final FactoryCompletionCommand? completion;
+  /// Delivery is the structured payload of the `delivery_choice` command: the
+  /// choice and the brief. Every other kind leaves it nil, so a command those
+  /// kinds do not carry marshals as it always did.
+  final FactoryDeliveryChoice? delivery;
   /// Queue is the structured payload of the `rank` command: the neighbour the
   /// item is placed beside, or neither for the bottom of the queue. Every
   /// other kind leaves it nil, so a command those kinds do not carry marshals
@@ -10244,6 +11498,10 @@ class FactoryCommand {
         json['completion'],
         FactoryCompletionCommand.fromJson,
       ),
+      delivery: _objectOrNull(
+        json['delivery'],
+        FactoryDeliveryChoice.fromJson,
+      ),
       queue: _objectOrNull(
         json['queue'],
         FactoryQueueCommand.fromJson,
@@ -10273,6 +11531,9 @@ class FactoryCommand {
     if (completion != null) {
       json['completion'] = completion!.toJson();
     }
+    if (delivery != null) {
+      json['delivery'] = delivery!.toJson();
+    }
     if (queue != null) {
       json['queue'] = queue!.toJson();
     }
@@ -10284,6 +11545,80 @@ class FactoryCommand {
     }
     if (followUpReviewerRouting != null) {
       json['followUpReviewerRouting'] = followUpReviewerRouting;
+    }
+    return json;
+  }
+}
+
+/// FactoryDeliveryChoice is the structured payload of the `delivery_choice`
+/// command: what a continued run does once its delivery pull request has merged.
+/// Choice is `finish` (the run ends here and its worker is released), `new_pr`
+/// (the work continues on a new branch off the target, in a new pull request) or
+/// `hand_over` (a new draft item starts from this one's work and this item
+/// ends). Brief is the person's words for the round a `new_pr` choice starts or
+/// the plan a `hand_over` choice seeds its draft with; it may be empty.
+class FactoryDeliveryChoice {
+  const FactoryDeliveryChoice({
+    required this.choice,
+    this.brief,
+  });
+
+  final String choice;
+  final String? brief;
+
+  factory FactoryDeliveryChoice.fromJson(Map<String, dynamic> json) {
+    return FactoryDeliveryChoice(
+      choice: json['choice'] as String,
+      brief: json['brief'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['choice'] = choice;
+    if (brief != null) {
+      json['brief'] = brief;
+    }
+    return json;
+  }
+}
+
+/// FactoryDeliveryRecord is the item's durable record of the delivery choice
+/// its person made: the choice, when, the brief they gave, and for `new_pr` the
+/// new branch the continued work stands on. It is optional, so an item
+/// journalled before the choice existed replays unchanged, and a nil record
+/// means the run has not been asked, or has not answered, what comes next.
+class FactoryDeliveryRecord {
+  const FactoryDeliveryRecord({
+    required this.choice,
+    this.brief,
+    required this.at,
+    this.branch,
+  });
+
+  final String choice;
+  final String? brief;
+  final String at;
+  final String? branch;
+
+  factory FactoryDeliveryRecord.fromJson(Map<String, dynamic> json) {
+    return FactoryDeliveryRecord(
+      choice: json['choice'] as String,
+      brief: json['brief'] as String?,
+      at: json['at'] as String,
+      branch: json['branch'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['choice'] = choice;
+    if (brief != null) {
+      json['brief'] = brief;
+    }
+    json['at'] = at;
+    if (branch != null) {
+      json['branch'] = branch;
     }
     return json;
   }
@@ -10439,6 +11774,76 @@ class FactoryDiscardResult {
     final json = <String, dynamic>{};
     json['items'] = [
       for (final value in items) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// FactorySourcesRefreshRequest is POST
+/// /api/factory/items/{id}/sources/refresh's body: the request id the journal
+/// records and the version the caller read.
+///
+/// It names no text and no source. The draft's own record already says which
+/// files it was built from, so "refresh" is the whole request: re-read those
+/// files at the refs they recorded and replace the text where one moved
+/// (factory-authoring 4 D2).
+class FactorySourcesRefreshRequest {
+  const FactorySourcesRefreshRequest({
+    required this.requestID,
+    required this.expectedVersion,
+  });
+
+  final String requestID;
+  final int expectedVersion;
+
+  factory FactorySourcesRefreshRequest.fromJson(Map<String, dynamic> json) {
+    return FactorySourcesRefreshRequest(
+      requestID: json['requestId'] as String,
+      expectedVersion: (json['expectedVersion'] as num).toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['requestId'] = requestID;
+    json['expectedVersion'] = expectedVersion;
+    return json;
+  }
+}
+
+/// FactorySourcesRefreshResult is that route's answer: the draft as the refresh
+/// left it, and one entry per field whose file had moved.
+///
+/// Refreshed is empty when every file still holds what the draft recorded, and
+/// no record is written in that case at all: a refresh that changes nothing is
+/// not an event in the journal.
+class FactorySourcesRefreshResult {
+  const FactorySourcesRefreshResult({
+    required this.item,
+    required this.refreshed,
+  });
+
+  final FactoryItem item;
+  final List<FactorySourceRefresh> refreshed;
+
+  factory FactorySourcesRefreshResult.fromJson(Map<String, dynamic> json) {
+    return FactorySourcesRefreshResult(
+      item: _object(
+        json['item'],
+        FactoryItem.fromJson,
+      ),
+      refreshed: _list(
+        json['refreshed'],
+        (value) => _object(value, FactorySourceRefresh.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['item'] = item.toJson();
+    json['refreshed'] = [
+      for (final value in refreshed) value.toJson(),
     ];
     return json;
   }
@@ -10978,41 +12383,79 @@ class FactorySettingsVersion {
 /// slot limit is honoured as the slot limit and reported as such: the stored
 /// value is preserved, so lowering the slot limit and raising it again restores
 /// what the person asked for.
+///
+/// CheckoutGrace and DiskFloor are the host's housekeeping settings: how long a
+/// finished item may keep its checkouts, and how little free disk it takes to
+/// stop starting new workers.
 class FactoryHostSettings {
   const FactoryHostSettings({
     required this.lanes,
+    this.checkoutGrace,
+    this.diskFloor,
   });
 
   final int lanes;
+  /// CheckoutGrace is how long a closed or discarded item keeps its workers'
+  /// checkouts before they are reclaimed, in seconds. It is a pointer because
+  /// the two answers a host can give are different ones: absent is the
+  /// default — one day, so a person can still look at what a finished item
+  /// left behind — and 0 retires at once.
+  final int? checkoutGrace;
+  /// DiskFloor is the free space below which no new factory worker starts: a
+  /// byte count, or a percentage of the state directory's filesystem such as
+  /// "10%". Empty is the default, the larger of a tenth of that filesystem and
+  /// 5 GiB. It is a string because the setting has two forms and a client
+  /// shows whichever the host holds.
+  final String? diskFloor;
 
   factory FactoryHostSettings.fromJson(Map<String, dynamic> json) {
     return FactoryHostSettings(
       lanes: (json['lanes'] as num).toInt(),
+      checkoutGrace: (json['checkoutGrace'] as num?)?.toInt(),
+      diskFloor: json['diskFloor'] as String?,
     );
   }
 
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
     json['lanes'] = lanes;
+    if (checkoutGrace != null) {
+      json['checkoutGrace'] = checkoutGrace;
+    }
+    if (diskFloor != null) {
+      json['diskFloor'] = diskFloor;
+    }
     return json;
   }
 }
 
 /// FactoryHostSettingsState is GET /api/factory/host-settings's answer: the
 /// stored settings, the host's agent-slot limit, the lanes actually in use —
-/// min(lanes, slotLimit) — and the ETag naming the exact stored bytes.
+/// min(lanes, slotLimit / the workers one item can hold) — and the ETag naming
+/// the exact stored bytes.
 class FactoryHostSettingsState {
   const FactoryHostSettingsState({
     required this.settings,
     required this.slotLimit,
     required this.effective,
+    required this.laneCeiling,
+    this.effectiveReason,
     required this.eTag,
   });
 
   final FactoryHostSettings settings;
   final int slotLimit;
-  /// min(lanes, slotLimit)
+  /// min(lanes, laneCeiling)
   final int effective;
+  /// LaneCeiling is the most lanes this host's slots can run: one item per
+  /// lane, and one item per the workers it can hold at once. A client caps a
+  /// lane count at it without having to know that rule.
+  final int laneCeiling;
+  /// EffectiveReason says why Effective is below Settings.Lanes — the host's
+  /// slot count and the workers one work item can hold at once — so a person
+  /// who stored more lanes than the host can run is told what happened to
+  /// them. It is empty when nothing capped the count.
+  final String? effectiveReason;
   final String eTag;
 
   factory FactoryHostSettingsState.fromJson(Map<String, dynamic> json) {
@@ -11023,6 +12466,8 @@ class FactoryHostSettingsState {
       ),
       slotLimit: (json['slotLimit'] as num).toInt(),
       effective: (json['effective'] as num).toInt(),
+      laneCeiling: (json['laneCeiling'] as num).toInt(),
+      effectiveReason: json['effectiveReason'] as String?,
       eTag: json['etag'] as String,
     );
   }
@@ -11032,6 +12477,10 @@ class FactoryHostSettingsState {
     json['settings'] = settings.toJson();
     json['slotLimit'] = slotLimit;
     json['effective'] = effective;
+    json['laneCeiling'] = laneCeiling;
+    if (effectiveReason != null) {
+      json['effectiveReason'] = effectiveReason;
+    }
     json['etag'] = eTag;
     return json;
   }
@@ -11075,9 +12524,23 @@ class FactoryQueueStatus {
 /// FactoryQueueEntry is one item's place in the queue: the rank it is ordered
 /// by, whether it holds a lane, and why it is waiting when it is not running.
 ///
-/// Waiting is one of lane, need, not_alongside, ci or person, and empty when
-/// the item is not waiting. On names the items a need or a not_alongside wait
-/// refers to; every other reason names none.
+/// Waiting is one of lane, disk, need, not_alongside, provider, slot, ci or
+/// person, and empty when the item is not waiting. On names the items a need or
+/// a not_alongside wait refers to; every other reason names none.
+///
+/// A slot wait is a step that needs an agent slot and found none: its lane is
+/// free behind the question, and a slot comes back when a worker elsewhere
+/// finishes. It is neither a lane wait nor a person's move.
+///
+/// A provider wait is an item the scheduler holds back because the model
+/// provider its next turn runs on is paused after a limit (HTTP 429, usage or
+/// quota). It lifts by itself: Provider names the provider and Until is when
+/// its pause lifts, and neither is set for any other reason.
+///
+/// A person wait is a decision the item holds, or a question or approval the
+/// item's worker agent is parked on in the fleet. Only the latter sets Ask: it
+/// is what the person is being asked and which agent holds the request, so a
+/// client can say it and answer it where the agent's own request is answered.
 class FactoryQueueEntry {
   const FactoryQueueEntry({
     required this.itemID,
@@ -11085,15 +12548,24 @@ class FactoryQueueEntry {
     required this.lane,
     this.waiting,
     this.on,
+    this.provider,
+    this.until,
+    this.ask,
   });
 
   final String itemID;
   final String? rank;
   final bool lane;
-  /// lane | need | not_alongside | ci | person
+  /// lane | disk | need | not_alongside | provider | slot | ci | person
   final String? waiting;
   /// the items a need or not_alongside wait names
   final List<String>? on;
+  /// the paused provider a provider wait names
+  final String? provider;
+  /// when that provider's pause lifts
+  final String? until;
+  /// the worker's pending request a person wait carries
+  final FactoryWorkerAsk? ask;
 
   factory FactoryQueueEntry.fromJson(Map<String, dynamic> json) {
     return FactoryQueueEntry(
@@ -11104,6 +12576,12 @@ class FactoryQueueEntry {
       on: _listOrNull(
         json['on'],
         (value) => value as String,
+      ),
+      provider: json['provider'] as String?,
+      until: json['until'] as String?,
+      ask: _objectOrNull(
+        json['ask'],
+        FactoryWorkerAsk.fromJson,
       ),
     );
   }
@@ -11120,6 +12598,183 @@ class FactoryQueueEntry {
     }
     if (on != null) {
       json['on'] = on!;
+    }
+    if (provider != null) {
+      json['provider'] = provider;
+    }
+    if (until != null) {
+      json['until'] = until;
+    }
+    if (ask != null) {
+      json['ask'] = ask!.toJson();
+    }
+    return json;
+  }
+}
+
+/// FactoryWorkerAsk is a request a factory worker's agent is parked on and a
+/// person must answer: the model-cost consent a subagent asks for, a tool
+/// approval, or a question. It is read from the fleet when asked and never
+/// journalled, and it is answered where an agent's request is answered
+/// (the approvals and answers routes), by the agent and request named here.
+class FactoryWorkerAsk {
+  const FactoryWorkerAsk({
+    required this.agentID,
+    this.role,
+    required this.kind,
+    this.sessionID,
+    required this.requestID,
+    this.text,
+    this.questions,
+    required this.since,
+    this.rawEnums = const {},
+  });
+
+  /// AgentID is the worker agent holding the request.
+  final String agentID;
+  /// Role is the worker's role on the item (implementer, reviewer, ...).
+  final String? role;
+  /// Kind is "approval" or "question".
+  final PendingKind kind;
+  /// SessionID is the session that issued the request. An answer must name it:
+  /// a tool call's or a question's id is unique only within its session, so an
+  /// answer sent by id alone can reach another agent's request.
+  final String? sessionID;
+  /// RequestID is the toolCallId or questionId the answer is posted to.
+  final String requestID;
+  /// Text is what is being asked, in the agent's own words, clipped to a line.
+  final String? text;
+  /// Questions is what a question request asks, in the agent's order, so a
+  /// card offers the options the agent framed rather than a free-text box for
+  /// a choice it already named. Empty for an approval.
+  final List<FactoryWorkerAskQuestion>? questions;
+  /// Since is when the bridge first saw the request parked, or zero when it
+  /// did not see it arrive.
+  final String since;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory FactoryWorkerAsk.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final kindWire = json['kind'] as String;
+    final kind = PendingKind.fromWire(kindWire);
+    if (kind == PendingKind.unknown) {
+      rawEnums['kind'] = kindWire;
+    }
+    return FactoryWorkerAsk(
+      agentID: json['agentId'] as String,
+      role: json['role'] as String?,
+      kind: kind,
+      sessionID: json['sessionId'] as String?,
+      requestID: json['requestId'] as String,
+      text: json['text'] as String?,
+      questions: _listOrNull(
+        json['questions'],
+        (value) => _object(value, FactoryWorkerAskQuestion.fromJson),
+      ),
+      since: json['since'] as String,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['agentId'] = agentID;
+    if (role != null) {
+      json['role'] = role;
+    }
+    json['kind'] = rawEnums['kind'] ?? kind.wire;
+    if (sessionID != null) {
+      json['sessionId'] = sessionID;
+    }
+    json['requestId'] = requestID;
+    if (text != null) {
+      json['text'] = text;
+    }
+    if (questions != null) {
+      json['questions'] = [
+        for (final value in questions!) value.toJson(),
+      ];
+    }
+    json['since'] = since;
+    return json;
+  }
+}
+
+/// FactoryWorkerAskQuestion is one question of a worker's parked question
+/// request, as the agent asked it.
+class FactoryWorkerAskQuestion {
+  const FactoryWorkerAskQuestion({
+    required this.text,
+    this.options,
+    this.multi,
+  });
+
+  /// Text is what is asked.
+  final String text;
+  /// Options are the answers offered, in the agent's order. Empty for a
+  /// question asked in the agent's own words.
+  final List<FactoryWorkerAskOption>? options;
+  /// Multi is true when the answer may name several options.
+  final bool? multi;
+
+  factory FactoryWorkerAskQuestion.fromJson(Map<String, dynamic> json) {
+    return FactoryWorkerAskQuestion(
+      text: json['text'] as String,
+      options: _listOrNull(
+        json['options'],
+        (value) => _object(value, FactoryWorkerAskOption.fromJson),
+      ),
+      multi: json['multi'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['text'] = text;
+    if (options != null) {
+      json['options'] = [
+        for (final value in options!) value.toJson(),
+      ];
+    }
+    if (multi != null) {
+      json['multi'] = multi;
+    }
+    return json;
+  }
+}
+
+/// FactoryWorkerAskOption is one answer a question offers.
+class FactoryWorkerAskOption {
+  const FactoryWorkerAskOption({
+    required this.label,
+    required this.value,
+    this.description,
+  });
+
+  /// Label is what a person reads.
+  final String label;
+  /// Value is what the agent reads, and the label when the agent named none.
+  final String value;
+  /// Description is what choosing it means, as the agent wrote it.
+  final String? description;
+
+  factory FactoryWorkerAskOption.fromJson(Map<String, dynamic> json) {
+    return FactoryWorkerAskOption(
+      label: json['label'] as String,
+      value: json['value'] as String,
+      description: json['description'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['label'] = label;
+    json['value'] = value;
+    if (description != null) {
+      json['description'] = description;
     }
     return json;
   }
@@ -11558,11 +13213,17 @@ class FactoryCompletionCommand {
 }
 
 /// FactoryCompletionPR is one pull request a user reviewed for a merge batch.
+///
+/// ForgeID is the forge's own identity for the pull request, which is what the
+/// batch keys a reviewed merge by. NodeID is kept for a client built before it
+/// existed: a command that names only that is read as the forge id it also is
+/// (factoryCompletionPRID).
 class FactoryCompletionPR {
   const FactoryCompletionPR({
     required this.repoID,
     required this.number,
     required this.nodeID,
+    this.forgeID,
     required this.headSHA,
     required this.baseRef,
   });
@@ -11570,6 +13231,7 @@ class FactoryCompletionPR {
   final String repoID;
   final int number;
   final String nodeID;
+  final String? forgeID;
   final String headSHA;
   final String baseRef;
 
@@ -11578,6 +13240,7 @@ class FactoryCompletionPR {
       repoID: json['repoId'] as String,
       number: (json['number'] as num).toInt(),
       nodeID: json['nodeId'] as String,
+      forgeID: json['forgeId'] as String?,
       headSHA: json['headSha'] as String,
       baseRef: json['baseRef'] as String,
     );
@@ -11588,6 +13251,9 @@ class FactoryCompletionPR {
     json['repoId'] = repoID;
     json['number'] = number;
     json['nodeId'] = nodeID;
+    if (forgeID != null) {
+      json['forgeId'] = forgeID;
+    }
     json['headSha'] = headSHA;
     json['baseRef'] = baseRef;
     return json;
@@ -11750,6 +13416,7 @@ class FactoryMergeStep {
     required this.repoID,
     required this.number,
     required this.nodeID,
+    this.forgeID,
     required this.headSHA,
     required this.baseRef,
     required this.strategy,
@@ -11759,7 +13426,13 @@ class FactoryMergeStep {
 
   final String repoID;
   final int number;
+  /// NodeID and ForgeID are the reviewed pull request's identities: the
+  /// factory keys a step by the forge's own id (ForgeID), and NodeID is kept
+  /// because a journal written before ForgeID existed carries only it, which
+  /// a reader reads as the forge id it also is (factoryMergeStepID). GitHub
+  /// fills both.
   final String nodeID;
+  final String? forgeID;
   final String headSHA;
   final String baseRef;
   final String strategy;
@@ -11772,6 +13445,7 @@ class FactoryMergeStep {
       repoID: json['repoId'] as String,
       number: (json['number'] as num).toInt(),
       nodeID: json['nodeId'] as String,
+      forgeID: json['forgeId'] as String?,
       headSHA: json['headSha'] as String,
       baseRef: json['baseRef'] as String,
       strategy: json['strategy'] as String,
@@ -11785,6 +13459,9 @@ class FactoryMergeStep {
     json['repoId'] = repoID;
     json['number'] = number;
     json['nodeId'] = nodeID;
+    if (forgeID != null) {
+      json['forgeId'] = forgeID;
+    }
     json['headSha'] = headSHA;
     json['baseRef'] = baseRef;
     json['strategy'] = strategy;
@@ -11976,6 +13653,7 @@ class FactoryItemStatus {
     this.cause,
     this.next,
     this.nextRound,
+    this.continuing,
     required this.retryNeedsRounds,
     this.worker,
     this.checkoutHead,
@@ -11986,6 +13664,7 @@ class FactoryItemStatus {
     this.held,
     this.waitingOn,
     required this.waitingSince,
+    this.asks,
     this.actions,
   });
 
@@ -11999,6 +13678,11 @@ class FactoryItemStatus {
   final String? next;
   /// NextRound is the round a Next of "implement" would run, else 0.
   final int? nextRound;
+  /// Continuing is how many pieces of plan work the item's newest hand-back
+  /// said are still to do, and 0 when the item is not continuing one. It is
+  /// derived from the round's recorded report, so a status line that reads
+  /// it never parses the bridge's prose to find what is left.
+  final int? continuing;
   /// RetryNeedsRounds is true when a retry must grant rounds: the item's
   /// round allowance is spent.
   final bool retryNeedsRounds;
@@ -12027,18 +13711,28 @@ class FactoryItemStatus {
   /// with no drain in flight.
   final FactoryHold? held;
   /// WaitingOn is who has the item's next move, from a closed vocabulary:
-  /// person, worker, checks, forge, need, lane, none.
+  /// person, worker, checks, forge, need, lane, disk, provider, none.
   final String? waitingOn;
   /// WaitingSince is when the item began waiting on WaitingOn, or zero when
   /// it is not known.
   final String waitingSince;
+  /// Asks are the requests the item's worker agents are parked on when
+  /// WaitingOn is person and the item holds no decision of its own, else
+  /// empty: what each asks, which worker asks it, and the session and id an
+  /// answer names. More than one is possible — an implementer and a reviewer
+  /// can both be live on an item — so the page draws a card for each. They are
+  /// read from the fleet when the status is derived and never journalled, so a
+  /// card answers where the agent's own request is answered and leaves when
+  /// the next status read no longer carries it.
+  final List<FactoryWorkerAsk?>? asks;
   /// Actions is the command kinds this item admits now, in a fixed order
   /// (factory-manager design D4). It is derived by probing each kind against
   /// the same rules the controller refuses by, so an action offered here is
   /// never refused for the item's state, and an action absent here is one the
   /// item does not take. The vocabulary is closed and shared with the
-  /// controller: retry, stop, reconcile, drop_need, adopt_head, recover,
-  /// discard, approve, answer, accept.
+  /// controller: retry, stop, reconcile, drop_need, adopt_head,
+  /// delivery_choice, recover, stop_worker, discard, set_route, approve, answer,
+  /// accept.
   final List<String>? actions;
 
   factory FactoryItemStatus.fromJson(Map<String, dynamic> json) {
@@ -12047,6 +13741,7 @@ class FactoryItemStatus {
       cause: json['cause'] as String?,
       next: json['next'] as String?,
       nextRound: (json['nextRound'] as num?)?.toInt(),
+      continuing: (json['continuing'] as num?)?.toInt(),
       retryNeedsRounds: json['retryNeedsRounds'] as bool,
       worker: _objectOrNull(
         json['worker'],
@@ -12063,6 +13758,10 @@ class FactoryItemStatus {
       ),
       waitingOn: json['waitingOn'] as String?,
       waitingSince: json['waitingSince'] as String,
+      asks: _listOrNull(
+        json['asks'],
+        (value) => _objectOrNull(value, FactoryWorkerAsk.fromJson),
+      ),
       actions: _listOrNull(
         json['actions'],
         (value) => value as String,
@@ -12081,6 +13780,9 @@ class FactoryItemStatus {
     }
     if (nextRound != null) {
       json['nextRound'] = nextRound;
+    }
+    if (continuing != null) {
+      json['continuing'] = continuing;
     }
     json['retryNeedsRounds'] = retryNeedsRounds;
     if (worker != null) {
@@ -12102,6 +13804,11 @@ class FactoryItemStatus {
       json['waitingOn'] = waitingOn;
     }
     json['waitingSince'] = waitingSince;
+    if (asks != null) {
+      json['asks'] = [
+        for (final value in asks!) value?.toJson(),
+      ];
+    }
     if (actions != null) {
       json['actions'] = actions!;
     }
@@ -12243,6 +13950,7 @@ class FactoryHealth {
   const FactoryHealth({
     required this.scheduler,
     required this.lastPassAt,
+    this.passStartedAt,
     required this.failures,
     this.lastError,
     required this.lastErrorAt,
@@ -12259,6 +13967,12 @@ class FactoryHealth {
   /// none has. It is the last good pass and not the last attempt, so an
   /// outage does not make a stale pass look current.
   final String lastPassAt;
+  /// PassStartedAt is when the pass now running began, or absent when no pass
+  /// is running. It is what tells a pass that has not returned from a host
+  /// that has not finished its first pass: a client compares it against a
+  /// threshold and says the scheduler is stuck past it (reliability finding
+  /// 2). Absent rather than zero, so an older client ignores it.
+  final String? passStartedAt;
   /// Failures is the run of consecutive passes that failed, or 0 when the
   /// last pass was good.
   final int failures;
@@ -12289,6 +14003,7 @@ class FactoryHealth {
     return FactoryHealth(
       scheduler: json['scheduler'] as String,
       lastPassAt: json['lastPassAt'] as String,
+      passStartedAt: json['passStartedAt'] as String?,
       failures: (json['failures'] as num).toInt(),
       lastError: json['lastError'] as String?,
       lastErrorAt: json['lastErrorAt'] as String,
@@ -12309,6 +14024,9 @@ class FactoryHealth {
     final json = <String, dynamic>{};
     json['scheduler'] = scheduler;
     json['lastPassAt'] = lastPassAt;
+    if (passStartedAt != null) {
+      json['passStartedAt'] = passStartedAt;
+    }
     json['failures'] = failures;
     if (lastError != null) {
       json['lastError'] = lastError;
@@ -12895,6 +14613,147 @@ class MergeRequest {
     final json = <String, dynamic>{};
     if (commitMessage != null) {
       json['commitMessage'] = commitMessage;
+    }
+    return json;
+  }
+}
+
+/// ForgeCapability is one operation in a repository's factory capability
+/// report: whether the forge performs it for this repository, why not when it
+/// does not, and whether the factory needs it at all.
+///
+/// The words come from the forge's own report (web/bridge/factory_forge.go),
+/// so a refusal shown here says what the instance said rather than a generic
+/// "unsupported".
+class ForgeCapability {
+  const ForgeCapability({
+    required this.operation,
+    required this.supported,
+    this.reason,
+    required this.required,
+  });
+
+  final String operation;
+  final bool supported;
+  final String? reason;
+  /// Required is whether the factory lifecycle cannot run without this
+  /// operation. The rest are optional: a forge without one is used for what
+  /// it has, and the operation that needs it is refused when reached.
+  final bool required;
+
+  factory ForgeCapability.fromJson(Map<String, dynamic> json) {
+    return ForgeCapability(
+      operation: json['operation'] as String,
+      supported: json['supported'] as bool,
+      reason: json['reason'] as String?,
+      required: json['required'] as bool,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['operation'] = operation;
+    json['supported'] = supported;
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    json['required'] = required;
+    return json;
+  }
+}
+
+/// ForgeCapabilities is GET /api/repos/{id}/factory-capabilities' answer: what
+/// one registered repository's forge can do for the factory (Factory F1).
+///
+/// A forge that could not be asked — no token credential, an instance that did
+/// not answer — is not an HTTP failure: the route answers 200 with Error set
+/// and no operations, so the Studio can show the reason beside the repository
+/// instead of an error page. Product and Version are the probed instance's own,
+/// empty until a forge probe reports them (design F7).
+class ForgeCapabilities {
+  const ForgeCapabilities({
+    required this.forge,
+    this.product,
+    this.version,
+    required this.operations,
+    this.error,
+  });
+
+  final String forge;
+  final String? product;
+  final String? version;
+  final List<ForgeCapability> operations;
+  final String? error;
+
+  factory ForgeCapabilities.fromJson(Map<String, dynamic> json) {
+    return ForgeCapabilities(
+      forge: json['forge'] as String,
+      product: json['product'] as String?,
+      version: json['version'] as String?,
+      operations: _list(
+        json['operations'],
+        (value) => _object(value, ForgeCapability.fromJson),
+      ),
+      error: json['error'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['forge'] = forge;
+    if (product != null) {
+      json['product'] = product;
+    }
+    if (version != null) {
+      json['version'] = version;
+    }
+    json['operations'] = [
+      for (final value in operations) value.toJson(),
+    ];
+    if (error != null) {
+      json['error'] = error;
+    }
+    return json;
+  }
+}
+
+/// CommitStatusContexts is GET /api/repos/{id}/status-contexts' answer: the
+/// commit status contexts seen on the branch's recent commits, for a person to
+/// pick expected checks from (design F2).
+///
+/// An empty Contexts means the commits carry no statuses — a real answer, not a
+/// failure. A forge or credential that could not be read answers with Error
+/// set, so the Studio can say why the list is unavailable.
+class CommitStatusContexts {
+  const CommitStatusContexts({
+    this.branch,
+    required this.contexts,
+    this.error,
+  });
+
+  final String? branch;
+  final List<String> contexts;
+  final String? error;
+
+  factory CommitStatusContexts.fromJson(Map<String, dynamic> json) {
+    return CommitStatusContexts(
+      branch: json['branch'] as String?,
+      contexts: _list(
+        json['contexts'],
+        (value) => value as String,
+      ),
+      error: json['error'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (branch != null) {
+      json['branch'] = branch;
+    }
+    json['contexts'] = contexts;
+    if (error != null) {
+      json['error'] = error;
     }
     return json;
   }
@@ -15287,6 +17146,383 @@ class MemoryConfidence {
   }
 }
 
+/// MarshalFactoryAccess is a built-in principal's factory authority, in the
+/// shape both the store and the connection status report it. Every field is a
+/// pointer because "unset" and an explicit false are different answers: an
+/// unset field inherits the layer beneath it, while an explicit false is a
+/// denial that stays one until it is reset.
+class MarshalFactoryAccess {
+  const MarshalFactoryAccess({
+    this.read,
+    this.createDraft,
+    this.editDraft,
+    this.answerQuestion,
+    this.approveAndQueue,
+    this.approvalAuthority,
+    this.operate,
+    this.operateAuthority,
+    this.merge,
+    this.mergeAuthority,
+    this.mergeStanding,
+  });
+
+  final bool? read;
+  final bool? createDraft;
+  final bool? editDraft;
+  final bool? answerQuestion;
+  final bool? approveAndQueue;
+  /// none, user_directed, standing
+  final String? approvalAuthority;
+  final bool? operate;
+  /// none, user_directed, standing
+  final String? operateAuthority;
+  /// Merge is the business-outcome capability — merging an item's reviewed
+  /// pull requests, completing it and reopening it — with an authority of its
+  /// own (factory-manager design D6). MergeStanding is the record a standing
+  /// authority is made of: it is read only from a layer that also names
+  /// MergeAuthority, so a layer naming none drops it and takes the one
+  /// beneath, and the zero record is what a layer naming a non-standing
+  /// authority holds.
+  final bool? merge;
+  /// none, user_directed, standing
+  final String? mergeAuthority;
+  final MergeStandingGrant? mergeStanding;
+
+  factory MarshalFactoryAccess.fromJson(Map<String, dynamic> json) {
+    return MarshalFactoryAccess(
+      read: json['read'] as bool?,
+      createDraft: json['createDraft'] as bool?,
+      editDraft: json['editDraft'] as bool?,
+      answerQuestion: json['answerQuestion'] as bool?,
+      approveAndQueue: json['approveAndQueue'] as bool?,
+      approvalAuthority: json['approvalAuthority'] as String?,
+      operate: json['operate'] as bool?,
+      operateAuthority: json['operateAuthority'] as String?,
+      merge: json['merge'] as bool?,
+      mergeAuthority: json['mergeAuthority'] as String?,
+      mergeStanding: _objectOrNull(
+        json['mergeStanding'],
+        MergeStandingGrant.fromJson,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (read != null) {
+      json['read'] = read;
+    }
+    if (createDraft != null) {
+      json['createDraft'] = createDraft;
+    }
+    if (editDraft != null) {
+      json['editDraft'] = editDraft;
+    }
+    if (answerQuestion != null) {
+      json['answerQuestion'] = answerQuestion;
+    }
+    if (approveAndQueue != null) {
+      json['approveAndQueue'] = approveAndQueue;
+    }
+    if (approvalAuthority != null) {
+      json['approvalAuthority'] = approvalAuthority;
+    }
+    if (operate != null) {
+      json['operate'] = operate;
+    }
+    if (operateAuthority != null) {
+      json['operateAuthority'] = operateAuthority;
+    }
+    if (merge != null) {
+      json['merge'] = merge;
+    }
+    if (mergeAuthority != null) {
+      json['mergeAuthority'] = mergeAuthority;
+    }
+    if (mergeStanding != null) {
+      json['mergeStanding'] = mergeStanding!.toJson();
+    }
+    return json;
+  }
+}
+
+/// MarshalAccessLayer is one level's stored built-in access and the opaque
+/// version a write to it must name. A level is the project's defaults when it
+/// carries no session, and one session's (or worker's) override when it does.
+class MarshalAccessLayer {
+  const MarshalAccessLayer({
+    required this.access,
+    required this.version,
+  });
+
+  final MarshalFactoryAccess access;
+  final String version;
+
+  factory MarshalAccessLayer.fromJson(Map<String, dynamic> json) {
+    return MarshalAccessLayer(
+      access: _object(
+        json['access'],
+        MarshalFactoryAccess.fromJson,
+      ),
+      version: json['version'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['access'] = access.toJson();
+    json['version'] = version;
+    return json;
+  }
+}
+
+/// MarshalAccessView is one session's Studio connection and effective built-in
+/// access, as the user-side surface reads it and as every write answers. State
+/// is connected, ambiguous, unavailable, unsupported or unauthorized.
+class MarshalAccessView {
+  const MarshalAccessView({
+    required this.state,
+    this.instanceID,
+    this.generation,
+    this.projectID,
+    this.sessionID,
+    this.workerID,
+    this.candidates,
+    this.selectedProjectID,
+    this.selectionVersion,
+    required this.default_,
+    this.override,
+    this.overrideVersion,
+    required this.effective,
+    this.source,
+    required this.editable,
+    this.credentialIssuedAt,
+    this.credentialPresentedAt,
+  });
+
+  final String state;
+  final String? instanceID;
+  final String? generation;
+  final String? projectID;
+  final String? sessionID;
+  final String? workerID;
+  final List<String>? candidates;
+  final String? selectedProjectID;
+  final String? selectionVersion;
+  final MarshalAccessLayer default_;
+  final MarshalAccessLayer? override;
+  final String? overrideVersion;
+  final MarshalFactoryAccess effective;
+  final Map<String, String>? source;
+  final bool editable;
+  final String? credentialIssuedAt;
+  final String? credentialPresentedAt;
+
+  factory MarshalAccessView.fromJson(Map<String, dynamic> json) {
+    return MarshalAccessView(
+      state: json['state'] as String,
+      instanceID: json['instanceId'] as String?,
+      generation: json['generation'] as String?,
+      projectID: json['projectId'] as String?,
+      sessionID: json['sessionId'] as String?,
+      workerID: json['workerId'] as String?,
+      candidates: _listOrNull(
+        json['candidates'],
+        (value) => value as String,
+      ),
+      selectedProjectID: json['selectedProjectId'] as String?,
+      selectionVersion: json['selectionVersion'] as String?,
+      default_: _object(
+        json['default'],
+        MarshalAccessLayer.fromJson,
+      ),
+      override: _objectOrNull(
+        json['override'],
+        MarshalAccessLayer.fromJson,
+      ),
+      overrideVersion: json['overrideVersion'] as String?,
+      effective: _object(
+        json['effective'],
+        MarshalFactoryAccess.fromJson,
+      ),
+      source: _mapOrNull(
+        json['source'],
+        (value) => value as String,
+      ),
+      editable: json['editable'] as bool,
+      credentialIssuedAt: json['credentialIssuedAt'] as String?,
+      credentialPresentedAt: json['credentialPresentedAt'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['state'] = state;
+    if (instanceID != null) {
+      json['instanceId'] = instanceID;
+    }
+    if (generation != null) {
+      json['generation'] = generation;
+    }
+    if (projectID != null) {
+      json['projectId'] = projectID;
+    }
+    if (sessionID != null) {
+      json['sessionId'] = sessionID;
+    }
+    if (workerID != null) {
+      json['workerId'] = workerID;
+    }
+    if (candidates != null) {
+      json['candidates'] = candidates!;
+    }
+    if (selectedProjectID != null) {
+      json['selectedProjectId'] = selectedProjectID;
+    }
+    if (selectionVersion != null) {
+      json['selectionVersion'] = selectionVersion;
+    }
+    json['default'] = default_.toJson();
+    if (override != null) {
+      json['override'] = override!.toJson();
+    }
+    if (overrideVersion != null) {
+      json['overrideVersion'] = overrideVersion;
+    }
+    json['effective'] = effective.toJson();
+    if (source != null) {
+      json['source'] = source!;
+    }
+    json['editable'] = editable;
+    if (credentialIssuedAt != null) {
+      json['credentialIssuedAt'] = credentialIssuedAt;
+    }
+    if (credentialPresentedAt != null) {
+      json['credentialPresentedAt'] = credentialPresentedAt;
+    }
+    return json;
+  }
+}
+
+/// PutMarshalAccessDefaultRequest is the body of PUT /api/marshal/access/default.
+class PutMarshalAccessDefaultRequest {
+  const PutMarshalAccessDefaultRequest({
+    required this.projectID,
+    required this.access,
+    required this.version,
+    this.surface,
+  });
+
+  final String projectID;
+  final MarshalFactoryAccess access;
+  final String version;
+  /// Surface names the screen that made the change: "tui" or "studio". A
+  /// standing merge authority is recorded with it, so a grant can say
+  /// afterwards who enabled it (factory-manager design D6). It is optional:
+  /// a body that omits it is the Studio's.
+  final String? surface;
+
+  factory PutMarshalAccessDefaultRequest.fromJson(Map<String, dynamic> json) {
+    return PutMarshalAccessDefaultRequest(
+      projectID: json['projectId'] as String,
+      access: _object(
+        json['access'],
+        MarshalFactoryAccess.fromJson,
+      ),
+      version: json['version'] as String,
+      surface: json['surface'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['projectId'] = projectID;
+    json['access'] = access.toJson();
+    json['version'] = version;
+    if (surface != null) {
+      json['surface'] = surface;
+    }
+    return json;
+  }
+}
+
+/// PutMarshalAccessOverrideRequest is the body of PUT /api/marshal/access/override.
+class PutMarshalAccessOverrideRequest {
+  const PutMarshalAccessOverrideRequest({
+    required this.projectID,
+    required this.sessionID,
+    required this.workerID,
+    required this.access,
+    required this.version,
+    this.surface,
+  });
+
+  final String projectID;
+  final String sessionID;
+  final String workerID;
+  final MarshalFactoryAccess access;
+  final String version;
+  /// Surface names the screen that made the change, as in the default
+  /// route: "tui" or "studio".
+  final String? surface;
+
+  factory PutMarshalAccessOverrideRequest.fromJson(Map<String, dynamic> json) {
+    return PutMarshalAccessOverrideRequest(
+      projectID: json['projectId'] as String,
+      sessionID: json['sessionId'] as String,
+      workerID: json['workerId'] as String,
+      access: _object(
+        json['access'],
+        MarshalFactoryAccess.fromJson,
+      ),
+      version: json['version'] as String,
+      surface: json['surface'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['projectId'] = projectID;
+    json['sessionId'] = sessionID;
+    json['workerId'] = workerID;
+    json['access'] = access.toJson();
+    json['version'] = version;
+    if (surface != null) {
+      json['surface'] = surface;
+    }
+    return json;
+  }
+}
+
+/// PutMarshalSelectionRequest is the body of PUT /api/marshal/access/selection.
+class PutMarshalSelectionRequest {
+  const PutMarshalSelectionRequest({
+    required this.sessionID,
+    required this.projectID,
+    required this.version,
+  });
+
+  final String sessionID;
+  final String projectID;
+  final String version;
+
+  factory PutMarshalSelectionRequest.fromJson(Map<String, dynamic> json) {
+    return PutMarshalSelectionRequest(
+      sessionID: json['sessionId'] as String,
+      projectID: json['projectId'] as String,
+      version: json['version'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['sessionId'] = sessionID;
+    json['projectId'] = projectID;
+    json['version'] = version;
+    return json;
+  }
+}
+
 /// ProviderView is one provider as clients see it. A provider's key is never
 /// part of it: HasKey and KeySource are all a client learns, and
 /// PUT /api/models/providers/{name}/key is the only way a key goes in.
@@ -15735,6 +17971,97 @@ class ProviderKey {
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
     json['key'] = key;
+    return json;
+  }
+}
+
+/// ProviderTemplate is one entry of the provider catalog a client offers when
+/// someone adds a provider: GET /api/models/templates' answer, one per entry.
+/// The fields and their JSON are the agent's own (acpwire.ProviderTemplate), so
+/// a template the TUI would fill a form from fills the Studio's the same way.
+/// Auth is "" for an API key or "oauth" for a browser sign-in; Local marks a
+/// server on this machine, which is listed first.
+class ProviderTemplate {
+  const ProviderTemplate({
+    required this.id,
+    required this.label,
+    required this.type,
+    this.baseURL,
+    this.local,
+    this.toolCalling,
+    this.structuredOutput,
+    this.temperatureLocked,
+    this.auth,
+    this.keyEnv,
+    this.keyHint,
+    this.models,
+  });
+
+  final String id;
+  final String label;
+  final String type;
+  final String? baseURL;
+  final bool? local;
+  final bool? toolCalling;
+  final bool? structuredOutput;
+  final bool? temperatureLocked;
+  final String? auth;
+  final String? keyEnv;
+  final String? keyHint;
+  final List<String>? models;
+
+  factory ProviderTemplate.fromJson(Map<String, dynamic> json) {
+    return ProviderTemplate(
+      id: json['id'] as String,
+      label: json['label'] as String,
+      type: json['type'] as String,
+      baseURL: json['baseUrl'] as String?,
+      local: json['local'] as bool?,
+      toolCalling: json['toolCalling'] as bool?,
+      structuredOutput: json['structuredOutput'] as bool?,
+      temperatureLocked: json['temperatureLocked'] as bool?,
+      auth: json['auth'] as String?,
+      keyEnv: json['keyEnv'] as String?,
+      keyHint: json['keyHint'] as String?,
+      models: _listOrNull(
+        json['models'],
+        (value) => value as String,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['label'] = label;
+    json['type'] = type;
+    if (baseURL != null) {
+      json['baseUrl'] = baseURL;
+    }
+    if (local != null) {
+      json['local'] = local;
+    }
+    if (toolCalling != null) {
+      json['toolCalling'] = toolCalling;
+    }
+    if (structuredOutput != null) {
+      json['structuredOutput'] = structuredOutput;
+    }
+    if (temperatureLocked != null) {
+      json['temperatureLocked'] = temperatureLocked;
+    }
+    if (auth != null) {
+      json['auth'] = auth;
+    }
+    if (keyEnv != null) {
+      json['keyEnv'] = keyEnv;
+    }
+    if (keyHint != null) {
+      json['keyHint'] = keyHint;
+    }
+    if (models != null) {
+      json['models'] = models!;
+    }
     return json;
   }
 }
@@ -16551,9 +18878,10 @@ class NotifyTestResult {
 /// It is the identity half of the WorkRef plans 3 and 4 use — an instance, not a
 /// host alias, a public URL or a socket, so a relabeled host or a new origin
 /// keeps naming the same ask, and a replacement daemon at the same alias names a
-/// different one. Kind is the request kind: "approval", "question", "intake" or
-/// "pull". ID is the request's own identifier, which is also its generation: a
-/// new request on the same thread is a new occurrence.
+/// different one. Kind is the request kind: "approval", "question", "intake",
+/// "pull" or "factory" — a work item stopped on a decision, whose ID is the
+/// decision's. ID is the request's own identifier, which is also its generation:
+/// a new request on the same thread is a new occurrence.
 class NotifyOccurrenceRef {
   const NotifyOccurrenceRef({
     required this.instanceID,
@@ -17944,6 +20272,7 @@ class FactoryDefaults {
     this.implementerSubagents,
     this.reviewerSubagents,
     this.followUpReviewerRouting,
+    this.autoAnswerRecommendation,
   });
 
   final String? targetBranch;
@@ -17959,6 +20288,12 @@ class FactoryDefaults {
   final FactorySubagentOverrides? implementerSubagents;
   final FactorySubagentOverrides? reviewerSubagents;
   final Object? followUpReviewerRouting;
+  /// AutoAnswerRecommendation lets the factory answer a worker's question
+  /// with the worker's own in-scope recommendation instead of waiting for a
+  /// person. A question the worker marked person-only is never answered this
+  /// way. Nil means the default, which is on, so a project that says nothing
+  /// gets the behaviour and can still turn it off.
+  final bool? autoAnswerRecommendation;
 
   factory FactoryDefaults.fromJson(Map<String, dynamic> json) {
     return FactoryDefaults(
@@ -17984,6 +20319,7 @@ class FactoryDefaults {
         FactorySubagentOverrides.fromJson,
       ),
       followUpReviewerRouting: json['followUpReviewerRouting'],
+      autoAnswerRecommendation: json['autoAnswerRecommendation'] as bool?,
     );
   }
 
@@ -18029,6 +20365,9 @@ class FactoryDefaults {
     }
     if (followUpReviewerRouting != null) {
       json['followUpReviewerRouting'] = followUpReviewerRouting;
+    }
+    if (autoAnswerRecommendation != null) {
+      json['autoAnswerRecommendation'] = autoAnswerRecommendation;
     }
     return json;
   }
@@ -20335,6 +22674,8 @@ class PromptRequest {
   const PromptRequest({
     required this.text,
     this.requestID,
+    this.links,
+    this.attachments,
   });
 
   final String text;
@@ -20348,11 +22689,29 @@ class PromptRequest {
   /// to lose — keeps the behaviour it had: the send is made once, and a
   /// retry is a new one.
   final String? requestID;
+  /// Links are the files the person mentioned in the text. The bridge turns
+  /// each into a resource_link block named by its base name, with a file: URI
+  /// made from the session's own working directory, so a containerized
+  /// agent's path is right. The agent reads nothing behind the link: the
+  /// model opens the file with its own tools.
+  final List<PromptLink>? links;
+  /// Attachments are text files the person attached. Each is sent as a text
+  /// block that begins "Attached file &lt;name&gt;:" with the contents in a fence,
+  /// so the turn carries the file itself rather than a path to it.
+  final List<PromptFile>? attachments;
 
   factory PromptRequest.fromJson(Map<String, dynamic> json) {
     return PromptRequest(
       text: json['text'] as String,
       requestID: json['requestId'] as String?,
+      links: _listOrNull(
+        json['links'],
+        (value) => _object(value, PromptLink.fromJson),
+      ),
+      attachments: _listOrNull(
+        json['attachments'],
+        (value) => _object(value, PromptFile.fromJson),
+      ),
     );
   }
 
@@ -20362,6 +22721,65 @@ class PromptRequest {
     if (requestID != null) {
       json['requestId'] = requestID;
     }
+    if (links != null) {
+      json['links'] = [
+        for (final value in links!) value.toJson(),
+      ];
+    }
+    if (attachments != null) {
+      json['attachments'] = [
+        for (final value in attachments!) value.toJson(),
+      ];
+    }
+    return json;
+  }
+}
+
+/// PromptLink is a file the person mentioned, relative to the session's
+/// directory. An absolute path, or one containing "..", is refused before
+/// anything is sent.
+class PromptLink {
+  const PromptLink({
+    required this.path,
+  });
+
+  final String path;
+
+  factory PromptLink.fromJson(Map<String, dynamic> json) {
+    return PromptLink(
+      path: json['path'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['path'] = path;
+    return json;
+  }
+}
+
+/// PromptFile is a text file the person attached: the name to show, and the
+/// UTF-8 contents the client decoded and bounded.
+class PromptFile {
+  const PromptFile({
+    required this.name,
+    required this.text,
+  });
+
+  final String name;
+  final String text;
+
+  factory PromptFile.fromJson(Map<String, dynamic> json) {
+    return PromptFile(
+      name: json['name'] as String,
+      text: json['text'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['name'] = name;
+    json['text'] = text;
     return json;
   }
 }
@@ -20866,6 +23284,7 @@ class SpawnRequest {
     this.name,
     this.mode,
     this.auto,
+    this.verify,
     this.prompt,
     this.plan,
     this.isolated,
@@ -20890,6 +23309,11 @@ class SpawnRequest {
   /// Auto accompanies Mode as a starting default. It is a pointer so an
   /// absent value stays distinguishable from an explicit false.
   final bool? auto;
+  /// Verify asks for the build-and-test grant beside the starting tuple: an
+  /// Ask session may then run build and test commands that write nothing in
+  /// the workspace, and still cannot edit. Nil leaves the grant off, which is
+  /// what every caller got before the field existed.
+  final bool? verify;
   final String? prompt;
   /// Plan starts a planning thread: the agent plans Prompt and changes
   /// nothing until the person says so. It needs a prompt.
@@ -20913,6 +23337,7 @@ class SpawnRequest {
       name: json['name'] as String?,
       mode: json['mode'] as String?,
       auto: json['auto'] as bool?,
+      verify: json['verify'] as bool?,
       prompt: json['prompt'] as String?,
       plan: json['plan'] as bool?,
       isolated: json['isolated'] as bool?,
@@ -20938,6 +23363,9 @@ class SpawnRequest {
     }
     if (auto != null) {
       json['auto'] = auto;
+    }
+    if (verify != null) {
+      json['verify'] = verify;
     }
     if (prompt != null) {
       json['prompt'] = prompt;
@@ -22469,6 +24897,7 @@ enum DeltaKind {
   deltaInbox('inbox'),
   deltaPull('pull'),
   deltaSessions('sessions'),
+  deltaFactoryItem('factory_item'),
   unknown('unknown');
 
   const DeltaKind(this.wire);
@@ -22882,6 +25311,56 @@ class SessionsDelta {
   }
 }
 
+class FactoryItemDelta {
+  const FactoryItemDelta({
+    required this.kind,
+    this.itemID,
+    this.version,
+    this.resync,
+    this.rawEnums = const {},
+  });
+
+  final DeltaKind kind;
+  final String? itemID;
+  final int? version;
+  final bool? resync;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory FactoryItemDelta.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final kindWire = json['kind'] as String;
+    final kind = DeltaKind.fromWire(kindWire);
+    if (kind == DeltaKind.unknown) {
+      rawEnums['kind'] = kindWire;
+    }
+    return FactoryItemDelta(
+      kind: kind,
+      itemID: json['itemId'] as String?,
+      version: (json['version'] as num?)?.toInt(),
+      resync: json['resync'] as bool?,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['kind'] = rawEnums['kind'] ?? kind.wire;
+    if (itemID != null) {
+      json['itemId'] = itemID;
+    }
+    if (version != null) {
+      json['version'] = version;
+    }
+    if (resync != null) {
+      json['resync'] = resync;
+    }
+    return json;
+  }
+}
+
 /// TerminalOpened is POST …/terminal's answer.
 class TerminalOpened {
   const TerminalOpened({
@@ -23173,6 +25652,13 @@ class AuditEvent {
 
 /// DiskStatus is GET /api/disk's answer: the bytes each part of the state
 /// directory takes, and the budget it is held to.
+///
+/// It also answers what the factory holds and what the host keeps free for it
+/// (multi-host factory design H8): the working trees of items it still controls,
+/// the trees of items that have finished and await their retirement, the floor
+/// below which no new factory worker starts, and the free space on the state
+/// directory's filesystem. FreeKnown is false on a host that cannot measure it,
+/// and then the floor holds nothing back.
 class DiskStatus {
   const DiskStatus({
     required this.repos,
@@ -23180,6 +25666,11 @@ class DiskStatus {
     required this.total,
     required this.measuredAt,
     required this.budgetMB,
+    required this.factoryLive,
+    required this.factoryAwaiting,
+    required this.floor,
+    required this.free,
+    required this.freeKnown,
   });
 
   final int repos;
@@ -23187,6 +25678,17 @@ class DiskStatus {
   final int total;
   final String measuredAt;
   final int budgetMB;
+  /// FactoryLive and FactoryAwaiting are the two halves of the factory's
+  /// working trees: the ones a live item still controls, and the ones whose
+  /// item has finished and left them for the grace to reclaim.
+  final int factoryLive;
+  final int factoryAwaiting;
+  /// Floor is the free space below which no factory worker starts, and Free is
+  /// what the filesystem has now. Both are bytes; Free is meaningful only when
+  /// FreeKnown is true.
+  final int floor;
+  final int free;
+  final bool freeKnown;
 
   factory DiskStatus.fromJson(Map<String, dynamic> json) {
     return DiskStatus(
@@ -23195,6 +25697,11 @@ class DiskStatus {
       total: (json['total'] as num).toInt(),
       measuredAt: json['measuredAt'] as String,
       budgetMB: (json['budgetMB'] as num).toInt(),
+      factoryLive: (json['factoryLive'] as num).toInt(),
+      factoryAwaiting: (json['factoryAwaiting'] as num).toInt(),
+      floor: (json['floor'] as num).toInt(),
+      free: (json['free'] as num).toInt(),
+      freeKnown: json['freeKnown'] as bool,
     );
   }
 
@@ -23205,6 +25712,11 @@ class DiskStatus {
     json['total'] = total;
     json['measuredAt'] = measuredAt;
     json['budgetMB'] = budgetMB;
+    json['factoryLive'] = factoryLive;
+    json['factoryAwaiting'] = factoryAwaiting;
+    json['floor'] = floor;
+    json['free'] = free;
+    json['freeKnown'] = freeKnown;
     return json;
   }
 }

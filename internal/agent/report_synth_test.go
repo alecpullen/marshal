@@ -196,7 +196,7 @@ func TestSynthesizeFactoryReportTier1Implementer(t *testing.T) {
 	if len(req.Tools) != 0 || req.ToolChoice != "" {
 		t.Errorf("tier 1 sent tools (%d) / tool choice %q", len(req.Tools), req.ToolChoice)
 	}
-	if req.Messages[0].Role != acpwire.RoleSystem || !strings.Contains(req.Messages[0].Content, "Never report \"complete\"") {
+	if req.Messages[0].Role != acpwire.RoleSystem || !strings.Contains(req.Messages[0].Content, "Never answer \"complete\"") {
 		t.Errorf("system prompt missing its prohibitions: %q", req.Messages[0].Content)
 	}
 	if !strings.Contains(req.Messages[1].Content, "Implemented the retry guard") {
@@ -360,6 +360,120 @@ func TestSynthesizeFactoryReportNeedsInputAndIncomplete(t *testing.T) {
 			t.Fatalf("Narration = %+v: an incomplete turn has no narration to give", res.Narration)
 		}
 	})
+}
+
+// A hand-back is only a hand-back if it says both what it finished and what is
+// left. Anything less is a turn a person has to read, so it is refused and the
+// synthesizer's one repair turn is spent telling it what is missing.
+func TestSynthPartialNeedsSummaryAndRemaining(t *testing.T) {
+	t.Run("without remaining", func(t *testing.T) {
+		p := newSynthProvider(synthCapsStructured, synthStep{
+			text: `{"outcome":"partial","summary":"Task 1 landed.","remaining":["   "],"question":"","reason":""}`,
+		})
+		err := wantSynthError(t, p, acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "Task 1 done; two tasks left."})
+		if !strings.Contains(err.Error(), "remaining") {
+			t.Fatalf("error = %v, want it to name the missing remaining list", err)
+		}
+		if res := p.reqs; len(res) != synthesizeMaxAttempts {
+			t.Fatalf("requests = %d, want the bounded repair retry to have run", len(res))
+		}
+	})
+
+	t.Run("without summary", func(t *testing.T) {
+		p := newSynthProvider(synthCapsStructured, synthStep{
+			text: `{"outcome":"partial","summary":"  ","remaining":["Task 2: the bridge"],"question":"","reason":""}`,
+		})
+		err := wantSynthError(t, p, acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "Here is what is left."})
+		if !strings.Contains(err.Error(), `non-empty "summary"`) {
+			t.Fatalf("error = %v, want it to name the missing summary", err)
+		}
+	})
+
+	t.Run("accepted", func(t *testing.T) {
+		// The answer fills the fields a strict schema requires even where this
+		// outcome has no use for them: a partial carries no narration, and
+		// whatever it volunteers there is dropped rather than kept.
+		payload := `{
+		  "outcome": "partial",
+		  "summary": "  Task 1 landed: the synthesizer's fourth outcome. ",
+		  "question": "",
+		  "reason": "",
+		  "remaining": ["Task 2: the bridge's reading", "   ", "  Task 3: continuing  "],
+		  "narration": {"issue": "unused", "approach": "unused"}
+		}`
+		p := newSynthProvider(synthCapsStructured, synthStep{text: payload})
+		res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "Task 1 of 3 committed; tasks 2 and 3 remain."})
+		if res.Outcome != acpwire.SynthesizeOutcomePartial {
+			t.Fatalf("Outcome = %q, want %q", res.Outcome, acpwire.SynthesizeOutcomePartial)
+		}
+		if res.Summary != "Task 1 landed: the synthesizer's fourth outcome." {
+			t.Fatalf("Summary = %q", res.Summary)
+		}
+		if got, want := strings.Join(res.Remaining, "|"), "Task 2: the bridge's reading|Task 3: continuing"; got != want {
+			t.Fatalf("Remaining = %q, want %q", got, want)
+		}
+		if res.Narration != nil {
+			t.Fatalf("Narration = %+v: a partial turn carries no narration", res.Narration)
+		}
+	})
+}
+
+// A review is given or it is not. The outcome that describes a hand-back is
+// never offered to a reviewer, and one a model volunteers anyway is refused.
+func TestSynthReviewerIsNeverPartial(t *testing.T) {
+	if strings.Contains(synthesizeReviewerSchema, acpwire.SynthesizeOutcomePartial) {
+		t.Fatal("the reviewer schema offers the partial outcome")
+	}
+	p := newSynthProvider(synthCapsStructured, synthStep{
+		text: `{"outcome":"partial","summary":"Reviewed half the diff.","remaining":["the rest of it"],"inputsAccessible":true,"findings":[]}`,
+	})
+	err := wantSynthError(t, p, acpwire.SynthesizeReportParams{Role: "reviewer", FinalMessage: "I read the first half of the change."})
+	if !strings.Contains(err.Error(), "never") {
+		t.Fatalf("error = %v, want it to say a review is never partial", err)
+	}
+}
+
+// The rules are the whole difference between the two outcomes: an honest
+// hand-back and a cut-off turn once shared one answer, so what tells them apart
+// is the instruction and nothing else.
+func TestSynthRulesTellPartialFromIncomplete(t *testing.T) {
+	rules := synthesizeSystemPrompt(acpwire.SynthesizeRoleImplementer)
+	for _, want := range []string{
+		`"partial"`,
+		`"incomplete"`,
+		"handed work back",
+		"cut off",
+		"not interchangeable",
+	} {
+		if !strings.Contains(rules, want) {
+			t.Fatalf("the implementer rules do not mention %q:\n%s", want, rules)
+		}
+	}
+	if strings.Contains(rules, "handed work back. Use \"incomplete\"") {
+		t.Fatal("the rules still send a hand-back to the incomplete outcome")
+	}
+
+	// The implementer's schema is what a strict structured-output provider
+	// answers through, so the outcome and its list have to be in it, and both
+	// have to be required: a property the schema does not require a provider
+	// may omit entirely.
+	var schema struct {
+		Required   []string                   `json:"required"`
+		Properties map[string]json.RawMessage `json:"properties"`
+	}
+	if err := json.Unmarshal([]byte(synthesizeImplementerSchema), &schema); err != nil {
+		t.Fatalf("the implementer schema is not valid JSON: %v", err)
+	}
+	if !strings.Contains(string(schema.Properties["outcome"]), acpwire.SynthesizeOutcomePartial) {
+		t.Fatal("the implementer schema's outcome enum does not offer partial")
+	}
+	required := strings.Join(schema.Required, ",")
+	if !strings.Contains(required, "remaining") {
+		t.Fatalf("required = %v, want remaining among them", schema.Required)
+	}
+	if _, ok := schema.Properties["remaining"]; !ok {
+		t.Fatal("the implementer schema declares no remaining property")
+	}
 }
 
 func TestSynthesizeFactoryReportDowngradesOnSchemaRejection(t *testing.T) {
@@ -691,6 +805,128 @@ func TestSynthesizeFactoryReportStreamsThinkingOnly(t *testing.T) {
 	// answer.
 	p := newSynthProvider(synthCapsStructured, synthStep{thinking: synthImplementerComplete})
 	wantSynthError(t, p, acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "done"})
+}
+
+// synthImplementerQuestion is a needs_input answer offering the person ways
+// forward: one choice the worker picked, one it left blank, and one it did not
+// recommend. The blank one must not survive into the report.
+const synthImplementerQuestion = `{
+  "outcome": "needs_input",
+  "summary": "",
+  "question": "Which branch should the change target?",
+  "reason": "The plan names two branches.",
+  "choices": [
+    {"label": " target the release branch ", "detail": " It is already cut. ", "recommended": true},
+    {"label": "  ", "detail": "says nothing", "recommended": false},
+    {"label": "target the main branch", "detail": "", "recommended": false}
+  ],
+  "narration": null
+}`
+
+// TestSynthesizeCarriesAQuestionsChoices pins factory-question-choices C1 on the
+// production path: the ways forward a worker offered are transcribed into the
+// answer, trimmed, with the choice that says nothing dropped, and the
+// synthesizer is told to transcribe them.
+func TestSynthesizeCarriesAQuestionsChoices(t *testing.T) {
+	p := newSynthProvider(synthCapsStructured, synthStep{text: synthImplementerQuestion})
+	res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "Which branch should I target? The release branch or main?"})
+
+	if res.Outcome != acpwire.SynthesizeOutcomeNeedsInput {
+		t.Fatalf("outcome = %q, want needs_input", res.Outcome)
+	}
+	want := []acpwire.SynthesizeChoice{
+		{Label: "target the release branch", Detail: "It is already cut.", Recommended: true},
+		{Label: "target the main branch"},
+	}
+	if len(res.Choices) != len(want) {
+		t.Fatalf("choices = %+v, want %+v", res.Choices, want)
+	}
+	for n := range want {
+		if res.Choices[n] != want[n] {
+			t.Fatalf("choice %d = %+v, want %+v", n, res.Choices[n], want[n])
+		}
+	}
+	if prompt := p.reqs[0].Messages[0].Content; !strings.Contains(prompt, "choices") {
+		t.Fatalf("the system prompt does not tell the synthesizer to transcribe choices: %q", prompt)
+	}
+}
+
+// TestSynthesizeDropsChoicesOnACompletedTurn pins decision C1's bound: choices
+// describe a question nobody was asked, so a completed turn carries none even
+// when the answer volunteered some.
+func TestSynthesizeDropsChoicesOnACompletedTurn(t *testing.T) {
+	answer := strings.Replace(synthImplementerQuestion, `"outcome": "needs_input"`, `"outcome": "complete"`, 1)
+	answer = strings.Replace(answer, `"summary": ""`, `"summary": "Added the retry guard."`, 1)
+	answer = strings.Replace(answer, `"narration": null`, `"narration": {"issue": "the upload retried", "approach": "refresh the token"}`, 1)
+	p := newSynthProvider(synthCapsStructured, synthStep{text: answer})
+	res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "Done."})
+	if res.Outcome != acpwire.SynthesizeOutcomeComplete {
+		t.Fatalf("outcome = %q, want complete", res.Outcome)
+	}
+	if len(res.Choices) != 0 {
+		t.Fatalf("a completed turn carried choices: %+v", res.Choices)
+	}
+}
+
+// TestSynthesizeBoundsManyChoices pins the engine's own bound: a runaway answer
+// keeps the first few ways forward rather than growing the result without end.
+func TestSynthesizeBoundsManyChoices(t *testing.T) {
+	var items []string
+	for _, label := range []string{"one", "two", "three", "four", "five", "six"} {
+		items = append(items, `{"label": "`+label+`", "detail": "", "recommended": false}`)
+	}
+	answer := `{"outcome": "needs_input", "summary": "", "question": "which?", "reason": "several", "choices": [` + strings.Join(items, ",") + `], "narration": null}`
+	p := newSynthProvider(synthCapsStructured, synthStep{text: answer})
+	res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "which of these?"})
+	if len(res.Choices) != synthesizeMaxChoices {
+		t.Fatalf("choices = %d, want the engine's bound %d", len(res.Choices), synthesizeMaxChoices)
+	}
+}
+
+// TestSynthesizeCarriesPersonOnly pins factory reliability finding 9 in the
+// engine: the flag the synthesizer transcribed survives on a question, is
+// dropped from a turn that asked none, and is dropped when the question has no
+// ways forward for it to qualify.
+func TestSynthesizeCarriesPersonOnly(t *testing.T) {
+	withFlag := strings.Replace(synthImplementerQuestion,
+		`  "narration": null`, `  "personOnly": true,
+  "narration": null`, 1)
+
+	t.Run("a question keeps it", func(t *testing.T) {
+		p := newSynthProvider(synthCapsStructured, synthStep{text: withFlag})
+		res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "Only a person can decide which branch to target."})
+		if res.PersonOnly == nil || !*res.PersonOnly {
+			t.Fatalf("personOnly = %v, want true", res.PersonOnly)
+		}
+	})
+
+	t.Run("an answer without it leaves it absent", func(t *testing.T) {
+		p := newSynthProvider(synthCapsStructured, synthStep{text: synthImplementerQuestion})
+		res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "Which branch should I target?"})
+		if res.PersonOnly != nil {
+			t.Fatalf("personOnly = %v, want absent", *res.PersonOnly)
+		}
+	})
+
+	t.Run("a completed turn carries none", func(t *testing.T) {
+		answer := strings.Replace(withFlag, `"outcome": "needs_input"`, `"outcome": "complete"`, 1)
+		answer = strings.Replace(answer, `"summary": ""`, `"summary": "Added the retry guard."`, 1)
+		answer = strings.Replace(answer, `"narration": null`, `"narration": {"issue": "the upload retried", "approach": "refresh the token"}`, 1)
+		p := newSynthProvider(synthCapsStructured, synthStep{text: answer})
+		res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "Done."})
+		if res.PersonOnly != nil {
+			t.Fatalf("a completed turn carried personOnly: %v", *res.PersonOnly)
+		}
+	})
+
+	t.Run("a question with no choices drops it", func(t *testing.T) {
+		answer := `{"outcome": "needs_input", "summary": "", "question": "which?", "reason": "several", "choices": [], "personOnly": true, "narration": null}`
+		p := newSynthProvider(synthCapsStructured, synthStep{text: answer})
+		res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "which one?"})
+		if res.PersonOnly != nil {
+			t.Fatalf("a question with no choices carried personOnly: %v", *res.PersonOnly)
+		}
+	})
 }
 
 // mustMarshal renders v as JSON, failing the test on error.

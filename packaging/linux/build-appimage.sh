@@ -111,20 +111,29 @@ if [ -z "$plugin" ]; then
   echo "build-appimage.sh: no tray_manager plugin in $appdir/usr/lib; is this a Flutter Linux bundle?" >&2
   exit 1
 fi
-if ldd "$plugin" | grep -q 'not found'; then
-  echo "build-appimage.sh: $plugin has unresolved dependencies:" >&2
-  ldd "$plugin" | grep 'not found' >&2
-  exit 1
-fi
 libdir="$appdir/usr/lib/marshal-app"
 install -d "$libdir"
-for lib in $(ldd "$plugin" | awk '{print $3}'); do
+# The plugin links the Flutter engine, which is in this AppDir and nowhere on
+# the build host's search path. Asking ldd without usr/lib reports
+# `libflutter_linux_gtk.so => not found` for every real bundle and aborts a
+# build that is in fact complete, so the AppDir's own libraries are what the
+# copy loop and the check below resolve against.
+for lib in $(LD_LIBRARY_PATH="$appdir/usr/lib" ldd "$plugin" | awk '{print $3}'); do
   case "$(basename "$lib")" in
     libayatana-* | libdbusmenu-*) cp -L "$lib" "$libdir/" ;;
   esac
 done
 if ! ls "$libdir" | grep -q '^libayatana-appindicator3\.so'; then
   echo "build-appimage.sh: the build host has no libayatana-appindicator3; install libayatana-appindicator3-dev" >&2
+  exit 1
+fi
+# Checked once the image holds what it will ship: usr/lib for the Flutter
+# engine, usr/lib/marshal-app for the indicator stack. A library that is
+# neither in the image nor on a base Fedora or Arch install is the failure
+# this check exists for.
+if LD_LIBRARY_PATH="$appdir/usr/lib:$libdir" ldd "$plugin" | grep -q 'not found'; then
+  echo "build-appimage.sh: $plugin has unresolved dependencies:" >&2
+  LD_LIBRARY_PATH="$appdir/usr/lib:$libdir" ldd "$plugin" | grep 'not found' >&2
   exit 1
 fi
 

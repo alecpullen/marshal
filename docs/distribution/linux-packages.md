@@ -266,24 +266,61 @@ Verified against real tooling on a Fedora 44 host, in rootless containers:
   `/org/ayatana/NotificationItem/<id>` as an `Active` item whose `IconName` is
   `assets/tray.png` and whose title is `dev.marshal.marshal_app`, on every
   status poll. That is the registration a panel draws the icon from.
+- **The menu under that icon is the app's, and choosing an entry acts.** The
+  stand-in panel also reads `com.canonical.dbusmenu`, which is the interface a
+  panel draws its menu from and the one round 5's probe failed to reach: the
+  item is exported on the app's *unique* connection name, so a probe that dials
+  the well-known `org.kde.StatusNotifierItem-<pid>-1` finds nothing. Read that
+  way, the menu is `Open Studio`, `Marshal — not installed`, `Open Fleet…`,
+  `Install Marshal Daemon…`, `Open Log…`, `Launch at Login`, `Quit` — the
+  entries `menuFor` built. Sending `Event` for `Install Marshal Daemon…`, which
+  is what a panel sends when an entry is chosen, ran `marshal daemon install`:
+  `systemctl --user daemon-reload`, `enable --now`, `restart`, and
+  `loginctl enable-linger`, with
+  `~/.config/systemd/user/marshal-daemon.service` written as
+  `ExecStart="/opt/marshal-app/bin/webbridge" … --marshal-bin
+  "/opt/marshal-app/bin/marshal"`. The menu then read
+  `Marshal — daemon not answering` with `Stop Daemon`, and a second click on
+  `Stop Daemon` moved it to `Marshal — daemon stopped` with `Start Daemon`.
+  That is *run here*, chosen through the tray and observed after each click.
+- **The AppImage does the same on a base Arch install.** Run from the image on
+  an Arch system with `gtk3` and no AppIndicator package, the item registered —
+  the bundled stack resolving where the system has none — and the same panel
+  read the menu back. Choosing `Install Marshal Daemon…` copied `marshal` and
+  `webbridge` to `~/.local/bin`, wrote a unit naming
+  `…/.local/bin/webbridge` and `--marshal-bin …/.local/bin/marshal`, and left no
+  `/tmp/` or `.mount_` path in it. The menu then offered
+  `Update Marshal Daemon…` and `Stop Daemon`: the AppImage branch, because the
+  app knew where it was running from.
+- **The AppImage recipe could not have built in CI before this round.** Its
+  dependency check ran `ldd` on the tray plugin without the AppDir's own
+  `usr/lib` on the search path, so the plugin's link to the bundled
+  `libflutter_linux_gtk.so` read as unresolved and the build aborted — every
+  real bundle would have failed the `app-linux` job with
+  `libflutter_linux_gtk.so => not found`. `packaging/linux/build-appimage.sh`
+  now resolves against `usr/lib` and `usr/lib/marshal-app`, and checks for
+  genuinely missing libraries after the indicator stack is copied in.
 
 Still unverified, and each needs something this repository cannot supply:
 
-- **Clicking a tray item.** The item's registration is proven above, and the
-  menu it is given is pinned by `app/test/menu_render_test.dart`, but no mouse
-  opened the menu in a panel, so no action was chosen through it. Reading the
-  published menu back over `com.canonical.dbusmenu` also did not resolve through
-  this harness, which is a limit of the probe rather than of the app.
-- **Surviving a logout on Fedora**, and **the Arch run with *connect* against a
-  real daemon then *run here***. Both need a logged-in desktop session and a
-  remote daemon; the container runs verified the package-level behaviour
-  underneath them, not the session behaviour. (*Connect* is plan 2's mode and
-  does not exist in this tree yet, so only the *run here* half is reachable.)
+- **A pointer in a real panel.** The entry was chosen with `com.canonical.dbusmenu`'s
+  `Event`, the protocol a panel's menu sends, so the app-side path is proven
+  end to end; what is not is a GTK panel drawing the icon and a person clicking
+  it. Reading back the menu also showed the export sends only `label` for an
+  entry, so the menu's `enabled` flag could not be read from it either way — the
+  click working is the evidence that the entries are live.
+- **Surviving a logout on Fedora.** Linger is verified to be enabled and the
+  unit to be written with stable paths, but neither container has user systemd
+  or a login manager, so no real logout ran. The `systemctl` and `loginctl`
+  answers came from stubs that record the calls and report a state.
+- **The Arch run with *connect***. *Connect* is plan 2's mode and does not exist
+  in this tree, so only the *run here* half is reachable; the remote-daemon half
+  is unproven.
 - **A pre-release tag run of the release job.** Building a tag requires pushing
   one; this work was forbidden from pushing. The two builds were therefore
   driven by hand with the same arguments the job uses, which is what the results
   above come from.
 
 Recorded honestly rather than claimed: the package, its dependencies, its paths,
-its unit and its payload are proven; the mouse-driven and session-driven halves
-of the same flows are not.
+its unit, its payload and the tray menu's actions are proven through a stand-in
+panel; the pointer and the session-manager halves of the same flows are not.

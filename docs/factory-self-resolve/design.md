@@ -93,5 +93,6 @@ The *left for a person* list is carried on the item, written into the pull reque
 4. [Workers ask only what a person must decide](plans/2026-12-15-04-worker-questions-plan.md): D4.
 5. [Approved inputs are reachable](plans/2026-12-15-05-reachable-inputs-plan.md): D5.
 6. [A worker never waits on the factory's own steps](plans/2026-12-15-06-factory-steps-plan.md): D4. Pushing, CI and review are the factory's steps after a worker completes, and a retry's reason reaches the worker.
+7. [A plan change waiting for you is shown, and you can authorize it](plans/2026-12-15-07-plan-change-review-plan.md): D6. What stays the person's must be visible as theirs. The Studio can send a proposed plan change, but nothing shows one waiting and nothing authorizes it.
 
 The plans are independent of one another. Plan 6 does not run alongside plan 4, because both change the implementer prompt's rules.

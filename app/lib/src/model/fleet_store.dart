@@ -75,6 +75,7 @@ class FleetStore extends ChangeNotifier {
         lastContact: owner.lastContact,
         via: owner.via,
         destination: owner.destination,
+        url: owner.url,
       ),
   ]);
 
@@ -98,6 +99,64 @@ class FleetStore extends ChangeNotifier {
 
   /// Today's spend against the caps on [host], or null before it answered.
   BudgetReport? budgets(String host) => _state(host).budgets;
+
+  /// The agents [host]'s budget report says are stopped at their own cap, and
+  /// that nobody has let through yet (agent control, decision 4).
+  ///
+  /// An overridden agent is not paused any more: the bridge cleared the pause,
+  /// and offering the override again would ask a question already answered.
+  List<BudgetAgentSpend> pausedAgents(String host) {
+    final report = budgets(host);
+    if (report == null) return const [];
+    return [
+      for (final agent in report.agents)
+        if (agent.paused && !agent.overridden) agent,
+    ];
+  }
+
+  /// Who holds [agentID] on [host], and whether it is held at all (agent
+  /// control, decision 6).
+  ///
+  /// A delta is the live answer. A page that has just loaded has none yet, so
+  /// the agent listing answers instead: its own `held` is why the contract
+  /// carries it — a hold that predates the load still shows, without waiting
+  /// for the next hold delta. The listing names no holder, so `by` is empty
+  /// then; the thread draws a hold its `by` cannot attribute.
+  ({bool held, String by}) holdOf(String host, String agentID) {
+    final known = _state(host).holds[agentID];
+    if (known != null) return known;
+    for (final agent in _state(host).agents) {
+      if (agent.id == agentID) return (held: agent.held ?? false, by: '');
+    }
+    return (held: false, by: '');
+  }
+
+  /// Sets the person's hold on [agentID] and answers when the bridge has it.
+  ///
+  /// The fleet's own delta is what updates the screen: a hold the bridge
+  /// combined with a terminal's says so, and a refused one leaves the state
+  /// as it was.
+  Future<void> setHold(String host, String agentID, {required bool on}) async {
+    final owner = _ownerOf(host);
+    if (owner == null) return;
+    await owner.client.hold(agentID, on: on);
+  }
+
+  /// The per-agent cap [host]'s budget report names, or 0 when it named none.
+  double agentCap(String host) => budgets(host)?.budgets.perAgentUSD ?? 0;
+
+  /// Lets one paused agent continue past its cap on [host], then reads the
+  /// report again (agent control, decision 4).
+  ///
+  /// The override is the bridge's own: per agent, and lasting until it
+  /// restarts. Nothing here raises the cap for the future — that is Settings ›
+  /// Models and routing.
+  Future<void> overrideBudget(String host, String agentID) async {
+    final owner = _ownerOf(host);
+    if (owner == null) return;
+    await owner.client.overrideBudget(agentID);
+    await _refreshBudgets(host);
+  }
 
   /// [host]'s providers, model slots and overrides, or null when no read has
   /// answered: GET /api/models as the host last gave it. It is read with the
@@ -179,6 +238,29 @@ class FleetStore extends ChangeNotifier {
       if (hosted.row.sessionID == sessionId) return hosted;
     }
     return null;
+  }
+
+  /// Drops one session from what [host] lists, after the bridge removed it
+  /// (agent control, decision 5).
+  ///
+  /// The next index read is authoritative again: this only stops a screen
+  /// that has just deleted a conversation from offering it once more before
+  /// the fleet's own list catches up.
+  void forgetSession(String host, String sessionID) {
+    final state = _states[host];
+    if (state == null) return;
+    state.sessions = [
+      for (final group in state.sessions)
+        ProjectSessions(
+          root: group.root,
+          error: group.error,
+          sessions: [
+            for (final row in group.sessions)
+              if (row.sessionID != sessionID) row,
+          ],
+        ),
+    ];
+    notifyListeners();
   }
 
   /// Why [host]'s listing of [root] failed, or null when it listed or the
@@ -639,6 +721,15 @@ class FleetStore extends ChangeNotifier {
 
   /// The in-turn deltas: what one agent's session reports as it works.
   void _applyFleetDelta(String host, _HostState state, FleetDelta delta) {
+    // A hold delta names who holds the agent now — the person, a terminal,
+    // both, or nobody — and is kept even for a session this build does not
+    // list as an agent (agent control, decision 6).
+    if (delta.kind == DeltaKind.deltaHold) {
+      state.holds[delta.sessionID] = (
+        held: delta.held ?? false,
+        by: delta.by ?? '',
+      );
+    }
     final index = state.agents.indexWhere(
       (agent) => agent.id == delta.sessionID,
     );
@@ -1022,6 +1113,10 @@ class _HostState {
 
   String? failure;
 
+  /// Who holds each agent, by agent id: what the host's last hold delta said
+  /// (agent control, decision 6).
+  final holds = <String, ({bool held, String by})>{};
+
   /// The newest coordinator delta [host] sent: one task's assignments and the
   /// result it reported back (agent-first Studio, task 7). Null until the host
   /// sends one, and kept as the last one seen — the handoff surfaces read the
@@ -1202,6 +1297,7 @@ class HostView {
     required this.lastContact,
     this.via,
     this.destination,
+    this.url,
     this.tunnel,
   });
 
@@ -1215,6 +1311,11 @@ class HostView {
 
   /// The SSH destination this host is reached over, or null.
   final String? destination;
+
+  /// The address this host is reached at, when the person added it by one
+  /// (`https://box.tailnet.ts.net`), or null for a host found through a
+  /// daemon (native apps D1).
+  final Uri? url;
 
   /// The SSH tunnel the local daemon keeps for this host, or null when
   /// nothing reported one.
@@ -1235,6 +1336,7 @@ class HostView {
     lastContact: lastContact,
     via: via,
     destination: destination,
+    url: url,
     tunnel: tunnel,
   );
 

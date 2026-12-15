@@ -23,6 +23,10 @@ class ThreadHeader extends StatelessWidget {
     this.onShare,
     this.onStop,
     this.onHold,
+    this.held = false,
+    this.onCancelSubagent,
+    this.onDelete,
+    this.deleteWhy,
     this.onInspect,
     this.onHandToFactory,
     this.handToFactoryWhy,
@@ -44,8 +48,27 @@ class ThreadHeader extends StatelessWidget {
   /// Stops the thread. Null hides the action.
   final VoidCallback? onStop;
 
-  /// Holds the thread, keeping its work. Null hides the action.
+  /// Holds the thread, keeping its work — or resumes it when [held]. Null
+  /// hides the action.
   final VoidCallback? onHold;
+
+  /// Whether the bridge is holding this thread now, which makes the item say
+  /// Resume (agent control, decision 6).
+  final bool held;
+
+  /// Asks the live subagent this screen shows to stop (agent control, decision
+  /// 2). Null hides the action: a parent's thread has no child to cancel, and a
+  /// child that has stopped has nothing left to ask.
+  final VoidCallback? onCancelSubagent;
+
+  /// Deletes this conversation for good (agent control, decision 5). Null
+  /// hides the action on a screen whose host has no way to delete one.
+  final VoidCallback? onDelete;
+
+  /// Why [onDelete] cannot be taken, in the words its tooltip shows: the
+  /// bridge cancels a running turn rather than refusing, so the control says
+  /// what to do first instead of doing it behind a person's back.
+  final String? deleteWhy;
 
   /// Opens the inspector over the conversation. Null on a wide window, where
   /// the inspector is a column beside it (F4 decision 3).
@@ -160,10 +183,14 @@ class ThreadHeader extends StatelessWidget {
             tooltip: 'Share a read-only status link',
             onTap: onShare,
           ),
-          // `onHold` is null everywhere today because no route holds an agent
-          // (f9-parity.md decision 2), so Stop is the only item the menu can
-          // carry; a null callback is already omitted.
-          if (onStop != null || onHold != null || (thread.planning && narrow))
+          // The menu carries what this thread can do to itself besides Share:
+          // Stop, Hold, a live subagent's Cancel, Delete, and a planning
+          // thread's handoff on the narrow layout. A null callback is omitted.
+          if (onStop != null ||
+              onHold != null ||
+              onCancelSubagent != null ||
+              onDelete != null ||
+              (thread.planning && narrow))
             Menu(
               choices: [
                 if (thread.planning && narrow)
@@ -182,9 +209,30 @@ class ThreadHeader extends StatelessWidget {
                   MenuChoice('Stop', 'End the turn now', onSelect: onStop!),
                 if (onHold != null)
                   MenuChoice(
-                    'Hold',
-                    'Pause work and keep everything',
+                    held ? 'Resume' : 'Hold',
+                    held
+                        ? 'Let it carry on from where it stopped'
+                        : 'Pause before its next step. Its work is kept.',
                     onSelect: onHold!,
+                  ),
+                // A live subagent is cancelled from this menu too (agent
+                // control, decision 2): the acknowledgement is not the end, so
+                // the item disappears while the child shows Stopping.
+                if (onCancelSubagent != null)
+                  MenuChoice(
+                    'Cancel subagent',
+                    'Ask the subagent to stop; its completion says when it did',
+                    onSelect: onCancelSubagent!,
+                  ),
+                // Deleting a conversation is for an idle one (agent control,
+                // decision 5). While a turn runs the item is drawn but does
+                // nothing, and the reason is the item's own second line: the
+                // kit's menu has no disabled state (§7).
+                if (onDelete != null)
+                  MenuChoice(
+                    'Delete conversation',
+                    deleteWhy ?? 'Remove its history for good',
+                    onSelect: deleteWhy == null ? onDelete! : () {},
                   ),
               ],
               anchor: (context, toggle) => IconBtn(

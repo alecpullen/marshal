@@ -113,10 +113,23 @@ type SynthesizeReportResult struct {
 	// one entry per piece of work, in the turn's own words. It is present only
 	// on a partial outcome, and a partial outcome requires it.
 	Remaining []string `json:"remaining,omitempty"`
+	// LeftForPerson is what the turn could not do and left for a person: a
+	// step it has no access for, or one whose machine or service it does not
+	// have. Each entry is the step and what it needs, in the turn's own words.
+	// It rides on a finished turn and never makes one a question (design D4).
+	LeftForPerson []string `json:"leftForPerson,omitempty"`
 	// Choices are the ways forward a needs_input turn offered the person, in
 	// the order the worker gave them. A completed turn carries none: choices
 	// describe a question nobody was asked (factory-question-choices C1).
 	Choices []SynthesizeChoice `json:"choices,omitempty"`
+	// PersonOnly says that only a person can decide the question a needs_input
+	// turn asked. The synthesizer sets it when the turn said so in its own
+	// words — product intent, a change to the approved scope, a conflict
+	// between plan and spec, access the worker does not have, or an edit to
+	// another feature's files. Absent means the turn left a question it could
+	// have settled itself, which is what lets the factory take the
+	// recommendation and carry on (factory reliability finding 9).
+	PersonOnly *bool `json:"personOnly,omitempty"`
 	// InputsAccessible is a reviewer's report of whether it could read every
 	// input it needed. Nil for every other role.
 	InputsAccessible *bool `json:"inputsAccessible,omitempty"`

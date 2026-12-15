@@ -37,6 +37,9 @@ type DaemonRestartRequest = contract.DaemonRestartRequest
 // DaemonRestartProgress is contract.DaemonRestartProgress; see that declaration.
 type DaemonRestartProgress = contract.DaemonRestartProgress
 
+// DaemonIdentity is contract.DaemonIdentity; see that declaration.
+type DaemonIdentity = contract.DaemonIdentity
+
 // instanceIDSubpath is where a daemon keeps its instance identity, under its
 // private state directory.
 const instanceIDSubpath = "instance-id"
@@ -398,6 +401,18 @@ func (s *Server) daemon(w http.ResponseWriter, r *http.Request) {
 	// daemon serves whatever directory it was given, and answers "" when it
 	// found no files (one-daemon D12).
 	out.StudioDir = s.studioDir
+	// Who the proxy says is asking, and whether this listener may believe it
+	// (who-did-what D2). It is the listener's own state, reported without a
+	// name: the Studio learns who *you* are from your request, not from this.
+	out.Identity = s.identityState()
+	// Whether the audit log is being written (who-did-what D4). A daemon that
+	// cannot append keeps serving; this is where it says so.
+	out.AuditError = ""
+	if log := s.auditLog(); log != nil {
+		if _, detail, ok := log.Failure(); ok {
+			out.AuditError = detail
+		}
+	}
 	// The preview listener's own address, for a caller that reaches it
 	// through a way of its own: it names it back as the origin of the links
 	// it issues (one-daemon open question 1).

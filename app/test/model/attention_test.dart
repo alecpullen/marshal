@@ -80,7 +80,13 @@ void main() {
       AskKind.reviewDraft,
       AskKind.network,
     ];
-    const notBlocking = [AskKind.intake, AskKind.completion];
+    // A paused agent's ask is not a block: the work is already stopped, and
+    // nothing waits on the answer but the agent's next turn.
+    const notBlocking = [
+      AskKind.intake,
+      AskKind.completion,
+      AskKind.budgetPaused,
+    ];
 
     for (final kind in blocking) {
       expect(ask(kind).blocking, isTrue, reason: kind.name);

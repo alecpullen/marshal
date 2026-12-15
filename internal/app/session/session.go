@@ -1922,7 +1922,15 @@ type SubagentSettings struct {
 	// Model is the child's model as a "provider/model" pair. Empty means
 	// normal child routing: the child inherits the parent's route exactly as
 	// it does with no snapshot at all. It is not the worker model.
-	Model       string
+	Model string
+	// Pinned makes Model the only model this session's children may run on,
+	// and with Model empty the session's own route is that model: agent.run
+	// refuses a child that names any other before it starts, naming the model
+	// it may use. It is how a factory worker's approval decides what its
+	// children cost (design D7), whatever the two models' prices are. Consent
+	// is not a substitute: most fleet models carry no price, so the cost gate
+	// never fires for them.
+	Pinned      bool
 	Concurrency int
 }
 
@@ -3870,7 +3878,9 @@ func (s *State) ResolvePendingForShutdown() {
 	if typed {
 		typedReq = *s.pendingApproval.Access
 	}
-	actual := AccessState{Mode: string(s.access.Mode), System: s.access.System}
+	// The cancellation reports the tuple the session actually holds, so a
+	// client told what the request left in place sees every field of it.
+	actual := s.accessStateLocked()
 	s.mu.Unlock()
 	if typed {
 		s.finishAccessCanceledLocked(typedReq, actual, "session is shutting down")

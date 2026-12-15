@@ -21,6 +21,10 @@ type (
 	FactorySubagentSettings = contract.FactorySubagentSettings
 	// FactoryConfig is contract.FactoryConfig.
 	FactoryConfig = contract.FactoryConfig
+	// FactoryPrePushCheck is contract.FactoryPrePushCheck.
+	FactoryPrePushCheck = contract.FactoryPrePushCheck
+	// FactoryPrePush is contract.FactoryPrePush.
+	FactoryPrePush = contract.FactoryPrePush
 	// FactoryCreate is contract.FactoryCreate.
 	FactoryCreate = contract.FactoryCreate
 	// FactoryApproval is contract.FactoryApproval.
@@ -60,6 +64,8 @@ type (
 	FactoryDelegatedTurn = contract.FactoryDelegatedTurn
 	// FactoryEffect is contract.FactoryEffect.
 	FactoryEffect = contract.FactoryEffect
+	// FactoryPreTurn is contract.FactoryPreTurn.
+	FactoryPreTurn = contract.FactoryPreTurn
 	// FactoryOutcome is contract.FactoryOutcome.
 	FactoryOutcome = contract.FactoryOutcome
 	// FactoryDecision is contract.FactoryDecision.
@@ -102,6 +108,10 @@ type (
 	FactoryQueueEntry = contract.FactoryQueueEntry
 	// FactoryWorkerAsk is contract.FactoryWorkerAsk.
 	FactoryWorkerAsk = contract.FactoryWorkerAsk
+	// FactoryWorkerAskQuestion is contract.FactoryWorkerAskQuestion.
+	FactoryWorkerAskQuestion = contract.FactoryWorkerAskQuestion
+	// FactoryWorkerAskOption is contract.FactoryWorkerAskOption.
+	FactoryWorkerAskOption = contract.FactoryWorkerAskOption
 	// FactoryQueueCommand is contract.FactoryQueueCommand.
 	FactoryQueueCommand = contract.FactoryQueueCommand
 	// FactoryDiscardItem is contract.FactoryDiscardItem: one draft a discard
@@ -303,6 +313,12 @@ type FactoryObservation struct {
 	// ancestry could not be established. It is bridge-internal and never
 	// serialized.
 	BaseAdvance *FactoryBaseAdvance `json:"-"`
+	// BaseUnproven is set instead when the one difference is there but git could
+	// not say whether the base descends: a refresh that failed, or a commit the
+	// mirror does not have yet. It is no disproof, so the controller waits for a
+	// later pass (factoryBaseProofPatience) and does not stop the item. It is
+	// bridge-internal and never serialized.
+	BaseUnproven bool `json:"-"`
 	// Branch is the branch the implementer's checkout has checked out, empty
 	// when HEAD is detached (a rebase detaches it) or the read failed.
 	// InProgress says the checkout is in the middle of a rebase or a merge.
@@ -358,6 +374,26 @@ type factoryPrincipal struct {
 	// confirmed one afterwards (factory-manager design D6, decision 6). It is
 	// set by the admission, never by a caller.
 	MergeStanding *MergeStandingGrant
+	// Actor is who made this request (who-did-what D3): the person the
+	// operator's proxy named, the socket's owner, an MCP client, a session, or
+	// an unidentified caller. A Studio request carries an actor and nothing
+	// else, so it is attribution and never authority — the paths only a person
+	// may take ask authorized(), not p != nil.
+	Actor Actor
+}
+
+// authorized reports whether this principal carries authority: an MCP client,
+// or a verified built-in session. Only an admission fills Action, ClientID or
+// the session fields, so a Studio request — whose principal carries an Actor
+// and nothing else — is false here: it says who acted, not what they were
+// admitted under.
+func (p *factoryPrincipal) authorized() bool {
+	if p == nil {
+		return false
+	}
+	return strings.TrimSpace(p.Action) != "" ||
+		strings.TrimSpace(p.ClientID) != "" || strings.TrimSpace(p.SessionID) != "" ||
+		strings.TrimSpace(p.InstanceID) != ""
 }
 
 // provenance renders the attribution a journal entry carries. decisionID names
@@ -378,7 +414,19 @@ func (p *factoryPrincipal) provenance(decisionID string) *FactoryProvenance {
 		WorkerID:        p.WorkerID,
 		Role:            p.Role,
 		AuthorityOrigin: p.AuthorityOrigin,
+		Actor:           p.journalledActor(),
 	}
+}
+
+// journalledActor is the actor a journal entry names, or nil when there is none
+// to name. An entry written by a path that records no actor marshals exactly
+// as it always did.
+func (p *factoryPrincipal) journalledActor() *Actor {
+	if p == nil || strings.TrimSpace(string(p.Actor.Kind)) == "" {
+		return nil
+	}
+	actor := p.Actor
+	return &actor
 }
 
 // event is one journaled entry attributed to p. A nil principal produces

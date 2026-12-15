@@ -38,6 +38,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -223,7 +224,7 @@ func (r *sendReceipts) lookup(sessionID string, op contract.SendOperation, reque
 //
 // One ID with different text is errSendRequestConflict, whatever state the
 // first send reached, because the ID would otherwise mean two things.
-func (r *sendReceipts) admit(sessionID string, op contract.SendOperation, requestID, fingerprint string) (sendRecord, bool, error) {
+func (r *sendReceipts) admit(sessionID string, op contract.SendOperation, requestID, fingerprint string, actor *Actor) (sendRecord, bool, error) {
 	if sessionID == "" || requestID == "" {
 		return sendRecord{}, false, errors.New("bridge: a send receipt needs a session and a request id")
 	}
@@ -250,6 +251,7 @@ func (r *sendReceipts) admit(sessionID string, op contract.SendOperation, reques
 			State:       contract.SendAccepted,
 			AcceptedAt:  at.UnixMilli(),
 			UpdatedAt:   at.UnixMilli(),
+			Actor:       actor,
 		},
 		Epoch: r.epoch,
 	}
@@ -457,13 +459,37 @@ func sendReceiptsDir(fleet *Fleet) string {
 }
 
 // sendFingerprint is the digest of what one send names. It is what tells a
-// retry of the same text from a different text reusing the ID, without the
-// record having to keep the text itself.
-func sendFingerprint(op contract.SendOperation, text string) string {
+// retry of the same payload from a different payload reusing the ID, without
+// the record having to keep the payload itself.
+//
+// It covers the whole prompt, not just its text: a send that mentions files or
+// carries attachments is a different send from one with the same words and no
+// files, so a request ID reused with unchanged text and a different payload
+// must conflict rather than replay the earlier send and silently drop the new
+// mentions (receipts_test.go's same-text/different-payload case).
+//
+// Every field is length-prefixed, so two payloads cannot hash alike by one
+// field's end running into the next field's start.
+func sendFingerprint(op contract.SendOperation, req contract.PromptRequest) string {
 	h := sha256.New()
-	h.Write([]byte(op))
+	write := func(s string) {
+		var size [8]byte
+		binary.BigEndian.PutUint64(size[:], uint64(len(s)))
+		h.Write(size[:])
+		h.Write([]byte(s))
+	}
+	write(string(op))
+	write(req.Text)
+	for _, link := range req.Links {
+		write(link.Path)
+	}
+	// A separator keeps a link named like an attachment out of the position
+	// the attachment would hash to.
 	h.Write([]byte{0})
-	h.Write([]byte(text))
+	for _, file := range req.Attachments {
+		write(file.Name)
+		write(file.Text)
+	}
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -519,7 +545,7 @@ func ownerDrainRefusal(err error) bool {
 // turn ownership one step: the caller that reserves the turn is the caller
 // that records the send, and the caller that finds the turn taken is refused
 // before anything is written.
-func (s *Server) admitPrompt(reg *Registry, sessionID string, body contract.PromptRequest) (sendAdmission, error) {
+func (s *Server) admitPrompt(reg *Registry, sessionID string, body contract.PromptRequest, actor *Actor) (sendAdmission, error) {
 	release := s.receipts.lockSession(sessionID)
 	defer release()
 
@@ -537,8 +563,8 @@ func (s *Server) admitPrompt(reg *Registry, sessionID string, body contract.Prom
 		}
 	}
 
-	fingerprint := sendFingerprint(contract.SendOperationPrompt, body.Text)
-	rec, created, err := s.receipts.admit(sessionID, contract.SendOperationPrompt, body.RequestID, fingerprint)
+	fingerprint := sendFingerprint(contract.SendOperationPrompt, body)
+	rec, created, err := s.receipts.admit(sessionID, contract.SendOperationPrompt, body.RequestID, fingerprint, actor)
 	if err != nil {
 		if errors.Is(err, errSendRequestConflict) {
 			return sendAdmission{receipt: rec.SendReceipt}, err
@@ -546,7 +572,7 @@ func (s *Server) admitPrompt(reg *Registry, sessionID string, body contract.Prom
 		return sendAdmission{}, err
 	}
 	if !created {
-		return s.replaySend(reg, sessionID, contract.SendOperationPrompt, body.Text, rec)
+		return s.replaySend(reg, sessionID, contract.SendOperationPrompt, body, rec)
 	}
 	// A new admission: the turn is reserved before the answer is written, so a
 	// second caller finds it taken rather than dispatching beside it.
@@ -557,11 +583,11 @@ func (s *Server) admitPrompt(reg *Registry, sessionID string, body contract.Prom
 		s.receipts.release(sessionID, contract.SendOperationPrompt, body.RequestID)
 		return sendAdmission{}, err
 	}
-	text, requestID := body.Text, body.RequestID
+	requestID, req := body.RequestID, body
 	return sendAdmission{
 		receipt: rec.SendReceipt,
 		dispatch: func() {
-			s.dispatchPrompt(reg, sessionID, requestID, text)
+			s.dispatchPrompt(reg, sessionID, requestID, req)
 		},
 	}, nil
 }
@@ -570,12 +596,12 @@ func (s *Server) admitPrompt(reg *Registry, sessionID string, body contract.Prom
 // claims no turn — it aims at the one already running — so it never refuses a
 // prompt and is never refused by one; the runtime's own answer decides its
 // outcome.
-func (s *Server) admitSteer(reg *Registry, sessionID string, body contract.SteerRequest) (sendAdmission, error) {
+func (s *Server) admitSteer(reg *Registry, sessionID string, body contract.SteerRequest, actor *Actor) (sendAdmission, error) {
 	release := s.receipts.lockSession(sessionID)
 	defer release()
 
-	fingerprint := sendFingerprint(contract.SendOperationSteer, body.Text)
-	rec, created, err := s.receipts.admit(sessionID, contract.SendOperationSteer, body.RequestID, fingerprint)
+	fingerprint := sendFingerprint(contract.SendOperationSteer, contract.PromptRequest{Text: body.Text})
+	rec, created, err := s.receipts.admit(sessionID, contract.SendOperationSteer, body.RequestID, fingerprint, actor)
 	if err != nil {
 		if errors.Is(err, errSendRequestConflict) {
 			return sendAdmission{receipt: rec.SendReceipt}, err
@@ -583,7 +609,7 @@ func (s *Server) admitSteer(reg *Registry, sessionID string, body contract.Steer
 		return sendAdmission{}, err
 	}
 	if !created {
-		return s.replaySend(reg, sessionID, contract.SendOperationSteer, body.Text, rec)
+		return s.replaySend(reg, sessionID, contract.SendOperationSteer, contract.PromptRequest{Text: body.Text}, rec)
 	}
 	text, requestID := body.Text, body.RequestID
 	return sendAdmission{
@@ -598,7 +624,7 @@ func (s *Server) admitSteer(reg *Registry, sessionID string, body contract.Steer
 // again only where it can prove nothing was dispatched before: a record left
 // at accepted by another process. Every other state is answered as it stands,
 // so a replay never makes a second send.
-func (s *Server) replaySend(reg *Registry, sessionID string, op contract.SendOperation, text string, rec sendRecord) (sendAdmission, error) {
+func (s *Server) replaySend(reg *Registry, sessionID string, op contract.SendOperation, body contract.PromptRequest, rec sendRecord) (sendAdmission, error) {
 	answer := sendAdmission{receipt: rec.SendReceipt, replay: true}
 	if rec.State != contract.SendAccepted || rec.Epoch == s.receipts.epoch {
 		// Dispatched, settled, unresolved, or admitted by this process and
@@ -612,11 +638,11 @@ func (s *Server) replaySend(reg *Registry, sessionID string, op contract.SendOpe
 			return answer, err
 		}
 		requestID := rec.RequestID
-		answer.dispatch = func() { s.dispatchPrompt(reg, sessionID, requestID, text) }
+		answer.dispatch = func() { s.dispatchPrompt(reg, sessionID, requestID, body) }
 		return answer, nil
 	}
 	requestID := rec.RequestID
-	answer.dispatch = func() { s.dispatchSteer(reg, sessionID, requestID, text) }
+	answer.dispatch = func() { s.dispatchSteer(reg, sessionID, requestID, body.Text) }
 	return answer, nil
 }
 
@@ -626,7 +652,7 @@ func (s *Server) replaySend(reg *Registry, sessionID string, op contract.SendOpe
 // The dispatch mark is written before the hand-off and durably, so a record
 // left at accepted proves nothing was dispatched while one left at dispatched
 // says the bridge committed to the hand-off and cannot prove the outcome.
-func (s *Server) dispatchPrompt(reg *Registry, sessionID, requestID, text string) {
+func (s *Server) dispatchPrompt(reg *Registry, sessionID, requestID string, body contract.PromptRequest) {
 	mark := func(state contract.SendReceiptState, reason, stopReason string) {
 		if err := s.receipts.mark(sessionID, contract.SendOperationPrompt, requestID, state, reason, stopReason, runtimePrompt); err != nil {
 			slog.Default().Warn("webbridge: recording a prompt's outcome failed",
@@ -634,7 +660,7 @@ func (s *Server) dispatchPrompt(reg *Registry, sessionID, requestID, text string
 		}
 	}
 	mark(contract.SendDispatched, "", "")
-	res, err := reg.PromptResult(context.Background(), sessionID, text)
+	res, err := reg.PromptRequest(context.Background(), sessionID, body)
 	switch {
 	case err == nil:
 		mark(contract.SendCompleted, "", res.StopReason)
@@ -899,12 +925,18 @@ func writeSendRefusal(w http.ResponseWriter, err error, rec contract.SendReceipt
 // body is not the bridge's to buffer twice: every handler that uses this reads
 // it once and decodes from the bytes.
 func readBoundedBody(r *http.Request) ([]byte, error) {
+	return readBoundedBodyLimit(r, maxBodyBytes)
+}
+
+// readBoundedBodyLimit reads the body within one route's own bound. A prompt
+// carries attachments and so has a larger one than the rest.
+func readBoundedBodyLimit(r *http.Request, limit int64) ([]byte, error) {
 	defer r.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes+1))
+	raw, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(raw) > maxBodyBytes {
+	if int64(len(raw)) > limit {
 		return nil, errors.New("body exceeds the bridge's limit")
 	}
 	return raw, nil

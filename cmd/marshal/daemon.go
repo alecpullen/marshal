@@ -36,8 +36,10 @@ type daemonClient interface {
 	Pin(ctx context.Context, root string, pinned bool) (daemon.PinState, error)
 	Restart(ctx context.Context, now bool, progress func(daemon.RestartProgress)) error
 	StartDrain(ctx context.Context, instanceID, targetID string, observedRevision uint64) (daemon.DrainStatus, error)
+	StartWithYield(ctx context.Context, instanceID, targetID string, observedRevision uint64, yield bool) (daemon.DrainStatus, error)
 	WithdrawDrain(ctx context.Context, instanceID, drainID string) (daemon.DrainStatus, error)
 	SupersedeDrain(ctx context.Context, instanceID, drainID, targetID string) (daemon.DrainStatus, error)
+	SetDrainYield(ctx context.Context, instanceID, drainID string) (daemon.DrainStatus, error)
 }
 
 // The two seams a test replaces: the service manager and the socket client.
@@ -579,6 +581,17 @@ func runDaemonInstall(ctx context.Context, inst daemon.Instance, home string, ar
 	if err := daemonEnsureSecretsKey(spec.SecretsKey); err != nil {
 		return err
 	}
+	// The proxy's secret (who-did-what D2): written to the private file the unit
+	// names, never into its arguments, and only once the install is accepted.
+	// It is read from the config this install renders, which is the same one
+	// the spec above came from.
+	installed, cerr := daemonLoadConfig(inst, home)
+	if cerr != nil {
+		return fmt.Errorf("marshal daemon install: read the user config: %w", cerr)
+	}
+	if err := daemonEnsureWebProxySecret(spec.WebProxySecretFile, installed.Daemon.WebProxySecret); err != nil {
+		return err
+	}
 	if err := m.Install(ctx, spec); err != nil {
 		return err
 	}
@@ -939,6 +952,23 @@ func daemonUnitSpecInstanceWithConfig(inst daemon.Instance, webbridgeOverride, h
 	if projectsDir == "" && !inst.IsDefault() {
 		projectsDir = inst.DefaultProjectsDir(home)
 	}
+	// How host agents and project children are run is the user's choice
+	// ([daemon] agent_transport). The daemon's own default is the socket
+	// transport, so only the pipe fallback is written into the unit; a value
+	// equal to the default renders nothing and the unit is what it always was.
+	agentTransport := strings.TrimSpace(cfg.Daemon.AgentTransport)
+	if agentTransport == config.AgentTransportSocket {
+		agentTransport = ""
+	}
+	// How long the audit log is kept ([daemon] audit_retention_days,
+	// who-did-what D4). The unit names a value only where it differs from the
+	// daemon's own default, so an install that never set it renders no flag;
+	// zero — "keep everything" — is a value and is written rather than omitted.
+	var auditRetentionDays *int
+	if cfg.Daemon.AuditRetentionDays != config.DefaultAuditRetentionDays {
+		days := cfg.Daemon.AuditRetentionDays
+		auditRetentionDays = &days
+	}
 	return daemon.UnitSpec{
 		Instance:           inst,
 		Webbridge:          webbridge,
@@ -953,10 +983,23 @@ func daemonUnitSpecInstanceWithConfig(inst daemon.Instance, webbridgeOverride, h
 		PreviewListen:      previewListen,
 		PreviewURL:         previewURL,
 		ProjectsDir:        projectsDir,
+		// The operator's proxy identity (who-did-what D1, D2): the headers the
+		// proxy names the signed-in person in, and the private file holding the
+		// secret that makes them trustworthy. The secret is written beside the
+		// daemon's other secrets at install (daemonEnsureWebProxySecret), never
+		// into the unit's arguments.
+		WebIdentityHeader:     strings.TrimSpace(cfg.Daemon.WebIdentityHeader),
+		WebIdentityNameHeader: strings.TrimSpace(cfg.Daemon.WebIdentityNameHeader),
+		WebProxySecretFile:    daemonWebProxySecretFile(cfg, paths),
 		// The Studio's durable-restart actions are this destination's own
 		// opt-in, read from the user config above: no project file and no
 		// forwarded request decides them ([daemon] studio_drain_control).
 		StudioDrainControl: cfg.Daemon.StudioDrainControl,
+		// How long the audit log is kept ([daemon] audit_retention_days,
+		// who-did-what D4): a value only where it differs from the daemon's
+		// own default, with zero written rather than read as unset.
+		AuditRetentionDays: auditRetentionDays,
+		AgentTransport:     agentTransport,
 		SecretsKey:         paths.SecretsKey,
 	}, cfg.Daemon.Retired, nil
 }
@@ -1005,6 +1048,50 @@ func daemonEnsureSecretsKey(path string) error {
 	}
 	if len(raw) != secretsKeyBytes {
 		return fmt.Errorf("marshal daemon install: the secrets key %s holds %d bytes; it must hold %d: rm %s && marshal daemon install", path, len(raw), secretsKeyBytes, path)
+	}
+	return nil
+}
+
+// daemonWebProxySecretFile is the private file the unit's
+// --web-proxy-secret-file names, or "" when the operator set no secret
+// ([daemon] web_proxy_secret). It sits in the daemon's directory beside the
+// unit, so only the owner can read it, and it is never written into the unit's
+// arguments.
+func daemonWebProxySecretFile(cfg config.Config, paths daemon.Paths) string {
+	if strings.TrimSpace(cfg.Daemon.WebProxySecret) == "" {
+		return ""
+	}
+	return filepath.Join(paths.Dir, "web-proxy-secret")
+}
+
+// daemonEnsureWebProxySecret writes the operator's proxy secret to the private
+// file the unit names (who-did-what D2), at 0600.
+//
+// An empty secret writes nothing and removes nothing: a re-render of an
+// installed unit carries no secret of its own, so treating empty as "delete"
+// would erase the file that unit's flag still names. Turning identity off is
+// [daemon] web_identity_header = "", and then nothing reads the file.
+func daemonEnsureWebProxySecret(path, secret string) error {
+	if path == "" || strings.TrimSpace(secret) == "" {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("marshal daemon install: make %s: %w", filepath.Dir(path), err)
+	}
+	// The file is rewritten every install, so it is truncated rather than
+	// created exclusively, and its mode is set afterwards: a file an earlier
+	// install left wider than 0600 must not keep that mode.
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(secret+"\n"), 0o600); err != nil {
+		return fmt.Errorf("marshal daemon install: write the proxy secret %s: %w", tmp, err)
+	}
+	if err := os.Chmod(tmp, 0o600); err != nil {
+		os.Remove(tmp)
+		return fmt.Errorf("marshal daemon install: restrict the proxy secret %s: %w", tmp, err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+		return fmt.Errorf("marshal daemon install: install the proxy secret %s: %w", path, err)
 	}
 	return nil
 }
@@ -1456,18 +1543,28 @@ func runDaemonStatus(ctx context.Context, inst daemon.Instance, home string, arg
 func runDaemonRestart(ctx context.Context, inst daemon.Instance, home string, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("daemon restart", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: marshal daemon restart [--now]")
+		fmt.Fprintln(stderr, "       marshal daemon restart --drain [--target PAIR_ID] [--supersede DRAIN_ID] [--yield]")
+		fmt.Fprintln(stderr, "       marshal daemon restart --yield-drain DRAIN_ID")
+		fmt.Fprintln(stderr, "       marshal daemon restart --cancel-drain DRAIN_ID")
+		fmt.Fprintln(stderr, "\nFlags:")
+		fs.PrintDefaults()
+	}
 	now := fs.Bool("now", false, "restart now, without waiting for idle")
 	drain := fs.Bool("drain", false, "request a durable restart of the staged pair")
 	target := fs.String("target", "", "the staged pair a drain must name (with --drain)")
 	cancelDrain := fs.String("cancel-drain", "", "withdraw that drain operation")
 	supersede := fs.String("supersede", "", "retarget that waiting drain at the staged pair (with --drain)")
+	yield := fs.Bool("yield", false, "ask the drain to pause running factory worker turns at a safe point (with --drain)")
+	yieldDrain := fs.String("yield-drain", "", "ask that waiting drain to pause running factory worker turns")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if rest := fs.Args(); len(rest) != 0 {
 		return fmt.Errorf("marshal daemon restart: unexpected argument %q", rest[0])
 	}
-	if err := drainFlagConflict(*now, *drain, *target, *cancelDrain, *supersede); err != nil {
+	if err := drainFlagConflict(*now, *drain, *target, *cancelDrain, *supersede, *yield, *yieldDrain); err != nil {
 		return err
 	}
 
@@ -1480,8 +1577,11 @@ func runDaemonRestart(ctx context.Context, inst daemon.Instance, home string, ar
 	if *cancelDrain != "" {
 		return runDaemonCancelDrain(ctx, socket, *cancelDrain, stdout)
 	}
+	if *yieldDrain != "" {
+		return runDaemonYieldDrain(ctx, socket, *yieldDrain, stdout)
+	}
 	if *drain {
-		return runDaemonDrain(ctx, socket, *target, *supersede, stdout)
+		return runDaemonDrain(ctx, socket, *target, *supersede, *yield, stdout)
 	}
 
 	infoCtx, cancel := context.WithTimeout(ctx, daemonStatusTimeout)
@@ -1577,7 +1677,7 @@ func daemonWaitsForRestart(ctx context.Context, socket string, restartedFrom int
 // withdrawal never restarts anything, and an expected target belongs to the
 // drain that names it. A supersede retargets the drain that is already waiting,
 // so it is a way of asking for a pair rather than a request of its own.
-func drainFlagConflict(now, drain bool, target, cancelDrain, supersede string) error {
+func drainFlagConflict(now, drain bool, target, cancelDrain, supersede string, yield bool, yieldDrain string) error {
 	const prefix = "marshal daemon restart: "
 	switch {
 	case drain && now:
@@ -1590,12 +1690,24 @@ func drainFlagConflict(now, drain bool, target, cancelDrain, supersede string) e
 		return errors.New(prefix + "--cancel-drain withdraws the operation it names; --target belongs to --drain")
 	case cancelDrain != "" && supersede != "":
 		return errors.New(prefix + "--cancel-drain withdraws the operation it names; --supersede retargets one")
+	case cancelDrain != "" && yield:
+		return errors.New(prefix + "--cancel-drain withdraws the operation it names; --yield asks a drain it does not name")
+	case cancelDrain != "" && yieldDrain != "":
+		return errors.New(prefix + "--cancel-drain and --yield-drain are different requests: one takes the drain back, the other shortens it")
 	case supersede != "" && now:
 		return errors.New(prefix + "--supersede and --now are different requests: a supersede keeps the drain that lets the work finish")
+	case supersede != "" && yield:
+		return errors.New(prefix + "--yield and --supersede are different requests: a supersede retargets a drain already waiting, so ask its yield with --yield-drain")
 	case supersede != "" && !drain:
 		return errors.New(prefix + "--supersede belongs to --drain: it retargets the drain that is already waiting")
 	case target != "" && !drain:
 		return errors.New(prefix + "--target belongs to --drain")
+	case yield && !drain:
+		return errors.New(prefix + "--yield belongs to --drain: it asks the request it is made with")
+	case yield && yieldDrain != "":
+		return errors.New(prefix + "--yield and --yield-drain name the same request twice: --yield asks the drain --drain starts, --yield-drain one that already waits")
+	case yieldDrain != "" && (drain || supersede != "" || target != ""):
+		return errors.New(prefix + "--yield-drain asks the drain that already waits; it is not made with --drain, --target or --supersede")
 	}
 	return nil
 }
@@ -1610,7 +1722,7 @@ func drainFlagConflict(now, drain bool, target, cancelDrain, supersede string) e
 // A daemon that is not answering is an error here, never a service start: a
 // drain exists because the old build is busy, and starting it is the one thing
 // the operator asked not to happen.
-func runDaemonDrain(ctx context.Context, socket, expected, supersede string, stdout io.Writer) error {
+func runDaemonDrain(ctx context.Context, socket, expected, supersede string, yield bool, stdout io.Writer) error {
 	const flag = "--drain"
 	client := daemonClientFor(socket)
 	info, err := daemonDrainInfo(ctx, client, socket, flag)
@@ -1631,7 +1743,7 @@ func runDaemonDrain(ctx context.Context, socket, expected, supersede string, std
 	if supersede != "" {
 		return runDaemonSupersedeDrain(ctx, client, info, socket, staged, supersede, stdout)
 	}
-	status, err := client.StartDrain(ctx, info.InstanceID, staged.ID, info.Drain.Revision)
+	status, err := client.StartWithYield(ctx, info.InstanceID, staged.ID, info.Drain.Revision, yield)
 	if err != nil {
 		var refusal *daemon.DrainRefusal
 		if errors.As(err, &refusal) {
@@ -1735,6 +1847,62 @@ func runDaemonCancelDrain(ctx context.Context, socket, drainID string, stdout io
 			return fmt.Errorf("marshal daemon restart %s: %w", flag, err)
 		}
 		if resolved, ok := daemonResolvedWithdrawal(ctx, client, socket, drainID); ok {
+			daemonPrintDrain(stdout, resolved)
+			return nil
+		}
+		return fmt.Errorf("marshal daemon restart %s: %w", flag, err)
+	}
+	daemonPrintDrain(stdout, &status)
+	return nil
+}
+
+// runDaemonYieldDrain implements `marshal daemon restart --yield-drain ID`: it
+// asks the one waiting operation the operator names to pause running Factory
+// worker turns at a safe point (R5), and nothing else.
+//
+// It reads the status first so a yield aimed at an operation this daemon no
+// longer holds is refused rather than applied to something else, and it never
+// falls back to a plain restart: the request exists to shorten a drain, not to
+// replace it.
+func runDaemonYieldDrain(ctx context.Context, socket, drainID string, stdout io.Writer) error {
+	const flag = "--yield-drain"
+	client := daemonClientFor(socket)
+	info, err := daemonDrainInfo(ctx, client, socket, flag)
+	if err != nil {
+		return err
+	}
+	if err := daemonRequiresDrain(info, socket, flag); err != nil {
+		return err
+	}
+	current := ""
+	if info.Drain != nil {
+		current = info.Drain.OperationID
+	}
+	switch {
+	case current == "":
+		return fmt.Errorf("marshal daemon restart %s: the daemon on %s records no drain operation to yield: request one with --drain", flag, socket)
+	case current != drainID:
+		return fmt.Errorf("marshal daemon restart %s: the daemon's drain is %s, not %s: %s asks the operation it names", flag, current, drainID, flag)
+	}
+
+	status, err := client.SetDrainYield(ctx, info.InstanceID, drainID)
+	if err != nil {
+		var refusal *daemon.DrainRefusal
+		if errors.As(err, &refusal) {
+			st := refusal.Drain
+			daemonPrintDrain(stdout, &st)
+			return fmt.Errorf("marshal daemon restart %s: %w", flag, err)
+		}
+		if errors.Is(err, daemon.ErrDrainUnsupported) {
+			return fmt.Errorf("marshal daemon restart %s: %w", flag, err)
+		}
+		// A lost answer is settled by the record: the operation says whether the
+		// yield landed, so a caller whose connection dropped does not ask twice.
+		target := ""
+		if info.Drain != nil && info.Drain.Target != nil {
+			target = info.Drain.Target.ID
+		}
+		if resolved, ok := daemonResolvedDrain(ctx, client, socket, target); ok && resolved.OperationID == drainID && resolved.Yield {
 			daemonPrintDrain(stdout, resolved)
 			return nil
 		}
@@ -1866,6 +2034,11 @@ func daemonDrainLines(st *daemon.DrainStatus) []string {
 		lines = append(lines, "drain: staged "+daemonDrainPair(*st.Staged)+" (no request recorded)")
 	default:
 		return nil
+	}
+	if st.Yield {
+		// A yield is never the default, so a receipt says it is on: the operator
+		// asked for it, and it stays on until the drain is withdrawn (R5).
+		lines = append(lines, "  yield: running Factory worker turns stop at a safe point")
 	}
 	var builds []string
 	if st.Running != nil {

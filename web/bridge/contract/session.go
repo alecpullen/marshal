@@ -40,6 +40,30 @@ type PromptRequest struct {
 	// to lose — keeps the behaviour it had: the send is made once, and a
 	// retry is a new one.
 	RequestID string `json:"requestId,omitempty"`
+	// Links are the files the person mentioned in the text. The bridge turns
+	// each into a resource_link block named by its base name, with a file: URI
+	// made from the session's own working directory, so a containerized
+	// agent's path is right. The agent reads nothing behind the link: the
+	// model opens the file with its own tools.
+	Links []PromptLink `json:"links,omitempty"`
+	// Attachments are text files the person attached. Each is sent as a text
+	// block that begins "Attached file <name>:" with the contents in a fence,
+	// so the turn carries the file itself rather than a path to it.
+	Attachments []PromptFile `json:"attachments,omitempty"`
+}
+
+// PromptLink is a file the person mentioned, relative to the session's
+// directory. An absolute path, or one containing "..", is refused before
+// anything is sent.
+type PromptLink struct {
+	Path string `json:"path"`
+}
+
+// PromptFile is a text file the person attached: the name to show, and the
+// UTF-8 contents the client decoded and bounded.
+type PromptFile struct {
+	Name string `json:"name"`
+	Text string `json:"text"`
 }
 
 // SteerRequest is a POST /api/sessions/{id}/steer body: an instruction for
@@ -119,6 +143,11 @@ type SendReceipt struct {
 	AcceptedAt int64 `json:"acceptedAt,omitempty"`
 	// UpdatedAt is when the state last changed, Unix milliseconds.
 	UpdatedAt int64 `json:"updatedAt,omitempty"`
+	// Actor is who asked for this send (who-did-what D3): the person the
+	// operator's proxy named, the socket's owner, or an unidentified caller.
+	// It is nil on a receipt written before actors existed, and on a bridge
+	// that records none, so those bytes are unchanged.
+	Actor *Actor `json:"actor,omitempty"`
 }
 
 // SendAnswer is what a prompt or steer that carried a request ID answers: the

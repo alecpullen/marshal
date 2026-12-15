@@ -171,7 +171,7 @@ func (r *Runner) chatWithRetryNoNativeTools(ctx context.Context, p provider.Prov
 	// reconnect wait (retrying would start a second wait), a thinking loop,
 	// and a prompt the provider rejected as too long — resending that
 	// identical wire cannot succeed, and the runner compacts instead.
-	if !sentTools || isCancellation(err) || isNetworkError(err) || errors.Is(err, errThinkingLoop) || errors.Is(err, errContextOverflow) || errors.Is(err, errStreamInterrupted) || (err == nil && len(res.ToolCalls) == 0) {
+	if !sentTools || isCancellation(err) || isNetworkError(err) || errors.Is(err, errThinkingLoop) || errors.Is(err, errContextOverflow) || errors.Is(err, errStreamInterrupted) || errors.Is(err, errRequestCeiling) || (err == nil && len(res.ToolCalls) == 0) {
 		return res, err
 	}
 	// The provider failed the request, or the model called a tool
@@ -397,8 +397,27 @@ func (r *Runner) waitForConnectivity(ctx context.Context, p provider.Provider, m
 	}
 	var res chatResult
 	err := firstErr
+	// giveUp reports the cap and the reason it was reached.
+	giveUp := func() (chatResult, error) {
+		if r.State != nil {
+			r.State.Logger().Warn("provider connection did not recover; failing turn", "waited", r.Now().Sub(started).Round(time.Second), "error", err)
+		}
+		return *best, fmt.Errorf("no stream activity from %s for %s; reconnect budget of %s exhausted: %w",
+			model, r.effectiveIdleTimeout(), r.effectiveReconnectMaxWait(), err)
+	}
 	for attempt := 0; ; attempt++ {
+		// The budget is checked BEFORE the wait and the wait is capped to what
+		// remains. Sleeping a full backoff first lets the loop overshoot the cap
+		// by up to one delay — the same defect the attempt bound below fixed for
+		// the request itself, one level up.
+		remaining := r.effectiveReconnectMaxWait() - r.Now().Sub(started)
+		if remaining <= 0 {
+			return giveUp()
+		}
 		delay := reconnectBackoff(attempt)
+		if delay > remaining {
+			delay = remaining
+		}
 		if r.State != nil {
 			r.State.SetActivity(session.Activity{
 				Kind:      session.ActivityReconnecting,
@@ -416,18 +435,15 @@ func (r *Runner) waitForConnectivity(ctx context.Context, p provider.Provider, m
 			}
 			return *best, err
 		}
-		// Check the budget before spending an attempt, not after: a single
-		// attempt can consume the whole idle timeout, so a post-attempt check
-		// lets a 2-minute cap become five minutes (observed: waited=5m1s
-		// against max_wait=2m0s). Bounding the attempt by what remains makes
-		// the cap the real ceiling on the total wait.
-		remaining := r.effectiveReconnectMaxWait() - r.Now().Sub(started)
+		// Re-check: the capped wait may have consumed exactly the remainder.
+		// Checking before spending an attempt matters too — a single attempt can
+		// consume the whole idle timeout, so a post-attempt check lets a
+		// 2-minute cap become five minutes (observed: waited=5m1s against
+		// max_wait=2m0s). Bounding the attempt by what remains makes the cap the
+		// real ceiling on the total wait.
+		remaining = r.effectiveReconnectMaxWait() - r.Now().Sub(started)
 		if remaining <= 0 {
-			if r.State != nil {
-				r.State.Logger().Warn("provider connection did not recover; failing turn", "waited", r.Now().Sub(started).Round(time.Second), "error", err)
-			}
-			return *best, fmt.Errorf("no stream activity from %s for %s; reconnect budget of %s exhausted: %w",
-				model, r.effectiveIdleTimeout(), r.effectiveReconnectMaxWait(), err)
+			return giveUp()
 		}
 		attemptCtx, cancelAttempt := context.WithTimeout(ctx, remaining)
 		res, err = r.chatOnce(attemptCtx, p, model, messages, responseFormat, includeNativeTools)
@@ -960,10 +976,25 @@ func (r *Runner) chatOnceAttempt(ctx context.Context, p provider.Provider, model
 		if retryMsgs, ok := withoutImages(req.Messages); ok {
 			retryReq := req
 			retryReq.Messages = retryMsgs
-			if retryEvents, retryErr := p.Chat(ctx, retryReq); retryErr == nil {
+			retryEvents, retryErr := p.Chat(ctx, retryReq)
+			if retryErr == nil {
+				// Latch the decision for the REST of this turn. The images that
+				// triggered the refusal are still on the wire (this turn's own
+				// tool results, a later screenshot), so without the latch every
+				// subsequent step re-sends them, re-pays the refusal and re-runs
+				// this retry. visionOff is what gateRequestImages reads to drop
+				// image-bearing tool results before the request goes out.
+				r.turnRequestOptions.visionOff = true
 				r.recordVisionRejection(p.Name(), model) // persist the fact
 				r.noteVisionRetry()                      // a user-visible notice
 				events, err = retryEvents, nil
+			} else if !isVisionRejection(retryErr) {
+				// The text-only retry failed for an unrelated reason — a bad
+				// key, a dead endpoint, a cancelled context. Surface THAT error
+				// instead of the image refusal: the refusal no longer explains
+				// the failure, and reporting it would send the user looking for
+				// a vision setting that is not the problem.
+				err = retryErr
 			}
 		}
 	}

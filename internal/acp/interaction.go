@@ -19,6 +19,9 @@ type InteractionState struct {
 	Auto     bool   `json:"auto"`
 	System   bool   `json:"system_access"`
 	Revision uint64 `json:"access_revision"`
+	// Verify is the Ask session's build-and-test grant. It is reported like
+	// the others so a client can tell a granted verify from an absent one.
+	Verify bool `json:"verify"`
 }
 
 // interactionStateFrom projects the canonical tuple onto the wire. It copies
@@ -28,19 +31,21 @@ func interactionStateFrom(s interaction.State) InteractionState {
 		Mode:     string(s.Mode),
 		Auto:     s.Auto,
 		System:   s.System,
+		Verify:   s.Verify,
 		Revision: s.Revision,
 	}
 }
 
-// SetModeParams is the JSON-RPC body for session/set_mode. The three patch
-// fields are pointers so an omitted field stays distinguishable from an
-// explicit false — "revoke system access" and "leave it alone" are different
-// requests. UnmarshalJSON is the only decoder, and it is strict.
+// SetModeParams is the JSON-RPC body for session/set_mode. The patch fields
+// are pointers so an omitted field stays distinguishable from an explicit
+// false — "revoke system access" and "leave it alone" are different requests.
+// UnmarshalJSON is the only decoder, and it is strict.
 type SetModeParams struct {
 	SessionID string  `json:"sessionId"`
 	Mode      *string `json:"mode,omitempty"`
 	Auto      *bool   `json:"auto,omitempty"`
 	System    *bool   `json:"system_access,omitempty"`
+	Verify    *bool   `json:"verify,omitempty"`
 }
 
 // UnmarshalJSON decodes the params strictly: unknown keys, explicit nulls and
@@ -79,6 +84,12 @@ func (p *SetModeParams) UnmarshalJSON(data []byte) error {
 				return err
 			}
 			p.System = &b
+		case "verify":
+			b, err := decodeWireBool(key, val)
+			if err != nil {
+				return err
+			}
+			p.Verify = &b
 		default:
 			return fmt.Errorf("unknown field %q", key)
 		}
@@ -160,8 +171,8 @@ func (p SetModeParams) interactionPatch() (interaction.Patch, error) {
 		on := *p.System
 		patch.System = &on
 	}
-	if patch.Mode == nil && patch.Auto == nil && patch.System == nil {
-		return interaction.Patch{}, fmt.Errorf("empty patch: set at least one of mode, auto, system_access")
+	if patch.Mode == nil && patch.Auto == nil && patch.System == nil && patch.Verify == nil {
+		return interaction.Patch{}, fmt.Errorf("empty patch: set at least one of mode, auto, system_access, verify")
 	}
 	if patch.Mode != nil && *patch.Mode == interaction.ModeAsk && patch.Auto != nil && *patch.Auto {
 		return interaction.Patch{}, fmt.Errorf("Ask cannot enable Auto")
@@ -211,6 +222,7 @@ func (m *TurnManager) SetMode(ctx context.Context, params json.RawMessage) (any,
 			"mode":            state.Mode,
 			"auto":            state.Auto,
 			"system_access":   state.System,
+			"verify":          state.Verify,
 			"access_revision": state.Revision,
 		},
 	}); err != nil {

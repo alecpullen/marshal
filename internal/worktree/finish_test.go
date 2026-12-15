@@ -3,6 +3,7 @@ package worktree
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -265,6 +266,47 @@ func TestFinishCommitErrorPropagates(t *testing.T) {
 	}
 	if len(g.Merges)+len(g.SquashMerges) != 0 {
 		t.Fatalf("merge attempted after a failed commit: %v %v", g.Merges, g.SquashMerges)
+	}
+}
+
+// TestFinishBranchSquashCommitFailureCleansIndexAndSquashMsg pins the squash
+// path's second failure mode: the merge stages cleanly and the commit fails.
+// The operator's checkout must not be left holding staged squash changes and a
+// leftover .git/SQUASH_MSG — either one makes the next commit in that checkout
+// silently absorb a merge the operator never asked for.
+func TestFinishBranchSquashCommitFailureCleansIndexAndSquashMsg(t *testing.T) {
+	repo := t.TempDir()
+	gitDir := filepath.Join(repo, ".git")
+	if err := os.MkdirAll(gitDir, 0o755); err != nil {
+		t.Fatalf("mkdir .git: %v", err)
+	}
+	squashMsg := filepath.Join(gitDir, "SQUASH_MSG")
+	if err := os.WriteFile(squashMsg, []byte("Squashed commit of the following:\n"), 0o644); err != nil {
+		t.Fatalf("write SQUASH_MSG: %v", err)
+	}
+
+	g := newFinishFake()
+	g.Heads[repo] = "sha-target"
+	g.CommitErr = errors.New("fatal: unable to write new index file")
+
+	if _, err := FinishBranch(g, repo, "sha-target", finishWT, FinishOptions{Squash: true, CommitMessage: "squash it"}); err == nil {
+		t.Fatal("squash commit failure: want an error, got nil")
+	}
+	// The staged squash is undone exactly as a failed merge is (reset --merge),
+	// not left in the index.
+	if g.ResetMerges != 1 {
+		t.Fatalf("ResetMerges = %d, want 1 after a failed squash commit", g.ResetMerges)
+	}
+	if g.Aborts != 0 {
+		t.Fatalf("Aborts = %d, want 0 (--abort cannot undo a --squash)", g.Aborts)
+	}
+	if _, err := os.Stat(squashMsg); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("SQUASH_MSG still present after a failed squash commit: %v", err)
+	}
+	// Nothing is claimed as merged, and the branch/worktree survive so the
+	// operator can retry.
+	if len(g.Removed) != 0 || len(g.Deleted) != 0 {
+		t.Fatalf("cleanup ran after a failed squash commit: removed=%v deleted=%v", g.Removed, g.Deleted)
 	}
 }
 

@@ -114,29 +114,44 @@ func (f *restartEffects) awaitKinds(t *testing.T, n int) []string {
 	}
 }
 
-// awaitKind waits until Execute has run an effect of kind, and returns
-// everything it ran.
-//
-// A count is not enough to find a turn: how many effects a recovery runs before
-// it — a park, a resume, or both — depends on the tick the controller found the
-// worker in and on the recovery path, so waiting for n of them can return
-// before the turn in question has been seen, and a test that then reads the
-// last n reads the wrong window. Execute also records a kind before it runs it,
-// so a test that samples at "at least two" can catch the resume while the
-// implement is still being dispatched, and fails only when the sampler gets
-// there first, which is what a loaded machine does.
-func (f *restartEffects) awaitKind(t *testing.T, kind string) []string {
+// awaitTail waits until the effects the adapter last ran are want, in order, and
+// returns the whole run; nil means it never got there. A step is dispatched from
+// its own goroutine, so what a test has seen at any instant is a prefix of the
+// run: a step that follows a park may be one poll behind it.
+func (f *restartEffects) awaitTail(t *testing.T, want ...string) []string {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		kinds := f.kinds()
-		for _, got := range kinds {
-			if got == kind {
+		if len(kinds) >= len(want) && strings.Join(kinds[len(kinds)-len(want):], ",") == strings.Join(want, ",") {
+			return kinds
+		}
+		if time.Now().After(deadline) {
+			return nil
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// awaitEffect waits until Execute has run an effect of the named kind, and
+// returns everything it has run.
+//
+// A count is not enough to find a turn: how many effects a recovery runs before
+// it — a park, a resume, or both — depends on the tick the controller found the
+// worker in, so waiting for n of them can return before the turn in question has
+// been seen, and a test that then reads the last n reads the wrong window.
+func (f *restartEffects) awaitEffect(t *testing.T, kind string) []string {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		kinds := f.kinds()
+		for _, ran := range kinds {
+			if ran == kind {
 				return kinds
 			}
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the adapter ran %v, want a %s", f.kinds(), kind)
+			t.Fatalf("the adapter ran %v, want %s", f.kinds(), kind)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -417,17 +432,16 @@ func TestFactoryItemOnARestartRefusalRecoversOnACheck(t *testing.T) {
 			// recorded live is parked first, and one the journal already
 			// parked resumes straight away, so how many effects precede the
 			// turn is not fixed. Waiting for the turn is what lets the
-			// adapter's record of it be the thing this test reads — Execute
-			// records a kind before it runs it, so a count can catch the
-			// resume while the implement is still being dispatched. The count
-			// below is what each of those two recovery paths must have run.
-			want := 2
+			// adapter's record of it be the thing this test reads.
+			kinds := f.awaitEffect(t, "implement")
+			// The expected run is the whole sequence, so comparing it still
+			// says whether the park happened before the resume.
+			want := []string{"resume", "implement"}
 			if !parked {
-				want = 3
+				want = []string{"park", "resume", "implement"}
 			}
-			kinds := f.awaitKind(t, "implement")
-			if len(kinds) < want || kinds[len(kinds)-2] != "resume" || kinds[len(kinds)-1] != "implement" {
-				t.Fatalf("ran %v, want the resume then the implement it was refused", kinds)
+			if strings.Join(kinds, ",") != strings.Join(want, ",") {
+				t.Fatalf("ran %v, want exactly %s", kinds, strings.Join(want, ","))
 			}
 		})
 	}

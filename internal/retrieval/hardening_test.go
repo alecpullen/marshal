@@ -105,4 +105,17 @@ func TestSemanticSourceVectorsConcurrentNoGenerationRegression(t *testing.T) {
 			t.Fatalf("%s vectors = %+v, want both files after the write", c.name, files)
 		}
 	}
+
+	// A source built after the write sees them too.
+	fresh, err := NewSemanticSource(database, fakeEmbedder{}, pid).vectors()
+	if err != nil {
+		t.Fatalf("vectors: %v", err)
+	}
+	freshFiles := map[string]bool{}
+	for _, r := range fresh {
+		freshFiles[r.FilePath] = true
+	}
+	if !freshFiles["a.go"] || !freshFiles["b.go"] {
+		t.Fatalf("fresh vectors = %+v, want both files after the write", freshFiles)
+	}
 }

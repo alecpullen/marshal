@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
+import '../client/bridge_client.dart';
 import '../client/contract.g.dart';
 import '../client/event_stream.dart';
 import '../client/host.dart';
@@ -62,6 +63,13 @@ enum _ProgressStart { started, wait, drop }
 /// live, every minute otherwise (F6 plan 1) — and reads the item again after a
 /// command answered or a version conflict.
 ///
+/// What it polls is the summary list (contract.FactoryItemSummary): each item
+/// cut down to what a list draws, closed work left out, so the read stays small
+/// however long the factory has run. The poll names the last list's validator
+/// and a bridge that still holds it answers 304 with no body. An item is read
+/// whole only when a screen opens it ([open]); while it is open a change to it
+/// refreshes the whole record, and every other change is read as the list.
+///
 /// A failed read keeps the items it has and says why: a host being away is not
 /// a claim that its work items are gone.
 class FactoryStore extends ChangeNotifier {
@@ -97,12 +105,84 @@ class FactoryStore extends ChangeNotifier {
   /// Invalidates a wake-up left over from a stopped or restarted store.
   int _pollEpoch = 0;
   final _items = <String, List<FactoryItem>>{};
+
+  /// The rows in [_items] that hold the whole record, as `host|id`. The list
+  /// the store polls is of summaries, which carry what a list draws and not
+  /// the rounds, the plan or the journal; an item is whole once it has been
+  /// opened ([open]) or a command has answered with it.
+  final _full = <String>{};
+
+  /// How many screens hold each item open, as `host|id`. An open item's whole
+  /// record is kept current; every other item is read as its summary.
+  final _open = <String, int>{};
+
+  /// Open items the summary list no longer names (they closed, or were
+  /// discarded), asked about once each so the screen that holds one learns
+  /// what became of it, and then left as they are.
+  final _openProbed = <String>{};
+
+  /// Open items whose whole record is being read for the first time, and why a
+  /// read of one failed.
+  final _opening = <String>{};
+  final _detailFailure = <String, String>{};
+
+  /// The validator of the summary list last applied for each host. It is named
+  /// back on the next read, and a host that still holds that list answers 304
+  /// with no body.
+  final _listEtags = <Host, String>{};
+
+  /// The agents that worked the closed items the summary list leaves out, per
+  /// host. They stay the factory's own agents, whether or not the item is held.
+  final _closedWorkers = <String, Set<String>>{};
   // The derived status of each item, per host (legibility spec D1). It is read
   // beside the items and never merged into them: a status is what the bridge
   // derived at that read, not part of the journal record, and a host whose
   // statuses could not be read keeps the ones it had while its items stay
   // readable.
   final _statuses = <String, Map<String, FactoryItemStatus>>{};
+
+  /// Hosts whose bridge does not serve one item's status route, per host
+  /// lifetime (fast statuses spec D2). An older daemon answers the route with
+  /// 404, and every change on that host is then answered by the full statuses
+  /// read, as it was before the route existed.
+  final _itemStatusMissing = <Host>{};
+
+  /// One item's line applied from that item's own read, and the statuses
+  /// generation the read was kicked at, per host lifetime and item. A whole
+  /// statuses read started before the kick may derive from a journal that
+  /// predates the change, so its map must not put the older line back when it
+  /// lands: a delta at or above that read's generation is merged over it, and
+  /// one below it is dropped, because a read that started later derives after
+  /// the change and carries it (fast statuses spec D2).
+  final _itemStatusDeltas =
+      <Host, Map<String, ({FactoryItemStatus? status, int generation})>>{};
+
+  /// The one-item status read in flight per host lifetime and item. Two frames
+  /// for one item are read one after the other, so the answer to the newer
+  /// change cannot land first and then be overwritten by the older one.
+  final _itemStatusReads = <(Host, String), Future<void>>{};
+
+  /// The last timeline each item served, by `host|id`. A failure keeps the
+  /// answer and records why beside it; [timelineIsStale] is true only when
+  /// there is an older answer left to show.
+  final _timelines = <String, FactoryTimeline>{};
+  final _timelineFailures = <String, String>{};
+
+  /// The ids a Timeline screen is showing on each host lifetime. Calling
+  /// [readTimelines] replaces this selection, so the ordinary item-list poll
+  /// refreshes only these rows and items held open by [open].
+  final _timelineShown = <Host, ({Set<String> ids, DateTime since})>{};
+
+  /// The fixed start of each open item's twelve-hour window. Recomputing this
+  /// from every poll would make every read a new range instead of an
+  /// incremental refresh.
+  final _openTimelineSince = <(Host, String), DateTime>{};
+  static const _openTimelineWindow = Duration(hours: 12);
+
+  /// One serial batch queue per host lifetime. Each batch starts at most four
+  /// requests at once, and a later poll cannot overlap the batch before it.
+  final _timelineReads = <Host, Future<void>>{};
+
   // How the factory's own machinery is doing, per host (legibility spec D8):
   // the scheduler, the forge's pause, the items that cannot be read, and any
   // new build waiting to load. It is read beside the statuses and kept the same
@@ -259,10 +339,174 @@ class FactoryStore extends ChangeNotifier {
     return _detached[host]?[id];
   }
 
+  /// Whether the row [byId] answers for [id] is the item's whole record: its
+  /// rounds, plan and journal, not a list's summary of them. A screen that
+  /// reads more than a list draws waits for this.
+  bool isFull(String host, String id) => _full.contains(_key(host, id));
+
+  /// Whether the whole record of [id] is being read for a screen that opened it.
+  bool isOpening(String host, String id) => _opening.contains(_key(host, id));
+
+  /// Why the whole record of [id] could not be read, in the bridge's words, or
+  /// null.
+  String? detailFailure(String host, String id) =>
+      _detailFailure[_key(host, id)];
+
+  /// Holds [id] open for a screen that shows more of it than a list does, and
+  /// reads its whole record. While any screen holds it the record is kept
+  /// current: a change to it refreshes the record, where every other item
+  /// refreshes as its summary. Each call is matched by one [close].
+  ///
+  /// An item the summary list does not name (a closed one a link reaches) is
+  /// read by its id and added.
+  void open(String host, String id) {
+    final key = _key(host, id);
+    final first = !_open.containsKey(key);
+    _open[key] = (_open[key] ?? 0) + 1;
+    if (first) {
+      final owner = _ownerOf(host);
+      if (owner != null) {
+        final since = _openTimelineSince.putIfAbsent((
+          owner,
+          id,
+        ), () => _now().subtract(_openTimelineWindow).toUtc());
+        // A Timeline view that also shows this item keeps its own window: the
+        // item's view clips its twelve hours out of whatever the read holds, so
+        // reading from the hold's start would evict the spans older than this
+        // instant from the axis behind the panel (D6, D8).
+        final shown = _timelineShown[owner];
+        final shownSince = shown != null && shown.ids.contains(id)
+            ? shown.since
+            : null;
+        unawaited(
+          _queueTimelines(owner, {
+            id: shownSince != null && shownSince.isBefore(since)
+                ? shownSince
+                : since,
+          }),
+        );
+      }
+    }
+    unawaited(_readOpened(host, id));
+  }
+
+  /// Releases one hold taken by [open]. The row stays until the next list
+  /// read, which replaces it with its summary or, for an item that has closed,
+  /// drops it. Its timeline remains cached but is no longer polled unless a
+  /// Timeline screen still shows it.
+  void close(String host, String id) {
+    final key = _key(host, id);
+    final held = _open[key] ?? 0;
+    if (held > 1) {
+      _open[key] = held - 1;
+      return;
+    }
+    _open.remove(key);
+    _openProbed.remove(key);
+    _detailFailure.remove(key);
+    final owner = _ownerOf(host);
+    if (owner != null) _openTimelineSince.remove((owner, id));
+  }
+
+  /// Reads an open item's whole record again, for a screen whose read failed.
+  void reread(String host, String id) {
+    _detailFailure.remove(_key(host, id));
+    unawaited(_readOpened(host, id));
+  }
+
+  /// Reads one open item's whole record unless the row already is that and no
+  /// newer version is known.
+  Future<void> _readOpened(String host, String id) async {
+    final owner = _ownerOf(host);
+    if (owner == null || _disposed) return;
+    final key = _key(host, id);
+    final held = byId(host, id);
+    if (held != null &&
+        _full.contains(key) &&
+        held.version >= _knownVersion(owner, id)) {
+      return;
+    }
+    if (!_opening.add(key)) return;
+    _detailFailure.remove(key);
+    try {
+      final item = await owner.client.factoryItem(id);
+      if (_disposed || !identical(_ownerOf(host), owner)) return;
+      _apply(host, item, owner: owner);
+    } catch (error) {
+      if (_disposed) return;
+      _detailFailure[key] = error is BridgeUnreachable
+          ? 'The Studio could not reach ${host == 'local' ? 'the daemon' : 'the daemon on $host'}.'
+          : describeFailure(error);
+    } finally {
+      _opening.remove(key);
+    }
+    if (!_disposed) notifyListeners();
+  }
+
   /// What [host]'s bridge derived about one item, or null when it said nothing
   /// (legibility spec D1): an older bridge, a host that has not answered yet, or
   /// a statuses read that failed while the item itself stayed readable.
   FactoryItemStatus? statusOf(String host, String id) => _statuses[host]?[id];
+
+  /// The item's last-read timeline, or null when none has been read.
+  FactoryTimeline? timelineOf(String host, String id) =>
+      _timelines[_key(host, id)];
+
+  /// Why [id]'s last timeline read failed, or null after a successful read.
+  /// This also distinguishes a first-read error from an unread timeline.
+  String? timelineFailure(String host, String id) =>
+      _timelineFailures[_key(host, id)];
+
+  /// Whether the timeline shown for [id] is an older answer whose refresh
+  /// failed. A failed first read is an error, not a stale timeline.
+  bool timelineIsStale(String host, String id) {
+    final key = _key(host, id);
+    return _timelines.containsKey(key) && _timelineFailures.containsKey(key);
+  }
+
+  /// Reads the timelines of [ids] on [host] for [since], at most four at a
+  /// time, keeping each until its next read. The call notifies once after the
+  /// whole batch, and individual failures leave any last good answer stale.
+  ///
+  /// The ids also become the host's shown Timeline selection: each ordinary
+  /// store poll refreshes that selection and open items, never every item.
+  /// Replacing the selection changes the rows polled; [hideTimelines] stops
+  /// the Timeline screen's reads without dropping what it already read.
+  Future<void> readTimelines(
+    String host,
+    Iterable<String> ids,
+    DateTime since,
+  ) async {
+    final owner = _ownerOf(host);
+    if (owner == null || _disposed) return;
+    final shown = ids.toSet();
+    final start = since.toUtc();
+    _timelineShown[owner] = (ids: shown, since: start);
+    await _queueTimelines(owner, {
+      for (final id in shown) id: _timelineSinceFor(owner, id, start),
+    });
+  }
+
+  /// Stops polling the selection a Timeline screen installed with
+  /// [readTimelines]. Cached timelines and any open item's reads remain.
+  void hideTimelines(String host) {
+    final owner = _ownerOf(host);
+    if (owner != null) _timelineShown.remove(owner);
+  }
+
+  /// Stops polling every Timeline selection, on every host lifetime: the view
+  /// closed, or it is changing range and about to install the rows the new one
+  /// shows. Hiding needs no list of hosts, so a host the new range leaves with
+  /// no rows at all cannot keep polling the selection the old range installed.
+  void hideAllTimelines() {
+    _timelineShown.clear();
+  }
+
+  DateTime _timelineSinceFor(Host owner, String id, DateTime since) {
+    final opened = _openTimelineSince[(owner, id)];
+    if (opened != null && opened.isBefore(since)) return opened;
+    return since;
+  }
 
   /// How [host]'s factory itself is doing, or null when its bridge said nothing
   /// (legibility spec D8): an older bridge, a host that has not answered yet, or
@@ -340,7 +584,7 @@ class FactoryStore extends ChangeNotifier {
   /// started again by hand is still the factory's, and listing it twice would
   /// make one agent look like two.
   Set<String> get workerAgentIds {
-    final ids = <String>{};
+    final ids = <String>{for (final held in _closedWorkers.values) ...held};
     for (final item in items()) {
       for (final worker in item.workers) {
         if (worker.agentID.isNotEmpty) ids.add(worker.agentID);
@@ -469,8 +713,12 @@ class FactoryStore extends ChangeNotifier {
       if (_disposed) return;
     }
     if (route != _FactoryRead.items) return;
-    // Progress and the recovery tick follow the list pass, not the whole
-    // refresh: a derived status still being read cannot defer either one.
+    // Timelines, progress and the recovery tick follow the list pass, not the
+    // whole refresh: a derived status still being read cannot defer them.
+    // Timeline reads are their own bounded batches and never hold the list.
+    for (final owner in owners) {
+      unawaited(_refreshShownTimelines(owner));
+    }
     unawaited(_readProgress(owners));
     if (_started) _schedule(hasActiveItems ? activePoll : idlePoll);
   }
@@ -619,39 +867,24 @@ class FactoryStore extends ChangeNotifier {
 
   Future<void> _readItems(Host owner, int generation) async {
     final name = owner.name;
+    var changed = true;
     try {
-      final items = await owner.client.factoryItems();
+      final read = await owner.client.factoryItemSummaries(
+        etag: _listEtags[owner],
+      );
       if (!_isCurrent(owner, _FactoryRead.items, generation)) return;
-      final previous = _items[name] ?? const <FactoryItem>[];
-      final heldRows = <String, FactoryItem>{
-        for (final item in previous) item.id: item,
-      };
-      // The list is the authoritative membership, but it is a snapshot: a
-      // detail or a command that landed after it asked has already put a newer
-      // row on screen. Keep that row until a snapshot taken after it arrives;
-      // never move an item back to an older version.
-      final next = <FactoryItem>[];
-      for (final item in items) {
-        final held = heldRows[item.id];
-        if (held != null && held.version > item.version) {
-          next.add(held);
-          continue;
+      if (read.unchanged) {
+        // The bridge still holds the list this store applied: no row moved,
+        // so there is nothing to merge and nothing for a screen to redraw.
+        changed = _failure.containsKey(name) || !_loaded.contains(name);
+      } else {
+        _mergeSummaries(owner, read.items);
+        _closedWorkers[name] = read.closedWorkerIDs;
+        if (read.etag.isEmpty) {
+          _listEtags.remove(owner);
+        } else {
+          _listEtags[owner] = read.etag;
         }
-        next.add(item);
-        _rememberVersion(owner, item.id, item.version);
-        // A newer version has moved past whatever a command answered, so the
-        // line it left describes an answer that no longer applies
-        // (factory-legibility D5).
-        final key = _key(name, item.id);
-        final outcome = _outcomes[key];
-        if (outcome != null && item.version > outcome.version) {
-          _outcomes.remove(key);
-        }
-      }
-      _items[name] = List.unmodifiable(next);
-      for (final item in next) {
-        final previous = heldRows[item.id];
-        if (previous != null) _noteProgressItem(owner, previous, item);
       }
       _loaded.add(name);
       _lastRead[name] = _now();
@@ -672,18 +905,201 @@ class FactoryStore extends ChangeNotifier {
     // The list is what the screens draw. Publish what answered before the
     // derived routes are done; a failure says why without claiming the items
     // went away.
-    if (!_disposed && _isLiveHost(owner)) notifyListeners();
+    if (changed && !_disposed && _isLiveHost(owner)) notifyListeners();
+  }
+
+  /// Folds one summary list into [owner]'s rows.
+  ///
+  /// The list is the authoritative membership, but it is a snapshot: a detail
+  /// or a command that landed after it asked has already put a newer row on
+  /// screen. Keep that row until a snapshot taken after it arrives; never move
+  /// an item back to an older version.
+  ///
+  /// A row that is whole and as new as its summary stays whole. A whole row
+  /// that an open screen holds, and whose summary is newer, stays on screen
+  /// while its whole record is read again; every other row becomes the summary.
+  /// An item the list no longer names has closed or been discarded: it is
+  /// dropped unless a screen holds it open, which is then asked about it once.
+  void _mergeSummaries(Host owner, List<FactoryItem> summaries) {
+    final name = owner.name;
+    final previous = _items[name] ?? const <FactoryItem>[];
+    final heldRows = <String, FactoryItem>{
+      for (final item in previous) item.id: item,
+    };
+    final next = <FactoryItem>[];
+    final reread = <String, int>{};
+    final named = <String>{};
+    for (final item in summaries) {
+      named.add(item.id);
+      final held = heldRows[item.id];
+      final key = _key(name, item.id);
+      if (held != null && held.version > item.version) {
+        next.add(held);
+        continue;
+      }
+      _rememberVersion(owner, item.id, item.version);
+      if (held != null && _full.contains(key)) {
+        if (held.version == item.version) {
+          next.add(held);
+          continue;
+        }
+        if (_open.containsKey(key)) {
+          next.add(held);
+          reread[item.id] = item.version;
+          continue;
+        }
+        _full.remove(key);
+      }
+      next.add(item);
+      // A newer version has moved past whatever a command answered, so the
+      // line it left describes an answer that no longer applies
+      // (factory-legibility D5).
+      final outcome = _outcomes[key];
+      if (outcome != null && item.version > outcome.version) {
+        _outcomes.remove(key);
+      }
+    }
+    final probe = <String>[];
+    for (final held in previous) {
+      if (named.contains(held.id)) continue;
+      final key = _key(name, held.id);
+      if (_open.containsKey(key)) {
+        next.add(held);
+        if (_openProbed.add(key)) probe.add(held.id);
+      } else {
+        _full.remove(key);
+      }
+    }
+    _items[name] = List.unmodifiable(next);
+    for (final item in next) {
+      final before = heldRows[item.id];
+      if (before != null) _noteProgressItem(owner, before, item);
+    }
+    for (final entry in reread.entries) {
+      _wantDetail(owner, entry.key, entry.value);
+    }
+    for (final id in probe) {
+      final held = heldRows[id];
+      if (held != null) _wantDetail(owner, id, held.version);
+    }
   }
 
   Future<void> _readStatuses(Host owner, int generation) async {
     try {
       final statuses = await owner.client.factoryStatuses();
       if (!_isCurrent(owner, _FactoryRead.statuses, generation)) return;
-      _statuses[owner.name] = statuses;
+      final deltas = _itemStatusDeltas[owner];
+      if (deltas == null || deltas.isEmpty) {
+        _statuses[owner.name] = statuses;
+      } else {
+        // An item read on its own while this read was in flight changed after
+        // this derivation began, so its line is newer than anything this map
+        // can carry and is merged over it. A delta this read started after is
+        // the other way round: this read was derived from a journal that
+        // already held its change, so its map is the newer answer.
+        final merged = {...statuses};
+        final superseded = <String>[];
+        for (final entry in deltas.entries) {
+          if (entry.value.generation < generation) {
+            superseded.add(entry.key);
+            continue;
+          }
+          final status = entry.value.status;
+          if (status == null) {
+            merged.remove(entry.key);
+          } else {
+            merged[entry.key] = status;
+          }
+        }
+        for (final id in superseded) {
+          deltas.remove(id);
+        }
+        _statuses[owner.name] = Map.unmodifiable(merged);
+        if (deltas.isEmpty) _itemStatusDeltas.remove(owner);
+      }
       notifyListeners();
     } catch (_) {
       // Kept as it was: an outage says nothing about what was last derived.
     }
+  }
+
+  /// Reads one changed item's status after the item itself was read (fast
+  /// statuses spec D2).
+  ///
+  /// Two changes to one item are read one after the other, in the order the
+  /// frames arrived: the newer answer is the one that is applied last, so a
+  /// slow read of an older version cannot undo a fast read of a newer one.
+  Future<void> _readItemStatus(Host owner, String id) {
+    final key = (owner, id);
+    final previous = _itemStatusReads[key];
+    late final Future<void> current;
+    current = (previous ?? Future<void>.value())
+        .then((_) => _fetchItemStatus(owner, id))
+        .whenComplete(() {
+          if (identical(_itemStatusReads[key], current)) {
+            _itemStatusReads.remove(key);
+          }
+        });
+    _itemStatusReads[key] = current;
+    return current;
+  }
+
+  /// Reads one item's status and applies it under the fences the whole
+  /// statuses read holds.
+  ///
+  /// It follows a detail read instead of the whole statuses read. The bridge
+  /// derives one item in a moment where every item on a busy factory takes tens
+  /// of seconds, and a change that waited for the whole read left the Floor's
+  /// row in its old section for a minute or more while the item's own dot had
+  /// already moved.
+  ///
+  /// A bridge that does not serve the route — an older daemon — answers 404,
+  /// and that host is remembered as such: its changes are answered by the full
+  /// statuses read, which stays the way that host's statuses move.
+  Future<void> _fetchItemStatus(Host owner, String id) async {
+    final name = owner.name;
+    if (!_isCurrentOwner(owner)) return;
+    // The whole statuses read that is newest when this one is kicked. If one is
+    // in flight it may have derived from a journal that predates the change, so
+    // this answer is kept beside it and merged over it. If one starts after
+    // this point, it derives from a journal that holds the change, which makes
+    // its map the newer answer and this one moot.
+    final generation = _generationOf(owner, _FactoryRead.statuses);
+    if (!_itemStatusMissing.contains(owner)) {
+      final FactoryItemStatusRead read;
+      try {
+        read = await owner.client.factoryItemStatus(id);
+      } catch (_) {
+        // A status read that failed says nothing new: the item keeps the status
+        // it had, and the poll is the recovery.
+        return;
+      }
+      if (!_isCurrentOwner(owner)) return;
+      if (_generationOf(owner, _FactoryRead.statuses) != generation) return;
+      if (!read.routeMissing) {
+        final held = _statuses[name] ?? const <String, FactoryItemStatus>{};
+        final status = read.status;
+        // The line replaces this item's entry alone: every other item's status
+        // is what the last read derived, and one item's change says nothing
+        // about them. An item with no status line (a discarded draft) has no
+        // entry either, which the full read omits for the same reason.
+        final next = {...held};
+        if (status == null) {
+          next.remove(id);
+        } else {
+          next[id] = status;
+        }
+        _statuses[name] = Map.unmodifiable(next);
+        _itemStatusDeltas.putIfAbsent(owner, () => {})[id] = (
+          status: status,
+          generation: generation,
+        );
+        notifyListeners();
+        return;
+      }
+      _itemStatusMissing.add(owner);
+    }
+    await _readRoute(_FactoryRead.statuses, [owner]);
   }
 
   Future<void> _readHealth(Host owner, int generation) async {
@@ -699,6 +1115,199 @@ class FactoryStore extends ChangeNotifier {
     } catch (_) {
       // Kept as it was: a health read that failed says nothing new.
     }
+  }
+
+  /// Reads only the rows a Timeline screen or an open item currently shows.
+  /// The selection's original window is retained rather than moved with now.
+  Future<void> _refreshShownTimelines(Host owner) {
+    if (!_isCurrentOwner(owner)) return Future<void>.value();
+    final requests = <String, DateTime>{};
+    final shown = _timelineShown[owner];
+    if (shown != null) {
+      for (final id in shown.ids) {
+        requests[id] = _timelineSinceFor(owner, id, shown.since);
+      }
+    }
+    for (final entry in _openTimelineSince.entries) {
+      if (!identical(entry.key.$1, owner)) continue;
+      final id = entry.key.$2;
+      // An item the Timeline view also shows keeps whichever window starts
+      // earlier. The open view clips its own twelve hours out of what the read
+      // holds (`floorTimelineTotals`), while the view's axis needs the whole
+      // range: taking the later window here would narrow a held 3 d timeline to
+      // twelve hours and evict the spans the axis is drawing (D6, D8).
+      final shownSince = requests[id];
+      if (shownSince != null && !entry.value.isBefore(shownSince)) continue;
+      requests[id] = entry.value;
+    }
+    return _queueTimelines(owner, requests);
+  }
+
+  /// Serializes one host's batches, each of which has four requests in flight
+  /// at most. A late answer is fenced by its Host object, not just its name.
+  Future<void> _queueTimelines(Host owner, Map<String, DateTime> requests) {
+    if (requests.isEmpty || !_isCurrentOwner(owner)) {
+      return Future<void>.value();
+    }
+    final previous = _timelineReads[owner];
+    late final Future<void> current;
+    current = (previous ?? Future<void>.value())
+        .then((_) => _readTimelineBatch(owner, requests))
+        .whenComplete(() {
+          if (identical(_timelineReads[owner], current)) {
+            _timelineReads.remove(owner);
+          }
+        });
+    _timelineReads[owner] = current;
+    return current;
+  }
+
+  Future<void> _readTimelineBatch(
+    Host owner,
+    Map<String, DateTime> requests,
+  ) async {
+    if (!_isCurrentOwner(owner)) return;
+    final entries = requests.entries.toList(growable: false);
+    for (var start = 0; start < entries.length; start += 4) {
+      final end = start + 4 < entries.length ? start + 4 : entries.length;
+      await Future.wait([
+        for (final entry in entries.sublist(start, end))
+          _readTimeline(owner, entry.key, entry.value),
+      ]);
+      if (!_isCurrentOwner(owner)) return;
+    }
+    // One batch is one redraw, however many rows answered or failed.
+    notifyListeners();
+  }
+
+  Future<void> _readTimeline(Host owner, String id, DateTime since) async {
+    final key = _key(owner.name, id);
+    final previous = _timelines[key];
+    final incremental = previous != null && _sameTimelineRange(previous, since);
+    final askSince = incremental
+        ? _nextTimelineSince(previous) ?? since
+        : since;
+    try {
+      final read = await owner.client.factoryTimeline(id, since: askSince);
+      if (!_isCurrentOwner(owner)) return;
+      _timelines[key] = incremental ? _mergeTimelines(previous, read) : read;
+      _timelineFailures.remove(key);
+    } catch (error) {
+      if (!_isCurrentOwner(owner)) return;
+      // The last good timeline remains visible; its age and this failure are
+      // what let a screen call it stale rather than claiming it disappeared.
+      _timelineFailures[key] = describeFailure(error);
+    }
+  }
+
+  static bool _sameTimelineRange(FactoryTimeline held, DateTime since) {
+    final start = DateTime.tryParse(held.since);
+    return start != null && start.toUtc().isAtSameMomentAs(since.toUtc());
+  }
+
+  /// The next read starts at the earliest still-open span. With none open it
+  /// starts where the last answer ended, so all closed spans stay cached.
+  static DateTime? _nextTimelineSince(FactoryTimeline held) {
+    DateTime? earliest;
+    for (final span in held.spans) {
+      if (!_timelineSpanIsOpen(span)) continue;
+      final start = DateTime.tryParse(span.start)?.toUtc();
+      if (start == null) continue;
+      if (earliest == null || start.isBefore(earliest)) earliest = start;
+    }
+    return earliest ?? DateTime.tryParse(held.until)?.toUtc();
+  }
+
+  /// Overlays an incremental answer on the spans already held. Start and kind
+  /// identify a span; the new answer's until moves the right edge, while since
+  /// remains the original window's left edge. Totals come from the merged,
+  /// clipped spans rather than adding the two answers' overlapping totals.
+  static FactoryTimeline _mergeTimelines(
+    FactoryTimeline held,
+    FactoryTimeline read,
+  ) {
+    final since = DateTime.tryParse(held.since)?.toUtc();
+    final until = DateTime.tryParse(read.until)?.toUtc();
+    // An older daemon's empty answer has no window to merge into.
+    if (since == null || until == null) return read;
+    final bySpan = <(String, String), FactoryTimelineSpan>{
+      for (final span in held.spans) (_spanStartKey(span), span.kind): span,
+      for (final span in read.spans) (_spanStartKey(span), span.kind): span,
+    };
+    final spans = <FactoryTimelineSpan>[];
+    final totals = <String, int>{};
+    for (final span in bySpan.values) {
+      final clipped = _clipTimelineSpan(span, since, until);
+      if (clipped == null) continue;
+      spans.add(clipped);
+      final start = DateTime.parse(clipped.start).toUtc();
+      final end = _timelineSpanIsOpen(clipped)
+          ? until
+          : DateTime.parse(clipped.end).toUtc();
+      final seconds = end.difference(start).inSeconds;
+      if (seconds > 0) {
+        totals[clipped.kind] = (totals[clipped.kind] ?? 0) + seconds;
+      }
+    }
+    spans.sort((left, right) {
+      final byStart = DateTime.parse(left.start)
+          .compareTo(DateTime.parse(right.start));
+      if (byStart != 0) return byStart;
+      final leftOpen = _timelineSpanIsOpen(left);
+      final rightOpen = _timelineSpanIsOpen(right);
+      if (leftOpen != rightOpen) return leftOpen ? 1 : -1;
+      if (!leftOpen) {
+        final byEnd = DateTime.parse(left.end)
+            .compareTo(DateTime.parse(right.end));
+        if (byEnd != 0) return byEnd;
+      }
+      return left.kind.compareTo(right.kind);
+    });
+    return FactoryTimeline(
+      itemID: read.itemID,
+      since: held.since,
+      until: read.until,
+      spans: List.unmodifiable(spans),
+      totals: Map.unmodifiable(totals),
+    );
+  }
+
+  static String _spanStartKey(FactoryTimelineSpan span) =>
+      DateTime.tryParse(span.start)?.toUtc().toIso8601String() ?? span.start;
+
+  static bool _timelineSpanIsOpen(FactoryTimelineSpan span) {
+    final end = DateTime.tryParse(span.end);
+    return end != null && end.year == 1;
+  }
+
+  static FactoryTimelineSpan? _clipTimelineSpan(
+    FactoryTimelineSpan span,
+    DateTime since,
+    DateTime until,
+  ) {
+    final originalStart = DateTime.parse(span.start).toUtc();
+    final open = _timelineSpanIsOpen(span);
+    final originalEnd = open ? null : DateTime.parse(span.end).toUtc();
+    final start = originalStart.isBefore(since) ? since : originalStart;
+    final end = originalEnd != null && originalEnd.isAfter(until)
+        ? until
+        : originalEnd;
+    if (open) {
+      if (!until.isAfter(start)) return null;
+    } else if (end == null || !end.isAfter(start)) {
+      return null;
+    }
+    if (start.isAtSameMomentAs(originalStart) &&
+        (open || end!.isAtSameMomentAs(originalEnd!))) {
+      return span;
+    }
+    return FactoryTimelineSpan(
+      kind: span.kind,
+      start: start.toIso8601String(),
+      end: open ? span.end : end!.toIso8601String(),
+      effectID: span.effectID,
+      decisionID: span.decisionID,
+    );
   }
 
   /// What the bridge last said about how many of [id]'s plan tasks its
@@ -1578,15 +2187,25 @@ class FactoryStore extends ChangeNotifier {
   /// on — never a value the surface assembled (F6 decision 5). The bridge
   /// refuses a blank node id (400) and a merge that leaves the item's active
   /// run undecided (409), so both are resolved here: [mergeTargetOf] finds the
-  /// identity and [runActiveOfItem] decides whether a run choice must be named.
+  /// identity, and [runActiveOfItem] says whether one of [mergeRunStop] or
+  /// [mergeRunContinue] has to be named with it.
+  ///
+  /// [runChoice] is the person's own answer, asked by the item page while the
+  /// run is active: a merge finishes a reviewed item, so a run that keeps going
+  /// is chosen rather than assumed (factory reliability, finding 3). A merge
+  /// that names no choice while the run is active is not sent at all: it is a
+  /// command the bridge answers 409.
   Future<FactoryItem> mergeAndComplete(
     String host,
     String id, {
     String strategy = 'squash',
+    String runChoice = '',
   }) {
     final item = byId(host, id);
     final target = item == null ? null : mergeTargetOf(item);
     if (target == null) throw StateError(noMergeTargetNote);
+    final active = runActiveOfItem(item!);
+    if (active && runChoice.isEmpty) throw StateError(noMergeRunChoiceNote);
     return command(
       host,
       id,
@@ -1604,7 +2223,9 @@ class FactoryStore extends ChangeNotifier {
           ],
           'strategy': strategy,
           'completeAfter': true,
-          if (runActiveOfItem(item!)) 'runChoice': mergeRunChoice,
+          // Only a run that is still working has a choice to record: nothing
+          // is asked, and nothing is cancelled, for an item between turns.
+          if (active) 'runChoice': runChoice,
         },
       }),
     );
@@ -1703,6 +2324,8 @@ class FactoryStore extends ChangeNotifier {
         ? [...held, item]
         : [for (var i = 0; i < held.length; i++) i == at ? item : held[i]];
     _items[host] = List.unmodifiable(next);
+    // What a command or an open screen read is the whole record.
+    _full.add(_key(host, item.id));
     _rememberVersion(owner ?? _ownerOf(host), item.id, item.version);
     _loaded.add(host);
     _lastRead[host] = _now();
@@ -1882,7 +2505,14 @@ class FactoryStore extends ChangeNotifier {
       return;
     }
     _rememberVersion(owner, id, version);
-    _wantDetail(owner, id, version);
+    // An item a screen holds open refreshes its whole record. Any other is read
+    // as its summary, in the one list read that covers every item that moved,
+    // so a busy factory does not cost a whole record per change.
+    if (_open.containsKey(_key(owner.name, id))) {
+      _wantDetail(owner, id, version);
+    } else {
+      _scheduleReconcile(owner);
+    }
   }
 
   /// Queues one item read. The newest version wins when several frames land
@@ -1999,6 +2629,7 @@ class FactoryStore extends ChangeNotifier {
         each.id == id ? item : each,
     ];
     _items[name] = List.unmodifiable(next);
+    _full.add(_key(name, id));
     _noteProgressItem(owner, row, item);
     _rememberVersion(owner, id, item.version);
     final outcome = _outcomes[_key(name, id)];
@@ -2012,7 +2643,10 @@ class FactoryStore extends ChangeNotifier {
     // row. [_readItems] keeps a newer held row, so the detail is not lost, and
     // no second list read is asked for here.
     if (_started && isActiveItem(item)) _schedule(activePoll);
-    unawaited(_readRoute(_FactoryRead.statuses, [owner]));
+    // The item moved, so its status line is read again — that item's alone,
+    // which is what moves its row between the Floor's sections in seconds
+    // (fast statuses spec D2).
+    unawaited(_readItemStatus(owner, id));
     _drainItemReads(owner);
     notifyListeners();
   }
@@ -2069,10 +2703,21 @@ class FactoryStore extends ChangeNotifier {
     }
     _streams.remove(owner)?.dispose();
     _versions.removeWhere((key, _) => identical(key.$1, owner));
+    _listEtags.remove(owner);
     _wanted.removeWhere((key, _) => identical(key.$1, owner));
     _fetching.removeWhere((key) => identical(key.$1, owner));
     _generations.remove(owner);
     _commandGenerations.remove(owner);
+    _timelineShown.remove(owner);
+    _openTimelineSince.removeWhere((key, _) => identical(key.$1, owner));
+    // A host that is added again is read afresh, so nothing is remembered
+    // about whether the bridge it had served the one-item status route, nor
+    // which of its items were read on their own.
+    _itemStatusMissing.remove(owner);
+    _itemStatusReads.removeWhere((key, _) => identical(key.$1, owner));
+    _itemStatusDeltas.remove(owner);
+    // The requests themselves finish; their Host fence keeps the answers out.
+    _timelineReads.remove(owner);
     _progressPending.remove(owner);
     _dropProgressHints(owner);
   }
@@ -2174,6 +2819,12 @@ class FactoryStore extends ChangeNotifier {
     for (final name in _items.keys.toList(growable: false)) {
       if (listed.contains(name)) continue;
       _items.remove(name);
+      _closedWorkers.remove(name);
+      _full.removeWhere((key) => key.startsWith('$name|'));
+      _open.removeWhere((key, _) => key.startsWith('$name|'));
+      _openProbed.removeWhere((key) => key.startsWith('$name|'));
+      _opening.removeWhere((key) => key.startsWith('$name|'));
+      _detailFailure.removeWhere((key, _) => key.startsWith('$name|'));
       // What described that list describes nothing now: a host that is added
       // again is read afresh rather than opening on the list this one left.
       // Dropping the generation also discards a read still in flight.
@@ -2189,6 +2840,9 @@ class FactoryStore extends ChangeNotifier {
       // — the same repository, the same worker — would otherwise draw another
       // host's cause and unpushed work until the next statuses read.
       _statuses.remove(name);
+      // Timelines and their failures are host-scoped for the same reason.
+      _timelines.removeWhere((key, _) => key.startsWith('$name|'));
+      _timelineFailures.removeWhere((key, _) => key.startsWith('$name|'));
       // Health is per host too, and about that host's daemon: a host added
       // again must not open on the troubles the host it replaced reported.
       _health.remove(name);
@@ -2229,6 +2883,9 @@ class FactoryStore extends ChangeNotifier {
     _flights.clear();
     _generations.clear();
     _commandGenerations.clear();
+    _timelineShown.clear();
+    _openTimelineSince.clear();
+    _timelineReads.clear();
     _wanted.clear();
     _fetching.clear();
     _dropAllProgressWork(dropCache: true);

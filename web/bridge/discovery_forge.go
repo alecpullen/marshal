@@ -41,6 +41,18 @@ type DiscoveryForge interface {
 	CheckLogs(ctx context.Context, repo Repo, check DiscoveryCheck, cred Credential) (string, error)
 }
 
+// DiscoveryStatusContexts is the optional half of the read-only surface that
+// reports the contexts a branch's commits carry. It exists so the Studio can
+// offer the commit status contexts a repository really reports, rather than
+// asking a person to type them from memory (design F2, decision 3).
+//
+// It is separate from DiscoveryForge because only a forge whose checks are
+// commit statuses can answer it: GitHub's checks are check runs with an app
+// id, and it has no implementation here.
+type DiscoveryStatusContexts interface {
+	StatusContexts(ctx context.Context, repo Repo, branch string, cred Credential) ([]string, error)
+}
+
 // DiscoveryForgeFor builds the read-only probe adapter for a repo's declared
 // forge, mirroring ForgeFor's switch. A repo with no declared forge, or one
 // whose family has no read-only probe, is not an error condition: it is the
@@ -54,8 +66,10 @@ func DiscoveryForgeFor(repo Repo, client *http.Client) (DiscoveryForge, error) {
 	switch repo.Forge {
 	case "github":
 		return &discoveryGitHubForge{client: client}, nil
-	case "gitea":
-		// Gitea and Forgejo, which forked from it and keeps API compatibility.
+	case "gitea", "forgejo":
+		// Gitea, and Forgejo which forked from it and keeps the API, read the
+		// same way for discovery: every section this probe asks for has the
+		// same shape in both.
 		return &discoveryGiteaForge{client: client}, nil
 	default:
 		return nil, fmt.Errorf("forge %q: %w", repo.Forge, errDiscoveryUnsupported)

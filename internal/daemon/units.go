@@ -3,9 +3,67 @@ package daemon
 import (
 	"bytes"
 	"encoding/xml"
+	"fmt"
 	"sort"
 	"strings"
 )
+
+// ValidateUnitSpec rejects a spec whose values would break the unit that
+// renders it. A newline or carriage return in a path or an environment value
+// ends the directive it is written on, so the next line becomes a directive of
+// its own — an unescaped way to give systemd an arbitrary ExecStart or
+// Environment. Nothing is rendered for such a spec.
+func ValidateUnitSpec(u UnitSpec) error {
+	fields := []struct{ name, value string }{
+		{"webbridge", u.Webbridge},
+		{"marshal", u.Marshal},
+		{"paths.dir", u.Paths.Dir},
+		{"paths.socket", u.Paths.Socket},
+		{"paths.stateDir", u.Paths.StateDir},
+		{"paths.registry", u.Paths.Registry},
+		{"paths.log", u.Paths.Log},
+		{"paths.secretsKey", u.Paths.SecretsKey},
+		{"secretsKey", u.SecretsKey},
+		{"webListen", u.WebListen},
+		{"webGroup", u.WebGroup},
+		{"publicURL", u.PublicURL},
+		{"previewListen", u.PreviewListen},
+		{"previewURL", u.PreviewURL},
+		{"projectsDir", u.ProjectsDir},
+		{"studioDir", u.StudioDir},
+		{"webIdentityHeader", u.WebIdentityHeader},
+		{"webIdentityNameHeader", u.WebIdentityNameHeader},
+		{"webProxySecretFile", u.WebProxySecretFile},
+	}
+	for _, f := range fields {
+		if err := checkNoNewline(f.name, f.value); err != nil {
+			return err
+		}
+	}
+	keys := sortedEnvKeys(u.Env)
+	for _, key := range keys {
+		if err := checkNoNewline("env "+key, key); err != nil {
+			return err
+		}
+		if err := checkNoNewline("env "+key, u.Env[key]); err != nil {
+			return err
+		}
+	}
+	for _, arg := range u.Args() {
+		if err := checkNoNewline("arg", arg); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkNoNewline refuses a value holding a line break.
+func checkNoNewline(name, value string) error {
+	if strings.ContainsAny(value, "\r\n") {
+		return fmt.Errorf("daemon: %s contains a line break, which a unit cannot hold", name)
+	}
+	return nil
+}
 
 // LaunchdPlist renders the launchd agent for u. Every string is
 // XML-escaped, so a path holding '&', '<' or a quote still parses.

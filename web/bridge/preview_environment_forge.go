@@ -33,8 +33,9 @@ func PreviewForgeFor(repo Repo, client *http.Client) (PreviewForge, error) {
 	switch repo.Forge {
 	case "github":
 		return &previewGitHubForge{client: client}, nil
-	case "gitea":
-		// Gitea and Forgejo, which forked from it and keeps API compatibility.
+	case "gitea", "forgejo":
+		// Gitea, and Forgejo which forked from it and keeps the API: the
+		// preview surface asks the instance the same way for both.
 		return &previewGiteaForge{client: client}, nil
 	default:
 		return nil, fmt.Errorf("forge %q: %w", repo.Forge, errDiscoveryUnsupported)

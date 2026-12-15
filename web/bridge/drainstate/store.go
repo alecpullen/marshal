@@ -156,6 +156,13 @@ type Record struct {
 	// this behind, so the one restart that installed three fixes can say what it
 	// replaced (R7).
 	SupersededFrom []string `json:"supersededFrom,omitempty"`
+	// Yield is the operator's request that running Factory worker turns stop at
+	// a safe point instead of being waited for (R5). It is set only by an
+	// explicit request and never by a drain on its own, and it cannot be unset:
+	// withdrawing the operation is the way to take it back. A settled record
+	// therefore keeps reporting it — the request was made — while the phase says
+	// whether anything is still waiting on it.
+	Yield bool `json:"yield,omitempty"`
 }
 
 // HeldBlocker is the work that held one operation longest: what kind of hold it

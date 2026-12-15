@@ -14,31 +14,135 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  go:
-    name: Go tests and vet
+  # What can this change affect? A pull request runs only the Go packages and
+  # app work its diff can reach, so a docs-only pull request does not spend
+  # fourteen runner-minutes on a Go suite that cannot fail on it. A push to
+  # `main` and a `workflow_call` (the release workflow) still run everything.
+  #
+  # The rules are docs/ci-speed/design.md C1; scripts/ci/changes.sh is the
+  # selector and scripts/ci/changes_test.sh its test. Every job below still
+  # runs, and still reports its check, whatever this says: a required check
+  # that never reports holds the factory's item in "checking" forever, so a
+  # job with nothing to do runs one step that says so and passes.
+  changes:
+    name: What this change affects
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
+    outputs:
+      go: ${{ steps.select.outputs.go }}
+      app: ${{ steps.select.outputs.app }}
+      all: ${{ steps.select.outputs.all }}
+      base: ${{ steps.select.outputs.base }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          # A pull request is diffed against its base, which needs the base
+          # commit and the history that joins the two for the merge base.
+          fetch-depth: 0
+      # The selector decides what runs, so its own test runs before it decides
+      # anything: one that has stopped selecting fails the pull request instead
+      # of quietly running less than it must.
+      - name: Test the selector
+        run: sh scripts/ci/changes_test.sh
+      - name: Fetch the pull request's base
+        if: github.event_name == 'pull_request'
+        # The branch name arrives through the environment, never spliced into
+        # the script text: it comes from the pull request, so it is data.
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin \
+            "+refs/heads/$BASE_REF:refs/remotes/origin/$BASE_REF"
+      - name: Select what to run
+        id: select
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = 'pull_request' ]; then
+            base="$(git merge-base "origin/$BASE_REF" HEAD)"
+            echo "base=$base" >> "$GITHUB_OUTPUT"
+            # --no-renames so both sides of a move are named: only the new path
+            # would leave the package that just lost a symbol unselected.
+            # core.quotePath=false so a non-ASCII path arrives as itself;
+            # git's default prints it C-quoted, and the selector would then
+            # walk up a path that does not exist. The selector's three lines
+            # are already `$GITHUB_OUTPUT` format.
+            git -c core.quotePath=false diff --name-only --no-renames "$base"...HEAD \
+              | sh scripts/ci/changes.sh | tee -a "$GITHUB_OUTPUT"
+          else
+            # A push to main and the release run everything.
+            sh scripts/ci/changes.sh --all | tee -a "$GITHUB_OUTPUT"
+          fi
+
+  go:
+    name: Go tests and vet
+    needs: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # The 12 named wall-clock latency budgets: a shared runner cannot honour an
+    # absolute millisecond threshold. Name them once for both the whole-suite
+    # and the affected-package run. `scripts/test.sh` carries the same list for
+    # its own modes.
+    env:
+      LATENCY_SKIP: '^Test(NoticeCallBudget|ControlCallBudget|AnswerCallBudget|ResponseBarrierBudget|SettingsCallBudget|NoteCallBudget|BrowserCallBudget|EndCallBudget|StackBusyFlipBudget|StackPatchApplyBudget|StackRoundTripBudget|AKeyPressOverThePipeBudget)$'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The affected-package run diffs this head against the base the
+          # `changes` job selected, so this checkout needs the history that
+          # joins the two, not only the base commit.
+          fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      # The Go job is `scripts/test.sh ci --go-only`, so this step and a local
-      # run of that command are the same run. It tests the packages four at a
-      # time — what this runner holds — and then the serial group alone, whose
-      # membership and each entry's reason live in scripts/test.sh's
-      # `serial_packages`. The 12 laptop latency budgets stay excluded there by
-      # name, because a shared runner cannot honour an absolute millisecond
-      # threshold. Then it runs vet. docs/testing-ci-audit.md records the
-      # measurement behind the parallelism.
-      - name: Go tests and vet
-        run: scripts/test.sh ci --go-only
+      # A push to `main` and the release run everything, as before: they are
+      # where the whole tree is proved, and a narrowed run there would let a
+      # break in one package hide behind a change to another. `scripts/test.sh`
+      # is the runner, so this step and a local `scripts/test.sh full` are the
+      # same run: the packages go four at a time — what this runner holds — and
+      # the serial group alone after them, with its membership and each entry's
+      # reason in the script's `serial_packages`. The 12 laptop latency budgets
+      # stay excluded by name, because a shared runner cannot honour an
+      # absolute millisecond threshold.
+      - name: Go tests, the whole suite (excluding laptop latency budgets)
+        if: needs.changes.outputs.all == 'true'
+        run: |
+          CGO_ENABLED=1 scripts/test.sh full -skip "$LATENCY_SKIP"
+      # A pull request runs the packages its diff can reach and every package
+      # that imports one of them: `scripts/test.sh changed` maps the files to
+      # the packages that own them (`//go:embed` and `testdata/` included) and
+      # closes over `go list -test -deps`. It names what it selected, and when
+      # no Go package is affected it says so and exits 0 rather than failing or
+      # silently widening. The selected packages run in the same two phases the
+      # whole suite does, so the serial group runs alone here too.
+      - name: Go tests, the packages this change affects (excluding laptop latency budgets)
+        if: needs.changes.outputs.all != 'true' && needs.changes.outputs.go == 'true'
+        run: |
+          CGO_ENABLED=1 scripts/test.sh changed \
+            --base "${{ needs.changes.outputs.base }}" \
+            -skip "$LATENCY_SKIP"
+      # A required check must always report, so a diff no Go package can see
+      # arrives as a pass with its reason rather than as silence.
+      - name: Nothing in the Go suite this change can reach
+        if: needs.changes.outputs.all != 'true' && needs.changes.outputs.go != 'true'
+        run: |
+          echo "scripts/ci/changes.sh found no Go package this diff can reach:"
+          echo "no .go file, and no file a package embeds or reads from testdata/."
+          echo "The suite has nothing to prove here; the vet below still runs."
+      # Cheap, and on a diff no package can reach it is the only Go check this
+      # job makes: every package must still compile.
+      - name: Go vet
+        run: CGO_ENABLED=1 go vet ./...
       # The operator procedure pins this pattern as a gate to run before any
       # host change, and Go's -run is RE2: escaped alternatives match nothing
       # and `go test` still exits 0, so a gate that proved nothing reads exactly
       # like one that passed. This fails when the pinned selection stops naming
       # the launcher and the renderer tests it is supposed to cover.
       - name: The pinned launcher and unit gate selects its tests
+        if: needs.changes.outputs.all == 'true' || needs.changes.outputs.go == 'true'
         run: |
           out="$(CGO_ENABLED=1 go test ./internal/daemon -count=1 \
             -run 'DrainLauncher|Generation|Unit|Plist' -v 2>&1)"
@@ -105,6 +209,7 @@ jobs:
   # workflow, on the OSes that can build them.
   app:
     name: App tests and Studio build
+    needs: changes
     runs-on: ubuntu-latest
     # The dart tests, the drain journey on a GTK desktop build, the Studio's web
     # build and its smoke test: the journey's Linux build is the slowest of them
@@ -115,10 +220,24 @@ jobs:
         working-directory: app
     steps:
       - uses: actions/checkout@v4
+      # About eight runner-minutes of Flutter, a GTK desktop build and a web
+      # build, on every pull request until now — including the ones that change
+      # no Dart. It runs only when `changes` says the diff can reach the app,
+      # the wire contract the Studio's generated Dart module comes from, or the
+      # Studio build itself; otherwise it says so and passes, so its check
+      # still reports.
+      - name: No app or Studio file in this change
+        if: needs.changes.outputs.app != 'true'
+        working-directory: .
+        run: |
+          echo "scripts/ci/changes.sh found nothing this diff can reach in the"
+          echo "app, the wire contract or the Studio build, so there is no Dart"
+          echo "to analyze, test or build here."
       # Go is here for the last step only: the smoke test builds webbridge and
       # has a real daemon serve the Studio build. The `go` job owns the Go
       # suite, and nothing here links webbridge to the Studio.
       - uses: actions/setup-go@v5
+        if: needs.changes.outputs.app == 'true'
         with:
           go-version-file: go.mod
       # Pinned to the version this app was developed and last verified against,
@@ -127,13 +246,30 @@ jobs:
       # branch that did not touch the app. `app/pubspec.lock` is committed, so
       # `flutter pub get` resolves to the same plugin versions.
       - uses: subosito/flutter-action@v2
+        if: needs.changes.outputs.app == 'true'
         with:
           channel: stable
           flutter-version: '3.50.0'
           cache: true
       - run: flutter pub get
+        if: needs.changes.outputs.app == 'true'
       - run: flutter analyze
+        if: needs.changes.outputs.app == 'true'
       - run: flutter test
+        if: needs.changes.outputs.app == 'true'
+      # The Studio's client against a real bridge (real-bridge plan, task 2).
+      # The Go test builds and seeds the server, serves it on a unix socket and
+      # runs `flutter test test/live` against it with the socket and the seed
+      # file as --dart-defines. The suite is opt-in by design, so this variable
+      # — not a convention — is what makes it a required check: without it the
+      # Go test skips and a wire mismatch ships.
+      #
+      # It runs from the repository root, where the module is, rather than from
+      # the job's `app` working directory.
+      - name: The Studio's client against a real bridge
+        if: needs.changes.outputs.app == 'true'
+        working-directory: .
+        run: MARSHAL_STUDIO_LIVE=1 go test ./web/bridge -run TestStudioAgainstTheBridge -count=1 -v
       # The two-device Studio drain journey (release acceptance plan 7, task 2)
       # through the real widgets on a device. What it needs is what a GTK
       # desktop build needs — clang, cmake, ninja, pkg-config, the GTK headers,
@@ -143,6 +279,7 @@ jobs:
       # A runner that cannot start the device fails this step: the journey is
       # never reported as passing because nothing ran it.
       - name: Linux desktop toolchain for the drain journey
+        if: needs.changes.outputs.app == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -150,6 +287,7 @@ jobs:
             libayatana-appindicator3-dev
           flutter config --enable-linux-desktop
       - name: Studio drain journey (Linux, virtual display)
+        if: needs.changes.outputs.app == 'true'
         run: xvfb-run -a flutter test integration_test/daemon_drain_test.dart -d linux
       # The Studio's build is what every install ships beside the binaries, at
       # share/marshal/studio, and what a local daemon serves at /. Its base href
@@ -157,6 +295,7 @@ jobs:
       # engine from this server instead of gstatic, so a private network that
       # cannot reach the CDN still starts it.
       - name: Build the Studio for /
+        if: needs.changes.outputs.app == 'true'
         run: |
           flutter build web --wasm --base-href / --no-web-resources-cdn --output ../share/marshal/studio
           sh ../scripts/compress-studio.sh ../share/marshal/studio
@@ -178,6 +317,7 @@ jobs:
       # scripts/e2e/checks_spa.py makes the same assertions against the build a
       # daemon serves at run time.
       - name: The Studio's engine is local, not a CDN
+        if: needs.changes.outputs.app == 'true'
         working-directory: .
         run: |
           studio=share/marshal/studio
@@ -202,6 +342,7 @@ jobs:
       # workflow and also uploads `studio-web` itself, and upload-artifact@v4
       # refuses a duplicate name, which would fail whichever uploaded second.
       - uses: actions/upload-artifact@v4
+        if: needs.changes.outputs.app == 'true'
         with:
           name: studio-web-appjob
           path: share/marshal/studio/
@@ -216,6 +357,7 @@ jobs:
       # the tree. `scripts/uishot` is not covered: it renders TUI screenshots
       # and has nothing to do with the Studio.
       - name: No Svelte source, and no Node project under web/
+        if: needs.changes.outputs.app == 'true'
         working-directory: .
         run: |
           svelte="$(git ls-files '*.svelte')"
@@ -230,11 +372,13 @@ jobs:
       # Studio from a directory. Nothing here links webbridge to the Studio, so
       # this is what proves the two halves meet.
       - name: The Studio is served
+        if: needs.changes.outputs.app == 'true'
         working-directory: .
         run: |
           CGO_ENABLED=1 go build -o webbridge ./cmd/webbridge
           scripts/studio-smoke.sh
       - name: Check formatting
+        if: needs.changes.outputs.app == 'true'
         run: dart format --output=none --set-exit-if-changed lib test
 
   # The remote-operator acceptance journey (remote Studio plan 7): two real
@@ -255,15 +399,28 @@ jobs:
     name: Remote operator acceptance (plan 7)
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    needs: [go, app]
+    needs: [changes, go, app]
+    # It consumes the Studio the `app` job built, so it follows that job's
+    # selection: no Studio build, nothing to serve, and the job says so and
+    # passes. This is not one of the factory's required checks, but a job that
+    # ran the journey against a Studio it never got would fail on a missing
+    # artifact and report a failure that is not one.
     steps:
       - uses: actions/checkout@v4
+      - name: No Studio build in this change
+        if: needs.changes.outputs.app != 'true' && needs.changes.outputs.all != 'true'
+        run: |
+          echo "scripts/ci/changes.sh found nothing this diff can reach in the"
+          echo "app or the Studio, so this pull request built no Studio for the"
+          echo "remote operator journey to serve. Nothing to accept here."
       - uses: actions/setup-go@v5
+        if: needs.changes.outputs.app == 'true' || needs.changes.outputs.all == 'true'
         with:
           go-version-file: go.mod
       # The Studio the `app` job built is what a daemon serves at /; group J
       # reads the served index (and the host marker the fixture injects).
       - uses: actions/download-artifact@v4
+        if: needs.changes.outputs.app == 'true' || needs.changes.outputs.all == 'true'
         with:
           name: studio-web-appjob
           path: share/marshal/studio
@@ -271,6 +428,7 @@ jobs:
       # image carries the client and no server. A missing program fails here,
       # before the suite could skip.
       - name: Install the SSH fixture's server
+        if: needs.changes.outputs.app == 'true' || needs.changes.outputs.all == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends openssh-server
@@ -281,11 +439,13 @@ jobs:
             fi
           done
       - name: Build the binaries the daemons run
+        if: needs.changes.outputs.app == 'true' || needs.changes.outputs.all == 'true'
         run: CGO_ENABLED=1 go build ./cmd/marshal ./cmd/webbridge
       # The invocation, revision and versions that answer "on what?".
       # Recorded before the run so a failure has them too, and redacted on the
       # way out like everything else this job prints.
       - name: Record the invocation
+        if: needs.changes.outputs.app == 'true' || needs.changes.outputs.all == 'true'
         run: |
           {
             echo "invocation: python3 scripts/e2e/run_e2e.py --groups J --remote-operator --require-fixtures --studio-dir share/marshal/studio --json <report> -v"
@@ -297,6 +457,7 @@ jobs:
             echo "sshd: $(sshd -V 2>&1 | head -1 || true)"
           } > "$RUNNER_TEMP/remote-operator-invocation.txt"
       - name: Run the remote operator group
+        if: needs.changes.outputs.app == 'true' || needs.changes.outputs.all == 'true'
         run: |
           set +e
           python3 scripts/e2e/run_e2e.py \
@@ -312,7 +473,7 @@ jobs:
       # or sshd. The patterns name the fixture's own temporary tree, so nothing
       # else on the runner matches them.
       - name: Tear down anything the fixture left
-        if: always()
+        if: always() && (needs.changes.outputs.app == 'true' || needs.changes.outputs.all == 'true')
         run: |
           pkill -f 'webbridge --socket [^ ]*marshal-remote-operator-' || true
           pkill -f 'sshd -D -e -f [^ ]*marshal-remote-operator-' || true
@@ -322,7 +483,7 @@ jobs:
       # removed before anything is printed or uploaded; host and operation ids
       # stay, because they are what a failure is triaged by.
       - name: Record the outcome
-        if: always()
+        if: always() && (needs.changes.outputs.app == 'true' || needs.changes.outputs.all == 'true')
         run: |
           python3 scripts/e2e/redact_report.py --json "$RUNNER_TEMP/remote-operator.json" \
             --out "$RUNNER_TEMP/remote-operator-redacted.json" || true
@@ -335,7 +496,7 @@ jobs:
           echo "--- log (redacted) ---"
           cat "$RUNNER_TEMP/remote-operator-redacted.log"
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && (needs.changes.outputs.app == 'true' || needs.changes.outputs.all == 'true')
         with:
           name: remote-operator-report
           path: |

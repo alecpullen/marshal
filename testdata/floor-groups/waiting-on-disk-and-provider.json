@@ -1,0 +1,77 @@
+{
+  "name": "waiting on: the scheduler's own parties (disk, provider)",
+  "host": "strix",
+  "now": "2026-12-12T12:00:00Z",
+  "grouping": "waitingOn",
+  "base": {
+    "id": "item",
+    "title": "Work item",
+    "state": "queued",
+    "stage": "",
+    "repoId": "repo-1",
+    "projectRoot": "/home/u/alpha",
+    "hostId": "local",
+    "branch": "factory/item",
+    "baseSha": "base-1",
+    "version": 1,
+    "draft": {
+      "requestId": "req-1",
+      "title": "Work item",
+      "plan": "## Task 1\nRead it.\n",
+      "spec": "Ship it.",
+      "config": {
+        "repoId": "repo-1",
+        "projectRoot": "/home/u/alpha",
+        "hostId": "local",
+        "targetBranch": "main",
+        "workspace": "",
+        "native": true,
+        "implementerRouting": null,
+        "reviewerRouting": null,
+        "reviewerInstructions": "",
+        "implementerAuto": true,
+        "expectedChecks": [],
+        "noRequiredCiAcknowledged": true,
+        "maxRounds": 3,
+        "ciPollSeconds": 30,
+        "ciWaitSeconds": 900
+      }
+    },
+    "createdAt": "2026-12-12T01:00:00Z",
+    "approvedAt": "2026-12-12T01:05:00Z",
+    "updatedAt": "2026-12-12T10:00:00Z"
+  },
+  "orders": [
+    {
+      "stage": "plan",
+      "status": "idle",
+      "summary": "Planning",
+      "item": { "id": "item-disk", "title": "Restack the queue view", "state": "queued" }
+    },
+    {
+      "stage": "plan",
+      "status": "idle",
+      "summary": "Planning",
+      "item": {
+        "id": "item-provider",
+        "title": "Rewrite the queue view",
+        "state": "queued",
+        "approvedAt": "2026-12-12T01:06:00Z"
+      }
+    }
+  ],
+  "statuses": {
+    "item-disk": { "waitingOn": "disk", "waitingSince": "2026-12-12T10:00:00Z" },
+    "item-provider": { "waitingOn": "provider", "waitingSince": "2026-12-12T10:00:00Z" }
+  },
+  "groups": [
+    {
+      "key": "queued",
+      "title": "Queued",
+      "rows": [
+        { "item": "item-disk", "for": "2h", "now": "Waits for disk" },
+        { "item": "item-provider", "for": "2h", "now": "Waits for its model provider" }
+      ]
+    }
+  ]
+}

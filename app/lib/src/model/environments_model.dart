@@ -86,8 +86,16 @@ class BuildLog extends ChangeNotifier {
     stream.start();
   }
 
+  bool _disposed = false;
+
   @override
   void dispose() {
+    // A cached EnvironmentModel can outlive the designer that opened this log,
+    // so both owners may dispose it. Stopping a stream and cancelling a
+    // subscription are idempotent, but ChangeNotifier.dispose is not: a second
+    // call asserts in debug and test builds. Guard the whole teardown.
+    if (_disposed) return;
+    _disposed = true;
     _subscription?.cancel();
     _stream?.stop();
     super.dispose();
@@ -191,6 +199,22 @@ class EnvironmentsModel extends SectionModel<EnvironmentRow> {
   /// the section's own action rather than a save of a row.
   @override
   Future<EnvironmentRow> persist(EnvironmentRow item) async => item;
+
+  /// Deletes [row]'s template at the bridge and drops the row. The bridge
+  /// refuses one an agent is using; that refusal is the screen's to show as
+  /// given.
+  Future<void> remove(EnvironmentRow row) async {
+    final client = _client;
+    if (client != null) await client.deleteEnvironment(row.name);
+    _items = [
+      for (final item in _items)
+        if (item.name != row.name) item,
+    ];
+    final loaded = Map<String, EnvLoaded>.of(_loaded)..remove(row.name);
+    _loaded = loaded;
+    // `removed` drops the row by key and clears the open edit.
+    removed(row);
+  }
 
   /// Starts a template from a `devcontainer.json` and answers the record the
   /// bridge made, so the designer can open the draft it starts.

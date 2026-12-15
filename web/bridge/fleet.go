@@ -39,6 +39,16 @@ var ErrUnknownAgent = errors.New("bridge: unknown agent")
 // tree it made, so nothing it started survives: the spawn did not happen.
 var ErrNoAgentSlot = errors.New("wait for an agent slot")
 
+// ErrFactoryNoSlot is a factory spawn or resume that found every agent slot
+// taken and did not wait for one. A scheduling pass must never wait: it
+// dispatches its effects synchronously, and the workers it started earlier in
+// the same pass stay idle until it sends their prompts, so the slot a blocked
+// pass waits for is one nothing will release (factory reliability finding 2).
+//
+// Nothing started, so nothing was persisted and no tree is left behind: the
+// step is a wait a later pass retries, never an uncertain outcome.
+var ErrFactoryNoSlot = errors.New("no agent slot free")
+
 // ErrUnknownPending is returned for an intake submission id the workspace
 // does not hold — already approved, denied, or expired. The HTTP layer
 // maps it to 404.
@@ -153,6 +163,18 @@ type Fleet struct {
 	// (bridge.SourceBuild's rule).
 	buildVersion string
 
+	// agentTransport is how a host agent and a project child are run: "socket"
+	// (the default, and what an empty value means) serves ACP on a unix socket
+	// of its own so the agent outlives the daemon; "pipe" keeps the stdio pipes
+	// of before (fast restart, R1 decision 9). Containerized agents ignore it.
+	// It is set before the first child is built and read only from there.
+	agentTransport string
+
+	// closeDetaches marks this fleet's close as a re-exec or an activation
+	// rather than a stop: agents and project children that can outlive this
+	// process are detached instead of ended (fast restart, R1 decision 6).
+	closeDetaches atomic.Bool
+
 	// runner executes container-runtime commands for derived-image builds.
 	// Nil means the real runner (exec.Command); tests inject a fake so the
 	// derive path is exercisable without a daemon.
@@ -178,6 +200,10 @@ type Fleet struct {
 	// streamer starts long-lived runtime processes (terminals). Nil means
 	// the real starter; tests inject a fake.
 	streamer streamStarter
+	// forgeBuild builds a repository's forge client. Nil means ForgeFor over
+	// the shared HTTP client; tests inject one to serve a forge whose
+	// capability report they choose.
+	forgeBuild func(Repo, *http.Client) (Forge, error)
 
 	// previews holds the live preview tokens, created on first use.
 	previewOnce sync.Once
@@ -201,6 +227,12 @@ type Fleet struct {
 	// worktree prep). Nil when git was not found at startup; local-path
 	// spawns still work, git-sourced spawns fail with a clear error.
 	git *gitRunner
+	// unpushedMu guards unpushed, the commit count each worker checkout was
+	// last counted at. A status read is made for every item on every poll and
+	// the count is a git walk, so it is kept keyed on the two heads it was
+	// taken between (fast statuses spec D3).
+	unpushedMu sync.Mutex
+	unpushed   map[string]factoryUnpushed
 	// creds resolves credential references for registered repos.
 	creds *CredentialStore
 	// secrets holds secret values. Never nil after NewFleet: the
@@ -540,6 +572,10 @@ func (f *Fleet) SetFactoryController(c *FactoryController) {
 	// A worker parked on a request only a person answers is a wait on the
 	// person, which the queue reads from the fleet (factory_worker_ask.go).
 	c.SetWorkerAsk(f.factoryWorkerAsk)
+	// A request the factory itself answers — a reviewer's mode request, a child
+	// on a model its approval does not allow — is read and refused here rather
+	// than parked on a person (factory_worker_request.go).
+	c.SetWorkerRequest(f.factoryWorkerRequest, f.factoryRefuseWorkerRequest)
 	// The factory's items may already carry pull requests from before the
 	// bridge kept records; they are added here rather than from the poller's
 	// start, which may already have run with no controller to ask.
@@ -649,6 +685,12 @@ func NewFleet(ws *Workspace, marshalBin string, agentEnv map[string]string, stat
 		f.git = g
 	}
 	f.netlog = NewNetLog(stateDir)
+	// The records and sockets of agents that died with the process image that
+	// ran them are removed once, here: a key this image never opens would
+	// otherwise keep its record for good, and spec R1 promises the sweep
+	// (fast restart, R1). An agent that is still running keeps its record,
+	// because the new image reattaches to it when it opens that key.
+	sweepAgentRecords(stateDir)
 	f.blockedSeen = make(map[string]time.Time)
 	f.blockedPending = make(map[string]networkBlockDelta)
 	f.spawnClaimLocks = make(map[string]*sync.Mutex)
@@ -664,6 +706,11 @@ func NewFleet(ws *Workspace, marshalBin string, agentEnv map[string]string, stat
 		// a host process.
 		if a.Workspace == nil {
 			child := &Child{MarshalBin: marshalBin}
+			// A host agent is socket-served unless the fleet is set to pipes
+			// (fast restart, R1): its control channel is a socket of its own
+			// under the state directory, so a re-executed daemon reattaches to
+			// the process instead of starting a new one.
+			child.Socket = f.socketOptions(a.ID)
 			// The own child serves viewers on a socket of its own, beside
 			// the project children's (decision 1). The directory is created
 			// before anything listens on it, as buildProjectChild does. A
@@ -957,6 +1004,7 @@ func (f *Fleet) spawnFromRequestClaimed(ctx context.Context, req SpawnRequest, r
 		Name:   req.Title,
 		Mode:   req.Mode,
 		Auto:   req.Auto,
+		Verify: req.Verify,
 		Prompt: req.Prompt,
 		Origin: req.Origin,
 		RepoID: req.RepoID,
@@ -1102,15 +1150,23 @@ func socketDirFor(stateDir, agentID string) string {
 }
 
 // runtimeForAgent returns the live runtime for an agent id.
+//
+// The spawn error is read in the same critical section as the lookup: a
+// concurrent start publishes the runtime before it fills in spawnErr, so a read
+// outside the lock is a data race and can report a failed start as healthy.
 func (f *Fleet) runtimeForAgent(id string) (*agentRuntime, error) {
 	f.mu.Lock()
 	rt, ok := f.runtimes[id]
+	var spawnErr error
+	if ok {
+		spawnErr = rt.spawnErr
+	}
 	f.mu.Unlock()
 	if !ok {
 		return nil, fmt.Errorf("%w: agent %s", ErrUnknownAgent, id)
 	}
-	if rt.spawnErr != nil {
-		return nil, rt.spawnErr
+	if spawnErr != nil {
+		return nil, spawnErr
 	}
 	return rt, nil
 }
@@ -1128,15 +1184,16 @@ func (f *Fleet) attachTargetFor(id string) (*projectChild, string, error) {
 	rt, ok := f.runtimes[id]
 	var pc *projectChild
 	var sessionID string
+	var spawnErr error
 	if ok {
-		pc, sessionID = rt.project, rt.sessionID
+		pc, sessionID, spawnErr = rt.project, rt.sessionID, rt.spawnErr
 	}
 	f.mu.Unlock()
 	if !ok {
 		return nil, "", fmt.Errorf("%w: agent %s", ErrUnknownAgent, id)
 	}
-	if rt.spawnErr != nil {
-		return nil, "", rt.spawnErr
+	if spawnErr != nil {
+		return nil, "", spawnErr
 	}
 	return pc, sessionID, nil
 }
@@ -1147,9 +1204,10 @@ func (f *Fleet) attachTargetFor(id string) (*projectChild, string, error) {
 func (f *Fleet) runtimeForRoot(root string) (*agentRuntime, error) {
 	f.mu.Lock()
 	var rt *agentRuntime
+	var spawnErr error
 	for _, candidate := range f.runtimes {
 		if candidate.root == root {
-			rt = candidate
+			rt, spawnErr = candidate, candidate.spawnErr
 			break
 		}
 	}
@@ -1157,8 +1215,8 @@ func (f *Fleet) runtimeForRoot(root string) (*agentRuntime, error) {
 	if rt == nil {
 		return nil, fmt.Errorf("%w: project %s", ErrUnknownProject, root)
 	}
-	if rt.spawnErr != nil {
-		return nil, rt.spawnErr
+	if spawnErr != nil {
+		return nil, spawnErr
 	}
 	return rt, nil
 }
@@ -1291,9 +1349,19 @@ func (f *Fleet) startRuntime(ctx context.Context, a Agent) (*agentRuntime, error
 	f.armWorkspaceTimeout(rt, a)
 	f.attachClassifier(rt)
 
+	// A runtime that restores a saved session may reattach to an agent that
+	// kept working across the daemon's swap. Its hub re-asks a held approval as
+	// soon as the connection attaches — inside Start, below — so the window has
+	// to be open before it, not when the session is loaded afterwards (fast
+	// restart, R2 decision 1).
+	reg.beginRestore(a.SessionID)
+
 	if err := child.Start(); err != nil {
 		rt.spawnErr = fmt.Errorf("start agent %s for %s: %w (stderr: %s)",
 			a.ID, a.Project, err, child.StderrLog())
+		// No agent attached, so nothing can re-ask: close the window rather
+		// than leave an id parked for a restore that will not happen.
+		reg.finishRestore()
 		if f.egress != nil {
 			f.egress.remove(a.ID)
 		}
@@ -1312,6 +1380,10 @@ func (f *Fleet) startRuntime(ctx context.Context, a Agent) (*agentRuntime, error
 		child.OnRestart = func() {
 			drain.bind(owner, "agent "+a.ID, child.Generation())
 			drain.install(context.Background(), owner, child, reg)
+			// The hold was the old process's own state, so the replacement is
+			// unheld: a person's hold lasts until they resume it or the agent's
+			// child restarts (agent control, decision 6).
+			f.forgetHold(a.ID)
 			if restarted != nil {
 				restarted()
 			}
@@ -1385,12 +1457,16 @@ func (f *Fleet) liveRuntimeForSession(sessionID string) (*agentRuntime, error) {
 	f.mu.Lock()
 	agentID, ok := f.sessionAgent[sessionID]
 	rt := f.runtimes[agentID]
+	var spawnErr error
+	if rt != nil {
+		spawnErr = rt.spawnErr
+	}
 	f.mu.Unlock()
 	if !ok || rt == nil {
 		return nil, ErrUnknownSession
 	}
-	if rt.spawnErr != nil {
-		return nil, rt.spawnErr
+	if spawnErr != nil {
+		return nil, spawnErr
 	}
 	return rt, nil
 }
@@ -1407,6 +1483,30 @@ func (f *Fleet) liveSessionRuntime(id string) (*agentRuntime, error) {
 		return nil, err
 	}
 	return f.runtimeForAgent(id)
+}
+
+// lazyStartWait bounds how long a read route's lazy start waits for the agent's
+// coordination entry, a slot, and the start itself. A caller that is only
+// opening a transcript must answer rather than block on a busy agent.
+const lazyStartWait = 30 * time.Second
+
+// lazyStartRefusal is why RuntimeForSession must not start a persisted agent
+// from a read route, or nil when it may.
+//
+// Two owners outrank a read: the operator's persisted pause, and start-up
+// recovery. A paused record has no runtime on purpose, and a record recovery is
+// waiting on, uncertain about, or driving right now belongs to that attempt —
+// starting it here would run a worker behind its own lifecycle, and the start's
+// failure path would then park the record recovery was about to restore.
+func (f *Fleet) lazyStartRefusal(a Agent) error {
+	if a.DesiredLifecycle == DesiredPaused {
+		return fmt.Errorf("%w: agent %s is paused", ErrLifecycleNotApplicable, a.ID)
+	}
+	switch f.Recovery(a.ID) {
+	case RecoveryWaiting, RecoveryRecovering, RecoveryUncertain:
+		return fmt.Errorf("%w: agent %s is in start-up recovery", ErrAgentRecovering, a.ID)
+	}
+	return nil
 }
 
 func (f *Fleet) RuntimeForSession(id string) (*agentRuntime, error) {
@@ -1433,11 +1533,39 @@ func (f *Fleet) RuntimeForSession(id string) (*agentRuntime, error) {
 	if f.factoryControlsAgent(a) {
 		return nil, fmt.Errorf("%w: factory worker %s is not running; its work item starts it", ErrFactoryConflict, a.ID)
 	}
+	if err := f.lazyStartRefusal(a); err != nil {
+		return nil, err
+	}
+	// The lazy start is an owner of this agent's lifecycle: it serializes with
+	// start-up recovery, an explicit Pause or Resume, and a retirement, so a
+	// read route and one of those never drive one worker at once. The wait is
+	// bounded, because a read must answer rather than block on a busy agent.
+	startCtx, cancelStart := context.WithTimeout(context.Background(), lazyStartWait)
+	defer cancelStart()
+	release, err := f.beginLifecycle(startCtx, a.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	// Re-read under the entry: another caller may have started this agent while
+	// this one waited, and it may have been paused or retired since the record
+	// above was read.
+	if rt, err := f.runtimeForAgent(a.ID); err == nil {
+		return rt, nil
+	}
+	cur, curOK := f.ws.Agent(a.ID)
+	if !curOK || cur.Project == "" {
+		return nil, ErrUnknownSession
+	}
+	a = cur
+	if err := f.lazyStartRefusal(a); err != nil {
+		return nil, err
+	}
 	// The agent was persisted but has no live runtime — start one.
-	if err := f.slots.acquire(context.Background()); err != nil {
+	if err := f.slots.acquire(startCtx); err != nil {
 		return nil, fmt.Errorf("wait for an agent slot: %w", err)
 	}
-	rt, err := f.startRuntime(context.Background(), a)
+	rt, err := f.startRuntime(startCtx, a)
 	if err != nil {
 		// A failed restoration is not a retirement: the Factory owns its own
 		// worker lifecycles, and every other agent keeps its record, its
@@ -1561,7 +1689,12 @@ type SpawnOptions struct {
 	// Auto is the requested Auto modifier for the starting tuple. Nil means
 	// the spawn did not name one, which lets a lower layer supply it; an
 	// explicit false is a real value and is sent as one.
-	Auto     *bool
+	Auto *bool
+	// Verify is the requested build-and-test grant beside the starting
+	// tuple. Nil means the spawn did not name one; an explicit false is a
+	// real value and is sent as one. It never changes the mode and never
+	// grants editing.
+	Verify   *bool
 	Prompt   string
 	Isolated bool
 	// Planning starts a planning thread: the agent plans Prompt in Ask and
@@ -1579,7 +1712,9 @@ type SpawnOptions struct {
 	// session/new's routing parameter.
 	Routing json.RawMessage
 	// Subagents, when set, is the resolved child-settings snapshot the new
-	// session binds, forwarded as session/new's subagentSettings. Nil sends
+	// session binds, forwarded as session/new's subagentSettings. Only a
+	// factory worker's spawn sets it, and its children are pinned to it: the
+	// session refuses a child on any other model (design D7). Nil sends
 	// nothing, so a spawn that resolved no snapshot keeps the runtime's own
 	// defaults and its frame stays byte-for-byte what it always was.
 	Subagents *FactorySubagentSettings
@@ -1614,6 +1749,12 @@ type SpawnOptions struct {
 	// because an automation is not a person choosing where its work happens.
 	Agent      string
 	AgentTitle string
+	// NoSlotWait claims the concurrency slot without waiting for one, and
+	// refuses with ErrFactoryNoSlot when every slot is taken. Only the
+	// factory sets it: a scheduling pass has nobody to wait for, because the
+	// workers it started in the same pass are idle until it sends their
+	// prompts. Every other spawn waits as it always has.
+	NoSlotWait bool
 }
 
 // gitSource is the resolved remote source for a spawn, or a local path.
@@ -1672,6 +1813,7 @@ func spawnRequestDigest(root string, opts SpawnOptions) string {
 		Name      string          `json:"name,omitempty"`
 		Mode      string          `json:"mode,omitempty"`
 		Auto      *bool           `json:"auto,omitempty"`
+		Verify    *bool           `json:"verify,omitempty"`
 		Prompt    string          `json:"prompt,omitempty"`
 		Planning  bool            `json:"planning,omitempty"`
 		Isolated  bool            `json:"isolated,omitempty"`
@@ -1680,7 +1822,7 @@ func spawnRequestDigest(root string, opts SpawnOptions) string {
 		Routing   json.RawMessage `json:"routing,omitempty"`
 		Workspace string          `json:"workspace,omitempty"`
 		Agent     string          `json:"agent,omitempty"`
-	}{root, opts.Name, opts.Mode, opts.Auto, opts.Prompt, opts.Planning, opts.Isolated, opts.Branch, opts.BaseRef, opts.Routing, opts.Workspace, opts.Agent})
+	}{root, opts.Name, opts.Mode, opts.Auto, opts.Verify, opts.Prompt, opts.Planning, opts.Isolated, opts.Branch, opts.BaseRef, opts.Routing, opts.Workspace, opts.Agent})
 	if err != nil {
 		return ""
 	}
@@ -2068,15 +2210,25 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 	// Bound the wait for a slot. Agents beyond the limit wait rather than
 	// being rejected, but an HTTP caller has no deadline of its own, so
 	// an unbounded wait here is indistinguishable from a hung bridge.
-	slotWait := f.slotWait
-	if slotWait <= 0 {
-		slotWait = spawnSlotTimeout
-	}
-	slotCtx, cancelSlot := context.WithTimeout(ctx, slotWait)
-	defer cancelSlot()
-	if err := f.slots.acquire(slotCtx); err != nil {
-		cleanTree()
-		return "", fmt.Errorf("%w: all %d are in use after %s: %v", ErrNoAgentSlot, f.slots.limit, slotWait, err)
+	// A factory spawn does not wait at all: the pass that dispatches it is the
+	// only thing that could give a slot back, and it is stopped here while it
+	// waits (ErrFactoryNoSlot).
+	if opts.NoSlotWait {
+		if !f.slots.tryAcquire() {
+			cleanTree()
+			return "", fmt.Errorf("%w: all %d are in use", ErrFactoryNoSlot, f.slots.limit)
+		}
+	} else {
+		slotWait := f.slotWait
+		if slotWait <= 0 {
+			slotWait = spawnSlotTimeout
+		}
+		slotCtx, cancelSlot := context.WithTimeout(ctx, slotWait)
+		defer cancelSlot()
+		if err := f.slots.acquire(slotCtx); err != nil {
+			cleanTree()
+			return "", fmt.Errorf("%w: all %d are in use after %s: %v", ErrNoAgentSlot, f.slots.limit, slotWait, err)
+		}
 	}
 	if tag != nil {
 		// Persist ownership before any runtime can begin work.
@@ -2159,7 +2311,7 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 	// this session alone. Sending nothing is not the same as sending zeros:
 	// an absent key is what every spawn sent before this field existed.
 	if opts.Subagents != nil {
-		params["subagentSettings"] = *opts.Subagents
+		params["subagentSettings"] = pinFactorySessionSubagents(*opts.Subagents)
 	}
 	// One combined starting policy goes to session/new. The requested tuple
 	// (which the caller already merged over the project's defaults) wins over
@@ -2189,6 +2341,13 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 	}
 	if startAuto != nil {
 		policy["auto"] = *startAuto
+	}
+	// Verify travels beside the tuple as Auto does, with one difference: no
+	// lower layer supplies it. Auto has the workspace policy to inherit from,
+	// while verify has only the request that names it, so an absent value is
+	// simply off and an explicit false is a real request rather than omission.
+	if opts.Verify != nil {
+		policy["verify"] = *opts.Verify
 	}
 	if wsRes != nil && len(wsRes.Doc.Policy.Allow) > 0 {
 		policy["allow"] = wsRes.Doc.Policy.Allow
@@ -3122,6 +3281,11 @@ func (f *Fleet) followAgentSession(ctx context.Context, rt *agentRuntime, sessio
 // running inside a reattached container. An agent with no persisted
 // session id (a pre-v2 record) is left addressable by agent id only.
 func (f *Fleet) restoreSession(ctx context.Context, rt *agentRuntime, a Agent) error {
+	// The restore window startRuntime opened closes here, whichever way the
+	// load went: the session the agent kept a turn on is asked for it, and an
+	// ask still parked for a session that never came back is denied rather
+	// than left waiting (fast restart, R2 decisions 1 and 4).
+	defer rt.reg.finishRestore()
 	if a.SessionID == "" {
 		return nil
 	}
@@ -3326,6 +3490,24 @@ func (f *Fleet) Pause(id string) error {
 // intent they had before with none — never a record that claims to be running
 // with nothing behind it.
 func (f *Fleet) Resume(ctx context.Context, id string) error {
+	return f.resume(ctx, id, true)
+}
+
+// ResumeFactoryWorker restarts a parked factory worker without waiting for an
+// agent slot, answering ErrFactoryNoSlot when every slot is taken.
+//
+// It is the factory's own entry: a scheduling pass that waited for a slot would
+// wait for work it had itself started and not yet prompted, so the step it wants
+// a slot for would never run (factory reliability finding 2). The step is left
+// prepared and a later pass retries it. An operator's Resume is unchanged: it
+// waits.
+func (f *Fleet) ResumeFactoryWorker(ctx context.Context, id string) error {
+	return f.resume(ctx, id, false)
+}
+
+// resume is the one restart path, with the slot claim the caller asked for: a
+// wait for one, or a refusal when none is free.
+func (f *Fleet) resume(ctx context.Context, id string, waitForSlot bool) error {
 	release, err := f.beginLifecycle(ctx, id)
 	if err != nil {
 		return err
@@ -3371,9 +3553,16 @@ func (f *Fleet) Resume(ctx context.Context, id string) error {
 				"agent", id, "err", err)
 		}
 	}
-	if err := f.slots.acquire(ctx); err != nil {
+	if waitForSlot {
+		if err := f.slots.acquire(ctx); err != nil {
+			revert()
+			return fmt.Errorf("wait for an agent slot: %w", err)
+		}
+	} else if !f.slots.tryAcquire() {
+		// The factory's own resume: nothing started, so the item's step stays
+		// prepared and a later pass retries it (ErrFactoryNoSlot).
 		revert()
-		return fmt.Errorf("wait for an agent slot: %w", err)
+		return fmt.Errorf("%w: all %d are in use", ErrFactoryNoSlot, f.slots.limit)
 	}
 	rt, err := f.startRuntime(ctx, a)
 	if err != nil {
@@ -4735,6 +4924,10 @@ func (d *fleetDrain) thaw(ctx context.Context, owner string, child *Child) {
 }
 
 func (f *Fleet) Close() {
+	// A re-exec or an activation leaves the agents running for the next image
+	// to reattach to; any other exit ends them, as it always has (fast
+	// restart, R1 decision 6).
+	detach := f.closeDetaches.Load()
 	f.closeOnce.Do(func() { close(f.done) })
 	// Start-up recovery is stopped first, and waited for a bounded time: an
 	// attempt in flight may still be starting a runtime, and it must not be
@@ -4743,7 +4936,7 @@ func (f *Fleet) Close() {
 	f.stopRecovery()
 	f.closeAllTerminals()
 	f.stopControl()
-	f.stopProjectChildren()
+	f.stopProjectChildren(detach)
 	f.stopEgress()
 	f.mu.Lock()
 	rts := make([]*agentRuntime, 0, len(f.runtimes))
@@ -4767,12 +4960,16 @@ func (f *Fleet) Close() {
 		_ = backlog.Close()
 	}
 
-	// The bridge is going away; the agents are not. Detaching leaves
-	// each container running under its name, so Open reattaches to it
-	// on the next start instead of spawning a duplicate.
+	// The bridge is going away. On a re-exec or an activation the agents are
+	// not: detaching leaves each container running under its name and each
+	// socket-served agent serving its own socket, so Open reattaches to it on
+	// the next start instead of spawning a duplicate. On a plain stop a
+	// socket-served agent is stopped rather than detached — a daemon that is
+	// stopping must not leave agents behind — while a container keeps the
+	// behaviour it always had (fast restart, R1 decision 6).
 	//
 	// An agent on a project's child is skipped: stopProjectChildren has
-	// already stopped that child, and it holds no work of the agent's to
+	// already dealt with that child, and it holds no work of the agent's to
 	// reattach to (P4 D10).
 	var wg sync.WaitGroup
 	for _, rt := range rts {
@@ -4780,7 +4977,24 @@ func (f *Fleet) Close() {
 			continue
 		}
 		wg.Add(1)
-		go func(rt *agentRuntime) { defer wg.Done(); rt.child.Detach() }(rt)
+		go func(rt *agentRuntime) {
+			defer wg.Done()
+			if !detach && rt.child.socketServed() {
+				rt.child.Stop()
+				return
+			}
+			rt.child.Detach()
+		}(rt)
 	}
 	wg.Wait()
 }
+
+// SetCloseDetaches marks this fleet's close as a re-exec or an activation: the
+// agents and project children that can outlive this process are detached
+// instead of stopped, so the next daemon image reattaches to them (fast restart,
+// R1 decision 6).
+//
+// It is set by the daemon when it decides to replace its process image, and
+// nowhere else: a signal, a plain stop and a failed listener all take the
+// stop path, which is what makes a stop still end the agents.
+func (f *Fleet) SetCloseDetaches(detach bool) { f.closeDetaches.Store(detach) }

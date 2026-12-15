@@ -1,0 +1,195 @@
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/model/factory_store.dart';
+import 'package:marshal_app/src/model/floor_list_model.dart'
+    show floorFoldedPreference, floorFoldedValue;
+import 'package:marshal_app/src/model/inbox_model.dart';
+import 'package:marshal_app/src/model/marshal_model.dart';
+import 'package:marshal_app/src/model/place.dart';
+import 'package:marshal_app/src/model/queue_model.dart';
+import 'package:marshal_app/src/model/route_translation.dart';
+import 'package:marshal_app/src/model/stack_store.dart';
+import 'package:marshal_app/src/ui/floor/floor_item_view.dart';
+import 'package:marshal_app/src/ui/kit/kit.dart';
+import 'package:marshal_app/src/ui/shell/shell.dart';
+
+import '../../model/support.dart';
+
+/// *Ask Marshal* opens the conversation on the **item's** host
+/// (factory-manager design D10), not on whichever host the sidebar's scope
+/// answers with. On a fleet-wide Floor those two are different, and a
+/// conversation on the wrong daemon could not read the item — it would be the
+/// promise the access gate exists to keep from being made.
+///
+/// The evidence is the address the navigation writes: the place names its
+/// host, so a reload, Back and a second person all land on the same daemon.
+void main() {
+  final now = DateTime.utc(2026, 12, 12, 12);
+
+  /// Lets the Studio's real round trips run: a pump advances the widget-side
+  /// futures and the delay gives the in-process bridge its time.
+  Future<void> settle(WidgetTester tester) async {
+    for (var i = 0; i < 8; i++) {
+      await tester.pump();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 30)),
+      );
+    }
+    await tester.pump();
+  }
+
+  FactoryItem item() => factoryItem(
+    id: 'wo-answer',
+    title: 'Restack the capture branch',
+    state: 'implementing',
+    project: '/home/u/fleet',
+  );
+
+  /// A conversation that reads nothing and writes nothing: the navigation is
+  /// what this test is about.
+  MarshalModel conversation(String host) => MarshalModel(
+    host: host,
+    tasks: () async => const CoordinatorTaskList(tasks: []),
+    attention: (_) async => const CoordinatorAttention(
+      taskID: '',
+      entries: [],
+      sources: [],
+      allClear: true,
+      partial: false,
+      observedAt: '2026-12-12T12:00:00Z',
+    ),
+    create: (request) async => CoordinatorCreateResult(
+      task: CoordinatorTask(
+        id: 'created',
+        sessionID: 's-created',
+        status: CoordinatorTaskStatus.fromWire('open'),
+        revision: 1,
+        projects: const [],
+        createdAt: '2026-12-12T12:00:00Z',
+        updatedAt: '2026-12-12T12:00:00Z',
+      ),
+      created: true,
+    ),
+  );
+
+  /// The Studio on a two-host fleet with the item on `strix`, and `alpha`
+  /// first and live — so "all hosts" resolves the sidebar's scope to a host
+  /// that does not hold the item. Every place the shell writes is collected.
+  Future<List<String>> pumpStudio(WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final addresses = <String>[];
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.navigation, (call) async {
+      if (call.method == 'routeInformationUpdated') {
+        final arguments = call.arguments as Map;
+        final uri = arguments['uri'];
+        if (uri is String) addresses.add(uri);
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.navigation, null),
+    );
+
+    final fixture = (await tester.runAsync(
+      () => ModelFixture.start([
+        FixtureHost(name: 'alpha', projects: [project('/home/u/alpha')]),
+        FixtureHost(
+          name: 'strix',
+          projects: [project('/home/u/fleet')],
+          factoryItems: [item()],
+        ),
+      ], now: now),
+    ))!;
+    await tester.runAsync(() => fixture.refresh());
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+    await tester.runAsync(() => factory.refresh('strix'));
+    final queue = QueueModel(
+      fixture.registry,
+      factory,
+      host: 'strix',
+      now: fixture.clock.now,
+    );
+    addTearDown(queue.dispose);
+    final inbox = InboxModel(
+      fixture.store,
+      client: fixture.clientFor,
+      factory: factory,
+    );
+    addTearDown(inbox.dispose);
+
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: Studio(
+          store: fixture.store,
+          inbox: inbox,
+          factory: factory,
+          queueFor: (_) => queue,
+          readPreference: (key) => switch (key) {
+            floorFoldedPreference => floorFoldedValue(const {
+              'rack': false,
+              'rack:parked': false,
+            }),
+            // Pinned, so the item is the panel this test reads
+            // (floor-attention D6).
+            floorPinnedPreference => 'true',
+            _ => null,
+          },
+          threadStore: (thread) => StackStore.seeded(
+            StackSnapshot(
+              sessionID: thread.id,
+              rev: 0,
+              roots: const [],
+              nodes: const [],
+            ),
+          ),
+          // The destination exists, which is what offers the action; the
+          // conversation itself is never read by this test.
+          marshalFor: conversation,
+          // The session may read the item's project, so the action is offered.
+          canAskMarshal: (host, root) async => true,
+          // An address, so the navigation writes the place it opens.
+          startPage: const StartPlace(Place.floor()),
+        ),
+      ),
+    );
+    await settle(tester);
+    return addresses;
+  }
+
+  testWidgets('ask marshal opens Marshal on the item\'s host', (tester) async {
+    final addresses = await pumpStudio(tester);
+
+    final panel = find.byType(FloorItemView);
+    expect(panel, findsOneWidget);
+    final action = find.descendant(
+      of: panel,
+      matching: find.text(askMarshalLabel),
+    );
+    expect(action, findsOneWidget, reason: 'the action was not offered at all');
+
+    await tester.tap(action);
+    await settle(tester);
+
+    expect(addresses, isNotEmpty);
+    final place = parsePlace(addresses.last);
+    expect(place.kind, PlaceKind.marshal, reason: addresses.last);
+    // The item is on strix; alpha is first and live. The conversation must be
+    // the one that can read the item, so the place must name strix — not the
+    // scope's host.
+    expect(place.host, 'strix', reason: addresses.last);
+    expect(place.draft, isNotNull, reason: 'asking starts a draft, not a task');
+    expect(
+      place.host,
+      isNot('alpha'),
+      reason: 'the conversation opened on the sidebar scope, not the item host',
+    );
+  });
+}

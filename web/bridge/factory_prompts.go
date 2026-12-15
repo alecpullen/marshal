@@ -857,7 +857,12 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 		b.WriteString(factoryBuiltOnSection(builtOn))
 		b.WriteString(factoryRepairReviewSection(item, effect))
 	} else {
-		b.WriteString("Implement the approved scope and run the relevant tests. Do not push or merge. If you are blocked, say plainly that human input is needed, and state the specific question and why you need it answered.\n")
+		// The lead-in defers to the rules below rather than standing on its own:
+		// "if you are blocked, ask" left unchanged above the rules that settle
+		// the blocked cases a worker meets most (access, unrelated CI, whether
+		// to ship) is the same contradiction the choices paragraph carried, one
+		// line earlier (design D4).
+		b.WriteString("Implement the approved scope and run the relevant tests. Do not push or merge. If you are blocked on something the rules below do not settle, say plainly that human input is needed, and state the specific question and why you need it answered.\n")
 		b.WriteString(factoryImplementerStopsPrompt)
 		b.WriteString("Write a clear plain-markdown engineering report for the pull request description. Cover the issue and the proposed solution (the issue and approach are required), the existing behaviour the change alters, the alternatives and trade-offs you considered, the implementation choice you made, how you verified it (the commands and tests you ran and their outcomes), and the change's limitations — naming every subagent you discarded, if you delegated. Short code excerpts are welcome, each under its repository-relative file path.\n")
 		b.WriteString(factoryImplementerDelegationSection(a.ImplementerSubagents))
@@ -1249,7 +1254,7 @@ const factoryChoicesOfferPrompt = "When you stop for the person and know the way
 // it is told that here rather than left with the reviewer's wording.
 func factoryChoicesPersonOnlyPrompt(kind string) string {
 	if kind == "implement" {
-		return "Say plainly when only a person can decide, and why: the question turns on product intent, it would change the approved scope, or the plan and the spec conflict. Missing access is not that question: it is left for a person in your report. Say nothing of the kind when the question is one you could settle yourself by taking your recommendation: the factory then takes it and you carry on, and the person sees what was chosen.\n"
+		return "Say plainly when only a person can decide, and why: the question turns on product intent, it would change the approved scope, it would edit another feature's files, or the plan and the spec conflict. Missing access is not that question: it is left for a person in your report. Say nothing of the kind when the question is one you could settle yourself by taking your recommendation: the factory then takes it and you carry on, and the person sees what was chosen.\n"
 	}
 	return "Say plainly when only a person can decide, and why: the question turns on product intent, it would change the approved scope, the plan and the spec conflict, it needs access you do not have, or it would edit another feature's files. Say nothing of the kind when the question is one you could settle yourself by taking your recommendation: the factory then takes it and you carry on, and the person sees what was chosen.\n"
 }

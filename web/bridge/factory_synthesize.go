@@ -92,8 +92,8 @@ type factorySynthResponse struct {
 	// can decide, transcribed exactly as the worker wrote it. Absent means the
 	// turn would have proceeded on its recommendation (factory reliability
 	// finding 9).
-	PersonOnly       *bool                  `json:"personOnly"`
-	Remaining        []string               `json:"remaining"`
+	PersonOnly *bool    `json:"personOnly"`
+	Remaining  []string `json:"remaining"`
 	// LeftForPerson is what the round could not do and left for a person, one
 	// entry per step with what it needs, transcribed from the worker's own
 	// report (design D4). It is cleaned exactly as a parsed report's is.
@@ -602,7 +602,6 @@ func factoryCleanLeftForPerson(left []string) []string {
 	}
 	return kept
 }
-
 
 // factorySynthFindings normalizes a reviewer's synthesized findings with the
 // same rules a parsed report gets: a finding with no title takes one from its

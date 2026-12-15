@@ -521,9 +521,8 @@ const readyToMergeRowName = 'Ready to merge';
 
 /// How many steps are left for a person, in the words the Ready to merge row
 /// carries them (design D4).
-String leftForPersonCountWords(int count) => count == 1
-    ? '1 step left for a person'
-    : '$count steps left for a person';
+String leftForPersonCountWords(int count) =>
+    count == 1 ? '1 step left for a person' : '$count steps left for a person';
 
 /// How many history entries the page shows above the fold, newest first
 /// (D6): the rest are behind [showAllActivityLabel].
@@ -599,9 +598,7 @@ List<NowRow> nowOf(FactoryItem item, FactoryItemStatus? status, DateTime now) {
     // The work is ready to merge, and the steps its workers could not do are
     // the person's (design D4): the row says how many before they merge, so
     // nothing is forgotten afterwards.
-    rows.add(
-      NowRow(readyToMergeRowName, leftForPersonCountWords(left.length)),
-    );
+    rows.add(NowRow(readyToMergeRowName, leftForPersonCountWords(left.length)));
   }
 
   final unpushed = status?.unpushed ?? 0;

@@ -4409,17 +4409,6 @@ const List<String> leftForPersonSteps = [
   'Publish the package (needs a registry token)',
 ];
 
-/// A work order whose implementer left three steps for a person (design D4):
-/// a release tag, a machine and a registry token it has no access for. The
-/// item panel lists them under their own heading and a ready item counts them
-/// in its Ready to merge row.
-contract.FactoryItem leftForPersonItem() =>
-    _workItem(leftForPerson: leftForPersonSteps);
-
-/// The same order with nothing left for a person: the panel draws no heading
-/// and nothing is counted, which is what every item did before the list.
-contract.FactoryItem noLeftForPersonItem() => _workItem();
-
 /// What the bridge wrote when [decisionKind] stopped the item, in the
 /// fixture's own words: the evidence a stop card and an activity entry keep
 /// beside their sentence (factory-legibility D7).

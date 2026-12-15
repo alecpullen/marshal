@@ -292,6 +292,39 @@ jobs:
           tarball="marshal-app_${GITHUB_REF_NAME}_linux_x64.tar.gz"
           tar -czf "$RUNNER_TEMP/$tarball" -C "$(dirname "$bundle")" bundle
           gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP/$tarball" --clobber
+      # The .rpm below holds the bundle the step above just finished: the same
+      # bytes the tarball carries, so a person who installs it gets the daemon
+      # binaries and the Studio the tarball's readers get. It compiles nothing,
+      # which is why it needs no Fedora runner — `rpmbuild` is Ubuntu's `rpm`
+      # package.
+      - name: Install the packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rpm
+      - name: Build the .rpm
+        run: |
+          set -euo pipefail
+          case "$(uname -m)" in
+            x86_64 | amd64) rpmarch=x86_64 ;;
+            arm64 | aarch64) rpmarch=aarch64 ;;
+            *) echo "unsupported runner architecture: $(uname -m)" >&2; exit 1 ;;
+          esac
+          # rpm's version field cannot hold the '-' a pre-release tag carries:
+          # 0.9.1-rc1 would read as version 0.9.1, release rc1. '~' is rpm's own
+          # "sorts before", so v0.9.1-rc1 becomes 0.9.1~rc1 and upgrades to
+          # 0.9.1 as it should.
+          version="${GITHUB_REF_NAME#v}"
+          version="${version//-/\~}"
+          topdir="$RUNNER_TEMP/rpmbuild"
+          mkdir -p "$topdir"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS}
+          rpmbuild -bb packaging/linux/marshal-app.spec \
+            --define "app_version $version" \
+            --define "app_arch $rpmarch" \
+            --define "bundle $PWD/app/build/linux/x64/release/bundle" \
+            --define "packaging_dir $PWD/packaging/linux" \
+            --define "_topdir $topdir"
+          ls -l "$topdir/RPMS/$rpmarch"/*.rpm
+          gh release upload "$GITHUB_REF_NAME" "$topdir/RPMS/$rpmarch"/*.rpm --clobber
 
   install-smoke:
     name: Installer smoke (${{ matrix.os }})

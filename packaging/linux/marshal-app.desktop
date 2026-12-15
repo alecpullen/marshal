@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Marshal
+GenericName=Coding agent
+Comment=A local coding agent, the daemon it runs on, and the Studio it serves
+Exec=marshal-app
+Icon=marshal-app
+Terminal=false
+Categories=Development;
+# GTK sets WM_CLASS from the runner's APPLICATION_ID
+# (app/linux/CMakeLists.txt), which is what ties a running window to this
+# entry rather than to a second, unnamed icon in the dock.
+StartupWMClass=dev.marshal.marshal_app
+Keywords=marshal;agent;studio;daemon;coding;

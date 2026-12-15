@@ -1467,6 +1467,14 @@ func runDaemonStatus(ctx context.Context, inst daemon.Instance, home string, arg
 func runDaemonRestart(ctx context.Context, inst daemon.Instance, home string, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("daemon restart", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: marshal daemon restart [--now]")
+		fmt.Fprintln(stderr, "       marshal daemon restart --drain [--target PAIR_ID] [--supersede DRAIN_ID] [--yield]")
+		fmt.Fprintln(stderr, "       marshal daemon restart --yield-drain DRAIN_ID")
+		fmt.Fprintln(stderr, "       marshal daemon restart --cancel-drain DRAIN_ID")
+		fmt.Fprintln(stderr, "\nFlags:")
+		fs.PrintDefaults()
+	}
 	now := fs.Bool("now", false, "restart now, without waiting for idle")
 	drain := fs.Bool("drain", false, "request a durable restart of the staged pair")
 	target := fs.String("target", "", "the staged pair a drain must name (with --drain)")

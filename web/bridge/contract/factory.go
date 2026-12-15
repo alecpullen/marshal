@@ -602,6 +602,12 @@ type FactoryEffect struct {
 	// resolved. It is empty on every other effect, and omitted then, so a
 	// record journalled before it existed keeps its bytes.
 	ResumeTo string `json:"resumeTo,omitempty"`
+	// YieldRequested is the operator's request, recorded before the turn is
+	// paused, that this running worker turn yield at a safe point instead of
+	// being waited for (fast restart 5, R5). It is set only on a dispatched
+	// implement or review turn while a drain asked for a yield, and it is what
+	// turns that turn's `cancelled` ending into `yielded` instead of a failure.
+	YieldRequested bool `json:"yieldRequested,omitempty"`
 }
 
 // FactoryPreTurn is the pre-turn state a worker effect recorded before its

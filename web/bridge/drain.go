@@ -1076,7 +1076,6 @@ func (c *drainCoordinator) applyYieldLocked() (contract.DrainStatus, error) {
 	return c.statusLocked(), nil
 }
 
-
 // Supersede replaces the staged pair a waiting operation targets, in one durable
 // commit, without opening admission (R7).
 //

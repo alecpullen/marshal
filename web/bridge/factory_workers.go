@@ -388,6 +388,12 @@ func (w *factoryWorkers) Collect(ctx context.Context, item FactoryItem, effect F
 	// so the wire may legitimately carry none for a turn that ended normally.
 	// A reason that is present and is not end_turn still fails the step.
 	if result.StopReason != "" && result.StopReason != "end_turn" {
+		if result.StopReason == "cancelled" && w.yieldRequested(item, effect) {
+			// A collected turn that ended where the operator paused it is a
+			// yield: the journal already holds the request, so a daemon that
+			// restarted mid-yield settles it as one (R5 decision 4).
+			return result, ErrFactoryYielded
+		}
 		return result, fmt.Errorf("%w: worker turn ended with %q", ErrFactoryWorkerFailed, result.StopReason)
 	}
 	after, err := rt.reg.Stack(ctx, worker.SessionID, 0)
@@ -432,7 +438,7 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	result = FactoryOutcome{EffectID: effect.ID}
 	dispatched := false
 	defer func() {
-		if err != nil && !errors.Is(err, ErrFactoryRefused) && !errors.Is(err, ErrFactoryNotStarted) && !errors.Is(err, ErrFactoryUncertain) && !errors.Is(err, ErrFactoryInvalidResult) && !errors.Is(err, ErrFactoryWorkerFailed) && !isFactoryWorkerRestarted(err) && !isFactoryProviderLimited(err) {
+		if err != nil && !errors.Is(err, ErrFactoryRefused) && !errors.Is(err, ErrFactoryNotStarted) && !errors.Is(err, ErrFactoryUncertain) && !errors.Is(err, ErrFactoryInvalidResult) && !errors.Is(err, ErrFactoryWorkerFailed) && !errors.Is(err, ErrFactoryYielded) && !isFactoryWorkerRestarted(err) && !isFactoryProviderLimited(err) {
 			if dispatched {
 				err = fmt.Errorf("%w: %v", ErrFactoryUncertain, err)
 			} else {
@@ -490,7 +496,7 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 		}
 		unintegrated = w.factoryRepairChildren(ctx, checkout, w.sessionChildren(ctx, rt, worker.SessionID))
 	}
-	prompt, err := BuildFactoryRepairPrompt(item, effect, unintegrated, builtOn...)
+	prompt, err := buildFactoryPrompt(item, effect, unintegrated, builtOn, factoryResumedFromYield(item, effect))
 	if err != nil {
 		return result, err
 	}
@@ -526,6 +532,12 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 		return result, err
 	}
 	if turn.StopReason != "end_turn" {
+		if turn.StopReason == "cancelled" && w.yieldRequested(item, effect) {
+			// The operator asked this turn to pause, the journal recorded it
+			// before the hold was sent, and the turn ended at the boundary it
+			// was held at: this is a yield, not a failure (R5 decision 4).
+			return result, ErrFactoryYielded
+		}
 		return result, fmt.Errorf("%w: worker turn ended with %q", ErrFactoryWorkerFailed, turn.StopReason)
 	}
 	after, err := rt.reg.Stack(ctx, worker.SessionID, 0)
@@ -1024,7 +1036,7 @@ func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect 
 	result = FactoryOutcome{EffectID: effect.ID}
 	dispatched := false
 	defer func() {
-		if err != nil && !errors.Is(err, ErrFactoryRefused) && !errors.Is(err, ErrFactoryNotStarted) && !errors.Is(err, ErrFactoryUncertain) && !errors.Is(err, ErrFactoryInvalidResult) && !errors.Is(err, ErrFactoryWorkerFailed) && !isFactoryProviderLimited(err) {
+		if err != nil && !errors.Is(err, ErrFactoryRefused) && !errors.Is(err, ErrFactoryNotStarted) && !errors.Is(err, ErrFactoryUncertain) && !errors.Is(err, ErrFactoryInvalidResult) && !errors.Is(err, ErrFactoryWorkerFailed) && !errors.Is(err, ErrFactoryYielded) && !isFactoryProviderLimited(err) {
 			if dispatched {
 				err = fmt.Errorf("%w: %v", ErrFactoryUncertain, err)
 			} else {

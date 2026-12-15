@@ -5215,6 +5215,14 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 			// person to decide.
 			return c.settleNotStarted(dispatched, e, runErr)
 		}
+		if errors.Is(runErr, ErrFactoryYielded) {
+			// The operator asked this running turn to pause and it ended at the
+			// boundary it was held at. Nothing is unknown, so nothing is
+			// completed and nothing is failed: the step is recorded as yielded,
+			// the worker is parked, and the same step resumes on the new build
+			// in the same round (R5 decision 4).
+			return c.settleYielded(dispatched, e)
+		}
 		if limited := factoryProviderLimitOf(runErr); limited != nil && (e.Kind == "implement" || e.Kind == "review") {
 			// The worker's model provider refused the turn with a rate, usage
 			// or quota limit. The turn ended, so its outcome is not uncertain,

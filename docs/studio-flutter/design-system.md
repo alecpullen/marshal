@@ -493,7 +493,11 @@ rebuilds never reaches it:
 ## 9. Behaviour
 
 - **Tooltips.** Every icon-only control, status dot, chip with an icon, bar
-  and strip has one. On a touch screen, where there is no hover, a tip opens on
+  and strip has one. With a mouse, a tip opens after 500 ms over its target
+  and closes as soon as the pointer leaves. The bubble sits below the target
+  with an 8 px gap and flips above when only that side has room. It stays
+  within the viewport and lets clicks and scrolling go
+  through to the content underneath. On a touch screen, a tip opens on
   a tap when its target does not itself act on a tap — plain text, a dot, a bar
   — and on a long press when it does: a button, a link, a row, so the tip never
   takes the press that answers an ask. The kit's default is the second case,

@@ -1,4 +1,5 @@
 import 'package:flutter/gestures.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 
@@ -38,6 +39,102 @@ void main() {
     await hover(tester, find.text('12m'));
     await tester.pump(const Duration(milliseconds: 600));
     expect(tester.hasRunningAnimations, isFalse);
+  });
+
+  testWidgets('hover tips clear their targets and flip at the bottom edge', (
+    tester,
+  ) async {
+    const top = Key('top target');
+    const bottom = Key('bottom target');
+    await pumpKit(
+      tester,
+      const SizedBox(
+        width: 348,
+        height: 248,
+        child: Stack(
+          children: [
+            Align(
+              alignment: Alignment.topLeft,
+              child: Tip(
+                message: 'Top tooltip',
+                child: SizedBox(key: top, width: 48, height: 48),
+              ),
+            ),
+            Align(
+              alignment: Alignment.bottomRight,
+              child: Tip(
+                message: 'Bottom tooltip',
+                child: SizedBox(key: bottom, width: 48, height: 48),
+              ),
+            ),
+          ],
+        ),
+      ),
+      width: 380,
+      height: 280,
+    );
+    final topTarget = find.byKey(top);
+    final bottomTarget = find.byKey(bottom);
+    final topTip = _bubble('Top tooltip');
+    final bottomTip = _bubble('Bottom tooltip');
+
+    final mouse = await hover(tester, topTarget);
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(
+      tester.getRect(topTip).top,
+      greaterThan(tester.getRect(topTarget).bottom),
+    );
+    expect(tester.getRect(topTip).left, greaterThanOrEqualTo(0));
+
+    await mouse.moveTo(tester.getCenter(bottomTarget));
+    await tester.pump();
+    expect(find.text('Top tooltip'), findsNothing);
+    expect(find.text('Bottom tooltip'), findsNothing);
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(
+      tester.getRect(bottomTip).bottom,
+      lessThan(tester.getRect(bottomTarget).top),
+    );
+    expect(tester.getRect(bottomTip).right, lessThanOrEqualTo(380));
+  });
+
+  testWidgets('a visible tooltip lets a click reach the button beneath it', (
+    tester,
+  ) async {
+    var clicks = 0;
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 192,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Tip(
+              message: 'Tooltip over the next button',
+              onTapOwned: false,
+              child: SizedBox(
+                height: 32,
+                child: Center(child: Text('Details')),
+              ),
+            ),
+            const SizedBox(height: 4),
+            SizedBox(height: 72, child: Btn('Continue', onTap: () => clicks++)),
+          ],
+        ),
+      ),
+    );
+    await tester.tap(find.text('Details'), kind: PointerDeviceKind.touch);
+    await tester.pump();
+    final bubble = tester.getRect(_bubble('Tooltip over the next button'));
+    final button = tester.getRect(find.byType(Btn));
+    final overlap = bubble.intersect(button);
+    expect(overlap.isEmpty, isFalse);
+
+    await tester.tapAt(overlap.center, kind: PointerDeviceKind.mouse);
+    await tester.pump();
+    expect(clicks, 1);
+    expect(find.text('Tooltip over the next button'), findsNothing);
   });
 
   testWidgets('it is the message for assistive technology', (tester) async {
@@ -164,3 +261,7 @@ void main() {
     },
   );
 }
+
+Finder _bubble(String message) => find
+    .ancestor(of: find.text(message), matching: find.byType(DecoratedBox))
+    .first;

@@ -10,8 +10,9 @@ import '../tokens.dart';
 /// It names the control or states the consequence, and does not repeat
 /// visible text. It appears after a short hover or on a touch screen, where
 /// there is no hover: a tap opens it, or a long press where [onTapOwned].
-/// A tap anywhere else closes it. It does not animate (§9: only the running
-/// dot moves).
+/// The bubble sits outside its target when there is room and lets pointer
+/// events pass through. It closes when the mouse leaves the target or on a
+/// tap elsewhere.
 class Tip extends StatelessWidget {
   const Tip({
     super.key,
@@ -42,12 +43,33 @@ class Tip extends StatelessWidget {
     return RawTooltip(
       semanticsTooltip: message,
       hoverDelay: const Duration(milliseconds: 500),
+      dismissDelay: Duration.zero,
+      ignorePointer: true,
       triggerMode: onTapOwned
           ? TooltipTriggerMode.longPress
           : TooltipTriggerMode.tap,
       animationStyle: AnimationStyle.noAnimation,
+      positionDelegate: _position,
       tooltipBuilder: (context, animation) => _Bubble(message),
       child: child,
+    );
+  }
+
+  static Offset _position(TooltipPositionContext context) {
+    final position = positionDependentBox(
+      size: context.overlaySize,
+      childSize: context.tooltipSize,
+      target: context.target,
+      preferBelow: true,
+      verticalOffset: context.targetSize.height / 2 + Space.s8,
+      margin: Space.s8,
+    );
+    // Keep the bubble on screen even if neither side has room for the gap.
+    return Offset(
+      position.dx,
+      position.dy
+          .clamp(0.0, context.overlaySize.height - context.tooltipSize.height)
+          .toDouble(),
     );
   }
 }

@@ -23,12 +23,30 @@ import (
 // floorConfirmation is one ask action waiting for its second press: an action
 // that changes something asks first, in the status line, as the fleet's merge
 // and discard do.
+//
+// It is keyed on the action's own identity — the item, the version the ask was
+// read at, the command kind, the choice and the label — rather than on its
+// index. The ask is re-derived from the item and the bridge's served actions on
+// every read, so a poll that reshapes it between the two presses must not let
+// the second press send whatever now sits at that index: an action whose
+// identity has moved is a new request, and says so again.
 type floorConfirmation struct {
-	// item is the item the action is on, and action its index in the ask's
-	// actions. A key that names another action, or a selection that has moved,
-	// is a new request and clears this one.
-	item   string
-	action int
+	item    string
+	version uint64
+	kind    string
+	choice  string
+	label   string
+}
+
+// floorConfirmationOf is the confirmation an action on an item would arm.
+func floorConfirmationOf(item contract.FactoryItem, action floorAskAction) floorConfirmation {
+	return floorConfirmation{
+		item:    item.ID,
+		version: item.Version,
+		kind:    action.Kind,
+		choice:  action.Choice,
+		label:   action.Label,
+	}
 }
 
 // floorAnswer is the fleet's answer input open on an item's question: the item
@@ -93,8 +111,11 @@ func (m Model) floorActionKey(n int) (tea.Model, tea.Cmd) {
 	if action.Kind == "" {
 		return m, nil
 	}
-	if m.confirm.item != item.ID || m.confirm.action != n {
-		m.confirm = floorConfirmation{item: item.ID, action: n}
+	if armed, want := m.confirm, floorConfirmationOf(item, action); armed != want {
+		// The first press, and any press whose action is not the one armed:
+		// the ask moved under it, so the status line names the action it now
+		// asks about rather than sending what sits at that number.
+		m.confirm = want
 		m.setStatus(fmt.Sprintf("press %d again to %s", n, strings.ToLower(action.Label)))
 		return m, nil
 	}
@@ -226,6 +247,24 @@ func floorCommandOf(item contract.FactoryItem, action floorAskAction, answer, de
 		// The fleet's own words for a reconcile, as the Studio's is: the bridge
 		// reads what happened rather than trusting the record.
 		cmd.Reason = "Continue"
+	case "recover":
+		// The attestation: a person's word that the item's last worker stopped.
+		// The bridge checks that the reason names that worker, so it is written
+		// from the item's own record (web/bridge/factory_controller.go).
+		worker := floorWorkerIDOf(item)
+		if worker == "" {
+			return nil
+		}
+		cmd.ConfirmPreviousWorkerStopped = true
+		cmd.Reason = "The worker " + worker + " has stopped"
+	case "stop_worker":
+		// Stopping the runtime answers the recovery decision the card showed,
+		// so the command names it; the bridge writes the reason it records.
+		if decision == "" {
+			return nil
+		}
+		cmd.DecisionID = decision
+		cmd.Reason = "Stopped from the Floor"
 	case "drop_need":
 		need := floorNeedIDOf(item)
 		if need == "" {

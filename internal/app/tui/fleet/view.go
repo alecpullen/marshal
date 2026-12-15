@@ -1087,6 +1087,17 @@ func containsID(ids []string, id string) bool {
 	return false
 }
 
+// withoutID is ids without id, keeping the order of what is left.
+func withoutID(ids []string, id string) []string {
+	out := make([]string, 0, len(ids))
+	for _, v := range ids {
+		if v != id {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
 // projectName is a project root's base name, or – when it is empty.
 func projectName(root string) string {
 	if root == "" {

@@ -530,3 +530,218 @@ func TestTheFloorHelpNamesTheNumberKeys(t *testing.T) {
 		t.Errorf("the agents footer stopped naming the tab keys")
 	}
 }
+
+// floorRecoveryCase is a stop whose outcome nobody can observe: the card's two
+// answers are a re-read of the item and a person's word that the worker
+// stopped. The served actions are the bridge's own order.
+func floorRecoveryCase(served ...string) floorItemCase {
+	item := contract.FactoryItemSummary{
+		ID:        "item-recovery",
+		Title:     "Land the queue view",
+		State:     "needs_input",
+		Stage:     "implement",
+		Version:   14,
+		CreatedAt: fleetNow.Add(-10 * time.Hour),
+		UpdatedAt: fleetNow.Add(-30 * time.Minute),
+		History:   floorAskedHistory(),
+	}
+	full := floorItemOfSummary(item)
+	full.Decision = &contract.FactoryDecision{
+		ID:        "dec-recovery",
+		Kind:      "recovery",
+		Reason:    "the last turn did not report an outcome",
+		CreatedAt: fleetNow.Add(-30 * time.Minute),
+	}
+	full.Workers = []contract.FactoryWorker{{AgentID: "agent-77", Role: "implementer"}}
+	full.Effects = []contract.FactoryEffect{{
+		ID: "effect-14", Kind: "publish", Status: "uncertain",
+		WorkerRole: "implementer", CreatedAt: fleetNow.Add(-40 * time.Minute),
+	}}
+	return floorItemCase{
+		name: "floor-item-recovery",
+		item: item,
+		full: full,
+		status: contract.FactoryItemStatus{
+			ItemID:       item.ID,
+			WaitingOn:    contract.FactoryWaitingPerson,
+			WaitingSince: fleetNow.Add(-30 * time.Minute),
+			Actions:      served,
+			ObservedAt:   fleetNow,
+		},
+	}
+}
+
+// TestARecoveryCardsAnswersAreDistinct pins the repair of a card that drew two
+// identical "Check again" actions: a reconcile reads the item again, and the
+// attestation is its own action with its own command.
+func TestARecoveryCardsAnswersAreDistinct(t *testing.T) {
+	c := floorRecoveryCase("reconcile", "recover")
+	m, f := floorItemModel(t, c, 100, 40)
+	row, ok := m.selectedFloorRow()
+	if !ok {
+		t.Fatalf("no item selected")
+	}
+	ask, ok := m.floorAskFor(row)
+	if !ok {
+		t.Fatalf("the recovery item raised no ask")
+	}
+	if len(ask.Actions) != 2 {
+		t.Fatalf("the card offers %d actions, want 2: %+v", len(ask.Actions), ask.Actions)
+	}
+	if ask.Actions[0].Label != "Check again" || ask.Actions[0].Kind != "reconcile" {
+		t.Errorf("the first action is %+v, want Check again/reconcile", ask.Actions[0])
+	}
+	if ask.Actions[1].Label != "The worker has stopped" || ask.Actions[1].Kind != "recover" {
+		t.Errorf("the second action is %+v, want The worker has stopped/recover", ask.Actions[1])
+	}
+	if ask.Actions[0].Label == ask.Actions[1].Label {
+		t.Errorf("the card still draws the same label twice: %q", ask.Actions[0].Label)
+	}
+
+	// The attestation sends its own kind, with the worker it names and the
+	// word that settles the decision.
+	m, _ = pressKey(t, m, "2")
+	m, cmd := pressKey(t, m, "2")
+	m = runCmd(t, m, cmd)
+	if len(f.factoryCommands) != 1 {
+		t.Fatalf("the attestation sent %d commands, want 1", len(f.factoryCommands))
+	}
+	sent := f.factoryCommands[0].cmd
+	if sent.Kind != "recover" {
+		t.Errorf("the second action sent kind %q, want recover", sent.Kind)
+	}
+	if !sent.ConfirmPreviousWorkerStopped {
+		t.Errorf("the attestation does not confirm the previous worker stopped")
+	}
+	if !strings.Contains(sent.Reason, "agent-77") {
+		t.Errorf("the attestation's reason does not name the worker: %q", sent.Reason)
+	}
+	if sent.ExpectedVersion != 14 {
+		t.Errorf("the attestation carries version %d, want 14", sent.ExpectedVersion)
+	}
+}
+
+// TestARecoveryCardDrawsTheStopTheBridgeAdmits pins the bridge's own rule: while
+// a runtime is live the bare attestation would be refused, so the card draws the
+// stop that records it — one of the two, never both.
+func TestARecoveryCardDrawsTheStopTheBridgeAdmits(t *testing.T) {
+	c := floorRecoveryCase("reconcile", "recover", "stop_worker")
+	m, f := floorItemModel(t, c, 100, 40)
+	row, _ := m.selectedFloorRow()
+	ask, ok := m.floorAskFor(row)
+	if !ok {
+		t.Fatalf("the recovery item raised no ask")
+	}
+	var labels []string
+	for _, action := range ask.Actions {
+		labels = append(labels, action.Label)
+	}
+	if strings.Contains(strings.Join(labels, "|"), "The worker has stopped") {
+		t.Errorf("the card draws the attestation beside the stop that replaces it: %v", labels)
+	}
+	if !strings.Contains(strings.Join(labels, "|"), "Stop the worker and confirm") {
+		t.Errorf("the card does not draw the stop the bridge admits: %v", labels)
+	}
+
+	m, _ = pressKey(t, m, "2")
+	m, cmd := pressKey(t, m, "2")
+	m = runCmd(t, m, cmd)
+	if len(f.factoryCommands) != 1 {
+		t.Fatalf("the stop sent %d commands, want 1", len(f.factoryCommands))
+	}
+	sent := f.factoryCommands[0].cmd
+	if sent.Kind != "stop_worker" || sent.DecisionID != "dec-recovery" {
+		t.Errorf("the stop was %+v, want stop_worker of dec-recovery", sent)
+	}
+}
+
+// TestAConfirmationDoesNotOutliveItsAsk pins the repair of an armed
+// confirmation that survived the ask it was armed from: a reshaped ask makes the
+// next press a new request, and never sends whatever now sits at that number.
+func TestAConfirmationDoesNotOutliveItsAsk(t *testing.T) {
+	c := floorStopCase()
+	m, f := floorItemModel(t, c, 100, 40)
+
+	// The stop card's first action is the retry.
+	m, _ = pressKey(t, m, "1")
+	if !strings.Contains(m.statusText(), "press 1 again to retry") {
+		t.Fatalf("the confirmation does not name the retry: %q", m.statusText())
+	}
+
+	// The bridge now serves the two kinds the other way round, at the same
+	// version: the number now names a stop.
+	f.state.Factory.Statuses[c.item.ID] = contract.FactoryItemStatus{
+		ItemID:     c.item.ID,
+		WaitingOn:  contract.FactoryWaitingPerson,
+		Actions:    []string{"stop", "retry"},
+		ObservedAt: fleetNow,
+	}
+	m = deliver(t, m)
+	m = readFloorItem(t, m)
+
+	m, cmd := pressKey(t, m, "1")
+	if cmd != nil || len(f.factoryCommands) != 0 {
+		t.Fatalf("the key after the ask moved sent a command")
+	}
+	if status := m.statusText(); !strings.Contains(status, "press 1 again to stop") {
+		t.Errorf("the confirmation does not name the action the number now holds: %q", status)
+	}
+
+	// A summary that moved clears it outright.
+	before := m
+	c.item.Version++
+	f.state.Factory.Items = []contract.FactoryItemSummary{c.item}
+	m = deliver(t, m)
+	if m.confirm.item != "" {
+		t.Errorf("a moved summary left the confirmation armed: %+v", m.confirm)
+	}
+	_ = before
+}
+
+// TestTheStopCopyKeepsTheStudiosWords pins the wording the Studio's stopCopyOf
+// and StoppedMerge.words carry: the step a failure happened in, the role that
+// reported it, the caution on the attestation, and the bridge's own merge
+// result.
+func TestTheStopCopyKeepsTheStudiosWords(t *testing.T) {
+	title, body := floorStopCopy("implement", "step_failed", "implementer", "publish", "agent-1")
+	if title != "Publishing the work failed" {
+		t.Errorf("the step failure's title is %q, want the step's own words", title)
+	}
+	if body != "The factory could not finish publishing the work." {
+		t.Errorf("the step failure's body is %q", body)
+	}
+
+	title, body = floorStopCopy("implement", "report_rejected", "reviewer", "", "")
+	if title != "The worker's report couldn't be read" {
+		t.Errorf("the rejected report's title is %q", title)
+	}
+	if !strings.HasPrefix(body, "The reviewer finished its turn") {
+		t.Errorf("the rejected report's body does not name the role: %q", body)
+	}
+
+	title, body = floorStopCopy("recovery", "", "", "", "agent-7")
+	if title != floorLostTrackTitle {
+		t.Errorf("the recovery's title is %q", title)
+	}
+	if !strings.Contains(body, "agent-7 is still running") {
+		t.Errorf("the recovery does not name the worker it cannot see: %q", body)
+	}
+	if !strings.Contains(body, "Say it has stopped only if you know it isn't running.") {
+		t.Errorf("the recovery dropped the Studio's caution: %q", body)
+	}
+
+	item := floorItemOfSummary(contract.FactoryItemSummary{ID: "item-merge"})
+	item.Completion = &contract.FactoryCompletion{Batch: &contract.FactoryMergeBatch{
+		State: "stopped",
+		Steps: []contract.FactoryMergeStep{{
+			Number: 412, State: "failed", Result: "base branch is protected",
+		}},
+	}}
+	if got := floorStoppedMergeWords(item); got != "The merge of #412 failed: base branch is protected" {
+		t.Errorf("the stopped merge says %q, want the bridge's own result", got)
+	}
+	item.Completion.Batch.Steps[0].State = "uncertain"
+	if got := floorStoppedMergeWords(item); got != "The merge of #412 may not have finished: base branch is protected" {
+		t.Errorf("the uncertain merge says %q", got)
+	}
+}

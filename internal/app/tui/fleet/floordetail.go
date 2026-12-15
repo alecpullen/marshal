@@ -58,6 +58,16 @@ const (
 	floorWorkerStoppedTitle = "Ready to start again"
 )
 
+// The recovery card's two answers, in the Studio's own words (work_item_model.go's
+// checkAgainLabel and workerStoppedLabel). One re-reads the item; the other is a
+// person's word that the item's last worker stopped, which is the only action
+// that settles an outcome nobody can observe.
+const (
+	floorCheckAgainLabel    = "Check again"
+	floorWorkerStoppedLabel = "The worker has stopped"
+	floorStopWorkerLabel    = "Stop the worker and confirm"
+)
+
 // floorItemMsg is a full item read's answer, for the item and the summary
 // version it was asked for.
 type floorItemMsg struct {
@@ -107,6 +117,12 @@ func (m *Model) syncFloorDetail() tea.Cmd {
 		// Another item: the panel says nothing about the one before it while
 		// the new read is out.
 		m.detail = floorDetail{id: id, version: version}
+	}
+	if m.confirm.item != "" && (m.confirm.item != id || m.confirm.version != version) {
+		// An armed confirmation belongs to the ask it was armed from: once the
+		// item or its record has moved, the second press would send something
+		// the status line never named (plan 3, task 2).
+		m.confirm = floorConfirmation{}
 	}
 	m.detail.version = version
 	if !m.detail.stale && m.detail.answered == version && (m.detail.view != nil || m.detail.err != "") {
@@ -367,6 +383,14 @@ func floorCompletionOpenOf(item contract.FactoryItem) bool {
 
 // floorApprovalAsk is a draft's approval (work_item_model.dart's approvalDraft
 // ask): what approving authorises, and the one action that does it.
+//
+// The Studio's ask carries a second action, "Propose a change", which opens a
+// reply and sends a structured revision proposal — a plan and a spec against a
+// base revision and hash (FactoryRevisionCommand). Authoring is out of this
+// design's scope: creating, editing and submitting drafts stays in the Studio
+// and the MCP tools (docs/specs/2026-12-15-factory-floor.md, "Out of scope").
+// A one-line terminal field could not put that payload together, so the card
+// draws the approval alone rather than an action this build would send empty.
 func floorApprovalAsk(item contract.FactoryItem) floorAsk {
 	return floorAsk{
 		Title:   floorApproveAskTitle,
@@ -468,7 +492,14 @@ func (m Model) floorStopAsk(item contract.FactoryItem, d contract.FactoryDecisio
 	if status != nil {
 		cause, served = status.Cause, status.Actions
 	}
-	title, explanation := floorStopCopy(d.Kind, cause)
+	// The last effect names the role and the step a stop happened in
+	// (factory-legibility D2, D3), and the last worker is the one an
+	// attestation names: all three refine the card's words.
+	role, step := "", ""
+	if n := len(item.Effects); n > 0 {
+		role, step = item.Effects[n-1].WorkerRole, item.Effects[n-1].Kind
+	}
+	title, explanation := floorStopCopy(d.Kind, cause, role, step, floorWorkerIDOf(item))
 	reason := strings.TrimSpace(d.Reason)
 	var body []string
 	if d.Kind == "delivery_decision" {
@@ -492,7 +523,7 @@ func (m Model) floorStopAsk(item contract.FactoryItem, d contract.FactoryDecisio
 	if len(actions) == 0 {
 		// A bridge that serves no actions — an older one, or a stop it holds no
 		// status for — leaves the local choice, which reads the kind.
-		actions = floorKindActions(d.Kind, note)
+		actions = floorKindActions(item, d.Kind, note)
 	}
 	if len(actions) == 0 {
 		return floorAsk{}
@@ -504,7 +535,8 @@ func (m Model) floorStopAsk(item contract.FactoryItem, d contract.FactoryDecisio
 // admits now (factory-manager D4), in its order and filtered to the kinds this
 // panel sends: a card never offers a control the bridge would refuse, and this
 // build leaves out the ones that need a form the terminal does not take — an
-// adoption's reason, a worker's stop, a route change.
+// adoption's reason, a route change, the stop that records a live runtime
+// stopped (stop_worker). The attestation needs no form, so it is drawn.
 func floorServedActions(kind string, served []string, note string) []floorAskAction {
 	if len(served) == 0 {
 		return nil
@@ -518,6 +550,14 @@ func floorServedActions(kind string, served []string, note string) []floorAskAct
 			}
 		}
 		return nil
+	}
+	if kind == "recovery" && containsID(served, "stop_worker") {
+		// The bridge offers the stop that records a live runtime stopped
+		// because the bare attestation would be refused for one; the card
+		// draws one of the two, never both (work_item_model.dart's
+		// askActionsFromServed). This build does not draw the stop itself, so
+		// the attestation is dropped rather than shown as a twin.
+		served = withoutID(served, "recover")
 	}
 	card := floorCardKinds(kind)
 	var out []floorAskAction
@@ -538,7 +578,7 @@ func floorServedActions(kind string, served []string, note string) []floorAskAct
 func floorCardKinds(kind string) []string {
 	switch kind {
 	case "recovery":
-		return []string{"reconcile", "recover"}
+		return []string{"reconcile", "recover", "stop_worker"}
 	case "delivery_decision":
 		return []string{"delivery_choice"}
 	}
@@ -553,8 +593,20 @@ func floorActionOfKind(kind, note string) (floorAskAction, bool) {
 		return floorAskAction{Label: "Retry", Kind: "retry", Note: note}, true
 	case "stop":
 		return floorAskAction{Label: "Stop", Kind: "stop"}, true
-	case "reconcile", "recover":
-		return floorAskAction{Label: "Check again", Kind: "reconcile"}, true
+	case "reconcile":
+		// One command, one name: the bridge serves a reconciliation for any
+		// item holding a decision and words it "Check again on", so the card
+		// says that too (work_item_model.dart's askActionsFromServed).
+		return floorAskAction{Label: floorCheckAgainLabel, Kind: "reconcile"}, true
+	case "recover":
+		// The attestation is its own action with its own command: it says the
+		// worker stopped, where a reconcile reads the item again.
+		return floorAskAction{Label: floorWorkerStoppedLabel, Kind: "recover"}, true
+	case "stop_worker":
+		// The bridge offers this instead of the attestation while a runtime is
+		// live, because the bare word would be refused: the factory ends the
+		// runtime and records it stopped (web/bridge/factory_stop_worker.go).
+		return floorAskAction{Label: floorStopWorkerLabel, Kind: "stop_worker"}, true
 	case "drop_need":
 		return floorAskAction{Label: "Drop this need", Kind: "drop_need"}, true
 	case "complete":
@@ -569,18 +621,31 @@ func floorActionOfKind(kind, note string) (floorAskAction, bool) {
 
 // floorKindActions is the local choice, read from the decision's kind, for a
 // bridge whose status serves no action list.
-func floorKindActions(kind, note string) []floorAskAction {
+func floorKindActions(item contract.FactoryItem, kind, note string) []floorAskAction {
 	switch kind {
 	case "recovery":
-		return []floorAskAction{{Label: "Check again", Kind: "reconcile"}}
+		// The same two answers the card draws, the attestation only when the
+		// item has a worker whose stop it could record.
+		actions := []floorAskAction{{Label: floorCheckAgainLabel, Kind: "reconcile"}}
+		if floorWorkerIDOf(item) != "" {
+			actions = append(actions, floorAskAction{Label: floorWorkerStoppedLabel, Kind: "recover"})
+		}
+		return actions
 	case "delivery_decision":
 		return floorDeliveryActions()
 	case "ci_wait":
 		return nil
-	case "conflict":
-		return []floorAskAction{{Label: "Retry", Kind: "retry", Note: note}}
 	}
 	return []floorAskAction{{Label: "Retry", Kind: "retry", Note: note}}
+}
+
+// floorWorkerIDOf is the last worker's agent id, or "": the worker that was
+// running is the one an attestation names (work_item_model.dart's workerIDOf).
+func floorWorkerIDOf(item contract.FactoryItem) string {
+	if len(item.Workers) == 0 {
+		return ""
+	}
+	return item.Workers[len(item.Workers)-1].AgentID
 }
 
 // floorDeliveryActions is what a continued run does next, in the order its card
@@ -756,12 +821,19 @@ func floorStoppedMergeWords(item contract.FactoryItem) string {
 		return ""
 	}
 	for _, step := range batch.Steps {
-		if step.State == "failed" {
-			return fmt.Sprintf("Merging #%d failed", step.Number)
+		if step.State != "failed" && step.State != "uncertain" {
+			continue
 		}
+		// The Studio's StoppedMerge.words: what happened to the pull request
+		// and the bridge's own result, never a summary that drops it.
+		head := fmt.Sprintf("The merge of #%d failed", step.Number)
 		if step.State == "uncertain" {
-			return fmt.Sprintf("Merging #%d may not have landed", step.Number)
+			head = fmt.Sprintf("The merge of #%d may not have finished", step.Number)
 		}
+		if result := strings.TrimSpace(step.Result); result != "" {
+			return head + ": " + result
+		}
+		return head
 	}
 	return ""
 }
@@ -819,17 +891,26 @@ func floorNextStepNote(status *contract.FactoryItemStatus) string {
 // floorStopCopy is the words for a stop, from its decision kind and the bridge's
 // cause (factory-legibility D2, D3): a cause refines the kind where one kind
 // covers more than one situation, and everything the table does not name keeps
-// the plain stop title.
-func floorStopCopy(kind, cause string) (title, explanation string) {
+// the plain stop title. role, step and agent are the last effect's worker role
+// and kind and the last worker's id, which the Studio's stopCopyOf reads for the
+// same three cases.
+func floorStopCopy(kind, cause, role, step, agent string) (title, explanation string) {
+	who := "the worker"
+	if words := floorRoleWords(strings.TrimSpace(role)); words != "" {
+		who = strings.ToLower(words)
+	}
 	switch cause {
 	case "report_rejected":
 		return "The worker's report couldn't be read",
-			"The worker finished its turn, but its final report was rejected. Its work is kept in the checkout."
+			floorCapitalise(who) + " finished its turn, but its final report was rejected. Its work is kept in the checkout."
 	case "worker_stopped":
 		return floorWorkerStoppedTitle,
 			"You said the previous worker stopped. Retry starts a fresh session on the same checkout."
 	case "step_failed":
-		return "A step failed", "The factory could not finish the step it was running."
+		// The step's own words name what failed, so the card says which step
+		// rather than "a step" the person has to find (factory-legibility D3).
+		words := floorStepWords(step)
+		return floorCapitalise(words) + " failed", "The factory could not finish " + words + "."
 	case "forge_retrying":
 		return "The forge has been unreachable for a while",
 			"The factory keeps trying and carries on by itself when the forge answers."
@@ -852,7 +933,14 @@ func floorStopCopy(kind, cause string) (title, explanation string) {
 	case "repeated_failure":
 		return floorRepeatedFailTitle, ""
 	case "recovery":
-		return floorLostTrackTitle, "It can't tell whether the worker is still running."
+		// The caution is the point of the card: the attestation is a person's
+		// word, and saying it wrongly starts a second worker on a live one.
+		name := strings.TrimSpace(agent)
+		if name == "" {
+			name = "the worker"
+		}
+		return floorLostTrackTitle,
+			"It can't tell whether " + name + " is still running. Say it has stopped only if you know it isn't running."
 	case "delivery_decision":
 		return floorDeliveryAskTitle, ""
 	case "restack_conflict":

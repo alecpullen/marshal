@@ -288,6 +288,10 @@ func (m Model) connectionDot() string {
 // choice is kept while the program runs, and the client is told so the factory
 // is polled quickly only while the Floor is on screen (D6).
 func (m *Model) toggleLayout() tea.Cmd {
+	// An armed confirmation belongs to the ask the layout showed: the agents
+	// layout's number keys choose a tab, so the first press after a switch is a
+	// new request rather than the second press of the one before it.
+	m.confirm = floorConfirmation{}
 	if m.layout == layoutFloor {
 		m.layout = layoutAgents
 		if m.focus != focusRight {

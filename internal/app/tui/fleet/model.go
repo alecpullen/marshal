@@ -503,6 +503,9 @@ func (m *Model) moveFloor(delta int) {
 	}
 	m.floorCursor = clamp(m.floorCursor+delta, 0, len(rows)-1)
 	m.floorSelected = rows[m.floorCursor].Order.Item.ID
+	// An armed confirmation belongs to the item it was armed on, not to the one
+	// the cursor has moved to.
+	m.confirm = floorConfirmation{}
 }
 
 // floorRowIndex finds an item's row in rows.

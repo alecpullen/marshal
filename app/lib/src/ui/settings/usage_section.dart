@@ -199,7 +199,14 @@ class _UsageDetail extends StatelessWidget {
       ),
     );
     if (confirmed != true) return;
-    await model.prune();
+    try {
+      await model.prune();
+    } catch (_) {
+      // A prune the bridge refused freed nothing: the disk is read again so
+      // the section says what the bridge says, rather than the tap's future
+      // escaping unhandled.
+      await model.load();
+    }
   }
 }
 

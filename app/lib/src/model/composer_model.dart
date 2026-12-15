@@ -1045,29 +1045,36 @@ class ComposerModel extends ChangeNotifier {
   /// plain routes run exactly as they did before receipts existed.
   Future<void> send(String text) async {
     final message = text.trim();
-    if (message.isEmpty || _readOnly) return;
-    // "/name args" is a command, not a turn: pressing Enter on it runs the
-    // command, with the words after its name as its arguments, as the terminal
-    // does. Which method runs it depends on its kind: a prompt command is a
-    // turn the agent would refuse through session/command, so its body is the
-    // turn's text and what followed its name is appended to it.
-    final line = parseCommandLine(message);
-    if (line != null && offersCommands) {
-      // The list is asked for if the menu has not loaded it yet: dispatching
-      // by kind is only possible once the command is known.
-      await loadCommands();
-      final command = _commandNamed(line.name);
-      final body = command?.promptBody;
-      if (body != null && body.isNotEmpty) {
-        final tail = _argumentTail(message);
-        final goal = tail.isEmpty ? body : '$body\n\n$tail';
-        await _sendMessage(goal, clearLine: message);
+    // One send at a time. Two taps a frame apart would both read `_running`
+    // false and post two prompts, and the second is not a steer of the first.
+    if (message.isEmpty || _readOnly || _sending) return;
+    _sending = true;
+    try {
+      // "/name args" is a command, not a turn: pressing Enter on it runs the
+      // command, with the words after its name as its arguments, as the terminal
+      // does. Which method runs it depends on its kind: a prompt command is a
+      // turn the agent would refuse through session/command, so its body is the
+      // turn's text and what followed its name is appended to it.
+      final line = parseCommandLine(message);
+      if (line != null && offersCommands) {
+        // The list is asked for if the menu has not loaded it yet: dispatching
+        // by kind is only possible once the command is known.
+        await loadCommands();
+        final command = _commandNamed(line.name);
+        final body = command?.promptBody;
+        if (body != null && body.isNotEmpty) {
+          final tail = _argumentTail(message);
+          final goal = tail.isEmpty ? body : '$body\n\n$tail';
+          await _sendMessage(goal, clearLine: message);
+          return;
+        }
+        await runCommand(line.name, line.args, line: message);
         return;
       }
-      await runCommand(line.name, line.args, line: message);
-      return;
+      await _sendMessage(message, clearLine: message);
+    } finally {
+      _sending = false;
     }
-    await _sendMessage(message, clearLine: message);
   }
 
   /// Posts [message] as a turn or a steer, clearing [clearLine] once the bridge
@@ -1113,6 +1120,10 @@ class ComposerModel extends ChangeNotifier {
     }
     notifyListeners();
   }
+
+  /// Whether a send is in flight, so a second one is a duplicate rather than a
+  /// steer.
+  bool _sending = false;
 
   /// Clears the draft once the bridge holds the send.
   ///
@@ -1524,6 +1535,16 @@ class ComposerModel extends ChangeNotifier {
 
   /// Whether [dispose] has run: a read this model started may still land.
   bool _disposed = false;
+
+  /// A send, receipt read, stop or mode change can answer after the thread
+  /// that owned this composer closed. Guard notifications here so every
+  /// post-`await` site inherits the guard rather than repeating it, as the
+  /// other `ChangeNotifier` models do.
+  @override
+  void notifyListeners() {
+    if (_disposed) return;
+    super.notifyListeners();
+  }
 
   @override
   void dispose() {

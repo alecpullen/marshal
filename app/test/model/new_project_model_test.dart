@@ -223,4 +223,23 @@ void main() {
     expect(model.host, 'strix');
     expect(model.path, '/srv/code/tool');
   });
+
+  test('a Studio with no host says so instead of throwing', () async {
+    // Discovery can name no host at all — a native app with no daemon, a
+    // browser whose daemon lists none — and the sheet still opens. The old
+    // `clients.keys.first` threw StateError there and took the screen down.
+    final model = NewProjectModel(clients: const {}, host: 'local');
+
+    expect(model.hasHost, isFalse);
+    expect(model.host, '');
+    expect(model.canCreate, isFalse);
+
+    // Both reads that use a client return without throwing.
+    await model.load();
+    expect(model.loadFailure, 'No host is available');
+    // Create is not offered with no host, so asking does nothing at all.
+    await model.create();
+    expect(model.failure, isNull);
+    expect(model.busy, isFalse);
+  });
 }

@@ -1376,6 +1376,14 @@ func factoryValidateHostSettings(v FactoryHostSettings) error {
 	if _, err := factoryParseDiskFloor(v.DiskFloor); err != nil {
 		return fmt.Errorf("host settings disk floor %q: %w", v.DiskFloor, err)
 	}
+	// Absent (0) is the default threshold. A stored value below 50 would hold
+	// turns on a provider with room to spare, and one above 100 is not a
+	// percentage: both are values the scheduler would have to reinterpret
+	// (subscription usage design U6, plan 4 decision 3).
+	if v.ProviderLimitPercent != 0 &&
+		(v.ProviderLimitPercent < factoryProviderLimitMinPercent || v.ProviderLimitPercent > factoryProviderLimitMaxPercent) {
+		return fmt.Errorf("host settings provider limit percent %d, want %d to %d", v.ProviderLimitPercent, factoryProviderLimitMinPercent, factoryProviderLimitMaxPercent)
+	}
 	return nil
 }
 

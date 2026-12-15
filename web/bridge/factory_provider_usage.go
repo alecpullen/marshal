@@ -1,0 +1,373 @@
+package bridge
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"time"
+
+	"marshal/web/bridge/contract"
+)
+
+// The factory plans around a provider's plan (subscription usage design U6,
+// plan 4).
+//
+// A subscription provider sells a plan rather than tokens: a window of a few
+// hours, a week, a month. A provider near the end of a window refuses the turns
+// sent to it, and every item running on it fails at once — the night described
+// at the top of factory_provider_limits.go cost eight of fourteen lanes. So the
+// factory reads the plan before it spends a turn on it:
+//
+//   - a limit a turn actually hit pauses the provider until the window the
+//     reading names resets, instead of until a guessed backoff runs out
+//     (decision 1);
+//   - a window at or above the host's threshold holds the next worker turn
+//     before it is sent, so the turn is not spent on a refusal, and the item
+//     holds no lane while it waits (decisions 2 and 3);
+//   - a turn already running is never stopped by a reading (decision 4), and a
+//     provider with no reading — or a stale one — is treated exactly as it was
+//     before this design (decision 5).
+
+const (
+	// factoryProviderFullWindow is the used fraction of a window at or above
+	// which a pause ends at the window's own reset rather than at a guessed
+	// backoff (decision 1). It is not the host's threshold: a limit a turn hit
+	// is proof the window is full, so the pause needs only the design's own "at
+	// or near full", and a host that turned the threshold hold off still gets
+	// its pauses right.
+	factoryProviderFullWindow = 0.95
+
+	// factoryProviderLimitPercentDefault is the threshold a host that never set
+	// one runs (decision 3): a window within five points of full holds the next
+	// turn.
+	factoryProviderLimitPercentDefault = 95
+
+	// factoryProviderLimitMinPercent and factoryProviderLimitMaxPercent bound
+	// the host's threshold. 100 turns the hold off (decision 3).
+	factoryProviderLimitMinPercent = 50
+	factoryProviderLimitMaxPercent = 100
+)
+
+// factoryProviderTurnSteps are the steps a provider's plan can hold back: the
+// two a worker runs a model turn for, and the two that start the worker whose
+// turn it will be. A step that spends no provider — a publish, a merge, a park
+// — is never held by a reading, however full the plan is.
+var factoryProviderTurnSteps = map[string]bool{
+	"implement": true,
+	"review":    true,
+	"spawn":     true,
+	"resume":    true,
+}
+
+// factoryPlanUsage is what the factory needs of this host's plan-usage holder
+// (planusage.go, plan 2): one provider's newest reading and whether it is fresh
+// enough to act on, every reading this host holds, and an ask for new ones.
+//
+// It is a seam of functions rather than the holder itself because the controller
+// is built before the fleet that owns the holder wires it, and because a test
+// states a host's plan with no agent behind it. Every field may be nil, and a
+// nil field is a host with no reader: the factory then plans exactly as it did
+// before this design (decision 5).
+type factoryPlanUsage struct {
+	// reading answers one provider's newest reading and whether it is fresh.
+	reading func(provider string) (contract.ProviderUsage, bool)
+	// list answers every reading this host holds, with each one's age. It never
+	// asks the agents for a new one: a health read is not a reason to spend a
+	// provider's quota.
+	list func() contract.ProviderUsageList
+	// refresh asks the host's agents for new readings. The holder rations the
+	// ask to one a minute per host (planusage.go, plan 2 decision 3), so a
+	// caller needs no memory of its own.
+	refresh func(ctx context.Context)
+}
+
+// SetPlanUsage installs the plan-usage seam: this host's holder, which answers
+// what its agents reported and asks them for more. It is called once, when the
+// fleet wires its controller, and a controller built without it plans exactly
+// as it did before this design.
+func (c *FactoryController) SetPlanUsage(usage factoryPlanUsage) {
+	c.planUsageMu.Lock()
+	defer c.planUsageMu.Unlock()
+	c.planUsage = usage
+}
+
+// planUsageSeam reads the seam under its own lock. It is never the controller's
+// main lock: a hold is asked for from inside paths that already hold that one.
+func (c *FactoryController) planUsageSeam() factoryPlanUsage {
+	if c == nil {
+		return factoryPlanUsage{}
+	}
+	c.planUsageMu.Lock()
+	defer c.planUsageMu.Unlock()
+	return c.planUsage
+}
+
+// factoryProviderLimitPercent is the host's threshold: the used percentage of a
+// plan window at or above which the factory starts no worker turn on that
+// provider (decision 3). A host that never set one runs the default, and 100
+// turns the hold off.
+func (c *FactoryController) factoryProviderLimitPercent() int {
+	percent := factoryProviderLimitPercentDefault
+	if c != nil && c.store != nil {
+		if stored, _, err := c.store.HostSettings(); err == nil && stored.ProviderLimitPercent != 0 {
+			percent = stored.ProviderLimitPercent
+		}
+	}
+	if percent < factoryProviderLimitMinPercent {
+		percent = factoryProviderLimitMinPercent
+	}
+	if percent > factoryProviderLimitMaxPercent {
+		percent = factoryProviderLimitMaxPercent
+	}
+	return percent
+}
+
+// factoryProviderHold is why a provider keeps the item's next worker turn from
+// starting, as the queue and the status report it.
+type factoryProviderHold struct {
+	// provider is the model provider's name, as the agent's configuration has it.
+	provider string
+	// step is the kind of the step that waits: the prepared turn's own, or the
+	// step the item would derive next.
+	step string
+	// until is when the window that is full resets, or zero when the reading
+	// named no reset.
+	until time.Time
+	// window is the plan's own label for the window that is full, e.g. "5
+	// hours" or "week".
+	window string
+	// used is that window's used fraction, 0 to 1.
+	used float64
+}
+
+// providerHeld reports whether the item's step of kind is held because the
+// provider it would run on reports a plan window at or above the host's
+// threshold (decisions 2, 3 and 5). It answers false for every step that spends
+// no provider, for an item whose next move is not the factory's, and for a
+// provider with no reader, no reading or a stale one.
+func (c *FactoryController) providerHeld(i FactoryItem, kind string) (factoryProviderHold, bool) {
+	if c == nil || !factoryProviderTurnSteps[kind] {
+		return factoryProviderHold{}, false
+	}
+	if !factoryOwnsState(i.State) || i.State == "stopping" || i.Decision != nil {
+		return factoryProviderHold{}, false
+	}
+	percent := c.factoryProviderLimitPercent()
+	if percent >= factoryProviderLimitMaxPercent {
+		// 100 is the host saying it does not want its plans read before a turn
+		// starts (decision 3).
+		return factoryProviderHold{}, false
+	}
+	seam := c.planUsageSeam()
+	if seam.reading == nil {
+		return factoryProviderHold{}, false
+	}
+	role := factoryStepRole(kind)
+	if role == "" {
+		return factoryProviderHold{}, false
+	}
+	provider := factoryRouteProvider(i, role)
+	if provider == "" {
+		return factoryProviderHold{}, false
+	}
+	usage, fresh := seam.reading(provider)
+	if !fresh {
+		// No reading, or one older than the holder's freshness window: the
+		// factory starts turns exactly as it did before this design
+		// (decision 5).
+		return factoryProviderHold{}, false
+	}
+	hold, ok := factoryProviderWindow(usage, provider, float64(percent)/100, c.now())
+	if !ok {
+		return factoryProviderHold{}, false
+	}
+	hold.step = kind
+	return hold, true
+}
+
+// factoryProviderWindow answers the window of a fresh reading that is at or
+// above threshold, and when the last of the full windows resets: a plan that is
+// full in two places comes back when the later of them does. A window whose
+// reset has already passed no longer holds anything — the plan has begun again,
+// and the reading is the one from before it did (decision 2's "reconsidered
+// when the reset passes").
+func factoryProviderWindow(usage contract.ProviderUsage, provider string, threshold float64, now time.Time) (factoryProviderHold, bool) {
+	hold := factoryProviderHold{provider: provider}
+	full := false
+	for _, w := range usage.Windows {
+		if w.Used < threshold {
+			continue
+		}
+		reset, _ := time.Parse(time.RFC3339, w.ResetAt)
+		if !reset.IsZero() && !reset.After(now) {
+			continue
+		}
+		if !full || w.Used > hold.used {
+			hold.window, hold.used = w.Label, w.Used
+		}
+		if reset.After(hold.until) {
+			hold.until = reset
+		}
+		full = true
+	}
+	return hold, full
+}
+
+// factoryNextWorkerTurn is the step the item would run next and the worker role
+// it runs as, or "" when the item's next step spends no provider. It is what the
+// queue and the status report a hold for: a prepared step's own kind, the spawn
+// an item that has not started asks for, else the step the item's journal
+// continues into.
+func (c *FactoryController) factoryNextWorkerTurn(i FactoryItem) (string, string) {
+	kind := ""
+	switch {
+	case factoryLastEffect(i) != nil && factoryLastEffect(i).Status == "prepared":
+		kind = factoryLastEffect(i).Kind
+	case !factoryLaneStarted(i):
+		// An item that has not started asks for a spawn first, whatever
+		// bookkeeping steps (a recorded stack, a seed) it still owes: the spawn
+		// is the step that takes the lane and starts the worker whose turn it
+		// will be (factory_lanes.go).
+		kind = "spawn"
+	default:
+		kind = factoryResumeTo(i, c.now())
+	}
+	if !factoryProviderTurnSteps[kind] {
+		return "", ""
+	}
+	return kind, factoryStepRole(kind)
+}
+
+// providerLimitWait reports whether the item's next worker turn waits on a
+// provider at or above the host's threshold, and which provider, step and reset
+// it waits for. It is what the queue says the item waits on and what the status
+// reports as its hold.
+//
+// The cheap refusals come first. Deriving the step the item continues into is
+// work of its own, so it is only done for a host that has a reader and has not
+// turned the hold off — which is every host before this design, and every host
+// after it that never configured a subscription.
+func (c *FactoryController) providerLimitWait(i FactoryItem) (factoryProviderHold, bool) {
+	if !c.planHoldPossible() {
+		return factoryProviderHold{}, false
+	}
+	kind, _ := c.factoryNextWorkerTurn(i)
+	if kind == "" {
+		return factoryProviderHold{}, false
+	}
+	return c.providerHeld(i, kind)
+}
+
+// planHoldPossible reports whether a plan reading could hold any turn on this
+// host at all: it has a reader, and the host has not turned the hold off.
+func (c *FactoryController) planHoldPossible() bool {
+	if c == nil {
+		return false
+	}
+	if c.factoryProviderLimitPercent() >= factoryProviderLimitMaxPercent {
+		return false
+	}
+	return c.planUsageSeam().reading != nil
+}
+
+// providerResetWait is when a pause the provider's own plan explains ends: one
+// minute after the latest reset among the windows a fresh reading reports at or
+// above full (decision 1). It answers false when there is no reader, no fresh
+// reading, no window that full, or no reset in the future — and the pause then
+// keeps its guessed backoff.
+func (c *FactoryController) providerResetWait(provider string, now time.Time) (time.Time, bool) {
+	seam := c.planUsageSeam()
+	if seam.reading == nil {
+		return time.Time{}, false
+	}
+	usage, fresh := seam.reading(provider)
+	if !fresh {
+		return time.Time{}, false
+	}
+	hold, ok := factoryProviderWindow(usage, provider, factoryProviderFullWindow, now)
+	if !ok || hold.until.IsZero() {
+		return time.Time{}, false
+	}
+	// A minute past the reset, not at it: the provider's own clock and this
+	// host's are not the same one, and a turn sent at the exact reset is the
+	// turn that is refused.
+	return hold.until.Add(time.Minute), true
+}
+
+// providerHolds are the providers a fresh reading holds the factory off, the
+// one resetting last first, as health reports them (decision 7).
+func (c *FactoryController) providerHolds() []FactoryProviderHold {
+	seam := c.planUsageSeam()
+	if c == nil || seam.list == nil {
+		return nil
+	}
+	percent := c.factoryProviderLimitPercent()
+	if percent >= factoryProviderLimitMaxPercent {
+		return nil
+	}
+	threshold := float64(percent) / 100
+	now := c.now()
+	// A reading older than the holder's freshness window is not acted on
+	// (decision 5), so it is not reported as a hold either.
+	fresh := int64(planUsageFresh / time.Second)
+	var out []FactoryProviderHold
+	for _, usage := range seam.list().Providers {
+		if usage.Provider == "" || usage.AgeSeconds >= fresh {
+			continue
+		}
+		hold, ok := factoryProviderWindow(usage, usage.Provider, threshold, now)
+		if !ok {
+			continue
+		}
+		out = append(out, FactoryProviderHold{
+			Provider: hold.provider,
+			Reason:   factoryProviderHoldReason(hold),
+			Until:    hold.until,
+		})
+	}
+	sort.Slice(out, func(a, b int) bool {
+		if !out[a].Until.Equal(out[b].Until) {
+			return out[a].Until.After(out[b].Until)
+		}
+		return out[a].Provider < out[b].Provider
+	})
+	return out
+}
+
+// factoryProviderHoldReason is a hold in words: which window of the plan is
+// full, and by how much.
+func factoryProviderHoldReason(hold factoryProviderHold) string {
+	percent := int(hold.used*100 + 0.5)
+	if hold.window == "" {
+		return fmt.Sprintf("a plan window is %d%% used", percent)
+	}
+	return fmt.Sprintf("its %s window is %d%% used", hold.window, percent)
+}
+
+// askPlanUsage keeps a running turn's provider reading fresh: while the factory
+// has a worker turn running, it asks the holder for a new reading each minute, so
+// a hold sees the window climb rather than acting on the reading from before the
+// turn (decision 6).
+//
+// It is asked for whenever a turn runs, not only for a provider already known to
+// have a reader: a provider's first reading can only arrive from an ask, and the
+// agents answer for whichever of their providers has a reader (plan 2 decision
+// 2). The holder rations the asks to one a minute per host, so the goroutine a
+// busy pass starts returns at once while one asks.
+func (c *FactoryController) askPlanUsage(ctx context.Context, items []FactoryItem) {
+	seam := c.planUsageSeam()
+	if seam.refresh == nil {
+		return
+	}
+	for _, i := range items {
+		if !factoryOwnsState(i.State) || i.State == "stopping" {
+			continue
+		}
+		e := factoryLastEffect(i)
+		if e == nil || (e.Kind != "implement" && e.Kind != "review") || (e.Status != "dispatched" && e.Status != "uncertain") {
+			continue
+		}
+		go seam.refresh(ctx)
+		return
+	}
+}

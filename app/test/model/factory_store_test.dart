@@ -3085,6 +3085,7 @@ void main() {
               reason: 'daemon_update',
               step: 'publish',
               drainID: 'drain-1',
+              until: '0001-01-01T00:00:00Z',
             ),
           ),
           'item-2': FactoryItemStatus(

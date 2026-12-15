@@ -118,15 +118,29 @@ const (
 // draining toward a staged build and admits no new step until it restarts.
 const FactoryHoldDaemonUpdate = "daemon_update"
 
+// FactoryHoldProviderLimit is the hold a model provider's plan puts on an item:
+// a fresh reading of the provider the item's next worker turn would run on has
+// a window at or above the host's threshold, so the turn does not start until
+// that window resets or a newer reading drops below it (subscription usage
+// design U6, plan 4 decision 2). The item holds no lane while it waits.
+const FactoryHoldProviderLimit = "provider_limit"
+
 // FactoryHold says why a factory item's next step has not started.
 type FactoryHold struct {
-	// Reason is a closed vocabulary; today only FactoryHoldDaemonUpdate.
+	// Reason is a closed vocabulary: FactoryHoldDaemonUpdate or
+	// FactoryHoldProviderLimit.
 	Reason string `json:"reason"`
 	// Step is the kind of the journalled effect that waits (publish, implement,
 	// review, spawn, ...), or "continuation" for a delegated turn's next prompt.
 	Step string `json:"step"`
 	// DrainID names the drain that holds admission, empty when it is not known.
 	DrainID string `json:"drainId,omitempty"`
+	// Provider names the model provider whose plan window holds the step. Empty
+	// for every reason but FactoryHoldProviderLimit.
+	Provider string `json:"provider,omitempty"`
+	// Until is when the hold lifts: the reset of the window that is full for
+	// FactoryHoldProviderLimit, and zero for a reason that names no time.
+	Until time.Time `json:"until"`
 }
 
 // FactoryWorkerStatus is the newest worker of an item as the fleet holds it.
@@ -152,6 +166,23 @@ type FactoryProviderPause struct {
 	Until time.Time `json:"until"`
 	// Reason is the provider's own words for the limit, clipped to a line.
 	Reason string `json:"reason,omitempty"`
+}
+
+// FactoryProviderHold is one model provider a fresh plan reading holds the
+// factory off: a window of its subscription is at or above the host's threshold,
+// so no worker turn starts on it until that window resets (subscription usage
+// design U6, plan 4 decisions 2 and 7). It is the provider's own reading, not a
+// turn that failed: a provider a limit already paused is a
+// FactoryProviderPause instead.
+type FactoryProviderHold struct {
+	// Provider is the provider's name as the agent's configuration has it.
+	Provider string `json:"provider"`
+	// Reason says which window of the plan is full, in words: "its week window
+	// is 96% used".
+	Reason string `json:"reason,omitempty"`
+	// Until is when that window resets and the factory starts turns on it
+	// again, or zero when the reading named no reset.
+	Until time.Time `json:"until"`
 }
 
 // FactoryHealth is GET /api/factory/health: how the factory's own machinery
@@ -192,6 +223,12 @@ type FactoryHealth struct {
 	// is sent again when the pause lifts. Only pauses still in force are
 	// served, and none at all is omitted.
 	ProviderPauses []FactoryProviderPause `json:"providerPauses,omitempty"`
+	// ProviderHolds are the model providers a fresh plan reading holds the
+	// factory off before any turn fails: a window of their subscription is at
+	// or above the host's threshold, so no worker turn starts on them until it
+	// resets. It lists only providers that report usage, and a stale reading
+	// holds nothing. None at all is omitted.
+	ProviderHolds []FactoryProviderHold `json:"providerHolds,omitempty"`
 	// FailingItems is how many items are in a run of consecutive failed
 	// observations: items the factory cannot read right now but keeps trying.
 	FailingItems int `json:"failingItems"`

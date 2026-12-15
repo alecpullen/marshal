@@ -95,7 +95,7 @@ the package first leaves a unit that fails at every login (systemd reports it as
 removes the unit, and keeps the data directory, reporting one line —
 
 ```
-uninstalled; data kept in /home/you/.local/share/marshal
+uninstalled; data kept in /home/you/.local/share/marshal/daemon
 ```
 
 — plus, when linger is on, `linger: left enabled (per user, not per unit)`. There
@@ -103,8 +103,9 @@ is no prompt, and nothing else is printed.
 
 What is left behind, to delete by hand: `~/.config/marshal` (config, trust
 store, `fleet.toml`), `~/.local/share/marshal` (sessions, indexes, the daemon's
-log) and `~/projects` if projects were created there. Only the data directory is
-named in the output; the other two are not printed for you.
+log; the line above names its `daemon/` subdirectory) and `~/projects` if
+projects were created there. Only the data directory is named in the output; the
+other two are not printed for you.
 
 ## The AppImage
 
@@ -120,10 +121,11 @@ runtime mounts the image under a temporary directory of its own making —
 `/tmp/.mount_*`, whose suffix comes from the image's file name — and unmounts it
 when the app exits; the tray icon appears, and *Open Studio* opens the window.
 
-The image carries the four libraries a base Fedora or Arch install does not have
-— `libayatana-appindicator3`, `libayatana-indicator3`, `libdbusmenu-gtk3` and
-`libdbusmenu-glib` — because nothing pulls the indicator stack in. GTK 3 it does
-have, so GTK is taken from the distribution.
+The image carries the AppIndicator stack a base Fedora or Arch install does not
+have — `libayatana-appindicator3`, `libayatana-indicator3`,
+`libayatana-ido3-0.4`, `libdbusmenu-gtk3` and `libdbusmenu-glib`, the last three
+because the first links them — since nothing pulls the indicator stack in. GTK 3
+it does have, so GTK is taken from the distribution.
 
 ### Run here: installing the daemon from the AppImage
 
@@ -200,37 +202,66 @@ same as a host being present — the library is in the image either way.
 
 ## What was verified, and what was not
 
-Verified in the repository:
+Verified against real tooling on a Fedora 44 host, in rootless containers:
 
-- `packaging/linux/build-appimage.sh` assembles the AppDir against a stub bundle
-  built by hand for the check — none ships in the repository (`marshal_app`,
-  `bin/marshal`, `bin/webbridge`, a Studio `index.html` and a tray plugin whose
-  `ldd` output names the AppIndicator stack): the desktop
-  file's `Exec` lands as `Exec=marshal_app`, a symlinked `usr/bin/marshal_app`
-  resolves to the bundle's own binary at `usr/marshal_app` — which is what makes
-  `bin/` and `share/` resolve as they do in the tarball — all eight hicolor
-  sizes and `.DirIcon` are in place, and the four AppIndicator libraries are
-  copied into `usr/lib/marshal-app`.
-- `app/test/daemon_cli_test.dart` pins the AppImage install: the copies land in
-  `~/.local/bin` and are executable, `daemon install` runs from the copy with
-  the menu's arguments, a bundle with no `bin/marshal` refuses instead of
-  installing from the mount and leaves no `~/.local/bin` behind, and a
-  re-install replaces a symlink there rather than writing through it.
-- `app/test/menu_model_test.dart` pins the refresh route: an installed service
-  reached from an AppImage offers *Update Marshal Daemon…*, and a package
-  install offers no such item.
-- The icon set is generated from the app's 1024px master at 16…512, the sizes
-  the hicolor theme asks for.
-- `.github/workflows/release.yaml` parses, and its `app-linux` job builds the
-  `.rpm` and the AppImage from the one bundle and uploads both.
+- **The `.rpm` builds.** A real `rpmbuild -bb packaging/linux/marshal-app.spec`
+  with `--define "app_version 0.9.1"` produced
+  `marshal-app-0.9.1-1.fc44.x86_64.rpm`. Its `%install` checks passed — both
+  binaries present, the Studio present, and the launcher's `exec` line naming
+  `/opt/marshal-app/marshal_app`.
+- **`dnf` resolves its dependencies.** `dnf install` on a fresh Fedora 44 pulled
+  `gtk3`, `libayatana-appindicator-gtk3` and `xdg-utils`; the package's own
+  `Requires` are exactly those three plus `/bin/sh`. Every documented path
+  landed: the eight hicolor icons, the desktop entry, the launcher, and the two
+  symlinks. `desktop-file-validate` reports the entry clean.
+- **`FindWebbridge`'s rule holds.** `/usr/bin/marshal` resolves to
+  `/opt/marshal-app/bin/marshal`, `webbridge` sits beside it, and
+  `../share/marshal/studio` beside that.
+- **The unit names stable paths.** `marshal daemon install` run from the
+  packaged layout wrote
+  `ExecStart="/opt/marshal-app/bin/webbridge" … --marshal-bin "/opt/marshal-app/bin/marshal"`.
+  Run from `~/.local/bin` — the AppImage's route — it wrote those copies
+  instead, and the unit contains **no `/tmp/` or `.mount_` path at all**. That
+  is the failure this packaging exists to prevent.
+- **The daemon runs from the package and answers.** `webbridge` from
+  `/opt/marshal-app/bin` started, created its socket, and `marshal daemon status`
+  reported `daemon: version dev+dad56f1a39d4 … studio:
+  /opt/marshal-app/share/marshal/studio`.
+- **Linger is a default, not a prompt.** A plain `marshal daemon install` calls
+  `loginctl enable-linger` and prints `linger: enabled`; `--no-linger` calls
+  nothing and prints `linger: left off (--no-linger)`.
+- **Uninstall leaves nothing of the package.** `marshal daemon uninstall` printed
+  `uninstalled; data kept in …/.local/share/marshal/daemon`, removed the unit and
+  kept the data. `dnf remove marshal-app` then deleted `/opt/marshal-app`, both
+  symlinks, the launcher, the desktop entry and all eight icons — no leftovers.
+- **The AppImage builds with the pinned tool.** `build-appimage.sh` downloaded
+  appimagetool 1.9.1, checked it against
+  `ed4ce84f…384eb0`, and produced `marshal-app_v0.9.1_linux_x64.AppImage`. Its
+  payload holds `AppRun`, `.DirIcon` → `marshal-app.png`, the desktop entry with
+  `Exec=marshal_app`, all eight hicolor sizes, `bin/marshal`, `bin/webbridge`,
+  `share/marshal/studio/index.html`, and five bundled libraries:
+  `libayatana-appindicator3`, `libayatana-indicator3`, `libayatana-ido3-0.4`,
+  `libdbusmenu-gtk3` and `libdbusmenu-glib`.
+- **The bundle is what makes it work on Arch.** On a base Arch image with `gtk3`
+  but no AppIndicator package, the tray plugin's `ldd` reports
+  `libayatana-appindicator3.so.1 => not found`; with the image's
+  `usr/lib/marshal-app` on the path, as `AppRun` sets it, **zero** libraries are
+  unresolved. GTK is taken from the distribution and resolves either way.
 
-Not verified here, and needed before this is called done:
+Still unverified, and each needs something this repository cannot supply:
 
-- An `.rpm` built by the release job installed on Fedora with `dnf`, choosing
-  *run here*, confirming the systemd user unit survives a logout and the tray
-  shows the daemon. `rpmbuild` is not installed on the machine these files were
-  written on, so the spec has not been through a real build.
-- The AppImage run on Arch, choosing *connect* against a remote daemon and then
-  *run here*, and the copies in `~/.local/bin` being what the unit names.
-- A pre-release tag run of the release job, which is what builds either package
-  for the first time.
+- **The tray itself, and *run here* through it.** No display session was
+  available, so nothing clicked a tray menu or saw an icon. The commands those
+  items run were verified directly instead, above.
+- **Surviving a logout on Fedora**, and **the Arch run with *connect* against a
+  real daemon then *run here***. Both need a logged-in desktop session and a
+  remote daemon; the container runs verified the package-level behaviour
+  underneath them, not the session behaviour.
+- **A pre-release tag run of the release job.** Building a tag requires pushing
+  one; this work was forbidden from pushing. The two builds were therefore
+  driven by hand with the same arguments the job uses, which is what the results
+  above come from.
+
+Recorded honestly rather than claimed: the package, its dependencies, its paths,
+its unit and its payload are proven; the mouse-driven and session-driven halves
+of the same flows are not.

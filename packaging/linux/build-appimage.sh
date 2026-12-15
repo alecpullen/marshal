@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds the AppImage from the bundle the `app-linux` job built: the same
-# bytes the .tar.gz and the .rpm hold, plus the four libraries of the
+# bytes the .tar.gz and the .rpm hold, plus the five libraries of the
 # AppIndicator stack a base Fedora or Arch install may lack.
 #
 #   packaging/linux/build-appimage.sh \

@@ -422,7 +422,7 @@ func factoryRestackRepairBefore(i FactoryItem, n int) *FactoryEffect {
 		e := i.Effects[k]
 		switch e.Kind {
 		case "publish":
-			if e.Status == "completed" && (e.Outcome == nil || e.Outcome.Error == "") {
+			if e.Status == "completed" && (e.Outcome == nil || e.Outcome.Error == "") && factoryPublishPushed(i, e.ID) {
 				return nil
 			}
 		case "restack":

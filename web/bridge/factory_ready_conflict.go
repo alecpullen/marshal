@@ -123,7 +123,7 @@ func factoryConflictRepairTarget(i FactoryItem) (string, bool) {
 		switch {
 		case ev.Kind == "pr_conflicting", ev.Kind == factoryEventUpdateConflict:
 			found = n
-		case ev.Kind == "effect_completed" && ev.Message == "publish":
+		case ev.Kind == "effect_completed" && ev.Message == "publish" && factoryPublishPushed(i, ev.EffectID):
 			found = -1
 		}
 	}
@@ -148,6 +148,33 @@ func factoryConflictRepairTarget(i FactoryItem) (string, bool) {
 		break
 	}
 	return "", false
+}
+
+// factoryPublishPushed reports whether the publish an `effect_completed` event
+// names reached the remote, which is what answers a conflict.
+//
+// A publish the pre-push check stopped pushed nothing and is completed all the
+// same, so the implementer answers the check in the round it is already in
+// (design C4). Its completion is journalled with the publish's own kind, so on
+// the timeline it reads like a push that landed — and the merge it never made
+// answers nothing. The journal says which it was twice: a `prepush_failed`
+// entry naming the effect, and the outcome's own pre-push stop reason.
+func factoryPublishPushed(i FactoryItem, effectID string) bool {
+	for _, ev := range i.History {
+		if ev.Kind == "prepush_failed" && ev.EffectID == effectID {
+			return false
+		}
+	}
+	for n := range i.Effects {
+		if i.Effects[n].ID != effectID {
+			continue
+		}
+		if o := i.Effects[n].Outcome; o != nil && (o.StopReason == factoryPrePushFailed || o.StopReason == factoryPrePushUnavailable) {
+			return false
+		}
+		break
+	}
+	return true
 }
 
 // factoryConflictBudgetReason says why a conflict repair cannot start for want

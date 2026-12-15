@@ -3671,6 +3671,12 @@ type drainMember struct {
 	// with "no such method". It finishes its work and leaves through its
 	// ordinary lifecycle; nothing evicts it to obtain an acknowledgement.
 	unsupported bool
+	// carried is true when this owner's process is one a hand-over moves rather
+	// than ends: a socket-served agent, or a container, whose control channel
+	// outlives the daemon (fast restart, R3). What it reports is then carried
+	// over rather than waited for — unless the fleet itself holds something on
+	// it, which is the bridge's own work and would be ended by the re-exec.
+	carried bool
 	// gone is set once the fleet has proven the owner's process exited. A
 	// verified exit accounts for the owner's work the way a seal does.
 	gone bool
@@ -3826,6 +3832,25 @@ func (d *fleetDrain) intake(key intakeKey) (*drainReservation, error) {
 		return nil, errors.New("bridge: this fleet has no drain account to reserve with")
 	}
 	res, _, err := d.c.ReserveRoot(d.inst, "intake/"+key.String())
+	if err != nil {
+		return nil, fmt.Errorf("bridge: reserve intake %s: %w", key.String(), err)
+	}
+	if res.ID == "" {
+		return nil, fmt.Errorf("bridge: reserve intake %s: the account answered no reservation", key.String())
+	}
+	return &res, nil
+}
+
+// intakeCarried is intake for work that runs inside a socket-served agent: a
+// Factory worker's turn (fast restart, R3). The reservation is taken exactly as
+// any other — the work is admitted, and it is released only once its outcome is
+// recorded — but it is marked carried, so a hand-over shows it and does not wait
+// for it.
+func (d *fleetDrain) intakeCarried(key intakeKey) (*drainReservation, error) {
+	if d == nil {
+		return nil, errors.New("bridge: this fleet has no drain account to reserve with")
+	}
+	res, _, err := d.c.ReserveCarriedRoot(d.inst, "intake/"+key.String())
 	if err != nil {
 		return nil, fmt.Errorf("bridge: reserve intake %s: %w", key.String(), err)
 	}
@@ -4233,7 +4258,19 @@ func (d *fleetDrain) install(ctx context.Context, owner string, child *Child, re
 		d.mu.Unlock()
 		return
 	}
-	d.record(owner, raw, reg)
+	d.record(owner, raw, reg, drainCarriedProcess(child))
+}
+
+// drainCarriedProcess reports whether one live child is a process a hand-over
+// moves rather than ends (fast restart, R3): a host agent or project child on a
+// control socket of its own, or a containerized agent, whose control channel
+// outlives the daemon. A pipe-served child is the re-exec's casualty, so what it
+// holds is waited for.
+func drainCarriedProcess(child *Child) bool {
+	if child == nil {
+		return false
+	}
+	return child.Socket != nil || child.Containerized
 }
 
 // reopen asks an owner's process to withdraw the operation the daemon this one
@@ -4278,7 +4315,7 @@ func (d *fleetDrain) reopen(ctx context.Context, owner string, child *Child) {
 // record stores one owner's answer about its gate. The counts it reports are
 // display only: what the coordinator decides on is the gate, and the fleet adds
 // its own holds to it.
-func (d *fleetDrain) record(owner string, raw json.RawMessage, reg *Registry) {
+func (d *fleetDrain) record(owner string, raw json.RawMessage, reg *Registry, carried bool) {
 	if d == nil || owner == "" {
 		return
 	}
@@ -4306,6 +4343,7 @@ func (d *fleetDrain) record(owner string, raw json.RawMessage, reg *Registry) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	o := d.memberLocked(owner, owner)
+	o.carried = carried
 	switch {
 	case st.Empty || st.Gate == "drained":
 		o.reportGate = drainGateSealed
@@ -4535,8 +4573,13 @@ func (d *fleetDrain) ackLocked(owner string, o *drainMember) {
 		Running:     o.running,
 		Waiting:     waiting,
 		NeedsPerson: o.needsPerson,
-		Detail:      o.detail,
-		Work:        o.work,
+		// Carried over only when everything the owner holds is its own agent's
+		// work: a terminal or an unfinished admission is the bridge's own, and a
+		// re-exec would end it (fast restart, R3).
+		CarriedOver: o.carried && gate == drainGateWaiting &&
+			len(o.terminals) == 0 && len(o.reservations) == 0,
+		Detail: o.detail,
+		Work:   o.work,
 	})
 }
 

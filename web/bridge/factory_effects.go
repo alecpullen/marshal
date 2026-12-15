@@ -110,6 +110,13 @@ func (f *factoryEffects) admitDispatch(item FactoryItem, e FactoryEffect) (*drai
 	if factoryBridgeEffects[e.Kind] {
 		return fleet.admitShortEffect(key, e.Kind)
 	}
+	// A worker's turn runs inside its agent, which a hand-over keeps running, so
+	// its reservation is carried over rather than waited for (fast restart, R3,
+	// Decision 3). A spawn is not: it is the bridge creating a process, and it
+	// still holds.
+	if factoryTurnEffectKinds[e.Kind] && e.Kind != "spawn" {
+		return fleet.admitCarriedEffect(key)
+	}
 	return fleet.admitEffect(key)
 }
 

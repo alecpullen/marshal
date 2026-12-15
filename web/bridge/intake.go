@@ -304,6 +304,26 @@ func (f *Fleet) admitEffect(key intakeKey) (*drainReservation, error) {
 	return d.intake(key)
 }
 
+// admitCarriedEffect is admitEffect for work that runs inside a socket-served
+// agent rather than in the bridge: a Factory worker's turn (fast restart, R3).
+//
+// The reservation is the same one, taken the same way and released the same way;
+// what differs is that a hand-over does not wait for it, because the agent it
+// runs in keeps running across the re-exec and the next daemon picks the turn up.
+// A full drain waits for it exactly as before.
+func (f *Fleet) admitCarriedEffect(key intakeKey) (*drainReservation, error) {
+	d := f.drainOwners()
+	if err := d.admissionClosed(key.Surface); err != nil {
+		return nil, err
+	}
+	if d == nil {
+		// No coordinator installed: nothing to reserve with, so nothing a drain
+		// could activate over.
+		return nil, nil
+	}
+	return d.intakeCarried(key)
+}
+
 // admitShortEffect is admitEffect for one bridge-run Factory effect: a seed, a
 // publish, a pull request's creation, a stack or a restack. These are the
 // effects the bridge runs itself, in seconds, and a restart drain keeps

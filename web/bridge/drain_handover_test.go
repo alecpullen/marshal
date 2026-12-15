@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -242,5 +243,190 @@ func TestPipeAgentStartedDuringTheDrainTurnsItFull(t *testing.T) {
 	}
 	if got := c.rec.Kind; got != drainstate.KindFull {
 		t.Fatalf("recorded kind after a transition = %q, want %q", got, drainstate.KindFull)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// What a hand-over waits for (Decision 3).
+
+// ackWaitingOwner registers owner and has it report a closed gate with work still
+// running in it — a turn, a watch or a command — carried or not.
+func ackWaitingOwner(t *testing.T, c *drainCoordinator, owner string, carried bool) {
+	t.Helper()
+	process := "proc-" + owner
+	gen, _, err := c.RegisterOwner(drainTestInstance, owner, owner, process)
+	if err != nil {
+		t.Fatalf("register %s: %v", owner, err)
+	}
+	drainID := c.Status().OperationID
+	if _, err := c.AcknowledgeOwner(drainTestInstance, drainOwnerAck{
+		DrainID:     drainID,
+		Owner:       owner,
+		Generation:  gen,
+		Process:     process,
+		Gate:        drainGateWaiting,
+		Running:     1,
+		Waiting:     1,
+		CarriedOver: carried,
+		Detail:      "a turn is running in this agent",
+	}); err != nil {
+		t.Fatalf("acknowledge %s: %v", owner, err)
+	}
+}
+
+// sealHandoverOwners declares the owner set complete, which is what the final
+// decision needs to know it is deciding over a known set rather than silence.
+func sealHandoverOwners(t *testing.T, c *drainCoordinator) {
+	t.Helper()
+	if _, err := c.SealOwners(drainTestInstance); err != nil {
+		t.Fatalf("seal the owner set: %v", err)
+	}
+}
+
+// activateOne records the one activation attempt and returns its outcome.
+func activateOne(c *drainCoordinator) (contract.DrainStatus, error) {
+	st := c.Status()
+	return c.TryActivate(drainTestInstance, st.OperationID, st.Target.ID)
+}
+
+// TestHandoverActivatesWithAWorkerTurnRunning is the whole point of the third
+// plan: a worker's turn running inside a socket-served agent does not hold a
+// hand-over. The agent acknowledged its gate, so it admits nothing new, and the
+// turn keeps running in the process the next daemon reattaches to.
+func TestHandoverActivatesWithAWorkerTurnRunning(t *testing.T) {
+	agents := &agentFacts{}
+	agents.set(socketAgent("worker-a", 1))
+	c := newHandoverCoordinator(t, newDrainTestJournal(drainTestInstance), agents)
+
+	startHandoverDrain(t, c, controlPair("pair-compatible", 1, 1))
+	ackWaitingOwner(t, c, "owner-worker-a", true)
+	// And the Factory's reservation for that turn: admitted, not yet recorded.
+	turn, _, err := c.ReserveCarriedRoot(drainTestInstance, "intake/factory:item-1/effect-1")
+	if err != nil {
+		t.Fatalf("reserve the worker turn: %v", err)
+	}
+	if !turn.Carried {
+		t.Fatal("the worker turn's reservation is not marked carried")
+	}
+	sealHandoverOwners(t, c)
+
+	// Both blockers are shown, and both are marked carried over: an operator sees
+	// the turn that keeps going.
+	st := c.Status()
+	if len(st.Blockers) != 2 {
+		t.Fatalf("blockers = %+v, want the owner and the turn", st.Blockers)
+	}
+	for _, b := range st.Blockers {
+		if !b.CarriedOver {
+			t.Fatalf("blocker %+v is not marked carried over", b)
+		}
+	}
+
+	after, err := activateOne(c)
+	if err != nil {
+		t.Fatalf("a hand-over waited for a carried turn: %v (blockers %+v)", err, after.Blockers)
+	}
+	if got, want := after.Phase, contract.DrainPhaseActivating; got != want {
+		t.Fatalf("phase = %q, want %q", got, want)
+	}
+}
+
+// TestHandoverWaitsForABridgeRunMerge is the other side of Decision 3: a merge
+// the bridge is running itself does not move with the agents, so it holds. The
+// drain waits for it and then activates.
+func TestHandoverWaitsForABridgeRunMerge(t *testing.T) {
+	agents := &agentFacts{}
+	agents.set(socketAgent("worker-a", 1))
+	c := newHandoverCoordinator(t, newDrainTestJournal(drainTestInstance), agents)
+
+	startHandoverDrain(t, c, controlPair("pair-compatible", 1, 1))
+	ackWaitingOwner(t, c, "owner-worker-a", true)
+	merge, _, err := c.ReserveBridge(drainTestInstance, bridgeEffectOwnerPrefix+"merge/item-1")
+	if err != nil {
+		t.Fatalf("reserve the bridge-run merge: %v", err)
+	}
+	sealHandoverOwners(t, c)
+
+	if _, err := activateOne(c); !errors.Is(err, ErrDrainNotReady) {
+		t.Fatalf("activation = %v, want it refused while a bridge-run merge is outstanding", err)
+	}
+	st := c.Status()
+	if st.Phase == contract.DrainPhaseActivating {
+		t.Fatal("a hand-over activated while the bridge was running the merge itself")
+	}
+	// The merge is shown, and not as carried over: it is exactly what the drain
+	// is waiting for.
+	found := false
+	for _, b := range st.Blockers {
+		if b.Owner == merge.ID {
+			found = true
+			if b.CarriedOver {
+				t.Fatalf("the bridge-run merge is marked carried over: %+v", b)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("blockers = %+v, want the bridge-run merge", st.Blockers)
+	}
+
+	if _, err := c.CompleteReservation(drainTestInstance, merge.ID); err != nil {
+		t.Fatalf("complete the merge: %v", err)
+	}
+	after, err := activateOne(c)
+	if err != nil {
+		t.Fatalf("the hand-over did not activate once the merge was recorded: %v", err)
+	}
+	if got, want := after.Phase, contract.DrainPhaseActivating; got != want {
+		t.Fatalf("phase = %q, want %q", got, want)
+	}
+}
+
+// TestHandoverWaitsForABridgeTerminal: an open terminal is the bridge's own
+// work, so the owner holding it reports the gate as waiting *without* the carried
+// marker. A hand-over waits for it, because a re-exec ends it.
+func TestHandoverWaitsForABridgeTerminal(t *testing.T) {
+	agents := &agentFacts{}
+	agents.set(socketAgent("worker-a", 1))
+	c := newHandoverCoordinator(t, newDrainTestJournal(drainTestInstance), agents)
+
+	startHandoverDrain(t, c, controlPair("pair-compatible", 1, 1))
+	ackWaitingOwner(t, c, "owner-worker-a", false)
+	sealHandoverOwners(t, c)
+
+	if _, err := activateOne(c); !errors.Is(err, ErrDrainNotReady) {
+		t.Fatalf("activation = %v, want it refused while a terminal is open", err)
+	}
+	st := c.Status()
+	if len(st.Blockers) != 1 || st.Blockers[0].CarriedOver {
+		t.Fatalf("blockers = %+v, want the owner holding the terminal, not carried over", st.Blockers)
+	}
+}
+
+// TestFullDrainStillWaitsForTheTurn is the rule the first version's drain keeps:
+// when the pair cannot hand over, the same turn is work the restart ends, so the
+// full drain waits for it exactly as it always did — carried markings and all.
+func TestFullDrainStillWaitsForTheTurn(t *testing.T) {
+	agents := &agentFacts{}
+	agents.set(pipeAgent("worker-a"))
+	c := newHandoverCoordinator(t, newDrainTestJournal(drainTestInstance), agents)
+
+	st := startHandoverDrain(t, c, controlPair("pair-compatible", 1, 1))
+	if got, want := st.Kind, contract.DrainKindFull; got != want {
+		t.Fatalf("kind = %q, want %q", got, want)
+	}
+	ackWaitingOwner(t, c, "owner-worker-a", true)
+	if _, _, err := c.ReserveCarriedRoot(drainTestInstance, "intake/factory:item-1/effect-1"); err != nil {
+		t.Fatalf("reserve the worker turn: %v", err)
+	}
+	sealHandoverOwners(t, c)
+
+	if _, err := activateOne(c); !errors.Is(err, ErrDrainNotReady) {
+		t.Fatalf("a full drain activated over a running turn: %v", err)
+	}
+	// And nothing is shown as carried over, because a full drain carries nothing.
+	for _, b := range c.Status().Blockers {
+		if b.CarriedOver {
+			t.Fatalf("a full drain marked %+v carried over", b)
+		}
 	}
 }

@@ -117,9 +117,7 @@ Future<void> main() async {
   // "Getting set up" card does not come back for a host that was ready before.
   final preferenceStore = openPreferenceStore();
   final urlHosts = UrlHosts(preferenceStore);
-  final hosts = HostRegistry(
-    discovery: () => discoverHosts(urls: urlHosts),
-  );
+  final hosts = HostRegistry(discovery: () => discoverHosts(urls: urlHosts));
   final store = FleetStore(
     hosts,
     setupMemory: SetupMemory(

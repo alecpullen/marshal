@@ -495,10 +495,7 @@ class _HostUrlFormState extends State<HostUrlForm> {
               _checking ? 'Checking' : 'Check the address',
               onTap: _busy ? null : _check,
             ),
-            Btn.primary(
-              _adding ? 'Adding' : 'Add',
-              onTap: _busy ? null : _add,
-            ),
+            Btn.primary(_adding ? 'Adding' : 'Add', onTap: _busy ? null : _add),
           ],
         ),
       ],

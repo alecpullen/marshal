@@ -288,9 +288,8 @@ void main() {
     // tree that lost them.
     for (final name in transports) {
       expect(
-        dartFilesUnder(client).any(
-          (file) => RegExp('\\b$name\\b').hasMatch(file.code),
-        ),
+        dartFilesUnder(client)
+            .any((file) => RegExp('\\b$name\\b').hasMatch(file.code)),
         isTrue,
         reason: '$name is a transport this app has, and the rule must read it',
       );

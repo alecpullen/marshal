@@ -405,11 +405,9 @@ void main() {
       reason: 'the address is kept in this device\'s own preferences',
     );
     expect(urls.read().single.url, Uri.parse('https://strix.tailnet.ts.net'));
-    expect(
-      runner.calls,
-      ['discover'],
-      reason: 'nothing is written to the daemon\'s fleet file',
-    );
+    expect(runner.calls, [
+      'discover',
+    ], reason: 'nothing is written to the daemon\'s fleet file');
   });
 
   test('an address that answers nothing is not kept', () async {
@@ -455,31 +453,32 @@ void main() {
     expect(urls.read(), isEmpty, reason: 'a check keeps nothing');
   });
 
-  test('an address is refused when its name is already one of the hosts', () async {
-    final urls = UrlHosts(_MemoryPreferences())
-      ..add(UrlHost(name: 'strix', url: Uri.parse('https://old.example')));
-    final model = HostsModel(
-      () => [_host('strix')],
-      urlHosts: urls,
-      probeUrl: (url) async =>
-          const UrlHostAnswer.answered(version: '0.9.1'),
-    );
+  test(
+    'an address is refused when its name is already one of the hosts',
+    () async {
+      final urls = UrlHosts(_MemoryPreferences())
+        ..add(UrlHost(name: 'strix', url: Uri.parse('https://old.example')));
+      final model = HostsModel(
+        () => [_host('strix')],
+        urlHosts: urls,
+        probeUrl: (url) async => const UrlHostAnswer.answered(version: '0.9.1'),
+      );
 
-    await expectLater(
-      model.addUrl(
-        const HostDraft(name: 'strix', url: 'https://strix.tailnet.ts.net'),
-      ),
-      throwsA(isA<FleetProfileFailure>()),
-    );
-    expect(urls.read().single.url, Uri.parse('https://old.example'));
-  });
+      await expectLater(
+        model.addUrl(
+          const HostDraft(name: 'strix', url: 'https://strix.tailnet.ts.net'),
+        ),
+        throwsA(isA<FleetProfileFailure>()),
+      );
+      expect(urls.read().single.url, Uri.parse('https://old.example'));
+    },
+  );
 
   test('an address that is not one is refused with the right words', () async {
     final model = HostsModel(
       () => const <HostView>[],
       urlHosts: UrlHosts(_MemoryPreferences()),
-      probeUrl: (url) async =>
-          const UrlHostAnswer.answered(version: '0.9.1'),
+      probeUrl: (url) async => const UrlHostAnswer.answered(version: '0.9.1'),
     );
 
     await expectLater(
@@ -520,8 +519,7 @@ void main() {
   test('a model with no store cannot add a host by its address', () async {
     final model = HostsModel(
       () => const <HostView>[],
-      probeUrl: (url) async =>
-          const UrlHostAnswer.answered(version: '0.9.1'),
+      probeUrl: (url) async => const UrlHostAnswer.answered(version: '0.9.1'),
     );
 
     expect(model.canAddUrl, isFalse);
@@ -533,24 +531,29 @@ void main() {
     );
   });
 
-  test('what a host added by its address is reached at is the store\'s', () async {
-    // The store answers, so the detail and the removal both know where a host
-    // came from without the row having to say it.
-    final urls = UrlHosts(_MemoryPreferences())
-      ..add(
-        UrlHost(name: 'strix', url: Uri.parse('https://strix.tailnet.ts.net')),
+  test(
+    'what a host added by its address is reached at is the store\'s',
+    () async {
+      // The store answers, so the detail and the removal both know where a host
+      // came from without the row having to say it.
+      final urls = UrlHosts(_MemoryPreferences())
+        ..add(
+          UrlHost(
+            name: 'strix',
+            url: Uri.parse('https://strix.tailnet.ts.net'),
+          ),
+        );
+      final model = HostsModel(
+        () => const <HostView>[],
+        urlHosts: urls,
+        probeUrl: (url) async => const UrlHostAnswer.answered(version: '0.9.1'),
       );
-    final model = HostsModel(
-      () => const <HostView>[],
-      urlHosts: urls,
-      probeUrl: (url) async =>
-          const UrlHostAnswer.answered(version: '0.9.1'),
-    );
 
-    expect(model.canAddUrl, isTrue);
-    expect(model.urlOf('strix'), Uri.parse('https://strix.tailnet.ts.net'));
-    expect(model.urlOf('box'), isNull);
-  });
+      expect(model.canAddUrl, isTrue);
+      expect(model.urlOf('strix'), Uri.parse('https://strix.tailnet.ts.net'));
+      expect(model.urlOf('box'), isNull);
+    },
+  );
 }
 
 /// This device's preference store, in memory.

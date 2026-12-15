@@ -93,10 +93,7 @@ List<HostSpec> _urlHosts(UrlHosts? urls) => [
 Future<UrlHostAnswer> probeUrlHost(Uri url) async {
   try {
     final info = await BridgeClient(httpsTransport(url)).daemon();
-    return UrlHostAnswer.answered(
-      version: info.version,
-      profile: info.profile,
-    );
+    return UrlHostAnswer.answered(version: info.version, profile: info.profile);
   } on SignInRequired catch (failure) {
     // The proxy's own words already say a browser sign-in is wanted and this
     // app cannot give one; the address it pointed at is worth keeping.

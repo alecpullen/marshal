@@ -25,7 +25,9 @@ void main() {
   late Uri base;
 
   /// Starts a server answering with [handle], on a port this machine holds.
-  Future<void> serve(FutureOr<void> Function(HttpRequest request) handle) async {
+  Future<void> serve(
+    FutureOr<void> Function(HttpRequest request) handle,
+  ) async {
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => server.close(force: true));
     server.listen((request) async {
@@ -146,12 +148,9 @@ void main() {
       await request.response.close();
     });
 
-    final failure = await httpsTransport(
-      base,
-    ).send(const Request(path: '/api/agents')).then<Object?>(
-      (_) => null,
-      onError: (Object error) => error,
-    );
+    final failure = await httpsTransport(base)
+        .send(const Request(path: '/api/agents'))
+        .then<Object?>((_) => null, onError: (Object error) => error);
 
     expect(failure, isA<BridgeFailure>());
     expect((failure! as BridgeFailure).status, 500);
@@ -186,86 +185,87 @@ void main() {
     expect(response.body, isEmpty);
   });
 
-  test('a redirect is the sign-in this app cannot do, and is not followed', () async {
-    var requests = 0;
-    await serve((request) async {
-      requests++;
-      request.response.statusCode = 302;
-      request.response.headers.set(
-        'location',
-        'https://authentik.example.com/outpost.goauthentik.io/start',
+  test(
+    'a redirect is the sign-in this app cannot do, and is not followed',
+    () async {
+      var requests = 0;
+      await serve((request) async {
+        requests++;
+        request.response.statusCode = 302;
+        request.response.headers.set(
+          'location',
+          'https://authentik.example.com/outpost.goauthentik.io/start',
+        );
+        request.response.write('<html>sign in</html>');
+        await request.response.close();
+      });
+
+      final failure = await httpsTransport(base)
+          .send(const Request(path: '/api/daemon'))
+          .then<Object?>((_) => null, onError: (Object error) => error);
+
+      expect(failure, isA<SignInRequired>());
+      expect(
+        failure,
+        isA<Unauthorized>(),
+        reason: 'it is the terminal refusal a browser reads its redirect as',
       );
-      request.response.write('<html>sign in</html>');
-      await request.response.close();
-    });
+      final signIn = failure! as SignInRequired;
+      expect(signIn.message, contains('asks for a browser sign-in'));
+      expect(
+        signIn.message,
+        contains('this app cannot do yet'),
+        reason: 'the words say what is missing, not that the daemon is down',
+      );
+      expect(
+        signIn.location,
+        Uri.parse('https://authentik.example.com/outpost.goauthentik.io/start'),
+        reason: 'where it was sent is kept for a reader',
+      );
+      expect(
+        requests,
+        1,
+        reason:
+            'the sign-in page is never fetched: this app shows no login page',
+      );
+      await expectLater(
+        httpsTransport(base).lines(const Request(path: '/api/events')),
+        emitsError(isA<SignInRequired>()),
+      );
+    },
+  );
 
-    final failure = await httpsTransport(
-      base,
-    ).send(const Request(path: '/api/daemon')).then<Object?>(
-      (_) => null,
-      onError: (Object error) => error,
-    );
+  test(
+    'a certificate this device refuses is unreachable, not a sign-out',
+    () async {
+      // A server speaking plain HTTP under an https: address: the TLS handshake
+      // fails, which is what a self-signed or expired certificate does to this
+      // client. It is nothing answering — every retry fails the same way — and
+      // never a sign-out, which would tell a reader to reload a page.
+      await serve((request) async {
+        request.response.write('{}');
+        await request.response.close();
+      });
+      final address = base.replace(scheme: 'https');
 
-    expect(failure, isA<SignInRequired>());
-    expect(
-      failure,
-      isA<Unauthorized>(),
-      reason: 'it is the terminal refusal a browser reads its redirect as',
-    );
-    final signIn = failure! as SignInRequired;
-    expect(signIn.message, contains('asks for a browser sign-in'));
-    expect(
-      signIn.message,
-      contains('this app cannot do yet'),
-      reason: 'the words say what is missing, not that the daemon is down',
-    );
-    expect(
-      signIn.location,
-      Uri.parse('https://authentik.example.com/outpost.goauthentik.io/start'),
-      reason: 'where it was sent is kept for a reader',
-    );
-    expect(
-      requests,
-      1,
-      reason: 'the sign-in page is never fetched: this app shows no login page',
-    );
-    await expectLater(
-      httpsTransport(base).lines(const Request(path: '/api/events')),
-      emitsError(isA<SignInRequired>()),
-    );
-  });
+      final failure = await httpsTransport(address)
+          .send(const Request(path: '/api/daemon'))
+          .then<Object?>((_) => null, onError: (Object error) => error);
 
-  test('a certificate this device refuses is unreachable, not a sign-out', () async {
-    // A server speaking plain HTTP under an https: address: the TLS handshake
-    // fails, which is what a self-signed or expired certificate does to this
-    // client. It is nothing answering — every retry fails the same way — and
-    // never a sign-out, which would tell a reader to reload a page.
-    await serve((request) async {
-      request.response.write('{}');
-      await request.response.close();
-    });
-    final address = base.replace(scheme: 'https');
-
-    final failure = await httpsTransport(
-      address,
-    ).send(const Request(path: '/api/daemon')).then<Object?>(
-      (_) => null,
-      onError: (Object error) => error,
-    );
-
-    expect(failure, isA<CertificateProblem>());
-    expect(failure, isA<BridgeUnreachable>());
-    expect(
-      failure,
-      isNot(isA<Unauthorized>()),
-      reason: 'a refused certificate is not a signed-out app',
-    );
-    expect(
-      (failure! as CertificateProblem).reason,
-      isNotEmpty,
-      reason: 'what the platform said about the certificate is kept',
-    );
-  });
+      expect(failure, isA<CertificateProblem>());
+      expect(failure, isA<BridgeUnreachable>());
+      expect(
+        failure,
+        isNot(isA<Unauthorized>()),
+        reason: 'a refused certificate is not a signed-out app',
+      );
+      expect(
+        (failure! as CertificateProblem).reason,
+        isNotEmpty,
+        reason: 'what the platform said about the certificate is kept',
+      );
+    },
+  );
 
   test('a dropped stream reconnects and delivers what follows', () async {
     // The event stream the fleet rows follow, over this transport: the first

@@ -50,10 +50,7 @@ class _HttpsTransport implements Transport {
   }
 
   /// Opens the request and answers its response, before the body is read.
-  Future<HttpClientResponse> _open(
-    HttpClient client,
-    Request request,
-  ) async {
+  Future<HttpClientResponse> _open(HttpClient client, Request request) async {
     try {
       final httpRequest = await client.openUrl(request.method, _uri(request));
       // A proxy answers a session it no longer holds with a redirect to its

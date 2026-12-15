@@ -12,7 +12,9 @@ void main() {
 
   test('a host is kept with its name and read back with its address', () {
     final urls = UrlHosts(store)
-      ..add(UrlHost(name: 'strix', url: Uri.parse('https://box.tailnet.ts.net')));
+      ..add(
+        UrlHost(name: 'strix', url: Uri.parse('https://box.tailnet.ts.net')),
+      );
 
     final held = urls.read().single;
     expect(held.name, 'strix');
@@ -81,22 +83,25 @@ void main() {
     expect(urls.read(), isEmpty);
   });
 
-  test('an address is completed to https and kept without its trailing slash', () {
-    expect(
-      urlHostAddress('box.tailnet.ts.net'),
-      Uri.parse('https://box.tailnet.ts.net'),
-    );
-    expect(
-      urlHostAddress('https://box.tailnet.ts.net/'),
-      Uri.parse('https://box.tailnet.ts.net'),
-      reason: 'a route is appended to the base, so the base names no path',
-    );
-    expect(
-      urlHostAddress('  https://box.tailnet.ts.net/marshal  '),
-      Uri.parse('https://box.tailnet.ts.net/marshal'),
-      reason: 'a proxy may mount the daemon under a path',
-    );
-  });
+  test(
+    'an address is completed to https and kept without its trailing slash',
+    () {
+      expect(
+        urlHostAddress('box.tailnet.ts.net'),
+        Uri.parse('https://box.tailnet.ts.net'),
+      );
+      expect(
+        urlHostAddress('https://box.tailnet.ts.net/'),
+        Uri.parse('https://box.tailnet.ts.net'),
+        reason: 'a route is appended to the base, so the base names no path',
+      );
+      expect(
+        urlHostAddress('  https://box.tailnet.ts.net/marshal  '),
+        Uri.parse('https://box.tailnet.ts.net/marshal'),
+        reason: 'a proxy may mount the daemon under a path',
+      );
+    },
+  );
 
   test('what is not an address is refused', () {
     for (final text in [

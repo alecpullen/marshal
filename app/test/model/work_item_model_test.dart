@@ -228,6 +228,26 @@ void main() {
         ).text,
         'You said the worker had stopped',
       );
+      // The factory's own counterpart to that attestation (design D1): a
+      // restart took the worker mid-turn, and the factory recovered the step
+      // itself. The entry says who decided, and the bridge's message — which
+      // names the boot — stays beside it as the detail.
+      final attested = entryOf(
+        'factory_attestation',
+        'the factory recorded worker agent-1 stopped after a daemon restart '
+            '(boot boot-2); its saved session resumes in the same checkout',
+      );
+      expect(
+        attested.text,
+        'Recovered after a restart: the factory resumed the worker',
+      );
+      expect(attested.detail, contains('boot-2'));
+      expect(
+        entryOf('factory_restart_recovered', 'a restart left the review in '
+            'flight (boot boot-2); the review runs again for the same head')
+            .text,
+        'Recovered after a restart',
+      );
     });
 
     test('a policy answer names the choice it took and the options it passed '

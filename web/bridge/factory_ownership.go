@@ -472,10 +472,21 @@ func (f *Fleet) ResumeFactoryWorkerFresh(ctx context.Context, item FactoryItem, 
 	}
 	conf := approval.Config
 	mode, auto, route := "act", conf.ImplementerAuto, conf.ImplementerRouting
+	// A recovered reviewer is started exactly as a spawned one is: Ask with the
+	// build-and-test grant, so a recovered reviewer does not lose verify and
+	// start asking the person for Act (design D3). An implementer sends no
+	// verify key, as its spawn sends none.
+	var verify *bool
 	if previous.Role == "reviewer" {
 		mode, auto, route = "ask", false, factoryReviewerRouteFor(item, approval.Revision, 0, conf)
+		grant := true
+		verify = &grant
 	}
-	params := map[string]any{"cwd": cwd, "mcpServers": []any{}, "name": "Factory recovery " + item.ID, "policy": map[string]any{"mode": mode, "auto": auto}}
+	policy := map[string]any{"mode": mode, "auto": auto}
+	if verify != nil {
+		policy["verify"] = *verify
+	}
+	params := map[string]any{"cwd": cwd, "mcpServers": []any{}, "name": "Factory recovery " + item.ID, "policy": policy}
 	if route = factoryWorkerRoute(route, previous.Role); len(route) > 0 {
 		params["routing"] = route
 	}

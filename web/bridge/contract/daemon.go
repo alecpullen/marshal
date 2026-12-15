@@ -44,6 +44,11 @@ type DaemonInfo struct {
 	// StudioDir is the directory the Studio is served from, or "" when the
 	// daemon found none (one-daemon D12).
 	StudioDir string `json:"studioDir,omitempty"`
+	// Identity is whether the web listener attributes a request to the person
+	// the operator's proxy names, whether it trusts the header that carries
+	// them, and why not when it does not (who-did-what D2). It reports no
+	// names, so a listener that is not trusted never leaks one.
+	Identity *DaemonIdentity `json:"identity,omitempty"`
 	// Recovery is the fleet's start-up recovery, when this daemon keeps
 	// retained agents: the capacity it admits work with and how much retained
 	// work is in each state. It is absent on a daemon that keeps no fleet, on
@@ -66,6 +71,18 @@ type DaemonInfo struct {
 	// Unlike Checks this field is not sanitized, and it is omitted when the
 	// process was started with no arguments or on a daemon older than it.
 	ServiceArgs []string `json:"serviceArgs,omitempty"`
+}
+
+// DaemonIdentity is what a daemon reports about the person behind the proxy
+// (who-did-what D2): whether an identity header is configured, whether this
+// listener trusts the header that carries it, and why not when it does not.
+// It reports no names: a field naming anyone would leak who is signed in, and
+// the Studio shows who *you* are from your own request, not from a document
+// anyone can read.
+type DaemonIdentity struct {
+	Configured bool   `json:"configured"`
+	Trusted    bool   `json:"trusted"`
+	Reason     string `json:"reason,omitempty"`
 }
 
 // DaemonCheck is one server setup check as GET /api/daemon reports it. The
@@ -675,6 +692,11 @@ type DrainStatus struct {
 	// away from, newest last: one restart that installed three fixes can say
 	// what it replaced.
 	SupersededFrom []string `json:"supersededFrom,omitempty"`
+	// Yield is whether the operator asked this operation to yield running
+	// Factory worker turns at a safe point rather than wait for them (R5). It is
+	// never set on its own, and once set it stays set: withdrawing the operation
+	// is the way to take it back.
+	Yield bool `json:"yield,omitempty"`
 }
 
 // DrainBlockerHeld is the work that held a drain longest: what kind of hold it

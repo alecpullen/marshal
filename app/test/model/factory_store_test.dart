@@ -14,8 +14,10 @@ import 'package:marshal_app/src/client/transport.dart'
         Transport,
         unixTransport;
 import 'package:marshal_app/src/model/factory_store.dart';
+import 'package:marshal_app/src/model/floor_list_model.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/nav_model.dart';
+import 'package:marshal_app/src/model/overview_model.dart';
 import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/thread_ref.dart';
 import 'package:marshal_app/src/model/work_item_model.dart';
@@ -50,6 +52,19 @@ FactoryItemStatus derivedStatus(String id, String cause) => FactoryItemStatus(
 
 FactoryStatuses statusesBody(String id, String cause) =>
     FactoryStatuses(statuses: {id: derivedStatus(id, cause)});
+
+/// A status that says who has the item's next move, which is what the Floor's
+/// sections are drawn from (floor-attention D3).
+FactoryItemStatus waitingStatus(String id, String waitingOn) =>
+    FactoryItemStatus(
+      itemID: id,
+      retryNeedsRounds: false,
+      unpushed: 0,
+      unpushedKnown: false,
+      observedAt: '2026-11-17T09:45:00Z',
+      waitingOn: waitingOn,
+      waitingSince: '2026-11-17T09:45:00Z',
+    );
 
 FactoryHealth fixtureHealth() => FactoryHealth(
   scheduler: 'running',
@@ -1322,6 +1337,19 @@ void main() {
       .where((request) => request.uri == '/api/factory/items/$id')
       .length;
 
+  /// How many times an item's own status route has been read for [host], and
+  /// for one item when [id] names it.
+  int itemStatusReads(ModelFixture fixture, String host, [String? id]) =>
+      fixture
+          .requests(host)
+          .where(
+            (request) =>
+                request.uri.startsWith('/api/factory/items/') &&
+                request.uri.endsWith('/status') &&
+                (id == null || request.uri == '/api/factory/items/$id/status'),
+          )
+          .length;
+
   /// Serves one item's detail route, as the drill-in reads it.
   void serveDetail(
     ModelFixture fixture,
@@ -2021,6 +2049,468 @@ void main() {
     // An item the bridge said nothing about has no status, which is not the
     // same as a status that says nothing stopped.
     expect(factory.statusOf('local', 'item-2'), isNull);
+  });
+
+  test(
+    "a changed item's read takes its own status, not every status",
+    () async {
+      final fixture = await ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          projects: [project('/home/u/alpha')],
+          factoryItems: [
+            factoryItem(id: 'item-1'),
+            factoryItem(id: 'item-2'),
+          ],
+          factoryStatuses: {
+            'item-1': derivedStatus('item-1', 'report_rejected'),
+            'item-2': derivedStatus('item-2', 'checks_blocked'),
+          },
+        ),
+      ]);
+      final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+      addTearDown(factory.dispose);
+      await factory.refresh('local');
+      factory.open('local', 'item-1');
+      await eventually(() => factory.isFull('local', 'item-1'));
+      await settle();
+      final statuses = statusReads(fixture, 'local');
+      final oneStatus = itemStatusReads(fixture, 'local', 'item-1');
+      final details = detailReads(fixture, 'local', 'item-1');
+
+      // The item moves on. Its own status route answers the new line; the whole
+      // statuses route is left holding what it held, so a store that reads it
+      // instead cannot pass by accident.
+      serveDetail(fixture, 'local', factoryItem(id: 'item-1', version: 2));
+      fixture.serve(
+        'local',
+        '/api/factory/items/item-1/status',
+        derivedStatus('item-1', 'approval_needed').toJson(),
+      );
+      fixture.delta('local', {
+        'kind': 'factory_item',
+        'itemId': 'item-1',
+        'version': 2,
+      });
+      await eventually(
+        () => factory.statusOf('local', 'item-1')?.cause == 'approval_needed',
+      );
+      await settle();
+
+      expect(detailReads(fixture, 'local', 'item-1'), details + 1);
+      expect(itemStatusReads(fixture, 'local', 'item-1'), oneStatus + 1);
+      expect(
+        statusReads(fixture, 'local'),
+        statuses,
+        reason: 'one item changed, so the bridge derives that item alone',
+      );
+      expect(
+        factory.statusOf('local', 'item-2')?.cause,
+        'checks_blocked',
+        reason: 'an item nobody changed keeps the status it had',
+      );
+    },
+  );
+
+  test("a changed item's status moves its row alone", () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        factoryItems: [
+          factoryItem(id: 'item-1'),
+          factoryItem(id: 'item-2'),
+        ],
+        factoryStatuses: {
+          'item-1': waitingStatus('item-1', 'worker'),
+          'item-2': waitingStatus('item-2', 'worker'),
+        },
+      ),
+    ]);
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+    await factory.refresh('local');
+    factory.open('local', 'item-1');
+    await eventually(() => factory.isFull('local', 'item-1'));
+    await settle();
+
+    // The Floor's own read of who has each next move: the statuses the store
+    // holds, grouped exactly as the shell groups them (floor-attention D3).
+    List<String> rowsIn(String group) {
+      final items = [
+        for (final item in factory.items()) (host: 'local', item: item),
+      ];
+      final statuses = {
+        for (final entry in items)
+          (entry.host, entry.item.id): ?factory.statusOf(
+            entry.host,
+            entry.item.id,
+          ),
+      };
+      final groups = floorListGroups(
+        buildFloorModel(
+          items: items,
+          independentAgents: const [],
+          hosts: const <HostCapacity>[],
+          needsYouCount: 0,
+          readyPullCount: 0,
+        ).allOrders,
+        statuses,
+        FloorGrouping.waitingOn,
+        fixture.clock.now(),
+      );
+      for (final held in groups) {
+        if (held.key != group) continue;
+        return [for (final row in held.rows) row.order.item.id];
+      }
+      return const [];
+    }
+
+    expect(rowsIn(floorWorkingGroupKey), ['item-1', 'item-2']);
+    expect(rowsIn(floorYouGroupKey), isEmpty);
+
+    // The item stops for the person: its dot goes yellow at once, and its row
+    // has to move with it rather than at the next whole statuses read.
+    serveDetail(
+      fixture,
+      'local',
+      factoryItem(id: 'item-1', version: 2, state: 'needs_input'),
+    );
+    fixture.serve(
+      'local',
+      '/api/factory/items/item-1/status',
+      waitingStatus('item-1', 'person').toJson(),
+    );
+    fixture.delta('local', {
+      'kind': 'factory_item',
+      'itemId': 'item-1',
+      'version': 2,
+    });
+    await eventually(
+      () => factory.statusOf('local', 'item-1')?.waitingOn == 'person',
+    );
+    await settle();
+
+    expect(rowsIn(floorYouGroupKey), ['item-1']);
+    expect(rowsIn(floorWorkingGroupKey), ['item-2']);
+  });
+
+  test("an older bridge's missing route falls back to the full read", () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        factoryItems: [
+          factoryItem(id: 'item-1'),
+          factoryItem(id: 'item-2'),
+        ],
+        factoryStatuses: {
+          'item-1': derivedStatus('item-1', 'report_rejected'),
+          'item-2': derivedStatus('item-2', 'checks_blocked'),
+        },
+      ),
+    ]);
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+    await factory.refresh('local');
+    factory.open('local', 'item-1');
+    factory.open('local', 'item-2');
+    await eventually(
+      () =>
+          factory.isFull('local', 'item-1') &&
+          factory.isFull('local', 'item-2'),
+    );
+    await settle();
+    // A bridge that predates the one-item route: the route answers 404 in
+    // words that are not the unknown-item one.
+    fixture.fail('local', '/api/factory/items/item-1/status', status: 404);
+    fixture.fail('local', '/api/factory/items/item-2/status', status: 404);
+    final statuses = statusReads(fixture, 'local');
+    final oneStatus = itemStatusReads(fixture, 'local');
+
+    fixture.serve(
+      'local',
+      '/api/factory/statuses',
+      statusesBody('item-1', 'approval_needed').toJson(),
+    );
+    serveDetail(fixture, 'local', factoryItem(id: 'item-1', version: 2));
+    fixture.delta('local', {
+      'kind': 'factory_item',
+      'itemId': 'item-1',
+      'version': 2,
+    });
+    await eventually(
+      () => factory.statusOf('local', 'item-1')?.cause == 'approval_needed',
+    );
+    await settle();
+
+    expect(itemStatusReads(fixture, 'local'), oneStatus + 1);
+    expect(
+      statusReads(fixture, 'local'),
+      statuses + 1,
+      reason: 'a bridge without the route is answered by the whole read',
+    );
+
+    // The route is remembered as missing: a later change on that host reads
+    // the whole set instead of asking the route again.
+    serveDetail(fixture, 'local', factoryItem(id: 'item-2', version: 2));
+    fixture.delta('local', {
+      'kind': 'factory_item',
+      'itemId': 'item-2',
+      'version': 2,
+    });
+    await eventually(() => factory.byId('local', 'item-2')?.version == 2);
+    await settle();
+
+    expect(
+      itemStatusReads(fixture, 'local'),
+      oneStatus + 1,
+      reason: 'a host whose route is missing is not asked again',
+    );
+    expect(statusReads(fixture, 'local'), statuses + 2);
+  });
+
+  test('the poll still reads every status', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        factoryItems: [factoryItem(id: 'item-1')],
+        factoryStatuses: {'item-1': derivedStatus('item-1', 'report_rejected')},
+      ),
+    ]);
+    final factory = FactoryStore(
+      fixture.registry,
+      now: fixture.clock.now,
+      wait: fixture.clock.wait,
+    );
+    addTearDown(factory.dispose);
+    factory.start();
+    fixture.clock.advance(Duration.zero);
+    await eventually(() => statusReads(fixture, 'local') == 1);
+    factory.open('local', 'item-1');
+    await eventually(() => factory.isFull('local', 'item-1'));
+    await settle();
+    final statuses = statusReads(fixture, 'local');
+
+    // A change is answered by the item's own status…
+    serveDetail(fixture, 'local', factoryItem(id: 'item-1', version: 2));
+    fixture.serve(
+      'local',
+      '/api/factory/items/item-1/status',
+      derivedStatus('item-1', 'approval_needed').toJson(),
+    );
+    fixture.delta('local', {
+      'kind': 'factory_item',
+      'itemId': 'item-1',
+      'version': 2,
+    });
+    await eventually(
+      () => factory.statusOf('local', 'item-1')?.cause == 'approval_needed',
+    );
+    await settle();
+    expect(statusReads(fixture, 'local'), statuses);
+
+    // …and the poll still reads every status, which is what catches what no
+    // frame announced: a fleet ask, a provider pause, a lane freeing.
+    fixture.clock.advance(factory.activePoll);
+    await eventually(() => statusReads(fixture, 'local') == statuses + 1);
+    factory.stop();
+  });
+
+  test('a statuses read from before the change does not undo it', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        factoryItems: [
+          factoryItem(id: 'item-1'),
+          factoryItem(id: 'item-2'),
+        ],
+        factoryStatuses: {
+          'item-1': derivedStatus('item-1', 'report_rejected'),
+          'item-2': derivedStatus('item-2', 'checks_blocked'),
+        },
+      ),
+    ]);
+    final factory = FactoryStore(
+      fixture.registry,
+      now: fixture.clock.now,
+      wait: fixture.clock.wait,
+    );
+    addTearDown(factory.dispose);
+    factory.start();
+    fixture.clock.advance(Duration.zero);
+    await eventually(() => statusReads(fixture, 'local') == 1);
+    factory.open('local', 'item-1');
+    await eventually(() => factory.isFull('local', 'item-1'));
+    await settle();
+
+    // The next poll's whole statuses read is in flight, derived from the
+    // journal as it stood before the change: it still carries the old line.
+    fixture.serve(
+      'local',
+      '/api/factory/statuses',
+      FactoryStatuses(
+        statuses: {
+          'item-1': derivedStatus('item-1', 'report_rejected'),
+          'item-2': derivedStatus('item-2', 'checks_blocked'),
+        },
+      ).toJson(),
+      delay: const Duration(milliseconds: 300),
+    );
+    final whole = statusReads(fixture, 'local');
+    fixture.clock.advance(factory.activePoll);
+    await settle();
+    expect(statusReads(fixture, 'local'), whole + 1);
+
+    // The item moves while that read is still deriving, and its own route
+    // answers the new line at once.
+    serveDetail(fixture, 'local', factoryItem(id: 'item-1', version: 2));
+    fixture.serve(
+      'local',
+      '/api/factory/items/item-1/status',
+      derivedStatus('item-1', 'approval_needed').toJson(),
+    );
+    fixture.delta('local', {
+      'kind': 'factory_item',
+      'itemId': 'item-1',
+      'version': 2,
+    });
+    await eventually(
+      () => factory.statusOf('local', 'item-1')?.cause == 'approval_needed',
+    );
+
+    // The whole read lands after it. It began before the change, so it must
+    // not put the line it derived back.
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    await settle();
+    expect(
+      factory.statusOf('local', 'item-1')?.cause,
+      'approval_needed',
+      reason: 'a read that began before the change cannot undo it',
+    );
+    expect(
+      factory.statusOf('local', 'item-2')?.cause,
+      'checks_blocked',
+      reason: 'the whole read still brings every item nobody changed',
+    );
+    factory.stop();
+  });
+
+  test('a burst of changes keeps the newest status', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        factoryItems: [factoryItem(id: 'item-1')],
+        factoryStatuses: {'item-1': derivedStatus('item-1', 'report_rejected')},
+      ),
+    ]);
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+    await factory.refresh('local');
+    factory.open('local', 'item-1');
+    await eventually(() => factory.isFull('local', 'item-1'));
+    await settle();
+    final one = itemStatusReads(fixture, 'local', 'item-1');
+
+    // The first change's status read is slow and answers its own line…
+    serveDetail(fixture, 'local', factoryItem(id: 'item-1', version: 2));
+    fixture.serve(
+      'local',
+      '/api/factory/items/item-1/status',
+      derivedStatus('item-1', 'checks_blocked').toJson(),
+      delay: const Duration(milliseconds: 200),
+    );
+    fixture.delta('local', {
+      'kind': 'factory_item',
+      'itemId': 'item-1',
+      'version': 2,
+    });
+    await eventually(
+      () => itemStatusReads(fixture, 'local', 'item-1') == one + 1,
+    );
+
+    // …and the next change moves the item on while it is still in flight.
+    serveDetail(fixture, 'local', factoryItem(id: 'item-1', version: 3));
+    fixture.serve(
+      'local',
+      '/api/factory/items/item-1/status',
+      derivedStatus('item-1', 'approval_needed').toJson(),
+    );
+    fixture.delta('local', {
+      'kind': 'factory_item',
+      'itemId': 'item-1',
+      'version': 3,
+    });
+    await eventually(() => factory.byId('local', 'item-1')?.version == 3);
+    await eventually(
+      () => factory.statusOf('local', 'item-1')?.cause == 'approval_needed',
+    );
+
+    // The older change's answer lands last; it describes a version the item
+    // has moved past, so it cannot be the newest word.
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    await settle();
+    expect(
+      factory.statusOf('local', 'item-1')?.cause,
+      'approval_needed',
+      reason: 'two changes to one item are read in the order they arrived',
+    );
+  });
+
+  test('an item with no status line loses its entry', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        factoryItems: [
+          factoryItem(id: 'item-1'),
+          factoryItem(id: 'item-2'),
+        ],
+        factoryStatuses: {
+          'item-1': derivedStatus('item-1', 'report_rejected'),
+          'item-2': derivedStatus('item-2', 'checks_blocked'),
+        },
+      ),
+    ]);
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+    await factory.refresh('local');
+    factory.open('local', 'item-1');
+    await eventually(() => factory.isFull('local', 'item-1'));
+    await settle();
+    expect(factory.statusOf('local', 'item-1')?.cause, 'report_rejected');
+
+    // The item is a draft that never ran, so the bridge has no line for it:
+    // the route answers with its own unknown-item word, not the older-bridge
+    // 404, and the item's entry goes the way the whole read leaves it.
+    fixture.fail(
+      'local',
+      '/api/factory/items/item-1/status',
+      status: 404,
+      body: '{"error":"unknown factory item"}',
+    );
+    serveDetail(
+      fixture,
+      'local',
+      factoryItem(id: 'item-1', version: 2, state: 'discarded'),
+    );
+    fixture.delta('local', {
+      'kind': 'factory_item',
+      'itemId': 'item-1',
+      'version': 2,
+    });
+    await eventually(() => factory.statusOf('local', 'item-1') == null);
+    await settle();
+
+    expect(factory.statusOf('local', 'item-1'), isNull);
+    expect(
+      factory.statusOf('local', 'item-2')?.cause,
+      'checks_blocked',
+      reason: 'one item losing its line says nothing about another',
+    );
   });
 
   test('the items go up before their statuses are derived', () async {

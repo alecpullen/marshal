@@ -602,6 +602,12 @@ type FactoryEffect struct {
 	// resolved. It is empty on every other effect, and omitted then, so a
 	// record journalled before it existed keeps its bytes.
 	ResumeTo string `json:"resumeTo,omitempty"`
+	// YieldRequested is the operator's request, recorded before the turn is
+	// paused, that this running worker turn yield at a safe point instead of
+	// being waited for (fast restart 5, R5). It is set only on a dispatched
+	// implement or review turn while a drain asked for a yield, and it is what
+	// turns that turn's `cancelled` ending into `yielded` instead of a failure.
+	YieldRequested bool `json:"yieldRequested,omitempty"`
 }
 
 // FactoryPreTurn is the pre-turn state a worker effect recorded before its
@@ -658,6 +664,12 @@ type FactoryOutcome struct {
 	// base. A bridge-internal carrier, never on the wire: the controller reads
 	// it to name the conflicting needs by title when it raises the decision.
 	StackConflict []string `json:"-"`
+	// ReviewerDirtyPaths is the paths a review's own checks left changed in the
+	// reviewer's checkout, which the bridge reset to the reviewed head before
+	// the reviewer was parked (design D4). A bridge-internal carrier, never on
+	// the wire: the controller journals the event from it, and the line the
+	// review's summary carries is already inside the report.
+	ReviewerDirtyPaths []string `json:"-"`
 }
 
 // FactoryDecision is the question a work item stops on: its kind, the words a
@@ -740,6 +752,12 @@ type FactoryProvenance struct {
 	WorkerID        string `json:"workerId,omitempty"`
 	Role            string `json:"role,omitempty"`
 	AuthorityOrigin string `json:"authorityOrigin,omitempty"`
+	// Actor is who made the request (who-did-what D3): the person the operator's
+	// proxy named, the socket's owner, an MCP client, a session, or an
+	// unidentified caller. It is nil on an entry written before actors existed,
+	// and on one written by a path that records no actor, so those bytes are
+	// unchanged.
+	Actor *Actor `json:"actor,omitempty"`
 }
 
 type FactoryEvent struct {

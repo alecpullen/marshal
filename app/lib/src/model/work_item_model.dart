@@ -438,6 +438,12 @@ String? activitySentence(FactoryItem item, FactoryEvent event) {
           'the implementer will merge it';
     case 'parked_waiting':
       return 'The worker was parked while the item waits';
+    case 'reviewer_checkout_dirty':
+      // A review's checks changed the checkout and the bridge reset it before
+      // the reviewer was parked (reviewer verify D4). The bridge's message names
+      // the paths, and stays the entry's detail.
+      return 'The review’s checks changed the checkout; it was reset before the '
+          'reviewer was parked';
     case 'operator_attestation':
       return 'You said the worker had stopped';
     case 'answer_by_policy':
@@ -643,12 +649,23 @@ String exactTimeLabel(DateTime at) {
 }
 
 /// Who a history entry is attributed to, in words (F6 decision 4).
+///
+/// An entry that names who did it — the person the operator's proxy named, or
+/// an MCP client — says so; one that does not is read from its effect or its
+/// kind, as it always was (who-did-what D3).
 String whoActed(FactoryItem item, FactoryEvent event) {
   // The factory answering a question is its own policy deciding, not the
   // worker that asked and not the person: it is named before the effect the
   // entry points at, which would otherwise read as the worker's own move
-  // (factory reliability finding 9).
+  // (factory reliability finding 9). A policy decision is by definition not a
+  // person's answer, so it is named ahead of any actor the entry carries.
   if (event.kind == 'answer_by_policy') return 'The factory';
+  // The factory refusing a child's model is the same policy deciding: a
+  // `worker_model_refused` entry matches no role prefix, so without this it
+  // would be shown with the person as the actor.
+  if (event.kind == 'worker_model_refused') return 'The factory';
+  final named = actorWords(event.provenance?.actor);
+  if (named != null) return named;
   for (final effect in item.effects) {
     if (effect.id == event.effectID && effect.workerRole.isNotEmpty) {
       return roleWords(effect.workerRole);
@@ -664,6 +681,28 @@ String whoActed(FactoryItem item, FactoryEvent event) {
     return 'The implementer';
   }
   return 'You';
+}
+
+/// The actor an entry names, in words, or null when it names nobody worth
+/// saying (who-did-what D3).
+///
+/// A person is named as the proxy wrote it. A client is named as the client it
+/// is. The owner and an unidentified caller are not named: the owner is the
+/// person reading, and "unidentified" is what an entry with no attribution
+/// already reads as, so saying it would only add a word to every row.
+String? actorWords(Actor? actor) {
+  if (actor == null) return null;
+  final name = (actor.name ?? '').trim();
+  if (name.isEmpty) return null;
+  switch (actor.kind) {
+    case 'person':
+      return name;
+    case 'client':
+      return 'The client $name';
+    case 'agent':
+      return 'The agent $name';
+  }
+  return null;
 }
 
 /// One worker role in the words the design system uses.

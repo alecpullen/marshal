@@ -29,6 +29,12 @@ const (
 	focusCount
 )
 
+// focusWorkers is the Floor layout's workers section, a panel only while the
+// section is open (plan 4 task 1). It sits outside focusCount's cycle because
+// the agents layout has no such panel, and its tab order is the Floor's own:
+// the list, then the workers, then the right panel.
+const focusWorkers = focusCount
+
 // The layouts the screen draws. F switches between them, and the choice is kept
 // while the program runs (Floor design D1).
 const (
@@ -84,11 +90,17 @@ type Model struct {
 	layout int
 	// grouping is how the Floor's list groups its items (D4).
 	grouping floorGrouping
+	// view is which of the Floor's two views the left column draws: the
+	// attention list, or each item's last twelve hours (D5).
+	view floorView
 	// floorSelected is the selected work item's id, so the selection survives a
 	// regroup, and floorCursor indexes the list's selectable rows — never a
 	// group header.
 	floorSelected string
 	floorCursor   int
+	// spanCursor indexes the selected item's spans in the timeline: the second
+	// cursor ← and → walk, which the status line reads out.
+	spanCursor int
 	// detail is the full record the Floor's item panel draws, read through the
 	// seam when the selection or its summary moves, and confirm is the action
 	// waiting for its confirmation in the status line (Floor plan 3).
@@ -97,6 +109,19 @@ type Model struct {
 	// answerFor is the item whose question is being answered in the fleet's
 	// input: its id, the decision answered, and the words typed.
 	answerFor floorAnswer
+
+	// workersOpen and workersParked are the workers section's folds (plan 4
+	// task 1): closed to one summary line by default, and its parked group
+	// closed inside it. The choices are kept while the program runs, as the
+	// Studio keeps them in its own screen.
+	workersOpen   bool
+	workersParked bool
+	// workerCursor indexes the workers section's selectable rows: the live
+	// workers, and the parked ones while their group is open.
+	workerCursor int
+	// healthOpen shows the factory's health in the right panel instead of the
+	// selected item's detail (plan 4 task 2). h toggles it.
+	healthOpen bool
 
 	// dimmed is true while the state is not connected: the panels keep the
 	// last state, and the rendering dims them.
@@ -424,6 +449,7 @@ func (m *Model) reconcile() {
 		m.needsCursor = clamp(m.needsCursor, 0, n-1)
 	}
 	m.reconcileFloor()
+	m.reconcileWorkers()
 	m.reconcileAnswer()
 }
 
@@ -460,30 +486,22 @@ type floorLine struct {
 }
 
 // floorLines builds the Floor's display list and its selectable rows: the
-// groups in order, each preceded by a header carrying its count.
+// groups in order, each preceded by a header carrying its count. It is the
+// attention list's own view of the rows; floorViewLines adds the timeline's.
 func (m Model) floorLines() (lines []floorLine, rows []floorRow) {
-	for _, group := range m.floorGroups() {
-		if len(group.Rows) == 0 {
-			continue
-		}
-		lines = append(lines, floorLine{header: true, text: group.Title, count: group.Count(), row: -1})
-		for _, row := range group.Rows {
-			lines = append(lines, floorLine{row: len(rows)})
-			rows = append(rows, row)
-		}
-	}
-	return lines, rows
+	return floorLinesOf(m.floorGroups())
 }
 
 // reconcileFloor holds the Floor's selection by item id across a regroup. A
 // selection that is still there follows its id; one that has gone keeps the
 // cursor's index, clamped to the list.
 func (m *Model) reconcileFloor() {
-	_, rows := m.floorLines()
+	_, rows := m.floorViewLines()
 	switch {
 	case len(rows) == 0:
 		m.floorCursor = 0
 		m.floorSelected = ""
+		m.spanCursor = 0
 	default:
 		idx, ok := floorRowIndex(rows, m.floorSelected)
 		if !ok {
@@ -491,22 +509,95 @@ func (m *Model) reconcileFloor() {
 			m.floorSelected = rows[idx].Order.Item.ID
 		}
 		m.floorCursor = idx
+		m.spanCursor = clamp(m.spanCursor, 0, max(len(m.floorTimelineSpans(rows[idx]))-1, 0))
 	}
 }
 
 // moveFloor moves the Floor's cursor over its selectable rows — never onto a
-// group header — and selects the row it lands on.
+// group header — and selects the row it lands on. The timeline's span cursor
+// follows the row it belongs to, so it starts at the new row's first span.
 func (m *Model) moveFloor(delta int) {
-	_, rows := m.floorLines()
+	_, rows := m.floorViewLines()
 	if len(rows) == 0 {
 		return
 	}
 	m.floorCursor = clamp(m.floorCursor+delta, 0, len(rows)-1)
 	m.floorSelected = rows[m.floorCursor].Order.Item.ID
+	m.spanCursor = 0
 	// An armed confirmation belongs to the item it was armed on, not to the one
 	// the cursor has moved to.
 	m.confirm = floorConfirmation{}
 }
+
+// toggleWorkers opens and closes the workers section (plan 4 task 1). The
+// choice is kept while the program runs. Closing it gives the focus back to the
+// list, and folds the parked group with it: a closed section keeps no open
+// group.
+func (m *Model) toggleWorkers() {
+	m.workersOpen = !m.workersOpen
+	if m.workersOpen {
+		return
+	}
+	m.workersParked = false
+	m.workerCursor = 0
+	if m.focus == focusWorkers {
+		m.focus = focusAgents
+	}
+}
+
+// toggleParkedWorkers opens and closes the parked group inside the section, and
+// keeps the cursor on a row that still exists.
+func (m *Model) toggleParkedWorkers() {
+	if !m.workersOpen {
+		return
+	}
+	m.workersParked = !m.workersParked
+	m.reconcileWorkers()
+}
+
+// reconcileWorkers clamps the section's cursor to the rows it has: a folded
+// parked group takes the cursor off its rows.
+func (m *Model) reconcileWorkers() {
+	_, rows := m.workerLines()
+	if len(rows) == 0 {
+		m.workerCursor = 0
+		return
+	}
+	m.workerCursor = clamp(m.workerCursor, 0, len(rows)-1)
+}
+
+// moveWorkers moves the workers section's cursor by delta.
+func (m *Model) moveWorkers(delta int) {
+	_, rows := m.workerLines()
+	if len(rows) == 0 {
+		return
+	}
+	m.workerCursor = clamp(m.workerCursor+delta, 0, len(rows)-1)
+}
+
+// openWorker is ⏎ on the workers section's cursor: it ends the program with that
+// worker's session's target, as the Agents panel's ⏎ does (plan 4 task 1). A row
+// with no agent — a lane, which is not selectable, or an empty selection — opens
+// nothing.
+func (m Model) openWorker() (tea.Model, tea.Cmd) {
+	slot, ok := m.selectedWorker()
+	if !ok || slot.AgentID == "" {
+		return m, nil
+	}
+	name, root := shortID(slot.AgentID), slot.ProjectRoot
+	if a, found := m.agentByID(slot.AgentID); found {
+		name = agentName(a)
+		if root == "" {
+			root = a.Project
+		}
+	}
+	m.target = Target{AgentID: slot.AgentID, AgentName: name, Root: root}
+	return m, m.quit()
+}
+
+// toggleHealth shows and hides the factory's health in the right panel (plan 4
+// task 2).
+func (m *Model) toggleHealth() { m.healthOpen = !m.healthOpen }
 
 // floorRowIndex finds an item's row in rows.
 func floorRowIndex(rows []floorRow, id string) (int, bool) {
@@ -523,7 +614,7 @@ func floorRowIndex(rows []floorRow, id string) (int, bool) {
 
 // selectedFloorRow is the Floor's selected row, and whether there is one.
 func (m Model) selectedFloorRow() (floorRow, bool) {
-	_, rows := m.floorLines()
+	_, rows := m.floorViewLines()
 	if idx, ok := floorRowIndex(rows, m.floorSelected); ok {
 		return rows[idx], true
 	}

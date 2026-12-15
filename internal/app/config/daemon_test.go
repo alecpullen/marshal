@@ -108,6 +108,9 @@ func TestDaemonWebSettingsAreReadFromTheUserConfig(t *testing.T) {
 			"web_listen = \"unix\"\n"+
 			"web_group = \"marshal\"\n"+
 			"web_url = \"https://marshal.example\"\n"+
+			"web_identity_header = \"X-authentik-username\"\n"+
+			"web_identity_name_header = \"X-authentik-name\"\n"+
+			"web_proxy_secret = \"proxy-secret\"\n"+
 			"preview_listen = \"127.0.0.1:7790\"\n"+
 			"preview_url = \"https://preview.example\"\n"+
 			"projects_dir = \"~/code\"\n")
@@ -124,6 +127,9 @@ func TestDaemonWebSettingsAreReadFromTheUserConfig(t *testing.T) {
 		{name: "web_listen", got: cfg.Daemon.WebListen, want: "unix"},
 		{name: "web_group", got: cfg.Daemon.WebGroup, want: "marshal"},
 		{name: "web_url", got: cfg.Daemon.WebURL, want: "https://marshal.example"},
+		{name: "web_identity_header", got: cfg.Daemon.WebIdentityHeader, want: "X-authentik-username"},
+		{name: "web_identity_name_header", got: cfg.Daemon.WebIdentityNameHeader, want: "X-authentik-name"},
+		{name: "web_proxy_secret", got: cfg.Daemon.WebProxySecret, want: "proxy-secret"},
 		{name: "preview_listen", got: cfg.Daemon.PreviewListen, want: "127.0.0.1:7790"},
 		{name: "preview_url", got: cfg.Daemon.PreviewURL, want: "https://preview.example"},
 		{name: "projects_dir", got: cfg.Daemon.ProjectsDir, want: "~/code"},
@@ -144,6 +150,8 @@ func TestDaemonWebSettingsRoundTripThroughASave(t *testing.T) {
 	cfg.Daemon.WebListen = "/run/user/1000/marshal/web.sock"
 	cfg.Daemon.WebGroup = "marshal"
 	cfg.Daemon.WebURL = "https://marshal.example"
+	cfg.Daemon.WebIdentityHeader = "X-authentik-username"
+	cfg.Daemon.WebIdentityNameHeader = "X-authentik-name"
 	cfg.Daemon.PreviewListen = "127.0.0.1:7790"
 	cfg.Daemon.PreviewURL = "https://preview.example"
 
@@ -163,12 +171,71 @@ func TestDaemonWebSettingsRoundTripThroughASave(t *testing.T) {
 		{name: "WebListen", got: loaded.Daemon.WebListen, want: cfg.Daemon.WebListen},
 		{name: "WebGroup", got: loaded.Daemon.WebGroup, want: cfg.Daemon.WebGroup},
 		{name: "WebURL", got: loaded.Daemon.WebURL, want: cfg.Daemon.WebURL},
+		{name: "WebIdentityHeader", got: loaded.Daemon.WebIdentityHeader, want: cfg.Daemon.WebIdentityHeader},
+		{name: "WebIdentityNameHeader", got: loaded.Daemon.WebIdentityNameHeader, want: cfg.Daemon.WebIdentityNameHeader},
 		{name: "PreviewListen", got: loaded.Daemon.PreviewListen, want: cfg.Daemon.PreviewListen},
 		{name: "PreviewURL", got: loaded.Daemon.PreviewURL, want: cfg.Daemon.PreviewURL},
 	} {
 		if tc.got != tc.want {
 			t.Fatalf("Daemon.%s = %q after round trip, want %q", tc.name, tc.got, tc.want)
 		}
+	}
+}
+
+// TestProjectSaveNeverWritesTheProxySecret pins that the proxy secret is a
+// credential in the same way a provider key is: a project save must not carry
+// it, with or without a layer snapshot, even when the section's other values
+// are written. A project file is shared and often committed, and the mask is a
+// mask — writing one there would put it on the wire as though it were the
+// secret (who-did-what D1, D2).
+func TestProjectSaveNeverWritesTheProxySecret(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		layers Layers
+	}{
+		{name: "no layer snapshot"},
+		{name: "with a layer snapshot", layers: Layers{User: Default(), Merged: Default()}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, ".marshal", "config.toml")
+
+			cfg := Default()
+			cfg.Daemon.WebProxySecret = "proxy-secret"
+			if err := SaveProjectConfig(path, cfg, tc.layers); err != nil {
+				t.Fatalf("save: %v", err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read: %v", err)
+			}
+			if strings.Contains(string(data), "web_proxy_secret") {
+				t.Fatalf("project config carries web_proxy_secret:\n%s", data)
+			}
+
+			// The secret is the only non-default daemon value, so nothing of
+			// [daemon] is worth writing.
+			if strings.Contains(string(data), "[daemon]") {
+				t.Fatalf("project config carries an empty [daemon] section:\n%s", data)
+			}
+
+			// A daemon value that really belongs to the project keeps the
+			// section, still without the secret.
+			cfg.Daemon.WebListen = "unix"
+			if err := SaveProjectConfig(path, cfg, tc.layers); err != nil {
+				t.Fatalf("second save: %v", err)
+			}
+			data, err = os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read: %v", err)
+			}
+			if strings.Contains(string(data), "web_proxy_secret") {
+				t.Fatalf("project config carries web_proxy_secret after a project daemon value:\n%s", data)
+			}
+			if !strings.Contains(string(data), "web_listen") {
+				t.Fatalf("project config lost the project's own web_listen:\n%s", data)
+			}
+		})
 	}
 }
 

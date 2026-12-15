@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 
+import '../../model/child_thread_model.dart';
+import '../../model/fleet_store.dart' show describeFailure;
 import '../../model/inbox_model.dart' as asks_model;
 import '../../model/inspector_state.dart';
 import '../../model/place.dart';
@@ -15,6 +17,7 @@ import '../inbox/answerable_ask.dart';
 import '../kit/kit.dart';
 import '../pulls/pull_facts.dart';
 import 'review_head.dart';
+import 'thread_composer.dart';
 import 'thread_header.dart';
 import 'transcript.dart';
 
@@ -135,6 +138,14 @@ class ThreadScreen extends StatefulWidget {
     this.onOpenAssignment,
     this.onRetryAssignment,
     this.onHandToFactory,
+    this.onDelete,
+    this.onHold,
+    this.held = false,
+    this.holdBy = '',
+    this.child,
+    this.parentTitle,
+    this.onBack,
+    this.onOpenSubagent,
   });
 
   /// The thread this screen is showing.
@@ -235,6 +246,47 @@ class ThreadScreen extends StatefulWidget {
   /// rather than hiding.
   final VoidCallback? onHandToFactory;
 
+  /// Deletes this conversation, with its history, after the confirmation
+  /// (agent control, decision 5). Null on a screen whose host offers no way to
+  /// delete one.
+  final Future<void> Function()? onDelete;
+
+  /// Sets the person's hold on this thread — `on: true` to hold it, `false` to
+  /// resume it — after the header chose which (agent control, decision 6).
+  ///
+  /// It is awaited so a refusal is shown as the bridge's words under the
+  /// header, in the same place a failed delete says why: an agent without
+  /// session/hold answers "This agent cannot be held." rather than the person
+  /// seeing nothing. Null hides the action.
+  final Future<void> Function(bool on)? onHold;
+
+  /// Whether the bridge is holding this thread now.
+  final bool held;
+
+  /// Who holds it: `person`, `terminal`, `person,terminal`, or empty when
+  /// nobody does. The thread says so under its header.
+  final String holdBy;
+
+  /// The subagent this screen is showing instead of the parent's conversation
+  /// (agent control, decision 1). Null is the parent's own thread.
+  ///
+  /// With one, the header names the same thread it always did, and the band
+  /// under it carries the breadcrumb, the back action and the state. The
+  /// parent's asks are drawn in the parent's conversation, never here.
+  final ChildThreadModel? child;
+
+  /// What the breadcrumb names the parent: the thread's own title.
+  final String? parentTitle;
+
+  /// Returns to the conversation that started the child — the parent's place,
+  /// not the row itself (agent control, decision 1 as amended). Null leaves the
+  /// band without a back control.
+  final VoidCallback? onBack;
+
+  /// Opens the subagent a row started. Null leaves the row without the
+  /// affordance.
+  final void Function(int subagentId)? onOpenSubagent;
+
   @override
   State<ThreadScreen> createState() => _ThreadScreenState();
 }
@@ -243,6 +295,14 @@ class _ThreadScreenState extends State<ThreadScreen> {
   final _focus = FocusNode(debugLabel: 'thread');
   late final TranscriptSelection _selection =
       widget.selection ?? TranscriptSelection(textOf: widget.store.plainText);
+
+  /// The bridge's words for a delete that failed, shown under the header
+  /// (agent control, decision 5), or null.
+  String? _deleteFailure;
+
+  /// The bridge's words for a hold that failed, shown in the same place
+  /// (agent control, decision 6), or null.
+  String? _holdFailure;
 
   @override
   void initState() {
@@ -431,17 +491,93 @@ class _ThreadScreenState extends State<ThreadScreen> {
           environment: widget.environment,
           onShare: widget.onShare,
           onStop: widget.onStop,
+          // A live child can be cancelled from the same menu (agent control,
+          // decision 2): after the acknowledgement it is stopping, and the
+          // item is gone because there is nothing left to cancel.
+          onCancelSubagent: widget.child == null || !widget.child!.canSteer
+              ? null
+              : () => unawaited(widget.child!.requestCancel()),
           // Only a planning thread hands a plan off, and the header draws no
           // control for any other (external agents plan 5, task 7).
           onHandToFactory: widget.onHandToFactory,
           handToFactoryWhy: _handToFactoryWhy,
+          // Deleting is for an idle conversation (agent control, decision 5):
+          // while a turn runs the item says what to do first.
+          onHold: widget.onHold == null ? null : () => unawaited(_toggleHold()),
+          // Resume is the person's own hold to release: a terminal's is not
+          // this control's to resume (agent control, decision 6).
+          held: _personHolds,
+          onDelete: widget.onDelete == null
+              ? null
+              : () => unawaited(_deleteConversation()),
+          deleteWhy: _turnRunning ? 'Stop the turn first' : null,
           // Below the medium breakpoint the inspector is a sheet, opened
           // here (decision 3).
           onInspect: _inspectorBelowBreakpoint ? _openInspector : null,
         ),
+        if (widget.held) _heldLine(),
+        if (_holdFailure != null) _failureLine(_holdFailure!),
+        if (_deleteFailure != null) _failureLine(_deleteFailure!),
         const Hairline(),
+        if (widget.child != null) _childBand(widget.child!),
         Expanded(child: _body(context, store)),
       ],
+    );
+  }
+
+  /// The band under the header of a child's own screen (agent control,
+  /// decision 1): Back, the breadcrumb naming the parent and the child, and
+  /// where the child stands. It is drawn from the child's model, which reads
+  /// the parent's tree, so a completion that arrives changes the words here.
+  Widget _childBand(ChildThreadModel child) {
+    final e = Ember.of(context);
+    final parent = widget.parentTitle ?? widget.thread.title;
+    return AnimatedBuilder(
+      animation: child,
+      builder: (context, _) {
+        final notice = child.notice;
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(
+            Layout.pageSide,
+            Space.s8,
+            Space.s12,
+            Space.s8,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  if (widget.onBack != null) ...[
+                    IconBtn(
+                      Glyphs.back,
+                      tooltip:
+                          'Back to the conversation that started this subagent',
+                      onTap: widget.onBack,
+                    ),
+                    const SizedBox(width: Space.s8),
+                  ],
+                  Expanded(
+                    child: Text(
+                      '$parent  ›  ${child.label}',
+                      style: e.small.tint(e.muted),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  const SizedBox(width: Space.s8),
+                  Text(child.stateWords, style: e.small),
+                ],
+              ),
+              if (notice != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: Space.s4),
+                  child: Text(notice, style: e.small.tint(e.muted)),
+                ),
+            ],
+          ),
+        );
+      },
     );
   }
 
@@ -626,15 +762,22 @@ class _ThreadScreenState extends State<ThreadScreen> {
                   store: store,
                   view: widget.view,
                   selection: _selection,
-                  asks: widget.asks,
+                  // A child's screen draws the child's transcript: the parent's
+                  // asks belong to the parent's conversation (decision 1).
+                  asks: widget.child == null ? widget.asks : const [],
                   onAnswer: widget.onAnswer,
                   now: widget.now,
                   onOpenNode: _openNode,
                   onOpenHandoff: widget.onOpenHandoff,
                   onOpenAssignment: widget.onOpenAssignment,
                   onRetryAssignment: widget.onRetryAssignment,
+                  onOpenSubagent: widget.onOpenSubagent,
                 ),
         ),
+        // An agent stopped at its budget says why its next prompt would be
+        // refused, above the field it would be typed in (agent control,
+        // decision 4).
+        if (_budgetAsk != null) _budgetBanner(_budgetAsk!),
         _composer(),
       ],
     ),
@@ -646,6 +789,246 @@ class _ThreadScreenState extends State<ThreadScreen> {
   bool get _hasVisibleAsks {
     final now = widget.now ?? DateTime.now();
     return widget.asks.any((ask) => ask.since.isBefore(now));
+  }
+
+  /// Who holds this thread, in words (agent control, decision 6): the person,
+  /// a terminal they are typing in, or both. The bridge's delta is the only
+  /// source, so the words cannot claim a hold nobody asked for.
+  Widget _heldLine() {
+    final e = Ember.of(context);
+    final by = widget.holdBy;
+    final person = by.contains('person');
+    final terminal = by.contains('terminal');
+    final words = switch ((person, terminal)) {
+      (true, true) => 'Held by you, and while you type in its terminal',
+      (true, false) => 'Held by you',
+      (false, true) => 'Held while you type in its terminal',
+      (false, false) => 'Held',
+    };
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        Layout.pageSide,
+        Space.s4,
+        Layout.pageSide,
+        Space.s8,
+      ),
+      child: Text(words, style: e.small.tint(e.warn)),
+    );
+  }
+
+  /// Whether the person's own hold is the one on this thread (agent control,
+  /// decision 6).
+  ///
+  /// The header's control sets only the person's want, so it reads `held`
+  /// with `by`: a terminal's hold reports `terminal` and is not this
+  /// control's to release, and a hold the person just released still names
+  /// them in `by` while `held` is false.
+  bool get _personHolds => widget.held && widget.holdBy.contains('person');
+
+  /// Whether the thread's agent is mid-turn, which is what makes deleting it
+  /// a bad idea (agent control, decision 5): a pending request is a turn
+  /// parked on a person, not a finished one.
+  bool get _turnRunning =>
+      widget.thread.status == model.ThreadStatus.running ||
+      widget.thread.status == model.ThreadStatus.needsYou;
+
+  /// Holds this thread, or resumes it when the person holds it, and shows the
+  /// bridge's refusal under the header (agent control, decision 6).
+  Future<void> _toggleHold() async {
+    final hold = widget.onHold;
+    if (hold == null) return;
+    // The label and the value are one predicate: a terminal's hold shows Hold,
+    // and pressing it takes the person's hold too rather than releasing it.
+    final on = !_personHolds;
+    setState(() => _holdFailure = null);
+    try {
+      await hold(on);
+    } catch (error) {
+      if (!mounted) return;
+      // The bridge's words, in the model's one reading of a failure: the agent
+      // is where it was, and the person reads why.
+      setState(() => _holdFailure = describeFailure(error));
+    }
+  }
+
+  /// The bridge's words for a hold or a delete that failed, under the header:
+  /// the agent and its conversation are where they were, and the person reads
+  /// why.
+  Widget _failureLine(String failure) {
+    final e = Ember.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        Layout.pageSide,
+        Space.s4,
+        Layout.pageSide,
+        Space.s8,
+      ),
+      child: Text(failure, style: e.small.tint(e.err)),
+    );
+  }
+
+  /// Confirms deleting this conversation, then deletes it (agent control,
+  /// decision 5). The history is not recoverable, and an agent's branch and
+  /// worktree are not touched: the confirmation says both.
+  Future<void> _deleteConversation() async {
+    final delete = widget.onDelete;
+    if (delete == null) return;
+    final e = Ember.of(context);
+    final worktree = widget.branch != null && widget.branch!.isNotEmpty;
+    final confirmed = await Sheet.show<bool>(
+      context,
+      Sheet(
+        title: 'Delete this conversation?',
+        actions: [
+          Btn.primary(
+            'Delete conversation',
+            onTap: () => Navigator.maybePop(context, true),
+          ),
+          Btn('Keep it', onTap: () => Navigator.maybePop(context, false)),
+        ],
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'The conversation’s history is removed from this project and '
+              'cannot be recovered.',
+              style: e.body,
+            ),
+            if (worktree) ...[
+              const SizedBox(height: Space.s12),
+              Text(
+                'Its branch and worktree are left as they are. Use Discard to '
+                'remove them.',
+                style: e.small.tint(e.muted),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _deleteFailure = null);
+    try {
+      await delete();
+    } catch (error) {
+      if (!mounted) return;
+      // The bridge's own words, in the model's one reading of a failure: the
+      // conversation is still there, and the person reads why.
+      setState(() => _deleteFailure = describeFailure(error));
+    }
+  }
+
+  /// The ask this thread's agent raises by being paused at its budget, or null
+  /// when it is not paused (agent control, decision 4).
+  ///
+  /// It is the same ask the Inbox shows — one projection, in both places — so
+  /// the banner's words and the card's cannot disagree.
+  asks_model.Ask? get _budgetAsk {
+    for (final ask in widget.asks) {
+      if (ask.kind == asks_model.AskKind.budgetPaused) return ask;
+    }
+    return null;
+  }
+
+  /// What the bridge says a paused agent spent, over its cap, and the action
+  /// that lets it continue.
+  Widget _budgetBanner(asks_model.Ask ask) {
+    final e = Ember.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        Layout.pageSide,
+        Space.s8,
+        Layout.pageSide,
+        0,
+      ),
+      child: Align(
+        alignment: Alignment.topCenter,
+        heightFactor: 1,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: Layout.reading),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final words = Row(
+                children: [
+                  Icon(
+                    Glyphs.exclamationmark_triangle,
+                    size: Sizes.iconRow,
+                    color: e.warn,
+                  ),
+                  const SizedBox(width: Space.s8),
+                  Expanded(child: Text(ask.body, style: e.small)),
+                ],
+              );
+              final action = Btn(
+                'Continue past the budget',
+                onTap: () => unawaited(_continuePastBudget(ask)),
+              );
+              // A narrow column stacks the action under the words: the button
+              // is as wide as its label, and at 390 with text scaled to 2 the
+              // two side by side do not fit.
+              if (constraints.maxWidth < 480) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    words,
+                    const SizedBox(height: Space.s8),
+                    SizedBox(width: double.infinity, child: action),
+                  ],
+                );
+              }
+              return Row(
+                children: [
+                  Icon(
+                    Glyphs.exclamationmark_triangle,
+                    size: Sizes.iconRow,
+                    color: e.warn,
+                  ),
+                  const SizedBox(width: Space.s8),
+                  Expanded(child: Text(ask.body, style: e.small)),
+                  const SizedBox(width: Space.s8),
+                  action,
+                ],
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Confirms letting a paused agent continue, then takes the ask's own action
+  /// (decision 4): the spend and the cap are read back to the person, and the
+  /// loss says how long the override lasts.
+  Future<void> _continuePastBudget(asks_model.Ask ask) async {
+    final e = Ember.of(context);
+    final confirmed = await Sheet.show<bool>(
+      context,
+      Sheet(
+        title: ask.title,
+        actions: [
+          Btn.primary(
+            'Continue past the budget',
+            onTap: () => Navigator.maybePop(context, true),
+          ),
+          Btn('Not now', onTap: () => Navigator.maybePop(context, false)),
+        ],
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(ask.body, style: e.body),
+            const SizedBox(height: Space.s12),
+            Text(
+              'This agent may spend past its cap until the daemon restarts.',
+              style: e.small.tint(e.muted),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final action = ask.actions.isEmpty ? null : ask.actions.first;
+    if (action == null) return;
+    widget.onAnswer?.call(ask, action);
   }
 
   /// The conversation narrowed to step headlines, what an expanded inspector
@@ -700,7 +1083,13 @@ class _ThreadScreenState extends State<ThreadScreen> {
   /// side padding stays outside that cap, so a wide window does not push the
   /// field wider than the conversation above it.
   Widget _composer() {
-    final composer = widget.composer;
+    // A child is steered, not replied to: its own composer is bound to the
+    // child's steer route, and the parent's composer is not borrowed for it
+    // (agent control, decision 3).
+    final child = widget.child;
+    final composer = child == null
+        ? widget.composer
+        : ChildComposer(child: child);
     if (composer == null) return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.fromLTRB(

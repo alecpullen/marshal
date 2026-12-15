@@ -1168,6 +1168,8 @@ func occurrenceFactoryWords(i FactoryItem) string {
 		words = "The repair rounds are used up"
 	case "no_progress":
 		words = "The last repair changed nothing"
+	case "nothing_to_repair":
+		words = "The round has nothing to repair"
 	case "recovery":
 		words = "The factory lost track of the worker"
 	case "question":

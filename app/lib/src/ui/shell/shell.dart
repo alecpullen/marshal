@@ -7,6 +7,7 @@ import 'package:flutter/services.dart'
 
 import '../../model/age.dart';
 import '../../model/backlog_model.dart';
+import '../../model/child_thread_model.dart';
 import '../../model/composer_model.dart';
 import '../../model/drafts_model.dart';
 import '../../model/factory_store.dart';
@@ -177,6 +178,17 @@ typedef InspectorBuilder = ThreadInspector Function(
   model.ThreadRef thread,
 );
 
+/// Builds a subagent's own model for the screen that shows it (agent control,
+/// decision 1): the parent's store it reads its state from, and the child's
+/// own store its transcript is drawn from. Null leaves a child place drawn as
+/// its parent's thread rather than offering a screen that cannot steer.
+typedef ChildThreadBuilder = ChildThreadModel Function(
+  model.ThreadRef thread,
+  int subagentId,
+  StackStore parent,
+  StackStore child,
+);
+
 /// The Studio's frame (design-system.md §4): the sidebar, and the place's
 /// content beside it. Below 760 the navigation becomes a panel over the
 /// content, opened from the app bar the narrow layout needs.
@@ -210,6 +222,7 @@ class Shell extends StatefulWidget {
     this.onHostScope,
     this.onNavigation,
     this.subagentStore,
+    this.childThreadFor,
   });
 
   final NavModel nav;
@@ -324,6 +337,10 @@ class Shell extends StatefulWidget {
   /// never a resume. Null leaves a child's row unopenable rather than guessing.
   final StackStore Function(model.ThreadRef thread, int subagentId)?
   subagentStore;
+
+  /// Builds the model a subagent's own screen reads (agent control, decision
+  /// 1). Null leaves a child place drawn as its parent's thread.
+  final ChildThreadBuilder? childThreadFor;
 
   @override
   State<Shell> createState() => _ShellState();
@@ -942,6 +959,8 @@ class Studio extends StatefulWidget {
     this.readUsage,
     this.threadStore,
     this.subagentStore,
+    this.childThreadFor,
+    this.deleteSessionFor,
     this.parkedTranscriptFor,
     this.composerFor,
     this.newWorkFor,
@@ -1028,6 +1047,15 @@ class Studio extends StatefulWidget {
   /// is a read, and never resumes the worker behind it.
   final StackStore Function(model.ThreadRef thread, int subagentId)?
   subagentStore;
+
+  /// Builds the model a subagent's own screen reads (agent control, decision
+  /// 1). Null leaves a child place drawn as its parent's thread.
+  final ChildThreadBuilder? childThreadFor;
+
+  /// Deletes one conversation on its host (agent control, decision 5). Null
+  /// leaves every thread without the action rather than offering one that
+  /// goes nowhere.
+  final Future<void> Function(String host, String sessionID)? deleteSessionFor;
 
   /// Builds the read of a factory worker's stored transcript, for a worker
   /// with no running agent. The bridge answers it without starting anything,
@@ -1858,6 +1886,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           onNavigation: widget.onNavigation,
           signals: widget.signals,
           subagentStore: widget.subagentStore,
+          childThreadFor: widget.childThreadFor,
           onAddProject: widget.newProjectFor == null
               ? null
               : () => unawaited(_openNewProject(context)),
@@ -2575,9 +2604,28 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       }
       if (build != null && thread != null) {
         return _ThreadPlace(
-          key: ValueKey('${thread.host}/${thread.id}'),
+          // A child is its own screen inside the parent's place, so the key
+          // names it: opening one builds its stores, and Back returns to the
+          // parent's (agent control, decision 1).
+          key: ValueKey('${thread.host}/${thread.id}/${place.subagent ?? 0}'),
           thread: thread,
           buildStore: build,
+          subagent: place.subagent,
+          childStoreFor: widget.subagentStore,
+          childThreadFor: widget.childThreadFor,
+          // Deleting the conversation, and leaving for its project once it is
+          // gone (agent control, decision 5).
+          deleteSessionFor: widget.deleteSessionFor,
+          onSessionDeleted: (deletedHost, deletedID) =>
+              widget.store.forgetSession(deletedHost, deletedID),
+          onNotice: (words) => setState(() => _notice = words),
+          held: widget.store.holdOf(thread.host, thread.id).held,
+          holdBy: widget.store.holdOf(thread.host, thread.id).by,
+          // The screen decides whether that is Hold or Resume, and hands the
+          // value back: a terminal's hold shows Hold, and pressing it takes the
+          // person's own hold rather than releasing one nobody made (agent
+          // control, decision 6).
+          onHold: (on) => widget.store.setHold(thread.host, thread.id, on: on),
           composerFor: widget.composerFor,
           density: widget.density,
           // The thread's own ⌘N opens the Studio's one dialog, naming the
@@ -4343,6 +4391,9 @@ class _ThreadPlace extends StatefulWidget {
     super.key,
     required this.thread,
     required this.buildStore,
+    this.subagent,
+    this.childStoreFor,
+    this.childThreadFor,
     this.composerFor,
     this.shareFor,
     this.inspectorFor,
@@ -4357,10 +4408,50 @@ class _ThreadPlace extends StatefulWidget {
     this.density = Density.comfortable,
     this.handoffFor,
     this.planHandoffFor,
+    this.deleteSessionFor,
+    this.onSessionDeleted,
+    this.onNotice,
+    this.held = false,
+    this.holdBy = '',
+    this.onHold,
   });
 
   final model.ThreadRef thread;
   final StackStore Function(model.ThreadRef thread) buildStore;
+
+  /// Deletes this conversation on its host (agent control, decision 5). Null
+  /// leaves the screen without the action.
+  final Future<void> Function(String host, String sessionID)? deleteSessionFor;
+
+  /// Called once the conversation is deleted, so the fleet stops listing it.
+  final void Function(String host, String sessionID)? onSessionDeleted;
+
+  /// What the shell says after leaving: `Conversation deleted`.
+  final void Function(String notice)? onNotice;
+
+  /// Whether the bridge is holding this thread now, and who holds it (agent
+  /// control, decision 6). The store's own hold delta is the only source.
+  final bool held;
+  final String holdBy;
+
+  /// Sets the person's hold on the thread (agent control, decision 6). The
+  /// screen chooses Hold or Resume and passes the value, so the label and what
+  /// is sent cannot disagree. Null on a host with no route to hold it.
+  final Future<void> Function(bool on)? onHold;
+
+  /// The subagent this place shows instead of the parent's conversation, or
+  /// null for the parent's own thread (agent control, decision 1).
+  final int? subagent;
+
+  /// Builds the child's own store, by the child's id. Null leaves a child
+  /// place reading the parent's transcript.
+  final StackStore Function(model.ThreadRef thread, int subagentId)?
+  childStoreFor;
+
+  /// Builds the child's model: its label, its state and its two controls.
+  /// Null leaves a child place drawn as its parent's thread.
+  final ChildThreadBuilder? childThreadFor;
+
   final ComposerModel Function(model.ThreadRef thread, ThreadViewState view)?
   composerFor;
 
@@ -4417,7 +4508,28 @@ class _ThreadPlace extends StatefulWidget {
 }
 
 class _ThreadPlaceState extends State<_ThreadPlace> {
-  late final StackStore _store = widget.buildStore(widget.thread);
+  /// The parent's transcript: the thread's own store, and the tree a child's
+  /// state is read from (agent control, decision 2).
+  late final StackStore _parentStore = widget.buildStore(widget.thread);
+
+  /// The transcript this place draws: the parent's, or the named child's.
+  late final StackStore _store = switch (widget.subagent) {
+    null => _parentStore,
+    final id => widget.childStoreFor?.call(widget.thread, id) ?? _parentStore,
+  };
+
+  /// The child's model, built once: it holds the label, the state and the two
+  /// controls its screen offers.
+  late final ChildThreadModel? _child = switch (widget.subagent) {
+    null => null,
+    final id => widget.childThreadFor?.call(
+      widget.thread,
+      id,
+      _parentStore,
+      _store,
+    ),
+  };
+
   late final ThreadViewState _view = ThreadViewState()
     ..density = widget.density;
 
@@ -4500,14 +4612,44 @@ class _ThreadPlaceState extends State<_ThreadPlace> {
     setState(() => _view.handoff = handoff.handoff);
   }
 
+  /// Deletes this conversation, then leaves for its project (agent control,
+  /// decision 5).
+  ///
+  /// The delete is the bridge's, so a failure is thrown back to the screen that
+  /// asked, which shows the bridge's own words. A success is not undone by the
+  /// fleet: the thread is dropped from it before the next index read, and the
+  /// shell says so where the person lands.
+  Future<void> _deleteConversation() async {
+    final delete = widget.deleteSessionFor;
+    if (delete == null) return;
+    await delete(widget.thread.host, widget.thread.id);
+    widget.onSessionDeleted?.call(widget.thread.host, widget.thread.id);
+    widget.onOpen?.call(
+      Place(
+        PlaceKind.project,
+        host: widget.thread.host,
+        id: widget.thread.project,
+      ),
+    );
+    widget.onNotice?.call('Conversation deleted');
+  }
+
   @override
   void dispose() {
     // The inspector's tab models and its state outlive no thread: they are
     // released before the store the screen was reading.
     _inspector?.dispose?.call();
+    // The child's model listens to the parent's store, so it is released
+    // before the stores it reads.
+    _child?.dispose();
     _store
       ..stop()
       ..dispose();
+    if (!identical(_parentStore, _store)) {
+      _parentStore
+        ..stop()
+        ..dispose();
+    }
     _view.dispose();
     _composer?.dispose();
     _share?.dispose();
@@ -4559,6 +4701,37 @@ class _ThreadPlaceState extends State<_ThreadPlace> {
       asks: widget.asks,
       onAnswer: widget.onAnswer,
       now: widget.now,
+      // The child this screen shows, when the place names one (agent control,
+      // decision 1): its breadcrumb, its state and its controls read the
+      // parent's tree, and Back returns to the place that started it.
+      child: _child,
+      parentTitle: widget.thread.title,
+      onBack: _child == null
+          ? null
+          : () => widget.onOpen?.call(
+              Place(
+                PlaceKind.thread,
+                host: widget.thread.host,
+                id: widget.thread.id,
+              ),
+            ),
+      onOpenSubagent: widget.childThreadFor == null
+          ? null
+          : (subagentId) => widget.onOpen?.call(
+              Place.withSubagent(
+                host: widget.thread.host,
+                id: widget.thread.id,
+                subagent: subagentId,
+              ),
+            ),
+      // The hold the bridge reports, and the person's own toggle (agent
+      // control, decision 6).
+      held: widget.held,
+      holdBy: widget.holdBy,
+      onHold: widget.onHold,
+      // Deleting is the shell's: it deletes on the host, drops the thread from
+      // the fleet, and leaves for the project (agent control, decision 5).
+      onDelete: widget.deleteSessionFor == null ? null : _deleteConversation,
       pull: _pull,
       pullActions: _pullActions(context),
       onMerge: _mergeFor(context),

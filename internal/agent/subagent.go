@@ -395,6 +395,13 @@ func NewSubagentTool(factory SubagentRunnerFactory, resolver SubagentModelResolv
 		// before admission, so a refusal spends no concurrency slot and
 		// spawns no child. Settings that cannot be honoured are refused
 		// rather than silently downgraded.
+		//
+		// pinnedModel records that the child runs on exactly the model this
+		// session's own settings name. Whoever bound them chose that model, so
+		// its cost is already decided and the consent gate below asks nothing
+		// (reviewer verify D7): asking again parks the turn on a person for a
+		// question the session's creation already answered.
+		pinnedModel := false
 		settings, hasSettings := state.SubagentSettings()
 		if hasSettings {
 			if serr := session.ValidateSubagentSettings(settings); serr != nil {
@@ -409,6 +416,7 @@ func NewSubagentTool(factory SubagentRunnerFactory, resolver SubagentModelResolv
 			if args.Model == "" {
 				args.Model = settings.Model
 			}
+			pinnedModel = settings.Model != "" && args.Model == settings.Model
 		}
 		// System access is never granted upward: a child may only inherit
 		// what the parent already has. Reject before admission so the
@@ -483,7 +491,7 @@ func NewSubagentTool(factory SubagentRunnerFactory, resolver SubagentModelResolv
 			}
 			parent := modelPrice{rates: cfg.parentPricing, known: cfg.parentPricingKnown}
 			child := modelPrice{rates: preview.Pricing, known: preview.PricingKnown}
-			if modelChangeNeedsConsent(cfg.parentModel, cfg.parentProvider, preview.Model, preview.Provider, parent, child) {
+			if !pinnedModel && modelChangeNeedsConsent(cfg.parentModel, cfg.parentProvider, preview.Model, preview.Provider, parent, child) {
 				// Serialize consent on the shared config: State.PendingApproval
 				// is a single slot, and two concurrent agent.run calls that
 				// both need consent would otherwise overwrite each other and

@@ -49,11 +49,14 @@ import 'package:marshal_app/src/client/contract.g.dart'
         AuditEvent,
         DiskStatus,
         WireCall,
+        WireCompletion,
         WireMessage,
         WireNode,
         WireReceipt,
         WireStep,
-        WireTool;
+        WireTool,
+        SubagentCancelResult,
+        SubagentSteerResult;
 import 'package:marshal_app/src/client/fleet_profiles.dart';
 import 'package:marshal_app/src/client/host.dart' show HostKind, HostReach;
 import 'package:marshal_app/src/client/preference_store.dart';
@@ -183,6 +186,7 @@ import 'package:marshal_app/src/client/bridge_client.dart'
 import 'package:marshal_app/src/client/transport.dart'
     show BridgeFailure, Request, Response, Transport;
 import 'package:marshal_app/src/model/backlog_model.dart';
+import 'package:marshal_app/src/model/child_thread_model.dart';
 import 'package:marshal_app/src/model/drafts_model.dart';
 import 'package:marshal_app/src/model/handoff_choices.dart';
 import 'package:marshal_app/src/model/handoff_model.dart';
@@ -1748,7 +1752,11 @@ RegistryInstall _installIn(String state) => switch (state) {
 
 /// The Settings place, with the sections this build has and the rest planned.
 /// [section] is the index in the design's order: 0 Hosts … 9 General.
-Widget _settings({int section = 0, StateKind? state}) {
+Widget _settings({
+  int section = 0,
+  StateKind? state,
+  contract.CallerIdentity? identity = _signedInAsAlice,
+}) {
   final preferences = GeneralPreferences();
   final hosts = HostsModel.fixture(
     [
@@ -1967,6 +1975,7 @@ Widget _settings({int section = 0, StateKind? state}) {
         expiresAt: '2026-11-18T03:00:00Z',
       ),
     ],
+    identity: identity,
     now: () => shellNow,
   );
   final secrets = SecretsModel.fixture(
@@ -2242,6 +2251,31 @@ final _daemonInfo = DaemonInfo(
   pinned: const ['/home/u/widgets'],
   children: const [],
   hosts: const [],
+);
+
+/// Who the daemon attributes this caller to, as the three states read
+/// (who-did-what D2): the proxy named someone and is believed, no identity
+/// header is configured, and one is configured but not trusted here.
+const _signedInAsAlice = contract.CallerIdentity(
+  actor: contract.Actor(kind: 'person', name: 'alice'),
+  configured: true,
+  trusted: true,
+);
+
+const _noIdentityConfigured = contract.CallerIdentity(
+  actor: contract.Actor(kind: 'unidentified'),
+  configured: false,
+  trusted: false,
+  reason: 'no identity header is configured ([daemon] web_identity_header)',
+);
+
+const _identityNotTrusted = contract.CallerIdentity(
+  actor: contract.Actor(kind: 'unidentified'),
+  configured: true,
+  trusted: false,
+  reason:
+      'the web listener is a loopback address and no proxy secret is set '
+      '([daemon] web_proxy_secret)',
 );
 
 /// The registry of screens. F0 has one, the gallery; each later phase adds
@@ -2687,6 +2721,16 @@ final screens = <ScreenCase>[
       for (final kind in requiredStates)
         kind: () =>
             _workItemScreen(state: kind, itemState: 'draft', discardable: true),
+    },
+  ),
+  // An item whose journal names who did each thing (who-did-what D3): the
+  // timeline says "alice", and an event with no person reads as it did before.
+  ScreenCase(
+    name: 'work item · who did it',
+    ready: () => _workItemScreen(named: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workItemScreen(state: kind, named: true),
     },
   ),
   // The confirmation that action opens, with the drafts that go with it: a
@@ -3435,6 +3479,36 @@ final screens = <ScreenCase>[
         kind: () => _settings(section: 9, state: kind),
     },
   ),
+  // The three things Access can say about who you are (who-did-what D2): the
+  // proxy named you and is believed, it names nobody, and it names somebody
+  // this listener cannot believe.
+  ScreenCase(
+    name: 'settings · access · signed in',
+    ready: () => _settings(section: 9, identity: _signedInAsAlice),
+    states: {
+      for (final kind in requiredStates)
+        kind: () =>
+            _settings(section: 9, state: kind, identity: _signedInAsAlice),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · access · identity not configured',
+    ready: () => _settings(section: 9, identity: _noIdentityConfigured),
+    states: {
+      for (final kind in requiredStates)
+        kind: () =>
+            _settings(section: 9, state: kind, identity: _noIdentityConfigured),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · access · identity not trusted',
+    ready: () => _settings(section: 9, identity: _identityNotTrusted),
+    states: {
+      for (final kind in requiredStates)
+        kind: () =>
+            _settings(section: 9, state: kind, identity: _identityNotTrusted),
+    },
+  ),
   ScreenCase(
     name: 'settings · general',
     ready: () => _settings(section: 10),
@@ -3505,6 +3579,37 @@ final screens = <ScreenCase>[
         kind: () => _threadScreen(state: kind, pull: _threadPull()),
     },
   ),
+  // The two states a hold or a budget pause puts the thread in (agent control,
+  // decisions 4 and 6): a banner above the composer, and the held line under
+  // the header.
+  ScreenCase(
+    name: 'thread · stopped at its budget',
+    ready: () => _threadScreen(asks: [_budgetAsk()]),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _threadScreen(state: kind, asks: [_budgetAsk()]),
+    },
+  ),
+  ScreenCase(
+    name: 'thread · held',
+    ready: () => _threadScreen(held: true, holdBy: 'person,terminal'),
+    states: {
+      for (final kind in requiredStates)
+        kind: () =>
+            _threadScreen(state: kind, held: true, holdBy: 'person,terminal'),
+    },
+  ),
+  // A subagent's own screen, in each of the four states its parent's tree can
+  // put it in (agent control, decisions 1–2).
+  for (final childState in ChildState.values)
+    ScreenCase(
+      name: 'a subagent’s thread · ${childState.name}',
+      ready: () => _childScreen(childState: childState),
+      states: {
+        for (final kind in requiredStates)
+          kind: () => _childScreen(childState: childState, state: kind),
+      },
+    ),
   ScreenCase(
     name: 'thread · a send the drain queued',
     ready: () => _threadScreen(
@@ -4026,6 +4131,9 @@ Widget _threadScreen({
   model.ThreadRef? thread,
   StackStore? store,
   Widget? composer,
+  List<model.Ask> asks = const [],
+  bool held = false,
+  String holdBy = '',
 }) => ThreadScreen(
   thread: thread ?? _threadRef,
   store: store ?? StackStore.seeded(_threadSnapshot()),
@@ -4034,7 +4142,159 @@ Widget _threadScreen({
   pull: pull,
   state: state,
   composer: composer,
+  asks: asks,
+  held: held,
+  holdBy: holdBy,
+  now: _threadNow,
 );
+
+/// The clock the thread's asks are read against, so a registered ask is
+/// waiting rather than future-dated.
+final _threadNow = DateTime.utc(2026, 11, 17, 12);
+
+/// The ask an agent stopped at its own budget raises on its thread (agent
+/// control, decision 4): the same words the Inbox shows, above the composer.
+model.Ask _budgetAsk() => model.Ask(
+  host: 'local',
+  id: model.budgetAskID(_threadRef.id),
+  kind: model.AskKind.budgetPaused,
+  thread: _threadRef,
+  title: 'Clean up the fixtures stopped at its budget',
+  body: 'Spent \$2.40 of \$2.00 per agent.',
+  actions: const [
+    model.AskAction(
+      'Continue past the budget',
+      primary: true,
+      kind: model.AskActionKind.overrideBudget,
+    ),
+  ],
+  since: DateTime.utc(2026, 11, 17, 11),
+  source: AskSource.fleet,
+  scope: AskScope.everyone,
+);
+
+/// The parent's transcript with the finished `agent.run` row that started
+/// subagent 7, the band's running card for it while it is live, and — once
+/// the child is past running — the completion that ended it (agent control,
+/// decision 2: a child's state is read from the parent's tree, and the row
+/// cannot say it — the call returned when the child started).
+StackSnapshot _childParentSnapshot(ChildState state) => StackSnapshot(
+  sessionID: 's-1',
+  rev: 4,
+  roots: const ['turn:9'],
+  nodes: [
+    WireNode(
+      id: 'turn:9',
+      kind: 'turn',
+      children: [
+        'tool:9',
+        if (state == ChildState.finished || state == ChildState.failed)
+          'completion:9',
+      ],
+    ),
+    const WireNode(
+      id: 'tool:9',
+      kind: 'tool',
+      parent: 'turn:9',
+      tool: WireTool(
+        name: 'agent.run',
+        display: 'Subagent',
+        verb: 'ran',
+        subagentID: 7,
+        calls: [
+          WireCall(
+            callID: 'c1',
+            target: 'the callers scan',
+            summaryLine: 'started as subagent 7',
+          ),
+        ],
+      ),
+    ),
+    // The band lists the work still running; `sub:<id>` is a live child's
+    // card. It is a projection, so it is deliberately not a root.
+    WireNode(
+      id: 'band',
+      kind: 'band',
+      band: contract.WireBand(
+        done: 0,
+        total: 0,
+        entities: state == ChildState.running || state == ChildState.stopping
+            ? const [
+                contract.WireBandEntity(
+                  ref: 'sub:7',
+                  label: '#7 Subagent',
+                  detail: 'Reading the callers',
+                ),
+              ]
+            : null,
+      ),
+    ),
+    if (state == ChildState.finished || state == ChildState.failed)
+      WireNode(
+        id: 'completion:9',
+        kind: 'completion',
+        parent: 'turn:9',
+        completion: WireCompletion(
+          source: 'subagent',
+          id: 'sub-7',
+          subagentID: 7,
+          label: 'Subagent',
+          outcome: state == ChildState.failed ? 'failed' : 'completed',
+          failed: state == ChildState.failed,
+        ),
+      ),
+  ],
+);
+
+/// The child's own transcript, as its own store holds it.
+StackSnapshot _childSnapshot() => StackSnapshot(
+  sessionID: 's-1',
+  subagentID: 7,
+  rev: 1,
+  roots: const ['step:7'],
+  nodes: const [
+    WireNode(
+      id: 'step:7',
+      kind: 'step',
+      live: true,
+      step: WireStep(
+        headline: 'Reading the callers of the changed symbol',
+        startedAt: 1000,
+      ),
+    ),
+  ],
+);
+
+/// A subagent's own screen in one of its four states (agent control,
+/// decisions 1–3): the parent's header, the breadcrumb under it, Back, and the
+/// child's transcript read from its own store. [state] is the transcript's
+/// data state, which draws the state message in place of the conversation.
+Widget _childScreen({required ChildState childState, StateKind? state}) {
+  final parent = StackStore.seeded(_childParentSnapshot(childState));
+  final store = StackStore.seeded(_childSnapshot());
+  final child = ChildThreadModel(
+    sessionId: 's-1',
+    subagentId: 7,
+    parent: parent,
+    store: store,
+    steer: (message, requestId) async =>
+        SubagentSteerResult(requestID: requestId, status: 'accepted'),
+    cancel: () async => const SubagentCancelResult(cancelled: true),
+  );
+  // Stopping is the model's own path: the cancel is acknowledged and the
+  // completion has not arrived, which is exactly what the fixture asks for.
+  if (childState == ChildState.stopping) unawaited(child.requestCancel());
+  return ThreadScreen(
+    thread: _threadRef,
+    store: store,
+    view: ThreadViewState(),
+    state: state,
+    child: child,
+    parentTitle: 'Clean up the test fixtures',
+    onBack: () {},
+    onOpenSubagent: (_) {},
+  );
+}
 
 /// A thread's composer as it draws what a daemon that is updating made of the
 /// last send (durable restart, plan 6 task 3): the work it durably recorded and
@@ -4229,6 +4489,9 @@ contract.FactoryItem _workItem({
   Map<String, Object?>? planFrom,
   Map<String, Object?>? specFrom,
   String? discardedReason,
+  // Whether the history names who did each thing, as a journal written after
+  // actors existed does (who-did-what D3).
+  bool named = false,
 }) => contract.FactoryItem.fromJson({
   'id': id,
   'title': title,
@@ -4430,6 +4693,14 @@ contract.FactoryItem _workItem({
             'kind': 'created',
             'message': 'the draft was created',
             'effectId': '',
+            if (named)
+              'provenance': {
+                'clientId': '',
+                'projectId': '',
+                'action': '',
+                'requestId': 'req-1',
+                'actor': {'kind': 'person', 'name': 'alice'},
+              },
           },
           {
             'sequence': 2,
@@ -4438,16 +4709,39 @@ contract.FactoryItem _workItem({
             'message': 'the implementer started',
             'effectId': 'effect-implementer',
           },
+          if (named)
+            {
+              'sequence': 3,
+              'at': '2026-11-17T04:00:00Z',
+              'kind': 'approve',
+              'message': 'draft approved and queued',
+              'effectId': '',
+              'provenance': {
+                'clientId': '',
+                'projectId': '',
+                'action': '',
+                'requestId': 'req-2',
+                'actor': {'kind': 'person', 'name': 'alice'},
+              },
+            },
           // The event that ends a draft (factory-authoring 1 D1): the page a
           // discarded item is left as reads who ended it, when, and why from
           // here rather than from a field of its own.
           if (discardedReason != null)
             {
-              'sequence': 3,
+              'sequence': 4,
               'at': '2026-11-17T04:10:00Z',
               'kind': 'discarded',
               'message': discardedReason,
               'effectId': '',
+              if (named)
+                'provenance': {
+                  'clientId': '',
+                  'projectId': '',
+                  'action': '',
+                  'requestId': 'req-3',
+                  'actor': {'kind': 'person', 'name': 'bob'},
+                },
             },
         ],
   'createdAt': '2026-11-17T03:40:00Z',
@@ -4590,6 +4884,7 @@ Widget _workItemScreen({
   bool discardable = false,
   List<DiscardDependent> dependents = const [],
   String? discardedReason,
+  bool named = false,
   List<WorkerAskView> workerAsk = const [],
 }) => WorkItemScreen(
   item: wmodel.WorkItemView.of(
@@ -4611,6 +4906,7 @@ Widget _workItemScreen({
       planFrom: planFrom,
       specFrom: specFrom,
       discardedReason: discardedReason,
+      named: named,
     ),
     items: items,
     status: status,

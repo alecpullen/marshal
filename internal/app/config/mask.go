@@ -29,6 +29,9 @@ func MaskSecrets(cfg Config) Config {
 	if cfg.Web.SearchKey != "" {
 		out.Web.SearchKey = "***"
 	}
+	if cfg.Daemon.WebProxySecret != "" {
+		out.Daemon.WebProxySecret = "***"
+	}
 	if cfg.Desktop.CDPURL != "" {
 		out.Desktop.CDPURL = maskURLUserinfo(cfg.Desktop.CDPURL)
 	}
@@ -54,6 +57,9 @@ func RedactSecrets(cfg Config) Config {
 	}
 	if cfg.Web.SearchKey != "" {
 		out.Web.SearchKey = strutil.MaskKey(cfg.Web.SearchKey)
+	}
+	if cfg.Daemon.WebProxySecret != "" {
+		out.Daemon.WebProxySecret = strutil.MaskKey(cfg.Daemon.WebProxySecret)
 	}
 	if cfg.Desktop.CDPURL != "" {
 		out.Desktop.CDPURL = maskURLUserinfo(cfg.Desktop.CDPURL)
@@ -101,6 +107,13 @@ func RestoreSecrets(client Config, renamed map[string]string, stored ...Config) 
 			return client, MaskError("web.search_key")
 		}
 		out.Web.SearchKey = key
+	}
+	if strutil.IsMasked(client.Daemon.WebProxySecret) {
+		secret, ok := restoreProxySecret(client.Daemon.WebProxySecret, stored)
+		if !ok {
+			return client, MaskError("daemon.web_proxy_secret")
+		}
+		out.Daemon.WebProxySecret = secret
 	}
 	if cdpURLMasked(client.Desktop.CDPURL) {
 		raw, ok := restoreCDPURL(client.Desktop.CDPURL, stored)
@@ -173,6 +186,23 @@ func restoreSearchKey(masked string, stored []Config) (string, bool) {
 		}
 		if strutil.MaskKey(cfg.Web.SearchKey) == masked {
 			return cfg.Web.SearchKey, true
+		}
+	}
+	return "", false
+}
+
+// restoreProxySecret returns the first stored proxy secret that masks to
+// masked, so a masked [daemon] web_proxy_secret survives a whole-config round
+// trip instead of being written back as the mask. A stored secret that is
+// itself a mask is skipped, as in RestoreProviderKey.
+func restoreProxySecret(masked string, stored []Config) (string, bool) {
+	for _, cfg := range stored {
+		secret := cfg.Daemon.WebProxySecret
+		if secret == "" || strutil.IsMasked(secret) {
+			continue
+		}
+		if strutil.MaskKey(secret) == masked {
+			return secret, true
 		}
 	}
 	return "", false

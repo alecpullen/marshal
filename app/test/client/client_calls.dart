@@ -38,6 +38,9 @@ const Map<String, String> clientCalls = {
   'cancel': 'live/fleet_test.dart',
   'cancelAgentInstall':
       'requests only: no install is in progress in the fixture',
+  'cancelSubagent':
+      'requests only: cancelling needs a live subagent turn the fixture never '
+      'starts',
   'ciHistory': 'live/automations_test.dart',
   'ciHistoryEntry':
       'requests only: a fixer run is journalled by a turn the fixture does '
@@ -96,6 +99,9 @@ const Map<String, String> clientCalls = {
   'deleteRecipe': 'live/automations_test.dart',
   'deleteSchedule': 'live/automations_test.dart',
   'deleteSecret': 'live/settings_test.dart',
+  'deleteSession':
+      'requests only: deleting a conversation removes a session the live '
+      'fixture keeps',
   'deleteWorkingDraft': 'live/factory_test.dart',
   'denyIntake':
       'requests only: intake needs a pending submission from a forge poll',
@@ -138,6 +144,9 @@ const Map<String, String> clientCalls = {
       'does not publish',
   'factoryItem': 'live/factory_test.dart',
   'factoryItems': 'live/factory_test.dart',
+  'factoryItemStatus':
+      'requests only: one item\'s status needs a worker or a retained '
+      'checkout the fixture never starts',
   'factoryItemSummaries': 'live/factory_test.dart · FactoryStore.refresh',
   'factoryQueue':
       'requests only: the queue reads the scheduler the fixture does not run',
@@ -174,7 +183,11 @@ const Map<String, String> clientCalls = {
   'gate': 'live/inspector_test.dart',
   'handOffPlan':
       'requests only: the planner was retired by docs/external-agents/',
+  'hold':
+      'requests only: holding needs a live agent child the fixture does not '
+      'run',
   'hosts': 'live/hosts_projects_test.dart',
+  'identity': 'live/settings_test.dart',
   'inbox': 'live/fleet_test.dart',
   'installExternalAgent':
       'requests only: an install downloads and verifies an archive from a '
@@ -215,6 +228,9 @@ const Map<String, String> clientCalls = {
       'requests only: terminals are a live PTY the fixture does not start',
   'operatorState':
       'requests only: operator state is per person and the fixture has none',
+  'overrideBudget':
+      'requests only: an override needs an agent paused at a cap the fixture '
+      'never spends',
   'patch':
       'requests only: the patch is written for a merged worktree the fixture '
       'does not make',
@@ -375,6 +391,8 @@ const Map<String, String> clientCalls = {
       'fixture does not configure',
   'statusLinks': 'live/settings_test.dart',
   'steer': 'live/fleet_test.dart',
+  'steerSubagent':
+      'requests only: steering needs a subagent turn the fixture never starts',
   'stepDiffs': 'live/inspector_test.dart',
   'stopCoordinatorTask':
       'requests only: coordinator tasks need a source thread and workers',

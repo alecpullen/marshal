@@ -34,6 +34,7 @@ AgentStatus agent({
   String? provider,
   String? preset,
   List<WorkerSubagent>? subagents,
+  bool? held,
 }) => AgentStatus(
   id: id,
   project: project,
@@ -52,6 +53,7 @@ AgentStatus agent({
   provider: provider,
   preset: preset,
   subagents: subagents,
+  held: held,
   updatedAt: (lastActive ?? DateTime.utc(2026, 11, 17, 4)).toIso8601String(),
 );
 
@@ -609,12 +611,21 @@ class ModelFixture {
               : _json(host.budget!.toJson()),
         );
       // An item opened is read whole by its id: the one route that is not a
-      // summary.
+      // summary. Its status is read on its own (fast statuses spec D1), and an
+      // item without one answers the route's own word for that.
       for (final item in host.factoryItems) {
         bridge.reply(
           'GET',
           '/api/factory/items/${item.id}',
           _json({'item': item.toJson()}),
+        );
+        final status = host.factoryStatuses[item.id];
+        bridge.reply(
+          'GET',
+          '/api/factory/items/${item.id}/status',
+          status == null
+              ? const FakeReply(404, body: '{"error":"unknown factory item"}')
+              : _json(status.toJson()),
         );
       }
       final transport = box.transport;
@@ -700,9 +711,27 @@ class ModelFixture {
         ),
       );
 
+  /// Replaces what [host]'s bridge answers `POST path` with from now on.
+  ///
+  /// [serve] is the read side; an action a model takes — an override, a
+  /// retry — is a POST, and a test that expects one has to answer it.
+  void servePost(String host, String path, Object body) => bridges[host]!.reply(
+    'POST',
+    path,
+    FakeReply(
+      200,
+      headers: const {'content-type': 'application/json'},
+      body: jsonEncode(body),
+    ),
+  );
+
   /// Makes [host]'s bridge refuse `GET path` with [status] from now on.
-  void fail(String host, String path, {int status = 500}) => bridges[host]!
-      .reply('GET', path, FakeReply(status, body: '{"error":"not available"}'));
+  void fail(
+    String host,
+    String path, {
+    int status = 500,
+    String body = '{"error":"not available"}',
+  }) => bridges[host]!.reply('GET', path, FakeReply(status, body: body));
 
   /// Sends one fleet delta, as the bridge's own frame, to [host]'s stream.
   void delta(String host, Map<String, Object?> json) {

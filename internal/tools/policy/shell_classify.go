@@ -14,6 +14,50 @@ func classifyShellOperations(ops []ShellOperation) {
 	}
 }
 
+// markOperandWrites marks the operands an operation writes, so the target list
+// tells a write from a read: `go test ./pkg` reads ./pkg and writes only
+// caches, while `touch notes.md` writes notes.md. It runs after classification
+// because it reads what the classifier proved: an operation whose operands are
+// the files it writes is marked, and for every other operation an operand is a
+// read — the write, when there is one, is the redirect recorded in
+// WriteTargets.
+func markOperandWrites(ops []ShellOperation) {
+	for i := range ops {
+		op := &ops[i]
+		if !operandsAreWrites(op) {
+			continue
+		}
+		for t := range op.Targets {
+			op.Targets[t].Effect |= ShellWrite
+		}
+	}
+}
+
+// operandsAreWrites reports whether an operation's operands are the files it
+// writes. The classifier above has already proved the command writes; this says
+// which of its words the write lands on, so a policy that checks write targets
+// refuses `touch notes.md > coverage.out` (notes.md is written) without
+// refusing `git diff HEAD~1 > /tmp/patch.diff` (HEAD~1 is only read).
+func operandsAreWrites(op *ShellOperation) bool {
+	if op.Redirect {
+		// A redirect-only statement's every operand is a write; resolveTargets
+		// has already marked them, and this keeps that judgement here too.
+		return true
+	}
+	switch lastPathSegment(op.Executable.Value) {
+	case "tee", "cp", "mv", "touch", "mkdir", "rmdir", "ln", "chmod", "chown", "rm":
+		// The whole operand list is where these land. `cp a b` reads a as
+		// well, but which operand is which is per-command knowledge; marking
+		// both errs toward refusing, as the read-only ceiling always has.
+		return true
+	case "sed":
+		// `sed -n` is the bounded print query the classifier calls a read;
+		// every other form writes what it is given.
+		return !hasFlag(op, "-n")
+	}
+	return false
+}
+
 // classifyShellOperation assigns the effect set for one operation. Unknown
 // executables and unsupported syntax stay unknown rather than being guessed
 // read-only.
@@ -26,7 +70,12 @@ func classifyShellOperation(op *ShellOperation) {
 	switch base {
 	case "pwd", "cd", "true", "false", "echo", "printf", "cat", "head", "tail",
 		"wc", "stat", "readlink", "realpath", "ls", "du", "date", "uname",
-		"diff", "cmp", "cut", "tr", "basename", "dirname", "test", "[":
+		"diff", "cmp", "cut", "tr", "basename", "dirname", "test", "[",
+		// Shell builtins that change nothing on disk: they set or read the
+		// shell's own variables, exit status or control flow. A script's
+		// `set -euo pipefail` is not a filesystem effect.
+		"set", "unset", "export", "shift", "exit", "return", ":", "let",
+		"declare", "local", "readonly", "typeset", "wait", "sleep":
 		op.Effects |= ShellRead
 	case "sort":
 		classifySort(op)
@@ -84,6 +133,8 @@ func classifyShellOperation(op *ShellOperation) {
 		// Effects are assigned by classifyDestructive.
 	case "go":
 		classifyGo(op)
+	case "flutter":
+		classifyFlutter(op)
 	case "cargo":
 		classifyCargo(op)
 	case "make":
@@ -102,6 +153,19 @@ func classifyShellOperation(op *ShellOperation) {
 		op.Effects |= ShellUnknown
 	}
 	classifyDestructive(op)
+	// A write the command makes because of how it was invoked is a workspace
+	// write, whatever else it is: no build/test artifact excuse covers it
+	// (D2). This is what keeps `go test -update`, `go generate` and an
+	// UPDATE_* assignment out of an Ask session's reach.
+	if op.SideEffectWrite {
+		op.Effects |= ShellWrite
+		op.Effects &^= ShellBuildTest
+		op.Reasons = append(op.Reasons, PolicyReason{
+			Code:        ReasonSideEffectWrite,
+			OperationID: op.ID,
+			Message:     "rewrites files as a side effect",
+		})
+	}
 }
 
 func classifyGit(op *ShellOperation) {
@@ -652,8 +716,25 @@ func classifyDart(op *ShellOperation) {
 
 func classifyGo(op *ShellOperation) {
 	switch firstOperand(op) {
-	case "test", "build", "vet", "run":
+	case "test", "build", "vet":
+		// A build or test run writes caches and its own artifacts, not the
+		// sources it reads.
+		op.Effects |= ShellWrite | ShellBuildTest
+		op.Reasons = append(op.Reasons, PolicyReason{Code: ReasonBuildTest, OperationID: op.ID, Message: "build or test run"})
+		// A test run asked to rewrite its fixtures is changing the workspace,
+		// not checking it (D2).
+		if hasUpdateFlag(op) {
+			op.SideEffectWrite = true
+		}
+	case "run":
+		// go run compiles and then runs the program, whose writes are not a
+		// check's caches.
 		op.Effects |= ShellWrite
+	case "generate":
+		// go generate runs the directives in the sources; its whole point is
+		// to rewrite the checkout (D2).
+		op.Effects |= ShellWrite
+		op.SideEffectWrite = true
 	case "get", "mod", "download":
 		op.Effects |= ShellWrite
 	case "install":
@@ -672,9 +753,43 @@ func classifyGo(op *ShellOperation) {
 	}
 }
 
+// classifyFlutter treats a test, analyze or build run as the check it is: its
+// writes are the tool's own caches and artifacts, exactly as `go test`'s are.
+// Every other subcommand is a workspace write (pub get rewrites the lock file)
+// or unknown.
+func classifyFlutter(op *ShellOperation) {
+	switch firstOperand(op) {
+	case "test", "analyze", "build":
+		op.Effects |= ShellWrite | ShellBuildTest
+		op.Reasons = append(op.Reasons, PolicyReason{Code: ReasonBuildTest, OperationID: op.ID, Message: "build or test run"})
+		if hasUpdateFlag(op) {
+			op.SideEffectWrite = true
+		}
+	case "pub", "packages", "clean", "create", "upgrade", "downgrade", "get":
+		op.Effects |= ShellWrite
+	default:
+		op.Effects |= ShellUnknown
+	}
+}
+
+// hasUpdateFlag reports whether an operation is asked to rewrite the files it
+// checks: a test run flagged to update its fixtures.
+func hasUpdateFlag(op *ShellOperation) bool {
+	for _, f := range op.Flags {
+		switch f.Name {
+		case "-update", "--update", "--update-goldens":
+			return true
+		}
+	}
+	return false
+}
+
 func classifyCargo(op *ShellOperation) {
 	switch firstOperand(op) {
-	case "check", "test", "build", "run":
+	case "check", "test", "build":
+		op.Effects |= ShellWrite | ShellBuildTest
+		op.Reasons = append(op.Reasons, PolicyReason{Code: ReasonBuildTest, OperationID: op.ID, Message: "build or test run"})
+	case "run":
 		op.Effects |= ShellWrite
 	default:
 		op.Effects |= ShellUnknown

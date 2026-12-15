@@ -34,6 +34,9 @@ type factoryCompletionEvidence struct {
 	// Fetched holds the refreshed observation of a linked pull request,
 	// keyed by the node ID the link names. A link missing from it is stale.
 	Fetched map[string]FactoryPR
+	// TargetHead is the target branch's head a new_pr delivery choice read
+	// before the mutation: the base the new round stands on.
+	TargetHead string
 }
 
 // factoryForgeOpener is the forge the completion commands reach through the
@@ -74,9 +77,9 @@ func (c *FactoryController) completionLinkEvidence(ctx context.Context, item Fac
 	if err != nil {
 		return nil, factoryEvidenceError(link, err)
 	}
-	// The node ID is the identity a link dedups and a rename cannot change;
+	// The forge's id is the identity a link dedups and a rename cannot change;
 	// a response without one, or about a different number, is not evidence.
-	if strings.TrimSpace(pr.NodeID) == "" || pr.Number != number {
+	if factoryForgeID(pr) == "" || pr.Number != number {
 		return nil, fmt.Errorf("%w: pull request %s did not come back with its immutable identity", errFactoryInput, link)
 	}
 	return &factoryCompletionEvidence{RepoID: repoID, Link: pr}, nil
@@ -110,7 +113,7 @@ func (c *FactoryController) completionRefreshEvidence(ctx context.Context, item 
 		return ev
 	}
 	for _, l := range completion.Links {
-		if ctx.Err() != nil || strings.TrimSpace(l.PR.NodeID) == "" {
+		if ctx.Err() != nil || factoryForgeID(l.PR) == "" {
 			continue
 		}
 		pr, err := forge.GetFactoryPR(ctx, repo, l.PR.Number, cred)
@@ -120,10 +123,10 @@ func (c *FactoryController) completionRefreshEvidence(ctx context.Context, item 
 		// A renumbered or replaced pull request is a different pull request:
 		// the link keeps the identity it named and goes stale rather than
 		// silently following the number to something else.
-		if pr.NodeID != l.PR.NodeID {
+		if factoryForgeID(pr) != factoryForgeID(l.PR) {
 			continue
 		}
-		ev.Fetched[l.PR.NodeID] = pr
+		ev.Fetched[factoryForgeID(l.PR)] = pr
 	}
 	return ev
 }
@@ -162,14 +165,14 @@ func factoryConfiguredRepoID(i FactoryItem) string {
 }
 
 // factoryLinkIndex finds a link by its immutable identity: the repository it
-// belongs to and the pull request's node ID, which a rename or a renumber
-// cannot change.
-func factoryLinkIndex(links []FactoryPRLink, repoID, nodeID string) (int, bool) {
-	if strings.TrimSpace(repoID) == "" || strings.TrimSpace(nodeID) == "" {
+// belongs to and the forge's own id for the pull request, which a rename, a
+// renumber or a change of forge cannot change.
+func factoryLinkIndex(links []FactoryPRLink, repoID, forgeID string) (int, bool) {
+	if strings.TrimSpace(repoID) == "" || strings.TrimSpace(forgeID) == "" {
 		return 0, false
 	}
 	for n := range links {
-		if links[n].RepoID == repoID && links[n].PR.NodeID == nodeID {
+		if links[n].RepoID == repoID && factoryForgeID(links[n].PR) == forgeID {
 			return n, true
 		}
 	}
@@ -242,7 +245,7 @@ func factoryRepoIdentity(raw string) (string, string, bool) {
 // are Studio commands: an MCP client's grant is over named actions of a run,
 // and naming evidence about the business outcome is not one of them.
 func factoryApplyCompletionLinks(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, ev *factoryCompletionEvidence, now time.Time) error {
-	if p != nil {
+	if p.authorized() {
 		return fmt.Errorf("%w: %s is not an action an MCP client may take", ErrFactoryConflict, c.Kind)
 	}
 	switch c.Kind {
@@ -258,12 +261,12 @@ func factoryApplyCompletionLinks(i *FactoryItem, c FactoryCommand, p *factoryPri
 // pull request already linked under that immutable identity is a refresh of
 // its observation, not a second entry: the link is the identity.
 func factoryApplyLinkPR(i *FactoryItem, p *factoryPrincipal, ev *factoryCompletionEvidence, now time.Time) error {
-	if ev == nil || strings.TrimSpace(ev.RepoID) == "" || strings.TrimSpace(ev.Link.NodeID) == "" {
+	if ev == nil || strings.TrimSpace(ev.RepoID) == "" || factoryForgeID(ev.Link) == "" {
 		return fmt.Errorf("%w: link_pr requires a resolved pull request", errFactoryInput)
 	}
 	now = now.UTC()
 	completion := factoryCompletionOf(*i)
-	if n, ok := factoryLinkIndex(completion.Links, ev.RepoID, ev.Link.NodeID); ok {
+	if n, ok := factoryLinkIndex(completion.Links, ev.RepoID, factoryForgeID(ev.Link)); ok {
 		completion.Links[n].PR = ev.Link
 		completion.Links[n].ObservedAt = now
 		completion.Links[n].Fresh = true
@@ -288,8 +291,8 @@ func factoryApplyRefreshPRs(i *FactoryItem, ev *factoryCompletionEvidence, now t
 	now = now.UTC()
 	for n := range completion.Links {
 		l := &completion.Links[n]
-		pr, ok := factoryFetched(ev, l.PR.NodeID)
-		if !ok || pr.NodeID != l.PR.NodeID {
+		pr, ok := factoryFetched(ev, factoryForgeID(l.PR))
+		if !ok || factoryForgeID(pr) != factoryForgeID(l.PR) {
 			l.Fresh = false
 			continue
 		}
@@ -303,11 +306,11 @@ func factoryApplyRefreshPRs(i *FactoryItem, ev *factoryCompletionEvidence, now t
 
 // factoryFetched reads one refreshed observation, treating an absent evidence
 // set — an unavailable forge — as no observation at all.
-func factoryFetched(ev *factoryCompletionEvidence, nodeID string) (FactoryPR, bool) {
-	if ev == nil || strings.TrimSpace(nodeID) == "" {
+func factoryFetched(ev *factoryCompletionEvidence, forgeID string) (FactoryPR, bool) {
+	if ev == nil || strings.TrimSpace(forgeID) == "" {
 		return FactoryPR{}, false
 	}
-	pr, ok := ev.Fetched[nodeID]
+	pr, ok := ev.Fetched[forgeID]
 	return pr, ok
 }
 
@@ -328,7 +331,7 @@ func factoryAssociateDelivery(i *FactoryItem, observed FactoryObservation, now t
 		return
 	}
 	pr := *observed.PR
-	if strings.TrimSpace(pr.NodeID) == "" || !factoryPRMatches(*i, pr) {
+	if factoryForgeID(pr) == "" || !factoryPRMatches(*i, pr) {
 		return
 	}
 	repoID := factoryConfiguredRepoID(*i)
@@ -337,7 +340,7 @@ func factoryAssociateDelivery(i *FactoryItem, observed FactoryObservation, now t
 	}
 	now = now.UTC()
 	completion := factoryCompletionOf(*i)
-	if n, ok := factoryLinkIndex(completion.Links, repoID, pr.NodeID); ok {
+	if n, ok := factoryLinkIndex(completion.Links, repoID, factoryForgeID(pr)); ok {
 		if factoryPRAgrees(completion.Links[n].PR, pr) {
 			return
 		}
@@ -359,6 +362,9 @@ func factoryAssociateDelivery(i *FactoryItem, observed FactoryObservation, now t
 // merge on, so a pull request that was clean when it was linked and conflicts
 // now must not keep saying clean. GitHub computes it lazily, so a read that says
 // "unknown" is recorded as unknown rather than kept as the last clean answer.
+//
+// The identity it compares is the forge's own id, so two observations of the
+// same pull request agree whether or not the forge that gave them fills NodeID.
 func factoryPRAgrees(a, b FactoryPR) bool {
-	return a.Mergeable == b.Mergeable && a.Number == b.Number && a.URL == b.URL && a.NodeID == b.NodeID && a.HeadRef == b.HeadRef && a.BaseRef == b.BaseRef && a.HeadSHA == b.HeadSHA && a.BaseSHA == b.BaseSHA && a.State == b.State && a.Draft == b.Draft
+	return a.Mergeable == b.Mergeable && a.Number == b.Number && a.URL == b.URL && factoryForgeID(a) == factoryForgeID(b) && a.HeadRef == b.HeadRef && a.BaseRef == b.BaseRef && a.HeadSHA == b.HeadSHA && a.BaseSHA == b.BaseSHA && a.State == b.State && a.Draft == b.Draft
 }

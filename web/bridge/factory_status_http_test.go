@@ -115,7 +115,7 @@ func (f *statuslessFactoryAPI) PrepareDraft(c FactoryCreate) (FactoryCreate, err
 func (f *statuslessFactoryAPI) CreateDraftAuthorized(FactoryCreate, FactoryCreate, factoryPrincipal) (FactoryItem, error) {
 	return FactoryItem{}, nil
 }
-func (f *statuslessFactoryAPI) ReplaceDraftAuthorized(string, FactoryCreate, uint64, factoryPrincipal) (FactoryItem, error) {
+func (f *statuslessFactoryAPI) ReplaceDraftAuthorized(string, FactoryCreate, FactoryCreate, uint64, *string, factoryPrincipal) (FactoryItem, error) {
 	return FactoryItem{}, nil
 }
 func (f *statuslessFactoryAPI) CommandAuthorized(context.Context, string, FactoryCommand, factoryPrincipal) (FactoryItem, error) {

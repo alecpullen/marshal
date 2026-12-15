@@ -417,6 +417,13 @@ func loopbackPort(addr string) string {
 	if _, err := strconv.Atoi(port); err != nil {
 		return ""
 	}
+	// Port 0 is "give me any free port": the kernel picks one, so the address
+	// never collides with another listener and must not be reported as if it
+	// had. Without this, two instances configured with :0 look like one
+	// conflict over a port neither of them holds.
+	if port == "0" {
+		return ""
+	}
 	return port
 }
 
@@ -574,8 +581,26 @@ func specFromArgs(inst Instance, argv []string, home string) (UnitSpec, error) {
 			spec.ProjectsDir = value
 		case "--studio-dir":
 			spec.StudioDir = value
+		case "--web-identity-header":
+			spec.WebIdentityHeader = value
+		case "--web-identity-name-header":
+			spec.WebIdentityNameHeader = value
+		case "--web-proxy-secret-file":
+			spec.WebProxySecretFile = value
+		case "--agent-transport":
+			spec.AgentTransport = value
 		case "--studio-drain-control":
 			spec.StudioDrainControl = true
+		case "--audit-retention-days":
+			if days, err := strconv.Atoi(value); err == nil {
+				// A pointer, so an explicit 0 ("keep everything") is told
+				// from a unit that names no value at all. A unit whose number
+				// this is not keeps the flag as the operator's own argument
+				// rather than silently dropping it.
+				spec.AuditRetentionDays = &days
+			} else {
+				spec.Carried = append(spec.Carried, name, value)
+			}
 		case "--secrets":
 			// The spec renders --secrets only as "local" beside a key file; any
 			// other backend is the unit's own and is carried as written.

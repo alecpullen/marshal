@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -44,6 +45,43 @@ void main() {
     expect(socket.bridge.requests, hasLength(1));
     expect(socket.bridge.requests.single.method, 'GET');
     expect(socket.bridge.requests.single.uri, '/api/daemon');
+  });
+
+  // The fixture dials with no bound so a fake clock can own its timers (see
+  // support/sockets.dart); this is the shape the app itself builds, so the
+  // default bound reaches a real connection here. A bound short enough to
+  // break a working dial would fail, which is what applying it means.
+  test('the app’s own connect bound still reaches a live bridge', () async {
+    expect(unixConnectTimeout, greaterThan(Duration.zero));
+    final transport = unixTransport(socket.socketPath);
+    fake.reply(
+      'GET',
+      '/api/daemon',
+      const FakeReply(200, body: '{"version":"0.9.1"}'),
+    );
+
+    final response = await transport.send(const Request(path: '/api/daemon'));
+
+    expect(response.status, 200);
+    expect(response.body, '{"version":"0.9.1"}');
+  });
+
+  test('a 304 to a named validator is an answer, not a failure', () async {
+    fake.reply('GET', '/api/factory/items', const FakeReply(304));
+
+    final response = await socket.transport.send(
+      const Request(
+        path: '/api/factory/items',
+        query: {'view': 'summary'},
+        headers: {'If-None-Match': 'W/"v1"'},
+      ),
+    );
+
+    expect(response.notModified, isTrue);
+    expect(response.ok, isFalse);
+    expect(response.body, isEmpty);
+    expect(fake.requests.single.headers['if-none-match'], 'W/"v1"');
+    expect(fake.requests.single.uri, '/api/factory/items?view=summary');
   });
 
   test('error body becomes BridgeFailure message', () async {
@@ -146,4 +184,115 @@ void main() {
     await frames.end();
     expect(await lines.moveNext().timeout(wait), isFalse);
   });
+
+  test('cancelling before the answer closes the peer connection', () async {
+    // The peer writes no response at all: cancellation has to stop the
+    // pending request, and the peer has to see the connection close.
+    final server = await _PendingServer.start();
+    final cancelled = Completer<void>();
+    final lines = StreamIterator(
+      server.transport.lines(
+        Request(path: '/api/events', cancelled: cancelled.future),
+      ),
+    );
+    addTearDown(lines.cancel);
+
+    final pending = _endOf(lines);
+    await server.connected.future.timeout(const Duration(seconds: 5));
+    cancelled.complete();
+    expect(await pending.timeout(const Duration(seconds: 5)), isNot('line'));
+    await server.closed.future.timeout(const Duration(seconds: 5));
+  });
+
+  test('cancelling a pending body read closes the peer connection', () async {
+    // Headers and one frame arrive; the next read is held open. Cancelling
+    // then must end that read without the peer closing first.
+    final server = await _PendingServer.start(sendHeaders: true);
+    final cancelled = Completer<void>();
+    final lines = StreamIterator(
+      server.transport.lines(
+        Request(path: '/api/events', cancelled: cancelled.future),
+      ),
+    );
+    addTearDown(lines.cancel);
+
+    const wait = Duration(seconds: 5);
+    expect(await lines.moveNext().timeout(wait), isTrue);
+    expect(lines.current, 'data: still here');
+
+    final pending = _endOf(lines);
+    cancelled.complete();
+    expect(await pending.timeout(wait), isNot('line'));
+    await server.closed.future.timeout(wait);
+  });
+}
+
+/// The result of waiting for a line that never came: either the stream ends,
+/// or it fails because the client tore down its own connection.
+Future<Object?> _endOf(StreamIterator<String> lines) =>
+    lines.moveNext().then<Object?>((hasNext) {
+      return hasNext ? 'line' : 'done';
+    }, onError: (Object error, StackTrace _) => error);
+
+/// A raw HTTP peer on a disposable unix socket that can hold a response open
+/// and report when the client closes the connection.
+class _PendingServer {
+  _PendingServer._(this.socketPath, this.sendHeaders);
+
+  final String socketPath;
+  final bool sendHeaders;
+  final Completer<void> connected = Completer<void>();
+  final Completer<void> closed = Completer<void>();
+
+  Socket? _peer;
+  var _sent = false;
+
+  Transport get transport => unixTransport(socketPath);
+
+  static Future<_PendingServer> start({bool sendHeaders = false}) async {
+    final path = '${socketDir().path}/pending.sock';
+    final server = await ServerSocket.bind(
+      InternetAddress(path, type: InternetAddressType.unix),
+      0,
+    );
+    final fixture = _PendingServer._(path, sendHeaders);
+    server.listen((socket) {
+      fixture._peer = socket;
+      var request = '';
+      socket.listen(
+        (data) {
+          request += utf8.decode(data, allowMalformed: true);
+          if (!request.contains('\r\n\r\n')) return;
+          if (!fixture.connected.isCompleted) fixture.connected.complete();
+          if (sendHeaders && !fixture._sent) {
+            fixture._sent = true;
+            // Chunked encoding keeps the body open after the headers and the
+            // first frame are flushed to the client.
+            socket.add(
+              utf8.encode(
+                'HTTP/1.1 200 OK\r\n'
+                'Content-Type: text/event-stream\r\n'
+                'Transfer-Encoding: chunked\r\n'
+                '\r\n'
+                '11\r\n'
+                'data: still here\n'
+                '\r\n',
+              ),
+            );
+          }
+        },
+        onDone: () {
+          if (!fixture.closed.isCompleted) fixture.closed.complete();
+        },
+        onError: (Object _) {
+          if (!fixture.closed.isCompleted) fixture.closed.complete();
+        },
+      );
+    });
+    addTearDown(() async {
+      fixture._peer?.destroy();
+      await server.close();
+    });
+    return fixture;
+  }
 }

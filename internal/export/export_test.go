@@ -336,3 +336,98 @@ func TestRenderOmitsUsageLineWhenEmpty(t *testing.T) {
 		t.Fatal("empty usage block rendered")
 	}
 }
+
+// TestRenderRedactsTitleAndIncludesCSP: the title is authored text like any
+// other and lands in the exported document, so it is redacted with everything
+// else. The document also carries a CSP that permits no script and no network
+// resource, so the artifact cannot execute code or phone home when opened.
+func TestRenderRedactsTitleAndIncludesCSP(t *testing.T) {
+	state := session.New(sessionMinimalConfig(), "/repo", zeroTime(), session.Persistence{})
+	state.SetTitleManual("debug AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
+	state.AddMessage(session.RoleUser, "hello", session.ContentTypePlain)
+
+	html, err := Render(state, true)
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	s := string(html)
+	if strings.Contains(s, "wJalrXUtnFEMI") {
+		t.Fatal("secret survived redaction in the title")
+	}
+	if !strings.Contains(s, redact.MaskToken) {
+		t.Fatal("redaction marker absent from the redacted title")
+	}
+
+	const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">`
+	if !strings.Contains(s, csp) {
+		t.Fatalf("CSP meta tag missing:\n%s", s)
+	}
+	for _, banned := range []string{"script-src", "connect-src", "unsafe-eval"} {
+		if strings.Contains(s, banned) {
+			t.Fatalf("CSP allows %q", banned)
+		}
+	}
+}
+
+// TestWriteUnredactedUses0600: an unredacted export can hold credentials
+// verbatim, so it is not world-readable — including when the target file
+// already existed with a looser mode.
+func TestWriteUnredactedUses0600(t *testing.T) {
+	state := session.New(sessionMinimalConfig(), "/repo", zeroTime(), session.Persistence{})
+	state.AddMessage(session.RoleUser, "hi", session.ContentTypePlain)
+	dir := t.TempDir()
+
+	path := filepath.Join(dir, "fresh.html")
+	if err := Write(state, path, false); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("unredacted export mode = %o, want 600", perm)
+	}
+
+	// An existing file with a looser mode is tightened, not left as it was.
+	existing := filepath.Join(dir, "existing.html")
+	if err := os.WriteFile(existing, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(existing, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Write(state, existing, false); err != nil {
+		t.Fatalf("Write over existing: %v", err)
+	}
+	info, err = os.Stat(existing)
+	if err != nil {
+		t.Fatalf("stat existing: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("existing export mode = %o, want 600", perm)
+	}
+}
+
+// TestRenderDropsSVGDataImage: `data:image/svg+xml` is markup, not a bitmap;
+// an export renders model-authored markdown, so such an image is dropped while
+// a raster data image is kept.
+func TestRenderDropsSVGDataImage(t *testing.T) {
+	state := session.New(sessionMinimalConfig(), "/repo", zeroTime(), session.Persistence{})
+	svg := "![x](data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=)"
+	png := "![y](data:image/png;base64,iVBORw0KGgo=)"
+	state.AddMessage(session.RoleUser, "**a** "+svg, session.ContentTypeMarkdown)
+	state.AddMessage(session.RoleUser, "**b** "+png, session.ContentTypeMarkdown)
+
+	html, err := Render(state, false)
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	s := string(html)
+	if strings.Contains(s, "image/svg+xml") {
+		t.Fatalf("SVG data image survived:\n%s", s)
+	}
+	if !strings.Contains(s, "image/png") {
+		t.Fatalf("raster data image was dropped:\n%s", s)
+	}
+}

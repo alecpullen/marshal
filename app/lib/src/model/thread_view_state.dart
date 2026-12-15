@@ -243,8 +243,11 @@ class PendingSend {
     required this.requestID,
     required this.text,
     required this.steer,
+    String? clearLine,
+    this.links = const [],
+    this.attachments = const [],
     this.standing = SendStanding.sending,
-  });
+  }) : clearLine = clearLine ?? text;
 
   /// The ID the draft was posted under. A retry reuses it, which is what makes
   /// the retry resolve the send already made rather than making a second one.
@@ -254,18 +257,41 @@ class PendingSend {
   /// admitted with.
   final String text;
 
+  /// The line the field was showing when this send went out, which is not
+  /// always [text]: a typed prompt command sends its body while the field
+  /// holds the `/name args` line that asked for it. It is what a later answer
+  /// may clear, and is [text] when the two are the same.
+  final String clearLine;
+
   /// Whether this was a steer: one ID may name a prompt and a steer, and
   /// neither receipt answers for the other.
   final bool steer;
 
+  /// The files the text mentioned, so a retry sends them too. Empty for a
+  /// steer, which carries text alone.
+  final List<PromptLink> links;
+
+  /// The text files the send carried, so a retry sends them too. Empty for a
+  /// steer.
+  final List<PromptFile> attachments;
+
   /// How the bridge last answered.
   final SendStanding standing;
+
+  /// This send's whole request: its text, the files it mentioned and the text
+  /// files it attached. A retry posts this, so the payload the ID was first
+  /// admitted with is the payload the retry resolves.
+  PromptRequest get request =>
+      PromptRequest(text: text, links: links, attachments: attachments);
 
   /// This send as a later answer left it.
   PendingSend withStanding(SendStanding standing) => PendingSend(
     requestID: requestID,
     text: text,
     steer: steer,
+    clearLine: clearLine,
+    links: links,
+    attachments: attachments,
     standing: standing,
   );
 

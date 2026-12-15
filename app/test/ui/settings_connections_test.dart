@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/bridge_client.dart';
+import 'package:marshal_app/src/client/contract.g.dart' show ProvidersUpdate;
 import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/connections_model.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
@@ -99,11 +100,9 @@ void main() {
 
     await pump(tester, ConnectionsSection(model: model));
 
-    // The row says what an ssh key cannot do, without opening anything.
-    expect(
-      find.text('Push only — cannot open pull requests or read checks'),
-      findsOneWidget,
-    );
+    // The row says what an ssh key permits in one word, without opening
+    // anything; the detail states what that word means.
+    expect(find.textContaining('Push only'), findsOneWidget);
 
     await tester.tap(find.text('acme-widgets'));
     await tester.pumpAndSettle();
@@ -152,6 +151,317 @@ void main() {
     expect(find.text('2 models'), findsOneWidget);
     expect(find.textContaining('qwen3-coder'), findsOneWidget);
     expect(model.items.single.value, 'No key · 2 models');
+  });
+
+  group('using a probed model', () {
+    Map<String, dynamic> bodyWith({String defaultSlot = ''}) {
+      final body = modelsBody();
+      body['models'] = {if (defaultSlot.isNotEmpty) 'default': defaultSlot};
+      return body;
+    }
+
+    Response probeAnswer() => Response(
+      status: 200,
+      body: jsonEncode({
+        'models': [
+          {'id': 'qwen3-coder'},
+          {'id': 'llama3.3'},
+        ],
+      }),
+    );
+
+    Future<(ConnectionsModel, _Scripted)> openProbe(
+      WidgetTester tester, {
+      required String defaultSlot,
+    }) async {
+      final transport = _Scripted({
+        'GET /api/repos': const Response(status: 200, body: '[]'),
+        'GET /api/credentials': const Response(status: 200, body: '[]'),
+        'GET /api/models': Response(
+          status: 200,
+          body: jsonEncode(bodyWith(defaultSlot: defaultSlot)),
+        ),
+        'POST /api/models/probe': probeAnswer(),
+        'PUT /api/models/routing': const Response(status: 204, body: ''),
+      });
+      final model = ConnectionsModel(BridgeClient(transport));
+      addTearDown(model.dispose);
+      await model.load();
+      await pump(tester, ConnectionsSection(model: model));
+      await tester.tap(find.text('local'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Probe'));
+      await tester.pumpAndSettle();
+      return (model, transport);
+    }
+
+    testWidgets('one tap makes a probed model the default', (tester) async {
+      final (_, used) = await openProbe(tester, defaultSlot: '');
+
+      // Both models offer the action while the slot is empty.
+      expect(find.text('Use as default'), findsNWidgets(2));
+
+      await tester.tap(find.text('Use as default').first);
+      await tester.pumpAndSettle();
+
+      final writes = used.requests
+          .where(
+            (request) =>
+                request.method == 'PUT' &&
+                request.path == '/api/models/routing',
+          )
+          .toList();
+      expect(writes, hasLength(1));
+      expect(jsonDecode(jsonEncode(writes.single.body)), {
+        'default': 'local/qwen3-coder',
+      });
+    });
+
+    testWidgets('the default model says Default, and is not offered', (
+      tester,
+    ) async {
+      await openProbe(tester, defaultSlot: 'local/llama3.3');
+
+      expect(find.text('Default'), findsOneWidget);
+      // The one model that is not the default still offers the action.
+      expect(find.text('Use as default'), findsOneWidget);
+    });
+
+    testWidgets('replacing a default asks and names it', (tester) async {
+      final (_, used) = await openProbe(tester, defaultSlot: 'local/llama3.3');
+
+      await tester.tap(find.text('Use as default'));
+      await tester.pumpAndSettle();
+
+      // Nothing is written until the replacement is confirmed, and the
+      // question names the model it replaces.
+      expect(find.textContaining('instead of local/llama3.3'), findsOneWidget);
+      expect(
+        used.requests.where(
+          (request) =>
+              request.method == 'PUT' && request.path == '/api/models/routing',
+        ),
+        isEmpty,
+      );
+
+      await tester.tap(find.text('Use local/qwen3-coder'));
+      await tester.pumpAndSettle();
+
+      final writes = used.requests.where(
+        (request) =>
+            request.method == 'PUT' && request.path == '/api/models/routing',
+      );
+      expect(writes.single.body, isNotNull);
+      expect(jsonDecode(jsonEncode(writes.single.body)), {
+        'default': 'local/qwen3-coder',
+      });
+    });
+  });
+
+  group('adding a provider from the catalog', () {
+    Response catalog() => Response(
+      status: 200,
+      body: jsonEncode([
+        {
+          'id': 'lmstudio',
+          'label': 'LM Studio',
+          'type': 'openai_compatible',
+          'baseUrl': 'http://127.0.0.1:1234/v1',
+          'local': true,
+          'toolCalling': true,
+        },
+        {
+          'id': 'ollama',
+          'label': 'Ollama',
+          'type': 'ollama',
+          'baseUrl': 'http://127.0.0.1:11434',
+          'local': true,
+        },
+        {
+          'id': 'openai',
+          'label': 'OpenAI',
+          'type': 'openai_compatible',
+          'toolCalling': true,
+          'keyEnv': 'OPENAI_API_KEY',
+          'keyHint': 'sk-...',
+        },
+        {
+          'id': 'codex',
+          'label': 'ChatGPT',
+          'type': 'openai_codex',
+          'auth': 'oauth',
+        },
+      ]),
+    );
+
+    Future<(ConnectionsModel, _Scripted)> openCatalog(
+      WidgetTester tester, {
+      Response? probe,
+    }) async {
+      final transport = _Scripted({
+        'GET /api/repos': const Response(status: 200, body: '[]'),
+        'GET /api/credentials': const Response(status: 200, body: '[]'),
+        'GET /api/models': Response(
+          status: 200,
+          body: jsonEncode(modelsBody()),
+        ),
+        'GET /api/models/templates': catalog(),
+        'PUT /api/models/providers': const Response(status: 204, body: ''),
+        'POST /api/models/probe':
+            probe ?? Response(status: 200, body: jsonEncode({'models': []})),
+      });
+      final model = ConnectionsModel(BridgeClient(transport));
+      addTearDown(model.dispose);
+      await model.load();
+      await pump(tester, ConnectionsSection(model: model));
+      await tester.tap(find.text('Add a model provider'));
+      await tester.pumpAndSettle();
+      return (model, transport);
+    }
+
+    testWidgets('local templates come first', (tester) async {
+      await openCatalog(tester);
+
+      // The agents' own catalog, the machine's servers above the hosted ones
+      // and the terminal-only sign-in last.
+      expect(find.text('On this machine'), findsOneWidget);
+      expect(find.text('Hosted'), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.text('On this machine')).dy,
+        lessThan(tester.getTopLeft(find.text('Hosted')).dy),
+      );
+      expect(find.text('LM Studio'), findsOneWidget);
+    });
+
+    testWidgets('a template fills the form', (tester) async {
+      await openCatalog(tester);
+
+      // The first "Use" is LM Studio's, the first local entry.
+      await tester.tap(find.text('Use').first);
+      await tester.pumpAndSettle();
+
+      expect(
+        tester
+            .widget<Field>(find.widgetWithText(Field, 'Name'))
+            .controller!
+            .text,
+        'lmstudio',
+      );
+      expect(
+        tester
+            .widget<Field>(find.widgetWithText(Field, 'Base URL'))
+            .controller!
+            .text,
+        'http://127.0.0.1:1234/v1',
+      );
+      // The protocol, the tool-calling answer and the key variable come from
+      // the template too: the form is filled, and stays editable.
+      expect(find.text('OpenAI-compatible'), findsOneWidget);
+      expect(
+        tester
+            .widget<Field>(find.widgetWithText(Field, 'Key variable'))
+            .controller!
+            .text,
+        // LM Studio needs no key, so the template names no variable.
+        '',
+      );
+    });
+
+    testWidgets('a template with no tool calling is saved as none', (
+      tester,
+    ) async {
+      final (_, transport) = await openCatalog(tester);
+
+      // Ollama's catalog entry omits toolCalling, which the wire reads as
+      // false: the local server stays on the envelope, as the TUI reads it.
+      await tester.tap(find.text('Use').at(1));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Add the provider'));
+      await tester.pumpAndSettle();
+
+      final put = transport.requests.firstWhere(
+        (request) =>
+            request.method == 'PUT' && request.path == '/api/models/providers',
+      );
+      // The transport carries the typed write the client built.
+      final ollama = (put.body! as ProvidersUpdate).providers['ollama']!;
+      expect(ollama.type, 'ollama');
+      expect(ollama.toolCalling, isFalse);
+      expect(ollama.apiKeyEnv, isNull);
+    });
+
+    testWidgets('a hosted template saves its key variable', (tester) async {
+      final (_, transport) = await openCatalog(tester);
+
+      // The third "Use" is OpenAI's: a hosted template whose key is read from
+      // a variable, which choosing it fills in.
+      await tester.tap(find.text('Use').at(2));
+      await tester.pumpAndSettle();
+      expect(find.text('sk-...'), findsWidgets);
+      await tester.tap(find.text('Add the provider'));
+      await tester.pumpAndSettle();
+
+      final put = transport.requests.firstWhere(
+        (request) =>
+            request.method == 'PUT' && request.path == '/api/models/providers',
+      );
+      final openai = (put.body! as ProvidersUpdate).providers['openai']!;
+      // Saved with the key field blank, the provider still knows where its key
+      // comes from: the template's variable, not nothing.
+      expect(openai.apiKeyEnv, 'OPENAI_API_KEY');
+      expect(openai.toolCalling, isTrue);
+    });
+
+    testWidgets('a local provider is probed when added', (tester) async {
+      final (_, transport) = await openCatalog(tester);
+
+      await tester.tap(find.text('Use').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Add the provider'));
+      await tester.pumpAndSettle();
+
+      final probes = transport.requests.where(
+        (request) =>
+            request.method == 'POST' && request.path == '/api/models/probe',
+      );
+      expect(probes, hasLength(1));
+      expect(jsonEncode(probes.single.body), contains('lmstudio'));
+    });
+
+    testWidgets('a failed probe names the address', (tester) async {
+      await openCatalog(
+        tester,
+        probe: Response(
+          status: 200,
+          body: jsonEncode({'models': [], 'error': 'connection refused'}),
+        ),
+      );
+
+      await tester.tap(find.text('Use').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Add the provider'));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.textContaining(
+          'Nothing answered at http://127.0.0.1:1234/v1. Start the server',
+        ),
+        findsOneWidget,
+      );
+      // The form stays open: starting the server is all it needs.
+      expect(find.text('Add the provider'), findsOneWidget);
+    });
+
+    testWidgets('an OAuth template points to the terminal', (tester) async {
+      await openCatalog(tester);
+
+      expect(find.text('ChatGPT'), findsOneWidget);
+      // It is listed where it is, and says where the sign-in lives.
+      expect(
+        find.byTooltip('Sign in from the terminal: run marshal, then /connect'),
+        findsOneWidget,
+      );
+    });
   });
 
   group('connecting', () {
@@ -208,7 +518,126 @@ void main() {
       // The sheet closed and the row is there, saying what is missing.
       expect(find.text('Connect the repository'), findsNothing);
       expect(find.text('acme-widgets'), findsOneWidget);
-      expect(find.text('No credential — cannot push'), findsOneWidget);
+      expect(
+        find.textContaining('No credential — cannot push'),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('choosing Gitea pre-fills the API base from the URL', (
+      tester,
+    ) async {
+      final (bridge, _) = await open(tester);
+      await tester.tap(find.text('Connect a repository').first);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byType(EditableText).first,
+        'https://git.example.com/acme/widgets.git',
+      );
+      await tester.pump();
+
+      await tester.tap(find.text('GitHub').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Gitea').first);
+      await tester.pumpAndSettle();
+
+      expect(find.text('API base'), findsOneWidget);
+      // The suggestion is there, as the field's value and its hint.
+      expect(find.text('https://git.example.com/api/v1'), findsWidgets);
+      // Nothing was sent just by choosing a forge.
+      expect(bridge.sent('POST', '/api/repos'), isEmpty);
+    });
+
+    testWidgets('choosing Forgejo sends the forge and its API base', (
+      tester,
+    ) async {
+      final (bridge, _) = await open(tester);
+      await tester.tap(find.text('Connect a repository').first);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byType(EditableText).first,
+        'https://git.example.com/acme/widgets.git',
+      );
+      await tester.pump();
+      await tester.tap(find.text('GitHub').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Forgejo').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Connect the repository'));
+      await tester.pumpAndSettle();
+
+      final posted = bridge.sent('POST', '/api/repos').single;
+      expect(posted['forge'], 'forgejo');
+      expect(posted['apiBase'], 'https://git.example.com/api/v1');
+    });
+
+    testWidgets('an API base that cannot parse is refused before sending', (
+      tester,
+    ) async {
+      final (bridge, _) = await open(tester);
+      await tester.tap(find.text('Connect a repository').first);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byType(EditableText).first,
+        'https://git.example.com/acme/widgets.git',
+      );
+      await tester.pump();
+      await tester.tap(find.text('GitHub').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Gitea').first);
+      await tester.pumpAndSettle();
+
+      // The URL, the name, then the API base.
+      await tester.enterText(find.byType(EditableText).at(2), 'not a url');
+      await tester.pump();
+      await tester.tap(find.text('Connect the repository'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('The API base is a full URL'), findsOneWidget);
+      expect(bridge.sent('POST', '/api/repos'), isEmpty);
+      // Still open, holding what was typed.
+      expect(find.text('Connect the repository'), findsOneWidget);
+      expect(find.text('not a url'), findsOneWidget);
+    });
+
+    testWidgets('a repository says what its forge offers the factory', (
+      tester,
+    ) async {
+      final bridge = _Bridge()
+        ..repos.add({
+          'id': 'acme-widgets',
+          'url': 'https://git.example.com/acme/widgets.git',
+          'ownerId': 'o',
+          'forge': 'forgejo',
+          'apiBase': 'https://git.example.com/api/v1',
+          'credRef': 'tok',
+        })
+        ..credentials.add({'id': 'tok', 'kind': 'pat', 'set': true})
+        ..capability = {
+          'forge': 'forgejo',
+          'product': 'Forgejo',
+          'version': '9.0.1',
+          'operations': [
+            {'operation': 'observe CI', 'supported': true, 'required': true},
+            {
+              'operation': 'merge with head guard',
+              'supported': false,
+              'required': true,
+              'reason': 'merge is disabled',
+            },
+          ],
+        };
+      await open(tester, bridge: bridge);
+
+      await tester.tap(find.text('acme-widgets'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('1 of 2 operations'), findsWidgets);
+      expect(find.text('Forgejo 9.0.1'), findsWidgets);
+      expect(
+        find.text('merge with head guard — merge is disabled'),
+        findsOneWidget,
+      );
     });
 
     testWidgets('a pasted token is stored, then the repository uses it', (
@@ -255,6 +684,40 @@ void main() {
       // The detail reads what is true now, and the row no longer needs you.
       expect(find.text('Change credential'), findsOneWidget);
       expect(find.textContaining('needs you'), findsNothing);
+    });
+
+    testWidgets('a token just attached asks the forge again', (tester) async {
+      // A repository with no credential could not be asked at all. Attaching
+      // one must not leave its row and detail saying so: the report on file
+      // was the answer to a question the missing token prevented.
+      final bridge = _Bridge()
+        ..repos.add({
+          'id': 'acme-widgets',
+          'url': 'https://git.example.com/acme/widgets.git',
+          'ownerId': 'o',
+          'forge': 'gitea',
+          'apiBase': 'https://git.example.com/api/v1',
+        })
+        ..capabilityWithoutCredential = 'gitea credential unavailable';
+      await open(tester, bridge: bridge);
+
+      await tester.tap(find.text('acme-widgets'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('gitea credential unavailable'), findsWidgets);
+
+      await tester.tap(find.text('Choose a credential'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('A new credential'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.widgetWithText(Field, 'Token'), 'gt_secret');
+      await tester.pump();
+      await tester.tap(find.text('Save credential'));
+      await tester.pumpAndSettle();
+
+      // The new token earned a real answer, so nothing still reports the
+      // refusal the old one caused.
+      expect(find.textContaining('gitea credential unavailable'), findsNothing);
+      expect(find.textContaining('2 of 2 operations'), findsWidgets);
     });
 
     testWidgets('a repository named by its path suggests an id the bridge '
@@ -456,6 +919,14 @@ class _Bridge implements Transport {
   final order = <String>[];
   final _bodies = <String, List<Map<String, dynamic>>>{};
 
+  /// What the repository's forge answers about the factory, or null for the
+  /// two-operation default.
+  Map<String, dynamic>? capability;
+
+  /// When set, the capabilities route refuses while the repository has no
+  /// credential, with these words: the state a token just clears.
+  String? capabilityWithoutCredential;
+
   /// When set, every write is refused with this message.
   String? refuse;
 
@@ -507,6 +978,29 @@ class _Bridge implements Transport {
           ..removeWhere((one) => one['id'] == body!['id'])
           ..add({...body!, 'ownerId': 'o'});
         return _json(repos.last);
+      case 'GET /api/repos/acme-widgets/factory-capabilities':
+        final repo = repos.firstWhere(
+          (one) => one['id'] == 'acme-widgets',
+          orElse: () => const {},
+        );
+        final refusal = capabilityWithoutCredential;
+        if (refusal != null && ((repo['credRef'] as String?) ?? '').isEmpty) {
+          return _json({'error': refusal}, 400);
+        }
+        return _json(
+          capability ??
+              {
+                'forge': 'github',
+                'operations': [
+                  {
+                    'operation': 'observe CI',
+                    'supported': true,
+                    'required': true,
+                  },
+                  {'operation': 'find', 'supported': true, 'required': true},
+                ],
+              },
+        );
       case 'DELETE /api/repos/acme-widgets':
         repos.removeWhere((one) => one['id'] == 'acme-widgets');
         return const Response(status: 204, body: '');

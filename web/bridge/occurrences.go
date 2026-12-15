@@ -1002,7 +1002,7 @@ func (l *occurrenceLedger) localRead(now time.Time) occurrenceRead {
 				ProjectID:   projectID,
 				Ask:         occurrenceFactoryWords(item),
 				Thread:      item.ID,
-				Destination: "/thread/" + url.PathEscape(occurrenceLocalHost) + "/" + url.PathEscape(item.ID),
+				Destination: factoryFloorLink(occurrenceLocalHost, item.ID),
 			})
 		}
 	}
@@ -1168,6 +1168,8 @@ func occurrenceFactoryWords(i FactoryItem) string {
 		words = "The repair rounds are used up"
 	case "no_progress":
 		words = "The last repair changed nothing"
+	case "nothing_to_repair":
+		words = "The round has nothing to repair"
 	case "recovery":
 		words = "The factory lost track of the worker"
 	case "question":

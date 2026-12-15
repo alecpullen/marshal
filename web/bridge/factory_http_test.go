@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"marshal/web/bridge/contract"
 )
 
 // factoryMCPFixture is one factory service with an MCP client holding a grant
@@ -315,7 +317,7 @@ func TestFactoryMCPDraftReplaceVersionAndIdentity(t *testing.T) {
 	}
 	replace := func(c FactoryCreate, expectedVersion uint64) (FactoryItem, error) {
 		return fx.srv.factoryAuth.WithAuthorizedMutation("c1", fx.projectID, "repo-1", factoryCapabilityEditDraft, func() (FactoryItem, error) {
-			return fx.api.ReplaceDraftAuthorized(draft.ID, c, expectedVersion, fx.principal("c1", factoryCapabilityEditDraft))
+			return fx.api.ReplaceDraftAuthorized(draft.ID, c, c, expectedVersion, nil, fx.principal("c1", factoryCapabilityEditDraft))
 		})
 	}
 	// A version the work item never had is refused: the replacement is
@@ -418,7 +420,7 @@ func TestFactoryMCPApprovedDraftImmutable(t *testing.T) {
 	candidate.Config.MaxRounds = 2
 	lines := fx.journalLines(t)
 	_, err = fx.srv.factoryAuth.WithAuthorizedMutation("c1", fx.projectID, "repo-1", factoryCapabilityEditDraft, func() (FactoryItem, error) {
-		return fx.api.ReplaceDraftAuthorized(approved.ID, candidate, approved.Version, fx.principal("c1", factoryCapabilityEditDraft))
+		return fx.api.ReplaceDraftAuthorized(approved.ID, candidate, candidate, approved.Version, nil, fx.principal("c1", factoryCapabilityEditDraft))
 	})
 	if !errors.Is(err, ErrFactoryConflict) {
 		t.Fatalf("an approved draft was replaced: %v", err)
@@ -848,7 +850,7 @@ func TestFactoryMCPJournalFailureNoSuccess(t *testing.T) {
 				candidate := draft.Draft
 				candidate.RequestID = "edit-1"
 				candidate.Plan = "a plan that must not be published"
-				if _, err := s.ReplaceDraft(draft.ID, factoryScopedRequestID(editor.ClientID, "edit-1"), draft.Version, candidate, editor, now); !errors.Is(err, ErrFactoryUnavailable) {
+				if _, err := s.ReplaceDraft(draft.ID, factoryScopedRequestID(editor.ClientID, "edit-1"), draft.Version, candidate, candidate, nil, editor, now); !errors.Is(err, ErrFactoryUnavailable) {
 					t.Fatalf("failed replacement: %v", err)
 				}
 				after, err := s.Get(draft.ID)
@@ -1566,11 +1568,11 @@ func TestFactoryQueueReportsLanesAndReasons(t *testing.T) {
 		t.Fatalf("held = %d, want only the running item holding a lane", status.Held)
 	}
 	want := []FactoryQueueEntry{
-		{ItemID: running.ID, Rank: running.Rank, Lane: true},
-		{ItemID: waitingCI.ID, Rank: waitingCI.Rank, Waiting: "ci"},
-		{ItemID: waitingPerson.ID, Rank: waitingPerson.Rank, Waiting: "person"},
-		{ItemID: waitingLane.ID, Rank: waitingLane.Rank, Waiting: "lane"},
-		{ItemID: ready.ID, Rank: ready.Rank},
+		{ItemID: running.ID, Rank: running.Rank, Lane: true, Priority: contract.FactoryPriorityNormal, EffectivePriority: contract.FactoryPriorityNormal},
+		{ItemID: waitingCI.ID, Rank: waitingCI.Rank, Waiting: "ci", Priority: contract.FactoryPriorityNormal, EffectivePriority: contract.FactoryPriorityNormal},
+		{ItemID: waitingPerson.ID, Rank: waitingPerson.Rank, Waiting: "person", Priority: contract.FactoryPriorityNormal, EffectivePriority: contract.FactoryPriorityNormal},
+		{ItemID: waitingLane.ID, Rank: waitingLane.Rank, Waiting: "lane", Priority: contract.FactoryPriorityNormal, EffectivePriority: contract.FactoryPriorityNormal},
+		{ItemID: ready.ID, Rank: ready.Rank, Priority: contract.FactoryPriorityNormal, EffectivePriority: contract.FactoryPriorityNormal},
 	}
 	if got := mustJSON(t, status.Items); !bytes.Equal(got, mustJSON(t, want)) {
 		t.Fatalf("queue items = %s, want %s", got, mustJSON(t, want))
@@ -1654,11 +1656,11 @@ func TestFactoryQueueReportsNeedsAndNotAlongside(t *testing.T) {
 		t.Fatalf("lanes = %d, held = %d, want the host's one lane held by the running item", status.Lanes, status.Held)
 	}
 	want := []FactoryQueueEntry{
-		{ItemID: runner.ID, Rank: runner.Rank, Lane: true},
-		{ItemID: waitingNeed.ID, Rank: waitingNeed.Rank, Waiting: "need", On: []string{need.ID}},
-		{ItemID: notAlone.ID, Rank: notAlone.Rank, Waiting: "not_alongside", On: []string{runner.ID}},
-		{ItemID: waitingCI.ID, Rank: waitingCI.Rank, Waiting: "ci"},
-		{ItemID: waitingLane.ID, Rank: waitingLane.Rank, Waiting: "lane"},
+		{ItemID: runner.ID, Rank: runner.Rank, Lane: true, Priority: contract.FactoryPriorityNormal, EffectivePriority: contract.FactoryPriorityNormal},
+		{ItemID: waitingNeed.ID, Rank: waitingNeed.Rank, Waiting: "need", On: []string{need.ID}, Priority: contract.FactoryPriorityNormal, EffectivePriority: contract.FactoryPriorityNormal},
+		{ItemID: notAlone.ID, Rank: notAlone.Rank, Waiting: "not_alongside", On: []string{runner.ID}, Priority: contract.FactoryPriorityNormal, EffectivePriority: contract.FactoryPriorityNormal},
+		{ItemID: waitingCI.ID, Rank: waitingCI.Rank, Waiting: "ci", Priority: contract.FactoryPriorityNormal, EffectivePriority: contract.FactoryPriorityNormal},
+		{ItemID: waitingLane.ID, Rank: waitingLane.Rank, Waiting: "lane", Priority: contract.FactoryPriorityNormal, EffectivePriority: contract.FactoryPriorityNormal},
 	}
 	if got := mustJSON(t, status.Items); !bytes.Equal(got, mustJSON(t, want)) {
 		t.Fatalf("queue items = %s, want %s", got, mustJSON(t, want))
@@ -1731,10 +1733,17 @@ func TestFactoryHTTPAccept(t *testing.T) {
 	if acceptance.DecisionID != "decision-1" || acceptance.Reason != reason {
 		t.Fatalf("acceptance = %+v", acceptance)
 	}
-	if acceptance.Provenance != nil {
-		// The Studio is the person acting directly: its commands carry no MCP
-		// attribution.
-		t.Fatalf("a Studio acceptance carries provenance: %+v", *acceptance.Provenance)
+	// The Studio is the person acting directly (who-did-what D3): its
+	// acceptance carries who acted and no MCP authority, because a Studio
+	// request is attributed but never admitted.
+	if acceptance.Provenance == nil {
+		t.Fatal("a Studio acceptance carries no attribution")
+	}
+	if acceptance.Provenance.ClientID != "" || acceptance.Provenance.Action != "" {
+		t.Fatalf("a Studio acceptance claims MCP attribution: %+v", *acceptance.Provenance)
+	}
+	if acceptance.Provenance.Actor == nil {
+		t.Fatal("a Studio acceptance names nobody")
 	}
 
 	// A body without the decision or without the reason is malformed, and the
@@ -1766,5 +1775,110 @@ func TestFactoryHTTPAccept(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestFactoryLiveSlowConsumer(t *testing.T) {
+	store, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sink := newLiveDeltaSink()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+	var blockOnce sync.Once
+	store.attachLiveSink(func(v any) {
+		blockOnce.Do(func() {
+			close(entered)
+			<-release
+		})
+		sink.sink(v)
+	})
+
+	now := time.Now().UTC()
+	first, err := store.Create(factoryReqNamed("live-slow-first", "live slow first"), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the live drain did not reach the blocked sink")
+	}
+
+	writes := make(chan error, 1)
+	go func() {
+		for i := 0; i < factoryLivePendingLimit+1; i++ {
+			_, err := store.Create(factoryReqNamed(fmt.Sprintf("live-slow-%d", i), fmt.Sprintf("live slow %d", i)), now)
+			if err != nil {
+				writes <- err
+				return
+			}
+		}
+		writes <- nil
+	}()
+	select {
+	case err := <-writes:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		unblock()
+		t.Fatal("a blocked live consumer stalled journal writes")
+	}
+	unblock()
+
+	liveFactoryWaitResync(t, sink)
+	after, err := store.Create(factoryReqNamed("live-slow-after", "live slow after"), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	liveFactoryWaitItem(t, sink, after.ID, 1)
+	liveFactoryClose(t, store)
+	liveFactoryAssertExactly(t, sink,
+		liveFactoryItemDelta(first.ID, 1),
+		liveFactoryResyncDelta(),
+		liveFactoryItemDelta(after.ID, 1),
+	)
+}
+
+func TestFactoryLiveFleet(t *testing.T) {
+	fleet := NewFleet(NewWorkspace(t.TempDir()), "", nil, t.TempDir(), Limits{}, "")
+	t.Cleanup(fleet.Close)
+	store, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := NewFactoryAPI(store, nil, fleet)
+	if api == nil {
+		t.Fatal("the factory API was not built")
+	}
+	item, err := store.Create(factoryReqNamed("live-fleet", "live fleet"), time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	liveFactoryUntil(t, "a normal factory frame on the fleet stream", func() bool {
+		for _, event := range fleet.fleetLog.Tail(fleetStreamKey) {
+			var frame map[string]any
+			if json.Unmarshal(event.Data, &frame) != nil {
+				continue
+			}
+			version, ok := frame["version"].(float64)
+			if len(frame) == 3 && frame["kind"] == "factory_item" && frame["itemId"] == item.ID && ok && version == 1 {
+				return true
+			}
+		}
+		return false
+	})
+	liveFactoryClose(t, store)
+
+	select {
+	case <-store.liveDone:
+	default:
+		t.Fatal("the factory live drain survived Close")
 	}
 }

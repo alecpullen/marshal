@@ -27,6 +27,7 @@ class Sidebar extends StatefulWidget {
     this.onHost,
     this.onAddProject,
     this.onNew,
+    this.onOpenFleetInTui,
     this.onLeaveSettings,
     this.now,
     this.inPanel = false,
@@ -53,6 +54,9 @@ class Sidebar extends StatefulWidget {
   /// it out — there is no project to start work in.
   final VoidCallback? onNew;
 
+  /// Copies the fleet command for the selected host.
+  final VoidCallback? onOpenFleetInTui;
+
   /// Leaves Settings for the place it was opened from: the Back row above the
   /// sections while Settings is open (F7 decision 7).
   final VoidCallback? onLeaveSettings;
@@ -60,8 +64,7 @@ class Sidebar extends StatefulWidget {
   /// What a host's age is measured against.
   final DateTime? now;
 
-  /// Drawn as the narrow layout's panel, which fills its own height rather
-  /// than the window's.
+  /// Drawn as the shared navigation panel.
   final bool inPanel;
 
   /// The node the search field's keyboard belongs to, when the shell holds one
@@ -169,50 +172,66 @@ class _SidebarState extends State<Sidebar> {
           Expanded(
             child: _sections(topPadding: settingsSidebar ? Space.s12 : 0),
           )
-        else ...[
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: Space.s8),
-            child: Column(children: [for (final row in above) _row(row)]),
-          ),
-          const SizedBox(height: Space.s12),
+        else
           Expanded(
-            child: ListView(
-              padding: const EdgeInsets.fromLTRB(
-                Space.s8,
-                0,
-                Space.s8,
-                Space.s8,
-              ),
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(
-                    Space.s4,
-                    Space.s6,
-                    Space.s4,
-                    Space.s4,
-                  ),
-                  child: Row(
+            child: CustomScrollView(
+              slivers: [
+                SliverPadding(
+                  padding: const EdgeInsets.symmetric(horizontal: Space.s8),
+                  sliver: SliverList.list(
                     children: [
-                      const Expanded(child: Label('Projects')),
-                      if (widget.onAddProject != null)
-                        IconBtn(
-                          Glyphs.plus,
-                          tooltip: 'Add a project',
-                          onTap: widget.onAddProject,
+                      for (final row in above) _row(row),
+                      const SizedBox(height: Space.s12),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(
+                          Space.s4,
+                          Space.s6,
+                          Space.s4,
+                          Space.s4,
                         ),
+                        child: Row(
+                          children: [
+                            const Expanded(child: Label('Projects')),
+                            if (widget.onAddProject != null)
+                              IconBtn(
+                                Glyphs.plus,
+                                tooltip: 'Add a project',
+                                onTap: widget.onAddProject,
+                              ),
+                          ],
+                        ),
+                      ),
+                      for (final project in tree) ..._project(project),
+                      const SizedBox(height: Space.s8),
                     ],
                   ),
                 ),
-                for (final project in tree) ..._project(project),
+                SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      const Hairline(),
+                      Padding(
+                        padding: const EdgeInsets.all(Space.s8),
+                        child: Column(
+                          children: [
+                            for (final row in below) _row(row),
+                            if (widget.onOpenFleetInTui case final open?)
+                              NavRow(
+                                label: 'Open Fleet in TUI',
+                                icon: Glyphs.chevron_right_square,
+                                onTap: open,
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ],
             ),
           ),
-          const Hairline(),
-          Padding(
-            padding: const EdgeInsets.all(Space.s8),
-            child: Column(children: [for (final row in below) _row(row)]),
-          ),
-        ],
       ],
     );
   }

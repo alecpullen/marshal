@@ -140,7 +140,7 @@ func NewOpenAICodex(opts CodexOptions) (*OpenAICodex, error) {
 	caps.TemperatureLocked = true
 	models := make([]schema.ModelInfo, 0, len(opts.StaticModels))
 	for _, id := range opts.StaticModels {
-		models = append(models, schema.ModelInfo{ID: id, OwnedBy: opts.Name})
+		models = append(models, schema.ModelInfo{ID: id, OwnedBy: opts.Name, Fallback: true})
 	}
 	return &OpenAICodex{
 		name:             opts.Name,

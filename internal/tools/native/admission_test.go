@@ -302,6 +302,17 @@ func TestManagedCommandRejectedCapacityDoesNotExecute(t *testing.T) {
 	if _, err := jm.Launch(context.Background(), LaunchSpec{Command: "sleep 1000", Detached: true}); err != nil {
 		t.Fatalf("occupying launch: %v", err)
 	}
+	// The occupying command's run starts on its own goroutine, so the slot is
+	// occupied by "one command is running" rather than by "Launch returned". A
+	// count read before that goroutine ran reported no runner at all when the
+	// assertion below was reached on a loaded machine.
+	occupied := time.Now().Add(5 * time.Second)
+	for runner.countRuns() == 0 {
+		if time.Now().After(occupied) {
+			t.Fatal("the occupying command never reached the runner")
+		}
+		time.Sleep(time.Millisecond)
+	}
 
 	admission := newTestAdmission(t, true)
 	reg := registerManagedCommands(t, root, runner, jm, nil, admission.admit)

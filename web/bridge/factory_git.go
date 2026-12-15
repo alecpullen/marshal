@@ -138,6 +138,14 @@ func (g *factoryGit) Seed(ctx context.Context, item FactoryItem, worker FactoryW
 	if err != nil {
 		return "", "", factorySeedRefused(err)
 	}
+	// So is every approved input. The seed commits each one into the item's
+	// factory folder at the path it was read from, with the bytes the approval
+	// bound, so a worker never depends on a commit its clone cannot fetch
+	// (design D5).
+	inputs, err := factorySeedInputs(a.Project, item.ID, ap)
+	if err != nil {
+		return "", "", factorySeedRefused(err)
+	}
 	if _, err = g.git(ctx, a.Project, "show-ref", "--verify", "refs/heads/"+item.Branch); err == nil {
 		return "", "", factorySeedRefused(fmt.Errorf("factory: branch already exists"))
 	}
@@ -161,7 +169,7 @@ func (g *factoryGit) Seed(ctx context.Context, item FactoryItem, worker FactoryW
 	if err = os.MkdirAll(dir, 0o755); err != nil {
 		return "", "", err
 	}
-	staged := make([]string, 0, 2+len(edits))
+	staged := make([]string, 0, 2+len(edits)+len(inputs))
 	for name, data := range map[string]string{"plan.md": ap.Plan, "spec.md": ap.Spec} {
 		p := filepath.Join(dir, name)
 		if _, e := os.Lstat(p); e == nil {
@@ -173,6 +181,16 @@ func (g *factoryGit) Seed(ctx context.Context, item FactoryItem, worker FactoryW
 			return "", "", err
 		}
 		staged = append(staged, "docs/marshal-factory/"+item.ID+"/"+name)
+	}
+	// Every approved input is written beside the plan and spec, with the bytes
+	// the approval bound. applySeedEdit creates the input's directories, refuses
+	// a path outside the checkout or through a symlink, and writes through a
+	// temp file so the destination never resolves one.
+	for _, input := range inputs {
+		if err = applySeedEdit(a.Project, input); err != nil {
+			return "", "", err
+		}
+		staged = append(staged, input.Path)
 	}
 	for _, edit := range edits {
 		if g.beforeSeedWrite != nil {
@@ -200,7 +218,7 @@ func (g *factoryGit) Seed(ctx context.Context, item FactoryItem, worker FactoryW
 	if branch != item.Branch || dirty || head == old {
 		return "", "", fmt.Errorf("factory: seed commit did not produce a clean owned branch")
 	}
-	if err = g.verifySeed(ctx, a.Project, head, edits); err != nil {
+	if err = g.verifySeed(ctx, a.Project, head, append(edits, inputs...)); err != nil {
 		return "", "", err
 	}
 	return head, tree, nil
@@ -455,6 +473,65 @@ func applySeedEdit(root string, edit factorySeedEdit) error {
 	return nil
 }
 
+// factorySeedInputPath is where the seed commits one recorded input: under the
+// item's factory folder, at the path it was read from. It is the path a prompt
+// names, so a worker reads the approved bytes from its own checkout.
+func factorySeedInputPath(itemID, rawPath string) string {
+	rel, err := factorySourcePath(rawPath)
+	if err != nil {
+		// An approval the bridge would have refused: name the path as recorded
+		// rather than inventing one, so the prompt does not claim a file it
+		// never wrote.
+		rel = rawPath
+	}
+	return "docs/marshal-factory/" + itemID + "/inputs/" + rel
+}
+
+// factorySeedFilePath is where the seed commits the plan or the spec itself,
+// beside the inputs it was read from.
+func factorySeedFilePath(itemID, name string) string {
+	return "docs/marshal-factory/" + itemID + "/" + name
+}
+
+// factorySeedInput is one approved input as the seed writes it: the checkout
+// path under the item's factory folder, and the approved bytes. It is a seed
+// edit so the same writer, the same refusals and the same after-commit
+// verification apply to an input as to a reviewed file selection.
+//
+// factorySeedInputs answers them for one approval, before the seed creates the
+// branch: an input whose path leaves the checkout, or would be written twice
+// with different bytes, is a refusal that changes nothing (design D5).
+func factorySeedInputs(root, itemID string, ap FactoryApproval) ([]factorySeedEdit, error) {
+	inputs := factoryApprovalInputs(ap.Plan, ap.Spec, ap.PlanFrom, ap.SpecFrom)
+	edits := make([]factorySeedEdit, 0, len(inputs))
+	seen := make(map[string][]byte, len(inputs))
+	for _, input := range inputs {
+		rel, err := factorySourcePath(input.Source.Path)
+		if err != nil {
+			return nil, err
+		}
+		target := factorySeedInputPath(itemID, rel)
+		if prior, ok := seen[target]; ok {
+			// A plan and a spec read from one file are one input. Only the same
+			// bytes, though: two different approvals of one path would make the
+			// second write the first's bytes, so the seed refuses instead.
+			if !bytes.Equal(prior, []byte(input.Text)) {
+				return nil, fmt.Errorf("factory: the plan and the spec both name %s, with different bytes", rel)
+			}
+			continue
+		}
+		seen[target] = []byte(input.Text)
+		if err := factoryInsideCheckout(root, target); err != nil {
+			return nil, err
+		}
+		if err := factoryNoSymlinkComponent(root, target); err != nil {
+			return nil, err
+		}
+		edits = append(edits, factorySeedEdit{Path: target, Operation: plannerFileCreate, Content: []byte(input.Text)})
+	}
+	return edits, nil
+}
+
 // verifySeed holds the commit to the selection it applied: every selected file's
 // committed bytes are the frozen bytes, and every deleted path is gone.
 func (g *factoryGit) verifySeed(ctx context.Context, dir, head string, edits []factorySeedEdit) error {
@@ -598,39 +675,131 @@ func (g *factoryGit) descends(ctx context.Context, dir, expectedRemote, head str
 // read as an option or a revision expression.
 var factoryCommitPattern = regexp.MustCompile(`^[0-9a-f]{40}(?:[0-9a-f]{24})?$`)
 
-// BaseAdvanced reports whether newBase descends from oldBase in the repository
-// as the remote has it now: the target branch moved forward from the base the
-// journal recorded for a delivery PR, rather than being rewritten or swapped
-// for another branch. It reads the repository's mirror, refreshed from the
-// remote, because the target's new tip is on the remote and in no worker's
-// checkout, and the question needs no worker at all.
+// ConfirmsConflict reports whether git's own trial merge of head into base
+// conflicts, computed in the repository's mirror.
 //
-// Every failure answers false: a commit the remote does not have, a refresh
-// that failed, or a name that is not a full commit. That is no proof of
-// descent, and the caller keeps treating the base as changed.
-func (g *factoryGit) BaseAdvanced(ctx context.Context, item FactoryItem, oldBase, newBase string) bool {
+// It is the question a Gitea-like forge cannot answer for itself: its mergeable
+// is a boolean that reads false both for a conflict and for a value the server
+// has not computed (design F4). The answer is git's, and it changes nothing: a
+// merge tree is written into the object database and no working tree is
+// touched, so a confirmation never disturbs a worker's checkout.
+//
+// Every way this can fail answers "not confirmed", which is the safe direction:
+// the factory waits on an unconfirmed conflict, and waiting costs a round while
+// a wrong conflict costs a repair of a branch that was fine.
+func (g *factoryGit) ConfirmsConflict(ctx context.Context, item FactoryItem, head, base string) (bool, error) {
 	if g == nil || g.fleet == nil || g.fleet.git == nil || g.fleet.ws == nil || g.fleet.creds == nil {
-		return false
+		return false, fmt.Errorf("factory: git unavailable")
 	}
-	if oldBase == newBase || !factoryCommitPattern.MatchString(oldBase) || !factoryCommitPattern.MatchString(newBase) {
-		return false
+	if !factoryCommitPattern.MatchString(head) || !factoryCommitPattern.MatchString(base) {
+		return false, fmt.Errorf("factory: a trial merge needs two full commits")
 	}
 	repo, ok := g.fleet.ws.Repo(item.RepoID)
 	if !ok {
-		return false
+		return false, ErrUnknownRepo
 	}
 	cred, err := g.fleet.creds.Resolve(ctx, DefaultOwnerID, repo.CredRef)
 	if err != nil {
-		return false
+		return false, err
 	}
 	mirror, err := g.fleet.git.EnsureMirrorCapped(ctx, g.fleet.stateDir, repo.URL, cred, g.fleet.limits.MaxCloneMB<<20)
 	if err != nil {
-		return false
+		return false, err
 	}
-	if _, err := g.git(ctx, mirror, "cat-file", "-e", newBase+"^{commit}"); err != nil {
-		return false
+	for _, sha := range []string{base, head} {
+		if _, err := g.git(ctx, mirror, "cat-file", "-e", sha+"^{commit}"); err != nil {
+			return false, fmt.Errorf("factory: %s is not in the checkout", factorySeedShortSHA(sha))
+		}
 	}
-	return g.descends(ctx, mirror, oldBase, newBase)
+	if _, err := g.fleet.git.runCtx(ctx, mirror, Credential{}, "merge-tree", "--write-tree", base, head); err != nil {
+		// merge-tree exits 1 when its merge has conflicts, which is the answer
+		// being asked for; anything else is git failing, which proves nothing
+		// about the pull request.
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+			return true, nil
+		}
+		return false, err
+	}
+	return false, nil
+}
+
+// factoryBaseProof is what the bridge's git could say about whether one commit
+// descends from another.
+type factoryBaseProof int
+
+const (
+	// factoryBaseUnknown is no answer: git could not be asked, or did not have
+	// what it needed. A momentary failure is this, and a later pass asks again.
+	factoryBaseUnknown factoryBaseProof = iota
+	// factoryBaseDescends is a proof that the newer commit descends from the
+	// older: the target branch moved forward.
+	factoryBaseDescends
+	// factoryBaseDiverged is a proof that it does not: git had both commits and
+	// the older one is not an ancestor, or the names are not commits at all.
+	factoryBaseDiverged
+)
+
+// BaseDescent answers whether newBase descends from oldBase in the repository
+// as the remote has it now: the target branch moved forward from the base the
+// journal recorded for a delivery PR, rather than being rewritten or swapped
+// for another branch. It reads the repository's mirror, which it refreshes from
+// the remote first, because the target's new tip is on the remote and in no
+// worker's checkout, and the question needs no worker at all.
+//
+// Only git's own "no" is a disproof (factoryBaseDiverged): both commits present
+// and merge-base --is-ancestor exiting 1, or names that are not full commits.
+// A refresh that failed, a commit the mirror lacks even after the refresh (the
+// forge can name a tip before the remote's git side serves it) and any other
+// failure are factoryBaseUnknown, which the controller waits on rather than
+// reading as a change somebody else made. A caller that has no mirror to ask
+// (no repository, no credential) answers diverged, as it always did: there is
+// nothing a later pass would find.
+func (g *factoryGit) BaseDescent(ctx context.Context, item FactoryItem, oldBase, newBase string) factoryBaseProof {
+	if g == nil || g.fleet == nil || g.fleet.git == nil || g.fleet.ws == nil || g.fleet.creds == nil {
+		return factoryBaseDiverged
+	}
+	if oldBase == newBase || !factoryCommitPattern.MatchString(oldBase) || !factoryCommitPattern.MatchString(newBase) {
+		return factoryBaseDiverged
+	}
+	repo, ok := g.fleet.ws.Repo(item.RepoID)
+	if !ok {
+		return factoryBaseDiverged
+	}
+	cred, err := g.fleet.creds.Resolve(ctx, DefaultOwnerID, repo.CredRef)
+	if err != nil {
+		return factoryBaseDiverged
+	}
+	mirror, err := g.fleet.git.EnsureMirrorCapped(ctx, g.fleet.stateDir, repo.URL, cred, g.fleet.limits.MaxCloneMB<<20)
+	if err != nil {
+		return factoryBaseUnknown
+	}
+	for _, c := range []string{oldBase, newBase} {
+		if _, err := g.git(ctx, mirror, "cat-file", "-e", c+"^{commit}"); err != nil {
+			return factoryBaseUnknown
+		}
+	}
+	_, err = g.git(ctx, mirror, "merge-base", "--is-ancestor", oldBase, newBase)
+	switch {
+	case err == nil:
+		return factoryBaseDescends
+	case isGitExit(err, 1):
+		return factoryBaseDiverged
+	default:
+		return factoryBaseUnknown
+	}
+}
+
+// BaseAdvanced reports whether git proved newBase descends from oldBase.
+func (g *factoryGit) BaseAdvanced(ctx context.Context, item FactoryItem, oldBase, newBase string) bool {
+	return g.BaseDescent(ctx, item, oldBase, newBase) == factoryBaseDescends
+}
+
+// isGitExit reports whether err is git exiting with the given status, as
+// opposed to failing to run, being cancelled or timing out.
+func isGitExit(err error, code int) bool {
+	var exit *exec.ExitError
+	return errors.As(err, &exit) && exit.ExitCode() == code
 }
 
 // factoryRestackNotOnBase is the refusal Restack answers, before it changes
@@ -683,7 +852,10 @@ func (g *factoryGit) Restack(ctx context.Context, item FactoryItem, worker Facto
 	// Only the commits after the base the item stands on are its own: a
 	// checkout that does not descend from oldBase would replay someone else's.
 	if _, err := g.git(ctx, a.Project, "merge-base", "--is-ancestor", oldBase, "HEAD"); err != nil {
-		return "", "", nil, fmt.Errorf("factory: %s %s", factoryRestackNotOnBase, factorySeedShortSHA(oldBase))
+		if !isGitExit(err, 1) {
+			return "", "", nil, fmt.Errorf("factory: restack could not read whether the checkout stands on %s: %v", factorySeedShortSHA(oldBase), err)
+		}
+		return "", "", nil, g.restackOffBase(ctx, a.Project, oldBase, newBase)
 	}
 	if _, err := g.git(ctx, a.Project, factoryGitArgs("rebase", "--onto", newBase, oldBase)...); err != nil {
 		// NUL-separated, so a path that holds a space or a non-ASCII byte is
@@ -704,6 +876,51 @@ func (g *factoryGit) Restack(ctx context.Context, item FactoryItem, worker Facto
 		return "", "", nil, fmt.Errorf("factory: restack did not produce a clean rebased branch")
 	}
 	return head, tree, nil, nil
+}
+
+// factoryRestackOffBase is Restack's answer when the checkout does not descend
+// from the base the restack replays from, and so has nothing of its own to
+// replay from there. It changed nothing, and it is not a failure to read: the
+// journal names a base the branch never merged, which is the implementer's merge
+// to make, exactly as a rebase git could not apply is. Paths are the files a
+// merge of the new base into the branch would conflict in; none means it merges
+// cleanly.
+type factoryRestackOffBase struct {
+	OldBase string
+	Paths   []string
+}
+
+func (e *factoryRestackOffBase) Error() string {
+	return fmt.Sprintf("factory: %s %s", factoryRestackNotOnBase, factorySeedShortSHA(e.OldBase))
+}
+
+// restackOffBase answers why a restack whose branch is off oldBase can go on
+// only as a merge: it asks git what merging newBase into the checkout's head
+// would do, without touching the checkout. A branch that already holds newBase
+// has nothing to merge and keeps the plain refusal, as does a merge git could
+// not be asked about.
+func (g *factoryGit) restackOffBase(ctx context.Context, dir, oldBase, newBase string) error {
+	refused := fmt.Errorf("factory: %s %s", factoryRestackNotOnBase, factorySeedShortSHA(oldBase))
+	if _, err := g.git(ctx, dir, "merge-base", "--is-ancestor", newBase, "HEAD"); err == nil || !isGitExit(err, 1) {
+		return refused
+	}
+	off := &factoryRestackOffBase{OldBase: oldBase}
+	out, err := g.raw(ctx, dir, "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", "HEAD", newBase)
+	switch {
+	case err == nil:
+	case isGitExit(err, 1):
+		// The tree's name, then each conflicted path, then an empty field.
+		fields := bytes.Split(out, []byte{0})
+		for _, field := range fields[1:] {
+			if len(field) == 0 {
+				break
+			}
+			off.Paths = append(off.Paths, string(field))
+		}
+	default:
+		return refused
+	}
+	return off
 }
 
 // MergeTarget merges target — the head of the item's target branch — into the
@@ -770,6 +987,55 @@ func (g *factoryGit) MergeTarget(ctx context.Context, item FactoryItem, worker F
 		return "", "", nil, fmt.Errorf("factory: update did not produce a clean merge")
 	}
 	return newHead, tree, nil, nil
+}
+
+// UndoTargetMerge puts the checkout back at head after MergeTarget made a merge
+// the factory will not push, so nothing is left behind: every later step reads
+// the checkout at the published head, and a merge left in it would make the next
+// update refuse (factory_merge_target.go).
+func (g *factoryGit) UndoTargetMerge(ctx context.Context, item FactoryItem, worker FactoryWorker, head string) error {
+	a, _, err := g.checkout(item, worker)
+	if err != nil {
+		return err
+	}
+	if worker.Role != "implementer" {
+		return fmt.Errorf("factory: only implementer can update")
+	}
+	if head == "" {
+		return fmt.Errorf("factory: an undone update needs the published head")
+	}
+	if _, err := g.git(ctx, a.Project, factoryGitArgs("reset", "--hard", head)...); err != nil {
+		return err
+	}
+	// reset --hard keeps untracked files, and a check may well leave some — a
+	// coverage file, a log, a build cache it wrote beside the tree. The checkout
+	// was clean before the merge, so anything untracked now is the merge's or the
+	// check's own, and removing it is what restores the tree exactly. -x is left
+	// off, so an ignored file the merge never looked at is not deleted either.
+	if _, err := g.git(ctx, a.Project, factoryGitArgs("clean", "-fd")...); err != nil {
+		return err
+	}
+	got, _, branch, dirty, err := g.state(ctx, a.Project)
+	if err != nil {
+		return err
+	}
+	if branch == item.Branch && !dirty && got == head {
+		return nil
+	}
+	// Say what is actually wrong: reporting a dirty tree as "did not leave the
+	// checkout at the published head" misstated the one thing that had worked and
+	// buried the check's own failure under it.
+	var wrong []string
+	if got != head {
+		wrong = append(wrong, fmt.Sprintf("the head is %s, not the published head %s", factorySeedShortSHA(got), factorySeedShortSHA(head)))
+	}
+	if branch != item.Branch {
+		wrong = append(wrong, fmt.Sprintf("the branch is %q, not %q", branch, item.Branch))
+	}
+	if dirty {
+		wrong = append(wrong, "the tree is still dirty")
+	}
+	return fmt.Errorf("factory: the update was not undone: %s", strings.Join(wrong, "; "))
 }
 
 // factoryPathList splits git's NUL-separated path output into whole paths. A

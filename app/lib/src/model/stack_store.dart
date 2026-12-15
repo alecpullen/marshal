@@ -215,7 +215,15 @@ class StackStore extends ChangeNotifier {
   /// Opens the session's stream and follows it. The snapshot is the caller's
   /// to ask for, once it knows there is a session to read.
   void _follow(EventStream Function() open) {
-    if (_stream != null) return;
+    final existing = _stream;
+    if (existing != null) {
+      // A stream that was stopped — a refused token that has since been
+      // renewed — is started again. Reopening otherwise hands back a store
+      // that never receives another patch: the listeners are still attached,
+      // so nothing else would notice.
+      if (existing.state.value == StreamState.stopped) existing.start();
+      return;
+    }
     final stream = _stream = open();
     _events = stream.events.listen(_onEvent);
     _gaps = stream.gaps.listen((_) => onStreamGap());
@@ -426,6 +434,12 @@ class StackStore extends ChangeNotifier {
 
   /// Drops every node the roots do not reach, so a removed subtree leaves
   /// nothing behind (the Svelte store's rule, stack.ts).
+  ///
+  /// The band is kept whether or not a root reaches it: the agent pins it out
+  /// of the roots because it is a projection rather than a transcript row, and
+  /// a client reads it — the active todo, and the running cards a live
+  /// subagent appears in as `sub:<id>`. Dropping it made a snapshot and a
+  /// patch disagree about what the store holds.
   static void _collect(Map<String, WireNode> nodes, List<String> roots) {
     final seen = <String>{};
     final stack = <String>[...roots];
@@ -436,7 +450,7 @@ class StackStore extends ChangeNotifier {
         stack.add(child);
       }
     }
-    nodes.removeWhere((id, _) => !seen.contains(id));
+    nodes.removeWhere((id, node) => !seen.contains(id) && node.band == null);
   }
 
   void _onEvent(StreamEvent event) {

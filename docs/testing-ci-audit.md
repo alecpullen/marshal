@@ -2,22 +2,105 @@
 
 ## What runs
 
-Pull requests and pushes to `main` run three independent GitHub Actions jobs:
+Pull requests and pushes to `main` run seven GitHub Actions jobs
+(`.github/workflows/go-checks.yml`). The Go, app and remote-operator jobs wait
+for the first — *What this change affects* — and follow the flags it sets; the
+other four start at once and run as before. A pull request runs only what its
+diff can reach; a push to `main` and the release run everything. See *What a
+pull request runs* below.
 
-- The Go suite, without the Go test result cache and with package execution
-  serialized, followed by `go vet`. CI excludes the 12 named wall-clock latency
-  budget tests listed below. It includes `test/daemon`, bridge and ACP
-  integration tests, architectural boundaries, and security-related behavior.
-- Scripted usability scenarios against a freshly built Marshal binary and a
-  test-owned provider. A missing binary is an error; reports are uploaded even
-  when a test fails.
-- The web UI's locked dependencies, Vitest suite and production build. The
-  generated assets must match the committed files embedded by the bridge.
+- **What this change affects** — `scripts/ci/changes.sh` reads the changed
+  files and sets the `go`, `app` and `all` flags the other jobs follow.
+- **Go tests and vet** — the Go suite, without the Go test result cache, with
+  four packages tested at a time and the serial group alone after them,
+  followed by `go vet`. CI excludes the 12 named wall-clock latency budget
+  tests listed below. It includes `test/daemon`, bridge and ACP integration
+  tests, architectural boundaries, and security-related behavior.
+- **The update helper's fixture** — `scripts/dev-daemon-drain_test.sh` against
+  fake tools in a throwaway checkout; no service, no network, no C toolchain.
+- **Scripted usability** — scenarios against a freshly built Marshal binary and
+  a test-owned provider. A missing binary is an error; reports are uploaded
+  even when a test fails.
+- **App tests and Studio build** — the app's pure-Dart tests, the drain journey
+  on a GTK desktop build, the Studio's web build, the check that its CanvasKit
+  engine is local rather than a CDN, and a smoke test that has a real daemon
+  serve it.
+- **Remote operator acceptance** — `scripts/e2e` group J against two real
+  daemons and an SSH forward; it consumes the Studio the app job built.
+- **Installer and release config** — the installer's uninstall gate,
+  `goreleaser check`, and an archive packed from a stand-in Studio.
 
 A version tag calls the same checks before GoReleaser creates a **draft**
 release. Publishing the draft remains a manual step; container publishing is
 not configured. CI does not configure GitHub branch protection: require the
-three check jobs on `main` in repository settings if merges must be gated.
+check jobs on `main` in repository settings if merges must be gated.
+
+## What a pull request runs
+
+A factory pull request used to wait 12–19 minutes for two jobs it could not
+fail: the whole `-p=1` Go suite for a diff that changed no Go, and eight
+runner-minutes of Flutter for a diff that changed no Dart. The first job of
+every run now decides what the rest run. The rules are
+`docs/ci-speed/design.md` C1; the selector is `scripts/ci/changes.sh` and its
+test is `scripts/ci/changes_test.sh`.
+
+- **Run everything** (`all=true`) when a module file at the repository root
+  (`go.mod`, `go.sum`, `go.work`, `go.work.sum`), anything under `.github/`,
+  `scripts/test.sh` or `scripts/ci/` changed, and on a push to `main` and on
+  `workflow_call` (the release). A *nested* module — the two usability
+  fixtures — is Go work but does not redraw the build: nothing outside its own
+  directory imports it.
+- **Go work** when a changed file is one a Go package owns: walking up from it
+  reaches a directory that holds a tracked `*.go` file. That deliberately
+  covers `testdata/`, `//go:embed` sources, cgo files and the package's own
+  non-Go fixtures, and it does not classify by suffix alone. It also covers the
+  files a package's *tests read without owning* — `docs/tools/*.md`, read by
+  `internal/app`'s `TestToolsDocumentationDrift`, `.marshal/skills/*.md`, read
+  by `internal/skills`'s project-skill tests, and the generated
+  `app/lib/src/client/contract.g.dart`, read by
+  `web/bridge/contract/dartgen`'s currency test. No walk-up reaches those, so
+  `scripts/ci/changes.sh` names them and `scripts/test.sh`'s
+  `packages_for_files` maps them back to the package whose test reads them; a
+  change to any of them otherwise passes the Go job without running the test
+  that can fail on it. The Go job then
+  runs `scripts/test.sh changed --base <the pull request's merge base>`, so the
+  packages tested are the ones the mode already selects — changed packages
+  plus every package that imports them, test variants included.
+- **App work** when `app/`, `web/bridge/`, `cmd/webbridge/`, `share/marshal/`,
+  the workflow, `scripts/ui-shots.sh`, `scripts/studio-smoke.sh`,
+  `scripts/compress-studio.sh` or `scripts/e2e/` changed — the webbridge trees
+  and the last four because the app and acceptance jobs build or execute them:
+  the app job compiles `./cmd/webbridge` and serves the Studio through it, and
+  the acceptance job boots both binaries as real daemons. The
+  remote operator job follows the app job, because it serves the Studio the app
+  job builds.
+- **Every check still reports.** A job with nothing to run executes one step
+  that says why and passes. A required check that never reports holds the
+  factory's item in `checking` forever, so "skip the job" is not an option;
+  "run the job and skip its steps" is. `go vet ./...` (16 seconds) runs on
+  every pull request, so a diff no package can reach still compiles.
+
+The selector is a shell script over `git`, with no marketplace action and no
+toolchain: it reads paths on stdin and prints three `$GITHUB_OUTPUT` lines. It
+takes well under a second here (five runs, `git diff | changes.sh`, each
+reported 0.00s), and its 27-case test takes 0.20s, so the decision costs less
+than starting a runner step. Both scripts are `shellcheck`-clean and run under
+dash, which is what the runner's `sh` is. The `changes` job needs `fetch-depth: 0` — a
+pull request is diffed against its base, and `git merge-base` needs the history
+that joins the two — and so does the Go job, which hands that base to
+`scripts/test.sh changed`. That is the trade: one full-history checkout per job
+instead of a file list threaded between jobs through `scripts/test.sh`'s
+contract.
+
+What this does **not** yet record is the effect measured on real pull requests.
+The design's expectations — a Go-only pull request down from about 22
+runner-minutes to a few, each job's own time — are unverified on CI. Task 5 of
+plan 1 would have observed three proof pull requests (docs-only, Go-only, app);
+the operator waived it, so none is opened and the numbers stay the target, not
+the result. **The first real pull requests after this merges are the
+measurement**: each runs this workflow from its own head, so the `changes` job
+and the gating are live for it. Their per-job times and the four required
+checks belong here when they land.
 
 ## Suite size and local feedback
 
@@ -74,9 +157,9 @@ run) and `--go-only` (CI mode, Go job and vet only).
 | --- | --- | ---: |
 | `changed` (default) | the packages the diff touches, plus every package that imports them, with `-count=1` | 2m22 for a test-only change in two packages |
 | `quick` | `go test -short ./...`, cache enabled | 2m09 for 123 packages with a warm cache |
-| `full` | `go test -count=1 ./...`, parallel | 2m50 warm, ~9m cold |
+| `full` | `go test -count=1`, in the same two phases as `ci` | 2m50 warm, ~9m cold |
 | `budgets` | only the 12 named latency budgets, `-p=1` | under a minute when the machine is idle |
-| `ci` | the CI jobs in workflow order | ~7m Go job, plus usability and the app/Studio job |
+| `ci` | the CI jobs in workflow order | Go job ~2m at `-p=4` on a 4-vCPU emulation (6m at `-p=1`), plus usability and the app/Studio job |
 
 `changed` is the default because most edits touch one or two packages. It maps
 each changed file to its nearest package ancestor (`testdata/` and `//go:embed`
@@ -129,9 +212,12 @@ exercises real Git delivery end to end; and in `internal/snapshot` the
 multi-process tiny-budget run, crash recovery at every durable boundary, the
 crash-in-one-workspace case, the closure walk larger than one batch, and the
 migration restart at every boundary. Every one of those still runs in `full` and
-in CI; `quick` trades them for wall-clock time, not for a category of test. The
-serialized CI command (`-p=1`) trades speed for reduced concurrency; do not copy
-it as the default local command without measuring on the laptop.
+in CI; `quick` trades them for wall-clock time, not for a category of test. CI no
+longer serializes packages: the Go job tests four at a time and then the serial
+group alone, and both modes the Go job runs — `scripts/test.sh full` on `main`
+and `changed --base` on a pull request — are that same run. "Parallel package
+measurement (2026-12-13)" below has the measurement and the twelve tests it
+found.
 
 The first GitHub run exposed a race in `TestASecondEmbeddingWaitsAndTakesOver`:
 its first runtime retried at the production 30-second interval after a probe
@@ -260,6 +346,192 @@ Final checks also passed `go vet ./...` and three interruption-group repeats
 with `-parallel=2` (9.44–10.32 seconds each). The smaller concurrency limit
 preserves all scenarios and models a shared runner more closely, but it is
 still a laptop measurement rather than a hosted result.
+
+## Parallel package measurement (2026-12-13)
+
+The Go job ran `go test -p=1 ./...`, one package at a time. `-p=1` went in with
+PR 57 to keep package load off the laptop latency budgets, and CI now skips
+those budgets by name (`docs/ci-speed/design.md`, C2), so the serialization
+buys nothing it was added for. The plan asked for the measurement on GitHub
+Actions first, twenty times, before the step changed. That run needs a push the
+delivery branch did not have. The reviewer accepted the 4-vCPU emulation below
+as Decision 1's measurement, on the record, and runs the hosted twenty-run
+measurement after merge; the numbers here are what that run should be compared
+against, and a hosted figure far outside them is worth a look before the step is
+trusted.
+
+The emulation is the runner the job gets, not this machine's 32 cores: the
+whole suite under `taskset -c 0-3`, with `GOMAXPROCS=4` and `-p=4`, uncached,
+with the 12 latency budgets skipped exactly as CI skips them. The last batch
+ran the same two phases the Go job runs, through `scripts/test.sh ci --go-only`,
+under the same pin:
+
+```sh
+taskset -c 0-3 env GOMAXPROCS=4 scripts/test.sh ci --go-only
+```
+
+The same suite serialized on the same four CPUs (`-p=1`) took **365 s**. At
+`-p=4` the runs below took **118–156 s**, so the Go job is about 2.5–3× faster
+on the runner it gets.
+
+Thirty-eight runs at `-p=4`, in five batches:
+
+| Batch | Runs | Wall time | Failed |
+| --- | ---: | ---: | --- |
+| before fixes | 5 | 122–156 s | 4 of 5 |
+| with the step, mid-fix | 10 | 118–139 s | 3 of 10 |
+| after the nine test fixes | 10 | 116–130 s | 1 of 10 |
+| after all eleven fixes | 10 | 117–137 s | 2 of 10 |
+| with `./test/daemon` in the serial group | 3 | 129–145 s | 0 of 3 |
+
+The last row is the step as it ships: 144 packages at `-p=4`, then the serial
+group alone. It costs 10–15 s of wall time against the batch before it — the
+price of running that package beside nothing — and it is the first batch of the
+measurement with no failure at all.
+
+Twelve tests failed at least once and each has an outcome. Ten were the test's
+own setup. The eleventh is worth reading twice: it was a product race that the
+test exists to catch, and only the second reproduction named it. The twelfth is
+a pair of failures in one package, which is why that package is now serial. Each
+fix was verified by repeating the test alone on two CPUs — which is how a
+failure that only appears under load is reproduced on demand:
+
+| Test | Seen | Cause, and what changed |
+| --- | --- | --- |
+| `internal/app/tui` `TestAcceptEndErrorDoesNotDeadlockActiveWorkModal` | 2 of 5 | Its refusal was a cancelled context. The call is on the wire before the caller notices the cancellation, so the test agent answers it anyway: the RPC's select takes whichever case is ready, and a loaded machine schedules the reply first. The refusal is now a session stub hook. |
+| `web/bridge` `TestFactoryItemOnARestartRefusalRecoversOnACheck` (`parked=false`) | 3 of 5 | It sampled "at least two effects ran" and required the last two to be resume then implement. How many effects precede the implement depends on the recovery path, and an effect's kind is recorded before it runs. It now waits for the implement. |
+| `internal/app` `TestTheHelperReleasesWhenNoProviderIsLeft` | 1 of 5 | It waited on the second *built* worker. A config that changes while it is read is rebuilt and the build it replaced is dropped unrun, so the second build can be a worker no one starts. It now waits for a worker that started. |
+| `web/bridge` `TestCoordinatorLostReplyAfterRemoteAcceptReconcilesToOneWorker` | 2 of 10 | It required the assignment to read dispatching right after its answer was cut, but the observation that follows can already see the destination's worker. It now accepts dispatching or running and still refuses a failure. |
+| `web/bridge` `TestCoordinatorRemoteWithoutTheInterfaceIsUnavailableWhileSiblingsProceed` | 1 of 10 | It required one of the two messages that write the destination record; which probe lands last is scheduling. It now requires a record that explains the host, either message. |
+| `internal/agent` `TestParallelAgentRunDispatchesConcurrently` | 1 of 10 | It read the subagent report queue once, after `WaitSubagent`; the completion goroutine pushes the report afterwards. It now polls the queue. |
+| `web/bridge` `TestTheViewersHearTheDaemonRestart` | 1 of 10 | It swept for a self-restart after attaching a viewer, but the attach counts the viewer before it starts the relay goroutine, and the announcement reaches only tracked relays. It now waits for the relay. 3 of 20 failed alone on two CPUs, which is what proved it was not load. |
+| `internal/tools/native` `TestManagedCommandRejectedCapacityDoesNotExecute` | 1 of 10 | It read the runner's run count before the occupying command's goroutine reached the runner. It now waits for that run. |
+| `internal/app` `TestRuntimeCommandLifecycleSurvivesReloadAndSettlesOnce` | 1 of 10 | It read the running-job count before the completion path decremented it. It now waits for zero. |
+| `web/bridge` `TestDrainOwnerInventory` | 1 of 10 | It asserted the destination stopped being a blocker the instant `d.finish` returned, and the controller's status still said `Installing`. Releasing the transfer and the controller's view of it are two steps. It now polls for the status to settle, and reports the blocker it saw if it does not. |
+| `web/bridge` `TestConcurrentSpawnsSurviveConcurrentPrunes` | 2 of 20 | **A product race, and the second reproduction named it.** `Prune` took its in-flight snapshot and then walked: mirrors first, then work trees. A spawn that registered after the snapshot still had its tree on disk by the time the walk reached it, so the prune removed a tree a live `git clone` was writing — `prune work dir …: unlinkat …/.git: directory not empty`, then `create workspace: git clone …: exit status 128` for every spawn in the batch. The first sighting showed only the clone failing, which is why it read as resource pressure. `Prune` now re-asks the in-flight set per directory, at the moment it deletes (`isProvisioning`, `isProvisioningMirror`). |
+| `test/daemon` `TestAPinnedProjectIndexesWithNoSession` | 1 of 10 | **Not fixed; the package is serial.** The pin's startup scan indexed `main.go`, and `later.go` never arrived in sixty seconds — the watcher lost the create rather than being slow, so the window is between the scan and the watcher starting, which sharing four CPUs with the whole suite widens. |
+| `test/daemon` `TestTheFleetCancelsAViewersTurn` | 1 of 10 | **Not fixed; the package is serial.** The fixture provider read the body of the request the fleet had just cancelled and reported `unreadable request body` as a provider failure, so the cancelled prompt came back with no error to show. A cancelled caller's body is expected to be unreadable; the fixture treats it as a fault. |
+
+The serial group holds one package, and it earned the place: `./test/daemon`
+runs a real daemon child per test and times its viewer turns against a fixture
+provider, and beside the whole suite on four CPUs it failed twice in ten runs,
+once per test above. `scripts/test.sh` carries the reason beside the entry so
+the entry cannot become a reflex. `web/bridge` stays parallel: what it found was
+a product race, now fixed, and isolating the package would have hidden it.
+
+With `./test/daemon` alone in the second phase the step passed all three runs of
+the shipping configuration, at 129–145 s against 116–146 s for the batches where
+it ran beside everything. Three clean runs prove less than thirty-eight, which
+is the acceptance this measurement was given: an emulation of the runner,
+agreed as Decision 1's measurement, with the hosted twenty-run measurement
+running after merge. If either `test/daemon` cause shows up there, the fix
+belongs in that fixture, not in a longer serial list.
+
+### The first hosted run of the step (2026-12-14)
+
+The pull request's first hosted run of the Go step (then `scripts/test.sh ci
+--go-only`; the job now reaches the same two phases through `full` and
+`changed`)
+([job 151442910355](https://github.com/alecpullen/marshal/actions/runs/49227376644/job/151442910355),
+on the merge of the branch into `3c66f908c`) reached the step and failed on two
+tests. Both are in packages this work does not touch, and neither had failed in
+the thirty-eight emulated runs above.
+
+The suite phase took **5 m 46 s** (346 s) before failing, down from the 533 s
+the serialized step took, but less of a gain than the emulation's 2.5–3×. The
+difference is the hosted runner's build: the emulation reused a warm `GOCACHE`
+and measured test time, while the runner compiles the whole tree with cgo
+first. `ci` runs `go vet ./...` after the suite, so a run that fails the suite
+never reaches vet; a warm-cache run is what the twenty-run measurement will
+report.
+
+| Test | Cause, and what changed |
+| --- | --- |
+| `internal/tools/native` `TestExecRunnerRetainOutputTailTimeoutStillApplies` | **Fixed.** Its 50 ms deadline bounds a `bash -lc 'printf started; sleep 30'`, and it asserts the observer saw `started` before the kill. A login shell reaches its first command in a few milliseconds idle, but the same wrapper measured p90 79 ms and a worst case of 88 ms with four CPUs saturated, so under load the deadline fired before `printf` ran at all and the observer correctly saw nothing. The deadline is now 2 s: the timeout still kills the 30-second sleep, the kill is still reported as a timeout, and the elapsed assertion still proves the bound is enforced. Ten of ten runs pass with four CPUs saturated. |
+| `internal/app/tui` `TestSendNowComposerRoutesSuspendedAsyncResultsOnce` | **Open, not reproduced, and accepted — the package stays parallel.** In its expiry section the model opens the composer over an open access panel, and the composer did not open because the dock was already empty — the reconcile that runs on every update had closed the panel. That reconcile closes the panel when `ReconcileAccess` reports no pending request, and this seam reports a failed or not-yet-settled mirror read the same way (`acpclient/rpc` returns `(AccessRequest{}, false)` on a read error, and the first `session/pending` read is a call that can fail when the runner is at capacity). If that is the mechanism, a transient read failure closes a pending approval, which is a product weakness rather than a test's. Not reproduced locally: ten runs under four saturated CPUs, and twelve runs of every `SendNow` test beside a whole `web/bridge` package, all green. |
+| `internal/agent` `TestRunnerCopyFromConcurrentWithRunTask` | **Fixed.** Not in the hosted log: re-running the same step locally during this repair failed it. The test starts a reload goroutine and then runs three turns, asserting afterwards that at least one install was handed over. On a saturated machine the goroutine can go unscheduled until after the turns finish and `stop` closes, so nothing races and the count is zero — the failure names the reload, but it is the harness. It now waits for the loop's first install (10 s deadline) before the turns start, which is what makes the race the test is named for actually happen. 40 of 40 runs pass on four saturated CPUs, against 5 of 30 failing before. |
+
+Both fixes above are in this measurement section's own terms: a test that asserted a deadline shorter than its subject's start-up, and a test that assumed a goroutine had run. Neither weakens what it checks — one still proves the timeout kills the command and forwards its output, the other still races a real reload against real turns.
+
+The serial group is unchanged by this run: both failures were in the parallel
+phase, so the second phase never started, and neither failing package is a
+candidate for it on this evidence. Serializing `internal/app/tui` would cost the
+package's own duration on every run — 38 s in the pinned local run, 192 s on the
+first hosted one — and could still miss a cause that lives inside the package's
+own scheduling. **The reviewer took that trade as the wrong one:** one failure
+in one hosted run, unreproduced in twenty-two local runs, does not buy an entry
+that spends the package's duration on every run and may still miss the cause.
+`internal/app/tui` stays in the parallel phase, and a second hosted sighting of
+that test reopens the decision rather than being explained away.
+
+## The Studio's client against a real bridge
+
+`app/test/client` and the app's other tests answer from
+`test/support/fake_bridge.dart`, which scripts a reply per path. That catches a
+decoded type changing; it cannot catch a path, a method, a query key, an
+envelope or a status, because the fake answers what the client expects rather
+than what the bridge serves. Every recent Studio fault was one of those: a
+`root` query where the handler reads `projectRoot`, two lists read bare where
+the bridge wraps them (`{"drafts"}`, `{"history"}`), a `{"model"}` where the
+bridge takes `{"profile"}`.
+
+Two layers check that, in this order:
+
+1. **Every request reaches a route.** `app/test/client/requests_test.dart`
+   calls every `BridgeClient` method once through a recording transport and
+   writes each request to `web/bridge/testdata/studio_requests.json`. The Go
+   test `TestStudioRequestsReachARoute` replays that record against the server
+   `webbridge` serves and fails on a 405, or on the mux's own `404 page not
+   found`. It is cheap, it is complete, and it needs no daemon, no Flutter and
+   no environment variable. Regenerate the record with:
+
+   ```sh
+   cd app && UPDATE_STUDIO_REQUESTS=1 flutter test test/client/requests_test.dart
+   ```
+
+   Only regenerate it once the client and the bridge agree: the diff is a list
+   of routes the bridge must still accept.
+
+2. **Seeded round trips.** `web/bridge/studio_live_test.go` builds the whole
+   bridge in-process (the same fixture the offline factory tests use — only the
+   agent behind it is scripted), seeds it, serves it on a unix socket and runs
+   `flutter test test/live` against it, passing the socket and the seed file as
+   `--dart-defines`. The Dart side uses the production `BridgeClient` over the
+   production unix transport. Each read asserts the seeded project is there and
+   each write reads back.
+
+Run it locally with Go and Flutter both installed:
+
+```sh
+MARSHAL_STUDIO_LIVE=1 go test ./web/bridge -run TestStudioAgainstTheBridge -count=1 -v
+```
+
+Without `MARSHAL_STUDIO_LIVE=1` the Go test skips, so `go test ./...` and
+`scripts/test.sh` stay green on a machine with no Flutter, and each live test
+file marks its tests `skip` when it finds no bridge. The `app` CI job sets the
+variable, which is what makes it a required check rather than an optional one.
+
+### A new client call
+
+`app/test/client/client_calls.dart` lists every `BridgeClient` method with how
+the live suite covers it: the live test file that calls it, or a reason
+beginning `requests only: `. Three tests hold that table to the client, so a new
+call cannot arrive unaccounted for:
+
+- `every client method is listed` reads `bridge_client.dart` and fails on a
+  method in no entry, and on an entry naming no method.
+- `a live claim names a file that makes the call` fails when an entry claims a
+  live file that does not exist or does not call the method.
+- `every call is covered or explained` fails on an empty or malformed value.
+
+Adding a method therefore means regenerating the request record, adding the
+entry, and — if the entry claims live coverage — writing the live test that
+makes the call. A changed path, method or body shows up in the record diff,
+which is the reviewable artifact.
+
+The live suite stops short of a browser: the listener guard in front of the
+Studio is `scripts/studio-smoke.sh`'s subject, and the real-agent chain is the
+first-run plan's, not this one's.
 
 ## Performance and security
 

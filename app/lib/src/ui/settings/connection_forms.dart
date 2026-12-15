@@ -129,28 +129,63 @@ class _ConnectRepositoryFormState extends State<ConnectRepositoryForm>
   final _url = TextEditingController();
   final _id = TextEditingController();
   final _branch = TextEditingController();
+  final _apiBase = TextEditingController();
   var _forge = 'github';
   String? _credential;
 
   /// The id follows the URL until someone edits it themselves.
   var _idEdited = false;
 
+  /// The API base follows the URL's host until someone edits it themselves.
+  var _apiBaseEdited = false;
+
+  /// The API base's own refusal, shown as it is typed and before anything is
+  /// sent: a Gitea or Forgejo repository cannot be registered without one.
+  String? _apiBaseError;
+
   @override
   void dispose() {
     _url.dispose();
     _id.dispose();
     _branch.dispose();
+    _apiBase.dispose();
     super.dispose();
+  }
+
+  bool get _selfHosted => _forge != 'github';
+
+  /// Chooses a forge: a self-hosted one is given the API base its URL
+  /// suggests, and GitHub is left without one.
+  void _chooseForge(String forge) {
+    setState(() {
+      _forge = forge;
+      _apiBaseError = null;
+      if (forge == 'github') {
+        _apiBaseEdited = false;
+        _apiBase.clear();
+      } else if (!_apiBaseEdited) {
+        _apiBase.text = ConnectRepoModel.apiBaseFor(_url.text);
+      }
+    });
   }
 
   Future<void> _connect() async {
     final url = _url.text.trim();
     final id = _id.text.trim();
+    final apiBase = _selfHosted ? _apiBase.text.trim() : null;
+    if (_selfHosted) {
+      final problem = ConnectRepoModel.apiBaseProblem(apiBase!);
+      if (problem != null) {
+        setState(() => _apiBaseError = problem);
+        return;
+      }
+    }
     final done = await submit(
       () => widget.model.connectRepository(
         url: url,
         id: id.isEmpty ? ConnectRepoModel.idFor(url) : id,
         forge: _forge,
+        apiBase: apiBase,
         credentialID: _credential,
         branch: _optional(_branch.text),
       ),
@@ -173,8 +208,11 @@ class _ConnectRepositoryFormState extends State<ConnectRepositoryForm>
           enabled: !busy,
           onChanged: (url) {
             if (!_idEdited) _id.text = ConnectRepoModel.idFor(url);
+            if (_selfHosted && !_apiBaseEdited) {
+              _apiBase.text = ConnectRepoModel.apiBaseFor(url);
+            }
             typed(url);
-            setState(() {});
+            setState(() => _apiBaseError = null);
           },
         ),
         const SizedBox(height: Space.s16),
@@ -191,21 +229,52 @@ class _ConnectRepositoryFormState extends State<ConnectRepositoryForm>
         const SizedBox(height: Space.s16),
         _Choice(
           label: 'Forge',
-          value: _forge == 'gitea' ? 'Gitea' : 'GitHub',
+          value: _forgeName,
           enabled: !busy,
           choices: [
             MenuChoice(
               'GitHub',
               'github.com, or an enterprise GitHub',
-              onSelect: () => setState(() => _forge = 'github'),
+              onSelect: () => _chooseForge('github'),
             ),
             MenuChoice(
               'Gitea',
-              'A self-hosted Gitea',
-              onSelect: () => setState(() => _forge = 'gitea'),
+              'A self-hosted Gitea, reached at its API base',
+              onSelect: () => _chooseForge('gitea'),
+            ),
+            MenuChoice(
+              'Forgejo',
+              'A self-hosted Forgejo, reached at its API base',
+              onSelect: () => _chooseForge('forgejo'),
             ),
           ],
         ),
+        if (_selfHosted) ...[
+          const SizedBox(height: Space.s16),
+          Field(
+            label: 'API base',
+            hint: 'https://git.example.com/api/v1',
+            controller: _apiBase,
+            mono: true,
+            enabled: !busy,
+            onChanged: (text) {
+              _apiBaseEdited = true;
+              typed(text);
+              setState(() => _apiBaseError = null);
+            },
+            onSubmitted: (_) => unawaited(_connect()),
+          ),
+          const SizedBox(height: Space.s6),
+          Text(
+            'Where this $_forgeName instance serves its API. Suggested from '
+            'the repository URL; edit it if the instance answers elsewhere.',
+            style: e.small.tint(e.muted),
+          ),
+          if (_apiBaseError case final problem?) ...[
+            const SizedBox(height: Space.s6),
+            Text(problem, style: e.small.tint(e.err)),
+          ],
+        ],
         const SizedBox(height: Space.s16),
         _Choice(
           label: 'Credential',
@@ -254,6 +323,13 @@ class _ConnectRepositoryFormState extends State<ConnectRepositoryForm>
       ],
     );
   }
+
+  /// The forge's own name, as the choice and the API-base note say it.
+  String get _forgeName => switch (_forge) {
+    'gitea' => 'Gitea',
+    'forgejo' => 'Forgejo',
+    _ => 'GitHub',
+  };
 }
 
 /// A credential for one repository, made in place in its detail: a token
@@ -426,16 +502,35 @@ class _ProviderFormState extends State<ProviderForm> with _Submitting {
   final _name = TextEditingController();
   final _url = TextEditingController(text: 'http://127.0.0.1:1234/v1');
   final _key = TextEditingController();
+
+  /// The environment variable a key is read from instead of the stored one:
+  /// the chosen template's, still editable. Empty is "the stored key only".
+  final _keyEnv = TextEditingController();
   var _type = providerTypes.first.$1;
 
   /// The URL follows the type until someone edits it themselves.
   var _urlEdited = false;
+
+  /// The template the form was filled from, or null while the list is still
+  /// being chosen from or after "Something else" was picked.
+  ProviderTemplateChoice? _template;
+
+  /// Whether the person has left the list for the fields: a chosen template,
+  /// or "Something else" on a catalog host.
+  var _chosen = false;
+
+  /// The template's tool-calling support, saved with the provider.
+  var _toolCalling = true;
+
+  /// The key field's hint: the chosen template's, or the generic one.
+  String? _keyHint;
 
   @override
   void dispose() {
     _name.dispose();
     _url.dispose();
     _key.dispose();
+    _keyEnv.dispose();
     super.dispose();
   }
 
@@ -445,26 +540,170 @@ class _ProviderFormState extends State<ProviderForm> with _Submitting {
     _ => 'http://127.0.0.1:1234/v1',
   };
 
+  /// Fills the fields from [template], which they can still be edited from.
+  void _useTemplate(ProviderTemplateChoice template) {
+    setState(() {
+      _template = template;
+      _chosen = true;
+      // A type the protocol menu does not know is left as it was: the fields
+      // stay editable, and the save would otherwise have no protocol.
+      if (providerTypes.any((one) => one.$1 == template.type)) {
+        _type = template.type;
+      }
+      final name = template.id.trim();
+      if (name.isNotEmpty) _name.text = name;
+      final url = template.baseURL;
+      if (url.isNotEmpty) {
+        _url.text = url;
+        _urlEdited = true;
+      }
+      _toolCalling = template.toolCalling;
+      final env = template.keyEnv.trim();
+      if (env.isNotEmpty) _keyEnv.text = env;
+      final hint = template.keyHint.trim();
+      _keyHint = hint.isEmpty ? null : hint;
+    });
+  }
+
   Future<void> _save() async {
+    final name = _name.text.trim();
+    final baseURL = _url.text.trim();
+    final local = _template?.local ?? false;
+    final keyEnv = _keyEnv.text.trim();
+    setState(() => failure = null);
     final done = await submit(
       () => widget.model.saveProvider(
-        name: _name.text.trim(),
+        name: name,
         type: _type,
-        baseURL: _url.text.trim(),
+        baseURL: baseURL,
+        // The variable a key is read from, when the provider has one: without
+        // it a hosted template saved with the key field blank would store a
+        // provider with neither a key nor a way to find one.
+        apiKeyEnv: keyEnv.isEmpty ? null : keyEnv,
         key: _optional(_key.text),
+        toolCalling: _toolCalling,
       ),
     );
-    if (done && mounted) Navigator.of(context).maybePop();
+    if (!done || !mounted) return;
+    // A local server is the one case where "saved" and "works" are different
+    // things: it is saved and probed here, so a server that is not running is
+    // said where it was added rather than left to be discovered later. The
+    // provider is kept either way — starting the server is all it needs.
+    if (local) {
+      ProbeAnswer answer;
+      try {
+        answer = await widget.model.probeProviderNamed(name);
+      } catch (error) {
+        answer = ProbeAnswer(models: const [], error: describeFailure(error));
+      }
+      if (!mounted) return;
+      if (answer.failed) {
+        setState(
+          () => failure =
+              'Nothing answered at $baseURL. Start the server, then probe '
+              'again.',
+        );
+        return;
+      }
+    }
+    if (mounted) Navigator.of(context).maybePop();
+  }
+
+  /// The list a person adds a provider from: the agent's catalog, the local
+  /// servers first, then the hosted ones, then a blank form.
+  Widget _templateList(BuildContext context) {
+    final e = Ember.of(context);
+    final templates = widget.model.templates;
+    final local = [
+      for (final one in templates)
+        if (one.local) one,
+    ];
+    final hosted = [
+      for (final one in templates)
+        if (!one.local && !one.terminalSignIn) one,
+    ];
+    final oauth = [
+      for (final one in templates)
+        if (!one.local && one.terminalSignIn) one,
+    ];
+    Widget heading(String text) => Padding(
+      padding: const EdgeInsets.only(top: Space.s12, bottom: Space.s4),
+      child: Text(text, style: e.small.tint(e.muted)),
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (local.isNotEmpty) ...[
+          heading('On this machine'),
+          for (final one in local)
+            _TemplateRow(template: one, onChoose: _useTemplate),
+        ],
+        if (hosted.isNotEmpty) ...[
+          heading('Hosted'),
+          for (final one in hosted)
+            _TemplateRow(template: one, onChoose: _useTemplate),
+        ],
+        if (oauth.isNotEmpty) ...[
+          heading('Sign in from the terminal'),
+          for (final one in oauth)
+            Tip(
+              message: 'Sign in from the terminal: run marshal, then /connect',
+              child: _TemplateRow(template: one, onChoose: null),
+            ),
+        ],
+        heading('Something else'),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: Btn(
+            'Set the fields myself',
+            onTap: () {
+              setState(() => _chosen = true);
+            },
+          ),
+        ),
+      ],
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
     final typeName = providerTypes.firstWhere((one) => one.$1 == _type).$2;
+    // A host with no catalog — an agent too old to hold the method, or a
+    // catalog read that failed — offers the fields straight away, exactly as
+    // it did before the catalog existed.
+    if (!_chosen && widget.model.templates.isNotEmpty) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [_templateList(context)],
+      );
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
+        if (_template case final template?)
+          Padding(
+            padding: const EdgeInsets.only(bottom: Space.s16),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(template.label, style: e.small.tint(e.muted)),
+                ),
+                Btn(
+                  'Choose another',
+                  onTap: busy
+                      ? null
+                      : () => setState(() {
+                          _template = null;
+                          _chosen = false;
+                        }),
+                ),
+              ],
+            ),
+          ),
         Field(
           label: 'Name',
           hint: 'lmstudio',
@@ -507,17 +746,27 @@ class _ProviderFormState extends State<ProviderForm> with _Submitting {
         const SizedBox(height: Space.s16),
         Field(
           label: 'API key',
-          hint: 'optional: a local server needs none',
+          hint: _keyHint ?? 'optional: a local server needs none',
           controller: _key,
           enabled: !busy,
           onChanged: typed,
           onSubmitted: (_) => unawaited(_save()),
         ),
+        const SizedBox(height: Space.s16),
+        Field(
+          label: 'Key variable',
+          hint: 'optional: a variable the daemon reads the key from',
+          controller: _keyEnv,
+          mono: true,
+          enabled: !busy,
+          onChanged: typed,
+        ),
         const SizedBox(height: Space.s12),
         Text(
           'Saved to your global config, so every project can use it. A key is '
-          'written and never read back. Probe the provider afterwards to '
-          'check it answers.',
+          'written and never read back; a key variable names the environment '
+          'variable the daemon reads one from instead. Probe the provider '
+          'afterwards to check it answers.',
           style: e.small.tint(e.muted),
         ),
         if (failure case final message?) _Refusal(message),
@@ -532,6 +781,46 @@ class _ProviderFormState extends State<ProviderForm> with _Submitting {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// One entry of the provider catalog: its name, what it is, and the action
+/// that fills the form from it. A null [onChoose] draws it disabled — the
+/// OAuth entries, which are signed in from the terminal — inside a [Tip] that
+/// says where.
+class _TemplateRow extends StatelessWidget {
+  const _TemplateRow({required this.template, required this.onChoose});
+
+  final ProviderTemplateChoice template;
+  final void Function(ProviderTemplateChoice template)? onChoose;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    final about = [
+      if (template.baseURL.isNotEmpty) template.baseURL,
+      if (template.keyEnv.isNotEmpty) template.keyEnv,
+    ].join(' · ');
+    return Padding(
+      padding: const EdgeInsets.only(bottom: Space.s4),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(template.label, style: e.body),
+                if (about.isNotEmpty) Text(about, style: e.small.tint(e.muted)),
+              ],
+            ),
+          ),
+          Btn(
+            'Use',
+            onTap: onChoose == null ? null : () => onChoose!(template),
+          ),
+        ],
+      ),
     );
   }
 }

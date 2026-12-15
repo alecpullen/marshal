@@ -199,7 +199,11 @@ func (s *Server) mcpHandler(w http.ResponseWriter, r *http.Request) {
 			"serverInfo":      map[string]any{"name": "marshal-fleet", "version": "1"},
 		}, nil)
 	case "tools/list":
-		tools := mcpToolDefinitions()
+		// The fleet tools are the same for every caller; the factory tools are
+		// the ones this principal may call on a project, so a read-only session
+		// is not handed descriptions of run controls it would only be refused
+		// (factory-manager design D8).
+		tools := mcpToolDefinitionsFor(principal, s.factoryAuth)
 		// A coordinator conversation is offered its own read tool and nothing
 		// it could mutate with: the list is added only for a verified built-in
 		// session whose daemon-minted session names a coordinated task.
@@ -278,6 +282,12 @@ func writeRPC(w http.ResponseWriter, id json.RawMessage, result any, e *rpcError
 // which the transport uses for the failures it answers before a method runs.
 func writeRPCStatus(w http.ResponseWriter, status int, id json.RawMessage, result any, e *rpcError) {
 	if e != nil {
+		// A tool refusal is answered on an HTTP 200, so the audit record of
+		// that call learns why from here: the writer the recorder wrapped is
+		// the only place the reason passes on its way out (who-did-what D4).
+		if n, ok := w.(interface{ noteRefusal(string) }); ok {
+			n.noteRefusal(e.Message)
+		}
 		writeJSON(w, status, rpcResponse{JSONRPC: "2.0", ID: id, Error: e})
 		return
 	}

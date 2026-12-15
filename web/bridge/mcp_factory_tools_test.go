@@ -301,9 +301,9 @@ func TestMCPFactoryToolsListedWithSchemas(t *testing.T) {
 		factoryToolProjects:        nil,
 		factoryToolList:            {"projectId"},
 		factoryToolGet:             {"projectId", "itemId"},
-		factoryToolCreateDraft:     {"projectId", "requestId", "title", "plan", "spec", "config"},
+		factoryToolCreateDraft:     {"projectId", "requestId", "title", "config"},
 		factoryToolSubmitPlans:     {"projectId", "requestId", "title", "plans"},
-		factoryToolUpdateDraft:     {"projectId", "itemId", "requestId", "expectedVersion", "title", "plan", "spec", "config"},
+		factoryToolUpdateDraft:     {"projectId", "itemId", "requestId", "expectedVersion", "title", "config"},
 		factoryToolApproveAndQueue: {"projectId", "itemId", "requestId", "expectedVersion", "authority"},
 		factoryToolAccept:          {"projectId", "itemId", "requestId", "expectedVersion", "decisionId", "reason", "authority"},
 		factoryToolAnswerQuestion:  {"projectId", "itemId", "requestId", "expectedVersion", "decisionId", "answer", "authority"},
@@ -524,8 +524,8 @@ func TestMCPFactoryReadCreateUpdate(t *testing.T) {
 	if created["state"] != "draft" || created["version"].(float64) != 1 {
 		t.Fatalf("created %v, want a draft at version 1", created)
 	}
-	if link, _ := created["link"].(string); !strings.Contains(link, "#factory/") {
-		t.Fatalf("create returned link %q, want a Studio item link", created["link"])
+	if link, _ := created["link"].(string); !strings.Contains(link, "/floor?item=") {
+		t.Fatalf("create returned link %q, want a link that opens the item on the Floor", created["link"])
 	}
 	draft, _ := created["draft"].(map[string]any)
 	if draft["plan"] != "implement the thing" || draft["spec"] != "the specification" {
@@ -1781,8 +1781,8 @@ func TestMCPFactorySubmitPlansCreatesTheSet(t *testing.T) {
 		if _, refused := plan["refused"]; refused {
 			t.Fatalf("an unapproved plan reports a refusal: %v", plan)
 		}
-		if link, _ := plan["link"].(string); !strings.Contains(link, "/#factory/"+id) {
-			t.Fatalf("plan %q answered link %q, want one naming %s", keys[at], link, id)
+		if link, _ := plan["link"].(string); !strings.Contains(link, "/floor?item="+id) {
+			t.Fatalf("plan %q answered link %q, want one naming %s on the Floor", keys[at], link, id)
 		}
 	}
 

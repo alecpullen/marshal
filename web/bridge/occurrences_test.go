@@ -85,6 +85,11 @@ func (r *occurrenceRig) stop() {
 	// keeps a pass in flight from landing a file in the state directory while
 	// the test's t.TempDir is removing it.
 	r.s.occurrences.wait()
+	// A delivery the notifier already dispatched outlives the close too, and it
+	// settles its receipt into the same directory: a receiver that has taken the
+	// body is not a ledger that has recorded it. Joining the deliveries last
+	// keeps that receipt from landing while the directory is being removed.
+	r.f.notify.wait()
 }
 
 // askPending stores one unconfirmed submission: the simplest pending decision a

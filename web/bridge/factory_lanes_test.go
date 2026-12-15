@@ -295,14 +295,19 @@ func TestFactoryLaneWantClearsWhenItStopsBeingTrue(t *testing.T) {
 		}
 	})
 	t.Run("a different step", func(t *testing.T) {
-		// The checks run again: the item is back to waiting for CI, which is
-		// no lane's business, so the queue may use the free lane.
-		r, _, s, q := setup(t)
-		r.observed(s.ID)
-		r.f.observation = FactoryObservation{BaseSHA: "base", CI: &FactoryCI{HeadSHA: "head", Complete: true, ObservedAt: r.clock.at, Checks: []FactoryCheck{{Key: FactoryCheckKey{Name: "ci"}, SHA: "head", Status: "in_progress"}}}}
+		// The reviewer has reported and the checks are still running: the item
+		// waits for them, which is no lane's business, so the want it kept for a
+		// reviewer does not hold the lane back (design C3, decision 2).
+		r := newLaneRig(t, 1)
+		s := scheduleFixture(t, r.c, r.s, "started", r.clock.advance(time.Minute), scheduleReviewWaitingOnCI)
+		q := queueItem(t, r.c, r.s, "q", r.clock.advance(time.Minute))
 		r.c.obsMu.Lock()
+		if r.c.obs.laneWants == nil {
+			r.c.obs.laneWants = map[string]factoryLaneWant{}
+		}
 		r.c.obs.laneWants[s.ID] = factoryLaneWant{state: r.get(s.ID).State, at: r.clock.at}
 		r.c.obsMu.Unlock()
+		r.f.observation = FactoryObservation{BaseSHA: "base", CI: &FactoryCI{HeadSHA: "head", Complete: true, ObservedAt: r.clock.at, Checks: []FactoryCheck{{Key: FactoryCheckKey{Name: "ci"}, SHA: "head", Status: "in_progress"}}}}
 		r.tick()
 		if r.c.factoryLaneWanted(r.get(s.ID)) {
 			t.Fatal("the want was kept although the item no longer needs a lane")
@@ -566,5 +571,162 @@ func TestFactoryStartedItemGatedByLaneCountStillSaysLane(t *testing.T) {
 	r.tick()
 	if entry := r.queueEntryOf(s.ID); entry.Waiting != "lane" || len(entry.On) != 0 {
 		t.Fatalf("queue entry = %+v, want lane naming nothing", entry)
+	}
+}
+
+// priority gives an item one of the queue's tiers, through the store, as a
+// person's `set_priority` would: the tests below need items of two tiers that
+// are otherwise identical.
+func (r *laneRig) priority(i FactoryItem, tier string) FactoryItem {
+	r.t.Helper()
+	saved, err := r.s.Update(i.ID, "priority-"+i.ID+"-"+tier, i.Version, json.RawMessage(`{"priority":"`+tier+`"}`), func(dst *FactoryItem) error {
+		dst.Priority = tier
+		dst.Draft.Priority = tier
+		return nil
+	}, r.clock.advance(time.Second))
+	if err != nil {
+		r.t.Fatalf("set priority %s on %s: %v", tier, i.Title, err)
+	}
+	return saved
+}
+
+// TestFactoryHigherPriorityQueuedTakesLaneAheadOfLowerPriorityStarted is the
+// production case priority exists for: a low-priority background item already
+// started and waiting to resume holds nothing back when an urgent fix is
+// approved and asks for the same lane (design D3, consequence 1).
+func TestFactoryHigherPriorityQueuedTakesLaneAheadOfLowerPriorityStarted(t *testing.T) {
+	r := newLaneRig(t, 1)
+	h := r.holder("holder")
+	// The started item was approved and started first, so its want stands and
+	// only the tier can put the fresh item ahead of it.
+	low := r.priority(r.started("low-started"), contract.FactoryPriorityLow)
+	urgent := r.priority(queueItem(t, r.c, r.s, "urgent", r.clock.advance(time.Minute)), contract.FactoryPriorityUrgent)
+	r.f.observation = finishedChecks(r.clock.at)
+	r.tick()
+	if !r.c.factoryLaneWanted(r.get(low.ID)) {
+		t.Fatal("the low-priority started item's lane want was not remembered")
+	}
+
+	r.release(h.ID)
+	r.f.observation = finishedChecks(r.clock.at)
+	r.tick()
+	r.tick()
+	if !r.holdsLive(urgent.ID) {
+		t.Fatalf("the urgent queued item did not take the freed lane: %+v", r.get(urgent.ID).Effects)
+	}
+	if r.reviewerSpawned(low.ID) {
+		t.Fatal("the low-priority started item took the lane the urgent item needed")
+	}
+}
+
+// TestFactoryHigherPriorityStartedHoldsLaneFromLowerPriorityQueued is the other
+// half of the same rule: a higher-tier started item still holds a free lane
+// back from lower-tier fresh work, so the work already in flight is not starved
+// by the tier change (design D3, consequence 4).
+func TestFactoryHigherPriorityStartedHoldsLaneFromLowerPriorityQueued(t *testing.T) {
+	r := newLaneRig(t, 1)
+	h := r.holder("holder")
+	high := r.priority(r.started("high-started"), contract.FactoryPriorityHigh)
+	normal := queueItem(t, r.c, r.s, "normal", r.clock.advance(time.Minute))
+	r.f.observation = finishedChecks(r.clock.at)
+	r.tick()
+
+	r.release(h.ID)
+	r.tick()
+	if r.holdsLive(normal.ID) {
+		t.Fatal("the normal queued item took the lane the high-priority started item waits for")
+	}
+	r.tick()
+	if !r.reviewerSpawned(high.ID) {
+		t.Fatalf("the high-priority started item did not get its reviewer: %+v", r.get(high.ID).Effects)
+	}
+}
+
+// TestFactoryInheritedUrgentNeedTakesLaneAheadOfNormalStarted proves the derived
+// priority reaches the lane gate: a normal item that an urgent item needs is
+// urgent for scheduling purposes, so it takes a freed lane ahead of a normal
+// item that started first (design D2, D3).
+func TestFactoryInheritedUrgentNeedTakesLaneAheadOfNormalStarted(t *testing.T) {
+	r := newLaneRig(t, 1)
+	h := r.holder("holder")
+	started := r.started("normal-started")
+	dependency := queueItem(t, r.c, r.s, "dependency", r.clock.advance(time.Minute))
+	urgent := r.priority(queueItem(t, r.c, r.s, "urgent", r.clock.advance(time.Minute)), contract.FactoryPriorityUrgent)
+	// The urgent item needs the dependency, so the dependency inherits urgent
+	// while the urgent item is still live.
+	cur := r.get(urgent.ID)
+	if _, err := r.s.Update(urgent.ID, "needs-dependency", cur.Version, json.RawMessage(`{"needs":"dependency"}`), func(dst *FactoryItem) error {
+		dst.Needs = []string{dependency.ID}
+		return nil
+	}, r.clock.advance(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	r.f.observation = finishedChecks(r.clock.at)
+	r.tick()
+	eff := factoryEffectivePriorities(r.s.List())
+	if eff[dependency.ID].Effective != contract.FactoryPriorityUrgent || eff[dependency.ID].InheritedFrom != urgent.ID {
+		t.Fatalf("dependency priority = %+v, want urgent inherited from %q", eff[dependency.ID], urgent.ID)
+	}
+
+	r.release(h.ID)
+	r.tick()
+	r.tick()
+	if !r.holdsLive(dependency.ID) {
+		t.Fatalf("the inherited-urgent dependency did not take the freed lane: %+v", r.get(dependency.ID).Effects)
+	}
+	if r.reviewerSpawned(started.ID) {
+		t.Fatal("the normal started item took the lane ahead of the inherited-urgent dependency")
+	}
+}
+
+// TestFactoryQueuedWaiterWithNewUnmetNeedDoesNotHoldLane closes the interaction
+// between a remembered lane want and a later `set_edges`: a fresh item that
+// gained an unmet need can never use a free lane, so its want must stop holding
+// one back from the item behind it (design D3, consequence 5).
+func TestFactoryQueuedWaiterWithNewUnmetNeedDoesNotHoldLane(t *testing.T) {
+	r := newLaneRig(t, 1)
+	h := r.holder("holder")
+	top := queueItem(t, r.c, r.s, "top", r.clock.advance(time.Minute))
+	next := queueItem(t, r.c, r.s, "next", r.clock.advance(time.Minute))
+	r.tick() // both ask for the one lane the holder has
+	if !r.c.factoryLaneWanted(r.get(top.ID)) {
+		t.Fatal("the top item's lane want was not remembered")
+	}
+
+	// The top item gains an unmet need after its want was recorded. It will be
+	// refused by the needs gate on its next pass, so it must not hold the lane.
+	cur := r.get(top.ID)
+	if _, err := r.s.Update(top.ID, "gain-need", cur.Version, json.RawMessage(`{"gain":"need"}`), func(dst *FactoryItem) error {
+		dst.Needs = []string{next.ID}
+		return nil
+	}, r.clock.advance(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	r.release(h.ID)
+	r.tick()
+	r.tick()
+	if !r.holdsLive(next.ID) {
+		t.Fatalf("the item behind a need-blocked waiter never started: %+v", r.get(next.ID).Effects)
+	}
+	if r.holdsLive(top.ID) {
+		t.Fatal("the need-blocked item started without its need")
+	}
+}
+
+// TestFactoryLiveLowerPriorityWorkerIsNotPreempted pins the boundary priority
+// does not cross: it governs the next freed lane, never a lane a live worker
+// already holds (design D3, consequence 3).
+func TestFactoryLiveLowerPriorityWorkerIsNotPreempted(t *testing.T) {
+	r := newLaneRig(t, 1)
+	live := r.priority(r.holder("live-low"), contract.FactoryPriorityLow)
+	urgent := r.priority(queueItem(t, r.c, r.s, "urgent", r.clock.advance(time.Minute)), contract.FactoryPriorityUrgent)
+	r.tick()
+	r.tick()
+	if !r.holdsLive(live.ID) {
+		t.Fatal("the live low-priority worker gave up its lane")
+	}
+	if r.holdsLive(urgent.ID) {
+		t.Fatal("the urgent item started while the only lane was held by a live worker")
 	}
 }

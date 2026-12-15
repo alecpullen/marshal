@@ -13,6 +13,13 @@ import (
 
 type execRunner struct{}
 
+// commandWaitDelay bounds how long cmd.Wait keeps waiting for the captured
+// stdout/stderr pipes after the process itself has exited. A grandchild that
+// escaped the process group (setsid, a daemonizing program) inherits those
+// write ends and can hold them open indefinitely, which used to hang Wait — and
+// with it the whole tool call — long after the command was gone.
+const commandWaitDelay = 2 * time.Second
+
 // LinkedWorktreeRunner is a CommandRunner that can execute commands inside a
 // linked git worktree. A linked worktree's .git is a file pointing into the
 // repository's common git directory, which lives outside the worktree root, so
@@ -106,6 +113,7 @@ func runCmd(ctx context.Context, cmd *exec.Cmd, req CommandRequest) (CommandResu
 	}
 
 	setProcessGroup(cmd)
+	cmd.WaitDelay = commandWaitDelay
 
 	if err := cmd.Start(); err != nil {
 		return CommandResult{}, err
@@ -127,8 +135,16 @@ func runCmd(ctx context.Context, cmd *exec.Cmd, req CommandRequest) (CommandResu
 		waitErr = <-waitCh
 	}
 
+	// A grandchild outside the process group can hold the capture pipes open
+	// after the command is gone — the killed tree's, or a detached one a
+	// successful command left behind. WaitDelay closes them, and exec.ErrWaitDelay
+	// is only ever returned when the process itself exited 0, so it is a cleanup
+	// detail rather than a failure. Reporting it turned a successful
+	// `sh -c "npm start &"` into an error with exit code 0; the output the close
+	// cut short is what the truncation flag already records.
+	pipeClosed := errors.Is(waitErr, exec.ErrWaitDelay)
 	meta := registry.SandboxMeta{
-		OutputTruncated: stdout.Truncated() || stderr.Truncated(),
+		OutputTruncated: stdout.Truncated() || stderr.Truncated() || pipeClosed,
 		DurationMS:      time.Since(start).Milliseconds(),
 	}
 	if waitErr != nil && ctx.Err() != nil {
@@ -137,6 +153,9 @@ func runCmd(ctx context.Context, cmd *exec.Cmd, req CommandRequest) (CommandResu
 		} else {
 			meta.KilledReason = "cancelled"
 		}
+	}
+	if pipeClosed {
+		waitErr = nil
 	}
 	result := CommandResult{
 		Stdout: stdout.String(),

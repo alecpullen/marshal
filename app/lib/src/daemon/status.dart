@@ -29,7 +29,7 @@ class DaemonStatus {
   final DaemonInfo? daemon;
 
   factory DaemonStatus.fromJson(Map<String, dynamic> json) {
-    final version = json['schemaVersion'] as int? ?? 0;
+    final version = _int(json['schemaVersion'], 'schemaVersion');
     if (version != supportedSchema) {
       throw FormatException(
         'daemon status schema $version, this app speaks $supportedSchema',
@@ -38,18 +38,78 @@ class DaemonStatus {
     final daemon = json['daemon'];
     return DaemonStatus(
       schemaVersion: version,
-      answering: json['answering'] as bool? ?? false,
-      service: ServiceState.fromJson(
-        (json['service'] as Map<String, dynamic>?) ?? const {},
-      ),
-      linger: LingerState.fromJson(
-        (json['linger'] as Map<String, dynamic>?) ?? const {},
-      ),
+      answering: _bool(json['answering'], 'answering'),
+      service: ServiceState.fromJson(_object(json['service'], 'service')),
+      linger: LingerState.fromJson(_object(json['linger'], 'linger')),
       daemon: daemon == null
           ? null
-          : DaemonInfo.fromJson(daemon as Map<String, dynamic>),
+          : DaemonInfo.fromJson(_object(daemon, 'daemon')),
     );
   }
+}
+
+/// Reads one field that must be a JSON object. A document this app cannot read
+/// is refused as a [FormatException], never as the [TypeError] a bare cast
+/// would throw from inside the tray's poll, where nothing catches it.
+Map<String, dynamic> _object(Object? value, String field) {
+  if (value == null) return const {};
+  if (value is Map<String, dynamic>) return value;
+  throw FormatException('daemon status: "$field" is not an object');
+}
+
+/// Reads one field that must be a JSON array of objects, each of which must be
+/// one this app can read.
+List<Map<String, dynamic>> _objects(Object? value, String field) {
+  if (value == null) return const [];
+  if (value is! List) {
+    throw FormatException('daemon status: "$field" is not an array');
+  }
+  return [
+    for (final entry in value)
+      if (entry is Map<String, dynamic>)
+        entry
+      else
+        throw FormatException('daemon status: "$field" holds a non-object'),
+  ];
+}
+
+/// Reads one field that must be a JSON array of strings.
+List<String> _strings(Object? value, String field) {
+  if (value == null) return const [];
+  if (value is! List) {
+    throw FormatException('daemon status: "$field" is not an array');
+  }
+  return [
+    for (final entry in value)
+      if (entry is String)
+        entry
+      else
+        throw FormatException('daemon status: "$field" holds a non-string'),
+  ];
+}
+
+/// Reads one field that must be a string. Absent reads as empty; a mistyped
+/// one is refused, so the menu never shows `Instance of ...` as a version.
+String _string(Object? value, String field) {
+  if (value == null) return '';
+  if (value is String) return value;
+  throw FormatException('daemon status: "$field" is not a string');
+}
+
+/// Reads one field that must be a boolean, defaulting to false when absent.
+bool _bool(Object? value, String field) {
+  if (value == null) return false;
+  if (value is bool) return value;
+  throw FormatException('daemon status: "$field" is not a boolean');
+}
+
+/// Reads one field that must be an integer, defaulting to 0 when absent. JSON
+/// has one number type, so a whole-valued double is the same fact.
+int _int(Object? value, String field) {
+  if (value == null) return 0;
+  if (value is int) return value;
+  if (value is double && value == value.roundToDouble()) return value.toInt();
+  throw FormatException('daemon status: "$field" is not an integer');
 }
 
 /// ServiceState is what the OS service manager reports for the daemon's unit.
@@ -65,9 +125,9 @@ class ServiceState {
   final int pid;
 
   factory ServiceState.fromJson(Map<String, dynamic> json) => ServiceState(
-    installed: json['installed'] as bool? ?? false,
-    running: json['running'] as bool? ?? false,
-    pid: json['pid'] as int? ?? 0,
+    installed: _bool(json['installed'], 'service.installed'),
+    running: _bool(json['running'], 'service.running'),
+    pid: _int(json['pid'], 'service.pid'),
   );
 }
 
@@ -80,8 +140,8 @@ class LingerState {
   final bool enabled;
 
   factory LingerState.fromJson(Map<String, dynamic> json) => LingerState(
-    supported: json['supported'] as bool? ?? false,
-    enabled: json['enabled'] as bool? ?? false,
+    supported: _bool(json['supported'], 'linger.supported'),
+    enabled: _bool(json['enabled'], 'linger.enabled'),
   );
 }
 
@@ -109,20 +169,20 @@ class DaemonInfo {
   final List<DaemonHost> hosts;
 
   factory DaemonInfo.fromJson(Map<String, dynamic> json) => DaemonInfo(
-    version: json['version'] as String? ?? '',
-    // toList forces the cast now: a lazy cast throws only when read,
+    version: _string(json['version'], 'daemon.version'),
+    // The readers force the cast now: a lazy cast throws only when read,
     // which for projects is menu-build time, outside the poll's try —
     // an uncaught async error that would take the tray down.
-    projects: ((json['projects'] as List<dynamic>?) ?? const [])
-        .cast<String>()
-        .toList(),
-    children: ((json['children'] as List<dynamic>?) ?? const [])
-        .map((e) => DaemonChild.fromJson(e as Map<String, dynamic>))
-        .toList(),
-    socket: json['socket'] as String? ?? '',
-    hosts: ((json['hosts'] as List<dynamic>?) ?? const [])
-        .map((e) => DaemonHost.fromJson(e as Map<String, dynamic>))
-        .toList(),
+    projects: _strings(json['projects'], 'daemon.projects'),
+    children: [
+      for (final child in _objects(json['children'], 'daemon.children'))
+        DaemonChild.fromJson(child),
+    ],
+    socket: _string(json['socket'], 'daemon.socket'),
+    hosts: [
+      for (final host in _objects(json['hosts'], 'daemon.hosts'))
+        DaemonHost.fromJson(host),
+    ],
   );
 }
 

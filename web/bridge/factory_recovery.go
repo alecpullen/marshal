@@ -160,10 +160,19 @@ func factoryRestackDidNotRun(item FactoryItem, o FactoryObservation) bool {
 // stays uncertain, and so does one with no repair owed before it: nothing else
 // says the checkout was the thing that was wrong.
 func factoryRestackRefusedOnBase(item FactoryItem, e FactoryEffect) bool {
-	if e.Kind != "restack" || e.Status != "uncertain" || e.Outcome != nil || len(item.Effects) == 0 || item.Effects[len(item.Effects)-1].ID != e.ID {
+	if !factoryRestackRefusalOnBaseJournalled(item, e) {
 		return false
 	}
-	if factoryRestackRepairBefore(item, len(item.Effects)-1) == nil {
+	return factoryRestackRepairBefore(item, len(item.Effects)-1) != nil
+}
+
+// factoryRestackRefusalOnBaseJournalled reports whether e is the newest effect,
+// a restack journalled uncertain, and a recovery event no older than it carries
+// the text of the refusal Restack makes when the checkout does not stand on the
+// base it replays from. The refusal changes nothing; whether a repair was owed
+// before it is what factoryRestackRefusedOnBase adds.
+func factoryRestackRefusalOnBaseJournalled(item FactoryItem, e FactoryEffect) bool {
+	if e.Kind != "restack" || e.Status != "uncertain" || e.Outcome != nil || len(item.Effects) == 0 || item.Effects[len(item.Effects)-1].ID != e.ID {
 		return false
 	}
 	for _, h := range item.History {
@@ -172,6 +181,69 @@ func factoryRestackRefusedOnBase(item FactoryItem, e FactoryEffect) bool {
 		}
 	}
 	return false
+}
+
+// factoryRestackRefusedOffBase reports a restack that refused on its base with nothing
+// owed before it, while the checkout is observed clean on the item's own branch
+// at the head the journal recorded. That is the branch standing off a base the
+// journal says it is on — a conflicted restack moved the item onto the new base
+// and the repair that followed published without merging it — and the refusal
+// is exactly the fault Restack now answers as an owed merge. The observation
+// is the proof the checkout is as the refusal left it, so it is not read for an
+// item whose work in progress makes the tree anything but clean.
+func factoryRestackRefusedOffBase(item FactoryItem, e FactoryEffect, o FactoryObservation) bool {
+	if e.ExpectedBase == "" || o.Dirty || o.InProgress {
+		return false
+	}
+	if o.Branch != "" && item.Branch != "" && o.Branch != item.Branch {
+		return false
+	}
+	return factoryRestackRefusalOnBaseJournalled(item, e) && factoryRestackDidNotRun(item, o)
+}
+
+// settleRestackOffBase gives an item whose restack refused on its base the merge
+// that restack could not make. The restack is completed as the definite outcome
+// it would have had: the base the journal named is the one the branch has to
+// take, which the implementer's repair merges. The recovery decision that named
+// the refusal is cleared and no attestation is needed or recorded.
+func (c *FactoryController) settleRestackOffBase(item FactoryItem, e FactoryEffect) (FactoryItem, error) {
+	copy := factoryCopy(item)
+	copy.Effects[len(copy.Effects)-1].Status = "dispatched"
+	next, err := CompleteFactoryEffect(copy, e.ID, FactoryOutcome{
+		EffectID:  e.ID,
+		BaseSHA:   e.ExpectedBase,
+		Error:     factoryRestackOffBaseReason(e.ExpectedBase, e.ExpectedBase, nil),
+		Confirmed: true,
+	}, c.now())
+	if err != nil {
+		return item, err
+	}
+	if next.Decision != nil && next.Decision.Kind == "recovery" {
+		next.Decision = nil
+	}
+	if next.State == "needs_input" || next.State == "recovering" {
+		next.State = factoryStateAfterRecovery(next.Effects[len(next.Effects)-1])
+	}
+	return c.internalUpdate(item, "reconciled", func(dst *FactoryItem) error { *dst = next; dst.Version = item.Version; return nil })
+}
+
+// factoryRestackNotRunReason says what was observed about a checkout whose
+// restack never rewrote the branch: whether it was clean, which branch it was
+// on, and that it stands at the head the journal recorded. A dirty checkout is
+// the restack's own precondition refusing over uncommitted work, and is named
+// so; a clean one is not, because the restack can stop for other reasons.
+func factoryRestackNotRunReason(item FactoryItem, o FactoryObservation) string {
+	where := "the item's own branch"
+	if o.Branch != "" {
+		where = "branch " + o.Branch
+		if o.Branch != item.Branch {
+			where += " (not the item's own)"
+		}
+	}
+	if o.Dirty {
+		return fmt.Sprintf("the restack did not run: the checkout was not clean (it holds uncommitted changes) on %s, and it still stands at the head the journal recorded", where)
+	}
+	return fmt.Sprintf("the restack did not run: the checkout was clean on %s, and it still stands at the head the journal recorded, so the restack stopped before it rewrote anything", where)
 }
 
 // settleRestackRefusedOnBase records that the restack refused and rewrote
@@ -544,6 +616,122 @@ func factoryReason(err error) string {
 	return err.Error()
 }
 
+// collectWorkerEffect completes a dispatched worker effect from the turn the
+// journal named, when that worker's runtime is live again (fast restart, R2
+// decision 6). It reports whether it took the effect over; false leaves it to
+// the recovery decision, as every in-flight step was before this existed.
+//
+// The collection runs beside the recovery pass: a turn that is still running is
+// waited for, and blocking the daemon's start-up on a half-hour implementer turn
+// is exactly what a restart is meant to stop doing. The effect stays dispatched
+// — in flight — until the outcome is journalled.
+func (c *FactoryController) collectWorkerEffect(item FactoryItem, e FactoryEffect) (FactoryItem, bool) {
+	fx, ok := c.effects.(*factoryEffects)
+	if !ok || fx == nil || fx.workers == nil || fx.fleet == nil {
+		return item, false
+	}
+	if e.Kind != "implement" && e.Kind != "review" {
+		return item, false
+	}
+	if e.Worker == nil || e.TurnID == "" || e.PreTurn == nil || e.Delegated != nil {
+		return item, false
+	}
+	if _, err := fx.fleet.runtimeForAgent(e.Worker.AgentID); err != nil {
+		// The worker's runtime is gone: its session cannot be asked anything.
+		return item, false
+	}
+	c.mu.Lock()
+	if c.closing {
+		c.mu.Unlock()
+		return item, false
+	}
+	collectCtx, cancel := context.WithCancel(context.Background())
+	c.collectCancels[e.ID] = cancel
+	c.active.Add(1)
+	c.mu.Unlock()
+	go func() {
+		defer c.active.Done()
+		defer func() { c.mu.Lock(); delete(c.collectCancels, e.ID); c.mu.Unlock(); cancel() }()
+		// The turn outlives the recovery pass, so the read runs on a lifetime of
+		// its own rather than the pass's — but not one no shutdown can close:
+		// Quiesce cancels it, Collect reports the cancellation, and the effect
+		// stays dispatched for the next boot to collect.
+		out, err := fx.workers.Collect(collectCtx, item, e)
+		c.applyCollected(item, e, out, err)
+	}()
+	return item, true
+}
+
+// applyCollected journals what a collected turn proved: the step completed, the
+// delegated work it handed back, or — when nothing named the turn any more — an
+// uncertain effect with the recovery decision every unreadable step raises.
+func (c *FactoryController) applyCollected(item FactoryItem, e FactoryEffect, out FactoryOutcome, err error) {
+	c.mu.Lock()
+	closing := c.closing
+	c.mu.Unlock()
+	if closing {
+		return
+	}
+	latest, getErr := c.store.Get(item.ID)
+	if getErr != nil {
+		return
+	}
+	if len(latest.Effects) == 0 {
+		return
+	}
+	if last := latest.Effects[len(latest.Effects)-1]; last.ID != e.ID || last.Status != "dispatched" {
+		return
+	}
+	if err != nil {
+		// Nothing proved what this turn did, so the step stays uncertain and the
+		// person's recovery decision stands, exactly as an unreadable dispatch
+		// did before a turn could be named.
+		_, _ = c.internalUpdate(latest, "collected_uncertain", func(dst *FactoryItem) error {
+			last := &dst.Effects[len(dst.Effects)-1]
+			if last.ID != e.ID || last.Status != "dispatched" {
+				return ErrFactoryConflict
+			}
+			last.Status = "uncertain"
+			factoryDecision(dst, "recovery", err.Error(), c.now())
+			return nil
+		})
+		return
+	}
+	if out.Delegated != nil {
+		delegated := *out.Delegated
+		_, _ = c.internalUpdate(latest, "collected_delegated", func(dst *FactoryItem) error {
+			last := &dst.Effects[len(dst.Effects)-1]
+			if last.ID != e.ID || last.Status != "dispatched" {
+				return ErrFactoryConflict
+			}
+			last.Delegated = &delegated
+			dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "delegated_waiting", EffectID: e.ID, Message: fmt.Sprintf("waiting on %d child(ren) the collected turn launched", len(delegated.ChildIDs))})
+			return nil
+		})
+		return
+	}
+	if out.EffectID == "" {
+		out.EffectID = e.ID
+	}
+	copy := factoryCopy(latest)
+	copy.Effects[len(copy.Effects)-1].Status = "dispatched"
+	next, cerr := CompleteFactoryEffect(copy, e.ID, out, c.now())
+	if cerr != nil {
+		return
+	}
+	if latest.State == "recovering" && next.State == "recovering" {
+		next.State = factoryStateAfterRecovery(e)
+	}
+	if next.State != "recovering" && next.Decision != nil && next.Decision.Kind == "recovery" {
+		next.Decision = nil
+	}
+	_, _ = c.internalUpdate(latest, "collected", func(dst *FactoryItem) error {
+		*dst = next
+		dst.Version = latest.Version
+		return nil
+	})
+}
+
 func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, attest bool, reason string) (FactoryItem, error) {
 	if fx, ok := c.effects.(*factoryEffects); ok && fx.fleet != nil {
 		for _, w := range item.Workers {
@@ -588,6 +776,14 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 			if e.Delegated != nil {
 				return c.reconcileDelegated(ctx, item, e, obs)
 			}
+			// A step whose turn the journal named is collected from that turn
+			// when its worker's runtime is live: the agent kept the turn running
+			// across the restart, and session/turn says how it ended. Only a turn
+			// that is gone, or one the agent no longer names, stays uncertain
+			// (fast restart, R2 decision 6).
+			if next, ok := c.collectWorkerEffect(item, e); ok {
+				return next, nil
+			}
 			if out, ok := c.recoveryOutcome(ctx, item, e, obs, factoryContinuationEvidence{}); ok {
 				// CompleteFactoryEffect only accepts a dispatched intent.
 				copy := factoryCopy(item)
@@ -624,6 +820,14 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 			if e.Kind == "restack" && !c.executing(e.ID) && factoryRestackRefusedOnBase(item, e) {
 				return c.settleRestackRefusedOnBase(item, e)
 			}
+			if e.Kind == "restack" && !c.executing(e.ID) && factoryRestackRefusedOffBase(item, e, obs) {
+				// The restack refused because the branch does not stand on the
+				// base the journal replays from, and the checkout is clean at the
+				// recorded head, so nothing was rewritten. A retry would derive
+				// the same restack and the same refusal; the merge of that base
+				// is the implementer's repair, which is what the item is given.
+				return c.settleRestackOffBase(item, e)
+			}
 			if e.Kind == "restack" && !c.executing(e.ID) && factoryRestackDidNotRun(item, obs) {
 				// The checkout still stands at the head the journal recorded, on
 				// the item's own branch with no rebase under way, so the restack
@@ -635,7 +839,7 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 				// person's retry is what continues the item.
 				return c.internalUpdate(item, "restack_not_run", func(dst *FactoryItem) error {
 					last := &dst.Effects[len(dst.Effects)-1]
-					const msg = "the restack did not run: the checkout was not clean on the item's own branch, and it still stands at the head the journal recorded"
+					msg := factoryRestackNotRunReason(item, obs)
 					last.Status = "completed"
 					last.Outcome = &FactoryOutcome{EffectID: e.ID, Error: msg, Confirmed: true}
 					dst.Stage = e.Kind

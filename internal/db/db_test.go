@@ -100,14 +100,14 @@ func assertLedgerRevisions(t *testing.T, db *DB, name string) {
 	if err := db.Migrate(); err != nil {
 		t.Fatalf("%s: Migrate failed: %v", name, err)
 	}
-	readCols, err := db.tableColumns("file_reads")
+	readCols, err := tableColumns(db.sqlDB, "file_reads")
 	if err != nil {
 		t.Fatalf("%s: tableColumns(file_reads): %v", name, err)
 	}
 	if !readCols["revision"] {
 		t.Fatalf("%s: file_reads lacks revision; columns = %v", name, readCols)
 	}
-	writeCols, err := db.tableColumns("file_writes")
+	writeCols, err := tableColumns(db.sqlDB, "file_writes")
 	if err != nil {
 		t.Fatalf("%s: tableColumns(file_writes): %v", name, err)
 	}
@@ -134,7 +134,7 @@ func TestTableColumnsRejectsUnlistedTable(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cols, err := db.tableColumns(tt.table)
+			cols, err := tableColumns(db.sqlDB, tt.table)
 			if err == nil {
 				t.Fatalf("tableColumns(%q) = %v, expected error", tt.table, cols)
 			}

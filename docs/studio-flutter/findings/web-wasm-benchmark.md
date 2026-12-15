@@ -1,6 +1,6 @@
 # Studio web release benchmark
 
-The benchmark compares the current JavaScript/CanvasKit release against Flutter's
+The benchmark compares a JavaScript/CanvasKit release against Flutter's
 `--wasm` release on the real Studio and webbridge. It visits the default Factory
 floor on an empty, isolated local daemon and selects the Queue tab. The
 benchmark is an opt-in developer tool.
@@ -42,6 +42,32 @@ build was not exercised here. One interaction on an empty floor is a narrow
 proxy for input latency, and this is one machine on loopback, so these numbers
 compare the two release artifacts against each other rather than predicting a
 particular network.
+
+## Compressed startup and fallback
+
+The development and release builds use `--wasm`. Flutter picks Skwasm on
+supported browsers and ships the JavaScript/CanvasKit fallback in the same
+bundle. The HTML startup view uses no external fonts or scripts and leaves
+on `flutter-first-frame`.
+
+A separate check on Linux used the Flutter 3.50.0 build at `15121bda` with
+the startup view, gzip sidecars and Chromium 156.0.8078.79. To exercise the
+fallback, a second copy of the output set `_flutter.supportsDart2Wasm` to
+`false` in its generated bootstrap before loading. The benchmark alternated
+three cold/reload pairs per variant with 80 ms simulated latency. These are
+medians in milliseconds on that machine.
+
+| Milestone | JS fallback | WASM |
+| --- | ---: | ---: |
+| Cold first contentful paint | 172 | 156 |
+| Cold first Flutter frame | 2136 | 1136 |
+| Reload first contentful paint | 132 | 128 |
+| Reload first Flutter frame | 1292 | 909 |
+
+Each run also opened the Queue tab. First contentful paint measures the
+startup view, and the first Flutter frame can still show loading data.
+Forcing the fallback in Chromium checks that both artifacts work there.
+It leaves browser-specific compatibility testing to other devices.
 
 ## Reproduce
 
@@ -99,6 +125,9 @@ cold/reload pair. The reload uses that context's normal HTTP cache. Every sample
 must reach the Factory floor, load the expected app and renderer binaries, and
 select the Queue tab. The JSON Lines output records:
 
+- **First contentful paint** records when Chromium first painted content, including
+  the HTML startup view. It can be null if the browser exposes no paint timing.
+  The benchmark fails if the startup view remains when the Queue tab is available.
 - **First frame** in milliseconds from the navigation origin to Flutter's
   `flutter-first-frame` event. The script enables accessibility after this event
   so it can use the app's semantic controls for the interaction.

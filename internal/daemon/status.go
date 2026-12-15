@@ -40,6 +40,27 @@ type Status struct {
 	// restart and on one that never staged a pair, so an older consumer reads
 	// the document it always read.
 	Drain *contract.DrainStatus `json:"drain,omitempty"`
+	// PendingArgs are the service flags the next restart changes: the installed
+	// unit's values against the running daemon's (fast-restart R9). It is
+	// absent when the unit matches the process, when the unit cannot be read,
+	// and on a daemon older than DaemonInfo.ServiceArgs, so an operator sees a
+	// line only where there is something for the next restart to apply.
+	PendingArgs []PendingArg `json:"pendingArgs,omitempty"`
+}
+
+// PendingArg is one service flag the installed unit sets differently from the
+// running daemon: the flag, what the process is running with, and what the unit
+// asks for. An empty side means the flag is absent there, or — for a bare flag
+// like --tunnels — that it carries no value; Dropped is what tells the two
+// apart when both sides are empty.
+type PendingArg struct {
+	Flag      string `json:"flag"`
+	Running   string `json:"running"`
+	Installed string `json:"installed"`
+	// Dropped is set when the unit no longer names the flag at all, so the next
+	// restart runs without it. A bare flag the unit adds instead has no value on
+	// either side, and only this says which of the two happened.
+	Dropped bool `json:"dropped,omitempty"`
 }
 
 // DrainFromGeneration projects the instance's private generation state into the
@@ -60,6 +81,7 @@ func DrainFromGeneration(state GenerationState) *contract.DrainStatus {
 		st.Phase = contract.DrainPhase(state.RecordPhase)
 		st.Target = drainPairOf(state.Record.Target)
 		st.Reason = state.Record.Error
+		st.Yield = state.Record.Yield
 		if !state.Record.UpdatedAt.IsZero() {
 			st.ObservedAt = state.Record.UpdatedAt.UnixMilli()
 		}

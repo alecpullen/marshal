@@ -753,6 +753,25 @@ func (s *State) BeginGeneration(id string, seq int, seedDigest string) {
 	}
 }
 
+// RestoreGeneration restores the active generation metadata loaded from
+// SQLite on session resume. Unlike BeginGeneration it takes the boundary from
+// the caller rather than deriving it from the current leaf: the messages were
+// loaded from the database AFTER the generation row was written, so advancing
+// the boundary past them would drop the whole transcript from the replay.
+//
+// startMsgID is the id of the last message written strictly before the
+// generation started, or 0 when the generation spans the whole transcript.
+func (s *State) RestoreGeneration(genID string, seq int, seedDigest string, startMsgID int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.generation = GenerationInfo{
+		ID:         genID,
+		Seq:        seq,
+		SeedDigest: seedDigest,
+		StartMsgID: startMsgID,
+	}
+}
+
 // Generation returns the stored generation boundary.
 func (s *State) Generation() GenerationInfo {
 	s.mu.Lock()
@@ -1903,7 +1922,15 @@ type SubagentSettings struct {
 	// Model is the child's model as a "provider/model" pair. Empty means
 	// normal child routing: the child inherits the parent's route exactly as
 	// it does with no snapshot at all. It is not the worker model.
-	Model       string
+	Model string
+	// Pinned makes Model the only model this session's children may run on,
+	// and with Model empty the session's own route is that model: agent.run
+	// refuses a child that names any other before it starts, naming the model
+	// it may use. It is how a factory worker's approval decides what its
+	// children cost (design D7), whatever the two models' prices are. Consent
+	// is not a substitute: most fleet models carry no price, so the cost gate
+	// never fires for them.
+	Pinned      bool
 	Concurrency int
 }
 
@@ -3851,7 +3878,9 @@ func (s *State) ResolvePendingForShutdown() {
 	if typed {
 		typedReq = *s.pendingApproval.Access
 	}
-	actual := AccessState{Mode: string(s.access.Mode), System: s.access.System}
+	// The cancellation reports the tuple the session actually holds, so a
+	// client told what the request left in place sees every field of it.
+	actual := s.accessStateLocked()
 	s.mu.Unlock()
 	if typed {
 		s.finishAccessCanceledLocked(typedReq, actual, "session is shutting down")

@@ -310,3 +310,28 @@ func (db *DB) ChunkGeneration(projectID int64) (int, int64, error) {
 	}
 	return count, maxID.Int64, nil
 }
+
+// VectorGeneration returns (row count, max chunk id) over the chunk rows that
+// carry a vector for model — the generation of what a vector load returns, and
+// the signal a reader whose cache holds vectors keys on.
+//
+// It is deliberately narrower than ChunkGeneration. The indexer writes a file's
+// chunk rows and their vectors in two steps (ReplaceFileChunks, then
+// SetVectors), so a chunk row can exist for a moment with no vector to load.
+// Generation over chunks would advance past that row, and a cache that stamped
+// it would take its fast path when the vector landed and serve the chunk's
+// absence until some later write moved the count or the maximum id again — the
+// embedding itself never being loaded. Counting only what is joinable makes the
+// vector write its own generation, so the incremental load picks it up.
+func (db *DB) VectorGeneration(projectID int64, model string) (int, int64, error) {
+	var count int
+	var maxID sql.NullInt64
+	err := db.sqlDB.QueryRow(
+		`SELECT COUNT(*), MAX(c.id)
+		   FROM chunks c JOIN embeddings e ON e.chunk_id = c.id
+		  WHERE c.project_id = ? AND e.model = ?`, projectID, model).Scan(&count, &maxID)
+	if err != nil {
+		return 0, 0, fmt.Errorf("vector generation: %w", err)
+	}
+	return count, maxID.Int64, nil
+}

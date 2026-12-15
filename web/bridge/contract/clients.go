@@ -66,6 +66,30 @@ type MCPFactoryProjectGrant struct {
 	// optional for the same reason: a grant written before it existed round
 	// trips unchanged, and absent grants nothing.
 	Backlog bool `json:"backlog,omitempty"`
+	// Operate admits the run controls — retry, stop, reconcile, drop a need,
+	// adopt a head, recover and discard — through factory_act
+	// (factory-manager design D4), and OperateAuthority is its own authority
+	// choice, separate from approval's on purpose: a grant that may approve
+	// work may not thereby restart or stop what is already running. Both are
+	// optional, so a grant written before them round trips unchanged and an
+	// absent one grants nothing.
+	Operate          bool              `json:"operate,omitempty"`
+	OperateAuthority ApprovalAuthority `json:"operateAuthority,omitempty"`
+	// Merge is the business-outcome capability — merging an item's reviewed
+	// pull requests, completing it and reopening it — with an authority of its
+	// own (factory-manager design D6). Nothing implies it: not standing
+	// approval, not standing operate, not Autonomous.
+	Merge          bool                `json:"merge,omitempty"`
+	MergeAuthority ApprovalAuthority   `json:"mergeAuthority,omitempty"`
+	MergeStanding  *MergeStandingGrant `json:"mergeStanding,omitempty"`
+}
+
+// MergeStandingGrant is the record a standing merge authority is made of: which
+// surface granted it and when. A stored `standing` with no record is treated as
+// user-directed, so this record is what makes standing mean standing.
+type MergeStandingGrant struct {
+	GrantedAt string `json:"grantedAt,omitempty"`
+	GrantedBy string `json:"grantedBy,omitempty"` // studio | tui
 }
 
 // FactoryGrantState is one (client, project) pair's stored grant and the

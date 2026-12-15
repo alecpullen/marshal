@@ -69,7 +69,8 @@ func (m Model) View() tea.View {
 }
 
 // screen renders the whole screen: the left column, the right panel and the
-// footer, or the help overlay or the zoomed panel.
+// footer, or the help overlay or the zoomed panel. F switches the whole screen
+// between the agents layout and the Floor (Floor design D1).
 func (m Model) screen() string {
 	if m.width < minScreenWidth || m.height < minScreenHeight {
 		return tooSmallText
@@ -79,6 +80,9 @@ func (m Model) screen() string {
 	}
 	if m.zoom {
 		return m.zoomScreen()
+	}
+	if m.layout == layoutFloor {
+		return m.floorScreen()
 	}
 
 	avail := m.height - footerRows
@@ -130,6 +134,32 @@ func (m Model) leftHeights(avail int) (agents, needs, events int) {
 		agents = 1
 	}
 	return agents, needs, events
+}
+
+// floorWorkersSummaryRows is the workers section's height while it is closed:
+// the one summary line under the attention list (Floor plan 4, task 1).
+const floorWorkersSummaryRows = 1
+
+// floorLeftHeights distributes the Floor layout's left column between the
+// attention list and the workers section (Floor plan 4, task 1). A closed
+// section is the one summary line; an open one takes the rows its content needs
+// — its frame's two borders included — up to a third of the column, so the list
+// always keeps the larger share and the section scrolls when it must.
+func (m Model) floorLeftHeights(avail int) (list, workers int) {
+	if avail <= floorWorkersSummaryRows {
+		return max(avail, 1), 0
+	}
+	if !m.workersOpen {
+		workers = floorWorkersSummaryRows
+		return avail - workers, workers
+	}
+	lines, _ := m.workerLines()
+	// A frame needs its two borders and at least one row inside them.
+	workers = clamp(len(lines)+2, 3, max(avail/3, 3))
+	if avail-workers < 1 {
+		workers = max(avail-1, 1)
+	}
+	return avail - workers, workers
 }
 
 // frame draws one closed panel with its content padded to its height, so a
@@ -827,8 +857,12 @@ func wrapText(s string, width int) []string {
 }
 
 // footer is the bottom row: the server and its connection dot, the focused
-// panel's keys, and the global hints.
+// panel's keys, and the global hints. In the Floor layout it is the Floor's own
+// status line, which carries the factory's health line (Floor design D1, D9).
 func (m Model) footer(rows []agentRow) string {
+	if m.layout == layoutFloor {
+		return m.floorFooter()
+	}
 	dot, col := glyph.Waiting, m.th.StatusWarning
 	switch m.state.Conn {
 	case acpclient.FleetConnected:
@@ -869,6 +903,8 @@ func (m Model) footer(rows []agentRow) string {
 	if m.focus == focusRight && m.tab == infoTab {
 		keys = addHint(keys, "v gate")
 	}
+	// F is the layout switch, and is named in both layouts (Floor design D1).
+	keys = addHint(keys, "F floor")
 	// ⏎ is only worth naming while it would do something.
 	if m.openTarget(rows) != (Target{}) {
 		if keys == "" {
@@ -904,7 +940,7 @@ func (m Model) footer(rows []agentRow) string {
 
 // helpScreen is the ? overlay: every key the screen answers, over the screen.
 func (m Model) helpScreen() string {
-	body := m.frame("Help", "", []string{
+	lines := []string{
 		"tab / shift-tab  focus the next or previous panel",
 		"j / k            move the cursor in a list panel",
 		"⏎                open the selected row, or settle an intake item",
@@ -914,17 +950,26 @@ func (m Model) helpScreen() string {
 		"f                finish the selected agent",
 		"1 / 3            Activity or Info tab",
 		"2                the Diff tab",
+		"1..9             the ask's actions (Floor layout), else 1/2/3 tab",
 		"v                run the gate (Info tab)",
+		"F                switch between the agents and the Floor",
+		"g                cycle the Floor's grouping (Floor layout)",
+		"t                switch the Floor between its list and its timeline",
+		"← / →            walk the selected item's spans (timeline)",
+		"w                open or close the Floor's workers (Floor layout)",
+		"p                open or close the parked workers (Floor layout)",
+		"h                the factory's health (Floor layout)",
 		"z                zoom the focused panel",
 		"esc              unzoom, or clear the filter while it is open",
 		"/                filter agents by name or project",
 		"?                show or hide this help",
 		"q / ctrl+c       quit",
-	}, m.width, m.height-footerRows, true)
-	lines := fitScreen(splitLines(body), m.width, m.height-footerRows)
+	}
+	body := m.frame("Help", "", lines, m.width, m.height-footerRows, true)
+	screen := fitScreen(splitLines(body), m.width, m.height-footerRows)
 	_, rows := m.agentLines()
-	lines = append(lines, m.footer(rows))
-	return strings.Join(fitScreen(lines, m.width, m.height), "\n")
+	screen = append(screen, m.footer(rows))
+	return strings.Join(fitScreen(screen, m.width, m.height), "\n")
 }
 
 // zoomScreen draws the focused panel over the whole screen above the footer.
@@ -932,6 +977,22 @@ func (m Model) zoomScreen() string {
 	avail := m.height - footerRows
 	var body string
 	var rows []agentRow
+	if m.layout == layoutFloor {
+		// The Floor's panels zoom one at a time: the list, the workers section
+		// and the right panel each take the whole width above the footer (Floor
+		// design D1; plan 4 task 1).
+		switch m.focus {
+		case focusRight:
+			body = m.panelFloorDetail(m.width, avail)
+		case focusWorkers:
+			body = m.panelFloorWorkers(m.width, avail)
+		default:
+			body = m.panelFloorList(m.width, avail)
+		}
+		lines := fitScreen(splitLines(body), m.width, avail)
+		lines = append(lines, m.floorFooter())
+		return strings.Join(fitScreen(lines, m.width, m.height), "\n")
+	}
 	switch m.focus {
 	case focusAgents:
 		body, rows = m.panelAgents(m.width, avail)
@@ -1059,6 +1120,17 @@ func containsID(ids []string, id string) bool {
 		}
 	}
 	return false
+}
+
+// withoutID is ids without id, keeping the order of what is left.
+func withoutID(ids []string, id string) []string {
+	out := make([]string, 0, len(ids))
+	for _, v := range ids {
+		if v != id {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // projectName is a project root's base name, or – when it is empty.

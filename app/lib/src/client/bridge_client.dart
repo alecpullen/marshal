@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'contract.g.dart';
 import 'event_stream.dart';
+import 'factory_summary.dart';
 import 'transport.dart';
 
 /// The header a preview request names this client's way to the host's
@@ -141,12 +142,39 @@ class BridgeClient {
       _listOf('/api/pending', PendingSubmission.fromJson);
 
   /// POST /api/permissions/{toolCallId}: answer one parked approval.
-  Future<void> answerPermission(String toolCallId, Decision decision) =>
-      _post('/api/permissions/${Uri.encodeComponent(toolCallId)}', decision);
+  ///
+  /// A request's id is unique only within its session (two agents can both
+  /// park `skillgate-review`), so [sessionId], the session the request came
+  /// from (`PendingRequest.sessionID`), names which one is meant. Without it
+  /// the bridge answers only when exactly one parked request has the id.
+  Future<void> answerPermission(
+    String toolCallId,
+    Decision decision, {
+    String? sessionId,
+  }) => _post(
+    '/api/permissions/${Uri.encodeComponent(toolCallId)}',
+    decision,
+    query: _session(sessionId),
+  );
 
-  /// POST /api/questions/{questionId}: answer one parked question.
-  Future<void> answerQuestion(String questionId, Answers answers) =>
-      _post('/api/questions/${Uri.encodeComponent(questionId)}', answers);
+  /// POST /api/questions/{questionId}: answer one parked question, on the
+  /// session that asked it as [answerPermission] names one.
+  Future<void> answerQuestion(
+    String questionId,
+    Answers answers, {
+    String? sessionId,
+  }) => _post(
+    '/api/questions/${Uri.encodeComponent(questionId)}',
+    answers,
+    query: _session(sessionId),
+  );
+
+  /// The `sessionId` query an answer names its session with; none when the
+  /// request carried none (an older daemon's).
+  static Map<String, String> _session(String? sessionId) =>
+      sessionId == null || sessionId.isEmpty
+      ? const {}
+      : {'sessionId': sessionId};
 
   /// POST /api/pending/{id}/approve: start the submission's agent.
   Future<ApproveResult> approveIntake(String id) async {
@@ -176,9 +204,15 @@ class BridgeClient {
         query: {'range': range, 'by': by},
       );
 
-  /// GET /api/audit?limit=: the audit log, oldest first.
-  Future<List<AuditEvent>> audit({int limit = 50}) =>
-      _listOf('/api/audit', AuditEvent.fromJson, query: {'limit': '$limit'});
+  /// GET /api/audit/events?limit=: the daemon's security events, oldest first.
+  ///
+  /// The whole audit log — every state-changing request, filtered and paged —
+  /// is GET /api/audit, which answers an object (who-did-what D5).
+  Future<List<AuditEvent>> audit({int limit = 50}) => _listOf(
+    '/api/audit/events',
+    AuditEvent.fromJson,
+    query: {'limit': '$limit'},
+  );
 
   /// GET /api/disk: the bytes each part of the state directory takes.
   Future<DiskStatus> disk() => _objectOf('/api/disk', DiskStatus.fromJson);
@@ -298,6 +332,15 @@ class BridgeClient {
   /// never listed.
   Future<List<StatusLink>> statusLinks() =>
       _listOf('/api/status-links', StatusLink.fromJson);
+
+  /// GET /api/identity: who this daemon attributes *this* caller to, and
+  /// whether the proxy's identity header is trusted on the listener the request
+  /// came through (who-did-what D1, D2).
+  ///
+  /// It is caller-scoped on purpose: `/api/daemon` reports the trust state and
+  /// names nobody, so this is the only place the Studio can read who *you* are.
+  Future<CallerIdentity> identity() =>
+      _objectOf('/api/identity', CallerIdentity.fromJson);
 
   /// POST /api/status-links: makes one, and answers the only copy of its URL.
   Future<StatusLinkCreated> createStatusLink(
@@ -884,6 +927,75 @@ class BridgeClient {
     return FactoryGrantState.fromJson(_object(response));
   }
 
+  /// GET /api/marshal/access: a project's default layer, or with [sessionId]
+  /// (and [workerId]) one session's override and connection state.
+  Future<MarshalAccessView> marshalAccess({
+    String? projectId,
+    String? sessionId,
+    String? workerId,
+  }) => _objectOf(
+    '/api/marshal/access',
+    MarshalAccessView.fromJson,
+    query: {
+      'projectId': ?projectId,
+      'sessionId': ?sessionId,
+      'workerId': ?workerId,
+    },
+  );
+
+  /// PUT /api/marshal/access/default: the whole project-default layer plus
+  /// the version it was edited from. A 409 carries the layer that won.
+  Future<MarshalAccessView> putMarshalAccessDefault(
+    PutMarshalAccessDefaultRequest request,
+  ) async {
+    final response = await _send(
+      Request(
+        method: 'PUT',
+        path: '/api/marshal/access/default',
+        body: request,
+      ),
+    );
+    return MarshalAccessView.fromJson(_object(response));
+  }
+
+  /// PUT /api/marshal/access/override: one session's (or worker's) override
+  /// plus the version it was edited from. A 409 carries the layer that won.
+  Future<MarshalAccessView> putMarshalAccessOverride(
+    PutMarshalAccessOverrideRequest request,
+  ) async {
+    final response = await _send(
+      Request(
+        method: 'PUT',
+        path: '/api/marshal/access/override',
+        body: request,
+      ),
+    );
+    return MarshalAccessView.fromJson(_object(response));
+  }
+
+  /// PUT /api/marshal/access/selection: the project a person chose for an
+  /// ambiguous session. An empty projectId clears the choice.
+  Future<MarshalAccessView> putMarshalSelection(
+    PutMarshalSelectionRequest request,
+  ) async {
+    final response = await _send(
+      Request(
+        method: 'PUT',
+        path: '/api/marshal/access/selection',
+        body: request,
+      ),
+    );
+    return MarshalAccessView.fromJson(_object(response));
+  }
+
+  /// GET /api/sessions with `cwd` set to the project root: one project's
+  /// sessions.
+  Future<List<SessionSummary>> sessions(String cwd) async => (await _objectOf(
+    '/api/sessions',
+    SessionList.fromJson,
+    query: {'cwd': cwd},
+  )).sessions;
+
   /// GET /api/repos: every registered repository, with the forge and the
   /// credential it is reached with.
   Future<List<Repo>> repos() => _listOf('/api/repos', Repo.fromJson);
@@ -944,6 +1056,12 @@ class BridgeClient {
   /// `<provider>/<model>`. A null or zero-value entry removes the override.
   Future<void> setModelOverrides(ModelOverridesUpdate update) =>
       _put('/api/models/overrides', update);
+
+  /// GET /api/models/templates: the agent's provider catalog, the local
+  /// servers first. An agent too old to hold the method answers an empty
+  /// list, which a client reads as "offer the blank form".
+  Future<List<ProviderTemplate>> providerTemplates() =>
+      _listOf('/api/models/templates', ProviderTemplate.fromJson);
 
   /// POST /api/models/probe: lists the models a provider answers with. A probe
   /// that fails is its answer, not a refusal.
@@ -1280,6 +1398,91 @@ class BridgeClient {
   Future<void> steer(String sessionId, SteerRequest request) =>
       _post('/api/sessions/${Uri.encodeComponent(sessionId)}/steer', request);
 
+  /// POST /api/sessions/{id}/subagents/{subagentId}/steer: delivers one
+  /// instruction to a live child of that session.
+  ///
+  /// The answer is an acceptance, not a consumption: `accepted` means the
+  /// child's queue took it, and a child that settles first may never read it.
+  /// A lost answer is resent under the same [SubagentSteerRequest.requestID],
+  /// which is what makes one instruction one delivery.
+  Future<SubagentSteerResult> steerSubagent(
+    String sessionId,
+    int subagentId,
+    SubagentSteerRequest request,
+  ) => _objectOf(
+    '/api/sessions/${Uri.encodeComponent(sessionId)}/subagents/$subagentId/steer',
+    SubagentSteerResult.fromJson,
+    method: 'POST',
+    body: request,
+  );
+
+  /// POST /api/sessions/{id}/subagents/{subagentId}/cancel: asks a live child
+  /// to stop. The acknowledgement is not the end: the child's terminal state
+  /// arrives as its own completion, so a screen must not read this as
+  /// "stopped".
+  Future<SubagentCancelResult> cancelSubagent(
+    String sessionId,
+    int subagentId,
+  ) => _objectOf(
+    '/api/sessions/${Uri.encodeComponent(sessionId)}/subagents/$subagentId/cancel',
+    SubagentCancelResult.fromJson,
+    method: 'POST',
+  );
+
+  /// POST /api/agents/{id}/budget/override: lets an agent paused at its cap
+  /// continue. The override is per agent and lasts until the bridge restarts.
+  Future<void> overrideBudget(String agentId) => _post(
+    '/api/agents/${Uri.encodeComponent(agentId)}/budget/override',
+    null,
+  );
+
+  /// POST /api/agents/{id}/hold: the person's hold on one agent (agent control,
+  /// decision 6).
+  ///
+  /// The bridge combines it with each terminal's, and sends `session/hold` only
+  /// when the combined answer changes; the answer's `by` names who holds it.
+  /// A person's hold lasts until they resume it or the agent's child restarts.
+  Future<void> hold(String agentId, {required bool on}) => _post(
+    '/api/agents/${Uri.encodeComponent(agentId)}/hold',
+    HoldRequest(on: on),
+  );
+
+  /// DELETE /api/sessions/{id}: removes the conversation and its history for
+  /// good.
+  Future<void> deleteSession(String sessionId) async {
+    await _send(
+      Request(
+        method: 'DELETE',
+        path: '/api/sessions/${Uri.encodeComponent(sessionId)}',
+      ),
+    );
+  }
+
+  /// GET /api/sessions/{id}/commands: the commands this session offers, with
+  /// the ones only a terminal can run already left out by the bridge.
+  Future<CommandList> commands(String sessionId) => _objectOf(
+    '/api/sessions/${Uri.encodeComponent(sessionId)}/commands',
+    CommandList.fromJson,
+  );
+
+  /// POST /api/sessions/{id}/commands/{name}: runs one command with [args] and
+  /// answers what it produced — text, or a panel of rows.
+  ///
+  /// A command sent while a turn is running is refused with a 409 whose body
+  /// says to wait for the turn to finish, which is an answer rather than a
+  /// transport failure.
+  Future<CommandResult> runCommand(
+    String sessionId,
+    String name,
+    List<String> args,
+  ) => _objectOf(
+    '/api/sessions/${Uri.encodeComponent(sessionId)}/commands/'
+    '${Uri.encodeComponent(name)}',
+    CommandResult.fromJson,
+    method: 'POST',
+    body: CommandRun(args: args.isEmpty ? null : args),
+  );
+
   /// POST /api/sessions/{id}/prompt carrying [PromptRequest.requestID]: the
   /// bridge records the send under that ID before it acknowledges or
   /// dispatches (contract CapabilitySendReceipts), and answers its receipt.
@@ -1325,14 +1528,23 @@ class BridgeClient {
   /// (contract CapabilitySendReceipts). Asked once per client: a daemon does
   /// not gain the capability while this app is running, and an older one that
   /// does not list it keeps the behaviour that predates receipts.
-  Future<bool> recordsSends() => _recordsSends ??= _readRecordsSends();
+  ///
+  /// A probe that failed is not an answer: it is forgotten so the next send
+  /// asks again, because a daemon that was restarting when it was asked must
+  /// not leave every later send without its receipt.
+  Future<bool> recordsSends() {
+    return _recordsSends ??= _readRecordsSends();
+  }
 
   Future<bool> _readRecordsSends() async {
     try {
       final info = await daemon();
       return info.capabilities?.contains(sendReceiptCapability) ?? false;
     } catch (_) {
-      // A daemon that cannot say is not one to promise a safe retry on.
+      // A daemon that cannot say is not one to promise a safe retry on — but
+      // only for this ask: the failure is dropped so a later send probes
+      // again rather than keeping receipts off for the client's lifetime.
+      _recordsSends = null;
       return false;
     }
   }
@@ -1345,7 +1557,18 @@ class BridgeClient {
     final response = await _transport.send(
       Request(method: 'POST', path: path, body: body),
     );
-    final decoded = response.body.isEmpty ? null : jsonDecode(response.body);
+    final Object? decoded;
+    try {
+      decoded = response.body.isEmpty ? null : jsonDecode(response.body);
+    } on FormatException catch (error) {
+      // A route that answered something that is not JSON proves nothing about
+      // the send — a proxy's error page in front of a restarting daemon reads
+      // exactly like this — so it is a failure, never a delivery.
+      throw BridgeFailure(
+        response.status,
+        'the bridge answered something that is not JSON: ${error.message}',
+      );
+    }
     final json = decoded is Map<String, dynamic>
         ? decoded
         : const <String, dynamic>{};
@@ -1671,8 +1894,84 @@ class BridgeClient {
 
   // Factory work items (F6).
 
-  /// GET /api/factory/items: every work item the bridge holds, in the order it
-  /// keeps them. The route answers `{"items": [...]}`.
+  /// GET /api/factory/items?view=summary: the work items a list draws, each as
+  /// its summary (contract.FactoryItemSummary), closed work left out. The route
+  /// answers `{"items": [...], "total": n}`.
+  ///
+  /// A summary has the shape of an item with its heavy fields cut down, so each
+  /// one is read as a [FactoryItem] whose rounds, plan and journal are the
+  /// partial ones a list needs; [hydrateFactorySummary] says what stands in
+  /// for what. The store knows these are not full records, and fetches the
+  /// whole item with [factoryItem] when one is opened.
+  ///
+  /// [etag] is the validator of the list the caller last applied. A bridge
+  /// that still holds that list answers 304 and the result says
+  /// [FactoryItemList.unchanged], with no items: the caller keeps what it has.
+  /// A bridge that predates the summary view answers the whole records, which
+  /// read the same way.
+  Future<FactoryItemList> factoryItemSummaries({String? etag}) async {
+    final response = await _transport.send(
+      Request(
+        path: '/api/factory/items',
+        query: const {'view': 'summary'},
+        headers: {'If-None-Match': ?etag},
+      ),
+    );
+    if (response.notModified) {
+      return FactoryItemList(
+        items: const [],
+        etag: etag ?? '',
+        unchanged: true,
+      );
+    }
+    if (!response.ok) throw bridgeFailure(response.status, response.body);
+    final body = _object(response);
+    return FactoryItemList(
+      items: _summaries(body),
+      etag: response.headers['etag'] ?? '',
+      closedWorkerIDs: {
+        for (final id
+            in (body['closedWorkerIds'] as List<dynamic>? ?? const []))
+          id as String,
+      },
+    );
+  }
+
+  /// GET /api/factory/items?view=summary&state=closed: one page of closed
+  /// items, newest first, for a screen that shows history. [before] is the
+  /// cursor the previous page returned; the last page has none.
+  Future<FactoryItemPageRead> factoryClosedItems({
+    String? before,
+    int limit = 50,
+  }) async {
+    final body = await _objectOf<Map<String, dynamic>>(
+      '/api/factory/items',
+      (json) => json,
+      query: {
+        'view': 'summary',
+        'state': 'closed',
+        'limit': '$limit',
+        'before': ?before,
+      },
+    );
+    return FactoryItemPageRead(
+      items: _summaries(body),
+      nextBefore: (body['nextBefore'] as String?) ?? '',
+      total: (body['total'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  List<FactoryItem> _summaries(Map<String, dynamic> body) => List.unmodifiable([
+    for (final value in (body['items'] as List<dynamic>? ?? const []))
+      FactoryItem.fromJson(
+        hydrateFactorySummary(value as Map<String, dynamic>),
+      ),
+  ]);
+
+  /// GET /api/factory/items: every work item the bridge holds, whole, in the
+  /// order it keeps them. The route answers `{"items": [...]}`. The Studio
+  /// reads [factoryItemSummaries] instead; this is the full list an older
+  /// client still reads.
   Future<List<FactoryItem>> factoryItems() async {
     final body = await _objectOf<Map<String, dynamic>>(
       '/api/factory/items',
@@ -1729,6 +2028,98 @@ class BridgeClient {
     return FactoryItem.fromJson(body['item'] as Map<String, dynamic>);
   }
 
+  /// GET /api/factory/items/{id}/status: what the bridge derives about this
+  /// one item — why it stopped, what it continues into, and what its worker
+  /// and retained checkout hold (fast statuses spec D1). The route answers the
+  /// single `FactoryItemStatus` the full statuses read carries for that item,
+  /// computed by the same function, so the two can never disagree.
+  ///
+  /// It is read instead of [factoryStatuses] after an item changes: one item's
+  /// derivation takes a moment where every item's takes tens of seconds on a
+  /// busy factory, and the Floor's row moves to its new section on what it
+  /// says.
+  ///
+  /// Two different answers arrive as 404, and they are not the same thing. A
+  /// bridge that predates the route has no handler, so its mux answers plain
+  /// `404 page not found`; anything but the item word below says
+  /// [FactoryItemStatusRead.routeMissing] and the caller reads
+  /// [factoryStatuses] instead. (The current bridge answers `factory status is
+  /// not available` when its transport cannot derive statuses at all, which
+  /// lands in the same place.) An item with no status line — a discarded draft
+  /// never ran, so there is no step, worker or checkout to describe — answers
+  /// `unknown factory item`: a null status from a bridge that does serve the
+  /// route, which no fallback is owed for.
+  Future<FactoryItemStatusRead> factoryItemStatus(String id) async {
+    late final Response response;
+    try {
+      response = await _transport.send(
+        Request(path: '/api/factory/items/${Uri.encodeComponent(id)}/status'),
+      );
+    } on BridgeFailure catch (failure) {
+      if (failure.status != 404) rethrow;
+      return _noItemStatus(failure.message);
+    }
+    if (response.status == 404) {
+      return _noItemStatus(bridgeFailure(404, response.body).message);
+    }
+    if (!response.ok) throw bridgeFailure(response.status, response.body);
+    return FactoryItemStatusRead(
+      status: FactoryItemStatus.fromJson(_object(response)),
+    );
+  }
+
+  /// A 404 from the one-item status route. The route names an item that has no
+  /// status line; anything else is a bridge that does not serve it (fast
+  /// statuses spec D2).
+  static FactoryItemStatusRead _noItemStatus(String message) =>
+      message == _unknownFactoryItem
+      ? const FactoryItemStatusRead()
+      : const FactoryItemStatusRead(routeMissing: true);
+
+  /// What the item routes say for an id the bridge does not hold, or holds
+  /// with no such record. It is a word to read, never a reason to guess.
+  static const _unknownFactoryItem = 'unknown factory item';
+
+  /// GET /api/factory/items/{id}/timeline?since=…: the item's spans of work
+  /// and waiting in the requested window. [since] is sent as RFC 3339 UTC.
+  ///
+  /// The timeline route names an unknown item with `unknown factory item`,
+  /// which remains a 404 failure just as [factoryItem]'s missing item is. Any
+  /// other 404 is a daemon that predates the route: it answers an empty
+  /// timeline, with empty window stamps to say that the bridge served none.
+  Future<FactoryTimeline> factoryTimeline(String id, {DateTime? since}) async {
+    late final Response response;
+    try {
+      response = await _transport.send(
+        Request(
+          path: '/api/factory/items/${Uri.encodeComponent(id)}/timeline',
+          query: {'since': ?since?.toUtc().toIso8601String()},
+        ),
+      );
+    } on BridgeFailure catch (failure) {
+      if (failure.status != 404 || failure.message == _unknownFactoryItem) {
+        rethrow;
+      }
+      return _unavailableFactoryTimeline(id);
+    }
+    if (response.status == 404) {
+      final failure = bridgeFailure(response.status, response.body);
+      if (failure.message == _unknownFactoryItem) throw failure;
+      return _unavailableFactoryTimeline(id);
+    }
+    if (!response.ok) throw bridgeFailure(response.status, response.body);
+    return FactoryTimeline.fromJson(_object(response));
+  }
+
+  static FactoryTimeline _unavailableFactoryTimeline(String id) =>
+      FactoryTimeline(
+        itemID: id,
+        since: '',
+        until: '',
+        spans: const [],
+        totals: const {},
+      );
+
   /// POST /api/factory/items/{id}/commands: everything a person does to an
   /// item. The answer is the item as the command left it.
   ///
@@ -1747,6 +2138,46 @@ class BridgeClient {
       body: json,
     );
     return FactoryItem.fromJson(body['item'] as Map<String, dynamic>);
+  }
+
+  /// POST /api/factory/discard: ends a set of drafts in one all-or-nothing
+  /// request (factory-authoring 1 §4.1). The answer carries the items in the
+  /// state the discard left them, in the request's order.
+  ///
+  /// A refusal answers 409 naming the item that blocked it, so a surface can
+  /// say which draft to drop or include instead.
+  Future<List<FactoryItem>> factoryDiscard(
+    FactoryDiscardRequest request,
+  ) async {
+    final body = await _objectOf<Map<String, dynamic>>(
+      '/api/factory/discard',
+      (json) => json,
+      method: 'POST',
+      body: request,
+    );
+    return FactoryDiscardResult.fromJson(body).items;
+  }
+
+  /// POST /api/factory/items/{id}/sources/refresh: re-reads the files the draft
+  /// records, at the refs they recorded, and replaces the text where one moved
+  /// (factory-authoring 4 D2). Nothing but the request id and the version is
+  /// sent — the draft itself says which files it was built from.
+  ///
+  /// The answer carries the draft as the refresh left it and one entry per field
+  /// that moved, so a screen can say what changed. An empty `refreshed` list
+  /// means every file still held what the draft recorded, and in that case the
+  /// bridge wrote nothing.
+  Future<FactorySourcesRefreshResult> factoryRefreshSources(
+    String id,
+    FactorySourcesRefreshRequest request,
+  ) async {
+    final body = await _objectOf<Map<String, dynamic>>(
+      '/api/factory/items/${Uri.encodeComponent(id)}/sources/refresh',
+      (json) => json,
+      method: 'POST',
+      body: request,
+    );
+    return FactorySourcesRefreshResult.fromJson(body);
   }
 
   /// GET /api/factory/host-settings: the host's factory settings — how many
@@ -1943,6 +2374,26 @@ class BridgeClient {
     '/api/repos/${Uri.encodeComponent(repoID)}/discover',
     DiscoveryReport.fromJson,
     method: 'POST',
+  );
+
+  /// GET /api/repos/{id}/factory-capabilities: what the repository's forge can
+  /// do for the factory, with the reason a missing operation is missing. A
+  /// forge that could not be asked answers with `error` set, not a failure.
+  Future<ForgeCapabilities> forgeCapabilities(String repoID) => _objectOf(
+    '/api/repos/${Uri.encodeComponent(repoID)}/factory-capabilities',
+    ForgeCapabilities.fromJson,
+  );
+
+  /// GET /api/repos/{id}/status-contexts: the commit status contexts the
+  /// branch's recent commits carry, for the expected-checks editor. No branch
+  /// asks for the repository's own.
+  Future<CommitStatusContexts> statusContexts(
+    String repoID, {
+    String? branch,
+  }) => _objectOf(
+    '/api/repos/${Uri.encodeComponent(repoID)}/status-contexts',
+    CommitStatusContexts.fromJson,
+    query: {if (branch != null && branch.isNotEmpty) 'branch': branch},
   );
 
   /// GET /api/runs: every plan run the bridge knows, with the digest each
@@ -2366,6 +2817,26 @@ class BridgeClient {
   }) async {
     await _send(Request(method: 'PUT', path: path, query: query, body: body));
   }
+}
+
+/// What GET /api/factory/items/{id}/status answered (fast statuses spec D2):
+/// one item's derived status, an item that has none, or a bridge that does not
+/// serve the route at all.
+///
+/// The last two are both a 404 and mean opposite things — "this item has no
+/// status line" against "this bridge says nothing about any single item" — so
+/// they are told apart here rather than in every caller.
+class FactoryItemStatusRead {
+  const FactoryItemStatusRead({this.status, this.routeMissing = false});
+
+  /// The status the bridge derived for the item, or null when it has none: a
+  /// discarded draft never ran, so there is no step, worker or checkout to
+  /// describe, and the full statuses read omits it too.
+  final FactoryItemStatus? status;
+
+  /// The bridge does not serve the one-item route: an older daemon, whose
+  /// statuses can only be read all at once.
+  final bool routeMissing;
 }
 
 /// The capability a daemon advertises when it records an ordinary send under

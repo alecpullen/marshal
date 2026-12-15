@@ -12,7 +12,8 @@ export '../client/contract.g.dart'
         CreateClientResult,
         FactoryGrantState,
         MCPClient,
-        MCPFactoryProjectGrant;
+        MCPFactoryProjectGrant,
+        MergeStandingGrant;
 
 /// A project a grant can be written for: the root a person knows it by, and the
 /// opaque id the bridge keys its grants by. They are not interchangeable: the
@@ -117,6 +118,12 @@ class ClientsModel extends SectionModel<MCPClient> {
         assessPlanChanges: grant.assessPlanChanges,
         approveRoutineRevision: grant.approveRoutineRevision,
         backlog: grant.backlog,
+        // Merge is carried for the same reason: the editor writes the whole
+        // grant, so a field it dropped here would be revoked by saving any
+        // other (factory-manager design D6).
+        merge: grant.merge,
+        mergeAuthority: grant.mergeAuthority,
+        mergeStanding: grant.mergeStanding,
       ),
     );
   }

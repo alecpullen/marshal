@@ -122,6 +122,51 @@ void main() {
     expect(facts.thinking.single, 'The fold test loads the other one.');
   });
 
+  test(
+    'clearing the tab while a node is being read stops the spinner',
+    () async {
+      // A slower earlier read belongs to the node the person left. Its guarded
+      // finally skips this selection's seq, so clearing the tab must stop the
+      // spinner itself rather than waiting for that read to land.
+      bridge.reply(
+        'GET',
+        '/api/sessions/s-1/nodes/n1',
+        FakeReply(
+          200,
+          headers: const {'content-type': 'application/json'},
+          body: jsonEncode(
+            NodeDetailResponse(
+              node: const WireNode(
+                id: 'n1',
+                kind: 'step',
+                step: WireStep(headline: 'Run the bridge suite'),
+              ),
+              detail: const NodeDetail(),
+            ).toJson(),
+          ),
+          delay: const Duration(milliseconds: 50),
+        ),
+      );
+      final model = InspectModel(client, sessionId: 's-1');
+      addTearDown(model.dispose);
+
+      final reading = model.select('n1');
+      expect(model.loading, isTrue);
+
+      await model.select(null);
+      expect(model.nodeId, isNull);
+      expect(model.loading, isFalse);
+      expect(model.facts.title, isEmpty);
+
+      await reading;
+      expect(
+        model.loading,
+        isFalse,
+        reason: 'the stale read cannot restart a spinner on the cleared tab',
+      );
+    },
+  );
+
   group('a session the bridge no longer tracks', () {
     // The Studio showed "bridge: unknown session" in Inspect beside a live
     // transcript: the node route answers only for a session the bridge tracks,

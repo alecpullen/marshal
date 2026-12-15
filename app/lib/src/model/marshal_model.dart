@@ -149,8 +149,14 @@ class MarshalTask {
 }
 
 /// What one attention entry is (contract `CoordinatorAttentionEntry.kind`): an
-/// ask that needs a decision, or a review that is ready.
-enum MarshalEntryKind { ask, review }
+/// ask that needs a decision, a review that is ready, or a factory item whose
+/// next move is the person's (factory-manager design D1).
+enum MarshalEntryKind { ask, review, decision }
+
+/// What a row calls a factory decision's kind: the entry came from the
+/// factory rather than from an agent's thread, and the two are answered in
+/// different places, so the row says which one it is.
+const factoryDecisionLabel = 'Factory decision';
 
 /// One source an entry points at: the project it belongs to and what kind of
 /// thing it is. The project is the daemon's opaque id, which is what an access
@@ -204,6 +210,7 @@ class MarshalEntry {
   String get kindLabel => switch (kind) {
     MarshalEntryKind.ask => 'Ask',
     MarshalEntryKind.review => 'Review',
+    MarshalEntryKind.decision => factoryDecisionLabel,
   };
 
   /// What opening it does, for the row's tooltip: the place it goes to, in the
@@ -649,6 +656,11 @@ class MarshalModel extends ChangeNotifier {
   int _drafts = 0;
   bool _disposed = false;
 
+  /// Counts reads of the destination. An answer that arrives after a person
+  /// moved to a draft — or to another task — belongs to the entry they left,
+  /// so it is dropped rather than replacing what is on screen.
+  int _loadSeq = 0;
+
   /// How many attention reads are in flight: [reading] is true while this is
   /// not zero, so a read whose answer arrived too late to keep cannot leave
   /// the screen saying a read still runs.
@@ -954,6 +966,25 @@ class MarshalModel extends ChangeNotifier {
   /// reused: a reused one would replay whatever task it first created.
   String newDraft() => 'marshal-${_now().millisecondsSinceEpoch}-${++_drafts}';
 
+  /// The composer text the Floor's *Ask Marshal* opens with (factory-manager
+  /// design D10): the item's title in emphasis and, in brackets, the link that
+  /// opens it on the Floor, followed by the colon that asks for the rest.
+  ///
+  /// It is text and nothing else: the call that opens Marshal sends no turn, so
+  /// a person's question is the one that arrives.
+  static String askAboutText({required String title, required String link}) =>
+      'About *$title* ($link): ';
+
+  /// Puts [text] in the composer of [taskId], or of [draft] when no task is
+  /// named, with the cursor after it. It sends nothing.
+  void prefillComposer({required String text, String? taskId, String? draft}) {
+    final key = taskId != null
+        ? viewKeyForTask(taskId)
+        : (draft == null ? null : viewKeyForDraft(draft));
+    if (key == null) return;
+    viewFor(key).draft = text;
+  }
+
   /// Reads this host's tasks and opens what the link named: a task, a draft,
   /// or the task the host's person read last.
   ///
@@ -963,6 +994,10 @@ class MarshalModel extends ChangeNotifier {
     if (draft != null) {
       // The draft is the destination now: the task a person came from keeps
       // its reads to itself, and an answer still in flight cannot land here.
+      // A read this supersedes leaves `loading` to here, since it returns
+      // without touching the destination it no longer owns.
+      _loadSeq++;
+      _loading = false;
       _leaveTask();
       _adoptTask(null);
       _draft = draft;
@@ -975,6 +1010,7 @@ class MarshalModel extends ChangeNotifier {
   /// Reads this host's task list, restoring [select] or the task remembered for
   /// this host when no task is named.
   Future<void> load({String? select}) async {
+    final seq = ++_loadSeq;
     _loading = true;
     _readFailure = null;
     _readError = null;
@@ -984,10 +1020,17 @@ class MarshalModel extends ChangeNotifier {
     notifyListeners();
     try {
       final answer = await _tasks();
+      if (_disposed || seq != _loadSeq) {
+        // A newer read (or a draft) owns the destination now, and set
+        // `loading` when it took it over: this one leaves the destination
+        // exactly as the newer owner left it.
+        return;
+      }
       _list = List.unmodifiable([
         for (final task in answer.tasks) MarshalTask.of(task),
       ]);
     } catch (error) {
+      if (_disposed || seq != _loadSeq) return;
       _loading = false;
       _readFailure = describeFailure(error);
       _readError = error;
@@ -997,7 +1040,7 @@ class MarshalModel extends ChangeNotifier {
     _loading = false;
     final id = select ?? _read?.call(taskKey(host));
     final chosen = id == null ? null : _taskNamed(id);
-    if (chosen == null && select == null) {
+    if (chosen == null && select == null && !_disposed) {
       // The remembered task is gone: the memory names nothing, and the entry
       // is the honest place rather than a link that cannot open.
       _save?.call(taskKey(host), '');
@@ -1326,7 +1369,14 @@ class MarshalModel extends ChangeNotifier {
   /// Keeps one stop answer: the task as the daemon left it, the assignments it
   /// settled, and the result it reported back into the source thread.
   void _applyStopResult(CoordinatorStopResult answer) {
-    final stopped = MarshalTask.of(answer.task);
+    // A task is host-local, so every link the destination builds from it needs
+    // a host. The answer names one when the task ran elsewhere; a host-local
+    // task names none, and this model's own host is the one that ran it.
+    final answered = (answer.task.host ?? '').trim();
+    final stopped = MarshalTask.of(
+      answer.task,
+      host: answered.isEmpty ? host : answered,
+    );
     _task = stopped;
     _list = List.unmodifiable([
       for (final task in _list) task.id == stopped.id ? stopped : task,
@@ -1349,10 +1399,17 @@ class MarshalModel extends ChangeNotifier {
     entries: List.unmodifiable([
       for (final entry in attention.entries)
         MarshalEntry(
-          kind:
-              entry.kind == CoordinatorAttentionKind.coordinatorAttentionReview
-              ? MarshalEntryKind.review
-              : MarshalEntryKind.ask,
+          kind: switch (entry.kind) {
+            CoordinatorAttentionKind.coordinatorAttentionReview =>
+              MarshalEntryKind.review,
+            // A factory item whose next move is the person's is drawn as an
+            // ask — the same card, the same link — but named for where it
+            // came from, because it is answered on the Floor rather than in
+            // the thread it stands beside (factory-manager design D1).
+            CoordinatorAttentionKind.coordinatorAttentionDecision =>
+              MarshalEntryKind.decision,
+            _ => MarshalEntryKind.ask,
+          },
           text: entry.text,
           age: Duration(seconds: entry.ageSeconds),
           source: MarshalSourceRef(
@@ -1400,13 +1457,16 @@ class MarshalModel extends ChangeNotifier {
   /// The place an entry's destination opens, or null when it names nothing
   /// this build can honour.
   ///
-  /// The daemon writes `/thread/<id>`, `/inbox` and `/pulls`. A thread is
-  /// qualified with the host that served the read, because the task is
-  /// host-local and a host-less link would be resolved against whichever host
-  /// answers first — the wrong thread when two hosts hold one id. Everything
-  /// else is a place this build has no reason to open from an ask, so it is
-  /// dropped rather than guessed at (a bare `parsePlace` would answer the
-  /// Overview).
+  /// The daemon writes `/thread/<id>`, `/inbox`, `/pulls` and — for a factory
+  /// item whose next move is the person's — `/floor?item=<id>` (factory-manager
+  /// D1/D10). A thread is qualified with the host that served the read, because
+  /// the task is host-local and a host-less link would be resolved against
+  /// whichever host answers first — the wrong thread when two hosts hold one
+  /// id. A Floor link is not qualified: its item names the host itself when the
+  /// host is not this one, and the bridge writes a local decision's destination
+  /// with the host deliberately left out. Everything else is a place this build
+  /// has no reason to open from an ask, so it is dropped rather than guessed at
+  /// (a bare `parsePlace` would answer the Overview).
   Place? _destinationOf(String? destination) {
     final path = (destination ?? '').trim();
     if (path.isEmpty) return null;
@@ -1418,6 +1478,9 @@ class MarshalModel extends ChangeNotifier {
             : Place(PlaceKind.thread, host: host, id: place.id),
       PlaceKind.inbox => const Place.inbox(),
       PlaceKind.pulls => const Place(PlaceKind.pulls),
+      // The Floor link carries its own query, item and all, so the parsed
+      // place is returned unchanged: rebuilding it would drop the item.
+      PlaceKind.floor => place,
       _ => null,
     };
   }

@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
@@ -602,6 +601,9 @@ class AgentRegistryModel extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    // A closed sheet polls nothing either, so a tick that outlives its model
+    // sees both reasons to stop and neither restarts one.
+    _visible = false;
     _stopPolling();
     super.dispose();
   }
@@ -677,14 +679,17 @@ class AgentRegistryModel extends ChangeNotifier {
   /// sheet is closed. The timer is one for the whole install, never one per
   /// tick.
   void _startPolling() {
-    if (_bridge == null || _poll != null) return;
+    // A dispose that landed while `open()` was reading the registry leaves the
+    // sheet visible and an install running: without this check the timer would
+    // be started for a model nothing can stop any more.
+    if (_disposed || _bridge == null || _poll != null) return;
     final current = _install;
     if (!_visible || current == null || current.ended) return;
     _poll = Timer.periodic(pollInterval, (_) => unawaited(_tick()));
   }
 
   Future<void> _tick() async {
-    if (!_visible) {
+    if (_disposed || !_visible) {
       _stopPolling();
       return;
     }
@@ -747,16 +752,9 @@ class AgentRegistryModel extends ChangeNotifier {
   /// another without reading prose.
   static String? _codeOf(Object error) {
     if (error is! BridgeFailure) return null;
-    try {
-      final decoded = jsonDecode(error.message);
-      if (decoded is Map<String, dynamic>) {
-        final code = decoded['code'];
-        if (code is String) return code;
-      }
-    } catch (_) {
-      // Not JSON: the body is the message, and carries no code.
-    }
-    return null;
+    // The transport parses the body, so the code arrives typed and no surface
+    // decodes JSON of its own (factory-authoring 2 §D2).
+    return error.code;
   }
 
   /// The words the search is filtered by.

@@ -124,7 +124,7 @@ func factoryRevisionSourceLinked(i FactoryItem, proposalID string) bool {
 // already holds and to the approval that is active now, and it changes no
 // approval: an in-flight effect keeps the revision it started under.
 func factoryApplyRevisionAuthorize(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, now time.Time) error {
-	if p != nil {
+	if p.authorized() {
 		// Routine authorization is carried by the assessment result the policy
 		// lock admits. A client cannot authorize a revision on its own
 		// account, and the Studio path is the one identity-free caller.
@@ -157,7 +157,7 @@ func factoryApplyRevisionAuthorize(i *FactoryItem, c FactoryCommand, p *factoryP
 		return fmt.Errorf("%w: the item has no approved revision", ErrFactoryConflict)
 	}
 	active := i.Approvals[len(i.Approvals)-1]
-	if proposal.BaseRevision != active.Revision || proposal.BaseHash != active.PlanHash {
+	if !factoryRevisionsAlike(*i, proposal.BaseRevision, active.Revision) || proposal.BaseHash != active.PlanHash {
 		// An intervening approval makes the proposal's base stale; it needs a
 		// fresh proposal rather than a silent rebase.
 		return fmt.Errorf("%w: proposal %s was written against revision %d, which is no longer active", ErrFactoryConflict, proposal.ID, proposal.BaseRevision)
@@ -202,7 +202,7 @@ func factoryApplyRevisionAuthorize(i *FactoryItem, c FactoryCommand, p *factoryP
 // This records an intent only. Nothing is steered, interrupted or paused here,
 // and no state of the delivery evidence moves past "pending".
 func factoryApplyRevisionDeliveryChoice(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, now time.Time) error {
-	if p != nil {
+	if p.authorized() {
 		return fmt.Errorf("%w: delivery choice belongs to an authenticated Studio user", errFactoryDenied)
 	}
 	if err := factoryRevisionSavable(*i); err != nil {
@@ -256,7 +256,7 @@ func factoryApplyRevisionDeliveryChoice(i *FactoryItem, c FactoryCommand, p *fac
 // request identity is recorded before anything is created. The created item is
 // linked afterwards, and only once its journal record is confirmed.
 func factoryApplyRevisionFollowUpConfirm(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, now time.Time) error {
-	if p != nil {
+	if p.authorized() {
 		return fmt.Errorf("%w: a follow-up draft is confirmed by an authenticated Studio user", errFactoryDenied)
 	}
 	if err := factoryRevisionSavable(*i); err != nil {
@@ -335,7 +335,7 @@ func (c *FactoryController) activateAuthorizedRevision(ctx context.Context, item
 	}
 	proposal := item.Proposals[n]
 	active := item.Approvals[len(item.Approvals)-1]
-	if proposal.BaseRevision != active.Revision || proposal.BaseHash != active.PlanHash {
+	if !factoryRevisionsAlike(item, proposal.BaseRevision, active.Revision) || proposal.BaseHash != active.PlanHash {
 		// An intervening approval makes the base stale: authorize a fresh
 		// proposal rather than quietly rebasing this one.
 		return c.retireStaleRevision(item, n)
@@ -384,7 +384,7 @@ func (c *FactoryController) activateAuthorizedRevision(ctx context.Context, item
 func (c *FactoryController) retireStaleRevision(item FactoryItem, n int) error {
 	proposal := item.Proposals[n]
 	active := item.Approvals[len(item.Approvals)-1]
-	if proposal.BaseRevision == active.Revision && proposal.BaseHash == active.PlanHash {
+	if factoryRevisionsAlike(item, proposal.BaseRevision, active.Revision) && proposal.BaseHash == active.PlanHash {
 		return nil
 	}
 	_, err := c.internalUpdate(item, "revision_authorization_stale", func(dst *FactoryItem) error {
@@ -423,7 +423,7 @@ func (c *FactoryController) journalRevisionTransition(item FactoryItem, n int) e
 			return ErrFactoryConflict
 		}
 		active := dst.Approvals[len(dst.Approvals)-1]
-		if p.BaseRevision != active.Revision || p.BaseHash != active.PlanHash {
+		if !factoryRevisionsAlike(*dst, p.BaseRevision, active.Revision) || p.BaseHash != active.PlanHash {
 			return ErrFactoryConflict
 		}
 		if len(dst.Effects) > 0 && dst.Effects[len(dst.Effects)-1].Status != "completed" {
@@ -460,16 +460,28 @@ func (c *FactoryController) activateRevision(item FactoryItem, n int) (FactoryIt
 			return ErrFactoryConflict
 		}
 		active := dst.Approvals[len(dst.Approvals)-1]
-		if p.BaseRevision != active.Revision || p.BaseHash != active.PlanHash {
+		if !factoryRevisionsAlike(*dst, p.BaseRevision, active.Revision) || p.BaseHash != active.PlanHash {
 			return ErrFactoryConflict
 		}
 		if len(dst.Effects) > 0 && dst.Effects[len(dst.Effects)-1].Status != "completed" {
 			return ErrFactoryConflict
 		}
-		approval := FactoryApproval{Revision: active.Revision + 1, Plan: p.Plan, Spec: p.Spec, PlanHash: factoryApprovalHash(
-
-			p.Plan,
-			p.Spec, active.EditSnapshot), Config: active.Config, EditSnapshot: factoryCloneSnapshot(active.EditSnapshot), ApprovedAt: now}
+		// The amendment changes the approved text and nothing else the work
+		// was approved under, so the subagent settings the active revision
+		// froze ride along, as a route change carries them. Dropped, the
+		// approval would be journalled in the legacy shape and bind nothing
+		// for the workers started under it.
+		approval := FactoryApproval{
+			Revision:             active.Revision + 1,
+			Plan:                 p.Plan,
+			Spec:                 p.Spec,
+			PlanHash:             factoryApprovalHash(p.Plan, p.Spec, active.EditSnapshot),
+			Config:               active.Config,
+			EditSnapshot:         factoryCloneSnapshot(active.EditSnapshot),
+			ImplementerSubagents: active.ImplementerSubagents,
+			ReviewerSubagents:    active.ReviewerSubagents,
+			ApprovedAt:           now,
+		}
 
 		dst.Approvals = append(dst.Approvals, approval)
 		p.Status = "activated"

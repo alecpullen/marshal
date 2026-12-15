@@ -115,9 +115,14 @@ func (h *Host) ListModels(ctx context.Context, name string) ([]schema.ModelInfo,
 }
 
 // SaveModels caches models for name, keyed by its current config.
+//
+// A list carrying a static fallback is not a discovery and is not cached:
+// writing it would stamp a guess with the current time, present it to the
+// picker as a fresh catalog, and keep it alive across launches even though the
+// live fetch that would have replaced it keeps failing.
 func (h *Host) SaveModels(ctx context.Context, name string, models []schema.ModelInfo) error {
 	dir := h.modelCacheDir()
-	if dir == "" || len(models) == 0 {
+	if dir == "" || len(models) == 0 || schema.HasFallback(models) {
 		return nil
 	}
 	st := h.currentState()

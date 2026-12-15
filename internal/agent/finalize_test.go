@@ -2,13 +2,95 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
 	"marshal/internal/agent/agenttest"
+	"marshal/internal/app/config"
 	"marshal/internal/llm/schema"
+	"marshal/internal/tools/policy"
 	"marshal/internal/tools/registry"
 )
+
+// TestFinalizeCancelCallsFailTurn pins that a cancelled finalize ends the turn
+// through failTurn, not as a bare budget error. The salvage call is made last,
+// when the budget is already gone, so a transport cancellation there used to
+// surface as ErrMaxIterationsExceeded — pointing users at a budget setting for
+// what was really an Esc. Through failTurn the cancellation keeps its own
+// identity AND records the interrupt marker the next turn resumes from.
+func TestFinalizeCancelCallsFailTurn(t *testing.T) {
+	state := newTestState(t)
+	prov := &agenttest.ScriptedProvider{
+		Responses: []string{
+			`{"rationale":"loop","action":{"type":"tool_call","tool":"file.read","args":{"path":"a.go"}}}`,
+			`{"rationale":"loop","action":{"type":"tool_call","tool":"file.read","args":{"path":"b.go"}}}`,
+		},
+		// The third call is finalize's: it is cancelled mid-flight.
+		Errs: []error{nil, nil, context.Canceled},
+	}
+	r := NewRunner(prov, registry.New(), policy.NewEngine(&config.Config{}, nil), state, "test-model")
+	r.MaxToolIterations = 2
+	r.MaxRetries = 0
+	r.SetForceClass(string(ClassQuestion))
+
+	task, err := r.RunTask(context.Background(), "inspect a.go")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want the cancellation surfaced through failTurn", err)
+	}
+	if task == nil || task.Status != TaskStatusFailed {
+		t.Fatalf("task = %+v, want failed", task)
+	}
+	// failTurn's cancellation branch is what records this; a bare fail does not.
+	if note := state.TakeInterruptedTurnNote(); note == "" {
+		t.Fatal("no interrupted-turn note recorded, so the cancel bypassed failTurn")
+	}
+}
+
+// TestFinalizeEmptyRetrySubstitutesPlaceholder pins the empty-assistant guard on
+// finalize's own retries. A model whose output went entirely to the reasoning
+// channel returns empty text; replaying that verbatim as a role:assistant
+// message makes several providers reject the NEXT request ("message with role
+// 'assistant' must not be empty"), which turned a finalize retry into a failed
+// turn.
+func TestFinalizeEmptyRetrySubstitutesPlaceholder(t *testing.T) {
+	state := newTestState(t)
+	prov := &agenttest.ScriptedProvider{Responses: []string{
+		"", // nothing to replay verbatim
+		`{"rationale":"done","action":{"type":"final","content":"Recovered answer."}}`,
+	}}
+	r := NewRunner(prov, nil, nil, state, "test-model")
+
+	task := NewTask("do the thing", r.Now())
+	msgs := []schema.ChatMessage{{Role: schema.RoleUser, Content: "do the thing"}}
+
+	got, err := r.finalize(context.Background(), prov, "test-model", msgs, task, reasonExhausted, nil)
+	if err != nil {
+		t.Fatalf("finalize err = %v, want nil", err)
+	}
+	if got.Summary != "Recovered answer." {
+		t.Fatalf("Summary = %q, want the recovered answer", got.Summary)
+	}
+	if len(prov.Requests) < 2 {
+		t.Fatalf("requests = %d, want the empty answer retried", len(prov.Requests))
+	}
+	sawAssistant := false
+	for i, m := range prov.Requests[1].Messages {
+		if m.Role != schema.RoleAssistant {
+			continue
+		}
+		sawAssistant = true
+		if strings.TrimSpace(m.Content) == "" {
+			t.Fatalf("retry request message %d is an empty assistant message; providers reject that", i)
+		}
+		if m.Content != emptyModelResponsePlaceholder {
+			t.Fatalf("replayed assistant content = %q, want the placeholder", m.Content)
+		}
+	}
+	if !sawAssistant {
+		t.Fatal("the retry request carried no assistant message")
+	}
+}
 
 func TestFinalizeProducesFlaggedCompletion(t *testing.T) {
 	state := newTestState(t)

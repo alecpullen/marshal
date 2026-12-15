@@ -57,7 +57,7 @@ worker's transcript), `calibrate-tokens`. Top-level flags are `--trust`,
 ### Web control plane
 
 ```bash
-cd app && flutter build web --base-href / --no-web-resources-cdn --output ../share/marshal/studio
+cd app && flutter build web --wasm --base-href / --no-web-resources-cdn --output ../share/marshal/studio
 go build ./cmd/webbridge
 ```
 
@@ -468,4 +468,5 @@ reviewer subagent with `agent.run` instead of reviewing inline, unless the
 change is trivially small. `.marshal/skills/marshal-reviewing-work.md` is the
 procedure for it: one reviewer per area with disjoint paths, then a visual
 pass over the PNGs `scripts/ui-shots.sh` renders. Subagents cannot see images,
-so the lead does that lane.
+so the lead does that lane. The procedure is for a review a person asks for: a
+factory reviewer follows its own review prompt instead.

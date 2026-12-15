@@ -99,6 +99,13 @@ func (f *Fleet) restartBarrier(ctx context.Context, passive bool, version string
 		if st.Target == nil || st.Target.ID == "" {
 			return restartDecision{Waiting: []string{"the drain records no target pair"}}
 		}
+		if st.Yield {
+			// The operator asked running Factory worker turns to stop at a safe
+			// point rather than be waited for (R5). Each one the bridge can still
+			// reach is held and ended; a turn that does not reach its boundary is
+			// left running, so the barrier below waits for it as it always did.
+			f.yieldFactoryTurns(ctx)
+		}
 		after, err := d.c.TryActivate(d.inst, st.OperationID, st.Target.ID)
 		switch {
 		case err == nil:
@@ -670,12 +677,36 @@ func (f *Fleet) requestRestart(ctx context.Context, now bool, progress func(Daem
 		}
 		select {
 		case <-ctx.Done():
+			f.withdrawRestartRequest()
 			return ctx.Err()
 		case <-f.done:
 			// The fleet is closing: nothing is left to restart.
+			f.withdrawRestartRequest()
 			return nil
 		case <-time.After(interval):
 		}
+	}
+}
+
+// withdrawRestartRequest clears the daemon's own pending restart when the
+// request that asked for it has gone away.
+//
+// A request is withdrawn by its context alone — nothing else is left behind —
+// so the status entry it published has to be cleared here too. Without this a
+// client that disconnects, or a caller whose context is cancelled, leaves
+// `marshal daemon status` reporting a restart nobody is waiting for. A restart
+// that has already fired, or one published by another owner (a new build rather
+// than a request), is left alone: this only withdraws the request it belongs to.
+func (f *Fleet) withdrawRestartRequest() {
+	f.sweepMu.Lock()
+	defer f.sweepMu.Unlock()
+	if f.selfFired {
+		// The hand-over is already under way: its status is what the next
+		// generation reports, and clearing it would erase a restart in flight.
+		return
+	}
+	if current := f.ownRestart(); current != nil && len(current.Reasons) > 0 && current.Reasons[0] == selfRestartRequested {
+		f.setOwnRestart(nil)
 	}
 }
 
@@ -729,23 +760,52 @@ func (s *Server) restartDaemon(w http.ResponseWriter, r *http.Request) {
 // owner's decision, so the network listener answers both 404 and a host forward
 // refuses them (http.go's socketOnly).
 const (
-	daemonDrainStartPath    = "/api/daemon/drain/start"
-	daemonDrainWithdrawPath = "/api/daemon/drain/withdraw"
+	daemonDrainStartPath     = "/api/daemon/drain/start"
+	daemonDrainWithdrawPath  = "/api/daemon/drain/withdraw"
+	daemonDrainSupersedePath = "/api/daemon/drain/supersede"
+	daemonDrainYieldPath     = "/api/daemon/drain/yield"
 )
 
 // daemonDrainStartRequest is POST /api/daemon/drain/start's body: the instance
 // the caller believes it is talking to and the staged pair it asks for. The
 // revision it observed rides If-Match, so a request the daemon cannot compare
 // is refused rather than guessed at.
+//
+// Yield asks the new operation to pause running Factory worker turns at a safe
+// point rather than wait for them (R5). It is omitted on every drain that did
+// not ask, so a request that never mentions it records exactly what it always
+// did.
 type daemonDrainStartRequest struct {
 	InstanceID string `json:"instanceId"`
 	TargetID   string `json:"targetId"`
+	Yield      bool   `json:"yield,omitempty"`
 }
 
 // daemonDrainWithdrawRequest is POST /api/daemon/drain/withdraw's body: the
 // instance and the one operation the caller withdraws. A withdrawal never names
 // "whatever is in flight".
 type daemonDrainWithdrawRequest struct {
+	InstanceID string `json:"instanceId"`
+	DrainID    string `json:"drainId"`
+}
+
+// daemonDrainSupersedeRequest is POST /api/daemon/drain/supersede's body: the
+// instance, the one waiting operation the caller retargets, and the pair it
+// retargets it to. The pair's bytes come from the instance's own catalog, so a
+// caller names an identity and never a path.
+type daemonDrainSupersedeRequest struct {
+	InstanceID string `json:"instanceId"`
+	DrainID    string `json:"drainId"`
+	TargetID   string `json:"targetId"`
+}
+
+// daemonDrainYieldRequest is POST /api/daemon/drain/yield's body: the instance
+// and the one waiting operation the caller asks to yield running Factory worker
+// turns at a safe point (R5).
+//
+// It takes only those two identities: a yield is a request on an operation that
+// is already recorded, and it carries no pair, no path and no force option.
+type daemonDrainYieldRequest struct {
 	InstanceID string `json:"instanceId"`
 	DrainID    string `json:"drainId"`
 }
@@ -829,7 +889,7 @@ func (s *Server) startDrain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	st, err := d.c.Start(req.InstanceID, catalog.Selected.Pair, s.fleet.runningPair(catalog), observed)
+	st, err := d.c.StartWithYield(req.InstanceID, catalog.Selected.Pair, s.fleet.runningPair(catalog), observed, req.Yield)
 	if err != nil {
 		s.writeDrainRefusal(w, d, st, err)
 		return
@@ -879,6 +939,115 @@ func (s *Server) withdrawDrain(w http.ResponseWriter, r *http.Request) {
 	// The withdrawal is committed; a reachable owner is asked to thaw, and one
 	// that does not answer stays visible and retryable.
 	s.fleet.ThawDrainGates(r.Context())
+	writeJSON(w, http.StatusOK, drainAnswer{Drain: s.drainStatusOf(d)})
+}
+
+// supersedeDrain serves POST /api/daemon/drain/supersede: it retargets the one
+// waiting operation the caller names at the pair this instance has staged, in one
+// durable commit (R7).
+//
+// It is the third of the socket's drain mutations, and socket-only like the other
+// two: which build a daemon installs is its owner's decision. A caller that lost
+// the answer reads the status route, which reports the operation and its target
+// either way. The pair's bytes come from the catalog, so a caller cannot name a
+// path or a build this daemon did not stage.
+func (s *Server) supersedeDrain(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		writeJSON(w, http.StatusMethodNotAllowed, drainAnswer{Error: "a drain supersede is a POST"})
+		return
+	}
+	d := s.drainAccount()
+	if d == nil {
+		writeJSON(w, http.StatusNotImplemented, drainAnswer{Error: "this daemon does not serve durable restarts"})
+		return
+	}
+
+	var req daemonDrainSupersedeRequest
+	if !s.decodeDrainBody(w, r, &req) {
+		return
+	}
+	if strings.TrimSpace(req.TargetID) == "" || strings.TrimSpace(req.DrainID) == "" || strings.TrimSpace(req.InstanceID) == "" {
+		writeJSON(w, http.StatusBadRequest, drainAnswer{
+			Drain: s.drainStatusOf(d),
+			Error: "a drain supersede needs the instance, the operation it retargets and the staged pair",
+		})
+		return
+	}
+
+	catalog, err := drainstate.LoadCatalog(s.fleet.stateDir)
+	switch {
+	case errors.Is(err, drainstate.ErrNoCatalog):
+		writeJSON(w, http.StatusConflict, drainAnswer{
+			Drain: s.drainStatusOf(d),
+			Error: "nothing is staged: run `marshal daemon stage --from DIR` first",
+		})
+		return
+	case err != nil:
+		writeJSON(w, http.StatusInternalServerError, drainAnswer{
+			Drain: s.drainStatusOf(d),
+			Error: "read the staged pair: " + headerLine(err.Error()),
+		})
+		return
+	}
+	if catalog.Selected.ID != req.TargetID {
+		// The identity is what names a pair: a retarget to a build this instance
+		// did not stage is a conflict the caller resolves by reading the status.
+		writeJSON(w, http.StatusConflict, drainAnswer{
+			Drain: s.drainStatusOf(d),
+			Error: "the staged pair is " + catalog.Selected.ID + ", not " + req.TargetID,
+		})
+		return
+	}
+
+	st, err := d.c.Supersede(req.InstanceID, req.DrainID, catalog.Selected.Pair)
+	if err != nil {
+		s.writeDrainRefusal(w, d, st, err)
+		return
+	}
+	// Nothing is asked of an owner: every gate that was closed stays closed, and
+	// every acknowledgement its owner gave stays current.
+	writeJSON(w, http.StatusOK, drainAnswer{Drain: s.drainStatusOf(d)})
+}
+
+// yieldDrain serves POST /api/daemon/drain/yield: it records the operator's
+// request that the one waiting operation the caller names yield running Factory
+// worker turns at a safe point (R5).
+//
+// It is socket-only like the other three drain mutations, and it takes only the
+// instance and the operation: a yield never names a pair, a path or a force
+// option, and it is never the default. A repeat reports the operation without
+// writing another revision, and an operation that has committed past waiting
+// refuses it rather than pretending to shorten it.
+func (s *Server) yieldDrain(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		writeJSON(w, http.StatusMethodNotAllowed, drainAnswer{Error: "a drain yield is a POST"})
+		return
+	}
+	d := s.drainAccount()
+	if d == nil {
+		writeJSON(w, http.StatusNotImplemented, drainAnswer{Error: "this daemon does not serve durable restarts"})
+		return
+	}
+
+	var req daemonDrainYieldRequest
+	if !s.decodeDrainBody(w, r, &req) {
+		return
+	}
+	if strings.TrimSpace(req.DrainID) == "" || strings.TrimSpace(req.InstanceID) == "" {
+		writeJSON(w, http.StatusBadRequest, drainAnswer{
+			Drain: s.drainStatusOf(d),
+			Error: "a drain yield needs the instance and the operation it shortens",
+		})
+		return
+	}
+
+	st, err := d.c.SetYield(req.InstanceID, req.DrainID)
+	if err != nil {
+		s.writeDrainRefusal(w, d, st, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, drainAnswer{Drain: s.drainStatusOf(d)})
 }
 

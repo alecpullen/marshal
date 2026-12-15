@@ -7,8 +7,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,7 +20,9 @@ import (
 	"marshal/internal/db"
 	"marshal/internal/llm/pricing"
 	"marshal/internal/llm/schema"
+	"marshal/internal/subagentwork"
 	"marshal/internal/tools/registry"
+	"marshal/internal/worktree"
 )
 
 // TestSubagentDepthLimit verifies that a session whose own nesting depth
@@ -953,9 +958,8 @@ func TestSubagentModelConsentSerialized(t *testing.T) {
 	)
 
 	// Answer every pending approval as it appears. Dedup by ResponseChan
-	// (unique per approval) rather than ID: the consent gate uses a fixed
-	// ID, so two approvals share the same ID and a stale read of the same
-	// PendingToolCall must not count as a second answer.
+	// (unique per approval): a stale read of the same PendingToolCall must
+	// not count as a second answer.
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -1457,5 +1461,253 @@ func TestAgentWorkBindingFailurePreservesDelivery(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("the durable report message was not appended to the transcript")
+	}
+}
+
+// parkedTransferrer holds a finishing child's goroutine in its post-completion
+// watch transfer, which runs after the child is announced finished and before
+// the goroutine returns. That is exactly the window a following
+// agent.integrate/agent.discard races: it takes the exclusive target lock the
+// child's shared workspace lease refuses.
+type parkedTransferrer struct {
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func newParkedTransferrer() *parkedTransferrer {
+	return &parkedTransferrer{entered: make(chan struct{}), release: make(chan struct{})}
+}
+
+func (p *parkedTransferrer) TransferFromSubagent(string) {
+	p.once.Do(func() { close(p.entered) })
+	<-p.release
+}
+
+// TestSubagentAwaitThenImmediateIntegrateDoesNotHitTargetBusy pins the lease
+// ordering: the child's shared workspace lease must be released BEFORE the
+// child is announced finished. Otherwise an agent.await that returns and
+// immediately runs agent.integrate/agent.discard (the exclusive target lock)
+// can be refused with ErrTargetBusy for a child that is already done.
+//
+// The regression is made deterministic rather than racy by parking the child's
+// goroutine after its announcement (a blocking WatchTransferrer): with the
+// lease released last, the lock is still held here and the acquisition fails.
+func TestSubagentAwaitThenImmediateIntegrateDoesNotHitTargetBusy(t *testing.T) {
+	repo := newDispatchRepo(t)
+	cfg := config.Default()
+	state := session.New(cfg, repo, time.Now(), session.Persistence{SessionID: "lease-order"})
+	store := subagentwork.NewMemoryStore()
+	svc := subagentwork.NewService(store, worktree.CLIGitOps{})
+
+	transferred := newParkedTransferrer()
+	var releaseOnce sync.Once
+	t.Cleanup(func() { releaseOnce.Do(func() { close(transferred.release) }) })
+
+	run := NewSubagentTool(
+		// The child runner blocks in its watch transfer, after FinishSubagent
+		// closed the done channel the awaiter is waiting on.
+		func(req SubagentRequest) (*Runner, *session.State, error) {
+			child := session.New(cfg, req.Binding.Root, time.Now(), session.Persistence{SessionID: "child-" + req.TaskKey})
+			child.BindIsolatedWorkspace(req.Binding.Root)
+			return &Runner{State: child, WatchTransferrer: transferred}, child, nil
+		},
+		nil, registry.New(), state,
+		WithSubagentExec(func(context.Context, *Runner, string) (string, string, error) {
+			return "done", "", nil
+		}),
+		WithSubagentWorkspaceService(svc),
+		WithIsolatedWorktreeSupport(true),
+	)
+
+	res, err := run.Handler(dispatchOrigin("t1", "s1", "c1"), registry.ToolCall{
+		ID: "call", Name: "agent.run", Args: json.RawMessage(`{"prompt":"x","description":"lease order"}`),
+	})
+	if err != nil {
+		t.Fatalf("agent.run: %v", err)
+	}
+	ref := workReference(t, res)
+
+	// agent.await: returns as soon as the child's done channel closes.
+	waitCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if _, err := state.WaitSubagent(waitCtx, ref.AgentID); err != nil {
+		t.Fatalf("agent.await: %v", err)
+	}
+	// The child has announced completion and is now parked in the window a
+	// following integrate would run in.
+	select {
+	case <-transferred.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the child never reached its post-completion watch transfer")
+	}
+
+	rec, err := svc.Inspect(context.Background(), state.SessionID(), ref.TaskKey)
+	if err != nil {
+		t.Fatalf("Inspect: %v", err)
+	}
+	unlock, err := worktree.AcquireTargetLock(context.Background(), rec.Binding.Repository, rec.Binding.Root)
+	if err != nil {
+		t.Fatalf("agent.integrate right after agent.await: %v (the child's workspace lease must be released before its completion is announced)", err)
+	}
+	unlock()
+
+	releaseOnce.Do(func() { close(transferred.release) })
+}
+
+// TestSubagentLeaseFailureDoesNotLeakRunningView pins the refusal path of the
+// child's workspace lease: agent.run registers the card before it takes the
+// lease, so a failed acquisition must settle that card (status + done channel +
+// stop group) instead of leaving a zombie SubagentRunning view that agent.await
+// would block on until the session ends.
+func TestSubagentLeaseFailureDoesNotLeakRunningView(t *testing.T) {
+	repo := newDispatchRepo(t)
+	cfg := config.Default()
+	state := session.New(cfg, repo, time.Now(), session.Persistence{SessionID: "lease-failure"})
+	store := subagentwork.NewMemoryStore()
+	svc := subagentwork.NewService(store, worktree.CLIGitOps{})
+
+	// Occupy the target-lock directory's own path with a regular file: every
+	// lease on this repository then fails in the "prepare the lock dir" step,
+	// deterministically and without waiting on a live holder.
+	identity, err := worktree.CaptureCheckoutIdentity(worktree.CLIGitOps{}, repo)
+	if err != nil {
+		t.Fatalf("CaptureCheckoutIdentity: %v", err)
+	}
+	poison := filepath.Join(identity.Repository, worktree.TargetLocksDirName)
+	if err := os.WriteFile(poison, []byte("not a directory\n"), 0o644); err != nil {
+		t.Fatalf("occupy the target lock dir: %v", err)
+	}
+
+	var execCalls atomic.Int32
+	run := NewSubagentTool(
+		func(req SubagentRequest) (*Runner, *session.State, error) {
+			child := session.New(cfg, req.Binding.Root, time.Now(), session.Persistence{SessionID: "child-" + req.TaskKey})
+			child.BindIsolatedWorkspace(req.Binding.Root)
+			return &Runner{State: child}, child, nil
+		},
+		nil, registry.New(), state,
+		WithSubagentExec(func(context.Context, *Runner, string) (string, string, error) {
+			execCalls.Add(1)
+			return "done", "", nil
+		}),
+		WithSubagentWorkspaceService(svc),
+		WithIsolatedWorktreeSupport(true),
+	)
+
+	// A shared child binds the parent checkout, whose lease is the one that
+	// fails here; no worktree is created, so nothing else can mask the refusal.
+	if _, err := run.Handler(dispatchOrigin("t1", "s1", "c1"), registry.ToolCall{
+		ID: "call", Name: "agent.run", Args: json.RawMessage(`{"prompt":"x","description":"lease failure","workspace":"shared"}`),
+	}); err == nil {
+		t.Fatal("agent.run succeeded, want the workspace lease refusal")
+	} else if !strings.Contains(err.Error(), "lease the child workspace") {
+		t.Fatalf("agent.run error = %v, want the lease refusal", err)
+	}
+	if got := execCalls.Load(); got != 0 {
+		t.Fatalf("child model calls = %d, want 0 for a refused dispatch", got)
+	}
+
+	views := state.Subagents()
+	if len(views) != 1 {
+		t.Fatalf("registered cards = %d, want the one card the dispatch registered", len(views))
+	}
+	if views[0].Status == session.SubagentRunning {
+		t.Fatal("the refused dispatch left a zombie running view")
+	}
+	if views[0].Status != session.SubagentFailed {
+		t.Fatalf("card status = %v, want SubagentFailed", views[0].Status)
+	}
+	if !strings.Contains(views[0].Error, "lease the child workspace") {
+		t.Fatalf("card error = %q, want the lease refusal", views[0].Error)
+	}
+	// The done channel was closed with the card, so agent.await returns at once
+	// instead of blocking until the session ends.
+	waitCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	view, err := state.WaitSubagent(waitCtx, views[0].ID)
+	if err != nil {
+		t.Fatalf("agent.await after a refused lease: %v (the done channel must close with the card)", err)
+	}
+	if view.Status != session.SubagentFailed {
+		t.Fatalf("awaited status = %v, want SubagentFailed", view.Status)
+	}
+	if got := state.SubagentConcurrency(); got != 0 {
+		t.Fatalf("concurrency after the refusal = %d, want 0", got)
+	}
+}
+
+// TestSubagentConsentRequestsGetDistinctIDs: the ID is the permission's
+// toolCallId on the wire, so two agents' consent asks (or one agent's two
+// asks in turn) must not share it. The risk stays the stable thing to match.
+func TestSubagentConsentRequestsGetDistinctIDs(t *testing.T) {
+	seen := map[string]bool{}
+	for i := 0; i < 3; i++ {
+		state := session.New(config.Default(), t.TempDir(), time.Now(), session.Persistence{})
+		got := make(chan *session.PendingToolCall, 1)
+		go func() {
+			for {
+				if tc := state.PendingApproval(); tc != nil {
+					got <- tc
+					tc.Respond(session.UserApprovalDecision{Approved: true})
+					return
+				}
+				time.Sleep(time.Millisecond)
+			}
+		}()
+		approved, _, _ := requestSubagentConsent(context.Background(), state, "why")
+		if !approved {
+			t.Fatalf("request %d not approved", i)
+		}
+		tc := <-got
+		if tc.Risk != "model-cost-consent" || tc.Name != "agent.run" {
+			t.Fatalf("request %d: risk %q, name %q", i, tc.Risk, tc.Name)
+		}
+		if !strings.HasPrefix(tc.ID, subagentConsentIDPrefix) || tc.ID == subagentConsentIDPrefix {
+			t.Fatalf("request %d: ID %q lacks a unique suffix", i, tc.ID)
+		}
+		if seen[tc.ID] {
+			t.Fatalf("request %d reused ID %q", i, tc.ID)
+		}
+		seen[tc.ID] = true
+	}
+}
+
+// TestSubagentConsentIsACanonicalPrompt: the ACP layer cancels the permission
+// request it sent the bridge when the prompt settles, but only for a prompt
+// with a key. A consent answered on another screen (the TUI on the same
+// agent) must therefore settle a keyed prompt, or the bridge keeps the ask.
+func TestSubagentConsentIsACanonicalPrompt(t *testing.T) {
+	state := session.New(config.Default(), t.TempDir(), time.Now(), session.Persistence{})
+	type seen struct {
+		key     session.PromptKey
+		settled <-chan struct{}
+	}
+	got := make(chan seen, 1)
+	go func() {
+		for {
+			if tc := state.PendingApproval(); tc != nil {
+				got <- seen{tc.Key, state.PromptSettled(tc.Key)}
+				tc.Respond(session.UserApprovalDecision{Approved: false})
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	approved, denied, _ := requestSubagentConsent(context.Background(), state, "why")
+	if approved || !denied {
+		t.Fatalf("approved=%v denied=%v, want a denial", approved, denied)
+	}
+	s := <-got
+	if s.key.ID == "" || s.settled == nil {
+		t.Fatalf("consent has no prompt key (%+v): nothing tells the bridge it was answered elsewhere", s.key)
+	}
+	select {
+	case <-s.settled:
+	case <-time.After(time.Second):
+		t.Fatal("the prompt did not settle when the consent was answered")
+	}
+	if state.PendingApproval() != nil {
+		t.Fatal("the consent is still the pending approval after it was answered")
 	}
 }

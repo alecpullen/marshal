@@ -13,11 +13,17 @@ import (
 // lets the local profile serve at all (decision 7).
 const peerCredsSupported = true
 
-// darwin's socket level, its peer-credential option, and the only
+// peerPIDSupported says the kernel reports the peer's process ID here, which is
+// what a socket-served agent's reattach is checked against (fast restart, R1).
+// Where it is false the socket transport falls back to pipes.
+const peerPIDSupported = true
+
+// darwin's socket level, its peer-credential options, and the only
 // defined version of xucred. syscall does not declare them.
 const (
 	solLocal      = 0 // SOL_LOCAL
 	localPeerCred = 1 // LOCAL_PEERCRED
+	localPeerPID  = 2 // LOCAL_PEERPID
 	xucredVersion = 0 // XUCRED_VERSION
 )
 
@@ -83,4 +89,52 @@ func peerUID(conn net.Conn) (int, error) {
 		return 0, fmt.Errorf("bridge: unexpected peer credential version %d", cred.Version)
 	}
 	return int(cred.UID), nil
+}
+
+// peerPID is the process ID on the other end of conn, which darwin reports
+// through LOCAL_PEERPID, a separate option from the credential record. A
+// daemon reattaching to an agent compares it with the process ID in its record
+// before it trusts the connection (fast restart, R1).
+//
+// The answer is the kernel's, recorded when the connection was established, so
+// a stale socket another process bound in the meantime names a different PID.
+func peerPID(conn net.Conn) (int, error) {
+	sc, ok := conn.(syscall.Conn)
+	if !ok {
+		return 0, fmt.Errorf("bridge: %T has no syscall descriptor", conn)
+	}
+	raw, err := sc.SyscallConn()
+	if err != nil {
+		return 0, fmt.Errorf("bridge: peer process: %w", err)
+	}
+	var pid int32
+	// getsockopt writes the pid and its length back through the pointers, so
+	// both are live for the duration of Control only.
+	size := uintptr(unsafe.Sizeof(pid))
+	var credErr error
+	if err := raw.Control(func(fd uintptr) {
+		_, _, errno := syscall.Syscall6(
+			syscall.SYS_GETSOCKOPT,
+			fd,
+			uintptr(solLocal),
+			uintptr(localPeerPID),
+			uintptr(unsafe.Pointer(&pid)),
+			uintptr(unsafe.Pointer(&size)),
+			0,
+		)
+		if errno != 0 {
+			credErr = errno
+		}
+	}); err != nil {
+		return 0, fmt.Errorf("bridge: peer process: %w", err)
+	}
+	if credErr != nil {
+		return 0, fmt.Errorf("bridge: peer process: %w", credErr)
+	}
+	// A short answer would leave pid zeroed, which no live process names. The
+	// kernel writes the length back, so it is checked rather than trusted.
+	if want := uintptr(unsafe.Sizeof(pid)); size != want {
+		return 0, fmt.Errorf("bridge: peer process came back as %d bytes, want %d", size, want)
+	}
+	return int(pid), nil
 }

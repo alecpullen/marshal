@@ -118,6 +118,13 @@ type requestResult struct {
 	err    error
 }
 
+// inboundRequest is one child request registered in Child.inbound: the cancel
+// func that ends it, behind a pointer whose identity tells a superseded
+// registration from its successor when the child reuses an id.
+type inboundRequest struct {
+	cancel context.CancelFunc
+}
+
 // Child supervises one `marshal acp` process. It owns the stdio pipes,
 // correlates responses to outbound requests by JSON-RPC id, routes
 // inbound notifications (and method-less child frames) to callbacks,
@@ -152,6 +159,11 @@ type Child struct {
 	// newRuntime sets a container Transport (decision 6); "" for a host
 	// process, whose socket the runtime names itself.
 	ViewerSocket string
+	// Socket, when set, runs this child's agent on a control socket of its
+	// own instead of over pipes, so it outlives the daemon (fast restart, R1).
+	// Nil keeps the pipe transport, which is also the fallback on a platform
+	// where the peer's process ID cannot be read.
+	Socket *SocketServeOptions
 
 	// OnRestart is invoked after each unexpected exit, once the
 	// replacement process has spawned. Intended for session resume.
@@ -197,12 +209,51 @@ type Child struct {
 	pending map[int]chan requestResult
 
 	// inbound is each child request in flight, by its id's compact JSON, so a
-	// $/cancel_request can end the one it names. Guarded by inboundMu.
+	// $/cancel_request can end the one it names. Guarded by inboundMu. The
+	// value is a registration, not a bare cancel func, because a child may
+	// reuse an id while an earlier request is still in flight: the pointer
+	// says which registration an entry belongs to, so a superseded request's
+	// cleanup leaves its successor's entry alone.
 	inboundMu sync.Mutex
-	inbound   map[string]context.CancelFunc
+	inbound   map[string]*inboundRequest
 
 	stderrMu sync.Mutex
 	stderr   bytes.Buffer // bounded tail of the child's stderr
+}
+
+// socketServed reports whether this child's agent serves its control channel on
+// a socket of its own, so it can outlive the bridge (fast restart, R1). A
+// container's agent also can, but by a different route: its Detach leaves the
+// container running.
+func (c *Child) socketServed() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	tr := c.transport
+	c.mu.Unlock()
+	if tr == nil {
+		return c.Socket != nil && peerPIDSupported
+	}
+	_, ok := tr.(*socketTransport)
+	return ok
+}
+
+// SocketReattached reports whether this child's current generation reattached to
+// a recorded socket-served process, rather than starting a new one. It is how a
+// caller that must not claim an outcome for a killed turn distinguishes the
+// agent that answered from a fresh process standing in for it: a record's
+// process ID answers "alive" for a zombie the previous daemon image never
+// reaped (fast restart, R1).
+func (c *Child) SocketReattached() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	tr := c.transport
+	c.mu.Unlock()
+	st, ok := tr.(*socketTransport)
+	return ok && st.reusedProcess()
 }
 
 // keepaliveInterval is how often the bridge pings a quiet child so the
@@ -248,7 +299,7 @@ func (c *Child) Start() error {
 	c.pending = make(map[int]chan requestResult)
 	c.pendMu.Unlock()
 	c.inboundMu.Lock()
-	c.inbound = make(map[string]context.CancelFunc)
+	c.inbound = make(map[string]*inboundRequest)
 	c.inboundMu.Unlock()
 	c.mu.Unlock()
 	if err := c.spawn(); err != nil {
@@ -350,7 +401,11 @@ func (c *Child) stopConfirmed() error {
 		_ = stdin.Close()
 	}
 	err := c.signalCurrentResult(syscall.SIGTERM)
-	if err != nil {
+	if err != nil && !errors.Is(err, os.ErrProcessDone) {
+		// A missing transport, or one that refuses the signal, is not
+		// confirmable. A process that has already exited is: the signal raced
+		// the exit, and c.done closes on its own, so fall through and wait for
+		// it rather than reporting a stop this runtime cannot confirm.
 		return err
 	}
 	kill := time.AfterFunc(stopGrace, c.killCurrent)
@@ -458,7 +513,11 @@ func (c *Child) spawn() error {
 		tr = c.Transport
 		if tr == nil {
 			args := append([]string{"acp"}, c.Args...)
-			tr = newProcessTransport(c.MarshalBin, c.Dir, args, c.Env)
+			if c.Socket != nil && peerPIDSupported {
+				tr = newSocketTransport(c.MarshalBin, c.Dir, args, c.Env, *c.Socket)
+			} else {
+				tr = newProcessTransport(c.MarshalBin, c.Dir, args, c.Env)
+			}
 		}
 	}
 
@@ -673,10 +732,10 @@ func (c *Child) handleCancelRequest(params json.RawMessage) {
 	}
 	key := compactID(p.ID)
 	c.inboundMu.Lock()
-	cancel, ok := c.inbound[key]
+	req, ok := c.inbound[key]
 	c.inboundMu.Unlock()
 	if ok {
-		cancel()
+		req.cancel()
 	}
 }
 
@@ -742,10 +801,18 @@ func (c *Child) readLoop(r io.Reader) {
 				// raw id is answered back unchanged.
 				key := compactID(idRaw)
 				ctx, cancel := context.WithCancel(c.generationContext())
+				req := &inboundRequest{cancel: cancel}
 				c.inboundMu.Lock()
-				c.inbound[key] = cancel
+				prior := c.inbound[key]
+				c.inbound[key] = req
 				c.inboundMu.Unlock()
-				go c.answerRequest(ctx, key, idRaw, method, probe["params"])
+				if prior != nil {
+					// The child reused an id while the earlier request was
+					// still in flight: end the one being superseded rather
+					// than leave it running until the generation does.
+					prior.cancel()
+				}
+				go c.answerRequest(ctx, req, key, idRaw, method, probe["params"])
 				continue
 			}
 			if c.OnNotification == nil {
@@ -814,11 +881,22 @@ func (c *Child) readLoop(r io.Reader) {
 // answerRequest invokes OnRequest for one child-initiated request and writes
 // the JSON-RPC response back under the request's own raw id, byte for byte.
 // Runs on its own goroutine. It removes its own inbound entry when the
-// handler returns, so a later cancel for this id names nothing.
-func (c *Child) answerRequest(ctx context.Context, key string, id json.RawMessage, method string, params json.RawMessage) {
+// handler returns, so a later cancel for this id names nothing — but only
+// the entry it registered: a child that reused the id while this request was
+// superseded must keep its successor's registration, or a later
+// $/cancel_request would miss a live request.
+//
+// The request's own cancel func is deferred here for the same reason: readLoop
+// registers it for a later $/cancel_request, and nothing else ever releases it,
+// so without this every answered request leaks its context until the child
+// stops.
+func (c *Child) answerRequest(ctx context.Context, req *inboundRequest, key string, id json.RawMessage, method string, params json.RawMessage) {
+	defer req.cancel()
 	defer func() {
 		c.inboundMu.Lock()
-		delete(c.inbound, key)
+		if c.inbound[key] == req {
+			delete(c.inbound, key)
+		}
 		c.inboundMu.Unlock()
 	}()
 	result, err := c.OnRequest(ctx, method, params)

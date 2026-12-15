@@ -1,6 +1,7 @@
 package db
 
 import (
+	"sync"
 	"testing"
 	"time"
 )
@@ -268,5 +269,54 @@ func TestSetMemoryConfidenceTransitions(t *testing.T) {
 	}
 	if !memories[0].CreatedAt.Equal(now) {
 		t.Fatalf("CreatedAt changed: %s, want unchanged %s", memories[0].CreatedAt, now)
+	}
+}
+
+// TestSaveMemoryWithConcurrentUpsert drives the refresh-or-insert pair from
+// several goroutines with the same content. The pair used to run as two
+// unprotected statements, so the losers inserted and hit the partial unique
+// index on (project_id, content_hash) — an error instead of a refresh. One
+// BEGIN IMMEDIATE transaction makes the pair atomic.
+func TestSaveMemoryWithConcurrentUpsert(t *testing.T) {
+	db := openMigratedTest(t)
+	pid, err := db.GetOrCreateProject("/repo", "repo")
+	if err != nil {
+		t.Fatalf("GetOrCreateProject: %v", err)
+	}
+	// memories.source_session_id references agent_sessions, so the source
+	// session has to exist.
+	if err := db.CreateSession("s1", pid, "t", time.Now().UTC()); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	const workers = 8
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- db.SaveMemoryWith(pid, MemoryInput{
+				Kind:            "fact",
+				Content:         "the deploy script lives in scripts/deploy.sh",
+				SourceSessionID: "s1",
+				Now:             time.Now(),
+			})
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("SaveMemoryWith: %v", err)
+		}
+	}
+
+	var rows int
+	if err := db.sqlDB.QueryRow(`SELECT COUNT(*) FROM memories WHERE project_id = ?`, pid).Scan(&rows); err != nil {
+		t.Fatalf("count memories: %v", err)
+	}
+	if rows != 1 {
+		t.Fatalf("%d memory rows, want 1: the upsert must refresh, not duplicate", rows)
 	}
 }

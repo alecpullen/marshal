@@ -6,12 +6,14 @@ import '../client/bridge_client.dart';
 import '../client/contract.g.dart' as contract;
 import '../client/fleet_profiles.dart';
 import '../client/transport.dart' show BridgeFailure;
+import '../client/url_hosts.dart';
 import 'fleet_store.dart' show HostTunnel, HostView, describeFailure;
 import 'per_host.dart';
 import 'section_model.dart';
 
 // A host's own wire types reach its screens through the model, so `ui/` reads
 // `model/` and never `client/` (test/boundary_test.dart).
+export '../client/url_hosts.dart' show UrlHostAnswer;
 export '../client/contract.g.dart'
     show
         DaemonRestart,
@@ -193,12 +195,21 @@ class _DrainState {
 
 /// What the add form holds: a host's name, the SSH destination it is reached
 /// at, and — when the operator names one — the remote binary its profile runs
-/// (contract.HostAdd.Marshal).
+/// (contract.HostAdd.Marshal). A host added by its address fills [url] instead
+/// of [destination] (native apps D1).
 @immutable
 class HostDraft {
-  const HostDraft({this.name = '', this.destination = '', this.marshal = ''});
+  const HostDraft({
+    this.name = '',
+    this.destination = '',
+    this.marshal = '',
+    this.url = '',
+  });
 
   final String name, destination, marshal;
+
+  /// The address the host is reached at, when it is added by one, else empty.
+  final String url;
 }
 
 /// A fleet runner that can name the remote binary a profile runs, for a daemon
@@ -230,6 +241,8 @@ class HostsModel extends SectionModel<HostView> {
     this.tunnels,
     this.hosts,
     this.drainClient,
+    this.urlHosts,
+    this.probeUrl,
     this.drainRefreshEvery = const Duration(seconds: 5),
     this.drainTimer,
     Listenable? fleet,
@@ -247,6 +260,8 @@ class HostsModel extends SectionModel<HostView> {
     this.tunnels,
     this.hosts,
     this.drainClient,
+    this.urlHosts,
+    this.probeUrl,
     this.drainRefreshEvery = const Duration(seconds: 5),
     this.drainTimer,
     contract.HostList? document,
@@ -295,6 +310,15 @@ class HostsModel extends SectionModel<HostView> {
   /// (durable-restart-drain § Marshal Studio). Null in a build that cannot
   /// reach a host itself, which shows no update controls.
   final BridgeClient Function(String host)? drainClient;
+
+  /// The hosts this device reaches at an address of their own, kept in its
+  /// preferences (native apps D1), or null in a build that keeps none — where
+  /// a host is added only through the daemon's fleet file, as it was.
+  final UrlHosts? urlHosts;
+
+  /// Asks an address for its daemon document, which the add form reads before
+  /// it saves a host (native apps D2), or null where a build cannot reach one.
+  final Future<UrlHostAnswer> Function(Uri url)? probeUrl;
 
   /// How often a pending operation is read again, while its panel is open.
   final Duration drainRefreshEvery;
@@ -359,6 +383,26 @@ class HostsModel extends SectionModel<HostView> {
   /// runner to add through.
   bool get canAdd => profiles?.supported ?? false;
 
+  /// Whether this app can add a host by its address (native apps D1): it can,
+  /// with a store to keep it in and a way to read what answers there.
+  bool get canAddUrl => canKeepUrl && probeUrl != null;
+
+  /// Whether this app can keep a host of its own at all: it needs a store,
+  /// which is what a host added by its address lives in (native apps D1).
+  bool get canKeepUrl => urlHosts?.supported ?? false;
+
+  /// The address [name] was added at, or null for a host found another way.
+  ///
+  /// It is the store that answers, not the row: a URL host's row keeps the
+  /// address it was discovered with, and a host the person removed is gone
+  /// from the store whether or not the fleet has dropped its row yet.
+  Uri? urlOf(String name) {
+    for (final host in urlHosts?.read() ?? const <UrlHost>[]) {
+      if (host.name == name) return host.url;
+    }
+    return null;
+  }
+
   /// The open add form changed: a draft that holds anything is an edit the
   /// shell's guard asks about (design-system.md §9).
   void draftChanged(HostDraft? draft) {
@@ -373,7 +417,8 @@ class HostsModel extends SectionModel<HostView> {
         draft != null &&
         (draft.name.isNotEmpty ||
             draft.destination.isNotEmpty ||
-            draft.marshal.isNotEmpty);
+            draft.marshal.isNotEmpty ||
+            draft.url.isNotEmpty);
     return written || super.hasUnsavedEdits;
   }
 
@@ -422,8 +467,94 @@ class HostsModel extends SectionModel<HostView> {
     _notify();
   }
 
-  /// Removes a host and its table, then drops it from the fleet (spec D9).
+  /// Adds a host by the address its proxy publishes (native apps D1), after
+  /// reading what answers there (D2).
+  ///
+  /// Nothing is kept until the address has answered: the person sees the
+  /// daemon's version and profile, or the reason it could not be reached, in
+  /// the words [probeUrl] returns. An address that answers nothing is not
+  /// saved — that is the difference between adding a host and finding one
+  /// later, which is what [urlOf] and the fleet's own reach are for.
+  Future<UrlHostAnswer> addUrl(HostDraft draft) async {
+    final (name, url) = _urlDraft(draft);
+    final store = urlHosts;
+    final probe = probeUrl;
+    if (store == null || !store.supported || probe == null) {
+      throw const FleetProfileFailure(
+        'This build cannot keep a host by its address',
+      );
+    }
+    final answer = await probe(url);
+    if (!answer.ok) return answer;
+    store.add(UrlHost(name: name, url: url));
+    await rediscover?.call();
+    _rereadRows();
+    await load();
+    _notify();
+    return answer;
+  }
+
+  /// Reads the address [draft] names without keeping anything: what the add
+  /// form shows before a host is saved (native apps D2).
+  Future<UrlHostAnswer> checkUrl(HostDraft draft) async {
+    final (_, url) = _urlDraft(draft);
+    final probe = probeUrl;
+    if (probe == null || !(urlHosts?.supported ?? false)) {
+      throw const FleetProfileFailure(
+        'This build cannot keep a host by its address',
+      );
+    }
+    return probe(url);
+  }
+
+  /// The name and address [draft] holds, refused when either is missing or the
+  /// name is one this app already lists.
+  (String, Uri) _urlDraft(HostDraft draft) {
+    final name = draft.name.trim();
+    final url = urlHostAddress(draft.url);
+    if (name.isEmpty) {
+      throw const FleetProfileFailure('A host needs a name');
+    }
+    if (url == null) {
+      throw const FleetProfileFailure(
+        'A host needs its address: https://box.tailnet.ts.net, as the proxy '
+        'publishes it',
+      );
+    }
+    if (_taken(name)) {
+      throw FleetProfileFailure('$name is already one of this app’s hosts');
+    }
+    return (name, url);
+  }
+
+  /// Whether [name] is a host this app already lists or keeps: a fleet host's
+  /// row, or an address the person added.
+  bool _taken(String name) =>
+      urlOf(name) != null || items.any((row) => row.name == name);
+
+  /// Removes a host, from where it came from.
+  ///
+  /// A host the daemon keeps in `fleet.toml` is removed there, on the daemon
+  /// this app is attached to. A host the person added by its address is
+  /// forgotten in this app only: nothing on its machine changes, and its daemon
+  /// keeps running (native apps D1).
   Future<void> remove(String host) async {
+    if (urlOf(host) != null) {
+      urlHosts?.remove(host);
+      forget?.call(host);
+      _drains.forget(host);
+      // The row and the detail that was open on it go with the host, whether
+      // or not the fleet has dropped it yet.
+      _rereadRows();
+      for (final row in [
+        for (final held in items)
+          if (held.name == host) held,
+      ]) {
+        removed(row);
+      }
+      _notify();
+      return;
+    }
     final runner = profiles;
     if (runner == null || !runner.supported) {
       throw const FleetProfileFailure('This build cannot remove a host');

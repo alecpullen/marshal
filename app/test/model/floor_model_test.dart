@@ -1,8 +1,10 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/host.dart';
+import 'package:marshal_app/src/model/age.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
+import 'package:marshal_app/src/model/provider_words.dart';
 import 'package:marshal_app/src/model/queue_model.dart';
 import 'package:marshal_app/src/model/thread_ref.dart' show ThreadStatus;
 import 'package:marshal_app/src/model/work_item_model.dart';
@@ -18,6 +20,50 @@ HostCapacity _host(String name) => HostCapacity(
 );
 
 void main() {
+  test('the timeline keeps an item merged before today, the list does not', () {
+    final now = DateTime(2026, 12, 12, 13, 5);
+    final model = buildFloorModel(
+      items: [
+        (host: 'local', item: factoryItem(id: 'open-1')),
+        (
+          host: 'local',
+          item: factoryItem(
+            id: 'merged-today',
+            state: 'closed',
+            prs: [factoryPR(number: 288, state: 'merged')],
+            updatedAt: now.subtract(const Duration(hours: 1)),
+          ),
+        ),
+        (
+          host: 'local',
+          item: factoryItem(
+            id: 'merged-yesterday',
+            state: 'closed',
+            prs: [factoryPR(number: 289, state: 'merged')],
+            updatedAt: now.subtract(const Duration(hours: 30)),
+          ),
+        ),
+      ],
+      independentAgents: const [],
+      hosts: [_host('local')],
+      needsYouCount: 0,
+      readyPullCount: 0,
+      now: now,
+    );
+
+    // The attention list draws open work and today's merges only (D1) …
+    expect(
+      model.allOrders.map((order) => order.item.id),
+      unorderedEquals(['open-1', 'merged-today']),
+    );
+    // … while the Timeline's axis reaches back three days (D8), so an item
+    // merged yesterday afternoon still has a row — and a read.
+    expect(
+      model.timelineOrders.map((order) => order.item.id),
+      unorderedEquals(['open-1', 'merged-today', 'merged-yesterday']),
+    );
+  });
+
   test('excludes historical items and always populates all 5 Stage keys', () {
     final model = buildFloorModel(
       items: [
@@ -224,6 +270,43 @@ void main() {
     expect(fallback.selectedNode?.id, 'review');
   });
 
+  test('a selection that names its host never docks another host\'s twin', () {
+    // Two daemons hold an item with the same reading id: a link names one of
+    // them, and the floor lists both.
+    final local = factoryItem(
+      id: 'wo-1',
+      title: 'The local one',
+      state: 'implementing',
+    );
+    final remote = factoryItem(
+      id: 'wo-1',
+      title: 'The remote one',
+      state: 'implementing',
+    );
+
+    FloorModel floor({String? host, String? id = 'wo-1'}) => buildFloorModel(
+      items: [(host: 'local', item: local), (host: 'strix', item: remote)],
+      independentAgents: const [],
+      hosts: [_host('local'), _host('strix')],
+      needsYouCount: 0,
+      readyPullCount: 0,
+      selectedItemId: id,
+      selectedItemHost: host,
+    );
+
+    // The pair decides, whichever host it names.
+    expect(floor(host: 'strix').selectedOrder?.host, 'strix');
+    expect(floor(host: 'local').selectedOrder?.host, 'local');
+
+    // A host the floor is not showing selects nothing: the twin on another host
+    // is not what the address named, so it is not docked in its place.
+    expect(floor(host: 'gone').selectedOrder, isNull);
+
+    // A selection with no host — what the Floor had before links carried one —
+    // still matches by id.
+    expect(floor(host: null).selectedOrder?.item.id, 'wo-1');
+  });
+
   group('the queue', () {
     /// One item with the queue's edges on it: needs and not-alongside travel
     /// as the item carries them.
@@ -250,6 +333,7 @@ void main() {
       bool lane = false,
       String? waiting,
       List<String> on = const [],
+      Map<String, Object?> extra = const {},
     }) {
       final entry = <String, Object?>{
         'itemId': item.id,
@@ -257,6 +341,7 @@ void main() {
         'lane': lane,
         'waiting': waiting,
         'on': on,
+        ...extra,
       };
       return QueueRow(
         entry: FactoryQueueEntry.fromJson(entry),
@@ -396,6 +481,117 @@ void main() {
         reason: 'no step of an order the floor holds back is running',
       );
       expect(model.queue.single.reason, 'Waiting for disk');
+    });
+
+    // The strix incident of 14 December: the ollama-cloud plan hit its weekly
+    // limit, the factory paused the provider, and the items it held back had no
+    // reason in the queue, so they looked idle for no cause.
+    test('an order held for a paused provider says which and until when', () {
+      final until = DateTime.utc(2026, 12, 14, 1, 10);
+      final waiting = queued(
+        'item-2',
+        title: 'Reclaim checkouts',
+        state: 'reviewing',
+      );
+      final model = project([
+        row(
+          waiting,
+          rank: 'a0',
+          waiting: 'provider',
+          extra: {'provider': 'ollama-cloud', 'until': until.toIso8601String()},
+        ),
+      ]);
+
+      final order = model.allOrders.single;
+      // It lifts by itself and no worker runs for it: idle, not running and
+      // not needing the person.
+      expect(order.status, ThreadStatus.idle);
+      final words =
+          'Waiting for Ollama Cloud, paused until '
+          '${localClockLabel(until, until)}';
+      expect(order.summaryLabel, words);
+      expect(model.queue.single.reason, words);
+      expect(
+        order.dag.nodes.where((n) => n.status == ThreadStatus.running),
+        isEmpty,
+      );
+      expect(waitsOnScheduler('provider'), isTrue);
+    });
+
+    // The strix pass that took every agent slot: the item's lane was free and
+    // its resume had nowhere to run, so it waited with nothing running for it.
+    // "Waiting for a lane" would send a reader looking for the wrong thing.
+    test('an order waiting for an agent slot says so and is idle', () {
+      final waiting = queued('item-1', title: 'Reap inherited children');
+      final model = project([
+        row(waiting, rank: 'a0', lane: true, waiting: 'slot'),
+      ]);
+
+      final order = model.allOrders.single;
+      expect(order.status, ThreadStatus.idle);
+      expect(model.queue.single.reason, 'Waiting for an agent slot');
+      expect(waitsOnScheduler('slot'), isTrue);
+      expect(
+        order.dag.nodes.where((n) => n.status == ThreadStatus.running),
+        isEmpty,
+      );
+    });
+
+    // The strix reviewers parked ten hours on the subagent model consent: the
+    // item held its lane, its effect stayed dispatched, and nothing said a
+    // person was needed.
+    test('an order whose worker asks for a person needs you and says what', () {
+      final reviewing = queued(
+        'item-1',
+        title: 'Journal size 3',
+        state: 'reviewing',
+      );
+      final model = project([
+        row(
+          reviewing,
+          rank: 'a0',
+          lane: true,
+          waiting: 'person',
+          extra: {
+            'ask': {
+              'agentId': 'agent-reviewer',
+              'role': 'reviewer',
+              'kind': 'approval',
+              'requestId': 'subagent-model-consent',
+              'text': 'Subagent will use glm-5.3-flash. Approve?',
+              'since': '2026-12-13T15:00:00Z',
+            },
+          },
+        ),
+      ]);
+
+      final order = model.allOrders.single;
+      expect(order.status, ThreadStatus.needsYou);
+      expect(
+        order.summaryLabel,
+        'Waiting for you: Subagent will use glm-5.3-flash. Approve?',
+      );
+      expect(model.queue.single.reason, order.summaryLabel);
+      expect(model.queue.single.status, ThreadStatus.needsYou);
+      expect(attentionLine(model.allOrders), '1 need you');
+      expect(
+        order.dag.nodes.where((n) => n.status == ThreadStatus.running),
+        isEmpty,
+        reason: 'the reviewer is parked on the request, not reviewing',
+      );
+    });
+
+    test('a person wait with no ask is still just "Waiting for you"', () {
+      final model = project([
+        row(
+          queued('item-1', state: 'reviewing'),
+          rank: 'a0',
+          waiting: 'person',
+        ),
+      ]);
+      expect(model.queue.single.reason, 'Waiting for you');
+      // A decision paints needs-you through the item, not through the queue.
+      expect(model.queue.single.status, ThreadStatus.idle);
     });
 
     test('the queue draws needs between orders, layered by what they need', () {
@@ -563,13 +759,17 @@ void main() {
       int failures = 0,
       String lastError = '',
       String lastErrorAt = '2026-11-17T09:56:00Z',
+      String? passStartedAt,
       String forgePausedTil = '',
       int failingItems = 0,
       String waitingFor = '',
       String refused = '',
+      List<FactoryProviderPause>? providerPauses,
     }) => FactoryHealth(
+      providerPauses: providerPauses,
       scheduler: scheduler,
       lastPassAt: '2026-11-17T09:55:00Z',
+      passStartedAt: passStartedAt,
       failures: failures,
       lastError: lastError,
       lastErrorAt: lastErrorAt,
@@ -604,6 +804,53 @@ void main() {
       expect(rows.single.value, isNull);
     });
 
+    // A pass that never returns (reliability finding 2): the scheduler is
+    // inside one pass, so nothing is being started. The Floor says so once the
+    // pass is older than the bridge's own threshold, and not before.
+    test('a pass that has run past the threshold is called stuck', () {
+      final started = now.subtract(factoryPassStuckAfter);
+      final rows = factoryHealthRows(
+        'studio',
+        health(passStartedAt: started.toIso8601String()),
+        now,
+      );
+      expect(rows, hasLength(1));
+      expect(rows.single.name, 'Scheduler');
+      expect(
+        rows.single.description,
+        'The scheduler has been in one pass since '
+        '${exactTimeLabel(started)}, so no work is being started.',
+      );
+      expect(rows.single.value, relativeAge(started, now));
+    });
+
+    test('a pass one second inside the threshold is not called stuck', () {
+      final started = now.subtract(
+        factoryPassStuckAfter - const Duration(seconds: 1),
+      );
+      expect(
+        factoryHealthRows(
+          'studio',
+          health(passStartedAt: started.toIso8601String()),
+          now,
+        ),
+        isEmpty,
+      );
+    });
+
+    // A pass that finished is not in progress: the bridge omits the start, and
+    // an old pass that did not return is the only thing the row is about.
+    test('a finished pass has no start and no stuck row', () {
+      expect(
+        factoryHealthRows('studio', health(passStartedAt: null), now),
+        isEmpty,
+      );
+      expect(
+        factoryHealthRows('studio', health(passStartedAt: ''), now),
+        isEmpty,
+      );
+    });
+
     test('a forge pause names the time', () {
       final rows = factoryHealthRows(
         'local',
@@ -611,13 +858,97 @@ void main() {
         now,
       );
       expect(rows, hasLength(1));
-      expect(rows.single.name, 'GitHub');
+      expect(rows.single.name, 'Forge');
       expect(rows.single.value, 'paused');
       expect(
         rows.single.description,
         contains(exactTimeLabel(DateTime.utc(2026, 11, 17, 10, 15))),
       );
     });
+
+    // A model provider's usage limit holds its turns: the Floor says which
+    // provider, until when and in the provider's own words.
+    String hhmm(DateTime at) {
+      final local = at.toLocal();
+      String two(int v) => v.toString().padLeft(2, '0');
+      return '${two(local.hour)}:${two(local.minute)}';
+    }
+
+    test('a paused provider names the time and the provider’s reason', () {
+      final until = now.add(const Duration(minutes: 70));
+      final rows = factoryHealthRows(
+        'local',
+        health(
+          providerPauses: [
+            FactoryProviderPause(
+              provider: 'ollama-cloud',
+              until: until.toIso8601String(),
+              reason:
+                  'HTTP 429: {"error":"you have reached your weekly usage '
+                  'limit, upgrade for higher limits"}',
+            ),
+          ],
+        ),
+        now,
+      );
+      expect(rows, hasLength(1));
+      expect(rows.single.name, 'Ollama Cloud');
+      expect(
+        rows.single.description,
+        'Paused until ${hhmm(until)} — you have reached your weekly usage '
+        'limit, upgrade for higher limits',
+      );
+      expect(rows.single.value, 'paused');
+    });
+
+    test('a long or plain reason is clipped to a line', () {
+      final until = now.add(const Duration(minutes: 5));
+      final rows = factoryHealthRows(
+        'local',
+        health(
+          providerPauses: [
+            FactoryProviderPause(
+              provider: 'acme',
+              until: until.toIso8601String(),
+              reason: 'HTTP 429: ${'slow down ' * 40}\nsecond line',
+            ),
+          ],
+        ),
+        now,
+      );
+      final text = rows.single.description;
+      expect(text, endsWith('…'));
+      expect(text, isNot(contains('second line')));
+      expect(text.length, lessThan(130));
+    });
+
+    test(
+      'a pause that has lifted draws nothing, and no pauses draw nothing',
+      () {
+        expect(
+          factoryHealthRows(
+            'local',
+            health(
+              providerPauses: [
+                FactoryProviderPause(
+                  provider: 'ollama-cloud',
+                  until: now
+                      .subtract(const Duration(minutes: 1))
+                      .toIso8601String(),
+                  reason: 'HTTP 429: limit',
+                ),
+              ],
+            ),
+            now,
+          ),
+          isEmpty,
+        );
+        expect(
+          factoryHealthRows('local', health(providerPauses: []), now),
+          isEmpty,
+        );
+      },
+    );
 
     test('a pending restart names the command and what it waits for', () {
       final rows = factoryHealthRows(
@@ -789,6 +1120,37 @@ void main() {
 
     test('an empty floor says so', () {
       expect(attentionLine(const []), 'Nothing on the floor');
+    });
+  });
+
+  group('how an order left the floor', () {
+    test('a discarded draft was thrown away, not closed', () {
+      final item = factoryItem(id: 'item-8', state: 'discarded');
+
+      // A discarded draft never ran and has no pull request, so "closed" would
+      // name the wrong ending: it was discarded (factory-authoring 1 D1).
+      expect(
+        departureWords('item-8', item),
+        'item-8 was discarded and left the floor',
+      );
+    });
+
+    test('a stopped order says it stopped', () {
+      final item = factoryItem(id: 'item-8', state: 'stopped');
+
+      expect(
+        departureWords('item-8', item),
+        'item-8 stopped and left the floor',
+      );
+    });
+
+    test('an order the model never saw is only said to be gone', () {
+      // The floor filtered it out or the bridge stopped reporting it: there is
+      // no ending to name, so the line claims only what is known.
+      expect(
+        departureWords('item-8', null),
+        'item-8 is no longer on the floor',
+      );
     });
   });
 }

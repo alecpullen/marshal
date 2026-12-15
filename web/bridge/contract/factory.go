@@ -452,6 +452,13 @@ type FactoryReport struct {
 	// omitted otherwise, so a report journalled before hand-backs existed
 	// keeps its bytes.
 	Remaining []string `json:"remaining,omitempty"`
+	// LeftForPerson is what the round could not do and left for a person: a
+	// step it has no access for, one whose machine or service it does not have.
+	// Each entry is the step and what it needs, in the turn's own words (design
+	// D4). The steps are reported on a finished round, never asked about, so a
+	// list does not make the report a question. It is omitted when empty and
+	// appended last, so a report journalled before it existed keeps its bytes.
+	LeftForPerson []string `json:"leftForPerson,omitempty"`
 }
 
 // FactoryNarration is the engineer's account of the change: the issue and the
@@ -834,6 +841,15 @@ type FactoryItem struct {
 	// stacks existed replays unchanged, and an item with no needs never
 	// carries one.
 	Stack *FactoryStack `json:"stack,omitempty"`
+	// LeftForPerson is what the item's workers could not do and left for a
+	// person, gathered from their reports so no step is forgotten after the
+	// merge (design D4): a push, a token, a machine, a live service. Each entry
+	// is the step and what it needs, in the worker's own words. A later round
+	// that reports the steps still open replaces the list, so one a worker did
+	// is dropped, and a round that says nothing leaves it as it was. It is
+	// omitted when empty and appended last, so an item journalled before it
+	// existed replays unchanged.
+	LeftForPerson []string `json:"leftForPerson,omitempty"`
 }
 
 // FactoryItemSummary is one work item as the list surfaces read it: what

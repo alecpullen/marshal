@@ -9,10 +9,13 @@ import (
 )
 
 // composeFactoryPRBody renders one round's CI evidence, the preview and test
-// environment section, and the narration as the pull request description. The
-// composer renders the round it is given; choosing the newest round is the
-// effect's job.
-func composeFactoryPRBody(round FactoryRound, preview *PreviewReport, head string) (string, error) {
+// environment section, the narration, and the steps the item's workers left for
+// a person, as the pull request description. The composer renders the round it
+// is given; choosing the newest round is the effect's job. leftForPerson is the
+// item's own list (design D4), so the person who merges is told what is still
+// theirs to do; it is variadic because a round with none renders no section and
+// the call sites that have no item to read pass none.
+func composeFactoryPRBody(round FactoryRound, preview *PreviewReport, head string, leftForPerson ...string) (string, error) {
 	var narration *FactoryNarration
 	if round.Implementation != nil {
 		narration = round.Implementation.Narration
@@ -48,6 +51,10 @@ func composeFactoryPRBody(round FactoryRound, preview *PreviewReport, head strin
 	section("## Implementation choice", narration.Choice)
 	section("## Verification", narration.Verification)
 	section("## Limitations", narration.Limitations)
+	// The steps the item's workers could not do are printed here, one line each,
+	// so nothing is forgotten after the merge (design D4): what a worker had no
+	// access for is a person's to do, and the pull request is where they read it.
+	section("## Left for a person", factoryLeftForPersonBody(leftForPerson))
 	// A person who accepted a round's known findings says so here: what they
 	// accepted and why (design C4). A nit is not accepted, it is noted, so the
 	// nit stays in the review notes below rather than being listed twice.
@@ -65,6 +72,21 @@ func composeFactoryPRBody(round FactoryRound, preview *PreviewReport, head strin
 		}
 	}
 	return b.String(), nil
+}
+
+// factoryLeftForPersonBody renders the steps the item's workers left for a
+// person, one bullet each, and nothing when there are none — so the section
+// helper drops the heading with it. The entries are the workers' own words, in
+// the order they gave them.
+func factoryLeftForPersonBody(leftForPerson []string) string {
+	lines := make([]string, 0, len(leftForPerson))
+	for _, entry := range leftForPerson {
+		if entry = factoryDisplayText(entry); entry == "" {
+			continue
+		}
+		lines = append(lines, "- "+entry)
+	}
+	return strings.Join(lines, "\n")
 }
 
 // factoryReviewNotes renders the nits of the review that let the round become

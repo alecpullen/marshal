@@ -94,6 +94,10 @@ type factorySynthResponse struct {
 	// finding 9).
 	PersonOnly       *bool                  `json:"personOnly"`
 	Remaining        []string               `json:"remaining"`
+	// LeftForPerson is what the round could not do and left for a person, one
+	// entry per step with what it needs, transcribed from the worker's own
+	// report (design D4). It is cleaned exactly as a parsed report's is.
+	LeftForPerson    []string               `json:"leftForPerson"`
 	InputsAccessible *bool                  `json:"inputsAccessible"`
 	Findings         []factorySynthFinding  `json:"findings"`
 	Narration        *factorySynthNarration `json:"narration"`
@@ -555,6 +559,10 @@ func factoryReportFromSynthesis(res factorySynthResponse, effect FactoryEffect, 
 		// nothing for the factory to take, so there is nothing for it to say.
 		report.PersonOnly = len(report.Choices) > 0 && res.PersonOnly != nil && *res.PersonOnly
 	}
+	// The steps the round could not do are the report's whatever outcome it
+	// finished with: they are what a person still has to do about the work, and
+	// they never make a finished round a question (design D4).
+	report.LeftForPerson = factoryCleanLeftForPerson(res.LeftForPerson)
 	return report, nil
 }
 
@@ -570,6 +578,31 @@ func factorySynthRemaining(remaining []string) []string {
 	}
 	return kept
 }
+
+// factoryCleanLeftForPerson normalizes the steps one round leaves for a person
+// (design D4). An entry is trimmed and its inner spacing collapsed, an entry
+// that says nothing is dropped, and an entry repeating one already kept —
+// ignoring case and spacing — is not carried twice, because two wordings of one
+// step would read on the item and in the pull request as two steps. The order
+// the worker gave is kept: it is the order it expects the person to work in.
+func factoryCleanLeftForPerson(left []string) []string {
+	var kept []string
+	seen := make(map[string]bool, len(left))
+	for _, entry := range left {
+		entry = strings.Join(strings.Fields(entry), " ")
+		if entry == "" {
+			continue
+		}
+		key := strings.ToLower(entry)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		kept = append(kept, entry)
+	}
+	return kept
+}
+
 
 // factorySynthFindings normalizes a reviewer's synthesized findings with the
 // same rules a parsed report gets: a finding with no title takes one from its

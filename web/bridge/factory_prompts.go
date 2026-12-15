@@ -191,6 +191,7 @@ func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (Facto
 		Choices          json.RawMessage   `json:"choices"`
 		PersonOnly       *bool             `json:"personOnly"`
 		Remaining        []string          `json:"remaining"`
+		LeftForPerson    []string          `json:"leftForPerson"`
 		Narration        *FactoryNarration `json:"narration"`
 		BaseSHA          string            `json:"-"`
 		HeadSHA          string            `json:"-"`
@@ -336,7 +337,7 @@ func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (Facto
 			return nil
 		}
 		return *wire.Findings
-	}(), Narration: wire.Narration, Remaining: wire.Remaining, Choices: choices, PersonOnly: personOnly}, nil
+	}(), Narration: wire.Narration, Remaining: wire.Remaining, LeftForPerson: factoryCleanLeftForPerson(wire.LeftForPerson), Choices: choices, PersonOnly: personOnly}, nil
 }
 
 // factoryFindingTitleMaxRunes bounds a title derived from a finding's body,

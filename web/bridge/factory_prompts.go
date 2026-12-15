@@ -816,7 +816,7 @@ func factoryRepairReviewSection(item FactoryItem, effect FactoryEffect) string {
 // stacked item is built on, and is read only for a review: a reviewer sees what
 // its candidate stands on, and an implementer never gets that section.
 func BuildFactoryPrompt(item FactoryItem, effect FactoryEffect, builtOn ...factoryBuiltOn) (string, error) {
-	return buildFactoryPrompt(item, effect, nil, builtOn)
+	return buildFactoryPrompt(item, effect, nil, builtOn, false)
 }
 
 // BuildFactoryRepairPrompt is BuildFactoryPrompt for a turn that follows a
@@ -827,10 +827,10 @@ func BuildFactoryPrompt(item FactoryItem, effect FactoryEffect, builtOn ...facto
 // children is the session's projection, never the rejected decision's prose: the
 // decision says a report was refused, while the session's record says of what.
 func BuildFactoryRepairPrompt(item FactoryItem, effect FactoryEffect, children []FactoryRepairChild, builtOn ...factoryBuiltOn) (string, error) {
-	return buildFactoryPrompt(item, effect, children, builtOn)
+	return buildFactoryPrompt(item, effect, children, builtOn, false)
 }
 
-func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []FactoryRepairChild, builtOn []factoryBuiltOn) (string, error) {
+func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []FactoryRepairChild, builtOn []factoryBuiltOn, resumedFromYield bool) (string, error) {
 	if effect.ID == "" || (effect.Kind != "implement" && effect.Kind != "review") {
 		return "", fmt.Errorf("factory: unsupported prompt effect")
 	}
@@ -840,6 +840,12 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 	a := item.Approvals[len(item.Approvals)-1]
 	var b strings.Builder
 	fmt.Fprintf(&b, "Factory operation ID: %s\nTask: %s\nApproved plan:\n%s\n", effect.ID, item.Title, a.Plan)
+	if resumedFromYield {
+		// The step the operator paused for a daemon update is sent again on the
+		// new build: the round and the checkout's work are kept, so the turn
+		// carries on rather than starting over (fast restart 5, R5 decision 4).
+		b.WriteString("This step was paused for a daemon update before it finished. Your checkout already holds the work done so far: carry on from where you stopped, rather than starting again.\n")
+	}
 	b.WriteString(factorySourcePrompt("Plan", a.PlanFrom))
 	// A review is built from the approved plan, the spec, the round's base and
 	// head, the reviewer's instructions and this approval's earlier findings —

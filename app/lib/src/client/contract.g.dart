@@ -6799,6 +6799,7 @@ class DrainStatus {
     this.activatedAt,
     this.longestBlocker,
     this.supersededFrom,
+    this.yield,
     this.rawEnums = const {},
   });
 
@@ -6849,6 +6850,11 @@ class DrainStatus {
   /// away from, newest last: one restart that installed three fixes can say
   /// what it replaced.
   final List<String>? supersededFrom;
+  /// Yield is whether the operator asked this operation to yield running
+  /// Factory worker turns at a safe point rather than wait for them (R5). It is
+  /// never set on its own, and once set it stays set: withdrawing the operation
+  /// is the way to take it back.
+  final bool? yield;
 
   /// The wire text of each enum field this build has no value
   /// for, keyed by JSON name, so a round trip keeps it.
@@ -6894,6 +6900,7 @@ class DrainStatus {
         json['supersededFrom'],
         (value) => value as String,
       ),
+      yield: json['yield'] as bool?,
       rawEnums: rawEnums,
     );
   }
@@ -6935,6 +6942,9 @@ class DrainStatus {
     }
     if (supersededFrom != null) {
       json['supersededFrom'] = supersededFrom!;
+    }
+    if (yield != null) {
+      json['yield'] = yield;
     }
     return json;
   }
@@ -10423,6 +10433,7 @@ class FactoryEffect {
     this.preTurn,
     this.delegated,
     this.resumeTo,
+    this.yieldRequested,
   });
 
   /// Outcome retains accepted stop reasons and confirmed adapter evidence.
@@ -10460,6 +10471,12 @@ class FactoryEffect {
   /// resolved. It is empty on every other effect, and omitted then, so a
   /// record journalled before it existed keeps its bytes.
   final String? resumeTo;
+  /// YieldRequested is the operator's request, recorded before the turn is
+  /// paused, that this running worker turn yield at a safe point instead of
+  /// being waited for (fast restart 5, R5). It is set only on a dispatched
+  /// implement or review turn while a drain asked for a yield, and it is what
+  /// turns that turn's `cancelled` ending into `yielded` instead of a failure.
+  final bool? yieldRequested;
 
   factory FactoryEffect.fromJson(Map<String, dynamic> json) {
     return FactoryEffect(
@@ -10490,6 +10507,7 @@ class FactoryEffect {
         FactoryDelegatedTurn.fromJson,
       ),
       resumeTo: json['resumeTo'] as String?,
+      yieldRequested: json['yieldRequested'] as bool?,
     );
   }
 
@@ -10517,6 +10535,9 @@ class FactoryEffect {
     }
     if (resumeTo != null) {
       json['resumeTo'] = resumeTo;
+    }
+    if (yieldRequested != null) {
+      json['yieldRequested'] = yieldRequested;
     }
     return json;
   }

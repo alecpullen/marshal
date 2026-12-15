@@ -81,6 +81,7 @@ func DrainFromGeneration(state GenerationState) *contract.DrainStatus {
 		st.Phase = contract.DrainPhase(state.RecordPhase)
 		st.Target = drainPairOf(state.Record.Target)
 		st.Reason = state.Record.Error
+		st.Yield = state.Record.Yield
 		if !state.Record.UpdatedAt.IsZero() {
 			st.ObservedAt = state.Record.UpdatedAt.UnixMilli()
 		}

@@ -3054,6 +3054,75 @@ class CredentialInput {
   }
 }
 
+/// ForgeProbe is what a probe of a repository's forge instance recorded, in the
+/// instance's own terms: the product it reports itself as (gitea or forgejo), its
+/// version, and which of the factory's operations its API offers (design F7).
+/// Notice says what a person should change when the declaration and the instance
+/// disagree. It is written by the bridge and read-only on the wire: a repository
+/// registers a forge, never a probe result.
+class ForgeProbe {
+  const ForgeProbe({
+    this.product,
+    this.version,
+    this.operations,
+    this.source,
+    this.notice,
+    this.probedAt,
+  });
+
+  final String? product;
+  final String? version;
+  /// Operations names the factory operations the instance's API offers, in
+  /// the factory's own words, so a refusal can repeat them.
+  final List<String>? operations;
+  /// Source says how the answer was reached: "description" when the instance's
+  /// published API description decided it, "endpoints" when it serves none and
+  /// the read-only endpoints answered instead.
+  final String? source;
+  /// Notice is what a person should change, such as declaring the kind the
+  /// instance actually reports. Empty when the declaration agrees.
+  final String? notice;
+  /// ProbedAt is when the answer was read.
+  final String? probedAt;
+
+  factory ForgeProbe.fromJson(Map<String, dynamic> json) {
+    return ForgeProbe(
+      product: json['product'] as String?,
+      version: json['version'] as String?,
+      operations: _listOrNull(
+        json['operations'],
+        (value) => value as String,
+      ),
+      source: json['source'] as String?,
+      notice: json['notice'] as String?,
+      probedAt: json['probedAt'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (product != null) {
+      json['product'] = product;
+    }
+    if (version != null) {
+      json['version'] = version;
+    }
+    if (operations != null) {
+      json['operations'] = operations!;
+    }
+    if (source != null) {
+      json['source'] = source;
+    }
+    if (notice != null) {
+      json['notice'] = notice;
+    }
+    if (probedAt != null) {
+      json['probedAt'] = probedAt;
+    }
+    return json;
+  }
+}
+
 /// Repo is one registered repository: GET /api/repos' row and POST /api/repos'
 /// body (web/bridge/workspace.go).
 class Repo {
@@ -3069,6 +3138,7 @@ class Repo {
     this.watchLabel,
     this.lastPolled,
     this.lastPollErr,
+    this.probe,
   });
 
   final String id;
@@ -3077,7 +3147,9 @@ class Repo {
   final String? credRef;
   final String ownerID;
   /// Forge names the hosting provider's API family: github, gitea or
-  /// forgejo. Forgejo shares the Gitea implementation's /api/v1 shape.
+  /// forgejo. Gitea and Forgejo share one implementation of the API they
+  /// have in common and each is its own kind, because the instances
+  /// diverge (design F6).
   final String? forge;
   /// APIBase overrides the API root for a self-hosted instance.
   final String? apiBase;
@@ -3088,6 +3160,10 @@ class Repo {
   /// LastPolled and LastPollErr are what the poller last did.
   final String? lastPolled;
   final String? lastPollErr;
+  /// Probe is what the last probe of the instance recorded: the product it
+  /// reports, its version and which operations its API offers (design F7).
+  /// It is read-only on the wire.
+  final ForgeProbe? probe;
 
   factory Repo.fromJson(Map<String, dynamic> json) {
     return Repo(
@@ -3102,6 +3178,10 @@ class Repo {
       watchLabel: json['watchLabel'] as String?,
       lastPolled: json['lastPolled'] as String?,
       lastPollErr: json['lastPollErr'] as String?,
+      probe: _objectOrNull(
+        json['probe'],
+        ForgeProbe.fromJson,
+      ),
     );
   }
 
@@ -3133,6 +3213,9 @@ class Repo {
     }
     if (lastPollErr != null) {
       json['lastPollErr'] = lastPollErr;
+    }
+    if (probe != null) {
+      json['probe'] = probe!.toJson();
     }
     return json;
   }
@@ -9722,6 +9805,7 @@ class FactoryReport {
     required this.findings,
     this.narration,
     this.choices,
+    this.personOnly,
     this.remaining,
   });
 
@@ -9740,6 +9824,18 @@ class FactoryReport {
   /// bridge (design C1, C2). It is omitted when empty and appended last, so a
   /// report journalled before it existed replays unchanged.
   final List<FactoryChoice>? choices;
+  /// PersonOnly says that only a person can decide the question the report
+  /// asked. It is set for a question whose answer changes what the work is
+  /// rather than how it is done: product intent, a change to the approved
+  /// scope, a conflict between the plan and the spec, access the worker does
+  /// not have, or an edit to another feature's files. It is absent — the
+  /// factory's own default — for a question the worker could settle itself by
+  /// taking its recommended choice, which is what lets the factory carry on
+  /// with that choice instead of stopping for a person (factory reliability
+  /// finding 9). A report with no recommendation and no choices is unaffected:
+  /// there is nothing for the factory to take, so the question waits whatever
+  /// this says.
+  final bool? personOnly;
   /// Remaining is what a partial implementer turn says is left of the plan:
   /// one entry per piece of plan work, in the turn's own words. It is present
   /// only on the `partial` outcome, which is an implementer's deliberate
@@ -9770,6 +9866,7 @@ class FactoryReport {
         json['choices'],
         (value) => _object(value, FactoryChoice.fromJson),
       ),
+      personOnly: json['personOnly'] as bool?,
       remaining: _listOrNull(
         json['remaining'],
         (value) => value as String,
@@ -9797,6 +9894,9 @@ class FactoryReport {
       json['choices'] = [
         for (final value in choices!) value.toJson(),
       ];
+    }
+    if (personOnly != null) {
+      json['personOnly'] = personOnly;
     }
     if (remaining != null) {
       json['remaining'] = remaining!;
@@ -10352,6 +10452,7 @@ class FactoryDecision {
     this.needID,
     required this.createdAt,
     this.choices,
+    this.personOnly,
   });
 
   final String id;
@@ -10371,6 +10472,12 @@ class FactoryDecision {
   /// decision journalled before it existed, so replay is unchanged and a
   /// reader that meets none draws the free reply alone.
   final List<FactoryChoice>? choices;
+  /// PersonOnly is the asking report's own flag, copied here with the choices:
+  /// true means only a person can decide, so the factory never answers this
+  /// question with a recommendation of its own. It is absent on every other
+  /// kind, and on every decision journalled before it existed, so replay is
+  /// unchanged and an absent flag reads as "the factory may answer it".
+  final bool? personOnly;
 
   factory FactoryDecision.fromJson(Map<String, dynamic> json) {
     return FactoryDecision(
@@ -10385,6 +10492,7 @@ class FactoryDecision {
         json['choices'],
         (value) => _object(value, FactoryChoice.fromJson),
       ),
+      personOnly: json['personOnly'] as bool?,
     );
   }
 
@@ -10403,6 +10511,9 @@ class FactoryDecision {
       json['choices'] = [
         for (final value in choices!) value.toJson(),
       ];
+    }
+    if (personOnly != null) {
+      json['personOnly'] = personOnly;
     }
     return json;
   }
@@ -12310,19 +12421,31 @@ class FactoryHostSettings {
 
 /// FactoryHostSettingsState is GET /api/factory/host-settings's answer: the
 /// stored settings, the host's agent-slot limit, the lanes actually in use —
-/// min(lanes, slotLimit) — and the ETag naming the exact stored bytes.
+/// min(lanes, slotLimit / the workers one item can hold) — and the ETag naming
+/// the exact stored bytes.
 class FactoryHostSettingsState {
   const FactoryHostSettingsState({
     required this.settings,
     required this.slotLimit,
     required this.effective,
+    required this.laneCeiling,
+    this.effectiveReason,
     required this.eTag,
   });
 
   final FactoryHostSettings settings;
   final int slotLimit;
-  /// min(lanes, slotLimit)
+  /// min(lanes, laneCeiling)
   final int effective;
+  /// LaneCeiling is the most lanes this host's slots can run: one item per
+  /// lane, and one item per the workers it can hold at once. A client caps a
+  /// lane count at it without having to know that rule.
+  final int laneCeiling;
+  /// EffectiveReason says why Effective is below Settings.Lanes — the host's
+  /// slot count and the workers one work item can hold at once — so a person
+  /// who stored more lanes than the host can run is told what happened to
+  /// them. It is empty when nothing capped the count.
+  final String? effectiveReason;
   final String eTag;
 
   factory FactoryHostSettingsState.fromJson(Map<String, dynamic> json) {
@@ -12333,6 +12456,8 @@ class FactoryHostSettingsState {
       ),
       slotLimit: (json['slotLimit'] as num).toInt(),
       effective: (json['effective'] as num).toInt(),
+      laneCeiling: (json['laneCeiling'] as num).toInt(),
+      effectiveReason: json['effectiveReason'] as String?,
       eTag: json['etag'] as String,
     );
   }
@@ -12342,6 +12467,10 @@ class FactoryHostSettingsState {
     json['settings'] = settings.toJson();
     json['slotLimit'] = slotLimit;
     json['effective'] = effective;
+    json['laneCeiling'] = laneCeiling;
+    if (effectiveReason != null) {
+      json['effectiveReason'] = effectiveReason;
+    }
     json['etag'] = eTag;
     return json;
   }
@@ -12385,9 +12514,13 @@ class FactoryQueueStatus {
 /// FactoryQueueEntry is one item's place in the queue: the rank it is ordered
 /// by, whether it holds a lane, and why it is waiting when it is not running.
 ///
-/// Waiting is one of lane, disk, need, not_alongside, provider, ci or person,
-/// and empty when the item is not waiting. On names the items a need or a
-/// not_alongside wait refers to; every other reason names none.
+/// Waiting is one of lane, disk, need, not_alongside, provider, slot, ci or
+/// person, and empty when the item is not waiting. On names the items a need or
+/// a not_alongside wait refers to; every other reason names none.
+///
+/// A slot wait is a step that needs an agent slot and found none: its lane is
+/// free behind the question, and a slot comes back when a worker elsewhere
+/// finishes. It is neither a lane wait nor a person's move.
 ///
 /// A provider wait is an item the scheduler holds back because the model
 /// provider its next turn runs on is paused after a limit (HTTP 429, usage or
@@ -12413,7 +12546,7 @@ class FactoryQueueEntry {
   final String itemID;
   final String? rank;
   final bool lane;
-  /// lane | disk | need | not_alongside | provider | ci | person
+  /// lane | disk | need | not_alongside | provider | slot | ci | person
   final String? waiting;
   /// the items a need or not_alongside wait names
   final List<String>? on;
@@ -12479,8 +12612,10 @@ class FactoryWorkerAsk {
     required this.agentID,
     this.role,
     required this.kind,
+    this.sessionID,
     required this.requestID,
     this.text,
+    this.questions,
     required this.since,
     this.rawEnums = const {},
   });
@@ -12491,10 +12626,18 @@ class FactoryWorkerAsk {
   final String? role;
   /// Kind is "approval" or "question".
   final PendingKind kind;
+  /// SessionID is the session that issued the request. An answer must name it:
+  /// a tool call's or a question's id is unique only within its session, so an
+  /// answer sent by id alone can reach another agent's request.
+  final String? sessionID;
   /// RequestID is the toolCallId or questionId the answer is posted to.
   final String requestID;
   /// Text is what is being asked, in the agent's own words, clipped to a line.
   final String? text;
+  /// Questions is what a question request asks, in the agent's order, so a
+  /// card offers the options the agent framed rather than a free-text box for
+  /// a choice it already named. Empty for an approval.
+  final List<FactoryWorkerAskQuestion>? questions;
   /// Since is when the bridge first saw the request parked, or zero when it
   /// did not see it arrive.
   final String since;
@@ -12514,8 +12657,13 @@ class FactoryWorkerAsk {
       agentID: json['agentId'] as String,
       role: json['role'] as String?,
       kind: kind,
+      sessionID: json['sessionId'] as String?,
       requestID: json['requestId'] as String,
       text: json['text'] as String?,
+      questions: _listOrNull(
+        json['questions'],
+        (value) => _object(value, FactoryWorkerAskQuestion.fromJson),
+      ),
       since: json['since'] as String,
       rawEnums: rawEnums,
     );
@@ -12528,11 +12676,96 @@ class FactoryWorkerAsk {
       json['role'] = role;
     }
     json['kind'] = rawEnums['kind'] ?? kind.wire;
+    if (sessionID != null) {
+      json['sessionId'] = sessionID;
+    }
     json['requestId'] = requestID;
     if (text != null) {
       json['text'] = text;
     }
+    if (questions != null) {
+      json['questions'] = [
+        for (final value in questions!) value.toJson(),
+      ];
+    }
     json['since'] = since;
+    return json;
+  }
+}
+
+/// FactoryWorkerAskQuestion is one question of a worker's parked question
+/// request, as the agent asked it.
+class FactoryWorkerAskQuestion {
+  const FactoryWorkerAskQuestion({
+    required this.text,
+    this.options,
+    this.multi,
+  });
+
+  /// Text is what is asked.
+  final String text;
+  /// Options are the answers offered, in the agent's order. Empty for a
+  /// question asked in the agent's own words.
+  final List<FactoryWorkerAskOption>? options;
+  /// Multi is true when the answer may name several options.
+  final bool? multi;
+
+  factory FactoryWorkerAskQuestion.fromJson(Map<String, dynamic> json) {
+    return FactoryWorkerAskQuestion(
+      text: json['text'] as String,
+      options: _listOrNull(
+        json['options'],
+        (value) => _object(value, FactoryWorkerAskOption.fromJson),
+      ),
+      multi: json['multi'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['text'] = text;
+    if (options != null) {
+      json['options'] = [
+        for (final value in options!) value.toJson(),
+      ];
+    }
+    if (multi != null) {
+      json['multi'] = multi;
+    }
+    return json;
+  }
+}
+
+/// FactoryWorkerAskOption is one answer a question offers.
+class FactoryWorkerAskOption {
+  const FactoryWorkerAskOption({
+    required this.label,
+    required this.value,
+    this.description,
+  });
+
+  /// Label is what a person reads.
+  final String label;
+  /// Value is what the agent reads, and the label when the agent named none.
+  final String value;
+  /// Description is what choosing it means, as the agent wrote it.
+  final String? description;
+
+  factory FactoryWorkerAskOption.fromJson(Map<String, dynamic> json) {
+    return FactoryWorkerAskOption(
+      label: json['label'] as String,
+      value: json['value'] as String,
+      description: json['description'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['label'] = label;
+    json['value'] = value;
+    if (description != null) {
+      json['description'] = description;
+    }
     return json;
   }
 }
@@ -13421,6 +13654,7 @@ class FactoryItemStatus {
     this.held,
     this.waitingOn,
     required this.waitingSince,
+    this.asks,
     this.actions,
   });
 
@@ -13472,6 +13706,15 @@ class FactoryItemStatus {
   /// WaitingSince is when the item began waiting on WaitingOn, or zero when
   /// it is not known.
   final String waitingSince;
+  /// Asks are the requests the item's worker agents are parked on when
+  /// WaitingOn is person and the item holds no decision of its own, else
+  /// empty: what each asks, which worker asks it, and the session and id an
+  /// answer names. More than one is possible — an implementer and a reviewer
+  /// can both be live on an item — so the page draws a card for each. They are
+  /// read from the fleet when the status is derived and never journalled, so a
+  /// card answers where the agent's own request is answered and leaves when
+  /// the next status read no longer carries it.
+  final List<FactoryWorkerAsk?>? asks;
   /// Actions is the command kinds this item admits now, in a fixed order
   /// (factory-manager design D4). It is derived by probing each kind against
   /// the same rules the controller refuses by, so an action offered here is
@@ -13505,6 +13748,10 @@ class FactoryItemStatus {
       ),
       waitingOn: json['waitingOn'] as String?,
       waitingSince: json['waitingSince'] as String,
+      asks: _listOrNull(
+        json['asks'],
+        (value) => _objectOrNull(value, FactoryWorkerAsk.fromJson),
+      ),
       actions: _listOrNull(
         json['actions'],
         (value) => value as String,
@@ -13547,6 +13794,11 @@ class FactoryItemStatus {
       json['waitingOn'] = waitingOn;
     }
     json['waitingSince'] = waitingSince;
+    if (asks != null) {
+      json['asks'] = [
+        for (final value in asks!) value?.toJson(),
+      ];
+    }
     if (actions != null) {
       json['actions'] = actions!;
     }
@@ -13688,6 +13940,7 @@ class FactoryHealth {
   const FactoryHealth({
     required this.scheduler,
     required this.lastPassAt,
+    this.passStartedAt,
     required this.failures,
     this.lastError,
     required this.lastErrorAt,
@@ -13704,6 +13957,12 @@ class FactoryHealth {
   /// none has. It is the last good pass and not the last attempt, so an
   /// outage does not make a stale pass look current.
   final String lastPassAt;
+  /// PassStartedAt is when the pass now running began, or absent when no pass
+  /// is running. It is what tells a pass that has not returned from a host
+  /// that has not finished its first pass: a client compares it against a
+  /// threshold and says the scheduler is stuck past it (reliability finding
+  /// 2). Absent rather than zero, so an older client ignores it.
+  final String? passStartedAt;
   /// Failures is the run of consecutive passes that failed, or 0 when the
   /// last pass was good.
   final int failures;
@@ -13734,6 +13993,7 @@ class FactoryHealth {
     return FactoryHealth(
       scheduler: json['scheduler'] as String,
       lastPassAt: json['lastPassAt'] as String,
+      passStartedAt: json['passStartedAt'] as String?,
       failures: (json['failures'] as num).toInt(),
       lastError: json['lastError'] as String?,
       lastErrorAt: json['lastErrorAt'] as String,
@@ -13754,6 +14014,9 @@ class FactoryHealth {
     final json = <String, dynamic>{};
     json['scheduler'] = scheduler;
     json['lastPassAt'] = lastPassAt;
+    if (passStartedAt != null) {
+      json['passStartedAt'] = passStartedAt;
+    }
     json['failures'] = failures;
     if (lastError != null) {
       json['lastError'] = lastError;
@@ -19999,6 +20262,7 @@ class FactoryDefaults {
     this.implementerSubagents,
     this.reviewerSubagents,
     this.followUpReviewerRouting,
+    this.autoAnswerRecommendation,
   });
 
   final String? targetBranch;
@@ -20014,6 +20278,12 @@ class FactoryDefaults {
   final FactorySubagentOverrides? implementerSubagents;
   final FactorySubagentOverrides? reviewerSubagents;
   final Object? followUpReviewerRouting;
+  /// AutoAnswerRecommendation lets the factory answer a worker's question
+  /// with the worker's own in-scope recommendation instead of waiting for a
+  /// person. A question the worker marked person-only is never answered this
+  /// way. Nil means the default, which is on, so a project that says nothing
+  /// gets the behaviour and can still turn it off.
+  final bool? autoAnswerRecommendation;
 
   factory FactoryDefaults.fromJson(Map<String, dynamic> json) {
     return FactoryDefaults(
@@ -20039,6 +20309,7 @@ class FactoryDefaults {
         FactorySubagentOverrides.fromJson,
       ),
       followUpReviewerRouting: json['followUpReviewerRouting'],
+      autoAnswerRecommendation: json['autoAnswerRecommendation'] as bool?,
     );
   }
 
@@ -20084,6 +20355,9 @@ class FactoryDefaults {
     }
     if (followUpReviewerRouting != null) {
       json['followUpReviewerRouting'] = followUpReviewerRouting;
+    }
+    if (autoAnswerRecommendation != null) {
+      json['autoAnswerRecommendation'] = autoAnswerRecommendation;
     }
     return json;
   }

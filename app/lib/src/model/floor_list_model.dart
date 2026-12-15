@@ -111,6 +111,7 @@ class FloorHealthLine {
     required this.lanesBusy,
     required this.lanes,
     required this.lostRecent,
+    this.lostRecentKnown = false,
   });
 
   /// The scheduler's word: "running", "waiting" or "stopped", or "unknown"
@@ -129,11 +130,18 @@ class FloorHealthLine {
   /// phrase out rather than printing a number nobody measured.
   final Duration lostRecent;
 
+  /// Whether every item's twelve-hour timeline was read, so [lostRecent] is a
+  /// measurement rather than a floor. A partial sum is not shown: "Lost in 12h
+  /// 40m" that left three items out would understate the night.
+  final bool lostRecentKnown;
+
   /// Whether the bridge said anything about its scheduler.
   bool get schedulerKnown => scheduler != 'unknown';
 
   /// Whether lost time over the window is known, so the line may name it.
-  bool get hasLostRecent => lostRecent > Duration.zero;
+  /// Known and zero is still named: "Lost in 12h 0m" is the answer the person
+  /// came for when nothing was lost.
+  bool get hasLostRecent => lostRecentKnown;
 }
 
 /// Where this device keeps the list's grouping and its folded groups.
@@ -250,13 +258,24 @@ const floorStageMergedGroupKey = 'stage:merged';
 /// [statuses] is what each host's bridge derived, keyed by host and item id; an
 /// item it does not name falls back to the thread's own status and carries no
 /// age. [now] is what an age is measured against.
+///
+/// [includeEarlierMerges] gives a row to an item that merged before today. The
+/// attention list leaves those out — it says who has the next move, and a
+/// finished item has none (D1) — but the Timeline's axis reaches back three
+/// days, so its rows are built with this on (D8).
 List<FloorListGroup> floorListGroups(
   List<FloorOrderSummary> orders,
   Map<(String, String), FactoryItemStatus> statuses,
   FloorGrouping grouping,
-  DateTime now,
-) {
-  final rows = _rows(orders, statuses, now);
+  DateTime now, {
+  bool includeEarlierMerges = false,
+}) {
+  final rows = _rows(
+    orders,
+    statuses,
+    now,
+    includeEarlierMerges: includeEarlierMerges,
+  );
   return switch (grouping) {
     FloorGrouping.waitingOn => _byWaitingOn(rows),
     FloorGrouping.programme => _byProgramme(rows),
@@ -270,8 +289,9 @@ List<FloorListGroup> floorListGroups(
 /// null when it served no health at all — an older bridge — which reads as
 /// "unknown" rather than as a healthy factory. [lanes] and [held] are the
 /// queue's lane count and how many an item holds now, and [lostRecent] is the
-/// lost time a caller has already summed from the item timelines; it stays
-/// zero until something has read them.
+/// lost time a caller has already summed from the item timelines;
+/// [lostRecentKnown] says whether that sum covered every item, because a sum
+/// that left some out is not the answer.
 FloorHealthLine floorHealthLine({
   String? scheduler,
   List<FloorOrderSummary> orders = const [],
@@ -279,6 +299,7 @@ FloorHealthLine floorHealthLine({
   int lanes = 0,
   int held = 0,
   Duration lostRecent = Duration.zero,
+  bool lostRecentKnown = false,
 }) {
   final word = (scheduler ?? '').trim();
   return FloorHealthLine(
@@ -289,6 +310,7 @@ FloorHealthLine floorHealthLine({
     lanesBusy: held,
     lanes: lanes,
     lostRecent: lostRecent,
+    lostRecentKnown: lostRecentKnown,
   );
 }
 
@@ -306,8 +328,9 @@ bool _isLostNow(FloorOrderSummary order) {
 List<FloorListRow> _rows(
   List<FloorOrderSummary> orders,
   Map<(String, String), FactoryItemStatus> statuses,
-  DateTime now,
-) {
+  DateTime now, {
+  bool includeEarlierMerges = false,
+}) {
   final titles = <String, String>{
     for (final order in orders) order.item.id: _titleOf(order),
   };
@@ -322,6 +345,7 @@ List<FloorListRow> _rows(
       status,
       merged: merged,
       mergedToday: today,
+      includeEarlierMerges: includeEarlierMerges,
     );
     // An item the bridge has nothing to say about, that is not merged today,
     // is left out: the list says who has the next move, and it does not know.
@@ -351,19 +375,47 @@ String _titleOf(FloorOrderSummary order) {
   return title.isEmpty ? order.item.id : title;
 }
 
+/// Who has [order]'s next move, as a [FloorWaitGroup] (D2, D3): the grouping
+/// plan 3's rows use, for a surface that has the order but not its row — the
+/// item the Floor opened (D5).
+///
+/// [status] is the bridge's own answer when the caller has one; an order it
+/// says nothing about falls back to the thread's status and carries no age,
+/// as a row does. Null when the item belongs to no group at all (merged before
+/// today, or merged, closed or draft with nothing to show).
+FloorWaitGroup? floorWaitGroupOf(
+  FloorOrderSummary order, {
+  FactoryItemStatus? status,
+  required DateTime now,
+}) {
+  final merged = _isMerged(order.item);
+  final mergedAt = merged ? _mergedAt(order.item) : null;
+  return _waitGroupOf(
+    order,
+    status,
+    merged: merged,
+    mergedToday: merged && mergedAt != null && _isToday(mergedAt, now),
+  );
+}
+
 /// Who has [order]'s next move, as a group, or null when the list leaves it
 /// out.
+///
+/// [includeEarlierMerges] keeps an item that merged before today in the merged
+/// group instead of dropping it, for the Timeline's rows (D8).
 FloorWaitGroup? _waitGroupOf(
   FloorOrderSummary order,
   FactoryItemStatus? status, {
   required bool merged,
   required bool mergedToday,
+  bool includeEarlierMerges = false,
 }) {
+  bool finishedRow() => mergedToday || includeEarlierMerges;
   final waiting = (status?.waitingOn ?? '').trim();
   if (waiting.isEmpty) {
     // No status: the thread's own status says who has the move, and the row
     // carries no time — the bridge never said when it started.
-    if (merged) return mergedToday ? FloorWaitGroup.merged : null;
+    if (merged) return finishedRow() ? FloorWaitGroup.merged : null;
     return switch (order.status) {
       ThreadStatus.needsYou => FloorWaitGroup.you,
       ThreadStatus.running => FloorWaitGroup.working,
@@ -373,7 +425,7 @@ FloorWaitGroup? _waitGroupOf(
   }
   if (waiting == 'none') {
     // Merged, closed or draft: the list shows today's merges and nothing else.
-    return merged && mergedToday ? FloorWaitGroup.merged : null;
+    return merged && finishedRow() ? FloorWaitGroup.merged : null;
   }
   return switch (waiting) {
     // A ready item the bridge says waits on the person has no decision to
@@ -394,7 +446,8 @@ FloorWaitGroup? _waitGroupOf(
     'need' || 'lane' => FloorWaitGroup.queued,
     // A party a newer bridge named is shown as waiting on the scheduler rather
     // than dropped: an item that vanished would be work nobody can see.
-    _ => merged && mergedToday ? FloorWaitGroup.merged : FloorWaitGroup.queued,
+    _ =>
+      merged && finishedRow() ? FloorWaitGroup.merged : FloorWaitGroup.queued,
   };
 }
 
@@ -592,6 +645,11 @@ String _lower(String title) =>
     title.isEmpty ? title : title[0].toLowerCase() + title.substring(1);
 
 /// `"<programme> · <n of m> · #<pr>"`, parts left out when unknown.
+///
+/// A row draws it under its title and so does the item view's header, so the
+/// same item never names its programme two ways.
+String floorProgrammeLine(FloorOrderSummary order) => _programmeLine(order);
+
 String _programmeLine(FloorOrderSummary order) {
   final parts = <String>[];
   final submission = order.item.submission;

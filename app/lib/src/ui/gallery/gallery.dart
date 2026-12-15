@@ -119,7 +119,10 @@ class _GalleryState extends State<Gallery> {
         ..._section('Field', _fields()),
         ..._section('Menu', _menus()),
         ..._section('SuggestionMenu', _suggestions()),
-        ..._section('Sheet', [Box(child: _sheet(context))]),
+        ..._section('Sheet', [
+          Box(child: _sheet(context)),
+          _fullHeightSheet(context),
+        ]),
         ..._section('Tip', [_tip(e)]),
         ..._section('Factory Floor', _factoryFloor(e)),
         ..._section('SectionPage', [_sectionPage()]),
@@ -1427,8 +1430,8 @@ class _GalleryState extends State<Gallery> {
     ],
   );
 
-  /// Factory Floor primitives: Surface, Rail, TelemetryBar, PipelineBay,
-  /// OrderCard, DagCanvas, WorkerRack, and TuiAttachBtn.
+  /// Factory Floor primitives: Surface, Rail, TelemetryBar, DagCanvas,
+  /// WorkerRack, and TuiAttachBtn.
   List<Widget> _factoryFloor(Ember e) => [
     _row([
       Surface(
@@ -1502,39 +1505,6 @@ class _GalleryState extends State<Gallery> {
         ),
       ),
     ),
-    PipelineBay(
-      ordinal: '02',
-      label: 'Build',
-      count: 2,
-      children: [
-        OrderCard(
-          code: 'WO-12',
-          project: 'marshal',
-          title: 'Factory Floor kit primitives',
-          status: Status.running,
-          doneSteps: 2,
-          totalSteps: 4,
-          progressLabel: '2/4 PRs',
-          summaryLabel: 'Implementer active',
-          summaryStatus: Status.running,
-          selected: true,
-          onTap: _noop,
-        ),
-        OrderCard(
-          code: 'WO-13',
-          project: 'web',
-          title: 'Bridge contract parity checks',
-          status: Status.needsYou,
-          doneSteps: 1,
-          totalSteps: 3,
-          progressLabel: '1/3 PRs',
-          summaryLabel: 'Decision waiting',
-          summaryStatus: Status.needsYou,
-          onTap: _noop,
-        ),
-      ],
-    ),
-    const PipelineBay(ordinal: '04', label: 'Ship', count: 0, children: []),
     DagCanvas(
       nodes: [
         DagNodeData(
@@ -1739,6 +1709,29 @@ class _GalleryState extends State<Gallery> {
     child: const Text(
       'The workspace and its 14 changed files are deleted. The branch on '
       'the forge is kept.',
+    ),
+  );
+
+  /// A full-height sheet at a phone's width (floor-attention D10): the handle
+  /// above the title, and the body holding the height under it.
+  ///
+  /// The gallery has no route to size it, so it is drawn in a frame of the
+  /// phone's own height and tells the sheet that width through `MediaQuery`,
+  /// which is what the sheet reads to decide it is narrow.
+  Widget _fullHeightSheet(BuildContext context) => MediaQuery(
+    data: MediaQuery.of(context)
+        .copyWith(size: const Size(Layout.phone, Layout.narrow)),
+    child: const SizedBox(
+      width: Layout.phone,
+      height: Layout.narrow,
+      child: Sheet(
+        title: 'Fix the flaky check',
+        fullHeightNarrow: true,
+        child: Text(
+          'The check fails on the retry, not the first run. A worker is '
+          'waiting on your answer before it changes the test.',
+        ),
+      ),
     ),
   );
 }

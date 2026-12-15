@@ -37,6 +37,12 @@ type FactoryDefaults struct {
 	ImplementerSubagents    *FactorySubagentOverrides `json:"implementerSubagents,omitempty"`
 	ReviewerSubagents       *FactorySubagentOverrides `json:"reviewerSubagents,omitempty"`
 	FollowUpReviewerRouting json.RawMessage           `json:"followUpReviewerRouting,omitempty"`
+	// AutoAnswerRecommendation lets the factory answer a worker's question
+	// with the worker's own in-scope recommendation instead of waiting for a
+	// person. A question the worker marked person-only is never answered this
+	// way. Nil means the default, which is on, so a project that says nothing
+	// gets the behaviour and can still turn it off.
+	AutoAnswerRecommendation *bool `json:"autoAnswerRecommendation,omitempty"`
 }
 
 // ProjectSettings is one project's settings document. The ETag that names a

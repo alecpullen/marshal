@@ -91,6 +91,42 @@ type Server interface {
 	Branch(name string) bool
 }
 
+// CheckKinds is optional: a server whose forge has no check runs says which
+// check identities it can hold, so the CI behaviours are exercised with the
+// evidence that forge's own API carries rather than with evidence it cannot
+// have. GitHub's recorded fake does not implement it and holds both kinds;
+// Gitea's holds only commit statuses, because Gitea has no check runs at all
+// (design F2). A server that names no kinds is read as holding both.
+type CheckKinds interface {
+	CheckKinds() []string
+}
+
+// servedKinds is the check identities the server behind this forge holds: the
+// ones it names, or both when it does not say.
+func servedKinds(s Suite) []string {
+	if v, ok := s.Server.(CheckKinds); ok {
+		if kinds := v.CheckKinds(); len(kinds) > 0 {
+			return kinds
+		}
+	}
+	return []string{"check_run", "commit_status"}
+}
+
+// checkAppID is the app id a check of this kind carries: a check run belongs to
+// the app that published it, and a commit status has no app at all.
+func checkAppID(kind string) int64 {
+	if kind == "check_run" {
+		return 1
+	}
+	return 0
+}
+
+// checkKey is the key a forge reports one check under, for the kind's own
+// identity.
+func checkKey(kind, name string) bridge.FactoryCheckKey {
+	return bridge.FactoryCheckKey{Kind: kind, Name: name, AppID: checkAppID(kind)}
+}
+
 // Suite is one forge under test: the forge, the repository it serves, the
 // credential the factory would use, and the server behind it.
 type Suite struct {
@@ -215,14 +251,23 @@ func draftRoundTrip(t *testing.T, s Suite) {
 
 // ciEvidence: every report is evidence, and for one check the newest report is
 // the one that counts — the shape a rerun leaves.
+//
+// The checks are published in the kinds the server holds, so a forge whose API
+// has no check runs is asked about the evidence it can actually carry.
 func ciEvidence(t *testing.T, s Suite) {
 	forge := factoryForge(t, s)
 	s.Server.Open("marshal/factory/item", "main", "head-1")
-	s.Server.Checks("head-1",
-		Check{Kind: "check_run", Name: "build", AppID: 1, Status: "completed", Conclusion: "success"},
-		Check{Kind: "commit_status", Name: "lint", Status: "completed", Conclusion: "success"},
-		Check{Kind: "check_run", Name: "build", AppID: 1, Status: "completed", Conclusion: "failure", Log: "boom"},
-	)
+	kinds := servedKinds(s)
+	var published []Check
+	for _, kind := range kinds {
+		published = append(published,
+			Check{Kind: kind, Name: "build", AppID: checkAppID(kind), Status: "completed", Conclusion: "success"},
+			Check{Kind: kind, Name: "lint", AppID: checkAppID(kind), Status: "completed", Conclusion: "success"},
+		)
+	}
+	// The rerun is published last, so it is the newest report for "build".
+	published = append(published, Check{Kind: kinds[0], Name: "build", AppID: checkAppID(kinds[0]), Status: "completed", Conclusion: "failure", Log: "boom"})
+	s.Server.Checks("head-1", published...)
 
 	ci, err := forge.ObserveFactoryCI(context.Background(), s.Repo, "head-1", s.Cred)
 	if err != nil {
@@ -244,11 +289,13 @@ func ciEvidence(t *testing.T, s Suite) {
 		}
 		seen[c.Key] = c.Conclusion
 	}
-	if got := seen[bridge.FactoryCheckKey{Kind: "check_run", Name: "build", AppID: 1}]; got != "failure" {
+	if got := seen[checkKey(kinds[0], "build")]; got != "failure" {
 		t.Fatalf("the newest report for build concluded %q, want the rerun's failure", got)
 	}
-	if got := seen[bridge.FactoryCheckKey{Kind: "commit_status", Name: "lint"}]; got != "success" {
-		t.Fatalf("the commit status concluded %q, want success", got)
+	for _, kind := range kinds {
+		if got := seen[checkKey(kind, "lint")]; got != "success" {
+			t.Fatalf("the %s check lint concluded %q, want success", kind, got)
+		}
 	}
 }
 
@@ -257,9 +304,10 @@ func ciEvidence(t *testing.T, s Suite) {
 func ciTruncated(t *testing.T, s Suite) {
 	forge := factoryForge(t, s)
 	s.Server.Open("marshal/factory/item", "main", "head-1")
+	kind := servedKinds(s)[0]
 	s.Server.Checks("head-1",
-		Check{Kind: "check_run", Name: "build", AppID: 1, Status: "completed", Conclusion: "success"},
-		Check{Kind: "check_run", Name: "test", AppID: 1, Status: "completed", Conclusion: "success"},
+		Check{Kind: kind, Name: "build", AppID: checkAppID(kind), Status: "completed", Conclusion: "success"},
+		Check{Kind: kind, Name: "test", AppID: checkAppID(kind), Status: "completed", Conclusion: "success"},
 	)
 	s.Server.Truncate("head-1", true)
 
@@ -280,7 +328,6 @@ func ciTruncated(t *testing.T, s Suite) {
 		s.Server.Truncate("head-1", true)
 	}
 	healthy()
-
 	ci, err := forge.ObserveFactoryCI(context.Background(), s.Repo, "head-1", s.Cred)
 	if err == nil && ci.Complete {
 		t.Fatalf("truncated evidence read as complete: %+v", ci.Checks)
@@ -292,41 +339,49 @@ func ciTruncated(t *testing.T, s Suite) {
 func failedCheckEvidence(t *testing.T, s Suite) {
 	forge := factoryForge(t, s)
 	s.Server.Open("marshal/factory/item", "main", "head-1")
-	s.Server.Checks("head-1",
-		Check{Kind: "check_run", Name: "build", AppID: 1, Status: "completed", Conclusion: "failure", Log: "compile error"},
-		Check{Kind: "commit_status", Name: "lint", Status: "completed", Conclusion: "failure", URL: "https://forge.example/checks/7"},
-	)
+	kinds := servedKinds(s)
+	var published []Check
+	for _, kind := range kinds {
+		published = append(published, Check{
+			Kind: kind, Name: "build", AppID: checkAppID(kind),
+			Status: "completed", Conclusion: "failure", Log: "compile error",
+			URL: "https://forge.example/checks/7",
+		})
+	}
+	s.Server.Checks("head-1", published...)
 
 	ci, err := forge.ObserveFactoryCI(context.Background(), s.Repo, "head-1", s.Cred)
 	if err != nil {
 		t.Fatalf("observe CI: %v", err)
 	}
-	var sawRun, sawStatus bool
+	seen := map[string]bool{}
 	for _, c := range ci.Checks {
 		if c.Conclusion != "failure" {
 			continue
 		}
+		seen[c.Key.Kind] = true
 		switch c.Key.Kind {
 		case "check_run":
-			sawRun = true
 			if !strings.Contains(c.LogTail, "compile error") {
 				t.Fatalf("a failed check run carries no log: %q", c.LogTail)
 			}
 		case "commit_status":
-			sawStatus = true
-			// A commit status has no log endpoint: the evidence is the link,
-			// and the repair says the log was unavailable rather than
-			// pretending it had one.
+			// A commit status has no log endpoint of its own: where the forge's
+			// Actions API can name the job behind it the log is that job's, and
+			// otherwise the evidence is the link. What it may never be is a log
+			// with nowhere to read it.
+			if c.LogTail == "" && c.URL == "" {
+				t.Fatalf("a failed commit status carries neither a log nor a link: %+v", c)
+			}
 			if c.LogTail != "" && c.URL == "" {
 				t.Fatalf("a failed commit status carries a log with nowhere to read it: %+v", c)
 			}
-			if c.URL == "" {
-				t.Fatalf("a failed commit status carries neither a log nor a link: %+v", c)
-			}
 		}
 	}
-	if !sawRun || !sawStatus {
-		t.Fatalf("the failed checks were not both reported (run %v, status %v)", sawRun, sawStatus)
+	for _, kind := range kinds {
+		if !seen[kind] {
+			t.Fatalf("the failed %s check was not reported", kind)
+		}
 	}
 }
 
@@ -475,7 +530,8 @@ func deleteBranch(t *testing.T, s Suite) {
 func paginationCycle(t *testing.T, s Suite) {
 	forge := factoryForge(t, s)
 	s.Server.Open("marshal/factory/item", "main", "head-1")
-	s.Server.Checks("head-1", Check{Kind: "check_run", Name: "build", AppID: 1, Status: "completed", Conclusion: "success"})
+	kind := servedKinds(s)[0]
+	s.Server.Checks("head-1", Check{Kind: kind, Name: "build", AppID: checkAppID(kind), Status: "completed", Conclusion: "success"})
 
 	// The control: the same read with no cycle answers complete, so a forge
 	// whose read fails for an unrelated reason cannot satisfy the behaviour

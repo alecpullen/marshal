@@ -46,7 +46,8 @@ const Map<String, String> clientCalls = {
   'closeTerminal':
       'requests only: terminals are a live PTY the fixture does not start',
   'commands':
-      'requests only: the seeded bridge runs no session to list commands for',
+      'requests only: the palette is drawn through ComposerModel, which no '
+      'live test builds',
   'commitDraft': 'live/inspector_test.dart',
   'confirmPlugin':
       'requests only: a plugin scan needs a staged archive on disk',
@@ -125,7 +126,7 @@ const Map<String, String> clientCalls = {
       'requests only: external agents are user-global configuration the '
       'fixture leaves unset',
   'factoryClosedItems':
-      'requests only: the seeded journal holds no closed items to page through',
+      'requests only: no screen reads closed items yet, so nothing sends it',
   'factoryCommand': 'live/factory_test.dart · FactoryStore.approve',
   'factoryDiscard': 'live/factory_test.dart · FactoryStore.discardMany',
   'factoryGrant': 'live/settings_test.dart',
@@ -137,8 +138,7 @@ const Map<String, String> clientCalls = {
       'does not publish',
   'factoryItem': 'live/factory_test.dart',
   'factoryItems': 'live/factory_test.dart',
-  'factoryItemSummaries':
-      'requests only: the live factory test reads items through factoryItems',
+  'factoryItemSummaries': 'live/factory_test.dart · FactoryStore.refresh',
   'factoryQueue':
       'requests only: the queue reads the scheduler the fixture does not run',
   'factoryRefreshSources':
@@ -148,6 +148,8 @@ const Map<String, String> clientCalls = {
   'factoryStatuses':
       'requests only: statuses need a worker or a retained checkout the '
       'fixture never starts',
+  'factoryTimeline':
+      'requests only: a timeline needs a journal the fixture does not seed',
   'factoryWorkerProgress':
       'requests only: progress needs a factory worker the fixture never '
       'starts',
@@ -305,7 +307,8 @@ const Map<String, String> clientCalls = {
   'rotatePushKey':
       'requests only: Web Push needs a VAPID key the fixture does not install',
   'runCommand':
-      'requests only: the seeded bridge runs no session to run a command in',
+      'requests only: running one is ComposerModel\'s job, and no live test '
+      'builds it',
   'runRecipe':
       'requests only: running a recipe starts a turn the fixture does not '
       'script',

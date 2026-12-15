@@ -55,6 +55,12 @@ type factoryLaneWant struct {
 const (
 	factoryWaitLane = "lane"
 	factoryWaitDisk = "disk"
+	// factoryWaitSlot is a step that found no agent slot: the host's lanes were
+	// free, but every slot behind them was taken — by this factory's own workers
+	// or by agents it did not start. It is not a lane wait, because a freed lane
+	// would not let the step run, and it is not the person's: a slot comes free
+	// when a worker finishes (factory reliability finding 2).
+	factoryWaitSlot = "slot"
 )
 
 // factoryLaneStarted reports whether the item has already started: it has a
@@ -190,6 +196,14 @@ func (c *FactoryController) factoryDiskWanted(i FactoryItem) bool {
 	return c.factoryWantReason(i) == factoryWaitDisk
 }
 
+// factorySlotWanted reports whether the item is known to be waiting for an agent
+// slot: its step needed one, none was free, and nothing has made that untrue
+// since. A want is one remembered wait whichever gate refused it, so the queue
+// reads the same memory the lane and disk reasons do.
+func (c *FactoryController) factorySlotWanted(i FactoryItem) bool {
+	return c.factoryWantReason(i) == factoryWaitSlot
+}
+
 // factoryWantReason answers why the item's step is remembered as gated, or ""
 // when no want stands. A want recorded before the reason existed reads as a
 // lane wait, which is what every want was then.
@@ -204,8 +218,9 @@ func (c *FactoryController) factoryWantReason(i FactoryItem) string {
 	if !ok || !c.factoryLaneWantStands(w, i, c.now(), pause) {
 		return ""
 	}
-	if w.reason == factoryWaitDisk {
-		return factoryWaitDisk
+	switch w.reason {
+	case factoryWaitDisk, factoryWaitSlot:
+		return w.reason
 	}
 	return factoryWaitLane
 }

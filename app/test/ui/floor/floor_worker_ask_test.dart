@@ -8,7 +8,7 @@ import 'package:marshal_app/src/model/floor_list_model.dart'
 import 'package:marshal_app/src/model/inbox_model.dart';
 import 'package:marshal_app/src/model/queue_model.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
-import 'package:marshal_app/src/ui/floor/floor_inspector.dart';
+import 'package:marshal_app/src/ui/floor/floor_item_view.dart';
 import 'package:marshal_app/src/ui/floor/floor_list.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
@@ -116,9 +116,16 @@ void main() {
           inbox: inbox,
           factory: factory,
           queueFor: (_) => queue,
-          readPreference: (key) => key == floorFoldedPreference
-              ? floorFoldedValue(const {'rack': false, 'rack:parked': false})
-              : null,
+          readPreference: (key) => switch (key) {
+            floorFoldedPreference => floorFoldedValue(const {
+              'rack': false,
+              'rack:parked': false,
+            }),
+            // Pinned, so the item is the panel these tests answer in
+            // (floor-attention D6).
+            floorPinnedPreference => 'true',
+            _ => null,
+          },
           threadStore: (thread) => StackStore.seeded(
             StackSnapshot(
               sessionID: thread.id,
@@ -157,7 +164,7 @@ void main() {
     expect(find.text('Waits for you'), findsNothing);
 
     // The panel: the reviewer's request as an ask card with its actions.
-    final panel = find.byType(FloorInspector);
+    final panel = find.byType(FloorItemView);
     expect(panel, findsOneWidget);
     expect(
       find.descendant(
@@ -207,7 +214,7 @@ void main() {
     expect(find.text('Waiting for you: Which branch?'), findsOneWidget);
     expect(find.text('Question'), findsOneWidget);
 
-    final card = find.byKey(const ValueKey('floor-worker-ask'));
+    final card = find.byKey(const ValueKey('floor-item-worker-ask'));
     await tester.tap(find.descendant(of: card, matching: find.text('Reply')));
     await tester.pump();
     await tester.enterText(

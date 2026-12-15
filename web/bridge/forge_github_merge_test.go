@@ -223,8 +223,9 @@ func TestFactoryMergeUnsupported(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := FactoryPRMergerFor(gitea); !errors.Is(err, ErrFactoryMergeUnsupported) {
-		t.Fatalf("gitea merge capability = %v, want ErrFactoryMergeUnsupported", err)
+	// Gitea merges now, head guard included (plan 2, design F5).
+	if merger, err := FactoryPRMergerFor(gitea); err != nil || merger == nil {
+		t.Fatalf("gitea merge capability = %v, %v", merger, err)
 	}
 	if _, err := FactoryPRMergerFor(struct{ Forge }{gitea}); !errors.Is(err, ErrFactoryMergeUnsupported) {
 		t.Fatalf("plain forge merge capability = %v, want ErrFactoryMergeUnsupported", err)

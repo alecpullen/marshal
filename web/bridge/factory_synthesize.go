@@ -86,7 +86,13 @@ type factorySynthResponse struct {
 	// synthesizer transcribes them from the worker's message, and the bridge
 	// cleans them exactly as a parsed report's (factory-question-choices C1,
 	// C2).
-	Choices          []FactoryChoice        `json:"choices"`
+	Choices []FactoryChoice `json:"choices"`
+	// PersonOnly says that only a person can decide the question the turn
+	// asked: the synthesizer's reading of the turn's own sentence about who
+	// can decide, transcribed exactly as the worker wrote it. Absent means the
+	// turn would have proceeded on its recommendation (factory reliability
+	// finding 9).
+	PersonOnly       *bool                  `json:"personOnly"`
 	Remaining        []string               `json:"remaining"`
 	InputsAccessible *bool                  `json:"inputsAccessible"`
 	Findings         []factorySynthFinding  `json:"findings"`
@@ -545,6 +551,9 @@ func factoryReportFromSynthesis(res factorySynthResponse, effect FactoryEffect, 
 	// and never the question.
 	if report.Outcome == "needs_input" {
 		report.Choices = factoryCleanChoices(res.Choices)
+		// The flag travels with the choices it qualifies: with no list there is
+		// nothing for the factory to take, so there is nothing for it to say.
+		report.PersonOnly = len(report.Choices) > 0 && res.PersonOnly != nil && *res.PersonOnly
 	}
 	return report, nil
 }

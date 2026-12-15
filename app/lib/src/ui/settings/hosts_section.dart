@@ -77,6 +77,20 @@ class HostsSection extends StatelessWidget {
             )
           else
             RowItem.planned(name: 'Add a host', description: _addDescription),
+          // A host by its address is this device's own: it is kept in the
+          // Studio's preferences, not in the daemon's fleet file, so it is
+          // offered wherever a store exists (native apps D1).
+          if (model.canAddUrl)
+            RowItem(
+              name: 'Add a host by its address',
+              description: _addUrlDescription,
+              onTap: () => _addUrl(context),
+            )
+          else
+            RowItem.planned(
+              name: 'Add a host by its address',
+              description: _addUrlDescription,
+            ),
         ]),
       ],
       detail: (context, host) => HostDetail(
@@ -95,6 +109,12 @@ class HostsSection extends StatelessWidget {
       'Another machine\'s daemon, reached over SSH from the machine this '
       'daemon runs on';
 
+  /// What the address add row says: a daemon reached the way a browser on the
+  /// same network reaches it, at the URL its proxy publishes (native apps D1).
+  static const _addUrlDescription =
+      'A daemon at the address its proxy publishes, reached over HTTPS the way '
+      'a browser on the same network reaches it';
+
   /// Adds a host: its name and the SSH destination it is reached at. A draft
   /// that holds anything counts for the shell's guard while the sheet is open
   /// (design-system.md §9).
@@ -105,6 +125,20 @@ class HostsSection extends StatelessWidget {
         title: 'Add a host',
         actions: [Btn('Cancel', onTap: () => Navigator.maybePop(context))],
         child: HostForm(model: model),
+      ),
+    );
+    model.draftChanged(null);
+  }
+
+  /// Adds a host by the address its proxy publishes: its name and that
+  /// address, read before anything is kept (native apps D1, D2).
+  Future<void> _addUrl(BuildContext context) async {
+    await Sheet.show<void>(
+      context,
+      Sheet(
+        title: 'Add a host by its address',
+        actions: [Btn('Cancel', onTap: () => Navigator.maybePop(context))],
+        child: HostUrlForm(model: model),
       ),
     );
     model.draftChanged(null);
@@ -157,10 +191,13 @@ class HostsSection extends StatelessWidget {
   static String _versionOf(DrainPair pair) => _versionWords(pair);
 
   /// What the host is, in one line: a local daemon, a host reached over SSH,
-  /// or a page's own host — and a forwarded one says where it is reached
-  /// through, and where to (spec D23).
+  /// a daemon reached at an address its proxy publishes, or a page's own host
+  /// — and a forwarded one says where it is reached through, and where to
+  /// (spec D23, native apps D1).
   static String _kind(HostView host) {
     if (host.kind.name == 'local') return 'A local daemon, on this machine';
+    final url = host.url;
+    if (url != null) return 'Over HTTPS at ${url.toString()}';
     final destination = host.destination;
     final via = host.via;
     if (via != null) {
@@ -294,6 +331,181 @@ class _HostFormState extends State<HostForm> {
   }
 }
 
+/// What the address add sheet holds (native apps D1): the host's name, and the
+/// address its proxy publishes — `https://box.tailnet.ts.net`, or the same with
+/// the path the proxy mounts it under.
+///
+/// Before anything is kept, the form reads `GET /api/daemon` at that address
+/// (D2): "Check the address" shows the daemon that answered and its version, or
+/// the reason nothing usable did, and Add repeats that read, so a host is never
+/// saved at an address nothing has answered on. A failed add keeps the fields
+/// and says why under them.
+class HostUrlForm extends StatefulWidget {
+  const HostUrlForm({super.key, required this.model, this.initialFailure});
+
+  final HostsModel model;
+
+  /// A failure shown under the fields before anything is submitted: what the
+  /// caller already knows, or a fixture's.
+  final String? initialFailure;
+
+  @override
+  State<HostUrlForm> createState() => _HostUrlFormState();
+}
+
+class _HostUrlFormState extends State<HostUrlForm> {
+  final _name = TextEditingController();
+  final _address = TextEditingController();
+  String? _failure;
+
+  /// What the address answered, once it has been read: the daemon's version
+  /// and profile, in the words the read gives.
+  String? _answer;
+  bool _checking = false;
+  bool _adding = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _failure = widget.initialFailure;
+  }
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _address.dispose();
+    super.dispose();
+  }
+
+  HostDraft get _draft => HostDraft(name: _name.text, url: _address.text);
+
+  bool get _busy => _checking || _adding;
+
+  void _changed(String _) {
+    widget.model.draftChanged(_draft);
+    if (_failure != null || _answer != null) {
+      setState(() {
+        _failure = null;
+        _answer = null;
+      });
+    }
+  }
+
+  /// Reads the address, and shows what it answered or why nothing did.
+  Future<void> _check() async {
+    setState(() {
+      _checking = true;
+      _failure = null;
+      _answer = null;
+    });
+    try {
+      final answer = await widget.model.checkUrl(_draft);
+      if (!mounted) return;
+      setState(() {
+        _checking = false;
+        if (answer.ok) {
+          _answer = _answerWords(answer);
+        } else {
+          _failure = answer.failure;
+        }
+      });
+    } catch (failure) {
+      if (!mounted) return;
+      setState(() {
+        _checking = false;
+        _failure = describeFailure(failure);
+      });
+    }
+  }
+
+  Future<void> _add() async {
+    setState(() {
+      _adding = true;
+      _failure = null;
+      // A check that succeeded a moment ago is not this attempt's answer: left
+      // in place it would sit above a new failure, contradicting it.
+      _answer = null;
+    });
+    try {
+      final answer = await widget.model.addUrl(_draft);
+      if (!mounted) return;
+      if (!answer.ok) {
+        // Nothing was kept: the address is shown as it is, with what it
+        // answered instead, so the person can correct it or leave it.
+        setState(() {
+          _adding = false;
+          _failure = answer.failure;
+        });
+        return;
+      }
+      Navigator.maybePop(context);
+    } catch (failure) {
+      if (!mounted) return;
+      setState(() {
+        _adding = false;
+        _failure = describeFailure(failure);
+      });
+    }
+  }
+
+  /// What answered, as a person reads it: the daemon's version, and the profile
+  /// it runs when it names one.
+  static String _answerWords(UrlHostAnswer answer) {
+    final profile = answer.profile.trim();
+    return profile.isEmpty
+        ? 'A Marshal ${answer.version} daemon answered.'
+        : 'A Marshal ${answer.version} daemon answered, on profile $profile.';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    final failure = _failure;
+    final answered = _answer;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Field(
+          label: 'Name',
+          hint: 'strix',
+          controller: _name,
+          enabled: !_busy,
+          onChanged: _changed,
+        ),
+        const SizedBox(height: Space.s16),
+        Field(
+          label: 'Address',
+          hint: 'https://box.tailnet.ts.net',
+          controller: _address,
+          enabled: !_busy,
+          onChanged: _changed,
+          onSubmitted: (_) => _add(),
+        ),
+        if (answered != null) ...[
+          const SizedBox(height: Space.s12),
+          Text(answered, style: e.small.tint(e.muted)),
+        ],
+        if (failure != null) ...[
+          const SizedBox(height: Space.s12),
+          Text(failure, style: e.small.tint(e.err)),
+        ],
+        const SizedBox(height: Space.s16),
+        Wrap(
+          spacing: Space.s8,
+          runSpacing: Space.s8,
+          children: [
+            Btn(
+              _checking ? 'Checking' : 'Check the address',
+              onTap: _busy ? null : _check,
+            ),
+            Btn.primary(_adding ? 'Adding' : 'Add', onTap: _busy ? null : _add),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
 /// What a host is, and what a person can do about it: a server profile is
 /// removed. The local daemon is never — it is this machine's, and its profile
 /// is not the Studio's to write. Nothing here signs in: the operator's proxy
@@ -372,6 +584,14 @@ class _HostDetailState extends State<HostDetail> {
     final removeFailure = _removeFailure;
     final enrolled = widget.model.enrolledAtFor(host.name);
     final problem = widget.model.problemFor(host.name);
+    // A host is removed from where it came from: a fleet profile from the
+    // daemon's `fleet.toml`, a host added by its address from this device's
+    // own preferences (native apps D1). A build with no command runner and a
+    // build with no preference store each offer only what they can do.
+    final byUrl = widget.model.urlOf(host.name) != null;
+    final canRemove = byUrl
+        ? widget.model.canKeepUrl
+        : server && widget.model.canAdd && destination != null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -425,10 +645,11 @@ class _HostDetailState extends State<HostDetail> {
                     'heard from.',
           style: e.small.tint(e.muted),
         ),
-        // The affordance follows the runner rather than the host's kind: a
-        // build with no daemon to remove a host through offers nothing. Only a
-        // host reached over SSH has a table of its own to delete.
-        if (server && widget.model.canAdd && destination != null) ...[
+        // The affordance follows where the host comes from rather than the
+        // host's kind: a fleet profile has a table in `fleet.toml` to delete,
+        // and a host added by its address is this device's own (native apps
+        // D1). A build that can do neither offers nothing.
+        if (canRemove) ...[
           const SizedBox(height: Space.s16),
           Row(children: [Btn('Remove…', onTap: () => _remove(context))]),
           if (removeFailure != null) ...[
@@ -453,6 +674,11 @@ class _HostDetailState extends State<HostDetail> {
   /// it names what is lost, and what keeps running.
   Future<void> _remove(BuildContext context) async {
     final host = widget.host;
+    // Where this host came from decides what is lost: a fleet profile's table
+    // is deleted on the daemon, and an address the person added is forgotten
+    // here, on this device, with nothing on that machine touched (native apps
+    // D1).
+    final byUrl = widget.model.urlOf(host.name) != null;
     if (_removeFailure != null) setState(() => _removeFailure = null);
     // The sheet's navigator, taken before the first await: after it the
     // widget's context may be gone, and this is the pop that closes the
@@ -467,8 +693,12 @@ class _HostDetailState extends State<HostDetail> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              'The Studio stops showing it, and this daemon deletes its table '
-              'from fleet.toml. Its own daemon keeps running.',
+              byUrl
+                  ? 'This app stops remembering the address and forgets the '
+                        'host. Nothing on that machine changes, and its daemon '
+                        'keeps running.'
+                  : 'The Studio stops showing it, and this daemon deletes its '
+                        'table from fleet.toml. Its own daemon keeps running.',
             ),
             const SizedBox(height: Space.s16),
             Align(

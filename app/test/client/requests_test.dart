@@ -633,6 +633,11 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
 
   // Repositories, credentials and models.
   await r.call('repos', c.repos);
+  await r.call('forgeCapabilities', () => c.forgeCapabilities('repo-1'));
+  await r.call(
+    'statusContexts',
+    () => c.statusContexts('repo-1', branch: 'main'),
+  );
   await r.call(
     'registerRepo',
     () => c.registerRepo(
@@ -760,6 +765,8 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
 
   // Sessions and the fleet's own screen.
   await r.call('stack', () => c.stack('session-1'));
+  await r.call('commands', () => c.commands('session-1'));
+  await r.call('runCommand', () => c.runCommand('session-1', 'plan', const []));
   await r.stream('sessionEvents', c.sessionEvents('session-1'));
   await r.call(
     'prompt',
@@ -811,6 +818,11 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   );
   await r.call('access', () => c.access('session-1'));
   await r.call('sessionRoster', () => c.sessionRoster('session-1'));
+  await r.call('commands', () => c.commands('session-1'));
+  await r.call(
+    'runCommand',
+    () => c.runCommand('session-1', 'review', const ['--all']),
+  );
   await r.call('sessionIndex', c.sessionIndex);
   await r.call('sessions', () => c.sessions(root));
   await r.call('openSession', () => c.openSession('session-1'));
@@ -909,9 +921,21 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
 
   // The factory's own screen.
   await r.call('factoryItems', c.factoryItems);
+  await r.call(
+    'factoryItemSummaries',
+    () => c.factoryItemSummaries(etag: 'etag-1'),
+  );
+  await r.call(
+    'factoryClosedItems',
+    () => c.factoryClosedItems(before: 'cursor-1', limit: 20),
+  );
   await r.call('factoryStatuses', c.factoryStatuses);
   await r.call('factoryHealth', c.factoryHealth);
   await r.call('factoryItem', () => c.factoryItem('item-1'));
+  await r.call(
+    'factoryTimeline',
+    () => c.factoryTimeline('item-1', since: DateTime.utc(2026, 12, 12, 4, 2)),
+  );
   await r.call('factoryCommand', () => c.factoryCommand('item-1', _approve()));
   await r.call('factoryHostSettings', c.factoryHostSettings);
   await r.call(

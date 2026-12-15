@@ -197,9 +197,11 @@ issues, and so does a route the client issues that has no row.
 | POST | `/api/repos` | registerRepo |  |
 | DELETE | `/api/repos/X` | removeRepo |  |
 | POST | `/api/repos/X/discover` | discoverRepo |  |
+| GET | `/api/repos/X/factory-capabilities` | forgeCapabilities | what the forge offers the factory, for the Connections row and detail |
 | GET | `/api/repos/X/issues` | issues |  |
 | POST | `/api/repos/X/issues/X/spawn` | — | dropped: the new-work dialog starts an agent through spawn; the issue shortcut has no caller |
 | GET | `/api/repos/X/preview-environments?ref=…` | — | dropped: no screen reads preview environments; a preview is opened through the agent’s own /preview route |
+| GET | `/api/repos/X/status-contexts?branch=…` | statusContexts | the contexts a branch’s recent commits carry, for the expected-checks editor |
 | POST | `/api/repos/X/webhook-secret` | issueWebhookSecret |  |
 | POST | `/api/reroutes/X/undo` | undoReroute |  |
 | GET | `/api/runs` | runs |  |

@@ -142,6 +142,17 @@ func (a *factoryAPI) ListAll() []FactoryItem {
 	return a.factoryList(true)
 }
 
+// ChangedSince answers the items whose last write is above seq, the sequence now,
+// and the bridge time a cursor is made of (factory-manager design D9). The
+// journal's order is the store's, so this is a pass-through: nothing about a
+// change is derived twice.
+func (a *factoryAPI) ChangedSince(seq uint64) ([]FactoryItem, uint64, time.Time) {
+	if a.store == nil {
+		return nil, 0, time.Time{}
+	}
+	return a.store.ChangedSince(seq)
+}
+
 // factoryList renders the items one caller asked for, with each submission's
 // size counted over the whole journal rather than over the slice returned.
 func (a *factoryAPI) factoryList(includeDiscarded bool) []FactoryItem {
@@ -876,6 +887,18 @@ func (a *factoryAPI) preflight(ctx context.Context, c FactoryConfig, requestID s
 			reason += " (" + why + ")"
 		}
 		return factoryConfigRefusal("config.repoId", reason, nil)
+	}
+	// The probe's answer is recorded on the repository, so what the instance
+	// reported about itself is readable where the repository is (design F7).
+	// A declaration that disagrees with the instance keeps working for every
+	// operation the probe found, and the notice says which kind to declare
+	// (decision 3).
+	if notice, probeErr := recordForgeProbe(ctx, a.fleet.ws, forge, repo, cred); probeErr != nil {
+		slog.Default().Warn("webbridge: the forge probe could not be recorded",
+			"request", requestID, "repo", c.RepoID, "err", probeErr)
+	} else if notice != "" {
+		slog.Default().Warn("webbridge: the repository's forge declaration disagrees with its instance",
+			"request", requestID, "repo", c.RepoID, "declared", repo.Forge, "notice", notice)
 	}
 	return nil
 }

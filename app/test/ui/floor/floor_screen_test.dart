@@ -6,6 +6,7 @@ import 'package:marshal_app/src/model/floor_list_model.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
 import 'package:marshal_app/src/model/thread_ref.dart';
+import 'package:marshal_app/src/ui/floor/floor_item_view.dart';
 import 'package:marshal_app/src/ui/floor/floor_list.dart';
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
@@ -17,7 +18,10 @@ import '../../support/kit.dart';
 void main() {
   final now = DateTime.utc(2026, 11, 17, 12);
 
-  FloorModel sampleFloor({List<HealthRow> health = const []}) {
+  FloorModel sampleFloor({
+    List<HealthRow> health = const [],
+    String? selectedItemId = 'wo-impl',
+  }) {
     final planItem = factoryItem(
       id: 'wo-plan',
       title: 'Draft intake workflow',
@@ -102,7 +106,7 @@ void main() {
         capUSD: 10,
         blocked: false,
       ),
-      selectedItemId: 'wo-impl',
+      selectedItemId: selectedItemId,
       health: health,
     );
   }
@@ -155,9 +159,6 @@ void main() {
     // rack keeps its place under the list.
     expect(find.byType(DagCanvas), findsNothing);
     expect(find.byType(WorkerRack), findsOneWidget);
-    // The assembly line's bays and cards are no longer drawn here (D1).
-    expect(find.byType(PipelineBay), findsNothing);
-    expect(find.byType(OrderCard), findsNothing);
   });
 
   testWidgets('the header shows the attention line', (tester) async {
@@ -279,7 +280,8 @@ void main() {
   );
 
   testWidgets(
-    'tapping OrderCard fires onSelectOrder and rack slot fires onAttachTui',
+    'tapping an attention row fires onSelectOrder and rack slot fires '
+    'onAttachTui',
     (tester) async {
       final floor = sampleFloor();
       (String, String)? selectedOrder;
@@ -290,6 +292,7 @@ void main() {
         FloorScreen(
           model: floor,
           now: now,
+          foldOverrides: const {'rack': false, 'rack:parked': false},
           onSelectOrder: (host, id) => selectedOrder = (host, id),
           onAttachTui: (cmd) => attachedCommand = cmd,
         ),
@@ -318,7 +321,8 @@ void main() {
   );
 
   testWidgets(
-    'tapping an order card at 800px selects it and opens the inspector Sheet',
+    'tapping an attention row at 800px selects it and opens the item as a '
+    'modal',
     (tester) async {
       final floor = sampleFloor();
       (String, String)? selected;
@@ -330,6 +334,7 @@ void main() {
           now: now,
           onSelectOrder: (host, id) => selected = (host, id),
           onAttachTui: (_) {},
+          itemBuilder: floorItemBuilder(now: now),
         ),
         width: 800,
         height: 900,
@@ -346,23 +351,185 @@ void main() {
 
       expect(selected, ('studio-box', 'wo-plan'));
       expect(find.byType(Sheet), findsOneWidget);
+      expect(find.byType(FloorItemView), findsOneWidget);
     },
   );
 
+  testWidgets('pin to side keeps the item open while another row is opened', (
+    tester,
+  ) async {
+    var model = sampleFloor();
+    await pumpKit(
+      tester,
+      StatefulBuilder(
+        builder: (context, setState) => FloorScreen(
+          model: model,
+          now: now,
+          pinned: true,
+          onPinned: (_) {},
+          onSelectOrder: (host, id) =>
+              setState(() => model = sampleFloor(selectedItemId: id)),
+          onAttachTui: (_) {},
+          itemBuilder: floorItemBuilder(now: now),
+        ),
+      ),
+      width: 1440,
+      height: 900,
+    );
+
+    // The selected item is the panel's, and the list is still drawn beside it
+    // (D6: the list stays usable while the item is open).
+    expect(
+      find.descendant(
+        of: find.byType(FloorItemView),
+        matching: find.text('Stacked PR DAG & conduits'),
+      ),
+      findsOneWidget,
+    );
+    expect(find.byType(FloorList), findsOneWidget);
+
+    await tester.tap(
+      find.descendant(
+        of: find.byType(FloorList),
+        matching: find.text('Verify telemetry host chips'),
+      ),
+    );
+    await tester.pump();
+
+    // Opening another row swaps the panel to it and keeps the item open: no
+    // sheet, no closed panel.
+    expect(find.byType(Sheet), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byType(FloorItemView),
+        matching: find.text('Verify telemetry host chips'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: find.byType(FloorItemView),
+        matching: find.text('Stacked PR DAG & conduits'),
+      ),
+      findsNothing,
+    );
+  });
+
+  testWidgets('a pinned item stays beside the Timeline view', (tester) async {
+    final model = sampleFloor();
+    await pumpKit(
+      tester,
+      FloorScreen(
+        model: model,
+        now: now,
+        pinned: true,
+        onPinned: (_) {},
+        onSelectOrder: (_, _) {},
+        onAttachTui: (_) {},
+        itemBuilder: floorItemBuilder(now: now),
+      ),
+      width: 1440,
+      height: 900,
+    );
+
+    expect(find.byType(FloorItemView), findsOneWidget);
+
+    // D6 states it plainly: switching to the Timeline keeps the panel, and D8
+    // has a timeline row swap it. This Floor was given no rows, which is also
+    // the empty case that used to draw a bare axis with no words.
+    await tester.tap(find.text('Timeline'));
+    await tester.pump();
+
+    expect(find.text('Nothing to trace yet.'), findsOneWidget);
+    expect(find.byType(FloorItemView), findsOneWidget);
+    expect(find.byType(Sheet), findsNothing);
+  });
+
+  testWidgets('pop out returns the item to a modal', (tester) async {
+    var pinned = true;
+    final model = sampleFloor();
+    await pumpKit(
+      tester,
+      StatefulBuilder(
+        builder: (context, setState) => FloorScreen(
+          model: model,
+          now: now,
+          pinned: pinned,
+          onPinned: (next) => setState(() => pinned = next),
+          onAttachTui: (_) {},
+          itemBuilder: floorItemBuilder(now: now),
+        ),
+      ),
+      width: 1440,
+      height: 900,
+    );
+
+    expect(find.byType(Sheet), findsNothing);
+    await tester.tap(find.byTooltip(popOutLabel));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    // The item does not vanish when its panel closes: it is a modal again, on
+    // the item the selection kept (D6). The sheet draws the title, so that is
+    // where the item is named.
+    expect(find.byType(Sheet), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(Sheet),
+        matching: find.text('Stacked PR DAG & conduits'),
+      ),
+      findsOneWidget,
+    );
+    expect(find.byType(FloorItemView), findsOneWidget);
+  });
+
   testWidgets(
-    'tapping an order card at 390px opens the inspector Sheet with its asks',
+    'on a phone the item opens as a full-height sheet with the ask first',
     (tester) async {
-      final floor = sampleFloor();
+      final question = FactoryDecision.fromJson({
+        'id': 'dec-phone',
+        'kind': 'question',
+        'question': 'Should the capture branch keep the old shim?',
+        'reason': 'the plan names both',
+        'effectId': 'effect-phone',
+        'createdAt': '2026-11-17T03:35:00Z',
+      });
+      final floor = buildFloorModel(
+        items: [
+          (
+            host: 'studio-box',
+            item: factoryItem(
+              id: 'wo-ask',
+              title: 'Restack the capture branch',
+              state: 'needs_input',
+              project: '/home/u/marshal',
+              decision: question,
+            ),
+          ),
+        ],
+        independentAgents: const [],
+        hosts: [
+          HostCapacity(
+            host: 'studio-box',
+            reach: HostReach.live,
+            lastContact: now,
+            threads: 1,
+            needsYou: 1,
+          ),
+        ],
+        needsYouCount: 1,
+        readyPullCount: 0,
+        now: now,
+      );
 
       await pumpKit(
         tester,
         FloorScreen(
           model: floor,
           now: now,
-          // Queued folds by default, and the item tapped here is queued.
-          foldOverrides: const {'queued': false, 'merged': false},
           onSelectOrder: (_, _) {},
           onAttachTui: (_) {},
+          itemBuilder: floorItemBuilder(now: now),
         ),
         width: 390,
         height: 844,
@@ -370,7 +537,7 @@ void main() {
 
       final card = find.descendant(
         of: find.byType(FloorList),
-        matching: find.text('Ship worker rack slots'),
+        matching: find.text('Restack the capture branch'),
       );
       await tester.scrollUntilVisible(card, 200);
       await tester.tap(card);
@@ -378,7 +545,18 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
 
       expect(find.byType(Sheet), findsOneWidget);
-      expect(find.byType(StageStrip), findsWidgets);
+      // The phone's sheet fills the height under the safe area (task 1, D10).
+      final sheet = tester.getRect(find.byType(Sheet));
+      expect(sheet.top, closeTo(Space.s32, 2));
+      expect(sheet.bottom, closeTo(844, 2));
+      // The ask is the first thing in it: the reason the person opened the item
+      // is on the first screen (D10).
+      expect(
+        tester.getTopLeft(find.byType(AskCard)).dy,
+        lessThan(tester.getTopLeft(find.byType(StageStrip)).dy),
+      );
+      // Below Layout.medium there is no side to pin to (D6).
+      expect(find.byType(FloorPinButton), findsNothing);
     },
   );
 
@@ -495,11 +673,9 @@ void main() {
       expect(messages, contains(kind));
       if (kind == StateKind.empty) {
         expect(messages, [StateKind.empty]);
-        // An empty floor draws one empty state: no bays, no list and no rows
+        // An empty floor draws one empty state: no list and no rows
         // (floor-attention D1).
-        expect(find.byType(PipelineBay), findsNothing);
         expect(find.byType(FloorList), findsNothing);
-        expect(find.byType(OrderCard), findsNothing);
         expect(find.text('New work item'), findsOneWidget);
       }
     });
@@ -621,6 +797,7 @@ void main() {
         FloorScreen(
           model: idleFloor(withRack: true),
           now: now,
+          foldOverrides: const {'rack': false, 'rack:parked': false},
           onNewWorkOrder: () => newWorkOrderTaps++,
           onAttachTui: (cmd) => attached = cmd,
         ),
@@ -631,9 +808,7 @@ void main() {
       expect(find.byType(TelemetryBar), findsOneWidget);
       // The bays and their "Nothing in this station" lines are gone: an idle
       // floor is one empty state above its rack (floor-attention D1).
-      expect(find.byType(PipelineBay), findsNothing);
       expect(find.byType(FloorList), findsNothing);
-      expect(find.byType(OrderCard), findsNothing);
 
       final emptyState = tester.widget<StateMessage>(find.byType(StateMessage));
       expect(emptyState.kind, StateKind.empty);
@@ -667,7 +842,6 @@ void main() {
       height: 900,
     );
 
-    expect(find.byType(PipelineBay), findsNothing);
     expect(find.byType(StateMessage), findsOneWidget);
     expect(find.byType(WorkerRack), findsNothing);
   });
@@ -788,7 +962,6 @@ void main() {
       expect(find.byType(TelemetryBar), findsNothing);
       expect(find.text('Factory floor'), findsNothing);
       expect(find.text('Nothing on the floor'), findsOneWidget);
-      expect(find.byType(PipelineBay), findsNothing);
       expect(find.byType(StateMessage), findsOneWidget);
       expect(find.text('New work item'), findsOneWidget);
       expect(find.byType(WorkerRack), findsOneWidget);
@@ -807,6 +980,7 @@ void main() {
       FloorScreen(
         model: floor,
         now: now,
+        foldOverrides: const {'rack': false, 'rack:parked': false},
         onOpenTranscript: (host, id) => openedTranscript = (host, id),
         onAttachTui: (cmd) => attachedCommand = cmd,
       ),
@@ -878,6 +1052,7 @@ void main() {
         FloorScreen(
           model: floor,
           now: now,
+          foldOverrides: const {'rack': false, 'rack:parked': false},
           onOpenTranscript: (host, id) => opened = (host, id),
         ),
         width: 1440,
@@ -885,18 +1060,16 @@ void main() {
       );
 
       final rack = tester.widget<WorkerRack>(find.byType(WorkerRack));
-      expect(rack.slots.map((s) => s.role), [
-        'Implementer',
-        'Reviewer · parked',
-      ]);
+      expect(rack.slots.map((s) => s.role), ['Implementer', 'Reviewer']);
       final parked = rack.slots.last;
+      expect(parked.parked, isTrue);
       expect(parked.status, Status.idle);
       expect(parked.tooltip, contains('parked'));
       expect(parked.onTap, isNotNull);
 
       final chip = find.descendant(
         of: find.byType(WorkerRack),
-        matching: find.text('Reviewer · parked'),
+        matching: find.text('Reviewer'),
       );
       expect(chip, findsOneWidget);
       // The tooltip is on the slot's own widget, so a hover or a long press
@@ -1265,6 +1438,10 @@ void main() {
         ),
         now: now,
         onNewWorkOrder: () {},
+        // The item is the pinned panel, which is where the held step's word
+        // is drawn now (floor-attention D5, D6).
+        pinned: true,
+        itemBuilder: floorItemBuilder(now: now),
       ),
       width: 1440,
       height: 900,

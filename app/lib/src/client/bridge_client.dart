@@ -1987,6 +1987,46 @@ class BridgeClient {
     return FactoryItem.fromJson(body['item'] as Map<String, dynamic>);
   }
 
+  /// GET /api/factory/items/{id}/timeline?since=…: the item's spans of work
+  /// and waiting in the requested window. [since] is sent as RFC 3339 UTC.
+  ///
+  /// The timeline route names an unknown item with `unknown factory item`,
+  /// which remains a 404 failure just as [factoryItem]'s missing item is. Any
+  /// other 404 is a daemon that predates the route: it answers an empty
+  /// timeline, with empty window stamps to say that the bridge served none.
+  Future<FactoryTimeline> factoryTimeline(String id, {DateTime? since}) async {
+    late final Response response;
+    try {
+      response = await _transport.send(
+        Request(
+          path: '/api/factory/items/${Uri.encodeComponent(id)}/timeline',
+          query: {'since': ?since?.toUtc().toIso8601String()},
+        ),
+      );
+    } on BridgeFailure catch (failure) {
+      if (failure.status != 404 || failure.message == 'unknown factory item') {
+        rethrow;
+      }
+      return _unavailableFactoryTimeline(id);
+    }
+    if (response.status == 404) {
+      final failure = bridgeFailure(response.status, response.body);
+      if (failure.message == 'unknown factory item') throw failure;
+      return _unavailableFactoryTimeline(id);
+    }
+    if (!response.ok) throw bridgeFailure(response.status, response.body);
+    return FactoryTimeline.fromJson(_object(response));
+  }
+
+  static FactoryTimeline _unavailableFactoryTimeline(String id) =>
+      FactoryTimeline(
+        itemID: id,
+        since: '',
+        until: '',
+        spans: const [],
+        totals: const {},
+      );
+
   /// POST /api/factory/items/{id}/commands: everything a person does to an
   /// item. The answer is the item as the command left it.
   ///
@@ -2241,6 +2281,26 @@ class BridgeClient {
     '/api/repos/${Uri.encodeComponent(repoID)}/discover',
     DiscoveryReport.fromJson,
     method: 'POST',
+  );
+
+  /// GET /api/repos/{id}/factory-capabilities: what the repository's forge can
+  /// do for the factory, with the reason a missing operation is missing. A
+  /// forge that could not be asked answers with `error` set, not a failure.
+  Future<ForgeCapabilities> forgeCapabilities(String repoID) => _objectOf(
+    '/api/repos/${Uri.encodeComponent(repoID)}/factory-capabilities',
+    ForgeCapabilities.fromJson,
+  );
+
+  /// GET /api/repos/{id}/status-contexts: the commit status contexts the
+  /// branch's recent commits carry, for the expected-checks editor. No branch
+  /// asks for the repository's own.
+  Future<CommitStatusContexts> statusContexts(
+    String repoID, {
+    String? branch,
+  }) => _objectOf(
+    '/api/repos/${Uri.encodeComponent(repoID)}/status-contexts',
+    CommitStatusContexts.fromJson,
+    query: {if (branch != null && branch.isNotEmpty) 'branch': branch},
   );
 
   /// GET /api/runs: every plan run the bridge knows, with the digest each

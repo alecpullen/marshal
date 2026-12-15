@@ -103,10 +103,16 @@ class _ThreadComposerState extends State<ThreadComposer> {
   }
 
   /// The composer's text follows the thread's draft (a clear after a send, a
-  /// draft restored by another screen).
+  /// draft restored by another screen, the text Ask Marshal opens with).
+  ///
+  /// The caret goes after the text: a prefill is a question waiting for its
+  /// rest, so the person types on from the end. A sync that would not change
+  /// the text does nothing, so a caret moved while typing stays put.
   void _syncFromThread() {
     if (_text.text == widget.view.draft) return;
-    _text.text = widget.view.draft;
+    _text
+      ..text = widget.view.draft
+      ..selection = TextSelection.collapsed(offset: _text.text.length);
   }
 
   void _syncToThread() {

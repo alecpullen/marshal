@@ -1,5 +1,6 @@
 import '../../model/age.dart';
 import '../../model/inbox_model.dart' as model;
+import '../../model/work_item_model.dart' show roleWords;
 import '../kit/kit.dart';
 
 /// Posts an answer: the action, with the reply's words or one answer per
@@ -403,4 +404,69 @@ class _AnswerableAskState extends State<AnswerableAsk> {
     model.AskKind.completion => AskKind.decision,
     model.AskKind.budgetPaused => AskKind.budgetPaused,
   };
+}
+
+/// One request a worker of a work item is parked on: which worker asks, and the
+/// ask itself (factory reliability finding 7).
+typedef WorkerAskView = ({String role, model.Ask ask});
+
+/// The key of one worker's request card, where several are drawn together.
+///
+/// A request's id is unique only within its session — most agents' first call
+/// is `ollama-0` — so two workers parked at once can report the same id. The
+/// host and session are what an answer names too, so they disambiguate the
+/// cards as they disambiguate the answers.
+String workerAskKey(model.Ask ask) =>
+    'worker-ask/${ask.host}/${ask.sessionId}/${ask.id}';
+
+/// A worker's own request, drawn where the item is shown — the item's page and
+/// the Floor's inspector alike.
+///
+/// The request is an [AnswerableAsk] here as it is in Needs you, so it is
+/// answered one way wherever it appears (design-system.md §5); what this widget
+/// adds is only the line naming the worker that is parked on it.
+class WorkerAskCard extends StatelessWidget {
+  const WorkerAskCard({
+    super.key,
+    required this.role,
+    required this.ask,
+    required this.now,
+    this.onAnswer,
+  });
+
+  /// The worker's role on the item (implementer, reviewer, …), in the bridge's
+  /// words.
+  final String role;
+  final model.Ask ask;
+  final DateTime now;
+  final AnswerAsk? onAnswer;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    final words = roleWords(role.trim());
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(left: Space.s4),
+          child: Text(
+            words.isEmpty
+                ? 'A worker is waiting on you'
+                : '$words is waiting on you',
+            style: e.small.tint(e.muted),
+          ),
+        ),
+        const SizedBox(height: Space.s4),
+        AnswerableAsk(
+          ask: ask,
+          // In its thread the card keeps its actions: the item's page and the
+          // Floor are where the request is answered (design C5).
+          placement: AskPlacement.thread,
+          now: now,
+          onAnswer: onAnswer,
+        ),
+      ],
+    );
+  }
 }

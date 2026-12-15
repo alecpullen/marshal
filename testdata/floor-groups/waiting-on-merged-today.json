@@ -1,0 +1,141 @@
+{
+  "name": "merged today: earlier merges and items with no next move are left out",
+  "host": "strix",
+  "now": "2026-12-12T12:00:00Z",
+  "grouping": "waitingOn",
+  "base": {
+    "id": "item",
+    "title": "Work item",
+    "state": "ready",
+    "stage": "",
+    "repoId": "repo-1",
+    "projectRoot": "/home/u/alpha",
+    "hostId": "local",
+    "branch": "factory/item",
+    "baseSha": "base-1",
+    "version": 1,
+    "draft": {
+      "requestId": "req-1",
+      "title": "Work item",
+      "plan": "",
+      "spec": "",
+      "config": {
+        "repoId": "repo-1",
+        "projectRoot": "/home/u/alpha",
+        "hostId": "local",
+        "targetBranch": "main",
+        "workspace": "",
+        "native": true,
+        "implementerRouting": null,
+        "reviewerRouting": null,
+        "reviewerInstructions": "",
+        "implementerAuto": true,
+        "expectedChecks": [],
+        "noRequiredCiAcknowledged": true,
+        "maxRounds": 3,
+        "ciPollSeconds": 30,
+        "ciWaitSeconds": 900
+      }
+    },
+    "createdAt": "2026-12-12T01:00:00Z",
+    "approvedAt": "2026-12-12T01:05:00Z",
+    "updatedAt": "2026-12-12T10:00:00Z"
+  },
+  "orders": [
+    {
+      "stage": "ready",
+      "status": "ready",
+      "summary": "Merged",
+      "item": {
+        "id": "item-today",
+        "title": "Landed this morning",
+        "state": "ready",
+        "prs": [
+          {
+            "number": 411,
+            "url": "https://forge.test/o/r/pull/411",
+            "nodeId": "node-411",
+            "headRef": "factory/item-today",
+            "baseRef": "main",
+            "headSha": "head-411",
+            "baseSha": "base-1",
+            "state": "merged",
+            "draft": false
+          }
+        ],
+        "completion": {
+          "status": "complete",
+          "records": [
+            {
+              "id": "rec-today",
+              "at": "2026-12-12T04:00:00Z",
+              "actor": "you",
+              "goal": "land it",
+              "criteria": "",
+              "links": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "stage": "ready",
+      "status": "ready",
+      "summary": "Merged",
+      "item": {
+        "id": "item-yesterday",
+        "title": "Landed yesterday",
+        "state": "ready",
+        "prs": [
+          {
+            "number": 410,
+            "url": "https://forge.test/o/r/pull/410",
+            "nodeId": "node-410",
+            "headRef": "factory/item-yesterday",
+            "baseRef": "main",
+            "headSha": "head-410",
+            "baseSha": "base-1",
+            "state": "merged",
+            "draft": false
+          }
+        ],
+        "completion": {
+          "status": "complete",
+          "records": [
+            {
+              "id": "rec-yesterday",
+              "at": "2026-12-11T09:00:00Z",
+              "actor": "you",
+              "goal": "land it",
+              "criteria": "",
+              "links": []
+            }
+          ]
+        },
+        "updatedAt": "2026-12-11T09:00:00Z"
+      }
+    },
+    {
+      "stage": "plan",
+      "status": "needsYou",
+      "summary": "Draft",
+      "item": {
+        "id": "item-draft",
+        "title": "Waiting on nobody",
+        "state": "draft"
+      }
+    }
+  ],
+  "statuses": {
+    "item-today": { "waitingOn": "none" },
+    "item-yesterday": { "waitingOn": "none" },
+    "item-draft": { "waitingOn": "none" }
+  },
+  "groups": [
+    {
+      "key": "merged",
+      "title": "Merged today",
+      "rows": [{ "item": "item-today", "for": "04:00", "now": "Merged and completed" }]
+    }
+  ]
+}

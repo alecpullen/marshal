@@ -1,6 +1,8 @@
 package bridge
 
 import (
+	"log/slog"
+	"sync"
 	"time"
 )
 
@@ -19,6 +21,19 @@ type factorySchedulerHealth struct {
 	// stopped is set when Run has returned: nothing moves until the daemon
 	// restarts or the process is replaced.
 	stopped bool
+	// passStartedAt is when the pass now running began, or zero when none is.
+	// It is what separates a host that has not finished its first pass from
+	// one whose pass has not returned: the first has no start and no good
+	// pass, the second keeps a start that only grows (reliability finding 2).
+	passStartedAt time.Time
+	// passWork names what that pass was doing when it last said: the item it
+	// was scheduling, or the phase it had reached. It is empty when the pass
+	// has said nothing, and it is only read by the stuck-pass warning.
+	passWork string
+	// passWarnedAt is when the stuck-pass warning last fired for the running
+	// pass, or zero when it has not. A pass that stays blocked repeats the
+	// warning no more often than factoryPassStuckRepeat.
+	passWarnedAt time.Time
 	// lastPassAt is when a pass last completed without failing, or zero when
 	// none has. It is the last good pass and not the last attempt, so a long
 	// outage does not make a stale pass look current.
@@ -40,6 +55,19 @@ const (
 	factorySchedulerStopped = "stopped"
 )
 
+// factoryPassStuckAfter is how long one pass may run before the bridge says so.
+// A pass is the assessment and then the tick over the host's items, a handful
+// of forge reads each, and the loop's own poll delay is fifteen seconds by
+// default: twenty of those delays is far past a pass that is making progress,
+// and well inside the twenty minutes the pass of 14 December sat blocked before
+// a person read the bridge's state by hand (reliability finding 2).
+const factoryPassStuckAfter = 5 * time.Minute
+
+// factoryPassStuckRepeat is how often that warning repeats while one pass stays
+// blocked. A pass stuck overnight is still in the log at the end of it, and one
+// that is merely slow for a few minutes does not fill the log while it moves.
+const factoryPassStuckRepeat = 5 * time.Minute
+
 // Health is how the factory's own machinery is doing (legibility spec D8): the
 // scheduler's state and its last pass, the forge's pause, the model providers'
 // pauses, the items that cannot be read, and nothing about any one item's work.
@@ -60,6 +88,15 @@ func (c *FactoryController) Health() FactoryHealth {
 		Failures:    h.failures,
 		LastError:   h.lastError,
 		LastErrorAt: h.lastErrorAt,
+	}
+	// A pass that has not returned is served with the time it started, so a
+	// client can tell a host that has not finished its first pass (no start, no
+	// good pass) from one whose pass has been running for twenty minutes
+	// (reliability finding 2). Absent when no pass is running, so an older
+	// client reads the health block exactly as it did.
+	if !h.passStartedAt.IsZero() {
+		started := h.passStartedAt
+		out.PassStartedAt = &started
 	}
 	switch {
 	case h.stopped:
@@ -97,6 +134,108 @@ func (c *FactoryController) recordGoodPass() {
 	c.health.lastPassAt = at
 	c.health.failures = 0
 	c.healthMu.Unlock()
+}
+
+// beginPass records that a pass has begun and starts the watchdog that says so
+// if it does not return. The returned func records that the pass is over — the
+// caller defers it, so a pass that fails and one that succeeds both clear the
+// start (reliability finding 2).
+//
+// The record is the point: the running pass is the one thing that separates a
+// host that has not finished its first pass from one whose pass will never
+// return, and before this the two looked the same from outside.
+func (c *FactoryController) beginPass() (end func()) {
+	start := c.now()
+	done := make(chan struct{})
+	c.healthMu.Lock()
+	c.health.passStartedAt = start
+	c.health.passWork = ""
+	c.health.passWarnedAt = time.Time{}
+	c.healthMu.Unlock()
+	go c.watchPass(start, done)
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			close(done)
+			c.healthMu.Lock()
+			c.health.passStartedAt = time.Time{}
+			c.health.passWork = ""
+			c.health.passWarnedAt = time.Time{}
+			c.healthMu.Unlock()
+		})
+	}
+}
+
+// notePassWork names what the pass now running is doing, so the warning about a
+// pass that does not return says which item it was on rather than only how long
+// it has been. It does nothing when no pass is running, and it is the caller's
+// job not to hold obsMu when it calls: a health read takes healthMu and then
+// obsMu, never the other way round.
+func (c *FactoryController) notePassWork(what string) {
+	c.healthMu.Lock()
+	if !c.health.passStartedAt.IsZero() {
+		c.health.passWork = what
+	}
+	c.healthMu.Unlock()
+}
+
+// watchPass says in the log that the pass which began at start is still
+// running, once it is older than a pass should be and again no more often than
+// factoryPassStuckRepeat while it stays blocked. done is closed when the pass
+// returns, which is the only other thing that ends it.
+//
+// The wait is the controller's own seam rather than the run loop's, so a test
+// drives a five-minute threshold without sleeping and the loop's poll delay
+// stays what the production loop waits on.
+func (c *FactoryController) watchPass(start time.Time, done <-chan struct{}) {
+	wait := factoryPassStuckAfter
+	for {
+		select {
+		case <-done:
+			return
+		case <-c.passWatchAfter(wait):
+		}
+		select {
+		case <-done:
+			return
+		default:
+		}
+		if c.noteStuckPass(start) {
+			wait = factoryPassStuckRepeat
+		}
+	}
+}
+
+// noteStuckPass logs the pass that began at start if it is older than a pass
+// should be and has not been reported inside the repeat interval. It reports
+// whether it logged.
+func (c *FactoryController) noteStuckPass(start time.Time) bool {
+	now := c.now()
+	ran := now.Sub(start)
+	if ran < factoryPassStuckAfter {
+		return false
+	}
+	c.healthMu.Lock()
+	if !c.health.passStartedAt.Equal(start) {
+		// Another pass began under the watchdog between the wake and the read:
+		// that one's own watchdog speaks for it.
+		c.healthMu.Unlock()
+		return false
+	}
+	if !c.health.passWarnedAt.IsZero() && now.Sub(c.health.passWarnedAt) < factoryPassStuckRepeat {
+		c.healthMu.Unlock()
+		return false
+	}
+	c.health.passWarnedAt = now
+	work := c.health.passWork
+	c.healthMu.Unlock()
+
+	attrs := []any{"for", ran.Round(time.Second).String()}
+	if work != "" {
+		attrs = append(attrs, "doing", work)
+	}
+	slog.Default().Warn("webbridge: factory pass is still running after a pass should have returned", attrs...)
+	return true
 }
 
 // recordFailedPass notes a pass that failed: how many have failed in a row,

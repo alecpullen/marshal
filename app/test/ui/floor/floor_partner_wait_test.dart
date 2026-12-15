@@ -23,7 +23,12 @@ void main() {
           now: now,
           // Every group open: the waiting order is queued, and Queued folds by
           // default (D10).
-          foldOverrides: const {'queued': false, 'merged': false},
+          foldOverrides: const {
+            'queued': false,
+            'merged': false,
+            'rack': false,
+            'rack:parked': false,
+          },
           onNewWorkOrder: () {},
           onSelectOrder: (_, _) {},
           onSelectProject: (_) {},
@@ -44,10 +49,14 @@ void main() {
       find.text('Last: file.read go.mod', findRichText: true),
       findsWidgets,
     );
-    // Only the partner's implementer runs: one running bar in the rack, and
-    // it is not the reviewer's.
-    expect(find.byTooltip('Reviewer running'), findsNothing);
-    expect(find.byTooltip('Implementer running'), findsOneWidget);
+    // Only the partner's lane runs; the waiting order's reviewer is idle.
+    final slots = tester.widget<WorkerRack>(find.byType(WorkerRack)).slots;
+    expect({
+      for (final s in slots) s.role: s.status,
+    }, containsPair('Journal size 3: compaction', Status.running));
+    expect({
+      for (final s in slots) s.role: s.status,
+    }, containsPair('Reviewer', Status.idle));
   });
 
   testWidgets('the waiting order says what it waits for in words', (

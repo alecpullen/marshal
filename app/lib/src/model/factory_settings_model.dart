@@ -18,12 +18,22 @@ class FactorySettingsModel extends ChangeNotifier {
   FactorySettingsModel(this._client);
 
   /// A model already holding its settings, for a test or the gallery.
-  FactorySettingsModel.fixture({int lanes = 2, int slotLimit = 8})
-    : _client = null,
-      _eTag = 'v1',
-      _loaded = true {
+  ///
+  /// [ceiling] is the most lanes the host's slots can run, which the bridge
+  /// reports; it defaults to the slot limit, which is what a host that could run
+  /// one lane per slot answered before the cap existed.
+  FactorySettingsModel.fixture({
+    int lanes = 2,
+    int slotLimit = 8,
+    int? ceiling,
+    String? reason,
+  }) : _client = null,
+       _eTag = 'v1',
+       _loaded = true {
     _lanes = lanes;
     _slotLimit = slotLimit;
+    _ceiling = ceiling ?? slotLimit;
+    _effectiveReason = reason;
     _chosen = _clamp(lanes);
     _opened = _chosen;
   }
@@ -32,6 +42,8 @@ class FactorySettingsModel extends ChangeNotifier {
 
   int _lanes = 1;
   int _slotLimit = 1;
+  int _ceiling = 1;
+  String? _effectiveReason;
   String _eTag = '';
   bool _loaded = false;
   bool _loading = false;
@@ -42,20 +54,30 @@ class FactorySettingsModel extends ChangeNotifier {
   int _chosen = 1;
 
   /// The count the section opened with: the effective one, which is the
-  /// host's own kept between one lane and its slots.
+  /// host's own kept between one lane and its ceiling.
   ///
   /// It is what an unsaved edit is measured against rather than the stored
-  /// count, because a stored count above the slot limit is honoured as the
-  /// limit (spec §2.2) and preserved: the section is not dirty for showing
-  /// the limit, and saving it would write the limit over the stored count
+  /// count, because a stored count above the ceiling is honoured as the
+  /// ceiling (spec §2.2) and preserved: the section is not dirty for showing
+  /// the ceiling, and saving it would write the ceiling over the stored count
   /// nobody asked to change.
   int _opened = 1;
 
   /// The lanes the host holds now.
   int get lanes => _lanes;
 
-  /// The host's agent slots, which no lane count may exceed.
+  /// The host's agent slots. A lane count is kept within the ceiling they
+  /// imply, which is these divided by the workers one item may hold at once.
   int get slotLimit => _slotLimit;
+
+  /// The most lanes this host's slots can run. It is lower than [slotLimit]
+  /// when one work item can hold more than one worker at once, which is why a
+  /// lane count is kept between one and this rather than one and the slots.
+  int get ceiling => _ceiling;
+
+  /// Why the host runs fewer lanes than were stored, in the bridge's words, or
+  /// null when nothing capped the stored count.
+  String? get effectiveReason => _effectiveReason;
 
   /// The count the section is showing: the host's, or one changed and not yet
   /// saved.
@@ -83,8 +105,8 @@ class FactorySettingsModel extends ChangeNotifier {
   /// Whether the count on screen is one the host has not accepted.
   bool get hasUnsavedEdits => _loaded && _chosen != _opened;
 
-  /// Sets the count to save, kept between one lane and the host's slots: a
-  /// lane count the host cannot run is not offered.
+  /// Sets the count to save, kept between one lane and the [ceiling]: a lane
+  /// count the host cannot run is not offered.
   void choose(int lanes) {
     final clamped = _clamp(lanes);
     if (clamped == _chosen) return;
@@ -118,8 +140,8 @@ class FactorySettingsModel extends ChangeNotifier {
   Future<void> save() async {
     if (_saving || !_loaded) return;
     final chosen = _chosen;
-    // Nothing was changed here: a count above the slot limit is shown as the
-    // limit and kept as it is, so saving it would write a value nobody chose.
+    // Nothing was changed here: a count above the ceiling is shown as the
+    // ceiling and kept as it is, so saving it would write a value nobody chose.
     if (chosen == _opened) return;
     _saving = true;
     _saveError = null;
@@ -164,9 +186,9 @@ class FactorySettingsModel extends ChangeNotifier {
   static String _saved(int lanes) =>
       'Saved: this host runs $lanes ${lanes == 1 ? 'lane' : 'lanes'}.';
 
-  /// [lanes] kept between one and the host's agent slots.
+  /// [lanes] kept between one and the lanes the host can run.
   int _clamp(int lanes) {
-    final limit = _slotLimit < 1 ? 1 : _slotLimit;
+    final limit = _ceiling < 1 ? 1 : _ceiling;
     if (lanes < 1) return 1;
     if (lanes > limit) return limit;
     return lanes;
@@ -176,6 +198,13 @@ class FactorySettingsModel extends ChangeNotifier {
   void _apply(FactoryHostSettingsState state) {
     _lanes = state.settings.lanes;
     _slotLimit = state.slotLimit;
+    // A bridge that reports no ceiling sends 0 — the zero value, omitted on the
+    // wire — and then the slots are the limit, which is the rule the section
+    // always had. A bridge old enough to omit the key altogether is refused by
+    // the decode, so this reads the field rather than its absence.
+    final ceiling = state.laneCeiling;
+    _ceiling = ceiling > 0 ? ceiling : state.slotLimit;
+    _effectiveReason = state.effectiveReason;
     _eTag = state.eTag;
     _chosen = _clamp(_lanes);
     _opened = _chosen;

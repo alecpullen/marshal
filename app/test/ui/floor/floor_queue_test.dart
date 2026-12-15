@@ -254,8 +254,9 @@ void main() {
 
     expect(find.text('Last updated 1m ago'), findsOneWidget);
     expect(find.text('queue is down'), findsOneWidget);
-    // The rack and the last queue rows each name the orders again.
-    expect(find.text('Running order'), findsNWidgets(2));
+    // The rack is closed, so only the attention list and the last queue rows
+    // name the orders; the lane the rack would add is not drawn.
+    expect(find.text('Running order'), findsOneWidget);
     expect(find.text('Order wo-2'), findsNWidgets(2));
     expect(find.byType(RankedList), findsOneWidget);
   });
@@ -327,7 +328,6 @@ void main() {
     await tester.pump();
 
     expect(find.byType(FloorList), findsOneWidget);
-    expect(find.byType(PipelineBay), findsNothing);
     expect(find.byType(RankedList), findsNothing);
   });
 }

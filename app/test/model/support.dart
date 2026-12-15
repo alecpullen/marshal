@@ -130,6 +130,7 @@ FactoryItem factoryItem({
   DateTime? updatedAt,
   String? rank,
   FactorySubmissionRef? submission,
+  FactoryStack? stack,
 }) => FactoryItem.fromJson({
   'id': id,
   'title': title,
@@ -181,6 +182,7 @@ FactoryItem factoryItem({
   if (completion != null) 'completion': completion.toJson(),
   'rank': ?rank,
   'submission': ?submission?.toJson(),
+  'stack': ?stack?.toJson(),
   'createdAt': '2026-11-17T09:00:00Z',
   'approvedAt': '2026-11-17T09:05:00Z',
   'updatedAt': (updatedAt ?? DateTime.utc(2026, 11, 17, 10)).toIso8601String(),
@@ -422,6 +424,27 @@ FactoryWorker factoryWorker({
   'spawnEffectId': spawnEffectId ?? 'effect-$role',
   'parked': parked,
   'subagents': {'enabled': false, 'concurrency': 0},
+});
+
+/// One factory effect as the bridge journals it: a step of the item's run, in
+/// the status it holds, naming the worker it starts when it has one.
+FactoryEffect factoryEffect(
+  String kind, {
+  String status = 'dispatched',
+  String? id,
+  String workerRole = 'implementer',
+  FactoryWorker? worker,
+}) => FactoryEffect.fromJson({
+  'id': id ?? 'effect-$kind',
+  'kind': kind,
+  'status': status,
+  'workerRole': workerRole,
+  'round': 1,
+  'approvalRevision': 1,
+  'worker': worker?.toJson(),
+  'expectedHead': 'head-1',
+  'expectedBase': 'base-1',
+  'createdAt': '2026-11-17T09:00:00Z',
 });
 
 /// One linked pull request as a test writes one: the item's own record of the

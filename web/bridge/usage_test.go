@@ -139,9 +139,9 @@ func TestUsageReportAggregatesEachWay(t *testing.T) {
 	}
 
 	for by, want := range map[string][]usagePoint{
-		"project": {{"/proj/b", 2.0, 150}, {"/proj/a", 1.5, 300}},
-		"role":    {{"reviewer", 2.0, 150}, {"implementer", 1.5, 300}},
-		"model":   {{"m2", 2.0, 150}, {"m1", 1.5, 300}},
+		"project": {{Key: "/proj/b", Label: "b", CostUSD: 2.0, Tokens: 150}, {Key: "/proj/a", Label: "a", CostUSD: 1.5, Tokens: 300}},
+		"role":    {{Key: "reviewer", CostUSD: 2.0, Tokens: 150}, {Key: "implementer", CostUSD: 1.5, Tokens: 300}},
+		"model":   {{Key: "m2", CostUSD: 2.0, Tokens: 150}, {Key: "m1", CostUSD: 1.5, Tokens: 300}},
 	} {
 		got := get(by).Series
 		if len(got) != len(want) {
@@ -263,4 +263,66 @@ func TestRealTelemetryPayloadReachesLedgerAndBudget(t *testing.T) {
 		}
 		return false
 	})
+}
+
+// A factory agent records its spend against the throwaway checkout it ran in.
+// The report counts that spend towards the project its work item is in, by
+// the folder name a person knows, and by item under the item's title.
+func TestUsageReportNamesFactoryWork(t *testing.T) {
+	f, now := usageFleet(t)
+	store, err := OpenFactoryStore(filepath.Join(t.TempDir(), "factory"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	f.SetFactoryController(NewFactoryController(store, nil, f.now))
+
+	req := factoryReq()
+	req.Title, req.Config.ProjectRoot = "Audit 3: the audit log in the Studio", "/home/me/projects/marshal"
+	item, err := store.Create(req, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Update(item.ID, "workers", item.Version, json.RawMessage(`{"workers":true}`), func(it *FactoryItem) error {
+		it.Workers = append(it.Workers, FactoryWorker{AgentID: "w1", Role: "implementer"}, FactoryWorker{AgentID: "w2", Role: "reviewer"})
+		return nil
+	}, now); err != nil {
+		t.Fatal(err)
+	}
+
+	rows := []UsageRow{
+		usageRow("w1", 1, now.Add(-time.Hour), 1.0),
+		usageRow("w2", 1, now.Add(-time.Hour), 0.5),
+		usageRow("solo", 1, now.Add(-time.Hour), 0.25),
+	}
+	rows[0].Project = "/state/work/w1"
+	rows[1].Project = "/state/work/w2"
+	rows[2].Project = "/home/me/projects/kardexis"
+	if _, err := f.usage.Append(rows); err != nil {
+		t.Fatal(err)
+	}
+
+	for by, want := range map[string][]usagePoint{
+		"project": {
+			{Key: "/home/me/projects/marshal", Label: "marshal", CostUSD: 1.5, Tokens: 300},
+			{Key: "/home/me/projects/kardexis", Label: "kardexis", CostUSD: 0.25, Tokens: 150},
+		},
+		"item": {
+			{Key: "item:" + item.ID, Label: "Audit 3: the audit log in the Studio", CostUSD: 1.5, Tokens: 300},
+			{Key: "project:/home/me/projects/kardexis", Label: "kardexis (outside the factory)", CostUSD: 0.25, Tokens: 150},
+		},
+	} {
+		rep, err := f.usageReport(7*24*time.Hour, "7d", by, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rep.Series) != len(want) {
+			t.Fatalf("by %s: series = %+v", by, rep.Series)
+		}
+		for i := range want {
+			if rep.Series[i] != want[i] {
+				t.Errorf("by %s [%d] = %+v, want %+v", by, i, rep.Series[i], want[i])
+			}
+		}
+	}
 }

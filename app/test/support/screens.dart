@@ -2621,6 +2621,37 @@ final screens = <ScreenCase>[
         kind: () => _workItemScreen(state: kind),
     },
   ),
+  // A ready item whose merge waits on a need (factory reliability 10): the
+  // card names the need by short id and title, opens it, and draws Merge and
+  // complete disabled with the sentence that says what brings it.
+  ScreenCase(
+    name: 'work item · merges after a need',
+    ready: _stackedFinish,
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stackedFinish(state: kind),
+    },
+  ),
+  // The retarget window: every need has merged and the bridge has not yet
+  // moved the pull request onto the target branch, so the merge waits on that.
+  ScreenCase(
+    name: 'work item · waiting for the retarget',
+    ready: () => _stackedFinish(retargeting: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stackedFinish(state: kind, retargeting: true),
+    },
+  ),
+  // The other direction: a need whose own finish says which work its merge
+  // unblocks.
+  ScreenCase(
+    name: 'work item · a need others wait on',
+    ready: () => _needWithDependents(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _needWithDependents(state: kind),
+    },
+  ),
   // A worker parked on a request for the person (factory reliability finding
   // 7): the item page draws the request where the item is shown, naming the
   // worker that waits, so a person told the item needs them has it to answer
@@ -4134,9 +4165,15 @@ Widget _marshalPlace({StateKind? state, MarshalModel? model}) {
 /// pull request merged and the run waits on the person, so the item holds that
 /// merged pull request rather than an open one (factory reliability, finding 3).
 contract.FactoryItem _workItem({
+  String id = 'item-8',
+  String title = 'Work item thread',
   String itemState = 'needs_input',
   String? decisionKind = 'question',
   bool pull = false,
+  String pullBaseRef = 'main',
+  String pullState = 'open',
+  contract.FactoryStack? stack,
+  List<String> needs = const [],
   bool legible = false,
   bool activeRun = false,
   bool deliveryMerged = false,
@@ -4146,8 +4183,8 @@ contract.FactoryItem _workItem({
   Map<String, Object?>? specFrom,
   String? discardedReason,
 }) => contract.FactoryItem.fromJson({
-  'id': 'item-8',
-  'title': 'Work item thread',
+  'id': id,
+  'title': title,
   'state': reviewingBesideChecks ? 'reviewing' : itemState,
   'stage': reviewingBesideChecks ? 'review' : 'implement',
   'repoId': 'repo-1',
@@ -4265,10 +4302,10 @@ contract.FactoryItem _workItem({
             'url': 'https://forge.test/o/r/pull/412',
             'nodeId': 'node-412',
             'headRef': 'factory/item-8',
-            'baseRef': 'main',
+            'baseRef': pullBaseRef,
             'headSha': 'head-412',
             'baseSha': 'base-1',
-            'state': deliveryMerged ? 'merged' : 'open',
+            'state': deliveryMerged ? 'merged' : pullState,
             'draft': false,
           },
         ]
@@ -4303,6 +4340,10 @@ contract.FactoryItem _workItem({
         'createdAt': '2026-11-17T04:10:00Z',
       },
   ],
+  // The work this item builds on, and the base its pull request was made on
+  // (queue spec §4.2): what a finish that waits on another merge reads.
+  if (needs.isNotEmpty) 'needs': needs,
+  'stack': ?stack?.toJson(),
   'decision': decisionKind == null
       ? null
       : {
@@ -4478,10 +4519,19 @@ Widget _discardSheet() => discardSheetFor(
 /// rather than as work still going (factory reliability, finding 3).
 Widget _workItemScreen({
   StateKind? state,
+  String id = 'item-8',
+  String title = 'Work item thread',
   String itemState = 'needs_input',
   String? decisionKind = 'question',
   contract.FactoryItemStatus? status,
   bool adoptHead = false,
+  bool pull = false,
+  String pullBaseRef = 'main',
+  String pullState = 'open',
+  contract.FactoryStack? stack,
+  List<String> needs = const [],
+  List<contract.FactoryItem> items = const [],
+  bool openItem = false,
   bool deliveryChoice = false,
   bool deliveryMerged = false,
   bool stopWorker = false,
@@ -4498,9 +4548,15 @@ Widget _workItemScreen({
   item: wmodel.WorkItemView.of(
     'local',
     _workItem(
+      id: id,
+      title: title,
       itemState: itemState,
       decisionKind: decisionKind,
-      pull: adoptHead || activeRun,
+      pull: pull || adoptHead || activeRun,
+      pullBaseRef: pullBaseRef,
+      pullState: pullState,
+      stack: stack,
+      needs: needs,
       legible: legible,
       activeRun: activeRun,
       deliveryMerged: deliveryMerged,
@@ -4509,6 +4565,7 @@ Widget _workItemScreen({
       specFrom: specFrom,
       discardedReason: discardedReason,
     ),
+    items: items,
     status: status,
   ),
   state: state,
@@ -4517,6 +4574,9 @@ Widget _workItemScreen({
   // that wired none gets a page that only reads (factory-authoring 1 §4.3).
   dependents: dependents,
   onDiscard: discardable ? (_, _) async {} : null,
+  // The host's navigation: a card whose finish waits on another merge opens
+  // that item, and a host that cannot navigate draws no such action.
+  onOpenItem: openItem ? (_) {} : null,
   onRefreshSources: specFrom == null && planFrom == null
       ? null
       : () async => const <wmodel.WorkItemSourceRefresh>[],
@@ -4535,6 +4595,91 @@ Widget _workItemScreen({
   onAnswerWorkerAsk: workerAsk.isEmpty
       ? null
       : (ask, action, {reply, answers}) async {},
+);
+
+/// The need a finish waits on, as the list holds it (factory reliability 10):
+/// a ready item with its own pull request on the target branch. The id is a
+/// factory's own 32 characters, so the short form the card names is the first
+/// eight.
+const _needID = '8daf8119a0b1c2d3e4f5061728394a5b';
+
+contract.FactoryItem _needItem({String state = 'ready'}) => _workItem(
+  id: _needID,
+  title: 'The base',
+  itemState: state,
+  decisionKind: null,
+  pull: true,
+  // A need whose work has landed is a closed item with a merged pull request:
+  // a merge is what closes an item that succeeded (`factoryNeedStateOf`).
+  pullState: state == 'closed' ? 'merged' : 'open',
+);
+
+/// A stack of [needs], with [merged] already landed, and the branch its
+/// delivery pull request was made from.
+contract.FactoryStack _stackOf(
+  List<String> needs, {
+  Set<String> merged = const {},
+  String baseBranch = 'marshal/factory/8daf8119',
+  String kind = 'need',
+}) => contract.FactoryStack.fromJson({
+  'baseBranch': baseBranch,
+  'kind': kind,
+  'state': 'stacked',
+  'needs': [
+    for (final need in needs)
+      {
+        'itemId': need,
+        'headSha': 'head-$need',
+        'merged': merged.contains(need),
+      },
+  ],
+});
+
+/// A ready item whose finish waits on the need it is stacked on.
+///
+/// [retargeting] is the window after every need has merged and before the
+/// bridge has moved the pull request onto the target branch: the merge waits
+/// on that instead of on another merge (spec §4.5).
+Widget _stackedFinish({StateKind? state, bool retargeting = false}) =>
+    _workItemScreen(
+      state: state,
+      itemState: 'ready',
+      decisionKind: null,
+      pull: true,
+      pullBaseRef: 'marshal/factory/8daf8119',
+      needs: [_needID],
+      stack: retargeting
+          ? _stackOf(
+              [_needID],
+              merged: {_needID},
+              baseBranch: 'main',
+              kind: 'target',
+            )
+          : _stackOf([_needID]),
+      items: [_needItem(state: retargeting ? 'closed' : 'ready')],
+      openItem: true,
+    );
+
+/// The need itself, whose own finish names the work its merge unblocks.
+Widget _needWithDependents({StateKind? state}) => _workItemScreen(
+  state: state,
+  id: _needID,
+  title: 'The base',
+  itemState: 'ready',
+  decisionKind: null,
+  pull: true,
+  items: [
+    _workItem(
+      title: 'The dependent',
+      itemState: 'ready',
+      decisionKind: null,
+      pull: true,
+      pullBaseRef: 'marshal/factory/8daf8119',
+      needs: [_needID],
+      stack: _stackOf([_needID]),
+    ),
+  ],
+  openItem: true,
 );
 
 /// A reviewer parked on the subagent model-cost consent, as the item page draws

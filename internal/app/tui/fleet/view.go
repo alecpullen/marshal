@@ -955,6 +955,7 @@ func (m Model) helpScreen() string {
 		"g                cycle the Floor's grouping (Floor layout)",
 		"w                open or close the Floor's workers (Floor layout)",
 		"p                open or close the parked workers (Floor layout)",
+		"h                the factory's health (Floor layout)",
 		"z                zoom the focused panel",
 		"esc              unzoom, or clear the filter while it is open",
 		"/                filter agents by name or project",

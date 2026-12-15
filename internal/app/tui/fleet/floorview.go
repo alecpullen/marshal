@@ -218,9 +218,13 @@ func (m Model) accentCell(g string) string {
 	return lipgloss.NewStyle().Foreground(m.th.AccentSecondary).Render(g)
 }
 
-// panelFloorDetail draws the right panel: the selected item's title and its Now
-// line, until plan 3 fills it with the item's own detail and actions.
+// panelFloorDetail draws the right panel: the factory's health while h has it
+// open, else the selected item's title and its Now line, until plan 3 fills it
+// with the item's own detail and actions.
 func (m Model) panelFloorDetail(outer, h int) string {
+	if m.healthOpen {
+		return m.panelFloorHealth(outer, h)
+	}
 	focused := m.focus == focusRight
 	f := m.state.Factory
 	switch {
@@ -290,7 +294,14 @@ func (m Model) floorFooter() string {
 
 	left := head
 	if health != "" {
-		left = head + "  " + muted.Render(health)
+		// The factory's troubles turn the line to the warning colour: the
+		// Studio's health block draws a row exactly when it has a warning to
+		// give, and a muted line would hide the one thing it exists to say.
+		if m.floorHealthWarns() {
+			left = head + "  " + m.warn(health)
+		} else {
+			left = head + "  " + muted.Render(health)
+		}
 	}
 	// Give the health line its cells before the keys: a footer that hides how
 	// much of the factory wants the person, to name keys nobody is pressing, has

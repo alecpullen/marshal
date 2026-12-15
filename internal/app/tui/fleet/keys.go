@@ -77,6 +77,9 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				return m.openWorker()
 			}
 			if _, ok := m.selectedFloorRow(); ok {
+				// The item's own detail is what the list's ⏎ opens, so the
+				// health panel yields its place to it.
+				m.healthOpen = false
 				m.focus = focusRight
 			}
 			return m, nil
@@ -111,6 +114,11 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		// p opens and closes the parked group inside the open section.
 		if m.layout == layoutFloor {
 			m.toggleParkedWorkers()
+		}
+	case "h":
+		// h shows the factory's health in the right panel (plan 4 task 2).
+		if m.layout == layoutFloor {
+			m.toggleHealth()
 		}
 	case "a":
 		return m.openSelected()

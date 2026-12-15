@@ -105,6 +105,9 @@ type Model struct {
 	// workerCursor indexes the workers section's selectable rows: the live
 	// workers, and the parked ones while their group is open.
 	workerCursor int
+	// healthOpen shows the factory's health in the right panel instead of the
+	// selected item's detail (plan 4 task 2). h toggles it.
+	healthOpen bool
 
 	// dimmed is true while the state is not connected: the panels keep the
 	// last state, and the rendering dims them.
@@ -571,6 +574,10 @@ func (m Model) openWorker() (tea.Model, tea.Cmd) {
 	m.target = Target{AgentID: slot.AgentID, AgentName: name, Root: root}
 	return m, m.quit()
 }
+
+// toggleHealth shows and hides the factory's health in the right panel (plan 4
+// task 2).
+func (m *Model) toggleHealth() { m.healthOpen = !m.healthOpen }
 
 // floorRowIndex finds an item's row in rows.
 func floorRowIndex(rows []floorRow, id string) (int, bool) {

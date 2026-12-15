@@ -941,6 +941,7 @@ func (f *Fleet) spawnFromRequestClaimed(ctx context.Context, req SpawnRequest, r
 		Name:   req.Title,
 		Mode:   req.Mode,
 		Auto:   req.Auto,
+		Verify: req.Verify,
 		Prompt: req.Prompt,
 		Origin: req.Origin,
 		RepoID: req.RepoID,
@@ -1611,7 +1612,12 @@ type SpawnOptions struct {
 	// Auto is the requested Auto modifier for the starting tuple. Nil means
 	// the spawn did not name one, which lets a lower layer supply it; an
 	// explicit false is a real value and is sent as one.
-	Auto     *bool
+	Auto *bool
+	// Verify is the requested build-and-test grant beside the starting
+	// tuple. Nil means the spawn did not name one; an explicit false is a
+	// real value and is sent as one. It never changes the mode and never
+	// grants editing.
+	Verify   *bool
 	Prompt   string
 	Isolated bool
 	// Planning starts a planning thread: the agent plans Prompt in Ask and
@@ -1728,6 +1734,7 @@ func spawnRequestDigest(root string, opts SpawnOptions) string {
 		Name      string          `json:"name,omitempty"`
 		Mode      string          `json:"mode,omitempty"`
 		Auto      *bool           `json:"auto,omitempty"`
+		Verify    *bool           `json:"verify,omitempty"`
 		Prompt    string          `json:"prompt,omitempty"`
 		Planning  bool            `json:"planning,omitempty"`
 		Isolated  bool            `json:"isolated,omitempty"`
@@ -1736,7 +1743,7 @@ func spawnRequestDigest(root string, opts SpawnOptions) string {
 		Routing   json.RawMessage `json:"routing,omitempty"`
 		Workspace string          `json:"workspace,omitempty"`
 		Agent     string          `json:"agent,omitempty"`
-	}{root, opts.Name, opts.Mode, opts.Auto, opts.Prompt, opts.Planning, opts.Isolated, opts.Branch, opts.BaseRef, opts.Routing, opts.Workspace, opts.Agent})
+	}{root, opts.Name, opts.Mode, opts.Auto, opts.Verify, opts.Prompt, opts.Planning, opts.Isolated, opts.Branch, opts.BaseRef, opts.Routing, opts.Workspace, opts.Agent})
 	if err != nil {
 		return ""
 	}
@@ -2255,6 +2262,13 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 	}
 	if startAuto != nil {
 		policy["auto"] = *startAuto
+	}
+	// Verify travels beside the tuple as Auto does, with one difference: no
+	// lower layer supplies it. Auto has the workspace policy to inherit from,
+	// while verify has only the request that names it, so an absent value is
+	// simply off and an explicit false is a real request rather than omission.
+	if opts.Verify != nil {
+		policy["verify"] = *opts.Verify
 	}
 	if wsRes != nil && len(wsRes.Doc.Policy.Allow) > 0 {
 		policy["allow"] = wsRes.Doc.Policy.Allow

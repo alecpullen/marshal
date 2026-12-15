@@ -3870,7 +3870,9 @@ func (s *State) ResolvePendingForShutdown() {
 	if typed {
 		typedReq = *s.pendingApproval.Access
 	}
-	actual := AccessState{Mode: string(s.access.Mode), System: s.access.System}
+	// The cancellation reports the tuple the session actually holds, so a
+	// client told what the request left in place sees every field of it.
+	actual := s.accessStateLocked()
 	s.mu.Unlock()
 	if typed {
 		s.finishAccessCanceledLocked(typedReq, actual, "session is shutting down")

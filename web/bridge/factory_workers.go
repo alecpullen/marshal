@@ -80,6 +80,12 @@ func (f *Fleet) SpawnFactoryWorker(ctx context.Context, item FactoryItem, role, 
 	mode := "act"
 	auto := conf.ImplementerAuto
 	routing := conf.ImplementerRouting
+	// verify is the build-and-test grant beside the starting tuple. Only a
+	// reviewer carries it: running a check is ordinary review work, and without
+	// the grant its only way to run one is a mode request that also grants
+	// editing (design D1, D3). An implementer runs in Act and needs nothing
+	// extra, so it sends no verify key at all.
+	var verify *bool
 	// The snapshot a worker runs under is the one its own role's approval
 	// froze. The other role's snapshot is neither this worker's to run under
 	// nor this worker's to change.
@@ -87,6 +93,8 @@ func (f *Fleet) SpawnFactoryWorker(ctx context.Context, item FactoryItem, role, 
 	if role == "reviewer" {
 		mode = "ask"
 		auto = false
+		grant := true
+		verify = &grant
 		routing = factoryReviewerRouteFor(item, approval.Revision, 0, conf)
 		subagents = approval.ReviewerSubagents
 		if len(item.Rounds) == 0 || item.Rounds[len(item.Rounds)-1].HeadSHA == "" {
@@ -112,7 +120,7 @@ func (f *Fleet) SpawnFactoryWorker(ctx context.Context, item FactoryItem, role, 
 	if err := f.factoryFetchBase(ctx, item, ref); err != nil {
 		return FactoryWorker{}, err
 	}
-	opts := SpawnOptions{Name: "Factory " + role + " " + item.ID, Mode: mode, Auto: &auto, RepoID: conf.RepoID, Ref: ref, Routing: factoryWorkerRoute(routing, role), Subagents: snapshot, Workspace: conf.Workspace, NoSlotWait: true}
+	opts := SpawnOptions{Name: "Factory " + role + " " + item.ID, Mode: mode, Auto: &auto, Verify: verify, RepoID: conf.RepoID, Ref: ref, Routing: factoryWorkerRoute(routing, role), Subagents: snapshot, Workspace: conf.Workspace, NoSlotWait: true}
 	id, err := f.spawn(ctx, conf.ProjectRoot, opts, &factorySpawnTag{itemID: item.ID, role: role, effectID: effectID, native: conf.Native})
 	if err != nil {
 		return FactoryWorker{}, err

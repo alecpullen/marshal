@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -35,7 +36,11 @@ func newTurnFixture(t *testing.T, request string) *turnFixture {
 		t.Fatal(err)
 	}
 	mustGit(t, root, "add", "-A")
-	mustGit(t, root, "commit", "-m", "seed")
+	// The seed commit is dated by hand: TestFactoryCollectedReportMatchesExecute
+	// compares two checkouts' HEADs, and a commit stamped by the wall clock
+	// differs between two checkouts of the same tree whenever the second ticks
+	// between them.
+	mustGitAt(t, root, "2026-01-01T00:00:00Z", "commit", "-m", "seed")
 
 	s, err := OpenFactoryStore(t.TempDir())
 	if err != nil {
@@ -84,6 +89,22 @@ func newTurnFixture(t *testing.T, request string) *turnFixture {
 	ctrl := NewFactoryController(s, nil, time.Now)
 	fleet.SetFactoryController(ctrl)
 	return &turnFixture{fleet: fleet, store: s, ctrl: ctrl, item: item, worker: worker, tr: tr, root: root}
+}
+
+// mustGitAt runs one git command with its commit dates pinned, so a fixture
+// checkout's HEAD is a function of its content alone and two checkouts of the
+// same tree name the same commit.
+func mustGitAt(t *testing.T, dir, date string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(),
+		"GIT_AUTHOR_DATE="+date,
+		"GIT_COMMITTER_DATE="+date,
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
 }
 
 // workers is a worker layer whose report synthesis a test states.

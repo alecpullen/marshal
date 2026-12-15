@@ -573,13 +573,17 @@ func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, qu
 		return FactoryItemStatus{}, false
 	}
 	next := factoryResumeTo(item, now)
+	priority := queue.priorities()[item.ID]
 	st := FactoryItemStatus{
-		ItemID:           item.ID,
-		Cause:            factoryStopCause(item),
-		Next:             next,
-		NextRound:        factoryNextRound(item, next),
-		RetryNeedsRounds: factoryRetryNeedsRounds(item, next),
-		Actions:          factoryAdmittedActions(item, nil, queue.itemsFunc(), now),
+		ItemID:            item.ID,
+		Cause:             factoryStopCause(item),
+		Next:              next,
+		NextRound:         factoryNextRound(item, next),
+		RetryNeedsRounds:  factoryRetryNeedsRounds(item, next),
+		Actions:           factoryAdmittedActions(item, nil, queue.itemsFunc(), now),
+		Priority:          priority.Own,
+		EffectivePriority: priority.Effective,
+		InheritedFrom:     priority.InheritedFrom,
 	}
 	if continuing, ok := factoryContinuing(item); ok {
 		// The item is working through a hand-back: the status line says how

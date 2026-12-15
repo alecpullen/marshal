@@ -78,6 +78,15 @@ var factoryCommandSurfaces = map[string]factorySurface{
 	// work is ordered, each with the tool named for it.
 	"rank":      {Tool: factoryToolRank},
 	"set_edges": {Tool: factoryToolSetEdges},
+	// set_priority moves an item — or a whole submission, in one request —
+	// between the queue's tiers. It is a queue-organization command like rank
+	// and set_edges, so it is neither a run control nor a stop-card action. The
+	// tool that serves it for a client is the next plan's: the bridge's side is
+	// here first, and the Studio reaches it through POST /api/factory/priority
+	// today.
+	"set_priority": {
+		StudioOnly: "served by factory_set_priority in factory-queue-priority-2",
+	},
 
 	// Plan revisions. A client may claim an assessment and deliver its result —
 	// those are the two the authoring tools carry — and the rest of the

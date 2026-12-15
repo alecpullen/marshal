@@ -517,6 +517,28 @@ type FactoryAcceptance struct {
 	Provenance *FactoryProvenance `json:"provenance,omitempty"`
 }
 
+// The causes a factory round records, in the closed vocabulary design D1 names.
+// A round may carry several. Only the repairs — first, ci, review and
+// continuation — spend the approval's round allowance; a round whose causes are
+// only a merge, a question or a resume is free, so the person's five rounds pay
+// for five repairs rather than for main moving.
+const (
+	// FactoryRoundCauseFirst is the first implementation: the work itself.
+	FactoryRoundCauseFirst = "first"
+	// FactoryRoundCauseCI is a failed check the round answers.
+	FactoryRoundCauseCI = "ci"
+	// FactoryRoundCauseReview is review findings the round answers.
+	FactoryRoundCauseReview = "review"
+	// FactoryRoundCauseContinuation is a hand-back the round continues.
+	FactoryRoundCauseContinuation = "continuation"
+	// FactoryRoundCauseConflict is a merge of the target branch, or of a need's.
+	FactoryRoundCauseConflict = "conflict"
+	// FactoryRoundCauseQuestion is a worker's question the person answered.
+	FactoryRoundCauseQuestion = "question"
+	// FactoryRoundCauseResume is a resume after a stop, a restart or a recovery.
+	FactoryRoundCauseResume = "resume"
+)
+
 type FactoryRound struct {
 	Number            int            `json:"number"`
 	ApprovalRevision  uint64         `json:"approvalRevision"`
@@ -548,6 +570,12 @@ type FactoryRound struct {
 	// when no check ran, so a round journalled before it existed replays
 	// unchanged and the item's timeline can say what the check cost (C4).
 	PrePush *FactoryPrePush `json:"prePush,omitempty"`
+	// Causes names every reason this round exists, from the closed vocabulary
+	// above, and it is appended last for the same reason: a round journalled
+	// before causes existed carries none and replays unchanged. A round with no
+	// causes is one nobody derived, so it spends the allowance as rounds always
+	// did (design D1).
+	Causes []string `json:"causes,omitempty"`
 }
 
 // FactoryDelegatedTurn is one worker turn's delegated child work: the children

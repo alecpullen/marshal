@@ -538,7 +538,10 @@ func TestFactoryLoopFIFOAndIdleRelease(t *testing.T) {
 		t.Fatalf("an item with an effect in flight was visited: %+v", order)
 	}
 }
-func TestFactoryLoopNeedsInputAnswerUsesNextRound(t *testing.T) {
+// TestFactoryLoopNeedsInputAnswerStaysInItsRound proves design D2: the answer to
+// a worker's question is part of the round's own work, so the implementer it
+// resumes is that round's turn and no new round is opened for it.
+func TestFactoryLoopNeedsInputAnswerStaysInItsRound(t *testing.T) {
 	now := time.Now().UTC()
 	i := loopItem()
 	i.State = "needs_input"
@@ -551,9 +554,12 @@ func TestFactoryLoopNeedsInputAnswerUsesNextRound(t *testing.T) {
 	if err := factoryApplyCommand(&i, FactoryCommand{Kind: "answer", DecisionID: "q", Answer: "yes"}, now); err != nil {
 		t.Fatal(err)
 	}
-	_, e, err := AdvanceFactory(i, FactoryObservation{}, now)
-	if err != nil || e == nil || e.Kind != "implement" || e.Round != 2 {
-		t.Fatalf("answer did not use next round: %+v %v", e, err)
+	next, e, err := AdvanceFactory(i, FactoryObservation{}, now)
+	if err != nil || e == nil || e.Kind != "implement" || e.Round != 1 {
+		t.Fatalf("answer did not resume its own round: %+v %v", e, err)
+	}
+	if len(next.Rounds) != 1 {
+		t.Fatalf("the answer opened a round of its own: %+v", next.Rounds)
 	}
 }
 func TestFactoryLoopStopDuringDispatchPreservesCommand(t *testing.T) {
@@ -716,20 +722,30 @@ func TestFactoryLoopCommandReplayAndConflict(t *testing.T) {
 		t.Fatalf("stale browser version: %v", err)
 	}
 }
-func TestFactoryLoopExhaustedAnswerWaitsForGrant(t *testing.T) {
+// TestFactoryLoopAnsweredQuestionSpendsNothing proves design D1 and D2 together:
+// the answer to a worker's question resumes the round it was asked in, and a
+// round whose only cause is that question is free, so a spent allowance does not
+// stop it.
+func TestFactoryLoopAnsweredQuestionSpendsNothing(t *testing.T) {
 	now := time.Now().UTC()
 	i := loopItem()
 	i.State = "needs_input"
-	i.Rounds = []FactoryRound{{Number: 1, Implementation: &FactoryReport{Outcome: "needs_input"}}}
-	i.Effects = []FactoryEffect{{ID: "first", Kind: "implement", Status: "completed", Outcome: &FactoryOutcome{EffectID: "first", Confirmed: true, Report: &FactoryReport{Outcome: "needs_input"}}}}
+	i.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, ImplementEffectID: "first", BaseSHA: "base"}}
+	i.Effects = []FactoryEffect{{ID: "first", Kind: "implement", Status: "completed", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1, Outcome: &FactoryOutcome{EffectID: "first", Confirmed: true, Report: &FactoryReport{Outcome: "needs_input", Question: "which?", Reason: "ambiguous"}}}}
 	i.Grants = []FactoryGrant{{ID: "initial", AdditionalRounds: 1}}
 	i.Decision = &FactoryDecision{ID: "q", Kind: "question", EffectID: "first"}
 	if err := factoryApplyCommand(&i, FactoryCommand{Kind: "answer", DecisionID: "q", Answer: "use A"}, now); err != nil {
 		t.Fatal(err)
 	}
 	next, e, err := AdvanceFactory(i, FactoryObservation{}, now)
-	if err != nil || e != nil || next.Decision == nil || next.Decision.Kind != "exhausted" {
-		t.Fatalf("exhausted answer dispatched: %+v %+v %v", next.Decision, e, err)
+	if err != nil || e == nil || e.Kind != "implement" || e.Round != 1 {
+		t.Fatalf("the answer derived %+v (decision %+v) err=%v, want the implement of round 1", e, next.Decision, err)
+	}
+	if next.Decision != nil {
+		t.Fatalf("an answered question was stopped for the allowance: %+v", next.Decision)
+	}
+	if len(next.Rounds) != 1 {
+		t.Fatalf("the answer opened a round of its own: %+v", next.Rounds)
 	}
 }
 func TestFactoryLoopRetryRequiresIdle(t *testing.T) {
@@ -3086,8 +3102,8 @@ func TestFactoryQuestionParksAndResumesIntoImplement(t *testing.T) {
 		t.Fatal(err)
 	}
 	last = resumed.Effects[len(resumed.Effects)-1]
-	if last.Kind != "implement" || last.Round != 2 {
-		t.Fatalf("the resumed step = %s round %d, want the implement of round 2", last.Kind, last.Round)
+	if last.Kind != "implement" || last.Round != 1 {
+		t.Fatalf("the resumed step = %s round %d, want the implement of round 1: the answer is that round's own work (design D2)", last.Kind, last.Round)
 	}
 }
 
@@ -3849,7 +3865,8 @@ func TestFactoryAcceptanceDroppedByNewHead(t *testing.T) {
 
 // TestAdvanceFactoryRetriesFailedImplementInsteadOfPublishing covers a turn that
 // failed: it published nothing, so the next step is that round again and never a
-// publish of a branch nothing wrote.
+// publish of a branch nothing wrote. The turn ended with no outcome, so it is the
+// round's own work and design D2 keeps it in that round rather than opening one.
 func TestAdvanceFactoryRetriesFailedImplementInsteadOfPublishing(t *testing.T) {
 	i := loopItem()
 	i.State = "implementing"
@@ -3867,8 +3884,8 @@ func TestAdvanceFactoryRetriesFailedImplementInsteadOfPublishing(t *testing.T) {
 	if e == nil || e.Kind != "implement" {
 		t.Fatalf("derived %+v, want the round the failed turn never published", e)
 	}
-	if e.Round != 2 || e.WorkerRole != "implementer" {
-		t.Fatalf("round %d role %q, want round 2 on the implementer", e.Round, e.WorkerRole)
+	if e.Round != 1 || e.WorkerRole != "implementer" {
+		t.Fatalf("round %d role %q, want round 1 on the implementer: an interrupted implement resumes in its own round", e.Round, e.WorkerRole)
 	}
 }
 

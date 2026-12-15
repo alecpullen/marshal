@@ -839,7 +839,7 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 						}
 					}
 					dst.History = append(dst.History, FactoryEvent{At: now, Kind: "operator_attestation", EffectID: e.ID, Message: "previous worker " + known.AgentID + " stopped: " + reason})
-					factoryDecision(dst, "worker_failed", "Previous worker stopped; retry requires additional allowance", now)
+					factoryDecision(dst, "worker_failed", factoryWorkerStoppedReason, now)
 					return nil
 				})
 			}
@@ -1079,10 +1079,16 @@ func (c *FactoryController) attestSettledWorker(item FactoryItem, w FactoryWorke
 			}
 		}
 		dst.History = append(dst.History, FactoryEvent{At: now, Kind: "operator_attestation", EffectID: e.ID, Message: "previous worker " + w.AgentID + " stopped: " + reason})
-		factoryDecision(dst, "worker_failed", "Previous worker stopped; retry requires additional allowance", now)
+		factoryDecision(dst, "worker_failed", factoryWorkerStoppedReason, now)
 		return nil
 	})
 }
+
+// factoryWorkerStoppedReason is what a confirmed stop asks the person. The
+// retry it offers continues the work the stopped worker held — the round it was
+// in, resumed in place (design D2) — so it spends no allowance and the decision
+// says so rather than demanding one.
+const factoryWorkerStoppedReason = "Previous worker stopped; the retry resumes the work it held"
 
 func factoryStateAfterRecovery(e FactoryEffect) string {
 	switch e.Kind {

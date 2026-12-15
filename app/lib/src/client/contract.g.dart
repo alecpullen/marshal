@@ -10267,6 +10267,7 @@ class FactoryRound {
     this.carriedReviewFrom,
     this.acceptance,
     this.prePush,
+    this.causes,
   });
 
   final int number;
@@ -10299,6 +10300,12 @@ class FactoryRound {
   /// when no check ran, so a round journalled before it existed replays
   /// unchanged and the item's timeline can say what the check cost (C4).
   final FactoryPrePush? prePush;
+  /// Causes names every reason this round exists, from the closed vocabulary
+  /// above, and it is appended last for the same reason: a round journalled
+  /// before causes existed carries none and replays unchanged. A round with no
+  /// causes is one nobody derived, so it spends the allowance as rounds always
+  /// did (design D1).
+  final List<String>? causes;
 
   factory FactoryRound.fromJson(Map<String, dynamic> json) {
     return FactoryRound(
@@ -10331,6 +10338,10 @@ class FactoryRound {
         json['prePush'],
         FactoryPrePush.fromJson,
       ),
+      causes: _listOrNull(
+        json['causes'],
+        (value) => value as String,
+      ),
     );
   }
 
@@ -10355,6 +10366,9 @@ class FactoryRound {
     }
     if (prePush != null) {
       json['prePush'] = prePush!.toJson();
+    }
+    if (causes != null) {
+      json['causes'] = causes!;
     }
     return json;
   }

@@ -1,6 +1,15 @@
 package bridge
 
-import "path/filepath"
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"path/filepath"
+
+	"marshal/web/bridge/contract"
+	"marshal/web/bridge/drainstate"
+)
 
 // The fleet's answer to "which agents are running, and what can a new daemon
 // drive?" (fast restart, R3).
@@ -19,9 +28,108 @@ import "path/filepath"
 // snapshot means no agent is running, which is the one case with nothing to
 // carry.
 
-// drainAgentFacts is the snapshot the coordinator reads. It is nil before the
-// first refresh, which reads as "no agents running": a daemon that has started
-// nothing has nothing a hand-over could fail to carry.
+// recordedKind is the kind the committed record carries, which is what a start
+// that inherited an activation reads: the live plan is a statement about the
+// agents running now, and a process that has not yet met them cannot answer it.
+// The record is the operation's own account of how it ended.
+func (c *drainCoordinator) recordedKind() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.held {
+		return ""
+	}
+	return c.rec.Kind
+}
+
+// noteHandoverActivation marks a process that started into an activation a
+// hand-over committed, so admission stays shut until the gates it carried are
+// open again (fast restart, R3, Decision 4).
+//
+// It reads the record, not a caller's claim and not the live plan: only a settled
+// `active` operation whose recorded kind is a hand-over carried agents across the
+// re-exec. A full drain stopped every agent and started new ones, so its gates
+// were never closed, and a start with no operation at all has nothing to reopen.
+func (f *Fleet) noteHandoverActivation() {
+	d := f.drainOwners()
+	if d == nil {
+		return
+	}
+	st := d.c.Status()
+	if st.Phase == contract.DrainPhaseActive && d.c.recordedKind() == drainstate.KindHandover {
+		d.opening.Store(true)
+	}
+}
+
+// OpenHandoverGates asks every agent this process reattached to open the gate the
+// previous daemon closed on it, for the operation the record names as active, and
+// releases admission once it has.
+//
+// It is the second half of the hand-over (R3, Decision 4): the agents were left
+// running with their gates shut, so nothing new may be admitted into them until
+// they are open. It runs after the reattach passes have found the agents — an
+// owner with no process yet is reported, and its sessions restore through the
+// ordinary recovery path — and before the fleet's own admission opens.
+//
+// It answers the owners it opened and the ones it could not. An unreattachable
+// agent is reported rather than waited for: its record is swept, its sessions
+// recover the way any lost agent's do, and holding admission shut for a process
+// that is gone would be a daemon that never admits anything again.
+func (f *Fleet) OpenHandoverGates(ctx context.Context) (opened, unreachable []string) {
+	d := f.drainOwners()
+	if d == nil {
+		return nil, nil
+	}
+	// The release is unconditional: whatever happened below, this process has
+	// done what it can about the gates it inherited, and a fence that never lifts
+	// is worse than a session that recovers.
+	defer d.opening.Store(false)
+	if !d.opening.Load() {
+		return nil, nil
+	}
+	id := d.operationID()
+	if id == "" {
+		return nil, nil
+	}
+	for _, owner := range d.ownerIDs() {
+		child := f.drainChildFor(owner)
+		if child == nil {
+			unreachable = append(unreachable, owner)
+			continue
+		}
+		if err := d.openGate(ctx, owner, child, id); err != nil {
+			slog.Default().Warn("webbridge: a carried agent did not reopen its gate", "owner", owner, "err", err)
+			unreachable = append(unreachable, owner)
+			continue
+		}
+		opened = append(opened, owner)
+	}
+	return opened, unreachable
+}
+
+// openGate asks one reattached agent to withdraw the operation the record names,
+// and records that its gate is open again.
+func (d *fleetDrain) openGate(ctx context.Context, owner string, child *Child, id string) error {
+	sctx, cancel := context.WithTimeout(ctx, drainInstallTimeout)
+	defer cancel()
+	raw, err := child.Request(sctx, drainThawMethod, map[string]any{"drainId": id})
+	if err != nil {
+		return err
+	}
+	var st struct {
+		Gate string `json:"gate"`
+	}
+	if json.Unmarshal(raw, &st) == nil && st.Gate != "" && st.Gate != "open" {
+		return fmt.Errorf("bridge: the agent reports its gate as %q", st.Gate)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	o := d.memberLocked(owner, owner)
+	o.gate, o.reportGate = drainGateThawed, drainGateThawed
+	o.detail, o.reportDetail = "", ""
+	d.ackLocked(owner, o)
+	return nil
+}
+
 func (f *Fleet) drainAgentFacts() []drainAgentFact {
 	if f == nil {
 		return nil

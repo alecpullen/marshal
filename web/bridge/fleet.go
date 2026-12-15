@@ -3705,6 +3705,13 @@ type fleetDrain struct {
 	// shut from that decision until the process is replaced, whatever phase the
 	// durable record then settles at.
 	closing atomic.Bool
+	// opening is set when this process started into an activation a hand-over
+	// committed (fast restart, R3). Admission stays shut until every agent the
+	// previous daemon carried has had its gate opened for the operation the record
+	// names as active: a prompt delivered to an agent still holding a closed gate
+	// is refused with daemon_draining, so the new daemon must not admit anything
+	// before it has finished reopening what it carried.
+	opening atomic.Bool
 }
 
 func newFleetDrain(c *drainCoordinator, instanceID, bootID string) *fleetDrain {
@@ -4494,6 +4501,13 @@ func (d *fleetDrain) busy() bool {
 	// shutdown ends (docs/daemon/durable-restart-drain.md, "Closing the last
 	// race").
 	if d.closing.Load() {
+		return true
+	}
+	// A hand-over's new generation holds admission shut until it has opened the
+	// gates it carried: an agent still holding a closed gate refuses the work, and
+	// the next daemon must not hand it any until it has reopened them (fast
+	// restart, R3).
+	if d.opening.Load() {
 		return true
 	}
 	return unsettledDrainPhase(d.c.Status().Phase)

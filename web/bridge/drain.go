@@ -461,7 +461,11 @@ func (f *Fleet) InstallDrainCoordinator(bootID string) error {
 		return errors.New("bridge: a drain coordinator needs a fleet")
 	}
 	if d := f.drainOwners(); d != nil {
-		return d.c.adoptRecord()
+		if err := d.c.adoptRecord(); err != nil {
+			return err
+		}
+		f.noteHandoverActivation()
+		return nil
 	}
 	id, err := loadOrCreateInstanceID(f.stateDir)
 	if err != nil {
@@ -487,6 +491,7 @@ func (f *Fleet) InstallDrainCoordinator(bootID string) error {
 	// Publish what is running before anything decides a kind: an install is the
 	// first moment a restored operation can be asked about.
 	f.refreshDrainAgents()
+	f.noteHandoverActivation()
 	// A build can be replaced under an operation that is already waiting, with
 	// nobody asking for an activation in between. The sweep re-reads the staged
 	// pair so that change becomes a recorded phase of its own rather than a

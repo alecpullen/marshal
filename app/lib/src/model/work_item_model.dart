@@ -438,6 +438,12 @@ String? activitySentence(FactoryItem item, FactoryEvent event) {
           'the implementer will merge it';
     case 'parked_waiting':
       return 'The worker was parked while the item waits';
+    case 'reviewer_checkout_dirty':
+      // A review's checks changed the checkout and the bridge reset it before
+      // the reviewer was parked (reviewer verify D4). The bridge's message names
+      // the paths, and stays the entry's detail.
+      return 'The review’s checks changed the checkout; it was reset before the '
+          'reviewer was parked';
     case 'operator_attestation':
       return 'You said the worker had stopped';
     case 'answer_by_policy':
@@ -654,6 +660,10 @@ String whoActed(FactoryItem item, FactoryEvent event) {
   // (factory reliability finding 9). A policy decision is by definition not a
   // person's answer, so it is named ahead of any actor the entry carries.
   if (event.kind == 'answer_by_policy') return 'The factory';
+  // The factory refusing a child's model is the same policy deciding: a
+  // `worker_model_refused` entry matches no role prefix, so without this it
+  // would be shown with the person as the actor.
+  if (event.kind == 'worker_model_refused') return 'The factory';
   final named = actorWords(event.provenance?.actor);
   if (named != null) return named;
   for (final effect in item.effects) {

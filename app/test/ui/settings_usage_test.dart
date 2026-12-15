@@ -117,6 +117,45 @@ void main() {
     );
   });
 
+  testWidgets('a long series reads by name, and its chart folds the tail', (
+    tester,
+  ) async {
+    // A factory agent's spend arrives under its project's folder name, with
+    // the project's path as the key; thirty of them must not squeeze the
+    // chart until each label is one character wide.
+    final series = [
+      for (var i = 0; i < 30; i++)
+        {
+          'key': '/home/me/projects/p$i',
+          'label': 'p$i',
+          'costUsd': 30.0 - i,
+          'tokens': 1000,
+        },
+    ];
+    final transport = _Scripted({
+      'GET /api/usage?by=project&range=7d': Response(
+        status: 200,
+        body: jsonEncode({...report('unused', 1), 'series': series}),
+      ),
+      'GET /api/audit/events?limit=50': const Response(status: 200, body: '[]'),
+      'GET /api/disk': Response(status: 200, body: jsonEncode(diskBody())),
+    });
+    final model = UsageModel(BridgeClient(transport));
+    addTearDown(model.dispose);
+    await model.load();
+    await pump(tester, UsageSection(model: model));
+
+    final chart = tester.widget<Chart>(find.byType(Chart));
+    expect(chart.shown, hasLength(8));
+    expect(chart.shown.last.label, '23 more');
+    expect(chart.shown.first.label, 'p0');
+    expect(find.text('23 more'), findsOneWidget);
+    // The row names the project as the sidebar does, and says where it is.
+    expect(find.text('p0'), findsWidgets);
+    expect(find.text('/home/me/projects/p0'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('audit filters', (tester) async {
     final model = UsageModel.fixture(
       report: null,

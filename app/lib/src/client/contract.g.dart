@@ -26484,21 +26484,27 @@ class UsageTotals {
   }
 }
 
-/// UsagePoint is one series entry: a day, a project, a role or a model.
+/// UsagePoint is one series entry: a day, a project, a work item, a role or a
+/// model.
 class UsagePoint {
   const UsagePoint({
     required this.key,
+    this.label,
     required this.costUSD,
     required this.tokens,
   });
 
   final String key;
+  /// Label is the key as a person reads it: a project's folder name, a work
+  /// item's title. Absent when the key reads well already.
+  final String? label;
   final double costUSD;
   final int tokens;
 
   factory UsagePoint.fromJson(Map<String, dynamic> json) {
     return UsagePoint(
       key: json['key'] as String,
+      label: json['label'] as String?,
       costUSD: (json['costUsd'] as num).toDouble(),
       tokens: (json['tokens'] as num).toInt(),
     );
@@ -26507,6 +26513,9 @@ class UsagePoint {
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
     json['key'] = key;
+    if (label != null) {
+      json['label'] = label;
+    }
     json['costUsd'] = costUSD;
     json['tokens'] = tokens;
     return json;

@@ -613,6 +613,13 @@ What it must not be used for:
   legend, so a second series could not be told apart without colour, and
   colour here means status.
 
+Its length: a chart never draws more bars than leave room for their labels.
+A series whose length the caller does not bound (one bar per project or work
+item) passes a `limit`: the first `limit - 1` bars are drawn and the rest fold
+into one last bar, "N more", carrying their total. The list beside the chart
+still has every entry. A series bounded by its own nature (the days of a
+window) may draw every bar.
+
 Its colour: a single series is `fg`. A bar whose value *is* a status takes that
 status's colour, and never more than `ok`, `warn` and `err` — never `accent`,
 never a fourth hue. A bar with no status is `fg` in both themes.

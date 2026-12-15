@@ -435,6 +435,7 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   await r.call('rotatePushKey', c.rotatePushKey);
 
   // Status links and recent prompts.
+  await r.call('identity', c.identity);
   await r.call('statusLinks', c.statusLinks);
   await r.call('createStatusLink', () => c.createStatusLink('agent-1'));
   await r.call('revokeStatusLink', () => c.revokeStatusLink('link-1'));

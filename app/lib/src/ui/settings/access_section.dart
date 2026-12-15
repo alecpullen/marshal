@@ -55,15 +55,27 @@ class _AccessDetail extends StatelessWidget {
     final e = Ember.of(context);
     switch (row.kind) {
       case AccessRowKind.connection:
-        return Text(
-          model.viaWebListener
-              ? 'This Studio reaches its daemon through the daemon’s web '
-                    'listener. The proxy in front of the daemon decides who '
-                    'may use it. The daemon itself asks for no token.'
-              : 'This Studio reaches its daemon over the daemon’s own socket, '
-                    'on this machine. Only your own processes can open that '
-                    'socket, so there is no token to hold.',
-          style: e.body.tint(e.muted),
+        final identity = model.identityWords;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              model.viaWebListener
+                  ? 'This Studio reaches its daemon through the daemon’s web '
+                        'listener. The proxy in front of the daemon decides who '
+                        'may use it. The daemon itself asks for no token.'
+                  : 'This Studio reaches its daemon over the daemon’s own '
+                        'socket, on this machine. Only your own processes can '
+                        'open that socket, so there is no token to hold.',
+              style: e.body.tint(e.muted),
+            ),
+            // Who the daemon says you are, where it can say (who-did-what D1,
+            // D2). Absent on a daemon older than the route.
+            if (identity != null) ...[
+              const SizedBox(height: Space.s12),
+              Text(identity, style: e.body),
+            ],
+          ],
         );
       case AccessRowKind.mcp:
         return Text(

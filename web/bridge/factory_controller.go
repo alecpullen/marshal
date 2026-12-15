@@ -1724,6 +1724,22 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				role = "implementer"
 			}
 		case "set_draft":
+			if step, ok := factoryDraftForWork(i, last.ID); ok && last.Outcome != nil && last.Outcome.Confirmed && last.Outcome.Error == "" {
+				// The draft was the first step of the step the item owes: the
+				// pull request is a draft now, so that step is derived again,
+				// exactly as it would have been had it been one already.
+				kind = step
+				role = factoryStepRole(step)
+				if kind == "update" {
+					target := strings.TrimSpace(observed.TargetHead)
+					if observed.PR == nil || observed.PR.State != "open" || observed.Error != "" || target == "" {
+						i.State = "checking"
+						return i, nil, nil
+					}
+					base = target
+				}
+				break
+			}
 			if factoryDraftForConflict(i, last.ID) && last.Outcome != nil && last.Outcome.Confirmed && last.Outcome.Error == "" {
 				// The ready pull request is a draft so that the implementer can
 				// merge the target branch into it. The repair needs the target
@@ -1934,6 +1950,17 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			}
 			return i, nil, nil
 		}
+	}
+	// A pull request the journal records as not a draft is a ready one: the
+	// factory marked it ready and the item has since gone back to work. Work —
+	// a restack, an implement, a review, an update — returns it to draft first,
+	// before the step runs and before any parked worker is resumed for it, so
+	// the ready step can fire again when the work is done and green and a
+	// person never reads a pull request as ready while its branch is rewritten.
+	// One rule covers every exit from ready: a refused merge, an answered need
+	// conflict, a retry.
+	if factoryWorkStep(kind) && factoryPRNeedsDraft(i, observed) {
+		return i, factoryDraftForStep(&i, kind, now), nil
 	}
 	// A step that runs in the implementer's checkout or session cannot run on a
 	// parked worker: the resume that reloads its saved session comes first,
@@ -2885,6 +2912,13 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			// recorded and the item waits here, deriving set_ready again once
 			// every need is met.
 			factoryChecksStarted(&i, now, "the pull request went back to draft because a need left ready; the item waits on the checks of the head it re-readies")
+			break
+		}
+		if step, ok := factoryDraftForWork(i, effectID); ok {
+			// The ready pull request went back to draft so the step the item
+			// owes runs on a draft: nothing was revoked, and the step the
+			// journal names is the next one derived.
+			factoryChecksStarted(&i, now, factoryDraftForWorkReason(step))
 			break
 		}
 		factoryDecision(&i, "conflict", "PR readiness revoked after revision or CI evidence changed", now)

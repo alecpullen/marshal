@@ -398,11 +398,18 @@ func TestToolListCapabilitiesCoverEveryTool(t *testing.T) {
 // parity test existed. TestEveryCommandKindHasASurface now covers the run
 // controls themselves, so a command cannot land without this table.
 //
+// Raised to 9886 on 2026-12-15 by factory-manager plan 7: it adds one tool,
+// factory_changes, whose description says when a conversation should reach for
+// it (a catch-up from a cursor the task holds) and whose schema carries the
+// project and the opaque cursor. On the merged tree the set reads 8987 tokens
+// (35948 bytes), up from the 8824 recorded above. Ten percent over 8987 is
+// 9885.7, so the budget is 9886, rounded up, as every raise here is.
+//
 // Raising it is a deliberate edit, and the commit that raises it says what grew
 // and why. The design's rule is that a local model must be able to hold this
 // list alongside its work; a budget nobody watches is how a tool list quietly
 // becomes the reason a small context cannot manage the factory.
-const managerToolListTokens = 9707
+const managerToolListTokens = 9886
 
 // TestManagerToolListSize measures the whole manager set in tokens, estimated as
 // bytes over four, and fails when it has grown past the recorded budget.

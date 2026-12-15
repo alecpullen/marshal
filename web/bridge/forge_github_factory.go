@@ -14,6 +14,16 @@ import (
 	"time"
 )
 
+// FactoryCapabilities reports every operation the factory can ask for. GitHub
+// performs them all, so the report is the whole list with no reasons attached.
+func (g *githubForge) FactoryCapabilities(context.Context, Repo, Credential) ([]FactoryForgeCapability, error) {
+	report := make([]FactoryForgeCapability, 0, len(FactoryForgeOperations))
+	for _, op := range FactoryForgeOperations {
+		report = append(report, FactoryForgeCapability{Operation: op, Supported: true})
+	}
+	return report, nil
+}
+
 // factoryPage follows only same-origin pagination, so credentials cannot leak via Link.
 func (g *githubForge) factoryPage(ctx context.Context, repo Repo, path string, cred Credential, out any) (string, error) {
 	req, err := g.newRequest(repo, "GET", path, nil, cred)
@@ -213,7 +223,10 @@ func (p factoryGitHubPR) factory() FactoryPR {
 	if p.Merged || p.MergedAt != nil {
 		state = "merged"
 	}
-	return FactoryPR{Number: p.Number, URL: p.URL, NodeID: p.Node, State: state, Draft: p.Draft, HeadRef: p.Head.Ref, HeadSHA: p.Head.SHA, BaseRef: p.Base.Ref, BaseSHA: p.Base.SHA}
+	// GitHub's node id is its own stable identity for the pull request, so it
+	// is both the forge id the factory keys on and the node id its GraphQL
+	// draft mutation is asked for.
+	return FactoryPR{Number: p.Number, URL: p.URL, NodeID: p.Node, ForgeID: p.Node, State: state, Draft: p.Draft, HeadRef: p.Head.Ref, HeadSHA: p.Head.SHA, BaseRef: p.Base.Ref, BaseSHA: p.Base.SHA}
 }
 
 // mergeability maps GitHub's answer onto the three the factory acts on.
@@ -410,9 +423,9 @@ func (g *githubForge) DeleteFactoryBranch(ctx context.Context, repo Repo, branch
 }
 
 // factoryMergeMatches reports whether pr is still the reviewed pull request:
-// the same node, at the same head, merging into the same base.
+// the same forge identity, at the same head, merging into the same base.
 func factoryMergeMatches(pr FactoryPR, req FactoryPRMergeRequest) bool {
-	return pr.NodeID == req.NodeID && pr.HeadSHA == req.HeadSHA && pr.BaseRef == req.BaseRef
+	return factoryForgeID(pr) == req.MergeRequestID() && pr.HeadSHA == req.HeadSHA && pr.BaseRef == req.BaseRef
 }
 
 // MergeFactoryPR asks GitHub to merge an explicitly reviewed pull request.
@@ -428,7 +441,7 @@ func (g *githubForge) MergeFactoryPR(ctx context.Context, repo Repo, req Factory
 	default:
 		return fmt.Errorf("unsupported merge strategy %q", req.Strategy)
 	}
-	if req.Number <= 0 || req.NodeID == "" || req.HeadSHA == "" || req.BaseRef == "" {
+	if req.Number <= 0 || req.MergeRequestID() == "" || req.HeadSHA == "" || req.BaseRef == "" {
 		return fmt.Errorf("incomplete factory merge request")
 	}
 	root, err := factoryRepoPath(repo)

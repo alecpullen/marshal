@@ -1,0 +1,66 @@
+{
+  "CommandInfo": {
+    "name": "help",
+    "description": "Show the commands this session has",
+    "group": "Chat",
+    "kind": "headless",
+    "hasHandler": true
+  },
+  "CommandList": {
+    "commands": [
+      {
+        "name": "help",
+        "description": "Show the commands this session has",
+        "group": "Chat",
+        "kind": "headless",
+        "hasHandler": true
+      },
+      {
+        "name": "review",
+        "description": "Review the working diff",
+        "args": "<base>",
+        "kind": "prompt",
+        "promptBody": "Review the diff against <base> and report only what is wrong."
+      }
+    ]
+  },
+  "CommandRun": {
+    "args": ["--base", "main"]
+  },
+  "CommandResult": {
+    "text": "Reviewing the working diff against main.",
+    "agentGoal": "review the working diff"
+  },
+  "WireDoc": {
+    "title": "Commands",
+    "footer": "esc closes",
+    "rows": [
+      {
+        "header": "Chat"
+      },
+      {
+        "text": "/help",
+        "detail": "Show the commands this session has"
+      },
+      {
+        "text": "/review",
+        "detail": "Review the working diff",
+        "actionLabel": "run",
+        "actionId": "cmd:review"
+      },
+      {
+        "text": "/config",
+        "children": [
+          {
+            "text": "models",
+            "detail": "the model slots"
+          }
+        ]
+      }
+    ]
+  },
+  "WireRow": {
+    "text": "the model slots",
+    "detail": "the slots this session resolves"
+  }
+}

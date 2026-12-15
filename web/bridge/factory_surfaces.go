@@ -202,6 +202,7 @@ var factoryToolCapability = map[string]string{
 	factoryToolActivity:   factoryCapabilityRead,
 	factoryToolTranscript: factoryCapabilityRead,
 	factoryToolTimeline:   factoryCapabilityRead,
+	factoryToolChanges:    factoryCapabilityRead,
 	factoryToolQueue:      factoryCapabilityRead,
 
 	// Authoring: creating and submitting a draft, then changing or ending one.

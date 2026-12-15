@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
+	"path"
 	"sort"
 	"strings"
 	"sync"
@@ -643,12 +645,33 @@ func (r *Registry) Prompt(ctx context.Context, id, text string) error {
 }
 
 func (r *Registry) PromptResult(ctx context.Context, id, text string) (PromptResult, error) {
-	if _, ok := r.lookup(id); !ok {
+	return r.PromptRequest(ctx, id, contract.PromptRequest{Text: text})
+}
+
+// PromptRequest starts a turn from a full request: the text, the text files
+// the person attached, and the files they mentioned. PromptResult is the
+// text-only form of it, so the callers that only send text — factory workers,
+// intake, recipes, MCP tools — are unchanged.
+//
+// An ordinary ACP client sends one text block. The blocks after it are ACP's
+// own content types: an attachment is a text block carrying the file, and a
+// mention is a resource_link the agent writes into the prompt as a line and
+// never dereferences — the model opens the file with its own tools. The link's
+// file: URI is made from the session's own working directory, so a
+// containerized agent is given a path it can open; a path that is absolute or
+// climbs out with ".." is refused here, before anything is sent.
+func (r *Registry) PromptRequest(ctx context.Context, id string, req contract.PromptRequest) (PromptResult, error) {
+	info, ok := r.lookup(id)
+	if !ok {
 		return PromptResult{}, ErrUnknownSession
+	}
+	blocks, err := promptBlocks(info.Cwd, req)
+	if err != nil {
+		return PromptResult{}, err
 	}
 	params := map[string]any{
 		"sessionId": id,
-		"prompt":    []map[string]string{{"type": "text", "text": text}},
+		"prompt":    blocks,
 	}
 	if r.OnPrompt != nil {
 		r.OnPrompt(id)
@@ -666,6 +689,231 @@ func (r *Registry) PromptResult(ctx context.Context, id, text string) (PromptRes
 		return PromptResult{}, fmt.Errorf("bridge: decode session/prompt result: %w", err)
 	}
 	r.emitEvent(id, map[string]any{"type": "turn_end", "stopReason": out.StopReason})
+	return out, nil
+}
+
+// ErrPromptLink reports a mentioned file the bridge will not send: a path that
+// is absolute, or one that climbs out of the session's directory.
+var ErrPromptLink = errors.New("bridge: a mentioned file must be a relative path inside the session's directory")
+
+// ErrPromptLinkDots reports a mentioned file whose own name holds two dots in a
+// row. The session refuses such a link regardless (internal/acp/protocol.go's
+// validateResourceLinkScheme), so the bridge must refuse it too — but the words
+// above would be wrong about it: the path is inside the session's directory,
+// its name is what cannot be sent.
+var ErrPromptLinkDots = errors.New(`bridge: a mentioned file cannot have ".." in its name`)
+
+// promptBlocks is one prompt as ACP content blocks: the text, then one text
+// block per attachment, then one resource_link per mentioned file.
+func promptBlocks(cwd AgentPath, req contract.PromptRequest) ([]map[string]any, error) {
+	blocks := make([]map[string]any, 0, 1+len(req.Attachments)+len(req.Links))
+	blocks = append(blocks, map[string]any{"type": "text", "text": req.Text})
+	for _, f := range req.Attachments {
+		blocks = append(blocks, map[string]any{"type": "text", "text": attachmentText(f)})
+	}
+	for _, link := range req.Links {
+		rel, err := sessionRelative(link.Path)
+		if err != nil {
+			return nil, err
+		}
+		blocks = append(blocks, map[string]any{
+			"type": "resource_link",
+			"name": path.Base(rel),
+			// The session's own directory anchors the URI, so a containerized
+			// agent is given a path inside the filesystem it can see. The URL
+			// is built rather than concatenated: an ordinary file name may hold
+			// a space, a "#", a "?" or a "%", and each would otherwise change
+			// the URI's meaning (commands_test.go's
+			// TestPromptEscapesReservedNamesInALink).
+			"uri": fileURI(string(cwd), rel),
+		})
+	}
+	return blocks, nil
+}
+
+// CheckPrompt reports whether req can be sent to this session, without sending
+// it. The HTTP layer asks before it acknowledges a prompt, so a bad link is a
+// 400 rather than a turn that fails after the caller was told it started.
+func (r *Registry) CheckPrompt(id string, req contract.PromptRequest) error {
+	info, ok := r.lookup(id)
+	if !ok {
+		return ErrUnknownSession
+	}
+	_, err := promptBlocks(info.Cwd, req)
+	return err
+}
+
+// sessionRelative cleans one mentioned path and refuses the ones with no
+// representation inside the session's directory.
+//
+// ".." is refused as a substring, not merely as a segment, and before the path
+// is cleaned. Both halves are the agent's rule: the clean turns "a/../b" into
+// "b", so a segment check afterwards would accept a path that climbs out and
+// back in; and the agent refuses any file: URI whose path contains ".."
+// (internal/acp/protocol.go's validateResourceLinkScheme), so a name such as
+// "file..txt" that got past this check would be a prompt the bridge
+// acknowledged and the session then failed, losing the person's message with
+// no error shown. A refusal here is a 400 they can read.
+//
+// A name that merely holds the two dots is told so (ErrPromptLinkDots): the
+// path is inside the session's directory, and ErrPromptLink's words would send
+// the person looking in the wrong place.
+func sessionRelative(p string) (string, error) {
+	if p == "" || strings.HasPrefix(p, "/") {
+		return "", ErrPromptLink
+	}
+	if strings.Contains(p, "..") {
+		return "", ErrPromptLinkDots
+	}
+	clean := path.Clean(p)
+	if clean == "." {
+		return "", ErrPromptLink
+	}
+	return clean, nil
+}
+
+// fileURI is one mentioned file's URI: its path inside the session's directory,
+// percent-encoded so a name with a space, "#", "?" or "%" keeps its meaning.
+func fileURI(cwd, rel string) string {
+	u := url.URL{Scheme: "file", Path: path.Join(cwd, rel)}
+	return u.String()
+}
+
+// attachmentText is one attached file as the text block that carries it: the
+// name it was attached under, then its contents in a fence.
+func attachmentText(f contract.PromptFile) string {
+	return "Attached file " + f.Name + ":\n```\n" + f.Text + "\n```\n"
+}
+
+// Commands lists the session's slash commands (session/command_list), leaving
+// out the ones only a terminal can run: an interactive command has no headless
+// implementation, so offering it to a client outside the TUI offers a command
+// that cannot be run.
+func (r *Registry) Commands(ctx context.Context, id string) (contract.CommandList, error) {
+	raw, err := r.call(ctx, id, "session/command_list", "commands", nil)
+	if err != nil {
+		return contract.CommandList{}, err
+	}
+	var out contract.CommandList
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return contract.CommandList{}, fmt.Errorf("bridge: decode session/command_list result: %w", err)
+	}
+	kept := make([]contract.CommandInfo, 0, len(out.Commands))
+	for _, c := range out.Commands {
+		// Kind is the authority, not TUIOnly: a command the agent runs headless
+		// itself reports "headless" even though its registry entry is TUIOnly.
+		if c.Kind == commandKindTUIOnly {
+			continue
+		}
+		kept = append(kept, c)
+	}
+	return contract.CommandList{Commands: kept}, nil
+}
+
+// commandKindTUIOnly is acpwire.CommandKindTUIOnly's value, repeated because
+// everything under web/ is standard-library only and so may not import it.
+const commandKindTUIOnly = "tui_only"
+
+// rpcCommandRefused is the code a session answers when it will not run a
+// command through session/command (internal/acp's commandRefused), repeated for
+// the same reason. It is deliberately not -32601: an agent with no
+// session/command at all and a command that cannot run over ACP are different
+// answers, and the first is what ErrUnsupported means.
+const rpcCommandRefused = -32004
+
+// Why a command was refused, as the session puts it in the refusal's data
+// (internal/acp's CommandRefused* constants).
+const (
+	commandRefusedUnknown = "unknown"
+	commandRefusedPrompt  = "prompt"
+	commandRefusedTUIOnly = "tui_only"
+)
+
+// ErrCommandRefused reports a command the session will not run through
+// session/command: one its registry does not hold, a prompt command whose body
+// is the turn, or a command whose only implementation is the terminal's. The
+// session's own sentence travels with it, so the caller reads why instead of
+// being told the bridge lacks the feature.
+type ErrCommandRefused struct {
+	// Message is the session's sentence, safe to show as it stands.
+	Message string
+	// Reason is "unknown", "prompt" or "tui_only"; empty when the session named
+	// none, which a caller treats as a plain refusal.
+	Reason string
+}
+
+func (e ErrCommandRefused) Error() string { return e.Message }
+
+// commandRefusalOf reads a session/command refusal out of err, if that is what
+// it is. The reason rides in the error's data, so the HTTP layer picks a status
+// without reading the sentence.
+func commandRefusalOf(err error) (ErrCommandRefused, bool) {
+	var rpc *rpcError
+	if !errors.As(err, &rpc) || rpc.Code != rpcCommandRefused {
+		return ErrCommandRefused{}, false
+	}
+	refused := ErrCommandRefused{Message: rpc.Message}
+	// Only a frame the real child decoded carries data; an rpcError on its own
+	// still names the refusal, with no reason for the caller to read.
+	var coded *childError
+	if errors.As(err, &coded) && coded.Code == rpcCommandRefused {
+		var data struct {
+			Reason string `json:"reason"`
+		}
+		if json.Unmarshal(coded.Data, &data) == nil {
+			refused.Reason = data.Reason
+		}
+	}
+	return refused, true
+}
+
+// ErrCommandBusy reports a command sent while the session already has a turn
+// in flight. The HTTP layer answers 409 with commandBusyMessage.
+var ErrCommandBusy = errors.New("bridge: the session already has an active turn")
+
+// commandBusyMessage is what a caller reads when it has to wait: the same
+// instruction the terminal gives at the same moment.
+const commandBusyMessage = "Wait for the turn to finish."
+
+// RunCommand runs one of the session's commands (session/command) with the
+// words that followed its name, and answers its output.
+func (r *Registry) RunCommand(ctx context.Context, id, name string, args []string) (contract.CommandResult, error) {
+	if _, ok := r.lookup(id); !ok {
+		return contract.CommandResult{}, ErrUnknownSession
+	}
+	params := map[string]any{"sessionId": id, "name": name}
+	if len(args) > 0 {
+		params["args"] = args
+	}
+	raw, err := r.child.Request(ctx, "session/command", params)
+	if err != nil {
+		// A refusal of the command itself — a name the session does not hold, a
+		// prompt command, a terminal-only one — is the session's answer about
+		// the command, not about the bridge, so its own sentence is what the
+		// caller reads. A genuine method-not-found is the other thing: an agent
+		// with no session/command at all, which is the feature being absent.
+		if refused, ok := commandRefusalOf(err); ok {
+			return contract.CommandResult{}, refused
+		}
+		if isMethodNotFound(err) {
+			return contract.CommandResult{}, ErrUnsupported{Feature: "commands"}
+		}
+		// The agent refuses a command while a turn runs with a server error
+		// whose sentence says so; the caller is told to wait rather than that
+		// the bridge failed. The phrase is the one the agent writes
+		// (internal/acp's session/command), and it is qualified by "already":
+		// "has no active turn" is a different session's answer about a steer,
+		// and matching it here would call an idle session busy.
+		var rpc *rpcError
+		if errors.As(err, &rpc) && rpc.Code == rpcServerError && strings.Contains(rpc.Message, "already has an active turn") {
+			return contract.CommandResult{}, ErrCommandBusy
+		}
+		return contract.CommandResult{}, err
+	}
+	var out contract.CommandResult
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return contract.CommandResult{}, fmt.Errorf("bridge: decode session/command result: %w", err)
+	}
 	return out, nil
 }
 
@@ -1206,6 +1454,17 @@ func (r *Registry) awaitPermission(ctx context.Context, params json.RawMessage) 
 	}
 	ch := make(chan Decision, 1)
 	r.permMu.Lock()
+	// A request the child has already superseded is dead on arrival: its
+	// cancel func has fired, so nothing can answer it, and registering it
+	// would clobber the live request that replaced it under the same key.
+	// Checked under the lock so an older request can never register after
+	// a newer one: the child cancels a superseded request before it spawns
+	// the handler for its successor, so once the successor holds this lock
+	// the older handler can only ever see a cancelled context.
+	if ctx.Err() != nil {
+		r.permMu.Unlock()
+		return nil, errRequestCancelled
+	}
 	key := requestKey{Session: req.SessionID, ID: req.ToolCallID}
 	r.permissions[key] = ch
 	r.permParams[key] = params
@@ -1289,6 +1548,13 @@ func (r *Registry) awaitQuestion(ctx context.Context, params json.RawMessage) (a
 	}
 	ch := make(chan Answers, 1)
 	r.quesMu.Lock()
+	// The same guard as awaitPermission: a question whose cancel func has
+	// already fired cannot be answered, and registering it would clobber
+	// the live request that superseded it.
+	if ctx.Err() != nil {
+		r.quesMu.Unlock()
+		return nil, errRequestCancelled
+	}
 	key := requestKey{Session: req.SessionID, ID: req.QuestionID}
 	r.questions[key] = ch
 	r.quesParams[key] = params

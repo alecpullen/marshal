@@ -321,7 +321,8 @@ func (db *DB) ChunkGeneration(projectID int64) (int, int64, error) {
 // Generation over chunks would advance past that row, and a cache that stamped
 // it would take its fast path when the vector landed and serve the chunk's
 // absence until some later write moved the count or the maximum id again — the
-// embedding itself never being loaded.
+// embedding itself never being loaded. Counting only what is joinable makes the
+// vector write its own generation, so the incremental load picks it up.
 func (db *DB) VectorGeneration(projectID int64, model string) (int, int64, error) {
 	var count int
 	var maxID sql.NullInt64

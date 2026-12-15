@@ -912,7 +912,12 @@ class _MarshalDraftComposerState extends State<MarshalDraftComposer> {
 
   void _syncFromView() {
     if (_text.text == _view.draft) return;
-    _text.text = _view.draft;
+    // The caret goes after the text, which is what makes a prefill a question
+    // waiting for its rest (factory-manager D10). Only a sync that changes the
+    // text moves it, so a caret placed while typing is left alone.
+    _text
+      ..text = _view.draft
+      ..selection = TextSelection.collapsed(offset: _text.text.length);
   }
 
   void _syncToView() {

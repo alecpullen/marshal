@@ -132,11 +132,12 @@ bool checksWaitIsLong(FactoryItem item) {
 ///
 /// An item the bridge reports as [held] by a daemon update has nothing running:
 /// it is idle, never running, however its state reads. So is one the queue says
-/// is [waiting] on the scheduler (`lane`, `need`, `not_alongside`, `disk` or
-/// `provider`, [waitsOnScheduler]): its next step is derived and has not
-/// started, so no worker is running for it, even while its state still reads
-/// reviewing. An item the queue says waits on `person` is needs you even with
-/// no decision: its worker agent is parked on a request only a person answers
+/// is [waiting] on the scheduler (`lane`, `need`, `not_alongside`, `disk`,
+/// `slot` or `provider`, [waitsOnScheduler]): its next step is derived and has
+/// not started, so no worker is running for it, even while its state still
+/// reads reviewing. An item the queue says waits on `person` is needs you even
+/// with no decision: its worker agent is parked on a request only a person
+/// answers
 /// ([waitsOnPerson]).
 ThreadStatus statusOfItem(
   FactoryItem item, {
@@ -174,12 +175,17 @@ ThreadStatus statusOfItem(
 /// Whether a queue reason ([QueueRow.waiting], the bridge's
 /// `FactoryQueueEntry.waiting`) means the item's next step waits on the
 /// scheduler rather than on a worker: a lane, a need, a not-alongside partner
-/// holding a lane, the host's disk floor, or a model provider the factory has
-/// paused after a usage limit (`provider`: it is not a person's move, it lifts
-/// by itself, and no worker runs for the item meanwhile). `ci` and `person` are
-/// not: checks run, and a decision is drawn as one.
+/// holding a lane, the host's disk floor, the host's agent slots, or a model
+/// provider the factory has paused after a usage limit (`provider`: it is not a
+/// person's move, it lifts by itself, and no worker runs for the item
+/// meanwhile). `ci` and `person` are not: checks run, and a decision is drawn
+/// as one.
+///
+/// `slot` is the newest of them: the item's lane was free and every agent slot
+/// behind it was taken, so the step waits for a worker to finish rather than for
+/// a person to answer anything.
 bool waitsOnScheduler(String? waiting) => switch ((waiting ?? '').trim()) {
-  'lane' || 'need' || 'not_alongside' || 'disk' || 'provider' => true,
+  'lane' || 'need' || 'not_alongside' || 'disk' || 'provider' || 'slot' => true,
   _ => false,
 };
 
@@ -191,12 +197,23 @@ bool waitsOnPerson(String? waiting) => (waiting ?? '').trim() == 'person';
 
 /// Whether [item] belongs in [filter]. An unknown filter falls back to the
 /// current list rather than emptying it.
-bool matches(FactoryItem item, ItemFilter filter) => switch (filter) {
+///
+/// [status] is the bridge's derived status when the caller holds one: a
+/// worker parked on a request for the person is a person wait with no decision
+/// of the item's own, so it is only visible there. Give [matches] the same
+/// status [statusOfItem] is given, or the two disagree about an item whose
+/// worker is waiting (factory reliability finding 7).
+bool matches(
+  FactoryItem item,
+  ItemFilter filter, {
+  FactoryItemStatus? status,
+}) => switch (filter) {
   ItemFilter.needsYou =>
     !waitsForChecksItself(item) &&
         (item.decision != null ||
             item.state == 'draft' ||
-            item.state == 'needs_input'),
+            item.state == 'needs_input' ||
+            (status?.asks?.isNotEmpty ?? false)),
   ItemFilter.ready => item.state == 'ready',
   ItemFilter.history => isHistoricalItem(item),
   ItemFilter.current => !isHistoricalItem(item),
@@ -204,13 +221,23 @@ bool matches(FactoryItem item, ItemFilter filter) => switch (filter) {
 
 /// The items in [filter], needs-you first, then ready, then newest, with the
 /// id breaking a tie (web/ui/src/lib/studio/model.ts's `filterFactoryItems`).
-List<FactoryItem> filterItems(List<FactoryItem> items, ItemFilter filter) {
+///
+/// [statusOf] is how the caller reads an item's derived status; without one
+/// an item whose worker is parked reads as [matches] reads it with no status.
+List<FactoryItem> filterItems(
+  List<FactoryItem> items,
+  ItemFilter filter, {
+  FactoryItemStatus? Function(FactoryItem item)? statusOf,
+}) {
   final kept = [
     for (final item in items)
-      if (matches(item, filter)) item,
+      if (matches(item, filter, status: statusOf?.call(item))) item,
   ];
   kept.sort((a, b) {
-    final byRank = _rank(a).compareTo(_rank(b));
+    final byRank = _rank(
+      a,
+      status: statusOf?.call(a),
+    ).compareTo(_rank(b, status: statusOf?.call(b)));
     if (byRank != 0) return byRank;
     final byTime = lastActiveOfItem(b).compareTo(lastActiveOfItem(a));
     return byTime != 0 ? byTime : a.id.compareTo(b.id);
@@ -218,8 +245,8 @@ List<FactoryItem> filterItems(List<FactoryItem> items, ItemFilter filter) {
   return List.unmodifiable(kept);
 }
 
-int _rank(FactoryItem item) {
-  if (matches(item, ItemFilter.needsYou)) return 0;
+int _rank(FactoryItem item, {FactoryItemStatus? status}) {
+  if (matches(item, ItemFilter.needsYou, status: status)) return 0;
   return item.state == 'ready' ? 1 : 2;
 }
 
@@ -333,11 +360,42 @@ List<ActivityEntry> activityOf(FactoryItem item) {
           text: sentence ?? (message.isEmpty ? event.kind : message),
           // The bridge's own words stay beside a sentence as its evidence;
           // with no sentence they are the entry, so the kind is the detail.
-          detail: sentence != null && message.isNotEmpty ? message : event.kind,
+          // A policy answer is the exception: its evidence is the options it
+          // passed over, which the card that offered them took with it.
+          detail:
+              _policyAnswerAlternatives(item, event) ??
+              (sentence != null && message.isNotEmpty ? message : event.kind),
           at: DateTime.tryParse(event.at),
         );
       }(),
   ]);
+}
+
+/// The choices a policy answer passed over, in the worker's own order, or null
+/// when there are none to name (factory reliability finding 9).
+///
+/// The question card is drawn from the held decision and answering clears it,
+/// so the options a person might still steer the item toward would leave the
+/// page with the card. They are still journalled on the report that asked, and
+/// the answer names that report's effect, so the entry recording the factory's
+/// choice names the rest beside it. A decision that offered nothing but the
+/// one the factory took has nothing to say here and keeps the usual detail.
+String? _policyAnswerAlternatives(FactoryItem item, FactoryEvent event) {
+  if (event.kind != 'answer_by_policy') return null;
+  final chosen = event.message.trim();
+  for (final effect in item.effects) {
+    if (effect.id != event.effectID) continue;
+    final choices = effect.outcome?.report?.choices;
+    if (choices == null || choices.isEmpty) return null;
+    final passed = [
+      for (final choice in choices)
+        if (choice.label.trim().isNotEmpty && choice.label.trim() != chosen)
+          choice.label.trim(),
+    ];
+    if (passed.isEmpty) return null;
+    return 'Also offered: ${passed.join(' · ')}';
+  }
+  return null;
 }
 
 /// One history entry in a sentence (factory-legibility D7), or null when this
@@ -365,6 +423,15 @@ String? activitySentence(FactoryItem item, FactoryEvent event) {
       return 'The worker was parked while the item waits';
     case 'operator_attestation':
       return 'You said the worker had stopped';
+    case 'answer_by_policy':
+      // The factory took the worker's own in-scope recommendation instead of
+      // waiting (factory reliability finding 9). The bridge's message is the
+      // choice's label, so the entry names what was decided; the person can
+      // still steer the item with a retry.
+      final chosen = event.message.trim();
+      return chosen.isEmpty
+          ? 'The factory took its own recommendation'
+          : 'The factory took its own recommendation: $chosen';
     case 'provider_limited':
       return _providerLimitedSentence(
         event.message,
@@ -560,6 +627,11 @@ String exactTimeLabel(DateTime at) {
 
 /// Who a history entry is attributed to, in words (F6 decision 4).
 String whoActed(FactoryItem item, FactoryEvent event) {
+  // The factory answering a question is its own policy deciding, not the
+  // worker that asked and not the person: it is named before the effect the
+  // entry points at, which would otherwise read as the worker's own move
+  // (factory reliability finding 9).
+  if (event.kind == 'answer_by_policy') return 'The factory';
   for (final effect in item.effects) {
     if (effect.id == event.effectID && effect.workerRole.isNotEmpty) {
       return roleWords(effect.workerRole);
@@ -682,6 +754,10 @@ const conflictRepairingWords = 'Resolving a conflict with the base branch';
 
 /// The title of the ask a conflict the factory cannot resolve builds.
 const conflictAskTitle = 'A conflict needs you';
+
+/// The primary action of the completion ask: what a ready item's row says it
+/// offers, since the row only opens the item at that ask.
+const completeLabel = 'Complete';
 
 /// The title of the completion ask while its merge batch is running.
 const mergeActiveAskTitle = 'Merging pull request';
@@ -940,20 +1016,20 @@ StopCopy stopCopyOf(
       );
     case 'forge_retrying':
       return const StopCopy(
-        'GitHub has been unreachable for a while',
-        'The factory keeps trying and carries on by itself when GitHub '
+        'The forge has been unreachable for a while',
+        'The factory keeps trying and carries on by itself when the forge '
             'answers.',
       );
     case 'forge_unreachable':
       return const StopCopy(
-        "GitHub can't be reached",
+        "The forge can't be reached",
         "The factory couldn't read the pull request or its checks.",
       );
     case 'checks_blocked':
       return const StopCopy(
         "The checks can't pass as they are",
         'A required check was cancelled, skipped or timed out, or needs '
-            'approval on GitHub.',
+            'approval on the forge.',
       );
   }
   switch (kind) {
@@ -1400,7 +1476,7 @@ List<Ask> asksOf(
             : mergeFailedAskTitle,
         body: completionDetail(item),
         actions: const [
-          AskAction('Complete', primary: true),
+          AskAction(completeLabel, primary: true),
           AskAction('Merge and complete'),
           AskAction('Reopen', kind: AskActionKind.reply),
         ],
@@ -1593,6 +1669,65 @@ class WorkItemWorker {
     WorkerState.parked => 'Parked',
     WorkerState.unknown => 'Unknown',
   };
+}
+
+/// One request a work item's worker is parked on, as the bridge's derived
+/// status reports it (factory reliability finding 7).
+///
+/// The inbox owns the answer call, and the screens that show it are where a
+/// person answers it; this is the model layer's own read of the request, so a
+/// screen names the worker, the kind, the words and the session without
+/// reaching for the wire type, and the item page and the Floor project the
+/// same fields.
+class WorkItemWorkerAsk {
+  const WorkItemWorkerAsk({
+    required this.request,
+    required this.role,
+    required this.sessionID,
+  });
+
+  /// Reads one reported request, resolving the session an answer must name:
+  /// the bridge's own when it reports one, else the worker's record on
+  /// [item] ([workerSessionOf]).
+  factory WorkItemWorkerAsk.of(FactoryItem item, FactoryWorkerAsk request) =>
+      WorkItemWorkerAsk(
+        request: request,
+        role: request.role ?? '',
+        sessionID: workerSessionOf(item, request),
+      );
+
+  /// The bridge's report itself, which the inbox projects into an answerable
+  /// ask: its kind, words, question options and age are the bridge's own.
+  final FactoryWorkerAsk request;
+
+  /// The worker's role on the item (implementer, reviewer, …), in the bridge's
+  /// words.
+  final String role;
+
+  /// The session an answer names: the request's own, else the worker record's.
+  /// Empty when neither names one, which leaves the request unanswerable here
+  /// rather than answerable by id alone.
+  final String sessionID;
+
+  /// The tool call or question id the answer is posted to. Unique only within
+  /// [sessionID], which is why the session travels with it.
+  String get id => request.requestID;
+
+  /// The agent holding the request.
+  String get agentID => request.agentID;
+
+  /// Whether the worker asked a question rather than for an approval.
+  bool get isQuestion => request.kind == PendingKind.pendingQuestion;
+
+  /// What is being asked, in the agent's own words.
+  String get text => request.text ?? '';
+
+  /// When the bridge first saw the request parked, or null when it did not
+  /// see it arrive (the contract's zero time).
+  DateTime? get parkedSince {
+    final at = DateTime.tryParse(request.since);
+    return at == null || at.year <= 1 ? null : at;
+  }
 }
 
 /// One CI check as a work item's screen draws it (F6 decision 6).
@@ -2032,6 +2167,26 @@ class WorkItemNeed {
   String toString() => 'WorkItemNeed($id, $state)';
 }
 
+/// An item that needs another one, as the needed item's view names it: the
+/// title to draw, and the host and id a row opens it by (floor-attention D5's
+/// needs and needed by).
+class WorkItemDependent {
+  const WorkItemDependent({
+    required this.host,
+    required this.id,
+    required this.title,
+  });
+
+  final String host;
+  final String id;
+
+  /// The dependent's title, or its id when it recorded none.
+  final String title;
+
+  @override
+  String toString() => 'WorkItemDependent($id, $title)';
+}
+
 /// The base a stacked item started on (queue spec §4.2): the branch its
 /// delivery pull request is based on, and the needs that base was made from.
 ///
@@ -2247,6 +2402,7 @@ class WorkItemView {
     required this.activity,
     required this.now,
     required this.asks,
+    this.workerAsks = const [],
     required this.proposals,
     this.convergence,
     this.merge,
@@ -2254,7 +2410,7 @@ class WorkItemView {
     this.completionReceipt,
     this.decisionNeedID = '',
     this.needs = const [],
-    this.neededBy = const [],
+    this.dependents = const [],
     this.stack,
     this.targetBranch = '',
     this.conflict,
@@ -2359,6 +2515,14 @@ class WorkItemView {
       now: nowOf(item, status, now ?? DateTime.now()),
       conflict: conflictOfItem(item),
       asks: asksOf(host, item, held: held, status: status),
+      // The requests this item's workers are parked on, as the bridge's
+      // derived status reports them. The page answers one where the item is
+      // shown, so it is not also a row in [asks] (factory reliability
+      // finding 7).
+      workerAsks: [
+        for (final request in status?.asks ?? const <FactoryWorkerAsk?>[])
+          if (request != null) WorkItemWorkerAsk.of(item, request),
+      ],
       convergence: convergenceOf(item),
       merge: mergeTargetOf(item),
       activeMerge: activeMergeOf(item),
@@ -2367,11 +2531,15 @@ class WorkItemView {
       needs: [
         for (final id in item.needs ?? const <String>[]) _needOf(id, byID[id]),
       ],
-      neededBy: [
+      dependents: [
         for (final other in items)
           if (other.id != item.id &&
               (other.needs ?? const <String>[]).contains(item.id))
-            other.title.trim().isEmpty ? other.id : other.title.trim(),
+            WorkItemDependent(
+              host: host,
+              id: other.id,
+              title: other.title.trim().isEmpty ? other.id : other.title.trim(),
+            ),
       ],
       stack: stack == null
           ? null
@@ -2483,6 +2651,11 @@ class WorkItemView {
   /// What it waits on a person for, pinned above its activity.
   final List<Ask> asks;
 
+  /// The requests this item's workers are parked on, as the bridge's derived
+  /// status reports them, in its order. They are drawn where the item is
+  /// shown, not as rows of [asks] (factory reliability finding 7).
+  final List<WorkItemWorkerAsk> workerAsks;
+
   /// The reviewed pull request its merge names, or null when the item holds
   /// no open one. A merge with no identity is drawn disabled rather than
   /// offered and refused (F6 decision 5).
@@ -2504,9 +2677,14 @@ class WorkItemView {
   /// §4.1), each need's state read from the item it names.
   final List<WorkItemNeed> needs;
 
-  /// The titles of the items that need this one: what a dependent waits for
-  /// is this item's own work.
-  final List<String> neededBy;
+  /// The items that need this one, each with the id it opens by: what a
+  /// dependent waits for is this item's own work, and a row for it opens that
+  /// dependent the same way a need's row opens the need (floor-attention D5).
+  final List<WorkItemDependent> dependents;
+
+  /// The titles of the items that need this one, in the order [dependents]
+  /// names them.
+  List<String> get neededBy => [for (final each in dependents) each.title];
 
   /// The base this item started on, when it needs other work (queue spec
   /// §4.2); null for an item that stands on the target branch alone.

@@ -844,6 +844,13 @@ func wireError(err error) string {
 			return "invalid request: " + rpcErr.Message
 		case methodNotFound:
 			return "method not found"
+		case commandRefused:
+			// A command this session will not run over ACP. The sentence is
+			// the server's own and names no client input, so the caller reads
+			// why — an unknown name, a prompt command, a terminal-only one —
+			// instead of the opaque code this replaced, which a client could
+			// only report as the feature being absent. F-SEC-37.
+			return rpcErr.Message
 		case invalidParams:
 			return "invalid params"
 		case internalError:

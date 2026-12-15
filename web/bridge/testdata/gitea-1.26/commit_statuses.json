@@ -1,0 +1,11 @@
+[
+  {
+    "id": 91,
+    "status": "failure",
+    "context": "Build / test (push)",
+    "description": "Job failed",
+    "target_url": "https://code.example.com/owner/repo/actions/runs/3/jobs/2",
+    "created_at": "2026-12-12T09:05:00Z",
+    "updated_at": "2026-12-12T09:05:10Z"
+  }
+]

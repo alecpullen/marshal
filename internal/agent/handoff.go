@@ -29,12 +29,15 @@ func (r *Runner) summarizeAndContinue(ctx context.Context, p provider.Provider, 
 		return nil, errEmptyHandoffSummary
 	}
 
-	r.contextPackMsgIndex = -1
+	r.resetContextPackWire()
 	r.emittedSkills = nil
 	r.State.ResetAllSkillBodyAges()
 	r.pinPromptAccess()
 	fresh := []schema.ChatMessage{r.systemPromptMessage()}
 	fresh = r.setContextPackMessage(fresh, r.State.ContextPack())
+	// The rebuilt window replaces the prefix the provider had cached, so it is
+	// frozen — including its absence of a pack message — from this point on.
+	r.freezeContextPackMessage()
 	fresh = r.appendSkillBodies(fresh)
 	markCacheAnchor(fresh)
 	fresh = append(fresh,

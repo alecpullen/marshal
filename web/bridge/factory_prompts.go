@@ -189,6 +189,7 @@ func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (Facto
 		Question         string            `json:"question"`
 		Reason           string            `json:"reason"`
 		Choices          json.RawMessage   `json:"choices"`
+		PersonOnly       *bool             `json:"personOnly"`
 		Remaining        []string          `json:"remaining"`
 		Narration        *FactoryNarration `json:"narration"`
 		BaseSHA          string            `json:"-"`
@@ -321,15 +322,21 @@ func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (Facto
 	// complete report's choices are ignored. A malformed list is cleaned, never
 	// a reason to refuse the report (C2).
 	var choices []FactoryChoice
+	personOnly := false
 	if wire.Outcome == "needs_input" {
 		choices = factoryDecodeChoices(wire.Choices)
+		// A question with nothing to take has nothing the flag could change, so
+		// it is never recorded as person-only without a list: the factory
+		// answers with a recommendation or it waits, and a flag beside no
+		// choices would only describe a choice the person cannot make.
+		personOnly = len(choices) > 0 && wire.PersonOnly != nil && *wire.PersonOnly
 	}
 	return FactoryReport{OperationID: wire.OperationID, Outcome: wire.Outcome, Summary: wire.Summary, Question: wire.Question, Reason: wire.Reason, BaseSHA: wire.BaseSHA, HeadSHA: wire.HeadSHA, InputsAccessible: wire.InputsAccessible != nil && *wire.InputsAccessible, Findings: func() []ReviewFinding {
 		if wire.Findings == nil {
 			return nil
 		}
 		return *wire.Findings
-	}(), Narration: wire.Narration, Remaining: wire.Remaining, Choices: choices}, nil
+	}(), Narration: wire.Narration, Remaining: wire.Remaining, Choices: choices, PersonOnly: personOnly}, nil
 }
 
 // factoryFindingTitleMaxRunes bounds a title derived from a finding's body,
@@ -690,7 +697,7 @@ func factoryReviewerDelegationSection(settings FactorySubagentSettings) string {
 // belongs in a complete review at its severity, where it starts a repair round
 // by itself; needs_input is the person's alone to resolve.
 const factoryReviewerNeedsInputPrompt = "Report every finding, including an earlier finding that is still unresolved, in a complete review at its severity; a complete review with blocking or should-fix findings starts a repair by itself.\n" +
-	"Return needs_input only for a decision only the person can make: product intent, scope, a conflict between the plan and the spec, or missing access.\n" +
+	"Return needs_input only for a decision only the person can make: product intent, scope, a conflict between the plan and the spec, missing access, or editing another feature's files.\n" +
 	"If an input the review needs (the approved plan, a design document, the diff) cannot be read, return needs_input with the input named in reason; never complete a review with inputsAccessible false. When the person's answer tells you to go on without it, review what you can read, say in the summary what you could not, and report inputsAccessible true.\n" +
 	"Example: an earlier should-fix that is still open is a finding. Whether the change should also cover a feature the plan leaves out is the person's decision.\n"
 
@@ -994,12 +1001,23 @@ func factoryAnsweredQuestionSection(item FactoryItem, effect FactoryEffect) stri
 			return ""
 		}
 		for h := len(item.History) - 1; h >= 0; h-- {
-			if ev := item.History[h]; ev.Kind == "answer" && ev.EffectID == asker.ID {
+			ev := item.History[h]
+			if ev.EffectID != asker.ID {
+				continue
+			}
+			// A person's answer and the factory's own are both answers to this
+			// question, and the step the answer unblocks is shown either one;
+			// only the words differ, because they say who decided (factory
+			// reliability finding 9).
+			if ev.Kind == factoryAnswerKind {
 				// The choices come from the report that asked, never from the
 				// item's decision: the answer command clears i.Decision, so by
 				// the time this section is built the decision is already gone
 				// (design C5).
-				return factoryAnsweredQuestionText(asker.Outcome.Report, ev.Message)
+				return factoryAnsweredQuestionText(asker.Outcome.Report, ev.Message, false)
+			}
+			if ev.Kind == factoryAnswerPolicyKind {
+				return factoryAnsweredQuestionText(asker.Outcome.Report, ev.Message, true)
 			}
 		}
 		return ""
@@ -1056,13 +1074,18 @@ func factoryDeliveryBriefSection(item FactoryItem, effect FactoryEffect) string 
 
 // factoryAnsweredQuestionText renders the answer section: the question, the
 // choices the worker offered one per line with the worker's own pick marked,
-// and the person's reply. A reply that is one of the offered labels is reported
+// and what was decided. A reply that is one of the offered labels is reported
 // as the choice, named by the stored label rather than the person's typed
 // casing, because that is the label the report and the record carry; anything
 // else is the person's own words, reported as an answer (design C5). A report
 // with no choices, or a free answer, renders exactly the text the section
 // always had.
-func factoryAnsweredQuestionText(report *FactoryReport, answer string) string {
+//
+// byPolicy is the factory having taken its own recommendation instead of a
+// person deciding (factory reliability finding 9). The two read the same way —
+// the question, the options, the one taken — and differ only in who is named,
+// so a worker is never told a person chose something nobody saw.
+func factoryAnsweredQuestionText(report *FactoryReport, answer string, byPolicy bool) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "You asked: %s\n", report.Question)
 	for _, choice := range report.Choices {
@@ -1072,8 +1095,16 @@ func factoryAnsweredQuestionText(report *FactoryReport, answer string) string {
 		}
 		fmt.Fprintf(&b, "- %s\n", choice.Label)
 	}
+	decided := func(label string) string {
+		if byPolicy {
+			return "The factory took your recommendation: " + label + "\n"
+		}
+		return "The person chose: " + label + "\n"
+	}
 	if label, ok := factoryChosenChoice(report.Choices, answer); ok {
-		fmt.Fprintf(&b, "The person chose: %s\n", label)
+		b.WriteString(decided(label))
+	} else if byPolicy {
+		fmt.Fprintf(&b, "The factory answered: %s\n", answer)
 	} else {
 		fmt.Fprintf(&b, "The person answered: %s\n", answer)
 	}
@@ -1133,15 +1164,27 @@ func factoryReportFieldsPrompt(kind string) string {
 		"If the plan cannot be finished in this turn, commit what is done and report `partial` with the remaining work, each item one piece of plan work in your own words: the factory continues this same session from your commits. Never report the plan finished for work you did not finish; an honest hand-back is continued, while a report that calls unfinished work finished is not.\n" + factoryChoicesPrompt
 }
 
-// factoryChoicesPrompt is the one sentence both roles' fields list closes with:
-// a worker that knows the ways forward may offer them as choices, so a person
-// answering the question can pick one instead of typing it out. It is worded for
-// the plain-markdown report the worker actually writes — the synthesizer copies
-// the list it writes here into the report's choices — and it follows the fields
-// list rather than entering it, because the choices are an addition to the
-// question the worker asked, never something a report is refused for (design
-// C1, C2, C5).
-const factoryChoicesPrompt = "When you stop for the person and know the ways forward, list two to four of them under your question, each a short label to tap with an optional one-sentence note, and mark your own pick \"(recommended)\", so the person can choose one instead of typing it.\n"
+// factoryChoicesPrompt is the one paragraph both roles' fields list closes
+// with: a worker that knows the ways forward may offer them as choices, so a
+// person answering the question can pick one instead of typing it out, and it
+// says plainly when the question is one only a person can settle.
+//
+// It is worded for the plain-markdown report the worker actually writes — the
+// synthesizer copies the list it writes here into the report's choices, and
+// reads the sentence about who can decide into the report's person-only flag.
+// It follows the fields list rather than entering it, because the choices are
+// an addition to the question the worker asked, never something a report is
+// refused for (design C1, C2, C5).
+//
+// The two halves are what make a recommendation safe to act on without a
+// person (factory reliability finding 9). A recommendation is marked only for
+// an option that stays inside the item's approved plan and scope, so taking it
+// never widens the work; and "only a person can decide this" is said for
+// exactly the questions whose answer changes what the work is. Every other
+// question is one the worker would have answered itself had it been allowed to
+// continue, so the factory takes the recommendation and carries on.
+const factoryChoicesPrompt = "When you stop for the person and know the ways forward, list two to four of them under your question, each a short label to tap with an optional one-sentence note, and mark your own pick \"(recommended)\", so the person can choose one instead of typing it. Mark a recommendation only for an option that stays inside this item's approved plan and scope; never recommend one that widens the work.\n" +
+	"Say plainly when only a person can decide, and why: the question turns on product intent, it would change the approved scope, the plan and the spec conflict, it needs access you do not have, or it would edit another feature's files. Say nothing of the kind when the question is one you could settle yourself by taking your recommendation: the factory then takes it and you carry on, and the person sees what was chosen.\n"
 
 // factoryConflictRepairTarget reports whether the implement effect is a
 // conflict repair's round, and the target branch commit it merges. Such a round

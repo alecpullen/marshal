@@ -18,6 +18,7 @@ var fixtureFiles = []string{
 	"automations.json",
 	"budgets.json",
 	"clients.json",
+	"commands.json",
 	"connections.json",
 	"drafts.json",
 	"environments.json",
@@ -183,6 +184,8 @@ var fixtureTypes = map[string]reflect.Type{
 	"ProjectSessions":     reflect.TypeOf(ProjectSessions{}),
 	"SessionRow":          reflect.TypeOf(SessionRow{}),
 	"PromptRequest":       reflect.TypeOf(PromptRequest{}),
+	"PromptLink":          reflect.TypeOf(PromptLink{}),
+	"PromptFile":          reflect.TypeOf(PromptFile{}),
 	"SteerRequest":        reflect.TypeOf(SteerRequest{}),
 	"ModeRequest":         reflect.TypeOf(ModeRequest{}),
 	"Roster":              reflect.TypeOf(Roster{}),
@@ -441,6 +444,14 @@ var fixtureTypes = map[string]reflect.Type{
 	"SendReceipt":      reflect.TypeOf(SendReceipt{}),
 	"SendReceiptState": reflect.TypeOf(SendReceiptState("")),
 	"SendAnswer":       reflect.TypeOf(SendAnswer{}),
+	// commands.json — a session's slash commands and what running one
+	// produced (composer plan 1, task 1).
+	"CommandInfo":   reflect.TypeOf(CommandInfo{}),
+	"CommandList":   reflect.TypeOf(CommandList{}),
+	"CommandRun":    reflect.TypeOf(CommandRun{}),
+	"CommandResult": reflect.TypeOf(CommandResult{}),
+	"WireDoc":       reflect.TypeOf(WireDoc{}),
+	"WireRow":       reflect.TypeOf(WireRow{}),
 }
 
 // TestContractFixturesRoundTrip holds the contract types to the shared

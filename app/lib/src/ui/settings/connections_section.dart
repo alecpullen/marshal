@@ -167,6 +167,26 @@ class _ForgeDetailState extends State<_ForgeDetail> {
   var _busy = false;
   String? _failure;
 
+  @override
+  void initState() {
+    super.initState();
+    // What the forge offers the factory is read when the repository is opened,
+    // not before its row exists: the answer is the forge's own, and asking is
+    // what decides how much of the factory this repository can run.
+    _askIfNeeded();
+  }
+
+  void _askIfNeeded() {
+    final id = widget.connection.id;
+    if (widget.model.capabilitiesOf(id) != null) return;
+    if (widget.model.capabilitiesLoading(id)) return;
+    // Asking replaces the model's rows, which must not happen while this
+    // detail is being built for the first time.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(widget.model.loadCapabilities(id));
+    });
+  }
+
   Future<void> _run(Future<void> Function() action) async {
     setState(() {
       _busy = true;
@@ -185,6 +205,16 @@ class _ForgeDetailState extends State<_ForgeDetail> {
     await _run(() => widget.model.removeRepository(connection.id));
     if (!mounted || _failure != null) return;
     Navigator.of(context).maybePop();
+  }
+
+  /// Whether the forge's report is missing or could not be read: the one case
+  /// where asking again is the next step. A fixture with no bridge has
+  /// nothing to ask, so it shows no button.
+  bool _needsAsking(String id) {
+    if (widget.model.capabilitiesLoading(id)) return true;
+    final report = widget.model.capabilitiesOf(id);
+    if (report == null) return widget.model.canWrite;
+    return !report.asked;
   }
 
   @override
@@ -207,6 +237,22 @@ class _ForgeDetailState extends State<_ForgeDetail> {
                 )
               else
                 _Fact(term, meaning),
+            if (_needsAsking(connection.id)) ...[
+              const SizedBox(height: Space.s8),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Btn(
+                  widget.model.capabilitiesLoading(connection.id)
+                      ? 'Asking the forge'
+                      : 'Ask the forge again',
+                  onTap: widget.model.capabilitiesLoading(connection.id)
+                      ? null
+                      : () => unawaited(
+                          widget.model.loadCapabilities(connection.id),
+                        ),
+                ),
+              ),
+            ],
             const SizedBox(height: Space.s12),
             _credentialChoice(connection),
             if (_addingCredential) ...[

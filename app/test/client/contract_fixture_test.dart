@@ -16,6 +16,7 @@ const _fixtures = [
   'automations',
   'budgets',
   'clients',
+  'commands',
   'connections',
   'drafts',
   'environments',
@@ -257,6 +258,13 @@ final _codecs = <String, _Codec>{
   'WatchSample': (json) => WatchSample.fromJson(_object(json)).toJson(),
   'WatchSpec': (json) => WatchSpec.fromJson(_object(json)).toJson(),
   'WatchStarted': (json) => WatchStarted.fromJson(_object(json)).toJson(),
+  // commands.json — a session's slash commands, and what running one produced.
+  'CommandInfo': (json) => CommandInfo.fromJson(_object(json)).toJson(),
+  'CommandList': (json) => CommandList.fromJson(_object(json)).toJson(),
+  'CommandRun': (json) => CommandRun.fromJson(_object(json)).toJson(),
+  'CommandResult': (json) => CommandResult.fromJson(_object(json)).toJson(),
+  'WireDoc': (json) => WireDoc.fromJson(_object(json)).toJson(),
+  'WireRow': (json) => WireRow.fromJson(_object(json)).toJson(),
   // session.json
   'SessionSummary': (json) => SessionSummary.fromJson(_object(json)).toJson(),
   'SessionList': (json) => SessionList.fromJson(_object(json)).toJson(),
@@ -264,6 +272,8 @@ final _codecs = <String, _Codec>{
   'ProjectSessions': (json) => ProjectSessions.fromJson(_object(json)).toJson(),
   'SessionRow': (json) => SessionRow.fromJson(_object(json)).toJson(),
   'PromptRequest': (json) => PromptRequest.fromJson(_object(json)).toJson(),
+  'PromptLink': (json) => PromptLink.fromJson(_object(json)).toJson(),
+  'PromptFile': (json) => PromptFile.fromJson(_object(json)).toJson(),
   'SteerRequest': (json) => SteerRequest.fromJson(_object(json)).toJson(),
   'ModeRequest': (json) => ModeRequest.fromJson(_object(json)).toJson(),
   // session.json — an ordinary send recorded under its request ID (F12).

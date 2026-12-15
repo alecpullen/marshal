@@ -288,6 +288,57 @@ func newestStatusPerContext(statuses []giteaStatus) []giteaStatus {
 	return out
 }
 
+// StatusContexts lists the commit status contexts carried by the branch's
+// recent commits, sorted and de-duplicated: the contexts a person picks
+// expected checks from (design F2). Gitea has no endpoint that lists contexts
+// across a branch, so it reads the branch's newest commits and each one's
+// statuses, bounded by statusContextCommits.
+func (g *discoveryGiteaForge) StatusContexts(ctx context.Context, repo Repo, branch string, cred Credential) ([]string, error) {
+	base, err := g.repoPath(repo)
+	if err != nil {
+		return nil, err
+	}
+	req, err := g.newRequest(repo, fmt.Sprintf("%s/commits?sha=%s&limit=%d",
+		base, url.QueryEscape(branch), statusContextCommits), cred)
+	if err != nil {
+		return nil, err
+	}
+	var commits []struct {
+		SHA string `json:"sha"`
+	}
+	if err := doJSON(ctx, g.client, req, &commits); err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool, len(commits))
+	out := make([]string, 0, len(commits))
+	for _, commit := range commits {
+		if commit.SHA == "" {
+			continue
+		}
+		statuses, _, err := g.statuses(ctx, repo, commit.SHA, cred)
+		if err != nil {
+			return nil, err
+		}
+		for _, status := range statuses {
+			if status.Context == "" || seen[status.Context] {
+				continue
+			}
+			seen[status.Context] = true
+			out = append(out, status.Context)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// statusContextCommits bounds how many recent commits a context discovery
+// reads: a context that has not run in this many commits is no longer "seen".
+const statusContextCommits = 5
+
 // compile-time proof that the probe keeps its promise: the Gitea adapter
-// implements exactly the read-only discovery surface.
-var _ DiscoveryForge = (*discoveryGiteaForge)(nil)
+// implements exactly the read-only discovery surface, and the optional
+// commit-status context report.
+var (
+	_ DiscoveryForge          = (*discoveryGiteaForge)(nil)
+	_ DiscoveryStatusContexts = (*discoveryGiteaForge)(nil)
+)

@@ -629,6 +629,25 @@ func isolateHome(t *testing.T) string {
 	return home
 }
 
+// shortDaemonSocket points the data dir — and so the daemon's directory, which
+// is what the command under test reads — at a short directory the test creates
+// and removes, and answers the socket path under it. The test's home is under
+// TMPDIR, and on macOS that path plus the daemon's own directory is longer than
+// sun_path's 104 bytes, so the bind fails with "invalid argument" before the
+// test tests anything. The other socket tests in the repository keep their
+// paths short the same way; MARSHAL_DATA_DIR is the override the command
+// already accepts.
+func shortDaemonSocket(t *testing.T, home string) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "marshal-sock-")
+	if err != nil {
+		t.Fatalf("create the socket's directory: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	t.Setenv("MARSHAL_DATA_DIR", dir)
+	return config.DaemonSocketPath(home)
+}
+
 // isolateFleetConfig isolates the environment, then points the config dir — and
 // so fleet.toml — at a fresh directory of its own.
 func isolateFleetConfig(t *testing.T) (home, dir string) {
@@ -914,7 +933,7 @@ func TestAttachKeepsASessionASession(t *testing.T) {
 // owns this wave; this is the same handshake on the near end of that tunnel.
 func TestTheCommandResolvesOverARealSocket(t *testing.T) {
 	home := isolateHome(t)
-	socket := config.DaemonSocketPath(home)
+	socket := shortDaemonSocket(t, home)
 	if err := os.MkdirAll(filepath.Dir(socket), 0o755); err != nil {
 		t.Fatalf("make the daemon's directory: %v", err)
 	}

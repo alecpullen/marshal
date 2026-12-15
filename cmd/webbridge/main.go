@@ -986,6 +986,13 @@ func main() {
 	// even when the supervised binary predates the same fix in
 	// cmd/marshal. See internal/procenv.
 	procenv.ScrubMallocDebugEnv()
+	// This process may be a later generation of the same daemon (decision 2): a
+	// re-exec keeps the process ID, so the children the previous image started
+	// are still this process's children, while the os/exec handles that would
+	// have waited for them died with that image. Reap them here, before this
+	// start begins a child of its own, so none of them stays a zombie for the
+	// rest of the daemon's life.
+	startInheritedReaper()
 	err := run(context.Background(), os.Args[1:], os.Stdout, os.Stderr)
 	if err == nil {
 		return
@@ -996,7 +1003,9 @@ func main() {
 	// there is no daemon left to keep serving.
 	if activate, ok := err.(*errActivate); ok {
 		argv := activate.entry.Argv()
-		if xerr := execSelf(argv[0], argv, os.Environ()); xerr != nil {
+		// The launcher execs the verified pair in this process, so the children
+		// this image started travel all the way to the image that replaces it.
+		if xerr := execSelf(argv[0], argv, handOverChildren(os.Environ())); xerr != nil {
 			fmt.Fprintf(os.Stderr, "webbridge: activate through %s: %v\n", argv[0], xerr)
 			os.Exit(1)
 		}
@@ -1013,7 +1022,7 @@ func main() {
 		if argv == nil {
 			argv = os.Args
 		}
-		if xerr := execSelf(reexec.path, argv, os.Environ()); xerr != nil {
+		if xerr := execSelf(reexec.path, argv, handOverChildren(os.Environ())); xerr != nil {
 			fmt.Fprintf(os.Stderr, "webbridge: re-execute %s: %v\n", reexec.path, xerr)
 			os.Exit(1)
 		}
@@ -1242,7 +1251,7 @@ func runWithFactoryRecovery(ctx context.Context, args []string, stdout, stderr i
 	// startup barrier. A journal or ownership failure stops startup here;
 	// reconciliation itself waits until the listeners are up.
 	factoryOpenStart := time.Now()
-	factoryStore, factoryController, err := openFactory(cfg.stateDir, fleet, effectsFor(fleet))
+	factoryStore, factoryController, err := openFactory(cfg.stateDir, ws, fleet, effectsFor(fleet))
 	if err != nil {
 		fleet.Close()
 		return err
@@ -1712,7 +1721,10 @@ func runWithFactoryRecovery(ctx context.Context, args []string, stdout, stderr i
 		// Whichever listener failed, the other one is still up: close
 		// it too, so the socket file is removed and the process does
 		// not linger answering nothing. The same failure path releases
-		// the journal and the fleet.
+		// the journal and the fleet. closeListeners inside failStart
+		// closes the preview listener too: left open it keeps the port
+		// bound and this function returning with the proxy still
+		// answering.
 		return failStart(err)
 	case sr := <-fleet.SelfRestarts():
 		// A replaced build, or a restart asked for over the socket (P6 B5):
@@ -1756,12 +1768,21 @@ func runWithFactoryRecovery(ctx context.Context, args []string, stdout, stderr i
 	return nil
 }
 
-func openFactory(stateDir string, fleet *bridge.Fleet, effects bridge.FactoryEffects) (*bridge.FactoryStore, *bridge.FactoryController, error) {
+func openFactory(stateDir string, ws *bridge.Workspace, fleet *bridge.Fleet, effects bridge.FactoryEffects) (*bridge.FactoryStore, *bridge.FactoryController, error) {
 	store, err := bridge.OpenFactoryStore(filepath.Join(stateDir, "factory", "v1"))
 	if err != nil {
 		return nil, nil, fmt.Errorf("open factory: %w", err)
 	}
 	controller := bridge.NewFactoryController(store, effects, nil)
+	// The Factory's project preferences are the ones the Studio's project
+	// settings write: whether a proposed plan is assessed automatically,
+	// whether plan revisions are delegated to a planner client, and whether it
+	// answers a worker's own in-scope recommendation. The workspace is that
+	// document's store, so the controller reads it through the same snapshot
+	// the settings routes serve. It is installed here, with the controller, so
+	// there is no build of the Factory that holds the seam and forgets to
+	// attach it.
+	controller.SetProjectSettings(bridge.ProjectSettingsLookup(ws))
 	fleet.SetFactoryController(controller)
 	return store, controller, nil
 }

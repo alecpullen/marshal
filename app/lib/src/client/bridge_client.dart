@@ -1383,6 +1383,31 @@ class BridgeClient {
   Future<void> steer(String sessionId, SteerRequest request) =>
       _post('/api/sessions/${Uri.encodeComponent(sessionId)}/steer', request);
 
+  /// GET /api/sessions/{id}/commands: the commands this session offers, with
+  /// the ones only a terminal can run already left out by the bridge.
+  Future<CommandList> commands(String sessionId) => _objectOf(
+    '/api/sessions/${Uri.encodeComponent(sessionId)}/commands',
+    CommandList.fromJson,
+  );
+
+  /// POST /api/sessions/{id}/commands/{name}: runs one command with [args] and
+  /// answers what it produced — text, or a panel of rows.
+  ///
+  /// A command sent while a turn is running is refused with a 409 whose body
+  /// says to wait for the turn to finish, which is an answer rather than a
+  /// transport failure.
+  Future<CommandResult> runCommand(
+    String sessionId,
+    String name,
+    List<String> args,
+  ) => _objectOf(
+    '/api/sessions/${Uri.encodeComponent(sessionId)}/commands/'
+    '${Uri.encodeComponent(name)}',
+    CommandResult.fromJson,
+    method: 'POST',
+    body: CommandRun(args: args.isEmpty ? null : args),
+  );
+
   /// POST /api/sessions/{id}/prompt carrying [PromptRequest.requestID]: the
   /// bridge records the send under that ID before it acknowledges or
   /// dispatches (contract CapabilitySendReceipts), and answers its receipt.
@@ -1908,6 +1933,46 @@ class BridgeClient {
     return FactoryItem.fromJson(body['item'] as Map<String, dynamic>);
   }
 
+  /// GET /api/factory/items/{id}/timeline?since=…: the item's spans of work
+  /// and waiting in the requested window. [since] is sent as RFC 3339 UTC.
+  ///
+  /// The timeline route names an unknown item with `unknown factory item`,
+  /// which remains a 404 failure just as [factoryItem]'s missing item is. Any
+  /// other 404 is a daemon that predates the route: it answers an empty
+  /// timeline, with empty window stamps to say that the bridge served none.
+  Future<FactoryTimeline> factoryTimeline(String id, {DateTime? since}) async {
+    late final Response response;
+    try {
+      response = await _transport.send(
+        Request(
+          path: '/api/factory/items/${Uri.encodeComponent(id)}/timeline',
+          query: {'since': ?since?.toUtc().toIso8601String()},
+        ),
+      );
+    } on BridgeFailure catch (failure) {
+      if (failure.status != 404 || failure.message == 'unknown factory item') {
+        rethrow;
+      }
+      return _unavailableFactoryTimeline(id);
+    }
+    if (response.status == 404) {
+      final failure = bridgeFailure(response.status, response.body);
+      if (failure.message == 'unknown factory item') throw failure;
+      return _unavailableFactoryTimeline(id);
+    }
+    if (!response.ok) throw bridgeFailure(response.status, response.body);
+    return FactoryTimeline.fromJson(_object(response));
+  }
+
+  static FactoryTimeline _unavailableFactoryTimeline(String id) =>
+      FactoryTimeline(
+        itemID: id,
+        since: '',
+        until: '',
+        spans: const [],
+        totals: const {},
+      );
+
   /// POST /api/factory/items/{id}/commands: everything a person does to an
   /// item. The answer is the item as the command left it.
   ///
@@ -2162,6 +2227,26 @@ class BridgeClient {
     '/api/repos/${Uri.encodeComponent(repoID)}/discover',
     DiscoveryReport.fromJson,
     method: 'POST',
+  );
+
+  /// GET /api/repos/{id}/factory-capabilities: what the repository's forge can
+  /// do for the factory, with the reason a missing operation is missing. A
+  /// forge that could not be asked answers with `error` set, not a failure.
+  Future<ForgeCapabilities> forgeCapabilities(String repoID) => _objectOf(
+    '/api/repos/${Uri.encodeComponent(repoID)}/factory-capabilities',
+    ForgeCapabilities.fromJson,
+  );
+
+  /// GET /api/repos/{id}/status-contexts: the commit status contexts the
+  /// branch's recent commits carry, for the expected-checks editor. No branch
+  /// asks for the repository's own.
+  Future<CommitStatusContexts> statusContexts(
+    String repoID, {
+    String? branch,
+  }) => _objectOf(
+    '/api/repos/${Uri.encodeComponent(repoID)}/status-contexts',
+    CommitStatusContexts.fromJson,
+    query: {if (branch != null && branch.isNotEmpty) 'branch': branch},
   );
 
   /// GET /api/runs: every plan run the bridge knows, with the digest each

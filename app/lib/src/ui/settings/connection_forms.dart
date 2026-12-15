@@ -129,28 +129,63 @@ class _ConnectRepositoryFormState extends State<ConnectRepositoryForm>
   final _url = TextEditingController();
   final _id = TextEditingController();
   final _branch = TextEditingController();
+  final _apiBase = TextEditingController();
   var _forge = 'github';
   String? _credential;
 
   /// The id follows the URL until someone edits it themselves.
   var _idEdited = false;
 
+  /// The API base follows the URL's host until someone edits it themselves.
+  var _apiBaseEdited = false;
+
+  /// The API base's own refusal, shown as it is typed and before anything is
+  /// sent: a Gitea or Forgejo repository cannot be registered without one.
+  String? _apiBaseError;
+
   @override
   void dispose() {
     _url.dispose();
     _id.dispose();
     _branch.dispose();
+    _apiBase.dispose();
     super.dispose();
+  }
+
+  bool get _selfHosted => _forge != 'github';
+
+  /// Chooses a forge: a self-hosted one is given the API base its URL
+  /// suggests, and GitHub is left without one.
+  void _chooseForge(String forge) {
+    setState(() {
+      _forge = forge;
+      _apiBaseError = null;
+      if (forge == 'github') {
+        _apiBaseEdited = false;
+        _apiBase.clear();
+      } else if (!_apiBaseEdited) {
+        _apiBase.text = ConnectRepoModel.apiBaseFor(_url.text);
+      }
+    });
   }
 
   Future<void> _connect() async {
     final url = _url.text.trim();
     final id = _id.text.trim();
+    final apiBase = _selfHosted ? _apiBase.text.trim() : null;
+    if (_selfHosted) {
+      final problem = ConnectRepoModel.apiBaseProblem(apiBase!);
+      if (problem != null) {
+        setState(() => _apiBaseError = problem);
+        return;
+      }
+    }
     final done = await submit(
       () => widget.model.connectRepository(
         url: url,
         id: id.isEmpty ? ConnectRepoModel.idFor(url) : id,
         forge: _forge,
+        apiBase: apiBase,
         credentialID: _credential,
         branch: _optional(_branch.text),
       ),
@@ -173,8 +208,11 @@ class _ConnectRepositoryFormState extends State<ConnectRepositoryForm>
           enabled: !busy,
           onChanged: (url) {
             if (!_idEdited) _id.text = ConnectRepoModel.idFor(url);
+            if (_selfHosted && !_apiBaseEdited) {
+              _apiBase.text = ConnectRepoModel.apiBaseFor(url);
+            }
             typed(url);
-            setState(() {});
+            setState(() => _apiBaseError = null);
           },
         ),
         const SizedBox(height: Space.s16),
@@ -191,21 +229,52 @@ class _ConnectRepositoryFormState extends State<ConnectRepositoryForm>
         const SizedBox(height: Space.s16),
         _Choice(
           label: 'Forge',
-          value: _forge == 'gitea' ? 'Gitea' : 'GitHub',
+          value: _forgeName,
           enabled: !busy,
           choices: [
             MenuChoice(
               'GitHub',
               'github.com, or an enterprise GitHub',
-              onSelect: () => setState(() => _forge = 'github'),
+              onSelect: () => _chooseForge('github'),
             ),
             MenuChoice(
               'Gitea',
-              'A self-hosted Gitea',
-              onSelect: () => setState(() => _forge = 'gitea'),
+              'A self-hosted Gitea, reached at its API base',
+              onSelect: () => _chooseForge('gitea'),
+            ),
+            MenuChoice(
+              'Forgejo',
+              'A self-hosted Forgejo, reached at its API base',
+              onSelect: () => _chooseForge('forgejo'),
             ),
           ],
         ),
+        if (_selfHosted) ...[
+          const SizedBox(height: Space.s16),
+          Field(
+            label: 'API base',
+            hint: 'https://git.example.com/api/v1',
+            controller: _apiBase,
+            mono: true,
+            enabled: !busy,
+            onChanged: (text) {
+              _apiBaseEdited = true;
+              typed(text);
+              setState(() => _apiBaseError = null);
+            },
+            onSubmitted: (_) => unawaited(_connect()),
+          ),
+          const SizedBox(height: Space.s6),
+          Text(
+            'Where this $_forgeName instance serves its API. Suggested from '
+            'the repository URL; edit it if the instance answers elsewhere.',
+            style: e.small.tint(e.muted),
+          ),
+          if (_apiBaseError case final problem?) ...[
+            const SizedBox(height: Space.s6),
+            Text(problem, style: e.small.tint(e.err)),
+          ],
+        ],
         const SizedBox(height: Space.s16),
         _Choice(
           label: 'Credential',
@@ -254,6 +323,13 @@ class _ConnectRepositoryFormState extends State<ConnectRepositoryForm>
       ],
     );
   }
+
+  /// The forge's own name, as the choice and the API-base note say it.
+  String get _forgeName => switch (_forge) {
+    'gitea' => 'Gitea',
+    'forgejo' => 'Forgejo',
+    _ => 'GitHub',
+  };
 }
 
 /// A credential for one repository, made in place in its detail: a token

@@ -132,6 +132,13 @@
     "body": []
   },
   {
+    "method": "cancelSubagent",
+    "http": "POST",
+    "path": "/api/sessions/session-1/subagents/7/cancel",
+    "query": [],
+    "body": []
+  },
+  {
     "method": "ciHistory",
     "http": "GET",
     "path": "/api/automations/ci/history",
@@ -156,13 +163,6 @@
     "method": "closeTerminal",
     "http": "DELETE",
     "path": "/api/agents/agent-1/terminal/terminal-1",
-    "query": [],
-    "body": []
-  },
-  {
-    "method": "commands",
-    "http": "GET",
-    "path": "/api/sessions/session-1/commands",
     "query": [],
     "body": []
   },
@@ -441,6 +441,13 @@
     "body": []
   },
   {
+    "method": "deleteSession",
+    "http": "DELETE",
+    "path": "/api/sessions/session-1",
+    "query": [],
+    "body": []
+  },
+  {
     "method": "deleteWorkingDraft",
     "http": "DELETE",
     "path": "/api/factory/working-drafts/draft-1",
@@ -582,6 +589,17 @@
     "http": "GET",
     "path": "/api/factory/items",
     "query": [
+      "limit",
+      "state",
+      "view"
+    ],
+    "body": []
+  },
+  {
+    "method": "factoryClosedItems",
+    "http": "GET",
+    "path": "/api/factory/items",
+    "query": [
       "before",
       "limit",
       "state",
@@ -641,6 +659,13 @@
     "method": "factoryItem",
     "http": "GET",
     "path": "/api/factory/items/item-1",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "factoryItemStatus",
+    "http": "GET",
+    "path": "/api/factory/items/item-1/status",
     "query": [],
     "body": []
   },
@@ -795,6 +820,15 @@
       "requestId",
       "spec",
       "title"
+    ]
+  },
+  {
+    "method": "hold",
+    "http": "POST",
+    "path": "/api/agents/agent-1/hold",
+    "query": [],
+    "body": [
+      "on"
     ]
   },
   {
@@ -1005,6 +1039,13 @@
     "query": [
       "daemon"
     ],
+    "body": []
+  },
+  {
+    "method": "overrideBudget",
+    "http": "POST",
+    "path": "/api/agents/agent-1/budget/override",
+    "query": [],
     "body": []
   },
   {
@@ -1834,6 +1875,16 @@
     "query": [],
     "body": [
       "text"
+    ]
+  },
+  {
+    "method": "steerSubagent",
+    "http": "POST",
+    "path": "/api/sessions/session-1/subagents/7/steer",
+    "query": [],
+    "body": [
+      "message",
+      "requestId"
     ]
   },
   {

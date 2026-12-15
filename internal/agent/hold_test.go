@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -99,5 +100,115 @@ func TestHoldParksToolCall(t *testing.T) {
 	case <-ran:
 	default:
 		t.Fatal("tool never ran")
+	}
+}
+
+// TestCancelOfAHeldTurnEndsAtACall pins the rule the restart drain's yield
+// rests on: a held turn is *between* calls, so ending it there never cuts a
+// tool call short (fast restart 5, R5 decision 3).
+//
+// The batch has two calls. The first completes and sets the hold; the turn then
+// parks before the next call. Cancelling it there must leave the first call
+// settled and finished, launch nothing further, and make no further model
+// request — which is exactly the boundary a yield ends at, without needing a
+// separate session/yield.
+func TestCancelOfAHeldTurnEndsAtACall(t *testing.T) {
+	state := newTestState(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var completed atomic.Int32
+	var secondRan atomic.Bool
+	held := make(chan struct{}, 1)
+
+	reg := registry.New()
+	if err := reg.Register(registry.Tool{
+		Name: "hold.first", Description: "settles, then holds the turn",
+		Schema: json.RawMessage(`{"type":"object"}`),
+		Risk:   registry.RiskReadOnly,
+		Handler: func(_ context.Context, _ registry.ToolCall) (registry.ToolResult, error) {
+			completed.Add(1)
+			state.SetHold(true)
+			select {
+			case held <- struct{}{}:
+			default:
+			}
+			return registry.ToolResult{Summary: "first ran"}, nil
+		},
+	}); err != nil {
+		t.Fatalf("register hold.first: %v", err)
+	}
+	// The call the model queued next. It must never start: a hold is a boundary,
+	// not a pause in the middle of a batch.
+	if err := reg.Register(registry.Tool{
+		Name: "hold.second", Description: "the call after the hold",
+		Schema: json.RawMessage(`{"type":"object"}`),
+		Risk:   registry.RiskReadOnly,
+		Handler: func(_ context.Context, _ registry.ToolCall) (registry.ToolResult, error) {
+			secondRan.Store(true)
+			return registry.ToolResult{Summary: "second ran"}, nil
+		},
+	}); err != nil {
+		t.Fatalf("register hold.second: %v", err)
+	}
+
+	p := &agenttest.ScriptedProvider{
+		Responses: []string{"working", "never reached"},
+		ToolCalls: [][]schema.ToolCall{{
+			{ID: "tc0", Name: "hold.first", Args: json.RawMessage(`{}`)},
+			{ID: "tc1", Name: "hold.second", Args: json.RawMessage(`{}`)},
+		}},
+	}
+	runner := NewRunner(p, reg, policy.NewEngine(&config.Config{}, nil), state, "test-model")
+	runner.NativeTools = true
+	runner.SetForceClass(string(ClassQuestion))
+	runner.MaxRetries = 0
+
+	done := make(chan error, 1)
+	go func() { done <- runner.Run(ctx, "go") }()
+
+	select {
+	case <-held:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first call never reached its hold")
+	}
+	if secondRan.Load() {
+		t.Fatal("a call after the hold started while the turn was held")
+	}
+
+	// Ending the turn here is what the drain's yield does once the turn reports
+	// itself held.
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Run = %v, want context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the held turn did not end when it was cancelled")
+	}
+
+	if got := completed.Load(); got != 1 {
+		t.Fatalf("the first call completed %d times, want once", got)
+	}
+	if secondRan.Load() {
+		t.Fatal("the queued call ran after the turn was cancelled")
+	}
+	if p.Calls != 1 {
+		t.Fatalf("provider calls = %d, want 1: no request after the cancellation", p.Calls)
+	}
+
+	// The only call in the transcript is the one that completed: the cancel
+	// landed at a call boundary, never inside a call.
+	var tools []string
+	for _, item := range state.Transcript() {
+		if item.Audit != nil {
+			tools = append(tools, item.Audit.ToolName)
+		}
+	}
+	for _, name := range tools {
+		if name == "hold.second" {
+			t.Fatalf("the transcript records %q, which never completed: %v", name, tools)
+		}
 	}
 }

@@ -652,6 +652,30 @@ void main() {
     await eventually(() => fixture.store.agents().single.held == true);
   });
 
+  test('a hold that predates the load comes from the listing', () async {
+    // A reloaded page has seen no hold delta. The agent listing is why the
+    // contract carries `held`: the hold still shows instead of waiting for the
+    // next delta (agent control, decision 6).
+    final fixture = await fixtureWith(agents: [agent(id: 'a-1', held: true)]);
+    await fixture.refresh();
+
+    final hold = fixture.store.holdOf('local', 'a-1');
+    expect(hold.held, isTrue);
+    // The listing names no holder, so the thread says "Held" without
+    // attributing it.
+    expect(hold.by, '');
+
+    // A delta is the live answer once one arrives.
+    fixture.delta('local', {
+      'kind': 'hold',
+      'sessionId': 'a-1',
+      'held': false,
+      'by': 'person',
+    });
+    await eventually(() => !fixture.store.holdOf('local', 'a-1').held);
+    expect(fixture.store.holdOf('local', 'a-1').by, 'person');
+  });
+
   test(
     'a pending delta parks the agent and reads the request itself',
     () async {
@@ -1597,6 +1621,52 @@ void main() {
       describeFailure(StateError('the gate is not a list')),
       'Bad state: the gate is not a list',
     );
+  });
+
+  test('a paused agent is offered, an overridden one is not', () async {
+    final fixture = await fixtureWith(
+      agents: [
+        agent(id: 'a-1'),
+        agent(id: 'a-2'),
+      ],
+      budget: BudgetReport(
+        budgets: const Budgets(
+          dailyUSD: 10,
+          perAgentUSD: 2,
+          onDailyCap: 'pause',
+          onAgentCap: 'pause',
+        ),
+        daily: const BudgetDaily(
+          day: '2026-11-17',
+          spentUSD: 1.5,
+          blocked: false,
+        ),
+        agents: const [
+          BudgetAgentSpend(
+            agentID: 'a-1',
+            spentUSD: 2.4,
+            paused: true,
+            overridden: false,
+          ),
+          // A person already let this one through: it is not paused any more,
+          // and offering the override again would ask an answered question.
+          BudgetAgentSpend(
+            agentID: 'a-2',
+            spentUSD: 3.1,
+            paused: true,
+            overridden: true,
+          ),
+        ],
+        loaded: true,
+      ),
+    );
+    await fixture.refresh();
+
+    expect(
+      [for (final a in fixture.store.pausedAgents('local')) a.agentID],
+      ['a-1'],
+    );
+    expect(fixture.store.agentCap('local'), 2);
   });
 
   test('a factory item frame leaves the fleet listeners alone', () async {

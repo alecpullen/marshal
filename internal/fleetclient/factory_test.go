@@ -44,6 +44,14 @@ type factoryBridge struct {
 	conditionals []string
 	// detailReads counts the requests to each of the three detail routes.
 	detailReads map[string]int
+	// timelines is each item's answer to GET /api/factory/items/{id}/timeline,
+	// and timelineReads counts the requests per item id. An item with no entry
+	// answers 404, as a bridge whose journal does not hold it does.
+	timelines     map[string]contract.FactoryTimeline
+	timelineReads map[string]int
+	// timelineStatus, when set, is the timeline route's answer instead of the
+	// item's spans: a 500 for a failed read.
+	timelineStatus int
 	// item is the answer to GET /api/factory/items/{id}, itemStatus its status.
 	item       acpclient.FactoryItemView
 	itemStatus int
@@ -64,6 +72,8 @@ func newFactoryBridge(t *testing.T) *factoryBridge {
 		t:             t,
 		statuses:      map[string]contract.FactoryItemStatus{},
 		detailReads:   map[string]int{},
+		timelines:     map[string]contract.FactoryTimeline{},
+		timelineReads: map[string]int{},
 		itemStatus:    http.StatusOK,
 		commandStatus: http.StatusOK,
 	}
@@ -200,6 +210,27 @@ func (b *factoryBridge) serveItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The timeline route shares the item's path prefix: one item's journalled
+	// spans, or a 404 for an item the journal does not hold.
+	if r.Method == http.MethodGet && strings.HasSuffix(rest, "/timeline") {
+		id := strings.TrimSuffix(rest, "/timeline")
+		b.mu.Lock()
+		b.timelineReads[id]++
+		timeline, ok := b.timelines[id]
+		status := b.timelineStatus
+		b.mu.Unlock()
+		if status != 0 {
+			http.Error(w, `{"error":"the item's timeline could not be read"}`, status)
+			return
+		}
+		if !ok {
+			http.Error(w, `{"error":"unknown factory item"}`, http.StatusNotFound)
+			return
+		}
+		writeJSON(w, timeline)
+		return
+	}
+
 	b.mu.Lock()
 	status, item := b.itemStatus, b.item
 	b.mu.Unlock()
@@ -233,6 +264,22 @@ func (b *factoryBridge) failSummaries(status int) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.summaryStatus = status
+}
+
+// setTimeline makes one item's timeline route answer timeline. An item it is
+// never set for answers 404, as a bridge whose journal does not hold the item
+// does.
+func (b *factoryBridge) setTimeline(id string, timeline contract.FactoryTimeline) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.timelines[id] = timeline
+}
+
+// timelineReadsFor is how many times one item's timeline route was asked.
+func (b *factoryBridge) timelineReadsFor(id string) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.timelineReads[id]
 }
 
 // reads is how many times the summary route was asked, and what each request
@@ -534,6 +581,61 @@ func TestTheFloorShownReadsAtOnce(t *testing.T) {
 	if got-start > allowed {
 		t.Errorf("summary reads after hiding = %d in %s, want at most %d at the hidden pace",
 			got-start, window, allowed)
+	}
+}
+
+// TestTheTimelineIsReadOnlyWhileItsViewIsShown pins Floor D5: each item's spans
+// are read while the Timeline view is shown, the read lands in the state, and
+// nothing is read while the view is hidden.
+func TestTheTimelineIsReadOnlyWhileItsViewIsShown(t *testing.T) {
+	b := newFactoryBridge(t)
+	b.setItems(factoryFixture()...)
+	since := time.Date(2027, 1, 2, 1, 0, 0, 0, time.UTC)
+	until := since.Add(3 * time.Hour)
+	b.setTimeline("item-1", contract.FactoryTimeline{
+		ItemID: "item-1",
+		Since:  since,
+		Until:  until,
+		Spans: []contract.FactoryTimelineSpan{
+			{Kind: contract.FactorySpanWorking, Start: since.Add(time.Hour), End: until},
+		},
+		Totals: map[string]int64{contract.FactorySpanWorking: 7200},
+	})
+
+	// The detail interval is long, so the only thing that can make a timeline
+	// read due is the view being shown.
+	c := b.client(t, WithFactoryPace(5*time.Millisecond, 50*time.Millisecond, time.Hour))
+	waitConnected(t, c)
+	c.ShowFloor(true)
+	loaded(t, c)
+	firstPass(t, b, c)
+
+	if n := b.timelineReadsFor("item-1"); n != 0 {
+		t.Fatalf("timeline reads while the view is hidden = %d, want 0", n)
+	}
+	if got := c.State().Factory.Timelines; len(got) != 0 {
+		t.Fatalf("Timelines while the view is hidden = %+v, want none", got)
+	}
+
+	c.ShowTimeline(true)
+	waitFor(t, "the item's timeline", func() bool {
+		return len(c.State().Factory.Timelines) == 1
+	})
+
+	s := c.State().Factory
+	if got := s.Timelines["item-1"]; len(got.Spans) != 1 || got.Spans[0].Kind != contract.FactorySpanWorking {
+		t.Errorf("Timelines[item-1] = %+v, want the bridge's working span", got)
+	}
+	if _, ok := s.Timelines["item-2"]; ok {
+		t.Error("Timelines[item-2] is held: an item the bridge answered 404 for has no spans")
+	}
+
+	// Hiding the view stops the reads: no item is asked for again.
+	c.ShowTimeline(false)
+	before := b.timelineReadsFor("item-1")
+	time.Sleep(100 * time.Millisecond)
+	if got := b.timelineReadsFor("item-1"); got != before {
+		t.Errorf("timeline reads after hiding = %d, want the %d already made", got, before)
 	}
 }
 

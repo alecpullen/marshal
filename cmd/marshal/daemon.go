@@ -36,8 +36,10 @@ type daemonClient interface {
 	Pin(ctx context.Context, root string, pinned bool) (daemon.PinState, error)
 	Restart(ctx context.Context, now bool, progress func(daemon.RestartProgress)) error
 	StartDrain(ctx context.Context, instanceID, targetID string, observedRevision uint64) (daemon.DrainStatus, error)
+	StartWithYield(ctx context.Context, instanceID, targetID string, observedRevision uint64, yield bool) (daemon.DrainStatus, error)
 	WithdrawDrain(ctx context.Context, instanceID, drainID string) (daemon.DrainStatus, error)
 	SupersedeDrain(ctx context.Context, instanceID, drainID, targetID string) (daemon.DrainStatus, error)
+	SetDrainYield(ctx context.Context, instanceID, drainID string) (daemon.DrainStatus, error)
 }
 
 // The two seams a test replaces: the service manager and the socket client.
@@ -1528,18 +1530,28 @@ func runDaemonStatus(ctx context.Context, inst daemon.Instance, home string, arg
 func runDaemonRestart(ctx context.Context, inst daemon.Instance, home string, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("daemon restart", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: marshal daemon restart [--now]")
+		fmt.Fprintln(stderr, "       marshal daemon restart --drain [--target PAIR_ID] [--supersede DRAIN_ID] [--yield]")
+		fmt.Fprintln(stderr, "       marshal daemon restart --yield-drain DRAIN_ID")
+		fmt.Fprintln(stderr, "       marshal daemon restart --cancel-drain DRAIN_ID")
+		fmt.Fprintln(stderr, "\nFlags:")
+		fs.PrintDefaults()
+	}
 	now := fs.Bool("now", false, "restart now, without waiting for idle")
 	drain := fs.Bool("drain", false, "request a durable restart of the staged pair")
 	target := fs.String("target", "", "the staged pair a drain must name (with --drain)")
 	cancelDrain := fs.String("cancel-drain", "", "withdraw that drain operation")
 	supersede := fs.String("supersede", "", "retarget that waiting drain at the staged pair (with --drain)")
+	yield := fs.Bool("yield", false, "ask the drain to pause running factory worker turns at a safe point (with --drain)")
+	yieldDrain := fs.String("yield-drain", "", "ask that waiting drain to pause running factory worker turns")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if rest := fs.Args(); len(rest) != 0 {
 		return fmt.Errorf("marshal daemon restart: unexpected argument %q", rest[0])
 	}
-	if err := drainFlagConflict(*now, *drain, *target, *cancelDrain, *supersede); err != nil {
+	if err := drainFlagConflict(*now, *drain, *target, *cancelDrain, *supersede, *yield, *yieldDrain); err != nil {
 		return err
 	}
 
@@ -1552,8 +1564,11 @@ func runDaemonRestart(ctx context.Context, inst daemon.Instance, home string, ar
 	if *cancelDrain != "" {
 		return runDaemonCancelDrain(ctx, socket, *cancelDrain, stdout)
 	}
+	if *yieldDrain != "" {
+		return runDaemonYieldDrain(ctx, socket, *yieldDrain, stdout)
+	}
 	if *drain {
-		return runDaemonDrain(ctx, socket, *target, *supersede, stdout)
+		return runDaemonDrain(ctx, socket, *target, *supersede, *yield, stdout)
 	}
 
 	infoCtx, cancel := context.WithTimeout(ctx, daemonStatusTimeout)
@@ -1649,7 +1664,7 @@ func daemonWaitsForRestart(ctx context.Context, socket string, restartedFrom int
 // withdrawal never restarts anything, and an expected target belongs to the
 // drain that names it. A supersede retargets the drain that is already waiting,
 // so it is a way of asking for a pair rather than a request of its own.
-func drainFlagConflict(now, drain bool, target, cancelDrain, supersede string) error {
+func drainFlagConflict(now, drain bool, target, cancelDrain, supersede string, yield bool, yieldDrain string) error {
 	const prefix = "marshal daemon restart: "
 	switch {
 	case drain && now:
@@ -1662,12 +1677,24 @@ func drainFlagConflict(now, drain bool, target, cancelDrain, supersede string) e
 		return errors.New(prefix + "--cancel-drain withdraws the operation it names; --target belongs to --drain")
 	case cancelDrain != "" && supersede != "":
 		return errors.New(prefix + "--cancel-drain withdraws the operation it names; --supersede retargets one")
+	case cancelDrain != "" && yield:
+		return errors.New(prefix + "--cancel-drain withdraws the operation it names; --yield asks a drain it does not name")
+	case cancelDrain != "" && yieldDrain != "":
+		return errors.New(prefix + "--cancel-drain and --yield-drain are different requests: one takes the drain back, the other shortens it")
 	case supersede != "" && now:
 		return errors.New(prefix + "--supersede and --now are different requests: a supersede keeps the drain that lets the work finish")
+	case supersede != "" && yield:
+		return errors.New(prefix + "--yield and --supersede are different requests: a supersede retargets a drain already waiting, so ask its yield with --yield-drain")
 	case supersede != "" && !drain:
 		return errors.New(prefix + "--supersede belongs to --drain: it retargets the drain that is already waiting")
 	case target != "" && !drain:
 		return errors.New(prefix + "--target belongs to --drain")
+	case yield && !drain:
+		return errors.New(prefix + "--yield belongs to --drain: it asks the request it is made with")
+	case yield && yieldDrain != "":
+		return errors.New(prefix + "--yield and --yield-drain name the same request twice: --yield asks the drain --drain starts, --yield-drain one that already waits")
+	case yieldDrain != "" && (drain || supersede != "" || target != ""):
+		return errors.New(prefix + "--yield-drain asks the drain that already waits; it is not made with --drain, --target or --supersede")
 	}
 	return nil
 }
@@ -1682,7 +1709,7 @@ func drainFlagConflict(now, drain bool, target, cancelDrain, supersede string) e
 // A daemon that is not answering is an error here, never a service start: a
 // drain exists because the old build is busy, and starting it is the one thing
 // the operator asked not to happen.
-func runDaemonDrain(ctx context.Context, socket, expected, supersede string, stdout io.Writer) error {
+func runDaemonDrain(ctx context.Context, socket, expected, supersede string, yield bool, stdout io.Writer) error {
 	const flag = "--drain"
 	client := daemonClientFor(socket)
 	info, err := daemonDrainInfo(ctx, client, socket, flag)
@@ -1703,7 +1730,7 @@ func runDaemonDrain(ctx context.Context, socket, expected, supersede string, std
 	if supersede != "" {
 		return runDaemonSupersedeDrain(ctx, client, info, socket, staged, supersede, stdout)
 	}
-	status, err := client.StartDrain(ctx, info.InstanceID, staged.ID, info.Drain.Revision)
+	status, err := client.StartWithYield(ctx, info.InstanceID, staged.ID, info.Drain.Revision, yield)
 	if err != nil {
 		var refusal *daemon.DrainRefusal
 		if errors.As(err, &refusal) {
@@ -1807,6 +1834,62 @@ func runDaemonCancelDrain(ctx context.Context, socket, drainID string, stdout io
 			return fmt.Errorf("marshal daemon restart %s: %w", flag, err)
 		}
 		if resolved, ok := daemonResolvedWithdrawal(ctx, client, socket, drainID); ok {
+			daemonPrintDrain(stdout, resolved)
+			return nil
+		}
+		return fmt.Errorf("marshal daemon restart %s: %w", flag, err)
+	}
+	daemonPrintDrain(stdout, &status)
+	return nil
+}
+
+// runDaemonYieldDrain implements `marshal daemon restart --yield-drain ID`: it
+// asks the one waiting operation the operator names to pause running Factory
+// worker turns at a safe point (R5), and nothing else.
+//
+// It reads the status first so a yield aimed at an operation this daemon no
+// longer holds is refused rather than applied to something else, and it never
+// falls back to a plain restart: the request exists to shorten a drain, not to
+// replace it.
+func runDaemonYieldDrain(ctx context.Context, socket, drainID string, stdout io.Writer) error {
+	const flag = "--yield-drain"
+	client := daemonClientFor(socket)
+	info, err := daemonDrainInfo(ctx, client, socket, flag)
+	if err != nil {
+		return err
+	}
+	if err := daemonRequiresDrain(info, socket, flag); err != nil {
+		return err
+	}
+	current := ""
+	if info.Drain != nil {
+		current = info.Drain.OperationID
+	}
+	switch {
+	case current == "":
+		return fmt.Errorf("marshal daemon restart %s: the daemon on %s records no drain operation to yield: request one with --drain", flag, socket)
+	case current != drainID:
+		return fmt.Errorf("marshal daemon restart %s: the daemon's drain is %s, not %s: %s asks the operation it names", flag, current, drainID, flag)
+	}
+
+	status, err := client.SetDrainYield(ctx, info.InstanceID, drainID)
+	if err != nil {
+		var refusal *daemon.DrainRefusal
+		if errors.As(err, &refusal) {
+			st := refusal.Drain
+			daemonPrintDrain(stdout, &st)
+			return fmt.Errorf("marshal daemon restart %s: %w", flag, err)
+		}
+		if errors.Is(err, daemon.ErrDrainUnsupported) {
+			return fmt.Errorf("marshal daemon restart %s: %w", flag, err)
+		}
+		// A lost answer is settled by the record: the operation says whether the
+		// yield landed, so a caller whose connection dropped does not ask twice.
+		target := ""
+		if info.Drain != nil && info.Drain.Target != nil {
+			target = info.Drain.Target.ID
+		}
+		if resolved, ok := daemonResolvedDrain(ctx, client, socket, target); ok && resolved.OperationID == drainID && resolved.Yield {
 			daemonPrintDrain(stdout, resolved)
 			return nil
 		}
@@ -1938,6 +2021,11 @@ func daemonDrainLines(st *daemon.DrainStatus) []string {
 		lines = append(lines, "drain: staged "+daemonDrainPair(*st.Staged)+" (no request recorded)")
 	default:
 		return nil
+	}
+	if st.Yield {
+		// A yield is never the default, so a receipt says it is on: the operator
+		// asked for it, and it stays on until the drain is withdrawn (R5).
+		lines = append(lines, "  yield: running Factory worker turns stop at a safe point")
 	}
 	var builds []string
 	if st.Running != nil {

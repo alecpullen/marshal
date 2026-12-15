@@ -1837,6 +1837,75 @@ void main() {
     expect(reply.refused, isFalse);
   });
 
+  test('steerSubagent posts the request to the child’s route', () async {
+    fake.reply(
+      'POST',
+      '/api/sessions/s-1/subagents/7/steer',
+      const FakeReply(200, body: '{"requestId":"req-1","status":"accepted"}'),
+    );
+
+    final result = await client.steerSubagent(
+      's-1',
+      7,
+      const SubagentSteerRequest(requestID: 'req-1', message: 'try the tests'),
+    );
+
+    expect(result.requestID, 'req-1');
+    // An acceptance is all the bridge claims: the child may settle before it
+    // reads the instruction.
+    expect(result.status, 'accepted');
+    final request = fake.requests.single;
+    expect(request.method, 'POST');
+    expect(request.uri, '/api/sessions/s-1/subagents/7/steer');
+    expect(jsonDecode(request.body), {
+      'requestId': 'req-1',
+      'message': 'try the tests',
+    });
+  });
+
+  test('cancelSubagent posts to the child’s cancel route', () async {
+    fake.reply(
+      'POST',
+      '/api/sessions/s-1/subagents/7/cancel',
+      const FakeReply(200, body: '{"cancelled":true}'),
+    );
+
+    final result = await client.cancelSubagent('s-1', 7);
+
+    expect(result.cancelled, isTrue);
+    final request = fake.requests.single;
+    expect(request.method, 'POST');
+    expect(request.uri, '/api/sessions/s-1/subagents/7/cancel');
+  });
+
+  test('overrideBudget posts to the agent’s override route', () async {
+    fake.reply(
+      'POST',
+      '/api/agents/a-1/budget/override',
+      const FakeReply(200, body: '{"status":"ok"}'),
+    );
+
+    await client.overrideBudget('a-1');
+
+    final request = fake.requests.single;
+    expect(request.method, 'POST');
+    expect(request.uri, '/api/agents/a-1/budget/override');
+  });
+
+  test('deleteSession deletes by id', () async {
+    fake.reply(
+      'DELETE',
+      '/api/sessions/s-1',
+      const FakeReply(200, body: '{"status":"deleted"}'),
+    );
+
+    await client.deleteSession('s-1');
+
+    final request = fake.requests.single;
+    expect(request.method, 'DELETE');
+    expect(request.uri, '/api/sessions/s-1');
+  });
+
   test('a failed receipt probe is asked again, not remembered', () async {
     // A daemon that was restarting when it was asked is not a daemon without
     // receipts: latching the failure off would leave every later send without

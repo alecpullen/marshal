@@ -983,6 +983,7 @@ class Studio extends StatefulWidget {
     this.libraryFor,
     this.settingsFor,
     this.onNavigation,
+    this.onOpenAuditFor,
     this.signals,
     this.density = Density.comfortable,
     this.initialPlace = const Place.floor(),
@@ -1190,6 +1191,13 @@ class Studio extends StatefulWidget {
   /// leaves every such link drawn as a fact rather than as one that goes
   /// nowhere.
   final void Function(void Function(Place place) go)? onNavigation;
+
+  /// Opens Settings' Audit section filtered to one work item: an item's page
+  /// asks what changed about it (who-did-what D5, plan 3 task 3). It sets the
+  /// filter before it navigates, so the section opens on the item's records
+  /// rather than on the whole log. Null leaves the item page's action off a
+  /// build whose root wires no audit section.
+  final void Function(String host, String itemID)? onOpenAuditFor;
 
   /// Every host's tripped watches, blocked requests and held drafts (spec D4).
   /// Null leaves the Overview's Automations card with nothing to list, so a
@@ -2489,6 +2497,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           onSetEdges: widget.queueFor == null
               ? null
               : () => unawaited(_editEdges(thread.host, thread.id)),
+          // What changed about this item, read from the audit log rather than
+          // guessed (who-did-what D5, plan 3 task 3). Null leaves the action
+          // off a build whose root wires no audit section.
+          onOpenAudit: widget.onOpenAuditFor == null
+              ? null
+              : () => widget.onOpenAuditFor!(thread.host, thread.id),
           backlog: widget.backlogFor,
           // The item is in no list once it is discarded, so the page gives way
           // to the Floor and says how many drafts went with it.
@@ -4995,6 +5009,7 @@ class _WorkItemPlace extends StatefulWidget {
     this.onOpenItem,
     this.readModels,
     this.onSetEdges,
+    this.onOpenAudit,
     this.backlog,
     this.onDiscarded,
     this.inbox,
@@ -5004,6 +5019,11 @@ class _WorkItemPlace extends StatefulWidget {
   final model.ThreadRef thread;
   final FactoryStore factory;
   final PullsModel? pulls;
+
+  /// Opens Settings' Audit section filtered to this item: what changed about
+  /// it, read from the log rather than guessed (who-did-what D5, plan 3 task
+  /// 3). Null leaves the action off a build that wires no log.
+  final VoidCallback? onOpenAudit;
 
   /// Opens another work item's thread, on this host: what a need and a merge
   /// that waits for one do (factory-queue decision 6).
@@ -5242,6 +5262,7 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
       onBack: () => setState(() => _worker = null),
       onOpenWorker: (opened) => setState(() => _worker = opened),
       onSetEdges: widget.onSetEdges,
+      onOpenAudit: widget.onOpenAudit,
       onProposeChange: build == null
           ? null
           : () => unawaited(_propose(context, host, view)),

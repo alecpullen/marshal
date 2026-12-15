@@ -5126,6 +5126,9 @@ Widget _workItemScreen({
   // The host's navigation: a card whose finish waits on another merge opens
   // that item, and a host that cannot navigate draws no such action.
   onOpenItem: openItem ? (_) {} : null,
+  // What changed about this item, read from the audit log (who-did-what D5,
+  // plan 3 task 3).
+  onOpenAudit: () {},
   onRefreshSources: specFrom == null && planFrom == null
       ? null
       : () async => const <wmodel.WorkItemSourceRefresh>[],

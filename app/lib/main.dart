@@ -308,6 +308,10 @@ Future<void> main() async {
                 // the host that owns it, through the same guard every place asks
                 // (durable restart, plan 6 task 2).
                 onNavigation: sections.attachNavigation,
+                // An item's page asks what changed about it: the same leave,
+                // with the Audit section already filtered to that item
+                // (who-did-what D5, plan 3 task 3).
+                onOpenAuditFor: sections.openAuditFor,
                 signals: signals,
                 // A thread place opens its own session's transcript on the client
                 // that reaches its host (F3): the same client the inbox answers with.
@@ -1142,6 +1146,19 @@ class _Sections {
 
   /// Offers the window's one way of opening a place.
   void attachNavigation(void Function(Place place) go) => _open = go;
+
+  /// Opens Settings' Audit section filtered to one work item: what an item's
+  /// page asks when a person wants to know what changed about it
+  /// (who-did-what D5, plan 3 task 3).
+  ///
+  /// The filter is set before the place opens, so the read the section makes
+  /// is the item's own; the rows the previous read left are replaced when it
+  /// answers, as any filter change in a section replaces them.
+  void openAuditFor(String host, String itemID) {
+    final models = _settings.of(host);
+    unawaited(models.audit.filterItem(itemID));
+    _open?.call(Place(PlaceKind.settings, section: 'audit', host: host));
+  }
 
   late final PerHost<_Automations> _automations;
   late final PerHost<_Library> _library;

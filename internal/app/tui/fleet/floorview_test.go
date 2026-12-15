@@ -86,18 +86,49 @@ func floorSceneItems() []contract.FactoryItemSummary {
 	}
 	you.Submission = &contract.FactorySubmissionRef{ID: "sub-1", Title: "The queue spec", Position: 1, Size: 2}
 	you.Rank = "a1"
+	// A planner parked on the draft: its item waits on the person, so the parked
+	// group lists it first.
+	you.Workers = []contract.FactoryWorker{{
+		AgentID: "w-planner", Role: "planner", SpawnEffectID: "effect-1",
+		SessionID: "sess-plan", Parked: true,
+	}}
 
 	second := item("item-second", "Build the queue view", "queued", "plan")
 	second.Needs = []string{"item-you"}
 	second.Submission = &contract.FactorySubmissionRef{ID: "sub-1", Title: "The queue spec", Position: 2, Size: 2}
 	second.Rank = "a2"
 	second.ApprovedAt = at(29 * time.Hour)
+	second.Workers = []contract.FactoryWorker{{
+		AgentID: "w-impl-2", Role: "implementer", SpawnEffectID: "effect-2",
+		SessionID: "sess-impl-2", Parked: true,
+	}}
 
 	working := item("item-working", "Land the queue view", "implementing", "implement")
 	working.Rank = "a3"
+	// The implementer running on it: an order's worker, timed from its spawn
+	// effect, which is what the workers section draws (plan 4 task 1).
+	working.Workers = []contract.FactoryWorker{{
+		AgentID: "w-implement", Role: "implementer", SpawnEffectID: "effect-work",
+		SessionID: "sess-work",
+	}}
+	working.Effects = []contract.FactoryEffect{{
+		ID: "effect-work", Kind: "spawn", Status: "dispatched",
+		WorkerRole: "implementer", CreatedAt: at(2*time.Hour + 15*time.Minute),
+	}}
 
 	checks := item("item-checks", "Wait on CI", "checking", "checks")
 	checks.Rank = "a4"
+	// A reviewer whose turn ended while the item still reads as checking: the
+	// section shows it idle, because the agent's own status is the truth about
+	// whether it runs.
+	checks.Workers = []contract.FactoryWorker{{
+		AgentID: "w-reviewer", Role: "reviewer", SpawnEffectID: "effect-check",
+		SessionID: "sess-check",
+	}}
+	checks.Effects = []contract.FactoryEffect{{
+		ID: "effect-check", Kind: "spawn", Status: "dispatched",
+		WorkerRole: "reviewer", CreatedAt: at(20 * time.Minute),
+	}}
 
 	ready := item("item-ready", "Merge the queue view", "ready", "ready")
 	ready.Rank = "a5"
@@ -168,6 +199,45 @@ func floorSceneStatuses() map[string]contract.FactoryItemStatus {
 	return status
 }
 
+// floorSceneWorkerAgents is what the fleet reports of the scene's factory
+// workers: the implementer that is running, the reviewer that went idle, and the
+// two parked workers.
+func floorSceneWorkerAgents() []contract.AgentStatus {
+	at := func(d time.Duration) time.Time { return fleetNow.Add(-d) }
+	return []contract.AgentStatus{
+		{
+			ID:        "w-implement",
+			Project:   "/repo/marshal",
+			Title:     "Land the queue view",
+			Status:    contract.AgentRunning,
+			Activity:  "go test ./internal/...",
+			UpdatedAt: at(time.Minute),
+		},
+		{
+			ID:        "w-reviewer",
+			Project:   "/repo/marshal",
+			Title:     "Wait on CI",
+			Status:    contract.AgentIdle,
+			Activity:  "gh pr checks",
+			UpdatedAt: at(2 * time.Minute),
+		},
+		{
+			ID:        "w-planner",
+			Project:   "/repo/marshal",
+			Title:     "Draft the queue view",
+			Status:    contract.AgentIdle,
+			UpdatedAt: at(3 * time.Hour),
+		},
+		{
+			ID:        "w-impl-2",
+			Project:   "/repo/marshal",
+			Title:     "Build the queue view",
+			Status:    contract.AgentIdle,
+			UpdatedAt: at(2 * time.Hour),
+		},
+	}
+}
+
 // floorSceneState is the fleet state with the Floor's factory in it.
 func floorSceneState(sc floorGolden) acpclient.FleetState {
 	state := fleetSceneState()
@@ -177,6 +247,7 @@ func floorSceneState(sc floorGolden) acpclient.FleetState {
 		state.Factory = acpclient.FactoryState{Absent: true, Loaded: true}
 	case sc.empty:
 	default:
+		state.Agents = append(state.Agents, floorSceneWorkerAgents()...)
 		state.Factory.Items = floorSceneItems()
 		state.Factory.Statuses = floorSceneStatuses()
 		state.Factory.Queue = &contract.FactoryQueueStatus{

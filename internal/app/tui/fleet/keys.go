@@ -70,8 +70,12 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		// row it opens that row. The filter has already taken its own Enter
 		// above, so this one never types.
 		if m.layout == layoutFloor {
-			// The Floor's row opens its item in the detail panel; plan 3 gives
-			// the item's own actions there (Floor design D1, D5).
+			// ⏎ on a worker in the open section opens its session, as the
+			// Agents panel's ⏎ does (plan 4 task 1); on a row of the list it
+			// opens the item in the detail panel (Floor design D1, D5).
+			if m.focus == focusWorkers && m.workersOpen {
+				return m.openWorker()
+			}
 			if _, ok := m.selectedFloorRow(); ok {
 				m.focus = focusRight
 			}
@@ -97,6 +101,16 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		// g cycles the Floor's grouping: Waiting on, Programme, Stage (D4).
 		if m.layout == layoutFloor {
 			m.setGrouping(m.grouping.next())
+		}
+	case "w":
+		// w opens and closes the Floor's workers section (plan 4 task 1).
+		if m.layout == layoutFloor {
+			m.toggleWorkers()
+		}
+	case "p":
+		// p opens and closes the parked group inside the open section.
+		if m.layout == layoutFloor {
+			m.toggleParkedWorkers()
 		}
 	case "a":
 		return m.openSelected()
@@ -227,15 +241,28 @@ func (m Model) handleFilterKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 // cycleFocus moves the focus to the next panel, or to the previous one when
-// shift is held. The Floor layout has two panels — the list and the item — so it
-// cycles between those two alone (Floor design D1).
+// shift is held. The Floor layout cycles its own panels — the list, the workers
+// section while it is open, and the right panel (Floor design D1; plan 4 task
+// 1) — so a closed section takes no step.
 func (m *Model) cycleFocus(back bool) {
 	if m.layout == layoutFloor {
-		if m.focus == focusRight {
-			m.focus = focusAgents
-		} else {
-			m.focus = focusRight
+		next := []int{focusAgents}
+		if m.workersOpen {
+			next = append(next, focusWorkers)
 		}
+		next = append(next, focusRight)
+		at := 0
+		for i, panel := range next {
+			if panel == m.focus {
+				at = i
+			}
+		}
+		if back {
+			at = (at + len(next) - 1) % len(next)
+		} else {
+			at = (at + 1) % len(next)
+		}
+		m.focus = next[at]
 		return
 	}
 	if back {
@@ -248,10 +275,15 @@ func (m *Model) cycleFocus(back bool) {
 // moveCursor moves the focused panel's cursor by delta: a list panel's row, or
 // the Diff tab's file while the right panel has focus. Moving in Needs you
 // selects that item's agent, so the right panel follows it. In the Floor layout
-// it moves the attention list's cursor, which never lands on a group header.
+// it moves the attention list's cursor — which never lands on a group header —
+// or the workers section's, while that section has the focus.
 func (m *Model) moveCursor(delta int) {
 	if m.layout == layoutFloor {
-		if m.focus != focusRight {
+		switch m.focus {
+		case focusRight:
+		case focusWorkers:
+			m.moveWorkers(delta)
+		default:
 			m.moveFloor(delta)
 		}
 		return

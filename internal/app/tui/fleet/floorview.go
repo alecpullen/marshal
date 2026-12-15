@@ -51,23 +51,29 @@ func (m Model) floorColumnWidths() (left, right int) {
 	return m.width - right, right
 }
 
-// floorScreen draws the Floor layout: the list, the selected item's detail and
-// the footer, which carries the factory's health line.
+// floorScreen draws the Floor layout: the list, the workers section under it,
+// the selected item's detail and the footer, which carries the factory's health
+// line.
 func (m Model) floorScreen() string {
 	avail := m.height - footerRows
 	left, right := m.floorColumnWidths()
-	list := m.panelFloorList(left, avail)
+	listH, workersH := m.floorLeftHeights(avail)
+	leftLines := splitLines(m.panelFloorList(left, listH))
+	if workersH > 0 {
+		leftLines = append(leftLines, splitLines(m.panelFloorWorkers(left, workersH))...)
+	}
 	detail := m.panelFloorDetail(right, avail)
 
-	body := joinColumns(splitLines(list), left, splitLines(detail), right)
+	body := joinColumns(leftLines, left, splitLines(detail), right)
 	lines := fitScreen(body, m.width, avail)
-	lines = append(lines, m.footer(nil))
+	lines = append(lines, m.floorFooter())
 	return strings.Join(fitScreen(lines, m.width, m.height), "\n")
 }
 
 // floorListFocused reports whether the Floor's list is the focused panel. The
-// Floor has two panels, so anything that is not the detail panel is the list.
-func (m Model) floorListFocused() bool { return m.focus != focusRight }
+// Floor's left column holds the list and, under it, the workers section, so
+// anything that is not the right panel or the section is the list.
+func (m Model) floorListFocused() bool { return m.focus != focusRight && m.focus != focusWorkers }
 
 // panelFloorList draws the Floor's attention list: a header per group, carrying
 // its count, and one row per item — two rows below the fleet's wide width (D5).
@@ -262,7 +268,11 @@ func (m Model) floorFooter() string {
 
 	// The g hint names what g does — the grouping it goes to — not the one on
 	// screen, which the list's own header already carries.
-	keys := "j/k move  g " + m.grouping.next().title() + "  F agents"
+	keys := "j/k move  g " + m.grouping.next().title() + "  w workers"
+	if m.workersOpen {
+		keys += "  p parked"
+	}
+	keys += "  h health  F agents"
 	if _, ok := m.selectedFloorRow(); ok {
 		keys += "  ⏎ open"
 	}

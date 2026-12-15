@@ -29,6 +29,15 @@ type MarshalCapability struct {
 // marshal client sends.
 type ClientCapabilities struct {
 	Marshal *MarshalCapability `json:"marshal,omitempty"`
+	// Daemon declares that this connection is the local daemon's own
+	// (webbridge), the surface that relays a host's plan usage to the Studio
+	// (subscription usage plan 2). It is a capability of its own rather than a
+	// marshal declaration: the bridge is a plain ACP client for everything
+	// else, and declaring marshal here would move its prompts, closes, watches
+	// and error sentences. Like every capability it is a declaration of
+	// intent, not an authentication: the boundary that keeps a provider's plan
+	// private is the viewer and container gate, which no stdio client passes.
+	Daemon bool `json:"daemon,omitempty"`
 }
 
 // InitializeParams is initialize's params as the marshal client sends them.

@@ -391,6 +391,14 @@ func registerInitialize(srv *Server) {
 		// stray field on a plain ACP initialize declares nothing.
 		srv.setSecretPromptCapable(declared && p.ClientCapabilities.Marshal.SecretPrompt)
 
+		// Record whether the client declared itself the local daemon's own
+		// (subscription usage plan 2). It is its own declaration rather than a
+		// marshal one: the bridge is a plain ACP client for everything else,
+		// and a marshal declaration would move its prompts, closes, watches
+		// and error sentences. A viewer connection never reaches this: it is
+		// refused above unless it declared marshal.
+		srv.setDaemonClient(p.ClientCapabilities != nil && p.ClientCapabilities.Daemon)
+
 		return map[string]any{
 			"protocolVersion": 1,
 			"agentCapabilities": map[string]any{

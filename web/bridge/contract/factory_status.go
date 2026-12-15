@@ -76,6 +76,16 @@ type FactoryItemStatus struct {
 	// delivery_choice, recover, stop_worker, discard, set_route, approve, answer,
 	// accept.
 	Actions []string `json:"actions,omitempty"`
+	// Priority is the item's own tier, EffectivePriority the tier the scheduler
+	// uses — the better of its own and every live item that needs it — and
+	// InheritedFrom the item whose priority raised it, or "" when nothing did
+	// (factory queue priority design D2). They are derived on read from the same
+	// helper the queue uses, so the Floor's List, Queue, Item modal and Marshal
+	// can never disagree, and they carry the canonical tier
+	// (urgent | high | normal | low) rather than the sparse stored form.
+	Priority          string `json:"priority,omitempty"`
+	EffectivePriority string `json:"effectivePriority,omitempty"`
+	InheritedFrom     string `json:"inheritedFrom,omitempty"`
 }
 
 // Who has a factory item's next move (floor attention spec D2). The vocabulary

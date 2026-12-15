@@ -576,17 +576,25 @@ func factoryBuiltOnOf(need FactoryItem) factoryBuiltOn {
 
 // factorySourcePrompt names where an approved plan or spec was read from, so a
 // worker whose checkout does not carry that file knows why it is missing and
-// that the text above is the approved version (spec 4 D7).
+// that the text above is the approved version (spec 4 D7). For the approval the
+// seed wrote, it also names the copy in the checkout, which is where the worker
+// reads the approved bytes when the recorded commit is not in its clone
+// (design D5). A replacement approval is not seeded — the seed runs once, when
+// the branch is created — so its prompt claims no copy it would not find.
 //
 // It renders nothing at all when the approval records no source, which is what
 // keeps the prompt of every item approved from inline text byte for byte what it
 // always was.
-func factorySourcePrompt(role string, from *FactorySource) string {
+func factorySourcePrompt(itemID string, revision uint64, role string, from *FactorySource) string {
 	if from == nil {
 		return ""
 	}
-	return fmt.Sprintf("%s source: %s at commit %s (branch %s). It may not be on your branch; the text above is the approved version.\n",
+	sentence := fmt.Sprintf("%s source: %s at commit %s (branch %s). It may not be on your branch; the text above is the approved version.",
 		role, from.Path, from.Commit, from.Ref)
+	if revision <= 1 {
+		sentence += fmt.Sprintf(" The seed wrote the approved bytes to %s.", factorySeedInputPath(itemID, from.Path))
+	}
+	return sentence + "\n"
 }
 
 // factoryBuiltOnSection renders what a stacked item's reviewer is told it builds
@@ -881,14 +889,14 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 		// carries on rather than starting over (fast restart 5, R5 decision 4).
 		b.WriteString("This step was paused for a daemon update before it finished. Your checkout already holds the work done so far: carry on from where you stopped, rather than starting again.\n")
 	}
-	b.WriteString(factorySourcePrompt("Plan", a.PlanFrom))
+	b.WriteString(factorySourcePrompt(item.ID, a.Revision, "Plan", a.PlanFrom))
 	// A review is built from the approved plan, the spec, the round's base and
 	// head, the reviewer's instructions and this approval's earlier findings —
 	// and from nothing the checks produce. No CI state, check name or log tail
 	// reaches it (design C3, finding 3), which is what lets the factory start a
 	// reviewer on the pushed head while those checks are still running.
 	fmt.Fprintf(&b, "Approved spec:\n%s\n", a.Spec)
-	b.WriteString(factorySourcePrompt("Spec", a.SpecFrom))
+	b.WriteString(factorySourcePrompt(item.ID, a.Revision, "Spec", a.SpecFrom))
 	if effect.Kind == "review" {
 		fmt.Fprintf(&b, "Review base SHA: %s\nCandidate head SHA: %s\nReviewer instructions:\n%s\nRead the diff and approved inputs. Report in plain markdown whether every input you needed was readable — naming any input you could not read and why — a concise verdict summary, and every finding you have, with its severity (blocking, should-fix or nit), title, file path, line number when it applies, and explanation; when there are no findings, say so explicitly. If you are blocked, state that human input is needed, with the question and the reason.\n", effect.ExpectedBase, effect.ExpectedHead, a.Config.ReviewerInstructions)
 		b.WriteString(factoryReviewerVerifyPrompt)

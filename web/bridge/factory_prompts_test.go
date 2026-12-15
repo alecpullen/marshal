@@ -1580,7 +1580,7 @@ func TestPromptNamesTheSpecSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "Spec source: docs/design.md at commit 1a2b3c4d5e6f (branch docs/x). It may not be on your branch; the text above is the approved version.\n"
+	want := "Spec source: docs/design.md at commit 1a2b3c4d5e6f (branch docs/x). It may not be on your branch; the text above is the approved version. The seed wrote the approved bytes to docs/marshal-factory/item/inputs/docs/design.md.\n"
 	if !strings.Contains(prompt, want) {
 		t.Fatalf("prompt does not carry the source sentence %q:\n%s", want, prompt)
 	}

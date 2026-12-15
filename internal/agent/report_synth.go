@@ -67,7 +67,7 @@ const (
 const synthesizeImplementerSchema = `{
   "type": "object",
   "additionalProperties": false,
-  "required": ["outcome", "summary", "question", "reason", "choices", "personOnly", "remaining", "narration"],
+  "required": ["outcome", "summary", "question", "reason", "choices", "personOnly", "remaining", "leftForPerson", "narration"],
   "properties": {
     "outcome": {"type": "string", "enum": ["complete", "needs_input", "incomplete", "partial"]},
     "summary": {"type": "string"},
@@ -88,6 +88,7 @@ const synthesizeImplementerSchema = `{
     },
     "personOnly": {"type": "boolean"},
     "remaining": {"type": "array", "items": {"type": "string"}},
+    "leftForPerson": {"type": "array", "items": {"type": "string"}},
     "narration": {
       "type": "object",
       "additionalProperties": false,
@@ -912,6 +913,7 @@ Rules:
 - Use outcome "incomplete" when the turn did not reach a state it chose: it was cut off, its output stopped mid-sentence or ran out of room, it stopped without saying why, or its output cannot be read. That is a turn with no usable account of itself, and a person has to look at it.
 - These two are not interchangeable. A hand-back names what is left and can be resumed exactly where it stopped; a cut-off turn cannot be resumed, because nothing in it says what is missing. When the turn names what remains, answer "partial". When you cannot tell what it did or what is left, answer "incomplete". Never answer "complete" for either, and never answer "partial" for a turn you could not read.
 - Use "needs_input" with a non-empty question and reason when the turn ended by asking the person something or waiting on a decision.
+- Put every step the turn could not do — a push, a token, a machine, a live service, a release tag it has no access for — into leftForPerson, one entry per step with what it needs, in the turn's own words. The turn still finished: leftForPerson is not a question, and a complete outcome that carries a list is still complete. Leave it empty when the turn left nothing for a person.
 - When the question offered the person ways forward — a list of options, one of them the worker's own pick — copy each into choices: label (the words the person would tap, without any "(recommended)" marker the turn added), an optional one-sentence detail, and recommended true on the worker's own pick. Never invent a choice the turn did not offer; leave choices empty when it offered none.
 - Set personOnly true only when the turn said plainly that only a person can decide, and said why: the question turns on product intent, it would change the approved scope, the plan and the spec conflict, it needs access the worker does not have, or it would edit another feature's files. That is the turn's own sentence, not your judgement of the question: when it said nothing of the kind, leave personOnly false, because the factory then takes the recommended choice and the worker carries on. Never set personOnly true for an offer the turn expected a person to pick from.
 - Ground every field in the turn's own messages and the supplied git context. Do not invent files, commands, tests, results or commit subjects.

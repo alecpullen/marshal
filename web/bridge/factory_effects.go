@@ -13,6 +13,13 @@ var ErrFactoryWorkerFailed = errors.New("factory worker turn failed")
 var ErrFactoryRefused = errors.New("factory effect refused before dispatch")
 var ErrFactoryUncertain = errors.New("factory effect outcome uncertain")
 
+// ErrFactoryYielded is a worker turn the operator asked to pause: the turn ended
+// with `cancelled` because the drain's yield was recorded on it, not because it
+// failed (fast restart 5, R5). The step is neither completed nor failed — its
+// round and the checkout's work stay — and the controller settles it as
+// `yielded` with a parked worker that resumes into the same kind of step.
+var ErrFactoryYielded = errors.New("factory worker turn yielded at a safe point")
+
 // ErrFactoryNotStarted marks a dispatch the worker's own process refused before it
 // admitted the turn: the owner's drain gate answered the typed daemon_draining
 // (acpwire.CodeDraining) and ran nothing. It is definite, unlike an error that
@@ -744,7 +751,7 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 				}
 				preview = nil
 			}
-			body, err := composeFactoryPRBody(round, preview, before.HeadSHA)
+			body, err := composeFactoryPRBody(round, preview, before.HeadSHA, item.LeftForPerson...)
 			if err != nil {
 				return out, fmt.Errorf("%w: %v", ErrFactoryRefused, err)
 			}

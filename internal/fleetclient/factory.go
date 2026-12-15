@@ -29,6 +29,12 @@ const (
 	factoryStatusesPath = "/api/factory/statuses"
 	factoryHealthPath   = "/api/factory/health"
 	factoryQueuePath    = "/api/factory/queue"
+	// factoryTimelinePath is one item's journalled spans. The window is not
+	// asked for: the bridge answers its own twelve hours and echoes it. The
+	// screen draws its own axis from its own clock and re-clips the spans to
+	// it, so the echo is informational — the two windows coincide while the
+	// bridge's default holds.
+	factoryTimelinePath = "/api/factory/items/%s/timeline"
 )
 
 // WithFactoryPace sets how often the factory is polled while the Floor is
@@ -66,6 +72,23 @@ func (c *Client) nudgeFactory() {
 	case c.factoryNudge <- struct{}{}:
 	default:
 	}
+}
+
+// ShowTimeline says whether the Floor's Timeline view is on screen (Floor D5):
+// each item's spans are read only while somebody is looking at them, and the
+// first read after the view is shown happens at the next tick rather than at
+// the detail interval's end (D6).
+func (c *Client) ShowTimeline(shown bool) {
+	c.timelineShown.Store(shown)
+	if !shown {
+		return
+	}
+	// The spans of a view somebody has just opened are stale whatever the detail
+	// interval says, so showing it makes the next poll due.
+	c.mu.Lock()
+	c.factoryTimelinesAt = time.Time{}
+	c.mu.Unlock()
+	c.nudgeFactory()
 }
 
 // watchFactory starts the factory's poll while the stream is up. The returned
@@ -160,6 +183,12 @@ func (c *Client) readFactory(ctx context.Context) {
 			// interval's business, not this message's.
 			changed = c.clearFactoryError()
 		}
+		// The Timeline view's spans are refreshed with the summaries, not on
+		// every tick: an unchanged list still leaves an open span's right edge
+		// moving, so they are read again when their own interval comes round.
+		if c.readTimelines(rctx, false) {
+			changed = true
+		}
 		if changed {
 			c.fire()
 		}
@@ -173,6 +202,10 @@ func (c *Client) readFactory(ctx context.Context) {
 		}
 		if !failed {
 			changed = c.clearFactoryError() || changed
+		}
+		// A moved list is a moved journal: the spans are read with it.
+		if c.readTimelines(rctx, true) {
+			changed = true
 		}
 		if changed {
 			c.fire()
@@ -228,6 +261,61 @@ func (c *Client) readFactoryDetails(ctx context.Context) (changed, failed bool) 
 	c.factoryDetailsAt = c.now()
 	c.mu.Unlock()
 	return changed, failed
+}
+
+// readTimelines reads each item's spans while the Timeline view is shown (Floor
+// D5), and reports whether what the view draws changed. It reads nothing while
+// the view is hidden, which is the whole point of the seam saying so.
+//
+// A read is due when the summary list moved, when nothing is held yet, or when
+// the detail interval has come round: an open span runs to the axis's right
+// edge, so an idle item's row still moves with the clock. Every item's read
+// shares the poll's own deadline, so one slow item cannot hold the poll open
+// past it.
+func (c *Client) readTimelines(ctx context.Context, listMoved bool) bool {
+	if !c.timelineShown.Load() {
+		return false
+	}
+
+	c.mu.Lock()
+	due := listMoved || len(c.state.Factory.Timelines) == 0 ||
+		c.now().Sub(c.factoryTimelinesAt) >= c.factoryDetail
+	var ids []string
+	if due {
+		ids = make([]string, 0, len(c.state.Factory.Items))
+		for _, item := range c.state.Factory.Items {
+			ids = append(ids, item.ID)
+		}
+	}
+	c.mu.Unlock()
+	if !due {
+		return false
+	}
+
+	timelines := make(map[string]contract.FactoryTimeline, len(ids))
+	for _, id := range ids {
+		var timeline contract.FactoryTimeline
+		status, _, err := c.factoryGet(ctx, fmt.Sprintf(factoryTimelinePath, url.PathEscape(id)), "", &timeline)
+		if err != nil {
+			// A failed read leaves the spans held before it in place and names
+			// why, as the details' own reads do.
+			if c.setFactoryError(err) {
+				c.fire()
+			}
+			return false
+		}
+		if status == http.StatusNotFound {
+			// An item the bridge's journal does not hold has no spans to draw,
+			// which is not a failure: its row is drawn empty.
+			continue
+		}
+		timelines[id] = timeline
+	}
+
+	c.mu.Lock()
+	c.factoryTimelinesAt = c.now()
+	c.mu.Unlock()
+	return c.setFactoryTimelines(timelines)
 }
 
 // factoryGet reads one factory route. It answers the status, the validator the
@@ -288,7 +376,8 @@ func (c *Client) setFactoryAbsent() bool {
 
 	f := &c.state.Factory
 	changed := !f.Absent || !f.Loaded || f.Err != "" ||
-		f.Items != nil || f.Statuses != nil || f.Health != nil || f.Queue != nil
+		f.Items != nil || f.Statuses != nil || f.Health != nil || f.Queue != nil ||
+		f.Timelines != nil
 	*f = acpclient.FactoryState{Absent: true, Loaded: true}
 	return changed
 }
@@ -324,6 +413,19 @@ func (c *Client) setFactoryQueue(queue *contract.FactoryQueueStatus) bool {
 		return false
 	}
 	c.state.Factory.Queue = queue
+	return true
+}
+
+// setFactoryTimelines replaces the held spans: one entry per item the read
+// answered. Items the read did not answer drop their row's spans, so a list that
+// lost an item does not keep drawing it.
+func (c *Client) setFactoryTimelines(timelines map[string]contract.FactoryTimeline) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if reflect.DeepEqual(c.state.Factory.Timelines, timelines) {
+		return false
+	}
+	c.state.Factory.Timelines = timelines
 	return true
 }
 

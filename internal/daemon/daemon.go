@@ -5,8 +5,11 @@ package daemon
 
 import (
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
+
+	"marshal/internal/app/config"
 )
 
 const (
@@ -110,6 +113,14 @@ type UnitSpec struct {
 	// --studio-drain-control only where it is on, so a unit that predates the
 	// setting renders byte-for-byte what it always did.
 	StudioDrainControl bool // written as --studio-drain-control
+	// AuditRetentionDays is how long an audit log month file is kept
+	// ([daemon] audit_retention_days, who-did-what D4). Nil means the unit
+	// names no value at all, which is what a unit installed before the setting
+	// existed holds: a re-render leaves the flag out and the daemon's own
+	// default applies. A value is written as --audit-retention-days unless it
+	// is that default, and zero is a value: "keep everything" has to reach the
+	// daemon, so it is never confused with "unset".
+	AuditRetentionDays *int // written as --audit-retention-days when set and not the default
 	// AgentTransport is how a host agent and a project child are run: "pipe"
 	// keeps the stdio pipes, and empty is the daemon's own default, the socket
 	// transport ([daemon] agent_transport). It is written as --agent-transport
@@ -265,6 +276,14 @@ func (u UnitSpec) Args() []string {
 	if u.StudioDrainControl {
 		args = append(args, "--studio-drain-control")
 	}
+	// How long the audit log is kept (who-did-what D4). A unit that names no
+	// value, or names the daemon's own default, writes no flag, so a unit
+	// installed before the setting existed renders byte-for-byte what it
+	// always did. Zero is written rather than omitted: it is the operator's
+	// "keep everything", and an absent flag means the daemon's 90 days.
+	if u.AuditRetentionDays != nil && *u.AuditRetentionDays != config.DefaultAuditRetentionDays {
+		args = append(args, "--audit-retention-days", strconv.Itoa(*u.AuditRetentionDays))
+	}
 	if u.StudioDir != "" {
 		args = append(args, "--studio-dir", u.StudioDir)
 	}
@@ -299,6 +318,7 @@ var ownedFlags = map[string]bool{
 	"--studio-dir":           true,
 	"--agent-transport":      true,
 	"--secrets-key-file":     true,
+	"--audit-retention-days": true,
 	"--studio-drain-control": false,
 	"--oauth-refresh":        false,
 	"--tunnels":              false,

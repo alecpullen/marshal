@@ -20,7 +20,7 @@ issues, and so does a route the client issues that has no row.
 |---|---|---|---|
 | GET | `/api/agents` | agents |  |
 | POST | `/api/agents` | spawn |  |
-| POST | `/api/agents/X/budget/override` | — | dropped: no screen overrides a paused agent’s budget yet |
+| POST | `/api/agents/X/budget/override` | overrideBudget | agent control, decision 4: the Inbox card and the thread banner let a paused agent continue |
 | GET | `/api/agents/X/commit-draft` | commitDraft |  |
 | GET | `/api/agents/X/diff` | diff |  |
 | POST | `/api/agents/X/discard` | discard |  |
@@ -28,6 +28,7 @@ issues, and so does a route the client issues that has no row.
 | GET | `/api/agents/X/file` | file |  |
 | GET | `/api/agents/X/files` | files |  |
 | GET | `/api/agents/X/gate` | gate |  |
+| POST | `/api/agents/X/hold` | hold | agent control, decision 6: the person’s hold beside each terminal’s |
 | POST | `/api/agents/X/merge` | mergeAgent |  |
 | GET | `/api/agents/X/patch` | patch |  |
 | POST | `/api/agents/X/pause` | pauseAgent |  |
@@ -46,7 +47,8 @@ issues, and so does a route the client issues that has no row.
 | POST | `/api/agents/X/terminal/X/release` | terminalRelease |  |
 | POST | `/api/agents/X/terminal/X/resize` | terminalResize |  |
 | POST | `/api/agents/X/verify` | verify |  |
-| GET | `/api/audit` | audit |  |
+| GET | `/api/audit/events` | audit | the daemon's security events; `/api/audit` answers the request log (who-did-what D5) |
+| GET | `/api/audit` | — | dropped: no Studio screen reads the request log yet; the Settings Audit screen is plan 3 |
 | GET | `/api/automations/ci/history` | ciHistory |  |
 | GET | `/api/automations/ci/history/X` | ciHistoryEntry |  |
 | GET | `/api/automations/review/drafts` | reviewDrafts |  |
@@ -221,7 +223,7 @@ issues, and so does a route the client issues that has no row.
 | GET | `/api/sessions` | sessions |  |
 | POST | `/api/sessions` | — | dropped: the app starts work through spawn; the web client’s own session create and list have no caller |
 | GET | `/api/sessions/all` | sessionIndex |  |
-| DELETE | `/api/sessions/X` | — | dropped: ending a session is not built; the app cancels a turn |
+| DELETE | `/api/sessions/X` | deleteSession | agent control, decision 5: the thread header deletes an idle conversation |
 | GET | `/api/sessions/X/access` | access |  |
 | PATCH | `/api/sessions/X/access` | — | dropped: the PATCH that changes access has no caller; a session’s access is answered through the asks |
 | POST | `/api/sessions/X/cancel` | cancel |  |
@@ -235,6 +237,8 @@ issues, and so does a route the client issues that has no row.
 | GET | `/api/sessions/X/roster` | sessionRoster |  |
 | GET | `/api/sessions/X/stack` | stack |  |
 | POST | `/api/sessions/X/steer` | steer |  |
+| POST | `/api/sessions/X/subagents/X/cancel` | cancelSubagent | agent control, decision 2: a live subagent is cancelled from its own thread |
+| POST | `/api/sessions/X/subagents/X/steer` | steerSubagent | agent control, decision 3: a live subagent is steered through its own composer |
 | GET | `/api/sessions/X/step-diffs` | stepDiffs |  |
 | GET | `/api/status-links` | statusLinks |  |
 | POST | `/api/status-links` | createStatusLink |  |

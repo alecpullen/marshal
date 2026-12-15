@@ -86,7 +86,7 @@ void main() {
         status: 200,
         body: jsonEncode(report('reviewer', 4.10)),
       ),
-      'GET /api/audit?limit=50': const Response(status: 200, body: '[]'),
+      'GET /api/audit/events?limit=50': const Response(status: 200, body: '[]'),
       'GET /api/disk': Response(status: 200, body: jsonEncode(diskBody())),
     });
     final model = UsageModel(BridgeClient(transport));
@@ -231,7 +231,7 @@ void main() {
         status: 200,
         body: jsonEncode(report('go-service', 7.25)),
       ),
-      'GET /api/audit?limit=50': const Response(status: 200, body: '[]'),
+      'GET /api/audit/events?limit=50': const Response(status: 200, body: '[]'),
       'GET /api/disk': Response(status: 200, body: jsonEncode(diskBody())),
       'POST /api/prune': const Response(
         status: 200,

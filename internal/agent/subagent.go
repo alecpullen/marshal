@@ -395,6 +395,13 @@ func NewSubagentTool(factory SubagentRunnerFactory, resolver SubagentModelResolv
 		// before admission, so a refusal spends no concurrency slot and
 		// spawns no child. Settings that cannot be honoured are refused
 		// rather than silently downgraded.
+		//
+		// pinnedModel records that the child runs on exactly the model this
+		// session's own settings name. Whoever bound them chose that model, so
+		// its cost is already decided and the consent gate below asks nothing
+		// (reviewer verify D7): asking again parks the turn on a person for a
+		// question the session's creation already answered.
+		pinnedModel := false
 		settings, hasSettings := state.SubagentSettings()
 		if hasSettings {
 			if serr := session.ValidateSubagentSettings(settings); serr != nil {
@@ -408,6 +415,21 @@ func NewSubagentTool(factory SubagentRunnerFactory, resolver SubagentModelResolv
 			// model keeps normal child routing.
 			if args.Model == "" {
 				args.Model = settings.Model
+			}
+			if settings.Pinned {
+				// A pinned snapshot is a factory worker's: its approval decided
+				// which model its children run on, so any other model is refused
+				// here, before admission, and no slot is spent and no child
+				// starts (design D7). The refusal names the model it may use, so
+				// the worker can retry on that one. The cost gate is no
+				// substitute: most fleet models carry no price, so it never
+				// fired for them.
+				if rerr := refuseChildModel(settings.Model, args.Model, cfg.parentProvider, cfg.parentModel); rerr != nil {
+					return registry.ToolResult{}, rerr
+				}
+				pinnedModel = true
+			} else {
+				pinnedModel = settings.Model != "" && args.Model == settings.Model
 			}
 		}
 		// System access is never granted upward: a child may only inherit
@@ -483,7 +505,7 @@ func NewSubagentTool(factory SubagentRunnerFactory, resolver SubagentModelResolv
 			}
 			parent := modelPrice{rates: cfg.parentPricing, known: cfg.parentPricingKnown}
 			child := modelPrice{rates: preview.Pricing, known: preview.PricingKnown}
-			if modelChangeNeedsConsent(cfg.parentModel, cfg.parentProvider, preview.Model, preview.Provider, parent, child) {
+			if !pinnedModel && modelChangeNeedsConsent(cfg.parentModel, cfg.parentProvider, preview.Model, preview.Provider, parent, child) {
 				// Serialize consent on the shared config: State.PendingApproval
 				// is a single slot, and two concurrent agent.run calls that
 				// both need consent would otherwise overwrite each other and
@@ -925,6 +947,28 @@ func decodeAgentRunArgs(tool registry.Tool, raw json.RawMessage) (agentRunArgs, 
 	return args, nil
 }
 
+// refuseChildModel is the refusal a pinned session gives a child that names a
+// model other than the one its settings allow (design D7). allowed is the
+// snapshot's model, empty when the session's own route is the allowed one; the
+// message names whichever model the child may use, so the worker can retry on
+// it instead of guessing why nothing ran.
+func refuseChildModel(allowed, requested, parentProvider, parentModel string) error {
+	if requested == "" || requested == allowed {
+		return nil
+	}
+	if allowed != "" {
+		return fmt.Errorf("agent.run: children run on %s; a child may not run on %s", allowed, requested)
+	}
+	own := "the model this session runs on"
+	if parentModel != "" {
+		own = parentModel
+		if parentProvider != "" {
+			own = parentProvider + "/" + parentModel
+		}
+	}
+	return fmt.Errorf("agent.run: children run on %s; a child may not run on %s", own, requested)
+}
+
 // modelPrice is one side of a model-cost comparison: the rates Lookup
 // returned plus whether anyone actually stated them (a config override or a
 // built-in table entry). A zero rate with known == false is unpriced, not
@@ -1022,12 +1066,18 @@ func newSubagentConsentID() string {
 // denial — it comes back as (false, false, cause), so a steering interruption
 // reaches the caller as the steering signal and can be settled like any other
 // interrupted call rather than surfacing as "the user denied consent".
+//
+// Auto does not answer it. Auto is the person's standing grant for tool
+// approvals — it says the workspace may be written without asking — while this
+// prompt is about what the run will cost. Answering it here made the gate
+// unreachable for every session with Auto on: on strix a factory implementer
+// (started with the approval's implementerAuto) ran a child at 4.4x its own
+// rate, the tool call was recorded not_required, and no consent request ever
+// appeared. A person's own session with Auto on must see it for the same
+// reason. The factory answers its workers' consents itself (design D7).
 func requestSubagentConsent(ctx context.Context, state *session.State, reason string) (approved, denied bool, err error) {
 	if cause := consentCancelCause(ctx); cause != nil {
 		return false, false, cause
-	}
-	if state.InteractionState().Auto {
-		return true, false, nil
 	}
 	ch := make(chan session.UserApprovalDecision, 1)
 	tc := &session.PendingToolCall{
@@ -1061,14 +1111,6 @@ func requestSubagentConsent(ctx context.Context, state *session.State, reason st
 	}
 	defer state.ClearPrompt(key)
 	for {
-		changed := state.InteractionChanged()
-		if state.InteractionState().Auto {
-			// Settle the registered prompt as approved rather than returning
-			// around it: an unsettled registration leaves the permission
-			// request parked on the bridge. The delivery below then answers
-			// this wait like any other decision.
-			_, _ = state.ResolveApproval(key, session.UserApprovalDecision{Approved: true}, nil)
-		}
 		select {
 		case d := <-ch:
 			if d.Canceled {
@@ -1100,8 +1142,6 @@ func requestSubagentConsent(ctx context.Context, state *session.State, reason st
 			// keystroke and settles the call the way every other interrupted
 			// call is settled.
 			return false, false, cause
-		case <-changed:
-			continue
 		}
 	}
 }

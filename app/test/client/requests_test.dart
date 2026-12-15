@@ -348,8 +348,11 @@ class Recorder {
   }
 }
 
-/// Calls every method [BridgeClient] declares once, with placeholder
-/// arguments: the values only have to be encoded, not to exist on a host.
+/// Calls every method [BridgeClient] declares, once per distinct request it
+/// can send, with placeholder arguments: the values only have to be encoded,
+/// not to exist on a host. A method that sends more than one shape — a
+/// command's own path, a factory listing with and without a cursor — is called
+/// once for each, and never twice for the same one.
 Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   const root = '/root';
   const id = 'id-1';
@@ -391,6 +394,8 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
 
   // Budgets, usage and the state directory.
   await r.call('budgets', c.budgets);
+  await r.call('overrideBudget', () => c.overrideBudget('agent-1'));
+  await r.call('hold', () => c.hold('agent-1', on: true));
   await r.call('usage', c.usage);
   await r.call('audit', c.audit);
   await r.call('disk', c.disk);
@@ -481,6 +486,8 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
       ),
     ),
   );
+
+  await r.call('factoryClosedItems', () => c.factoryClosedItems(limit: 5));
 
   // Schedules, recipes and watches.
   await r.call('schedules', c.schedules);
@@ -794,12 +801,21 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   await r.call('recordsSends', c.recordsSends);
   await r.call('cancel', () => c.cancel('session-1'));
   await r.call(
+    'steerSubagent',
+    () => c.steerSubagent(
+      'session-1',
+      7,
+      const SubagentSteerRequest(requestID: 'request-1', message: 'hi'),
+    ),
+  );
+  await r.call('cancelSubagent', () => c.cancelSubagent('session-1', 7));
+  await r.call('deleteSession', () => c.deleteSession('session-1'));
+  await r.call(
     'setMode',
     () => c.setMode('session-1', const ModeRequest(mode: 'build')),
   );
   await r.call('access', () => c.access('session-1'));
   await r.call('sessionRoster', () => c.sessionRoster('session-1'));
-  await r.call('commands', () => c.commands('session-1'));
   await r.call(
     'runCommand',
     () => c.runCommand('session-1', 'review', const ['--all']),

@@ -26,7 +26,8 @@ type UsageReport struct {
 	Series []UsagePoint `json:"series"`
 }
 
-// AuditEvent is one row of GET /api/audit?limit=, newest first.
+// AuditEvent is one row of GET /api/audit/events?limit=, newest first. The
+// request log is GET /api/audit; this is the security-event feed beside it.
 type AuditEvent struct {
 	TS       string `json:"ts"`
 	Event    string `json:"event"`

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../model/child_thread_model.dart';
 import '../../model/composer_model.dart';
 import '../../model/place.dart';
 import '../../model/thread_view_state.dart';
@@ -390,4 +391,65 @@ class _ThreadComposerState extends State<ThreadComposer> {
         SendStanding.conflict => e.err,
         SendStanding.sending => e.muted,
       };
+}
+
+/// A subagent's composer (agent control, decision 3): the kit's `Composer`
+/// bound to the child's own steer route, under the words `Steer <label>`.
+///
+/// It sends one instruction, and stops being a field the moment the child
+/// can no longer take one: a finished child's composer says why instead, with
+/// the reason as its tooltip. Nothing here posts the parent's turn — steering
+/// a child is its own call, and the parent's composer stays with the parent.
+class ChildComposer extends StatefulWidget {
+  const ChildComposer({super.key, required this.child});
+
+  final ChildThreadModel child;
+
+  @override
+  State<ChildComposer> createState() => _ChildComposerState();
+}
+
+class _ChildComposerState extends State<ChildComposer> {
+  final _text = TextEditingController();
+
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  /// Why the child cannot take an instruction, in words.
+  String get _whyNot => switch (widget.child.state) {
+    ChildState.stopping => 'The subagent is stopping.',
+    ChildState.finished => 'The subagent has finished.',
+    ChildState.failed => 'The subagent has failed.',
+    ChildState.running => 'The subagent cannot be steered.',
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: widget.child,
+      builder: (context, _) {
+        final child = widget.child;
+        final canSteer = child.canSteer;
+        final composer = Composer(
+          controller: _text,
+          hint: 'Steer ${child.label}…',
+          readOnly: !canSteer,
+          readOnlyReason: _whyNot,
+          onSend: canSteer
+              ? () {
+                  final message = _text.text;
+                  _text.clear();
+                  unawaited(child.sendSteer(message));
+                }
+              : null,
+        );
+        // A field that cannot take an instruction is drawn as the reason, and
+        // the tooltip says the same thing where a pointer is what is asking.
+        return canSteer ? composer : Tip(message: _whyNot, child: composer);
+      },
+    );
+  }
 }

@@ -74,6 +74,19 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case tea.KeyUp:
 		m.moveCursor(-1)
 		return m, tea.Batch(m.syncDiff(), m.syncFloorDetail())
+	case tea.KeyLeft:
+		// ← and → walk the timeline's second cursor: the spans of the selected
+		// item, which the status line reads out (Floor D5). The list has no
+		// second cursor, so the keys do nothing there.
+		if m.layout == layoutFloor && m.view == floorViewTimeline {
+			m.moveFloorSpan(-1)
+		}
+		return m, nil
+	case tea.KeyRight:
+		if m.layout == layoutFloor && m.view == floorViewTimeline {
+			m.moveFloorSpan(1)
+		}
+		return m, nil
 	case tea.KeyEnter:
 		// ⏎ settles an intake item in Needs you (decision 8); on any other
 		// row it opens that row. The filter has already taken its own Enter
@@ -115,8 +128,17 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, m.toggleLayout()
 	case "g":
 		// g cycles the Floor's grouping: Waiting on, Programme, Stage (D4).
-		if m.layout == layoutFloor {
+		// The timeline is grouped by programme whatever the grouping is, so g
+		// acts only on the list: in the timeline it would change nothing on
+		// screen and re-group the list behind it.
+		if m.layout == layoutFloor && m.view == floorViewList {
 			m.setGrouping(m.grouping.next())
+		}
+	case "t":
+		// t switches the Floor's left column between its attention list and the
+		// timeline (Floor D5). The agents layout has no timeline.
+		if m.layout == layoutFloor {
+			m.toggleView()
 		}
 	case "w":
 		// w opens and closes the Floor's workers section (plan 4 task 1).

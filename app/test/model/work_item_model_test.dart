@@ -196,6 +196,21 @@ void main() {
       expect(entry.detail, contains('delivery PR #412'));
     });
 
+    test('a review whose checks changed the checkout says so', () {
+      final entry = entryOf(
+        'reviewer_checkout_dirty',
+        'the review’s checks changed the checkout: README.md; it was reset to '
+            'the reviewed head',
+        effectId: 'review-1',
+      );
+      expect(
+        entry.text,
+        'The review’s checks changed the checkout; it was reset before the '
+        'reviewer was parked',
+      );
+      expect(entry.detail, contains('README.md'));
+    });
+
     test('a decision kind reads as its stop title', () {
       final entry = entryOf(
         'exhausted',

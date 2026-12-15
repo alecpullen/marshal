@@ -53,7 +53,7 @@ void main() {
       const FixtureHost(name: 'local'),
     ]);
     fixture.serve('local', '/api/daemon', daemonInfo('instance-1'));
-    fixture.serve('local', '/api/audit', <Object>[]);
+    fixture.serve('local', '/api/audit/events', <Object>[]);
     fixture.serve('local', '/api/usage', {
       'range': '7d',
       'totals': {
@@ -500,8 +500,9 @@ void main() {
     final inbox = InboxModel(fixture.store, client: fixture.clientFor);
     addTearDown(inbox.dispose);
 
-    // The bridge answers oldest first (/api/audit is the audit tail, which
-    // reads oldest first), so event 0 is the oldest and event 9 the newest.
+    // The bridge answers oldest first (/api/audit/events is the audit tail,
+    // which reads oldest first), so event 0 is the oldest and event 9 the
+    // newest.
     // The card is the newest six of them, drawn newest first: the last event
     // the bridge sent leads, and the window's oldest six are dropped.
     final audit = [

@@ -1,3 +1,4 @@
+import 'app_mode.dart';
 import 'bridge_client.dart';
 import 'host.dart';
 import 'relayed_transport.dart';
@@ -23,7 +24,14 @@ import 'url_hosts.dart';
 ///
 /// A page no daemon served — opened from a file, or from a test harness — finds
 /// nothing rather than a host that cannot answer.
-Future<List<HostSpec>> discoverHosts({UrlHosts? urls}) async {
+///
+/// [mode] is a desktop's choice (native apps D3) and a page has none: it was
+/// served by a daemon, which is the host it starts from, so the parameter is
+/// accepted and ignored rather than narrowing what a page can reach.
+Future<List<HostSpec>> discoverHosts({
+  UrlHosts? urls,
+  AppMode mode = AppMode.runHere,
+}) async {
   final page = Uri.base;
   if (page.scheme != 'http' && page.scheme != 'https') {
     // No page's daemon to reach. The addresses the person typed are still
@@ -38,6 +46,13 @@ Future<List<HostSpec>> discoverHosts({UrlHosts? urls}) async {
     ..._urlHosts(urls),
   ];
 }
+
+/// Whether a daemon is answering on this machine, which is what decides a
+/// first start (native apps D3, task 1).
+///
+/// A page was served by a daemon, so one always answers here: a browser is
+/// never asked how to run Marshal, and never draws the first-run screen.
+Future<bool> localDaemonAnswers() async => true;
 
 /// The hosts the daemon that served the page keeps a tunnel to, each reached
 /// through that daemon (one-daemon D10).

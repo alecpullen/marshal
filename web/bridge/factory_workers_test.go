@@ -548,10 +548,16 @@ func wantSubagentSettings(t *testing.T, got map[string]any, want FactorySubagent
 	}
 	for key := range got {
 		switch key {
-		case "enabled", "model", "concurrency":
+		case "enabled", "model", "concurrency", "pinned":
 		default:
 			t.Fatalf("subagentSettings carried %q, which the session does not accept", key)
 		}
+	}
+	// Every factory worker's snapshot pins its children to the approved model
+	// (design D7), so the frame must say so: without the pin the session would
+	// only ask about another model instead of refusing it.
+	if pinned, _ := got["pinned"].(bool); !pinned {
+		t.Fatalf("subagentSettings pinned = %v, want true for a factory worker", got["pinned"])
 	}
 	if enabled, _ := got["enabled"].(bool); enabled != want.Enabled {
 		t.Fatalf("subagentSettings enabled = %v, want %v", got["enabled"], want.Enabled)

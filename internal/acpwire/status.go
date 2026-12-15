@@ -116,6 +116,11 @@ type SubagentSettings struct {
 	// normal child routing: the child inherits the parent's route, exactly as
 	// it does with no snapshot at all. It is not the worker model.
 	Model string `json:"model,omitempty"`
+	// Pinned makes Model the only model the session's children may run on, and
+	// with Model empty the session's own route is that model. Only a factory
+	// worker binds a pinned snapshot: its approval decided what its children
+	// cost (design D7). Absent keeps a person's session as it was.
+	Pinned bool `json:"pinned,omitempty"`
 	// Concurrency is the cap on agent.run children in flight. A snapshot
 	// supplied at creation carries a positive value and is validated, never
 	// clamped.

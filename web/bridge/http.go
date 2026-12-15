@@ -316,23 +316,41 @@ func (s *Server) publicURL(path string) string {
 // the socket-only routes are absent because they are not on the mux (D10,
 // D13).
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// What arrives here came through the operator's proxy, which authenticated
-	// the browser but says nothing about who asked: a request addressed to
-	// another host, one another site's page made, and an /api/ body that is
-	// not JSON are refused before any route sees them (webguard.go, D13).
-	if status, reason, ok := s.webGuard(r); !ok {
-		writeJSON(w, status, map[string]string{"error": reason})
-		return
-	}
-	if !s.startupAdmits(r, false) {
-		writeStartupRecovery(w)
-		return
-	}
 	// Who asked, where the listener can be told: the operator's proxy names the
 	// signed-in person in a header, and only a listener the header can be
 	// trusted on reads it (webidentity.go, D1-D3). The headers are stripped
 	// before any route sees them.
+	//
+	// It runs before the audit recorder below so that the request the recorder
+	// commits is the one carrying the actor: a refusal recorded afterwards still
+	// says who tried.
 	r = s.withWebActor(r)
+	// Every change that arrives here leaves one record of who made it, when,
+	// and how it turned out (audit_requests.go, who-did-what D4). The record is
+	// written after the response, so it can say what the outcome was; a read
+	// leaves none, and neither does /mcp, which records per tool call.
+	rec := s.beginRequest(AuditSurfaceWeb, r)
+	if rec != nil {
+		defer rec.commit()
+		w = rec.wrap(w)
+	}
+	r = withRequestRecorder(r, rec)
+	// What arrives here came through the operator's proxy, which authenticated
+	// the browser but says nothing about who asked: a request addressed to
+	// another host, one another site's page made, and an /api/ body that is
+	// not JSON are refused before any route sees them (webguard.go, D13). A
+	// refused change is still a change that was attempted, so it is recorded
+	// with its reason.
+	if status, reason, ok := s.webGuard(r); !ok {
+		rec.refuse(status, reason)
+		writeJSON(w, status, map[string]string{"error": reason})
+		return
+	}
+	if !s.startupAdmits(r, false) {
+		rec.refuse(http.StatusServiceUnavailable, "the daemon is recovering Factory work")
+		writeStartupRecovery(w)
+		return
+	}
 	// The web listener gzips the API's JSON for a client that asks (apigzip.go);
 	// the socket's route below does not.
 	s.route(gzipAPI(s.mux), w, r)
@@ -569,10 +587,20 @@ func (s *Server) SocketHandler() http.Handler {
 		// and nothing on this listener reads the proxy's identity headers
 		// (webidentity.go, D3).
 		r = r.WithContext(WithActor(r.Context(), Actor{Kind: ActorOwner}))
+		// A change on the socket leaves one record, attributed to the owner
+		// (audit_requests.go, who-did-what D4). The socket's own routes are not
+		// on the mux, so the record names them by path.
+		rec := s.beginRequest(AuditSurfaceSocket, r)
+		if rec != nil {
+			defer rec.commit()
+			w = rec.wrap(w)
+		}
+		r = withRequestRecorder(r, rec)
 		// The owner-visible routes are the ones most able to change what
 		// recovery is rebuilding, so the check precedes every direct handler
 		// as well as the shared mux.
 		if !s.startupAdmits(r, true) {
+			rec.refuse(http.StatusServiceUnavailable, "the daemon is recovering Factory work")
 			writeStartupRecovery(w)
 			return
 		}
@@ -881,7 +909,12 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/repos/{id}/issues/{number}/spawn", s.spawnFromIssue)
 	s.mux.HandleFunc("GET /api/disk", s.diskStatus)
 	s.mux.HandleFunc("POST /api/prune", s.pruneDisk)
-	s.mux.HandleFunc("GET /api/audit", s.listAudit)
+	s.mux.HandleFunc("GET /api/audit", s.auditPage)
+	// The security events the Studio's Overview has always shown, newest first
+	// and capped: what the daemon itself decided (a spawn refused, a gate
+	// overridden, a secret replaced). It moved off /api/audit when that route
+	// became the whole log, filtered and paged (who-did-what D4, D5).
+	s.mux.HandleFunc("GET /api/audit/events", s.listAudit)
 	s.mux.HandleFunc("POST /api/workspaces/{name}/ca/rotate", s.rotateWorkspaceCA)
 	s.mux.HandleFunc("POST /api/workspaces/{name}/shell", s.workspaceShellOpen)
 	s.mux.HandleFunc("GET /api/workspaces/{name}/shell/{tid}/events", s.workspaceShellEvents)

@@ -49,6 +49,119 @@ class TrayMenu {
   }
 }
 
+/// What a *connect* app can reach of one host, in the tray's words (native apps
+/// D3): the four states a connection is in, never a colour alone.
+enum TrayReach {
+  /// A daemon answered the last time it was asked.
+  connected,
+
+  /// It answered before and has not just now.
+  stale,
+
+  /// Nothing answers at that address.
+  unreachable,
+
+  /// The proxy there asked for a browser sign-in this app cannot give (D2).
+  signedOut,
+}
+
+/// One host a *connect* app reaches, as the tray reports it: the name the
+/// person gave it and what the app can reach of it.
+///
+/// The tray holds no socket and runs no command to learn this (D3): the app
+/// itself follows each address, and hands the tray what it found.
+class TrayHostLine {
+  const TrayHostLine({required this.name, required this.reach});
+
+  final String name;
+  final TrayReach reach;
+
+  /// The reach in words, which is how every state is shown (§8).
+  String get words => switch (reach) {
+    TrayReach.connected => 'connected',
+    TrayReach.stale => 'stale',
+    TrayReach.unreachable => 'unreachable',
+    TrayReach.signedOut => 'signed out',
+  };
+
+  @override
+  String toString() => 'TrayHostLine($name, $words)';
+}
+
+/// The menu a *connect* app shows (native apps D3): the Studio, what this app
+/// can reach of each address it keeps, and nothing else.
+///
+/// There is no local daemon in this mode, so there is no install, start, stop
+/// or restart to offer, no log to open, and no `marshal` command the menu could
+/// run: every daemon action is absent rather than disabled. Launch at login
+/// stays — it is the app's own login item, not the daemon's.
+TrayMenu connectMenuFor({
+  required List<TrayHostLine> hosts,
+  required bool launchAtLogin,
+  String? failure,
+}) {
+  final entries = <Object>[
+    const TrayItem(id: 'studio', label: 'Open Studio'),
+    const TraySeparator(),
+    TrayItem(id: 'status', label: _connectLine(hosts, failure), enabled: false),
+    const TraySeparator(),
+  ];
+  for (final host in hosts) {
+    // A host's line reports; it is not an action. Opening one is the Studio's
+    // own host switcher, which is what the window is opened on.
+    entries.add(
+      TrayItem(
+        id: 'host:${host.name}',
+        label: '${host.name} — ${host.words}',
+        enabled: false,
+      ),
+    );
+  }
+  if (hosts.isNotEmpty) entries.add(const TraySeparator());
+  entries
+    ..add(
+      TrayItem(
+        id: 'login',
+        label: 'Launch at Login',
+        checkbox: true,
+        checked: launchAtLogin,
+      ),
+    )
+    ..add(const TraySeparator())
+    ..add(const TrayItem(id: 'quit', label: 'Quit'));
+  return TrayMenu(title: 'Marshal', entries: entries);
+}
+
+/// What a connect-mode menu says at a glance: how many addresses it holds, and
+/// how many of them answer.
+///
+/// An empty list is two different facts, and the menu tells them apart: no
+/// address added yet, or a read that failed, where the app cannot say what the
+/// addresses it does hold reach (native apps D3). Saying "no host added yet"
+/// over a list the app failed to read would name the wrong cause.
+String _connectLine(List<TrayHostLine> hosts, String? failure) {
+  if (hosts.isEmpty) {
+    return failure != null
+        ? 'Marshal — status unavailable'
+        : 'Marshal — no host added yet';
+  }
+  final connected = hosts.where((h) => h.reach == TrayReach.connected).length;
+  final noun = hosts.length == 1 ? 'host' : 'hosts';
+  final line = hosts.length == 1
+      ? 'Marshal — ${hosts.single.name} ${hosts.single.words}'
+      : 'Marshal — ${hosts.length} $noun, $connected connected';
+  return failure != null ? '$line · status unavailable' : line;
+}
+
+/// The preference key under which the tray records why this desktop shows no
+/// menu-bar item, or writes nothing when it has one.
+///
+/// A Linux session with no AppIndicator support has no tray to draw into
+/// (native apps D3, task 3). The app still runs — its window is the Studio —
+/// and Settings' General reads this once to say why there is no icon, rather
+/// than the app failing to start or repeating the news.
+const trayUnavailablePreference = 'tray.unavailable';
+
 /// menuFor turns one status into the menu. "Open Studio" is its first item:
 /// the window is what the app is for, and the daemon's state is what the menu
 /// reports once it is open. A null status with a failure is

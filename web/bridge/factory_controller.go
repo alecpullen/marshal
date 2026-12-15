@@ -2665,6 +2665,15 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			i.Decision.PersonOnly = outcome.Report.PersonOnly
 			break
 		}
+		if e.Kind == "implement" && len(outcome.Report.LeftForPerson) > 0 {
+			// The steps a round could not do are carried on the item, not only
+			// on the round (design D4), so nothing is forgotten after the
+			// merge. The round's report is the set still open: a step it did is
+			// absent and drops out, and a round that reports none leaves the
+			// list as it was, so a review or a repair cannot erase what is
+			// still owed.
+			i.LeftForPerson = factoryCleanLeftForPerson(outcome.Report.LeftForPerson)
+		}
 		if outcome.Report.Outcome == "partial" {
 			// A hand-back is a finished turn of a kind the factory acts on, but
 			// never as a round: the plan is not finished, so the round records

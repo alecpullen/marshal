@@ -83,6 +83,7 @@ class TrayApp {
         status: _status,
         failure: _failure,
         marshalMissing: _marshalMissing,
+        appImage: cli.appImagePath != null,
       ),
     );
   }
@@ -129,20 +130,23 @@ class TrayApp {
     await _refresh();
   }
 
-  /// _installDaemon installs the daemon's service.
+  /// _installDaemon installs the daemon's service, and is the refresh route
+  /// too: the menu offers it as *Update Marshal Daemon…* when the service is
+  /// already installed and the app is running from an AppImage.
   ///
   /// It is not [_run] with another argument because an AppImage has something
   /// to say first: it copies marshal and webbridge out of the mount before
   /// `daemon install` runs, since the unit that command writes names the
   /// binaries' resolved paths and a path inside the AppImage is gone when the
-  /// app exits. The note goes where a message with no window goes — the log —
-  /// and to the desktop notification, so a person who chose "run here" learns
-  /// where the daemon's binaries actually are.
+  /// app exits. The note goes to [_host.notify], which on this platform is
+  /// the daemon's log — the pinned tray plugin has no notification API — so a
+  /// person who chose *run here* learns where the daemon's binaries are.
   Future<void> _installDaemon() async {
     try {
       final note = await cli.installDaemon();
       if (note != null) {
-        cli.log(note);
+        // notify, and nothing else: the tray host's only implementation logs,
+        // so logging here as well put every note in the log twice.
         await _host.notify(note);
       }
     } catch (error) {

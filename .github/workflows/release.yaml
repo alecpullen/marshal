@@ -308,10 +308,12 @@ jobs:
       - name: Build the .rpm
         run: |
           set -euo pipefail
+          # The bundle this packages is `build/linux/x64/...`, and both
+          # artefact names say x64: this job is single-arch, so an arm runner
+          # is unsupported rather than quietly building an x86_64 package.
           case "$(uname -m)" in
             x86_64 | amd64) rpmarch=x86_64 ;;
-            arm64 | aarch64) rpmarch=aarch64 ;;
-            *) echo "unsupported runner architecture: $(uname -m)" >&2; exit 1 ;;
+            *) echo "this job packages the x64 bundle only; $(uname -m) is unsupported" >&2; exit 1 ;;
           esac
           # rpm's version field cannot hold the '-' a pre-release tag carries:
           # 0.9.1-rc1 would read as version 0.9.1, release rc1. '~' is rpm's own

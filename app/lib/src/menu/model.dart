@@ -62,6 +62,11 @@ class TrayMenu {
 /// [marshalMissing] is the one state with no status to keep: the binary the
 /// menu would have asked is not there, so the line names it (§5) and no
 /// daemon action is offered, whether or not a stale status is still around.
+///
+/// [appImage] is whether this app was launched from an AppImage. It changes
+/// one thing: an installed service gets an *Update Marshal Daemon…* item,
+/// because an AppImage's install runs from copies in `~/.local/bin` that a
+/// newer image does not replace on its own.
 TrayMenu menuFor({
   required String appVersion,
   required bool logExists,
@@ -69,6 +74,7 @@ TrayMenu menuFor({
   DaemonStatus? status,
   String? failure,
   bool marshalMissing = false,
+  bool appImage = false,
 }) {
   final entries = <Object>[
     // The Studio is the app's one window, and the menu-bar item is its only
@@ -91,10 +97,23 @@ TrayMenu menuFor({
       entries.add(
         const TrayItem(id: 'install', label: 'Install Marshal Daemon…'),
       );
-    } else if (status.service.running) {
-      entries.add(const TrayItem(id: 'stop', label: 'Stop Daemon'));
     } else {
-      entries.add(const TrayItem(id: 'start', label: 'Start Daemon'));
+      // An AppImage installs the daemon from copies it puts in
+      // `~/.local/bin`, because the unit cannot name a path inside the mount.
+      // Those copies are not the image: upgrading the AppImage leaves them at
+      // the release that first installed them, so an install already in place
+      // needs a route that refreshes them. Without one there is no way to
+      // update a daemon installed by *run here* but by hand.
+      if (appImage) {
+        entries.add(
+          const TrayItem(id: 'install', label: 'Update Marshal Daemon…'),
+        );
+      }
+      entries.add(
+        status.service.running
+            ? const TrayItem(id: 'stop', label: 'Stop Daemon')
+            : const TrayItem(id: 'start', label: 'Start Daemon'),
+      );
     }
   }
 

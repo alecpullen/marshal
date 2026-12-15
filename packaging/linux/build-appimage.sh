@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds the AppImage from the bundle the `app-linux` job built: the same
-# bytes the .tar.gz and the .rpm hold, plus the one library a base Fedora or
-# Arch install may lack.
+# bytes the .tar.gz and the .rpm hold, plus the four libraries of the
+# AppIndicator stack a base Fedora or Arch install may lack.
 #
 #   packaging/linux/build-appimage.sh \
 #     --bundle app/build/linux/x64/release/bundle \
@@ -129,20 +129,26 @@ if ! ls "$libdir" | grep -q '^libayatana-appindicator3\.so'; then
 fi
 
 # Pinned: a floating tag means a release builds with a tool nobody chose.
-case "$arch" in
-  x86_64)
-    appimagetool_version=1.9.1
-    appimagetool_sha256=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
-    ;;
-  *)
-    echo "build-appimage.sh: no pinned appimagetool for $arch; pass APPIMAGETOOL" >&2
-    exit 2
-    ;;
-esac
-
+# APPIMAGETOOL overrides the pin for an architecture or a host this script has
+# no digest for; it is checked first, because the pin is what a caller is
+# escaping by setting it.
 if [ -n "${APPIMAGETOOL:-}" ]; then
   tool=$APPIMAGETOOL
+  if [ ! -x "$tool" ]; then
+    echo "build-appimage.sh: APPIMAGETOOL=$tool is not an executable file" >&2
+    exit 2
+  fi
 else
+  case "$arch" in
+    x86_64)
+      appimagetool_version=1.9.1
+      appimagetool_sha256=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+      ;;
+    *)
+      echo "build-appimage.sh: no pinned appimagetool for $arch; pass APPIMAGETOOL=/path/to/appimagetool" >&2
+      exit 2
+      ;;
+  esac
   tool="$work/appimagetool"
   curl -fsSL -o "$tool" \
     "https://github.com/AppImage/appimagetool/releases/download/${appimagetool_version}/appimagetool-${arch}.AppImage"
@@ -154,6 +160,8 @@ mkdir -p "$out"
 out=$(cd "$out" && pwd)
 case "$arch" in
   x86_64) target="$out/marshal-app_${tag}_linux_x64.AppImage" ;;
+  aarch64 | arm64) target="$out/marshal-app_${tag}_linux_arm64.AppImage" ;;
+  *) target="$out/marshal-app_${tag}_linux_${arch}.AppImage" ;;
 esac
 
 # APPIMAGE_EXTRACT_AND_RUN is how the tool runs where FUSE is absent, which is

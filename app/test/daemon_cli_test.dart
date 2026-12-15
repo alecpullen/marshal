@@ -40,9 +40,9 @@ void main() {
       final bundle = Directory('${root.path}/usr')..createSync();
       Directory('${bundle.path}/bin').createSync();
       final argv = File('${root.path}/install-argv');
-      File('${bundle.path}/bin/marshal').writeAsStringSync(
-        '#!/bin/sh\nprintf "%s\\n" "\$*" > "${argv.path}"\n',
-      );
+      File(
+        '${bundle.path}/bin/marshal',
+      ).writeAsStringSync('#!/bin/sh\nprintf "%s\\n" "\$*" > "${argv.path}"\n');
       File('${bundle.path}/bin/webbridge').writeAsStringSync('#!/bin/sh\n');
       final home = Directory('${root.path}/home')..createSync();
 
@@ -67,29 +67,75 @@ void main() {
     },
   );
 
+  test('an AppImage with no bundled binaries refuses rather than installing from the mount', () async {
+    final root = Directory.systemTemp.createTempSync('marshal-empty-bundle');
+    addTearDown(() => root.deleteSync(recursive: true));
+
+    final cli = DaemonCli(
+      homeDir: root.path,
+      bundleDir: root.path,
+      appImage: '${root.path}/Marshal_v0.9.1_x86_64.AppImage',
+    );
+
+    await expectLater(
+      cli.installDaemon(),
+      throwsA(
+        isA<DaemonException>().having(
+          (error) => error.toString(),
+          'message',
+          contains('bin/marshal'),
+        ),
+      ),
+    );
+    // Nothing was written, not even the directory: a bundle that cannot
+    // install must not leave an empty `~/.local/bin` behind.
+    expect(Directory('${root.path}/.local/bin').existsSync(), isFalse);
+  });
+
   test(
-    'an AppImage with no bundled binaries refuses rather than installing from the mount',
+    'a re-install replaces a staged symlink instead of writing through it',
     () async {
-      final root = Directory.systemTemp.createTempSync('marshal-empty-bundle');
+      final root = Directory.systemTemp.createTempSync('marshal-reinstall');
       addTearDown(() => root.deleteSync(recursive: true));
 
+      final bundle = Directory('${root.path}/usr')..createSync();
+      Directory('${bundle.path}/bin').createSync();
+      File('${bundle.path}/bin/marshal')
+          .writeAsStringSync('#!/bin/sh\n# the AppImage copy\n');
+      File('${bundle.path}/bin/webbridge').writeAsStringSync('#!/bin/sh\n');
+
+      // The state a machine is in after `scripts/install.sh`: `~/.local/bin`
+      // holds symlinks into a shared prefix. Copying straight onto that name
+      // would follow the link and overwrite the *shared* binary, which is not
+      // this app's to touch.
+      final home = Directory('${root.path}/home')..createSync();
+      final localBin = Directory('${home.path}/.local/bin')
+        ..createSync(recursive: true);
+      final shared = File('${root.path}/shared/marshal')
+        ..createSync(recursive: true)
+        ..writeAsStringSync('#!/bin/sh\n# the tarball install\n');
+      Link('${localBin.path}/marshal').createSync(shared.path);
+
       final cli = DaemonCli(
-        homeDir: root.path,
-        bundleDir: root.path,
+        homeDir: home.path,
+        bundleDir: bundle.path,
         appImage: '${root.path}/Marshal_v0.9.1_x86_64.AppImage',
       );
+      await cli.installDaemon();
 
-      await expectLater(
-        cli.installDaemon(),
-        throwsA(
-          isA<DaemonException>().having(
-            (error) => error.toString(),
-            'message',
-            contains('bin/marshal'),
-          ),
-        ),
+      // The target is now the bundled copy, not a link to the shared one...
+      final staged = File('${localBin.path}/marshal');
+      expect(FileSystemEntity.isLinkSync(staged.path), isFalse);
+      expect(staged.readAsStringSync(), contains('the AppImage copy'));
+      // ...and the file it used to point at is untouched.
+      expect(shared.readAsStringSync(), contains('the tarball install'));
+      expect(staged.statSync().mode & 0x49, isNot(0));
+      // No staging files survive the rename.
+      expect(
+        File('${localBin.path}/marshal.new').existsSync(),
+        isFalse,
+        reason: 'the staged copy is renamed, not left beside the target',
       );
-      expect(File('${root.path}/.local/bin/marshal').existsSync(), isFalse);
     },
   );
 }

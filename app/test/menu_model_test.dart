@@ -47,6 +47,7 @@ Future<TrayMenu> draw(
   bool logExists = true,
   bool launchAtLogin = false,
   bool marshalMissing = false,
+  bool appImage = false,
   DaemonStatus? status,
   String? failure,
 }) async {
@@ -55,6 +56,7 @@ Future<TrayMenu> draw(
     logExists: logExists,
     launchAtLogin: launchAtLogin,
     marshalMissing: marshalMissing,
+    appImage: appImage,
     status: status,
     failure: failure,
   );
@@ -97,6 +99,34 @@ void main() {
       expect(stopped.item('status')!.label, 'Marshal — daemon stopped');
     },
   );
+
+  test('an AppImage offers to refresh an installed daemon', () async {
+    // An installed service reached from an AppImage still needs a way to
+    // copy a newer image's binaries into ~/.local/bin: upgrading the image
+    // does not touch them, and nothing else in the menu does.
+    final menu = await draw(
+      FakeTrayHost(),
+      appImage: true,
+      status: statusWith(),
+    );
+
+    final update = menu.item('install');
+    expect(update, isNotNull);
+    expect(update!.label, 'Update Marshal Daemon…');
+    // It is the install action under another name, so a click does the same
+    // thing: copy, then reinstall the unit from the copies.
+    expect(update.id, 'install');
+    // The daemon's own actions are not displaced by it.
+    expect(menu.item('stop'), isNotNull);
+    expect(menu.item('status')!.label, contains('running (pid 4321)'));
+  });
+
+  test('a package install offers no refresh route', () async {
+    // The .rpm's binaries are in /opt and an upgrade replaces them in place,
+    // so there is nothing to refresh and no item to offer.
+    final menu = await draw(FakeTrayHost(), status: statusWith());
+    expect(menu.item('install'), isNull);
+  });
 
   test('a running service with a silent daemon says not answering', () async {
     final menu = await draw(FakeTrayHost(), status: statusWith(daemon: null));

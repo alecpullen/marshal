@@ -58,7 +58,8 @@ marshal daemon install
 ```
 
 which writes `~/.config/systemd/user/marshal-daemon.service`, enables it, and
-(from `d1-install-hardening`) offers to enable linger so it survives a logout.
+(from `d1-install-hardening`) enables linger so it survives a logout — opt out
+with `--no-linger`.
 
 ### Upgrade
 
@@ -88,13 +89,22 @@ sudo dnf remove marshal-app
 
 Order matters. The unit `ExecStart`s `/opt/marshal-app/bin/webbridge`; removing
 the package first leaves a unit that fails at every login (systemd reports it as
-`status=203/EXEC`). `daemon uninstall` also asks whether to keep the data
-directory.
+`status=203/EXEC`).
 
-What is left behind: `~/.config/marshal` (config, trust store, fleet.toml),
-`~/.local/share/marshal` (sessions, indexes, logs) and `~/projects` if projects
-were created there. Delete them by hand; `marshal daemon uninstall` prints the
-paths.
+`daemon uninstall` never deletes data. It stops and disables the service,
+removes the unit, and keeps the data directory, reporting one line —
+
+```
+uninstalled; data kept in /home/you/.local/share/marshal
+```
+
+— plus, when linger is on, `linger: left enabled (per user, not per unit)`. There
+is no prompt, and nothing else is printed.
+
+What is left behind, to delete by hand: `~/.config/marshal` (config, trust
+store, `fleet.toml`), `~/.local/share/marshal` (sessions, indexes, the daemon's
+log) and `~/projects` if projects were created there. Only the data directory is
+named in the output; the other two are not printed for you.
 
 ## The AppImage
 
@@ -105,13 +115,15 @@ chmod +x marshal-app_v0.9.1_linux_x64.AppImage
 ./marshal-app_v0.9.1_linux_x64.AppImage
 ```
 
-Nothing is installed and nothing needs root. The runtime mounts the image under
-`/tmp/.mount_marshal*` for the life of the process; the tray icon appears, and
-*Open Studio* opens the window.
+Nothing is installed and nothing needs root. For the life of the process the
+runtime mounts the image under a temporary directory of its own making —
+`/tmp/.mount_*`, whose suffix comes from the image's file name — and unmounts it
+when the app exits; the tray icon appears, and *Open Studio* opens the window.
 
-The image carries the Ayatana AppIndicator library and its two dependencies,
-because a base Fedora or Arch install does not have them — GTK 3 it does, so
-GTK is taken from the distribution.
+The image carries the four libraries a base Fedora or Arch install does not have
+— `libayatana-appindicator3`, `libayatana-indicator3`, `libdbusmenu-gtk3` and
+`libdbusmenu-glib` — because nothing pulls the indicator stack in. GTK 3 it does
+have, so GTK is taken from the distribution.
 
 ### Run here: installing the daemon from the AppImage
 
@@ -135,11 +147,19 @@ where it left it.
 
 Consequences worth knowing:
 
-- Upgrading the AppImage does not update `~/.local/bin`. Choose *Install Marshal
-  Daemon…* again to refresh the copies; that reinstalls the unit in place.
+- Upgrading the AppImage does not update `~/.local/bin`. While the service is
+  installed the menu offers *Update Marshal Daemon…* — the install action under
+  another name — which copies the new image's binaries over the old ones and
+  reinstalls the unit in place. Nothing else refreshes them: the item is absent
+  when no service is installed, because then *Install Marshal Daemon…* is the
+  one that copies.
 - `~/.local/bin/marshal` is then a real install of that release, and the AppImage
   and a terminal `marshal` may be different versions until you do. `marshal
   --version` says which.
+- On a machine that also has the `.rpm` installed, *run here* from the AppImage
+  points the unit at `~/.local/bin` rather than `/opt/marshal-app/bin`, so a
+  later `dnf upgrade` alone will not change which daemon runs. Pick one package
+  per machine.
 - Uninstalling is `~/.local/bin/marshal daemon uninstall` and deleting the
   AppImage. The copies in `~/.local/bin` stay unless you remove them; they are
   ordinary files, not a package's.
@@ -183,8 +203,9 @@ same as a host being present — the library is in the image either way.
 Verified in the repository:
 
 - `packaging/linux/build-appimage.sh` assembles the AppDir against a stub bundle
-  (`marshal_app`, `bin/marshal`, `bin/webbridge`, a Studio `index.html` and a
-  tray plugin whose `ldd` output names the AppIndicator stack): the desktop
+  built by hand for the check — none ships in the repository (`marshal_app`,
+  `bin/marshal`, `bin/webbridge`, a Studio `index.html` and a tray plugin whose
+  `ldd` output names the AppIndicator stack): the desktop
   file's `Exec` lands as `Exec=marshal_app`, a symlinked `usr/bin/marshal_app`
   resolves to the bundle's own binary at `usr/marshal_app` — which is what makes
   `bin/` and `share/` resolve as they do in the tarball — all eight hicolor
@@ -192,8 +213,12 @@ Verified in the repository:
   copied into `usr/lib/marshal-app`.
 - `app/test/daemon_cli_test.dart` pins the AppImage install: the copies land in
   `~/.local/bin` and are executable, `daemon install` runs from the copy with
-  the menu's arguments, and a bundle with no `bin/marshal` refuses instead of
-  installing from the mount.
+  the menu's arguments, a bundle with no `bin/marshal` refuses instead of
+  installing from the mount and leaves no `~/.local/bin` behind, and a
+  re-install replaces a symlink there rather than writing through it.
+- `app/test/menu_model_test.dart` pins the refresh route: an installed service
+  reached from an AppImage offers *Update Marshal Daemon…*, and a package
+  install offers no such item.
 - The icon set is generated from the app's 1024px master at 16…512, the sizes
   the hicolor theme asks for.
 - `.github/workflows/release.yaml` parses, and its `app-linux` job builds the

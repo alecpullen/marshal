@@ -1,3 +1,5 @@
+import 'package:marshal_app/src/model/floor_list_model.dart'
+    show floorFoldedPreference, floorFoldedValue;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/factory_store.dart';
@@ -58,6 +60,9 @@ void main() {
           store: fixture.store,
           inbox: inboxModel,
           factory: factoryStore,
+          readPreference: (key) => key == floorFoldedPreference
+              ? floorFoldedValue(const {'rack': false, 'rack:parked': false})
+              : null,
           threadStore: (thread) => StackStore.seeded(
             StackSnapshot(
               sessionID: thread.id,
@@ -99,25 +104,32 @@ void main() {
     );
 
     // The work finished: the item left the implementing stage.
-    fixture.serve('local', '/api/factory/items', {
-      'items': [
-        factoryItem(
-          id: 'wo-impl',
-          title: 'Factory floor live modal',
-          state: 'ready',
-          version: 2,
-          project: '/home/u/marshal',
-          workers: [
-            factoryWorker(
-              agentId: 'ag-impl',
-              sessionId: 'sess-impl',
-              role: 'implementer',
-            ),
-          ],
-        ).toJson(),
+    final finished = factoryItem(
+      id: 'wo-impl',
+      title: 'Factory floor live modal',
+      state: 'ready',
+      version: 2,
+      project: '/home/u/marshal',
+      workers: [
+        factoryWorker(
+          agentId: 'ag-impl',
+          sessionId: 'sess-impl',
+          role: 'implementer',
+        ),
       ],
+    );
+    // The floor holds the order open beside the modal, so its whole record is
+    // read again as well as the list.
+    fixture.serve('local', '/api/factory/items', {
+      'items': [factorySummaryJson(finished)],
+    });
+    fixture.serve('local', '/api/factory/items/wo-impl', {
+      'item': finished.toJson(),
     });
     await tester.runAsync(() => factory.refresh('local'));
+    await tester.runAsync(
+      () => eventually(() => factory.byId('local', 'wo-impl')?.version == 2),
+    );
     await tester.pump();
     await tester.pump();
 

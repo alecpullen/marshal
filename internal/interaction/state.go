@@ -22,9 +22,15 @@ type Defaults struct {
 }
 
 type State struct {
-	Mode     Mode   `json:"mode"`
-	Auto     bool   `json:"auto"`
-	System   bool   `json:"system_access"`
+	Mode   Mode `json:"mode"`
+	Auto   bool `json:"auto"`
+	System bool `json:"system_access"`
+	// Verify is the grant that lets an Ask session run build and test
+	// commands whose writes land outside the workspace. It widens Ask's
+	// shell ceiling and nothing else: the file tools stay Act-only, and
+	// Act's own behaviour is unchanged by it. Omitted when false so a
+	// stored state written before the grant existed is unchanged.
+	Verify   bool   `json:"verify,omitempty"`
 	Revision uint64 `json:"access_revision"`
 }
 
@@ -32,10 +38,11 @@ type Patch struct {
 	Mode   *Mode `json:"mode,omitempty"`
 	Auto   *bool `json:"auto,omitempty"`
 	System *bool `json:"system_access,omitempty"`
+	Verify *bool `json:"verify,omitempty"`
 }
 
 type Ceiling struct {
-	Act, Auto, System bool
+	Act, Auto, System, Verify bool
 }
 
 type Snapshot struct {
@@ -107,7 +114,7 @@ func Apply(s State, p Patch) (State, error) {
 	if err := ValidateState(s); err != nil {
 		return s, err
 	}
-	if p.Mode == nil && p.Auto == nil && p.System == nil {
+	if p.Mode == nil && p.Auto == nil && p.System == nil && p.Verify == nil {
 		return s, errors.New("empty interaction patch")
 	}
 	next := s
@@ -129,6 +136,11 @@ func Apply(s State, p Patch) (State, error) {
 	if p.System != nil {
 		next.System = *p.System
 	}
+	// Verify is granted to an Ask actor and refused by a ceiling, but it is
+	// not an Act grant: it never changes the mode, and Act ignores it.
+	if p.Verify != nil {
+		next.Verify = *p.Verify
+	}
 	// Full Auto preauthorizes broader access as part of the same transaction.
 	// Turning Auto off leaves the session's System grant under /system control.
 	if next.Auto {
@@ -146,11 +158,17 @@ func Bound(s State, c Ceiling) State {
 	}
 	s.Auto = s.Auto && c.Auto && s.Mode == ModeAct
 	s.System = s.System && c.System
+	s.Verify = s.Verify && c.Verify
 	return s
 }
 
 func Intersect(a, b Ceiling) Ceiling {
-	return Ceiling{Act: a.Act && b.Act, Auto: a.Auto && b.Auto, System: a.System && b.System}
+	return Ceiling{
+		Act:    a.Act && b.Act,
+		Auto:   a.Auto && b.Auto,
+		System: a.System && b.System,
+		Verify: a.Verify && b.Verify,
+	}
 }
 
 func LegacyDefaults(raw string) (Defaults, string, error) {

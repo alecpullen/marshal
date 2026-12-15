@@ -284,3 +284,102 @@ FloorModel partnerWaitFloor({DateTime? now}) {
     selectedItemId: waiting.id,
   );
 }
+
+/// A busy factory with a long tail of parked sessions: [lanes] lanes all held,
+/// five workers running, and [parked] parked reviewers, a few of them of items
+/// that wait on the person. The rack that crowded out the workers.
+FloorModel manyParkedRackFloor({
+  DateTime? now,
+  int lanes = 8,
+  int parked = 31,
+}) {
+  final at = now ?? DateTime.utc(2026, 11, 17, 12);
+  const host = 'strix';
+  const project = '/home/u/marshal';
+
+  final laneItems = [
+    for (var i = 0; i < lanes; i++)
+      factoryItem(
+        id: 'wo-lane-$i',
+        title: 'Lane order ${i + 1}: keep the rack short',
+        state: 'implementing',
+        project: project,
+        repo: 'acme/marshal',
+        workers: [
+          // Five of the lanes' orders have a worker running.
+          if (i < 5)
+            factoryWorker(
+              agentId: 'ag-lane-$i',
+              role: 'implementer',
+              spawnEffectId: 'effect-lane-$i',
+            ),
+        ],
+      ),
+  ];
+  final parkedItems = [
+    for (var i = 0; i < parked; i++)
+      factoryItem(
+        id: 'wo-parked-$i',
+        title: 'Parked order ${i + 1}',
+        // Three of them wait on the person; the rest are in review.
+        state: i % 11 == 5 ? 'needs_input' : 'reviewing',
+        project: project,
+        repo: 'acme/marshal',
+        updatedAt: at.subtract(Duration(hours: i + 1)),
+        workers: [
+          factoryWorker(
+            agentId: 'ag-parked-$i',
+            role: i.isEven ? 'reviewer' : 'implementer',
+            parked: true,
+          ),
+        ],
+      ),
+  ];
+
+  return buildFloorModel(
+    items: [
+      for (final item in [...laneItems, ...parkedItems])
+        (host: host, item: item),
+    ],
+    queueRows: [
+      for (final item in laneItems)
+        QueueRow(
+          entry: contract.FactoryQueueEntry.fromJson({
+            'itemId': item.id,
+            'rank': 'a${item.id}',
+            'lane': true,
+          }),
+          item: item,
+          on: const [],
+        ),
+    ],
+    lanes: lanes,
+    held: lanes,
+    queueHost: host,
+    workerAgents: [
+      for (var i = 0; i < 5; i++)
+        threadFor(
+          host,
+          agent(
+            id: 'ag-lane-$i',
+            project: project,
+            status: contract.AgentState.agentRunning,
+            activity: 'file.edit app/lib/src/ui/kit/worker_rack.dart',
+            lastActive: at.subtract(Duration(minutes: i + 1)),
+          ),
+        ),
+    ],
+    independentAgents: const [],
+    hosts: [
+      HostCapacity(
+        host: host,
+        reach: HostReach.live,
+        lastContact: at,
+        threads: 5,
+        needsYou: 0,
+      ),
+    ],
+    needsYouCount: 0,
+    readyPullCount: 0,
+  );
+}

@@ -298,8 +298,14 @@ func TestFactoryGitHubEvaluation(t *testing.T) {
 		t.Fatal(s)
 	}
 	f, _ := ForgeFor(Repo{Forge: "gitea"}, http.DefaultClient)
-	if _, err := FactoryForgeFor(f); err != ErrFactoryForgeUnsupported {
+	// A forge with no factory lifecycle is refused rather than simulated.
+	var plain Forge = struct{ Forge }{f}
+	if _, err := FactoryForgeFor(plain); err != ErrFactoryForgeUnsupported {
 		t.Fatal(err)
+	}
+	// Gitea carries the whole lifecycle (plan 2), so it is a factory forge now.
+	if _, err := FactoryForgeFor(f); err != nil {
+		t.Fatalf("gitea is a factory forge: %v", err)
 	}
 }
 
@@ -355,8 +361,14 @@ func TestFactoryPRDescriptionCapability(t *testing.T) {
 		t.Fatalf("GitHub forge lost the description capability: %v", err)
 	}
 	f, _ := ForgeFor(Repo{Forge: "gitea"}, http.DefaultClient)
-	if _, err := FactoryPRDescriptionFor(f); !errors.Is(err, ErrFactoryPRDescriptionUnsupported) {
+	// A forge with no description capability is refused rather than simulated.
+	var plain Forge = struct{ Forge }{f}
+	if _, err := FactoryPRDescriptionFor(plain); !errors.Is(err, ErrFactoryPRDescriptionUnsupported) {
 		t.Fatalf("forge without the capability reported %v", err)
+	}
+	// Gitea writes descriptions now (plan 2).
+	if d, err := FactoryPRDescriptionFor(f); err != nil || d == nil {
+		t.Fatalf("gitea lost the description capability: %v", err)
 	}
 }
 
@@ -412,5 +424,37 @@ func TestFactoryGitHubPRListLeavesMergeabilityUnsaid(t *testing.T) {
 	}
 	if pr.Mergeable != "" {
 		t.Fatalf("a listed pull request carries Mergeable %q", pr.Mergeable)
+	}
+}
+
+// A required job that needs a failed job is skipped by the forge. On December
+// 14 the factory read that skip as a block and stopped four items as "CI
+// evidence unavailable or blocked" instead of giving them a repair round for
+// the failure. The failure decides; a skip with nothing failed still blocks.
+func TestFactoryCIRequiredSkipAfterAFailureIsTheFailure(t *testing.T) {
+	goKey := FactoryCheckKey{Kind: "check_run", Name: "Go tests and vet", AppID: 1}
+	planKey := FactoryCheckKey{Kind: "check_run", Name: "Remote operator acceptance (plan 7)", AppID: 1}
+	check := func(k FactoryCheckKey, conclusion string) FactoryCheck {
+		return FactoryCheck{Key: k, SHA: "sha", Status: "completed", Conclusion: conclusion}
+	}
+	expected := []FactoryCheckKey{goKey, planKey}
+
+	ci := FactoryCI{HeadSHA: "sha", Complete: true, Checks: []FactoryCheck{check(planKey, "skipped"), check(goKey, "failure")}}
+	state, actionable := EvaluateFactoryCI(ci, expected, false)
+	if state != "failed" {
+		t.Fatalf("a skip caused by a failure gave %q, want failed", state)
+	}
+	if len(actionable) != 1 || actionable[0].Key != goKey {
+		t.Fatalf("actionable = %+v, want only the failed check", actionable)
+	}
+
+	ci.Checks = []FactoryCheck{check(goKey, "success"), check(planKey, "skipped")}
+	if state, _ := EvaluateFactoryCI(ci, expected, false); state != "blocked" {
+		t.Fatalf("a required skip with nothing failed gave %q, want blocked", state)
+	}
+
+	ci.Checks = []FactoryCheck{check(goKey, "failure"), check(planKey, "cancelled")}
+	if state, _ := EvaluateFactoryCI(ci, expected, false); state != "blocked" {
+		t.Fatalf("a cancelled required check gave %q, want blocked", state)
 	}
 }

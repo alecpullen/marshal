@@ -64,6 +64,9 @@ ProjectModel _model({
   String? agent,
   Map<String, String> agents = const {},
   List<ModelChoice> models = const [],
+  List<contract.Repo>? repos,
+  Future<contract.CommitStatusContexts> Function(String repoID, String? branch)?
+  readStatusContexts,
   void Function(contract.ProjectSettings next)? onWrite,
   String trust = 'trusted',
 }) => ProjectModel(
@@ -97,6 +100,8 @@ ProjectModel _model({
           'keyStore': 'keychain',
         }),
   readModels: models.isEmpty ? null : () async => models,
+  readRepos: repos == null ? null : () async => repos,
+  readStatusContexts: readStatusContexts,
   readHealth: () async => contract.ProjectHealth.fromJson({
     'gateRunnable': 'yes',
     'mirrorFresh': <Object?>[],
@@ -1303,6 +1308,123 @@ void main() {
     expect(model.draft!.expectedChecks, [
       const ExpectedCheck(kind: 'check_run', name: 'build', appID: 42),
     ]);
+  });
+
+  testWidgets('a Forgejo project states commit status contexts only', (
+    tester,
+  ) async {
+    final model = _model(
+      repos: const [
+        contract.Repo(
+          id: 'repo-1',
+          url: 'https://git.example.com/acme/widgets.git',
+          ownerID: 'o',
+          forge: 'forgejo',
+          apiBase: 'https://git.example.com/api/v1',
+        ),
+      ],
+      readStatusContexts: (repoID, branch) async =>
+          const contract.CommitStatusContexts(
+            branch: 'main',
+            contexts: ['ci/build', 'ci/lint'],
+          ),
+    );
+    await _openChecks(tester, model);
+
+    // No check runs and no app id: this forge reports CI as commit statuses.
+    expect(find.text('Check run'), findsNothing);
+    expect(find.text('App id'), findsNothing);
+    expect(find.text('Context'), findsOneWidget);
+    expect(
+      find.textContaining('reports CI as commit statuses'),
+      findsOneWidget,
+    );
+
+    // The forge is asked only when the person asks.
+    expect(find.text('ci/build'), findsNothing);
+    await tester.tap(
+      find.text('Show the contexts this branch’s commits carry'),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('ci/build'), findsOneWidget);
+    expect(find.text('ci/lint'), findsOneWidget);
+    expect(
+      find.textContaining('what the branch was seen to carry'),
+      findsOneWidget,
+    );
+
+    // Looking is not choosing; adding one stores a commit status.
+    expect(model.dirty, isFalse);
+    await tester.tap(find.text('Add').first);
+    await tester.pumpAndSettle();
+    expect(model.draft!.expectedChecks, [
+      const ExpectedCheck(kind: 'commit_status', name: 'ci/build'),
+    ]);
+  });
+
+  testWidgets('a context discovery that cannot be read says why and offers '
+      'another try', (tester) async {
+    var asked = 0;
+    final model = _model(
+      repos: const [
+        contract.Repo(
+          id: 'repo-1',
+          url: 'https://git.example.com/acme/widgets.git',
+          ownerID: 'o',
+          forge: 'gitea',
+          apiBase: 'https://git.example.com/api/v1',
+        ),
+      ],
+      readStatusContexts: (repoID, branch) async {
+        asked++;
+        return const contract.CommitStatusContexts(
+          branch: 'main',
+          contexts: [],
+          error: 'gitea credential unavailable',
+        );
+      },
+    );
+    await _openChecks(tester, model);
+
+    await tester.tap(
+      find.text('Show the contexts this branch’s commits carry'),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('gitea credential unavailable'), findsOneWidget);
+    await tester.tap(find.text('Ask the forge again'));
+    await tester.pumpAndSettle();
+    expect(asked, 2);
+  });
+
+  testWidgets('a branch whose commits carry no context says so', (
+    tester,
+  ) async {
+    final model = _model(
+      repos: const [
+        contract.Repo(
+          id: 'repo-1',
+          url: 'https://git.example.com/acme/widgets.git',
+          ownerID: 'o',
+          forge: 'gitea',
+          apiBase: 'https://git.example.com/api/v1',
+        ),
+      ],
+      readStatusContexts: (repoID, branch) async =>
+          const contract.CommitStatusContexts(branch: 'main', contexts: []),
+    );
+    await _openChecks(tester, model);
+
+    await tester.tap(
+      find.text('Show the contexts this branch’s commits carry'),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.textContaining('No commit status context has appeared'),
+      findsOneWidget,
+    );
   });
 
   testWidgets('sessions list open first, then closed', (tester) async {

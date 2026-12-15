@@ -349,3 +349,49 @@ func TestTheDaemonAdvertisesTheRecoveryControl(t *testing.T) {
 	}
 	t.Fatalf("capabilities = %v, want %q", got.Capabilities, contract.CapabilityRecoveryControl)
 }
+
+// TestDrainRecoveryRequeueWakesWhenSlotBecomesAvailable: a record requeued
+// because an attempt found no free slot must be woken again when capacity is
+// free. The release that frees the slot can land between the attempt's
+// tryAcquire failing and its requeue, and its wake would then have found an
+// empty queue — leaving the record in RecoveryWaiting with nobody coming back
+// for it.
+func TestDrainRecoveryRequeueWakesWhenSlotBecomesAvailable(t *testing.T) {
+	f := newTestFleetWithLimit(t, 1)
+	if err := f.ws.PutAgent(retainedRecord("a1")); err != nil {
+		t.Fatal(err)
+	}
+	// A running queue, as startRecovery installs it: the wake channel and the
+	// state map both exist before any record is queued.
+	f.rec.mu.Lock()
+	f.rec.wake = make(chan struct{}, 1)
+	f.rec.state = make(map[string]RecoveryState)
+	f.rec.mu.Unlock()
+
+	// No capacity: the record keeps its place, and no wake is invented.
+	if !f.slots.tryAcquire() {
+		t.Fatal("the only slot was not free")
+	}
+	f.requeueRecoveryForCapacity("a1")
+	select {
+	case <-f.rec.wake:
+		t.Fatal("the requeue signalled a wake with no capacity free")
+	default:
+	}
+	if got := f.RecoveryQueue(); len(got) != 1 || got[0] != "a1" {
+		t.Fatalf("queue = %v after the requeue, want [a1]", got)
+	}
+	if got := f.Recovery("a1"); got != RecoveryWaiting {
+		t.Fatalf("state = %q after the requeue, want %q", got, RecoveryWaiting)
+	}
+
+	// Capacity frees between the failed attempt and the requeue: the requeue
+	// re-signals, so the record is not stranded.
+	f.slots.release()
+	f.requeueRecoveryForCapacity("a1")
+	select {
+	case <-f.rec.wake:
+	case <-time.After(time.Second):
+		t.Fatal("the requeue signalled no wake with a slot free: the record is stranded in waiting")
+	}
+}

@@ -33,9 +33,22 @@ func (c *FactoryController) SetWorkerAsk(fn func(agentID string) (FactoryWorkerA
 }
 
 // factoryWorkerAsking reports the request one of the item's workers is parked
-// on, or nil. Only a worker that is live on the item counts: a parked or
-// retired worker has no runtime to hold a request.
+// on, or nil: the one a queue entry names. Only a worker that is live on the
+// item counts: a parked or retired worker has no runtime to hold a request.
 func (c *FactoryController) factoryWorkerAsking(i FactoryItem) *FactoryWorkerAsk {
+	asks := c.factoryWorkersAsking(i)
+	if len(asks) == 0 {
+		return nil
+	}
+	return asks[0]
+}
+
+// factoryWorkersAsking reports every request the item's live workers are parked
+// on, newest worker first — the reverse of the order the item lists them — or
+// none. An implementer and a reviewer can both be live on an item at once, so
+// an item page draws a card for each rather than naming one and hiding the
+// rest.
+func (c *FactoryController) factoryWorkersAsking(i FactoryItem) []*FactoryWorkerAsk {
 	if c == nil || len(i.Workers) == 0 {
 		return nil
 	}
@@ -45,6 +58,7 @@ func (c *FactoryController) factoryWorkerAsking(i FactoryItem) *FactoryWorkerAsk
 	if read == nil {
 		return nil
 	}
+	var asks []*FactoryWorkerAsk
 	for n := len(i.Workers) - 1; n >= 0; n-- {
 		w := i.Workers[n]
 		if w.Parked || factoryWorkerRetired(i, w.AgentID) {
@@ -52,10 +66,10 @@ func (c *FactoryController) factoryWorkerAsking(i FactoryItem) *FactoryWorkerAsk
 		}
 		if ask, ok := read(w.AgentID); ok {
 			ask.AgentID, ask.Role = w.AgentID, w.Role
-			return &ask
+			asks = append(asks, &ask)
 		}
 	}
-	return nil
+	return asks
 }
 
 // factoryWorkerAsk is the fleet's reading of one agent's pending request. It
@@ -89,11 +103,77 @@ func (f *Fleet) factoryWorkerAsk(agentID string) (FactoryWorkerAsk, bool) {
 			req.At = live.pending.at.UnixMilli()
 		}
 	}
-	ask := FactoryWorkerAsk{Kind: req.Kind, RequestID: req.ID, Text: factoryWorkerAskLine(req)}
+	ask := FactoryWorkerAsk{
+		Kind:      req.Kind,
+		SessionID: sid,
+		RequestID: req.ID,
+		Text:      factoryWorkerAskLine(req),
+		Questions: factoryWorkerAskQuestions(req),
+	}
 	if req.At > 0 {
 		ask.Since = time.UnixMilli(req.At).UTC()
 	}
 	return ask, true
+}
+
+// factoryWorkerAskQuestions reads a question request's own questions, so the
+// card offers the options the agent framed instead of a free-text box for a
+// choice it already named. The payload is the agent's ACP request and nothing
+// here can fail the queue: one it cannot read answers no questions, which a
+// card reads as a question asked in the agent's words.
+func factoryWorkerAskQuestions(req contract.PendingRequest) []FactoryWorkerAskQuestion {
+	if req.Kind != contract.PendingQuestion || len(req.Params) == 0 {
+		return nil
+	}
+	var params struct {
+		Questions []struct {
+			Question string                     `json:"question"`
+			Options  []factoryWorkerAskOptionIn `json:"options"`
+			Multi    bool                       `json:"multi"`
+		} `json:"questions"`
+	}
+	if err := json.Unmarshal(req.Params, &params); err != nil {
+		return nil
+	}
+	out := make([]FactoryWorkerAskQuestion, 0, len(params.Questions))
+	for _, q := range params.Questions {
+		question := FactoryWorkerAskQuestion{Text: strings.TrimSpace(q.Question), Multi: q.Multi}
+		for _, option := range q.Options {
+			question.Options = append(question.Options, FactoryWorkerAskOption{
+				Label:       option.Label,
+				Value:       option.Label,
+				Description: option.Description,
+			})
+		}
+		out = append(out, question)
+	}
+	return out
+}
+
+// factoryWorkerAskOptionIn accepts an option as the agent may write it: an
+// object with a label and description, or the bare string the simpler form
+// sends (`internal/app/session`'s QuestionOption decodes both).
+type factoryWorkerAskOptionIn struct {
+	Label       string
+	Description string
+}
+
+func (o *factoryWorkerAskOptionIn) UnmarshalJSON(b []byte) error {
+	var label string
+	if json.Unmarshal(b, &label) == nil {
+		o.Label = strings.TrimSpace(label)
+		return nil
+	}
+	var object struct {
+		Label       string `json:"label"`
+		Description string `json:"description,omitempty"`
+	}
+	if err := json.Unmarshal(b, &object); err != nil {
+		return err
+	}
+	o.Label = strings.TrimSpace(object.Label)
+	o.Description = strings.TrimSpace(object.Description)
+	return nil
 }
 
 // factoryWorkerAskLine is what a pending request asks, in its own words and on

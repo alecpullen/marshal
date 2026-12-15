@@ -1104,10 +1104,10 @@ func assertNoUnauthorizedAccess(t *testing.T, client *handoffClient, b *handoffB
 	}
 }
 
-// containsFactoryLink reports whether a tool result's link is the Studio item
-// URL this bridge serves.
+// containsFactoryLink reports whether a tool result's link is the Floor link
+// this bridge writes for an item (factory-manager design D10).
 func containsFactoryLink(link string) bool {
-	return len(link) > len("#factory/") && bytes.Contains([]byte(link), []byte("#factory/"))
+	return bytes.Contains([]byte(link), []byte("/floor?item="))
 }
 
 // containsAny reports whether s contains any of the values.

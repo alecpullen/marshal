@@ -2,7 +2,9 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
+import 'package:marshal_app/src/ui/kit/press.dart';
 
+import '../../support/floor_list.dart';
 import 'rack_fixture.dart';
 
 /// The Floor's "Lanes & workers" section on a phone (factory-floor.md §3.2):
@@ -30,12 +32,14 @@ void main() {
         home: FloorScreen(
           model: busyRackFloor(now: now),
           now: now,
+          foldOverrides: const {'rack': false, 'rack:parked': false},
           onNewWorkOrder: () {},
           onSelectOrder: onSelectOrder ?? (_, _) {},
           onSelectProject: (_) {},
           onSelectHost: (_) {},
           onAttachTui: (_) {},
           onOpenTranscript: onOpenTranscript ?? (_, _) {},
+          itemBuilder: floorItemBuilder(now: now),
         ),
       ),
     );
@@ -52,15 +56,13 @@ void main() {
       tester.getRect(find.byWidget(element.widget)),
   ];
 
-  testWidgets('every lane and worker is a full-width row at 390', (
-    tester,
-  ) async {
+  testWidgets('every worker is a full-width card at 390', (tester) async {
     await pumpFloor(tester);
 
     final frame = tester.getRect(slots().first);
     final rects = slotRects(tester);
-    // Four lanes and five workers (four live, one parked).
-    expect(rects, hasLength(9));
+    // Four live workers, one a card: lanes and the parked one are lines.
+    expect(rects, hasLength(4));
     for (final r in rects) {
       expect(r.left, frame.left + Space.s12);
       expect(r.right, frame.right - Space.s12);
@@ -92,28 +94,24 @@ void main() {
     }
   });
 
-  testWidgets('each row says its state in a word, not only a colour', (
-    tester,
-  ) async {
+  testWidgets('a state is a word, not only a colour', (tester) async {
     await pumpFloor(tester);
 
     expect(
       find.descendant(of: rack, matching: find.text('Needs you')),
       findsOneWidget,
     );
-    expect(
-      find.descendant(of: rack, matching: find.text('Running')),
-      findsNWidgets(6),
-    );
-    // The empty lane is free; the parked worker is idle.
+    // The empty lane is free. A running worker's word is its dot and the
+    // rack's own "running" count, so it is not repeated on every card.
     expect(
       find.descendant(of: rack, matching: find.text('Free')),
       findsOneWidget,
     );
     expect(
-      find.descendant(of: rack, matching: find.text('Idle')),
-      findsOneWidget,
+      find.descendant(of: rack, matching: find.text('Running')),
+      findsNothing,
     );
+    expect(find.textContaining('3 running'), findsOneWidget);
   });
 
   testWidgets('a row that opens something is at least as tall as a touch', (
@@ -125,6 +123,27 @@ void main() {
       expect(r.height, greaterThanOrEqualTo(Sizes.touch));
       expect(r.width, greaterThanOrEqualTo(Sizes.touch));
     }
+    // A lane, the parked worker, and the lines that open the rack and its
+    // parked group are targets of the same size.
+    for (final text in ['L1', 'L4', 'Implementer']) {
+      final press = find
+          .ancestor(
+            of: find.descendant(of: rack, matching: find.text(text)),
+            matching: find.byType(Press),
+          )
+          .last;
+      expect(tester.getSize(press).height, greaterThanOrEqualTo(Sizes.touch));
+    }
+    for (final tip in ['Hide the workers', 'Hide the parked session']) {
+      final press = find.descendant(
+        of: find.byWidgetPredicate((w) => w is Tip && w.message == tip),
+        matching: find.byType(Press),
+      );
+      expect(
+        tester.getSize(press.first).height,
+        greaterThanOrEqualTo(Sizes.touch),
+      );
+    }
   });
 
   testWidgets('tapping a lane at 390 opens its order in the inspector Sheet', (
@@ -133,20 +152,13 @@ void main() {
     String? selected;
     await pumpFloor(tester, onSelectOrder: (host, id) => selected = id);
 
-    final lane = find.descendant(
-      of: rack,
-      matching: find.text(
-        'Telemetry host reachability chips and a long name '
-        'beside them',
-      ),
-    );
-    await tester.tap(lane.first);
+    await tester.tap(find.descendant(of: rack, matching: find.text('L2')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
 
     expect(selected, 'wo-13');
     expect(find.byType(Sheet), findsOneWidget);
-    expect(find.byType(StageStrip), findsOneWidget);
+    expect(find.byType(StageStrip), findsWidgets);
   });
 
   testWidgets('tapping a worker at 390 opens its transcript', (tester) async {
@@ -173,7 +185,7 @@ void main() {
     await pumpFloor(tester, onSelectOrder: (_, id) => selected = id);
 
     await tester.tap(
-      find.descendant(of: rack, matching: find.text('Empty')),
+      find.descendant(of: rack, matching: find.text('Free')),
       warnIfMissed: false,
     );
     await tester.pump();
@@ -198,12 +210,14 @@ void main() {
     });
   }
 
-  testWidgets('at 800 and 1440 the rack stays a wrap of tiles', (tester) async {
+  testWidgets('at 800 and 1440 the workers stay a wrap of tiles', (
+    tester,
+  ) async {
     for (final width in [800.0, 1440.0]) {
       await pumpFloor(tester, width: width, height: 1200);
 
       final rects = slotRects(tester);
-      expect(rects, hasLength(9));
+      expect(rects, hasLength(4));
       for (final r in rects) {
         expect(r.width, lessThanOrEqualTo(Layout.rackSlotMax), reason: '$r');
       }

@@ -106,6 +106,10 @@ type (
 	FactoryQueueEntry = contract.FactoryQueueEntry
 	// FactoryWorkerAsk is contract.FactoryWorkerAsk.
 	FactoryWorkerAsk = contract.FactoryWorkerAsk
+	// FactoryWorkerAskQuestion is contract.FactoryWorkerAskQuestion.
+	FactoryWorkerAskQuestion = contract.FactoryWorkerAskQuestion
+	// FactoryWorkerAskOption is contract.FactoryWorkerAskOption.
+	FactoryWorkerAskOption = contract.FactoryWorkerAskOption
 	// FactoryQueueCommand is contract.FactoryQueueCommand.
 	FactoryQueueCommand = contract.FactoryQueueCommand
 	// FactoryDiscardItem is contract.FactoryDiscardItem: one draft a discard
@@ -307,6 +311,12 @@ type FactoryObservation struct {
 	// ancestry could not be established. It is bridge-internal and never
 	// serialized.
 	BaseAdvance *FactoryBaseAdvance `json:"-"`
+	// BaseUnproven is set instead when the one difference is there but git could
+	// not say whether the base descends: a refresh that failed, or a commit the
+	// mirror does not have yet. It is no disproof, so the controller waits for a
+	// later pass (factoryBaseProofPatience) and does not stop the item. It is
+	// bridge-internal and never serialized.
+	BaseUnproven bool `json:"-"`
 	// Branch is the branch the implementer's checkout has checked out, empty
 	// when HEAD is detached (a rebase detaches it) or the read failed.
 	// InProgress says the checkout is in the middle of a rebase or a merge.

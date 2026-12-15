@@ -488,6 +488,14 @@ func factorySubagentConcurrencySupported(n int) bool {
 	return n >= factorySubagentMinConcurrency && n <= factorySubagentMaxConcurrency
 }
 
+// factoryAnswersRecommendation reports whether a project lets the factory
+// answer a worker's question with the worker's own in-scope recommendation
+// (factory reliability finding 9). Nil is on: a project that says nothing gets
+// the behaviour, and an explicit false is the project turning it off.
+func factoryAnswersRecommendation(d *FactoryDefaults) bool {
+	return d == nil || d.AutoAnswerRecommendation == nil || *d.AutoAnswerRecommendation
+}
+
 // factoryValidateDefaults checks a project's factory defaults on their own.
 // It covers the parts of factoryNormalize that do not depend on a handoff:
 // the limits, the local-host rule, and every expected check's identity.

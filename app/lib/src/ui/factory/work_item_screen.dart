@@ -1,16 +1,21 @@
+import 'dart:async';
+
 import '../../model/age.dart';
 import '../../model/model_choices.dart';
 import '../../model/pulls_model.dart';
 import '../../model/thread_ref.dart';
 import '../../model/work_item_model.dart';
+import '../inbox/answerable_ask.dart';
 import '../kit/kit.dart';
 import '../pulls/pull_facts.dart';
+import 'activity_block.dart';
 import 'agents_tab.dart';
 import 'item_asks.dart';
 import 'checks_tab.dart';
 import 'plan_tab.dart';
 import 'reason_sheet.dart';
 import 'recovery_form.dart';
+import 'stop_confirm.dart';
 import 'pulls_tab.dart';
 
 /// The action that ends a draft before it was ever approved
@@ -155,6 +160,8 @@ class WorkItemScreen extends StatefulWidget {
     this.onAdoptHead,
     this.onStopWorker,
     this.onDeliveryChoice,
+    this.workerAsks = const [],
+    this.onAnswerWorkerAsk,
   });
 
   final WorkItemView item;
@@ -210,8 +217,9 @@ class WorkItemScreen extends StatefulWidget {
   /// Says the work counts as done.
   final Future<void> Function()? onComplete;
 
-  /// Merges the reviewed pull request and completes the item.
-  final Future<void> Function()? onMergeAndComplete;
+  /// Merges the reviewed pull request and completes the item, carrying the run
+  /// choice the person picked while the run is active.
+  final Future<void> Function(String runChoice)? onMergeAndComplete;
 
   /// Reopens a completed item.
   final Future<void> Function()? onReopen;
@@ -286,6 +294,17 @@ class WorkItemScreen extends StatefulWidget {
   /// (`web/bridge/factory_controller.go`). The decision it answers is the
   /// item's own, as the adoption's is.
   final Future<void> Function(String choice, String brief)? onDeliveryChoice;
+
+  /// The requests this item's workers are parked on, each with the role of the
+  /// worker holding it, in the order the bridge reported them (factory
+  /// reliability finding 7). They are drawn above the item's own asks: a
+  /// request a worker waits on is answered where the item is shown, which is
+  /// where a person is told the item needs them.
+  final List<WorkerAskView> workerAsks;
+
+  /// Answers a worker's request, the way the inbox answers one. Null leaves the
+  /// card drawn without a control that would do nothing.
+  final AnswerAsk? onAnswerWorkerAsk;
 
   @override
   State<WorkItemScreen> createState() => _WorkItemScreenState();
@@ -424,6 +443,19 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
           status: _status(item),
           endWord: item.endWord,
         ),
+        if (widget.workerAsks.isNotEmpty) ...[
+          const SizedBox(height: Space.s16),
+          for (final (index, view) in widget.workerAsks.indexed) ...[
+            if (index > 0) const SizedBox(height: Space.s8),
+            WorkerAskCard(
+              key: ValueKey(workerAskKey(view.ask)),
+              role: view.role,
+              ask: view.ask,
+              now: _now,
+              onAnswer: widget.onAnswerWorkerAsk,
+            ),
+          ],
+        ],
         if (item.asks.isNotEmpty ||
             item.completionReceipt != null ||
             (widget.conflict?.isNotEmpty ?? false) ||
@@ -498,60 +530,19 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
   /// entries, newest first, and the whole list behind [showAllActivityLabel]
   /// when there are more; without it, every entry, which is what the sheet
   /// shows.
-  Widget _activity({bool latest = false}) {
-    final all = widget.item.activity;
-    if (all.isEmpty) {
-      final e = Ember.of(context);
-      return Text('Nothing has happened yet.', style: e.body.tint(e.muted));
-    }
-    final entries = latest
-        ? all.reversed.take(latestActivityCount).toList()
-        : all.reversed.toList();
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Box.flush(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              for (final (index, entry) in entries.indexed) ...[
-                if (index > 0) const Hairline(),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: Space.s16),
-                  child: _activityRow(entry),
-                ),
-              ],
-            ],
-          ),
-        ),
-        if (latest && all.length > latestActivityCount) ...[
-          const SizedBox(height: Space.s8),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: Btn(showAllActivityLabel, onTap: () => _showAllActivity()),
-          ),
-        ],
-      ],
-    );
-  }
+  ///
+  /// It is [ActivityBlock], the same widget the Floor's item view draws, so the
+  /// two surfaces cannot word or space a history differently.
+  Widget _activity({bool latest = false}) => ActivityBlock(
+    entries: widget.item.activity,
+    now: _now,
+    latest: latest,
+    onShowAll: latest ? () => unawaited(_showAllActivity()) : null,
+  );
 
   /// Opens the whole history: the list the page used to end with.
   Future<void> _showAllActivity() =>
       Sheet.show<void>(context, Sheet(title: 'Activity', child: _activity()));
-
-  /// One entry, with its age relative to now and the exact time behind it.
-  /// A time this build cannot read says so rather than claiming an epoch.
-  Widget _activityRow(ActivityEntry entry) {
-    final at = entry.at;
-    final age = at == null ? 'Unknown' : relativeAge(at, _now);
-    return ActivityRow(
-      who: entry.who,
-      text: entry.text,
-      age: age,
-      ageTip: at == null ? null : exactTimeLabel(at),
-      detail: entry.detail,
-    );
-  }
 
   Widget _tabContent(BuildContext context) => switch (_tab) {
     0 => PlanTab(
@@ -595,30 +586,10 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
   };
 
   /// Stops the work after confirming it: the run ends, and what it produced
-  /// stays. It is destructive, so the sheet names what is lost.
+  /// stays. It is destructive, so the sheet names what is lost — the same
+  /// sheet the Floor's item view puts in front of the same control.
   Future<void> _confirmStop(BuildContext context) async {
-    final stop = await Sheet.show<bool>(
-      context,
-      Sheet(
-        title: 'Stop the work?',
-        actions: [
-          Btn.primary(
-            'Stop the work',
-            onTap: () => Navigator.maybePop(context, true),
-          ),
-          Btn(
-            'Keep it running',
-            onTap: () => Navigator.maybePop(context, false),
-          ),
-        ],
-        child: Text(
-          'The run ends here. The branch, the commits and the pull request '
-          'stay, and you can reopen the item later.',
-          style: Ember.of(context).body,
-        ),
-      ),
-    );
-    if (stop != true) return;
+    if (!await confirmStopWork(context)) return;
     await widget.onStop?.call();
   }
 

@@ -9,13 +9,29 @@ import 'press.dart';
 /// destructive action is plain and confirms before it acts. The label is a
 /// verb, or a verb and an object (§8). With no [onTap] the button is
 /// disabled: outlined, its label muted, whatever its kind.
+///
+/// A chosen option among several is [selected], not primary: primary belongs to
+/// the screen's one action, so a choice must not compete with it.
 class Btn extends StatelessWidget {
   /// A plain button: outlined, filled only on hover.
-  const Btn(this.label, {super.key, this.onTap, this.icon}) : primary = false;
+  const Btn(
+    this.label, {
+    super.key,
+    this.onTap,
+    this.icon,
+    this.expand = false,
+    this.selected = false,
+  }) : primary = false;
 
   /// The one primary action in its group: filled with `accent`.
-  const Btn.primary(this.label, {super.key, this.onTap, this.icon})
-    : primary = true;
+  const Btn.primary(
+    this.label, {
+    super.key,
+    this.onTap,
+    this.icon,
+    this.expand = false,
+  }) : primary = true,
+       selected = false;
 
   final String label;
   final VoidCallback? onTap;
@@ -26,6 +42,18 @@ class Btn extends StatelessWidget {
   /// Whether this is the group's primary action.
   final bool primary;
 
+  /// Whether this option is the chosen one among several: tinted with
+  /// `selected` and an `accent` border, which says "this is in force" without
+  /// claiming the group's primary.
+  final bool selected;
+
+  /// Whether the button fills the width it is given, at the 44 touch height.
+  ///
+  /// A drawn 28-tall control can still take a 44 tap, because `Press` grows the
+  /// area around it (§4) — but an action inside a narrow card that *looks* like
+  /// a card-wide button has to be drawn that way (D10), so it asks for this.
+  final bool expand;
+
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
@@ -33,25 +61,37 @@ class Btn extends StatelessWidget {
       onTap: onTap,
       builder: (context, state) {
         final filled = primary && state.enabled;
+        final chosen = selected && !primary;
         final ink = !state.enabled
             ? e.muted
             : filled
             ? e.onAccent
             : e.fg;
         Widget body = Container(
-          // At least 28; taller only when the text is scaled up.
-          constraints: const BoxConstraints(minHeight: Sizes.control),
+          // At least 28; taller only when the text is scaled up — or when it is
+          // the narrow layout's full-width action.
+          constraints: BoxConstraints(
+            minHeight: expand ? Sizes.touch : Sizes.control,
+          ),
+          width: expand ? double.infinity : null,
           padding: const EdgeInsets.symmetric(horizontal: Space.s12),
           decoration: BoxDecoration(
-            color: filled ? e.accent : (state.hovered ? e.hover : null),
+            color: filled
+                ? e.accent
+                : chosen
+                ? e.selected
+                : (state.hovered ? e.hover : null),
             border: Border.all(
-              color: filled ? e.accent : e.border,
+              color: filled || chosen ? e.accent : e.border,
               width: Sizes.border,
             ),
             borderRadius: BorderRadius.circular(Radii.control),
           ),
           child: Row(
-            mainAxisSize: MainAxisSize.min,
+            mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
+            mainAxisAlignment: expand
+                ? MainAxisAlignment.center
+                : MainAxisAlignment.start,
             children: [
               if (icon != null) ...[
                 Icon(icon, size: Sizes.iconRow, color: ink),
@@ -68,9 +108,9 @@ class Btn extends StatelessWidget {
             ],
           ),
         );
-        if (filled && state.hovered) {
-          // The hover fill, laid over the accent so a primary button answers
-          // the pointer like every other control does.
+        if ((filled || chosen) && state.hovered) {
+          // The hover fill, laid over the accent so a filled button answers the
+          // pointer like every other control does.
           body = DecoratedBox(
             position: DecorationPosition.foreground,
             decoration: BoxDecoration(

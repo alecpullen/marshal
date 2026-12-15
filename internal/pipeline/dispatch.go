@@ -8,6 +8,7 @@ import (
 	"marshal/internal/agent/swarm"
 	"marshal/internal/app/session"
 	"marshal/internal/llm/schema"
+	"marshal/internal/tools/registry"
 )
 
 // Dispatcher builds and runs one subagent per call. Every subagent is
@@ -32,6 +33,14 @@ type Dispatcher struct {
 	// execution context for each dispatch. When nil, the factory-built
 	// runner uses the parent registry (legacy).
 	RegistryFactory RegistryFactory
+
+	// RegistryView, when non-nil, wraps the registry RegistryFactory built.
+	// The factory knows only the scope; some restrictions belong to the
+	// role's route instead (a custom agent's tool_denylist, a non-vision
+	// model's image.view denial). Without this hook assigning the factory's
+	// registry to the runner would silently drop them, because the runner's
+	// registry is replaced wholesale.
+	RegistryView func(role agent.AgentRole, scope swarm.RegistryScope, reg *registry.Registry) *registry.Registry
 
 	// FallbackAllowedFiles, when non-empty, narrows the next implementer
 	// dispatch to ScopeFallback and restricts the child registry's
@@ -84,9 +93,34 @@ func (d Dispatcher) runExec(ctx context.Context, role agent.AgentRole, scope swa
 			return "", fmt.Errorf("pipeline dispatch: build %s registry: %w", role, err)
 		}
 		runner.Registry = reg
+		// The factory knows the scope but not the role's route, so the
+		// per-route restrictions are re-applied here. Assigning the
+		// factory's registry wholesale would otherwise drop a custom
+		// agent's tool_denylist and the image.view denial on a model that
+		// cannot see images.
+		if d.RegistryView != nil {
+			runner.Registry = d.RegistryView(role, scope, runner.Registry)
+		}
+		// A policy engine bound to the previous registry resolves risk and
+		// approval against tools this dispatch no longer has — or worse,
+		// against tools the scope view removed. Rebind it to the registry the
+		// runner will actually dispatch on so the two never diverge.
+		if runner.Policy != nil {
+			runner.Policy.WithRegistry(runner.Registry)
+		}
 	}
 	if d.OnTokens != nil {
-		runner.UsageObserver = func(u schema.TokenUsage) { d.OnTokens(u.TotalTokens) }
+		runner.UsageObserver = func(u schema.TokenUsage) {
+			// Providers differ in which field they populate: some report only
+			// the split, others only the total. Falling back to the sum keeps
+			// a reporting provider from silently charging zero usage and
+			// letting the run sail past its budget.
+			n := u.TotalTokens
+			if n == 0 {
+				n = u.PromptTokens + u.CompletionTokens
+			}
+			d.OnTokens(n)
+		}
 	}
 	// Register a summary card on the parent session only when the runner
 	// streams into its own child session; a shared-session runner already
@@ -112,6 +146,17 @@ func (d Dispatcher) runExec(ctx context.Context, role agent.AgentRole, scope swa
 	defer cancel()
 	if registered {
 		d.State.SetSubagentCancel(view.ID, cancel)
+		// A child runner that panics unwinds past every FinishSubagent call
+		// below, leaving the parent's card spinning on a subagent that is no
+		// longer running. Settle it here, before the panic is re-raised, so
+		// the card reflects the crash. Every non-panic return below finishes
+		// the card itself.
+		defer func() {
+			if r := recover(); r != nil {
+				d.State.FinishSubagent(view.ID, "", fmt.Errorf("pipeline dispatch: %s panicked: %v", role, r))
+				panic(r)
+			}
+		}()
 	}
 	task, err := runner.RunTask(childCtx, prompt)
 	if err != nil {

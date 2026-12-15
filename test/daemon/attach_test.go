@@ -77,8 +77,18 @@ func newDaemonHarness(t *testing.T) *daemonHarness {
 	}
 	fleet := bridge.NewFleet(ws, bin, nil, stateDir, bridge.Limits{}, "test")
 
+	// The real daemon installs a factory API, and the fleet seam's route table
+	// names its routes, so the harness installs one too. The controller never
+	// runs here: nothing dispatches work, and the routes only have to answer.
+	factoryStore, err := bridge.OpenFactoryStore(filepath.Join(stateDir, "factory"))
+	if err != nil {
+		fleet.Close()
+		t.Fatalf("open the factory store: %v", err)
+	}
+	factoryAPI := bridge.NewFactoryAPI(factoryStore, bridge.NewFactoryController(factoryStore, nil, nil), fleet)
+
 	socket := filepath.Join(dir, "daemon.sock")
-	api := bridge.NewServer(fleet)
+	api := bridge.NewServer(fleet, factoryAPI)
 	api.SetDaemonInfo(bridge.DaemonInfo{
 		Version:   "test",
 		Profile:   "local",

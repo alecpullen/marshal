@@ -47,6 +47,24 @@ void main() {
     expect(socket.bridge.requests.single.uri, '/api/daemon');
   });
 
+  test('a 304 to a named validator is an answer, not a failure', () async {
+    fake.reply('GET', '/api/factory/items', const FakeReply(304));
+
+    final response = await socket.transport.send(
+      const Request(
+        path: '/api/factory/items',
+        query: {'view': 'summary'},
+        headers: {'If-None-Match': 'W/"v1"'},
+      ),
+    );
+
+    expect(response.notModified, isTrue);
+    expect(response.ok, isFalse);
+    expect(response.body, isEmpty);
+    expect(fake.requests.single.headers['if-none-match'], 'W/"v1"');
+    expect(fake.requests.single.uri, '/api/factory/items?view=summary');
+  });
+
   test('error body becomes BridgeFailure message', () async {
     fake.reply(
       'POST',

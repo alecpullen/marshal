@@ -2590,6 +2590,11 @@ func TestFactoryNotAlongsideFromEitherSide(t *testing.T) {
 	f := &loopEffects{store: s, observation: FactoryObservation{BaseSHA: "base", RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true}}
 	clock := &scheduleClock{at: now}
 	c := NewFactoryController(s, f, clock.now)
+	// Four lanes take eight agent slots: a lane may hold an item's implementer
+	// and its reviewer at once (factoryMaxWorkersPerItem), so a host that runs
+	// four lanes has the slots for eight workers. The gate under test is the
+	// not-alongside edge, never the lane count.
+	c.SetSlotLimit(8)
 	// The partner holds a lane through its live worker, and its own effect is
 	// in flight, so nothing else is derived for it in these ticks.
 	runner := scheduleFixture(t, c, s, "runner", clock.at, scheduleUncertain)

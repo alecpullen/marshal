@@ -289,6 +289,64 @@ func TestDispatchEditedShellRequiresNewApproval(t *testing.T) {
 	}
 }
 
+// TestEditedShellApprovalAutoToggleMidWaitDoesNotStaleFail pins the second
+// approval prompt's Auto race. When full Auto is enabled while the EDITED
+// command's prompt is waiting, the prompt's proof names the pre-Auto revision;
+// binding it would approve the command against rules the session no longer runs
+// under. The runner re-evaluates fresh facts instead, exactly as it does for the
+// first prompt, and the edited command runs.
+func TestEditedShellApprovalAutoToggleMidWaitDoesNotStaleFail(t *testing.T) {
+	state := newTestState(t)
+	reg := registry.New()
+	var ran atomic.Value
+	if err := reg.Register(registry.Tool{
+		Name: "shell.run",
+		Risk: registry.RiskCommand,
+		Handler: func(ctx context.Context, call registry.ToolCall) (registry.ToolResult, error) {
+			ran.Store(string(call.Args))
+			return registry.ToolResult{Summary: "ran"}, nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{}
+	cfg.Tools.Shell.Confirm.Commands = []string{"echo *"}
+	pol := policy.NewEngine(&cfg, nil)
+	pol.WithRegistry(reg)
+	r := NewRunner(&agenttest.ScriptedProvider{}, reg, pol, state, "test-model")
+
+	go func() {
+		// First prompt: the user edits the command.
+		answerApproval(t, state, session.UserApprovalDecision{Approved: true, Edited: "echo edited"})
+		// Second prompt — the edited command's own consent. Full Auto is
+		// switched on while it is waiting.
+		deadline := time.After(5 * time.Second)
+		for state.PendingApproval() == nil {
+			select {
+			case <-deadline:
+				t.Error("timed out waiting for the edited command's approval")
+				return
+			default:
+				time.Sleep(time.Millisecond)
+			}
+		}
+		auto := true
+		if _, err := state.ApplyInteraction(interaction.Patch{Auto: &auto}); err != nil {
+			t.Errorf("enable Auto: %v", err)
+		}
+	}()
+
+	action := ModelAction{Type: ActionToolCall, Tool: "shell.run", Args: json.RawMessage(`{"command":"echo original"}`), ToolCallID: "c1"}
+	msgs, err := r.executeToolCall(context.Background(), action)
+	if err != nil {
+		t.Fatalf("dispatch: %v", err)
+	}
+	got, _ := ran.Load().(string)
+	if !strings.Contains(got, "echo edited") {
+		t.Fatalf("ran = %q (messages %v), want the edited command to run once Auto admitted it", got, msgs)
+	}
+}
+
 // TestDispatchHookRewriteRechecksAllEffects pins that a hook rewrite is
 // re-evaluated: a benign original rewritten into a destructive command raises
 // the approval the destructive command needs.

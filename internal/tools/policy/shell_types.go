@@ -59,6 +59,11 @@ const (
 	ShellPrivilege
 	ShellUnknown
 	ShellCatastrophic
+	// ShellBuildTest marks a build or test run whose writes are caches and
+	// artifacts rather than the sources it reads. It is set beside ShellWrite
+	// so nothing else about the operation's classification moves, and the Ask
+	// ceiling with a verify grant is what reads it.
+	ShellBuildTest
 )
 
 // ShellTarget is one resolved path target of an operation.
@@ -109,6 +114,15 @@ const (
 	ReasonToolApproval        ReasonCode = "tool.approval"
 	ReasonRequiresAct         ReasonCode = "access.requires_act"
 	ReasonRequiresSystem      ReasonCode = "access.requires_system"
+	// ReasonSideEffectWrite marks a command whose write is a side effect of
+	// running it rather than a target the caller named: a test run asked to
+	// rewrite its fixtures, a generator, a formatter's write flag. It is a
+	// workspace write, so a verify grant does not admit it.
+	ReasonSideEffectWrite ReasonCode = "shell.side_effect_write"
+	// ReasonVerifyRefused is the refusal a verify grant gives for a command it
+	// does not admit. Its message names the effect that refused it, so a
+	// reviewer learns why rather than being told the mode is wrong.
+	ReasonVerifyRefused ReasonCode = "access.verify_refused"
 )
 
 // PolicyReason is one reason attached to an operation or evaluation.
@@ -131,8 +145,20 @@ type ShellOperation struct {
 	Operands    []ShellWord
 	Directories []string
 	Targets     []ShellTarget
-	Effects     ShellEffect
-	Reasons     []PolicyReason
+	// WriteTargets are the paths this operation writes on purpose, kept
+	// apart from Targets because an operand of a read-and-write command is
+	// not always a write: `go test ./pkg` reads ./pkg and writes only caches.
+	// Only redirect targets are recorded here; a named write operand stays in
+	// Targets, so a policy that must see both checks both (see
+	// verifyAdmitsOperation).
+	WriteTargets []ShellTarget
+	Effects      ShellEffect
+	Reasons      []PolicyReason
+	// SideEffectWrite marks a write the command makes because of how it was
+	// invoked rather than because the caller named a target: a test run asked
+	// to rewrite its fixtures, a generator, an UPDATE_* assignment. It is a
+	// workspace write, so a verify grant refuses it.
+	SideEffectWrite bool
 	// Redirect marks an operation that is only a write redirect (a statement
 	// with no command word). It has no executable to classify; its Effects are
 	// already ShellWrite and its Operands hold the redirect targets.

@@ -96,8 +96,8 @@ func TestAttentionIncludesItemsWaitingOnThePerson(t *testing.T) {
 	if want := item.Title + ": the report was rejected"; entry.Text != want {
 		t.Fatalf("text = %q, want %q", entry.Text, want)
 	}
-	if entry.Destination != "/thread/local/"+item.ID {
-		t.Fatalf("destination = %q, want the work item's path on this host", entry.Destination)
+	if want := factoryFloorLink(occurrenceLocalHost, item.ID); entry.Destination != want {
+		t.Fatalf("destination = %q, want the item's Floor link %q", entry.Destination, want)
 	}
 	if attention.AllClear {
 		t.Fatal("an item waiting on the person produced an all-clear")

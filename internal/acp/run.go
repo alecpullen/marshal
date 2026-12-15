@@ -97,6 +97,12 @@ type runConfig struct {
 	// serves anything. It is a test seam: an accepted connection cannot reach
 	// the host an orphan test needs to hold work on.
 	onHost func(*agentHost)
+
+	// listening is true for a host that serves successive connections over a
+	// socket. Such a host lets a turn outlive the connection that sent its
+	// prompt, and holds an ask across connections; a stdio agent's connection
+	// is its life and does neither (fast restart, R2).
+	listening bool
 }
 
 // runWithConfig constructs the agentHost, serves a single connection, then

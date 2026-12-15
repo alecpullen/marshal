@@ -2796,6 +2796,12 @@ type FactoryController struct {
 	closing     bool
 	active      sync.WaitGroup
 	execCancels map[string]context.CancelFunc
+	// collectCancels holds the lifetime of each collection a recovery pass
+	// handed to a background goroutine (fast restart, R2 decision 6). Quiesce
+	// cancels it with execCancels: a collected turn still running must not hold
+	// a graceful shutdown open for its length. The effect stays dispatched, so
+	// the next boot collects it again.
+	collectCancels map[string]context.CancelFunc
 	// Tests may pause after durable dispatch and before execution admission.
 	beforeExecute func()
 	// Tests may pause an admitted goroutine before its adapter call.
@@ -2872,7 +2878,7 @@ func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func(
 	// that waits, a retarget, a resume after waiting) take theirs from here.
 	clock := now
 	now = func() time.Time { return clock().UTC() }
-	return &FactoryController{store: store, effects: effects, now: now, execCancels: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, passWatchAfter: time.After, diskSpace: defaultDiskSpace()}
+	return &FactoryController{store: store, effects: effects, now: now, execCancels: map[string]context.CancelFunc{}, collectCancels: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, passWatchAfter: time.After, diskSpace: defaultDiskSpace()}
 }
 
 // SetPullRecorder installs the recorder the controller calls when it first
@@ -3245,6 +3251,13 @@ func (c *FactoryController) Quiesce() error {
 	for _, cancel := range c.execCancels {
 		cancel()
 	}
+	// A collection waits on a turn the agent is still running. Cancelling it
+	// closes the wait rather than making the shutdown wait out the turn; the
+	// effect stays dispatched, so the next boot collects it again (fast
+	// restart, R2 decision 6).
+	for _, cancel := range c.collectCancels {
+		cancel()
+	}
 	c.mu.Unlock()
 	c.active.Wait()
 	c.mu.Lock()
@@ -3495,6 +3508,47 @@ func (c *FactoryController) internalUpdate(i FactoryItem, tag string, mutate fun
 		c.noteItem(saved)
 	}
 	return saved, err
+}
+
+// recordWorkerTurn journals the turn a dispatched worker effect started, and the
+// pre-turn facts its dispatcher read. It is one write after admission and before
+// the turn's result is awaited, so a daemon that restarts while the turn runs
+// finds an effect it can collect instead of one it must call uncertain (fast
+// restart, R2 decision 5).
+//
+// A write that loses its race with a concurrent update changes nothing: the step
+// then stays uncertain after a restart, exactly as it did before this existed.
+// It is therefore logged by the caller, never fatal to the step.
+func (c *FactoryController) recordWorkerTurn(itemID, effectID, turnID string, pre *FactoryPreTurn) error {
+	if c == nil || c.store == nil || itemID == "" || effectID == "" || turnID == "" {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closing {
+		return nil
+	}
+	item, err := c.store.Get(itemID)
+	if err != nil {
+		return err
+	}
+	if len(item.Effects) == 0 {
+		return nil
+	}
+	last := item.Effects[len(item.Effects)-1]
+	if last.ID != effectID || last.Status != "dispatched" {
+		return nil
+	}
+	_, err = c.internalUpdate(item, "worker_turn", func(dst *FactoryItem) error {
+		e := &dst.Effects[len(dst.Effects)-1]
+		if e.ID != effectID || e.Status != "dispatched" {
+			return ErrFactoryConflict
+		}
+		e.TurnID = turnID
+		e.PreTurn = pre
+		return nil
+	})
+	return err
 }
 
 // factoryEffectInFlight reports whether the item has an effect that was
@@ -5595,7 +5649,9 @@ func (c *FactoryController) command(ctx context.Context, itemID string, cmd Fact
 // command also binds the authority it was admitted under, so the same client
 // approving one draft under two different authorities is two operations.
 func factoryCommandJournal(cmd FactoryCommand, p *factoryPrincipal) (json.RawMessage, error) {
-	if p == nil {
+	// A Studio command has no client and no session — its principal carries
+	// only who acted — so its replay identity is the command it always was.
+	if !p.authorized() {
 		return json.Marshal(cmd)
 	}
 	return json.Marshal(struct {
@@ -5919,7 +5975,7 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 // while the admission itself is checked by the authorizer under the policy lock
 // (factory-manager design D6).
 func factoryApplyCompletion(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, now time.Time) error {
-	if p != nil && p.Action != factoryCapabilityMerge {
+	if p.authorized() && p.Action != factoryCapabilityMerge {
 		return fmt.Errorf("%w: %s is not an action an MCP client may take", ErrFactoryConflict, c.Kind)
 	}
 	completion := factoryCompletionOf(*i)

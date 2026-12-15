@@ -356,6 +356,14 @@ void main() {
       expect(hook.events, ['run_finished']);
     }, skip: skip);
 
+    test('who the caller is answers', () async {
+      // Served on both listeners: the socket's caller is the owner, and a web
+      // listener reports the trust state it was started with. The live suite
+      // reaches the socket, so the owner is who it is (who-did-what D3).
+      final me = await live!.client.identity();
+      expect(me.actor.kind, isNotEmpty);
+    }, skip: skip);
+
     test('status links create, list and revoke one', () async {
       final created = await live!.client.createStatusLink(live.agent);
       expect(created.url, isNotEmpty);

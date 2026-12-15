@@ -137,7 +137,7 @@ func factoryApplyDeliveryChoice(i *FactoryItem, c FactoryCommand, p *factoryPrin
 	// The delivery choice is a run control, so a client may take it through
 	// factory_act under `operate` and no other capability (factory-manager design
 	// D4, decision 2).
-	if p != nil && p.Action != factoryCapabilityOperate {
+	if p.authorized() && p.Action != factoryCapabilityOperate {
 		return fmt.Errorf("%w: %s is not an action an %s client may take", ErrFactoryConflict, c.Kind, p.Action)
 	}
 	if i.Decision == nil || i.Decision.ID != c.DecisionID {

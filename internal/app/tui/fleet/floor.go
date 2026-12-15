@@ -487,11 +487,16 @@ func floorNowLine(order floorOrder, status *contract.FactoryItemStatus, group fl
 		if !ok {
 			return "Ready to merge"
 		}
+		// The need is named by its short id as well as its title, so the row is
+		// the same name the item's own finish gives it and sorts below it
+		// (factory reliability 10). Shared with the Studio's port through
+		// testdata/floor-groups.
+		short := shortID(need.ItemID)
 		title, known := titles[need.ItemID]
 		if !known {
-			return "Ready to merge after a need"
+			return "Ready to merge after " + short
 		}
-		return "Ready to merge after " + floorLower(title)
+		return "Ready to merge after " + floorLower(title) + " (" + short + ")"
 	case floorWaitYou:
 		if decision := item.Decision; decision != nil {
 			if question := floorFirstLine(decision.Question); question != "" {

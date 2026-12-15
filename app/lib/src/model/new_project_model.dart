@@ -50,14 +50,21 @@ class NewProjectModel extends ChangeNotifier {
     required String host,
     this.poll = const Duration(seconds: 1),
   }) : _clients = Map.unmodifiable(clients),
-       _host = clients.containsKey(host) ? host : clients.keys.first;
+       // No host at all is a real state — a Studio whose discovery found none —
+       // and it must not throw on an empty map: the sheet says there is no
+       // host rather than taking the screen down with a StateError.
+       _host = clients.containsKey(host)
+           ? host
+           : (clients.isEmpty ? null : clients.keys.first);
 
   final Map<String, BridgeClient> _clients;
 
   /// How long a clone is left between reads of its creation.
   final Duration poll;
 
-  String _host;
+  /// The host the project is made on, or null when there is none to make it
+  /// on.
+  String? _host;
   NewProjectWay _way = NewProjectWay.blank;
   String _url = '';
   String _name = '';
@@ -78,8 +85,13 @@ class NewProjectModel extends ChangeNotifier {
   /// Every host a project can be made on, in the order the Studio lists them.
   List<String> get hosts => List.unmodifiable(_clients.keys);
 
-  /// The host the project is made on.
-  String get host => _host;
+  /// The host the project is made on, in the bridge's own name. Empty when
+  /// there is no host to make it on.
+  String get host => _host ?? '';
+
+  /// Whether there is a host at all: a sheet with none names that instead of
+  /// offering a Create that cannot work.
+  bool get hasHost => _host != null;
 
   NewProjectWay get way => _way;
   String get url => _url;
@@ -140,7 +152,8 @@ class NewProjectModel extends ChangeNotifier {
   }
 
   /// Whether Create may be pressed.
-  bool get canCreate => !_busy && created == null && problem == null;
+  bool get canCreate =>
+      _host != null && !_busy && created == null && problem == null;
 
   /// The folder name a URL suggests: its last segment, without `.git`.
   /// `git@github.com:acme/marshal.git` and
@@ -156,8 +169,16 @@ class NewProjectModel extends ChangeNotifier {
 
   /// Reads the host's projects folder, and fills the folder from it.
   Future<void> load() async {
-    final client = _clients[_host]!;
-    final asked = _host;
+    final host = _host;
+    final client = host == null ? null : _clients[host];
+    if (client == null) {
+      // Nothing to ask: there is no host to make a project on.
+      _loading = false;
+      _loadFailure = 'No host is available';
+      _notify();
+      return;
+    }
+    final asked = host;
     _loading = true;
     _loadFailure = null;
     _notify();
@@ -238,7 +259,13 @@ class NewProjectModel extends ChangeNotifier {
   /// end. A refusal is kept in the bridge's words, and what was typed stays.
   Future<void> create() async {
     if (!canCreate) return;
-    final client = _clients[_host]!;
+    final host = _host;
+    final client = host == null ? null : _clients[host];
+    if (client == null) {
+      _failure = 'No host is available';
+      _notify();
+      return;
+    }
     _busy = true;
     _failure = null;
     _creation = null;

@@ -33,6 +33,22 @@ class PreviewModel extends ChangeNotifier {
   final Map<int, String> _errors = {};
   final Set<int> _loading = {};
 
+  /// Whether this model has been disposed: a preview that answers after its
+  /// tab closed has no listener left to tell.
+  bool _disposed = false;
+
+  @override
+  void notifyListeners() {
+    if (_disposed) return;
+    super.notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+
   /// The ports the workspace declares, in its order.
   List<int> get ports => List.unmodifiable(_ports);
 

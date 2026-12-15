@@ -1733,10 +1733,17 @@ func TestFactoryHTTPAccept(t *testing.T) {
 	if acceptance.DecisionID != "decision-1" || acceptance.Reason != reason {
 		t.Fatalf("acceptance = %+v", acceptance)
 	}
-	if acceptance.Provenance != nil {
-		// The Studio is the person acting directly: its commands carry no MCP
-		// attribution.
-		t.Fatalf("a Studio acceptance carries provenance: %+v", *acceptance.Provenance)
+	// The Studio is the person acting directly (who-did-what D3): its
+	// acceptance carries who acted and no MCP authority, because a Studio
+	// request is attributed but never admitted.
+	if acceptance.Provenance == nil {
+		t.Fatal("a Studio acceptance carries no attribution")
+	}
+	if acceptance.Provenance.ClientID != "" || acceptance.Provenance.Action != "" {
+		t.Fatalf("a Studio acceptance claims MCP attribution: %+v", *acceptance.Provenance)
+	}
+	if acceptance.Provenance.Actor == nil {
+		t.Fatal("a Studio acceptance names nobody")
 	}
 
 	// A body without the decision or without the reason is malformed, and the

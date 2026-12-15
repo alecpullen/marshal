@@ -1,0 +1,30 @@
+╭─ Floor ───────────────────────────────────────────── Programme─╮╭─ Item ─────────────────────────╮
+│ The queue spec (2)                                             ││ Ready to merge                 │
+│ Draft the queue view                                        3h ││ Merge the queue view           │
+│   ▰▱▱▱▱ Ship the plan?                          ⏎ Review plans ││ #412                           │
+│ Build the queue view                                        2h ││                                │
+│   ▰▱▱▱▱ Waits for draft the queue view                         ││ The work is ready to finish    │
+│ Other work items (4)                                           ││ 1 pull request                 │
+│ Land the queue view                                     1h 30m ││ [1] Complete                   │
+│   ▰▰▱▱▱ Implementing                                           ││ [2] Merge and complete         │
+│ Wait on CI                                                 20m ││ [3] Reopen                     │
+│   ▰▰▰▱▱ Waiting for checks to start                            ││                                │
+│ Merge the queue view                                       45m ││ Stage                          │
+│   ▰▰▰▰▰ Ready to merge                          ⏎ Complete     ││ ▰▰▰▰▰ Ready                    │
+│ Ship the queue view                                      18:13 ││                                │
+│   ▰▰▰▰▰ Merged and completed                                   ││ Pull request                   │
+│                                                                ││ #412 open                      │
+│                                                                ││                                │
+│                                                                ││ History                        │
+│                                                                ││ 20:13  The work is ready       │
+│                                                                ││ 19:13  2 checks passed         │
+│                                                                ││ 18:13  publish                 │
+│                                                                ││ 17:13  Approved and queued     │
+│                                                                ││                                │
+│                                                                ││                                │
+│                                                                ││                                │
+│                                                                ││                                │
+│                                                                ││                                │
+│                                                                ││                                │
+╰────────────────────────────────────────────────────────────────╯╰────────────────────────────────╯
+local ●  1 need you · 1 waiting on checks · 1 running · 1 queued                        ?help q quit

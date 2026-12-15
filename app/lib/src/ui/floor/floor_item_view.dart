@@ -202,7 +202,10 @@ class FloorItemView extends StatefulWidget {
   final Future<void> Function(RecoveryChoice choice)? onRetryWork;
   final Future<void> Function({bool stopped})? onReconcile;
   final Future<void> Function()? onComplete;
-  final Future<void> Function()? onMergeAndComplete;
+
+  /// Merges the reviewed pull request and completes the item, carrying the run
+  /// choice the person picked while the run is active.
+  final Future<void> Function(String runChoice)? onMergeAndComplete;
   final Future<void> Function()? onReopen;
   final VoidCallback? onProposeChange;
   final Future<void> Function(String needID)? onDropNeed;
@@ -460,6 +463,12 @@ class _FloorItemViewState extends State<FloorItemView> {
               onReopen: widget.onReopen,
               onProposeChange: widget.onProposeChange,
               onDropNeed: widget.onDropNeed,
+              // The panel is a navigable surface: a finish that waits on
+              // another merge opens that item here, in this same view, as the
+              // needs and needed-by rows do (factory reliability 10).
+              onOpenItem: widget.onOpenItem == null
+                  ? null
+                  : (id) => widget.onOpenItem!(widget.order.host, id),
             ),
         ],
       ),

@@ -96,6 +96,33 @@ type ReviewFinding struct {
 	ReportedSeverity string `json:"reportedSeverity,omitempty"`
 }
 
+// FactoryPrePushCheck is a project's own quick check: the command the factory
+// runs in a work item's checkout before it pushes a round (design C4).
+//
+// Command is a list of arguments and never a shell string, so what runs is
+// exactly what the project configured and no quoting is a second language. Env
+// names variables only: their values are read from the host's own environment,
+// so a journal never stores a secret. A zero TimeoutSeconds means the default
+// bound, and the field is omitted when unset, so a configuration that names no
+// timeout writes the bytes it always did.
+type FactoryPrePushCheck struct {
+	Command        []string `json:"command"`
+	TimeoutSeconds int      `json:"timeoutSeconds,omitempty"`
+	Env            []string `json:"env,omitempty"`
+}
+
+// FactoryPrePush is what one round's pre-push check did: the command that ran,
+// how long it took, whether it passed, and how many times in a row it has
+// failed on this round. The round carries it so the item's timeline can say a
+// check ran and what it cost, and so the factory knows when repeated failures
+// are a question for a person rather than another repair (C4).
+type FactoryPrePush struct {
+	Command        []string `json:"command"`
+	DurationMillis int64    `json:"durationMillis"`
+	Passed         bool     `json:"passed"`
+	Failures       int      `json:"failures,omitempty"`
+}
+
 type FactoryConfig struct {
 	RepoID               string            `json:"repoId"`
 	ProjectRoot          string            `json:"projectRoot"`
@@ -126,6 +153,11 @@ type FactoryConfig struct {
 	// follow-up reviews fall back to ReviewerRouting. It is omitted when empty,
 	// so journals written before it existed keep their bytes.
 	FollowUpReviewerRouting json.RawMessage `json:"followUpReviewerRouting,omitempty"`
+	// PrePushCheck is the quick check the factory runs in the item's checkout
+	// before it pushes a round (design C4). It is optional and omitted when the
+	// project names none, so a configuration written before it existed keeps
+	// its bytes and publishes exactly as it did.
+	PrePushCheck *FactoryPrePushCheck `json:"prePushCheck,omitempty"`
 }
 
 // FactorySourceRef is one file at one ref, as a create or an update names it:
@@ -510,6 +542,12 @@ type FactoryRound struct {
 	// drops it. It is omitted when there is none, and appended last, so a
 	// round journalled before acceptance existed replays unchanged.
 	Acceptance *FactoryAcceptance `json:"acceptance,omitempty"`
+	// PrePush is the pre-push check this round's latest publish ran, when the
+	// project configured one: the command, how long it took, whether it passed
+	// and how many times in a row it has failed on this round. It is omitted
+	// when no check ran, so a round journalled before it existed replays
+	// unchanged and the item's timeline can say what the check cost (C4).
+	PrePush *FactoryPrePush `json:"prePush,omitempty"`
 }
 
 // FactoryDelegatedTurn is one worker turn's delegated child work: the children
@@ -541,6 +579,19 @@ type FactoryEffect struct {
 	ExpectedHead     string          `json:"expectedHead"`
 	ExpectedBase     string          `json:"expectedBase"`
 	CreatedAt        time.Time       `json:"createdAt"`
+	// TurnID names the worker turn this effect dispatched, read from
+	// session/turn right after the prompt was admitted. A daemon that reattaches
+	// after a restart asks the agent for this turn: a step whose turn is still
+	// running stays in flight, and one whose turn finished is collected from the
+	// transcript instead of raising the recovery decision (fast restart, R2
+	// decision 5 and 6). It is empty for an effect that started no turn, and
+	// omitted then, so a record journalled before it existed keeps its bytes.
+	TurnID string `json:"turnId,omitempty"`
+	// PreTurn is what the dispatcher read from the stack before the prompt: the
+	// last assistant message's identity and the stack's length then. Collecting
+	// a finished turn resolves its report from the same "new final message since
+	// before" that Execute read, so both reach the same outcome.
+	PreTurn *FactoryPreTurn `json:"preTurn,omitempty"`
 	// Delegated is the turn's launched child work while it is not proven
 	// settled, and the waiting state Studio shows beside the effect's status.
 	// It is omitted when nil, so a record journalled before delegated turns
@@ -553,17 +604,38 @@ type FactoryEffect struct {
 	ResumeTo string `json:"resumeTo,omitempty"`
 }
 
+// FactoryPreTurn is the pre-turn state a worker effect recorded before its
+// prompt: the identity of the last assistant message the transcript held, how
+// many nodes the stack had, and the subagent children it already showed. A turn
+// collected after a restart resolves its report against these, exactly as the
+// turn's own dispatcher did — including telling a child the turn launched from
+// one an earlier turn had already accounted for.
+type FactoryPreTurn struct {
+	OldFinalID string  `json:"oldFinalId,omitempty"`
+	StackIndex int     `json:"stackIndex,omitempty"`
+	Children   []int64 `json:"children,omitempty"`
+}
+
 type FactoryOutcome struct {
-	EffectID   string         `json:"effectId"`
-	StopReason string         `json:"stopReason"`
-	Error      string         `json:"error"`
-	HeadSHA    string         `json:"headSha"`
-	TreeSHA    string         `json:"treeSha"`
-	BaseSHA    string         `json:"baseSha"`
-	Worker     *FactoryWorker `json:"worker"`
-	PR         *FactoryPR     `json:"pr"`
-	Report     *FactoryReport `json:"report"`
-	Confirmed  bool           `json:"confirmed"`
+	EffectID   string `json:"effectId"`
+	StopReason string `json:"stopReason"`
+	Error      string `json:"error"`
+	// Output is a failed pre-push check's last 64 KiB of output, cut the way a
+	// check log is. It is set only on a `prepush_failed` stop, and omitted
+	// otherwise, so every other outcome keeps the bytes it always wrote.
+	Output string `json:"output,omitempty"`
+	// PrePush is the pre-push check this effect ran, when the project named
+	// one: the command, how long it took and whether it passed. The controller
+	// copies it onto the round, where the item's activity and timeline read it.
+	// It is omitted when no check ran.
+	PrePush   *FactoryPrePush `json:"prePush,omitempty"`
+	HeadSHA   string          `json:"headSha"`
+	TreeSHA   string          `json:"treeSha"`
+	BaseSHA   string          `json:"baseSha"`
+	Worker    *FactoryWorker  `json:"worker"`
+	PR        *FactoryPR      `json:"pr"`
+	Report    *FactoryReport  `json:"report"`
+	Confirmed bool            `json:"confirmed"`
 	// Delegated is the waiting turn a worker effect hands back instead of a
 	// result: the turn launched children it did not prove settled, so the report
 	// it wrote before they settled is early and is never applied. It is omitted

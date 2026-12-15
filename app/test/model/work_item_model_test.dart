@@ -749,6 +749,44 @@ void main() {
     expect(ask.body, isNot(contains('cannot answer')));
   });
 
+  test('a merged delivery waits on the person, not on implementing', () {
+    // The bridge journals a delivery decision once its completion merged the
+    // delivery pull request, and records the step it merged from (`set_ready`)
+    // rather than a stage. The item waits on the person's choice, so it reads
+    // as merged and needing them, never as work still going (factory
+    // reliability, finding 3).
+    final item = factoryItem(
+      state: 'needs_input',
+      stage: 'set_ready',
+      decision: FactoryDecision.fromJson({
+        'id': 'decision-1',
+        'kind': 'delivery_decision',
+        'question': '',
+        'reason':
+            'the completion merged delivery pull request #412; decide what '
+            'the continued run does next',
+        'effectId': 'effect-1',
+        'createdAt': '2026-11-17T09:40:00Z',
+      }),
+      prs: [factoryPR(state: 'merged')],
+    );
+
+    expect(stageOf(item), Stage.ready);
+    final view = WorkItemView.of('local', item);
+    expect(view.stageWords, deliveryStageWords);
+    expect(view.stageWords, isNot(contains('Implementing')));
+    expect(threadOfItem('local', item).headline, deliveryWaitingWords);
+    // The card it waits on is the delivery choice's own, with its three
+    // answers: one question, not a stop.
+    final ask = view.asks.single;
+    expect(ask.title, deliveryAskTitle);
+    expect(ask.actions, [
+      const AskAction(finishHereLabel, primary: true),
+      const AskAction(newPullRequestLabel),
+      const AskAction(handOverLabel),
+    ]);
+  });
+
   test('a failure is offered a retry, and never an answer', () {
     final ask = asksOf(
       'local',

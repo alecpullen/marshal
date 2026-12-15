@@ -852,7 +852,7 @@ void main() {
         'item-top',
         'item-other',
       ]);
-      expect(rows[1].nowLine, 'Ready to merge after the base');
+      expect(rows[1].nowLine, 'Ready to merge after the base (item-bas)');
       expect(rows[0].nowLine, 'Ready to merge');
     });
 

@@ -537,6 +537,9 @@ class _ShellState extends State<Shell> {
   /// person navigated away. A place that pins none keeps reading the scope:
   /// the switcher narrows what it shows, and does not rewrite the address.
   void _setHost(String? host) {
+    // The scope the screen above reads is this place's scope: it changes only
+    // once the leave is confirmed, or cancelling an unsaved-edit sheet would
+    // leave the figures scoped to a host the place is not on.
     final place = widget.place;
     _leave(() {
       setState(() => _host = host);
@@ -547,14 +550,24 @@ class _ShellState extends State<Shell> {
     });
   }
 
+  /// Whether a leave is being confirmed: two quick clicks must not stack two
+  /// unsaved-edit sheets over one another.
+  bool _leaving = false;
+
   /// Opens [place], after asking about an unsaved edit when there is one:
   /// the shell is where "leaving" happens, so it is where the one guard is
   /// consulted (design-system.md §9).
   Future<void> _leave(VoidCallback go) async {
+    if (_leaving) return;
     final guard = widget.unsaved;
     if (guard != null && guard.hasUnsavedEdits) {
-      final leave = await guard.confirm(context);
-      if (!leave || !mounted) return;
+      _leaving = true;
+      try {
+        final leave = await guard.confirm(context);
+        if (!leave || !mounted) return;
+      } finally {
+        _leaving = false;
+      }
     }
     if (!mounted) return;
     setState(() => _panel = false);
@@ -1580,8 +1593,14 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     }
     // The app is watched on every platform: a phone is put down and picked up
     // again, and a desktop window is minimised, and what the background
-    // dropped has to be dialled again (native apps 3, task 2).
+    // dropped has to be dialled again (native apps 3, task 2). It is
+    // registered outside the `startPage` guard above because the lifecycle is
+    // the app's, not a page's.
     WidgetsBinding.instance.addObserver(this);
+    // A host the fleet stops listing keeps no queue here: the store notifies
+    // precisely when the registry adds or drops a host, so this is where the
+    // cache is pruned rather than only on a screen-wide re-read.
+    widget.store.addListener(_pruneQueues);
     _followPage();
     _reread();
   }
@@ -1615,6 +1634,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    widget.store.removeListener(_pruneQueues);
     _tuiNoticeTimer?.cancel();
     _unsaved.dispose();
     _searchFocus.dispose();
@@ -1674,12 +1694,27 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       failure = describeFailure(error);
     }
     if (!mounted || generation != _readGeneration) return;
+    // The fleet's shape has just been read: a host it no longer lists keeps no
+    // queue here, so a screen left open for hours does not hold a model per
+    // host that ever appeared.
+    _pruneQueues();
     setState(() {
       _read = true;
       _failure = failure;
     });
     unawaited(_readContinue());
     _rereadReports();
+  }
+
+  /// Forgets the queue of every host the fleet no longer lists.
+  void _pruneQueues() {
+    if (_queueReads.isEmpty) return;
+    final live = {for (final host in widget.store.hosts) host.name};
+    for (final name in _queueReads.toList(growable: false)) {
+      if (live.contains(name)) continue;
+      _queueReads.remove(name);
+      _queues.forget(name);
+    }
   }
 
   /// The hosts the fleet-wide reads are scoped to (F06): the switcher's host
@@ -1695,8 +1730,15 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     return {for (final host in hosts) host.name};
   }
 
-  /// Refreshes the figures without holding up the fleet or each other.
-  /// A response belongs to the scope and refresh that started it.
+  /// Reads the fleet-wide figures again for the scope the switcher just chose,
+  /// without rediscovering hosts: changing what is read is not a reason to read
+  /// the fleet's own shape again (remote-studio F06).
+  ///
+  /// The reads are scoped to the hosts this screen is showing: the switcher's
+  /// scope when it names one, and every host the fleet lists otherwise. A scope
+  /// naming a host discovery no longer finds reads as "All hosts", exactly as
+  /// [placeHost] does. Refreshes do not hold up the fleet or each other: each
+  /// response belongs to the scope and refresh that started it.
   void _rereadReports() {
     final selected = _reportScope();
     final generation = ++_reportGeneration;
@@ -4743,8 +4785,14 @@ class _MarshalRegionState extends State<_MarshalRegion> {
       final buildStore = widget.threadStore;
       final store = buildStore?.call(thread);
       if (store != null) {
-        store.start();
         _store = store;
+        // A build must not start a stream. Starting one here is a side effect
+        // during the frame, and a stream that answers before the frame ends
+        // notifies listeners of the widgets this build is replacing. The new
+        // store begins on the next frame, once that build is done.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && identical(_store, store)) store.start();
+        });
       }
       final composerFor = widget.composerFor;
       final view = _view;
@@ -4980,10 +5028,12 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
     widget.pulls?.addListener(_changed);
     final read = widget.readModels;
     if (read != null) {
+      // The pickers are a convenience: a list that did not arrive leaves the
+      // refs they hold rather than reaching the zone as an uncaught error.
       unawaited(
-        read().then((models) {
+        read().then<void>((models) {
           if (mounted) setState(() => _models = models);
-        }),
+        }, onError: (Object _) {}),
       );
     }
   }
@@ -5196,7 +5246,7 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
       ),
       models: _models,
       onComplete: () => _command(() => store.complete(host, item.id)),
-      onMergeAndComplete: () => _merge(host, item.id),
+      onMergeAndComplete: (runChoice) => _merge(host, item.id, runChoice),
       onReopen: () => _command(() => store.reopen(host, item.id)),
       onStop: () => _command(() => store.stopItem(host, item.id)),
       // A discard ends the draft and everything that needs it in one request,
@@ -5259,8 +5309,12 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
   /// Merges the reviewed pull request and completes the item. The identity is
   /// the item's own record of the reviewed pull request, resolved inside the
   /// store, so nothing the surface assembled can be merged (F6 decision 5).
-  Future<void> _merge(String host, String id) async {
-    await _command(() => widget.factory.mergeAndComplete(host, id));
+  /// [runChoice] is the answer the item page's confirmation collected about a
+  /// run that is still working; it is empty when nothing was in a turn.
+  Future<void> _merge(String host, String id, String runChoice) async {
+    await _command(
+      () => widget.factory.mergeAndComplete(host, id, runChoice: runChoice),
+    );
   }
 
   /// Discards [ids] and reports how many went (factory-authoring 1 §4.3). One
@@ -5796,10 +5850,12 @@ class _FloorItemHostState extends State<_FloorItemHost> {
     // card does, so the order it shows is held open and read whole.
     widget.factory?.open(widget.order.host, widget.order.item.id);
     if (widget.factory != null) {
+      // A model list that did not arrive leaves the pickers with the refs they
+      // hold; it is not the inspector's own error to draw.
       unawaited(
-        widget.readModels().then((models) {
+        widget.readModels().then<void>((models) {
           if (mounted) setState(() => _models = models);
-        }),
+        }, onError: (Object _) {}),
       );
     }
     final canAsk = widget.canAskMarshal;
@@ -6040,7 +6096,9 @@ class _FloorItemHostState extends State<_FloorItemHost> {
           : () => _command(() => store.complete(host, item.id)),
       onMergeAndComplete: store == null
           ? null
-          : () => _command(() => store.mergeAndComplete(host, item.id)),
+          : (runChoice) => _command(
+              () => store.mergeAndComplete(host, item.id, runChoice: runChoice),
+            ),
       onReopen: store == null
           ? null
           : () => _command(() => store.reopen(host, item.id)),

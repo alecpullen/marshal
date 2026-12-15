@@ -5,6 +5,7 @@ import '../client/contract.g.dart';
 import 'age.dart';
 import 'attention.dart';
 import 'inbox_model.dart';
+import 'merge_order.dart';
 import 'merge_target.dart';
 import 'model_choices.dart';
 import 'provider_words.dart';
@@ -38,18 +39,31 @@ bool isHistoricalItem(FactoryItem item) =>
 /// last recorded on the item — and a state this build does not know is shown
 /// under Plan rather than hidden, because an item that vanished from every
 /// stage would be work nobody can see.
+///
+/// The one exception is a delivery choice: its delivery pull request merged, so
+/// the work is at the end of the strip and the item waits on the person's
+/// choice, however the step it merged from is named (factory reliability,
+/// finding 3).
 Stage stageOf(FactoryItem item) => switch (item.state) {
   'draft' || 'queued' || 'preparing' => Stage.plan,
   'implementing' || 'repairing' => Stage.implement,
   'checking' => Stage.checks,
   'reviewing' => Stage.review,
   'ready' => Stage.ready,
-  'needs_input' || 'recovering' => _interruptedStage(item),
+  'needs_input' || 'recovering' =>
+    waitsOnDeliveryChoice(item) ? Stage.ready : _interruptedStage(item),
   // An ending item keeps the stage it reached: the end itself is a word
   // beside the strip, not a fifth stage.
   'stopping' || 'stopped' || 'closed' || 'discarded' => _endStage(item),
   _ => Stage.plan,
 };
+
+/// Whether [item] waits on the person's choice about the run that continues
+/// after its delivery pull request merged
+/// (`web/bridge/factory_controller.go`: `factoryDecision(i, "delivery_decision",
+/// …)`). The merge landed, so the item is implementing nothing.
+bool waitsOnDeliveryChoice(FactoryItem item) =>
+    item.decision?.kind == 'delivery_decision';
 
 /// The stage an interrupting state kept: the one the bridge recorded, or the
 /// one an item with a round was necessarily at.
@@ -280,6 +294,9 @@ String _headline(FactoryItem item, bool held) {
   }
   final stop = stopHeadline(decision?.kind);
   if (stop != null) return stop;
+  // A merged delivery waits on the person: the row says what it waits for, not
+  // the step it merged from (factory reliability, finding 3).
+  if (waitsOnDeliveryChoice(item)) return deliveryWaitingWords;
   if (conflictOfItem(item)?.state == ConflictState.repairing) {
     return conflictRepairingWords;
   }
@@ -1250,6 +1267,7 @@ bool _retryOffersForm(String kind) => switch (kind) {
 List<Ask> asksOf(
   String host,
   FactoryItem item, {
+  List<FactoryItem> items = const [],
   bool held = false,
   FactoryItemStatus? status,
 }) {
@@ -1463,21 +1481,49 @@ List<Ask> asksOf(
   final open = (completion?.status ?? '') != 'complete';
   if (item.state == 'ready' && open) {
     final activeMerge = activeMergeOf(item);
+    // What the merge waits for, in the bridge's own rule: a pull request based
+    // on a need's branch merges into that branch, so that need's merge comes
+    // first (factoryMergeOrderRefusal, web/bridge/factory_completion_batch.go).
+    final order = mergeOrderOf(item, items: items);
+    final waiting = order.first;
+    // The other way round: what this item's own merge unblocks.
+    final dependents = dependentsOf(item, items: items);
     asks.add(
       Ask(
         host: host,
         id: '${item.id}:completion',
         kind: AskKind.completion,
         thread: thread,
-        title: activeMerge != null
+        title: order.blocked
+            ? 'The work is ready and merges after ${order.names}'
+            : order.retargeting
+            ? 'The pull request is moving onto ${order.targetBranch}'
+            : activeMerge != null
             ? mergeActiveAskTitle
             : stoppedMergeOf(item) == null
             ? 'The work is ready to finish'
             : mergeFailedAskTitle,
-        body: completionDetail(item),
-        actions: const [
-          AskAction(completeLabel, primary: true),
-          AskAction('Merge and complete'),
+        body: [
+          completionDetail(item),
+          if (order.mergeNote != null) order.mergeNote!,
+          if (dependents.isNotEmpty) dependentsNote(dependents),
+        ].join('\n'),
+        actions: [
+          // The merge that comes first is one action away, and it is the
+          // card's one primary: completing without merging would leave the
+          // work unlanded, so completion no longer leads (factory reliability
+          // 10). The action names the item it opens, so a list that draws it
+          // (the Inbox) opens that item rather than the ask's own.
+          if (waiting != null)
+            AskAction(
+              'Open ${waiting.shortID}',
+              primary: true,
+              kind: AskActionKind.open,
+              opens: waiting.id,
+              note: 'Opens the work item whose merge comes first',
+            ),
+          AskAction(completeLabel, primary: waiting == null),
+          AskAction('Merge and complete', note: order.mergeNote),
           AskAction('Reopen', kind: AskActionKind.reply),
         ],
         since: since,
@@ -1741,6 +1787,16 @@ const stageWordsOfChecks = 'Waiting for checks';
 /// of the head being reviewed (design C3, decision 5): the reviewer starts when
 /// the factory pushes, so the two run beside each other and the item says both.
 const reviewingWithChecksWords = 'Reviewing · checks running';
+
+/// What an item is called once its delivery pull request merged and the run
+/// waits on the person's choice about what it does next (factory reliability,
+/// finding 3). The merge landed, so the work is at the end of the strip and
+/// the item is implementing nothing, whichever step it merged from.
+const deliveryStageWords = 'Merged · Needs you';
+
+/// The same wait as one line, where a list says what an item is doing: the
+/// question a person has to answer, not the stage it passed through.
+const deliveryWaitingWords = 'Waiting for your delivery choice';
 
 /// Whether the item's reviewer is reading the head while the forge still runs
 /// that head's checks (design C3, decision 5). The round's CI evidence is what
@@ -2406,6 +2462,8 @@ class WorkItemView {
     required this.proposals,
     this.convergence,
     this.merge,
+    this.mergeOrder = const MergeOrder.none(baseRef: '', targetBranch: ''),
+    this.runActive = false,
     this.activeMerge,
     this.completionReceipt,
     this.decisionNeedID = '',
@@ -2514,7 +2572,7 @@ class WorkItemView {
       activity: activityOf(item),
       now: nowOf(item, status, now ?? DateTime.now()),
       conflict: conflictOfItem(item),
-      asks: asksOf(host, item, held: held, status: status),
+      asks: asksOf(host, item, items: items, held: held, status: status),
       // The requests this item's workers are parked on, as the bridge's
       // derived status reports them. The page answers one where the item is
       // shown, so it is not also a row in [asks] (factory reliability
@@ -2525,6 +2583,8 @@ class WorkItemView {
       ],
       convergence: convergenceOf(item),
       merge: mergeTargetOf(item),
+      mergeOrder: mergeOrderOf(item, items: items),
+      runActive: runActiveOfItem(item),
       activeMerge: activeMergeOf(item),
       completionReceipt: completionReceiptOf(item),
       decisionNeedID: item.decision?.needID ?? '',
@@ -2661,6 +2721,18 @@ class WorkItemView {
   /// offered and refused (F6 decision 5).
   final MergeTarget? merge;
 
+  /// What the item's merge waits for, in the bridge's own order rule: the
+  /// needs whose merges come first, or the retarget the bridge does by itself
+  /// (factory reliability 10). It is [MergeOrder.none] for an item that lands
+  /// on the target branch, which is the ordinary case.
+  final MergeOrder mergeOrder;
+
+  /// Whether the item's own run still has a worker in a turn, judged from the
+  /// item the way the bridge judges it ([runActiveOfItem]). A merge asks what
+  /// happens to that run, and offers stopping it first; with none in flight the
+  /// merge finishes the item and asks nothing (factory reliability, finding 3).
+  final bool runActive;
+
   /// The merge batch currently running on the bridge, or null when none is
   /// active.
   final ActiveMerge? activeMerge;
@@ -2731,6 +2803,10 @@ class WorkItemView {
 
   /// The stage in the design system's words, with the end word beside it.
   String get stageWords {
+    // A merged delivery waits on the person, whatever step it merged from:
+    // saying "Implementing" would read as the run going on by itself
+    // (factory reliability, finding 3).
+    if (decisionKind == 'delivery_decision') return deliveryStageWords;
     final words = switch (stage) {
       Stage.plan => 'Planning',
       Stage.implement => 'Implementing',
@@ -2787,6 +2863,12 @@ class WorkItemView {
           ? 'None required'
           : config.expectedChecks.map((check) => check.name).join(', '),
     ),
+    WorkItemSetting(
+      'Pre-push check',
+      'Runs in the checkout before a round is pushed; a failure goes straight '
+          'back to the implementer',
+      _prePushCheck(config.prePushCheck),
+    ),
     if (approval != null)
       WorkItemSetting(
         'Approved revision',
@@ -2794,6 +2876,18 @@ class WorkItemView {
         '${approval.revision}',
       ),
   ];
+
+  /// The project's own pre-push check as one read-only line: the command, and
+  /// the bound it runs under when the project stated one. A project that names
+  /// none pushes exactly as it always did (design C4).
+  static String _prePushCheck(FactoryPrePushCheck? check) {
+    if (check == null || check.command.isEmpty) return 'None';
+    final command = check.command.join(' ');
+    final bound = check.timeoutSeconds;
+    return bound == null || bound <= 0
+        ? command
+        : '$command · ${bound}s timeout';
+  }
 
   /// One wire check in the model's vocabulary: only a finished conclusion can
   /// pass or fail, and anything else is still on its way.

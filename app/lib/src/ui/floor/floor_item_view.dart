@@ -456,26 +456,12 @@ class _FloorItemViewState extends State<FloorItemView> {
   /// What the item's worker is waiting on: who asks, then the inbox's own card
   /// for the request, so it is answered here as it is in the inbox.
   Widget _workerAskCard(model.Ask ask) {
-    final e = Ember.of(context);
-    return Column(
+    return WorkerAskCard(
       key: const ValueKey('floor-item-worker-ask'),
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Padding(
-          padding: const EdgeInsets.only(left: Space.s4),
-          child: Text(
-            '${roleWords(widget.workerAskRole.trim())} is waiting on you',
-            style: e.small.tint(e.muted),
-          ),
-        ),
-        const SizedBox(height: Space.s4),
-        AnswerableAsk(
-          ask: ask,
-          placement: AskPlacement.thread,
-          now: widget.now,
-          onAnswer: widget.onAnswerWorkerAsk,
-        ),
-      ],
+      role: widget.workerAskRole,
+      ask: ask,
+      now: widget.now,
+      onAnswer: widget.onAnswerWorkerAsk,
     );
   }
 

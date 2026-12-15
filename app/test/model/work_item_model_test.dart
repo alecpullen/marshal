@@ -1,4 +1,4 @@
-import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_test/flutter_test.dart' hide matches;
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/inbox_model.dart';
 import 'package:marshal_app/src/model/thread_ref.dart';
@@ -1723,6 +1723,165 @@ void main() {
         reason: 'a bridge that names no round still says what happens',
       );
       expect(nextStepNote('', 0), isNull);
+    });
+  });
+
+  // A worker parked on a request for the person (factory reliability finding
+  // 7): the work item model carries it, and the needs-you filter agrees with
+  // the status about it rather than calling the item merely running.
+  group('a worker parked on a request', () {
+    FactoryWorkerAsk parked({
+      String requestID = 'tc-9',
+      String agentID = 'ag-rev',
+      String? role = 'reviewer',
+      String? sessionID = 'sess-rev',
+      PendingKind kind = PendingKind.pendingApproval,
+      String? text = 'Subagent will use glm-5.3-flash. Approve?',
+      List<FactoryWorkerAskQuestion>? questions,
+    }) => FactoryWorkerAsk(
+      agentID: agentID,
+      role: role,
+      kind: kind,
+      sessionID: sessionID,
+      requestID: requestID,
+      text: text,
+      questions: questions,
+      since: '2026-11-17T08:00:00Z',
+    );
+
+    FactoryItemStatus statusWith(List<FactoryWorkerAsk?> asks) =>
+        FactoryItemStatus(
+          itemID: 'item-1',
+          retryNeedsRounds: false,
+          unpushed: 0,
+          unpushedKnown: false,
+          observedAt: '2026-11-17T09:00:00Z',
+          waitingOn: 'person',
+          waitingSince: '2026-11-17T08:00:00Z',
+          asks: asks,
+        );
+
+    test('is on the work item model with its role, kind, words, session and '
+        'id', () {
+      final item = factoryItem(
+        id: 'item-1',
+        state: 'reviewing',
+        workers: [
+          factoryWorker(
+            agentId: 'ag-rev',
+            sessionId: 'sess-record',
+            role: 'reviewer',
+          ),
+        ],
+      );
+      final view = WorkItemView.of(
+        'local',
+        item,
+        status: statusWith([parked(sessionID: 'sess-reported')]),
+      );
+
+      final workerAsk = view.workerAsks.single;
+      expect(workerAsk.id, 'tc-9');
+      expect(workerAsk.agentID, 'ag-rev');
+      expect(workerAsk.role, 'reviewer');
+      expect(workerAsk.isQuestion, isFalse);
+      expect(workerAsk.text, 'Subagent will use glm-5.3-flash. Approve?');
+      expect(
+        workerAsk.sessionID,
+        'sess-reported',
+        reason: "the bridge's own session wins over the worker record",
+      );
+      expect(workerAsk.parkedSince, DateTime.utc(2026, 11, 17, 8));
+      // It is drawn where the item is shown, not as a row of the item's own
+      // asks, so answering it is not offered twice.
+      expect(view.asks, isEmpty);
+    });
+
+    test("falls back to the worker record's session when the request names "
+        'none', () {
+      final item = factoryItem(
+        workers: [factoryWorker(agentId: 'ag-rev', sessionId: 'sess-record')],
+      );
+      final view = WorkItemView.of(
+        'local',
+        item,
+        status: statusWith([parked(sessionID: null)]),
+      );
+
+      expect(view.workerAsks.single.sessionID, 'sess-record');
+    });
+
+    test("two workers parked are two asks, in the bridge's order", () {
+      final item = factoryItem(
+        workers: [
+          factoryWorker(
+            agentId: 'ag-impl',
+            sessionId: 'sess-impl',
+            role: 'implementer',
+          ),
+          factoryWorker(
+            agentId: 'ag-rev',
+            sessionId: 'sess-rev',
+            role: 'reviewer',
+          ),
+        ],
+      );
+      final view = WorkItemView.of(
+        'local',
+        item,
+        status: statusWith([
+          parked(agentID: 'ag-rev', sessionID: 'sess-rev'),
+          parked(
+            agentID: 'ag-impl',
+            role: 'implementer',
+            sessionID: 'sess-impl',
+            kind: PendingKind.pendingQuestion,
+            text: 'Which branch?',
+          ),
+        ]),
+      );
+
+      expect(
+        [for (final ask in view.workerAsks) (ask.agentID, ask.isQuestion)],
+        [('ag-rev', false), ('ag-impl', true)],
+      );
+    });
+
+    test('is what needs the person, on the status and the filter alike', () {
+      final item = factoryItem(id: 'a', state: 'reviewing');
+      final other = factoryItem(id: 'b', state: 'implementing');
+      final status = statusWith([parked()]);
+
+      expect(statusOfItem(item, waiting: 'person'), ThreadStatus.needsYou);
+      expect(matches(item, ItemFilter.needsYou, status: status), isTrue);
+      expect(
+        matches(item, ItemFilter.needsYou),
+        isFalse,
+        reason: 'without a status the worker ask is not visible to the filter',
+      );
+      expect(
+        [
+          for (final kept in filterItems(
+            [other, item],
+            ItemFilter.current,
+            statusOf: (each) => each.id == 'a' ? status : null,
+          ))
+            kept.id,
+        ],
+        ['a', 'b'],
+        reason: 'an item whose worker waits comes before one still running',
+      );
+      expect(
+        [
+          for (final kept in filterItems(
+            [item, other],
+            ItemFilter.needsYou,
+            statusOf: (each) => each.id == 'a' ? status : null,
+          ))
+            kept.id,
+        ],
+        ['a'],
+      );
     });
   });
 }

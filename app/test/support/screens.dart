@@ -167,6 +167,7 @@ import 'package:marshal_app/src/ui/factory/edges_sheet.dart';
 import 'package:marshal_app/src/ui/factory/handoff_sheet.dart';
 import 'package:marshal_app/src/ui/factory/run_screen.dart';
 import 'package:marshal_app/src/ui/factory/work_item_screen.dart';
+import 'package:marshal_app/src/ui/inbox/answerable_ask.dart';
 import 'package:marshal_app/src/ui/thread/plan_handoff_sheet.dart';
 import 'package:marshal_app/src/ui/thread/thread_composer.dart';
 import 'package:marshal_app/src/ui/thread/thread_screen.dart';
@@ -2528,6 +2529,29 @@ final screens = <ScreenCase>[
         kind: () => _workItemScreen(state: kind),
     },
   ),
+  // A worker parked on a request for the person (factory reliability finding
+  // 7): the item page draws the request where the item is shown, naming the
+  // worker that waits, so a person told the item needs them has it to answer
+  // there.
+  ScreenCase(
+    name: 'work item · a reviewer waits on a consent',
+    ready: () => _workItemScreen(workerAsk: _reviewerConsent),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workItemScreen(state: kind, workerAsk: _reviewerConsent),
+    },
+  ),
+  // Two workers parked at once — the implementer asks a question and the
+  // reviewer waits on a consent. Both cards carry the same request id, which is
+  // unique only within a session, so the page proves the keys do not collide.
+  ScreenCase(
+    name: 'work item · two workers wait',
+    ready: () => _workItemScreen(workerAsk: _twoWorkerAsks),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workItemScreen(state: kind, workerAsk: _twoWorkerAsks),
+    },
+  ),
   // A draft with the action that ends it (factory-authoring 1 §4.3): the
   // control is offered on a draft alone, and a host that wired no action draws
   // a page that only reads.
@@ -4269,6 +4293,7 @@ Widget _workItemScreen({
   bool discardable = false,
   List<DiscardDependent> dependents = const [],
   String? discardedReason,
+  List<WorkerAskView> workerAsk = const [],
 }) => WorkItemScreen(
   item: wmodel.WorkItemView.of(
     'local',
@@ -4302,7 +4327,64 @@ Widget _workItemScreen({
   onAdoptHead: adoptHead ? (_) async {} : null,
   onStopWorker: stopWorker ? () async {} : null,
   onDeliveryChoice: deliveryChoice ? (choice, brief) async {} : null,
+  // The workers parked on a request for the person, as the item page draws
+  // them (factory reliability finding 7).
+  workerAsks: workerAsk,
+  onAnswerWorkerAsk: workerAsk.isEmpty
+      ? null
+      : (ask, action, {reply, answers}) async {},
 );
+
+/// A reviewer parked on the subagent model-cost consent, as the item page draws
+/// it: an approval on the worker's own session (factory reliability finding 7).
+final List<WorkerAskView> _reviewerConsent = [
+  (
+    role: 'reviewer',
+    ask: model.Ask(
+      host: 'local',
+      id: 'tc-9',
+      sessionId: 'sess-rev',
+      kind: model.AskKind.approval,
+      thread: null,
+      title: 'Subagent will use glm-5.3-flash. Approve?',
+      body: '',
+      actions: const [
+        model.AskAction('Approve once', primary: true),
+        model.AskAction('Deny'),
+      ],
+      since: shellNow.subtract(const Duration(minutes: 20)),
+      source: AskSource.fleet,
+      scope: AskScope.everyone,
+    ),
+  ),
+];
+
+/// Two workers parked at once, each on the same per-session counter id: the
+/// implementer asks a question and the reviewer waits on a consent. The id is
+/// deliberately shared, because a tool call's id is unique only within its
+/// session (factory reliability finding 7).
+final List<WorkerAskView> _twoWorkerAsks = [
+  _reviewerConsent.single,
+  (
+    role: 'implementer',
+    ask: model.Ask(
+      host: 'local',
+      id: 'tc-9',
+      sessionId: 'sess-impl',
+      kind: model.AskKind.question,
+      thread: null,
+      title: 'Which branch?',
+      body: '',
+      actions: const [
+        model.AskAction('Reply', kind: model.AskActionKind.reply),
+      ],
+      questions: const [model.AskQuestion(text: 'Which branch?')],
+      since: shellNow.subtract(const Duration(minutes: 8)),
+      source: AskSource.fleet,
+      scope: AskScope.everyone,
+    ),
+  ),
+];
 
 /// What the bridge derived about [_workItem], as a card reads it
 /// (factory-legibility D1): its cause, the step it continues into, and whether

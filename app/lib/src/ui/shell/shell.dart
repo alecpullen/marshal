@@ -2349,6 +2349,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           now: widget.store.now,
           density: widget.density,
           onRetry: () => unawaited(factory.refresh(thread.host)),
+          // A worker's request is answered here as it is in Needs you: the
+          // inbox owns the ask, and the item's status is asked for again once
+          // an answer lands, so the card leaves when the bridge says so.
+          inbox: widget.inbox,
+          onWorkerAsked: () => unawaited(factory.refresh(thread.host)),
           // A need, and a merge that waits for one, open another item's
           // thread: the item's screen is where a person decides about it.
           onOpenItem: (id) =>
@@ -4680,6 +4685,8 @@ class _WorkItemPlace extends StatefulWidget {
     this.onSetEdges,
     this.backlog,
     this.onDiscarded,
+    this.inbox,
+    this.onWorkerAsked,
   });
 
   final model.ThreadRef thread;
@@ -4723,11 +4730,42 @@ class _WorkItemPlace extends StatefulWidget {
 
   final VoidCallback? onRetry;
 
+  /// The inbox, which owns the ask a worker's request is and posts its answer:
+  /// the same card answers here as in Needs you, with the same sending and
+  /// failure states. Null leaves the request unanswerable here rather than
+  /// drawing a control that could only fail.
+  final InboxModel? inbox;
+
+  /// Asks again what the host's items are doing, after a worker's request was
+  /// answered: the card leaves when the bridge stops reporting it, not before.
+  final VoidCallback? onWorkerAsked;
+
   @override
   State<_WorkItemPlace> createState() => _WorkItemPlaceState();
 }
 
 class _WorkItemPlaceState extends State<_WorkItemPlace> {
+  /// The requests this item's workers are parked on, as asks a person answers
+  /// here (factory reliability finding 7).
+  ///
+  /// The work item model already carries them from the bridge's derived
+  /// status, with the role and the session an answer names; the inbox knows how
+  /// to answer one, and refuses a request it cannot name a session for.
+  List<WorkerAskView> _workerAsks(String host, WorkItemView view) {
+    final inbox = widget.inbox;
+    if (inbox == null) return const [];
+    final asks = <WorkerAskView>[];
+    for (final worker in view.workerAsks) {
+      final ask = inbox.workerAskFor(
+        host,
+        worker.request,
+        sessionId: worker.sessionID,
+      );
+      if (ask != null) asks.add((role: worker.role, ask: ask));
+    }
+    return asks;
+  }
+
   /// The bridge's refusal of the last action, in its own words: a conflict is
   /// not an error the person made, and the action stays available.
   String? _error;
@@ -4925,6 +4963,19 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
       },
 
       item: view,
+      // A worker's request is answered where the item is shown: the bridge's
+      // status names each parked worker, and the inbox owns the ask (factory
+      // reliability finding 7).
+      workerAsks: _workerAsks(host, view),
+      onAnswerWorkerAsk: widget.inbox == null
+          ? null
+          : (ask, action, {reply, answers}) {
+              unawaited(
+                widget.inbox!
+                    .answer(ask, action, reply: reply, answers: answers)
+                    .whenComplete(() => widget.onWorkerAsked?.call()),
+              );
+            },
       now: widget.now,
       pulls: pulls,
       conflict: _error ?? store.conflictOf(host, item.id),
@@ -5660,12 +5711,7 @@ class _FloorItemHostState extends State<_FloorItemHost> {
     // failure: the Floor shows what the answer did, in the bridge's words.
     // The answer names the worker's own session, from the item's worker
     // record: a request's id is unique only within its session.
-    final sessionId = workerAsk == null
-        ? ''
-        : item.workers
-              .where((w) => w.agentID == workerAsk.agentID)
-              .map((w) => w.sessionID)
-              .firstWhere((id) => id.isNotEmpty, orElse: () => '');
+    final sessionId = workerAsk == null ? '' : workerSessionOf(item, workerAsk);
     if (inbox == null || workerAsk == null || sessionId.isEmpty) {
       return _inspector(context, view, null);
     }

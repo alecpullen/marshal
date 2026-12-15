@@ -903,8 +903,14 @@ func (g *giteaForge) SetFactoryPRBase(ctx context.Context, repo Repo, number int
 
 // DeleteFactoryBranch removes a branch from the repository, which is how the
 // integration branch a stack no longer stands on is retired once its last need
-// has merged (spec §4.5). A branch Gitea no longer holds is the wanted state,
-// not a failure: the caller only needs it gone.
+// has merged (spec §4.5). A branch the instance no longer holds is the wanted
+// state, not a failure: the caller only needs it gone.
+//
+// The products disagree about how to say that. Gitea answers a 404; Forgejo 13
+// answers a 500 whose message says the object does not exist, which a live run
+// of the behaviour suite found (design F8). A refused delete is therefore
+// settled by reading the branch back: absent is done, and a branch still there
+// is the instance's error, returned as it came.
 func (g *giteaForge) DeleteFactoryBranch(ctx context.Context, repo Repo, branch string, cred Credential) error {
 	if strings.TrimSpace(branch) == "" {
 		return fmt.Errorf("factory branch delete requires a branch name")
@@ -921,9 +927,29 @@ func (g *giteaForge) DeleteFactoryBranch(ctx context.Context, repo Repo, branch 
 		if isForgeNotFound(err) {
 			return nil
 		}
+		if absent, readErr := g.giteaBranchAbsent(ctx, repo, root, branch, cred); readErr == nil && absent {
+			return nil
+		}
 		return err
 	}
 	return nil
+}
+
+// giteaBranchAbsent reports whether the instance holds no branch of that name,
+// which is how a delete whose answer cannot be taken at face value is settled.
+func (g *giteaForge) giteaBranchAbsent(ctx context.Context, repo Repo, root, branch string, cred Credential) (bool, error) {
+	req, err := g.newRequest(repo, "GET", root+"/branches/"+url.PathEscape(branch), nil, cred)
+	if err != nil {
+		return false, err
+	}
+	var out struct{}
+	if err := doJSON(ctx, g.client, req, &out); err != nil {
+		if isForgeNotFound(err) {
+			return true, nil
+		}
+		return false, err
+	}
+	return false, nil
 }
 
 // giteaMergeStrategy maps the factory's strategies onto Gitea's merge verbs.

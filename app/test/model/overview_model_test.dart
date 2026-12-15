@@ -53,7 +53,7 @@ void main() {
       const FixtureHost(name: 'local'),
     ]);
     fixture.serve('local', '/api/daemon', daemonInfo('instance-1'));
-    fixture.serve('local', '/api/audit', <Object>[]);
+    fixture.serve('local', '/api/audit/events', <Object>[]);
     fixture.serve('local', '/api/usage', {
       'range': '7d',
       'totals': {

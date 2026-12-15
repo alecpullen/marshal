@@ -95,7 +95,7 @@
   {
     "method": "audit",
     "http": "GET",
-    "path": "/api/audit",
+    "path": "/api/audit/events",
     "query": [
       "limit"
     ],

@@ -56,6 +56,8 @@ import 'package:marshal_app/src/client/contract.g.dart'
         WireTool;
 import 'package:marshal_app/src/client/fleet_profiles.dart';
 import 'package:marshal_app/src/client/host.dart' show HostKind, HostReach;
+import 'package:marshal_app/src/client/preference_store.dart';
+import 'package:marshal_app/src/client/url_hosts.dart' show UrlHost, UrlHosts;
 import 'package:marshal_app/src/model/attention.dart';
 import 'package:marshal_app/src/model/bots_model.dart';
 import 'package:marshal_app/src/model/clients_model.dart';
@@ -1233,6 +1235,95 @@ Widget _hostsRelayed() {
     now: shellNow,
   );
 }
+
+/// This device's preference store, in memory, which is where a host added by
+/// its address lives (native apps D1).
+class _MemoryPreferences implements PreferenceStore {
+  final Map<String, String> _values = {};
+
+  @override
+  String? read(String key) => _values[key];
+
+  @override
+  void write(String key, String value) => _values[key] = value;
+}
+
+/// The address the fixture's own host is reached at: the daemon's published
+/// `web_url`, a tailnet name no test resolves.
+final _strixUrl = Uri.parse('https://strix.tailnet.ts.net');
+
+/// A host the person added by its address (native apps D1): its detail says it
+/// is reached over HTTPS at that address, and what this app can reach of it.
+///
+/// [reach] is the one the fleet reports: a host that answers, one that has
+/// stopped, and one whose proxy asked for a browser sign-in this app cannot
+/// give it (D2).
+Widget _hostsUrl({HostReach reach = HostReach.live}) {
+  final strix = HostView(
+    name: 'strix',
+    kind: HostKind.server,
+    reach: reach,
+    lastContact: reach == HostReach.live
+        ? shellNow
+        : shellNow.subtract(const Duration(minutes: 4)),
+    url: _strixUrl,
+  );
+  final urls = UrlHosts(_MemoryPreferences())
+    ..add(UrlHost(name: 'strix', url: _strixUrl));
+  return SingleChildScrollView(
+    // The section always opens a detail in a sheet, which scrolls its body
+    // (kit/sheet.dart): the fixture does the same.
+    child: HostDetail(
+      model: HostsModel.fixture(
+        [shellHosts.first, strix],
+        urlHosts: urls,
+        probeUrl: _fixtureProbe,
+      ),
+      host: strix,
+      now: shellNow,
+    ),
+  );
+}
+
+/// What the fixture's addresses answer: a Marshal daemon, as the real read
+/// would report it. Nothing is dialled — a fixture draws the state a read
+/// leaves behind, and the read itself is tested against a real server.
+Future<UrlHostAnswer> _fixtureProbe(Uri url) async =>
+    const UrlHostAnswer.answered(version: '0.9.1', profile: 'default');
+
+/// The add-by-address sheet (native apps D1), as a person sees it before an
+/// address is read: the name, the address, and the two things they can do.
+Widget _hostsAddUrl() => Sheet(
+  title: 'Add a host by its address',
+  actions: [Btn('Cancel', onTap: () {})],
+  child: HostUrlForm(
+    model: HostsModel.fixture(
+      shellHosts,
+      urlHosts: UrlHosts(_MemoryPreferences()),
+      probeUrl: _fixtureProbe,
+    ),
+  ),
+);
+
+/// The add-by-address sheet after an address that wanted a browser sign-in: the
+/// words the read returned, and the fields kept (D2).
+Widget _hostsAddUrlSignIn() => Sheet(
+  title: 'Add a host by its address',
+  actions: [Btn('Cancel', onTap: () {})],
+  child: HostUrlForm(
+    model: HostsModel.fixture(
+      shellHosts,
+      urlHosts: UrlHosts(_MemoryPreferences()),
+      probeUrl: (url) async => const UrlHostAnswer.failed(
+        'this address asks for a browser sign-in, which this app cannot do '
+        'yet (it sent the app to https://authentik.example.com/start)',
+      ),
+    ),
+    initialFailure:
+        'this address asks for a browser sign-in, which this app cannot do '
+        'yet (it sent the app to https://authentik.example.com/start)',
+  ),
+);
 
 /// One host's daemon update, as its detail draws it (durable-restart-drain
 /// § Marshal Studio): the build it runs and has staged, where the operation
@@ -3039,6 +3130,49 @@ final screens = <ScreenCase>[
   ScreenCase(
     name: 'settings · hosts · down',
     ready: () => _hostsDown(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 0, state: kind),
+    },
+  ),
+  // A host the person added by its address (native apps D1, D2): one that
+  // answers, one that has stopped, and one whose proxy asked for a browser
+  // sign-in this app cannot give it.
+  ScreenCase(
+    name: 'settings · hosts · address',
+    ready: () => _hostsUrl(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 0, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · hosts · address unreachable',
+    ready: () => _hostsUrl(reach: HostReach.unreachable),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 0, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · hosts · address sign-in',
+    ready: () => _hostsUrl(reach: HostReach.unauthorized),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 0, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · hosts · add by address',
+    ready: () => _hostsAddUrl(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 0, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · hosts · add by address · sign-in',
+    ready: () => _hostsAddUrlSignIn(),
     states: {
       for (final kind in requiredStates)
         kind: () => _settings(section: 0, state: kind),

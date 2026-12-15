@@ -8,6 +8,7 @@ import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/host.dart'
     show HostKind, HostRegistry, HostSpec;
 import 'package:marshal_app/src/client/transport.dart';
+import 'package:marshal_app/src/client/url_hosts.dart' show UrlHosts;
 import 'package:marshal_app/src/model/fleet_store.dart';
 import 'package:marshal_app/src/model/inbox_model.dart';
 import 'package:marshal_app/src/model/new_work_model.dart';
@@ -160,6 +161,10 @@ void main() {
       store: store,
       registry: registry,
       client: client,
+      // The address store is this device's own (native apps D1); a test with
+      // no device keeps none, which is what the composition root does for a
+      // build without preferences.
+      urlHosts: UrlHosts(null),
     );
     expect(
       model.hosts,

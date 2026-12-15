@@ -72,7 +72,8 @@ func (d *e2eDrain) awaitWorkerAsk(t *testing.T, agentID, what string) e2eAsk {
 				return nil
 			}
 		}
-		return fmt.Errorf("agent %s is not parked on a question", agentID)
+		seen, _ := json.Marshal(agents)
+		return fmt.Errorf("agent %s is not parked on a question; agents: %s", agentID, seen)
 	})
 	return ask
 }
@@ -250,23 +251,57 @@ func TestHandoverDeployActivatesWithoutWaitingForTheTurn(t *testing.T) {
 // off, because the difference matters to whoever reads this next: R3's own
 // contract — activation that does not wait for the turn, with the turn carried
 // rather than ended — is what the test above proves on a real socket, and the
-// rest of the plan's Task 5 wants the turn *finished* on the new process, which
-// needs plan 2's pickup to adopt a running turn on a reattached agent.
+// rest of the plan's Task 5 wants the turn *finished* on the new process.
 //
-// On this tree it does not: after the activation the worker's own process is
-// still running (the same pid serves its record), the new daemon reattaches and
-// reports the agent ready, and then the agent's turn is never asked about —
-// session/turn is never consulted for it, so the parked question is not offered
-// again and the step never runs. That is the pickup path in
-// web/bridge/registry_turn.go (resumeTurns, finishRestore) meeting an agent
-// whose session the restore did not track, not something this plan's code
-// decides.
+// WHAT IS ACTUALLY WRONG. This corrects the note an earlier round committed,
+// which blamed plan 2's pickup for never asking session/turn. It does ask it:
+// the new process sends session/turn on every reattach. The turn is gone by
+// then. Established by instrumenting this fixture:
+//
+//  1. Confirmed: the turn is *ended* at the hangup, not carried. The child is
+//     detached correctly (Child.Detach, detach=true socketServed=true) and the
+//     agent process survives and reattaches — but the agent logs
+//     "turn failed: context canceled" the moment the control connection closes,
+//     before the new process exists. The agent's own durable-handler context is
+//     not the one cancelled (a probe on it never fired); the turn's work context
+//     is. That context is rt.BeginWork(slotCtx), which also cancels when
+//     rt.workCtx does, and rt.workCtx is `context.WithCancel(ctx)` of the
+//     StartRuntime ctx (internal/app/runtime.go:2115) — which for a listening
+//     agent is the session/new request context of the connection that created
+//     the session. A local experiment passing StartRuntime a host-lifetime
+//     context (context.WithoutCancel) removes the "context canceled" failure,
+//     so that rooting is a real defect in R2 for socket-served agents.
+//
+//  2. Confirmed, and independently fatal: the reattach path calls session/load,
+//     and SessionManager.Load replaces a live runtime for the same id
+//     (replaceExisting → TurnCanceller + closeRuntimeOnce). Skipping the load
+//     for a reattached child and adopting the session the agent never lost
+//     removes session/load from the trace.
+//
+//  3. NOT yet explained, and why this test still cannot pass. With both of the
+//     above applied locally, the question is still not offered again and
+//     session/turn on the new process answers running=false with no last turn
+//     either — so nothing names a turn that demonstrably ran. Whatever ends or
+//     loses it is a third defect, not yet located.
+//
+// So the remaining work is in plan 2's R2 territory, not this plan's: root a
+// listening agent's session runtime in the host's lifetime rather than the
+// creating connection's request context, make the reattach adopt an
+// already-live session instead of session/loading it, and find the remaining
+// path that clears the turn ledger. Nothing here reaches into the coordinator
+// to force it, and no partial fix is committed: each changes production
+// behaviour on its own.
 //
 // It is skipped, not deleted: the assertions below are the acceptance criteria
 // for closing it, and they are already written against the production routes.
+// Set MARSHAL_HANDOVER_E2E=1 to run it.
 func TestHandoverDeployKeepsTheTurnAndCompletesTheStep(t *testing.T) {
-	t.Skip("blocked on plan 2's pickup adopting a running turn on a reattached agent: " +
-		"the parked question is not re-offered after activation, so the step cannot run")
+	if os.Getenv("MARSHAL_HANDOVER_E2E") == "" {
+		t.Skip("blocked on R2 for socket-served agents: the hangup ends the turn " +
+			"(the session runtime's work context is rooted in the creating connection) and " +
+			"session/load on reattach replaces the live runtime; a third, unlocated defect " +
+			"then leaves session/turn reporting no running and no last turn")
+	}
 	d := newE2EDrain(t)
 	effect := func(name string) string { return "echo " + name + " >> " + filepath.Join(d.dir, "effects.log") }
 	d.serve(t, map[string][]e2eTurn{

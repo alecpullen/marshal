@@ -65,6 +65,19 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.moveCursor(-1)
 		cmd := m.syncDiff()
 		return m, cmd
+	case tea.KeyLeft:
+		// ← and → walk the timeline's second cursor: the spans of the selected
+		// item, which the status line reads out (Floor D5). The list has no
+		// second cursor, so the keys do nothing there.
+		if m.layout == layoutFloor && m.view == floorViewTimeline {
+			m.moveFloorSpan(-1)
+		}
+		return m, nil
+	case tea.KeyRight:
+		if m.layout == layoutFloor && m.view == floorViewTimeline {
+			m.moveFloorSpan(1)
+		}
+		return m, nil
 	case tea.KeyEnter:
 		// ⏎ settles an intake item in Needs you (decision 8); on any other
 		// row it opens that row. The filter has already taken its own Enter
@@ -97,6 +110,12 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		// g cycles the Floor's grouping: Waiting on, Programme, Stage (D4).
 		if m.layout == layoutFloor {
 			m.setGrouping(m.grouping.next())
+		}
+	case "t":
+		// t switches the Floor's left column between its attention list and the
+		// timeline (Floor D5). The agents layout has no timeline.
+		if m.layout == layoutFloor {
+			m.toggleView()
 		}
 	case "a":
 		return m.openSelected()

@@ -927,6 +927,8 @@ func (m Model) helpScreen() string {
 		"v                run the gate (Info tab)",
 		"F                switch between the agents and the Floor",
 		"g                cycle the Floor's grouping (Floor layout)",
+		"t                switch the Floor between its list and its timeline",
+		"← / →            walk the selected item's spans (timeline)",
 		"z                zoom the focused panel",
 		"esc              unzoom, or clear the filter while it is open",
 		"/                filter agents by name or project",

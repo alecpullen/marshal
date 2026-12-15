@@ -51,15 +51,19 @@ func (m Model) floorColumnWidths() (left, right int) {
 	return m.width - right, right
 }
 
-// floorScreen draws the Floor layout: the list, the selected item's detail and
-// the footer, which carries the factory's health line.
+// floorScreen draws the Floor layout: the list or the timeline, the selected
+// item's detail and the footer, which carries the factory's health line and, in
+// the timeline, the span under its second cursor.
 func (m Model) floorScreen() string {
 	avail := m.height - footerRows
 	left, right := m.floorColumnWidths()
-	list := m.panelFloorList(left, avail)
+	panel := m.panelFloorList(left, avail)
+	if m.view == floorViewTimeline {
+		panel = m.panelFloorTimeline(left, avail)
+	}
 	detail := m.panelFloorDetail(right, avail)
 
-	body := joinColumns(splitLines(list), left, splitLines(detail), right)
+	body := joinColumns(splitLines(panel), left, splitLines(detail), right)
 	lines := fitScreen(body, m.width, avail)
 	lines = append(lines, m.footer(nil))
 	return strings.Join(fitScreen(lines, m.width, m.height), "\n")
@@ -261,10 +265,25 @@ func (m Model) floorFooter() string {
 	health := m.floorHealthLine()
 
 	// The g hint names what g does — the grouping it goes to — not the one on
-	// screen, which the list's own header already carries.
-	keys := "j/k move  g " + m.grouping.next().title() + "  F agents"
+	// screen, which the list's own header already carries. t names the view it
+	// switches to, for the same reason.
+	var keys string
+	if m.view == floorViewTimeline {
+		keys = "j/k item  ←/→ span  t list  F agents"
+	} else {
+		keys = "j/k move  g " + m.grouping.next().title() + "  t timeline  F agents"
+	}
 	if _, ok := m.selectedFloorRow(); ok {
 		keys += "  ⏎ open"
+	}
+	// The span under the timeline's second cursor keeps its own cells: it is
+	// what the person asked for by pressing ← or →, and it is repeated nowhere
+	// else, while the keys are repeated in the help overlay.
+	spanWords := ""
+	if m.view == floorViewTimeline {
+		if words, ok := m.floorSpanWords(); ok {
+			spanWords = words
+		}
 	}
 	hints := chrome.TertiaryStyle().Render("?help q quit")
 	if status := m.statusText(); status != "" {
@@ -273,22 +292,35 @@ func (m Model) floorFooter() string {
 		hints = chrome.TertiaryStyle().Render(status)
 		keys = ""
 	}
-	middle := ""
-	if keys != "" {
-		middle = "  " + chrome.TertiaryStyle().Render(keys)
-	}
 
 	left := head
 	if health != "" {
 		left = head + "  " + muted.Render(health)
 	}
-	// Give the health line its cells before the keys: a footer that hides how
-	// much of the factory wants the person, to name keys nobody is pressing, has
-	// the two the wrong way round.
-	if middle != "" {
-		if room := m.width - ansi.StringWidth(middle) - ansi.StringWidth(hints) - 2; ansi.StringWidth(left) > room {
-			middle = ""
+	// fitsMiddle reports whether the footer can hold left, the middle and the
+	// hints together: the health line keeps its cells before either of the
+	// middle's own parts does (factory-legibility D10).
+	fitsMiddle := func(middle string) bool {
+		return ansi.StringWidth(left)+ansi.StringWidth(middle)+ansi.StringWidth(hints)+2 <= m.width
+	}
+
+	middle := ""
+	// The span under the timeline's second cursor is what the person asked for
+	// by pressing ← or →, and it is repeated nowhere else, while the keys are
+	// repeated in the help overlay. So the span's words keep their cells before
+	// the keys do: both where both fit, the span alone where only one does.
+	if spanWords != "" {
+		middle = "  " + chrome.TertiaryStyle().Render(spanWords)
+		if keys != "" {
+			if both := "  " + chrome.TertiaryStyle().Render(spanWords+"  "+keys); fitsMiddle(both) {
+				middle = both
+			}
 		}
+	} else if keys != "" {
+		middle = "  " + chrome.TertiaryStyle().Render(keys)
+	}
+	if middle != "" && !fitsMiddle(middle) {
+		middle = ""
 	}
 	room := m.width - ansi.StringWidth(middle) - ansi.StringWidth(hints) - 2
 	if room < 1 && m.statusText() != "" {
@@ -332,6 +364,9 @@ func (m *Model) toggleLayout() tea.Cmd {
 	}
 	if m.fleet != nil {
 		m.fleet.ShowFloor(m.layout == layoutFloor)
+		// Leaving the Floor stops the timeline's reads with it: the view is on
+		// screen only as part of the Floor (D5, D6).
+		m.showTimeline()
 	}
 	return nil
 }

@@ -84,11 +84,17 @@ type Model struct {
 	layout int
 	// grouping is how the Floor's list groups its items (D4).
 	grouping floorGrouping
+	// view is which of the Floor's two views the left column draws: the
+	// attention list, or each item's last twelve hours (D5).
+	view floorView
 	// floorSelected is the selected work item's id, so the selection survives a
 	// regroup, and floorCursor indexes the list's selectable rows — never a
 	// group header.
 	floorSelected string
 	floorCursor   int
+	// spanCursor indexes the selected item's spans in the timeline: the second
+	// cursor ← and → walk, which the status line reads out.
+	spanCursor int
 
 	// dimmed is true while the state is not connected: the panels keep the
 	// last state, and the rendering dims them.
@@ -444,30 +450,22 @@ type floorLine struct {
 }
 
 // floorLines builds the Floor's display list and its selectable rows: the
-// groups in order, each preceded by a header carrying its count.
+// groups in order, each preceded by a header carrying its count. It is the
+// attention list's own view of the rows; floorViewLines adds the timeline's.
 func (m Model) floorLines() (lines []floorLine, rows []floorRow) {
-	for _, group := range m.floorGroups() {
-		if len(group.Rows) == 0 {
-			continue
-		}
-		lines = append(lines, floorLine{header: true, text: group.Title, count: group.Count(), row: -1})
-		for _, row := range group.Rows {
-			lines = append(lines, floorLine{row: len(rows)})
-			rows = append(rows, row)
-		}
-	}
-	return lines, rows
+	return floorLinesOf(m.floorGroups())
 }
 
 // reconcileFloor holds the Floor's selection by item id across a regroup. A
 // selection that is still there follows its id; one that has gone keeps the
 // cursor's index, clamped to the list.
 func (m *Model) reconcileFloor() {
-	_, rows := m.floorLines()
+	_, rows := m.floorViewLines()
 	switch {
 	case len(rows) == 0:
 		m.floorCursor = 0
 		m.floorSelected = ""
+		m.spanCursor = 0
 	default:
 		idx, ok := floorRowIndex(rows, m.floorSelected)
 		if !ok {
@@ -475,18 +473,21 @@ func (m *Model) reconcileFloor() {
 			m.floorSelected = rows[idx].Order.Item.ID
 		}
 		m.floorCursor = idx
+		m.spanCursor = clamp(m.spanCursor, 0, max(len(m.floorTimelineSpans(rows[idx]))-1, 0))
 	}
 }
 
 // moveFloor moves the Floor's cursor over its selectable rows — never onto a
-// group header — and selects the row it lands on.
+// group header — and selects the row it lands on. The timeline's span cursor
+// follows the row it belongs to, so it starts at the new row's first span.
 func (m *Model) moveFloor(delta int) {
-	_, rows := m.floorLines()
+	_, rows := m.floorViewLines()
 	if len(rows) == 0 {
 		return
 	}
 	m.floorCursor = clamp(m.floorCursor+delta, 0, len(rows)-1)
 	m.floorSelected = rows[m.floorCursor].Order.Item.ID
+	m.spanCursor = 0
 }
 
 // floorRowIndex finds an item's row in rows.
@@ -504,7 +505,7 @@ func floorRowIndex(rows []floorRow, id string) (int, bool) {
 
 // selectedFloorRow is the Floor's selected row, and whether there is one.
 func (m Model) selectedFloorRow() (floorRow, bool) {
-	_, rows := m.floorLines()
+	_, rows := m.floorViewLines()
 	if idx, ok := floorRowIndex(rows, m.floorSelected); ok {
 		return rows[idx], true
 	}

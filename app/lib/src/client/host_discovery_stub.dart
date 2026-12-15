@@ -47,6 +47,13 @@ Future<List<HostSpec>> discoverHosts({
   ];
 }
 
+/// Whether a daemon is answering on this machine, which is what decides a
+/// first start (native apps D3, task 1).
+///
+/// A page was served by a daemon, so one always answers here: a browser is
+/// never asked how to run Marshal, and never draws the first-run screen.
+Future<bool> localDaemonAnswers() async => true;
+
 /// The hosts the daemon that served the page keeps a tunnel to, each reached
 /// through that daemon (one-daemon D10).
 ///

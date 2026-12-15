@@ -26,6 +26,21 @@ Future<void> startTray() async {
   ).start();
 }
 
+/// Installs this machine's daemon and starts it — the menu's own *Install*, run
+/// on behalf of the first-run screen's *Run Marshal here* (native apps D3).
+///
+/// It is the same command the menu offers, so a person who took that route
+/// finds the tray already describing the daemon it made.
+Future<void> installLocalDaemon() => DaemonCli().run(const ['daemon', 'install']);
+
+/// Stops this machine's daemon and leaves it installed, its data untouched —
+/// the menu's own *Stop*, run on behalf of Settings' mode row when the person
+/// leaves *run here* and chose to stop it (native apps D3).
+///
+/// Nothing here uninstalls: a person who returns to *run here* finds the daemon
+/// where they left it.
+Future<void> stopLocalDaemon() => DaemonCli().run(const ['daemon', 'stop']);
+
 /// TrayApp keeps the menu on the daemon's state and runs the commands the
 /// menu offers. A failure is shown in the menu and written to the log; it is
 /// never thrown at a user who has no window to read it in.

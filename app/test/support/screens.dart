@@ -54,6 +54,7 @@ import 'package:marshal_app/src/client/contract.g.dart'
         WireReceipt,
         WireStep,
         WireTool;
+import 'package:marshal_app/src/client/app_mode.dart';
 import 'package:marshal_app/src/client/fleet_profiles.dart';
 import 'package:marshal_app/src/client/host.dart' show HostKind, HostReach;
 import 'package:marshal_app/src/client/preference_store.dart';
@@ -123,6 +124,7 @@ import 'package:marshal_app/src/ui/automations/recipes_tab.dart';
 import 'package:marshal_app/src/ui/automations/schedules_tab.dart';
 import 'package:marshal_app/src/ui/automations/watches_tab.dart';
 import 'package:marshal_app/src/ui/debug/connection_check.dart';
+import 'package:marshal_app/src/ui/first_run/first_run_screen.dart';
 import 'package:marshal_app/src/ui/fleet/recovery_panel.dart';
 import 'package:marshal_app/src/ui/floor/floor_item_view.dart';
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
@@ -1768,6 +1770,10 @@ Widget _settings({int section = 0, StateKind? state}) {
   );
   final general = GeneralModel.fixture(
     preferences: preferences,
+    // The mode row (native apps D3): a desktop chose a mode, so the row is
+    // drawn, and the state below is the one in force.
+    mode: AppModeStore(_MemoryPreferences())
+      ..choose(AppMode.runHere),
     keyboard: [for (final key in threadKeys) (key.key, key.description)],
     daemon: _daemonInfo,
     now: () => shellNow,
@@ -2241,6 +2247,21 @@ final _daemonInfo = DaemonInfo(
   hosts: const [],
 );
 
+/// The first-run question (native apps D3, task 2): the two ways in, drawn as a
+/// person sees them before anything is chosen.
+///
+/// [failure] is the words a URL that failed the check comes back with, which is
+/// the state a fixture pins: the fields are kept and the reason sits under
+/// them.
+Widget _firstRun({StateKind? state, String? failure}) => FirstRunScreen(
+  onRunHere: () async {},
+  onConnect: (name, address) async => failure == null
+      ? const FirstRunAnswer.answered(version: '0.9.1')
+      : FirstRunAnswer.failed(failure),
+  state: state,
+  initialFailure: failure,
+);
+
 /// The registry of screens. F0 has one, the gallery; each later phase adds
 /// its screens here with fixture data, and `tooltips_test.dart`,
 /// `states_test.dart` and `overflow_test.dart` then hold them to the design
@@ -2269,6 +2290,33 @@ final screens = <ScreenCase>[
           now: DateTime.utc(2026, 11, 17, 4, 12),
           state: kind,
           onRetry: () {},
+        ),
+    },
+  ),
+  // Native apps D3, task 2: the one question a desktop asks on its first
+  // start. The second case is a URL that failed the check, which is the state
+  // a person meets when the address does not answer as a Marshal daemon.
+  ScreenCase(
+    name: 'first run',
+    ready: () => _firstRun(),
+    states: {
+      for (final kind in requiredStates) kind: () => _firstRun(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'first run · a URL that failed the check',
+    ready: () => _firstRun(
+      failure:
+          'the proxy at box.tailnet.ts.net asked for a browser sign-in, which '
+          'this app cannot do yet',
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _firstRun(
+          state: kind,
+          failure:
+              'the proxy at box.tailnet.ts.net asked for a browser sign-in, '
+              'which this app cannot do yet',
         ),
     },
   ),

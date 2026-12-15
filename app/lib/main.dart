@@ -76,6 +76,7 @@ import 'src/ui/automations/schedules_tab.dart';
 import 'src/ui/automations/watch_form.dart';
 import 'src/ui/automations/watches_tab.dart';
 import 'src/ui/inspector/host.dart';
+import 'src/ui/first_run/first_run_screen.dart';
 import 'src/ui/kit/kit.dart';
 import 'src/ui/library/library_place.dart';
 import 'src/ui/library/mcp_tab.dart';
@@ -191,25 +192,71 @@ Future<void> main() async {
     client: (name) =>
         hosts.hosts.firstWhere((host) => host.name == name).client,
   );
+  // The one question a first start asks (native apps D3): a machine with no
+  // choice saved and no daemon already answering is offered the two ways in
+  // before anything else. A saved choice, or a daemon already answering here,
+  // never sees it — which is what keeps somebody who uses the app today from
+  // meeting a question they never had.
+  final start = startOf(
+    saved: appMode.mode,
+    localDaemonAnswers: appMode.mode == null && await localDaemonAnswers(),
+  );
+  final askFirst = start == AppStart.ask;
+
   // Automations, Library and Settings (F7): their sections read one bridge,
   // so each keeps one set of models per host, built when a person first opens
-  // that host's place.
+  // that host's place. A browser was served by the daemon it reaches, so the
+  // mode row — and the question behind it — is a desktop's alone (D3).
   final sections = _Sections(
     hosts: hosts,
     store: store,
     preferences: preferences,
     signals: signals,
     urlHosts: urlHosts,
+    mode: kIsWeb ? null : appMode,
+    stopDaemon: kIsWeb ? null : stopLocalDaemon,
   );
   // The appearance and density General sets are the window's, so the root is
   // what listens: every screen is drawn under the theme the person chose, not
   // only the one they chose it on.
+  //
+  // A first start that finds no daemon and no saved choice gets one question
+  // instead of the Studio (native apps D3): the app listens to the mode too, so
+  // the answer replaces the question with the Studio it chose.
   runApp(
     AnimatedBuilder(
-      animation: preferences,
+      animation: Listenable.merge([preferences, appMode]),
       builder: (context, _) => EmberApp(
         brightness: preferences.brightness,
-        home: Studio(
+        home: askFirst && appMode.mode == null
+            ? FirstRunScreen(
+                onRunHere: () async {
+                  await installLocalDaemon();
+                  appMode.choose(AppMode.runHere);
+                },
+                onConnect: (name, address) async {
+                  final url = urlHostAddress(address);
+                  if (url == null) {
+                    return const FirstRunAnswer.failed(
+                      'That is not an address. Use the one the daemon’s proxy '
+                      'publishes, such as https://box.tailnet.ts.net',
+                    );
+                  }
+                  final answer = await probeUrlHost(url);
+                  final failure = answer.failure;
+                  if (failure != null) return FirstRunAnswer.failed(failure);
+                  final given = name.trim();
+                  urlHosts.add(
+                    UrlHost(
+                      name: given.isEmpty ? url.host : given,
+                      url: url,
+                    ),
+                  );
+                  appMode.choose(AppMode.connect);
+                  return FirstRunAnswer.answered(version: answer.version);
+                },
+              )
+            : Studio(
           density: preferences.density,
           // The Floor's grouping and its folded groups are this device's own
           // (floor-attention D4, D10): they go through the same store the
@@ -921,6 +968,8 @@ class _Sections {
     required this.preferences,
     required this.signals,
     required this.urlHosts,
+    required this.mode,
+    required this.stopDaemon,
   }) {
     _automations = PerHost<_Automations>(
       (host) => _Automations(
@@ -945,6 +994,8 @@ class _Sections {
         preferences: preferences,
         registry: hosts,
         urlHosts: urlHosts,
+        mode: mode,
+        stopDaemon: stopDaemon,
       ),
       dispose: (models) => models.dispose(),
     );
@@ -965,6 +1016,16 @@ class _Sections {
   /// preferences (native apps D1). One store under every host, as the fleet's
   /// host list is one.
   final UrlHosts urlHosts;
+
+  /// Whether this app runs Marshal here or connects elsewhere (native apps
+  /// D3), or null in a browser, which never chose. One store under every host,
+  /// as the fleet's host list is one.
+  final AppModeStore? mode;
+
+  /// Stops this machine's daemon, or null in a build that runs none. Settings'
+  /// mode row asks before leaving *run here*, and this is what acts on the
+  /// answer.
+  final Future<void> Function()? stopDaemon;
 
   /// Every host's signals, re-read whenever an Automations section writes:
   /// the Overview's card and the inbox's asks are that read's (spec D4).
@@ -1299,6 +1360,8 @@ class _Settings {
     required this.preferences,
     required HostRegistry registry,
     required UrlHosts urlHosts,
+    required AppModeStore? mode,
+    required Future<void> Function()? stopDaemon,
   }) : hosts = studioHostsModel(
          store: store,
          registry: registry,
@@ -1317,6 +1380,12 @@ class _Settings {
        factory = FactorySettingsModel(client),
        general = GeneralModel(
          preferences: preferences,
+         // The mode row is a desktop's (native apps D3): a browser was served
+         // by the daemon it reaches, so it never chose and has nothing to
+         // choose. The stop is the tray's own Stop, so the mode row runs the
+         // command the menu runs and nothing else.
+         mode: mode,
+         stopDaemon: stopDaemon,
          keyboard: [for (final key in threadKeys) (key.key, key.description)],
          daemonReader: client.daemon,
        ) {

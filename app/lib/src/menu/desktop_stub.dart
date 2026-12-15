@@ -7,3 +7,13 @@ library;
 
 /// Starts the menu-bar item on a platform that has one. A browser has none.
 Future<void> startTray() async {}
+
+/// Installs this machine's daemon. A browser runs no daemon, so there is
+/// nothing to install: the first-run screen that offers it is a desktop's
+/// (native apps D3).
+Future<void> installLocalDaemon() async =>
+    throw UnsupportedError('a browser runs no daemon');
+
+/// Stops this machine's daemon. A browser runs none to stop.
+Future<void> stopLocalDaemon() async =>
+    throw UnsupportedError('a browser runs no daemon');

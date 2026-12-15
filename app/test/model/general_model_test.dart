@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart' show Brightness;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:marshal_app/src/client/app_mode.dart';
 import 'package:marshal_app/src/model/general_model.dart';
 import 'package:marshal_app/src/model/thread_view_state.dart' show Density;
 
@@ -44,5 +45,113 @@ void main() {
     // Choosing what is already chosen changes nothing, so nothing is written.
     preferences.setAppearance(Appearance.dark);
     expect(saved, {'appearance': 'dark', 'density': 'outline'});
+  });
+
+  // Native apps D3, task 2: Settings › General shows the mode and lets the
+  // person change it. Leaving *run here* asks whether to stop this machine's
+  // daemon or leave it running, and never removes it.
+  group('the mode row', () {
+    /// A model over [mode], with [stopped] recording whether the daemon was
+    /// stopped.
+    (GeneralModel, List<String>) modelFor(AppModeStore? mode) {
+      final stopped = <String>[];
+      final model = GeneralModel.fixture(
+        preferences: GeneralPreferences(),
+        mode: mode,
+        stopDaemon: () async => stopped.add('stop'),
+      );
+      return (model, stopped);
+    }
+
+    test('is drawn with the mode in force', () {
+      final (model, _) = modelFor(
+        AppModeStore(null)..choose(AppMode.runHere),
+      );
+
+      final row = model.items.firstWhere((s) => s.id == 'mode');
+      expect(row.name, 'Where Marshal runs');
+      expect(row.value, 'runHere');
+      expect(row.chosenLabel, 'Run Marshal here');
+    });
+
+    test('a mode this device kept reads as connect', () {
+      final (model, _) = modelFor(AppModeStore(null)..choose(AppMode.connect));
+
+      expect(
+        model.items.firstWhere((s) => s.id == 'mode').value,
+        'connect',
+      );
+    });
+
+    test('a build with no mode has no row at all', () {
+      // A browser was served by the daemon it reaches, so it never chose.
+      final (model, _) = modelFor(null);
+
+      expect(
+        model.items.where((s) => s.id == 'mode'),
+        isEmpty,
+        reason: 'a browser is never asked how to run Marshal',
+      );
+    });
+
+    test('choosing run here keeps the daemon running', () async {
+      final store = AppModeStore(null)..choose(AppMode.connect);
+      final (model, stopped) = modelFor(store);
+
+      final row = model.items.firstWhere((s) => s.id == 'mode');
+      await model.persist(row.chosen('runHere'));
+
+      expect(store.mode, AppMode.runHere);
+      expect(
+        stopped,
+        isEmpty,
+        reason: 'returning to run here never stops the daemon on the way',
+      );
+    });
+
+    test('connecting and leaving it running does not stop the daemon', () async {
+      final store = AppModeStore(null)..choose(AppMode.runHere);
+      final (model, stopped) = modelFor(store);
+
+      final row = model.items.firstWhere((s) => s.id == 'mode');
+      await model.persist(row.chosen('connect'));
+
+      expect(store.mode, AppMode.connect);
+      expect(stopped, isEmpty);
+    });
+
+    test('connecting and stopping it stops the daemon, and only then', () async {
+      final store = AppModeStore(null)..choose(AppMode.runHere);
+      final (model, stopped) = modelFor(store);
+
+      final row = model.items.firstWhere((s) => s.id == 'mode');
+      final saved = await model.persist(row.chosen('connectStop'));
+
+      expect(store.mode, AppMode.connect, reason: 'the mode still changes');
+      expect(stopped, ['stop'], reason: 'the choice that says so stops it');
+      // The row says where the app ended up, not how it got there.
+      expect(saved.value, 'connect');
+    });
+
+    test('the change never uninstalls: only a stop is asked of the tray', () {
+      // The row offers a stop and nothing else, so the daemon a person left is
+      // the daemon they come back to.
+      final (model, _) = modelFor(
+        AppModeStore(null)..choose(AppMode.runHere),
+      );
+
+      final row = model.items.firstWhere((s) => s.id == 'mode');
+      expect(
+        row.choices.map((c) => c.value),
+        ['runHere', 'connect', 'connectStop'],
+      );
+      for (final choice in row.choices) {
+        expect(
+          choice.about.toLowerCase(),
+          isNot(contains('uninstall')),
+          reason: 'no choice uninstalls this machine’s daemon',
+        );
+      }
+    });
   });
 }

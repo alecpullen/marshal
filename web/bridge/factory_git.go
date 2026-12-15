@@ -138,6 +138,14 @@ func (g *factoryGit) Seed(ctx context.Context, item FactoryItem, worker FactoryW
 	if err != nil {
 		return "", "", factorySeedRefused(err)
 	}
+	// So is every approved input. The seed commits each one into the item's
+	// factory folder at the path it was read from, with the bytes the approval
+	// bound, so a worker never depends on a commit its clone cannot fetch
+	// (design D5).
+	inputs, err := factorySeedInputs(a.Project, item.ID, ap)
+	if err != nil {
+		return "", "", factorySeedRefused(err)
+	}
 	if _, err = g.git(ctx, a.Project, "show-ref", "--verify", "refs/heads/"+item.Branch); err == nil {
 		return "", "", factorySeedRefused(fmt.Errorf("factory: branch already exists"))
 	}
@@ -161,7 +169,7 @@ func (g *factoryGit) Seed(ctx context.Context, item FactoryItem, worker FactoryW
 	if err = os.MkdirAll(dir, 0o755); err != nil {
 		return "", "", err
 	}
-	staged := make([]string, 0, 2+len(edits))
+	staged := make([]string, 0, 2+len(edits)+len(inputs))
 	for name, data := range map[string]string{"plan.md": ap.Plan, "spec.md": ap.Spec} {
 		p := filepath.Join(dir, name)
 		if _, e := os.Lstat(p); e == nil {
@@ -173,6 +181,16 @@ func (g *factoryGit) Seed(ctx context.Context, item FactoryItem, worker FactoryW
 			return "", "", err
 		}
 		staged = append(staged, "docs/marshal-factory/"+item.ID+"/"+name)
+	}
+	// Every approved input is written beside the plan and spec, with the bytes
+	// the approval bound. applySeedEdit creates the input's directories, refuses
+	// a path outside the checkout or through a symlink, and writes through a
+	// temp file so the destination never resolves one.
+	for _, input := range inputs {
+		if err = applySeedEdit(a.Project, input); err != nil {
+			return "", "", err
+		}
+		staged = append(staged, input.Path)
 	}
 	for _, edit := range edits {
 		if g.beforeSeedWrite != nil {
@@ -200,7 +218,7 @@ func (g *factoryGit) Seed(ctx context.Context, item FactoryItem, worker FactoryW
 	if branch != item.Branch || dirty || head == old {
 		return "", "", fmt.Errorf("factory: seed commit did not produce a clean owned branch")
 	}
-	if err = g.verifySeed(ctx, a.Project, head, edits); err != nil {
+	if err = g.verifySeed(ctx, a.Project, head, append(edits, inputs...)); err != nil {
 		return "", "", err
 	}
 	return head, tree, nil
@@ -453,6 +471,65 @@ func applySeedEdit(root string, edit factorySeedEdit) error {
 		return err
 	}
 	return nil
+}
+
+// factorySeedInputPath is where the seed commits one recorded input: under the
+// item's factory folder, at the path it was read from. It is the path a prompt
+// names, so a worker reads the approved bytes from its own checkout.
+func factorySeedInputPath(itemID, rawPath string) string {
+	rel, err := factorySourcePath(rawPath)
+	if err != nil {
+		// An approval the bridge would have refused: name the path as recorded
+		// rather than inventing one, so the prompt does not claim a file it
+		// never wrote.
+		rel = rawPath
+	}
+	return "docs/marshal-factory/" + itemID + "/inputs/" + rel
+}
+
+// factorySeedFilePath is where the seed commits the plan or the spec itself,
+// beside the inputs it was read from.
+func factorySeedFilePath(itemID, name string) string {
+	return "docs/marshal-factory/" + itemID + "/" + name
+}
+
+// factorySeedInput is one approved input as the seed writes it: the checkout
+// path under the item's factory folder, and the approved bytes. It is a seed
+// edit so the same writer, the same refusals and the same after-commit
+// verification apply to an input as to a reviewed file selection.
+//
+// factorySeedInputs answers them for one approval, before the seed creates the
+// branch: an input whose path leaves the checkout, or would be written twice
+// with different bytes, is a refusal that changes nothing (design D5).
+func factorySeedInputs(root, itemID string, ap FactoryApproval) ([]factorySeedEdit, error) {
+	inputs := factoryApprovalInputs(ap.Plan, ap.Spec, ap.PlanFrom, ap.SpecFrom)
+	edits := make([]factorySeedEdit, 0, len(inputs))
+	seen := make(map[string][]byte, len(inputs))
+	for _, input := range inputs {
+		rel, err := factorySourcePath(input.Source.Path)
+		if err != nil {
+			return nil, err
+		}
+		target := factorySeedInputPath(itemID, rel)
+		if prior, ok := seen[target]; ok {
+			// A plan and a spec read from one file are one input. Only the same
+			// bytes, though: two different approvals of one path would make the
+			// second write the first's bytes, so the seed refuses instead.
+			if !bytes.Equal(prior, []byte(input.Text)) {
+				return nil, fmt.Errorf("factory: the plan and the spec both name %s, with different bytes", rel)
+			}
+			continue
+		}
+		seen[target] = []byte(input.Text)
+		if err := factoryInsideCheckout(root, target); err != nil {
+			return nil, err
+		}
+		if err := factoryNoSymlinkComponent(root, target); err != nil {
+			return nil, err
+		}
+		edits = append(edits, factorySeedEdit{Path: target, Operation: plannerFileCreate, Content: []byte(input.Text)})
+	}
+	return edits, nil
 }
 
 // verifySeed holds the commit to the selection it applied: every selected file's

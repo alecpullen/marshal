@@ -720,6 +720,13 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 		if err := a.preflight(ctx, item.Draft.Config, cmd.RequestID); err != nil {
 			return FactoryItem{}, err
 		}
+		// Every input the draft read from the repository must still be
+		// reachable where the draft says it is. The refusal belongs here, while
+		// the person can still fix the draft, rather than mid-run in a worker's
+		// checkout that may never have held the commit (design D5).
+		if err := a.factoryCheckApprovalInputs(ctx, item.Draft); err != nil {
+			return FactoryItem{}, err
+		}
 		// The settings the approval freezes are resolved here, outside the
 		// journal's lock, and ride the append that writes the revision. The
 		// version the reviewer displayed is checked against the current one,

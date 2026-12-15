@@ -244,18 +244,20 @@ func TestHandoverDeployActivatesWithoutWaitingForTheTurn(t *testing.T) {
 	}
 }
 
-// TestHandoverDeployKeepsTheTurnAndCompletesTheStep is the whole rehearsal, and
-// the second half of it is not delivered yet.
+// TestHandoverDeployKeepsTheTurnAndCompletesTheStep is the whole rehearsal: a
+// worker's turn is parked on a question when the daemon hands over, the question
+// outlives the re-exec, and answering it on the new process finishes the turn and
+// runs the step exactly once.
 //
-// It is here as a skipping test rather than as a passing one with the tail cut
-// off, because the difference matters to whoever reads this next: R3's own
-// contract — activation that does not wait for the turn, with the turn carried
-// rather than ended — is what the test above proves on a real socket, and the
-// rest of the plan's Task 5 wants the turn *finished* on the new process.
+// It is the test that found the five defects below, each fixed where the comment
+// says. It stayed skipped while they were open rather than being cut down to the
+// part that passed: R3's own contract — activation that does not wait for the
+// turn — is what TestHandoverDeployActivatesWithoutWaitingForTheTurn proves, and
+// the rest of the plan's Task 5 wants the turn *finished* on the new process.
 //
-// WHAT WAS ACTUALLY WRONG, and what is left. Established by instrumenting this
-// fixture, and by probes (a turn ledger that named its writer and reader, a
-// reattach that named its process, an ask hub that named its connection).
+// Established by instrumenting this fixture, and by probes (a turn ledger that
+// named its writer and reader, a reattach that named its process, an ask hub that
+// named its connection).
 //
 //  1. FIXED — the turn ledger was private per connection. newTurnManagerFor
 //     accepted `turns *turnLedger` and never put it in TurnManagerConfig, so
@@ -285,26 +287,16 @@ func TestHandoverDeployActivatesWithoutWaitingForTheTurn(t *testing.T) {
 //     web/bridge/socket.go now keeps the reader and hands it to the child's
 //     read loop (readHalf's src).
 //
-// WHAT IS STILL MISSING, and why this test cannot pass yet. With all four
-// applied, the re-sent question still does not reach the bridge: an instrumented
-// run shows the agent's ask hub waking on the new connection and writing
-// session/request_question, and the bridge's handleChildRequest is never
-// entered for it — so the ask neither parks nor is declined, and the turn stays
-// parked on a question nothing re-offers. That is plan 2's R2 decision 1
-// ("outbound asks wait for the next connection") not holding end to end for a
-// socket-served agent, and it is where this work stops.
-//
-// It is skipped, not deleted: the assertions below are the acceptance criteria
-// for closing it, and they are already written against the production routes.
-// Set MARSHAL_HANDOVER_E2E=1 to run it.
+//  5. FIXED — the handshake read past that frame and dropped it. This is the one
+//     that left the question unasked: askAgentIdentity skips every frame that is
+//     not its answer, and the re-sent session/request_question is such a frame,
+//     so the handshake consumed it from the socket and threw it away. Nothing
+//     was left to broker, which is why handleChildRequest was never entered while
+//     the agent showed the ask going out. The frames it reads past are now kept
+//     and replayed ahead of the connection (keptThen), in arrival order, so the
+//     read loop answers under the id the agent is waiting on.
+//     TestIdentityHandshakeKeepsTheFramesItReadsPast pins it on its own.
 func TestHandoverDeployKeepsTheTurnAndCompletesTheStep(t *testing.T) {
-	if os.Getenv("MARSHAL_HANDOVER_E2E") == "" {
-		t.Skip("blocked on R2 for socket-served agents: the turn now survives the hand-over " +
-			"(shared turn ledger, a runtime rooted in the host, a load that adopts the live " +
-			"session, a reattach handshake that keeps its read-ahead), but the question it is " +
-			"parked on is never re-offered — the agent writes session/request_question on the " +
-			"new connection and the bridge never handles it")
-	}
 	d := newE2EDrain(t)
 	effect := func(name string) string { return "echo " + name + " >> " + filepath.Join(d.dir, "effects.log") }
 	d.serve(t, map[string][]e2eTurn{

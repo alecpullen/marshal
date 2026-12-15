@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -248,9 +249,10 @@ func (s *socketTransport) Open() (io.WriteCloser, io.ReadCloser, io.ReadCloser, 
 
 // streams wires one live connection into the three streams Child reads and
 // writes, recording which generation it is. buffered, when non-nil, is where
-// frames are read from: a reattach handshake's reader, which may already hold
-// one the agent sent.
-func (s *socketTransport) streams(conn net.Conn, buffered *bufio.Reader, rec *agentRecord, cmd *exec.Cmd) (io.WriteCloser, io.ReadCloser, io.ReadCloser, error) {
+// frames are read from: a reattach handshake's reader, which yields every frame
+// the handshake read past — including an ask the agent re-sent (fast restart, R2
+// decision 1).
+func (s *socketTransport) streams(conn net.Conn, buffered io.Reader, rec *agentRecord, cmd *exec.Cmd) (io.WriteCloser, io.ReadCloser, io.ReadCloser, error) {
 	lost := make(chan struct{})
 	s.mu.Lock()
 	s.cmd, s.conn, s.lost, s.record, s.reused = cmd, conn, lost, rec, cmd == nil
@@ -296,7 +298,7 @@ func signalTarget(rec agentRecord) bool {
 // starting a second one on the same path would give the daemon two. A recorded
 // process that is alive while nothing listens on its path is the other case: the
 // id was reused, so the record is stale like any other.
-func (s *socketTransport) reattach() (net.Conn, *bufio.Reader, *agentRecord, error) {
+func (s *socketTransport) reattach() (net.Conn, io.Reader, *agentRecord, error) {
 	rec, err := readAgentRecord(s.recordPath())
 	if err != nil {
 		return nil, nil, nil, nil
@@ -342,8 +344,9 @@ func (s *socketTransport) reattach() (net.Conn, *bufio.Reader, *agentRecord, err
 	// connection.
 	//
 	// buffered is where the connection's frames must be read from: it is the
-	// handshake's own reader, and it may already hold a frame the agent sent
-	// after its answer (fast restart, R2 decision 1).
+	// handshake's own reader, which holds every frame the handshake read past —
+	// including the ask a reattached agent re-sent on this connection (fast
+	// restart, R2 decision 1).
 	token, _, level, buffered, err := askAgentIdentity(conn, rec.PID)
 	if err != nil {
 		// The peer is the recorded process, so the record is not wrong; the
@@ -600,16 +603,17 @@ const identityCallID = 1
 // check both halves of the proof.
 //
 // Frames the agent emits unprompted — a running turn's session/update
-// notifications — are skipped, so the handshake cannot be derailed by work the
-// agent was already doing when the daemon came back.
+// notifications, or the approval or question it held — are not this call's
+// answer, so it reads past them. They are *kept*, not dropped: a reattached
+// agent re-sends its held ask the moment the connection attaches, which can be
+// before this request is answered, and an ask that is swallowed here is never
+// repeated. They are replayed to the read loop ahead of the rest of the
+// connection, so an ask held across a hand-over is still offered on the new
+// process (fast restart, R2 decision 1 and R3).
 //
-// The reader is returned rather than discarded. A reattached agent re-sends the
-// approval or question it held the moment this connection attaches, so the very
-// next frame after the identity answer can be a child-initiated request. A
-// scanner throws its read-ahead away with itself, which would swallow that
-// frame and leave the ask waiting for an answer nothing ever sends; the caller
-// therefore continues from this reader (fast restart, R2 decision 1).
-func askAgentIdentity(conn net.Conn, wantPID int) (token string, pid int, controlLevel int, br *bufio.Reader, err error) {
+// The reader is returned rather than discarded for the same reason: a scanner
+// throws its read-ahead away with itself.
+func askAgentIdentity(conn net.Conn, wantPID int) (token string, pid int, controlLevel int, rest io.Reader, err error) {
 	if err := conn.SetDeadline(time.Now().Add(reattachDialTimeout)); err != nil {
 		return "", 0, 0, nil, err
 	}
@@ -619,7 +623,12 @@ func askAgentIdentity(conn net.Conn, wantPID int) (token string, pid int, contro
 	if _, err := io.WriteString(conn, request+"\n"); err != nil {
 		return "", 0, 0, nil, err
 	}
-	br = bufio.NewReaderSize(conn, 64<<10)
+	br := bufio.NewReaderSize(conn, 64<<10)
+	// kept is every frame read here that was not this call's answer, in the
+	// order it arrived. It is handed back ahead of the connection, so a held
+	// ask the agent re-sent on this connection reaches the read loop that
+	// brokers it instead of being swallowed by the handshake.
+	var kept bytes.Buffer
 	for {
 		line, readErr := br.ReadBytes('\n')
 		if readErr != nil {
@@ -641,13 +650,19 @@ func askAgentIdentity(conn net.Conn, wantPID int) (token string, pid int, contro
 			} `json:"error"`
 		}
 		if err := json.Unmarshal(line, &frame); err != nil {
+			kept.Write(line)
 			continue
 		}
 		if frame.Method != "" || len(frame.ID) == 0 {
-			// A notification or a child-initiated request: not our answer.
+			// A notification or a child-initiated request: not our answer, but
+			// it belongs to the connection, so it is replayed rather than
+			// dropped. The held question or approval a reattached agent
+			// re-sends arrives exactly here.
+			kept.Write(line)
 			continue
 		}
 		if string(frame.ID) != fmt.Sprintf("%d", identityCallID) {
+			kept.Write(line)
 			continue
 		}
 		if frame.Error != nil {
@@ -659,8 +674,20 @@ func askAgentIdentity(conn net.Conn, wantPID int) (token string, pid int, contro
 		if wantPID != 0 && frame.Result.PID != wantPID {
 			return "", frame.Result.PID, 0, nil, fmt.Errorf("bridge: agent/identity names process %d, want %d", frame.Result.PID, wantPID)
 		}
-		return frame.Result.Token, frame.Result.PID, frame.Result.ControlLevel, br, nil
+		return frame.Result.Token, frame.Result.PID, frame.Result.ControlLevel, keptThen(br, &kept), nil
 	}
+}
+
+// keptThen returns a reader that yields the frames the identity handshake read
+// past and kept, then the rest of the connection. Reading the kept frames first
+// preserves arrival order, which is what makes a replayed request answerable:
+// its id is the one the agent is waiting on, and the read loop writes the answer
+// back under it.
+func keptThen(br *bufio.Reader, kept *bytes.Buffer) io.Reader {
+	if kept.Len() == 0 {
+		return br
+	}
+	return io.MultiReader(bytes.NewReader(kept.Bytes()), br)
 }
 
 // dialAgentSocket polls until the agent binds its socket or the timeout

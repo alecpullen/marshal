@@ -205,6 +205,53 @@ func echoOver(t *testing.T, stdin io.WriteCloser, stdout io.ReadCloser, method s
 	return answer.Result
 }
 
+// TestIdentityHandshakeKeepsTheFramesItReadsPast is the fifth defect the
+// hand-over rehearsal found, pinned on its own (fast restart, R2 decision 1 and
+// R3). A reattached agent re-sends the approval or question it held the moment
+// the control connection attaches, so that frame can arrive before the identity
+// answer. The handshake reads past it — and used to throw it away, which left the
+// turn parked on a question nothing ever asked again. Every frame it reads past
+// must reach the caller's reader, in arrival order.
+func TestIdentityHandshakeKeepsTheFramesItReadsPast(t *testing.T) {
+	client, agent := net.Pipe()
+	defer client.Close()
+	defer agent.Close()
+
+	const held = `{"jsonrpc":"2.0","id":77,"method":"session/request_question","params":{"sessionId":"s1","questionId":"q1"}}`
+
+	go func() {
+		// Answer the identity request only after sending the ask the agent is
+		// holding, which is the race this pins: the ask is on the wire first.
+		reader := bufio.NewReader(agent)
+		if _, err := reader.ReadBytes('\n'); err != nil {
+			return
+		}
+		if _, err := io.WriteString(agent, held+"\n"); err != nil {
+			return
+		}
+		_, _ = fmt.Fprintf(agent,
+			`{"jsonrpc":"2.0","id":%d,"result":{"token":"tok","pid":0}}`+"\n", identityCallID)
+	}()
+
+	token, _, _, rest, err := askAgentIdentity(client, 0)
+	if err != nil {
+		t.Fatalf("askAgentIdentity: %v", err)
+	}
+	if token != "tok" {
+		t.Fatalf("token = %q, want tok", token)
+	}
+	if rest == nil {
+		t.Fatal("the handshake returned no reader")
+	}
+	frame, err := bufio.NewReader(rest).ReadBytes('\n')
+	if err != nil {
+		t.Fatalf("read the frame the handshake read past: %v", err)
+	}
+	if got := strings.TrimSuffix(string(frame), "\n"); got != held {
+		t.Fatalf("the frame the handshake read past is\n%s\nwant\n%s", got, held)
+	}
+}
+
 // TestSocketTransportStartsAndServesOverItsSocket pins R1 decision 1: a host
 // agent runs `marshal acp --listen unix://…` in its own process group, and the
 // daemon talks to it over that socket rather than a pipe. The record is written

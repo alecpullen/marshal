@@ -118,6 +118,31 @@ offered.
 - **Running a daemon.** A phone runs no Marshal and starts no agents. That is
   the desktop's job, or a host the daemon keeps a tunnel to.
 
+## Checking it on a phone, before a rollout
+
+The automated suites cover the split, the phone shapes and the back and resume
+rules, and a debug APK is built on every pull request that touches `app/`. None
+of that draws a real frame on a real device, so the walk-through below is a
+**pre-rollout step**, done on a phone joined to the tailnet, before an APK is
+handed out:
+
+1. Install the build (`adb install -r build/app/outputs/flutter-apk/app-debug.apk`,
+   or the release asset) and open it. It should open on **Add your first host**,
+   not on an empty studio.
+2. Add the daemon by its `web_url`, named for the machine (for example
+   `strix`). The **Check the address** read must show that daemon's version.
+3. Open the **Floor**, open an item, and answer a question — one round trip that
+   proves the HTTPS transport, the host's stream and a write.
+4. Rotate the phone in both orientations, then set the system font scale to
+   **130%** and repeat steps 2–3. Any overflow is a kit or screen fix.
+5. Send the app to the background and bring it back. The Floor must refresh once
+   and the item you had open must still be open; it must not reload.
+6. Press back from an item, from Settings, and from the Floor: back goes inside
+   the Studio first (item → Settings → Floor) and leaves the app only from the
+   Floor.
+
+Record the result with screenshots on the pull request or the release.
+
 ## Developing on it
 
 ```bash

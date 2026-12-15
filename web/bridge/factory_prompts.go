@@ -669,6 +669,17 @@ func factoryDelegationCap(settings FactorySubagentSettings) int {
 	return settings.Concurrency
 }
 
+// factoryDelegationModelSentence tells a worker which model its children run on,
+// so it does not ask for another (design D7). An approval that names no model
+// leaves children on the worker's own route, which is what they inherit, and the
+// sentence says the rule that follows from that.
+func factoryDelegationModelSentence(settings FactorySubagentSettings) string {
+	if settings.Model == "" {
+		return "Your children run on the model this session runs on. A child on another model is refused by the factory, so do not ask for one.\n"
+	}
+	return "Your children run on " + settings.Model + ". A child on another model is refused by the factory, so do not ask for one.\n"
+}
+
 // factoryImplementerDelegationSection is what an implementer whose approved
 // snapshot enables subagents is told about delegating. The plan's own
 // "Parallel-safe with" marks say what may run in parallel; this section says
@@ -682,6 +693,7 @@ func factoryImplementerDelegationSection(settings FactorySubagentSettings) strin
 	var b strings.Builder
 	b.WriteString("Delegation:\n")
 	fmt.Fprintf(&b, "This approval allows subagents, up to %d at a time. A plan task marked \"Parallel-safe with\" another may be given to a child instead of done here; tasks the plan does not mark that way stay yours, in plan order.\n", factoryDelegationCap(settings))
+	b.WriteString(factoryDelegationModelSentence(settings))
 	b.WriteString("- Commit whatever the children need first, then call agent.run once per task, one task per child. Leave the workspace at its default: each child gets its own isolated worktree and branch.\n")
 	b.WriteString("- Tell each child to commit its own task, using the plan's commit title for that task.\n")
 	b.WriteString("- When a child finishes, inspect its candidate commit. Then either integrate it with agent.integrate, or abandon it with agent.discard and do that task yourself.\n")
@@ -702,6 +714,7 @@ func factoryReviewerDelegationSection(settings FactorySubagentSettings) string {
 	var b strings.Builder
 	b.WriteString("Delegation:\n")
 	fmt.Fprintf(&b, "This approval allows subagents, up to %d at a time. A large review may be split by area: give each child a disjoint set of paths and dispatch it with agent.run, passing \"workspace\": \"shared\" so it reads the checkout you are reviewing.\n", factoryDelegationCap(settings))
+	b.WriteString(factoryDelegationModelSentence(settings))
 	b.WriteString("Tell every child to read only and edit nothing. Merge their findings into your one report and remove what they duplicate; the findings you report are yours.\n")
 	return b.String()
 }

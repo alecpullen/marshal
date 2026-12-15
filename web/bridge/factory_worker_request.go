@@ -145,14 +145,28 @@ func (c *FactoryController) refuseWorkerRequest(item FactoryItem) error {
 	}
 	for n := len(item.Workers) - 1; n >= 0; n-- {
 		w := item.Workers[n]
-		// Only a live reviewer's mode request is the factory's to answer. A
-		// parked or retired worker has no runtime to hold one, a question is the
-		// person's, and an implementer runs in Act already.
-		if w.Role != "reviewer" || w.Parked || factoryWorkerRetired(item, w.AgentID) {
+		// Only a live worker holds a request. A parked or retired one has no
+		// runtime to hold it.
+		if w.Parked || factoryWorkerRetired(item, w.AgentID) {
 			continue
 		}
 		req, ok := read(w.AgentID)
-		if !ok || req.Kind != contract.PendingApproval || req.Tool != "mode.request" {
+		if !ok || req.Kind != contract.PendingApproval {
+			// A question is the person's, always.
+			continue
+		}
+		kind, reason := "", ""
+		switch {
+		case req.Tool == "mode.request" && w.Role == "reviewer":
+			// An implementer runs in Act already, so only a reviewer's mode
+			// request is the factory's to refuse (design D5).
+			kind, reason = "reviewer_mode_refused", reviewerModeRefusal
+		case req.Risk == "model-cost-consent":
+			// A worker's children run on the model its approval allows, so a
+			// consent asking about any other model is the factory's to refuse
+			// rather than the person's to weigh (design D7).
+			kind, reason = "worker_model_refused", factoryWorkerModelRefusal(factoryWorkerChildModel(item, w))
+		default:
 			continue
 		}
 		if err := refuse(req.SessionID, req.RequestID); err != nil {
@@ -163,11 +177,48 @@ func (c *FactoryController) refuseWorkerRequest(item FactoryItem) error {
 			}
 			return err
 		}
-		_, err := c.internalUpdate(item, "reviewer_mode_refused", func(dst *FactoryItem) error {
-			dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "reviewer_mode_refused", Message: reviewerModeRefusal})
+		_, err := c.internalUpdate(item, kind, func(dst *FactoryItem) error {
+			dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: kind, Message: reason})
 			return nil
 		})
 		return err
 	}
 	return nil
+}
+
+// factoryWorkerChildModel is the model one factory worker's children may run on:
+// the approval's own subagent model when it names one, and otherwise the model
+// the worker itself runs on, which its children inherit (design D7).
+func factoryWorkerChildModel(item FactoryItem, w FactoryWorker) string {
+	if len(item.Approvals) == 0 {
+		return ""
+	}
+	approval := item.Approvals[len(item.Approvals)-1]
+	settings := approval.ImplementerSubagents
+	routing := approval.Config.ImplementerRouting
+	if w.Role == "reviewer" {
+		settings = approval.ReviewerSubagents
+		routing = factoryReviewerRouteFor(item, approval.Revision, 0, approval.Config)
+	}
+	if settings.Model != "" {
+		return settings.Model
+	}
+	var route struct {
+		Model string `json:"model"`
+	}
+	if json.Unmarshal(factoryWorkerRoute(routing, w.Role), &route) == nil {
+		return route.Model
+	}
+	return ""
+}
+
+// factoryWorkerModelRefusal is why a child on another model is refused, naming
+// the model the approval allows. A worker whose route names no model runs on the
+// engine's default, which this cannot name, so the reason says what the rule is
+// instead of inventing one.
+func factoryWorkerModelRefusal(allowed string) string {
+	if allowed == "" {
+		return "a child runs on the model this worker runs on; it may not run on another"
+	}
+	return "children run on " + allowed + "; a child may not run on another model"
 }

@@ -2562,7 +2562,16 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 		}
 		kind := "worker_failed"
 		if e.Kind == "set_ready" {
-			kind = "conflict"
+			// A ready step that refused before dispatch says what it was. The pull
+			// request's identity, branch, base or head moving outside factory
+			// ownership is a conflict; everything else — a round with nothing to
+			// describe it, a forge that would not open, a pull request that is not
+			// there — is raised under its own kind with its own message, because
+			// `conflict` means ownership and nothing else (design D2).
+			kind = "ready_refused"
+			if outcome.StopReason == factoryStopOwnershipChanged {
+				kind = "conflict"
+			}
 		}
 		if e.Kind == "stack" {
 			// A base the needs cannot share is a question naming the two needs
@@ -2908,7 +2917,7 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			factoryChecksStarted(&i, now, "the pull request went back to draft because a need left ready; the item waits on the checks of the head it re-readies")
 			break
 		}
-		factoryDecision(&i, "conflict", "PR readiness revoked after revision or CI evidence changed", now)
+		factoryDecision(&i, "readiness_revoked", "PR readiness revoked after revision or CI evidence changed", now)
 	}
 	i.History = append(i.History, FactoryEvent{At: now, Kind: "effect_completed", EffectID: effectID, Message: e.Kind})
 	return i, nil

@@ -1759,7 +1759,10 @@ func narrationControllerItem(t *testing.T, s *FactoryStore, narrate bool) Factor
 	return i
 }
 
-func TestFactoryControllerRecordsReasonForMissingNarration(t *testing.T) {
+// A round that recorded no narration no longer stops the item for it: the factory
+// writes the description from the round's report and the ready step goes on (design
+// D2), and the body says the description is the factory's own.
+func TestFactoryControllerWritesTheNarrationTheRoundDidNot(t *testing.T) {
 	s, err := OpenFactoryStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -1777,11 +1780,17 @@ func TestFactoryControllerRecordsReasonForMissingNarration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if saved.Decision == nil || saved.Decision.Kind != "conflict" || !strings.Contains(saved.Decision.Reason, "narration") {
-		t.Fatalf("decision does not name the missing narration: %+v", saved.Decision)
+	if saved.Decision != nil {
+		t.Fatalf("a round without a narration stopped the item: %+v", saved.Decision)
 	}
-	if saved.State == "ready" || !saved.PRs[len(saved.PRs)-1].Draft || len(forge.mutations) != 0 || len(forge.bodies) != 0 {
-		t.Fatalf("refusal mutated the pull request: state=%s pr=%+v mutations=%v bodies=%q", saved.State, saved.PRs[len(saved.PRs)-1], forge.mutations, forge.bodies)
+	if len(forge.bodies) != 1 {
+		t.Fatalf("the description was not written: %q", forge.bodies)
+	}
+	if body := forge.bodies[0]; !strings.Contains(body, "implemented") || !strings.Contains(body, "written from the round's report") {
+		t.Fatalf("the body is not the round's report:\n%s", body)
+	}
+	if saved.State != "ready" || saved.PRs[len(saved.PRs)-1].Draft {
+		t.Fatalf("the item did not go on: state=%s pr=%+v", saved.State, saved.PRs[len(saved.PRs)-1])
 	}
 }
 
@@ -1803,8 +1812,8 @@ func TestFactoryControllerRecordsReasonForUnsupportedDescription(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if saved.Decision == nil || saved.Decision.Kind != "conflict" || !strings.Contains(saved.Decision.Reason, "pull request descriptions") {
-		t.Fatalf("decision does not name the unsupported capability: %+v", saved.Decision)
+	if saved.Decision == nil || saved.Decision.Kind != "ready_refused" || !strings.Contains(saved.Decision.Reason, "pull request descriptions") {
+		t.Fatalf("decision does not name the unsupported capability under its own kind: %+v", saved.Decision)
 	}
 	if saved.State == "ready" || !saved.PRs[len(saved.PRs)-1].Draft || len(forge.mutations) != 0 {
 		t.Fatalf("refusal mutated the pull request: state=%s pr=%+v mutations=%v", saved.State, saved.PRs[len(saved.PRs)-1], forge.mutations)

@@ -924,6 +924,8 @@ void main() {
     String mergeable = '',
     FactoryWorkerStatus? worker,
     List<String>? actions,
+    FactoryProviderPoolRoute? route,
+    String? waitingReason,
   }) => FactoryItemStatus(
     itemID: id,
     cause: cause,
@@ -936,6 +938,8 @@ void main() {
     mergeable: mergeable,
     worker: worker,
     actions: actions,
+    route: route,
+    waitingReason: waitingReason,
     observedAt: '2026-11-17T09:45:00Z',
     waitingSince: '2026-11-17T09:45:00Z',
   );
@@ -1088,6 +1092,75 @@ void main() {
         WorkItemView.of('local', item, now: now).now.single.description,
         'The implementation',
         reason: 'the view carries the rows the page draws',
+      );
+    });
+
+    // The route its approved pool admitted the implementer turn on (factory
+    // provider pools design): the page says which model the turn runs on
+    // rather than leaving it to be inferred. A turn outside a pool keeps no
+    // route row.
+    test('a pooled turn names its route, and a pinned turn names none', () {
+      final item = factoryItem(state: 'implementing');
+      final pooled = nowOf(
+        item,
+        statusOf(
+          route: const FactoryProviderPoolRoute(
+            model: 'ollama-cloud/deepseek-v4.1-flash:1214',
+            thinking: 'high',
+          ),
+        ),
+        now,
+      );
+      final route = pooled.firstWhere((row) => row.name == 'Route');
+      expect(
+        route.description,
+        'ollama-cloud/deepseek-v4.1-flash:1214 · high',
+      );
+
+      final plain = nowOf(
+        item,
+        statusOf(route: const FactoryProviderPoolRoute(model: 'alpha/model')),
+        now,
+      );
+      expect(
+        plain.firstWhere((row) => row.name == 'Route').description,
+        'alpha/model',
+        reason: 'a route with the model’s own effort names the model alone',
+      );
+
+      final pinned = nowOf(item, statusOf(), now);
+      expect(pinned.any((row) => row.name == 'Route'), isFalse);
+    });
+
+    // The scheduler owes the item its next step and its checks have answered:
+    // the bridge's WaitingReason says what it is about to derive, which the
+    // page shows in the Next row rather than leaving the person to guess.
+    test('a waiting reason is said in the Next row', () {
+      final item = factoryItem(state: 'checking');
+      final rows = nowOf(
+        item,
+        statusOf(
+          waitingReason:
+              'the scheduler is about to derive this item\u2019s next step: '
+              'its checks finished on 1a2b3c4d and nothing else is running',
+        ),
+        now,
+      );
+      final next = rows.firstWhere((row) => row.name == 'Next');
+      expect(
+        next.description,
+        startsWith('The scheduler is about to derive this item\u2019s next step'),
+      );
+
+      // A step already derived keeps its own Next row, not the wait's words.
+      final derived = nowOf(
+        item,
+        statusOf(next: 'publish', waitingReason: 'about to derive'),
+        now,
+      );
+      expect(
+        derived.firstWhere((row) => row.name == 'Next').description,
+        'Pushes the kept work, then waits for checks',
       );
     });
 

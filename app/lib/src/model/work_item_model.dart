@@ -668,6 +668,29 @@ List<NowRow> nowOf(FactoryItem item, FactoryItemStatus? status, DateTime now) {
   } else if (next.isNotEmpty) {
     final note = nextStepNote(next, status?.nextRound ?? 0);
     if (note != null) rows.add(NowRow('Next', note));
+  } else {
+    // The scheduler owes the item its next step and its checks have answered
+    // (the bridge's WaitingReason): "Next" says what it is about to derive
+    // rather than leaving the person to guess from "waiting on the worker".
+    final reason = (status?.waitingReason ?? '').trim();
+    if (reason.isNotEmpty) {
+      rows.add(NowRow('Next', _capitalise(reason)));
+    }
+  }
+
+  // The route the implementer turn runs on, when its approved pool admitted
+  // it on one (factory provider pools design): the Studio says which model
+  // the turn runs on rather than leaving it to be inferred. Absent for a turn
+  // outside a pool, a pinned route, and an older effect that selected none.
+  final route = status?.route;
+  if (route != null && route.model.trim().isNotEmpty) {
+    final thinking = (route.thinking ?? '').trim();
+    rows.add(
+      NowRow(
+        'Route',
+        thinking.isEmpty ? route.model : '${route.model} · $thinking',
+      ),
+    );
   }
 
   final continuing = status?.continuing ?? 0;

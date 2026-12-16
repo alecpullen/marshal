@@ -838,8 +838,10 @@ void main() {
       String waitingFor = '',
       String refused = '',
       List<FactoryProviderPause>? providerPauses,
+      List<FactoryProviderPoolStatus>? providerPools,
     }) => FactoryHealth(
       providerPauses: providerPauses,
+      providerPools: providerPools,
       scheduler: scheduler,
       lastPassAt: '2026-11-17T09:55:00Z',
       passStartedAt: passStartedAt,
@@ -1023,6 +1025,161 @@ void main() {
         );
       },
     );
+
+    // A capped or pooled provider profile: reservations against the turns
+    // cap, the requests in flight read from the shared slot lease state, and
+    // when a temporary capacity wait lifts (factory provider pools design).
+    test('a full provider profile says its turns and requests', () {
+      final rows = factoryHealthRows(
+        'local',
+        health(
+          providerPools: [
+            const FactoryProviderPoolStatus(
+              provider: 'openscale',
+              turns: 8,
+              reserved: 8,
+              requests: 8,
+              inFlight: 3,
+              inFlightKnown: true,
+            ),
+          ],
+        ),
+        now,
+      );
+      expect(rows, hasLength(1));
+      expect(rows.single.name, 'Openscale');
+      expect(
+        rows.single.description,
+        '8 of 8 turns reserved · 3 of 8 requests in flight',
+      );
+      expect(rows.single.value, 'full');
+    });
+
+    // The live count is read from the slot lease state: when that state
+    // cannot be read the row says so rather than reporting zero in flight.
+    test('an unreadable request count is named, never zero', () {
+      final rows = factoryHealthRows(
+        'local',
+        health(
+          providerPools: [
+            const FactoryProviderPoolStatus(
+              provider: 'ollama-cloud',
+              turns: 4,
+              reserved: 1,
+              requests: 4,
+              inFlight: 0,
+              inFlightKnown: false,
+            ),
+          ],
+        ),
+        now,
+      );
+      expect(rows, hasLength(1));
+      expect(rows.single.name, 'Ollama Cloud');
+      expect(
+        rows.single.description,
+        '1 of 4 turns reserved · requests in flight unreadable',
+      );
+      expect(rows.single.value, isNull);
+    });
+
+    test('fewer active requests than the cap is not full', () {
+      final rows = factoryHealthRows(
+        'local',
+        health(
+          providerPools: [
+            const FactoryProviderPoolStatus(
+              provider: 'openscale',
+              turns: 8,
+              reserved: 2,
+              requests: 8,
+              inFlight: 1,
+              inFlightKnown: true,
+            ),
+          ],
+        ),
+        now,
+      );
+      expect(rows, hasLength(1));
+      expect(
+        rows.single.description,
+        '2 of 8 turns reserved · 1 of 8 requests in flight',
+      );
+      expect(rows.single.value, isNull);
+    });
+
+    // Both providers waiting on their own capacity: each says when its route
+    // is available again, and a wait that has lifted says nothing.
+    test('a capacity wait names when it lifts and fades when it passes', () {
+      final retry = now.add(const Duration(minutes: 12));
+      final rows = factoryHealthRows(
+        'local',
+        health(
+          providerPools: [
+            FactoryProviderPoolStatus(
+              provider: 'openscale',
+              turns: 8,
+              reserved: 8,
+              requests: 8,
+              inFlight: 8,
+              inFlightKnown: true,
+              retryAt: retry.toIso8601String(),
+            ),
+            FactoryProviderPoolStatus(
+              provider: 'ollama-cloud',
+              turns: 4,
+              reserved: 4,
+              inFlight: 0,
+              inFlightKnown: true,
+              retryAt: now
+                  .subtract(const Duration(minutes: 1))
+                  .toIso8601String(),
+            ),
+          ],
+        ),
+        now,
+      );
+      expect(rows, hasLength(2));
+      expect(rows[0].name, 'Openscale');
+      expect(
+        rows[0].description,
+        endsWith('Turns wait until ${hhmm(retry)}'),
+      );
+      expect(rows[0].value, 'waiting');
+      expect(rows[1].name, 'Ollama Cloud');
+      expect(rows[1].description, isNot(contains('wait until')));
+      expect(rows[1].value, 'full');
+    });
+
+    test('a pausing provider and a pool row are both drawn', () {
+      final until = now.add(const Duration(minutes: 70));
+      final rows = factoryHealthRows(
+        'local',
+        health(
+          providerPauses: [
+            FactoryProviderPause(
+              provider: 'acme',
+              until: until.toIso8601String(),
+              reason: 'HTTP 429: limit',
+            ),
+          ],
+          providerPools: [
+            const FactoryProviderPoolStatus(
+              provider: 'openscale',
+              turns: 8,
+              reserved: 8,
+              requests: 8,
+              inFlight: 8,
+              inFlightKnown: true,
+            ),
+          ],
+        ),
+        now,
+      );
+      expect(rows.map((row) => row.name), ['Acme', 'Openscale']);
+      expect(rows[0].value, 'paused');
+      expect(rows[1].value, 'full');
+    });
 
     test('a pending restart names the command and what it waits for', () {
       final rows = factoryHealthRows(

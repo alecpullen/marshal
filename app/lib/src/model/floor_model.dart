@@ -433,6 +433,49 @@ List<HealthRow> factoryHealthRows(
     );
   }
 
+  // A capped or pooled provider profile: the implementer turns it has
+  // reserved against the cap the operator set, the inference requests in
+  // flight read from the shared slot lease state — never inferred from turns —
+  // and when a temporary capacity wait on its route lifts (factory provider
+  // pools design). The bridge serves only a profile it caps, pools, or has work
+  // reserved on or in flight.
+  for (final pool
+      in health.providerPools ?? const <FactoryProviderPoolStatus>[]) {
+    final turns = pool.turns ?? 0;
+    final requests = pool.requests ?? 0;
+    final retry = DateTime.tryParse(pool.retryAt ?? '');
+    final waiting = retry != null && retry.isAfter(now);
+    final parts = <String>[
+      if (turns > 0)
+        '${pool.reserved} of $turns ${turns == 1 ? 'turn' : 'turns'} reserved'
+      else if (pool.reserved > 0)
+        '${pool.reserved} ${pool.reserved == 1 ? 'turn' : 'turns'} reserved',
+      if (requests > 0)
+        pool.inFlightKnown
+            ? '${pool.inFlight} of $requests '
+                  '${requests == 1 ? 'request' : 'requests'} in flight'
+            : 'requests in flight unreadable'
+      else if (pool.inFlightKnown && pool.inFlight > 0)
+        '${pool.inFlight} ${pool.inFlight == 1 ? 'request' : 'requests'} in '
+            'flight',
+      if (waiting) 'Turns wait until ${localClockLabel(retry, now)}',
+    ];
+    if (parts.isEmpty) continue;
+    // A profile whose turns or requests are all used holds the next turn
+    // back: the row says so rather than leaving the person to compare the
+    // counts, and a wait names the time it lifts instead.
+    final full =
+        (turns > 0 && pool.reserved >= turns) ||
+        (requests > 0 && pool.inFlightKnown && pool.inFlight >= requests);
+    rows.add(
+      HealthRow(
+        providerDisplayName(pool.provider),
+        parts.join(' · '),
+        value: waiting ? 'waiting' : (full ? 'full' : null),
+      ),
+    );
+  }
+
   final restart = health.restart;
   if (restart != null) {
     final refused = (restart.refused ?? '').trim();

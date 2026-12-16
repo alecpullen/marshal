@@ -200,6 +200,15 @@ var factoryReadSurfaces = map[string]factorySurface{
 	"GET /api/factory/working-drafts/installation": {
 		StudioOnly: "whether the Studio has an installation to draft against is a browser-side setup question; a client's draft names its repository in config",
 	},
+	// Usage and cost are the Studio's item-view breakdown for one item and for a
+	// bounded project window; a client reads the same item's status and journal,
+	// and the reporting seam is deliberately local to the Studio's ledger.
+	"GET /api/factory/items/{id}/usage": {
+		StudioOnly: "the Studio's compact per-item cost and time breakdown; an agent answers the same question through the item status and its own local reporting rather than a provider call",
+	},
+	"GET /api/factory/usage": {
+		StudioOnly: "the Studio's bounded project/window usage projection over the local usage ledger; it is a human-facing report, not a work command",
+	},
 }
 
 // factoryToolCapability is the capability each factory tool needs, which is what

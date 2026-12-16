@@ -1748,3 +1748,122 @@ type FactoryCompletion struct {
 	Batch      *FactoryMergeBatch        `json:"batch,omitempty"`
 	StopState  string                    `json:"stopState,omitempty"` // requested, stopped, failed, unknown
 }
+
+// FactoryUsageWindow is the bounded time window a usage report covers.
+type FactoryUsageWindow struct {
+	Since time.Time `json:"since"`
+	Until time.Time `json:"until"`
+}
+
+// FactoryUsageTotals is one scope's usage over the ledger. CostMicroUSD is an
+// estimate in millionths of a US dollar over priced rows only; UnpricedTurns
+// counts rows whose model has no known price, so an unpriced model's zero is
+// never read as free. RequestsPartial and TokensPartial say the numeric totals
+// exclude something (an older row with no request count, or an observed request
+// with no provider usage report), while a complete zero stays a known zero.
+type FactoryUsageTotals struct {
+	// Turns counts agent turns (ledger rows that are not synthesis calls).
+	Turns int `json:"turns"`
+	// SynthesisCalls counts report synthesis calls, which spend provider
+	// requests but are not agent turns.
+	SynthesisCalls   int   `json:"synthesisCalls,omitempty"`
+	Requests         int   `json:"requests"`
+	RequestsPartial  bool  `json:"requestsPartial,omitempty"`
+	PromptTokens     int64 `json:"promptTokens"`
+	CompletionTokens int64 `json:"completionTokens"`
+	ReasoningTokens  int64 `json:"reasoningTokens"`
+	CacheReadTokens  int64 `json:"cacheReadTokens"`
+	CacheWriteTokens int64 `json:"cacheWriteTokens"`
+	TokensPartial    bool  `json:"tokensPartial,omitempty"`
+	CostMicroUSD     int64 `json:"costMicroUsd"`
+	UnpricedTurns    int   `json:"unpricedTurns,omitempty"`
+	DurationMs       int64 `json:"durationMs"`
+}
+
+// FactoryUsageOutcome is one outcome's totals within a scope.
+type FactoryUsageOutcome struct {
+	Outcome string             `json:"outcome"`
+	Totals  FactoryUsageTotals `json:"totals"`
+}
+
+// FactoryUsagePhase is one lifecycle stage's totals: implement, review,
+// synthesis, or unattributed for a manual or older row.
+type FactoryUsagePhase struct {
+	Phase    string                `json:"phase"`
+	Totals   FactoryUsageTotals    `json:"totals"`
+	Outcomes []FactoryUsageOutcome `json:"outcomes"`
+}
+
+// FactoryUsageEffect is one effect's totals in one phase. A synthesis call and
+// the effect's own turn are separate entries because their phases differ.
+type FactoryUsageEffect struct {
+	EffectID         string                `json:"effectId"`
+	Phase            string                `json:"phase"`
+	ApprovalRevision uint64                `json:"approvalRevision,omitempty"`
+	Totals           FactoryUsageTotals    `json:"totals"`
+	Outcomes         []FactoryUsageOutcome `json:"outcomes"`
+}
+
+// FactoryUsageGaps names what a report could not measure, so missing coverage
+// stays visible instead of reading as zero.
+type FactoryUsageGaps struct {
+	// UnattributedTurns counts counted rows with no trusted dispatch driver: a
+	// manual turn on an item's worker or an older metrics row. They are in the
+	// item total and charged to no effect.
+	UnattributedTurns int `json:"unattributedTurns,omitempty"`
+	// UnknownRequestTurns counts counted rows whose request count was not
+	// measured (an older agent's row).
+	UnknownRequestTurns int `json:"unknownRequestTurns,omitempty"`
+	// MissingUsageRequests counts observed provider requests with no provider
+	// usage report.
+	MissingUsageRequests int `json:"missingUsageRequests,omitempty"`
+	// UnpricedTurns counts rows whose model had no stated price and no estimate.
+	UnpricedTurns int `json:"unpricedTurns,omitempty"`
+	// StaleTurns counts rows attributed to an approval revision older than the
+	// item's current one; they stay visible and are marked stale.
+	StaleTurns int `json:"staleTurns,omitempty"`
+}
+
+// FactoryUsageRepairCause is one journal-recorded repair cause and its count.
+type FactoryUsageRepairCause struct {
+	Kind  string `json:"kind"`
+	Count int    `json:"count"`
+}
+
+// FactoryUsageTimeline is the item's time and repair evidence projected from its
+// journal and timeline, not from the usage ledger.
+type FactoryUsageTimeline struct {
+	CIWaitSeconds   int64                     `json:"ciWaitSeconds"`
+	PrePushMillis   int64                     `json:"prePushMillis,omitempty"`
+	PrePushFailures int                       `json:"prePushFailures,omitempty"`
+	Repairs         int                       `json:"repairs,omitempty"`
+	RepairCauses    []FactoryUsageRepairCause `json:"repairCauses,omitempty"`
+}
+
+// FactoryItemUsage is GET /api/factory/items/{id}/usage. Account subscription
+// quota is deliberately absent: it is account-wide (see /api/models/usage) and
+// is never attributable to one item.
+type FactoryItemUsage struct {
+	ItemID           string               `json:"itemId"`
+	Title            string               `json:"title,omitempty"`
+	State            string               `json:"state,omitempty"`
+	ApprovalRevision uint64               `json:"approvalRevision,omitempty"`
+	Window           FactoryUsageWindow   `json:"window"`
+	Totals           FactoryUsageTotals   `json:"totals"`
+	Phases           []FactoryUsagePhase  `json:"phases"`
+	Effects          []FactoryUsageEffect `json:"effects,omitempty"`
+	Gaps             FactoryUsageGaps     `json:"gaps"`
+	Timeline         FactoryUsageTimeline `json:"timeline"`
+}
+
+// FactoryUsageReport is GET /api/factory/usage: a bounded project/window
+// projection across items, paginated. Totals covers every matched item in the
+// window; Items is the page.
+type FactoryUsageReport struct {
+	ProjectRoot string             `json:"projectRoot,omitempty"`
+	Window      FactoryUsageWindow `json:"window"`
+	Totals      FactoryUsageTotals `json:"totals"`
+	Items       []FactoryItemUsage `json:"items"`
+	NextBefore  string             `json:"nextBefore,omitempty"`
+	Truncated   bool               `json:"truncated,omitempty"`
+}

@@ -1270,6 +1270,71 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 		}
 		writeJSON(w, 200, factoryTimeline(item, since, until))
 	})
+	// One item's usage: cost, token, request and duration totals by phase and
+	// outcome, plus the journal's CI wait, pre-push time and repair causes. It
+	// reads the local usage ledger and the item's journal only — no forge, no
+	// git, no provider call — and keeps account subscription quota separate
+	// (/api/models/usage).
+	s.mux.HandleFunc("GET /api/factory/items/{id}/usage", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		item, err := api.Get(id)
+		if err != nil {
+			if errors.Is(err, ErrFactoryNotFound) {
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown factory item"})
+				return
+			}
+			factoryWriteError(w, err, id, 0)
+			return
+		}
+		concrete, ok := api.(*factoryAPI)
+		if !ok || concrete.fleet == nil || concrete.fleet.usage == nil {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "factory usage is not available"})
+			return
+		}
+		q := r.URL.Query()
+		since, until, err := factoryUsageWindow(q.Get("since"), q.Get("until"), concrete.statusNow())
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		out, err := concrete.ItemUsage(item, since, until)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, out)
+	})
+	// The bounded project/window usage projection across items, paginated. Every
+	// stopped and exhausted item is included, late rows are deduplicated by
+	// durable identity, and a window wider than the cap is clamped.
+	s.mux.HandleFunc("GET /api/factory/usage", func(w http.ResponseWriter, r *http.Request) {
+		concrete, ok := api.(*factoryAPI)
+		if !ok || concrete.fleet == nil || concrete.fleet.usage == nil {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "factory usage is not available"})
+			return
+		}
+		q := r.URL.Query()
+		limit, err := factoryUsageLimit(q.Get("limit"))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		since, until, err := factoryUsageWindow(q.Get("since"), q.Get("until"), concrete.statusNow())
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		items := api.List()
+		if reader, ok := api.(factoryListAllReader); ok {
+			items = reader.ListAll()
+		}
+		rep, err := concrete.UsageReport(items, q.Get("project"), since, until, q.Get("before"), limit)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, rep)
+	})
 	// One item's derived status (fast statuses spec D1): the same answer the
 	// full statuses read carries for that item, computed by the same function,
 	// so the two can never disagree. It is served beside the item's other reads

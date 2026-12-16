@@ -69,6 +69,9 @@ type SynthesizeReportParams struct {
 	// Routing names the model to synthesize on. May be omitted or empty, in
 	// which case the host resolves its configured implementer slot.
 	Routing *SynthesizeRouting `json:"routing,omitempty"`
+	// Driver is the trusted Factory dispatch attribution for this synthesis
+	// call: the item, approval, effect and the synthesis phase.
+	Driver *UsageDriver `json:"driver,omitempty"`
 }
 
 // SynthesizeGitContext is the round's committed changes, between the round's
@@ -152,6 +155,32 @@ type SynthesizeReportResult struct {
 	// attempts the bounded repair retry took.
 	Model    string `json:"model,omitempty"`
 	Attempts int    `json:"attempts,omitempty"`
+	// Usage is what this synthesis call spent, measured at the provider send
+	// boundary. It is absent from an older host, which is reported as a gap
+	// rather than a zero cost.
+	Usage *SynthesizeUsage `json:"usage,omitempty"`
+}
+
+// SynthesizeUsage is the provider usage measured for one synthesis call.
+//
+// Requests is the number of provider requests observed at the send/retry
+// boundary; UsageGaps counts observed requests that ended without a provider
+// usage report, so partial token totals stay distinguishable from a known
+// zero. Priced says the model has a known price, so an estimate of zero for an
+// unpriced model is never mistaken for free. UsageID is the durable identity of
+// this call's usage row, so a replayed report counts once.
+type SynthesizeUsage struct {
+	UsageID          string `json:"usageId,omitempty"`
+	Requests         int    `json:"requests"`
+	RequestsKnown    bool   `json:"requestsKnown,omitempty"`
+	UsageGaps        int    `json:"usageGaps,omitempty"`
+	PromptTokens     int    `json:"promptTokens,omitempty"`
+	CompletionTokens int    `json:"completionTokens,omitempty"`
+	ReasoningTokens  int    `json:"reasoningTokens,omitempty"`
+	CacheReadTokens  int    `json:"cacheReadTokens,omitempty"`
+	CacheWriteTokens int    `json:"cacheWriteTokens,omitempty"`
+	CostMicroUSD     int64  `json:"costMicroUsd,omitempty"`
+	Priced           bool   `json:"priced,omitempty"`
 }
 
 // SynthesizeChoice is one way forward a worker offered with its question: a

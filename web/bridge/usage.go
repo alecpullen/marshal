@@ -19,6 +19,23 @@ import (
 // an agent restarts, so a short memory is enough.
 const usageSeenCap = 10000
 
+// UsageDriver mirrors acpwire.UsageDriver: the trusted Factory dispatch
+// attribution a turn carries so its usage is charged to the item, approval
+// revision, effect and lifecycle phase.
+type UsageDriver struct {
+	ItemID           string `json:"itemId,omitempty"`
+	ApprovalRevision uint64 `json:"approvalRevision,omitempty"`
+	EffectID         string `json:"effectId,omitempty"`
+	Phase            string `json:"phase,omitempty"`
+}
+
+// The lifecycle phases a Factory item's usage is attributed to.
+const (
+	UsagePhaseImplement = "implement"
+	UsagePhaseReview    = "review"
+	UsagePhaseSynthesis = "synthesis"
+)
+
 // UsageRow is one turn's spend: the engine's telemetry row plus the agent
 // it came from.
 type UsageRow struct {
@@ -40,6 +57,22 @@ type UsageRow struct {
 	AgentID      string `json:"agentId"`
 	Project      string `json:"project"`
 	Origin       string `json:"origin"`
+	// Optional attribution and coverage, appended last and omitted when empty
+	// so a journal written before them stays byte-identical. A row without
+	// RequestsKnown is an older agent's row: its request count is unknown, not
+	// a known zero; a row without Priced is unpriced, not free.
+	ItemID           string `json:"itemId,omitempty"`
+	ApprovalRevision uint64 `json:"approvalRevision,omitempty"`
+	EffectID         string `json:"effectId,omitempty"`
+	Phase            string `json:"phase,omitempty"`
+	Outcome          string `json:"outcome,omitempty"`
+	Requests         int    `json:"requests,omitempty"`
+	RequestsKnown    bool   `json:"requestsKnown,omitempty"`
+	UsageGaps        int    `json:"usageGaps,omitempty"`
+	Priced           bool   `json:"priced,omitempty"`
+	// RowKey is the durable identity of a row that is not an agent turn (a
+	// synthesis call). It is empty on turn rows, whose identity is agent+id.
+	RowKey string `json:"rowKey,omitempty"`
 }
 
 // micro is the row's cost in millionths of a dollar. An older agent sends
@@ -54,7 +87,12 @@ func (r UsageRow) micro() int64 {
 func usdToMicro(usd float64) int64 { return int64(math.Round(usd * 1e6)) }
 func microToUSD(m int64) float64   { return float64(m) / 1e6 }
 
-func (r UsageRow) key() string { return fmt.Sprintf("%s:%d", r.AgentID, r.ID) }
+func (r UsageRow) key() string {
+	if r.RowKey != "" {
+		return r.RowKey
+	}
+	return fmt.Sprintf("%s:%d", r.AgentID, r.ID)
+}
 
 func (r UsageRow) started() time.Time { return time.UnixMilli(r.StartedAt).UTC() }
 
@@ -206,6 +244,66 @@ func (f *Fleet) recordUsage(agentID string, raw json.RawMessage) {
 	fresh, err := f.usage.Append(rows)
 	if err != nil {
 		slog.Default().Warn("webbridge: usage append failed", "agent", agentID, "err", err)
+		return
+	}
+	for _, r := range fresh {
+		f.checkBudgets(r)
+	}
+}
+
+// recordSynthesisUsage appends one finished report synthesis call's measured
+// spend to the ledger, attributed to its item, approval, effect and the
+// synthesis phase. The row's durable identity is the call's usage id, so the
+// same result recorded twice counts once. An older host with no measured usage
+// records nothing: the gap is visible as a missing synthesis row rather than a
+// zero cost.
+func (f *Fleet) recordSynthesisUsage(item FactoryItem, effect FactoryEffect, worker FactoryWorker, res factorySynthResponse) {
+	if f == nil || f.usage == nil || res.Usage == nil {
+		return
+	}
+	u := res.Usage
+	if strings.TrimSpace(u.UsageID) == "" {
+		return
+	}
+	driver := factoryUsageDriver(item, effect, UsagePhaseSynthesis)
+	if driver == nil {
+		return
+	}
+	providerName, modelName := "", res.Model
+	if i := strings.Index(res.Model, "/"); i > 0 {
+		providerName, modelName = res.Model[:i], res.Model[i+1:]
+	}
+	row := UsageRow{
+		RowKey:           "synthesis:" + u.UsageID,
+		StartedAt:        f.now().UnixMilli(),
+		Role:             worker.Role,
+		Provider:         providerName,
+		Model:            modelName,
+		PromptTokens:     u.PromptTokens,
+		CompletionTokens: u.CompletionTokens,
+		ReasoningTokens:  u.ReasoningTokens,
+		CacheReadTokens:  u.CacheReadTokens,
+		CacheWriteTokens: u.CacheWriteTokens,
+		CostUSD:          float64(u.CostMicroUSD/10_000) / 100,
+		CostMicroUSD:     u.CostMicroUSD,
+		AgentID:          worker.AgentID,
+		Project:          item.ProjectRoot,
+		Origin:           "factory",
+		ItemID:           driver.ItemID,
+		ApprovalRevision: driver.ApprovalRevision,
+		EffectID:         driver.EffectID,
+		Phase:            driver.Phase,
+		Outcome:          "synthesized",
+		Requests:         u.Requests,
+		RequestsKnown:    u.RequestsKnown,
+		UsageGaps:        u.UsageGaps,
+		Priced:           u.Priced,
+	}
+	// Load the caps first so the ledger seed cannot include this row.
+	f.budgets.ensureLoaded()
+	fresh, err := f.usage.Append([]UsageRow{row})
+	if err != nil {
+		slog.Default().Warn("webbridge: synthesis usage append failed", "item", item.ID, "effect", effect.ID, "err", err)
 		return
 	}
 	for _, r := range fresh {

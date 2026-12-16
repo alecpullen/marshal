@@ -713,11 +713,17 @@ void main() {
         state: 'recovering',
         decision: decisionOf('recovery'),
         workers: [factoryWorker(agentId: 'agent-1')],
+        effects: [factoryEffect('implement', status: 'uncertain')],
       ),
     ).single;
     expect(ask.kind, AskKind.recovery);
     expect(ask.id, 'item-1:recovery');
     expect(ask.title, 'The factory lost track of the worker');
+    expect(
+      ask.body,
+      contains('agent-1'),
+      reason: 'the worker turn names the agent whose turn it was',
+    );
     expect(
       ask.body,
       allOf(
@@ -873,6 +879,25 @@ void main() {
       factoryItem(state: 'stopping', decision: decisionOf('worker_failed')),
     );
     expect(asks, isEmpty, reason: 'the work is being stopped, not continued');
+  });
+
+  test('an uncertain restack recovery names the step it is in', () {
+    final ask = asksOf(
+      'local',
+      factoryItem(
+        state: 'recovering',
+        decision: decisionOf('recovery'),
+        workers: [factoryWorker(agentId: 'agent-1')],
+        effects: [factoryEffect('restack', status: 'uncertain')],
+      ),
+    ).single;
+    expect(
+      ask.title,
+      "The factory can't tell whether moving the work onto its new base "
+      'finished',
+    );
+    expect(ask.body, contains('No worker is involved'));
+    expect(ask.body, isNot(contains('agent-1')));
   });
 
   /// A decision of [kind] whose reason is [reason], as the bridge records it.
@@ -1279,6 +1304,7 @@ void main() {
         state: 'recovering',
         decision: decisionSaying('recovery', 'the worker vanished'),
         workers: [factoryWorker(agentId: 'agent-1')],
+        effects: [factoryEffect('implement', status: 'uncertain')],
       ),
       status: statusOf(cause: 'recovery', next: 'publish'),
     ).single;
@@ -1928,15 +1954,74 @@ void main() {
       expect(blocked.explanation, isNot(unreachable.explanation));
     });
 
-    test('recovery names the agent', () {
-      final named = stopCopyOf('recovery', 'recovery', agent: 'agent-2');
-      expect(named.title, 'The factory lost track of the worker');
-      expect(named.explanation, contains('agent-2'));
+    test('recovery names the agent on a worker turn', () {
+      for (final step in ['implement', 'review']) {
+        final named = stopCopyOf(
+          'recovery',
+          'recovery',
+          step: step,
+          agent: 'agent-2',
+        );
+        expect(
+          named.title,
+          'The factory lost track of the worker',
+          reason: step,
+        );
+        expect(named.explanation, contains('agent-2'), reason: step);
+      }
       expect(
-        stopCopyOf('recovery', 'recovery').explanation,
+        stopCopyOf('recovery', 'recovery', step: 'implement').explanation,
         contains('the worker'),
         reason: 'an item that names no agent still says who may be running',
       );
+    });
+
+    test('a recovery at a bridge step names the step, not the worker', () {
+      for (final (step, words) in [
+        ('restack', 'moving the work onto its new base'),
+        ('publish', 'publishing the work'),
+        ('push', 'pushing the work'),
+        ('merge', 'merging the work'),
+        ('update', 'bringing the work up to date with its target branch'),
+      ]) {
+        final copy = stopCopyOf(
+          'recovery',
+          'recovery',
+          step: step,
+          agent: 'agent-2',
+        );
+        expect(
+          copy.title,
+          "The factory can't tell whether $words finished",
+          reason: step,
+        );
+        expect(
+          copy.explanation.toLowerCase(),
+          contains('no worker'),
+          reason: step,
+        );
+        expect(copy.explanation.toLowerCase(), contains('retry'), reason: step);
+        expect(copy.explanation, isNot(contains('agent-2')), reason: step);
+      }
+    });
+
+    test('a recovery at an unknown step reads a step, never the worker', () {
+      for (final step in ['', 'a_kind_from_a_newer_bridge']) {
+        final copy = stopCopyOf(
+          'recovery',
+          'recovery',
+          step: step,
+          agent: 'agent-2',
+        );
+        expect(
+          copy.title,
+          "The factory can't tell whether a step finished",
+          reason: step,
+        );
+        expect(copy.explanation.toLowerCase(), contains('no worker'));
+        expect(copy.explanation, isNot(contains('lost track')));
+        expect(copy.explanation, isNot(contains('still running')));
+      }
     });
 
     test('an unknown kind falls back to the work stopped', () {

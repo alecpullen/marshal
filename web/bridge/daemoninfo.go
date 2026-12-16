@@ -391,6 +391,10 @@ func (s *Server) daemon(w http.ResponseWriter, r *http.Request) {
 		// the fleet holds none, so a daemon that never restarted with work
 		// retained does not grow the field (F02).
 		out.Recovery = s.fleet.RecoverySummary()
+		// The agents still on an older marshal build than the daemon's, each
+		// with what holds its roll back (fast restart, R4 decision 5). Reading
+		// this holds nothing and starts nothing: the roll is not a drain.
+		out.Rolling = s.fleet.rollingStatus(time.Now())
 	}
 	// The durable restart intent, when this daemon serves one or has a staged
 	// pair waiting: the legacy Restart field above stays the field it always

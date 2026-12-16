@@ -2,6 +2,7 @@ import 'dart:async';
 
 import '../../model/age.dart';
 import '../../model/factory_priority.dart';
+import '../../model/factory_usage_model.dart';
 import '../../model/model_choices.dart';
 import '../../model/pulls_model.dart';
 import '../../model/thread_ref.dart';
@@ -167,6 +168,8 @@ class WorkItemScreen extends StatefulWidget {
     this.onDeliveryChoice,
     this.workerAsks = const [],
     this.onAnswerWorkerAsk,
+    this.usage,
+    this.onRetryUsage,
     this.onAuthorizePlanChange,
     this.onRejectPlanChange,
     this.onWithdrawPlanChange,
@@ -324,6 +327,15 @@ class WorkItemScreen extends StatefulWidget {
   /// Answers a worker's request, the way the inbox answers one. Null leaves the
   /// card drawn without a control that would do nothing.
   final AnswerAsk? onAnswerWorkerAsk;
+
+  /// The item's measured cost and time breakdown by phase, when the host
+  /// reports it. Null leaves the section off: a caller that wired no usage
+  /// read draws the page it always did.
+  final FactoryUsageView? usage;
+
+  /// Reads the item's usage again, for a failed read's one retry. Null leaves a
+  /// failure drawn without a control that would do nothing.
+  final Future<void> Function()? onRetryUsage;
 
   /// Authorizes the plan change waiting for the person, with the routing and
   /// the strategy they chose (plan change review plan, task 3). Null leaves the
@@ -574,6 +586,10 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
               ),
           ]),
         ],
+        if (widget.usage case final usage?) ...[
+          const SizedBox(height: Space.s16),
+          _usageSection(context, usage),
+        ],
         const SizedBox(height: Space.s16),
         ..._priority(context, item),
         // The steps the item's workers could not do are the person's (design
@@ -611,6 +627,80 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
         ),
         const SizedBox(height: Space.s12),
         _tabContent(context),
+      ],
+    );
+  }
+
+  /// The item's measured cost and time, by phase and journal fact (§7 states,
+  /// partial gaps named in words): an estimate, never a billed total, and an
+  /// unpriced model reads "Unpriced" rather than free.
+  Widget _usageSection(BuildContext context, FactoryUsageView usage) {
+    final e = Ember.of(context);
+    void retry() => unawaited(widget.onRetryUsage?.call());
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Label('Cost and time'),
+        const SizedBox(height: Space.s4),
+        Text(
+          'micro-USD estimates over priced rows; not billed spend',
+          style: e.small.tint(e.muted),
+        ),
+        const SizedBox(height: Space.s8),
+        switch (usage.kind) {
+          FactoryUsageKind.loading => const StateMessage.loading(lines: 2),
+          FactoryUsageKind.unavailable => StateMessage.unreadable(
+            what: 'Usage',
+            reason: usage.reason ?? 'This bridge does not report item usage.',
+          ),
+          FactoryUsageKind.error =>
+            widget.onRetryUsage == null
+                ? StateMessage.unreadable(
+                    what: 'Usage',
+                    reason: usage.failure ?? 'The usage read failed.',
+                  )
+                : StateMessage.error(
+                    message: usage.failure ?? 'The usage read failed.',
+                    retry: StateAction('Try again', onTap: retry),
+                  ),
+          FactoryUsageKind.empty => StateMessage.empty(
+            message: 'No usage has been recorded for this item yet.',
+            action: widget.onRetryUsage == null
+                ? StateAction('Nothing to do', onTap: () {})
+                : StateAction('Read the usage again', onTap: retry),
+          ),
+          FactoryUsageKind.stale || FactoryUsageKind.ready => Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (usage.kind == FactoryUsageKind.stale) ...[
+                StateMessage.stale(age: usage.staleAge ?? 'unknown'),
+                const SizedBox(height: Space.s8),
+              ],
+              Rows([
+                RowItem(
+                  name: 'Total',
+                  description: usage.totalDescription,
+                  value: usage.totalValue,
+                ),
+                for (final row in usage.rows)
+                  RowItem(
+                    name: row.name,
+                    description: row.description,
+                    value: row.value,
+                  ),
+              ]),
+              if (usage.notes.isNotEmpty) ...[
+                const SizedBox(height: Space.s8),
+                const Pill('Partial data'),
+                const SizedBox(height: Space.s4),
+                for (final note in usage.notes) ...[
+                  Text(note, style: e.small.tint(e.muted)),
+                  const SizedBox(height: Space.s4),
+                ],
+              ],
+            ],
+          ),
+        },
       ],
     );
   }

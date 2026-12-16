@@ -1963,8 +1963,10 @@ class BridgeClient {
     }
     if (!response.ok) throw bridgeFailure(response.status, response.body);
     final body = _object(response);
+    final decoded = _summaries(body);
     return FactoryItemList(
-      items: _summaries(body),
+      items: decoded.items,
+      unreadable: decoded.unreadable,
       etag: response.headers['etag'] ?? '',
       closedWorkerIDs: {
         for (final id
@@ -1991,19 +1993,62 @@ class BridgeClient {
         'before': ?before,
       },
     );
+    final decoded = _summaries(body);
     return FactoryItemPageRead(
-      items: _summaries(body),
+      items: decoded.items,
+      unreadable: decoded.unreadable,
       nextBefore: (body['nextBefore'] as String?) ?? '',
       total: (body['total'] as num?)?.toInt() ?? 0,
     );
   }
 
-  List<FactoryItem> _summaries(Map<String, dynamic> body) => List.unmodifiable([
-    for (final value in (body['items'] as List<dynamic>? ?? const []))
-      FactoryItem.fromJson(
-        hydrateFactorySummary(value as Map<String, dynamic>),
-      ),
-  ]);
+  /// Decodes each item of a summary list on its own, carrying the ones this
+  /// Studio cannot read beside the readable ones.
+  ({List<FactoryItem> items, List<UnreadableFactoryItem> unreadable})
+  _summaries(Map<String, dynamic> body) => _decodeFactoryItems(
+    body['items'] as List<dynamic>? ?? const [],
+    summary: true,
+  );
+
+  /// Decodes each item in [values] separately: one record this build cannot
+  /// read is one [UnreadableFactoryItem], never a failed list.
+  ({List<FactoryItem> items, List<UnreadableFactoryItem> unreadable})
+  _decodeFactoryItems(List<dynamic> values, {required bool summary}) {
+    final items = <FactoryItem>[];
+    final unreadable = <UnreadableFactoryItem>[];
+    for (final value in values) {
+      if (value is! Map<String, dynamic>) {
+        unreadable.add(
+          const UnreadableFactoryItem(
+            id: '',
+            error: 'the item is not a JSON object',
+          ),
+        );
+        continue;
+      }
+      try {
+        final decoded = summary ? hydrateFactorySummary(value) : value;
+        items.add(FactoryItem.fromJson(decoded));
+      } catch (error) {
+        unreadable.add(
+          UnreadableFactoryItem(
+            id: _rawString(value, 'id'),
+            title: _rawString(value, 'title'),
+            error: error.toString(),
+          ),
+        );
+      }
+    }
+    return (
+      items: List.unmodifiable(items),
+      unreadable: List.unmodifiable(unreadable),
+    );
+  }
+
+  static String _rawString(Map<String, dynamic> json, String key) {
+    final value = json[key];
+    return value is String ? value : '';
+  }
 
   /// GET /api/factory/items: every work item the bridge holds, whole, in the
   /// order it keeps them. The route answers `{"items": [...]}`. The Studio
@@ -2014,10 +2059,10 @@ class BridgeClient {
       '/api/factory/items',
       (json) => json,
     );
-    return List.unmodifiable([
-      for (final value in (body['items'] as List<dynamic>? ?? const []))
-        FactoryItem.fromJson(value as Map<String, dynamic>),
-    ]);
+    return _decodeFactoryItems(
+      body['items'] as List<dynamic>? ?? const [],
+      summary: false,
+    ).items;
   }
 
   /// GET /api/factory/statuses: what the bridge derives about each item —
@@ -2156,6 +2201,35 @@ class BridgeClient {
         spans: const [],
         totals: const {},
       );
+
+  /// GET /api/factory/items/{id}/usage: the item's measured cost, token,
+  /// request and duration totals by phase and outcome, plus the journal's CI
+  /// wait, pre-push time and repair causes.
+  ///
+  /// An unknown item stays the 404 failure [factoryItem] gives it. Any other
+  /// 404 is a bridge that predates the route (an old host): null answers, so
+  /// the screen says the host does not report usage rather than drawing a zero
+  /// cost for spend it never measured.
+  Future<FactoryItemUsage?> factoryItemUsage(String id) async {
+    late final Response response;
+    try {
+      response = await _transport.send(
+        Request(path: '/api/factory/items/${Uri.encodeComponent(id)}/usage'),
+      );
+    } on BridgeFailure catch (failure) {
+      if (failure.status != 404 || failure.message == _unknownFactoryItem) {
+        rethrow;
+      }
+      return null;
+    }
+    if (response.status == 404) {
+      final failure = bridgeFailure(404, response.body);
+      if (failure.message == _unknownFactoryItem) throw failure;
+      return null;
+    }
+    if (!response.ok) throw bridgeFailure(response.status, response.body);
+    return FactoryItemUsage.fromJson(_object(response));
+  }
 
   /// POST /api/factory/items/{id}/commands: everything a person does to an
   /// item. The answer is the item as the command left it.

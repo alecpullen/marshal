@@ -1147,6 +1147,8 @@ class StopCopy {
 /// after "The".
 String stepWords(String kind) => switch (kind) {
   'publish' => 'publishing the work',
+  'push' => 'pushing the work',
+  'merge' => 'merging the work',
   'implement' => 'the implementation',
   'resume' => 'reopening the implementer',
   'spawn' => 'starting a worker',
@@ -1161,6 +1163,15 @@ String stepWords(String kind) => switch (kind) {
   'stack' => 'making the base',
   _ => kind,
 };
+
+/// The words a recovery stop names an uncertain step with: the step's own
+/// words when this build knows its kind, else "a step", never "the worker".
+String _recoveryStepWords(String kind) {
+  final trimmed = kind.trim();
+  if (trimmed.isEmpty) return 'a step';
+  final words = stepWords(trimmed);
+  return words == trimmed ? 'a step' : words;
+}
 
 /// The words for a stop, from its decision kind and the bridge's cause
 /// (factory-legibility D2, D3).
@@ -1244,11 +1255,21 @@ StopCopy stopCopyOf(
       // times it failed and the error itself, so nothing is re-worded here.
       return const StopCopy('Failing repeatedly', '');
     case 'recovery':
+      // Only a worker's turn can leave a worker running; a bridge step leaves
+      // its outcome uncertain and is retried when the person asks.
+      final uncertain = step.trim();
+      if (uncertain == 'implement' || uncertain == 'review') {
+        return StopCopy(
+          'The factory lost track of the worker',
+          "It can't tell whether ${agent.trim().isEmpty ? 'the worker' : agent.trim()} "
+              "is still running. Say it has stopped only if you know it isn't "
+              'running.',
+        );
+      }
+      final words = _recoveryStepWords(uncertain);
       return StopCopy(
-        'The factory lost track of the worker',
-        "It can't tell whether ${agent.trim().isEmpty ? 'the worker' : agent.trim()} "
-            "is still running. Say it has stopped only if you know it isn't "
-            'running.',
+        "The factory can't tell whether $words finished",
+        'No worker is involved, and retrying runs the step again.',
       );
   }
   return const StopCopy(failedAskTitle, '');

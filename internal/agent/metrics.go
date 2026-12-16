@@ -5,6 +5,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"marshal/internal/acpwire"
 	"marshal/internal/llm/pricing"
 	"marshal/internal/llm/schema"
 	"marshal/internal/redact"
@@ -93,6 +94,27 @@ type TurnMetrics struct {
 	// Quota is the subscription quota reading reported by an OAuth-backed
 	// provider during this turn. nil for every provider that reports none.
 	Quota *schema.QuotaInfo
+	// Driver is the trusted Factory dispatch metadata carried from the prompt
+	// that started this turn: item, approval revision, effect and phase. It is
+	// zero on a manual turn, which is therefore never charged to an effect.
+	Driver acpwire.UsageDriver
+	// Requests is the number of native provider requests observed at the
+	// send/retry boundary (each provider send, retries and reconnects
+	// included). It is distinct from Iterations, which counts logical model
+	// turns.
+	Requests int
+	// RequestsKnown reports whether Requests was instrumented for this turn.
+	// Older metric rows decode false, so an unknown count is never mistaken
+	// for a known zero.
+	RequestsKnown bool
+	// UsageGaps counts observed provider requests that produced no
+	// provider-reported token usage. Zero requests with zero gaps is a known
+	// zero; a positive count makes the token and cost totals partial, and an
+	// uninstrumented provider shows every request as a gap.
+	UsageGaps int
+	// Priced reports whether the model had a known price when the estimate was
+	// computed, so an unpriced model's zero estimate is not read as free.
+	Priced bool
 }
 
 // turnStats is the mutable per-turn collector behind TurnMetrics. It has no
@@ -190,6 +212,23 @@ func (r *Runner) withStats(f func(*turnStats)) {
 	}
 }
 
+// noteRequestAttempt records one provider request observed at the real send
+// boundary, retries included. It is called immediately before the provider's
+// Chat is invoked, where the attempt is observable even if the call fails.
+func (r *Runner) noteRequestAttempt() {
+	r.withStats(func(s *turnStats) {
+		s.m.Requests++
+		s.m.RequestsKnown = true
+	})
+}
+
+// noteUsageGap records an observed provider request that ended without a
+// provider-reported usage record. It keeps partial token totals visible rather
+// than silently treating them as complete.
+func (r *Runner) noteUsageGap() {
+	r.withStats(func(s *turnStats) { s.m.UsageGaps++ })
+}
+
 // noteReplayedReasoning records reasoning attached to an assistant message
 // for replay this turn, once per attached step. A nil reasoning is a no-op.
 func (r *Runner) noteReplayedReasoning(rs *schema.Reasoning) {
@@ -266,6 +305,10 @@ func (r *Runner) emitMetrics(task *Task) {
 	}, r.Pricing)
 	// Cents are derived from micro-dollars so the two can never drift.
 	m.EstimatedCostCents = m.EstimatedCostMicroUSD / 10_000
+	// Priced records whether the estimate is grounded in a known price, so a
+	// zero estimate for an unpriced model is shown as unavailable rather than
+	// as free.
+	m.Priced = r.PricingKnown
 	m.ParseFailKind = sample.Kind
 	m.ParseFailSample = sample.Text
 	// The quota reading is per-turn state, not a counter: it is whatever

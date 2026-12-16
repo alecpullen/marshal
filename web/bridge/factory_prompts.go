@@ -1156,11 +1156,28 @@ func factoryPrePushSection(item FactoryItem, effect FactoryEffect) string {
 		return ""
 	}
 	command := ""
+	profile := ""
+	exitReason := ""
 	if prev.Outcome.PrePush != nil {
 		command = strings.Join(prev.Outcome.PrePush.Command, " ")
+		if ev := prev.Outcome.PrePush.Evidence; ev != nil {
+			profile = ev.Profile
+			exitReason = ev.ExitReason
+			if command == "" {
+				command = profile
+			}
+		}
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "Pre-push check failure %s: %s\n", command, prev.Outcome.Output)
+	if profile != "" {
+		if exitReason != "" {
+			fmt.Fprintf(&b, "Pre-publish check failure (profile %s, %s) %s: %s\n", profile, exitReason, command, prev.Outcome.Output)
+		} else {
+			fmt.Fprintf(&b, "Pre-publish check failure (profile %s) %s: %s\n", profile, command, prev.Outcome.Output)
+		}
+	} else {
+		fmt.Fprintf(&b, "Pre-push check failure %s: %s\n", command, prev.Outcome.Output)
+	}
 	if prev.Kind == "update" {
 		// The check ran on a merge of the target the factory made and then
 		// undid, so the implementer has to make that merge itself to see what

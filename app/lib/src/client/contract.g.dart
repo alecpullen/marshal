@@ -5483,6 +5483,7 @@ class DaemonInfo {
     this.studioDir,
     this.identity,
     this.recovery,
+    this.rolling,
     this.checks,
     this.serviceArgs,
     this.auditError,
@@ -5549,6 +5550,14 @@ class DaemonInfo {
   /// restarted with work retained — so a client must not read its absence
   /// as "nothing is recovering".
   final DaemonRecovery? recovery;
+  /// Rolling lists the agents still running an older marshal build than the
+  /// daemon's own, each with the build it runs and what holds its roll back
+  /// (fast restart, R4 decision 5). Nothing in the roll holds a drain or
+  /// admission: it is how an operator watches the agents move onto a new
+  /// build after a hand-over. It is absent when nothing is stale and on a
+  /// daemon whose build is older than the field, so a client must not read
+  /// its absence as "every agent is current".
+  final List<DaemonRolling>? rolling;
   /// Checks is this host's server setup report: one entry per check, each a
   /// sanitized fact and the operator's next step (plan 6 task 2). It is
   /// present only where the daemon advertises CapabilityServerChecks, so a
@@ -5625,6 +5634,10 @@ class DaemonInfo {
         json['recovery'],
         DaemonRecovery.fromJson,
       ),
+      rolling: _listOrNull(
+        json['rolling'],
+        (value) => _object(value, DaemonRolling.fromJson),
+      ),
       checks: _listOrNull(
         json['checks'],
         (value) => _object(value, DaemonCheck.fromJson),
@@ -5684,6 +5697,11 @@ class DaemonInfo {
     }
     if (recovery != null) {
       json['recovery'] = recovery!.toJson();
+    }
+    if (rolling != null) {
+      json['rolling'] = [
+        for (final value in rolling!) value.toJson(),
+      ];
     }
     if (checks != null) {
       json['checks'] = [
@@ -6774,6 +6792,55 @@ class DaemonRestart {
     }
     if (refused != null) {
       json['refused'] = refused;
+    }
+    return json;
+  }
+}
+
+/// DaemonRolling is one agent still running an older marshal build, as GET
+/// /api/daemon reports it while agents roll onto the daemon's current one after
+/// a hand-over (fast restart, R4 decision 5). It names the agent, the project it
+/// works in when it has one, the build it runs, and what holds its roll back —
+/// a turn that is running, a viewer that is typing, or simply its turn in the
+/// one-at-a-time queue.
+class DaemonRolling {
+  const DaemonRolling({
+    required this.agentID,
+    this.projectRoot,
+    this.build,
+    this.waiting,
+  });
+
+  final String agentID;
+  final String? projectRoot;
+  /// Build is the marshal build the agent runs, as its start recorded it. It
+  /// is display text: two builds of one version are different builds, and the
+  /// digest is what the roll compares.
+  final String? build;
+  /// Waiting says what holds the roll back, or "" when nothing does and the
+  /// agent moves at its next quiet moment.
+  final String? waiting;
+
+  factory DaemonRolling.fromJson(Map<String, dynamic> json) {
+    return DaemonRolling(
+      agentID: json['agentId'] as String,
+      projectRoot: json['projectRoot'] as String?,
+      build: json['build'] as String?,
+      waiting: json['waiting'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['agentId'] = agentID;
+    if (projectRoot != null) {
+      json['projectRoot'] = projectRoot;
+    }
+    if (build != null) {
+      json['build'] = build;
+    }
+    if (waiting != null) {
+      json['waiting'] = waiting;
     }
     return json;
   }
@@ -9347,18 +9414,24 @@ class FactoryPrePushCheck {
 /// failed on this round. The round carries it so the item's timeline can say a
 /// check ran and what it cost, and so the factory knows when repeated failures
 /// are a question for a person rather than another repair (C4).
+///
+/// Evidence is present only when the check ran as an approved isolated profile
+/// (design D1/D2); a project's legacy command configuration leaves it nil, so
+/// records journalled before profiles existed keep their bytes.
 class FactoryPrePush {
   const FactoryPrePush({
     required this.command,
     required this.durationMillis,
     required this.passed,
     this.failures,
+    this.evidence,
   });
 
   final List<String> command;
   final int durationMillis;
   final bool passed;
   final int? failures;
+  final FactoryVerificationEvidence? evidence;
 
   factory FactoryPrePush.fromJson(Map<String, dynamic> json) {
     return FactoryPrePush(
@@ -9369,6 +9442,10 @@ class FactoryPrePush {
       durationMillis: (json['durationMillis'] as num).toInt(),
       passed: json['passed'] as bool,
       failures: (json['failures'] as num?)?.toInt(),
+      evidence: _objectOrNull(
+        json['evidence'],
+        FactoryVerificationEvidence.fromJson,
+      ),
     );
   }
 
@@ -9379,6 +9456,223 @@ class FactoryPrePush {
     json['passed'] = passed;
     if (failures != null) {
       json['failures'] = failures;
+    }
+    if (evidence != null) {
+      json['evidence'] = evidence!.toJson();
+    }
+    return json;
+  }
+}
+
+/// FactoryPrePublishProfile is the frozen descriptor of one approved check
+/// profile, as the host resolved it for the item's canonical project. It is
+/// what an approval freezes and what every later revision carries: the argv,
+/// the allowed projects, the capability, limits, the executable identity and
+/// the settings digest. A profile whose digest no longer matches the catalog
+/// is refused as changed rather than run under the older approval.
+class FactoryPrePublishProfile {
+  const FactoryPrePublishProfile({
+    required this.name,
+    required this.argv,
+    this.projects,
+    required this.workspaceCapability,
+    required this.timeoutSeconds,
+    this.executable,
+    this.executableDigest,
+    this.image,
+    required this.digest,
+    required this.available,
+    this.reason,
+  });
+
+  final String name;
+  final List<String> argv;
+  final List<String>? projects;
+  final String workspaceCapability;
+  final int timeoutSeconds;
+  final String? executable;
+  final String? executableDigest;
+  final String? image;
+  final String digest;
+  final bool available;
+  final String? reason;
+
+  factory FactoryPrePublishProfile.fromJson(Map<String, dynamic> json) {
+    return FactoryPrePublishProfile(
+      name: json['name'] as String,
+      argv: _list(
+        json['argv'],
+        (value) => value as String,
+      ),
+      projects: _listOrNull(
+        json['projects'],
+        (value) => value as String,
+      ),
+      workspaceCapability: json['workspaceCapability'] as String,
+      timeoutSeconds: (json['timeoutSeconds'] as num).toInt(),
+      executable: json['executable'] as String?,
+      executableDigest: json['executableDigest'] as String?,
+      image: json['image'] as String?,
+      digest: json['digest'] as String,
+      available: json['available'] as bool,
+      reason: json['reason'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['name'] = name;
+    json['argv'] = argv;
+    if (projects != null) {
+      json['projects'] = projects!;
+    }
+    json['workspaceCapability'] = workspaceCapability;
+    json['timeoutSeconds'] = timeoutSeconds;
+    if (executable != null) {
+      json['executable'] = executable;
+    }
+    if (executableDigest != null) {
+      json['executableDigest'] = executableDigest;
+    }
+    if (image != null) {
+      json['image'] = image;
+    }
+    json['digest'] = digest;
+    json['available'] = available;
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    return json;
+  }
+}
+
+/// FactoryVerificationEvidence is the bounded typed evidence one profile run
+/// returned (design D1): item and effect identity, approval revision, phase,
+/// the exact input base/head/tree, profile digest, environment identity,
+/// duration, verdict, exit reason and a short sanitized diagnostic. Artifacts
+/// are bounded references when a run produced any.
+class FactoryVerificationEvidence {
+  const FactoryVerificationEvidence({
+    this.itemID,
+    this.effectID,
+    this.approvalRevision,
+    this.phase,
+    this.profile,
+    this.profileDigest,
+    this.baseSHA,
+    this.headSHA,
+    this.treeSHA,
+    this.caseID,
+    this.environment,
+    this.verdict,
+    this.exitReason,
+    this.durationMillis,
+    this.diagnostic,
+    this.artifacts,
+    this.startedAt,
+    this.finishedAt,
+  });
+
+  final String? itemID;
+  final String? effectID;
+  final int? approvalRevision;
+  final String? phase;
+  final String? profile;
+  final String? profileDigest;
+  final String? baseSHA;
+  final String? headSHA;
+  final String? treeSHA;
+  final String? caseID;
+  final String? environment;
+  final String? verdict;
+  final String? exitReason;
+  final int? durationMillis;
+  final String? diagnostic;
+  final List<String>? artifacts;
+  final String? startedAt;
+  final String? finishedAt;
+
+  factory FactoryVerificationEvidence.fromJson(Map<String, dynamic> json) {
+    return FactoryVerificationEvidence(
+      itemID: json['itemId'] as String?,
+      effectID: json['effectId'] as String?,
+      approvalRevision: (json['approvalRevision'] as num?)?.toInt(),
+      phase: json['phase'] as String?,
+      profile: json['profile'] as String?,
+      profileDigest: json['profileDigest'] as String?,
+      baseSHA: json['baseSha'] as String?,
+      headSHA: json['headSha'] as String?,
+      treeSHA: json['treeSha'] as String?,
+      caseID: json['caseId'] as String?,
+      environment: json['environment'] as String?,
+      verdict: json['verdict'] as String?,
+      exitReason: json['exitReason'] as String?,
+      durationMillis: (json['durationMillis'] as num?)?.toInt(),
+      diagnostic: json['diagnostic'] as String?,
+      artifacts: _listOrNull(
+        json['artifacts'],
+        (value) => value as String,
+      ),
+      startedAt: json['startedAt'] as String?,
+      finishedAt: json['finishedAt'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (itemID != null) {
+      json['itemId'] = itemID;
+    }
+    if (effectID != null) {
+      json['effectId'] = effectID;
+    }
+    if (approvalRevision != null) {
+      json['approvalRevision'] = approvalRevision;
+    }
+    if (phase != null) {
+      json['phase'] = phase;
+    }
+    if (profile != null) {
+      json['profile'] = profile;
+    }
+    if (profileDigest != null) {
+      json['profileDigest'] = profileDigest;
+    }
+    if (baseSHA != null) {
+      json['baseSha'] = baseSHA;
+    }
+    if (headSHA != null) {
+      json['headSha'] = headSHA;
+    }
+    if (treeSHA != null) {
+      json['treeSha'] = treeSHA;
+    }
+    if (caseID != null) {
+      json['caseId'] = caseID;
+    }
+    if (environment != null) {
+      json['environment'] = environment;
+    }
+    if (verdict != null) {
+      json['verdict'] = verdict;
+    }
+    if (exitReason != null) {
+      json['exitReason'] = exitReason;
+    }
+    if (durationMillis != null) {
+      json['durationMillis'] = durationMillis;
+    }
+    if (diagnostic != null) {
+      json['diagnostic'] = diagnostic;
+    }
+    if (artifacts != null) {
+      json['artifacts'] = artifacts!;
+    }
+    if (startedAt != null) {
+      json['startedAt'] = startedAt;
+    }
+    if (finishedAt != null) {
+      json['finishedAt'] = finishedAt;
     }
     return json;
   }
@@ -9462,6 +9756,7 @@ class FactoryConfig {
     this.reviewerSubagents,
     this.followUpReviewerRouting,
     this.prePushCheck,
+    this.prePublishProfile,
     this.ocr,
   });
 
@@ -9499,6 +9794,13 @@ class FactoryConfig {
   /// project names none, so a configuration written before it existed keeps
   /// its bytes and publishes exactly as it did.
   final FactoryPrePushCheck? prePushCheck;
+  /// PrePublishProfile names one profile from the user-global verification
+  /// catalog as an alternative to PrePushCheck (design D2). Selecting both is
+  /// refused; a request cannot supply a command, path or flag here, only a
+  /// name the catalog already allows on the project. It is omitted when no
+  /// profile is selected, so records journalled before profiles existed keep
+  /// their bytes.
+  final String? prePublishProfile;
   /// OCR is the optional Open Code Review configuration (factory OCR D1-D4).
   /// It is omitted when unset, so a configuration written before it existed
   /// keeps its bytes and publishes exactly as it did.
@@ -9537,6 +9839,7 @@ class FactoryConfig {
         json['prePushCheck'],
         FactoryPrePushCheck.fromJson,
       ),
+      prePublishProfile: json['prePublishProfile'] as String?,
       ocr: _objectOrNull(
         json['ocr'],
         FactoryOCRConfig.fromJson,
@@ -9574,6 +9877,9 @@ class FactoryConfig {
     }
     if (prePushCheck != null) {
       json['prePushCheck'] = prePushCheck!.toJson();
+    }
+    if (prePublishProfile != null) {
+      json['prePublishProfile'] = prePublishProfile;
     }
     if (ocr != null) {
       json['ocr'] = ocr!.toJson();
@@ -9847,6 +10153,7 @@ class FactoryApproval {
     this.reviewerSubagents,
     required this.approvedAt,
     this.routeOnly,
+    this.prePublish,
   });
 
   final int revision;
@@ -9883,6 +10190,11 @@ class FactoryApproval {
   /// carries it, and an approval written before it existed decodes to false
   /// and keeps its bytes.
   final bool? routeOnly;
+  /// PrePublish is the profile descriptor this revision froze when its
+  /// configuration selects a PrePublishProfile. It is optional; an approval
+  /// that selected no profile — including every approval journalled before
+  /// profiles existed — carries none and keeps its bytes.
+  final FactoryPrePublishProfile? prePublish;
 
   factory FactoryApproval.fromJson(Map<String, dynamic> json) {
     return FactoryApproval(
@@ -9916,6 +10228,10 @@ class FactoryApproval {
       ),
       approvedAt: json['approvedAt'] as String,
       routeOnly: json['routeOnly'] as bool?,
+      prePublish: _objectOrNull(
+        json['prePublish'],
+        FactoryPrePublishProfile.fromJson,
+      ),
     );
   }
 
@@ -9944,6 +10260,9 @@ class FactoryApproval {
     json['approvedAt'] = approvedAt;
     if (routeOnly != null) {
       json['routeOnly'] = routeOnly;
+    }
+    if (prePublish != null) {
+      json['prePublish'] = prePublish!.toJson();
     }
     return json;
   }
@@ -15248,6 +15567,513 @@ class FactoryCompletion {
     }
     if (stopState != null) {
       json['stopState'] = stopState;
+    }
+    return json;
+  }
+}
+
+/// FactoryUsageWindow is the bounded time window a usage report covers.
+class FactoryUsageWindow {
+  const FactoryUsageWindow({
+    required this.since,
+    required this.until,
+  });
+
+  final String since;
+  final String until;
+
+  factory FactoryUsageWindow.fromJson(Map<String, dynamic> json) {
+    return FactoryUsageWindow(
+      since: json['since'] as String,
+      until: json['until'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['since'] = since;
+    json['until'] = until;
+    return json;
+  }
+}
+
+/// FactoryUsageTotals is one scope's usage over the ledger. CostMicroUSD is an
+/// estimate in millionths of a US dollar over priced rows only; UnpricedTurns
+/// counts rows whose model has no known price, so an unpriced model's zero is
+/// never read as free. RequestsPartial and TokensPartial say the numeric totals
+/// exclude something (an older row with no request count, or an observed request
+/// with no provider usage report), while a complete zero stays a known zero.
+class FactoryUsageTotals {
+  const FactoryUsageTotals({
+    required this.turns,
+    this.synthesisCalls,
+    required this.requests,
+    this.requestsPartial,
+    required this.promptTokens,
+    required this.completionTokens,
+    required this.reasoningTokens,
+    required this.cacheReadTokens,
+    required this.cacheWriteTokens,
+    this.tokensPartial,
+    required this.costMicroUSD,
+    this.unpricedTurns,
+    required this.durationMs,
+  });
+
+  /// Turns counts agent turns (ledger rows that are not synthesis calls).
+  final int turns;
+  /// SynthesisCalls counts report synthesis calls, which spend provider
+  /// requests but are not agent turns.
+  final int? synthesisCalls;
+  final int requests;
+  final bool? requestsPartial;
+  final int promptTokens;
+  final int completionTokens;
+  final int reasoningTokens;
+  final int cacheReadTokens;
+  final int cacheWriteTokens;
+  final bool? tokensPartial;
+  final int costMicroUSD;
+  final int? unpricedTurns;
+  final int durationMs;
+
+  factory FactoryUsageTotals.fromJson(Map<String, dynamic> json) {
+    return FactoryUsageTotals(
+      turns: (json['turns'] as num).toInt(),
+      synthesisCalls: (json['synthesisCalls'] as num?)?.toInt(),
+      requests: (json['requests'] as num).toInt(),
+      requestsPartial: json['requestsPartial'] as bool?,
+      promptTokens: (json['promptTokens'] as num).toInt(),
+      completionTokens: (json['completionTokens'] as num).toInt(),
+      reasoningTokens: (json['reasoningTokens'] as num).toInt(),
+      cacheReadTokens: (json['cacheReadTokens'] as num).toInt(),
+      cacheWriteTokens: (json['cacheWriteTokens'] as num).toInt(),
+      tokensPartial: json['tokensPartial'] as bool?,
+      costMicroUSD: (json['costMicroUsd'] as num).toInt(),
+      unpricedTurns: (json['unpricedTurns'] as num?)?.toInt(),
+      durationMs: (json['durationMs'] as num).toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['turns'] = turns;
+    if (synthesisCalls != null) {
+      json['synthesisCalls'] = synthesisCalls;
+    }
+    json['requests'] = requests;
+    if (requestsPartial != null) {
+      json['requestsPartial'] = requestsPartial;
+    }
+    json['promptTokens'] = promptTokens;
+    json['completionTokens'] = completionTokens;
+    json['reasoningTokens'] = reasoningTokens;
+    json['cacheReadTokens'] = cacheReadTokens;
+    json['cacheWriteTokens'] = cacheWriteTokens;
+    if (tokensPartial != null) {
+      json['tokensPartial'] = tokensPartial;
+    }
+    json['costMicroUsd'] = costMicroUSD;
+    if (unpricedTurns != null) {
+      json['unpricedTurns'] = unpricedTurns;
+    }
+    json['durationMs'] = durationMs;
+    return json;
+  }
+}
+
+/// FactoryUsageOutcome is one outcome's totals within a scope.
+class FactoryUsageOutcome {
+  const FactoryUsageOutcome({
+    required this.outcome,
+    required this.totals,
+  });
+
+  final String outcome;
+  final FactoryUsageTotals totals;
+
+  factory FactoryUsageOutcome.fromJson(Map<String, dynamic> json) {
+    return FactoryUsageOutcome(
+      outcome: json['outcome'] as String,
+      totals: _object(
+        json['totals'],
+        FactoryUsageTotals.fromJson,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['outcome'] = outcome;
+    json['totals'] = totals.toJson();
+    return json;
+  }
+}
+
+/// FactoryUsagePhase is one lifecycle stage's totals: implement, review,
+/// synthesis, or unattributed for a manual or older row.
+class FactoryUsagePhase {
+  const FactoryUsagePhase({
+    required this.phase,
+    required this.totals,
+    required this.outcomes,
+  });
+
+  final String phase;
+  final FactoryUsageTotals totals;
+  final List<FactoryUsageOutcome> outcomes;
+
+  factory FactoryUsagePhase.fromJson(Map<String, dynamic> json) {
+    return FactoryUsagePhase(
+      phase: json['phase'] as String,
+      totals: _object(
+        json['totals'],
+        FactoryUsageTotals.fromJson,
+      ),
+      outcomes: _list(
+        json['outcomes'],
+        (value) => _object(value, FactoryUsageOutcome.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['phase'] = phase;
+    json['totals'] = totals.toJson();
+    json['outcomes'] = [
+      for (final value in outcomes) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// FactoryUsageEffect is one effect's totals in one phase. A synthesis call and
+/// the effect's own turn are separate entries because their phases differ.
+class FactoryUsageEffect {
+  const FactoryUsageEffect({
+    required this.effectID,
+    required this.phase,
+    this.approvalRevision,
+    required this.totals,
+    required this.outcomes,
+  });
+
+  final String effectID;
+  final String phase;
+  final int? approvalRevision;
+  final FactoryUsageTotals totals;
+  final List<FactoryUsageOutcome> outcomes;
+
+  factory FactoryUsageEffect.fromJson(Map<String, dynamic> json) {
+    return FactoryUsageEffect(
+      effectID: json['effectId'] as String,
+      phase: json['phase'] as String,
+      approvalRevision: (json['approvalRevision'] as num?)?.toInt(),
+      totals: _object(
+        json['totals'],
+        FactoryUsageTotals.fromJson,
+      ),
+      outcomes: _list(
+        json['outcomes'],
+        (value) => _object(value, FactoryUsageOutcome.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['effectId'] = effectID;
+    json['phase'] = phase;
+    if (approvalRevision != null) {
+      json['approvalRevision'] = approvalRevision;
+    }
+    json['totals'] = totals.toJson();
+    json['outcomes'] = [
+      for (final value in outcomes) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// FactoryUsageGaps names what a report could not measure, so missing coverage
+/// stays visible instead of reading as zero.
+class FactoryUsageGaps {
+  const FactoryUsageGaps({
+    this.unattributedTurns,
+    this.unknownRequestTurns,
+    this.missingUsageRequests,
+    this.unpricedTurns,
+    this.staleTurns,
+  });
+
+  /// UnattributedTurns counts counted rows with no trusted dispatch driver: a
+  /// manual turn on an item's worker or an older metrics row. They are in the
+  /// item total and charged to no effect.
+  final int? unattributedTurns;
+  /// UnknownRequestTurns counts counted rows whose request count was not
+  /// measured (an older agent's row).
+  final int? unknownRequestTurns;
+  /// MissingUsageRequests counts observed provider requests with no provider
+  /// usage report.
+  final int? missingUsageRequests;
+  /// UnpricedTurns counts rows whose model had no stated price and no estimate.
+  final int? unpricedTurns;
+  /// StaleTurns counts rows attributed to an approval revision older than the
+  /// item's current one; they stay visible and are marked stale.
+  final int? staleTurns;
+
+  factory FactoryUsageGaps.fromJson(Map<String, dynamic> json) {
+    return FactoryUsageGaps(
+      unattributedTurns: (json['unattributedTurns'] as num?)?.toInt(),
+      unknownRequestTurns: (json['unknownRequestTurns'] as num?)?.toInt(),
+      missingUsageRequests: (json['missingUsageRequests'] as num?)?.toInt(),
+      unpricedTurns: (json['unpricedTurns'] as num?)?.toInt(),
+      staleTurns: (json['staleTurns'] as num?)?.toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (unattributedTurns != null) {
+      json['unattributedTurns'] = unattributedTurns;
+    }
+    if (unknownRequestTurns != null) {
+      json['unknownRequestTurns'] = unknownRequestTurns;
+    }
+    if (missingUsageRequests != null) {
+      json['missingUsageRequests'] = missingUsageRequests;
+    }
+    if (unpricedTurns != null) {
+      json['unpricedTurns'] = unpricedTurns;
+    }
+    if (staleTurns != null) {
+      json['staleTurns'] = staleTurns;
+    }
+    return json;
+  }
+}
+
+/// FactoryUsageRepairCause is one journal-recorded repair cause and its count.
+class FactoryUsageRepairCause {
+  const FactoryUsageRepairCause({
+    required this.kind,
+    required this.count,
+  });
+
+  final String kind;
+  final int count;
+
+  factory FactoryUsageRepairCause.fromJson(Map<String, dynamic> json) {
+    return FactoryUsageRepairCause(
+      kind: json['kind'] as String,
+      count: (json['count'] as num).toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['kind'] = kind;
+    json['count'] = count;
+    return json;
+  }
+}
+
+/// FactoryUsageTimeline is the item's time and repair evidence projected from its
+/// journal and timeline, not from the usage ledger.
+class FactoryUsageTimeline {
+  const FactoryUsageTimeline({
+    required this.ciWaitSeconds,
+    this.prePushMillis,
+    this.prePushFailures,
+    this.repairs,
+    this.repairCauses,
+  });
+
+  final int ciWaitSeconds;
+  final int? prePushMillis;
+  final int? prePushFailures;
+  final int? repairs;
+  final List<FactoryUsageRepairCause>? repairCauses;
+
+  factory FactoryUsageTimeline.fromJson(Map<String, dynamic> json) {
+    return FactoryUsageTimeline(
+      ciWaitSeconds: (json['ciWaitSeconds'] as num).toInt(),
+      prePushMillis: (json['prePushMillis'] as num?)?.toInt(),
+      prePushFailures: (json['prePushFailures'] as num?)?.toInt(),
+      repairs: (json['repairs'] as num?)?.toInt(),
+      repairCauses: _listOrNull(
+        json['repairCauses'],
+        (value) => _object(value, FactoryUsageRepairCause.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['ciWaitSeconds'] = ciWaitSeconds;
+    if (prePushMillis != null) {
+      json['prePushMillis'] = prePushMillis;
+    }
+    if (prePushFailures != null) {
+      json['prePushFailures'] = prePushFailures;
+    }
+    if (repairs != null) {
+      json['repairs'] = repairs;
+    }
+    if (repairCauses != null) {
+      json['repairCauses'] = [
+        for (final value in repairCauses!) value.toJson(),
+      ];
+    }
+    return json;
+  }
+}
+
+/// FactoryItemUsage is GET /api/factory/items/{id}/usage. Account subscription
+/// quota is deliberately absent: it is account-wide (see /api/models/usage) and
+/// is never attributable to one item.
+class FactoryItemUsage {
+  const FactoryItemUsage({
+    required this.itemID,
+    this.title,
+    this.state,
+    this.approvalRevision,
+    required this.window,
+    required this.totals,
+    required this.phases,
+    this.effects,
+    required this.gaps,
+    required this.timeline,
+  });
+
+  final String itemID;
+  final String? title;
+  final String? state;
+  final int? approvalRevision;
+  final FactoryUsageWindow window;
+  final FactoryUsageTotals totals;
+  final List<FactoryUsagePhase> phases;
+  final List<FactoryUsageEffect>? effects;
+  final FactoryUsageGaps gaps;
+  final FactoryUsageTimeline timeline;
+
+  factory FactoryItemUsage.fromJson(Map<String, dynamic> json) {
+    return FactoryItemUsage(
+      itemID: json['itemId'] as String,
+      title: json['title'] as String?,
+      state: json['state'] as String?,
+      approvalRevision: (json['approvalRevision'] as num?)?.toInt(),
+      window: _object(
+        json['window'],
+        FactoryUsageWindow.fromJson,
+      ),
+      totals: _object(
+        json['totals'],
+        FactoryUsageTotals.fromJson,
+      ),
+      phases: _list(
+        json['phases'],
+        (value) => _object(value, FactoryUsagePhase.fromJson),
+      ),
+      effects: _listOrNull(
+        json['effects'],
+        (value) => _object(value, FactoryUsageEffect.fromJson),
+      ),
+      gaps: _object(
+        json['gaps'],
+        FactoryUsageGaps.fromJson,
+      ),
+      timeline: _object(
+        json['timeline'],
+        FactoryUsageTimeline.fromJson,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['itemId'] = itemID;
+    if (title != null) {
+      json['title'] = title;
+    }
+    if (state != null) {
+      json['state'] = state;
+    }
+    if (approvalRevision != null) {
+      json['approvalRevision'] = approvalRevision;
+    }
+    json['window'] = window.toJson();
+    json['totals'] = totals.toJson();
+    json['phases'] = [
+      for (final value in phases) value.toJson(),
+    ];
+    if (effects != null) {
+      json['effects'] = [
+        for (final value in effects!) value.toJson(),
+      ];
+    }
+    json['gaps'] = gaps.toJson();
+    json['timeline'] = timeline.toJson();
+    return json;
+  }
+}
+
+/// FactoryUsageReport is GET /api/factory/usage: a bounded project/window
+/// projection across items, paginated. Totals covers every matched item in the
+/// window; Items is the page.
+class FactoryUsageReport {
+  const FactoryUsageReport({
+    this.projectRoot,
+    required this.window,
+    required this.totals,
+    required this.items,
+    this.nextBefore,
+    this.truncated,
+  });
+
+  final String? projectRoot;
+  final FactoryUsageWindow window;
+  final FactoryUsageTotals totals;
+  final List<FactoryItemUsage> items;
+  final String? nextBefore;
+  final bool? truncated;
+
+  factory FactoryUsageReport.fromJson(Map<String, dynamic> json) {
+    return FactoryUsageReport(
+      projectRoot: json['projectRoot'] as String?,
+      window: _object(
+        json['window'],
+        FactoryUsageWindow.fromJson,
+      ),
+      totals: _object(
+        json['totals'],
+        FactoryUsageTotals.fromJson,
+      ),
+      items: _list(
+        json['items'],
+        (value) => _object(value, FactoryItemUsage.fromJson),
+      ),
+      nextBefore: json['nextBefore'] as String?,
+      truncated: json['truncated'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (projectRoot != null) {
+      json['projectRoot'] = projectRoot;
+    }
+    json['window'] = window.toJson();
+    json['totals'] = totals.toJson();
+    json['items'] = [
+      for (final value in items) value.toJson(),
+    ];
+    if (nextBefore != null) {
+      json['nextBefore'] = nextBefore;
+    }
+    if (truncated != null) {
+      json['truncated'] = truncated;
     }
     return json;
   }
@@ -22228,6 +23054,7 @@ class FactoryDefaults {
     this.reviewerSubagents,
     this.followUpReviewerRouting,
     this.autoAnswerRecommendation,
+    this.prePublishProfile,
     this.ocr,
   });
 
@@ -22250,6 +23077,12 @@ class FactoryDefaults {
   /// way. Nil means the default, which is on, so a project that says nothing
   /// gets the behaviour and can still turn it off.
   final bool? autoAnswerRecommendation;
+  /// PrePublishProfile names one profile from the user-global verification
+  /// catalog as this project's default pre-publish check. It is optional and
+  /// omitted when unset, so an existing settings record keeps its bytes; a
+  /// draft may still override it, and selecting a profile beside a legacy
+  /// pre-push command is refused.
+  final String? prePublishProfile;
   /// OCR is the project's default OCR setting, inherited by a handoff that
   /// states none (factory OCR D1-D4). A profile's resolved descriptor is
   /// never stored here: resolution reads host/ocr_profiles for the project.
@@ -22280,6 +23113,7 @@ class FactoryDefaults {
       ),
       followUpReviewerRouting: json['followUpReviewerRouting'],
       autoAnswerRecommendation: json['autoAnswerRecommendation'] as bool?,
+      prePublishProfile: json['prePublishProfile'] as String?,
       ocr: _objectOrNull(
         json['ocr'],
         FactoryOCRConfig.fromJson,
@@ -22332,6 +23166,9 @@ class FactoryDefaults {
     }
     if (autoAnswerRecommendation != null) {
       json['autoAnswerRecommendation'] = autoAnswerRecommendation;
+    }
+    if (prePublishProfile != null) {
+      json['prePublishProfile'] = prePublishProfile;
     }
     if (ocr != null) {
       json['ocr'] = ocr!.toJson();

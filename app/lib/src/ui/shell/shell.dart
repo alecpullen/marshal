@@ -11,6 +11,7 @@ import '../../model/composer_model.dart';
 import '../../model/drafts_model.dart';
 import '../../model/factory_priority.dart';
 import '../../model/factory_store.dart';
+import '../../model/factory_usage_model.dart';
 import '../../model/floor_list_model.dart';
 import '../../model/floor_model.dart';
 import '../../model/floor_timeline_model.dart';
@@ -3357,11 +3358,26 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       for (final entry in allItems)
         if (hostFilter == null || entry.host == hostFilter) entry,
     ];
+    // The items the Studio could not decode, one row each beside the readable
+    // orders (self-resolving stops 8).
+    final unreadable = [
+      if (widget.factory != null)
+        for (final host in store.hosts)
+          if (hostFilter == null || host.name == hostFilter)
+            for (final item in widget.factory!.unreadable(host.name))
+              FloorUnreadableRow(
+                host: host.name,
+                id: item.id,
+                title: item.title,
+                error: item.error,
+              ),
+    ];
     // Whether the link that opened the Floor named an item its host does not
     // hold, asked of everything the store has rather than of the filtered view
     // (floor-attention D10).
     final missing = _missingFloorItem([
       for (final entry in allItems) (entry.host, entry.item.id),
+      for (final entry in unreadable) (entry.host, entry.id),
     ]);
     final workerIds = widget.factory?.workerAgentIds ?? const <String>{};
     final independentAgents = [
@@ -3450,12 +3466,14 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         now: store.now,
         heldItems: widget.factory?.heldItems ?? const {},
         holds: widget.factory?.holds ?? const {},
+        unreadable: unreadable,
         statuses: statuses,
       );
       final (state, detail) = _floorState(
         store,
         hostFilter: hostFilter,
-        hasOrders: floorModel.allOrders.isNotEmpty,
+        hasOrders:
+            floorModel.allOrders.isNotEmpty || floorModel.unreadable.isNotEmpty,
       );
       // The Timeline view's rows (D8) and the health line's lost time (D9),
       // both read from the timelines the store already holds. Nothing is
@@ -3487,6 +3505,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           statuses,
           _floorGrouping,
           store.now,
+          unreadable: floorModel.unreadable,
         ),
         grouping: _floorGrouping,
         foldOverrides: _floorFoldOverrides,
@@ -5367,6 +5386,23 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
     );
     final worker = _worker;
     final build = widget.threadStore;
+    final usageData = store.usageOf(host, item.id);
+    final usageReadAt = store.usageReadAt(host, item.id);
+    final usageIsStale = store.usageIsStale(host, item.id);
+    final usage = store.usageIsUnavailable(host, item.id)
+        ? const FactoryUsageView.unavailable()
+        : usageData == null
+        ? switch (store.usageFailure(host, item.id)) {
+            final failure? => FactoryUsageView.error(failure),
+            null => const FactoryUsageView.loading(),
+          }
+        : FactoryUsageView.of(
+            usageData,
+            stale: usageIsStale,
+            staleAge: usageIsStale && usageReadAt != null
+                ? relativeAge(usageReadAt, widget.now ?? DateTime.now())
+                : null,
+          );
     return WorkItemScreen(
       center: worker == null || build == null
           ? null
@@ -5488,6 +5524,8 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
       pulls: pulls,
       conflict: _error ?? store.conflictOf(host, item.id),
       outcome: store.outcomeOf(host, item.id),
+      usage: usage,
+      onRetryUsage: () async => store.rereadUsage(host, item.id),
       onRetry: widget.onRetry,
       onOpenItem: widget.onOpenItem,
       onSetPriority: (priority) => _command(() async {

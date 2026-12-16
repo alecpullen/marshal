@@ -51,6 +51,10 @@ type factoryEffects struct {
 	// previewSource reads the preview-environment report a description
 	// renders. It is a seam so a test can state the report without a forge.
 	previewSource func(context.Context, Repo, PreviewFilter) (*PreviewReport, error)
+	// prePublish runs one approved verification profile before a push. Nil uses
+	// session/verification_run on the worker's own session; a test states the
+	// typed evidence through this seam.
+	prePublish factoryPrePublishExecutor
 }
 
 func NewFactoryEffects(fleet *Fleet) FactoryEffects {
@@ -684,11 +688,27 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		if len(failed) == 0 {
 			return out, fmt.Errorf("%w: re-run without a failed check", ErrFactoryRefused)
 		}
+		// A run-level re-run starts every failed job of the run, so one request
+		// serves all the failed checks of a run; asking again for the same run
+		// is refused while the first is running. A run the forge deferred is
+		// not asked about again by this effect either.
+		requested := map[string]FactoryCheckRerun{}
+		deferred := map[string]bool{}
 		for _, c := range failed {
 			if _, ok := factoryRoundRerun(r, c.Key); ok {
 				continue
 			}
 			rec := FactoryCheckRerun{Key: c.Key, FailedID: c.ID, FailedURL: c.URL}
+			run := factoryCheckRunKey(c.URL)
+			if run != "" {
+				if deferred[run] {
+					continue
+				}
+				if _, ok := requested[run]; ok {
+					out.Reruns = append(out.Reruns, rec)
+					continue
+				}
+			}
 			check := CheckInfo{Name: c.Key.Name, Conclusion: c.Conclusion, URL: c.URL, Ref: c.SHA}
 			if id, perr := strconv.ParseInt(c.ID, 10, 64); perr == nil {
 				check.ID = id
@@ -699,7 +719,20 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 					out.Reruns = append(out.Reruns, rec)
 					continue
 				}
+				if errors.Is(err, ErrFactoryCheckReRunDeferred) {
+					// The run is still running, so nothing was requested and
+					// nothing is recorded: the round has no re-run for the
+					// check, and a later pass asks again once the run has
+					// finished (factoryRoundConfirmFailedCI).
+					if run != "" {
+						deferred[run] = true
+					}
+					continue
+				}
 				return out, fmt.Errorf("%w: re-run %s: %v", ErrFactoryUncertain, c.Key.Name, err)
+			}
+			if run != "" {
+				requested[run] = rec
 			}
 			out.Reruns = append(out.Reruns, rec)
 		}
@@ -955,9 +988,24 @@ func (f *factoryEffects) executePublish(ctx context.Context, item FactoryItem, e
 			return out, fmt.Errorf("%w: commit: %v", ErrFactoryUncertain, err)
 		}
 	}
-	if factoryRunPrePushForPush(ctx, item, dir, factoryRoundBase(item), &out) {
+	// The project's own quick check runs here: after the round's commit and
+	// before anything is pushed, so a failure the host can find costs this
+	// round minutes instead of a CI round (design C4). The exact committed
+	// candidate is read once here, so a profile check and the push that follows
+	// it are bound to the same head and tree.
+	checkedHead, checkedTree := "", ""
+	if dir != "" && f.git != nil {
+		h, t, _, _, stateErr := f.git.state(ctx, dir)
+		if stateErr != nil {
+			return out, fmt.Errorf("%w: publish state: %v", ErrFactoryUncertain, stateErr)
+		}
+		checkedHead, checkedTree = h, t
+	}
+	if f.factoryRunPrePushForPush(ctx, item, e, *e.Worker, dir, factoryRoundBase(item), checkedHead, checkedTree, &out) {
 		return out, nil
 	}
+	// Never substitute the local candidate for the remote lease: the lease
+	// stays the last published head the item records.
 	head, tree, err := f.git.Publish(ctx, item, *e.Worker, factoryPublishExpected(item))
 	if err != nil {
 		return out, fmt.Errorf("%w: publish: %v", ErrFactoryUncertain, err)
@@ -1000,7 +1048,7 @@ func (f *factoryEffects) executeRecoveredPublish(ctx context.Context, item Facto
 		return out, fmt.Errorf("%w: %w", errFactoryPublishHeld, err)
 	}
 	if co.remote != p.Target {
-		if factoryRunPrePushForPush(ctx, item, co.dir, factoryRoundBase(item), &out) {
+		if f.factoryRunPrePushForPush(ctx, item, e, *e.Worker, co.dir, factoryRoundBase(item), p.Target, p.TargetTree, &out) {
 			return out, nil
 		}
 		co, _, err = f.git.inspectPublishRecovery(ctx, item, e)

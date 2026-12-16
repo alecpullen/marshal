@@ -1114,9 +1114,14 @@ func (w *factoryWorkers) factoryDescribeDiff(ctx context.Context, item FactoryIt
 	if !ok || a.Project == "" {
 		return "", fmt.Errorf("%w: describe checkout unavailable", ErrFactoryRefused)
 	}
-	base := item.BaseSHA
+	// The round's base is the base the round, and therefore the description,
+	// must be measured against: after an update or a conflict-repair round the
+	// round stands on the target commit merged into the branch while the
+	// item's planned base stays put. The effect carries that base first, as
+	// the synthesizer and the review range read it.
+	base := effect.ExpectedBase
 	if base == "" {
-		base = effect.ExpectedBase
+		base = item.BaseSHA
 	}
 	head := effect.ExpectedHead
 	if head == "" {

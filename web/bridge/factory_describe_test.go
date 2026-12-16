@@ -217,3 +217,24 @@ func TestFactoryDescribeRefusesAHeadThatMovedAsAnEdit(t *testing.T) {
 		t.Fatalf("err=%v, want the describe turn refused as an edit", err)
 	}
 }
+
+// TestFactoryDescribeDiffMeasuresAgainstRoundBase pins the diff base the
+// describe step reads: the round's own base, which after an update or conflict
+// repair is the target commit merged into the branch, never the item's planned
+// base that stays put (design D7, #414).
+func TestFactoryDescribeDiffMeasuresAgainstRoundBase(t *testing.T) {
+	fx := newSynthFixture(t, "s1")
+	base, head, _ := delegatedRepo(t, fx.dw)
+	// The item's planned base is older than the round's base, as after the
+	// target branch was merged into an already-advanced round.
+	fx.dw.item.BaseSHA = base
+	worker := fx.dw.workers[0]
+	effect := FactoryEffect{ID: "describe-1", Kind: "describe", WorkerRole: "implementer", ExpectedBase: head, ExpectedHead: head}
+	diff, err := fx.workers.factoryDescribeDiff(context.Background(), fx.dw.item, worker, effect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(diff, "head.txt") {
+		t.Fatalf("describe diff measured against the planned base, not the round's:\n%s", diff)
+	}
+}

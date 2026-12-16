@@ -180,10 +180,16 @@ class _DrainState {
   /// second click is not a second request.
   bool sending = false;
 
-  /// Whether a yield was asked for and the host has not reported it yet. It is
-  /// cleared by a status that carries `yield`, so the row says "Pausing N
-  /// turns" until the host itself says the operation is yielding.
-  bool yieldAsked = false;
+  /// The drain a yield was asked for, or null. The ask is that operation's
+  /// own: a refusal, a request that never reached the host and an operation
+  /// the host now reports another of all settle it, so the row never says
+  /// "Pausing N turns" about work nobody asked about (fast restart, R5).
+  String? yieldAskedFor;
+
+  /// Whether this Studio asked the operation the host reports to yield and has
+  /// not yet seen the yield in that status.
+  bool get yieldAsked =>
+      yieldAskedFor != null && yieldAskedFor == (status?.operationID ?? '');
 
   /// The read whose answer is still wanted. An answer to an older one is late,
   /// and late is what a host switch, a reconnect and a repointed alias leave
@@ -723,17 +729,22 @@ class HostsModel extends SectionModel<HostView> {
       host,
       HostDrainAction.yielding,
       (client) => client.yieldDrain(instance, drainId),
+      yieldFor: drainId,
     );
   }
 
   /// Sends one update route on [host], when that host may take one, and keeps
   /// what came back: the status it answered with, or the unknown outcome a
   /// lost answer leaves.
+  ///
+  /// [yieldFor] names the drain a yield was asked for, so the ask is that
+  /// operation's own rather than a flag that outlives it.
   Future<void> _mutate(
     String host,
     HostDrainAction intent,
-    Future<DrainReply> Function(BridgeClient client) send,
-  ) async {
+    Future<DrainReply> Function(BridgeClient client) send, {
+    String? yieldFor,
+  }) async {
     final state = _drains.of(host);
     final client = _drainClientFor(host);
     if (client == null ||
@@ -748,7 +759,7 @@ class HostsModel extends SectionModel<HostView> {
       ..conflict = null;
     // The yield the person asked for is said at once and stands until the host
     // reports it: the row says "Pausing N turns" for as long as that holds.
-    if (intent == HostDrainAction.yielding) state.yieldAsked = true;
+    if (intent == HostDrainAction.yielding) state.yieldAskedFor = yieldFor;
     _notify();
     var settled = false;
     try {
@@ -765,16 +776,19 @@ class HostsModel extends SectionModel<HostView> {
         state
           ..conflict = describeFailure(failure)
           ..targetId = null
-          ..action = HostDrainAction.none;
+          ..action = HostDrainAction.none
+          ..yieldAskedFor = null;
       } else {
         state
           ..error = describeFailure(failure)
-          ..action = HostDrainAction.unknown;
+          ..action = HostDrainAction.unknown
+          ..yieldAskedFor = null;
       }
     } catch (error) {
       state
         ..error = describeFailure(error)
-        ..action = HostDrainAction.unknown;
+        ..action = HostDrainAction.unknown
+        ..yieldAskedFor = null;
     }
     if (state.disposed || _disposed) return;
     state.sending = false;
@@ -800,7 +814,8 @@ class HostsModel extends SectionModel<HostView> {
       state
         ..conflict = reply.error
         ..targetId = null
-        ..action = HostDrainAction.none;
+        ..action = HostDrainAction.none
+        ..yieldAskedFor = null;
       if (drain != null) _applyStatus(state, drain);
       return false;
     }
@@ -824,7 +839,7 @@ class HostsModel extends SectionModel<HostView> {
         ..legacy = null
         ..targetId = null
         ..conflict = null
-        ..yieldAsked = false
+        ..yieldAskedFor = null
         ..action = HostDrainAction.none;
     }
     state
@@ -866,9 +881,12 @@ class HostsModel extends SectionModel<HostView> {
         isUtc: true,
       )
       ..reachable = true;
-    // The host has reported the yield this Studio asked for: the row stops
-    // saying "Pausing N turns" and says what the operation now is.
-    if (status.yield == true) state.yieldAsked = false;
+    // The host has reported the yield this Studio asked for, or reports an
+    // operation that is not the one it asked: either way the ask is settled,
+    // and the row stops saying "Pausing N turns".
+    if (status.yield == true || state.yieldAskedFor != status.operationID) {
+      state.yieldAskedFor = null;
+    }
     return true;
   }
 

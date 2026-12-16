@@ -950,7 +950,14 @@ Widget _library({StateKind? state, int tab = 0}) {
     plugins: (tabs, state) =>
         PluginsTab(model: plugins, tabs: tabs, state: state),
     mcp: (tabs, state) => McpTab(model: clients, tabs: tabs, state: state),
-    memory: (tabs, state) => MemoryTab(model: memory, tabs: tabs, state: state),
+    memory: (tabs, state) => MemoryTab(
+      model: memory,
+      tabs: tabs,
+      state: state,
+      project: '/home/u/marshal',
+      projects: const ['/home/u/marshal', '/home/u/other'],
+      modelFor: (root) => memory,
+    ),
     sessions: (tabs, state) =>
         SessionsTab(model: sessions, tabs: tabs, state: state),
     tab: tab,
@@ -6315,11 +6322,17 @@ ProjectModel _projectModel() => ProjectModel(
         'reviewerInstructions': 'Look for missing tests.',
       },
       'automations': {
-        'reviewBot': {'enabled': true, 'repoId': 'repo-1', 'autoPost': false},
+        'reviewBot': {
+          'enabled': true,
+          'repoId': 'repo-1',
+          'skipDrafts': false,
+          'autoPost': false,
+        },
         'ciFixer': {
           'enabled': false,
           'repoId': 'repo-1',
           'branches': ['main'],
+          'push': false,
         },
       },
     }),

@@ -70,6 +70,9 @@ func factoryStopWorkerRefusal(i FactoryItem, c FactoryCommand) error {
 	if i.Decision.Kind != "recovery" {
 		return fmt.Errorf("%w: stopping the worker answers a recovery decision, not %q", ErrFactoryConflict, i.Decision.Kind)
 	}
+	if factoryDecisionIsPublish(i) {
+		return fmt.Errorf("%w: check the publication again to verify its outcome", ErrFactoryConflict)
+	}
 	if len(i.Workers) == 0 {
 		return fmt.Errorf("%w: the item has no worker whose stop could be confirmed", ErrFactoryConflict)
 	}

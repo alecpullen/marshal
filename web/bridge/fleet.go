@@ -1953,6 +1953,7 @@ func (f *Fleet) lockSpawnClaim(scope, requestID string) func() {
 type factorySpawnTag struct {
 	itemID, role, effectID string
 	native                 bool
+	branch                 string
 }
 
 // agentTitleOrName names the agent a stored spawn runs on. A resumed spawn
@@ -2142,6 +2143,12 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 			workDir, err = f.git.PrepareTree(f.stateDir, a.ID, mirror, src.url, src.gitRef)
 			if err != nil {
 				return "", err
+			}
+			if tag != nil && tag.branch != "" {
+				if err := f.git.attachFactoryBranch(ctx, workDir, tag.branch, src.gitRef); err != nil {
+					_ = f.git.RemoveTree(f.stateDir, a.ID)
+					return "", err
+				}
 			}
 		}
 	} else {

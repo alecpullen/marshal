@@ -10638,6 +10638,44 @@ class FactoryDelegatedTurn {
   }
 }
 
+/// FactoryPublishPreparation is the immutable Git evidence recorded before
+/// recovering a detached publish changes the checkout or the remote.
+class FactoryPublishPreparation {
+  const FactoryPublishPreparation({
+    required this.candidate,
+    required this.candidateTree,
+    required this.expectedRemote,
+    required this.target,
+    required this.targetTree,
+  });
+
+  final String candidate;
+  final String candidateTree;
+  final String expectedRemote;
+  final String target;
+  final String targetTree;
+
+  factory FactoryPublishPreparation.fromJson(Map<String, dynamic> json) {
+    return FactoryPublishPreparation(
+      candidate: json['candidate'] as String,
+      candidateTree: json['candidateTree'] as String,
+      expectedRemote: json['expectedRemote'] as String,
+      target: json['target'] as String,
+      targetTree: json['targetTree'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['candidate'] = candidate;
+    json['candidateTree'] = candidateTree;
+    json['expectedRemote'] = expectedRemote;
+    json['target'] = target;
+    json['targetTree'] = targetTree;
+    return json;
+  }
+}
+
 class FactoryEffect {
   const FactoryEffect({
     this.outcome,
@@ -10652,6 +10690,7 @@ class FactoryEffect {
     required this.expectedBase,
     required this.createdAt,
     this.turnID,
+    this.publishPreparation,
     this.preTurn,
     this.delegated,
     this.resumeTo,
@@ -10679,6 +10718,7 @@ class FactoryEffect {
   /// decision 5 and 6). It is empty for an effect that started no turn, and
   /// omitted then, so a record journalled before it existed keeps its bytes.
   final String? turnID;
+  final FactoryPublishPreparation? publishPreparation;
   /// PreTurn is what the dispatcher read from the stack before the prompt: the
   /// last assistant message's identity and the stack's length then. Collecting
   /// a finished turn resolves its report from the same "new final message since
@@ -10728,6 +10768,10 @@ class FactoryEffect {
       expectedBase: json['expectedBase'] as String,
       createdAt: json['createdAt'] as String,
       turnID: json['turnId'] as String?,
+      publishPreparation: _objectOrNull(
+        json['publishPreparation'],
+        FactoryPublishPreparation.fromJson,
+      ),
       preTurn: _objectOrNull(
         json['preTurn'],
         FactoryPreTurn.fromJson,
@@ -10757,6 +10801,9 @@ class FactoryEffect {
     json['createdAt'] = createdAt;
     if (turnID != null) {
       json['turnId'] = turnID;
+    }
+    if (publishPreparation != null) {
+      json['publishPreparation'] = publishPreparation!.toJson();
     }
     if (preTurn != null) {
       json['preTurn'] = preTurn!.toJson();

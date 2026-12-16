@@ -356,6 +356,13 @@ type FactoryObservation struct {
 	// RuntimeKnown stays false for it, and it is the controller's to park rather
 	// than a decision for a person. It is bridge-internal and never serialized.
 	AbsentWorkers []string `json:"-"`
+	// StaleWorkers names each worker whose agent runs a marshal build older
+	// than the daemon's (fast restart, R4 decision 2). The controller parks it
+	// at its item's next step boundary, with ResumeTo naming the step the
+	// derivation would send next, and that step resumes it on the new build: no
+	// round, grant or decision is used. It is bridge-internal and never
+	// serialized.
+	StaleWorkers []string `json:"-"`
 	// Children is each live worker session's own child projection, keyed by the
 	// session that reported it: child ids are session-local, so a child is the
 	// pair and never the id alone. A session whose projection could not be read
@@ -395,6 +402,16 @@ type FactoryObservation struct {
 	// later pass (factoryBaseProofPatience) and does not stop the item. It is
 	// bridge-internal and never serialized.
 	BaseUnproven bool `json:"-"`
+	// HeadAdvance is the bridge's git proof that the head the forge reports for
+	// the delivery PR descends from the head the journal recorded for it: a push
+	// on top of the factory's own head, which the factory adopts as the item's
+	// own work (design D2). It is read only when that is the one difference the
+	// observation shows (factoryHeadAdvanceCandidate), and it is nil when git
+	// could not prove the descent — a head that does not descend from the
+	// recorded one, or one the mirror could not settle, is the person's and
+	// stops the item as it always did. It is bridge-internal and never
+	// serialized.
+	HeadAdvance *FactoryBaseAdvance `json:"-"`
 	// Branch is the branch the implementer's checkout has checked out, empty
 	// when HEAD is detached (a rebase detaches it) or the read failed.
 	// InProgress says the checkout is in the middle of a rebase or a merge.

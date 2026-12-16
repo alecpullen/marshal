@@ -109,7 +109,7 @@ var factoryJSONTags = map[reflect.Type]map[string]string{
 	reflect.TypeOf(FactoryWorkerAsk{}):            {"AgentID": "agentId", "Kind": "kind", "Questions": "questions,omitempty", "RequestID": "requestId", "Role": "role,omitempty", "SessionID": "sessionId,omitempty", "Since": "since", "Text": "text,omitempty"},
 	reflect.TypeOf(FactoryWorkerAskQuestion{}):    {"Multi": "multi,omitempty", "Options": "options,omitempty", "Text": "text"},
 	reflect.TypeOf(FactoryWorkerAskOption{}):      {"Description": "description,omitempty", "Label": "label", "Value": "value"},
-	reflect.TypeOf(FactoryWorker{}):               {"AgentID": "agentId", "ApprovalRevision": "approvalRevision,omitempty", "Parked": "parked", "Role": "role", "SessionID": "sessionId", "SpawnEffectID": "spawnEffectId", "Subagents": "subagents,omitempty"},
+	reflect.TypeOf(FactoryWorker{}):               {"AgentID": "agentId", "ApprovalRevision": "approvalRevision,omitempty", "Host": "host,omitempty", "Parked": "parked", "Role": "role", "SessionID": "sessionId", "SpawnEffectID": "spawnEffectId", "Subagents": "subagents,omitempty"},
 	reflect.TypeOf(FindingAnswer{}):               {"Fixed": "fixed", "ID": "id"},
 	reflect.TypeOf(ReviewFinding{}):               {"Body": "body,omitempty", "Line": "line,omitempty", "OutsideRepair": "outsideRepair,omitempty", "Path": "path,omitempty", "ReportedSeverity": "reportedSeverity,omitempty", "Severity": "severity", "StepNode": "stepNode,omitempty", "Title": "title"},
 	reflect.TypeOf(SelectedFile{}):                {"BaseSHA256": "baseSha256,omitempty", "ContentSHA256": "contentSha256,omitempty", "Executable": "executable", "Operation": "operation", "Path": "path"},

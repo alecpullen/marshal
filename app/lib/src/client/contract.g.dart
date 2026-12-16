@@ -5483,6 +5483,7 @@ class DaemonInfo {
     this.studioDir,
     this.identity,
     this.recovery,
+    this.rolling,
     this.checks,
     this.serviceArgs,
     this.auditError,
@@ -5549,6 +5550,14 @@ class DaemonInfo {
   /// restarted with work retained — so a client must not read its absence
   /// as "nothing is recovering".
   final DaemonRecovery? recovery;
+  /// Rolling lists the agents still running an older marshal build than the
+  /// daemon's own, each with the build it runs and what holds its roll back
+  /// (fast restart, R4 decision 5). Nothing in the roll holds a drain or
+  /// admission: it is how an operator watches the agents move onto a new
+  /// build after a hand-over. It is absent when nothing is stale and on a
+  /// daemon whose build is older than the field, so a client must not read
+  /// its absence as "every agent is current".
+  final List<DaemonRolling>? rolling;
   /// Checks is this host's server setup report: one entry per check, each a
   /// sanitized fact and the operator's next step (plan 6 task 2). It is
   /// present only where the daemon advertises CapabilityServerChecks, so a
@@ -5625,6 +5634,10 @@ class DaemonInfo {
         json['recovery'],
         DaemonRecovery.fromJson,
       ),
+      rolling: _listOrNull(
+        json['rolling'],
+        (value) => _object(value, DaemonRolling.fromJson),
+      ),
       checks: _listOrNull(
         json['checks'],
         (value) => _object(value, DaemonCheck.fromJson),
@@ -5684,6 +5697,11 @@ class DaemonInfo {
     }
     if (recovery != null) {
       json['recovery'] = recovery!.toJson();
+    }
+    if (rolling != null) {
+      json['rolling'] = [
+        for (final value in rolling!) value.toJson(),
+      ];
     }
     if (checks != null) {
       json['checks'] = [
@@ -6774,6 +6792,55 @@ class DaemonRestart {
     }
     if (refused != null) {
       json['refused'] = refused;
+    }
+    return json;
+  }
+}
+
+/// DaemonRolling is one agent still running an older marshal build, as GET
+/// /api/daemon reports it while agents roll onto the daemon's current one after
+/// a hand-over (fast restart, R4 decision 5). It names the agent, the project it
+/// works in when it has one, the build it runs, and what holds its roll back —
+/// a turn that is running, a viewer that is typing, or simply its turn in the
+/// one-at-a-time queue.
+class DaemonRolling {
+  const DaemonRolling({
+    required this.agentID,
+    this.projectRoot,
+    this.build,
+    this.waiting,
+  });
+
+  final String agentID;
+  final String? projectRoot;
+  /// Build is the marshal build the agent runs, as its start recorded it. It
+  /// is display text: two builds of one version are different builds, and the
+  /// digest is what the roll compares.
+  final String? build;
+  /// Waiting says what holds the roll back, or "" when nothing does and the
+  /// agent moves at its next quiet moment.
+  final String? waiting;
+
+  factory DaemonRolling.fromJson(Map<String, dynamic> json) {
+    return DaemonRolling(
+      agentID: json['agentId'] as String,
+      projectRoot: json['projectRoot'] as String?,
+      build: json['build'] as String?,
+      waiting: json['waiting'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['agentId'] = agentID;
+    if (projectRoot != null) {
+      json['projectRoot'] = projectRoot;
+    }
+    if (build != null) {
+      json['build'] = build;
+    }
+    if (waiting != null) {
+      json['waiting'] = waiting;
     }
     return json;
   }
@@ -10453,6 +10520,7 @@ class FactoryWorker {
     required this.parked,
     this.approvalRevision,
     this.subagents,
+    this.host,
   });
 
   final String agentID;
@@ -10467,6 +10535,11 @@ class FactoryWorker {
   /// record byte-identical so an older journal still replays.
   final int? approvalRevision;
   final FactorySubagentSettings? subagents;
+  /// Host names the daemon the worker runs on: local for the factory's home,
+  /// or a worker host's id. A worker journalled before the host was recorded
+  /// carries no host and reads as local. It is omitted when empty, so an
+  /// older record keeps the bytes it always wrote.
+  final String? host;
 
   factory FactoryWorker.fromJson(Map<String, dynamic> json) {
     return FactoryWorker(
@@ -10480,6 +10553,7 @@ class FactoryWorker {
         json['subagents'],
         FactorySubagentSettings.fromJson,
       ),
+      host: json['host'] as String?,
     );
   }
 
@@ -10495,6 +10569,9 @@ class FactoryWorker {
     }
     if (subagents != null) {
       json['subagents'] = subagents!.toJson();
+    }
+    if (host != null) {
+      json['host'] = host;
     }
     return json;
   }
@@ -12973,7 +13050,13 @@ class FactoryItem {
 ///     checks that failed, the findings a repair answers), the approval's or
 ///     the draft's Config (MaxRounds, TargetBranch), the latest approval's
 ///     Revision, PlanHead and PlanTasks (the plan stage's line), History
-///     (a conflict being repaired, a long checks wait).
+///     (a conflict being repaired, a long checks wait), Priority.
+///   - floor_list_model.dart (the Floor's rows, their wait group and their
+///     priority): ID, Title, State, Needs, Priority, PRs, Submission, Stack.
+///   - dag_model.dart (the stage strip the Floor's card draws): State, Decision,
+///     Draft, Rounds (the latest round's CI checks and head, and the count),
+///     the latest approval's Revision, Config and plan (through PlanHead and
+///     PlanTasks), PRs, Workers.
 ///   - rack_model.dart (the worker rack): Workers, Effects (a worker's spawn
 ///     effect for its state, a delegated turn that is waiting), Title,
 ///     ProjectRoot, PlanTasks (the plan-task count a worker's progress is read
@@ -12981,10 +13064,16 @@ class FactoryItem {
 ///   - queue_model.dart, nav_model.dart, inbox_model.dart (the queue, the
 ///     project lists and the asks): ID, Title, State, ProjectRoot, RepoID, Rank,
 ///     Needs, NotAlongside, Submission, Stack, Decision, Completion, UpdatedAt,
-///     CreatedAt, ApprovedAt, Version, PlanHead for a draft's approval ask.
+///     CreatedAt, ApprovedAt, Version, Priority, PlanHead for a draft's approval
+///     ask.
 ///   - work_item_model.dart (status, stage, the ask an item raises): the fields
-///     above, and the latest round's review and CI, the latest effect, and the
-///     latest approval's Revision.
+///     above, and the latest round's review and CI, the latest effect, the
+///     latest approval's Revision, and Priority.
+///   - plan_progress.dart (a worker's plan-task progress, read beside its item):
+///     PlanHead and PlanTasks, which stand for the plan it counts task headings
+///     in.
+///   - merge_order.dart (the base a delivery merges into): the latest approval's
+///     Config (TargetBranch), PRs.
 ///   - factory_store.dart (polling, commands, the checks a project editor
 ///     offers): Version, State, Workers, PRs, Completion, and the latest round's
 ///     CI checks.
@@ -13014,6 +13103,7 @@ class FactoryItemSummary {
     required this.branch,
     required this.baseSHA,
     required this.version,
+    this.priority,
     required this.draft,
     required this.approvals,
     required this.grants,
@@ -13049,6 +13139,13 @@ class FactoryItemSummary {
   final String branch;
   final String baseSHA;
   final int version;
+  /// Priority is the item's own tier, as FactoryItem carries it: urgent, high,
+  /// normal or low, and "" for an item authored before priorities existed. A
+  /// list read can arrive before the status route has answered for the item,
+  /// and the Floor's rows, the work item's asks and the approve-together sheet
+  /// fall back to it, so it is the summary's and not only the status's. The
+  /// effective tier is derived on read and stays on the status.
+  final String? priority;
   /// Draft is the draft without its plan and spec text; PlanHead and PlanTasks
   /// stand for the plan.
   final FactoryCreate draft;
@@ -13097,6 +13194,7 @@ class FactoryItemSummary {
       branch: json['branch'] as String,
       baseSHA: json['baseSha'] as String,
       version: (json['version'] as num).toInt(),
+      priority: json['priority'] as String?,
       draft: _object(
         json['draft'],
         FactoryCreate.fromJson,
@@ -13183,6 +13281,9 @@ class FactoryItemSummary {
     json['branch'] = branch;
     json['baseSha'] = baseSHA;
     json['version'] = version;
+    if (priority != null) {
+      json['priority'] = priority;
+    }
     json['draft'] = draft.toJson();
     json['approvals'] = [
       for (final value in approvals) value.toJson(),

@@ -246,6 +246,40 @@ func TestTheIdentityRouteNamesTheConfiguredHeader(t *testing.T) {
 	}
 }
 
+// TestTheTailscaleHeaderFollowsTheTrustRule: tailscale serve adds
+// Tailscale-User-Login and Tailscale-User-Name, and the same trust rule
+// decides where that header is believed (who-did-what D9). A loopback listener
+// with no operator secret records the request as unidentified; a unix listener,
+// which only the socket's mode and group admit, records the named person.
+func TestTheTailscaleHeaderFollowsTheTrustRule(t *testing.T) {
+	const (
+		header = "Tailscale-User-Login"
+		name   = "Tailscale-User-Name"
+		person = "alecpullen2@gmail.com"
+	)
+	request := func() *http.Request {
+		r := httptest.NewRequest(http.MethodGet, "/api/daemon", nil)
+		r.Header.Set(header, person)
+		r.Header.Set(name, "Alec Pullen")
+		return r
+	}
+	t.Run("a loopback listener with no secret records the request as unidentified", func(t *testing.T) {
+		id := WebIdentity{Network: "tcp", Header: header, NameHeader: name}
+		if got, want := id.actor(request()), (Actor{Kind: ActorUnidentified}); got != want {
+			t.Errorf("actor = %+v, want %+v", got, want)
+		}
+	})
+	if trusted, reason := (WebIdentity{Network: "unix", Header: header, NameHeader: name}).Trusted(); !trusted {
+		t.Fatalf("a unix listener does not trust the header: %s", reason)
+	}
+	t.Run("a unix listener with the same header records the named person", func(t *testing.T) {
+		id := WebIdentity{Network: "unix", Header: header, NameHeader: name}
+		if got, want := id.actor(request()), (Actor{Kind: ActorPerson, Name: person}); got != want {
+			t.Errorf("actor = %+v, want %+v", got, want)
+		}
+	})
+}
+
 // identityRequest builds a request carrying header=value, and the proxy secret
 // when secret is not empty.
 func identityRequest(header, value, secret string) *http.Request {

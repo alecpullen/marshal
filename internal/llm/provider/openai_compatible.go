@@ -50,6 +50,13 @@ type Options struct {
 	// efficient routing and prompt caching. Empty means no session
 	// identity; only opencode-detected providers send the header.
 	SessionID string
+	// Budget, when set, caps how many inference requests may be in flight at
+	// once for this provider profile, across every process that shares the
+	// budget's slot directory (factory provider pools design, task 2). The
+	// transport gate takes a slot before each network attempt and returns it
+	// exactly once, when the response body closes or reaches EOF, or when the
+	// attempt fails.
+	Budget *RequestBudget
 }
 
 type OpenAICompatible struct {
@@ -75,6 +82,10 @@ func NewOpenAICompatible(opts Options) (*OpenAICompatible, error) {
 	client := opts.HTTPClient
 	if client == nil {
 		client = defaultHTTPClient()
+	}
+	client, err := withRequestBudget(client, opts.Budget)
+	if err != nil {
+		return nil, fmt.Errorf("provider %q: %w", opts.Name, err)
 	}
 	caps := DefaultCapabilities()
 	if opts.Capabilities != nil {

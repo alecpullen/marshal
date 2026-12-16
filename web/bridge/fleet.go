@@ -865,6 +865,22 @@ func (f *Fleet) containerConfigWith(a Agent, runtime, runtimeName string, wiring
 		}
 		cfg.ExtraMounts, cfg.ExtraEnv = mounts, env
 	}
+	// A capped provider profile's lease files live in the daemon's private
+	// state on the host. A workspace container sees the lease root on a
+	// dedicated read-only mount and gets the mapping rewritten to the path it
+	// sees, so its workers lock the same files as host processes.
+	if raw, err := f.providerBudgetEnv(true); err != nil {
+		return cfg, err
+	} else if raw != "" {
+		extra := make(map[string]string, len(cfg.ExtraEnv)+1)
+		for k, v := range cfg.ExtraEnv {
+			extra[k] = v
+		}
+		extra[providerBudgetsEnv] = raw
+		cfg.ExtraEnv = extra
+		cfg.ExtraMounts = append(append([]string(nil), cfg.ExtraMounts...),
+			stateMount(f.stateDir, containerProviderSlotsDir, providerSlotsSubpath, true)...)
+	}
 	return cfg, nil
 }
 

@@ -123,12 +123,25 @@ func (f *Fleet) buildProjectChild(ctx context.Context, root, socket string) (*Ch
 	// unmarked.
 	child.Env = markProjectChildEnv(child.Env)
 	if f.projectEnv == nil {
+		env, err := f.withProviderBudgets(child.Env)
+		if err != nil {
+			return nil, "", err
+		}
+		child.Env = env
 		return child, "", nil
 	}
 	// The resolver applies to whatever was built, the test seam's fake
 	// included, so the wiring is testable without a process (decision 7).
 	env, warning := f.projectEnv.Resolve(ctx, root)
 	child.Env = markProjectChildEnv(env)
+	// The profile-to-slot mapping is the daemon's, not the project's: it wins
+	// over anything the resolved environment carried, so a project file cannot
+	// lift a capped profile's limit.
+	env, err = f.withProviderBudgets(child.Env)
+	if err != nil {
+		return nil, "", err
+	}
+	child.Env = env
 	return child, warning, nil
 }
 

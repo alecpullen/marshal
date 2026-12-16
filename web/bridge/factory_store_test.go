@@ -400,6 +400,30 @@ func TestFactoryHostSettingsRefusesAStaleETag(t *testing.T) {
 	}
 }
 
+// TestFactoryHostSettingsBundleLimit pins bundleLimit as a host setting (design
+// H3): absent is the 2 GiB default, a stored value is kept, and a negative one
+// — not a size any transfer could be held to — is refused.
+func TestFactoryHostSettingsBundleLimit(t *testing.T) {
+	if got := factoryBundleLimitFor(factoryDefaultHostSettings); got != int64(2)<<30 {
+		t.Fatalf("default bundle limit = %d, want the 2 GiB default %d", got, factoryBundleLimitDefault)
+	}
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, _, err := s.PutHostSettings(FactoryHostSettings{Lanes: 1, BundleLimit: -1}, ""); err == nil {
+		t.Fatal("accepted a negative bundle limit")
+	}
+	stored, _, err := s.PutHostSettings(FactoryHostSettings{Lanes: 1, BundleLimit: 64 << 20}, "")
+	if err != nil {
+		t.Fatalf("store a bundle limit: %v", err)
+	}
+	if got := factoryBundleLimitFor(stored); got != int64(64)<<20 {
+		t.Fatalf("stored bundle limit reads as %d, want %d", got, int64(64)<<20)
+	}
+}
+
 // TestFactoryHostSettingsAboveTheSlotLimitIsCapped pins the cap: a stored lane
 // count above what the host's slots can run is honoured as the ceiling and
 // reported as such, and the stored value is kept, so raising the limit restores

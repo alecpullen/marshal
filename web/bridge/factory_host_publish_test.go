@@ -25,6 +25,16 @@ func (h *publishRecordingHost) ProduceResult(context.Context, FactoryItem, Facto
 	return h.produced, nil
 }
 
+// MirrorTips and ReceiveBundle answer the local host's way: nothing travels to
+// it (design H3, decision 3). A test that wants a bundle answers its own.
+func (h *publishRecordingHost) MirrorTips(context.Context, FactoryItem) (factoryMirrorTips, error) {
+	return factoryMirrorTips{Refs: map[string]string{}}, nil
+}
+
+func (h *publishRecordingHost) ReceiveBundle(context.Context, FactoryItem, factoryBundleResult) error {
+	return nil
+}
+
 // TestPublishProducesThenPushes pins the publish split of design H2 decision 2:
 // the host produces the result, and the home pushes it. The two steps are
 // observed in order and the home receives exactly the host's head and tree.

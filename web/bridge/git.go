@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -199,4 +200,61 @@ func (g *gitRunner) runCtxLimited(ctx context.Context, dir string, cred Credenti
 			fmt.Errorf("git %s: %w", strings.Join(args, " "), runErr)
 	}
 	return stdout.buf.Bytes(), stdout.truncated, nil
+}
+
+// runCtxStream executes git with its stdout written to w, so a child whose
+// output can be gigabytes — a repository bundle — is neither buffered nor held
+// in memory. The context is cancelled the moment w refuses a write, so a
+// caller's own bound (a bundle's size limit) stops the child instead of only
+// failing after it has written everything; w's error is then the error
+// returned, because that is the refusal the caller made. Stderr is capped and
+// kept for the error message, as it is for runCtxLimited.
+func (g *gitRunner) runCtxStream(ctx context.Context, dir string, cred Credential, w io.Writer, args ...string) error {
+	full := hardenedGitArgs(args...)
+	env := gitEnv(g.askpassBin, cred)
+	if g.exec != nil {
+		out, err := g.exec(dir, env, full...)
+		if err != nil {
+			return fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
+		}
+		_, err = w.Write(out)
+		return err
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, g.bin, full...)
+	cmd.Dir = dir
+	cmd.Env = env
+	stream := &cancelOnWriteError{w: w, cancel: cancel}
+	cmd.Stdout = stream
+	stderr := &cappedBuffer{limit: 4096}
+	cmd.Stderr = stderr
+	if runErr := cmd.Run(); runErr != nil {
+		if stream.err != nil {
+			return stream.err
+		}
+		detail := strings.TrimSpace(stderr.buf.String())
+		if detail != "" {
+			return fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), runErr, detail)
+		}
+		return fmt.Errorf("git %s: %w", strings.Join(args, " "), runErr)
+	}
+	return stream.err
+}
+
+// cancelOnWriteError forwards stdout to w and cancels the child when w refuses
+// a write, keeping the writer's error as the one the caller sees.
+type cancelOnWriteError struct {
+	w      io.Writer
+	cancel context.CancelFunc
+	err    error
+}
+
+func (c *cancelOnWriteError) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	if err != nil {
+		c.err = err
+		c.cancel()
+	}
+	return n, err
 }

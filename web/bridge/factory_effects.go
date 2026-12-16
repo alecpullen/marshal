@@ -123,6 +123,90 @@ func (f *factoryEffects) pushResult(ctx context.Context, item FactoryItem, worke
 	return f.git.pushResult(ctx, item, worker, head, tree, expectedRemote, lease)
 }
 
+// ensureHostMirror makes sure a host's mirror of the item's repository holds
+// the commits an operation is about to need, before the home asks the host to
+// spawn or resume against them (design H3, decision 1). Nothing travels to the
+// local host: its mirror is the home's own, and the home's own fetch already
+// makes the commit visible where a checkout is cut (decision 3).
+func (f *factoryEffects) ensureHostMirror(ctx context.Context, hostID string, item FactoryItem, wanted ...string) error {
+	if hostID == "" || hostID == factoryHostLocal || f.fleet == nil || f.fleet.git == nil {
+		return nil
+	}
+	host, err := f.hostFor(hostID)
+	if err != nil {
+		return err
+	}
+	return f.sendHostBundle(ctx, host, item, wanted)
+}
+
+// factoryHostWantedCommits names the commits a spawn or resume on a host may
+// start from: the item's base, every round's base and head, and the head of
+// each published pull request. A host's mirror must hold them before it is
+// asked to start or restart a worker on any of them (design H3, decision 1).
+func factoryHostWantedCommits(item FactoryItem) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(sha string) {
+		if !factoryCommitPattern.MatchString(sha) || seen[sha] {
+			return
+		}
+		seen[sha] = true
+		out = append(out, sha)
+	}
+	add(item.BaseSHA)
+	for _, r := range item.Rounds {
+		add(r.BaseSHA)
+		add(r.HeadSHA)
+	}
+	for _, pr := range item.PRs {
+		add(pr.HeadSHA)
+	}
+	return out
+}
+
+// sendHostBundle asks the host what tips its mirror holds, makes one bundle of
+// what it lacks for the wanted commits, and hands it to the host, which
+// verifies and fetches it (design H3, decision 1). A host that already holds
+// every wanted commit gets no bundle at all.
+func (f *factoryEffects) sendHostBundle(ctx context.Context, host factoryHost, item FactoryItem, wanted []string) error {
+	if item.RepoID == "" {
+		return nil
+	}
+	wants := map[string]string{}
+	for _, sha := range wanted {
+		if !factoryCommitPattern.MatchString(sha) {
+			continue
+		}
+		wants["refs/marshal/factory/want/"+sha] = sha
+	}
+	if len(wants) == 0 {
+		return nil
+	}
+	tips, err := host.MirrorTips(ctx, item)
+	if err != nil {
+		return fmt.Errorf("%w: host mirror tips: %v", ErrFactoryRefused, err)
+	}
+	mirror := f.fleet.mirrorDirForSource(item.RepoID)
+	// The limit is the host's own bundleLimit setting. In plan 3 the host's
+	// settings are this daemon's; a peer sends its own with its tips in plan 4.
+	offer, err := factoryOfferBundle(ctx, f.fleet.git, mirror, tips, wants, f.fleet.factoryBundleLimit())
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrFactoryRefused, err)
+	}
+	if offer.empty() {
+		return nil
+	}
+	res, err := factoryWriteBundle(ctx, f.fleet.git, mirror, offer, f.fleet.stateDir)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrFactoryRefused, err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	if err := host.ReceiveBundle(ctx, item, res); err != nil {
+		return fmt.Errorf("%w: host refused the bundle: %v", ErrFactoryRefused, err)
+	}
+	return nil
+}
+
 // drainAccount is the fleet whose drain account this adapter's launches reserve
 // against, or nil when it has no bridge behind it (a test's scripted adapter).
 //
@@ -567,6 +651,15 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		if err != nil {
 			return out, err
 		}
+		hostID := item.HostID
+		if hostID == "" {
+			hostID = factoryHostLocal
+		}
+		// The host's mirror holds the commits the worker will start on before
+		// it is asked to start (design H3, decision 1).
+		if err := f.ensureHostMirror(ctx, hostID, item, factoryHostWantedCommits(item)...); err != nil {
+			return out, err
+		}
 		w, err := host.Spawn(ctx, item, e.WorkerRole, e.ID)
 		if err != nil {
 			return out, factorySpawnFailure(err)
@@ -798,6 +891,15 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		}
 		host, err := f.hostForWorker(item, e.Worker)
 		if err != nil {
+			return out, err
+		}
+		hostID := e.Worker.Host
+		if hostID == "" {
+			hostID = item.HostID
+		}
+		// A resumed worker restarts on a commit its host must hold, whichever
+		// runtime it comes back in (design H3, decision 1).
+		if err := f.ensureHostMirror(ctx, hostID, item, factoryHostWantedCommits(item)...); err != nil {
 			return out, err
 		}
 		if factoryFreshResume(item, e) {

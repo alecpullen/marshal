@@ -1376,6 +1376,11 @@ func factoryValidateHostSettings(v FactoryHostSettings) error {
 	if _, err := factoryParseDiskFloor(v.DiskFloor); err != nil {
 		return fmt.Errorf("host settings disk floor %q: %w", v.DiskFloor, err)
 	}
+	// Absent (0) is the default bundle limit. A negative limit is not a size
+	// any transfer could be held to.
+	if v.BundleLimit < 0 {
+		return fmt.Errorf("host settings bundle limit %d", v.BundleLimit)
+	}
 	// Absent (0) is the default threshold. A stored value below 50 would hold
 	// turns on a provider with room to spare, and one above 100 is not a
 	// percentage: both are values the scheduler would have to reinterpret

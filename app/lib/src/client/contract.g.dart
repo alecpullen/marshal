@@ -13348,6 +13348,7 @@ class FactoryHostSettings {
     this.checkoutGrace,
     this.diskFloor,
     this.providerLimitPercent,
+    this.bundleLimit,
   });
 
   final int lanes;
@@ -13370,6 +13371,12 @@ class FactoryHostSettings {
   /// to 100 never reads a plan before a turn (subscription usage design U6,
   /// plan 4 decision 3).
   final int? providerLimitPercent;
+  /// BundleLimit is the largest repository bundle the host accepts from the
+  /// home in one transfer, in bytes. Absent (0) is the default, 2 GiB: a
+  /// bundle past it is refused rather than truncated, and Marshal's own
+  /// repository is about 330 MB, so a first full bundle fits (multi-host
+  /// factory design H3).
+  final int? bundleLimit;
 
   factory FactoryHostSettings.fromJson(Map<String, dynamic> json) {
     return FactoryHostSettings(
@@ -13377,6 +13384,7 @@ class FactoryHostSettings {
       checkoutGrace: (json['checkoutGrace'] as num?)?.toInt(),
       diskFloor: json['diskFloor'] as String?,
       providerLimitPercent: (json['providerLimitPercent'] as num?)?.toInt(),
+      bundleLimit: (json['bundleLimit'] as num?)?.toInt(),
     );
   }
 
@@ -13391,6 +13399,9 @@ class FactoryHostSettings {
     }
     if (providerLimitPercent != null) {
       json['providerLimitPercent'] = providerLimitPercent;
+    }
+    if (bundleLimit != null) {
+      json['bundleLimit'] = bundleLimit;
     }
     return json;
   }

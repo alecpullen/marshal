@@ -182,6 +182,16 @@ func (h *recordingFactoryHost) ProduceResult(context.Context, FactoryItem, Facto
 	return h.produced, nil
 }
 
+func (h *recordingFactoryHost) MirrorTips(context.Context, FactoryItem) (factoryMirrorTips, error) {
+	h.record("MirrorTips")
+	return factoryMirrorTips{Refs: map[string]string{}}, nil
+}
+
+func (h *recordingFactoryHost) ReceiveBundle(context.Context, FactoryItem, factoryBundleResult) error {
+	h.record("ReceiveBundle")
+	return nil
+}
+
 func (h *recordingFactoryHost) Release(context.Context, FactoryItem, FactoryWorker) error {
 	h.record("Release")
 	return nil

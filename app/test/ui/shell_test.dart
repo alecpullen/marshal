@@ -2770,6 +2770,47 @@ void main() {
         expect(sessionReads, isNotEmpty);
       },
     );
+
+    testWidgets(
+      'a resumed worker\u2019s status words say running, and its session is '
+      'read',
+      (tester) async {
+        final sessionReads = <String>[];
+        await pumpFloorStudio(
+          tester,
+          effects: [
+            factoryEffect(
+              'spawn',
+              id: 'effect-implementer',
+              status: 'completed',
+            ),
+            factoryEffect('park', id: 'effect-park', status: 'completed'),
+            factoryEffect('resume', id: 'effect-resume', status: 'completed'),
+            factoryEffect(
+              'implement',
+              id: 'effect-working',
+              status: 'dispatched',
+            ),
+          ],
+          sessionReads: sessionReads,
+        );
+
+        await tester.tap(
+          find.descendant(
+            of: find.byType(WorkerRack),
+            matching: find.text('Implementer'),
+          ),
+        );
+        await tester.pump();
+
+        // The status word is Running, from the step the worker resumed into,
+        // not ready from the spawn that completed long ago.
+        expect(find.byType(RunningBar), findsOneWidget);
+        expect(find.byType(Transcript), findsOneWidget);
+        expect(find.text('Parked — not live'), findsNothing);
+        expect(sessionReads, isNotEmpty);
+      },
+    );
   });
 
   testWidgets('opening an item writes the link without pushing history', (

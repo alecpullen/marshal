@@ -946,6 +946,18 @@ func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify Not
 		srv.Handle(acpwire.MethodHostVerificationProfiles, verifyProfiles.Profiles)
 	}
 
+	// session/verification_run runs one approved profile against the exact
+	// committed candidate of a bound session (design D1, D2). It is refused to a
+	// viewer and to any request that does not name a session this agent owns.
+	verifyRun := NewVerificationRunHandler(h.manager, cfgMgr)
+	if viewer {
+		srv.Handle(acpwire.MethodSessionVerificationRun, func(context.Context, json.RawMessage) (any, error) {
+			return nil, viewerLifecycleRefusal()
+		})
+	} else {
+		srv.Handle(acpwire.MethodSessionVerificationRun, verifyRun.Run)
+	}
+
 	// A marshal client's config/probe_provider and config/set_provider_key
 	// reach the session's service; every other client keeps ConfigManager's
 	// handlers unchanged (P3 R9).

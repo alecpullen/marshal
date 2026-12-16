@@ -28,6 +28,16 @@ cd "$repo_root"
 base=${MARSHAL_CHECK_BASE:-}
 if [ -z "$base" ]; then
 	printf 'prepush.sh: MARSHAL_CHECK_BASE is not set; it must name the base to diff against\n' >&2
+	printf 'prepush.sh: result=setup_failed\n' >&2
+	exit 2
+fi
+
+# Typed result convention for the isolated verification runner:
+#   exit 0 = passed, 1 = test failure, 2 = setup failure, 3 = unavailable.
+# The final result= line is informational; the exit status is authoritative.
+if [ ! -f scripts/test.sh ] || [ ! -x scripts/test.sh ]; then
+	printf 'prepush.sh: scripts/test.sh is missing or not executable; the check cannot run\n' >&2
+	printf 'prepush.sh: result=setup_failed\n' >&2
 	exit 2
 fi
 
@@ -75,8 +85,12 @@ if printf '%s\n' "$changed" | grep -E '^app/' >/dev/null; then
 			failed+=("flutter test")
 		fi
 	else
-		say "app/ changed but flutter is not on PATH; skipping flutter analyze and flutter test"
-		ran+=("(skipped: flutter not on PATH)")
+		# The diff requires the app's checks and this host cannot run them: the
+		# required portion is incomplete, which is unavailable rather than a
+		# failure of the candidate. The runner reports this as unavailable.
+		say "app/ changed but flutter is not on PATH; the required app checks cannot run"
+		ran+=("(unavailable: flutter not on PATH)")
+		unavailable=1
 	fi
 fi
 
@@ -85,6 +99,12 @@ if [ "${#ran[@]}" -gt 0 ]; then
 fi
 if [ "${#failed[@]}" -gt 0 ]; then
 	say "failed: ${failed[*]}"
+	say "result=test_failed"
 	exit 1
 fi
+if [ "${unavailable:-0}" -ne 0 ]; then
+	say "result=unavailable"
+	exit 3
+fi
 say "all checks passed"
+say "result=passed"

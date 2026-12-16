@@ -396,6 +396,7 @@ func Resolve(c Catalog, name, projectRoot string, lookup Lookup) (Descriptor, er
 var (
 	ErrUnknownProfile    = errors.New("verification profile unknown")
 	ErrProjectNotAllowed = errors.New("verification profile not allowed on project")
+	ErrProfileChanged    = errors.New("verification profile changed since approval")
 )
 
 // VerifyDescriptor re-resolves a frozen descriptor against the current catalog
@@ -434,10 +435,12 @@ func LookupByDigest(c Catalog, digest, projectRoot string, lookup Lookup) (Descr
 	if err != nil {
 		return Descriptor{}, err
 	}
+	allowed := 0
 	for _, p := range c {
 		if !p.Allows(canonical) {
 			continue
 		}
+		allowed++
 		d, err := Describe(p, lookup)
 		if err != nil {
 			continue
@@ -446,5 +449,8 @@ func LookupByDigest(c Catalog, digest, projectRoot string, lookup Lookup) (Descr
 			return d, nil
 		}
 	}
-	return Descriptor{}, fmt.Errorf("verification profile with digest %s is no longer available for this project", digest)
+	if allowed == 0 {
+		return Descriptor{}, fmt.Errorf("%w: no verification profile is allowed on this project", ErrUnknownProfile)
+	}
+	return Descriptor{}, fmt.Errorf("%w: no verification profile matches digest %s for this project", ErrProfileChanged, digest)
 }

@@ -9,17 +9,19 @@ import (
 )
 
 // The review findings the factory will not act on are filed into the backlog
-// (docs/factory-backlog/design.md): every nit a recorded review carries,
-// which includes a should-fix the cap turned into a nit, and every non-nit
-// finding a person accepted at readiness. The reconciler files them after
-// every item change and once over every item at start-up, so whatever happened
-// while no bridge was running is filed when it next starts.
+// (docs/factory-backlog/design.md): every nit a recorded review carries, every
+// should-fix finding outside the repair on a repeat review that clears (design
+// D5, which sends it here instead of back to the implementer), and every
+// non-nit finding a person accepted at readiness. The reconciler files them
+// after every item change and once over every item at start-up, so whatever
+// happened while no bridge was running is filed when it next starts.
 
 // The tags a filed entry carries, and the request-ID forms that make a
 // repeated filing replay the entry it first answered.
 const (
 	backlogTagReview       = "review"
 	backlogTagNit          = "nit"
+	backlogTagShouldFix    = "should-fix"
 	backlogTagAccepted     = "accepted"
 	backlogRequestFinding  = "review-finding:%s:%d:%d"
 	backlogRequestAccepted = "review-accepted:%s:%d:%d"
@@ -27,19 +29,22 @@ const (
 
 // backlogReviewCandidate is one finding the filing pass may file: its round,
 // its index in that round's review, the finding, and whether the round's
-// acceptance rather than its review is what carries it.
+// acceptance rather than its review is what carries it. OutsideRepair marks a
+// should-fix finding outside the repair that the clearing review filed.
 type backlogReviewCandidate struct {
-	Round    FactoryRound
-	Index    int
-	Finding  ReviewFinding
-	Accepted bool
+	Round         FactoryRound
+	Index         int
+	Finding       ReviewFinding
+	Accepted      bool
+	OutsideRepair bool
 }
 
 // backlogReviewCandidates lists the findings of an item the pass may file, in
 // the order they are filed: rounds by number, and within a round the review's
-// nits by index, then the acceptance's non-nit findings by index. A nameless
-// finding is left out: the store refuses an empty title, and a finding with no
-// title says nothing a person could act on.
+// nits by index, the should-fix findings outside the repair when that review
+// clears, then the acceptance's non-nit findings by index. A nameless finding
+// is left out: the store refuses an empty title, and a finding with no title
+// says nothing a person could act on.
 func backlogReviewCandidates(item FactoryItem) []backlogReviewCandidate {
 	rounds := make([]FactoryRound, len(item.Rounds))
 	copy(rounds, item.Rounds)
@@ -50,6 +55,13 @@ func backlogReviewCandidates(item FactoryItem) []backlogReviewCandidate {
 			for n, f := range round.Review.Findings {
 				if f.Severity == "nit" && strings.TrimSpace(f.Title) != "" {
 					out = append(out, backlogReviewCandidate{Round: round, Index: n, Finding: f})
+				}
+			}
+			if round.Review.Outcome == "complete" && factoryRoundReviewClears(item, round) {
+				for n, f := range round.Review.Findings {
+					if f.Severity == "should-fix" && f.OutsideRepair && strings.TrimSpace(f.Title) != "" {
+						out = append(out, backlogReviewCandidate{Round: round, Index: n, Finding: f, OutsideRepair: true})
+					}
 				}
 			}
 		}
@@ -143,13 +155,15 @@ func backlogReviewNotes(item FactoryItem, c backlogReviewCandidate) string {
 }
 
 // backlogReviewCreate is the entry a candidate files: the finding's title, its
-// notes, the review tag and nit or accepted, the two links that say which
-// finding on which item it came from, and the bridge as its source.
+// notes, the review tag and nit, should-fix or accepted, the two links that say
+// which finding on which item it came from, and the bridge as its source.
 func backlogReviewCreate(item FactoryItem, c backlogReviewCandidate) BacklogEntryCreate {
 	title := backlogCutRunes(strings.TrimSpace(c.Finding.Title), backlogTitleRunes)
 	tag := backlogTagNit
 	if c.Accepted {
 		tag = backlogTagAccepted
+	} else if c.OutsideRepair {
+		tag = backlogTagShouldFix
 	}
 	return BacklogEntryCreate{
 		RequestID:   backlogReviewRequestID(item.ID, c),

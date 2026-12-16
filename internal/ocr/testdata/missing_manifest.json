@@ -1,0 +1,25 @@
+{
+  "status": "success",
+  "llm": {
+    "provider": "local",
+    "model": "test-model"
+  },
+  "summary": {
+    "files_reviewed": 1,
+    "comments": 1,
+    "total_tokens": 100,
+    "input_tokens": 80,
+    "output_tokens": 20,
+    "elapsed": "1s"
+  },
+  "comments": [
+    {
+      "path": "app/main.go",
+      "content": "Looks plausible but carries no coverage contract.",
+      "start_line": 3,
+      "end_line": 3,
+      "category": "bug",
+      "severity": "low"
+    }
+  ]
+}

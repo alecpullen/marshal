@@ -275,6 +275,9 @@ func (g *githubForge) CommentIssue(ctx context.Context, repo Repo, number int, b
 // githubJobRe finds the Actions job id in a check run's details_url.
 var githubJobRe = regexp.MustCompile(`/actions/runs/\d+/job/(\d+)`)
 
+// githubRunRe finds the Actions run id in a check run's details_url.
+var githubRunRe = regexp.MustCompile(`/actions/runs/(\d+)(?:/|$)`)
+
 type githubPR struct {
 	Number    int       `json:"number"`
 	Title     string    `json:"title"`

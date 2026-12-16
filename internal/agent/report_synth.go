@@ -211,8 +211,9 @@ func SynthesizeFactoryReport(ctx context.Context, p provider.Provider, model str
 	tier := synthesizeTierFor(caps)
 
 	var lastErr error
+	var meter synthesizeMeter
 	for attempt := 1; attempt <= synthesizeMaxAttempts; attempt++ {
-		out, err := synthesizeCall(ctx, p, synthesizeRequest(model, conv, roleSchema, caps, tier))
+		out, err := synthesizeCall(ctx, p, synthesizeRequest(model, conv, roleSchema, caps, tier), &meter)
 		if err != nil {
 			// A provider that rejects json_schema outright is downgraded once,
 			// on the same conversation: nothing the model said is being
@@ -229,6 +230,7 @@ func SynthesizeFactoryReport(ctx context.Context, p provider.Provider, model str
 		res, verr := synthesizeParse(raw, role)
 		if verr == nil {
 			res.Attempts = attempt
+			res.Usage = meter.snapshot()
 			return res, nil
 		}
 		lastErr = verr
@@ -372,13 +374,70 @@ func (a synthesizeAnswer) jsonBytes() []byte {
 	return synthesizeExtractJSON(a.text)
 }
 
+// synthesizeMeter records what a synthesis call spent at the provider send
+// boundary: each observed request (retries and the schema downgrade included),
+// each request that ended without a provider usage report, and the reported
+// token totals. It is per-call local state; nothing is shared between calls.
+type synthesizeMeter struct {
+	requests   int
+	usageGaps  int
+	prompt     int
+	completion int
+	reasoning  int
+	cacheRead  int
+	cacheWrite int
+}
+
+func (m *synthesizeMeter) add(u *schema.TokenUsage) {
+	if u == nil {
+		return
+	}
+	m.prompt += u.PromptTokens
+	m.completion += u.CompletionTokens
+	m.reasoning += u.ReasoningTokens
+	m.cacheRead += u.CacheReadTokens
+	m.cacheWrite += u.CacheWriteTokens
+}
+
+// snapshot renders the measured call as the wire's optional usage record. The
+// request boundary is instrumented for every synthesis call, so RequestsKnown
+// is true even when no request was made (a known zero).
+func (m *synthesizeMeter) snapshot() *acpwire.SynthesizeUsage {
+	if m == nil {
+		return nil
+	}
+	return &acpwire.SynthesizeUsage{
+		Requests:         m.requests,
+		RequestsKnown:    true,
+		UsageGaps:        m.usageGaps,
+		PromptTokens:     m.prompt,
+		CompletionTokens: m.completion,
+		ReasoningTokens:  m.reasoning,
+		CacheReadTokens:  m.cacheRead,
+		CacheWriteTokens: m.cacheWrite,
+	}
+}
+
 // synthesizeCall drains one streaming synthesis exchange.
 //
 // Thinking deltas are ignored: a reasoning model's narration is not the report.
 // A truncated stream is an error, never a partial report: an answer that was
 // cut off says nothing trustworthy about a finished turn.
-func synthesizeCall(ctx context.Context, p provider.Provider, req schema.ChatRequest) (synthesizeAnswer, error) {
+//
+// Every provider send is observed at the p.Chat boundary: meter counts the
+// request, and a request that ends without a provider usage event is counted as
+// a gap so partial token totals are never shown as complete.
+func synthesizeCall(ctx context.Context, p provider.Provider, req schema.ChatRequest, meter *synthesizeMeter) (synthesizeAnswer, error) {
 	var out synthesizeAnswer
+	if meter != nil {
+		meter.requests++
+	}
+	usageReported := false
+	defer func() {
+		if meter != nil && !usageReported {
+			meter.usageGaps++
+		}
+	}()
 	events, err := p.Chat(ctx, req)
 	if err != nil {
 		return out, err
@@ -404,6 +463,12 @@ func synthesizeCall(ctx context.Context, p provider.Provider, req schema.ChatReq
 			return out, errors.New("the answer stream was interrupted before it finished")
 		case schema.ChatEventDone:
 			done = true
+			if ev.Usage != nil {
+				usageReported = true
+				if meter != nil {
+					meter.add(ev.Usage)
+				}
+			}
 			b.WriteString(ev.Delta)
 			for _, call := range ev.ToolCalls {
 				if call.Name == synthesizeToolName && len(call.Args) > 0 {

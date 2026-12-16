@@ -2202,6 +2202,35 @@ class BridgeClient {
         totals: const {},
       );
 
+  /// GET /api/factory/items/{id}/usage: the item's measured cost, token,
+  /// request and duration totals by phase and outcome, plus the journal's CI
+  /// wait, pre-push time and repair causes.
+  ///
+  /// An unknown item stays the 404 failure [factoryItem] gives it. Any other
+  /// 404 is a bridge that predates the route (an old host): null answers, so
+  /// the screen says the host does not report usage rather than drawing a zero
+  /// cost for spend it never measured.
+  Future<FactoryItemUsage?> factoryItemUsage(String id) async {
+    late final Response response;
+    try {
+      response = await _transport.send(
+        Request(path: '/api/factory/items/${Uri.encodeComponent(id)}/usage'),
+      );
+    } on BridgeFailure catch (failure) {
+      if (failure.status != 404 || failure.message == _unknownFactoryItem) {
+        rethrow;
+      }
+      return null;
+    }
+    if (response.status == 404) {
+      final failure = bridgeFailure(404, response.body);
+      if (failure.message == _unknownFactoryItem) throw failure;
+      return null;
+    }
+    if (!response.ok) throw bridgeFailure(response.status, response.body);
+    return FactoryItemUsage.fromJson(_object(response));
+  }
+
   /// POST /api/factory/items/{id}/commands: everything a person does to an
   /// item. The answer is the item as the command left it.
   ///

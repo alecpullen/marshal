@@ -15241,6 +15241,513 @@ class FactoryCompletion {
   }
 }
 
+/// FactoryUsageWindow is the bounded time window a usage report covers.
+class FactoryUsageWindow {
+  const FactoryUsageWindow({
+    required this.since,
+    required this.until,
+  });
+
+  final String since;
+  final String until;
+
+  factory FactoryUsageWindow.fromJson(Map<String, dynamic> json) {
+    return FactoryUsageWindow(
+      since: json['since'] as String,
+      until: json['until'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['since'] = since;
+    json['until'] = until;
+    return json;
+  }
+}
+
+/// FactoryUsageTotals is one scope's usage over the ledger. CostMicroUSD is an
+/// estimate in millionths of a US dollar over priced rows only; UnpricedTurns
+/// counts rows whose model has no known price, so an unpriced model's zero is
+/// never read as free. RequestsPartial and TokensPartial say the numeric totals
+/// exclude something (an older row with no request count, or an observed request
+/// with no provider usage report), while a complete zero stays a known zero.
+class FactoryUsageTotals {
+  const FactoryUsageTotals({
+    required this.turns,
+    this.synthesisCalls,
+    required this.requests,
+    this.requestsPartial,
+    required this.promptTokens,
+    required this.completionTokens,
+    required this.reasoningTokens,
+    required this.cacheReadTokens,
+    required this.cacheWriteTokens,
+    this.tokensPartial,
+    required this.costMicroUSD,
+    this.unpricedTurns,
+    required this.durationMs,
+  });
+
+  /// Turns counts agent turns (ledger rows that are not synthesis calls).
+  final int turns;
+  /// SynthesisCalls counts report synthesis calls, which spend provider
+  /// requests but are not agent turns.
+  final int? synthesisCalls;
+  final int requests;
+  final bool? requestsPartial;
+  final int promptTokens;
+  final int completionTokens;
+  final int reasoningTokens;
+  final int cacheReadTokens;
+  final int cacheWriteTokens;
+  final bool? tokensPartial;
+  final int costMicroUSD;
+  final int? unpricedTurns;
+  final int durationMs;
+
+  factory FactoryUsageTotals.fromJson(Map<String, dynamic> json) {
+    return FactoryUsageTotals(
+      turns: (json['turns'] as num).toInt(),
+      synthesisCalls: (json['synthesisCalls'] as num?)?.toInt(),
+      requests: (json['requests'] as num).toInt(),
+      requestsPartial: json['requestsPartial'] as bool?,
+      promptTokens: (json['promptTokens'] as num).toInt(),
+      completionTokens: (json['completionTokens'] as num).toInt(),
+      reasoningTokens: (json['reasoningTokens'] as num).toInt(),
+      cacheReadTokens: (json['cacheReadTokens'] as num).toInt(),
+      cacheWriteTokens: (json['cacheWriteTokens'] as num).toInt(),
+      tokensPartial: json['tokensPartial'] as bool?,
+      costMicroUSD: (json['costMicroUsd'] as num).toInt(),
+      unpricedTurns: (json['unpricedTurns'] as num?)?.toInt(),
+      durationMs: (json['durationMs'] as num).toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['turns'] = turns;
+    if (synthesisCalls != null) {
+      json['synthesisCalls'] = synthesisCalls;
+    }
+    json['requests'] = requests;
+    if (requestsPartial != null) {
+      json['requestsPartial'] = requestsPartial;
+    }
+    json['promptTokens'] = promptTokens;
+    json['completionTokens'] = completionTokens;
+    json['reasoningTokens'] = reasoningTokens;
+    json['cacheReadTokens'] = cacheReadTokens;
+    json['cacheWriteTokens'] = cacheWriteTokens;
+    if (tokensPartial != null) {
+      json['tokensPartial'] = tokensPartial;
+    }
+    json['costMicroUsd'] = costMicroUSD;
+    if (unpricedTurns != null) {
+      json['unpricedTurns'] = unpricedTurns;
+    }
+    json['durationMs'] = durationMs;
+    return json;
+  }
+}
+
+/// FactoryUsageOutcome is one outcome's totals within a scope.
+class FactoryUsageOutcome {
+  const FactoryUsageOutcome({
+    required this.outcome,
+    required this.totals,
+  });
+
+  final String outcome;
+  final FactoryUsageTotals totals;
+
+  factory FactoryUsageOutcome.fromJson(Map<String, dynamic> json) {
+    return FactoryUsageOutcome(
+      outcome: json['outcome'] as String,
+      totals: _object(
+        json['totals'],
+        FactoryUsageTotals.fromJson,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['outcome'] = outcome;
+    json['totals'] = totals.toJson();
+    return json;
+  }
+}
+
+/// FactoryUsagePhase is one lifecycle stage's totals: implement, review,
+/// synthesis, or unattributed for a manual or older row.
+class FactoryUsagePhase {
+  const FactoryUsagePhase({
+    required this.phase,
+    required this.totals,
+    required this.outcomes,
+  });
+
+  final String phase;
+  final FactoryUsageTotals totals;
+  final List<FactoryUsageOutcome> outcomes;
+
+  factory FactoryUsagePhase.fromJson(Map<String, dynamic> json) {
+    return FactoryUsagePhase(
+      phase: json['phase'] as String,
+      totals: _object(
+        json['totals'],
+        FactoryUsageTotals.fromJson,
+      ),
+      outcomes: _list(
+        json['outcomes'],
+        (value) => _object(value, FactoryUsageOutcome.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['phase'] = phase;
+    json['totals'] = totals.toJson();
+    json['outcomes'] = [
+      for (final value in outcomes) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// FactoryUsageEffect is one effect's totals in one phase. A synthesis call and
+/// the effect's own turn are separate entries because their phases differ.
+class FactoryUsageEffect {
+  const FactoryUsageEffect({
+    required this.effectID,
+    required this.phase,
+    this.approvalRevision,
+    required this.totals,
+    required this.outcomes,
+  });
+
+  final String effectID;
+  final String phase;
+  final int? approvalRevision;
+  final FactoryUsageTotals totals;
+  final List<FactoryUsageOutcome> outcomes;
+
+  factory FactoryUsageEffect.fromJson(Map<String, dynamic> json) {
+    return FactoryUsageEffect(
+      effectID: json['effectId'] as String,
+      phase: json['phase'] as String,
+      approvalRevision: (json['approvalRevision'] as num?)?.toInt(),
+      totals: _object(
+        json['totals'],
+        FactoryUsageTotals.fromJson,
+      ),
+      outcomes: _list(
+        json['outcomes'],
+        (value) => _object(value, FactoryUsageOutcome.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['effectId'] = effectID;
+    json['phase'] = phase;
+    if (approvalRevision != null) {
+      json['approvalRevision'] = approvalRevision;
+    }
+    json['totals'] = totals.toJson();
+    json['outcomes'] = [
+      for (final value in outcomes) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// FactoryUsageGaps names what a report could not measure, so missing coverage
+/// stays visible instead of reading as zero.
+class FactoryUsageGaps {
+  const FactoryUsageGaps({
+    this.unattributedTurns,
+    this.unknownRequestTurns,
+    this.missingUsageRequests,
+    this.unpricedTurns,
+    this.staleTurns,
+  });
+
+  /// UnattributedTurns counts counted rows with no trusted dispatch driver: a
+  /// manual turn on an item's worker or an older metrics row. They are in the
+  /// item total and charged to no effect.
+  final int? unattributedTurns;
+  /// UnknownRequestTurns counts counted rows whose request count was not
+  /// measured (an older agent's row).
+  final int? unknownRequestTurns;
+  /// MissingUsageRequests counts observed provider requests with no provider
+  /// usage report.
+  final int? missingUsageRequests;
+  /// UnpricedTurns counts rows whose model had no stated price and no estimate.
+  final int? unpricedTurns;
+  /// StaleTurns counts rows attributed to an approval revision older than the
+  /// item's current one; they stay visible and are marked stale.
+  final int? staleTurns;
+
+  factory FactoryUsageGaps.fromJson(Map<String, dynamic> json) {
+    return FactoryUsageGaps(
+      unattributedTurns: (json['unattributedTurns'] as num?)?.toInt(),
+      unknownRequestTurns: (json['unknownRequestTurns'] as num?)?.toInt(),
+      missingUsageRequests: (json['missingUsageRequests'] as num?)?.toInt(),
+      unpricedTurns: (json['unpricedTurns'] as num?)?.toInt(),
+      staleTurns: (json['staleTurns'] as num?)?.toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (unattributedTurns != null) {
+      json['unattributedTurns'] = unattributedTurns;
+    }
+    if (unknownRequestTurns != null) {
+      json['unknownRequestTurns'] = unknownRequestTurns;
+    }
+    if (missingUsageRequests != null) {
+      json['missingUsageRequests'] = missingUsageRequests;
+    }
+    if (unpricedTurns != null) {
+      json['unpricedTurns'] = unpricedTurns;
+    }
+    if (staleTurns != null) {
+      json['staleTurns'] = staleTurns;
+    }
+    return json;
+  }
+}
+
+/// FactoryUsageRepairCause is one journal-recorded repair cause and its count.
+class FactoryUsageRepairCause {
+  const FactoryUsageRepairCause({
+    required this.kind,
+    required this.count,
+  });
+
+  final String kind;
+  final int count;
+
+  factory FactoryUsageRepairCause.fromJson(Map<String, dynamic> json) {
+    return FactoryUsageRepairCause(
+      kind: json['kind'] as String,
+      count: (json['count'] as num).toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['kind'] = kind;
+    json['count'] = count;
+    return json;
+  }
+}
+
+/// FactoryUsageTimeline is the item's time and repair evidence projected from its
+/// journal and timeline, not from the usage ledger.
+class FactoryUsageTimeline {
+  const FactoryUsageTimeline({
+    required this.ciWaitSeconds,
+    this.prePushMillis,
+    this.prePushFailures,
+    this.repairs,
+    this.repairCauses,
+  });
+
+  final int ciWaitSeconds;
+  final int? prePushMillis;
+  final int? prePushFailures;
+  final int? repairs;
+  final List<FactoryUsageRepairCause>? repairCauses;
+
+  factory FactoryUsageTimeline.fromJson(Map<String, dynamic> json) {
+    return FactoryUsageTimeline(
+      ciWaitSeconds: (json['ciWaitSeconds'] as num).toInt(),
+      prePushMillis: (json['prePushMillis'] as num?)?.toInt(),
+      prePushFailures: (json['prePushFailures'] as num?)?.toInt(),
+      repairs: (json['repairs'] as num?)?.toInt(),
+      repairCauses: _listOrNull(
+        json['repairCauses'],
+        (value) => _object(value, FactoryUsageRepairCause.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['ciWaitSeconds'] = ciWaitSeconds;
+    if (prePushMillis != null) {
+      json['prePushMillis'] = prePushMillis;
+    }
+    if (prePushFailures != null) {
+      json['prePushFailures'] = prePushFailures;
+    }
+    if (repairs != null) {
+      json['repairs'] = repairs;
+    }
+    if (repairCauses != null) {
+      json['repairCauses'] = [
+        for (final value in repairCauses!) value.toJson(),
+      ];
+    }
+    return json;
+  }
+}
+
+/// FactoryItemUsage is GET /api/factory/items/{id}/usage. Account subscription
+/// quota is deliberately absent: it is account-wide (see /api/models/usage) and
+/// is never attributable to one item.
+class FactoryItemUsage {
+  const FactoryItemUsage({
+    required this.itemID,
+    this.title,
+    this.state,
+    this.approvalRevision,
+    required this.window,
+    required this.totals,
+    required this.phases,
+    this.effects,
+    required this.gaps,
+    required this.timeline,
+  });
+
+  final String itemID;
+  final String? title;
+  final String? state;
+  final int? approvalRevision;
+  final FactoryUsageWindow window;
+  final FactoryUsageTotals totals;
+  final List<FactoryUsagePhase> phases;
+  final List<FactoryUsageEffect>? effects;
+  final FactoryUsageGaps gaps;
+  final FactoryUsageTimeline timeline;
+
+  factory FactoryItemUsage.fromJson(Map<String, dynamic> json) {
+    return FactoryItemUsage(
+      itemID: json['itemId'] as String,
+      title: json['title'] as String?,
+      state: json['state'] as String?,
+      approvalRevision: (json['approvalRevision'] as num?)?.toInt(),
+      window: _object(
+        json['window'],
+        FactoryUsageWindow.fromJson,
+      ),
+      totals: _object(
+        json['totals'],
+        FactoryUsageTotals.fromJson,
+      ),
+      phases: _list(
+        json['phases'],
+        (value) => _object(value, FactoryUsagePhase.fromJson),
+      ),
+      effects: _listOrNull(
+        json['effects'],
+        (value) => _object(value, FactoryUsageEffect.fromJson),
+      ),
+      gaps: _object(
+        json['gaps'],
+        FactoryUsageGaps.fromJson,
+      ),
+      timeline: _object(
+        json['timeline'],
+        FactoryUsageTimeline.fromJson,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['itemId'] = itemID;
+    if (title != null) {
+      json['title'] = title;
+    }
+    if (state != null) {
+      json['state'] = state;
+    }
+    if (approvalRevision != null) {
+      json['approvalRevision'] = approvalRevision;
+    }
+    json['window'] = window.toJson();
+    json['totals'] = totals.toJson();
+    json['phases'] = [
+      for (final value in phases) value.toJson(),
+    ];
+    if (effects != null) {
+      json['effects'] = [
+        for (final value in effects!) value.toJson(),
+      ];
+    }
+    json['gaps'] = gaps.toJson();
+    json['timeline'] = timeline.toJson();
+    return json;
+  }
+}
+
+/// FactoryUsageReport is GET /api/factory/usage: a bounded project/window
+/// projection across items, paginated. Totals covers every matched item in the
+/// window; Items is the page.
+class FactoryUsageReport {
+  const FactoryUsageReport({
+    this.projectRoot,
+    required this.window,
+    required this.totals,
+    required this.items,
+    this.nextBefore,
+    this.truncated,
+  });
+
+  final String? projectRoot;
+  final FactoryUsageWindow window;
+  final FactoryUsageTotals totals;
+  final List<FactoryItemUsage> items;
+  final String? nextBefore;
+  final bool? truncated;
+
+  factory FactoryUsageReport.fromJson(Map<String, dynamic> json) {
+    return FactoryUsageReport(
+      projectRoot: json['projectRoot'] as String?,
+      window: _object(
+        json['window'],
+        FactoryUsageWindow.fromJson,
+      ),
+      totals: _object(
+        json['totals'],
+        FactoryUsageTotals.fromJson,
+      ),
+      items: _list(
+        json['items'],
+        (value) => _object(value, FactoryItemUsage.fromJson),
+      ),
+      nextBefore: json['nextBefore'] as String?,
+      truncated: json['truncated'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (projectRoot != null) {
+      json['projectRoot'] = projectRoot;
+    }
+    json['window'] = window.toJson();
+    json['totals'] = totals.toJson();
+    json['items'] = [
+      for (final value in items) value.toJson(),
+    ];
+    if (nextBefore != null) {
+      json['nextBefore'] = nextBefore;
+    }
+    if (truncated != null) {
+      json['truncated'] = truncated;
+    }
+    return json;
+  }
+}
+
 /// FactoryWorkerProgress is how far a work item's implementer has got through
 /// the plan's tasks, as its retained checkout's own commits say.
 ///

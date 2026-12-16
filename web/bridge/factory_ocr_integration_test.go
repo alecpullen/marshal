@@ -551,9 +551,15 @@ func TestFactoryOCRShadow(t *testing.T) {
 		if string(offReport) != string(onReport) {
 			t.Fatalf("review report changed under shadow:\noff: %s\non: %s", offReport, onReport)
 		}
+		// The two fixtures are separate items with their own ids, and the
+		// synthesis request carries the item's attribution (driver.itemId), so
+		// each request is compared with its own item id stood in for by the
+		// same placeholder: shadow must not change anything else it sends.
 		offSynth, _ := json.Marshal(off.synth)
 		onSynth, _ := json.Marshal(on.synth)
-		if string(offSynth) != string(onSynth) {
+		offNorm := strings.ReplaceAll(string(offSynth), off.item.ID, "<item>")
+		onNorm := strings.ReplaceAll(string(onSynth), on.item.ID, "<item>")
+		if offNorm != onNorm {
 			t.Fatalf("synthesis request changed under shadow:\noff: %s\non: %s", offSynth, onSynth)
 		}
 		offDone, err := CompleteFactoryEffect(off.item, "review-1", offOut, time.Now().UTC())

@@ -137,6 +137,10 @@ class HostDrain {
   /// asked for a yield and the host has not reported one yet.
   bool get pausing => yieldAsked && status?.yield != true;
 
+  /// Whether the host's own status reports the operation yielding. It is a
+  /// getter because `yield` is a keyword inside an async body.
+  bool get yielded => status?.yield == true;
+
   /// The Factory worker turns the operation is still running, summed over the
   /// blockers that reported them.
   int get runningTurns =>

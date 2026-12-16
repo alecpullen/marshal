@@ -15,7 +15,12 @@ import (
 	"marshal/internal/testenv"
 )
 
-func TestMain(m *testing.M) { os.Exit(testenv.Run(m)) }
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "review" {
+		os.Exit(runOCRTestHelper(os.Args))
+	}
+	os.Exit(testenv.Run(m))
+}
 
 func runGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()

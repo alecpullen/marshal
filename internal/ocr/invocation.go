@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 )
@@ -190,11 +191,17 @@ func prepare(req Request) (*invocation, error) {
 		"--concurrency", "2",
 		"--max-tokens-budget", "150000",
 	}
+	pathEnv := "/usr/local/bin:/usr/bin:/bin"
+	if gitPath, err := exec.LookPath("git"); err == nil {
+		if dir := filepath.Dir(gitPath); dir != "" && !strings.Contains(pathEnv, dir) {
+			pathEnv = dir + ":" + pathEnv
+		}
+	}
 	env := []string{
 		"HOME=" + homeDir,
 		"OCR_HOME=" + ocrHomeDir,
 		"TMPDIR=" + tmpDir,
-		"PATH=/usr/local/bin:/usr/bin:/bin",
+		"PATH=" + pathEnv,
 		"LC_ALL=C",
 		"LANG=C",
 		"TERM=dumb",
@@ -205,6 +212,7 @@ func prepare(req Request) (*invocation, error) {
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_NO_LAZY_FETCH=1",
 		"GIT_ALLOW_PROTOCOL=none",
+		"GIT_OPTIONAL_LOCKS=0",
 		"GIT_CEILING_DIRECTORIES=" + filepath.Dir(root),
 		"DO_NOT_TRACK=1",
 		"OCR_TELEMETRY=0",

@@ -311,6 +311,9 @@ type rawExcludedItem struct {
 // identity, bounds and status consistency. Any error returns an unavailable
 // result carrying a typed failure code.
 func DecodeRange(raw []byte, expected Request, exitCode int) (Result, error) {
+	if len(raw) > MaxStdoutBytes {
+		return Result{State: StateUnavailable, ReasonCode: CodeOutputLimit, Truncated: true}, errorWith(CodeOutputLimit)
+	}
 	if expected.Base == "" || expected.Head == "" || expected.Profile.Model == "" {
 		return errorResult(CodeInvalidRequest)
 	}
@@ -359,7 +362,8 @@ func DecodeRange(raw []byte, expected Request, exitCode int) (Result, error) {
 		return errorResult(CodeInvalidOutput)
 	}
 
-	cov, err := validateCoverage(m, expected)
+	secret := expected.Profile.SecretRef
+	cov, err := validateCoverage(m, secret)
 	if err != nil {
 		return errorResult(errCode(err))
 	}
@@ -384,13 +388,14 @@ func DecodeRange(raw []byte, expected Request, exitCode int) (Result, error) {
 		return errorResult(errCode(err))
 	}
 
+	runID := sanitizeWithSecret(m.RunID, secret, maxSampleTextBytes)
 	res := Result{
 		State:         state,
-		RunID:         m.RunID,
-		EngineVersion: sanitizeBound(m.Execution.OCRVersion, maxSampleTextBytes),
-		Provider:      sanitizeBound(m.Execution.Provider, maxSampleTextBytes),
-		Model:         sanitizeBound(m.Execution.Model, maxSampleTextBytes),
-		SessionID:     sanitizeBound(env.SessionID, maxSampleTextBytes),
+		RunID:         runID,
+		EngineVersion: sanitizeWithSecret(m.Execution.OCRVersion, secret, maxSampleTextBytes),
+		Provider:      sanitizeWithSecret(m.Execution.Provider, secret, maxSampleTextBytes),
+		Model:         sanitizeWithSecret(m.Execution.Model, secret, maxSampleTextBytes),
+		SessionID:     sanitizeWithSecret(env.SessionID, secret, maxSampleTextBytes),
 		Coverage:      cov,
 		ElapsedMS:     m.ElapsedMS,
 	}
@@ -408,7 +413,7 @@ func DecodeRange(raw []byte, expected Request, exitCode int) (Result, error) {
 		}
 	}
 
-	res = decodeFindings(res, m, env.Comments)
+	res = decodeFindings(res, runID, m, env.Comments, secret)
 	return res, nil
 }
 
@@ -476,7 +481,7 @@ func checkIdentity(m *rawManifest, llm *rawLLM, expected Request) error {
 	return nil
 }
 
-func validateCoverage(m *rawManifest, expected Request) (Coverage, error) {
+func validateCoverage(m *rawManifest, secret string) (Coverage, error) {
 	c := m.Coverage
 	selected := make(map[string]string, len(c.Selected))
 	for _, it := range c.Selected {
@@ -572,7 +577,7 @@ func validateCoverage(m *rawManifest, expected Request) (Coverage, error) {
 		out.FailedItems = append(out.FailedItems, FailedItem{
 			Path:           it.Path,
 			Classification: it.Classification,
-			Reason:         sanitizeBound(it.Reason, maxSampleTextBytes),
+			Reason:         sanitizeWithSecret(it.Reason, secret, maxSampleTextBytes),
 		})
 	}
 	for _, it := range c.Excluded {
@@ -638,7 +643,7 @@ func checkExitCode(state State, cov Coverage, exitCode int) error {
 	return nil
 }
 
-func decodeFindings(res Result, m *rawManifest, comments []rawComment) Result {
+func decodeFindings(res Result, runID string, m *rawManifest, comments []rawComment, secret string) Result {
 	selected := make(map[string]bool, len(m.Coverage.Selected))
 	for _, it := range m.Coverage.Selected {
 		selected[it.Path] = true
@@ -671,20 +676,21 @@ func decodeFindings(res Result, m *rawManifest, comments []rawComment) Result {
 			res.Truncated = true
 			break
 		}
-		explanation := sanitizeBound(c.Content, remaining)
+		full, truncatedBySize := sanitizeWithSecretBound(c.Content, secret, MaxEvidenceBytes)
+		explanation := full
 		if len(explanation) > remaining {
-			// sanitizeBound already capped to remaining; defensive only.
 			explanation = truncateUTF8(explanation, remaining)
+			res.Truncated = true
 		}
-		if len(c.Content) > len(explanation) {
+		if truncatedBySize {
 			res.Truncated = true
 		}
 		evidenceUsed += len(explanation)
 
 		res.Findings = append(res.Findings, Finding{
-			ID:          fmt.Sprintf("%s:%d", m.RunID, i+1),
+			ID:          fmt.Sprintf("%s:%d", runID, i+1),
 			Severity:    parseSeverity(c.Severity),
-			Category:    sanitizeBound(c.Category, maxCategoryBytes),
+			Category:    sanitizeWithSecret(c.Category, secret, maxCategoryBytes),
 			Path:        c.Path,
 			StartLine:   start,
 			EndLine:     end,
@@ -775,8 +781,24 @@ func validRelativePath(p string) bool {
 // sanitizeBound masks secrets, strips terminal control characters and bounds
 // the result to maxBytes without splitting a UTF-8 rune.
 func sanitizeBound(s string, maxBytes int) string {
+	out, _ := sanitizeWithSecretBound(s, "", maxBytes)
+	return out
+}
+
+// sanitizeWithSecret first masks an explicit secret value (which may not match
+// the heuristic patterns of redact.Secrets), then applies sanitizeBound. It
+// reports whether the bound clipped the text.
+func sanitizeWithSecret(s, secret string, maxBytes int) string {
+	out, _ := sanitizeWithSecretBound(s, secret, maxBytes)
+	return out
+}
+
+func sanitizeWithSecretBound(s, secret string, maxBytes int) (string, bool) {
 	if maxBytes <= 0 {
-		return ""
+		return "", len(s) > 0
+	}
+	if secret != "" {
+		s = strings.ReplaceAll(s, secret, redact.MaskToken)
 	}
 	s = redact.Secrets(s)
 	var b strings.Builder
@@ -794,7 +816,11 @@ func sanitizeBound(s string, maxBytes int) string {
 		}
 		b.WriteRune(r)
 	}
-	return truncateUTF8(b.String(), maxBytes)
+	out := b.String()
+	if len(out) <= maxBytes {
+		return out, false
+	}
+	return truncateUTF8(out, maxBytes), true
 }
 
 func truncateUTF8(s string, maxBytes int) string {

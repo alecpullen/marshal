@@ -150,6 +150,32 @@ No real repository paths, credentials, session IDs, logs or live endpoint
 data are present. SHA-1-shaped values are repeated hex digits chosen only to
 make base/head/merge-base mismatches visible.
 
+## Runner lifetime and output bounds (`internal/ocr/runner.go`)
+
+`Runner.Run` prepares the isolated invocation, verifies the checkout is clean
+at exactly `HEAD == req.Head`, that `req.Base` exists and that the computed
+merge base matches `req.MergeBase` when supplied, then launches the argv vector
+without a shell in the checkout root.
+
+- Both stdout and stderr are drained concurrently and capped (8 MiB / 64 KiB,
+  overridable for tests). Exceeding either cap, the hard ten-minute wall
+  deadline (D3), or parent cancellation terminates the whole process group and
+  waits (bounded) for it to be gone, so descendants cannot survive. Overflow is
+  reported as `output_limit` with `Truncated` set; timeout as `timeout`;
+  cancellation as `cancelled`.
+- One active run per host (process-wide) is enforced; a concurrent call reports
+  `busy` without queuing.
+- The checkout is verified again after the process exits, including non-zero
+  exits. A dirty checkout, wrong head or changed merge base makes the result
+  unavailable and returns typed codes only.
+- Non-zero exit with a valid failed manifest decodes to `StateFailed` with its
+  manifest reason code; a non-zero exit without usable JSON maps to
+  `exit_failure`. Errors never carry raw stderr, logs or credentials.
+- On platforms without Unix process-group isolation the runner fails closed
+  with `unsupported_platform`.
+- Decoded strings are bounded, control-character-stripped and secret-masked
+  (including the profile's explicit secret reference if echoed).
+
 ## Optional local compatibility procedure
 
 Ordinary tests never run an installed OCR binary or make model requests. To
@@ -165,3 +191,13 @@ verify a local build against the pinned contract:
    recorded session. No live credentials or production endpoints are needed
    for the fixture provider.
 4. Do not commit the resulting session, logs or evidence.
+
+The opt-in Go test `TestRunLiveCompatibility` (`internal/ocr/runner_test.go`)
+automates step 3 only when `MARSHAL_OCR_LIVE_TEST=1` is set; otherwise it skips.
+It reads `MARSHAL_OCR_ROOT`, `MARSHAL_OCR_BASE`, `MARSHAL_OCR_HEAD`, optional
+`MARSHAL_OCR_MERGE_BASE` / `MARSHAL_OCR_BACKGROUND`, and the profile fields
+`MARSHAL_OCR_BINARY`, `MARSHAL_OCR_BINARY_SHA256`, `MARSHAL_OCR_VERSION`,
+`MARSHAL_OCR_PROVIDER`, `MARSHAL_OCR_MODEL`, `MARSHAL_OCR_ENDPOINT`,
+`MARSHAL_OCR_SECRET`, plus optional `MARSHAL_OCR_RULE` /
+`MARSHAL_OCR_RULE_SHA256`. Use a local fixture provider and a disposable
+repository; do not point it at a shared checkout or production endpoint.

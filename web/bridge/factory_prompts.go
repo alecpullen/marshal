@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
+
+	"marshal/web/bridge/contract"
 )
 
 // The narration bounds are fixed, so an oversized report fails at parse time
@@ -576,17 +578,25 @@ func factoryBuiltOnOf(need FactoryItem) factoryBuiltOn {
 
 // factorySourcePrompt names where an approved plan or spec was read from, so a
 // worker whose checkout does not carry that file knows why it is missing and
-// that the text above is the approved version (spec 4 D7).
+// that the text above is the approved version (spec 4 D7). For the approval the
+// seed wrote, it also names the copy in the checkout, which is where the worker
+// reads the approved bytes when the recorded commit is not in its clone
+// (design D5). A replacement approval is not seeded — the seed runs once, when
+// the branch is created — so its prompt claims no copy it would not find.
 //
 // It renders nothing at all when the approval records no source, which is what
 // keeps the prompt of every item approved from inline text byte for byte what it
 // always was.
-func factorySourcePrompt(role string, from *FactorySource) string {
+func factorySourcePrompt(itemID string, revision uint64, role string, from *FactorySource) string {
 	if from == nil {
 		return ""
 	}
-	return fmt.Sprintf("%s source: %s at commit %s (branch %s). It may not be on your branch; the text above is the approved version.\n",
+	sentence := fmt.Sprintf("%s source: %s at commit %s (branch %s). It may not be on your branch; the text above is the approved version.",
 		role, from.Path, from.Commit, from.Ref)
+	if revision <= 1 {
+		sentence += fmt.Sprintf(" The seed wrote the approved bytes to %s.", factorySeedInputPath(itemID, from.Path))
+	}
+	return sentence + "\n"
 }
 
 // factoryBuiltOnSection renders what a stacked item's reviewer is told it builds
@@ -881,14 +891,14 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 		// carries on rather than starting over (fast restart 5, R5 decision 4).
 		b.WriteString("This step was paused for a daemon update before it finished. Your checkout already holds the work done so far: carry on from where you stopped, rather than starting again.\n")
 	}
-	b.WriteString(factorySourcePrompt("Plan", a.PlanFrom))
+	b.WriteString(factorySourcePrompt(item.ID, a.Revision, "Plan", a.PlanFrom))
 	// A review is built from the approved plan, the spec, the round's base and
 	// head, the reviewer's instructions and this approval's earlier findings —
 	// and from nothing the checks produce. No CI state, check name or log tail
 	// reaches it (design C3, finding 3), which is what lets the factory start a
 	// reviewer on the pushed head while those checks are still running.
 	fmt.Fprintf(&b, "Approved spec:\n%s\n", a.Spec)
-	b.WriteString(factorySourcePrompt("Spec", a.SpecFrom))
+	b.WriteString(factorySourcePrompt(item.ID, a.Revision, "Spec", a.SpecFrom))
 	if effect.Kind == "review" {
 		fmt.Fprintf(&b, "Review base SHA: %s\nCandidate head SHA: %s\nReviewer instructions:\n%s\nRead the diff and approved inputs. Report in plain markdown whether every input you needed was readable — naming any input you could not read and why — a concise verdict summary, and every finding you have, with its severity (blocking, should-fix or nit), title, file path, line number when it applies, and explanation; when there are no findings, say so explicitly. If you are blocked, state that human input is needed, with the question and the reason.\n", effect.ExpectedBase, effect.ExpectedHead, a.Config.ReviewerInstructions)
 		b.WriteString(factoryReviewerVerifyPrompt)
@@ -909,7 +919,16 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 		b.WriteString("Write a clear plain-markdown engineering report for the pull request description. Cover the issue and the proposed solution (the issue and approach are required), the existing behaviour the change alters, the alternatives and trade-offs you considered, the implementation choice you made, how you verified it (the commands and tests you ran and their outcomes), and the change's limitations — naming every subagent you discarded, if you delegated. Short code excerpts are welcome, each under its repository-relative file path.\n")
 		b.WriteString(factoryImplementerDelegationSection(a.ImplementerSubagents))
 		b.WriteString(factoryPrePushSection(item, effect))
-		if effect.Round > 1 {
+		at := factoryEffectAt(item, effect.ID)
+		causes := factoryRoundCausesOf(item, effect.Round, at)
+		if _, continues := factoryRoundContinuesAt(item, effect.Round, at); continues {
+			// The turn continues the round the item is already in rather than
+			// opening the next one (design D2): it is that round's own work, so
+			// it is told what the round still owes — the answered question, the
+			// interruption — and never the evidence the round before it was
+			// opened on, which it is already repairing.
+			b.WriteString(factoryRoundCausesSection(item, causes))
+		} else if effect.Round > 1 {
 			var prev FactoryRound
 			found := false
 			for _, r := range item.Rounds {
@@ -922,7 +941,6 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 			if !found {
 				return "", fmt.Errorf("factory: missing previous round evidence")
 			}
-			causes := factoryRoundCausesOf(item, effect.Round, factoryEffectAt(item, effect.ID))
 			if causes.HandBack != nil {
 				// Nothing was rejected: the earlier round handed its work back
 				// on purpose, so this turn continues it from what it left
@@ -1394,6 +1412,22 @@ func (c factoryRoundCauses) any() bool {
 // cause to state and the prompt is the plain one it always was.
 func factoryRoundCausesOf(i FactoryItem, round, at int) factoryRoundCauses {
 	var c factoryRoundCauses
+	if r, continues := factoryRoundContinuesAt(i, round, at); continues {
+		// The turn continues the round the journal already holds rather than
+		// opening the next one (design D2). What it answers is that round's own
+		// turn — the question the person answered, and the interruption that
+		// settled it — and never the evidence the round before it was opened on,
+		// which this round is already repairing.
+		if target, ok := factoryConflictRepairTarget(i); ok {
+			c.Conflict = target
+		}
+		c.Restack = factoryRestackConflict(i, at)
+		c.Question = factoryAnsweredQuestionAt(i, at)
+		if e, ok := factoryRoundTurn(i, r, factoryEffectIDAt(i, at)); ok && e.Outcome != nil && e.Outcome.Report == nil {
+			c.Interrupted = strings.TrimSpace(e.Outcome.Error)
+		}
+		return c
+	}
 	if round <= 1 {
 		return c
 	}
@@ -1429,6 +1463,231 @@ func factoryRoundCausesOf(i FactoryItem, round, at int) factoryRoundCauses {
 		c.Interrupted = why
 	}
 	return c
+}
+
+// factoryRoundCauseNames is every cause name the round numbered round records,
+// derived from the journal by the same derivation the prompt renders (design
+// D1, D4), in the order the contract lists them. A round may carry several: a
+// conflict found while a hand-back was in flight is both.
+//
+// A first round is the work itself, so its cause is first — and it is also the
+// round an item asks its first question in, and the round a restart or a
+// confirmed stop interrupts, so first is named beside whatever that round's own
+// turns go on to make it. Every other round with no cause at all is one the
+// derivation cannot state; the controller raises a decision rather than sending
+// it (factoryRoundRepairsNothing), so it is a round no cause explains and it
+// counts as rounds always did.
+func factoryRoundCauseNames(i FactoryItem, round, at int) []string {
+	c := factoryRoundCausesOf(i, round, at)
+	var names []string
+	if round <= 1 {
+		names = append(names, contract.FactoryRoundCauseFirst)
+	}
+	if len(c.Checks) > 0 {
+		names = append(names, contract.FactoryRoundCauseCI)
+	}
+	if c.Findings != nil {
+		names = append(names, contract.FactoryRoundCauseReview)
+	}
+	if c.HandBack != nil {
+		names = append(names, contract.FactoryRoundCauseContinuation)
+	}
+	// A restack whose rebase git could not apply is a merge of the item's needs,
+	// which is the same cause as a merge of the target branch: main moving.
+	if c.Conflict != "" || c.Restack != nil {
+		names = append(names, contract.FactoryRoundCauseConflict)
+	}
+	if c.Question != "" {
+		names = append(names, contract.FactoryRoundCauseQuestion)
+	}
+	if c.Interrupted != "" {
+		names = append(names, contract.FactoryRoundCauseResume)
+	}
+	return names
+}
+
+// factoryRestampRoundCauses re-derives the causes of the round at position
+// roundAt and merges them into what the round already recorded, for a turn that
+// continues that round rather than opening one (design D1, D2). A continuing turn
+// is exactly the question the person answered and the implement a restart, a
+// recovery or a confirmed stop interrupted, and neither appends a round, so
+// without this the journal never records either cause — while what the round was
+// opened for stays true and is kept.
+func factoryRestampRoundCauses(i *FactoryItem, roundAt, at int) {
+	if i == nil || roundAt < 0 || roundAt >= len(i.Rounds) {
+		return
+	}
+	r := &i.Rounds[roundAt]
+	if _, continues := factoryRoundContinuesAt(*i, r.Number, at); !continues {
+		// Only a turn that continues the round re-opens what the round is for.
+		// A round that published keeps the reason it recorded: a pre-push repair
+		// or a retried turn answers evidence that round already holds, and
+		// re-deriving it would charge the round for the round before it.
+		return
+	}
+	merged := append([]string(nil), r.Causes...)
+	for _, name := range factoryRoundCauseNames(*i, r.Number, at) {
+		if factoryCauseNamed(merged, name) {
+			continue
+		}
+		merged = append(merged, name)
+	}
+	r.Causes = factoryCausesInOrder(merged)
+}
+
+// factoryCauseNamed reports whether a round's recorded causes name cause.
+func factoryCauseNamed(causes []string, cause string) bool {
+	for _, c := range causes {
+		if c == cause {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryCausesInOrder sorts a round's causes into the order the contract lists
+// them, so the journal's record does not depend on the order the causes were
+// discovered in. A name not in the vocabulary is kept, after the known ones, so
+// a cause from a newer journal survives an older binary's rewrite.
+func factoryCausesInOrder(causes []string) []string {
+	if len(causes) < 2 {
+		return causes
+	}
+	order := map[string]int{
+		contract.FactoryRoundCauseFirst:        0,
+		contract.FactoryRoundCauseCI:           1,
+		contract.FactoryRoundCauseReview:       2,
+		contract.FactoryRoundCauseContinuation: 3,
+		contract.FactoryRoundCauseConflict:     4,
+		contract.FactoryRoundCauseQuestion:     5,
+		contract.FactoryRoundCauseResume:       6,
+	}
+	rank := func(name string) int {
+		if n, ok := order[name]; ok {
+			return n
+		}
+		return len(order)
+	}
+	out := append([]string(nil), causes...)
+	for n := 1; n < len(out); n++ {
+		for m := n; m > 0 && rank(out[m]) < rank(out[m-1]); m-- {
+			out[m], out[m-1] = out[m-1], out[m]
+		}
+	}
+	return out
+}
+
+// factoryRoundTurn is the newest implement turn journalled in round r other than
+// the effect named by ignore, and whether the round has one: the turn the round
+// is in now. A round resumed after a question or an interruption holds more than
+// the one it opened with, and the newest is the one that says what the next turn
+// continues (design D2).
+func factoryRoundTurn(i FactoryItem, r FactoryRound, ignore string) (FactoryEffect, bool) {
+	for n := len(i.Effects) - 1; n >= 0; n-- {
+		e := i.Effects[n]
+		if e.ID == ignore || e.Kind != "implement" || e.Round != r.Number {
+			continue
+		}
+		return e, true
+	}
+	if r.ImplementEffectID == "" || r.ImplementEffectID == ignore {
+		return FactoryEffect{}, false
+	}
+	for _, e := range i.Effects {
+		if e.ID == r.ImplementEffectID {
+			return e, true
+		}
+	}
+	return FactoryEffect{}, false
+}
+
+// factoryRoundContinues is the round an implement turn derived now continues
+// instead of opening a new one, and whether it continues one at all (design
+// D2): the round published nothing, and the turn it is in ended either by
+// asking the person a question the answer now unblocks, or with no report at
+// all — a restart, a recovery or a confirmed stop settled it. Both are work
+// that round already has, so the turn is that round's and spends nothing.
+//
+// ignore names the effect the question is asked for, when it is already
+// journalled: the prompt is built for a turn the round holds, and it is that
+// turn's predecessor that says what it continues.
+func factoryRoundContinues(i FactoryItem, ignore string) (int, bool) {
+	if len(i.Rounds) == 0 {
+		return 0, false
+	}
+	r := i.Rounds[len(i.Rounds)-1]
+	if r.HeadSHA != "" || r.ImplementEffectID == "" {
+		return 0, false
+	}
+	e, ok := factoryRoundTurn(i, r, ignore)
+	if !ok || e.Status != "completed" || e.Outcome == nil {
+		return 0, false
+	}
+	return r.Number, factoryTurnContinuesRound(e)
+}
+
+// factoryTurnContinuesRound reports whether an implement turn ended in work the
+// round it ran in goes on with rather than a published round: it asked the
+// person a question, or ended with no report at all (design D2).
+func factoryTurnContinuesRound(e FactoryEffect) bool {
+	if e.Kind != "implement" || e.Status != "completed" || e.Outcome == nil {
+		return false
+	}
+	if e.Outcome.Report != nil {
+		return e.Outcome.Report.Outcome == "needs_input"
+	}
+	return strings.TrimSpace(e.Outcome.Error) != ""
+}
+
+// factoryRoundFreeResumes counts the times round r has been resumed without
+// publishing anything, since the person's last retry of a repeated failure
+// (journal-size J3): every implement turn it holds after the one that opened it
+// and that ended with a question or with no report at all. The free work is
+// bounded by this count the way a pre-push failure is bounded by its own
+// (design D2). The turn that opened the round is not a resume, and a person's
+// retry starts the count again from the step it sends.
+func factoryRoundFreeResumes(i FactoryItem, r FactoryRound) int {
+	floor := factoryRepeatedFailureFloor(i)
+	opener := -1
+	for at, e := range i.Effects {
+		if e.ID == r.ImplementEffectID {
+			opener = at
+			break
+		}
+	}
+	turns, countedOpener := 0, false
+	for at, e := range i.Effects {
+		if at < floor || e.Round != r.Number || !factoryTurnContinuesRound(e) {
+			continue
+		}
+		turns++
+		if at == opener {
+			countedOpener = true
+		}
+	}
+	if countedOpener && turns > 0 {
+		turns--
+	}
+	return turns
+}
+
+// factoryRoundContinuesAt reports whether the round a derivation at position at
+// continues the round the journal already holds, and which round that is: the
+// round published nothing, and its newest implement turn other than the effect
+// at that position ended in a question the person has answered or with no report
+// at all (design D2). It is factoryRoundContinues for a named round rather than
+// for the newest one, so the derivation of a round's causes can ask about the
+// turn it is rendering.
+func factoryRoundContinuesAt(i FactoryItem, round, at int) (FactoryRound, bool) {
+	r, ok := factoryRoundNumbered(i, round)
+	if !ok || r.HeadSHA != "" || r.ImplementEffectID == "" {
+		return FactoryRound{}, false
+	}
+	e, ok := factoryRoundTurn(i, r, factoryEffectIDAt(i, at))
+	if !ok {
+		return FactoryRound{}, false
+	}
+	return r, factoryTurnContinuesRound(e)
 }
 
 // factoryInterruptedRound is why the round before this one ended with no report,

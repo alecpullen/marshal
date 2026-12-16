@@ -79,6 +79,38 @@ func NewFactoryAPI(store *FactoryStore, controller *FactoryController, fleet *Fl
 	}
 	return api
 }
+
+// factoryPrioritySetter is the part of the factory service the batch priority
+// route needs: one request moving 1..32 items into one tier, all or nothing.
+//
+// It is asked of the service rather than declared on FactoryAPI, so a transport
+// that only serves the journal routes — and every narrow fake standing in for
+// one — keeps implementing FactoryAPI unchanged.
+type factoryPrioritySetter interface {
+	SetPriorityBatch(FactorySetPriorityRequest, time.Time) ([]FactoryItem, error)
+}
+
+// SetPriorityBatch moves a whole selection into one queue tier (design D5). It
+// is the Studio's batch control and the shape the MCP tool will take: a person
+// marks a programme high or low in one call, and the members keep their order.
+func (a *factoryAPI) SetPriorityBatch(req FactorySetPriorityRequest, now time.Time) ([]FactoryItem, error) {
+	if a == nil || a.store == nil {
+		return nil, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable)
+	}
+	return a.store.SetPriorityBatch(req, nil, now)
+}
+
+// SetPriorityAuthorized is the batch priority move as an authenticated MCP
+// client takes it: the same all-or-nothing store call, journalled under the
+// principal that was authenticated for it. Its grant check is the caller's —
+// the tool that reaches this point has already read the client's capability —
+// and the store refuses every item it cannot move before writing anything.
+func (a *factoryAPI) SetPriorityAuthorized(_ context.Context, req FactorySetPriorityRequest, p factoryPrincipal, now time.Time) ([]FactoryItem, error) {
+	if a == nil || a.store == nil {
+		return nil, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable)
+	}
+	return a.store.SetPriorityBatch(req, &p, now)
+}
 func (a *factoryAPI) priorRequest(id string) bool {
 	if a.store == nil {
 		return false
@@ -720,6 +752,13 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 		if err := a.preflight(ctx, item.Draft.Config, cmd.RequestID); err != nil {
 			return FactoryItem{}, err
 		}
+		// Every input the draft read from the repository must still be
+		// reachable where the draft says it is. The refusal belongs here, while
+		// the person can still fix the draft, rather than mid-run in a worker's
+		// checkout that may never have held the commit (design D5).
+		if err := a.factoryCheckApprovalInputs(ctx, item.Draft); err != nil {
+			return FactoryItem{}, err
+		}
 		// The settings the approval freezes are resolved here, outside the
 		// journal's lock, and ride the append that writes the revision. The
 		// version the reviewer displayed is checked against the current one,
@@ -1041,6 +1080,36 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 		// items itself.
 		concrete.noteDiscarded(items)
 		writeJSON(w, http.StatusOK, FactoryDiscardResult{Items: items})
+	})
+	s.mux.HandleFunc("POST /api/factory/priority", func(w http.ResponseWriter, r *http.Request) {
+		setter, ok := api.(factoryPrioritySetter)
+		if !ok {
+			factoryWriteError(w, fmt.Errorf("%w: factory priority is not available", ErrFactoryUnavailable), "", 0)
+			return
+		}
+		var body FactorySetPriorityRequest
+		if !factoryDecode(w, r, &body) {
+			return
+		}
+		items, err := setter.SetPriorityBatch(body, time.Now().UTC())
+		if err != nil {
+			// A refusal about one item names it, beside the version it is at
+			// now, so a client can say which one to read again instead of
+			// searching the reason's prose — the same shape a discard answers.
+			id := ""
+			if named := (*factoryPriorityItemError)(nil); errors.As(err, &named) {
+				id = named.itemID
+			}
+			current := uint64(0)
+			if id != "" {
+				if stored, getErr := api.Get(id); getErr == nil {
+					current = stored.Version
+				}
+			}
+			factoryWriteError(w, err, id, current)
+			return
+		}
+		writeJSON(w, http.StatusOK, FactorySetPriorityResult{Items: items})
 	})
 	// A draft holds the text its sources gave it when it was written, and a
 	// person refreshes it on purpose (factory-authoring 4 D2). This is that

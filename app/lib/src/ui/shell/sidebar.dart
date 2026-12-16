@@ -8,11 +8,12 @@ import '../kit/kit.dart';
 import '../settings/settings_place.dart';
 import 'host_switcher.dart';
 
-/// The Studio's navigation (design-system.md §2's layout and the mock's
-/// sidebar): the host switcher, the search field, the four fixed places
-/// above the tree, the projects with their threads, and the three at its
-/// foot. In Settings the tree and those rows are replaced by the eleven
-/// sections under a Back row (F7 decision 7).
+/// The Studio's navigation (design-system.md §5, Navigation): one [NavPanel],
+/// slim or expanded. Every fixed place is an item of it, once, with its icon
+/// and its label; expanded, the host switcher, the search field, the projects
+/// with their threads and the foot's *Open Fleet in TUI* follow them. In
+/// Settings the items are its sections under a Back row (F7 decision 7), drawn
+/// by the same panel at the same width, padding, row height and selection.
 ///
 /// It draws the model it is given and never fetches (F2 decision 3): the same
 /// [NavModel] makes the same sidebar in a test as on screen.
@@ -27,9 +28,12 @@ class Sidebar extends StatefulWidget {
     this.onHost,
     this.onAddProject,
     this.onNew,
+    this.onOpenFleetInTui,
     this.onLeaveSettings,
     this.now,
-    this.inPanel = false,
+    this.expanded = true,
+    this.onToggle,
+    this.docked = true,
     this.searchFocus,
   });
 
@@ -53,6 +57,9 @@ class Sidebar extends StatefulWidget {
   /// it out — there is no project to start work in.
   final VoidCallback? onNew;
 
+  /// Copies the fleet command for the selected host.
+  final VoidCallback? onOpenFleetInTui;
+
   /// Leaves Settings for the place it was opened from: the Back row above the
   /// sections while Settings is open (F7 decision 7).
   final VoidCallback? onLeaveSettings;
@@ -60,9 +67,17 @@ class Sidebar extends StatefulWidget {
   /// What a host's age is measured against.
   final DateTime? now;
 
-  /// Drawn as the narrow layout's panel, which fills its own height rather
-  /// than the window's.
-  final bool inPanel;
+  /// Drawn with labels, the host switcher, search and tree; false draws the
+  /// slim, icons-only panel.
+  final bool expanded;
+
+  /// Collapses or expands the panel. Null leaves the toggle out: the narrow
+  /// layout's panel is opened and closed by the app bar.
+  final VoidCallback? onToggle;
+
+  /// Takes the panel's own width. False fills the parent, which is the narrow
+  /// layout's panel.
+  final bool docked;
 
   /// The node the search field's keyboard belongs to, when the shell holds one
   /// so `⌘K` can reach it from anywhere. Null leaves the field its own.
@@ -93,183 +108,171 @@ class _SidebarState extends State<Sidebar> {
 
   @override
   Widget build(BuildContext context) {
-    final now = widget.now ?? DateTime.now();
+    if (widget.place.kind == PlaceKind.settings) return _settings();
     final fixed = widget.nav.fixed;
-    final above = fixed.take(navAboveProjects).toList();
-    final below = fixed.skip(navAboveProjects).toList();
     final tree = _tree();
-    final settingsSidebar =
-        widget.place.kind == PlaceKind.settings && !widget.inPanel;
-    final found = settingsSidebar || _query.text.trim().isEmpty
+    final found = _query.text.trim().isEmpty
         ? null
         : searchNav(fixed, tree, _query.text);
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (!settingsSidebar)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(
-              Space.s12,
-              Space.s12,
-              Space.s12,
-              Space.s8,
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                HostSwitcher(
-                  hosts: widget.hosts,
-                  selected: widget.host,
-                  onSelect: widget.onHost ?? (_) {},
-                  now: now,
+    return NavPanel(
+      expanded: widget.expanded,
+      onToggle: widget.onToggle,
+      docked: widget.docked,
+      items: [for (final place in fixed) _item(place)],
+      header: widget.expanded ? _header(fixed, tree) : null,
+      body: !widget.expanded
+          ? const []
+          : found != null
+          ? _results(found)
+          : [
+              Padding(
+                // The label is inset as a row's content is; the plus ends at
+                // the edge the search's plus does.
+                padding: const EdgeInsets.fromLTRB(
+                  Space.s4,
+                  Space.s6,
+                  0,
+                  Space.s4,
                 ),
-                const SizedBox(height: Space.s8),
-                // The search finds by title: what is typed narrows the sidebar to
-                // the places, threads and projects whose words it holds, and
-                // Enter opens the first of them. The plus beside it starts work,
-                // the way a page header's New does (F9 B3).
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.end,
+                child: Row(
                   children: [
-                    Expanded(
-                      child: Tip(
-                        message: 'Find a thread, project or place (⌘K)',
-                        child: CallbackShortcuts(
-                          // Escape is the field's own: it empties the search and
-                          // lets the keyboard go, so the tree's shortcuts work
-                          // again.
-                          bindings: {
-                            const SingleActivator(LogicalKeyboardKey.escape):
-                                _escape,
-                          },
-                          child: Field.search(
-                            controller: _query,
-                            hint: 'Search threads and places',
-                            focusNode: widget.searchFocus,
-                            onChanged: (_) => setState(() {}),
-                            onSubmitted: (text) =>
-                                _openFirst(searchNav(fixed, tree, text)),
-                          ),
-                        ),
+                    const Expanded(child: Label('Projects')),
+                    if (widget.onAddProject != null)
+                      IconBtn(
+                        Glyphs.plus,
+                        tooltip: 'Add a project',
+                        onTap: widget.onAddProject,
                       ),
-                    ),
-                    if (widget.onNew != null) ...[
-                      const SizedBox(width: Space.s8),
-                      IconBtn(Glyphs.plus, tooltip: 'New', onTap: widget.onNew),
-                    ],
                   ],
                 ),
-              ],
-            ),
-          ),
-        if (found != null)
-          Expanded(child: _results(found))
-        else if (widget.place.kind == PlaceKind.settings)
-          Expanded(
-            child: _sections(topPadding: settingsSidebar ? Space.s12 : 0),
-          )
-        else ...[
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: Space.s8),
-            child: Column(children: [for (final row in above) _row(row)]),
-          ),
-          const SizedBox(height: Space.s12),
-          Expanded(
-            child: ListView(
-              padding: const EdgeInsets.fromLTRB(
-                Space.s8,
-                0,
-                Space.s8,
-                Space.s8,
               ),
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(
-                    Space.s4,
-                    Space.s6,
-                    Space.s4,
-                    Space.s4,
-                  ),
-                  child: Row(
-                    children: [
-                      const Expanded(child: Label('Projects')),
-                      if (widget.onAddProject != null)
-                        IconBtn(
-                          Glyphs.plus,
-                          tooltip: 'Add a project',
-                          onTap: widget.onAddProject,
-                        ),
-                    ],
+              for (final project in tree) ..._project(project),
+            ],
+      footer: [
+        if (widget.onOpenFleetInTui case final open?)
+          NavPanelItem(
+            icon: Glyphs.chevron_right_square,
+            label: 'Open Fleet in TUI',
+            onTap: open,
+          ),
+      ],
+    );
+  }
+
+  /// The host switcher and the search field with the plus beside it.
+  ///
+  /// The search finds by title: what is typed narrows the tree to the places,
+  /// threads and projects whose words it holds, and Enter opens the first of
+  /// them. The plus beside it starts work, the way a page header's New does
+  /// (F9 B3).
+  Widget _header(List<NavPlace> fixed, List<NavProject> tree) {
+    final now = widget.now ?? DateTime.now();
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(Space.s8, 0, Space.s8, Space.s8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          HostSwitcher(
+            hosts: widget.hosts,
+            selected: widget.host,
+            onSelect: widget.onHost ?? (_) {},
+            now: now,
+          ),
+          const SizedBox(height: Space.s8),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Expanded(
+                child: Tip(
+                  message: 'Find a thread, project or place (⌘K)',
+                  child: CallbackShortcuts(
+                    // Escape is the field's own: it empties the search and
+                    // lets the keyboard go, so the tree's shortcuts work
+                    // again.
+                    bindings: {
+                      const SingleActivator(LogicalKeyboardKey.escape): _escape,
+                    },
+                    child: Field.search(
+                      controller: _query,
+                      hint: 'Search threads and places',
+                      focusNode: widget.searchFocus,
+                      onChanged: (_) => setState(() {}),
+                      onSubmitted: (text) =>
+                          _openFirst(searchNav(fixed, tree, text)),
+                    ),
                   ),
                 ),
-                for (final project in tree) ..._project(project),
+              ),
+              if (widget.onNew != null) ...[
+                const SizedBox(width: Space.s8),
+                IconBtn(Glyphs.plus, tooltip: 'New', onTap: widget.onNew),
               ],
-            ),
-          ),
-          const Hairline(),
-          Padding(
-            padding: const EdgeInsets.all(Space.s8),
-            child: Column(children: [for (final row in below) _row(row)]),
+            ],
           ),
         ],
-      ],
+      ),
     );
   }
 
-  /// What the search found, drawn in place of the fixed rows, the tree and the
-  /// foot: places, then threads, then projects, and a group with nothing in it
-  /// is not drawn at all.
-  Widget _results(NavSearch found) {
+  /// What the search found, drawn in place of the tree: places, then threads,
+  /// then projects, and a group with nothing in it is not drawn at all. The
+  /// fixed places stay where they are above it, so a place found here is also
+  /// the row it names.
+  List<Widget> _results(NavSearch found) {
     if (found.isEmpty) {
       final e = Ember.of(context);
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(Space.s12, 0, Space.s12, 0),
-        child: Text(
-          'Nothing is called “${_query.text.trim()}”',
-          style: e.small.tint(e.muted),
+      return [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: Space.s4),
+          child: Text(
+            'Nothing is called “${_query.text.trim()}”',
+            style: e.small.tint(e.muted),
+          ),
         ),
-      );
+      ];
     }
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(Space.s8, 0, Space.s8, Space.s8),
-      children: [
-        if (found.places.isNotEmpty) ...[
-          const _GroupLabel('Places'),
-          for (final place in found.places) _row(place),
-        ],
-        if (found.threads.isNotEmpty) ...[
-          const _GroupLabel('Threads'),
-          for (final thread in found.threads) _threadRow(thread),
-        ],
-        if (found.projects.isNotEmpty) ...[
-          const _GroupLabel('Projects'),
-          for (final project in found.projects) _projectRow(project),
-        ],
+    return [
+      if (found.places.isNotEmpty) ...[
+        const _GroupLabel('Places'),
+        for (final place in found.places) _row(place),
       ],
-    );
+      if (found.threads.isNotEmpty) ...[
+        const _GroupLabel('Threads'),
+        for (final thread in found.threads) _threadRow(thread),
+      ],
+      if (found.projects.isNotEmpty) ...[
+        const _GroupLabel('Projects'),
+        for (final project in found.projects) _projectRow(project),
+      ],
+    ];
   }
 
-  /// The settings sidebar (F7 decision 7): the way back, the place's name,
-  /// then the ten sections in the design's order. A section is a place, so its
-  /// row opens one through [_open] as every other row does — the shell's guard
-  /// is asked with it, and the address follows.
-  Widget _sections({double topPadding = 0}) {
+  /// The settings panel (F7 decision 7): the way back, the place's name, then
+  /// the sections in the design's order, drawn by the same [NavPanel] as the
+  /// app's places. A section is a place, so its row opens one through [_open]
+  /// as every other row does — the shell's guard is asked with it, and the
+  /// address follows.
+  Widget _settings() {
     final open = sectionIndex(widget.place);
-    return ListView(
-      padding: EdgeInsets.fromLTRB(Space.s8, topPadding, Space.s8, Space.s8),
-      children: [
-        if (widget.onLeaveSettings != null)
-          NavRow(
-            label: 'Back',
-            icon: Glyphs.chevron_left,
-            onTap: widget.onLeaveSettings!,
-          ),
-        const _GroupLabel('Settings'),
+    return NavPanel(
+      expanded: widget.expanded,
+      onToggle: widget.onToggle,
+      docked: widget.docked,
+      back: widget.onLeaveSettings == null
+          ? null
+          : NavPanelItem(
+              icon: Glyphs.chevron_left,
+              label: 'Back',
+              onTap: widget.onLeaveSettings!,
+            ),
+      heading: 'Settings',
+      items: [
         for (final (index, kind) in SettingsSectionKind.values.indexed)
-          NavRow(
+          NavPanelItem(
+            icon: _sectionIcon(kind),
             label: kind.label,
-            selected: index == open,
+            active: index == open,
             onTap: () => _open(
               Place(PlaceKind.settings, section: settingsSections[index]),
             ),
@@ -366,6 +369,17 @@ class _SidebarState extends State<Sidebar> {
       widget.place.id == thread.id &&
       widget.place.host == thread.host;
 
+  /// A fixed place as the panel's item: one icon and one label in both states,
+  /// and the count the Needs you and Pull requests places carry.
+  NavPanelItem _item(NavPlace row) => NavPanelItem(
+    icon: _icon(row.kind),
+    label: row.label,
+    count: row.count,
+    countTone: row.kind == PlaceKind.pulls ? Status.ready : Status.needsYou,
+    active: row.active,
+    onTap: () => _open(Place(row.kind)),
+  );
+
   Widget _row(NavPlace row) => NavRow(
     label: row.label,
     icon: _icon(row.kind),
@@ -434,6 +448,22 @@ class _SidebarState extends State<Sidebar> {
     PlaceKind.run => Glyphs.gauge,
     PlaceKind.project => Glyphs.folder,
     PlaceKind.thread => Glyphs.chat_bubble,
+  };
+
+  /// The mark each of Settings' sections carries.
+  static IconData _sectionIcon(SettingsSectionKind kind) => switch (kind) {
+    SettingsSectionKind.hosts => Glyphs.desktopcomputer,
+    SettingsSectionKind.environments => Glyphs.cube,
+    SettingsSectionKind.connections => Glyphs.link,
+    SettingsSectionKind.models => Glyphs.sparkles,
+    SettingsSectionKind.agents => Glyphs.person_2,
+    SettingsSectionKind.secrets => Glyphs.lock,
+    SettingsSectionKind.network => Glyphs.globe,
+    SettingsSectionKind.usage => Glyphs.chart_bar,
+    SettingsSectionKind.notifications => Glyphs.bell,
+    SettingsSectionKind.access => Glyphs.shield,
+    SettingsSectionKind.factory => Glyphs.hammer,
+    SettingsSectionKind.general => Glyphs.slider_horizontal_3,
   };
 
   static Status _status(model.ThreadStatus status) => switch (status) {

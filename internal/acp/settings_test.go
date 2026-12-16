@@ -166,13 +166,43 @@ func (a *settingsAgent) notifyClient(method string, params json.RawMessage) {
 // without the capability.
 func startSettingsAgent(t *testing.T, marshal bool, sessions []*settingsSession, others map[string]Handler) *settingsAgent {
 	t.Helper()
-	return startSettingsAgentDelay(t, 0, marshal, sessions, others)
+	var caps *acpwire.ClientCapabilities
+	if marshal {
+		caps = marshalCapabilities()
+	}
+	return startSettingsAgentCaps(t, 0, caps, sessions, others)
+}
+
+// startDaemonSettingsAgent is startSettingsAgent for the local daemon's bridge:
+// a plain ACP client that declared the daemon capability instead of the marshal
+// one (subscription usage plan 2).
+func startDaemonSettingsAgent(t *testing.T, sessions []*settingsSession, others map[string]Handler) *settingsAgent {
+	t.Helper()
+	return startSettingsAgentCaps(t, 0, &acpwire.ClientCapabilities{Daemon: true}, sessions, others)
+}
+
+// marshalCapabilities is what the embedding's own TUI declares in initialize.
+func marshalCapabilities() *acpwire.ClientCapabilities {
+	return &acpwire.ClientCapabilities{
+		Marshal: &acpwire.MarshalCapability{ProtocolVersion: acpwire.MarshalProtocolVersion},
+	}
 }
 
 // startSettingsAgentDelay is startSettingsAgent with every session/update
 // frame slowed, so a call that returns before its update is written shows up
 // as an ordering failure.
 func startSettingsAgentDelay(t *testing.T, delay time.Duration, marshal bool, sessions []*settingsSession, others map[string]Handler) *settingsAgent {
+	t.Helper()
+	var caps *acpwire.ClientCapabilities
+	if marshal {
+		caps = marshalCapabilities()
+	}
+	return startSettingsAgentCaps(t, delay, caps, sessions, others)
+}
+
+// startSettingsAgentCaps is the helper both constructors share: it serves the
+// managers over a pipe and declares exactly caps in initialize.
+func startSettingsAgentCaps(t *testing.T, delay time.Duration, caps *acpwire.ClientCapabilities, sessions []*settingsSession, others map[string]Handler) *settingsAgent {
 	t.Helper()
 	a := &settingsAgent{t: t, sessions: map[string]*settingsSession{}}
 	a.lookup.Store(true)
@@ -229,11 +259,7 @@ func startSettingsAgentDelay(t *testing.T, delay time.Duration, marshal bool, se
 	})
 
 	p := acpwire.InitializeParams{ProtocolVersion: acpwire.MarshalProtocolVersion}
-	if marshal {
-		p.ClientCapabilities = &acpwire.ClientCapabilities{
-			Marshal: &acpwire.MarshalCapability{ProtocolVersion: acpwire.MarshalProtocolVersion},
-		}
-	}
+	p.ClientCapabilities = caps
 	var res acpwire.InitializeResult
 	if err := a.conn.Call(context.Background(), "initialize", p, &res); err != nil {
 		t.Fatalf("initialize: %v", err)

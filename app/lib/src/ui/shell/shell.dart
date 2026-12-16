@@ -30,6 +30,7 @@ import '../../model/place_host.dart'
     show OwnerRead, OwnerResolution, OwnerState, placeHost, resolveOwner;
 import '../../model/per_host.dart';
 import '../../model/plan_handoff_model.dart';
+import '../../model/plan_usage_model.dart';
 import '../../model/plan_progress.dart';
 import '../../model/plan_snapshot.dart';
 import '../../model/project_model.dart';
@@ -76,6 +77,7 @@ import '../kit/kit.dart';
 import '../marshal/marshal_place.dart';
 import '../overview/overview.dart' show Overview;
 import '../project/project_page.dart';
+import '../shared/plan_usage.dart' show PlanUsageScope;
 import '../pulls/fix_control.dart';
 import '../pulls/merge_control.dart';
 import '../pulls/send_back_control.dart';
@@ -218,6 +220,7 @@ class Shell extends StatefulWidget {
     this.onAttachTui,
     this.onDismissNotice,
     this.searchFocus,
+    this.initiallyExpanded = false,
     this.onHostScope,
     this.onNavigation,
     this.subagentStore,
@@ -302,7 +305,7 @@ class Shell extends StatefulWidget {
   final VoidCallback? onLeaveSettings;
 
   /// Copies a `marshal attach` / `marshal fleet` TUI command and shows notice
-  /// feedback. When null, the rail's TUI shortcut copies directly to the
+  /// feedback. When null, the panel's TUI shortcut copies directly to the
   /// system clipboard.
   final void Function(String command)? onAttachTui;
 
@@ -313,6 +316,9 @@ class Shell extends StatefulWidget {
   /// put the keyboard there from anywhere on a wide window. Null leaves the
   /// field its own node.
   final FocusNode? searchFocus;
+
+  /// Starts with the navigation panel expanded rather than slim.
+  final bool initiallyExpanded;
 
   /// Called when the host scope changes: the screen that reads the fleet's
   /// audit and usage reads them again for the newly selected hosts, so a scope
@@ -349,10 +355,42 @@ class _ShellState extends State<Shell> {
   /// The host the tree shows, or null for every host.
   String? _host;
 
-  /// The narrow layout's navigation panel is open.
-  bool _panel = false;
+  /// The navigation panel is expanded on the wide layout, or open on the narrow
+  /// one, where it is a drawer beneath the app bar.
+  late bool _panel = widget.initiallyExpanded;
 
   DateTime get _now => widget.now ?? DateTime.now();
+
+  /// Whether the window is wide enough for the panel to stand beside the page
+  /// rather than be a drawer over it.
+  bool get _wide => MediaQuery.sizeOf(context).width >= Layout.narrow;
+
+  /// Whether the first place's panel has been settled; see
+  /// [didChangeDependencies].
+  bool _panelSettled = false;
+
+  /// Settings opens with its sections named: entering it expands the panel
+  /// on a wide window, whichever way it was left. The person may still
+  /// collapse it there. A narrow window keeps its drawer closed until asked.
+  void _expandForSettings() {
+    if (widget.place.kind == PlaceKind.settings && _wide) _panel = true;
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // The window's width is first readable here, so a Studio opened straight
+    // into Settings expands here rather than in initState.
+    if (_panelSettled) return;
+    _panelSettled = true;
+    _expandForSettings();
+  }
+
+  @override
+  void didUpdateWidget(Shell old) {
+    super.didUpdateWidget(old);
+    if (old.place.kind != PlaceKind.settings) _expandForSettings();
+  }
 
   @override
   void initState() {
@@ -378,97 +416,92 @@ class _ShellState extends State<Shell> {
       _host = null;
     }
     final narrow = MediaQuery.sizeOf(context).width < Layout.narrow;
-    if (!narrow) {
-      final useSidebar = widget.place.kind == PlaceKind.settings;
-      return Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (useSidebar) ...[
-            SizedBox(width: Layout.sidebar, child: _sidebar(inPanel: false)),
-            const Hairline.vertical(),
-          ] else
-            _rail(),
-          Expanded(child: _content()),
-        ],
-      );
-    }
-    return Column(
+    final layout = narrow
+        ? Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _appBar(),
+              Expanded(
+                child: _panel
+                    ? _sidebar(expanded: true, docked: false)
+                    : _content(),
+              ),
+            ],
+          )
+        : _desktop();
+    return Actions(
+      actions: {
+        FocusSearchIntent: CallbackAction<FocusSearchIntent>(
+          onInvoke: (_) {
+            final search = widget.searchFocus;
+            if (search == null || widget.place.kind == PlaceKind.settings) {
+              return null;
+            }
+            if (!_panel) setState(() => _panel = true);
+            search.requestFocus();
+            return null;
+          },
+        ),
+      },
+      child: Focus(autofocus: true, child: layout),
+    );
+  }
+
+  /// The wide layout: the one navigation panel, slim or expanded, beside the
+  /// page. The toggle changes the panel in place; there is no second column.
+  Widget _desktop() {
+    return Row(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _appBar(),
-        Expanded(child: _panel ? _sidebar(inPanel: true) : _content()),
+        _sidebar(expanded: _panel, docked: true, onToggle: _togglePanel),
+        Expanded(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final media = MediaQuery.of(context);
+              // Docking the expanded panel can make the page narrow enough to
+              // need compact controls and a sheet inspector.
+              return MediaQuery(
+                data: _panel
+                    ? media.copyWith(
+                        size: Size(constraints.maxWidth, media.size.height),
+                      )
+                    : media,
+                child: _content(),
+              );
+            },
+          ),
+        ),
       ],
     );
   }
 
-  int? _navCount(PlaceKind kind) {
-    for (final entry in widget.nav.fixed) {
-      if (entry.kind == kind) return entry.count;
+  String get _panelTooltip =>
+      _panel ? 'Close the navigation' : 'Projects and threads';
+
+  void _togglePanel() => setState(() => _panel = !_panel);
+
+  void _closeNarrowPanel() {
+    if (_panel && MediaQuery.sizeOf(context).width < Layout.narrow) {
+      setState(() => _panel = false);
     }
-    return null;
   }
 
-  Widget _rail() => Rail(
-    items: [
-      RailItem(
-        icon: Glyphs.square_grid_2x2,
-        tooltip: 'Factory floor',
-        active: widget.place.kind == PlaceKind.floor,
-        onTap: () => _leave(() => _select(const Place.floor())),
-      ),
-      RailItem(
-        icon: Glyphs.tray,
-        tooltip: 'Needs you',
-        count: _navCount(PlaceKind.inbox),
-        countTone: Status.needsYou,
-        active: widget.place.kind == PlaceKind.inbox,
-        onTap: () => _leave(() => _select(const Place(PlaceKind.inbox))),
-      ),
-      RailItem(
-        icon: Glyphs.arrow_branch,
-        tooltip: 'Pull requests',
-        count: _navCount(PlaceKind.pulls),
-        countTone: Status.ready,
-        active: widget.place.kind == PlaceKind.pulls,
-        onTap: () => _leave(() => _select(const Place(PlaceKind.pulls))),
-      ),
-      RailItem(
-        icon: Glyphs.bolt,
-        tooltip: 'Automations',
-        active: widget.place.kind == PlaceKind.automations,
-        onTap: () => _leave(() => _select(const Place(PlaceKind.automations))),
-      ),
-      RailItem(
-        icon: Glyphs.book,
-        tooltip: 'Library',
-        active: widget.place.kind == PlaceKind.library,
-        onTap: () => _leave(() => _select(const Place(PlaceKind.library))),
-      ),
-      RailItem(
-        icon: Glyphs.gear,
-        tooltip: 'Settings',
-        active: widget.place.kind == PlaceKind.settings,
-        onTap: () => _leave(() => _select(const Place(PlaceKind.settings))),
-      ),
-    ],
-    footer: [
-      RailItem(
-        icon: Glyphs.chevron_right_square,
-        tooltip: 'Open Fleet in TUI',
-        onTap: () {
-          final cmd = tuiFleetCommand(host: _host);
-          final onAttach = widget.onAttachTui;
-          if (onAttach != null) {
-            onAttach(cmd);
-          } else {
-            unawaited(Clipboard.setData(ClipboardData(text: cmd)));
-          }
-        },
-      ),
-    ],
-  );
+  void _openFleetInTui() {
+    _closeNarrowPanel();
+    final command = tuiFleetCommand(host: _host);
+    final onAttach = widget.onAttachTui;
+    if (onAttach != null) {
+      onAttach(command);
+    } else {
+      unawaited(Clipboard.setData(ClipboardData(text: command)));
+    }
+  }
 
-  Widget _sidebar({required bool inPanel}) => Sidebar(
+  Widget _sidebar({
+    required bool expanded,
+    required bool docked,
+    VoidCallback? onToggle,
+  }) => Sidebar(
     nav: widget.nav,
     hosts: widget.hosts,
     place: widget.place,
@@ -477,13 +510,16 @@ class _ShellState extends State<Shell> {
     onSelect: (place) => _leave(() => _select(place)),
     onAddProject: widget.onAddProject,
     onNew: widget.onNew == null ? null : () => _leave(widget.onNew!),
+    onOpenFleetInTui: _openFleetInTui,
     // Settings' Back row is a way out of a place like any other, so it asks
     // the one guard through [_leave] as the rows do (design-system.md §9).
     onLeaveSettings: widget.onLeaveSettings == null
         ? null
         : () => _leave(widget.onLeaveSettings!),
     now: widget.now,
-    inPanel: inPanel,
+    expanded: expanded,
+    docked: docked,
+    onToggle: onToggle,
     searchFocus: widget.searchFocus,
   );
 
@@ -586,7 +622,7 @@ class _ShellState extends State<Shell> {
       }
     }
     if (!mounted) return;
-    setState(() => _panel = false);
+    _closeNarrowPanel();
     go();
   }
 
@@ -604,10 +640,8 @@ class _ShellState extends State<Shell> {
               children: [
                 IconBtn(
                   _panel ? Glyphs.xmark : Glyphs.sidebar_left,
-                  tooltip: _panel
-                      ? 'Close the navigation'
-                      : 'Projects and threads',
-                  onTap: () => setState(() => _panel = !_panel),
+                  tooltip: _panelTooltip,
+                  onTap: _togglePanel,
                 ),
                 const SizedBox(width: Space.s6),
                 Expanded(
@@ -984,6 +1018,7 @@ class Studio extends StatefulWidget {
     this.settingsFor,
     this.onNavigation,
     this.signals,
+    this.plans,
     this.density = Density.comfortable,
     this.initialPlace = const Place.floor(),
     this.startPage,
@@ -1195,6 +1230,11 @@ class Studio extends StatefulWidget {
   /// Null leaves the Overview's Automations card with nothing to list, so a
   /// test or an embedded host that supplies none still builds.
   final SignalsStore? signals;
+
+  /// The subscription-plan readings, when this build reads them (subscription
+  /// usage design U5). The Overview warns from it, and opening the Overview
+  /// keeps its hosts reading. Null draws no warning and reads nothing.
+  final PlanUsageModel? plans;
 
   /// The density a thread opens at, as Settings' General section set it: what
   /// General picks is what a transcript starts as. A thread's own switch still
@@ -1796,6 +1836,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         if (widget.pulls != null) widget.pulls!,
         if (_place.kind == PlaceKind.overview && widget.signals != null)
           widget.signals!,
+        // The Overview's warnings are read out of the plan readings, and the
+        // readings arrive after the first build: without this the place would
+        // draw the list it was built with and never see a warning appear or
+        // clear (subscription usage design decision 4).
+        if (_place.kind == PlaceKind.overview && widget.plans != null)
+          widget.plans!,
       ]),
       builder: (context, _) {
         final store = widget.store;
@@ -1897,17 +1943,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                   return null;
                 },
               ),
-              // `⌘K` is the one key a text field does not keep (f9-parity
-              // decision 6): moving the keyboard to the search loses nothing
-              // typed, so this asks no guard and works from a composer.
-              FocusSearchIntent: CallbackAction<FocusSearchIntent>(
-                onInvoke: (_) {
-                  _searchFocus.requestFocus();
-                  return null;
-                },
-              ),
             },
-            child: Focus(autofocus: true, child: shell),
+            child: shell,
           ),
         );
       },
@@ -2306,7 +2343,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       return _marshal(place, nav, navigation);
     }
     if (place.kind == PlaceKind.overview) {
-      return Overview(
+      final plans = widget.plans;
+      final overview = Overview(
         overview: buildOverview(
           widget.store,
           widget.inbox,
@@ -2321,6 +2359,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         automations: widget.signals?.tripped ?? const [],
         manyHosts: widget.signals?.manyHosts ?? false,
         pulls: widget.pulls?.views ?? const [],
+        // The windows near a limit come from the plan readings, not from the
+        // bridge's attention feed (subscription usage design decision 4).
+        planWarnings: plans?.warnings ?? const [],
         state: _state(widget.store),
         onSelect: navigation.go,
         onAnswer: widget.inbox.answer,
@@ -2330,6 +2371,13 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         // selected, a selector when several could be meant, or Connect
         // repository when none is (agent-first Studio, task 2).
         onNewWork: widget.newWorkFor == null ? null : _newWork,
+      );
+      // Opening the Overview is what keeps the readings live: it is the one
+      // place that warns about every host, so it watches all of them.
+      return PlanUsageScope(
+        model: plans,
+        hosts: {for (final host in widget.store.hosts) host.name},
+        child: overview,
       );
     }
     if (place.kind == PlaceKind.inbox) {
@@ -2684,6 +2732,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         host,
         item,
         held: widget.factory?.isHeld(host, id) ?? false,
+        hold: widget.factory?.holdOf(host, id),
       );
     }
     // A session the bridge's index lists is a thread of its own (P7). The two
@@ -3317,6 +3366,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         queueHost: queueHost,
         health: health,
         heldItems: widget.factory?.heldItems ?? const {},
+        holds: widget.factory?.holds ?? const {},
       );
       final (state, detail) = _floorState(
         store,
@@ -5212,6 +5262,7 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
       item,
       items: widget.factory.items(host: host),
       held: widget.factory.isHeld(host, item.id),
+      hold: widget.factory.holdOf(host, item.id),
       // The bridge's derived status is what a stop card explains itself from
       // (factory-legibility D1, D3).
       status: store.statusOf(host, item.id),
@@ -5669,6 +5720,7 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
           widget.host,
           item,
           held: factory?.isHeld(widget.host, item.id) ?? false,
+          hold: factory?.holdOf(widget.host, item.id),
         ),
     ];
     // A factory worker is not an independent agent (F6 decision 13).
@@ -6098,6 +6150,7 @@ class _FloorItemHostState extends State<_FloorItemHost> {
       // (factory-queue decision 7).
       items: store?.items(host: host) ?? const [],
       held: order.held,
+      hold: order.hold,
       // The bridge's derived status is what a stop card explains itself from
       // (factory-legibility D1, D3).
       status: store?.statusOf(host, item.id),

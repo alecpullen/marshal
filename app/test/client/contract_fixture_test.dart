@@ -34,6 +34,7 @@ const _fixtures = [
   'planner',
   'projectsettings',
   'projects',
+  'providerusage',
   'recipes',
   'runs',
   'schedules',
@@ -160,6 +161,8 @@ final _codecs = <String, _Codec>{
       FactoryPendingPlanChange.fromJson(_object(json)).toJson(),
   'FactoryStatuses': (json) => FactoryStatuses.fromJson(_object(json)).toJson(),
   'FactoryHealth': (json) => FactoryHealth.fromJson(_object(json)).toJson(),
+  'FactoryProviderHold': (json) =>
+      FactoryProviderHold.fromJson(_object(json)).toJson(),
   'FactoryCompletion': (json) =>
       FactoryCompletion.fromJson(_object(json)).toJson(),
   'FactoryCompletionRecord': (json) =>
@@ -412,6 +415,12 @@ final _codecs = <String, _Codec>{
   'UsagePoint': (json) => UsagePoint.fromJson(_object(json)).toJson(),
   'UsageReport': (json) => UsageReport.fromJson(_object(json)).toJson(),
   'UsageTotals': (json) => UsageTotals.fromJson(_object(json)).toJson(),
+  // providerusage.json
+  'ProviderUsage': (json) => ProviderUsage.fromJson(_object(json)).toJson(),
+  'ProviderUsageList': (json) =>
+      ProviderUsageList.fromJson(_object(json)).toJson(),
+  'UsageBalance': (json) => UsageBalance.fromJson(_object(json)).toJson(),
+  'UsageWindow': (json) => UsageWindow.fromJson(_object(json)).toJson(),
   // notifications.json
   'NotifyConfig': (json) => NotifyConfig.fromJson(_object(json)).toJson(),
   'NotifyEvent': (json) => NotifyEvent.fromWire(json! as String).wire,

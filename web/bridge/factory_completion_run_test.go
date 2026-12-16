@@ -173,12 +173,12 @@ func runTick(t *testing.T, c *FactoryController) {
 	}
 }
 
-// TestCompletionContinueRun covers the run the user explicitly continued: a
-// delivery pull request the completion merged does not close it. The effect in
-// flight settles first, the checkout and its outputs stay, nothing is
-// cancelled, and only then is the run asked what it does next — which is what
-// blocks any new dispatch or publish against the merged pull request.
-func TestCompletionContinueRun(t *testing.T) {
+// TestCompletionCompleteAndMergeFinishesTheRun covers the completion the person
+// started with Complete and merge: the merge it made finishes the run, in the
+// same journal update that records the merge, and nothing is asked (design D3).
+// The closing steps are the finish choice's — the turn in flight is stopped, the
+// item settles closed — and the history says whose decision ended the run.
+func TestCompletionCompleteAndMergeFinishesTheRun(t *testing.T) {
 	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
 	s, item := runJournal(t, now, 12)
 	item = seedBatch(t, s, item, FactoryMergeBatch{
@@ -193,61 +193,58 @@ func TestCompletionContinueRun(t *testing.T) {
 	}, func() time.Time { return now })
 
 	runTick(t, c)
-	inFlight := currentItem(t, s, item.ID)
-	if inFlight.State != "implementing" || inFlight.Decision != nil {
-		t.Fatalf("continued closure moved the run: %s %+v", inFlight.State, inFlight.Decision)
+	finished := currentItem(t, s, item.ID)
+	if finished.Decision != nil {
+		t.Fatalf("Complete and merge asked what the run does next: %s %+v", finished.State, finished.Decision)
 	}
-	if len(inFlight.Workers) != 1 || inFlight.Workers[0].Parked || len(inFlight.Effects) != 1 || inFlight.Effects[0].Status != "dispatched" {
-		t.Fatalf("continued closure touched the checkout: %+v %+v", inFlight.Workers, inFlight.Effects)
+	if finished.State != "stopping" {
+		t.Fatalf("Complete and merge left the run %s, want the finish's stopping", finished.State)
 	}
-	if len(effects.cancels) != 0 {
-		t.Fatalf("continued run cancelled: %v", effects.cancels)
+	event, ok := historyOf(finished, "delivery_finished")
+	if want := "the person's Complete and merge merged delivery pull request #12; the run ends here"; !ok || event.Message != want {
+		t.Fatalf("the history does not say the person's Complete and merge finished the run: %+v", finished.History)
 	}
-	if !runHistory(inFlight, "delivery_merge_continued") || runHistory(inFlight, "pr_closed") {
-		t.Fatalf("continued closure history: %+v", inFlight.History)
+	if runHistory(finished, "delivery_merge_continued") || runHistory(finished, "pr_closed") {
+		t.Fatalf("the finished run journalled another closure: %+v", finished.History)
 	}
-
-	settleRunEffect(t, s, item.ID, now)
+	if len(finished.PRs) != 1 || finished.PRs[0].State != "merged" {
+		t.Fatalf("the finished run lost the merge: %+v", finished.PRs)
+	}
+	// The run ends where the merge left it: the turn in flight is stopped, and
+	// the completed merge is the only thing the item holds.
+	if len(effects.cancels) != 1 || effects.cancels[0] != item.ID {
+		t.Fatalf("the finished run's turn was not stopped: %v", effects.cancels)
+	}
 	runTick(t, c)
-	decided := currentItem(t, s, item.ID)
-	if decided.State != "needs_input" || decided.Decision == nil || decided.Decision.Kind != "delivery_decision" {
-		t.Fatalf("continued run decision: %s %+v", decided.State, decided.Decision)
+	settled := currentItem(t, s, item.ID)
+	if settled.Decision != nil || (settled.State != "stopping" && settled.State != "closed") {
+		t.Fatalf("the finished run did not settle: %s %+v", settled.State, settled.Decision)
 	}
-	// The run waits for the person now, and a wait parks the idle worker so the
-	// lane and slot go back to the factory (spec §3.3). The park is journalled
-	// after the completed effect: the worker, its session and its checkout are
-	// all kept, which is what the continued run was promised.
-	if len(decided.Workers) != 1 || !decided.Workers[0].Parked {
-		t.Fatalf("continued run lost its worker: %+v", decided.Workers)
+	for pass := 0; pass < 3; pass++ {
+		runTick(t, c)
 	}
-	if len(decided.Effects) != 2 || decided.Effects[0].Status != "completed" || decided.Effects[1].Kind != "park" || decided.Effects[1].Status != "completed" {
-		t.Fatalf("continued run did not park while it waits: %+v", decided.Effects)
-	}
-	if len(effects.cancels) != 0 {
-		t.Fatalf("continued run cancelled after settling: %v", effects.cancels)
-	}
-	if len(decided.PRs) != 1 || decided.PRs[0].State != "merged" || decided.Completion == nil || decided.Completion.Batch == nil || decided.Completion.Batch.RunChoice != "continue" {
-		t.Fatalf("continued run altered delivery: %+v", decided)
+	if after := currentItem(t, s, item.ID); after.Version != settled.Version {
+		t.Fatalf("the finished run was rewritten on a later pass: %v", historyKinds(settled.History, after.History))
 	}
 }
 
-// TestCompletionContinueAfterDeliveryMerge drives the same choice through the
-// real batch: the completion merges the delivery pull request, and the run the
-// user kept is asked what comes next only once the in-flight effect settled.
-func TestCompletionContinueAfterDeliveryMerge(t *testing.T) {
+// TestCompletionCompleteAndMergeAfterDeliveryMerge drives the finish through the
+// real batch: the completion's own merge of the delivery pull request ends the
+// run it kept, with no question raised and the completion recorded once.
+func TestCompletionCompleteAndMergeAfterDeliveryMerge(t *testing.T) {
 	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
 	s, item := runJournal(t, now, 12)
 	forge := &batchForge{prs: map[int]FactoryPR{12: reviewedPR(12)}}
 	c, effects := runController(s, forge, FactoryObservation{ObservedAt: now}, func() time.Time { return now })
 
-	authorized := authorizeBatch(t, c, item, "merge-continue", "merge_and_complete", "squash", "continue", 12)
-	if authorized.Completion.Batch == nil || authorized.Completion.Batch.RunChoice != "continue" {
-		t.Fatalf("continue choice: %+v", authorized.Completion)
+	authorized := authorizeBatch(t, c, item, "merge-complete", "merge_and_complete", "squash", "continue", 12)
+	if authorized.Completion.Batch == nil || authorized.Completion.Batch.RunChoice != "continue" || !authorized.Completion.Batch.CompleteAfter {
+		t.Fatalf("Complete and merge choice: %+v", authorized.Completion)
 	}
 	advanceBatches(t, c)
 	merged := forge.prs[12]
 	if len(forge.merges) != 1 || merged.State != "merged" {
-		t.Fatalf("completion did not merge the delivery pull request: %+v %+v", forge.merges, merged)
+		t.Fatalf("the completion did not merge the delivery pull request: %+v %+v", forge.merges, merged)
 	}
 	done := currentItem(t, s, item.ID)
 	if factoryCompletionStatus(done) != "complete" || len(done.Completion.Records) != 1 || done.State != "implementing" {
@@ -256,25 +253,18 @@ func TestCompletionContinueAfterDeliveryMerge(t *testing.T) {
 
 	effects.observation = FactoryObservation{RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true, ObservedAt: now, PR: &merged}
 	runTick(t, c)
-	inFlight := currentItem(t, s, item.ID)
-	if inFlight.Decision != nil || inFlight.State != "implementing" || inFlight.Effects[0].Status != "dispatched" {
-		t.Fatalf("continued closure did not wait for the effect: %s %+v", inFlight.State, inFlight.Decision)
+	finished := currentItem(t, s, item.ID)
+	if finished.Decision != nil || finished.State != "stopping" {
+		t.Fatalf("Complete and merge left the run %s with decision %+v, want the finish's stopping", finished.State, finished.Decision)
 	}
-	if len(effects.cancels) != 0 || len(forge.merges) != 1 {
-		t.Fatalf("continued run reached the forge or the cancellation path: %v %+v", effects.cancels, forge.merges)
+	if _, ok := historyOf(finished, "delivery_finished"); !ok {
+		t.Fatalf("the merge did not record the person's Complete and merge finishing the run: %+v", finished.History)
 	}
-
-	settleRunEffect(t, s, item.ID, now)
-	runTick(t, c)
-	decided := currentItem(t, s, item.ID)
-	if decided.Decision == nil || decided.Decision.Kind != "delivery_decision" || decided.State != "needs_input" {
-		t.Fatalf("continued run decision: %s %+v", decided.State, decided.Decision)
+	if len(effects.cancels) != 1 || len(forge.merges) != 1 {
+		t.Fatalf("the finished run cancelled %v and merged %+v, want one of each", effects.cancels, forge.merges)
 	}
-	if len(decided.Workers) != 1 || !decided.Workers[0].Parked || len(decided.PRs) != 1 || len(forge.merges) != 1 {
-		t.Fatalf("continued run lost its worker or opened a replacement: %+v %+v", decided, forge.merges)
-	}
-	if factoryCompletionStatus(decided) != "complete" || len(decided.Completion.Records) != 1 || len(effects.cancels) != 0 {
-		t.Fatalf("continued run altered completion: %+v %v", decided.Completion, effects.cancels)
+	if factoryCompletionStatus(finished) != "complete" || len(finished.Completion.Records) != 1 {
+		t.Fatalf("the finish altered the completion: %+v", finished.Completion)
 	}
 }
 
@@ -367,54 +357,140 @@ func TestCompletionStopFailure(t *testing.T) {
 	}
 }
 
-// TestCompletionExternalClosureUnchanged proves the ordinary closure path is
-// untouched: a delivery pull request closed or merged outside the completion —
-// or a batch that merged a different pull request — still closes the item,
-// completes its prepared work, and cancels its run exactly once.
-func TestCompletionExternalClosureUnchanged(t *testing.T) {
+// TestCompletionForgeMergeAsksWhatTheRunDoes covers a merge nobody in the
+// factory made: the delivery pull request was merged on the forge while the run
+// was going. The run is kept — its worker, its checkout and its outputs — and
+// the item stops on the delivery question instead of being closed. Only the
+// person's own Complete and merge finishes a run (design D3).
+func TestCompletionForgeMergeAsksWhatTheRunDoes(t *testing.T) {
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
+	s, item := runJournal(t, now, 12)
+	merged := reviewedPR(12)
+	merged.State = "merged"
+	forge := &batchForge{prs: map[int]FactoryPR{12: reviewedPR(12)}}
+	c, effects := runController(s, forge, FactoryObservation{
+		RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true, ObservedAt: now, PR: &merged,
+	}, func() time.Time { return now })
+
+	runTick(t, c)
+	inFlight := currentItem(t, s, item.ID)
+	if inFlight.Decision != nil || inFlight.State != "implementing" || inFlight.Effects[0].Status != "dispatched" {
+		t.Fatalf("the merge did not wait for the effect in flight: %s %+v", inFlight.State, inFlight.Decision)
+	}
+	if len(effects.cancels) != 0 {
+		t.Fatalf("a merge nobody decided about cancelled the run: %v", effects.cancels)
+	}
+	if !runHistory(inFlight, "delivery_merge_continued") || runHistory(inFlight, "pr_closed") {
+		t.Fatalf("merge history: %+v", inFlight.History)
+	}
+
+	settleRunEffect(t, s, item.ID, now)
+	runTick(t, c)
+	asked := currentItem(t, s, item.ID)
+	if asked.State != "needs_input" || asked.Decision == nil || asked.Decision.Kind != "delivery_decision" {
+		t.Fatalf("the merge nobody decided about did not ask: %s %+v", asked.State, asked.Decision)
+	}
+	if len(asked.Workers) != 1 || !asked.Workers[0].Parked {
+		t.Fatalf("the asked run lost its worker: %+v", asked.Workers)
+	}
+	if len(asked.PRs) != 1 || asked.PRs[0].State != "merged" {
+		t.Fatalf("the asked run lost the merge: %+v", asked.PRs)
+	}
+	if len(effects.cancels) != 0 {
+		t.Fatalf("the asked run was cancelled: %v", effects.cancels)
+	}
+}
+
+// TestCompletionMergeOnlyAsksWhatTheRunDoes covers a completion the person
+// authorized to merge only: the merge lands the work but does not complete the
+// item, so the run it kept is asked what it does next rather than finished.
+func TestCompletionMergeOnlyAsksWhatTheRunDoes(t *testing.T) {
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
+	s, item := runJournal(t, now, 12)
+	item = seedBatch(t, s, item, FactoryMergeBatch{
+		ID: "batch-merge-only", RequestID: "merge-only", State: "complete", RunChoice: "continue",
+		Steps: []FactoryMergeStep{seedStep(12, "confirmed", "merged")},
+	})
+	merged := reviewedPR(12)
+	merged.State = "merged"
+	forge := &batchForge{prs: map[int]FactoryPR{12: reviewedPR(12)}}
+	c, effects := runController(s, forge, FactoryObservation{
+		RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true, ObservedAt: now, PR: &merged,
+	}, func() time.Time { return now })
+
+	runTick(t, c)
+	settleRunEffect(t, s, item.ID, now)
+	runTick(t, c)
+	asked := currentItem(t, s, item.ID)
+	if asked.State != "needs_input" || asked.Decision == nil || asked.Decision.Kind != "delivery_decision" {
+		t.Fatalf("a Merge only completion did not ask what the run does next: %s %+v", asked.State, asked.Decision)
+	}
+	if factoryCompletionStatus(asked) == "complete" {
+		t.Fatalf("a Merge only completion completed the item: %+v", asked.Completion)
+	}
+	if len(effects.cancels) != 0 {
+		t.Fatalf("the asked run was cancelled: %v", effects.cancels)
+	}
+}
+
+// TestCompletionClosureNobodyMustDecide proves the ordinary closure path still
+// closes an item whose merge nobody has to decide about: a pull request closed
+// without merging lands no work, a completed item has nothing left to answer,
+// and a prepared step is completed by the closure exactly as before.
+func TestCompletionClosureNobodyMustDecide(t *testing.T) {
 	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
 
-	for _, tc := range []struct {
-		name  string
-		batch *FactoryMergeBatch
-	}{
-		{name: "no completion batch"},
-		{name: "batch merged another pull request", batch: &FactoryMergeBatch{
-			ID: "batch-external", RequestID: "merge-external", State: "complete", CompleteAfter: true, RunChoice: "continue",
-			Steps: []FactoryMergeStep{seedStep(99, "confirmed", "merged")},
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s, item := runJournal(t, now, 12)
-			if tc.batch != nil {
-				item = seedBatch(t, s, item, *tc.batch)
-			}
-			merged := reviewedPR(12)
-			merged.State = "merged"
-			forge := &batchForge{prs: map[int]FactoryPR{12: reviewedPR(12)}}
-			c, effects := runController(s, forge, FactoryObservation{
-				RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true, ObservedAt: now, PR: &merged,
-			}, func() time.Time { return now })
+	t.Run("closed without merging", func(t *testing.T) {
+		s, item := runJournal(t, now, 12)
+		closedPR := reviewedPR(12)
+		closedPR.State = "closed"
+		forge := &batchForge{prs: map[int]FactoryPR{12: reviewedPR(12)}}
+		c, effects := runController(s, forge, FactoryObservation{
+			RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true, ObservedAt: now, PR: &closedPR,
+		}, func() time.Time { return now })
 
-			runTick(t, c)
-			closed := currentItem(t, s, item.ID)
-			if closed.State != "stopping" || closed.Decision != nil {
-				t.Fatalf("external closure: %s %+v", closed.State, closed.Decision)
-			}
-			if !runHistory(closed, "pr_closed") || runHistory(closed, "delivery_merge_continued") {
-				t.Fatalf("external closure history: %+v", closed.History)
-			}
-			if len(closed.Effects) != 1 || closed.Effects[0].Status != "dispatched" {
-				t.Fatalf("external closure completed an in-flight effect: %+v", closed.Effects)
-			}
-			if len(effects.cancels) != 1 || effects.cancels[0] != item.ID {
-				t.Fatalf("external closure cancels: %v", effects.cancels)
-			}
-		})
-	}
+		runTick(t, c)
+		closed := currentItem(t, s, item.ID)
+		if closed.State != "stopping" || closed.Decision != nil {
+			t.Fatalf("external closure: %s %+v", closed.State, closed.Decision)
+		}
+		if !runHistory(closed, "pr_closed") || runHistory(closed, "delivery_merge_continued") {
+			t.Fatalf("external closure history: %+v", closed.History)
+		}
+		if len(closed.Effects) != 1 || closed.Effects[0].Status != "dispatched" {
+			t.Fatalf("external closure completed an in-flight effect: %+v", closed.Effects)
+		}
+		if len(effects.cancels) != 1 || effects.cancels[0] != item.ID {
+			t.Fatalf("external closure cancels: %v", effects.cancels)
+		}
+	})
+
+	t.Run("a completed item", func(t *testing.T) {
+		s, item := runJournal(t, now, 12)
+		item = completedRun(t, s, item, now)
+		merged := reviewedPR(12)
+		merged.State = "merged"
+		forge := &batchForge{prs: map[int]FactoryPR{12: reviewedPR(12)}}
+		c, effects := runController(s, forge, FactoryObservation{
+			RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true, ObservedAt: now, PR: &merged,
+		}, func() time.Time { return now })
+
+		runTick(t, c)
+		closed := currentItem(t, s, item.ID)
+		if closed.State != "stopping" || closed.Decision != nil {
+			t.Fatalf("a completed item's closure: %s %+v", closed.State, closed.Decision)
+		}
+		if !runHistory(closed, "pr_closed") || runHistory(closed, "delivery_finished") {
+			t.Fatalf("a completed item's closure history: %+v", closed.History)
+		}
+		if len(effects.cancels) != 1 || effects.cancels[0] != item.ID {
+			t.Fatalf("a completed item's closure cancels: %v", effects.cancels)
+		}
+	})
 
 	t.Run("prepared effect", func(t *testing.T) {
 		s, item := runJournal(t, now, 12)
+		item = completedRun(t, s, item, now)
 		item = preparedRun(t, s, item, now)
 		merged := reviewedPR(12)
 		merged.State = "merged"
@@ -459,14 +535,15 @@ func queuedBehind(t *testing.T, s *FactoryStore, now time.Time) FactoryItem {
 	return saved
 }
 
-// TestTickContinuedDeliveryMergeDoesNotStarveOtherItemsOrBloatJournal covers the
+// TestTickFinishedDeliveryMergeDoesNotStarveOtherItemsOrBloatJournal covers the
 // factory's starvation loop.
 //
-// A run the completion kept alive keeps a merged delivery pull request in the
-// journal. Re-entering that closure on every pass appended a no-op entry and
-// ended the tick at that item, so nothing behind it was ever scheduled and the
-// continued run was rewritten forever without anything happening.
-func TestTickContinuedDeliveryMergeDoesNotStarveOtherItemsOrBloatJournal(t *testing.T) {
+// A run whose delivery pull request merged keeps a merged pull request in its
+// journal for the rest of its life. Re-entering that closure on every pass
+// appended a no-op entry and ended the tick at that item, so nothing behind it
+// was ever scheduled and the run was rewritten forever without anything
+// happening.
+func TestTickFinishedDeliveryMergeDoesNotStarveOtherItemsOrBloatJournal(t *testing.T) {
 	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
 	s, item := runJournal(t, now, 12)
 	item = seedBatch(t, s, item, FactoryMergeBatch{
@@ -480,7 +557,7 @@ func TestTickContinuedDeliveryMergeDoesNotStarveOtherItemsOrBloatJournal(t *test
 	merged := reviewedPR(12)
 	merged.State = "merged"
 	forge := &batchForge{prs: map[int]FactoryPR{12: reviewedPR(12)}}
-	c, _ := runController(s, forge, FactoryObservation{
+	c, effects := runController(s, forge, FactoryObservation{
 		BaseSHA: "base", RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true, ObservedAt: now, PR: &merged,
 	}, func() time.Time { return now })
 	behind := queuedBehind(t, s, now)
@@ -492,23 +569,27 @@ func TestTickContinuedDeliveryMergeDoesNotStarveOtherItemsOrBloatJournal(t *test
 		t.Fatalf("the pass journalled the closure and ended before the item behind it: %+v", current)
 	}
 
-	settleRunEffect(t, s, item.ID, now)
+	// The pass that journalled the merge also finished the run, and the stop it
+	// took settles on the pass after it. Once the item is closed, nothing about
+	// it is written again: the merged pull request its journal holds is not the
+	// closure's to read a second time.
 	runTick(t, c)
-	decided := currentItem(t, s, item.ID)
-	if decided.Decision == nil || decided.Decision.Kind != "delivery_decision" {
-		t.Fatalf("continued run decision: %s %+v", decided.State, decided.Decision)
+	closed := currentItem(t, s, item.ID)
+	if (closed.State != "stopping" && closed.State != "closed") || closed.Decision != nil {
+		t.Fatalf("the finished run did not settle: %s %+v", closed.State, closed.Decision)
 	}
-	// The run asks its own question and, waiting for the person, parks its
-	// worker. From there a pass has nothing left to write to it.
-	settled := currentItem(t, s, item.ID)
-	version, history := settled.Version, len(settled.History)
+	cancelled := len(effects.cancels)
+	version, history := closed.Version, len(closed.History)
 	for pass := 0; pass < 3; pass++ {
 		runTick(t, c)
 	}
 	after := currentItem(t, s, item.ID)
 	if after.Version != version || len(after.History) != history {
-		t.Fatalf("the continued run was rewritten on a later pass: version %d→%d, history %d→%d",
+		t.Fatalf("the finished run was rewritten on a later pass: version %d→%d, history %d→%d",
 			version, after.Version, history, len(after.History))
+	}
+	if after.Decision != nil || len(effects.cancels) != cancelled {
+		t.Fatalf("a later pass asked or stopped the finished run again: %+v %v", after.Decision, effects.cancels)
 	}
 }
 
@@ -530,17 +611,17 @@ func historyKinds(before, after []FactoryEvent) []string {
 // of the closure skip: the merge is recorded once, and the item is not rewritten
 // while it waits for the person for some other reason.
 //
-// A continued run whose effect settled into a worker's question — a failed
-// worker, an exhausted allowance or a recovery hold the item the same way — keeps
-// the merged pull request in its journal with nothing in flight. Only the
-// delivery question counted as recorded, so every pass re-entered the closure,
-// changed nothing, and bumped the version: the journal grew for as long as the
-// person took to answer.
+// A run kept by a completion that merged the delivery pull request but did not
+// complete it — a Merge only — settles into a worker's question with the merged
+// pull request in its journal and nothing in flight. Only the delivery question
+// counted as recorded, so every pass re-entered the closure, changed nothing,
+// and bumped the version: the journal grew for as long as the person took to
+// answer.
 func TestTickContinuedMergeUnderAnotherDecisionJournalsNothing(t *testing.T) {
 	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
 	s, item := runJournal(t, now, 12)
 	item = seedBatch(t, s, item, FactoryMergeBatch{
-		ID: "batch-run", RequestID: "merge-run", State: "complete", CompleteAfter: true, RunChoice: "continue",
+		ID: "batch-run", RequestID: "merge-run", State: "complete", RunChoice: "continue",
 		Steps: []FactoryMergeStep{seedStep(12, "confirmed", "merged")},
 	})
 	if _, _, err := s.PutHostSettings(FactoryHostSettings{Lanes: 4}, ""); err != nil {

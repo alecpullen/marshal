@@ -58,6 +58,14 @@ type FactoryItemStatus struct {
 	// WaitingSince is when the item began waiting on WaitingOn, or zero when
 	// it is not known.
 	WaitingSince time.Time `json:"waitingSince"`
+	// WaitingReason says, in words, what the item is about to do when the
+	// scheduler has its next move and the queue names no gate: an item in
+	// checking whose checks have finished on the head it pushed and whose
+	// derivation makes no step yet is reported as waiting on the worker, and
+	// this names the step it is about to derive, so the item never looks like
+	// it is waiting on checks that have already answered. It is empty for every
+	// other wait, whose reason is the WaitingOn vocabulary itself.
+	WaitingReason string `json:"waitingReason,omitempty"`
 	// Asks are the requests the item's worker agents are parked on when
 	// WaitingOn is person and the item holds no decision of its own, else
 	// empty: what each asks, which worker asks it, and the session and id an
@@ -83,6 +91,16 @@ type FactoryItemStatus struct {
 	// delivery_choice, recover, stop_worker, discard, set_route, approve, answer,
 	// accept.
 	Actions []string `json:"actions,omitempty"`
+	// Priority is the item's own tier, EffectivePriority the tier the scheduler
+	// uses — the better of its own and every live item that needs it — and
+	// InheritedFrom the item whose priority raised it, or "" when nothing did
+	// (factory queue priority design D2). They are derived on read from the same
+	// helper the queue uses, so the Floor's List, Queue, Item modal and Marshal
+	// can never disagree, and they carry the canonical tier
+	// (urgent | high | normal | low) rather than the sparse stored form.
+	Priority          string `json:"priority,omitempty"`
+	EffectivePriority string `json:"effectivePriority,omitempty"`
+	InheritedFrom     string `json:"inheritedFrom,omitempty"`
 }
 
 // Who has a factory item's next move (floor attention spec D2). The vocabulary
@@ -115,15 +133,29 @@ const (
 // draining toward a staged build and admits no new step until it restarts.
 const FactoryHoldDaemonUpdate = "daemon_update"
 
+// FactoryHoldProviderLimit is the hold a model provider's plan puts on an item:
+// a fresh reading of the provider the item's next worker turn would run on has
+// a window at or above the host's threshold, so the turn does not start until
+// that window resets or a newer reading drops below it (subscription usage
+// design U6, plan 4 decision 2). The item holds no lane while it waits.
+const FactoryHoldProviderLimit = "provider_limit"
+
 // FactoryHold says why a factory item's next step has not started.
 type FactoryHold struct {
-	// Reason is a closed vocabulary; today only FactoryHoldDaemonUpdate.
+	// Reason is a closed vocabulary: FactoryHoldDaemonUpdate or
+	// FactoryHoldProviderLimit.
 	Reason string `json:"reason"`
 	// Step is the kind of the journalled effect that waits (publish, implement,
 	// review, spawn, ...), or "continuation" for a delegated turn's next prompt.
 	Step string `json:"step"`
 	// DrainID names the drain that holds admission, empty when it is not known.
 	DrainID string `json:"drainId,omitempty"`
+	// Provider names the model provider whose plan window holds the step. Empty
+	// for every reason but FactoryHoldProviderLimit.
+	Provider string `json:"provider,omitempty"`
+	// Until is when the hold lifts: the reset of the window that is full for
+	// FactoryHoldProviderLimit, and zero for a reason that names no time.
+	Until time.Time `json:"until"`
 }
 
 // FactoryPendingPlanChange names the plan change waiting for the person: the
@@ -183,6 +215,23 @@ type FactoryProviderPause struct {
 	Reason string `json:"reason,omitempty"`
 }
 
+// FactoryProviderHold is one model provider a fresh plan reading holds the
+// factory off: a window of its subscription is at or above the host's threshold,
+// so no worker turn starts on it until that window resets (subscription usage
+// design U6, plan 4 decisions 2 and 7). It is the provider's own reading, not a
+// turn that failed: a provider a limit already paused is a
+// FactoryProviderPause instead.
+type FactoryProviderHold struct {
+	// Provider is the provider's name as the agent's configuration has it.
+	Provider string `json:"provider"`
+	// Reason says which window of the plan is full, in words: "its week window
+	// is 96% used".
+	Reason string `json:"reason,omitempty"`
+	// Until is when that window resets and the factory starts turns on it
+	// again, or zero when the reading named no reset.
+	Until time.Time `json:"until"`
+}
+
 // FactoryHealth is GET /api/factory/health: how the factory's own machinery
 // is doing, as opposed to any one item.
 //
@@ -221,9 +270,22 @@ type FactoryHealth struct {
 	// is sent again when the pause lifts. Only pauses still in force are
 	// served, and none at all is omitted.
 	ProviderPauses []FactoryProviderPause `json:"providerPauses,omitempty"`
+	// ProviderHolds are the model providers a fresh plan reading holds the
+	// factory off before any turn fails: a window of their subscription is at
+	// or above the host's threshold, so no worker turn starts on them until it
+	// resets. It lists only providers that report usage, and a stale reading
+	// holds nothing. None at all is omitted.
+	ProviderHolds []FactoryProviderHold `json:"providerHolds,omitempty"`
 	// FailingItems is how many items are in a run of consecutive failed
 	// observations: items the factory cannot read right now but keeps trying.
 	FailingItems int `json:"failingItems"`
+	// IdleItems is how many items should be moving: an item in checking whose
+	// checks have finished on the head it pushed and whose derivation makes no
+	// step, waiting longer than its ready poll interval. The checks have
+	// answered and nothing else is running, so the scheduler owes the item its
+	// next step; the Floor reports them as waiting on the worker, never on
+	// checks (design D6).
+	IdleItems int `json:"idleItems"`
 	// Restart is the daemon's own pending restart — a new build waiting to
 	// load — or nil when none waits.
 	Restart *DaemonRestart `json:"restart,omitempty"`

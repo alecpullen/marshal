@@ -514,18 +514,31 @@ class FactoryStore extends ChangeNotifier {
   /// "nothing to report", never "healthy", so the Floor draws no block for it.
   FactoryHealth? healthOf(String host) => _health[host];
 
-  /// Whether a daemon update holds [id]'s next step on [host]: the bridge has
-  /// recorded the step and its drain admits no new one until the daemon is
-  /// replaced. Such an item is waiting, not running. False when the bridge said
-  /// nothing, which an older one never does.
-  bool isHeld(String host, String id) =>
-      statusOf(host, id)?.held?.reason == 'daemon_update';
+  /// The hold on [id]'s next step on [host], or null when nothing holds it:
+  /// a daemon update draining toward a restart, or a model provider's plan
+  /// window at or above the host's threshold (subscription usage plan 4). Such
+  /// an item is waiting, not running. Null when the bridge said nothing, which
+  /// an older one never does.
+  FactoryHold? holdOf(String host, String id) => statusOf(host, id)?.held;
+
+  /// Whether a hold keeps [id]'s next step from starting on [host]. It is any
+  /// reason, not only the daemon update's: a provider whose plan is full holds
+  /// an item exactly as a drain does, and neither runs anything.
+  bool isHeld(String host, String id) => holdOf(host, id) != null;
 
   /// Every item [host]s hold, as the (host, id) pairs the models read.
   Set<(String, String)> get heldItems => {
     for (final host in hosts)
       for (final entry in (_statuses[host] ?? const {}).entries)
         if (isHeld(host, entry.key)) (host, entry.key),
+  };
+
+  /// Every item [host]s hold, with what holds it, so a screen can say which
+  /// provider's window a turn waits for and when it resets.
+  Map<(String, String), FactoryHold> get holds => {
+    for (final host in hosts)
+      for (final entry in (_statuses[host] ?? const {}).entries)
+        if (entry.value.held != null) (host, entry.key): entry.value.held!,
   };
 
   /// Every check this project's recorded work has observed, newest first and

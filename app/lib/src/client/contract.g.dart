@@ -9587,6 +9587,7 @@ class FactoryCreate {
     this.specFrom,
     this.refreshSources,
     this.submissionID,
+    this.priority,
   });
 
   final String requestID;
@@ -9628,6 +9629,11 @@ class FactoryCreate {
   /// option that the journal's identity does not hash: the item's own ref moves,
   /// and an absent field leaves it where it is.
   final String? submissionID;
+  /// Priority is the tier the item is authored at: urgent, high, normal or
+  /// low. It is optional, so a draft written before priorities existed keeps
+  /// its bytes, and "" means normal — the canonical shape a draft authored at
+  /// normal stores.
+  final String? priority;
 
   factory FactoryCreate.fromJson(Map<String, dynamic> json) {
     return FactoryCreate(
@@ -9670,6 +9676,7 @@ class FactoryCreate {
       ),
       refreshSources: json['refreshSources'] as bool?,
       submissionID: json['submissionId'] as String?,
+      priority: json['priority'] as String?,
     );
   }
 
@@ -9710,6 +9717,9 @@ class FactoryCreate {
     if (submissionID != null) {
       json['submissionId'] = submissionID;
     }
+    if (priority != null) {
+      json['priority'] = priority;
+    }
     return json;
   }
 }
@@ -9724,8 +9734,8 @@ class FactoryApproval {
     required this.planHash,
     required this.config,
     this.editSnapshot,
-    required this.implementerSubagents,
-    required this.reviewerSubagents,
+    this.implementerSubagents,
+    this.reviewerSubagents,
     required this.approvedAt,
     this.routeOnly,
   });
@@ -9750,9 +9760,12 @@ class FactoryApproval {
   /// the draft's override, resolved when the approval was written. They are
   /// values, not pointers, because an approval states what was approved.
   /// An approval journalled before they existed carries the zero value and
-  /// keeps its bytes; nothing re-derives them for it.
-  final FactorySubagentSettings implementerSubagents;
-  final FactorySubagentSettings reviewerSubagents;
+  /// keeps its bytes; nothing re-derives them for it. Such an approval is
+  /// written without the two keys (MarshalJSON), so the wire marks them
+  /// optional: omitempty never omits a struct here, it tells a client the key
+  /// may be absent.
+  final FactorySubagentSettings? implementerSubagents;
+  final FactorySubagentSettings? reviewerSubagents;
   final String approvedAt;
   /// RouteOnly marks a revision a set_route command appended: it differs from
   /// the revision before it in its routes alone, so the review, the checks and
@@ -9784,11 +9797,11 @@ class FactoryApproval {
         json['editSnapshot'],
         EditSnapshot.fromJson,
       ),
-      implementerSubagents: _object(
+      implementerSubagents: _objectOrNull(
         json['implementerSubagents'],
         FactorySubagentSettings.fromJson,
       ),
-      reviewerSubagents: _object(
+      reviewerSubagents: _objectOrNull(
         json['reviewerSubagents'],
         FactorySubagentSettings.fromJson,
       ),
@@ -9813,8 +9826,12 @@ class FactoryApproval {
     if (editSnapshot != null) {
       json['editSnapshot'] = editSnapshot!.toJson();
     }
-    json['implementerSubagents'] = implementerSubagents.toJson();
-    json['reviewerSubagents'] = reviewerSubagents.toJson();
+    if (implementerSubagents != null) {
+      json['implementerSubagents'] = implementerSubagents!.toJson();
+    }
+    if (reviewerSubagents != null) {
+      json['reviewerSubagents'] = reviewerSubagents!.toJson();
+    }
     json['approvedAt'] = approvedAt;
     if (routeOnly != null) {
       json['routeOnly'] = routeOnly;
@@ -9863,7 +9880,7 @@ class FactoryWorker {
     required this.spawnEffectID,
     required this.parked,
     this.approvalRevision,
-    required this.subagents,
+    this.subagents,
   });
 
   final String agentID;
@@ -9877,7 +9894,7 @@ class FactoryWorker {
   /// zero value for both, and FactoryWorker's marshalling keeps that worker's
   /// record byte-identical so an older journal still replays.
   final int? approvalRevision;
-  final FactorySubagentSettings subagents;
+  final FactorySubagentSettings? subagents;
 
   factory FactoryWorker.fromJson(Map<String, dynamic> json) {
     return FactoryWorker(
@@ -9887,7 +9904,7 @@ class FactoryWorker {
       spawnEffectID: json['spawnEffectId'] as String,
       parked: json['parked'] as bool,
       approvalRevision: (json['approvalRevision'] as num?)?.toInt(),
-      subagents: _object(
+      subagents: _objectOrNull(
         json['subagents'],
         FactorySubagentSettings.fromJson,
       ),
@@ -9904,7 +9921,9 @@ class FactoryWorker {
     if (approvalRevision != null) {
       json['approvalRevision'] = approvalRevision;
     }
-    json['subagents'] = subagents.toJson();
+    if (subagents != null) {
+      json['subagents'] = subagents!.toJson();
+    }
     return json;
   }
 }
@@ -10456,6 +10475,7 @@ class FactoryRound {
     this.carriedReviewFrom,
     this.acceptance,
     this.prePush,
+    this.causes,
   });
 
   final int number;
@@ -10488,6 +10508,12 @@ class FactoryRound {
   /// when no check ran, so a round journalled before it existed replays
   /// unchanged and the item's timeline can say what the check cost (C4).
   final FactoryPrePush? prePush;
+  /// Causes names every reason this round exists, from the closed vocabulary
+  /// above, and it is appended last for the same reason: a round journalled
+  /// before causes existed carries none and replays unchanged. A round with no
+  /// causes is one nobody derived, so it spends the allowance as rounds always
+  /// did (design D1).
+  final List<String>? causes;
 
   factory FactoryRound.fromJson(Map<String, dynamic> json) {
     return FactoryRound(
@@ -10520,6 +10546,10 @@ class FactoryRound {
         json['prePush'],
         FactoryPrePush.fromJson,
       ),
+      causes: _listOrNull(
+        json['causes'],
+        (value) => value as String,
+      ),
     );
   }
 
@@ -10544,6 +10574,9 @@ class FactoryRound {
     }
     if (prePush != null) {
       json['prePush'] = prePush!.toJson();
+    }
+    if (causes != null) {
+      json['causes'] = causes!;
     }
     return json;
   }
@@ -10605,6 +10638,44 @@ class FactoryDelegatedTurn {
   }
 }
 
+/// FactoryPublishPreparation is the immutable Git evidence recorded before
+/// recovering a detached publish changes the checkout or the remote.
+class FactoryPublishPreparation {
+  const FactoryPublishPreparation({
+    required this.candidate,
+    required this.candidateTree,
+    required this.expectedRemote,
+    required this.target,
+    required this.targetTree,
+  });
+
+  final String candidate;
+  final String candidateTree;
+  final String expectedRemote;
+  final String target;
+  final String targetTree;
+
+  factory FactoryPublishPreparation.fromJson(Map<String, dynamic> json) {
+    return FactoryPublishPreparation(
+      candidate: json['candidate'] as String,
+      candidateTree: json['candidateTree'] as String,
+      expectedRemote: json['expectedRemote'] as String,
+      target: json['target'] as String,
+      targetTree: json['targetTree'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['candidate'] = candidate;
+    json['candidateTree'] = candidateTree;
+    json['expectedRemote'] = expectedRemote;
+    json['target'] = target;
+    json['targetTree'] = targetTree;
+    return json;
+  }
+}
+
 class FactoryEffect {
   const FactoryEffect({
     this.outcome,
@@ -10619,6 +10690,7 @@ class FactoryEffect {
     required this.expectedBase,
     required this.createdAt,
     this.turnID,
+    this.publishPreparation,
     this.preTurn,
     this.delegated,
     this.resumeTo,
@@ -10645,6 +10717,7 @@ class FactoryEffect {
   /// decision 5 and 6). It is empty for an effect that started no turn, and
   /// omitted then, so a record journalled before it existed keeps its bytes.
   final String? turnID;
+  final FactoryPublishPreparation? publishPreparation;
   /// PreTurn is what the dispatcher read from the stack before the prompt: the
   /// last assistant message's identity and the stack's length then. Collecting
   /// a finished turn resolves its report from the same "new final message since
@@ -10687,6 +10760,10 @@ class FactoryEffect {
       expectedBase: json['expectedBase'] as String,
       createdAt: json['createdAt'] as String,
       turnID: json['turnId'] as String?,
+      publishPreparation: _objectOrNull(
+        json['publishPreparation'],
+        FactoryPublishPreparation.fromJson,
+      ),
       preTurn: _objectOrNull(
         json['preTurn'],
         FactoryPreTurn.fromJson,
@@ -10715,6 +10792,9 @@ class FactoryEffect {
     json['createdAt'] = createdAt;
     if (turnID != null) {
       json['turnId'] = turnID;
+    }
+    if (publishPreparation != null) {
+      json['publishPreparation'] = publishPreparation!.toJson();
     }
     if (preTurn != null) {
       json['preTurn'] = preTurn!.toJson();
@@ -10912,8 +10992,11 @@ class FactoryOutcome {
 ///   - repeated_failure: the step the factory was about to send failed the same
 ///     way three times in a row, so a person either sends it again or stops the
 ///     item (journal-size design J3);
-///   - delivery_decision: a continued run's delivery pull request merged and a
-///     person decides what the run does next.
+///   - delivery_decision: a run that was still going when its delivery pull
+///     request merged, where the factory's own Complete and merge did not make
+///     the merge, and a person decides what the run does next. A merge the
+///     person's Complete and merge made finishes the run instead, and raises
+///     nothing.
 ///
 /// An acceptance answers the kinds that raise known findings — no_progress and
 /// not_converging — and is recorded on the round it answers
@@ -11301,6 +11384,7 @@ class FactoryItem {
     this.backlogEntryID,
     this.submission,
     this.stack,
+    this.priority,
     this.leftForPerson,
   });
 
@@ -11369,14 +11453,21 @@ class FactoryItem {
   /// stacks existed replays unchanged, and an item with no needs never
   /// carries one.
   final FactoryStack? stack;
+  /// Priority is the tier the item was authored or set at: urgent, high,
+  /// normal or low. It is optional, so an item journalled before priorities
+  /// existed replays byte-for-byte unchanged, and "" means normal. It is the
+  /// item's own priority: the effective one a scheduler uses is derived from
+  /// the whole journal on every read (factory queue priority design D2), never
+  /// stored here.
+  final String? priority;
   /// LeftForPerson is what the item's workers could not do and left for a
   /// person, gathered from their reports so no step is forgotten after the
   /// merge (design D4): a push, a token, a machine, a live service. Each entry
   /// is the step and what it needs, in the worker's own words. A later round
   /// that reports the steps still open replaces the list, so one a worker did
   /// is dropped, and a round that says nothing leaves it as it was. It is
-  /// omitted when empty and appended last, so an item journalled before it
-  /// existed replays unchanged.
+  /// omitted when empty, so an item journalled before it existed replays
+  /// unchanged.
   final List<String>? leftForPerson;
 
   factory FactoryItem.fromJson(Map<String, dynamic> json) {
@@ -11460,6 +11551,7 @@ class FactoryItem {
         json['stack'],
         FactoryStack.fromJson,
       ),
+      priority: json['priority'] as String?,
       leftForPerson: _listOrNull(
         json['leftForPerson'],
         (value) => value as String,
@@ -11533,6 +11625,9 @@ class FactoryItem {
     }
     if (stack != null) {
       json['stack'] = stack!.toJson();
+    }
+    if (priority != null) {
+      json['priority'] = priority;
     }
     if (leftForPerson != null) {
       json['leftForPerson'] = leftForPerson!;
@@ -12133,6 +12228,7 @@ class FactoryQueueCommand {
     this.needs,
     this.notAlongside,
     this.itemID,
+    this.priority,
   });
 
   final String? before;
@@ -12140,6 +12236,10 @@ class FactoryQueueCommand {
   final List<String>? needs;
   final List<String>? notAlongside;
   final String? itemID;
+  /// Priority is the tier the `set_priority` command moves the item to:
+  /// urgent, high, normal or low. Every other kind leaves it empty, so a
+  /// command those kinds do not carry marshals as it always did.
+  final String? priority;
 
   factory FactoryQueueCommand.fromJson(Map<String, dynamic> json) {
     return FactoryQueueCommand(
@@ -12154,6 +12254,7 @@ class FactoryQueueCommand {
         (value) => value as String,
       ),
       itemID: json['itemId'] as String?,
+      priority: json['priority'] as String?,
     );
   }
 
@@ -12173,6 +12274,9 @@ class FactoryQueueCommand {
     }
     if (itemID != null) {
       json['itemId'] = itemID;
+    }
+    if (priority != null) {
+      json['priority'] = priority;
     }
     return json;
   }
@@ -12260,6 +12364,107 @@ class FactoryDiscardResult {
 
   factory FactoryDiscardResult.fromJson(Map<String, dynamic> json) {
     return FactoryDiscardResult(
+      items: _list(
+        json['items'],
+        (value) => _object(value, FactoryItem.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['items'] = [
+      for (final value in items) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// FactorySetPriorityItem names one item a priority request moves, and the
+/// version the caller read it at. The version is what keeps a move safe against
+/// an item that changed between the read and the request: a stale answer
+/// refuses the whole request rather than moving work somebody else touched.
+class FactorySetPriorityItem {
+  const FactorySetPriorityItem({
+    required this.id,
+    required this.expectedVersion,
+  });
+
+  final String id;
+  final int expectedVersion;
+
+  factory FactorySetPriorityItem.fromJson(Map<String, dynamic> json) {
+    return FactorySetPriorityItem(
+      id: json['id'] as String,
+      expectedVersion: (json['expectedVersion'] as num).toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['expectedVersion'] = expectedVersion;
+    return json;
+  }
+}
+
+/// FactorySetPriorityRequest is POST /api/factory/priority's body: one request
+/// id and tier for the whole call, an optional reason, and the items it moves.
+///
+/// The request is all or nothing, like a discard. Every item is checked before
+/// the first one is journalled, so a refusal leaves the journal exactly as it
+/// was. Items are applied in their current queue order, so moving a submission
+/// keeps its plans in the order they were submitted.
+class FactorySetPriorityRequest {
+  const FactorySetPriorityRequest({
+    required this.requestID,
+    required this.priority,
+    this.reason,
+    required this.items,
+  });
+
+  final String requestID;
+  final String priority;
+  final String? reason;
+  final List<FactorySetPriorityItem> items;
+
+  factory FactorySetPriorityRequest.fromJson(Map<String, dynamic> json) {
+    return FactorySetPriorityRequest(
+      requestID: json['requestId'] as String,
+      priority: json['priority'] as String,
+      reason: json['reason'] as String?,
+      items: _list(
+        json['items'],
+        (value) => _object(value, FactorySetPriorityItem.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['requestId'] = requestID;
+    json['priority'] = priority;
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    json['items'] = [
+      for (final value in items) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// FactorySetPriorityResult is POST /api/factory/priority's answer: the items it
+/// moved, in the request's order, each as the move left it.
+class FactorySetPriorityResult {
+  const FactorySetPriorityResult({
+    required this.items,
+  });
+
+  final List<FactoryItem> items;
+
+  factory FactorySetPriorityResult.fromJson(Map<String, dynamic> json) {
+    return FactorySetPriorityResult(
       items: _list(
         json['items'],
         (value) => _object(value, FactoryItem.fromJson),
@@ -12445,6 +12650,7 @@ class FactoryDryRunItem {
     this.needs,
     this.notAlongside,
     this.refusal,
+    this.priority,
   });
 
   final String? key;
@@ -12455,6 +12661,10 @@ class FactoryDryRunItem {
   final List<String>? needs;
   final List<String>? notAlongside;
   final FactoryRefusalView? refusal;
+  /// Priority is the tier a real create would store, as the canonical tier
+  /// (`urgent | high | normal | low`): a dry run reports the resolved value
+  /// rather than the sparse one, so a client can show what the item would be.
+  final String? priority;
 
   factory FactoryDryRunItem.fromJson(Map<String, dynamic> json) {
     return FactoryDryRunItem(
@@ -12484,6 +12694,7 @@ class FactoryDryRunItem {
         json['refusal'],
         FactoryRefusalView.fromJson,
       ),
+      priority: json['priority'] as String?,
     );
   }
 
@@ -12504,6 +12715,9 @@ class FactoryDryRunItem {
     }
     if (refusal != null) {
       json['refusal'] = refusal!.toJson();
+    }
+    if (priority != null) {
+      json['priority'] = priority;
     }
     return json;
   }
@@ -12889,6 +13103,7 @@ class FactoryHostSettings {
     required this.lanes,
     this.checkoutGrace,
     this.diskFloor,
+    this.providerLimitPercent,
   });
 
   final int lanes;
@@ -12904,12 +13119,20 @@ class FactoryHostSettings {
   /// 5 GiB. It is a string because the setting has two forms and a client
   /// shows whichever the host holds.
   final String? diskFloor;
+  /// ProviderLimitPercent is the used percentage of a model provider's plan
+  /// window at or above which the factory starts no worker turn on that
+  /// provider: 50 to 100, where 100 turns the hold off. Absent (0) is the
+  /// default of 95. A host that sets it lower waits sooner; one that sets it
+  /// to 100 never reads a plan before a turn (subscription usage design U6,
+  /// plan 4 decision 3).
+  final int? providerLimitPercent;
 
   factory FactoryHostSettings.fromJson(Map<String, dynamic> json) {
     return FactoryHostSettings(
       lanes: (json['lanes'] as num).toInt(),
       checkoutGrace: (json['checkoutGrace'] as num?)?.toInt(),
       diskFloor: json['diskFloor'] as String?,
+      providerLimitPercent: (json['providerLimitPercent'] as num?)?.toInt(),
     );
   }
 
@@ -12921,6 +13144,9 @@ class FactoryHostSettings {
     }
     if (diskFloor != null) {
       json['diskFloor'] = diskFloor;
+    }
+    if (providerLimitPercent != null) {
+      json['providerLimitPercent'] = providerLimitPercent;
     }
     return json;
   }
@@ -12984,22 +13210,42 @@ class FactoryHostSettingsState {
 }
 
 /// FactoryQueueStatus is the host's factory queue: how many lanes it runs, how
-/// many of them an item holds now, and one entry per item the controller owns.
+/// many of them an item holds now, how many are free, the order the next freed
+/// lanes would be handed out in, and one entry per item the controller owns.
+///
+/// Free is the lanes less the lanes an item holds now, never below zero.
+///
+/// Next is the claim order: the items that would take the next freed lanes, in
+/// the order the scheduler hands them out, each with the step it would run
+/// there. It is computed with the scheduler's own comparator over the items the
+/// lane gate considers, so a client shows the order the lanes will go in and
+/// never derives it (factory queue page design D1).
 class FactoryQueueStatus {
   const FactoryQueueStatus({
     required this.lanes,
     required this.held,
+    required this.free,
+    required this.next,
     required this.items,
   });
 
   final int lanes;
   final int held;
+  /// Free is how many lanes are free right now: Lanes less Held, never
+  /// below zero.
+  final int free;
+  final List<FactoryQueueNext> next;
   final List<FactoryQueueEntry> items;
 
   factory FactoryQueueStatus.fromJson(Map<String, dynamic> json) {
     return FactoryQueueStatus(
       lanes: (json['lanes'] as num).toInt(),
       held: (json['held'] as num).toInt(),
+      free: (json['free'] as num).toInt(),
+      next: _list(
+        json['next'],
+        (value) => _object(value, FactoryQueueNext.fromJson),
+      ),
       items: _list(
         json['items'],
         (value) => _object(value, FactoryQueueEntry.fromJson),
@@ -13011,9 +13257,57 @@ class FactoryQueueStatus {
     final json = <String, dynamic>{};
     json['lanes'] = lanes;
     json['held'] = held;
+    json['free'] = free;
+    json['next'] = [
+      for (final value in next) value.toJson(),
+    ];
     json['items'] = [
       for (final value in items) value.toJson(),
     ];
+    return json;
+  }
+}
+
+/// FactoryQueueNext is one item in the queue's claim order: the item that would
+/// take the next freed lane, and the step it would run there.
+///
+/// Step names the step in words a client maps: the effect kind and the worker
+/// role it runs on. The two effect kinds that need a lane are spawn and resume,
+/// and a worker is an implementer or a reviewer, so a step is one of
+/// spawn_implementer, spawn_reviewer, resume_implementer or resume_reviewer.
+///
+/// Started reports whether the item has already started — it has a worker, a
+/// round or a pull request of its own, or it is past the queued state. A
+/// queued item with none of those starts fresh. EffectivePriority is the tier
+/// the scheduler uses, the same value a FactoryQueueEntry carries.
+class FactoryQueueNext {
+  const FactoryQueueNext({
+    required this.itemID,
+    required this.step,
+    required this.started,
+    required this.effectivePriority,
+  });
+
+  final String itemID;
+  final String step;
+  final bool started;
+  final String effectivePriority;
+
+  factory FactoryQueueNext.fromJson(Map<String, dynamic> json) {
+    return FactoryQueueNext(
+      itemID: json['itemId'] as String,
+      step: json['step'] as String,
+      started: json['started'] as bool,
+      effectivePriority: json['effectivePriority'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['itemId'] = itemID;
+    json['step'] = step;
+    json['started'] = started;
+    json['effectivePriority'] = effectivePriority;
     return json;
   }
 }
@@ -13048,6 +13342,9 @@ class FactoryQueueEntry {
     this.provider,
     this.until,
     this.ask,
+    this.priority,
+    this.effectivePriority,
+    this.inheritedFrom,
   });
 
   final String itemID;
@@ -13063,6 +13360,15 @@ class FactoryQueueEntry {
   final String? until;
   /// the worker's pending request a person wait carries
   final FactoryWorkerAsk? ask;
+  /// Priority is the item's own tier, EffectivePriority the tier the
+  /// scheduler actually uses — the better of its own and every live item that
+  /// needs it — and InheritedFrom the item whose priority raised it, or "" when
+  /// nothing did (factory queue priority design D2). All three are derived on
+  /// read and carry the canonical tier (urgent | high | normal | low), so a
+  /// client never re-derives them and never reads "" as a tier.
+  final String? priority;
+  final String? effectivePriority;
+  final String? inheritedFrom;
 
   factory FactoryQueueEntry.fromJson(Map<String, dynamic> json) {
     return FactoryQueueEntry(
@@ -13080,6 +13386,9 @@ class FactoryQueueEntry {
         json['ask'],
         FactoryWorkerAsk.fromJson,
       ),
+      priority: json['priority'] as String?,
+      effectivePriority: json['effectivePriority'] as String?,
+      inheritedFrom: json['inheritedFrom'] as String?,
     );
   }
 
@@ -13104,6 +13413,15 @@ class FactoryQueueEntry {
     }
     if (ask != null) {
       json['ask'] = ask!.toJson();
+    }
+    if (priority != null) {
+      json['priority'] = priority;
+    }
+    if (effectivePriority != null) {
+      json['effectivePriority'] = effectivePriority;
+    }
+    if (inheritedFrom != null) {
+      json['inheritedFrom'] = inheritedFrom;
     }
     return json;
   }
@@ -14161,9 +14479,13 @@ class FactoryItemStatus {
     this.held,
     this.waitingOn,
     required this.waitingSince,
+    this.waitingReason,
     this.asks,
     this.pendingRevision,
     this.actions,
+    this.priority,
+    this.effectivePriority,
+    this.inheritedFrom,
   });
 
   /// ItemID is the item this status describes.
@@ -14214,6 +14536,14 @@ class FactoryItemStatus {
   /// WaitingSince is when the item began waiting on WaitingOn, or zero when
   /// it is not known.
   final String waitingSince;
+  /// WaitingReason says, in words, what the item is about to do when the
+  /// scheduler has its next move and the queue names no gate: an item in
+  /// checking whose checks have finished on the head it pushed and whose
+  /// derivation makes no step yet is reported as waiting on the worker, and
+  /// this names the step it is about to derive, so the item never looks like
+  /// it is waiting on checks that have already answered. It is empty for every
+  /// other wait, whose reason is the WaitingOn vocabulary itself.
+  final String? waitingReason;
   /// Asks are the requests the item's worker agents are parked on when
   /// WaitingOn is person and the item holds no decision of its own, else
   /// empty: what each asks, which worker asks it, and the session and id an
@@ -14239,6 +14569,16 @@ class FactoryItemStatus {
   /// delivery_choice, recover, stop_worker, discard, set_route, approve, answer,
   /// accept.
   final List<String>? actions;
+  /// Priority is the item's own tier, EffectivePriority the tier the scheduler
+  /// uses — the better of its own and every live item that needs it — and
+  /// InheritedFrom the item whose priority raised it, or "" when nothing did
+  /// (factory queue priority design D2). They are derived on read from the same
+  /// helper the queue uses, so the Floor's List, Queue, Item modal and Marshal
+  /// can never disagree, and they carry the canonical tier
+  /// (urgent | high | normal | low) rather than the sparse stored form.
+  final String? priority;
+  final String? effectivePriority;
+  final String? inheritedFrom;
 
   factory FactoryItemStatus.fromJson(Map<String, dynamic> json) {
     return FactoryItemStatus(
@@ -14263,6 +14603,7 @@ class FactoryItemStatus {
       ),
       waitingOn: json['waitingOn'] as String?,
       waitingSince: json['waitingSince'] as String,
+      waitingReason: json['waitingReason'] as String?,
       asks: _listOrNull(
         json['asks'],
         (value) => _objectOrNull(value, FactoryWorkerAsk.fromJson),
@@ -14275,6 +14616,9 @@ class FactoryItemStatus {
         json['actions'],
         (value) => value as String,
       ),
+      priority: json['priority'] as String?,
+      effectivePriority: json['effectivePriority'] as String?,
+      inheritedFrom: json['inheritedFrom'] as String?,
     );
   }
 
@@ -14313,6 +14657,9 @@ class FactoryItemStatus {
       json['waitingOn'] = waitingOn;
     }
     json['waitingSince'] = waitingSince;
+    if (waitingReason != null) {
+      json['waitingReason'] = waitingReason;
+    }
     if (asks != null) {
       json['asks'] = [
         for (final value in asks!) value?.toJson(),
@@ -14324,6 +14671,15 @@ class FactoryItemStatus {
     if (actions != null) {
       json['actions'] = actions!;
     }
+    if (priority != null) {
+      json['priority'] = priority;
+    }
+    if (effectivePriority != null) {
+      json['effectivePriority'] = effectivePriority;
+    }
+    if (inheritedFrom != null) {
+      json['inheritedFrom'] = inheritedFrom;
+    }
     return json;
   }
 }
@@ -14334,21 +14690,32 @@ class FactoryHold {
     required this.reason,
     required this.step,
     this.drainID,
+    this.provider,
+    required this.until,
   });
 
-  /// Reason is a closed vocabulary; today only FactoryHoldDaemonUpdate.
+  /// Reason is a closed vocabulary: FactoryHoldDaemonUpdate or
+  /// FactoryHoldProviderLimit.
   final String reason;
   /// Step is the kind of the journalled effect that waits (publish, implement,
   /// review, spawn, ...), or "continuation" for a delegated turn's next prompt.
   final String step;
   /// DrainID names the drain that holds admission, empty when it is not known.
   final String? drainID;
+  /// Provider names the model provider whose plan window holds the step. Empty
+  /// for every reason but FactoryHoldProviderLimit.
+  final String? provider;
+  /// Until is when the hold lifts: the reset of the window that is full for
+  /// FactoryHoldProviderLimit, and zero for a reason that names no time.
+  final String until;
 
   factory FactoryHold.fromJson(Map<String, dynamic> json) {
     return FactoryHold(
       reason: json['reason'] as String,
       step: json['step'] as String,
       drainID: json['drainId'] as String?,
+      provider: json['provider'] as String?,
+      until: json['until'] as String,
     );
   }
 
@@ -14359,6 +14726,10 @@ class FactoryHold {
     if (drainID != null) {
       json['drainId'] = drainID;
     }
+    if (provider != null) {
+      json['provider'] = provider;
+    }
+    json['until'] = until;
     return json;
   }
 }
@@ -14529,6 +14900,47 @@ class FactoryProviderPause {
   }
 }
 
+/// FactoryProviderHold is one model provider a fresh plan reading holds the
+/// factory off: a window of its subscription is at or above the host's threshold,
+/// so no worker turn starts on it until that window resets (subscription usage
+/// design U6, plan 4 decisions 2 and 7). It is the provider's own reading, not a
+/// turn that failed: a provider a limit already paused is a
+/// FactoryProviderPause instead.
+class FactoryProviderHold {
+  const FactoryProviderHold({
+    required this.provider,
+    this.reason,
+    required this.until,
+  });
+
+  /// Provider is the provider's name as the agent's configuration has it.
+  final String provider;
+  /// Reason says which window of the plan is full, in words: "its week window
+  /// is 96% used".
+  final String? reason;
+  /// Until is when that window resets and the factory starts turns on it
+  /// again, or zero when the reading named no reset.
+  final String until;
+
+  factory FactoryProviderHold.fromJson(Map<String, dynamic> json) {
+    return FactoryProviderHold(
+      provider: json['provider'] as String,
+      reason: json['reason'] as String?,
+      until: json['until'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['provider'] = provider;
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    json['until'] = until;
+    return json;
+  }
+}
+
 /// FactoryHealth is GET /api/factory/health: how the factory's own machinery
 /// is doing, as opposed to any one item.
 ///
@@ -14544,7 +14956,9 @@ class FactoryHealth {
     required this.lastErrorAt,
     required this.forgePausedTil,
     this.providerPauses,
+    this.providerHolds,
     required this.failingItems,
+    required this.idleItems,
     this.restart,
   });
 
@@ -14580,9 +14994,22 @@ class FactoryHealth {
   /// is sent again when the pause lifts. Only pauses still in force are
   /// served, and none at all is omitted.
   final List<FactoryProviderPause>? providerPauses;
+  /// ProviderHolds are the model providers a fresh plan reading holds the
+  /// factory off before any turn fails: a window of their subscription is at
+  /// or above the host's threshold, so no worker turn starts on them until it
+  /// resets. It lists only providers that report usage, and a stale reading
+  /// holds nothing. None at all is omitted.
+  final List<FactoryProviderHold>? providerHolds;
   /// FailingItems is how many items are in a run of consecutive failed
   /// observations: items the factory cannot read right now but keeps trying.
   final int failingItems;
+  /// IdleItems is how many items should be moving: an item in checking whose
+  /// checks have finished on the head it pushed and whose derivation makes no
+  /// step, waiting longer than its ready poll interval. The checks have
+  /// answered and nothing else is running, so the scheduler owes the item its
+  /// next step; the Floor reports them as waiting on the worker, never on
+  /// checks (design D6).
+  final int idleItems;
   /// Restart is the daemon's own pending restart — a new build waiting to
   /// load — or nil when none waits.
   final DaemonRestart? restart;
@@ -14600,7 +15027,12 @@ class FactoryHealth {
         json['providerPauses'],
         (value) => _object(value, FactoryProviderPause.fromJson),
       ),
+      providerHolds: _listOrNull(
+        json['providerHolds'],
+        (value) => _object(value, FactoryProviderHold.fromJson),
+      ),
       failingItems: (json['failingItems'] as num).toInt(),
+      idleItems: (json['idleItems'] as num).toInt(),
       restart: _objectOrNull(
         json['restart'],
         DaemonRestart.fromJson,
@@ -14626,7 +15058,13 @@ class FactoryHealth {
         for (final value in providerPauses!) value.toJson(),
       ];
     }
+    if (providerHolds != null) {
+      json['providerHolds'] = [
+        for (final value in providerHolds!) value.toJson(),
+      ];
+    }
     json['failingItems'] = failingItems;
+    json['idleItems'] = idleItems;
     if (restart != null) {
       json['restart'] = restart!.toJson();
     }
@@ -21678,6 +22116,193 @@ class DiscoveryReport {
   }
 }
 
+/// ProviderUsageList is GET /api/models/usage's answer: one entry per provider
+/// that reported a reading on this host, in provider-name order. A provider with
+/// no reading is absent rather than present with an empty meter.
+class ProviderUsageList {
+  const ProviderUsageList({
+    required this.providers,
+  });
+
+  final List<ProviderUsage> providers;
+
+  factory ProviderUsageList.fromJson(Map<String, dynamic> json) {
+    return ProviderUsageList(
+      providers: _list(
+        json['providers'],
+        (value) => _object(value, ProviderUsage.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['providers'] = [
+      for (final value in providers) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// ProviderUsage is one provider's newest reading on this host, how old it is,
+/// and the sentence of the attempt that failed beside the last good reading.
+class ProviderUsage {
+  const ProviderUsage({
+    required this.provider,
+    this.plan,
+    this.windows,
+    this.balances,
+    this.observedAt,
+    this.source,
+    required this.ageSeconds,
+    this.error,
+  });
+
+  final String provider;
+  /// Plan names the subscription, when the provider names one.
+  final String? plan;
+  /// Windows are the limits the plan counts against, each used as a fraction
+  /// from 0 (nothing spent) to 1 (full).
+  final List<UsageWindow>? windows;
+  /// Balances are the credit the plan holds, each in its own currency.
+  final List<UsageBalance>? balances;
+  /// ObservedAt is when the reading was made, RFC 3339.
+  final String? observedAt;
+  /// Source is where the reading came from: "response" for one a provider's
+  /// own answer carried, "poll" for one its endpoint was asked for.
+  final String? source;
+  /// AgeSeconds is how old the reading was when this answer was built, so a
+  /// client shows a stale reading as stale instead of as current. It is
+  /// measured here rather than sent by the agent: the bridge is the party
+  /// that knows when its own holdings were last refilled.
+  final int ageSeconds;
+  /// Error is the sentence of the newest attempt that failed, if it did. The
+  /// reading beside it is still the last one that succeeded.
+  final String? error;
+
+  factory ProviderUsage.fromJson(Map<String, dynamic> json) {
+    return ProviderUsage(
+      provider: json['provider'] as String,
+      plan: json['plan'] as String?,
+      windows: _listOrNull(
+        json['windows'],
+        (value) => _object(value, UsageWindow.fromJson),
+      ),
+      balances: _listOrNull(
+        json['balances'],
+        (value) => _object(value, UsageBalance.fromJson),
+      ),
+      observedAt: json['observedAt'] as String?,
+      source: json['source'] as String?,
+      ageSeconds: (json['ageSeconds'] as num).toInt(),
+      error: json['error'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['provider'] = provider;
+    if (plan != null) {
+      json['plan'] = plan;
+    }
+    if (windows != null) {
+      json['windows'] = [
+        for (final value in windows!) value.toJson(),
+      ];
+    }
+    if (balances != null) {
+      json['balances'] = [
+        for (final value in balances!) value.toJson(),
+      ];
+    }
+    if (observedAt != null) {
+      json['observedAt'] = observedAt;
+    }
+    if (source != null) {
+      json['source'] = source;
+    }
+    json['ageSeconds'] = ageSeconds;
+    if (error != null) {
+      json['error'] = error;
+    }
+    return json;
+  }
+}
+
+/// UsageWindow is one limit's consumption. Used is stored as used rather than
+/// remaining because Codex reports used and Ollama Cloud reports remaining, and
+/// one direction keeps every comparison simple.
+class UsageWindow {
+  const UsageWindow({
+    required this.label,
+    required this.used,
+    this.resetAt,
+  });
+
+  final String label;
+  /// Used runs from 0 (nothing spent) to 1 (the window is full).
+  final double used;
+  /// ResetAt is when the window resets, RFC 3339, when the provider says.
+  final String? resetAt;
+
+  factory UsageWindow.fromJson(Map<String, dynamic> json) {
+    return UsageWindow(
+      label: json['label'] as String,
+      used: (json['used'] as num).toDouble(),
+      resetAt: json['resetsAt'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['label'] = label;
+    json['used'] = used;
+    if (resetAt != null) {
+      json['resetsAt'] = resetAt;
+    }
+    return json;
+  }
+}
+
+/// UsageBalance is one balance a reading reports. Allowance is a pointer because
+/// "nothing left" and "out of an amount the provider did not report" are
+/// different answers.
+class UsageBalance {
+  const UsageBalance({
+    required this.label,
+    required this.remaining,
+    this.allowance,
+    this.currency,
+  });
+
+  final String label;
+  final double remaining;
+  final double? allowance;
+  final String? currency;
+
+  factory UsageBalance.fromJson(Map<String, dynamic> json) {
+    return UsageBalance(
+      label: json['label'] as String,
+      remaining: (json['remaining'] as num).toDouble(),
+      allowance: (json['allowance'] as num?)?.toDouble(),
+      currency: json['currency'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['label'] = label;
+    json['remaining'] = remaining;
+    if (allowance != null) {
+      json['allowance'] = allowance;
+    }
+    if (currency != null) {
+      json['currency'] = currency;
+    }
+    return json;
+  }
+}
+
 /// PullOrigin is where a recorded pull request came from: an agent that
 /// shipped, a factory item, or one of the bridge's automations.
 enum PullOrigin {
@@ -26189,21 +26814,27 @@ class UsageTotals {
   }
 }
 
-/// UsagePoint is one series entry: a day, a project, a role or a model.
+/// UsagePoint is one series entry: a day, a project, a work item, a role or a
+/// model.
 class UsagePoint {
   const UsagePoint({
     required this.key,
+    this.label,
     required this.costUSD,
     required this.tokens,
   });
 
   final String key;
+  /// Label is the key as a person reads it: a project's folder name, a work
+  /// item's title. Absent when the key reads well already.
+  final String? label;
   final double costUSD;
   final int tokens;
 
   factory UsagePoint.fromJson(Map<String, dynamic> json) {
     return UsagePoint(
       key: json['key'] as String,
+      label: json['label'] as String?,
       costUSD: (json['costUsd'] as num).toDouble(),
       tokens: (json['tokens'] as num).toInt(),
     );
@@ -26212,6 +26843,9 @@ class UsagePoint {
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
     json['key'] = key;
+    if (label != null) {
+      json['label'] = label;
+    }
     json['costUsd'] = costUSD;
     json['tokens'] = tokens;
     return json;
@@ -26353,6 +26987,7 @@ class DiskStatus {
     required this.floor,
     required this.free,
     required this.freeKnown,
+    this.measuring,
   });
 
   final int repos;
@@ -26371,6 +27006,10 @@ class DiskStatus {
   final int floor;
   final int free;
   final bool freeKnown;
+  /// Measuring is true while a fresher measurement is being taken: the
+  /// figures are the newest there are, from MeasuredAt, and a zero MeasuredAt
+  /// means none has finished yet.
+  final bool? measuring;
 
   factory DiskStatus.fromJson(Map<String, dynamic> json) {
     return DiskStatus(
@@ -26384,6 +27023,7 @@ class DiskStatus {
       floor: (json['floor'] as num).toInt(),
       free: (json['free'] as num).toInt(),
       freeKnown: json['freeKnown'] as bool,
+      measuring: json['measuring'] as bool?,
     );
   }
 
@@ -26399,6 +27039,9 @@ class DiskStatus {
     json['floor'] = floor;
     json['free'] = free;
     json['freeKnown'] = freeKnown;
+    if (measuring != null) {
+      json['measuring'] = measuring;
+    }
     return json;
   }
 }

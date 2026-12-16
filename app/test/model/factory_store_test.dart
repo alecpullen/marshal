@@ -74,6 +74,7 @@ FactoryHealth fixtureHealth() => FactoryHealth(
   lastErrorAt: '',
   forgePausedTil: '',
   failingItems: 0,
+  idleItems: 0,
 );
 
 const timelineOpenEnd = '0001-01-01T00:00:00Z';
@@ -3026,6 +3027,7 @@ void main() {
           lastErrorAt: '2026-11-17T09:56:00Z',
           forgePausedTil: '2026-11-17T10:15:00Z',
           failingItems: 1,
+          idleItems: 0,
         ),
       ),
     ]);
@@ -3085,6 +3087,7 @@ void main() {
               reason: 'daemon_update',
               step: 'publish',
               drainID: 'drain-1',
+              until: '0001-01-01T00:00:00Z',
             ),
           ),
           'item-2': FactoryItemStatus(

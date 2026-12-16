@@ -179,8 +179,15 @@ func TestCoordinatorLostReplyAfterRemoteAcceptReconcilesToOneWorker(t *testing.T
 		RequestID: "dispatch-cut", Targets: []contract.CoordinatorAssignTarget{target},
 	})
 	got := out.Assignments[0]
-	if got.State != contract.CoordinatorAssignmentDispatching {
-		t.Fatalf("an assignment whose answer was cut = %s (%s/%s), want dispatching", got.State, got.Failure, got.Reason)
+	// The submit's answer was cut, so this home holds no confirmation of its own.
+	// The observation that follows the attempt can still have seen the
+	// destination's worker: the destination starts it as soon as it accepts, and
+	// whether that has happened by the time this home looks is the destination's
+	// scheduling, not this assignment's outcome. So the state is dispatching
+	// (unconfirmed) or running (seen) — never failed, which is what a lost answer
+	// must not become.
+	if got.Failure != "" || (got.State != contract.CoordinatorAssignmentDispatching && got.State != contract.CoordinatorAssignmentRunning) {
+		t.Fatalf("an assignment whose answer was cut = %s (%s/%s), want dispatching or running without a failure", got.State, got.Failure, got.Reason)
 	}
 	// The work exists at the destination even though this home never heard so.
 	if workers := dest.agentsIn(dest.rootA); len(workers) != 1 {
@@ -413,13 +420,20 @@ func TestCoordinatorRemoteWithoutTheInterfaceIsUnavailableWhileSiblingsProceed(t
 	}
 
 	// The destination record says why it could not be used, so a screen shows
-	// an unavailable host rather than a quiet one.
+	// an unavailable host rather than a quiet one. Two probes write it — the
+	// submit that found no interface, and the receipt read that follows — and
+	// which one lands last is their scheduling, so either message is evidence of
+	// the same unusable destination. What must not happen is a quiet record.
 	rec, held, err := origin.srv.coordinator.store.Destination(dest.instanceID())
 	if err != nil || !held {
 		t.Fatalf("the unavailable destination left no record: held=%v err=%v", held, err)
 	}
-	if !strings.Contains(rec.LastError, "does not serve coordinated assignments") {
-		t.Fatalf("the destination record says %q, want the missing interface", rec.LastError)
+	if rec.LastError == "" {
+		t.Fatal("the destination record says nothing, want why the host is unusable")
+	}
+	if !strings.Contains(rec.LastError, "does not serve coordinated assignments") &&
+		!strings.Contains(rec.LastError, "refused the receipt read") {
+		t.Fatalf("the destination record says %q, want the missing interface or the refused receipt read", rec.LastError)
 	}
 }
 

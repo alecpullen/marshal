@@ -32,6 +32,7 @@ class FloorOrderSummary {
     required this.dag,
     this.held = false,
     this.hold,
+    this.handover = false,
     this.workerAsk,
     this.priority = const PriorityInfo.normal(),
   });
@@ -60,6 +61,10 @@ class FloorOrderSummary {
   /// Whether a hold keeps the order's next step from starting: it is waiting,
   /// and nothing is running for it.
   final bool held;
+
+  /// Whether the daemon update holding it is a hand-over, so its worker goes on
+  /// running in the next daemon rather than finishing first (fast restart, R3).
+  final bool handover;
 
   /// What holds it, when something does: a daemon update, or a model provider's
   /// plan window with the provider and the time it resets (subscription usage
@@ -711,6 +716,7 @@ FloorModel buildFloorModel({
   Map<(String, String), PlanTaskProgress> planProgress = const {},
   List<HealthRow> health = const [],
   Set<(String, String)> heldItems = const {},
+  Set<String> handoverHosts = const {},
   Map<(String, String), FactoryHold> holds = const {},
   Map<(String, String), FactoryItemStatus> statuses = const {},
   DateTime? now,
@@ -808,6 +814,7 @@ FloorModel buildFloorModel({
         entry.item,
         held: heldItems.contains((entry.host, entry.item.id)),
         hold: holds[(entry.host, entry.item.id)],
+        handover: handoverHosts.contains(entry.host),
         // A wait reason is the queue's own rule for an id, read from the host
         // that served the queue: an item on another host, or a Floor with no
         // queue at all, gets no wait words rather than another host's. With no
@@ -1130,6 +1137,7 @@ FloorOrderSummary _summarize(
   FactoryItem item, {
   required bool held,
   FactoryHold? hold,
+  bool handover = false,
   QueueRow? wait,
   FactoryItemStatus? itemStatus,
   required String Function(String) title,
@@ -1174,6 +1182,7 @@ FloorOrderSummary _summarize(
     dag: dag,
     held: held,
     hold: hold,
+    handover: handover,
     workerAsk: waitsOnPerson(waiting) ? wait?.ask : null,
     priority: _priorityOf(
       own: itemStatus?.priority ?? item.priority,

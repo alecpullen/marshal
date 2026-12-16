@@ -562,7 +562,12 @@ class _FloorItemViewState extends State<FloorItemView> {
           children: [
             Row(
               children: [
-                Dot(Status.needsYou, tooltip: 'Held'),
+                Dot(
+                  Status.needsYou,
+                  tooltip: order.handover
+                      ? 'The restart will not interrupt its worker'
+                      : 'Held',
+                ),
                 const SizedBox(width: Space.s8),
                 Expanded(
                   child: Text('Held for an update', style: e.bodyStrong),
@@ -571,8 +576,12 @@ class _FloorItemViewState extends State<FloorItemView> {
             ),
             const SizedBox(height: Space.s8),
             Text(
-              'A daemon update holds this item’s next step. It resumes when '
-              'the update lands.',
+              order.handover
+                  ? 'A daemon update holds this item’s next step. Its worker '
+                        'keeps running through the restart and carries on with '
+                        'the same step on the new build.'
+                  : 'A daemon update holds this item’s next step. It resumes '
+                        'when the update lands.',
               style: e.body,
             ),
           ],

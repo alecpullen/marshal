@@ -41,19 +41,16 @@ var (
 	ErrFactoryNotFound    = errors.New("factory item not found")
 )
 
-// factoryLockPIDPrefix starts the ownership lock's first line, which names the
-// process that took it. A complete note is that line, then a hex-encoded 32-byte
-// token: factoryLockTokenLength is its length, so a half-written file is never
-// mistaken for a stale one.
-const (
-	factoryLockPIDPrefix   = "pid:"
-	factoryLockTokenLength = 64
-)
+// factoryLockPIDPrefix starts the ownership lock's note, whose first line names
+// the process that took it. On Unix the kernel's flock is the ownership and the
+// note is informational only; on other platforms exclusive creation is the
+// ownership and the note is left for an operator, never consulted.
+const factoryLockPIDPrefix = "pid:"
 
 // factoryLockContent is what the ownership lock records: the writing process and
 // a random token. On Unix the kernel's flock is the ownership and this is only a
-// note; on other platforms a complete note naming a dead process is what makes a
-// lock reclaimable.
+// note; on other platforms the exclusive file is the ownership, and a lock left
+// by a dead process is not reclaimed automatically.
 func factoryLockContent(pid int, token []byte) string {
 	return fmt.Sprintf("%s%d\n%s\n", factoryLockPIDPrefix, pid, hex.EncodeToString(token))
 }

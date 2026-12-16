@@ -5,9 +5,10 @@ package bridge
 import "os"
 
 // acquireFactoryLock takes the factory store's ownership lock by creating
-// owner.lock exclusively. Where this package has no advisory lock to take, the
-// file itself is the ownership: a lock a live process holds refuses with
-// ErrFactoryLocked, and the file is never reclaimed automatically.
+// owner.lock exclusively. This platform has no advisory lock and no liveness
+// probe, so the file itself is the ownership: a lock a live process holds
+// refuses with ErrFactoryLocked, and a lock left behind by a process that
+// crashed or was killed blocks the next start until it is removed by hand.
 func acquireFactoryLock(path string) (*os.File, error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
 	if err != nil {

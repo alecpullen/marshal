@@ -238,6 +238,42 @@ Tailscale Serve, which authenticates the tailnet for you:
 tailscale serve --bg 7700
 ```
 
+To name the tailnet user who made each change, point `tailscale serve` at a
+unix web listener instead of the loopback port. `tailscale serve` adds
+`Tailscale-User-Login` and `Tailscale-User-Name` to each request it proxies,
+and a unix web listener trusts a header the operator names
+([who-did-what](who-did-what/audit-wording.md) D9). In
+`~/.config/marshal/config.toml`:
+
+```toml
+[daemon]
+web_listen = "unix"          # web.sock beside the daemon's socket, mode 0600
+web_url = "https://box.<tailnet>.ts.net:8443"
+web_identity_header = "Tailscale-User-Login"
+web_identity_name_header = "Tailscale-User-Name"
+```
+
+Then reinstall the unit and publish the socket:
+
+```bash
+marshal daemon install      # writes the identity flags into the unit
+tailscale serve --bg --https=8443 \
+  unix:/home/you/.local/share/marshal/daemon/web.sock
+tailscale serve status       # shows the 8443 entry beside whatever owns 443
+```
+
+`web_listen = "unix"` puts `web.sock` beside the daemon's socket; an absolute
+socket path works too. Tailscale 1.102.5 proxies to a unix socket on Linux and
+macOS: on Linux `tailscaled` runs as root, which the socket's `0600` mode
+admits; on macOS it runs as the app's user, which owns the socket. Other local
+accounts cannot open it, so the header arrives only from the proxy. `web_url`
+must still be the address `tailscale serve` publishes: it forwards with
+`Host: localhost`, while the browser's `Origin` on a state-changing request is
+the tailnet address, which the listener answers only when `web_url` names it. A
+request from a tagged device carries no `Tailscale-User-*` header and stays
+unidentified. If port 443 is free, drop `--https=8443` and the port from
+`web_url`; remove the entry with `tailscale serve --https=8443 off`.
+
 Caddy, with whatever auth module you pick:
 
 ```

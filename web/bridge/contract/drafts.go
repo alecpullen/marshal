@@ -54,6 +54,10 @@ type WorkingDraftContent struct {
 	// client that does not know the backlog has none, and converts as it
 	// always did.
 	BacklogEntryID string `json:"backlogEntryId,omitempty"`
+	// AcceptanceCriteria are the draft's structured acceptance criteria (design
+	// D4), kept while the handoff is edited so conversion stores them. It is
+	// optional, so a draft saved before criteria existed keeps its bytes.
+	AcceptanceCriteria []FactoryAcceptanceCriterion `json:"acceptanceCriteria,omitempty"`
 }
 
 // WorkingDraft is one durable draft. ProjectRoot is the store's identity for

@@ -670,6 +670,19 @@ Future<void> main() async {
                             client.factoryHostSettings(),
                           ]);
                           final host = answers[3] as FactoryHostSettingsState;
+                          var profiles =
+                              const <FactoryVerificationProfileView>[];
+                          try {
+                            final defaultsView = await client.factoryDefaults(
+                              project,
+                            );
+                            profiles =
+                                defaultsView.verificationProfiles ?? const [];
+                          } catch (_) {
+                            // A host that serves no catalog (or could not be
+                            // read) still opens the sheet; it simply offers no
+                            // profile.
+                          }
                           choices = HandoffChoices.of(
                             repos: answers[0] as List<Repo>,
                             credentials: answers[1] as List<Credential>,
@@ -677,6 +690,7 @@ Future<void> main() async {
                             pools:
                                 host.settings.providerPools ??
                                 const <FactoryProviderPool>[],
+                            verificationProfiles: profiles,
                           );
                         } catch (error) {
                           choices = HandoffChoices(

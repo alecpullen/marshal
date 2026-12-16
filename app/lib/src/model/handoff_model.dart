@@ -10,6 +10,9 @@ import 'handoff_choices.dart';
 import 'model_choices.dart';
 import 'plan_snapshot.dart';
 
+export '../client/contract.g.dart'
+    show FactoryAcceptanceCriterion, FactoryVerificationProfileView;
+
 // The create route and the defaults are passed in, so their fields stay
 // private: Dart has no private named parameter.
 // ignore_for_file: prefer_initializing_formals
@@ -252,6 +255,112 @@ class HandoffModel extends ChangeNotifier {
 
   /// The host's repositories and profiles: what a handoff may choose from.
   final HandoffChoices choices;
+
+  /// The structured acceptance criteria this draft declares (design D4). A
+  /// prose-only plan declares none, and keeps the draft it always sent.
+  List<FactoryAcceptanceCriterion> get acceptanceCriteria =>
+      List.unmodifiable(_acceptanceCriteria);
+  final List<FactoryAcceptanceCriterion> _acceptanceCriteria = [];
+
+  /// The host-advertised verification profiles a criterion may select.
+  List<FactoryVerificationProfileView> get verificationProfiles =>
+      choices.verificationProfiles;
+
+  /// The host-advertised profile named [name], or null when there is none.
+  FactoryVerificationProfileView? profileNamed(String name) =>
+      choices.verificationProfile(name);
+
+  /// Whether [profileName] can run a required criterion: the host advertised
+  /// it and reports it available. Until execution capability exists only
+  /// observation is accepted in drafts, which the bridge enforces too.
+  bool canUseRequiredMode(String profileName) =>
+      profileNamed(profileName)?.available ?? false;
+
+  /// Whether the host advertised a profile with at least one case a new
+  /// criterion can select.
+  bool get canAddCriterion => choices.verificationProfiles.any(
+    (profile) => (profile.cases ?? const <String>[]).isNotEmpty,
+  );
+
+  /// Adds one criterion on the first host-advertised profile and case, in
+  /// observation mode.
+  void addCriterion() {
+    FactoryVerificationProfileView? profile;
+    for (final candidate in choices.verificationProfiles) {
+      if ((candidate.cases ?? const <String>[]).isNotEmpty) {
+        profile = candidate;
+        break;
+      }
+    }
+    final cases = profile?.cases ?? const <String>[];
+    if (profile == null || cases.isEmpty) return;
+    final firstCase = cases.first;
+    final used = {for (final criterion in _acceptanceCriteria) criterion.id};
+    var n = _acceptanceCriteria.length + 1;
+    while (used.contains('criterion-$n')) {
+      n++;
+    }
+    _acceptanceCriteria.add(
+      FactoryAcceptanceCriterion(
+        id: 'criterion-$n',
+        assertion: 'The change meets its acceptance check',
+        profile: profile.name,
+        caseID: firstCase,
+        mode: 'observe',
+      ),
+    );
+    _autosave();
+    notifyListeners();
+  }
+
+  /// Changes one criterion in place. Changing the profile selects its first
+  /// declared case when the current one is not declared; a required mode is
+  /// kept only when the host reports that profile available.
+  void updateCriterion(
+    String id, {
+    String? assertion,
+    String? profile,
+    String? caseID,
+    String? mode,
+  }) {
+    final at = _acceptanceCriteria.indexWhere((c) => c.id == id);
+    if (at < 0) return;
+    final current = _acceptanceCriteria[at];
+    final nextProfile = profile ?? current.profile;
+    var nextCase = caseID ?? current.caseID;
+    if (profile != null && profile != current.profile) {
+      final cases = profileNamed(nextProfile)?.cases ?? const <String>[];
+      if (cases.isNotEmpty && !cases.contains(nextCase)) nextCase = cases.first;
+    }
+    var nextMode = mode ?? current.mode;
+    if (nextMode == 'required' && !canUseRequiredMode(nextProfile)) {
+      nextMode = 'observe';
+    }
+    if (current.assertion == (assertion ?? current.assertion) &&
+        current.profile == nextProfile &&
+        current.caseID == nextCase &&
+        current.mode == nextMode) {
+      return;
+    }
+    _acceptanceCriteria[at] = FactoryAcceptanceCriterion(
+      id: current.id,
+      assertion: assertion ?? current.assertion,
+      profile: nextProfile,
+      caseID: nextCase,
+      mode: nextMode,
+    );
+    _autosave();
+    notifyListeners();
+  }
+
+  /// Removes one criterion.
+  void removeCriterion(String id) {
+    final before = _acceptanceCriteria.length;
+    _acceptanceCriteria.removeWhere((c) => c.id == id);
+    if (_acceptanceCriteria.length == before) return;
+    _autosave();
+    notifyListeners();
+  }
 
   /// The host whose factory the item is created on. Every bridge is `local` to
   /// itself, so the Studio always names that one (factory-ready decision 1).
@@ -682,6 +791,9 @@ class HandoffModel extends ChangeNotifier {
     nativeChosen: true,
     implementerAuto: true,
     noRequiredCIAcknowledged: _noRequiredCIAcknowledged,
+    acceptanceCriteria: _acceptanceCriteria.isEmpty
+        ? null
+        : List.unmodifiable(_acceptanceCriteria),
   );
 
   /// The repository the draft stores: the person's own when they chose one, and
@@ -888,7 +1000,33 @@ class HandoffModel extends ChangeNotifier {
         acknowledge(acknowledged: false, text: null);
         choose(HandoffField.checks, null);
     }
+    final storedCriteria =
+        content.acceptanceCriteria ?? const <FactoryAcceptanceCriterion>[];
+    if (!_sameAcceptanceCriteria(_acceptanceCriteria, storedCriteria)) {
+      _acceptanceCriteria
+        ..clear()
+        ..addAll(storedCriteria);
+      changed = true;
+    }
     return changed;
+  }
+
+  /// Whether two criteria lists name the same criteria in the same order.
+  static bool _sameAcceptanceCriteria(
+    List<FactoryAcceptanceCriterion> a,
+    List<FactoryAcceptanceCriterion> b,
+  ) {
+    if (a.length != b.length) return false;
+    for (var n = 0; n < a.length; n++) {
+      if (a[n].id != b[n].id ||
+          a[n].assertion != b[n].assertion ||
+          a[n].profile != b[n].profile ||
+          a[n].caseID != b[n].caseID ||
+          a[n].mode != b[n].mode) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /// What stops approval, in plain words. Empty means the action may be
@@ -933,6 +1071,13 @@ class HandoffModel extends ChangeNotifier {
       'The host configures no provider for $_reviewer.',
     if (_checks.isEmpty && !_noRequiredCIAcknowledged)
       'State the checks that must pass, or acknowledge that none is required.',
+    for (final criterion in _acceptanceCriteria)
+      if (criterion.assertion.trim().isEmpty)
+        'Give criterion ${criterion.id} an assertion.',
+    for (final criterion in _acceptanceCriteria)
+      if (criterion.profile.isNotEmpty &&
+          profileNamed(criterion.profile) == null)
+        'Criterion ${criterion.id} names a profile the host does not offer.',
   ]);
 
   /// Whether every field the bridge needs is stated.
@@ -1054,6 +1199,9 @@ class HandoffModel extends ChangeNotifier {
       ciPollSeconds: defaults.ciPollSeconds,
       ciWaitSeconds: defaults.ciWaitSeconds,
     ),
+    acceptanceCriteria: _acceptanceCriteria.isEmpty
+        ? null
+        : List.unmodifiable(_acceptanceCriteria),
     editSnapshot: editSnapshot,
     // Normal is the shape a draft authored at normal stores: the field is
     // omitted so an unprioritized handoff keeps the bytes it always had.

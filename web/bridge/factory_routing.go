@@ -591,12 +591,14 @@ func factoryRouteOnlyApproval(i FactoryItem, c FactoryCommand, now time.Time) (F
 		return FactoryApproval{}, false, nil
 	}
 	return FactoryApproval{
-		Revision:   uint64(len(i.Approvals) + 1),
-		Plan:       last.Plan,
-		Spec:       last.Spec,
-		PlanHash:   last.PlanHash,
-		Config:     factoryCloneConfig(candidate),
-		ApprovedAt: now,
+		Revision:                 uint64(len(i.Approvals) + 1),
+		Plan:                     last.Plan,
+		Spec:                     last.Spec,
+		PlanHash:                 last.PlanHash,
+		Config:                   factoryCloneConfig(candidate),
+		AcceptanceCriteria:       factoryCloneResolvedCriteria(last.AcceptanceCriteria),
+		AcceptanceCriteriaDigest: last.AcceptanceCriteriaDigest,
+		ApprovedAt:               now,
 	}, true, nil
 }
 
@@ -633,6 +635,11 @@ func factoryAppendRouteOnlyApproval(i *FactoryItem, c FactoryCommand, routeOnly 
 	approval.ReviewerSubagents = previous.ReviewerSubagents
 	approval.PrePublish = factoryClonePrePublish(previous.PrePublish)
 	approval.ImplementerPoolRoutes = factoryClonePoolRoutes(previous.ImplementerPoolRoutes)
+	// The approved criteria and their digest describe the work, not the route:
+	// a route-only revision carries them verbatim, so moving a route can never
+	// lower or change what was approved.
+	approval.AcceptanceCriteria = factoryCloneResolvedCriteria(previous.AcceptanceCriteria)
+	approval.AcceptanceCriteriaDigest = previous.AcceptanceCriteriaDigest
 	approval.RouteOnly = routeOnly
 	i.Approvals = append(i.Approvals, approval)
 	i.History = append(i.History, FactoryEvent{At: now, Kind: "route_changed", Message: factoryRouteChangeMessage(previous.Config, approval.Config)})
@@ -711,6 +718,8 @@ func factoryApplySetRoute(i *FactoryItem, c FactoryCommand, p *factoryPrincipal,
 func factoryApprovalRouteOnlyStep(prev, next FactoryApproval) bool {
 	if !next.RouteOnly || prev.Plan != next.Plan || prev.Spec != next.Spec || prev.PlanHash != next.PlanHash ||
 		prev.ImplementerSubagents != next.ImplementerSubagents || prev.ReviewerSubagents != next.ReviewerSubagents ||
+		prev.AcceptanceCriteriaDigest != next.AcceptanceCriteriaDigest ||
+		!reflect.DeepEqual(prev.AcceptanceCriteria, next.AcceptanceCriteria) ||
 		!reflect.DeepEqual(prev.EditSnapshot, next.EditSnapshot) {
 		return false
 	}

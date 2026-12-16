@@ -192,6 +192,12 @@ class _ItemAsksState extends State<ItemAsks> {
   /// says what it said rather than claiming the item moved.
   String? _acceptError;
 
+  /// The bridge's refusal of the last retry, in its own words (design D7). A
+  /// stop at the repair allowance or the merge cap is refused on the bridge's
+  /// own rules — the decision moved on, the grant was not enough — so the
+  /// card says what it said rather than claiming the item moved.
+  String? _retryError;
+
   /// The reason the person typed for an acceptance, kept after a refusal so
   /// deciding again costs no retyping.
   String _acceptReason = '';
@@ -401,6 +407,26 @@ class _ItemAsksState extends State<ItemAsks> {
             retry: StateAction('Try again', onTap: () => _accept(context, ask)),
           ),
         ],
+        if (_retryError != null &&
+            ask.kind == model.AskKind.recovery &&
+            ask.actions.any((action) => action.label == retryLabel)) ...[
+          const SizedBox(height: Space.s8),
+          // The bridge's refusal of a retry, in its own words, with the one
+          // thing that clears it: deciding again (design D7, §7).
+          StateMessage.error(
+            message: _retryError!,
+            retry: StateAction(
+              'Try again',
+              onTap: () => _act(
+                context,
+                ask,
+                ask.actions.firstWhere(
+                  (action) => action.label == retryLabel,
+                ),
+              ),
+            ),
+          ),
+        ],
         if (_offersAdopt(ask) && _adoptError != null) ...[
           const SizedBox(height: Space.s8),
           // The bridge's refusal of an adoption, in its own words: it re-read
@@ -448,6 +474,7 @@ class _ItemAsksState extends State<ItemAsks> {
           RecoveryForm(
             models: widget.models,
             enabled: enabled,
+            limit: _limit(),
             onChanged: (choice) => setState(() => _choice = choice),
           ),
         ],
@@ -499,15 +526,38 @@ class _ItemAsksState extends State<ItemAsks> {
   }
 
   /// Whether [ask] is the one whose card shows the rounds and profile form:
-  /// the ask a failure builds, when the bridge says the allowance is spent or
-  /// the person asked to change them (factory-legibility D4).
+  /// the ask a failure builds, when the bridge says the allowance or the
+  /// merge cap is spent, or the person asked to change them
+  /// (factory-legibility D4, design D3, D7).
   ///
-  /// A retry that is not about rounds takes no form: the card's one action
+  /// A retry that is not about a limit takes no form: the card's one action
   /// sends it at once.
   bool _showsForm(model.Ask ask) =>
       ask.kind == model.AskKind.recovery &&
       ask.actions.any((action) => action.label == retryLabel) &&
-      (widget.item.retryNeedsRounds || _changing);
+      (widget.item.retryNeedsRounds ||
+          widget.item.retryNeedsMerges ||
+          _changing);
+
+  /// Which limit the retry [ask] extends: the conflict-merge cap when the
+  /// bridge says a retry must grant merges, else the repair allowance
+  /// (design D3, D7).
+  RetryLimit _limit() =>
+      widget.item.retryNeedsMerges ? RetryLimit.merges : RetryLimit.rounds;
+
+  /// What the retry sends. A form that adds merges opens with one merge and no
+  /// round, so a retry pressed before a field changes still sends the limit
+  /// that ran out (design D3, D7).
+  RecoveryChoice _sentChoice() {
+    final choice = _choice;
+    if (_limit() != RetryLimit.merges || choice.merges > 0) return choice;
+    return RecoveryChoice(
+      route: choice.route,
+      rounds: 0,
+      merges: 1,
+      note: choice.note,
+    );
+  }
 
   /// Whether [ask] is the one that offers an adoption: the ownership conflict,
   /// whose head a person may have rebased by hand (factory decision 7).
@@ -628,7 +678,7 @@ class _ItemAsksState extends State<ItemAsks> {
         action.kind == model.AskActionKind.reply &&
         _draft.answer.text.trim().isEmpty;
     final problem = _showsForm(ask) && action.label == retryLabel
-        ? retryProblem(_choice)
+        ? retryProblem(_sentChoice(), limit: _limit())
         : null;
     // What the bridge would say if this acceptance were sent, when it would
     // refuse: the card says it before the person decides, never after (§7).
@@ -698,9 +748,12 @@ class _ItemAsksState extends State<ItemAsks> {
     // The form is showing, so the action that opens it has nothing left to
     // do (factory-legibility D4).
     if (!_showsForm(ask)) return actions;
+    final opens = widget.item.retryNeedsMerges
+        ? changeMergeRetryLabel
+        : changeRetryLabel;
     return [
       for (final action in actions)
-        if (action.label != changeRetryLabel) action,
+        if (action.label != opens) action,
     ];
   }
 
@@ -988,14 +1041,21 @@ class _ItemAsksState extends State<ItemAsks> {
           case retryLabel:
           case keepWaitingLabel:
             final choice = _showsForm(ask)
-                ? _choice
+                ? _sentChoice()
                 : const RecoveryChoice(rounds: 0, note: retryNote);
             _run(ask.id, () async {
-              await widget.onRetryWork?.call(choice);
+              if (mounted) setState(() => _retryError = null);
+              try {
+                await widget.onRetryWork?.call(choice);
+              } catch (error) {
+                if (mounted) setState(() => _retryError = describeFailure(error));
+              }
             });
-          // The person asked for the rounds and profile form: it appears in
-          // place of the action, and nothing is sent (D4).
+          // The person asked for the rounds and profile form, or the merges
+          // and profile form at the merge cap: it appears in place of the
+          // action, and nothing is sent (D4, design D3, D7).
           case changeRetryLabel:
+          case changeMergeRetryLabel:
             setState(() => _changing = true);
           case checkAgainLabel:
           case continueLabel:

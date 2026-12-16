@@ -1,14 +1,17 @@
 import '../../model/model_choices.dart';
+import '../../model/work_item_model.dart' show RetryLimit;
 import '../kit/kit.dart';
 import '../shared/model_picker_sheet.dart';
 
 /// What a person retries a failure with (factory decision 7): the
 /// `{model, thinking}` the implementer alone runs on, how many more rounds it
-/// may take, and the note the retry carries as its reason.
+/// may take, how many more conflict merges it may use at the merge cap
+/// (design D3, D7), and the note the retry carries as its reason.
 class RecoveryChoice {
   const RecoveryChoice({
     this.route = const RouteSpec(),
     this.rounds = 1,
+    this.merges = 0,
     this.note = 'Continue',
   });
 
@@ -19,24 +22,43 @@ class RecoveryChoice {
   /// How many more rounds to allow.
   final int rounds;
 
+  /// How many more conflict merges to allow: the grant a retry at the merge
+  /// cap adds (design D3, D7).
+  final int merges;
+
   /// Why the work goes on, in the person's own words: the retry's reason.
   final String note;
 
   @override
   String toString() =>
       'RecoveryChoice('
-      '${route.isEmpty ? 'current route' : route.label}, +$rounds, "$note")';
+      '${route.isEmpty ? 'current route' : route.label}, +$rounds, '
+      '+$merges merges, "$note")';
 }
 
 /// Why [choice] cannot be sent, in words, or null when it can.
-String? retryProblem(RecoveryChoice choice) {
-  if (choice.rounds < 1) return needsRoundsNote;
+///
+/// [limit] is the limit the retry extends: the repair allowance needs a
+/// round, and the conflict-merge cap needs a merge (design D3, D7). A retry
+/// with neither whose limit ran out would be refused by the bridge.
+String? retryProblem(
+  RecoveryChoice choice, {
+  RetryLimit limit = RetryLimit.rounds,
+}) {
+  if (limit == RetryLimit.merges) {
+    if (choice.merges < 1) return needsMergesNote;
+  } else if (choice.rounds < 1) {
+    return needsRoundsNote;
+  }
   if (choice.note.trim().isEmpty) return needsNoteNote;
   return null;
 }
 
 /// Why a retry with no round is drawn disabled.
 const needsRoundsNote = 'A retry needs at least one round';
+
+/// Why a retry with no merge is drawn disabled.
+const needsMergesNote = 'A retry needs at least one merge';
 
 /// Why a retry with nothing to say is drawn disabled.
 const needsNoteNote = 'A retry needs a note';
@@ -61,6 +83,7 @@ class RecoveryForm extends StatefulWidget {
     required this.models,
     required this.onChanged,
     this.enabled = true,
+    this.limit = RetryLimit.rounds,
   });
 
   /// The models the host serves, offered to the picker and to the thinking
@@ -74,12 +97,16 @@ class RecoveryForm extends StatefulWidget {
   /// Whether the fields can be used now: false while the retry is in flight.
   final bool enabled;
 
+  /// Which limit the retry extends: the form adds rounds for a spent repair
+  /// allowance, and merges for a spent conflict-merge cap (design D3, D7).
+  final RetryLimit limit;
+
   @override
   State<RecoveryForm> createState() => _RecoveryFormState();
 }
 
 class _RecoveryFormState extends State<RecoveryForm> {
-  final _rounds = TextEditingController(text: '1');
+  final _count = TextEditingController(text: '1');
   final _note = TextEditingController(text: 'Continue');
 
   /// The model chosen, or empty for the one the item already runs.
@@ -91,19 +118,35 @@ class _RecoveryFormState extends State<RecoveryForm> {
   String _thinking = '';
 
   @override
+  void initState() {
+    super.initState();
+    // The card holds the form's own initial choice, so a retry pressed before
+    // a field changes still sends the limit that ran out and its one unit
+    // (design D3, D7).
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _report();
+    });
+  }
+
+  @override
   void dispose() {
-    _rounds.dispose();
+    _count.dispose();
     _note.dispose();
     super.dispose();
   }
 
   /// The choice the fields hold now: what the retry sends, and what decides
-  /// whether it can be sent at all.
-  RecoveryChoice get _choice => RecoveryChoice(
-    route: RouteSpec(model: _model, thinking: _thinking),
-    rounds: int.tryParse(_rounds.text.trim()) ?? 0,
-    note: _note.text.trim(),
-  );
+  /// whether it can be sent at all. The grant is added to the one limit that
+  /// ran out, and the other is left as it was (design D3, D7).
+  RecoveryChoice get _choice {
+    final count = int.tryParse(_count.text.trim()) ?? 0;
+    return RecoveryChoice(
+      route: RouteSpec(model: _model, thinking: _thinking),
+      rounds: widget.limit == RetryLimit.merges ? 0 : count,
+      merges: widget.limit == RetryLimit.merges ? count : 0,
+      note: _note.text.trim(),
+    );
+  }
 
   void _report() => widget.onChanged(_choice);
 
@@ -196,8 +239,10 @@ class _RecoveryFormState extends State<RecoveryForm> {
         _thinkingMenu(),
         const SizedBox(height: Space.s12),
         Field(
-          label: 'Extra rounds',
-          controller: _rounds,
+          label: widget.limit == RetryLimit.merges
+              ? 'Extra merges'
+              : 'Extra rounds',
+          controller: _count,
           hint: '1',
           enabled: widget.enabled,
           onChanged: (_) => _report(),

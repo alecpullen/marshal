@@ -181,6 +181,8 @@ import 'package:marshal_app/src/ui/factory/convergence_card.dart'
 import 'package:marshal_app/src/ui/factory/edges_sheet.dart';
 import 'package:marshal_app/src/ui/factory/handoff_sheet.dart';
 import 'package:marshal_app/src/ui/factory/merge_run_sheet.dart';
+import 'package:marshal_app/src/ui/factory/recovery_form.dart'
+    show RecoveryChoice;
 import 'package:marshal_app/src/ui/factory/run_screen.dart';
 import 'package:marshal_app/src/ui/factory/work_item_screen.dart';
 import 'package:marshal_app/src/ui/inbox/answerable_ask.dart';
@@ -3578,6 +3580,64 @@ final screens = <ScreenCase>[
         kind: () => _stoppedScreen(state: kind),
     },
   ),
+  // A stop at the conflict-merge cap (design D3, D7): the card says how many
+  // merges main has cost, and its grant adds merges. Both stop cards carry
+  // the screen's own states and the bridge's refusal of their retry.
+  ScreenCase(
+    name: 'work item · merge cap',
+    ready: () => _stoppedScreen(
+      item: _mergeCapItem(),
+      status: _workItemStatus(retryNeedsMerges: true),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stoppedScreen(
+          state: kind,
+          item: _mergeCapItem(),
+          status: _workItemStatus(retryNeedsMerges: true),
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'work item · merge cap refused',
+    ready: () => _refusedRetry(
+      _mergeCapItem(),
+      status: _workItemStatus(retryNeedsMerges: true),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stoppedScreen(
+          state: kind,
+          item: _mergeCapItem(),
+          status: _workItemStatus(retryNeedsMerges: true),
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'work item · rounds used up refused',
+    ready: () => _refusedRetry(
+      _exhaustedOnABlocker(),
+      status: _workItemStatus(retryNeedsRounds: true),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stoppedScreen(
+          state: kind,
+          item: _exhaustedOnABlocker(),
+          status: _workItemStatus(retryNeedsRounds: true),
+        ),
+    },
+  ),
+  // The item panel's round list and the line summing what the rounds were
+  // spent on (design D7): one row per round, each naming its causes.
+  ScreenCase(
+    name: 'work item · rounds',
+    ready: () => _stoppedScreen(item: _roundsListItem()),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stoppedScreen(state: kind, item: _roundsListItem()),
+    },
+  ),
   // A step that failed the same way three times (journal-size design J3).
   ScreenCase(
     name: 'work item · failing repeatedly',
@@ -5914,6 +5974,7 @@ contract.FactoryItemStatus _workItemStatus({
   String next = '',
   int nextRound = 0,
   bool retryNeedsRounds = false,
+  bool retryNeedsMerges = false,
   int unpushed = 0,
   bool unpushedKnown = false,
   String mergeable = '',
@@ -5926,6 +5987,7 @@ contract.FactoryItemStatus _workItemStatus({
   next: next,
   nextRound: nextRound,
   retryNeedsRounds: retryNeedsRounds,
+  retryNeedsMerges: retryNeedsMerges,
   unpushed: unpushed,
   unpushedKnown: unpushedKnown,
   mergeable: mergeable,
@@ -5956,7 +6018,13 @@ Map<String, Object?> _stopFinding(
 
 /// One reviewed round of a stopped item: a complete review of the head it
 /// pushed, checks that passed on that head, and the findings it left open.
-Map<String, Object?> _stopRound(int number, List<Object?> findings) {
+/// [causes] names what the round was for, omitted for a round journalled
+/// before causes existed.
+Map<String, Object?> _stopRound(
+  int number,
+  List<Object?> findings, {
+  List<String>? causes,
+}) {
   final head = 'head-$number';
   final at = '2026-11-17T04:0$number:00Z';
   return {
@@ -5997,6 +6065,7 @@ Map<String, Object?> _stopRound(int number, List<Object?> findings) {
     },
     'startedAt': '2026-11-17T03:5$number:00Z',
     'finishedAt': at,
+    'causes': ?causes,
   };
 }
 
@@ -6246,6 +6315,42 @@ contract.FactoryItem _exhaustedOnABlocker() => _stoppedItem(
   ],
 );
 
+/// A stop at the conflict-merge cap (design D3, D7): main has cost three of
+/// the six conflict merges the approval allows, and the bridge's own reason
+/// says how many.
+contract.FactoryItem _mergeCapItem() => _stoppedItem(
+  kind: 'merge_cap',
+  reason:
+      'pull request #305 conflicts with main and this approval has used 3 of '
+      'its 6 conflict merges; grant merges to have the conflict repaired, '
+      'or resolve it by hand',
+  rounds: [
+    _stopRound(1, const [], causes: ['first']),
+    _stopRound(2, const [], causes: ['conflict']),
+    _stopRound(3, const [], causes: ['conflict']),
+    _stopRound(4, const [], causes: ['conflict']),
+  ],
+);
+
+/// One round per cause word (design D7): the item panel's round list names
+/// each round's causes, and the line sums what the rounds were spent on —
+/// four repairs of the five the approval allows, a merge, a question and a
+/// resume.
+contract.FactoryItem _roundsListItem() => _stoppedItem(
+  kind: 'not_converging',
+  reason: 'the rounds are not converging',
+  maxRounds: 5,
+  rounds: [
+    _stopRound(1, const [], causes: ['first']),
+    _stopRound(2, const [], causes: ['ci']),
+    _stopRound(3, const [], causes: ['review']),
+    _stopRound(4, const [], causes: ['continuation']),
+    _stopRound(5, const [], causes: ['conflict']),
+    _stopRound(6, const [], causes: ['question']),
+    _stopRound(7, const [], causes: ['resume']),
+  ],
+);
+
 /// A step that failed the same way three times in a row (journal-size design
 /// J3): the card names the situation and the body is the bridge's own reason —
 /// the step, the count and the error as the worker reported it.
@@ -6274,9 +6379,15 @@ contract.FactoryItem _repeatedFailureItem() => _stoppedItem(
 Widget _stoppedScreen({
   StateKind? state,
   contract.FactoryItem? item,
+  contract.FactoryItemStatus? status,
   Future<void> Function(String reason)? onAccept,
+  Future<void> Function(RecoveryChoice choice)? onRetryWork,
 }) => WorkItemScreen(
-  item: wmodel.WorkItemView.of('local', item ?? _notConvergingItem()),
+  item: wmodel.WorkItemView.of(
+    'local',
+    item ?? _notConvergingItem(),
+    status: status,
+  ),
   state: state,
   now: shellNow,
   models: [
@@ -6284,7 +6395,7 @@ Widget _stoppedScreen({
     ModelChoice(ref: 'local/deep', provider: 'local', model: 'deep'),
   ],
   onAccept: onAccept ?? (_) async {},
-  onRetryWork: (_) async {},
+  onRetryWork: onRetryWork ?? (_) async {},
   onStop: () async {},
 );
 
@@ -6367,6 +6478,66 @@ VoidCallback? _control(String label, {required BuildContext from}) {
 /// bridge's words under the card and the typed reason kept for the next
 /// attempt.
 Widget _refusedAcceptance() => const _RefusedAcceptance();
+
+/// The same card after the bridge refused the retry it was given (design D7):
+/// its own words under the card, and the decision still in hand for the next
+/// attempt (the sheet's `refused state`).
+///
+/// The refusal is the card's own state — it is what the bridge's answer
+/// becomes — so this fixture reaches it as a person does: it presses the
+/// card's retry and lets the host refuse.
+class _RefusedRetry extends StatefulWidget {
+  const _RefusedRetry({required this.item, this.status});
+
+  final contract.FactoryItem item;
+
+  /// What the bridge derived about the item: the status that makes the form
+  /// show and the retry send the grant it adds to.
+  final contract.FactoryItemStatus? status;
+
+  /// What the bridge answered: a retry answered against a decision that has
+  /// moved on since the form was opened (factoryApplyCommand's conflict).
+  static const String refusal =
+      'factory conflict: the retry answers a decision this item is no '
+      'longer stopped on';
+
+  @override
+  State<_RefusedRetry> createState() => _RefusedRetryState();
+}
+
+class _RefusedRetryState extends State<_RefusedRetry> {
+  @override
+  void initState() {
+    super.initState();
+    // The tap is made once the card is laid out: the retry is the card's own
+    // control, found in the tree the screen built.
+    WidgetsBinding.instance.addPostFrameCallback((_) => _refuse());
+  }
+
+  void _refuse() {
+    if (!mounted) return;
+    final retry = _control(wmodel.retryLabel, from: context);
+    if (retry == null) return;
+    retry();
+  }
+
+  @override
+  Widget build(BuildContext context) => _stoppedScreen(
+    item: widget.item,
+    status: widget.status,
+    onRetryWork: (_) async => throw BridgeFailure(
+      409,
+      jsonEncode({'error': _RefusedRetry.refusal, 'code': 'conflict'}),
+    ),
+  );
+}
+
+/// The stopped item's thread after the bridge refused its retry, with the
+/// bridge's words under the card.
+Widget _refusedRetry(
+  contract.FactoryItem item, {
+  contract.FactoryItemStatus? status,
+}) => _RefusedRetry(item: item, status: status);
 
 /// A plan run: two tasks, the first passed with a repair round, the second
 /// running, and a question waiting on a person.

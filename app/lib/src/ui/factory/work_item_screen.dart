@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import '../../model/age.dart';
+import '../../model/factory_priority.dart';
 import '../../model/model_choices.dart';
 import '../../model/pulls_model.dart';
 import '../../model/thread_ref.dart';
@@ -13,6 +14,7 @@ import 'agents_tab.dart';
 import 'item_asks.dart';
 import 'checks_tab.dart';
 import 'plan_tab.dart';
+import 'priority_control.dart';
 import 'reason_sheet.dart';
 import 'recovery_form.dart';
 import 'stop_confirm.dart';
@@ -149,6 +151,7 @@ class WorkItemScreen extends StatefulWidget {
     this.onDiscard,
     this.dependents = const [],
     this.onDropNeed,
+    this.onSetPriority,
     this.onOpenItem,
     this.onOpenWorker,
     this.onProposeChange,
@@ -241,6 +244,11 @@ class WorkItemScreen extends StatefulWidget {
   /// longer share, or a pull request the forge cannot move is answered with
   /// (factory-queue decision 3).
   final Future<void> Function(String needID)? onDropNeed;
+
+  /// Sets the item's own priority (factory queue priority D5, D8). Null leaves
+  /// the priority row a read-only fact; [WorkItemView.canSetPriority] decides
+  /// whether a terminal item offers a picker at all.
+  final ValueChanged<FactoryPriority>? onSetPriority;
 
   /// Opens another work item's thread: what a need ("Builds on") and a merge
   /// that waits for one ("Merge *need* first") do.
@@ -385,6 +393,8 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
             ],
           ],
           const SizedBox(height: Space.s16),
+          ..._priority(context, item),
+          const SizedBox(height: Space.s16),
           Tabs(
             tabs: [for (final label in _tabs) TabItem(label)],
             index: _tab,
@@ -500,6 +510,8 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
               ),
           ]),
         ],
+        const SizedBox(height: Space.s16),
+        ..._priority(context, item),
         // The steps the item's workers could not do are the person's (design
         // D4): they are listed under their own heading, in the workers' words,
         // so a step left at the merge is read here rather than rediscovered.
@@ -556,6 +568,31 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
   /// Opens the whole history: the list the page used to end with.
   Future<void> _showAllActivity() =>
       Sheet.show<void>(context, Sheet(title: 'Activity', child: _activity()));
+
+  /// The item's priority (factory queue priority D8): its own and effective
+  /// tier in the shared picker, a read-only fact when the item is terminal,
+  /// and — when a dependent's need raised the tier — a link to the donor.
+  List<Widget> _priority(BuildContext context, WorkItemView item) {
+    final info = item.priority;
+    final canSet = item.canSetPriority && widget.onSetPriority != null;
+    return [
+      const Label('Priority'),
+      const SizedBox(height: Space.s4),
+      PriorityPickerMenu(
+        info: info,
+        onSelect: canSet ? widget.onSetPriority : null,
+      ),
+      if (info.inherited) ...[
+        const SizedBox(height: Space.s6),
+        PriorityInheritedLine(
+          info: info,
+          onOpenDonor: widget.onOpenItem == null
+              ? null
+              : (id) => widget.onOpenItem!(id),
+        ),
+      ],
+    ];
+  }
 
   Widget _tabContent(BuildContext context) => switch (_tab) {
     0 => PlanTab(

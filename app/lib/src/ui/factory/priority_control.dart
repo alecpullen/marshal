@@ -124,3 +124,44 @@ class PriorityPickerMenu extends StatelessWidget {
     );
   }
 }
+
+/// The donor line under a Priority row: `"Inherited from "` and a tappable
+/// link naming the item whose own tier raised this one's effective tier
+/// (factory queue priority D2, D8). When no item raised it (or the host gave no
+/// way to open the donor) nothing is drawn.
+class PriorityInheritedLine extends StatelessWidget {
+  const PriorityInheritedLine({
+    super.key,
+    required this.info,
+    this.onOpenDonor,
+  });
+
+  final PriorityInfo info;
+
+  /// Opens the donor item, told its id. Null draws the donor as a fact, never
+  /// an inert control.
+  final ValueChanged<String>? onOpenDonor;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    final donor = info.inheritedFrom;
+    if (!info.inherited || donor == null || donor.trim().isEmpty) {
+      return const SizedBox.shrink();
+    }
+    final title = (info.inheritedFromTitle ?? '').trim();
+    final words = title.isEmpty ? donor.trim() : title;
+    return Wrap(
+      spacing: Space.s6,
+      runSpacing: Space.s4,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Text('Inherited from', style: e.small.tint(e.muted)),
+        if (onOpenDonor != null)
+          Btn(words, onTap: () => onOpenDonor!(donor))
+        else
+          Flexible(child: Text(words, style: e.small.tint(e.muted))),
+      ],
+    );
+  }
+}

@@ -2525,6 +2525,13 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           // an answer lands, so the card leaves when the bridge says so.
           inbox: widget.inbox,
           onWorkerAsked: () => unawaited(factory.refresh(thread.host)),
+          // A priority change moves the order in the host's queue too, so the
+          // Floor's queue view is read again when one is present (factory queue
+          // priority D8).
+          onPriorityChanged: () {
+            final queue = _queueFor(thread.host);
+            if (queue != null) unawaited(queue.refresh());
+          },
           // A need, and a merge that waits for one, open another item's
           // thread: the item's screen is where a person decides about it.
           onOpenItem: (id) =>
@@ -3539,6 +3546,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
               // `ask` is the bridge's answer about the fleet, which no stream
               // carries to it.
               onWorkerAsked: () =>
+                  unawaited(queue?.refresh() ?? Future.value()),
+              onPriorityChanged: () =>
                   unawaited(queue?.refresh() ?? Future.value()),
               readModels: () =>
                   retryModelChoices(widget.inbox.client(order.host)),
@@ -5056,6 +5065,7 @@ class _WorkItemPlace extends StatefulWidget {
     this.onDiscarded,
     this.inbox,
     this.onWorkerAsked,
+    this.onPriorityChanged,
   });
 
   final model.ThreadRef thread;
@@ -5108,6 +5118,10 @@ class _WorkItemPlace extends StatefulWidget {
   /// Asks again what the host's items are doing, after a worker's request was
   /// answered: the card leaves when the bridge stops reporting it, not before.
   final VoidCallback? onWorkerAsked;
+
+  /// Called once the item's priority moved, so the host's queue view can be
+  /// read again (factory queue priority D8).
+  final VoidCallback? onPriorityChanged;
 
   @override
   State<_WorkItemPlace> createState() => _WorkItemPlaceState();
@@ -5354,6 +5368,10 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
       outcome: store.outcomeOf(host, item.id),
       onRetry: widget.onRetry,
       onOpenItem: widget.onOpenItem,
+      onSetPriority: (priority) => _command(() async {
+        await store.setPriority(host, item.id, priority);
+        widget.onPriorityChanged?.call();
+      }),
       onDropNeed: (needID) =>
           _command(() => store.dropNeed(host, item.id, needID)),
       onApprove: () => _command(() => store.approve(host, item.id)),
@@ -5935,6 +5953,7 @@ class _FloorItemHost extends StatefulWidget {
     this.factory,
     this.inbox,
     this.onWorkerAsked,
+    this.onPriorityChanged,
     required this.readModels,
     required this.steerWorker,
     required this.onAttachTui,
@@ -5969,6 +5988,10 @@ class _FloorItemHost extends StatefulWidget {
   /// Called once a worker's request was answered, so the queue that reported it
   /// is read again.
   final VoidCallback? onWorkerAsked;
+
+  /// Called once the item's priority moved, so the host's queue view can be
+  /// read again (factory queue priority D8).
+  final VoidCallback? onPriorityChanged;
   final Future<List<ModelChoice>> Function() readModels;
   final Future<void> Function(String sessionId, String text) steerWorker;
   final void Function(String command) onAttachTui;
@@ -6171,6 +6194,12 @@ class _FloorItemHostState extends State<_FloorItemHost> {
       workerAskRole: order.workerAsk?.role ?? '',
       attachCommand: attachCommand,
       onOpenItem: widget.onOpenItem,
+      onSetPriority: store == null
+          ? null
+          : (priority) => _command(() async {
+              await store.setPriority(host, item.id, priority);
+              widget.onPriorityChanged?.call();
+            }),
       onTogglePin: widget.onTogglePin,
       onClose: widget.onClose,
       onAnswerWorkerAsk: inbox == null

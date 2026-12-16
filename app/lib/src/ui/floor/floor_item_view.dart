@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../model/factory_priority.dart';
 import '../../model/floor_list_model.dart';
 import '../../model/floor_model.dart';
 import '../../model/inbox_model.dart' as model show Ask;
@@ -7,6 +8,7 @@ import '../../model/model_choices.dart';
 import '../../model/work_item_model.dart';
 import '../factory/activity_block.dart';
 import '../factory/item_asks.dart';
+import '../factory/priority_control.dart';
 import '../factory/recovery_form.dart' show RecoveryChoice;
 import '../inbox/answerable_ask.dart';
 import '../kit/kit.dart';
@@ -123,6 +125,7 @@ class FloorItemView extends StatefulWidget {
     this.onReopen,
     this.onProposeChange,
     this.onDropNeed,
+    this.onSetPriority,
     this.onOpenTranscript,
     this.onAttachTui,
     this.onOpenPullRequest,
@@ -210,6 +213,11 @@ class FloorItemView extends StatefulWidget {
   final VoidCallback? onProposeChange;
   final Future<void> Function(String needID)? onDropNeed;
 
+  /// Sets the item's own priority (factory queue priority D5, D8). Null leaves
+  /// the priority row a read-only fact; the item's own canSetPriority decides
+  /// whether a terminal item offers a picker at all.
+  final ValueChanged<FactoryPriority>? onSetPriority;
+
   /// Opens the item's transcript in the existing transcript modal. A worker that
   /// has stopped and left a parked session behind is read the same way: the
   /// modal asks the bridge for a stored transcript when the worker is parked,
@@ -289,6 +297,7 @@ class _FloorItemViewState extends State<FloorItemView> {
     final main = <Widget>[
       ..._asks(context),
       ..._stage(context),
+      ..._priority(context),
       ..._now(context),
       ..._worker(context),
       ..._actions(context),
@@ -416,6 +425,41 @@ class _FloorItemViewState extends State<FloorItemView> {
             value: row.value,
           ),
       ]),
+      const SizedBox(height: Space.s16),
+    ];
+  }
+
+  /// The item's priority (factory queue priority D8): its own and effective
+  /// tier in the shared picker, a read-only fact when the item is terminal,
+  /// and — when a dependent's need raised the tier — a link to the donor.
+  List<Widget> _priority(BuildContext context) {
+    final view = widget.itemView;
+    final info = view?.priority ?? widget.order.priority;
+    final terminal = const {
+      'stopping',
+      'stopped',
+      'closed',
+      'discarded',
+    }.contains(widget.order.item.state);
+    final canSet =
+        (view?.canSetPriority ?? !terminal) && widget.onSetPriority != null;
+    final open = widget.onOpenItem;
+    return [
+      const Label('Priority'),
+      const SizedBox(height: Space.s4),
+      PriorityPickerMenu(
+        info: info,
+        onSelect: canSet ? widget.onSetPriority : null,
+      ),
+      if (info.inherited) ...[
+        const SizedBox(height: Space.s6),
+        PriorityInheritedLine(
+          info: info,
+          onOpenDonor: open == null
+              ? null
+              : (id) => open(widget.order.host, id),
+        ),
+      ],
       const SizedBox(height: Space.s16),
     ];
   }

@@ -208,19 +208,37 @@ func (rec *requestRecorder) commit() {
 }
 
 // routeFor answers the route's template and the ids it named on this request
-// (D4). A route the mux does not know is recorded by its path, which is the
-// only name it has — the socket's attach, pin and drain routes are not on the
-// mux, and that is deliberate (one-daemon P4 D3).
+// (D4). It asks the mux each surface dispatches through: the shared mux, the
+// coordinator peer mux (coordinator_peer.go), and the socket's own table
+// (socket_routes.go), so a record carries the template of the route that
+// actually served it. A route none of them knows is recorded by its path, which
+// is the only name it has.
 func (s *Server) routeFor(r *http.Request) (string, map[string]string) {
-	if s.mux == nil {
-		return r.Method + " " + r.URL.Path, nil
+	if route, ids, ok := routeForMux(s.mux, r); ok {
+		return route, ids
 	}
-	_, pattern := s.mux.Handler(r)
+	if s.coordinatorPeers != nil {
+		if route, ids, ok := routeForMux(s.coordinatorPeers.mux, r); ok {
+			return route, ids
+		}
+	}
+	if route, ids, ok := matchSocketRoute(r.URL.Path); ok {
+		return r.Method + " " + route.path, ids
+	}
+	return r.Method + " " + r.URL.Path, nil
+}
+
+// routeForMux resolves r's route template on mux, if mux serves it.
+func routeForMux(mux *http.ServeMux, r *http.Request) (string, map[string]string, bool) {
+	if mux == nil {
+		return "", nil, false
+	}
+	_, pattern := mux.Handler(r)
 	template := routeTemplate(pattern)
 	if template == "" {
-		return r.Method + " " + r.URL.Path, nil
+		return "", nil, false
 	}
-	return r.Method + " " + template, routeIDs(template, r.URL.Path)
+	return r.Method + " " + template, routeIDs(template, r.URL.Path), true
 }
 
 // routeTemplate is a mux pattern's path, without the method it may carry.

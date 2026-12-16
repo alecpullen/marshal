@@ -1575,11 +1575,11 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 		if !factoryDecode(w, r, &body) {
 			return
 		}
-		// The stored settings are read before the write, so the record can
-		// name the fields that differed once the write lands (D8).
-		stored, _, storedErr := concrete.store.HostSettings()
 		ifMatch := strings.Trim(strings.TrimSpace(r.Header.Get("If-Match")), `"`)
-		settings, etag, err := concrete.store.PutHostSettings(body, ifMatch)
+		// The write returns the settings it replaced, read under the same lock
+		// that wrote them, so the record names the fields this write changed
+		// (D8) and not one another writer could race.
+		prev, settings, etag, err := concrete.store.putHostSettings(body, ifMatch)
 		if err != nil {
 			if errors.Is(err, ErrFactoryConflict) {
 				// A stale If-Match is the caller's read having moved on. It
@@ -1593,9 +1593,7 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 			factoryWriteError(w, err, "", 0)
 			return
 		}
-		if storedErr == nil {
-			noteRequestChanges(r, settingsChanges("PUT /api/factory/host-settings", stored, settings))
-		}
+		noteRequestChanges(r, settingsChanges("PUT /api/factory/host-settings", prev, settings))
 		var controller *FactoryController
 		if concrete.controller != nil {
 			controller = concrete.controller

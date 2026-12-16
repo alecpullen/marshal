@@ -5,6 +5,7 @@ import (
 	"go/parser"
 	"go/token"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"sort"
 	"strconv"
@@ -248,6 +249,12 @@ var recordedMethods = []string{http.MethodPost, http.MethodPut, http.MethodPatch
 func TestEveryRecordedRouteHasAFragment(t *testing.T) {
 	patterns := auditRegisteredPatterns(t)
 	seen := map[string]bool{}
+	// The socket's own routes are not registered on a mux; they are checked
+	// by TestEverySocketRouteHasAFragment, and marked seen here so the reverse
+	// check below does not call them stale.
+	for _, route := range socketRoutes {
+		seen[route.method+" "+route.path] = true
+	}
 	for _, p := range patterns {
 		method, path := patternMethod(p.pattern)
 		methods := recordedMethods
@@ -380,5 +387,61 @@ func TestAFactoryCommandSummaryNamesItsKind(t *testing.T) {
 	// which the command-kind test is what fails naming it.
 	if got := auditFragmentFor("POST /api/factory/items/{id}/commands", "no_such_kind", ""); got != "changed" {
 		t.Fatalf("an unknown kind's fragment = %q, want the route's own %q", got, "changed")
+	}
+}
+
+// TestEverySocketRouteHasAFragment is D7's rule for the routes the local
+// socket serves before the shared mux (P4 D3, P6 B5, D9, plans 5 and 7). The
+// table is the one SocketHandler dispatches from and routeFor resolves a
+// record's template from, so a route added there without a fragment fails, and
+// a record of it names its template rather than the concrete path.
+func TestEverySocketRouteHasAFragment(t *testing.T) {
+	if len(socketRoutes) == 0 {
+		t.Fatal("no socket routes were found; the table has to be checked before it can hold anything")
+	}
+	s := NewServer(nil)
+	for _, route := range socketRoutes {
+		key := route.method + " " + route.path
+		frag, ok := auditFragments[key]
+		if !ok {
+			t.Errorf("%s is a recorded socket route the fragments table does not name: add its fragment to auditFragments", key)
+			continue
+		}
+		if !auditRecordsMethod(route.method) {
+			continue
+		}
+		if frag.Fragment == "" && len(frag.ByKind) == 0 && len(frag.ByTool) == 0 {
+			t.Errorf("%s has no fragment in auditFragments", key)
+		}
+		// routeFor must resolve the same template this table names, or a record
+		// of one falls back to the concrete path and loses its words.
+		path := strings.ReplaceAll(route.path, "{id}", "sample")
+		r := httptest.NewRequest(route.method, path, nil)
+		got, ids := s.routeFor(r)
+		if got != key {
+			t.Errorf("routeFor(%s %s) = %q, want the socket route's template %q", route.method, path, got, key)
+		}
+		if strings.Contains(route.path, "{id}") && ids["id"] != "sample" {
+			t.Errorf("routeFor(%s %s) ids = %v, want the id it matched", route.method, path, ids)
+		}
+	}
+}
+
+// TestRouteForResolvesCoordinatorPeerRoutes pins that a record of the
+// coordinator peer interface carries its template: the routes live on the
+// service's own mux, not on the shared one, and routeFor has to ask the mux
+// that dispatches them (coordinator_peer.go).
+func TestRouteForResolvesCoordinatorPeerRoutes(t *testing.T) {
+	s := NewServer(nil)
+	s.coordinatorPeers = &coordinatorPeerService{mux: http.NewServeMux()}
+	s.coordinatorPeerRoutes(s.coordinatorPeers)
+	r := httptest.NewRequest(http.MethodPost, "/api/coordinator/peers/assignments/task-1/asg-1/stop", nil)
+	route, ids := s.routeFor(r)
+	const want = "POST /api/coordinator/peers/assignments/{task}/{assignment}/stop"
+	if route != want {
+		t.Fatalf("routeFor = %q, want the peer route's template %q", route, want)
+	}
+	if ids["task"] != "task-1" || ids["assignment"] != "asg-1" {
+		t.Fatalf("ids = %v, want task-1 and asg-1", ids)
 	}
 }

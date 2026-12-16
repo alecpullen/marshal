@@ -246,22 +246,20 @@ func (s *Server) operatorDestination(w http.ResponseWriter, r *http.Request, sto
 	}
 	body.Daemon = s.operatorDaemon(body.Daemon)
 	requestID := strings.TrimSpace(r.URL.Query().Get("requestId"))
-	// The destination as it was stored, so the record can name the fields
-	// this save changed (who-did-what D8).
-	previous, hadPrevious := store.destination(body)
-	destinations, err := store.rememberDestination(body, requestID)
+	destinations, previous, wrote, err := store.rememberDestination(body, requestID)
 	if err != nil {
 		writeOperatorError(w, err, nil, nil)
 		return
 	}
-	before := destinationFields(contract.OperatorDestination{})
-	if hadPrevious {
-		before = destinationFields(previous)
+	// The write returns the destination it replaced, read under the same lock,
+	// so the record names the fields this save changed (who-did-what D8). A
+	// replayed request wrote nothing and names none.
+	if wrote {
+		after := destinationFields(contract.OperatorDestination{
+			Kind: body.Kind, ID: body.ID, Project: body.Project, Title: body.Title,
+		})
+		noteRequestChanges(r, settingsChanges("PUT /api/operator/destinations", destinationFields(previous), after))
 	}
-	after := destinationFields(contract.OperatorDestination{
-		Kind: body.Kind, ID: body.ID, Project: body.Project, Title: body.Title,
-	})
-	noteRequestChanges(r, settingsChanges("PUT /api/operator/destinations", before, after))
 	writeJSON(w, http.StatusOK, map[string]any{"destinations": destinations})
 }
 

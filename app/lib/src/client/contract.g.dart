@@ -9376,6 +9376,7 @@ class FactoryPrePublishProfile {
     required this.digest,
     required this.available,
     this.reason,
+    this.cases,
   });
 
   final String name;
@@ -9389,6 +9390,11 @@ class FactoryPrePublishProfile {
   final String digest;
   final bool available;
   final String? reason;
+  /// Cases are the stable test case IDs this profile defines. A Factory
+  /// acceptance criterion names one of them; it is optional and omitted when
+  /// the profile declares none, so descriptors journalled before cases existed
+  /// keep their bytes.
+  final List<String>? cases;
 
   factory FactoryPrePublishProfile.fromJson(Map<String, dynamic> json) {
     return FactoryPrePublishProfile(
@@ -9409,6 +9415,10 @@ class FactoryPrePublishProfile {
       digest: json['digest'] as String,
       available: json['available'] as bool,
       reason: json['reason'] as String?,
+      cases: _listOrNull(
+        json['cases'],
+        (value) => value as String,
+      ),
     );
   }
 
@@ -9432,6 +9442,157 @@ class FactoryPrePublishProfile {
     }
     json['digest'] = digest;
     json['available'] = available;
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    if (cases != null) {
+      json['cases'] = cases!;
+    }
+    return json;
+  }
+}
+
+/// FactoryAcceptanceCriterion is one structured acceptance criterion a Factory
+/// draft declares (design D4). It carries a unique stable ID, a short observable
+/// assertion, the name of an approved verification profile, a stable test case
+/// ID from that profile, and its mode: observe (evidence only) or required (a
+/// pass is needed before the item is ready). The profile is a name only; the
+/// bridge resolves its descriptor and freezes it at approval.
+class FactoryAcceptanceCriterion {
+  const FactoryAcceptanceCriterion({
+    required this.id,
+    required this.assertion,
+    required this.profile,
+    required this.caseID,
+    required this.mode,
+  });
+
+  final String id;
+  final String assertion;
+  final String profile;
+  final String caseID;
+  final String mode;
+
+  factory FactoryAcceptanceCriterion.fromJson(Map<String, dynamic> json) {
+    return FactoryAcceptanceCriterion(
+      id: json['id'] as String,
+      assertion: json['assertion'] as String,
+      profile: json['profile'] as String,
+      caseID: json['caseId'] as String,
+      mode: json['mode'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['assertion'] = assertion;
+    json['profile'] = profile;
+    json['caseId'] = caseID;
+    json['mode'] = mode;
+    return json;
+  }
+}
+
+/// FactoryResolvedAcceptanceCriterion is one criterion with the profile
+/// descriptor digest the host resolved when the approval was frozen. It is what
+/// an approval stores: a later catalog change moves the digest and is refused as
+/// changed rather than silently running under the older approval.
+class FactoryResolvedAcceptanceCriterion {
+  const FactoryResolvedAcceptanceCriterion({
+    required this.id,
+    required this.assertion,
+    required this.profile,
+    required this.profileDigest,
+    required this.caseID,
+    required this.mode,
+  });
+
+  final String id;
+  final String assertion;
+  final String profile;
+  final String profileDigest;
+  final String caseID;
+  final String mode;
+
+  factory FactoryResolvedAcceptanceCriterion.fromJson(Map<String, dynamic> json) {
+    return FactoryResolvedAcceptanceCriterion(
+      id: json['id'] as String,
+      assertion: json['assertion'] as String,
+      profile: json['profile'] as String,
+      profileDigest: json['profileDigest'] as String,
+      caseID: json['caseId'] as String,
+      mode: json['mode'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['assertion'] = assertion;
+    json['profile'] = profile;
+    json['profileDigest'] = profileDigest;
+    json['caseId'] = caseID;
+    json['mode'] = mode;
+    return json;
+  }
+}
+
+/// FactoryDryRunAcceptanceCriterion is one resolution a dry run reports beside
+/// the criterion it resolves: the descriptor digest, the workspace capability,
+/// and whether the host can run it. Reason explains a criterion that cannot run
+/// without carrying a host path or descriptor.
+class FactoryDryRunAcceptanceCriterion {
+  const FactoryDryRunAcceptanceCriterion({
+    required this.id,
+    required this.assertion,
+    required this.profile,
+    this.profileDigest,
+    this.workspaceCapability,
+    required this.caseID,
+    required this.mode,
+    required this.runnable,
+    this.reason,
+  });
+
+  final String id;
+  final String assertion;
+  final String profile;
+  final String? profileDigest;
+  final String? workspaceCapability;
+  final String caseID;
+  final String mode;
+  final bool runnable;
+  final String? reason;
+
+  factory FactoryDryRunAcceptanceCriterion.fromJson(Map<String, dynamic> json) {
+    return FactoryDryRunAcceptanceCriterion(
+      id: json['id'] as String,
+      assertion: json['assertion'] as String,
+      profile: json['profile'] as String,
+      profileDigest: json['profileDigest'] as String?,
+      workspaceCapability: json['workspaceCapability'] as String?,
+      caseID: json['caseId'] as String,
+      mode: json['mode'] as String,
+      runnable: json['runnable'] as bool,
+      reason: json['reason'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['assertion'] = assertion;
+    json['profile'] = profile;
+    if (profileDigest != null) {
+      json['profileDigest'] = profileDigest;
+    }
+    if (workspaceCapability != null) {
+      json['workspaceCapability'] = workspaceCapability;
+    }
+    json['caseId'] = caseID;
+    json['mode'] = mode;
+    json['runnable'] = runnable;
     if (reason != null) {
       json['reason'] = reason;
     }
@@ -9827,6 +9988,7 @@ class FactoryCreate {
     this.refreshSources,
     this.submissionID,
     this.priority,
+    this.acceptanceCriteria,
   });
 
   final String requestID;
@@ -9873,6 +10035,10 @@ class FactoryCreate {
   /// its bytes, and "" means normal — the canonical shape a draft authored at
   /// normal stores.
   final String? priority;
+  /// AcceptanceCriteria are the structured criteria the draft declares (design
+  /// D4). It is optional, so a prose-only plan — and every draft written
+  /// before criteria existed — stores exactly the bytes it always did.
+  final List<FactoryAcceptanceCriterion>? acceptanceCriteria;
 
   factory FactoryCreate.fromJson(Map<String, dynamic> json) {
     return FactoryCreate(
@@ -9916,6 +10082,10 @@ class FactoryCreate {
       refreshSources: json['refreshSources'] as bool?,
       submissionID: json['submissionId'] as String?,
       priority: json['priority'] as String?,
+      acceptanceCriteria: _listOrNull(
+        json['acceptanceCriteria'],
+        (value) => _object(value, FactoryAcceptanceCriterion.fromJson),
+      ),
     );
   }
 
@@ -9959,6 +10129,11 @@ class FactoryCreate {
     if (priority != null) {
       json['priority'] = priority;
     }
+    if (acceptanceCriteria != null) {
+      json['acceptanceCriteria'] = [
+        for (final value in acceptanceCriteria!) value.toJson(),
+      ];
+    }
     return json;
   }
 }
@@ -9978,6 +10153,8 @@ class FactoryApproval {
     required this.approvedAt,
     this.routeOnly,
     this.prePublish,
+    this.acceptanceCriteria,
+    this.acceptanceCriteriaDigest,
   });
 
   final int revision;
@@ -10019,6 +10196,13 @@ class FactoryApproval {
   /// that selected no profile — including every approval journalled before
   /// profiles existed — carries none and keeps its bytes.
   final FactoryPrePublishProfile? prePublish;
+  /// AcceptanceCriteria are the resolved criteria this revision froze, each
+  /// naming the profile descriptor digest the host computed. AcceptanceCriteriaDigest
+  /// binds them. Both are optional: an approval of a prose-only plan — and
+  /// every approval journalled before criteria existed — carries neither and
+  /// keeps its bytes.
+  final List<FactoryResolvedAcceptanceCriterion>? acceptanceCriteria;
+  final String? acceptanceCriteriaDigest;
 
   factory FactoryApproval.fromJson(Map<String, dynamic> json) {
     return FactoryApproval(
@@ -10056,6 +10240,11 @@ class FactoryApproval {
         json['prePublish'],
         FactoryPrePublishProfile.fromJson,
       ),
+      acceptanceCriteria: _listOrNull(
+        json['acceptanceCriteria'],
+        (value) => _object(value, FactoryResolvedAcceptanceCriterion.fromJson),
+      ),
+      acceptanceCriteriaDigest: json['acceptanceCriteriaDigest'] as String?,
     );
   }
 
@@ -10087,6 +10276,14 @@ class FactoryApproval {
     }
     if (prePublish != null) {
       json['prePublish'] = prePublish!.toJson();
+    }
+    if (acceptanceCriteria != null) {
+      json['acceptanceCriteria'] = [
+        for (final value in acceptanceCriteria!) value.toJson(),
+      ];
+    }
+    if (acceptanceCriteriaDigest != null) {
+      json['acceptanceCriteriaDigest'] = acceptanceCriteriaDigest;
     }
     return json;
   }
@@ -12903,6 +13100,7 @@ class FactoryDryRunItem {
     this.notAlongside,
     this.refusal,
     this.priority,
+    this.acceptanceCriteria,
   });
 
   final String? key;
@@ -12917,6 +13115,10 @@ class FactoryDryRunItem {
   /// (`urgent | high | normal | low`): a dry run reports the resolved value
   /// rather than the sparse one, so a client can show what the item would be.
   final String? priority;
+  /// AcceptanceCriteria is the resolved evidence for the draft's criteria:
+  /// each criterion with its profile descriptor digest, workspace capability
+  /// and whether it can run. It is absent for a prose-only plan.
+  final List<FactoryDryRunAcceptanceCriterion>? acceptanceCriteria;
 
   factory FactoryDryRunItem.fromJson(Map<String, dynamic> json) {
     return FactoryDryRunItem(
@@ -12947,6 +13149,10 @@ class FactoryDryRunItem {
         FactoryRefusalView.fromJson,
       ),
       priority: json['priority'] as String?,
+      acceptanceCriteria: _listOrNull(
+        json['acceptanceCriteria'],
+        (value) => _object(value, FactoryDryRunAcceptanceCriterion.fromJson),
+      ),
     );
   }
 
@@ -12970,6 +13176,11 @@ class FactoryDryRunItem {
     }
     if (priority != null) {
       json['priority'] = priority;
+    }
+    if (acceptanceCriteria != null) {
+      json['acceptanceCriteria'] = [
+        for (final value in acceptanceCriteria!) value.toJson(),
+      ];
     }
     return json;
   }
@@ -14003,6 +14214,8 @@ class FactoryRevisionProposal {
     this.delivery,
     this.followUpRequestID,
     this.followUpItemID,
+    this.acceptanceCriteria,
+    this.acceptanceCriteriaDigest,
     required this.createdAt,
     required this.updatedAt,
   });
@@ -14032,6 +14245,13 @@ class FactoryRevisionProposal {
   final FactoryRevisionDelivery? delivery;
   final String? followUpRequestID;
   final String? followUpItemID;
+  /// AcceptanceCriteria and AcceptanceCriteriaDigest are the resolved criteria
+  /// this proposal would freeze if activated. A proposal that changes only
+  /// plan/spec carries the active approval's criteria unchanged, so the
+  /// comparison shows criteria only when they moved. They are optional, so
+  /// proposals journalled before criteria existed keep their bytes.
+  final List<FactoryResolvedAcceptanceCriterion>? acceptanceCriteria;
+  final String? acceptanceCriteriaDigest;
   final String createdAt;
   final String updatedAt;
 
@@ -14064,6 +14284,11 @@ class FactoryRevisionProposal {
       ),
       followUpRequestID: json['followUpRequestId'] as String?,
       followUpItemID: json['followUpItemId'] as String?,
+      acceptanceCriteria: _listOrNull(
+        json['acceptanceCriteria'],
+        (value) => _object(value, FactoryResolvedAcceptanceCriterion.fromJson),
+      ),
+      acceptanceCriteriaDigest: json['acceptanceCriteriaDigest'] as String?,
       createdAt: json['createdAt'] as String,
       updatedAt: json['updatedAt'] as String,
     );
@@ -14112,6 +14337,14 @@ class FactoryRevisionProposal {
     if (followUpItemID != null) {
       json['followUpItemId'] = followUpItemID;
     }
+    if (acceptanceCriteria != null) {
+      json['acceptanceCriteria'] = [
+        for (final value in acceptanceCriteria!) value.toJson(),
+      ];
+    }
+    if (acceptanceCriteriaDigest != null) {
+      json['acceptanceCriteriaDigest'] = acceptanceCriteriaDigest;
+    }
     json['createdAt'] = createdAt;
     json['updatedAt'] = updatedAt;
     return json;
@@ -14138,6 +14371,8 @@ class FactoryRevisionCommand {
     this.routing,
     this.strategy,
     this.followUp,
+    this.acceptanceCriteria,
+    this.acceptanceCriteriaDigest,
   });
 
   final String? proposalID;
@@ -14152,6 +14387,13 @@ class FactoryRevisionCommand {
   final String? routing;
   final String? strategy;
   final FactoryCreate? followUp;
+  /// AcceptanceCriteria is the criteria list a revision_propose changes. An
+  /// omitted list inherits the active approval's criteria. AcceptanceCriteriaDigest
+  /// is what an authorization names to bind the exact criteria it approves;
+  /// a command whose digest does not match the proposal conflicts rather than
+  /// approving a different list.
+  final List<FactoryAcceptanceCriterion>? acceptanceCriteria;
+  final String? acceptanceCriteriaDigest;
 
   factory FactoryRevisionCommand.fromJson(Map<String, dynamic> json) {
     return FactoryRevisionCommand(
@@ -14173,6 +14415,11 @@ class FactoryRevisionCommand {
         json['followUp'],
         FactoryCreate.fromJson,
       ),
+      acceptanceCriteria: _listOrNull(
+        json['acceptanceCriteria'],
+        (value) => _object(value, FactoryAcceptanceCriterion.fromJson),
+      ),
+      acceptanceCriteriaDigest: json['acceptanceCriteriaDigest'] as String?,
     );
   }
 
@@ -14213,6 +14460,14 @@ class FactoryRevisionCommand {
     }
     if (followUp != null) {
       json['followUp'] = followUp!.toJson();
+    }
+    if (acceptanceCriteria != null) {
+      json['acceptanceCriteria'] = [
+        for (final value in acceptanceCriteria!) value.toJson(),
+      ];
+    }
+    if (acceptanceCriteriaDigest != null) {
+      json['acceptanceCriteriaDigest'] = acceptanceCriteriaDigest;
     }
     return json;
   }

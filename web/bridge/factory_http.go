@@ -260,6 +260,9 @@ func (a *factoryAPI) createFrom(p *factoryPrincipal, req FactoryCreate) (Factory
 	if err = a.preflight(context.Background(), resolved.Config, req.RequestID); err != nil {
 		return FactoryItem{}, err
 	}
+	if err = a.factoryValidateAcceptanceCriteria(context.Background(), resolved.Config.ProjectRoot, resolved.AcceptanceCriteria, false); err != nil {
+		return FactoryItem{}, err
+	}
 	return a.store.CreateResolvedFrom(req, resolved, p, time.Now().UTC())
 }
 
@@ -505,6 +508,9 @@ func (a *factoryAPI) prepareDraftWithSources(req FactoryCreate) (FactoryCreate, 
 	if err = a.preflight(context.Background(), resolved.Config, req.RequestID); err != nil {
 		return FactoryCreate{}, nil, err
 	}
+	if err = a.factoryValidateAcceptanceCriteria(context.Background(), resolved.Config.ProjectRoot, resolved.AcceptanceCriteria, false); err != nil {
+		return FactoryCreate{}, nil, err
+	}
 	return resolved, sources, nil
 }
 
@@ -704,6 +710,15 @@ func (a *factoryAPI) CommandAuthorized(ctx context.Context, id string, cmd Facto
 			return FactoryItem{}, err
 		}
 		cmd.PrePublishFreeze = profile
+		criteria := item.Draft.AcceptanceCriteria
+		if cmd.Kind == "retry" {
+			criteria = cmd.Replacement.AcceptanceCriteria
+		}
+		frozenCriteria, _, err := a.factoryFreezeAcceptanceCriteria(ctx, conf.ProjectRoot, criteria)
+		if err != nil {
+			return FactoryItem{}, err
+		}
+		cmd.AcceptanceCriteriaFreeze = frozenCriteria
 	}
 	return a.controller.CommandAuthorized(ctx, id, cmd, p)
 }
@@ -729,6 +744,9 @@ func (a *factoryAPI) CreateFrozen(req, resolved FactoryCreate) (FactoryItem, err
 		return FactoryItem{}, factoryInputError(err)
 	}
 	if err := a.preflight(context.Background(), resolved.Config, req.RequestID); err != nil {
+		return FactoryItem{}, err
+	}
+	if err := a.factoryValidateAcceptanceCriteria(context.Background(), resolved.Config.ProjectRoot, resolved.AcceptanceCriteria, false); err != nil {
 		return FactoryItem{}, err
 	}
 	return a.store.CreateResolved(req, resolved, time.Now().UTC())
@@ -806,6 +824,11 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 			return FactoryItem{}, err
 		}
 		cmd.PrePublishFreeze = profile
+		frozenCriteria, _, err := a.factoryFreezeAcceptanceCriteria(ctx, item.Draft.Config.ProjectRoot, item.Draft.AcceptanceCriteria)
+		if err != nil {
+			return FactoryItem{}, err
+		}
+		cmd.AcceptanceCriteriaFreeze = frozenCriteria
 	}
 	if cmd.Kind == "retry" {
 		if cmd.Replacement != nil {
@@ -857,6 +880,11 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 				return FactoryItem{}, err
 			}
 			cmd.PrePublishFreeze = profile
+			frozenCriteria, _, err := a.factoryFreezeAcceptanceCriteria(ctx, cmd.Replacement.Config.ProjectRoot, cmd.Replacement.AcceptanceCriteria)
+			if err != nil {
+				return FactoryItem{}, err
+			}
+			cmd.AcceptanceCriteriaFreeze = frozenCriteria
 		}
 	}
 	if cmd.Kind == "set_route" {

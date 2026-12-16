@@ -6219,7 +6219,12 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		if i.State != "draft" {
 			return fmt.Errorf("%w: the item is %s, and only a draft can be approved", ErrFactoryConflict, i.State)
 		}
-		a := FactoryApproval{Revision: uint64(len(i.Approvals) + 1), Plan: i.Draft.Plan, Spec: i.Draft.Spec, PlanFrom: factoryCloneSource(i.Draft.PlanFrom), SpecFrom: factoryCloneSource(i.Draft.SpecFrom), PlanHash: factoryApprovalHash(i.Draft.Plan, i.Draft.Spec, i.Draft.EditSnapshot), Config: i.Draft.Config, EditSnapshot: factoryCloneSnapshot(i.Draft.EditSnapshot), ApprovedAt: now}
+		if len(i.Draft.AcceptanceCriteria) > 0 && len(c.AcceptanceCriteriaFreeze) == 0 {
+			return fmt.Errorf("%w: acceptance criteria must be resolved against the profile catalog before approval", ErrFactoryConflict)
+		}
+		criteria := factoryCloneResolvedCriteria(c.AcceptanceCriteriaFreeze)
+		criteriaDigest := factoryAcceptanceCriteriaDigest(criteria)
+		a := FactoryApproval{Revision: uint64(len(i.Approvals) + 1), Plan: i.Draft.Plan, Spec: i.Draft.Spec, PlanFrom: factoryCloneSource(i.Draft.PlanFrom), SpecFrom: factoryCloneSource(i.Draft.SpecFrom), PlanHash: factoryApprovalHashWithCriteria(i.Draft.Plan, i.Draft.Spec, i.Draft.EditSnapshot, criteriaDigest), Config: i.Draft.Config, EditSnapshot: factoryCloneSnapshot(i.Draft.EditSnapshot), AcceptanceCriteria: criteria, AcceptanceCriteriaDigest: criteriaDigest, ApprovedAt: now}
 		if c.ImplementerFreeze != nil && c.ReviewerFreeze != nil {
 			// The resolved pair this revision freezes rides the same append as
 			// the approval, so a later default change cannot reach it.
@@ -6331,7 +6336,12 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 			// omits the snapshot drops the selection, because the caller said
 			// what this draft is now made of. The record of where the text came
 			// from is taken the same way, for the same reason.
-			a := FactoryApproval{Revision: uint64(len(i.Approvals) + 1), Plan: r.Plan, Spec: r.Spec, PlanFrom: factoryCloneSource(r.PlanFrom), SpecFrom: factoryCloneSource(r.SpecFrom), PlanHash: factoryApprovalHash(r.Plan, r.Spec, r.EditSnapshot), Config: r.Config, EditSnapshot: factoryCloneSnapshot(r.EditSnapshot), ApprovedAt: now}
+			if len(r.AcceptanceCriteria) > 0 && len(c.AcceptanceCriteriaFreeze) == 0 {
+				return fmt.Errorf("%w: acceptance criteria must be resolved against the profile catalog before approval", ErrFactoryConflict)
+			}
+			criteria := factoryCloneResolvedCriteria(c.AcceptanceCriteriaFreeze)
+			criteriaDigest := factoryAcceptanceCriteriaDigest(criteria)
+			a := FactoryApproval{Revision: uint64(len(i.Approvals) + 1), Plan: r.Plan, Spec: r.Spec, PlanFrom: factoryCloneSource(r.PlanFrom), SpecFrom: factoryCloneSource(r.SpecFrom), PlanHash: factoryApprovalHashWithCriteria(r.Plan, r.Spec, r.EditSnapshot, criteriaDigest), Config: r.Config, EditSnapshot: factoryCloneSnapshot(r.EditSnapshot), AcceptanceCriteria: criteria, AcceptanceCriteriaDigest: criteriaDigest, ApprovedAt: now}
 			if c.ImplementerFreeze != nil && c.ReviewerFreeze != nil {
 				a.ImplementerSubagents, a.ReviewerSubagents = *c.ImplementerFreeze, *c.ReviewerFreeze
 			}

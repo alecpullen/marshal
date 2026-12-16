@@ -484,6 +484,7 @@ type fileVerificationProfile struct {
 	TimeoutSeconds int      `toml:"timeout_seconds,omitempty"`
 	Capability     string   `toml:"capability,omitempty"`
 	Image          string   `toml:"image,omitempty"`
+	Cases          []string `toml:"cases,omitempty"`
 }
 
 type fileBudgets struct {

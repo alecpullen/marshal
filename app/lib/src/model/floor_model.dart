@@ -1323,7 +1323,7 @@ FloorOrderSummary _summarize(
 
   final progressLabel = item.pRs.isNotEmpty
       ? '${item.pRs.length} ${item.pRs.length == 1 ? 'PR' : 'PRs'}'
-      : 'Round ${item.rounds.length}';
+      : roundLineOf(item) ?? 'Round ${item.rounds.length}';
 
   return FloorOrderSummary(
     host: host,
@@ -1435,7 +1435,7 @@ String _summaryLabel(
     final config = item.approvals.isEmpty
         ? item.draft.config
         : item.approvals.last.config;
-    return 'Repair ${item.rounds.length}/${config.maxRounds}';
+    return roundLineOf(item) ?? 'Repair ${item.rounds.length}/${config.maxRounds}';
   }
   return switch (stage) {
     Stage.plan => item.state == 'draft' ? 'Draft' : 'Planning',

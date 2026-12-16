@@ -330,12 +330,15 @@ FactoryCI factoryCI({
 });
 
 /// One round as a test writes one; a null [ci] is a round that recorded none.
+/// [causes] names what the round was for, omitted for a round journalled
+/// before causes existed.
 FactoryRound factoryRound({
   int number = 1,
   FactoryCI? ci,
   FactoryReport? review,
   int approvalRevision = 1,
   String? carriedReviewFrom,
+  List<String>? causes,
 }) => FactoryRound.fromJson({
   'number': number,
   'approvalRevision': approvalRevision,
@@ -348,6 +351,7 @@ FactoryRound factoryRound({
   'carriedReviewFrom': ?carriedReviewFrom,
   'startedAt': '2026-11-17T09:00:00Z',
   'finishedAt': '2026-11-17T09:20:00Z',
+  'causes': ?causes,
 });
 
 /// One review finding as a test writes one: a [reportedSeverity] is the

@@ -181,6 +181,70 @@ func TestSummaryCarriesTheItemsOwnPriorityTier(t *testing.T) {
 	}
 }
 
+// TestSummaryCountsRoundCauses proves the summary a list reads carries the
+// counts the Studio's round line draws (design D7): the repairs that spend the
+// allowance, the conflict merges, the questions and the resumes. An item whose
+// rounds record no causes carries none, so an older item reads as it always did.
+func TestSummaryCountsRoundCauses(t *testing.T) {
+	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	item := summaryTestItem("a", "implementing", 6, at)
+	causes := [][]string{
+		{contract.FactoryRoundCauseFirst},
+		{contract.FactoryRoundCauseConflict},
+		{contract.FactoryRoundCauseReview, contract.FactoryRoundCauseConflict},
+		{contract.FactoryRoundCauseQuestion},
+		{contract.FactoryRoundCauseResume},
+		{contract.FactoryRoundCauseCI},
+	}
+	for n := range item.Rounds {
+		item.Rounds[n].Causes = causes[n]
+	}
+	sum := factorySummarize(item)
+	got := sum.RoundCauses
+	if got == nil {
+		t.Fatal("the summary of an item with causes carries none")
+	}
+	if got.Repairs != 3 || got.Merges != 2 || got.Questions != 1 || got.Resumes != 1 {
+		t.Fatalf("the summary counts %+v, want 3 repairs, 2 merges, 1 question, 1 resume", *got)
+	}
+	body, err := json.Marshal(sum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), `"roundCauses":{"repairs":3,"merges":2,"questions":1,"resumes":1}`) {
+		t.Fatalf("the summary carries no counts on the wire: %s", body)
+	}
+
+	// An item whose rounds record no causes carries none: the Studio reads it
+	// as it always did.
+	old := factorySummarize(summaryTestItem("b", "implementing", 4, at))
+	if old.RoundCauses != nil {
+		t.Fatalf("a summary of an old item carries %+v", *old.RoundCauses)
+	}
+	oldBody, err := json.Marshal(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(oldBody), "roundCauses") {
+		t.Fatalf("the summary of an old item carries a count on the wire: %s", oldBody)
+	}
+
+	// A round journalled before causes existed counts as a repair, as it spends
+	// the allowance (design D1).
+	half := summaryTestItem("c", "implementing", 3, at)
+	half.Rounds[2].Causes = []string{contract.FactoryRoundCauseReview}
+	if got := factorySummarize(half).RoundCauses; got == nil || got.Repairs != 3 {
+		t.Fatalf("the summary counts %+v, want 3 repairs", got)
+	}
+
+	// The route's own answer carries them, not only the reduced struct.
+	srv := summaryRoute(t, &listAPI{items: []FactoryItem{item}})
+	page := getSummaries(t, srv, "?view=summary")
+	if len(page.Items) != 1 || page.Items[0].RoundCauses == nil || page.Items[0].RoundCauses.Repairs != 3 {
+		t.Fatalf("the list holds %+v, want one item with 3 repairs", page.Items)
+	}
+}
+
 func TestSummaryListLeavesOutClosedAndDiscardedByDefault(t *testing.T) {
 	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 	live := summaryTestItem("live", "implementing", 2, at)

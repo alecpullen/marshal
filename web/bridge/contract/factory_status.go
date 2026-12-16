@@ -28,6 +28,11 @@ type FactoryItemStatus struct {
 	// RetryNeedsRounds is true when a retry must grant rounds: the item's
 	// round allowance is spent.
 	RetryNeedsRounds bool `json:"retryNeedsRounds"`
+	// RetryNeedsMerges is true when a retry must grant merges: the item's
+	// conflict-merge cap is spent, so a retry that granted none would be
+	// refused (design D3, D7). It is omitted when false, so a status a client
+	// reads from an older bridge keeps its shape.
+	RetryNeedsMerges bool `json:"retryNeedsMerges,omitempty"`
 	// Worker is the item's newest worker as the fleet holds it, or nil when
 	// the item has none.
 	Worker *FactoryWorkerStatus `json:"worker,omitempty"`

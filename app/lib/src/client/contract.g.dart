@@ -12804,6 +12804,7 @@ class FactoryItem {
     this.stack,
     this.priority,
     this.leftForPerson,
+    this.roundCauses,
   });
 
   final String id;
@@ -12887,6 +12888,12 @@ class FactoryItem {
   /// omitted when empty, so an item journalled before it existed replays
   /// unchanged.
   final List<String>? leftForPerson;
+  /// RoundCauses counts the item's rounds by what each was for, and is set
+  /// on a summary alone: a whole item carries every round's causes, so a
+  /// client counts them itself. It is omitted when the item's rounds record
+  /// no causes, and appended last, so an item journalled before it replays
+  /// unchanged (design D7).
+  final FactoryRoundCauseCounts? roundCauses;
 
   factory FactoryItem.fromJson(Map<String, dynamic> json) {
     return FactoryItem(
@@ -12974,6 +12981,10 @@ class FactoryItem {
         json['leftForPerson'],
         (value) => value as String,
       ),
+      roundCauses: _objectOrNull(
+        json['roundCauses'],
+        FactoryRoundCauseCounts.fromJson,
+      ),
     );
   }
 
@@ -13049,6 +13060,55 @@ class FactoryItem {
     }
     if (leftForPerson != null) {
       json['leftForPerson'] = leftForPerson!;
+    }
+    if (roundCauses != null) {
+      json['roundCauses'] = roundCauses!.toJson();
+    }
+    return json;
+  }
+}
+
+/// FactoryRoundCauseCounts counts an item's rounds by what each was for, as the
+/// Studio's round line reads them (design D7): Repairs is the rounds that spend
+/// the approval's allowance, including a round journalled before causes existed
+/// (design D1); Merges the current approval's conflict merges (design D3);
+/// Questions the answered questions; and Resumes the resumes. Each count is
+/// omitted when zero, so a summary that carries none replays unchanged.
+class FactoryRoundCauseCounts {
+  const FactoryRoundCauseCounts({
+    this.repairs,
+    this.merges,
+    this.questions,
+    this.resumes,
+  });
+
+  final int? repairs;
+  final int? merges;
+  final int? questions;
+  final int? resumes;
+
+  factory FactoryRoundCauseCounts.fromJson(Map<String, dynamic> json) {
+    return FactoryRoundCauseCounts(
+      repairs: (json['repairs'] as num?)?.toInt(),
+      merges: (json['merges'] as num?)?.toInt(),
+      questions: (json['questions'] as num?)?.toInt(),
+      resumes: (json['resumes'] as num?)?.toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (repairs != null) {
+      json['repairs'] = repairs;
+    }
+    if (merges != null) {
+      json['merges'] = merges;
+    }
+    if (questions != null) {
+      json['questions'] = questions;
+    }
+    if (resumes != null) {
+      json['resumes'] = resumes;
     }
     return json;
   }
@@ -13168,6 +13228,7 @@ class FactoryItemSummary {
     required this.roundCount,
     required this.planHead,
     required this.planTasks,
+    this.roundCauses,
   });
 
   final String id;
@@ -13222,6 +13283,12 @@ class FactoryItemSummary {
   /// draft's. They are what a list reads of the plan text.
   final String planHead;
   final List<int> planTasks;
+  /// RoundCauses counts the item's rounds by what each was for (design D7):
+  /// the repairs that spend the allowance, the conflict merges, the answered
+  /// questions and the resumes. It stands in for the earlier rounds the
+  /// summary leaves out. It is omitted when the item's rounds record no
+  /// causes, so a summary the Studio reads as an older bridge's is unchanged.
+  final FactoryRoundCauseCounts? roundCauses;
 
   factory FactoryItemSummary.fromJson(Map<String, dynamic> json) {
     return FactoryItemSummary(
@@ -13307,6 +13374,10 @@ class FactoryItemSummary {
         json['planTasks'],
         (value) => (value as num).toInt(),
       ),
+      roundCauses: _objectOrNull(
+        json['roundCauses'],
+        FactoryRoundCauseCounts.fromJson,
+      ),
     );
   }
 
@@ -13378,6 +13449,9 @@ class FactoryItemSummary {
     json['roundCount'] = roundCount;
     json['planHead'] = planHead;
     json['planTasks'] = planTasks;
+    if (roundCauses != null) {
+      json['roundCauses'] = roundCauses!.toJson();
+    }
     return json;
   }
 }
@@ -16564,6 +16638,7 @@ class FactoryItemStatus {
     this.nextRound,
     this.continuing,
     required this.retryNeedsRounds,
+    this.retryNeedsMerges,
     this.worker,
     this.checkoutHead,
     required this.unpushed,
@@ -16600,6 +16675,11 @@ class FactoryItemStatus {
   /// RetryNeedsRounds is true when a retry must grant rounds: the item's
   /// round allowance is spent.
   final bool retryNeedsRounds;
+  /// RetryNeedsMerges is true when a retry must grant merges: the item's
+  /// conflict-merge cap is spent, so a retry that granted none would be
+  /// refused (design D3, D7). It is omitted when false, so a status a client
+  /// reads from an older bridge keeps its shape.
+  final bool? retryNeedsMerges;
   /// Worker is the item's newest worker as the fleet holds it, or nil when
   /// the item has none.
   final FactoryWorkerStatus? worker;
@@ -16682,6 +16762,7 @@ class FactoryItemStatus {
       nextRound: (json['nextRound'] as num?)?.toInt(),
       continuing: (json['continuing'] as num?)?.toInt(),
       retryNeedsRounds: json['retryNeedsRounds'] as bool,
+      retryNeedsMerges: json['retryNeedsMerges'] as bool?,
       worker: _objectOrNull(
         json['worker'],
         FactoryWorkerStatus.fromJson,
@@ -16732,6 +16813,9 @@ class FactoryItemStatus {
       json['continuing'] = continuing;
     }
     json['retryNeedsRounds'] = retryNeedsRounds;
+    if (retryNeedsMerges != null) {
+      json['retryNeedsMerges'] = retryNeedsMerges;
+    }
     if (worker != null) {
       json['worker'] = worker!.toJson();
     }

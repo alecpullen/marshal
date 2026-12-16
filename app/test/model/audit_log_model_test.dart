@@ -163,6 +163,84 @@ void main() {
     expect(last, isNot(contains('cursor=')));
   });
 
+  test('a filtered item never shows the rows from before it', () async {
+    page([record(item: 'w-1')]);
+    final model = modelOf();
+    addTearDown(model.dispose);
+    await model.load();
+    expect(model.items, hasLength(1));
+
+    // The item's reload is held in flight: the list it showed before the
+    // filter changed must not stand while the new query is read.
+    bridge.reply(
+      'GET',
+      '/api/audit',
+      FakeReply(
+        200,
+        headers: const {'content-type': 'application/json'},
+        body: jsonEncode({
+          'records': [record(item: 'w-2')],
+        }),
+        delay: const Duration(milliseconds: 50),
+      ),
+    );
+    final reload = model.filterItem('w-2');
+    expect(model.items, isEmpty);
+    expect(model.loading, isTrue);
+
+    await reload;
+
+    expect(model.items.single.subjectId, 'w-2');
+    expect(bridge.requests.last.uri, contains('item=w-2'));
+  });
+
+  test(
+    'a filter change while a load is pending reads the new filter',
+    () async {
+      page([record(item: 'w-1')]);
+      final model = modelOf();
+      addTearDown(model.dispose);
+      await model.load();
+      expect(model.items, hasLength(1));
+
+      // A reload of the unfiltered list is in flight when the person filters
+      // by item: the held answer belongs to the other query, and the new one
+      // is read after it.
+      bridge.replyOnce(
+        'GET',
+        '/api/audit',
+        FakeReply(
+          200,
+          headers: const {'content-type': 'application/json'},
+          body: jsonEncode({
+            'records': [record(item: 'w-1')],
+          }),
+          delay: const Duration(milliseconds: 50),
+        ),
+      );
+      bridge.replyOnce(
+        'GET',
+        '/api/audit',
+        FakeReply(
+          200,
+          headers: const {'content-type': 'application/json'},
+          body: jsonEncode({
+            'records': [record(item: 'w-2')],
+          }),
+        ),
+      );
+      final pending = model.refresh();
+      final filtered = model.filterItem('w-2');
+      expect(model.items, isEmpty, reason: 'the earlier rows are gone at once');
+
+      await pending;
+      await filtered;
+
+      expect(model.items.map((row) => row.subjectId), ['w-2']);
+      expect(bridge.requests.last.uri, contains('item=w-2'));
+    },
+  );
+
   test('a host with no audit log reads as no log, not an error', () async {
     // An older daemon does not serve the route at all.
     bridge.reply(

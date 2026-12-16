@@ -454,6 +454,14 @@ class AuditLogModel extends SectionModel<AuditRow> {
   bool _loadingMore = false;
   String? _moreError;
 
+  /// The query the filters describe: a filter change starts another, and the
+  /// answer to an earlier one is dropped (D4).
+  int _query = 0;
+
+  /// Whether a filter changed while a read was in flight, so the new query is
+  /// read as soon as the held answer lands.
+  bool _reloadQueued = false;
+
   String _person = '';
   String _surface = '';
   String _project = '';
@@ -529,9 +537,26 @@ class AuditLogModel extends SectionModel<AuditRow> {
       _project.isNotEmpty ||
       _item.isNotEmpty;
 
+  /// Reads the log under the filters in force, and reads again when a filter
+  /// changed while a read was in flight: the held answer belongs to the
+  /// earlier query, which is dropped (D4).
+  @override
+  Future<void> load() async {
+    if (loading) {
+      _reloadQueued = true;
+      return;
+    }
+    await super.load();
+    while (_reloadQueued) {
+      _reloadQueued = false;
+      await super.load();
+    }
+  }
+
   /// Reads the first page, from the newest record, under the filters in force.
   @override
   Future<List<AuditRow>> fetch() async {
+    final query = _query;
     _cursor = '';
     _moreError = null;
     _noLog = false;
@@ -543,6 +568,10 @@ class AuditLogModel extends SectionModel<AuditRow> {
       project: _project,
       item: _item,
     );
+    // A filter changed while this read was in flight: its answer is the
+    // earlier query's, and is dropped so those rows never show under the new
+    // filter.
+    if (query != _query) return const [];
     if (read.routeMissing) {
       // An older daemon: this host keeps no audit log yet, which is a fact to
       // say rather than a read that failed.
@@ -564,6 +593,7 @@ class AuditLogModel extends SectionModel<AuditRow> {
   Future<void> loadMore() async {
     final client = _client;
     if (client == null || _cursor.isEmpty || _loadingMore) return;
+    final query = _query;
     _loadingMore = true;
     _moreError = null;
     notifyListeners();
@@ -575,14 +605,17 @@ class AuditLogModel extends SectionModel<AuditRow> {
         project: _project,
         item: _item,
       );
+      // A filter changed while this page was in flight: the page belongs to
+      // the earlier query and is dropped.
+      if (query != _query) return;
       final page = read.page;
       _records = [..._records, ...?page?.records];
       _cursor = page?.nextCursor ?? '';
       replaceItems(_rows());
     } on BridgeFailure catch (failure) {
-      _moreError = describeFailure(failure);
+      if (query == _query) _moreError = describeFailure(failure);
     } catch (error) {
-      _moreError = describeFailure(error);
+      if (query == _query) _moreError = describeFailure(error);
     } finally {
       _loadingMore = false;
       notifyListeners();
@@ -605,8 +638,9 @@ class AuditLogModel extends SectionModel<AuditRow> {
   Future<void> clearFilters() => _filter(clear: true);
 
   /// Reads again from the start under [person], [surface], [project] and
-  /// [item]: a filter change is a different query, so the cursor the last one
-  /// ended on belongs to nobody.
+  /// [item]: a filter change is a different query, so the rows and the cursor
+  /// the last one ended on belong to nobody, and the list never shows them
+  /// while the new query is read (D4).
   Future<void> _filter({
     String? person,
     String? surface,
@@ -621,6 +655,11 @@ class AuditLogModel extends SectionModel<AuditRow> {
     _surface = surface ?? _surface;
     _project = project ?? _project;
     _item = item ?? _item;
+    _query++;
+    _records = const [];
+    _cursor = '';
+    _moreError = null;
+    replaceItems(const []);
     await load();
   }
 

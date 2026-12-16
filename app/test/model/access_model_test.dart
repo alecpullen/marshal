@@ -82,6 +82,64 @@ void main() {
     );
   });
 
+  test('a Tailscale header the listener cannot trust suggests the setup', () {
+    // tailscale serve adds Tailscale-User-Login and Tailscale-User-Name, and
+    // can proxy to a unix web listener, which the listener trusts (who-did-what
+    // D9). A loopback listener with a Tailscale header and no secret has no
+    // way to believe it, so the Access section suggests the setup.
+    expect(
+      _model(
+        const CallerIdentity(
+          actor: Actor(kind: 'unidentified'),
+          configured: true,
+          trusted: false,
+          reason:
+              'the web listener is a loopback address and no proxy secret '
+              'is set ([daemon] web_proxy_secret)',
+          header: 'Tailscale-User-Login',
+        ),
+      ).identityWords,
+      'This daemon cannot see who you are: the web listener is a loopback '
+      'address and no proxy secret is set ([daemon] web_proxy_secret). For a '
+      'tailnet, set [daemon] web_listen = "unix", web_url = the address '
+      'tailscale serve publishes, web_identity_header = '
+      '"Tailscale-User-Login" and web_identity_name_header = '
+      '"Tailscale-User-Name", then run marshal daemon install and tailscale '
+      'serve unix:<web.sock>',
+    );
+  });
+
+  test('a Tailscale display-name header suggests it too', () {
+    expect(
+      _model(
+        const CallerIdentity(
+          actor: Actor(kind: 'unidentified'),
+          configured: true,
+          trusted: false,
+          reason: 'the web listener is a loopback address and no proxy secret is set',
+          header: 'tailscale-user-name',
+        ),
+      ).identityWords,
+      contains('tailscale serve unix:<web.sock>'),
+    );
+  });
+
+  test('another proxy header gets no Tailscale suggestion', () {
+    expect(
+      _model(
+        const CallerIdentity(
+          actor: Actor(kind: 'unidentified'),
+          configured: true,
+          trusted: false,
+          reason: 'the web listener is a loopback address and no proxy secret is set',
+          header: 'X-authentik-username',
+        ),
+      ).identityWords,
+      'This daemon cannot see who you are: the web listener is a loopback '
+      'address and no proxy secret is set',
+    );
+  });
+
   test('a trusted name is reported as who you are signed in as', () {
     expect(
       _model(

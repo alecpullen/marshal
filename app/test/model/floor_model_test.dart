@@ -677,10 +677,13 @@ void main() {
         row(apart, rank: 'a2', waiting: 'not_alongside', on: ['item-1']),
       ], held: 1);
 
+      // Columns come first (factory queue page D3): the root and the order
+      // that is not alongside it share the first column, the order that
+      // needs it the next.
       expect(model.queueNodes.map((node) => node.itemID), [
         'item-1',
-        'item-2',
         'item-3',
+        'item-2',
       ]);
       // What an order needs is drawn before it, so the conduit runs forward.
       final base1 = model.queueNodes.firstWhere((n) => n.itemID == 'item-1');

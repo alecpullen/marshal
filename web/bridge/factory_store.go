@@ -41,6 +41,20 @@ var (
 	ErrFactoryNotFound    = errors.New("factory item not found")
 )
 
+// factoryLockPIDPrefix starts the ownership lock's note, whose first line names
+// the process that took it. On Unix the kernel's flock is the ownership and the
+// note is informational only; on other platforms exclusive creation is the
+// ownership and the note is left for an operator, never consulted.
+const factoryLockPIDPrefix = "pid:"
+
+// factoryLockContent is what the ownership lock records: the writing process and
+// a random token. On Unix the kernel's flock is the ownership and this is only a
+// note; on other platforms the exclusive file is the ownership, and a lock left
+// by a dead process is not reclaimed automatically.
+func factoryLockContent(pid int, token []byte) string {
+	return fmt.Sprintf("%s%d\n%s\n", factoryLockPIDPrefix, pid, hex.EncodeToString(token))
+}
+
 type factoryPayload struct {
 	Format      uint64      `json:"format"`
 	Sequence    uint64      `json:"sequence"`
@@ -516,10 +530,7 @@ func openFactoryStore(dir string, opts factoryStoreOptions) (*FactoryStore, erro
 		return nil, e
 	}
 	p := filepath.Join(dir, "owner.lock")
-	l, e := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
-	if os.IsExist(e) {
-		return nil, ErrFactoryLocked
-	}
+	l, e := acquireFactoryLock(p)
 	if e != nil {
 		return nil, e
 	}
@@ -535,7 +546,7 @@ func openFactoryStore(dir string, opts factoryStoreOptions) (*FactoryStore, erro
 	if _, e = rand.Read(token); e != nil {
 		return fail(e)
 	}
-	if _, e = l.Write(token); e != nil {
+	if _, e = io.WriteString(l, factoryLockContent(os.Getpid(), token)); e != nil {
 		return fail(e)
 	}
 	if e = l.Sync(); e != nil {
@@ -1266,14 +1277,7 @@ func (s *FactoryStore) Close() error {
 		e = s.file.Close()
 	}
 	if s.lock != nil {
-		a, ae := s.lock.Stat()
-		b, be := os.Stat(s.lockPath)
-		if ae == nil && be == nil && os.SameFile(a, b) {
-			if x := os.Remove(s.lockPath); e == nil {
-				e = x
-			}
-		}
-		if x := s.lock.Close(); e == nil {
+		if x := releaseFactoryLock(s.lock, s.lockPath); e == nil {
 			e = x
 		}
 	}
@@ -1474,32 +1478,41 @@ func (s *FactoryStore) hostSettings() (FactoryHostSettings, string, error) {
 // sees one complete value or the other and never a half-written file. The
 // returned tag names the bytes just written, never a later read.
 func (s *FactoryStore) PutHostSettings(v FactoryHostSettings, ifMatch string) (FactoryHostSettings, string, error) {
+	_, next, etag, err := s.putHostSettings(v, ifMatch)
+	return next, etag, err
+}
+
+// putHostSettings is PutHostSettings returning the settings the write replaced,
+// read under the same lock that wrote them. A handler compares that value with
+// the written one, so the fields a record names are the write's own and not a
+// prior read another writer could race (who-did-what D8).
+func (s *FactoryStore) putHostSettings(v FactoryHostSettings, ifMatch string) (FactoryHostSettings, FactoryHostSettings, string, error) {
 	if v.Lanes < 1 {
-		return FactoryHostSettings{}, "", fmt.Errorf("%w: host settings need at least one lane", errFactoryInput)
+		return FactoryHostSettings{}, FactoryHostSettings{}, "", fmt.Errorf("%w: host settings need at least one lane", errFactoryInput)
 	}
 	if e := factoryValidateHostSettings(v); e != nil {
-		return FactoryHostSettings{}, "", fmt.Errorf("%w: %v", errFactoryInput, e)
+		return FactoryHostSettings{}, FactoryHostSettings{}, "", fmt.Errorf("%w: %v", errFactoryInput, e)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.refused() {
-		return FactoryHostSettings{}, "", ErrFactoryUnavailable
+		return FactoryHostSettings{}, FactoryHostSettings{}, "", ErrFactoryUnavailable
 	}
-	_, current, e := s.hostSettings()
+	prev, current, e := s.hostSettings()
 	if e != nil {
-		return FactoryHostSettings{}, "", e
+		return FactoryHostSettings{}, FactoryHostSettings{}, "", e
 	}
 	if ifMatch != "" && ifMatch != current {
-		return FactoryHostSettings{}, current, ErrFactoryConflict
+		return FactoryHostSettings{}, FactoryHostSettings{}, current, ErrFactoryConflict
 	}
 	raw, e := json.Marshal(v)
 	if e != nil {
-		return FactoryHostSettings{}, "", e
+		return FactoryHostSettings{}, FactoryHostSettings{}, "", e
 	}
 	if e := factoryWriteFileAtomic(s.factoryHostSettingsPath(), raw); e != nil {
-		return FactoryHostSettings{}, "", e
+		return FactoryHostSettings{}, FactoryHostSettings{}, "", e
 	}
-	return v, factoryDigest(raw), nil
+	return prev, v, factoryDigest(raw), nil
 }
 
 // factoryWriteFileAtomic replaces path with raw by writing a temporary file in

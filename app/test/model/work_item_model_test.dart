@@ -457,13 +457,15 @@ void main() {
   /// is read from are varied.
   FactoryEffect effect({
     String id = 'effect-implementer',
+    String kind = 'implement',
     String status = 'dispatched',
+    String workerRole = 'implementer',
     Map<String, Object?>? outcome,
   }) => FactoryEffect.fromJson({
     'id': id,
-    'kind': 'implement',
+    'kind': kind,
     'status': status,
-    'workerRole': 'implementer',
+    'workerRole': workerRole,
     'round': 1,
     'approvalRevision': 1,
     'worker': null,
@@ -550,6 +552,158 @@ void main() {
     );
     expect(workerStateOf(factoryItem(), worker), WorkerState.unknown);
   });
+
+  test('a worker\u2019s state comes from its newest step, not its first', () {
+    final worker = factoryWorker(
+      agentId: 'agent-impl',
+      role: 'implementer',
+      spawnEffectId: 'spawn-1',
+    );
+    WorkerState stateFor(List<FactoryEffect> effects) =>
+        workerStateOf(factoryItem(workers: [worker], effects: effects), worker);
+
+    // Spawned and working.
+    expect(
+      stateFor([effect(id: 'spawn-1', kind: 'spawn', status: 'dispatched')]),
+      WorkerState.working,
+    );
+
+    // Spawned then finished: the step it ran completed after the spawn did.
+    expect(
+      stateFor([
+        effect(id: 'spawn-1', kind: 'spawn', status: 'completed'),
+        effect(id: 'implement-1', status: 'completed'),
+      ]),
+      WorkerState.finished,
+    );
+
+    // Parked is still parked, whatever its effects say.
+    final parked = factoryWorker(
+      agentId: 'agent-impl',
+      role: 'implementer',
+      spawnEffectId: 'spawn-1',
+      parked: true,
+    );
+    expect(
+      workerStateOf(
+        factoryItem(
+          workers: [parked],
+          effects: [effect(id: 'spawn-1', kind: 'spawn', status: 'completed')],
+        ),
+        parked,
+      ),
+      WorkerState.parked,
+    );
+
+    // Parked then resumed: the step it resumed into decides, not the spawn.
+    final resumed = [
+      effect(id: 'spawn-1', kind: 'spawn', status: 'completed'),
+      effect(id: 'park-1', kind: 'park', status: 'completed'),
+      effect(id: 'resume-1', kind: 'resume', status: 'completed'),
+    ];
+    expect(
+      stateFor([...resumed, effect(id: 'implement-2', status: 'dispatched')]),
+      WorkerState.working,
+    );
+    expect(
+      stateFor([...resumed, effect(id: 'implement-2', status: 'completed')]),
+      WorkerState.finished,
+    );
+    expect(
+      stateFor([
+        ...resumed,
+        effect(
+          id: 'implement-2',
+          status: 'completed',
+          outcome: outcome(error: 'the worker exited 1'),
+        ),
+      ]),
+      WorkerState.failed,
+    );
+    expect(
+      stateFor([
+        ...resumed,
+        effect(
+          id: 'implement-2',
+          status: 'completed',
+          outcome: outcome(outcome: 'failed'),
+        ),
+      ]),
+      WorkerState.failed,
+    );
+  });
+
+  test(
+    'another worker\u2019s step does not decide this worker\u2019s state',
+    () {
+      final reviewer = factoryWorker(
+        agentId: 'agent-reviewer',
+        role: 'reviewer',
+        spawnEffectId: 'spawn-reviewer',
+      );
+      final implementer = factoryWorker(
+        agentId: 'agent-impl',
+        role: 'implementer',
+        spawnEffectId: 'spawn-impl',
+      );
+      // The implementer finished its round; the reviewer is working. Each
+      // worker reads its own role's newest step.
+      final item = factoryItem(
+        workers: [implementer, reviewer],
+        effects: [
+          effect(
+            id: 'spawn-impl',
+            kind: 'spawn',
+            status: 'completed',
+            workerRole: 'implementer',
+          ),
+          effect(id: 'impl-1', status: 'completed'),
+          effect(
+            id: 'spawn-reviewer',
+            kind: 'spawn',
+            status: 'completed',
+            workerRole: 'reviewer',
+          ),
+          effect(
+            id: 'review-1',
+            kind: 'review',
+            status: 'dispatched',
+            workerRole: 'reviewer',
+          ),
+        ],
+      );
+      expect(workerStateOf(item, implementer), WorkerState.finished);
+      expect(workerStateOf(item, reviewer), WorkerState.working);
+    },
+  );
+
+  test(
+    'a fresh worker of the same role stops the older worker\u2019s scan',
+    () {
+      final old = factoryWorker(
+        agentId: 'agent-impl-1',
+        role: 'implementer',
+        spawnEffectId: 'spawn-1',
+      );
+      final fresh = factoryWorker(
+        agentId: 'agent-impl-2',
+        role: 'implementer',
+        spawnEffectId: 'spawn-2',
+      );
+      final item = factoryItem(
+        workers: [old, fresh],
+        effects: [
+          effect(id: 'spawn-1', kind: 'spawn', status: 'completed'),
+          effect(id: 'impl-1', status: 'completed'),
+          effect(id: 'spawn-2', kind: 'spawn', status: 'completed'),
+          effect(id: 'impl-2', status: 'dispatched'),
+        ],
+      );
+      // The older worker is done; only the newer one reads the newer step.
+      expect(workerStateOf(item, old), WorkerState.finished);
+      expect(workerStateOf(item, fresh), WorkerState.working);
+    },
+  );
 
   test('an unreadable time is unknown, not an epoch', () {
     List<ActivityEntry> activity(String at) => activityOf(

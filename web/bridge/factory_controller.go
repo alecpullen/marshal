@@ -3659,21 +3659,28 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 
 // FactoryController owns scheduling after Task 5 explicitly opens its recovery gate.
 type FactoryController struct {
-	store       *FactoryStore
-	effects     FactoryEffects
-	hosts       map[string]factoryHost
-	now         func() time.Time
-	mu          sync.Mutex
-	ready       bool
-	closing     bool
-	active      sync.WaitGroup
+	store   *FactoryStore
+	effects FactoryEffects
+	hosts   map[string]factoryHost
+	now     func() time.Time
+	mu      sync.Mutex
+	ready   bool
+	closing bool
+	active  sync.WaitGroup
+	// collectors counts the collections a recovery pass handed to a background
+	// goroutine (fast restart, R2 decision 6). Quiesce waits for them for a
+	// bounded time and logs the ones still running by item and effect, so a
+	// collector that ignores its context cannot hold a shutdown open forever.
+	// They are counted apart from active, which holds the dispatch goroutines.
+	collectors  sync.WaitGroup
 	execCancels map[string]context.CancelFunc
-	// collectCancels holds the lifetime of each collection a recovery pass
-	// handed to a background goroutine (fast restart, R2 decision 6). Quiesce
-	// cancels it with execCancels: a collected turn still running must not hold
-	// a graceful shutdown open for its length. The effect stays dispatched, so
-	// the next boot collects it again.
-	collectCancels map[string]context.CancelFunc
+	// collectCancels holds each collection a recovery pass handed to a
+	// background goroutine, keyed by effect (fast restart, R2 decision 6). One
+	// collector runs per effect: a pass that finds the effect already being
+	// collected leaves it alone. Quiesce cancels it with execCancels: a collected
+	// turn still running must not hold a graceful shutdown open for its length.
+	// The effect stays dispatched, so the next boot collects it again.
+	collectCancels map[string]*factoryCollector
 	// Tests may pause after durable dispatch and before execution admission.
 	beforeExecute func()
 	// Tests may pause an admitted goroutine before its adapter call.
@@ -3778,7 +3785,7 @@ func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func(
 			hosts[factoryHostLocal] = newFactoryLocalHost(nil, nil, nil)
 		}
 	}
-	return &FactoryController{store: store, effects: effects, hosts: hosts, now: now, execCancels: map[string]context.CancelFunc{}, collectCancels: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, passWatchAfter: time.After, diskSpace: defaultDiskSpace()}
+	return &FactoryController{store: store, effects: effects, hosts: hosts, now: now, execCancels: map[string]context.CancelFunc{}, collectCancels: map[string]*factoryCollector{}, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, passWatchAfter: time.After, diskSpace: defaultDiskSpace()}
 }
 
 // hostFor resolves one host by id, defaulting an item from before placement to
@@ -4175,6 +4182,38 @@ func (c *FactoryController) isReady() bool {
 	return c.ready && !c.closing
 }
 
+// factoryCollectShutdownWait is how long Quiesce waits for the turn collectors
+// it cancelled before it logs the ones still running by item and effect and lets
+// the shutdown continue. It is a var so a test can shorten the bound instead of
+// waiting it out.
+var factoryCollectShutdownWait = 5 * time.Second
+
+// waitCollectors waits for the collections Quiesce cancelled, up to
+// factoryCollectShutdownWait. A collector still running after that is logged by
+// item and effect, and the shutdown continues: the effect stays dispatched for
+// the next boot to collect, and a collector that ignores its context must not
+// hold the shutdown open forever.
+func (c *FactoryController) waitCollectors() {
+	done := make(chan struct{})
+	go func() {
+		c.collectors.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(factoryCollectShutdownWait):
+		c.mu.Lock()
+		stragglers := make(map[string]*factoryCollector, len(c.collectCancels))
+		for effectID, collector := range c.collectCancels {
+			stragglers[effectID] = collector
+		}
+		c.mu.Unlock()
+		for effectID, collector := range stragglers {
+			slog.Default().Warn("webbridge: factory turn collector still running after shutdown", "item", collector.itemID, "effect", effectID)
+		}
+	}
+}
+
 // Quiesce closes dispatch admission and journals unresolved effect outcomes
 // before the owning process releases the factory store.
 func (c *FactoryController) Quiesce() error {
@@ -4186,11 +4225,13 @@ func (c *FactoryController) Quiesce() error {
 	// A collection waits on a turn the agent is still running. Cancelling it
 	// closes the wait rather than making the shutdown wait out the turn; the
 	// effect stays dispatched, so the next boot collects it again (fast
-	// restart, R2 decision 6).
-	for _, cancel := range c.collectCancels {
-		cancel()
+	// restart, R2 decision 6). The wait is bounded: a collector that ignores
+	// its context is logged and left for the next boot to collect.
+	for _, collector := range c.collectCancels {
+		collector.cancel()
 	}
 	c.mu.Unlock()
+	c.waitCollectors()
 	c.active.Wait()
 	c.mu.Lock()
 	defer c.mu.Unlock()

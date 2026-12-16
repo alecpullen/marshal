@@ -1126,10 +1126,23 @@ func (w *Workspace) SetPinned(root string, pinned bool) error {
 
 // PutProjectSettings stores a project's settings.
 func (w *Workspace) PutProjectSettings(root string, ps ProjectSettings) error {
+	_, err := w.putProjectSettings(root, ps)
+	return err
+}
+
+// putProjectSettings is PutProjectSettings returning the settings the write
+// replaced, read under the same lock that wrote them. A handler compares that
+// value with the written one, so the fields a record names are the write's own
+// and not a prior read another writer could race (who-did-what D8).
+func (w *Workspace) putProjectSettings(root string, ps ProjectSettings) (ProjectSettings, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	prev := w.projectSettings[root]
 	w.projectSettings[root] = ps
-	return w.save()
+	if err := w.save(); err != nil {
+		return prev, err
+	}
+	return prev, nil
 }
 
 // projectSettingsETag is the opaque version token for a project's settings: a

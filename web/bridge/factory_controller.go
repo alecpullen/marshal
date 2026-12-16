@@ -2963,6 +2963,16 @@ func (c *FactoryController) hostFor(hostID string) (factoryHost, error) {
 	return nil, fmt.Errorf("%w: unknown factory host %q", ErrFactoryRefused, hostID)
 }
 
+// hostForWorker resolves the host a worker runs on: its own recorded host when
+// it has one, else the item's host, else the local host for a journal written
+// before either was recorded.
+func (c *FactoryController) hostForWorker(item FactoryItem, worker *FactoryWorker) (factoryHost, error) {
+	if worker != nil && worker.Host != "" {
+		return c.hostFor(worker.Host)
+	}
+	return c.hostFor(item.HostID)
+}
+
 // SetPullRecorder installs the recorder the controller calls when it first
 // stores a pull request on an item. A nil recorder records nothing.
 func (c *FactoryController) SetPullRecorder(fn func(item FactoryItem, pr FactoryPR)) {

@@ -131,7 +131,7 @@ func (f *factoryEffects) update(ctx context.Context, item FactoryItem, e Factory
 	if target == "" {
 		return out, fmt.Errorf("%w: update names no target commit", ErrFactoryRefused)
 	}
-	host, err := f.hostForItem(item)
+	host, err := f.hostForWorker(item, e.Worker)
 	if err != nil {
 		return out, err
 	}

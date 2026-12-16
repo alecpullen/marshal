@@ -9881,6 +9881,7 @@ class FactoryWorker {
     required this.parked,
     this.approvalRevision,
     this.subagents,
+    this.host,
   });
 
   final String agentID;
@@ -9895,6 +9896,11 @@ class FactoryWorker {
   /// record byte-identical so an older journal still replays.
   final int? approvalRevision;
   final FactorySubagentSettings? subagents;
+  /// Host names the daemon the worker runs on: local for the factory's home,
+  /// or a worker host's id. A worker journalled before the host was recorded
+  /// carries no host and reads as local. It is omitted when empty, so an
+  /// older record keeps the bytes it always wrote.
+  final String? host;
 
   factory FactoryWorker.fromJson(Map<String, dynamic> json) {
     return FactoryWorker(
@@ -9908,6 +9914,7 @@ class FactoryWorker {
         json['subagents'],
         FactorySubagentSettings.fromJson,
       ),
+      host: json['host'] as String?,
     );
   }
 
@@ -9923,6 +9930,9 @@ class FactoryWorker {
     }
     if (subagents != null) {
       json['subagents'] = subagents!.toJson();
+    }
+    if (host != null) {
+      json['host'] = host;
     }
     return json;
   }

@@ -11,6 +11,15 @@ import (
 // until a placement names another (design H1, H2).
 const factoryHostLocal = "local"
 
+// factoryWorkerHost is the host a worker runs on. A worker journalled before
+// the host was recorded carries none, and reads as the local host.
+func factoryWorkerHost(w FactoryWorker) string {
+	if w.Host == "" {
+		return factoryHostLocal
+	}
+	return w.Host
+}
+
 // factoryCheckoutState is what the factory reads of a worker's checkout: the
 // commit and tree it stands on, the branch it has checked out and whether it
 // is dirty or in the middle of a rebase or merge. It is plain data; no path
@@ -160,7 +169,7 @@ func (h *factoryLocalHost) Observe(ctx context.Context, item FactoryItem) (Facto
 		}
 		for _, a := range h.fleet.ws.Agents() {
 			if a.FactoryItemID == item.ID && a.FactorySpawnEffectID == e.ID && a.FactoryRole == e.WorkerRole {
-				o.Workers = append(o.Workers, FactoryWorker{AgentID: a.ID, SessionID: a.SessionID, Role: a.FactoryRole, SpawnEffectID: e.ID, Parked: a.FactoryParked})
+				o.Workers = append(o.Workers, FactoryWorker{AgentID: a.ID, SessionID: a.SessionID, Role: a.FactoryRole, SpawnEffectID: e.ID, Parked: a.FactoryParked, Host: factoryHostLocal})
 			}
 		}
 	}

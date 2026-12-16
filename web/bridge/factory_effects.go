@@ -100,6 +100,16 @@ func (f *factoryEffects) hostForItem(item FactoryItem) (factoryHost, error) {
 	return f.hostFor(item.HostID)
 }
 
+// hostForWorker resolves the host a worker runs on: its own recorded host when
+// it has one, else the item's host, else the local host for a journal written
+// before either was recorded.
+func (f *factoryEffects) hostForWorker(item FactoryItem, worker *FactoryWorker) (factoryHost, error) {
+	if worker != nil && worker.Host != "" {
+		return f.hostFor(worker.Host)
+	}
+	return f.hostForItem(item)
+}
+
 // pushResult is the home's half of a publication: the host produced the
 // result, and the home pushes it (design H2, decision 2).
 func (f *factoryEffects) pushResult(ctx context.Context, item FactoryItem, worker FactoryWorker, head, tree, expectedRemote string, lease bool) (string, string, error) {
@@ -530,7 +540,7 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		if e.Worker == nil {
 			return out, fmt.Errorf("%w: seed worker missing", ErrFactoryRefused)
 		}
-		host, err := f.hostForItem(item)
+		host, err := f.hostForWorker(item, e.Worker)
 		if err != nil {
 			return out, err
 		}
@@ -549,7 +559,7 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		if e.Worker == nil {
 			return out, fmt.Errorf("%w: publish worker missing", ErrFactoryRefused)
 		}
-		host, err := f.hostForItem(item)
+		host, err := f.hostForWorker(item, e.Worker)
 		if err != nil {
 			return out, err
 		}
@@ -664,7 +674,7 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		if len(item.PRs) > 0 && item.PRs[len(item.PRs)-1].HeadSHA != "" {
 			oldHead = item.PRs[len(item.PRs)-1].HeadSHA
 		}
-		host, err := f.hostForItem(item)
+		host, err := f.hostForWorker(item, e.Worker)
 		if err != nil {
 			return out, err
 		}
@@ -715,7 +725,7 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 	case "update":
 		return f.update(ctx, item, e)
 	case "implement", "review":
-		host, err := f.hostForItem(item)
+		host, err := f.hostForWorker(item, e.Worker)
 		if err != nil {
 			return out, err
 		}
@@ -728,7 +738,7 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		if e.Worker == nil {
 			return out, fmt.Errorf("%w: retire worker missing", ErrFactoryRefused)
 		}
-		host, err := f.hostForItem(item)
+		host, err := f.hostForWorker(item, e.Worker)
 		if err != nil {
 			return out, err
 		}
@@ -742,7 +752,7 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		if e.Worker == nil {
 			return out, fmt.Errorf("%w: park worker missing", ErrFactoryRefused)
 		}
-		host, err := f.hostForItem(item)
+		host, err := f.hostForWorker(item, e.Worker)
 		if err != nil {
 			return out, err
 		}
@@ -753,7 +763,7 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		if e.Worker == nil {
 			return out, fmt.Errorf("%w: resume worker missing", ErrFactoryRefused)
 		}
-		host, err := f.hostForItem(item)
+		host, err := f.hostForWorker(item, e.Worker)
 		if err != nil {
 			return out, err
 		}

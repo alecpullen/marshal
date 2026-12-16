@@ -335,7 +335,7 @@ type legacyFactoryWorker struct {
 // its snapshot has to write exactly the keys it always did. It is the same rule
 // FactoryApproval.MarshalJSON follows, for the same reason.
 func (w FactoryWorker) MarshalJSON() ([]byte, error) {
-	if w.ApprovalRevision == 0 && w.Subagents == (FactorySubagentSettings{}) {
+	if w.ApprovalRevision == 0 && w.Subagents == (FactorySubagentSettings{}) && w.Host == "" {
 		return json.Marshal(legacyFactoryWorker{w.AgentID, w.SessionID, w.Role, w.SpawnEffectID, w.Parked})
 	}
 	// The alias keeps this function off the value's own method set.
@@ -363,6 +363,11 @@ type FactoryWorker struct {
 	// record byte-identical so an older journal still replays.
 	ApprovalRevision uint64                  `json:"approvalRevision,omitempty"`
 	Subagents        FactorySubagentSettings `json:"subagents,omitempty"`
+	// Host names the daemon the worker runs on: local for the factory's home,
+	// or a worker host's id. A worker journalled before the host was recorded
+	// carries no host and reads as local. It is omitted when empty, so an
+	// older record keeps the bytes it always wrote.
+	Host string `json:"host,omitempty"`
 }
 
 type FactoryPR struct {

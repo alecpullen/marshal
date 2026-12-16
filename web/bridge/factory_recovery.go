@@ -93,11 +93,12 @@ func (c *FactoryController) Recover(ctx context.Context) error {
 		if item.State == "draft" || item.State == "closed" || item.State == "stopped" || item.State == "discarded" {
 			continue
 		}
-		if host, err := c.hostFor(item.HostID); err == nil {
-			for _, w := range item.Workers {
-				if !w.Parked {
-					_ = host.Reattach(ctx, item, w)
-				}
+		for _, w := range item.Workers {
+			if w.Parked {
+				continue
+			}
+			if host, err := c.hostForWorker(item, &w); err == nil {
+				_ = host.Reattach(ctx, item, w)
 			}
 		}
 		if _, err := c.reconcile(ctx, item, false, ""); err != nil {
@@ -635,7 +636,7 @@ func (c *FactoryController) collectWorkerEffect(item FactoryItem, e FactoryEffec
 	if e.Worker == nil || e.TurnID == "" || e.PreTurn == nil || e.Delegated != nil {
 		return item, false
 	}
-	host, err := c.hostFor(item.HostID)
+	host, err := c.hostForWorker(item, e.Worker)
 	if err != nil || !host.WorkerLive(context.Background(), item, *e.Worker) {
 		// The worker's runtime is gone: its session cannot be asked anything.
 		return item, false
@@ -733,11 +734,12 @@ func (c *FactoryController) applyCollected(item FactoryItem, e FactoryEffect, ou
 }
 
 func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, attest bool, reason string) (FactoryItem, error) {
-	if host, err := c.hostFor(item.HostID); err == nil {
-		for _, w := range item.Workers {
-			if !w.Parked {
-				_ = host.Reattach(ctx, item, w)
-			}
+	for _, w := range item.Workers {
+		if w.Parked {
+			continue
+		}
+		if host, err := c.hostForWorker(item, &w); err == nil {
+			_ = host.Reattach(ctx, item, w)
 		}
 	}
 	obs, observeErr := c.effects.Observe(ctx, item)

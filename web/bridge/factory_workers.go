@@ -154,7 +154,11 @@ func (f *Fleet) SpawnFactoryWorker(ctx context.Context, item FactoryItem, role, 
 	if !ok || a.SessionID == "" {
 		return FactoryWorker{}, fmt.Errorf("factory: spawned worker has no saved session")
 	}
-	return FactoryWorker{AgentID: id, SessionID: a.SessionID, Role: role, SpawnEffectID: effectID, ApprovalRevision: approval.Revision, Subagents: subagents}, nil
+	host := item.HostID
+	if host == "" {
+		host = factoryHostLocal
+	}
+	return FactoryWorker{AgentID: id, SessionID: a.SessionID, Role: role, SpawnEffectID: effectID, ApprovalRevision: approval.Revision, Subagents: subagents, Host: host}, nil
 }
 
 // builtOnNeeds answers what a stacked item's reviewer is told it builds on:

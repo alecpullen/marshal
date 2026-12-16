@@ -337,6 +337,7 @@ FactoryRound factoryRound({
   FactoryReport? review,
   int approvalRevision = 1,
   String? carriedReviewFrom,
+  FactoryOCRRun? ocrRun,
 }) => FactoryRound.fromJson({
   'number': number,
   'approvalRevision': approvalRevision,
@@ -347,8 +348,63 @@ FactoryRound factoryRound({
   'ci': ci?.toJson(),
   'review': review?.toJson(),
   'carriedReviewFrom': ?carriedReviewFrom,
+  'ocrRun': ?ocrRun?.toJson(),
   'startedAt': '2026-11-17T09:00:00Z',
   'finishedAt': '2026-11-17T09:20:00Z',
+});
+
+/// One round's Open Code Review shadow evidence as a test writes one: keyed to
+/// the round (base-1, head-1, approval revision 1) unless told otherwise, so a
+/// test that wants stale evidence gives a different head.
+FactoryOCRRun factoryOcrRun({
+  String state = 'complete',
+  String effectId = 'effect-review',
+  int approvalRevision = 1,
+  String baseSha = 'base-1',
+  String headSha = 'head-1',
+  String? reasonCode,
+  String? engineVersion = '0.1.0',
+  String? provider = 'local',
+  String? model = 'qwen3-coder',
+  int? selected,
+  int? completed,
+  int? reused,
+  int? failed,
+  int? waived,
+  int? excluded,
+  List<String>? excludedPaths,
+  List<Map<String, Object?>>? failedItems,
+  int? elapsedMs,
+  Map<String, Object?>? usage,
+  List<Map<String, Object?>>? findings,
+  bool? truncated,
+}) => FactoryOCRRun.fromJson({
+  'effectId': effectId,
+  'approvalRevision': approvalRevision,
+  'baseSha': baseSha,
+  'headSha': headSha,
+  'profile': 'local',
+  'digest': 'a1' * 32,
+  'state': state,
+  'reasonCode': ?reasonCode,
+  'engineVersion': ?engineVersion,
+  'provider': ?provider,
+  'model': ?model,
+  if (selected != null)
+    'coverage': {
+      'selected': selected,
+      'completed': ?completed,
+      'reused': ?reused,
+      'failed': ?failed,
+      'waived': ?waived,
+      'excluded': ?excluded,
+      'excludedPaths': ?excludedPaths,
+      'failedItems': ?failedItems,
+    },
+  'elapsedMs': ?elapsedMs,
+  'usage': ?usage,
+  'findings': ?findings,
+  'truncated': ?truncated,
 });
 
 /// One review finding as a test writes one: a [reportedSeverity] is the

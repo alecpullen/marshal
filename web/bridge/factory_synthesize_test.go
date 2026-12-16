@@ -342,7 +342,8 @@ func TestFactorySynthesizeReviewerTurn(t *testing.T) {
 	fx.answer = func(factorySynthRequest) (factorySynthResponse, error) {
 		return factorySynthResponse{
 			Outcome: "complete", Summary: "reviewed", InputsAccessible: &accessible,
-			Findings: []factorySynthFinding{{Severity: "should-fix", Title: "tidy up", Path: "app.go"}},
+			Findings:       []factorySynthFinding{{Severity: "should-fix", Title: "tidy up", Path: "app.go"}},
+			FindingAnswers: []FindingAnswer{{ID: "1/0", Fixed: true}},
 		}, nil
 	}
 	plain := "The repair answers the earlier finding; I found nothing new."
@@ -365,6 +366,9 @@ func TestFactorySynthesizeReviewerTurn(t *testing.T) {
 	if len(out.Report.Findings) != 1 || out.Report.Findings[0].Title != "tidy up" || out.Report.Findings[0].Severity != "should-fix" {
 		t.Fatalf("the review's findings were dropped or reworded: %+v", out.Report.Findings)
 	}
+	if len(out.Report.FindingAnswers) != 1 || out.Report.FindingAnswers[0] != (FindingAnswer{ID: "1/0", Fixed: true}) {
+		t.Fatalf("the review's answers about earlier findings were dropped: %+v", out.Report.FindingAnswers)
+	}
 
 	req := fx.lastRequest(t)
 	if req.Role != "reviewer" {
@@ -382,8 +386,11 @@ func TestFactorySynthesizeReviewerTurn(t *testing.T) {
 	if req.ReviewContext == nil || req.ReviewContext.BaseSHA != base || req.ReviewContext.HeadSHA != head {
 		t.Fatalf("review context = %+v, want the range under review", req.ReviewContext)
 	}
-	if len(req.ReviewContext.EarlierFindings) != 1 || req.ReviewContext.EarlierFindings[0] != "round 1 [should-fix] tidy up (app.go)" {
-		t.Fatalf("earlier findings = %v, want the earlier round's own line", req.ReviewContext.EarlierFindings)
+	if len(req.ReviewContext.EarlierFindings) != 1 || req.ReviewContext.EarlierFindings[0] != "round 1 [should-fix] tidy up (app.go) [id 1/0]" {
+		t.Fatalf("earlier findings = %v, want the earlier round's own line with its id", req.ReviewContext.EarlierFindings)
+	}
+	if len(req.ReviewContext.RequiredAnswers) != 1 || req.ReviewContext.RequiredAnswers[0] != "1/0" {
+		t.Fatalf("required answers = %v, want the earlier finding's id", req.ReviewContext.RequiredAnswers)
 	}
 }
 
@@ -974,6 +981,11 @@ func TestFactoryPlainMarkdownLifecycle(t *testing.T) {
 					Severity: "should-fix", Title: "the plan's second step is missing",
 					Path: "web/bridge/x.go", Line: 4, Body: "the repair has to add it",
 				}}
+			}
+			if req.ReviewContext != nil {
+				for _, id := range req.ReviewContext.RequiredAnswers {
+					res.FindingAnswers = append(res.FindingAnswers, FindingAnswer{ID: id, Fixed: true})
+				}
 			}
 			return res, nil
 		default:

@@ -180,6 +180,14 @@ func factoryControlEscape(ch byte) string {
 // ParseFactoryReport accepts only the final structured block for this effect.
 // The caller is responsible for proving that the message came from this turn.
 func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (FactoryReport, error) {
+	return parseFactoryReport(text, operationID, role, baseSHA, headSHA, nil)
+}
+
+// parseFactoryReport is ParseFactoryReport for a repeat review: requiredAnswers
+// names the earlier findings its report must answer (design D5). A complete
+// review report that leaves one unanswered is incomplete evidence, exactly as
+// one missing its range is today.
+func parseFactoryReport(text, operationID, role, baseSHA, headSHA string, requiredAnswers []string) (FactoryReport, error) {
 	block, ok := factoryReportBlock(text)
 	if !ok {
 		return FactoryReport{}, fmt.Errorf("factory: missing final JSON report")
@@ -199,6 +207,7 @@ func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (Facto
 		HeadSHA          string            `json:"-"`
 		InputsAccessible *bool             `json:"-"`
 		Findings         *[]ReviewFinding  `json:"-"`
+		FindingAnswers   []FindingAnswer   `json:"-"`
 	}
 	if err := json.Unmarshal([]byte(block), &wire); err != nil {
 		return FactoryReport{}, fmt.Errorf("factory: malformed report: %w", err)
@@ -212,6 +221,7 @@ func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (Facto
 			HeadSHA          string          `json:"headSha"`
 			InputsAccessible *bool           `json:"inputsAccessible"`
 			Findings         json.RawMessage `json:"findings"`
+			FindingAnswers   json.RawMessage `json:"findingAnswers"`
 		}
 		if err := json.Unmarshal([]byte(block), &evidence); err != nil {
 			return FactoryReport{}, fmt.Errorf("factory: malformed report: %w", err)
@@ -223,6 +233,22 @@ func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (Facto
 				return FactoryReport{}, fmt.Errorf("factory: malformed report: findings must be an array of objects with severity and title: %w", err)
 			}
 			wire.Findings = &findings
+		}
+		if len(evidence.FindingAnswers) > 0 && string(evidence.FindingAnswers) != "null" {
+			var answers []struct {
+				ID    string `json:"id"`
+				Fixed *bool  `json:"fixed"`
+			}
+			if err := json.Unmarshal(evidence.FindingAnswers, &answers); err != nil {
+				return FactoryReport{}, fmt.Errorf("factory: malformed report: findingAnswers must be an array of objects with id and fixed: %w", err)
+			}
+			for _, answer := range answers {
+				id := strings.TrimSpace(answer.ID)
+				if id == "" || answer.Fixed == nil {
+					return FactoryReport{}, fmt.Errorf("factory: malformed report: findingAnswers must be an array of objects with id and fixed")
+				}
+				wire.FindingAnswers = append(wire.FindingAnswers, FindingAnswer{ID: id, Fixed: *answer.Fixed})
+			}
 		}
 	}
 	if operationID == "" || wire.OperationID != operationID {
@@ -276,6 +302,9 @@ func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (Facto
 	}
 	if role == "reviewer" && wire.Outcome == "complete" {
 		if wire.InputsAccessible == nil || !*wire.InputsAccessible || wire.Findings == nil || wire.BaseSHA != baseSHA || wire.HeadSHA != headSHA || baseSHA == "" || headSHA == "" {
+			return FactoryReport{}, fmt.Errorf("factory: review evidence incomplete or mismatched")
+		}
+		if !factoryFindingAnswersComplete(wire.FindingAnswers, requiredAnswers) {
 			return FactoryReport{}, fmt.Errorf("factory: review evidence incomplete or mismatched")
 		}
 		// A finding with no title takes one from its body, so a finished
@@ -339,7 +368,26 @@ func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (Facto
 			return nil
 		}
 		return *wire.Findings
-	}(), Narration: wire.Narration, Remaining: wire.Remaining, LeftForPerson: factoryCleanLeftForPerson(wire.LeftForPerson), Choices: choices, PersonOnly: personOnly}, nil
+	}(), Narration: wire.Narration, Remaining: wire.Remaining, LeftForPerson: factoryCleanLeftForPerson(wire.LeftForPerson), Choices: choices, PersonOnly: personOnly, FindingAnswers: wire.FindingAnswers}, nil
+}
+
+// factoryFindingAnswersComplete reports whether a repeat review answered every
+// earlier finding requiredAnswers names. An answer of false is still an answer:
+// the report said the earlier finding is not fixed, which sends the item back.
+func factoryFindingAnswersComplete(answers []FindingAnswer, required []string) bool {
+	if len(required) == 0 {
+		return true
+	}
+	answered := make(map[string]bool, len(answers))
+	for _, answer := range answers {
+		answered[answer.ID] = true
+	}
+	for _, id := range required {
+		if !answered[id] {
+			return false
+		}
+	}
+	return true
 }
 
 // factoryFindingTitleMaxRunes bounds a title derived from a finding's body,
@@ -754,19 +802,47 @@ const factoryRepairFindingsMax = 40
 
 // factoryEarlierFinding is one finding of an earlier completed review under the
 // approval revision a repair review runs under, with the round that reported
-// it.
+// it and the id a repeat review's answer names it by.
 type factoryEarlierFinding struct {
 	Round   int
+	Index   int
+	ID      string
 	Finding ReviewFinding
+}
+
+// factoryEarlierFindingID is the id a repeat review's prompt gives one earlier
+// finding and the answer about it names: the round that reported it and its
+// index in that round's review (design D5).
+func factoryEarlierFindingID(round, index int) string {
+	return fmt.Sprintf("%d/%d", round, index)
+}
+
+// factoryFindingSendsBack reports whether a finding of a review sends the item
+// back for repair (design D5): any blocking finding, any severity the factory
+// cannot classify, and on an approval's first review every should-fix finding.
+// On a repeat review a should-fix finding outside the repair goes to the
+// backlog instead of sending the item back, and a nit never sends it back.
+func factoryFindingSendsBack(f ReviewFinding, repeat bool) bool {
+	switch f.Severity {
+	case "nit":
+		return false
+	case "should-fix":
+		return !repeat || !f.OutsideRepair
+	default:
+		return true
+	}
 }
 
 // factoryRepairEvidence is what a repair review is told about the reviews
 // before it: the head the most recent of them saw, and every finding every one
-// of them reported, oldest round first.
+// of them reported, oldest round first. PreviousRound names the review before
+// this one (the review a repeat review checks the repair of), and
+// LastReviewRepeat reports whether that review was itself a repeat review.
 type factoryRepairEvidence struct {
-	PreviousHead    string
-	Findings        []factoryEarlierFinding
-	LastReviewClean bool
+	PreviousHead     string
+	PreviousRound    int
+	LastReviewRepeat bool
+	Findings         []factoryEarlierFinding
 }
 
 // factoryRepairEvidenceOf collects the earlier reviews of the approval the
@@ -791,8 +867,9 @@ func factoryRepairEvidenceOf(item FactoryItem, effect FactoryEffect) (factoryRep
 		if r.Review == nil || r.Review.Outcome != "complete" {
 			continue
 		}
+		out.LastReviewRepeat = found
 		found = true
-		out.LastReviewClean = !factoryReviewBlocks(*r.Review)
+		out.PreviousRound = r.Number
 		// The last earlier round is the review the repair answers, and the head
 		// it saw is where the repair's own range starts. A report always names
 		// the head it reviewed; the round's own head is the fallback for an
@@ -801,11 +878,66 @@ func factoryRepairEvidenceOf(item FactoryItem, effect FactoryEffect) (factoryRep
 		if out.PreviousHead == "" {
 			out.PreviousHead = r.HeadSHA
 		}
-		for _, finding := range r.Review.Findings {
-			out.Findings = append(out.Findings, factoryEarlierFinding{Round: r.Number, Finding: finding})
+		for index, finding := range r.Review.Findings {
+			out.Findings = append(out.Findings, factoryEarlierFinding{
+				Round: r.Number, Index: index, ID: factoryEarlierFindingID(r.Number, index), Finding: finding,
+			})
 		}
 	}
 	return out, found
+}
+
+// factoryRepairRequiredAnswers lists the earlier findings a repeat review must
+// answer: the blocking and should-fix findings of the review before it that
+// sent the change back, in the order the prompt lists them (newest findings
+// kept under factoryRepairFindingsMax). A finding already outside the repair is
+// not one the repair was asked to fix, so it is not one the review must answer.
+func factoryRepairRequiredAnswers(evidence factoryRepairEvidence) []factoryEarlierFinding {
+	findings := evidence.Findings
+	if len(findings) > factoryRepairFindingsMax {
+		findings = findings[len(findings)-factoryRepairFindingsMax:]
+	}
+	var out []factoryEarlierFinding
+	for _, earlier := range findings {
+		if earlier.Round != evidence.PreviousRound {
+			continue
+		}
+		if !factoryFindingSendsBack(earlier.Finding, evidence.LastReviewRepeat) {
+			continue
+		}
+		out = append(out, earlier)
+	}
+	return out
+}
+
+// factoryReviewRequiredAnswerIDs is the answer ids a review effect's report
+// must carry (design D5): the ids factoryRepairRequiredAnswers names for the
+// review before it. A first review requires none.
+func factoryReviewRequiredAnswerIDs(item FactoryItem, effect FactoryEffect) []string {
+	evidence, ok := factoryRepairEvidenceOf(item, effect)
+	if !ok {
+		return nil
+	}
+	required := factoryRepairRequiredAnswers(evidence)
+	if len(required) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(required))
+	for _, earlier := range required {
+		ids = append(ids, earlier.ID)
+	}
+	return ids
+}
+
+// factoryRoundRequiredAnswers is factoryRepairRequiredAnswers for a round's
+// recorded review, so the controller's readiness and convergence rules read
+// the same earlier findings the prompt asked the reviewer to answer.
+func factoryRoundRequiredAnswers(i FactoryItem, r FactoryRound) []factoryEarlierFinding {
+	evidence, ok := factoryRepairEvidenceOf(i, FactoryEffect{Round: r.Number, ApprovalRevision: r.ApprovalRevision})
+	if !ok {
+		return nil
+	}
+	return factoryRepairRequiredAnswers(evidence)
 }
 
 // factoryRepairReviewSection renders what a repair round's reviewer is told: the
@@ -827,11 +959,13 @@ func factoryRepairReviewSection(item FactoryItem, effect FactoryEffect) string {
 	}
 	var b strings.Builder
 	b.WriteString("Repair review:\n")
-	if evidence.LastReviewClean {
-		fmt.Fprintf(&b, "This is not the first review of this approval. The prior review of %s passed with no blocking or should-fix findings; this review was triggered by a CI or merge-conflict repair. Focus strictly on the delta %s..%s for regressions or defects introduced by that repair rather than re-auditing unchanged code (the full range from the review base to %s remains available for context only if needed to understand the delta).\n", previous, previous, head, head)
-	} else {
-		fmt.Fprintf(&b, "This is not the first review of this approval. The previous review saw head %s, and the candidate head is %s. Review the repair's own range %s..%s first; the full range from the review base to %s remains available for context.\n", previous, head, previous, head, head)
-	}
+	fmt.Fprintf(&b, "This is not the first review of this approval. The previous review saw head %s, and the candidate head is %s. Review the repair's own range %s..%s for new defects rather than re-auditing unchanged code; the full range from the review base to %s remains available for context only if needed to understand the delta.\n", previous, head, previous, head, head)
+	b.WriteString("A finding in code the repair did not touch is outside the repair: report it with outsideRepair. A should-fix finding outside the repair goes to the project backlog and does not send the change back; a blocking finding always sends it back.\n")
+	b.WriteString("Rules for this review:\n")
+	b.WriteString("- For each blocking or should-fix finding of the review before, listed below with its id, say whether the repair fixed it: fixed true when it did, false when it did not.\n")
+	b.WriteString("- Re-report an earlier blocking or should-fix finding that is still unresolved, using the title it was first reported with.\n")
+	b.WriteString("- A new finding in the repair's own changes takes its real severity.\n")
+	b.WriteString("- Do not raise a finding that undoes an earlier finding's fix, unless the fix is itself a blocking defect; when you raise one anyway, say so in the finding's body.\n")
 	b.WriteString("Earlier rounds of this approval reported:\n")
 	findings := evidence.Findings
 	if len(findings) > factoryRepairFindingsMax {
@@ -847,13 +981,8 @@ func factoryRepairReviewSection(item FactoryItem, effect FactoryEffect) string {
 		if earlier.Finding.Path != "" {
 			fmt.Fprintf(&b, " (%s)", earlier.Finding.Path)
 		}
-		b.WriteString("\n")
+		fmt.Fprintf(&b, " [id %s]\n", earlier.ID)
 	}
-	b.WriteString("Rules for this review:\n")
-	b.WriteString("- Re-report an earlier blocking or should-fix finding that is still unresolved, using the title it was first reported with.\n")
-	b.WriteString("- A new finding in the repair's own changes takes its real severity.\n")
-	b.WriteString("- A new finding outside the repair's own changes is at most a nit, unless it is blocking.\n")
-	b.WriteString("- Do not raise a finding that undoes an earlier finding's fix, unless the fix is itself a blocking defect; when you raise one anyway, say so in the finding's body.\n")
 	return b.String()
 }
 

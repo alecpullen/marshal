@@ -149,6 +149,28 @@ func factoryRoundFailedCheckNames(keys []FactoryCheckKey) string {
 	return strings.Join(names, ", ")
 }
 
+// factoryRerunPending reports whether the failed check c is still the report
+// the factory re-ran, so the item waits for the re-run's own result rather than
+// sending itself back. A forge that re-runs a check in place keeps its id, so a
+// completed failure the forge finished after the re-run was requested is that
+// re-run's own result, not the report it replaced; and a wait that outlives the
+// checks-wait budget ends too, so an item can never wait on a re-run forever
+// (design D6).
+func factoryRerunPending(rr FactoryCheckRerun, c FactoryCheck, conf FactoryConfig, now time.Time) bool {
+	if rr.Skipped || rr.FailedID != c.ID {
+		return false
+	}
+	if rr.RequestedAt != nil {
+		if c.CompletedAt != nil && c.CompletedAt.After(*rr.RequestedAt) {
+			return false
+		}
+		if conf.CIWaitSeconds > 0 && now.Sub(*rr.RequestedAt) > time.Duration(conf.CIWaitSeconds)*time.Second {
+			return false
+		}
+	}
+	return true
+}
+
 // factoryRoundConfirmFailedCI decides what to do about the failed checks on the
 // round's head before the item is sent back for them (design D6). wait means the
 // item waits for a re-run's result or on the target branch; rerun means the pass
@@ -188,8 +210,9 @@ func factoryRoundConfirmFailedCI(i *FactoryItem, r *FactoryRound, observed Facto
 	// The same report the factory re-ran is still showing: the re-run is
 	// pending, so the item waits for its result. A newer report that fails is
 	// the check that was itself a re-run, which is never re-run again.
+	conf := i.Approvals[len(i.Approvals)-1].Config
 	for _, c := range failed {
-		if rr, ok := factoryRoundRerun(*r, c.Key); ok && !rr.Skipped && rr.FailedID == c.ID {
+		if rr, ok := factoryRoundRerun(*r, c.Key); ok && factoryRerunPending(rr, c, conf, now) {
 			i.State = "checking"
 			return true, false
 		}
@@ -1743,9 +1766,6 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			// A completed re-run waits on the same join the reviewer's park
 			// does: the round's checks are read again, and a pass clears the
 			// failure while a second failure sends the item back (design D6).
-			if last.Kind == "rerun" {
-				// fall through to the reviewer-park join below
-			}
 			if last.ResumeTo != "" && last.ResumeTo != "park" && last.ResumeTo != "resume" {
 				// A park that handed the item to the person: the step it was
 				// waiting for is the step it continues into once the decision
@@ -3208,6 +3228,10 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 		for _, rr := range outcome.Reruns {
 			if _, ok := factoryRoundRerun(*r, rr.Key); ok {
 				continue
+			}
+			if rr.RequestedAt == nil {
+				at := now
+				rr.RequestedAt = &at
 			}
 			r.Reruns = append(r.Reruns, rr)
 		}

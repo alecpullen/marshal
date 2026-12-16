@@ -407,6 +407,12 @@ type FactoryCheck struct {
 	URL        string          `json:"url"`
 	LogTail    string          `json:"logTail"`
 	ObservedAt time.Time       `json:"observedAt"`
+	// CompletedAt is when the forge says the check finished, when it reports
+	// one. A forge that re-runs a check in place keeps its id and moves this;
+	// it is what tells a re-run's own failure apart from the report it
+	// replaced (design D6). It is omitted when the forge does not say, so a
+	// record journalled before it existed replays unchanged.
+	CompletedAt *time.Time `json:"completedAt,omitempty"`
 }
 
 type FactoryCI struct {
@@ -567,12 +573,15 @@ type FactoryFlakyCheck struct {
 // failed run it replaced, so a failure that was itself the re-run's result is
 // sent back rather than re-run again; Skipped says the forge could not re-run
 // the check, and the item goes back as it would have without a re-run (design
-// D6).
+// D6). RequestedAt is when the re-run was asked for, so a same-id forge's
+// completed failure that finished after it is read as the second failure, and
+// the wait is bounded past the checks-wait budget.
 type FactoryCheckRerun struct {
-	Key       FactoryCheckKey `json:"key"`
-	FailedID  string          `json:"failedId,omitempty"`
-	FailedURL string          `json:"failedUrl,omitempty"`
-	Skipped   bool            `json:"skipped,omitempty"`
+	Key         FactoryCheckKey `json:"key"`
+	FailedID    string          `json:"failedId,omitempty"`
+	FailedURL   string          `json:"failedUrl,omitempty"`
+	Skipped     bool            `json:"skipped,omitempty"`
+	RequestedAt *time.Time      `json:"requestedAt,omitempty"`
 }
 
 // FactoryTargetWait records a failed check on a round's head that the target

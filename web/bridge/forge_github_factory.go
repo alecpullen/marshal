@@ -73,13 +73,14 @@ func factoryRepoPath(repo Repo) (string, error) {
 }
 
 type factoryRun struct {
-	ID         int64     `json:"id"`
-	Name       string    `json:"name"`
-	SHA        string    `json:"head_sha"`
-	Status     string    `json:"status"`
-	Conclusion string    `json:"conclusion"`
-	URL        string    `json:"details_url"`
-	Started    time.Time `json:"started_at"`
+	ID         int64      `json:"id"`
+	Name       string     `json:"name"`
+	SHA        string     `json:"head_sha"`
+	Status     string     `json:"status"`
+	Conclusion string     `json:"conclusion"`
+	URL        string     `json:"details_url"`
+	Started    time.Time  `json:"started_at"`
+	Completed  *time.Time `json:"completed_at"`
 	App        struct {
 		ID int64 `json:"id"`
 	} `json:"app"`
@@ -133,7 +134,7 @@ func (g *githubForge) ObserveFactoryCI(ctx context.Context, repo Repo, sha strin
 		return ci, fmt.Errorf("truncated check runs: got %d of %d", count, total)
 	}
 	for k, r := range runs {
-		c := FactoryCheck{Key: k, ID: strconv.FormatInt(r.ID, 10), SHA: r.SHA, Status: r.Status, Conclusion: r.Conclusion, URL: r.URL, ObservedAt: ci.ObservedAt}
+		c := FactoryCheck{Key: k, ID: strconv.FormatInt(r.ID, 10), SHA: r.SHA, Status: r.Status, Conclusion: r.Conclusion, URL: r.URL, ObservedAt: ci.ObservedAt, CompletedAt: r.Completed}
 		if r.Status == "completed" && r.Conclusion == "failure" {
 			check := CheckInfo{ID: r.ID, Name: r.Name, Conclusion: r.Conclusion, URL: r.URL, Ref: sha}
 			if m := githubJobRe.FindStringSubmatch(r.URL); len(m) > 1 {

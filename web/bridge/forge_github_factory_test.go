@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestFactoryGitHubEvidence(t *testing.T) {
@@ -493,6 +494,31 @@ func TestFactoryGitHubReRunsFailedCheck(t *testing.T) {
 	err := (&githubForge{http.DefaultClient}).ReRunFactoryCheck(context.Background(), Repo{URL: "https://github.com/o/r"}, CheckInfo{Name: "build"}, Credential{Kind: "pat"})
 	if !errors.Is(err, ErrFactoryCheckReRunUnsupported) {
 		t.Fatalf("a check with no run to re-run answered %v, want %v", err, ErrFactoryCheckReRunUnsupported)
+	}
+}
+
+// TestFactoryGitHubReadsCheckCompletionTime proves the GitHub adapter carries a
+// completed check's completed_at, which tells a re-run that completed in place
+// (same check id) apart from the report it replaced (design D6).
+func TestFactoryGitHubReadsCheckCompletionTime(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "check-runs") {
+			fmt.Fprint(w, `{"total_count":1,"check_runs":[{"id":7,"name":"build","head_sha":"sha","status":"completed","conclusion":"failure","completed_at":"2026-12-16T09:00:00Z","app":{"id":1}}]}`)
+			return
+		}
+		if strings.Contains(r.URL.Path, "/check-runs/") {
+			fmt.Fprint(w, `{"output":{"text":"failed log"}}`)
+			return
+		}
+		fmt.Fprint(w, `[]`)
+	}))
+	defer srv.Close()
+	ci, err := (&githubForge{client: srv.Client()}).ObserveFactoryCI(context.Background(), Repo{URL: "https://github.com/o/r", APIBase: srv.URL}, "sha", Credential{})
+	if err != nil || len(ci.Checks) != 1 || ci.Checks[0].CompletedAt == nil {
+		t.Fatalf("ci=%+v err=%v, want the check's completed_at", ci, err)
+	}
+	if want := time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC); !ci.Checks[0].CompletedAt.Equal(want) {
+		t.Fatalf("completedAt = %v, want %v", *ci.Checks[0].CompletedAt, want)
 	}
 }
 

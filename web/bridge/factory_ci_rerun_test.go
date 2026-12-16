@@ -234,6 +234,90 @@ func TestFactoryRerunPromptDoesNotCarryAConfirmedFlake(t *testing.T) {
 	}
 }
 
+// TestFactoryRerunSecondFailureWithSameCheckIDSendsBack proves a forge that
+// re-runs a check in place ends the wait when its completed failure finishes
+// after the re-run was requested, rather than keeping the item in checking
+// forever (design D6).
+func TestFactoryRerunSecondFailureWithSameCheckIDSendsBack(t *testing.T) {
+	i, published := parkedDeliveryItem(1800)
+	reviewParked(t, &i, published)
+	failedAt := published.Add(-time.Minute)
+	obs := rerunObservation(i, "7", "https://ci.example/failed/7")
+	obs.CI.Checks[0].CompletedAt = &failedAt
+
+	got, e, err := AdvanceFactory(i, obs, published.Add(time.Minute))
+	if err != nil || e == nil || e.Kind != "rerun" {
+		t.Fatalf("derived %+v err=%v, want the check re-run", e, err)
+	}
+	failed := obs.CI.Checks[0]
+	next := completeRerun(t, got, e, failed, published.Add(time.Minute))
+	r := next.Rounds[len(next.Rounds)-1]
+	if len(r.Reruns) != 1 || r.Reruns[0].RequestedAt == nil || !r.Reruns[0].RequestedAt.Equal(published.Add(time.Minute)) {
+		t.Fatalf("the round did not record when the re-run was requested: %+v", r.Reruns)
+	}
+
+	// The old failed report still shows: the item keeps waiting.
+	waiting, e, err := AdvanceFactory(next, obs, published.Add(2*time.Minute))
+	if err != nil || e != nil || waiting.Decision != nil || waiting.State != "checking" {
+		t.Fatalf("while the old report still shows: effect=%+v decision=%+v state=%s err=%v, want the item waiting in checking", e, waiting.Decision, waiting.State, err)
+	}
+
+	// Same check id, completed after the re-run was requested: the re-run's own
+	// second failure sends the item back as today, and is not re-run again.
+	completed := published.Add(2*time.Minute + 30*time.Second)
+	second := rerunObservation(waiting, "7", "https://ci.example/failed/7")
+	second.CI.Checks[0].CompletedAt = &completed
+	sent, e, err := AdvanceFactory(waiting, second, published.Add(3*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sent.Decision != nil {
+		t.Fatalf("a same-id second failure raised a decision: %+v", sent.Decision)
+	}
+	if e == nil || e.Kind != "resume" || e.WorkerRole != "implementer" {
+		t.Fatalf("a same-id second failure derived %+v, want the implementer sent back as today", e)
+	}
+	if len(sent.Rounds[len(sent.Rounds)-1].Reruns) != 1 {
+		t.Fatalf("the check that was itself a re-run was recorded for another re-run: %+v", sent.Rounds[len(sent.Rounds)-1].Reruns)
+	}
+}
+
+// TestFactoryRerunWaitEndsAfterTheChecksWaitBudget proves a same-id re-run whose
+// forge never reports a new completion cannot hold the item forever: past the
+// checks-wait budget the wait ends and the item is sent back as today (design
+// D6).
+func TestFactoryRerunWaitEndsAfterTheChecksWaitBudget(t *testing.T) {
+	i, published := parkedDeliveryItem(60)
+	reviewParked(t, &i, published)
+	obs := rerunObservation(i, "7", "https://ci.example/failed/7")
+
+	got, e, err := AdvanceFactory(i, obs, published.Add(time.Minute))
+	if err != nil || e == nil || e.Kind != "rerun" {
+		t.Fatalf("derived %+v err=%v, want the check re-run", e, err)
+	}
+	next := completeRerun(t, got, e, obs.CI.Checks[0], published.Add(time.Minute))
+
+	// Within the budget, the old report still showing keeps the wait.
+	waiting, e, err := AdvanceFactory(next, obs, published.Add(2*time.Minute))
+	if err != nil || e != nil || waiting.Decision != nil || waiting.State != "checking" {
+		t.Fatalf("inside the budget: effect=%+v decision=%+v state=%s err=%v, want the item waiting", e, waiting.Decision, waiting.State, err)
+	}
+	// Past it, the wait ends and the item goes back as today.
+	sent, e, err := AdvanceFactory(waiting, obs, published.Add(2*time.Minute+time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sent.Decision != nil {
+		t.Fatalf("an expired re-run wait raised a decision: %+v", sent.Decision)
+	}
+	if e == nil || e.Kind != "resume" || e.WorkerRole != "implementer" {
+		t.Fatalf("past the wait budget derived %+v, want the implementer sent back as today", e)
+	}
+	if len(sent.Rounds[len(sent.Rounds)-1].Reruns) != 1 {
+		t.Fatalf("the expired check was recorded for another re-run: %+v", sent.Rounds[len(sent.Rounds)-1].Reruns)
+	}
+}
+
 // TestFactoryRerunCheckUnsupportedIsNotRetried proves a skipped re-run is not
 // attempted again: the controller sees the recorded skip and sends the item back.
 func TestFactoryRerunCheckUnsupportedIsNotRetried(t *testing.T) {

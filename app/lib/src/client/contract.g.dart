@@ -10043,6 +10043,7 @@ class FactoryCheck {
     required this.url,
     required this.logTail,
     required this.observedAt,
+    this.completedAt,
   });
 
   final FactoryCheckKey key;
@@ -10053,6 +10054,12 @@ class FactoryCheck {
   final String url;
   final String logTail;
   final String observedAt;
+  /// CompletedAt is when the forge says the check finished, when it reports
+  /// one. A forge that re-runs a check in place keeps its id and moves this;
+  /// it is what tells a re-run's own failure apart from the report it
+  /// replaced (design D6). It is omitted when the forge does not say, so a
+  /// record journalled before it existed replays unchanged.
+  final String? completedAt;
 
   factory FactoryCheck.fromJson(Map<String, dynamic> json) {
     return FactoryCheck(
@@ -10067,6 +10074,7 @@ class FactoryCheck {
       url: json['url'] as String,
       logTail: json['logTail'] as String,
       observedAt: json['observedAt'] as String,
+      completedAt: json['completedAt'] as String?,
     );
   }
 
@@ -10080,6 +10088,9 @@ class FactoryCheck {
     json['url'] = url;
     json['logTail'] = logTail;
     json['observedAt'] = observedAt;
+    if (completedAt != null) {
+      json['completedAt'] = completedAt;
+    }
     return json;
   }
 }
@@ -10496,19 +10507,23 @@ class FactoryFlakyCheck {
 /// failed run it replaced, so a failure that was itself the re-run's result is
 /// sent back rather than re-run again; Skipped says the forge could not re-run
 /// the check, and the item goes back as it would have without a re-run (design
-/// D6).
+/// D6). RequestedAt is when the re-run was asked for, so a same-id forge's
+/// completed failure that finished after it is read as the second failure, and
+/// the wait is bounded past the checks-wait budget.
 class FactoryCheckRerun {
   const FactoryCheckRerun({
     required this.key,
     this.failedID,
     this.failedURL,
     this.skipped,
+    this.requestedAt,
   });
 
   final FactoryCheckKey key;
   final String? failedID;
   final String? failedURL;
   final bool? skipped;
+  final String? requestedAt;
 
   factory FactoryCheckRerun.fromJson(Map<String, dynamic> json) {
     return FactoryCheckRerun(
@@ -10519,6 +10534,7 @@ class FactoryCheckRerun {
       failedID: json['failedId'] as String?,
       failedURL: json['failedUrl'] as String?,
       skipped: json['skipped'] as bool?,
+      requestedAt: json['requestedAt'] as String?,
     );
   }
 
@@ -10533,6 +10549,9 @@ class FactoryCheckRerun {
     }
     if (skipped != null) {
       json['skipped'] = skipped;
+    }
+    if (requestedAt != null) {
+      json['requestedAt'] = requestedAt;
     }
     return json;
   }

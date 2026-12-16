@@ -7,6 +7,8 @@ import 'package:marshal_app/src/model/per_host.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/library/memory_tab.dart';
 
+import '../support/screens.dart' show screens;
+
 /// Library's Memory tab names the project whose memory it lists, opens on the
 /// one the person was last in, and can show another (access finding 6).
 void main() {
@@ -140,5 +142,54 @@ void main() {
     await tester.tap(find.text('alpha'));
     await tester.pumpAndSettle();
     expect(find.text('Cancel'), findsNothing);
+  });
+
+  testWidgets('a replaced project is followed', (tester) async {
+    final models = store();
+    Widget tab(String root) => EmberApp(
+      brightness: Brightness.light,
+      home: MemoryTab(
+        model: models.of(root)!,
+        project: root,
+        projects: const ['/home/u/alpha', '/home/u/beta'],
+        modelFor: models.of,
+      ),
+    );
+
+    await tester.pumpWidget(tab('/home/u/alpha'));
+    await tester.pumpAndSettle();
+    expect(find.text('what /home/u/alpha learned'), findsOneWidget);
+
+    // The place is rebuilt with another project: the tab follows the widget
+    // it is given then rather than reading the project it was first given.
+    await tester.pumpWidget(tab('/home/u/beta'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('beta'), findsOneWidget);
+    expect(find.text('what /home/u/beta learned'), findsOneWidget);
+    expect(find.text('what /home/u/alpha learned'), findsNothing);
+  });
+
+  testWidgets('the gallery memory menu lists the chosen project', (
+    tester,
+  ) async {
+    final library = screens
+        .firstWhere((screen) => screen.name == 'library · memory')
+        .ready();
+    await tester.pumpWidget(
+      EmberApp(brightness: Brightness.light, home: library),
+    );
+    await tester.pumpAndSettle();
+
+    // The gallery fixture keeps one model per project: choosing another
+    // project lists, and names, that project's memory rather than the first's.
+    await tester.tap(find.text('marshal'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('other'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('other'), findsOneWidget);
+    expect(find.text('The studio builds on Flutter 3.50'), findsOneWidget);
+    expect(find.text('The gate runs on Go 1.24'), findsNothing);
   });
 }

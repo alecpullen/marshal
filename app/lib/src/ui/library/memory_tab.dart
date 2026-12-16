@@ -59,6 +59,24 @@ class _MemoryTabState extends State<MemoryTab> {
   String? _error;
   var _busy = false;
 
+  @override
+  void didUpdateWidget(MemoryTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // The place can be rebuilt for another project, or with another model for
+    // it: the host answers its projects list after the page opened, and the
+    // one last opened changes as the sidebar is used. The tab follows the
+    // widget it was given then, rather than reading, and naming, the project
+    // it was first given.
+    if (widget.project != oldWidget.project) {
+      _project = widget.project;
+      _model = widget.model;
+      _promoting = null;
+      _error = null;
+    } else if (widget.model != oldWidget.model && _project == widget.project) {
+      _model = widget.model;
+    }
+  }
+
   Future<void> _promote(MemorySuggestion suggestion) async {
     setState(() {
       _busy = true;

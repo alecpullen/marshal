@@ -952,6 +952,30 @@ Widget _library({StateKind? state, int tab = 0}) {
       contract.SessionSummary(sessionID: 'sess_1', title: 'A session'),
     ],
   );
+  // One memory model per project, as `_Library` keeps: choosing another
+  // project in the Memory tab lists, and writes, that project's own memory.
+  unawaited(memory.load());
+  final memories = <String, MemoryModel>{'/home/u/marshal': memory};
+  MemoryModel memoryFor(String root) => memories.putIfAbsent(root, () {
+    final model = MemoryModel.fixture(
+      const [
+        MemoryEntry(
+          id: 8,
+          kind: 'fact',
+          content: 'The studio builds on Flutter 3.50',
+          confidence: 'confirmed',
+          createdAt: '2026-11-17T03:00:00Z',
+          updatedAt: '2026-11-17T03:05:00Z',
+          scope: 'project',
+          learnedAgent: 'a-1',
+          learnedProjectRoot: '/home/u/other',
+        ),
+      ],
+      project: root,
+    );
+    unawaited(model.load());
+    return model;
+  });
   return LibraryPlace(
     skills: (tabs, state) => SkillsTab(model: skills, tabs: tabs, state: state),
     plugins: (tabs, state) =>
@@ -963,7 +987,7 @@ Widget _library({StateKind? state, int tab = 0}) {
       state: state,
       project: '/home/u/marshal',
       projects: const ['/home/u/marshal', '/home/u/other'],
-      modelFor: (root) => memory,
+      modelFor: memoryFor,
     ),
     sessions: (tabs, state) =>
         SessionsTab(model: sessions, tabs: tabs, state: state),
@@ -2678,6 +2702,14 @@ final screens = <ScreenCase>[
     ready: () => _marshalPlace(),
     states: {
       for (final kind in requiredStates) kind: () => _marshalPlace(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'marshal · factory access',
+    ready: () => _marshalAccessPlace(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _marshalAccessPlace(state: kind),
     },
   ),
   ScreenCase(
@@ -5179,6 +5211,54 @@ Widget _marshalPlace({StateKind? state, MarshalModel? model}) {
     ),
     onOpen: (_) {},
     onRetry: () {},
+  );
+}
+
+/// The Marshal destination on a task whose factory access can be read: the
+/// task's Factory access row (access findings 1-2, decision 2).
+Widget _marshalAccessPlace({StateKind? state}) {
+  final task = MarshalTask(
+    id: 't-1',
+    sessionId: 'sess-1',
+    title: 'Which project needs a decision?',
+    state: MarshalTaskState.open,
+    updatedAt: shellNow.subtract(const Duration(minutes: 4)),
+    host: 'local',
+    scope: const [MarshalTarget(host: 'local', projectId: 'p-alpha')],
+  );
+  return _marshalPlace(
+    state: state,
+    model: MarshalModel.seeded(
+      host: 'local',
+      tasks: [task],
+      task: task,
+      read: _marshalRead(),
+      readAt: shellNow,
+      now: () => shellNow,
+      access: ({required projectId, sessionId}) async =>
+          contract.MarshalAccessView(
+            state: 'connected',
+            projectID: projectId,
+            default_: contract.MarshalAccessLayer(
+              access: const contract.MarshalFactoryAccess(
+                read: true,
+                createDraft: true,
+              ),
+              version: 'v1',
+            ),
+            override: contract.MarshalAccessLayer(
+              access: const contract.MarshalFactoryAccess(editDraft: true),
+              version: 'v2',
+            ),
+            effective: const contract.MarshalFactoryAccess(
+              read: true,
+              createDraft: true,
+              editDraft: true,
+              approvalAuthority: 'user_directed',
+            ),
+            editable: true,
+          ),
+    ),
   );
 }
 

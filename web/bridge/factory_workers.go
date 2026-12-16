@@ -1608,6 +1608,13 @@ func (w *factoryWorkers) Observe(ctx context.Context, item FactoryItem) (Factory
 			continue
 		}
 		obs.RuntimeKnown = true
+		// A worker whose agent runs an older marshal than the daemon's moves to
+		// the current build at its next step boundary (fast restart, R4
+		// decision 2): the controller reads this beside the idle flags it
+		// already has.
+		if w.fleet.agentStale(a) {
+			obs.StaleWorkers = append(obs.StaleWorkers, worker.AgentID)
+		}
 		if info, ok := rt.reg.lookup(worker.SessionID); ok {
 			obs.TurnIdle = !info.Busy && rt.reg.Pending(worker.SessionID) == ""
 		}

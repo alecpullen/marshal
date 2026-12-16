@@ -5483,6 +5483,7 @@ class DaemonInfo {
     this.studioDir,
     this.identity,
     this.recovery,
+    this.rolling,
     this.checks,
     this.serviceArgs,
     this.auditError,
@@ -5549,6 +5550,14 @@ class DaemonInfo {
   /// restarted with work retained — so a client must not read its absence
   /// as "nothing is recovering".
   final DaemonRecovery? recovery;
+  /// Rolling lists the agents still running an older marshal build than the
+  /// daemon's own, each with the build it runs and what holds its roll back
+  /// (fast restart, R4 decision 5). Nothing in the roll holds a drain or
+  /// admission: it is how an operator watches the agents move onto a new
+  /// build after a hand-over. It is absent when nothing is stale and on a
+  /// daemon whose build is older than the field, so a client must not read
+  /// its absence as "every agent is current".
+  final List<DaemonRolling>? rolling;
   /// Checks is this host's server setup report: one entry per check, each a
   /// sanitized fact and the operator's next step (plan 6 task 2). It is
   /// present only where the daemon advertises CapabilityServerChecks, so a
@@ -5625,6 +5634,10 @@ class DaemonInfo {
         json['recovery'],
         DaemonRecovery.fromJson,
       ),
+      rolling: _listOrNull(
+        json['rolling'],
+        (value) => _object(value, DaemonRolling.fromJson),
+      ),
       checks: _listOrNull(
         json['checks'],
         (value) => _object(value, DaemonCheck.fromJson),
@@ -5684,6 +5697,11 @@ class DaemonInfo {
     }
     if (recovery != null) {
       json['recovery'] = recovery!.toJson();
+    }
+    if (rolling != null) {
+      json['rolling'] = [
+        for (final value in rolling!) value.toJson(),
+      ];
     }
     if (checks != null) {
       json['checks'] = [
@@ -6774,6 +6792,55 @@ class DaemonRestart {
     }
     if (refused != null) {
       json['refused'] = refused;
+    }
+    return json;
+  }
+}
+
+/// DaemonRolling is one agent still running an older marshal build, as GET
+/// /api/daemon reports it while agents roll onto the daemon's current one after
+/// a hand-over (fast restart, R4 decision 5). It names the agent, the project it
+/// works in when it has one, the build it runs, and what holds its roll back —
+/// a turn that is running, a viewer that is typing, or simply its turn in the
+/// one-at-a-time queue.
+class DaemonRolling {
+  const DaemonRolling({
+    required this.agentID,
+    this.projectRoot,
+    this.build,
+    this.waiting,
+  });
+
+  final String agentID;
+  final String? projectRoot;
+  /// Build is the marshal build the agent runs, as its start recorded it. It
+  /// is display text: two builds of one version are different builds, and the
+  /// digest is what the roll compares.
+  final String? build;
+  /// Waiting says what holds the roll back, or "" when nothing does and the
+  /// agent moves at its next quiet moment.
+  final String? waiting;
+
+  factory DaemonRolling.fromJson(Map<String, dynamic> json) {
+    return DaemonRolling(
+      agentID: json['agentId'] as String,
+      projectRoot: json['projectRoot'] as String?,
+      build: json['build'] as String?,
+      waiting: json['waiting'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['agentId'] = agentID;
+    if (projectRoot != null) {
+      json['projectRoot'] = projectRoot;
+    }
+    if (build != null) {
+      json['build'] = build;
+    }
+    if (waiting != null) {
+      json['waiting'] = waiting;
     }
     return json;
   }

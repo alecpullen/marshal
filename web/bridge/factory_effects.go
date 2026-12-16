@@ -52,10 +52,14 @@ type FactoryEffects interface {
 	Observe(context.Context, FactoryItem) (FactoryObservation, error)
 }
 type factoryEffects struct {
-	fleet     *Fleet
-	workers   *factoryWorkers
-	git       *factoryGit
-	openForge func(context.Context, FactoryItem) (Repo, Forge, FactoryForge, Credential, error)
+	fleet   *Fleet
+	workers *factoryWorkers
+	git     *factoryGit
+	hosts   map[string]factoryHost
+	// publishResult is the home's push of a result a host produced. Nil uses
+	// the home's own git; it is a seam so a test can observe the split.
+	publishResult func(ctx context.Context, item FactoryItem, worker FactoryWorker, head, tree, expectedRemote string, lease bool) (string, string, error)
+	openForge     func(context.Context, FactoryItem) (Repo, Forge, FactoryForge, Credential, error)
 	// previewSource reads the preview-environment report a description
 	// renders. It is a seam so a test can state the report without a forge.
 	previewSource func(context.Context, Repo, PreviewFilter) (*PreviewReport, error)
@@ -66,7 +70,71 @@ type factoryEffects struct {
 }
 
 func NewFactoryEffects(fleet *Fleet) FactoryEffects {
-	return &factoryEffects{fleet: fleet, workers: newFactoryWorkers(fleet), git: newFactoryGit(fleet)}
+	fx := &factoryEffects{fleet: fleet, workers: newFactoryWorkers(fleet), git: newFactoryGit(fleet)}
+	fx.hosts = map[string]factoryHost{factoryHostLocal: fx.localHost()}
+	return fx
+}
+
+// localHost builds the local implementation around whatever the adapter holds.
+// Effects adapters constructed as literals in tests have no hosts map; they
+// still read through the local host, which is the one implementation plan 2
+// ships (design H2, decision 3).
+func (f *factoryEffects) localHost() factoryHost {
+	h := newFactoryLocalHost(f.fleet, f.workers, f.git)
+	h.runPrePush = f.factoryRunPrePushForPush
+	return h
+}
+
+// factoryHosts answers the host map the controller holds beside its effects.
+func (f *factoryEffects) factoryHosts() map[string]factoryHost {
+	if f == nil {
+		return nil
+	}
+	if f.hosts != nil {
+		return f.hosts
+	}
+	return map[string]factoryHost{factoryHostLocal: f.localHost()}
+}
+
+// hostFor resolves one host by id, defaulting an item from before placement to
+// the local host.
+func (f *factoryEffects) hostFor(hostID string) (factoryHost, error) {
+	if hostID == "" {
+		hostID = factoryHostLocal
+	}
+	if h := f.hosts[hostID]; h != nil {
+		return h, nil
+	}
+	if hostID == factoryHostLocal {
+		return f.localHost(), nil
+	}
+	return nil, fmt.Errorf("%w: unknown factory host %q", ErrFactoryRefused, hostID)
+}
+
+func (f *factoryEffects) hostForItem(item FactoryItem) (factoryHost, error) {
+	return f.hostFor(item.HostID)
+}
+
+// hostForWorker resolves the host a worker runs on: its own recorded host when
+// it has one, else the item's host, else the local host for a journal written
+// before either was recorded.
+func (f *factoryEffects) hostForWorker(item FactoryItem, worker *FactoryWorker) (factoryHost, error) {
+	if worker != nil && worker.Host != "" {
+		return f.hostFor(worker.Host)
+	}
+	return f.hostForItem(item)
+}
+
+// pushResult is the home's half of a publication: the host produced the
+// result, and the home pushes it (design H2, decision 2).
+func (f *factoryEffects) pushResult(ctx context.Context, item FactoryItem, worker FactoryWorker, head, tree, expectedRemote string, lease bool) (string, string, error) {
+	if f.publishResult != nil {
+		return f.publishResult(ctx, item, worker, head, tree, expectedRemote, lease)
+	}
+	if f.git == nil {
+		return "", "", fmt.Errorf("factory: git unavailable")
+	}
+	return f.git.pushResult(ctx, item, worker, head, tree, expectedRemote, lease)
 }
 
 // drainAccount is the fleet whose drain account this adapter's launches reserve
@@ -234,32 +302,24 @@ func factoryPublishExpected(item FactoryItem) string {
 // whether their turns and active work are idle. It makes no forge API call, so
 // the scheduler can ask it while the forge is paused.
 func (f *factoryEffects) ObserveWorkers(ctx context.Context, item FactoryItem) (FactoryObservation, error) {
-	if f.fleet == nil || f.workers == nil {
-		return FactoryObservation{}, fmt.Errorf("%w: fleet unavailable", ErrFactoryRefused)
+	host, err := f.hostForItem(item)
+	if err != nil {
+		return FactoryObservation{}, err
 	}
-	return f.workers.Observe(ctx, item)
+	return host.ObserveWorkers(ctx, item)
 }
 
 func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (FactoryObservation, error) {
-	if f.fleet == nil {
-		return FactoryObservation{}, fmt.Errorf("%w: fleet unavailable", ErrFactoryRefused)
+	host, err := f.hostForItem(item)
+	if err != nil {
+		return FactoryObservation{}, err
 	}
-	o, err := f.workers.Observe(ctx, item)
+	o, err := host.Observe(ctx, item)
 	if err != nil {
 		return o, err
 	}
-	// A spawn response can be lost before the worker is copied into the
-	// item. The persisted agent tag is the only acceptable recovery match.
-	for _, e := range item.Effects {
-		if e.Kind != "spawn" || (e.Status != "dispatched" && e.Status != "uncertain") {
-			continue
-		}
-		for _, a := range f.fleet.ws.Agents() {
-			if a.FactoryItemID == item.ID && a.FactorySpawnEffectID == e.ID && a.FactoryRole == e.WorkerRole {
-				o.Workers = append(o.Workers, FactoryWorker{AgentID: a.ID, SessionID: a.SessionID, Role: a.FactoryRole, SpawnEffectID: e.ID, Parked: a.FactoryParked})
-			}
-		}
-	}
+	// The spawn-recovery scan lives in the host's Observe: a worker spawned on
+	// another host must be recovered from that host's fleet, not the home's.
 	repo, baseForge, forge, cred, err := f.forge(ctx, item)
 	if err != nil {
 		o.setError(err)
@@ -553,7 +613,11 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 	}
 	switch e.Kind {
 	case "spawn":
-		w, err := f.fleet.SpawnFactoryWorker(ctx, item, e.WorkerRole, e.ID)
+		host, err := f.hostForItem(item)
+		if err != nil {
+			return out, err
+		}
+		w, err := host.Spawn(ctx, item, e.WorkerRole, e.ID)
 		if err != nil {
 			return out, factorySpawnFailure(err)
 		}
@@ -562,7 +626,11 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		if e.Worker == nil {
 			return out, fmt.Errorf("%w: seed worker missing", ErrFactoryRefused)
 		}
-		head, tree, err := f.git.Seed(ctx, item, *e.Worker)
+		host, err := f.hostForWorker(item, e.Worker)
+		if err != nil {
+			return out, err
+		}
+		head, tree, err := host.Seed(ctx, item, *e.Worker)
 		if err != nil {
 			// A refusal changed nothing, so it is retryable; only a seed that
 			// may have started writing keeps the uncertain classification.
@@ -651,7 +719,11 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		if len(item.PRs) > 0 && item.PRs[len(item.PRs)-1].HeadSHA != "" {
 			oldHead = item.PRs[len(item.PRs)-1].HeadSHA
 		}
-		head, tree, conflicts, err := f.git.Restack(ctx, item, *e.Worker, oldBase, newBase)
+		host, err := f.hostForWorker(item, e.Worker)
+		if err != nil {
+			return out, err
+		}
+		head, tree, conflicts, err := host.Restack(ctx, item, *e.Worker, oldBase, newBase)
 		var offBase *factoryRestackOffBase
 		if errors.As(err, &offBase) {
 			// The branch does not stand on the base the journal replays from, so
@@ -675,7 +747,11 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 			out.Confirmed = true
 			return out, nil
 		}
-		if head, tree, err = f.git.PublishLease(ctx, item, *e.Worker, oldHead); err != nil {
+		res, err := host.ProduceResult(ctx, item, *e.Worker)
+		if err != nil {
+			return out, fmt.Errorf("%w: restack publish: %v", ErrFactoryUncertain, err)
+		}
+		if head, tree, err = f.pushResult(ctx, item, *e.Worker, res.HeadSHA, res.TreeSHA, oldHead, true); err != nil {
 			return out, fmt.Errorf("%w: restack publish: %v", ErrFactoryUncertain, err)
 		}
 		out.HeadSHA, out.TreeSHA, out.BaseSHA = head, tree, newBase
@@ -683,7 +759,7 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 			// The round carries the review of the old head when the rebase
 			// replayed the same patches; the report names the range that review
 			// saw, which is what the round journals as carried (§4.3).
-			carried, err := f.git.ReviewCarried(ctx, item, *e.Worker, oldBase, oldHead, newBase, head)
+			carried, err := host.ReviewCarried(ctx, item, *e.Worker, oldBase, oldHead, newBase, head)
 			if err != nil {
 				return out, fmt.Errorf("%w: restack patch ids: %v", ErrFactoryUncertain, err)
 			}
@@ -761,7 +837,11 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 	case "update":
 		return f.update(ctx, item, e)
 	case "implement", "review":
-		o, err := f.workers.Execute(ctx, item, e)
+		host, err := f.hostForWorker(item, e.Worker)
+		if err != nil {
+			return out, err
+		}
+		o, err := host.ExecuteTurn(ctx, item, e)
 		if err != nil {
 			return o, err
 		}
@@ -770,7 +850,11 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		if e.Worker == nil {
 			return out, fmt.Errorf("%w: retire worker missing", ErrFactoryRefused)
 		}
-		if err := f.fleet.RetireFactoryWorker(ctx, item, *e.Worker); err != nil {
+		host, err := f.hostForWorker(item, e.Worker)
+		if err != nil {
+			return out, err
+		}
+		if err := host.Release(ctx, item, *e.Worker); err != nil {
 			// A checkout that could not be removed is retried by the pass that
 			// journalled it (factory_retire.go), not raised as a question: the
 			// item is finished and nobody is waiting on it.
@@ -780,20 +864,28 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		if e.Worker == nil {
 			return out, fmt.Errorf("%w: park worker missing", ErrFactoryRefused)
 		}
-		if err := f.fleet.ParkFactoryWorker(ctx, *e.Worker); err != nil {
+		host, err := f.hostForWorker(item, e.Worker)
+		if err != nil {
+			return out, err
+		}
+		if err := host.Park(ctx, item, *e.Worker); err != nil {
 			return out, fmt.Errorf("%w: park: %v", ErrFactoryUncertain, err)
 		}
 	case "resume":
 		if e.Worker == nil {
 			return out, fmt.Errorf("%w: resume worker missing", ErrFactoryRefused)
 		}
+		host, err := f.hostForWorker(item, e.Worker)
+		if err != nil {
+			return out, err
+		}
 		if factoryFreshResume(item, e) {
-			w, err := f.fleet.ResumeFactoryWorkerFresh(ctx, item, *e.Worker)
+			w, err := host.ResumeFresh(ctx, item, *e.Worker)
 			if err != nil {
 				return out, factoryResumeFailure(err)
 			}
 			out.Worker = &w
-		} else if err := f.fleet.ResumeFactoryWorker(ctx, e.Worker.AgentID); err != nil {
+		} else if err := host.Resume(ctx, item, *e.Worker); err != nil {
 			return out, factoryResumeFailure(err)
 		}
 	case "set_ready", "set_draft":
@@ -923,26 +1015,11 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 
 // Cancel sends the existing ACP turn cancellation after the stop command is durable.
 func (f *factoryEffects) Cancel(ctx context.Context, item FactoryItem) error {
-	if f.fleet == nil {
-		return fmt.Errorf("%w: fleet unavailable", ErrFactoryRefused)
+	host, err := f.hostForItem(item)
+	if err != nil {
+		return err
 	}
-	for _, w := range item.Workers {
-		if w.Parked {
-			continue
-		}
-		a, ok := f.fleet.ws.Agent(w.AgentID)
-		if !ok || a.FactoryItemID != item.ID || a.FactoryRole != w.Role || a.SessionID != w.SessionID {
-			return fmt.Errorf("%w: worker ownership unconfirmed", ErrFactoryUncertain)
-		}
-		rt, err := f.fleet.runtimeForAgent(w.AgentID)
-		if err != nil {
-			return fmt.Errorf("%w: runtime unavailable: %v", ErrFactoryUncertain, err)
-		}
-		if err = rt.reg.Cancel(ctx, w.SessionID); err != nil {
-			return fmt.Errorf("%w: ACP cancel: %v", ErrFactoryUncertain, err)
-		}
-	}
-	return nil
+	return host.Cancel(ctx, item)
 }
 
 // factorySpawnFailure classifies a spawn that returned an error. One that never
@@ -997,40 +1074,49 @@ func (f *factoryEffects) executePublish(ctx context.Context, item FactoryItem, e
 	if e.Worker == nil {
 		return out, fmt.Errorf("%w: publish worker missing", ErrFactoryRefused)
 	}
-	co, recover, err := f.git.inspectPublishRecovery(ctx, item, e)
-	if recover {
-		return f.executeRecoveredPublish(ctx, item, e, co, err, record)
-	}
-	var dir string
-	if len(item.Rounds) > 0 {
-		a, rt, err := f.git.checkout(item, *e.Worker)
-		if err != nil {
-			return out, fmt.Errorf("%w: %v", ErrFactoryRefused, err)
+	if f.git != nil {
+		co, recover, err := f.git.inspectPublishRecovery(ctx, item, e)
+		if recover {
+			return f.executeRecoveredPublish(ctx, item, e, co, err, record)
 		}
-		dir = a.Project
-		if _, err = f.fleet.commitSession(ctx, rt, "Implement factory work for "+item.ID); err != nil {
+	}
+	host, err := f.hostForWorker(item, e.Worker)
+	if err != nil {
+		return out, err
+	}
+	if len(item.Rounds) > 0 {
+		if err := host.CommitSession(ctx, item, *e.Worker, "Implement factory work for "+item.ID); err != nil {
+			if errors.Is(err, ErrFactoryRefused) {
+				return out, err
+			}
 			return out, fmt.Errorf("%w: commit: %v", ErrFactoryUncertain, err)
 		}
-	}
-	// The project's own quick check runs here: after the round's commit and
-	// before anything is pushed, so a failure the host can find costs this
-	// round minutes instead of a CI round (design C4). The exact committed
-	// candidate is read once here, so a profile check and the push that follows
-	// it are bound to the same head and tree.
-	checkedHead, checkedTree := "", ""
-	if dir != "" && f.git != nil {
-		h, t, _, _, stateErr := f.git.state(ctx, dir)
-		if stateErr != nil {
-			return out, fmt.Errorf("%w: publish state: %v", ErrFactoryUncertain, stateErr)
+		// The project's own quick check runs here: after the round's commit and
+		// before anything is pushed, so a failure the host can find costs this
+		// round minutes instead of a CI round (design C4). It runs on the host,
+		// where the checkout is, whether the worker is containerized or not. The
+		// host reads the exact committed candidate once, so a profile check and
+		// the push that follows it are bound to the same head and tree.
+		run, err := host.PrePush(ctx, item, e, *e.Worker, factoryRoundBase(item), "", "")
+		if err != nil {
+			if errors.Is(err, ErrFactoryUncertain) {
+				return out, err
+			}
+			return out, fmt.Errorf("%w: %v", ErrFactoryRefused, err)
 		}
-		checkedHead, checkedTree = h, t
+		if run.Check != nil {
+			out.PrePush = run.Check
+		}
+		if run.StopReason != "" {
+			out.StopReason, out.Error, out.Output, out.Confirmed = run.StopReason, run.Error, run.Output, run.Confirmed
+			return out, nil
+		}
 	}
-	if f.factoryRunPrePushForPush(ctx, item, e, *e.Worker, dir, factoryRoundBase(item), checkedHead, checkedTree, &out) {
-		return out, nil
+	res, err := host.ProduceResult(ctx, item, *e.Worker)
+	if err != nil {
+		return out, fmt.Errorf("%w: publish: %v", ErrFactoryUncertain, err)
 	}
-	// Never substitute the local candidate for the remote lease: the lease
-	// stays the last published head the item records.
-	head, tree, err := f.git.Publish(ctx, item, *e.Worker, factoryPublishExpected(item))
+	head, tree, err := f.pushResult(ctx, item, *e.Worker, res.HeadSHA, res.TreeSHA, factoryPublishExpected(item), false)
 	if err != nil {
 		return out, fmt.Errorf("%w: publish: %v", ErrFactoryUncertain, err)
 	}

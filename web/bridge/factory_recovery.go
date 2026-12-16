@@ -111,11 +111,12 @@ func (c *FactoryController) Recover(ctx context.Context) error {
 		if item.State == "draft" || item.State == "closed" || item.State == "stopped" || item.State == "discarded" {
 			continue
 		}
-		if fx, ok := c.effects.(*factoryEffects); ok && fx.fleet != nil {
-			for _, w := range item.Workers {
-				if !w.Parked {
-					_ = fx.fleet.reattachFactoryWorker(ctx, item, w)
-				}
+		for _, w := range item.Workers {
+			if w.Parked {
+				continue
+			}
+			if host, err := c.hostForWorker(item, &w); err == nil {
+				_ = host.Reattach(ctx, item, w)
 			}
 		}
 		if _, err := c.reconcile(ctx, item, false, ""); err != nil {
@@ -644,8 +645,7 @@ func factoryReason(err error) string {
 // is exactly what a restart is meant to stop doing. The effect stays dispatched
 // — in flight — until the outcome is journalled.
 func (c *FactoryController) collectWorkerEffect(item FactoryItem, e FactoryEffect) (FactoryItem, bool) {
-	fx, ok := c.effects.(*factoryEffects)
-	if !ok || fx == nil || fx.workers == nil || fx.fleet == nil {
+	if c.effects == nil {
 		return item, false
 	}
 	if e.Kind != "implement" && e.Kind != "review" {
@@ -654,7 +654,8 @@ func (c *FactoryController) collectWorkerEffect(item FactoryItem, e FactoryEffec
 	if e.Worker == nil || e.TurnID == "" || e.PreTurn == nil || e.Delegated != nil {
 		return item, false
 	}
-	if _, err := fx.fleet.runtimeForAgent(e.Worker.AgentID); err != nil {
+	host, err := c.hostForWorker(item, e.Worker)
+	if err != nil || !host.WorkerLive(context.Background(), item, *e.Worker) {
 		// The worker's runtime is gone: its session cannot be asked anything.
 		return item, false
 	}
@@ -674,7 +675,7 @@ func (c *FactoryController) collectWorkerEffect(item FactoryItem, e FactoryEffec
 		// its own rather than the pass's — but not one no shutdown can close:
 		// Quiesce cancels it, Collect reports the cancellation, and the effect
 		// stays dispatched for the next boot to collect.
-		out, err := fx.workers.Collect(collectCtx, item, e)
+		out, err := host.CollectTurn(collectCtx, item, e)
 		c.applyCollected(item, e, out, err)
 	}()
 	return item, true
@@ -751,11 +752,12 @@ func (c *FactoryController) applyCollected(item FactoryItem, e FactoryEffect, ou
 }
 
 func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, attest bool, reason string) (FactoryItem, error) {
-	if fx, ok := c.effects.(*factoryEffects); ok && fx.fleet != nil {
-		for _, w := range item.Workers {
-			if !w.Parked {
-				_ = fx.fleet.reattachFactoryWorker(ctx, item, w)
-			}
+	for _, w := range item.Workers {
+		if w.Parked {
+			continue
+		}
+		if host, err := c.hostForWorker(item, &w); err == nil {
+			_ = host.Reattach(ctx, item, w)
 		}
 	}
 	if e := factoryLastEffect(item); e != nil && e.Kind == "publish" && (e.Status == "dispatched" || e.Status == "uncertain") {

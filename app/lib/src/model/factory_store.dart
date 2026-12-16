@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 
 import '../client/bridge_client.dart';
 import '../client/contract.g.dart';
+import '../client/factory_summary.dart' show UnreadableFactoryItem;
 import '../client/event_stream.dart';
 import '../client/host.dart';
 import '../client/transport.dart';
@@ -105,6 +106,11 @@ class FactoryStore extends ChangeNotifier {
   /// Invalidates a wake-up left over from a stopped or restarted store.
   int _pollEpoch = 0;
   final _items = <String, List<FactoryItem>>{};
+
+  /// The items each host listed that this Studio could not decode, beside the
+  /// readable ones. One unreadable item is one row on the Floor rather than an
+  /// empty list.
+  final _unreadable = <String, List<UnreadableFactoryItem>>{};
 
   /// The rows in [_items] that hold the whole record, as `host|id`. The list
   /// the store polls is of summaries, which carry what a list draws and not
@@ -326,6 +332,11 @@ class FactoryStore extends ChangeNotifier {
         if (item.projectRoot == projectRoot) item,
     ]);
   }
+
+  /// The items [host]'s bridge listed that this Studio could not decode, in
+  /// the bridge's order.
+  List<UnreadableFactoryItem> unreadable(String host) =>
+      _unreadable[host] ?? const [];
 
   /// One item, or null when no host has it.
   ///
@@ -892,6 +903,7 @@ class FactoryStore extends ChangeNotifier {
         changed = _failure.containsKey(name) || !_loaded.contains(name);
       } else {
         _mergeSummaries(owner, read.items);
+        _unreadable[name] = read.unreadable;
         _closedWorkers[name] = read.closedWorkerIDs;
         if (read.etag.isEmpty) {
           _listEtags.remove(owner);
@@ -2832,6 +2844,7 @@ class FactoryStore extends ChangeNotifier {
     for (final name in _items.keys.toList(growable: false)) {
       if (listed.contains(name)) continue;
       _items.remove(name);
+      _unreadable.remove(name);
       _closedWorkers.remove(name);
       _full.removeWhere((key) => key.startsWith('$name|'));
       _open.removeWhere((key, _) => key.startsWith('$name|'));
@@ -2865,6 +2878,7 @@ class FactoryStore extends ChangeNotifier {
     for (final owner in _hosts.hosts) {
       if (_items.containsKey(owner.name)) continue;
       _items[owner.name] = const [];
+      _unreadable[owner.name] = const [];
       added = true;
     }
     for (final owner in _hosts.hosts) {

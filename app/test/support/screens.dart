@@ -2777,6 +2777,16 @@ final screens = <ScreenCase>[
         kind: () => _floorAttention(withReady: true, state: kind),
     },
   ),
+  // One item the Studio could not decode (self-resolving stops 8): one row
+  // saying so, beside the readable orders.
+  ScreenCase(
+    name: 'floor · an unreadable item',
+    ready: () => _floorUnreadable(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorUnreadable(state: kind),
+    },
+  ),
   // A factory worker parked on a request for the person (the queue's `ask`):
   // the list's row says what is asked, and the item's panel answers it, for a
   // tool approval and for a question, at a desk and at 390.
@@ -7216,6 +7226,39 @@ Widget _workerAskPanel({required bool question}) {
 
 Widget _floorScreen({StateKind? state}) =>
     _floorWith(_floorModel(), state: state);
+
+/// The Floor with one item the Studio could not decode (self-resolving stops
+/// 8): a readable running item beside a row that says it cannot be read.
+Widget _floorUnreadable({StateKind? state}) => _floorWith(
+  buildFloorModel(
+    items: [
+      (
+        host: 'strix',
+        item: factoryItem(
+          id: 'wo-running',
+          title: 'Running item',
+          state: 'implementing',
+          project: '/home/u/marshal',
+          repo: 'acme/marshal',
+        ),
+      ),
+    ],
+    unreadable: const [
+      FloorUnreadableRow(
+        host: 'strix',
+        id: 'wo-bad',
+        title: 'Legacy approval',
+        error: "type 'Null' is not a subtype of type 'String'",
+      ),
+    ],
+    independentAgents: const [],
+    hosts: const <HostCapacity>[],
+    needsYouCount: 0,
+    readyPullCount: 0,
+    now: shellNow,
+  ),
+  state: state,
+);
 
 /// The Floor with an item pinned to the side (floor-attention D5, D6): one
 /// column beside the list, and the list still usable beside it.

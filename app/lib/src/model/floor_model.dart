@@ -65,6 +65,29 @@ class FloorOrderSummary {
   final FactoryWorkerAsk? workerAsk;
 }
 
+/// One item a host listed that this Studio could not decode (self-resolving
+/// stops 8): a row in *Waiting on you*, not a lost floor.
+@immutable
+class FloorUnreadableRow {
+  const FloorUnreadableRow({
+    required this.host,
+    required this.id,
+    this.title = '',
+    required this.error,
+  });
+
+  final String host;
+
+  /// The id the raw JSON carried, or "" when it carried none.
+  final String id;
+
+  /// The title the raw JSON carried, or "" when it carried none.
+  final String title;
+
+  /// Why the item could not be decoded: what Copy details copies.
+  final String error;
+}
+
 /// One lane of the host's queue as the rack draws it (queue spec §8): the
 /// order holding it, or nothing.
 @immutable
@@ -387,10 +410,15 @@ class FloorModel {
     this.health = const [],
     this.spend,
     this.departed = const {},
+    this.unreadable = const [],
   });
 
   final Map<Stage, List<FloorOrderSummary>> byStage;
   final List<FloorOrderSummary> allOrders;
+
+  /// The items this Studio could not decode, one row each, kept beside the
+  /// readable orders rather than emptying the Floor.
+  final List<FloorUnreadableRow> unreadable;
 
   /// The rows the Timeline view can draw (D8): every open item, and every item
   /// merged inside [floorMergedWindow] — which reaches further back than
@@ -538,6 +566,7 @@ FloorModel buildFloorModel({
   List<HealthRow> health = const [],
   Set<(String, String)> heldItems = const {},
   Map<(String, String), FactoryHold> holds = const {},
+  List<FloorUnreadableRow> unreadable = const [],
   DateTime? now,
 }) {
   final activeItems = [
@@ -711,6 +740,7 @@ FloorModel buildFloorModel({
         if (isHistoricalItem(entry.item))
           (entry.host, entry.item.id): entry.item,
     },
+    unreadable: List.unmodifiable(unreadable),
   );
 }
 

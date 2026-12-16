@@ -3288,11 +3288,26 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       for (final entry in allItems)
         if (hostFilter == null || entry.host == hostFilter) entry,
     ];
+    // The items the Studio could not decode, one row each beside the readable
+    // orders (self-resolving stops 8).
+    final unreadable = [
+      if (widget.factory != null)
+        for (final host in store.hosts)
+          if (hostFilter == null || host.name == hostFilter)
+            for (final item in widget.factory!.unreadable(host.name))
+              FloorUnreadableRow(
+                host: host.name,
+                id: item.id,
+                title: item.title,
+                error: item.error,
+              ),
+    ];
     // Whether the link that opened the Floor named an item its host does not
     // hold, asked of everything the store has rather than of the filtered view
     // (floor-attention D10).
     final missing = _missingFloorItem([
       for (final entry in allItems) (entry.host, entry.item.id),
+      for (final entry in unreadable) (entry.host, entry.id),
     ]);
     final workerIds = widget.factory?.workerAgentIds ?? const <String>{};
     final independentAgents = [
@@ -3367,11 +3382,13 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         health: health,
         heldItems: widget.factory?.heldItems ?? const {},
         holds: widget.factory?.holds ?? const {},
+        unreadable: unreadable,
       );
       final (state, detail) = _floorState(
         store,
         hostFilter: hostFilter,
-        hasOrders: floorModel.allOrders.isNotEmpty,
+        hasOrders:
+            floorModel.allOrders.isNotEmpty || floorModel.unreadable.isNotEmpty,
       );
       // Who has each item's next move, as the bridge derived it (floor-attention
       // D2): the list never infers a party, or a time, from history prose.
@@ -3412,6 +3429,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           statuses,
           _floorGrouping,
           store.now,
+          unreadable: floorModel.unreadable,
         ),
         grouping: _floorGrouping,
         foldOverrides: _floorFoldOverrides,

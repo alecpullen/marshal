@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart' show Container;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
@@ -139,6 +140,7 @@ void main() {
     FloorModel model, {
     Map<(String, String), FactoryItemStatus> statuses = const {},
     FloorGrouping grouping = FloorGrouping.waitingOn,
+    List<FloorUnreadableRow> unreadable = const [],
     Map<String, bool>? foldOverrides,
     FloorHealthLine health = const FloorHealthLine(
       scheduler: 'running',
@@ -156,7 +158,13 @@ void main() {
   }) => FloorScreen(
     model: model,
     now: now,
-    groups: floorListGroups(model.allOrders, statuses, grouping, now),
+    groups: floorListGroups(
+      model.allOrders,
+      statuses,
+      grouping,
+      now,
+      unreadable: unreadable,
+    ),
     grouping: grouping,
     foldOverrides: foldOverrides,
     health: health,
@@ -312,6 +320,90 @@ void main() {
       ),
       findsNothing,
     );
+  });
+
+  testWidgets('an unreadable item is one row that copies its error', (
+    tester,
+  ) async {
+    String? clipboard;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+          if (call.method == 'Clipboard.setData') {
+            clipboard = (call.arguments as Map)['text'] as String?;
+          }
+          return null;
+        });
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, null);
+    });
+
+    final model = floor([
+      factoryItem(
+        id: 'wo-working',
+        title: 'A running item',
+        state: 'implementing',
+        project: '/home/u/marshal',
+      ),
+    ]);
+    const unreadable = [
+      FloorUnreadableRow(
+        host: 'strix',
+        id: 'wo-bad',
+        title: 'Legacy approval',
+        error: "type 'Null' is not a subtype of type 'String'",
+      ),
+    ];
+
+    await pumpKit(
+      tester,
+      screen(
+        model,
+        statuses: {
+          ('strix', 'wo-working'): factoryStatusOf(
+            'wo-working',
+            waitingOn: 'worker',
+          ),
+        },
+        unreadable: unreadable,
+      ),
+      width: 1440,
+      height: 900,
+    );
+
+    // The bad item is one row in Waiting on you, not the whole Floor lost.
+    expect(find.text('Waiting on you'), findsOneWidget);
+    final list = find.byType(FloorList);
+    expect(
+      find.descendant(
+        of: list,
+        matching: find.text("This item can't be read by this Studio"),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: list, matching: find.text('wo-bad')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: list, matching: find.text('Legacy approval')),
+      findsOneWidget,
+    );
+
+    // It is not counted as an item that needs a decision.
+    expect(
+      tester.widget<TelemetryBar>(find.byType(TelemetryBar)).subtitle,
+      '1 running',
+    );
+
+    final copy = find.descendant(
+      of: list,
+      matching: find.widgetWithText(Btn, 'Copy details'),
+    );
+    expect(copy, findsOneWidget);
+    await tester.tap(copy);
+    await tester.pump();
+    expect(clipboard, "type 'Null' is not a subtype of type 'String'");
   });
 
   testWidgets('a folded group shows its count and no rows', (tester) async {

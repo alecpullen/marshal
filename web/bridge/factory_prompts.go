@@ -949,7 +949,13 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 				b.WriteString(factoryContinuationSection(prev))
 				b.WriteString(factoryRoundCausesSection(item, causes))
 			} else {
-				fmt.Fprintf(&b, "Repair round %d from reviewed head %s. Diagnose and address the combined evidence below.\n", effect.Round, prev.HeadSHA)
+				if effect.DirectCIRepair != nil {
+					// The direct route's previous head was published but never
+					// reviewed, so the lead-in must not call it reviewed.
+					fmt.Fprintf(&b, "Repair round %d from head %s. Diagnose and address the combined evidence below.\n", effect.Round, prev.HeadSHA)
+				} else {
+					fmt.Fprintf(&b, "Repair round %d from reviewed head %s. Diagnose and address the combined evidence below.\n", effect.Round, prev.HeadSHA)
+				}
 				if effect.DirectCIRepair != nil {
 					// A direct CI repair is told the compact evidence the route
 					// was prepared on, never the raw log tails the round's checks

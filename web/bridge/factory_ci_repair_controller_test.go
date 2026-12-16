@@ -3,6 +3,9 @@ package bridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -514,6 +517,75 @@ func TestFactoryDirectCIRepairRoute(t *testing.T) {
 			t.Fatalf("fresh routing after withdrawal = %+v", fresh)
 		}
 	})
+
+	t.Run("unreadable observation at dispatch keeps the prepared repair waiting", func(t *testing.T) {
+		i, published := directCIRepairItem(t)
+		obs := directCIRepairObservation(t, i)
+		now := published.Add(time.Minute)
+		got, e, err := AdvanceFactory(i, obs, now)
+		if err != nil || e == nil || e.Kind != "resume" {
+			t.Fatalf("resume: e=%+v err=%v", e, err)
+		}
+		n, err := CompleteFactoryEffect(got, e.ID, FactoryOutcome{EffectID: e.ID, Confirmed: true}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prepared, e2, err := AdvanceFactory(n, obs, now.Add(time.Second))
+		if err != nil || e2 == nil || e2.Kind != "implement" || e2.DirectCIRepair == nil {
+			t.Fatalf("implement: e=%+v err=%v", e2, err)
+		}
+		s, err := OpenFactoryStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		saved := seedDirectCIRepairItem(t, s, prepared, now)
+		// The dispatch tick cannot read the forge: nothing is dispatched and the
+		// prepared repair is neither withdrawn nor re-derived on evidence the
+		// forge did not give.
+		failed := &directCIEffects{loopEffects: loopEffects{store: s, observation: obs, observeErr: errors.New("forge unavailable")}}
+		c := NewFactoryController(s, failed, func() time.Time { return now.Add(2 * time.Second) })
+		c.admitAfterRecovery()
+		if err := c.tick(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if kinds := failed.seenKinds(); len(kinds) != 0 {
+			t.Fatalf("an unreadable observation dispatched %v, want nothing", kinds)
+		}
+		after, err := s.Get(saved.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(after.Effects) != len(saved.Effects) {
+			t.Fatalf("an unreadable observation changed the effects: %+v", after.Effects)
+		}
+		last := after.Effects[len(after.Effects)-1]
+		if last.Kind != "implement" || last.Status != "prepared" || last.DirectCIRepair == nil {
+			t.Fatalf("prepared repair after an unreadable dispatch tick = %+v", last)
+		}
+		if factoryHistoryHas(after, "direct_ci_repair_withdrawn") {
+			t.Fatalf("an unreadable observation withdrew the repair: %+v", after.History)
+		}
+		// Once the forge answers again the same prepared repair dispatches once.
+		ok := &directCIEffects{loopEffects: loopEffects{store: s, observation: obs}}
+		c2 := NewFactoryController(s, ok, func() time.Time { return now.Add(3 * time.Second) })
+		c2.admitAfterRecovery()
+		if err := c2.tick(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		var kinds []string
+		for {
+			kinds = ok.seenKinds()
+			if len(kinds) > 0 || time.Now().After(deadline) {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if len(kinds) != 1 || kinds[0] != "implement" {
+			t.Fatalf("after the forge recovered dispatched %v, want one implement", kinds)
+		}
+	})
 }
 
 // directCIEffects is the scripted effect runner these tests use: it records
@@ -803,6 +875,112 @@ func TestFactoryDirectCIRepairThenReview(t *testing.T) {
 		}
 		if got.Decision != nil {
 			t.Fatalf("unsupported failure raised a decision: %+v", got.Decision)
+		}
+	})
+}
+
+// directCIPromptCount counts the session/prompt frames a fixture's transport has
+// seen, so a checkout-gate refusal can be proven to send no prompt.
+func directCIPromptCount(tr *captureTransport) int {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	n := 0
+	for _, f := range tr.seen {
+		if f.method == "session/prompt" {
+			n++
+		}
+	}
+	return n
+}
+
+// TestFactoryDirectCIRepairCheckoutGate pins the pre-prompt checkout check
+// (direct CI repair D2) through the real worker Execute path: the direct repair
+// prompt is sent only onto the clean checkout standing at the source head, and
+// drift, uncommitted work or an unreadable checkout is an uncertain completion
+// that the existing recovery flow reconciles before any prompt is sent.
+func TestFactoryDirectCIRepairCheckoutGate(t *testing.T) {
+	directEffect := func(fx *turnFixture, sourceHead string) FactoryEffect {
+		e := fx.effect()
+		e.DirectCIRepair = &FactoryDirectCIRepair{
+			SourceRound: 1, ApprovalRevision: 1, SourceHead: sourceHead,
+			Checks: []FactoryDirectCIRepairCheck{{
+				Key: conflictCheck, RunID: "run-1",
+				Pairs: []FactoryDirectCIRepairPair{{Package: "github.com/acme/proj/pkg", Test: "TestSomething"}},
+			}},
+		}
+		return e
+	}
+
+	t.Run("clean checkout at the source head sends the prompt", func(t *testing.T) {
+		fx := newTurnFixture(t, "direct-ci-gate-pass")
+		head := gitText(t, fx.root, "rev-parse", "HEAD")
+		fx.item.Approvals = []FactoryApproval{{Plan: "plan", Spec: "spec"}}
+		fx.liveTurn(t, turnStack(t, "turn-0", "the previous turn"), turnStack(t, "turn-1", "the report"))
+		out, err := fx.workers().Execute(context.Background(), fx.item, directEffect(fx, head))
+		if err != nil {
+			t.Fatalf("Execute on a clean checkout at the source head: %v", err)
+		}
+		if !out.Confirmed {
+			t.Fatalf("the direct repair turn did not complete: %+v", out)
+		}
+		if n := directCIPromptCount(fx.tr); n != 1 {
+			t.Fatalf("the direct repair sent %d prompts, want 1", n)
+		}
+	})
+
+	t.Run("moved checkout head refuses the repair prompt", func(t *testing.T) {
+		fx := newTurnFixture(t, "direct-ci-gate-drift")
+		head := gitText(t, fx.root, "rev-parse", "HEAD")
+		if err := os.WriteFile(filepath.Join(fx.root, "drift.txt"), []byte("drift\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		mustGit(t, fx.root, "add", "-A")
+		mustGit(t, fx.root, "commit", "-m", "moved past the failed head")
+		fx.item.Approvals = []FactoryApproval{{Plan: "plan", Spec: "spec"}}
+		fx.liveTurn(t, turnStack(t, "turn-0", "the previous turn"), turnStack(t, "turn-1", "the report"))
+		_, err := fx.workers().Execute(context.Background(), fx.item, directEffect(fx, head))
+		if !errors.Is(err, ErrFactoryUncertain) {
+			t.Fatalf("moved checkout head: err = %v, want an uncertain completion", err)
+		}
+		if n := directCIPromptCount(fx.tr); n != 0 {
+			t.Fatalf("a moved checkout head sent %d prompts, want 0", n)
+		}
+	})
+
+	t.Run("dirty checkout refuses the repair prompt", func(t *testing.T) {
+		fx := newTurnFixture(t, "direct-ci-gate-dirty")
+		head := gitText(t, fx.root, "rev-parse", "HEAD")
+		if err := os.WriteFile(filepath.Join(fx.root, "dirty.txt"), []byte("uncommitted\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		fx.item.Approvals = []FactoryApproval{{Plan: "plan", Spec: "spec"}}
+		fx.liveTurn(t, turnStack(t, "turn-0", "the previous turn"), turnStack(t, "turn-1", "the report"))
+		_, err := fx.workers().Execute(context.Background(), fx.item, directEffect(fx, head))
+		if !errors.Is(err, ErrFactoryUncertain) {
+			t.Fatalf("dirty checkout: err = %v, want an uncertain completion", err)
+		}
+		if n := directCIPromptCount(fx.tr); n != 0 {
+			t.Fatalf("a dirty checkout sent %d prompts, want 0", n)
+		}
+	})
+
+	t.Run("unreadable checkout is an uncertain completion", func(t *testing.T) {
+		fx := newTurnFixture(t, "direct-ci-gate-git-error")
+		head := gitText(t, fx.root, "rev-parse", "HEAD")
+		if fx.fleet.git == nil {
+			t.Skip("git runner unavailable")
+		}
+		fx.fleet.git.exec = func(string, []string, ...string) ([]byte, error) {
+			return nil, errors.New("git failed")
+		}
+		fx.item.Approvals = []FactoryApproval{{Plan: "plan", Spec: "spec"}}
+		fx.liveTurn(t, turnStack(t, "turn-0", "the previous turn"), turnStack(t, "turn-1", "the report"))
+		_, err := fx.workers().Execute(context.Background(), fx.item, directEffect(fx, head))
+		if !errors.Is(err, ErrFactoryUncertain) {
+			t.Fatalf("unreadable checkout: err = %v, want an uncertain completion", err)
+		}
+		if n := directCIPromptCount(fx.tr); n != 0 {
+			t.Fatalf("an unreadable checkout sent %d prompts, want 0", n)
 		}
 	})
 }

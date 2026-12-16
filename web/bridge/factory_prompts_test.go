@@ -1891,7 +1891,7 @@ func TestFactoryDirectCIRepairPrompt(t *testing.T) {
 		if !strings.Contains(prompt, "CI failure Go tests and vet") || !strings.Contains(prompt, "build failed") {
 			t.Fatalf("a legacy repair lost its existing CI evidence:\n%s", prompt)
 		}
-		if strings.Contains(prompt, "Direct CI repair") {
+		if strings.Contains(prompt, "- failed check:") || strings.Contains(prompt, "Repair round 2 from head ") {
 			t.Fatalf("a legacy repair rendered the direct summary:\n%s", prompt)
 		}
 	})

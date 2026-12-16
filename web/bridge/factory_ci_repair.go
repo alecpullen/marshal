@@ -166,6 +166,16 @@ func factoryParseGoTestLog(log string) ([]factoryCITestPair, bool, bool) {
 		if line == "" {
 			continue
 		}
+		if factoryGoLogStepExitAnnotation(line) {
+			// A failed GitHub Actions step ends with the runner's
+			// "##[error]Process completed with exit code N." framing. It is not
+			// a runner failure of its own: accept it only after a completed
+			// failure block and never between a test failure and its footer.
+			if len(pairs) == 0 || len(pending) > 0 {
+				return nil, false, false
+			}
+			continue
+		}
 		if factoryGoLogLineUnsupported(line) {
 			return nil, false, false
 		}
@@ -402,6 +412,30 @@ func factoryGoPackageBoundary(line string) bool {
 	return fields[0] == "?" && factoryValidGoPackage(fields[1])
 }
 
+// factoryGoLogStepExitAnnotation reports the GitHub Actions runner's terminal
+// step annotation "##[error]Process completed with exit code N." that ends
+// every failed job step, including an ordinary failing `go test` step. The raw
+// job log the forge adapter retains always carries it, so it is framing around
+// the test failure rather than a runner error. It only matches the exact step
+// exit line; other "##[error]" annotations stay unsupported.
+func factoryGoLogStepExitAnnotation(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	const prefix = "##[error]Process completed with exit code "
+	if !strings.HasPrefix(trimmed, prefix) {
+		return false
+	}
+	rest := strings.TrimSuffix(trimmed[len(prefix):], ".")
+	if rest == "" {
+		return false
+	}
+	for n := 0; n < len(rest); n++ {
+		if rest[n] < '0' || rest[n] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 // factoryGoLogLineUnsupported answers whether a line proves a failure class the
 // direct repair does not support: a build or setup failure, a panic or stack
 // trace, a timeout, cancellation, a runner error, or a dependency or network
@@ -441,7 +475,6 @@ func factoryGoLogLineUnsupported(line string) bool {
 		"signal: killed",
 		"Process completed with exit code",
 		"The operation was canceled",
-		"exit status",
 	} {
 		if strings.Contains(line, marker) {
 			return true
@@ -631,6 +664,23 @@ func factoryDirectCIRepairRevalidated(i FactoryItem, e FactoryEffect, observed F
 	return factoryDirectCIRepairMatches(p, current)
 }
 
+// directCIRepairDispatch says what a prepared direct CI repair should do at the
+// dispatch boundary after its evidence is revalidated against the current
+// observation.
+type directCIRepairDispatch int
+
+const (
+	// directCIRepairDispatchGo: the evidence still holds and the effect may be
+	// dispatched as prepared.
+	directCIRepairDispatchGo directCIRepairDispatch = iota
+	// directCIRepairDispatchWait: the forge did not answer this pass, so nothing
+	// is judged on evidence it did not give; the effect stays prepared.
+	directCIRepairDispatchWait
+	// directCIRepairDispatchWithdrawn: the evidence changed; the effect was
+	// withdrawn and the item derives again from the park boundary.
+	directCIRepairDispatchWithdrawn
+)
+
 // revalidateDirectCIRepairAtDispatch rechecks the evidence a prepared direct CI
 // repair effect carries against the current observation (direct CI repair D2). A
 // prepared effect that waited — for a slot, a paused lane, or across a restart —
@@ -638,24 +688,23 @@ func factoryDirectCIRepairRevalidated(i FactoryItem, e FactoryEffect, observed F
 // head changed the evidence, the prepared effect is withdrawn and the caller
 // derives again from the park boundary for a fresh routing decision.
 //
-// keep says the effect may be dispatched as prepared. When keep is false the
-// returned item is the journal after the withdrawal. An observation that is
-// skipped or cannot be read leaves the effect prepared for a later tick: nothing
-// is judged on evidence the forge did not give.
-func (c *FactoryController) revalidateDirectCIRepairAtDispatch(ctx context.Context, i FactoryItem, e FactoryEffect) (FactoryItem, bool, error) {
+// An observation that is skipped or cannot be read leaves the effect prepared
+// for a later tick without dispatching: nothing is judged on evidence the forge
+// did not give.
+func (c *FactoryController) revalidateDirectCIRepairAtDispatch(ctx context.Context, i FactoryItem, e FactoryEffect) (FactoryItem, directCIRepairDispatch, error) {
 	conf := i.Approvals[len(i.Approvals)-1].Config
 	r := c.observeFor(ctx, i)
 	if r.skipped || r.class != observeOK || r.err != nil {
-		return i, true, nil
+		return i, directCIRepairDispatchWait, nil
 	}
 	if factoryDirectCIRepairRevalidated(i, e, r.obs, conf) {
-		return i, true, nil
+		return i, directCIRepairDispatchGo, nil
 	}
 	updated, err := c.withdrawDirectCIRepairEffect(i, e)
 	if err != nil {
-		return i, false, err
+		return i, directCIRepairDispatchWait, err
 	}
-	return updated, false, nil
+	return updated, directCIRepairDispatchWithdrawn, nil
 }
 
 // withdrawDirectCIRepairEffect removes a prepared direct CI repair effect whose

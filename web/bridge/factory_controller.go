@@ -4783,13 +4783,19 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 				// repair D2). When it no longer holds, the prepared effect is
 				// withdrawn and the item derives from the park boundary again
 				// with the current observation.
-				updated, keep, err := c.revalidateDirectCIRepairAtDispatch(ctx, i, e)
+				updated, decision, err := c.revalidateDirectCIRepairAtDispatch(ctx, i, e)
 				if err != nil {
 					return err
 				}
-				if !keep {
+				switch decision {
+				case directCIRepairDispatchWait:
+					// The forge did not answer this pass: the prepared effect
+					// stays prepared for a later tick and nothing is dispatched
+					// on evidence the forge did not give.
+					return nil
+				case directCIRepairDispatchWithdrawn:
 					i = updated
-				} else {
+				default:
 					if factoryProviderTurnSteps[e.Kind] && i.Decision == nil {
 						if _, _, waiting := c.providerWait(i); waiting {
 							return nil

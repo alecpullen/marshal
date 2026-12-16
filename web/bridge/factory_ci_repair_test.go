@@ -49,6 +49,44 @@ func TestFactoryDirectCIFailures(t *testing.T) {
 			want: true,
 		},
 		{
+			name: "GitHub Actions job log with the runner step-exit annotation",
+			ci: FactoryCI{HeadSHA: "head", Complete: true, Checks: []FactoryCheck{
+				factoryCIFailedCheck(key, factoryCIFixture(t, "named_failure_runner_annotation.log")),
+			}},
+			want: true,
+		},
+		{
+			name: "test body reporting a subprocess exit status still qualifies",
+			ci: FactoryCI{HeadSHA: "head", Complete: true, Checks: []FactoryCheck{
+				factoryCIFailedCheck(key, "--- FAIL: TestTool (0.00s)\n    x_test.go:4: exec: \"helper\": exit status 1\nFAIL\nFAIL\tgithub.com/acme/proj/pkg\t0.010s\nFAIL\n"),
+			}},
+			want: true,
+		},
+		{
+			name: "step-exit annotation before the failure block falls back",
+			ci: FactoryCI{HeadSHA: "head", Complete: true, Checks: []FactoryCheck{
+				factoryCIFailedCheck(key, "##[error]Process completed with exit code 1.\n--- FAIL: TestA (0.00s)\nFAIL\nFAIL\tgithub.com/acme/proj/pkg\t0.010s\n"),
+			}},
+		},
+		{
+			name: "step-exit annotation inside a failure block falls back",
+			ci: FactoryCI{HeadSHA: "head", Complete: true, Checks: []FactoryCheck{
+				factoryCIFailedCheck(key, "--- FAIL: TestA (0.00s)\n##[error]Process completed with exit code 1.\nFAIL\nFAIL\tgithub.com/acme/proj/pkg\t0.010s\n"),
+			}},
+		},
+		{
+			name: "other runner error annotation falls back",
+			ci: FactoryCI{HeadSHA: "head", Complete: true, Checks: []FactoryCheck{
+				factoryCIFailedCheck(key, "--- FAIL: TestA (0.00s)\nFAIL\nFAIL\tgithub.com/acme/proj/pkg\t0.010s\n##[error]The operation was canceled.\n"),
+			}},
+		},
+		{
+			name: "runner error annotation before the footer falls back",
+			ci: FactoryCI{HeadSHA: "head", Complete: true, Checks: []FactoryCheck{
+				factoryCIFailedCheck(key, "--- FAIL: TestA (0.00s)\n##[error]Exit code 1 returned from process: file name 'bash'\nFAIL\nFAIL\tgithub.com/acme/proj/pkg\t0.010s\n"),
+			}},
+		},
+		{
 			name: "plain output",
 			ci: FactoryCI{HeadSHA: "head", Complete: true, Checks: []FactoryCheck{
 				factoryCIFailedCheck(key, factoryCIFixture(t, "plain_failure.log")),

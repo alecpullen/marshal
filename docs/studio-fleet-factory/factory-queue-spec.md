@@ -251,19 +251,24 @@ direct repair needs all of:
   belongs to the current approval and has no attached review (a carried review
   included).
 - Every approved required check row is present and terminal exactly once, for
-  that head; the existing evaluator reports the CI state `failed`; and every
-  non-success optional row is absent (optional failures and generic commit
-  statuses stay on the existing path).
+  that head; the existing evaluator reports the CI state `failed`; and any
+  optional row reported is for that head, terminal, and of conclusion
+  `success`, `skipped` or `neutral` (an optional failure, a pending optional
+  row and a generic commit status stay on the existing path).
 - Each failed row is an exact approved check key with kind `check_run`, a
   positive app ID, a nonempty run ID, status `completed` and conclusion
   `failure`. Queued, error, cancelled and pending rows fall back.
 - Each failed row's retained log tail carries a complete Go test failure block:
   a `--- FAIL: TestName` (or subtest) line followed by an unambiguous package
   `FAIL\t<package>\t<duration>` footer. Plain and GitHub timestamp-prefixed
-  logs are accepted. Build or setup failures, compiler output, panics, stack
-  traces, timeouts, cancellation, runner errors, dependency or network
-  failures, truncated blocks, quoted examples, generic `FAIL` lines and
-  ambiguous package association all fall back.
+  logs are accepted, including the GitHub Actions runner's terminal
+  `##[error]Process completed with exit code N.` step annotation after a
+  completed failure block (it is framing around an ordinary failing `go test`
+  step; any other `##[error]` line or annotation before the block falls back).
+  Build or setup failures, compiler output, panics, stack traces, timeouts,
+  cancellation, runner errors, dependency or network failures, truncated
+  blocks, quoted examples, generic `FAIL` lines and ambiguous package
+  association all fall back.
 
 The log is untrusted input: only bounded Go package and test identifiers are
 extracted, and raw log prose never reaches the repair prompt. The original log

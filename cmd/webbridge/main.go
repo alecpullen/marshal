@@ -1797,6 +1797,10 @@ func runWithFactoryRecovery(ctx context.Context, args []string, stdout, stderr i
 		fleet.InstallDrainGates(ctx)
 		fleet.EndDrainDiscovery()
 		fleet.FinishRestoredWithdrawal(ctx)
+		// A child that survived the hand-over and was found while the
+		// activation was still `activating` holds the gate it was given then.
+		// The record is `active` now, so open it (ReopenSettledDrainGates).
+		fleet.ReopenSettledDrainGates(ctx)
 	}()
 
 	// Watch labelled issues on registered repos. Off by default; only

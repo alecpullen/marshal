@@ -4806,6 +4806,38 @@ func (f *Fleet) ThawDrainGates(ctx context.Context) []string {
 	return asked
 }
 
+// ReopenSettledDrainGates opens the gate of every live owner once no operation
+// holds admission closed, and returns the owners it asked.
+//
+// install and reopen only run when a child is started, restarted or
+// reconnected, and only for the state the record has at that moment. A child
+// that survived a hand-over is discovered while the activation is still
+// `activating` (the Factory's recovery runs before the report that settles it),
+// so it is given the live operation, and the report then commits `active` with
+// nothing left to open it: the child refuses every prompt with "the process is
+// draining" for the life of the process while admission is open. This is the
+// reconcile that follows the settlement, and it is what reopen is for — it
+// names the recorded operation and, for a gate that holds another one, reads
+// the ID the child holds and withdraws that (withdrawChildGate). It changes
+// nothing on an owner whose gate is open, and does nothing while an operation
+// is live, where the gates are meant to be shut.
+func (f *Fleet) ReopenSettledDrainGates(ctx context.Context) []string {
+	d := f.drainOwners()
+	if d == nil || d.busy() {
+		return nil
+	}
+	var asked []string
+	for _, owner := range d.ownerIDs() {
+		child := f.drainChildFor(owner)
+		if child == nil {
+			continue
+		}
+		d.reopen(ctx, owner, child)
+		asked = append(asked, owner)
+	}
+	return asked
+}
+
 // FinishRestoredWithdrawal settles a withdrawal this process inherited.
 //
 // A withdrawal commits durably and settles once every owner has thawed, but the

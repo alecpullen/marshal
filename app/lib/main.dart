@@ -337,6 +337,10 @@ Future<void> main() async {
                   drainFor: drains.drainFor,
                   observeDrain: drains.observeDrain,
                   pauseRunningWork: drains.pauseRunningWork,
+                  // The Floor follows the drain model, so a host's answered
+                  // status rebuilds the restart row it draws (fast restart,
+                  // R8).
+                  drainUpdates: drains,
                   // The Floor's queue, one per host (queue spec §8): its lanes, the
                   // ranked waiting list and the edges the view draws and its ranking
                   // and approval actions write. The shell keeps the model for the

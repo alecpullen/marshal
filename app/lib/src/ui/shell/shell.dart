@@ -993,6 +993,7 @@ class Studio extends StatefulWidget {
     this.drainFor,
     this.observeDrain,
     this.pauseRunningWork,
+    this.drainUpdates,
     this.queueFor,
     this.read,
     this.readAudit,
@@ -1061,6 +1062,12 @@ class Studio extends StatefulWidget {
   /// Asks [host]'s drain to pause the running Factory worker turns it waits
   /// for (fast restart, R5). Null leaves the restart row without the offer.
   final Future<void> Function(String host)? pauseRunningWork;
+
+  /// What tells the Studio each host's daemon update was read again (fast
+  /// restart, R8): the model that holds them announces every answer, and the
+  /// Floor draws the row from what it last answered. Null leaves the Floor
+  /// showing the snapshot it was built with until something else rebuilds it.
+  final Listenable? drainUpdates;
 
   /// Builds one host's queue: the lanes, the ranked waiting list and the edges
   /// the Floor's Queue view draws and its ranking and approval actions write
@@ -1495,22 +1502,49 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     return queue;
   }
 
-  /// The hosts whose daemon update the Floor has asked about. The read is
-  /// kicked once per host, after the frame, so a drain that starts later is
-  /// seen on the model's own watch rather than on every rebuild (fast restart,
-  /// R8).
-  final _drainReads = <String>{};
+  /// How often the Floor reads a host's daemon update again while it shows it
+  /// (fast restart, R8). The model's own watch polls a pending operation at
+  /// the same cadence; this is what lets the Floor see a restart the host
+  /// began after its first read, which one read per host never would.
+  static const _drainRefreshEvery = Duration(seconds: 15);
 
-  /// [host]'s daemon update as the Studio last read it, kicking its first read
-  /// the first time the Floor shows that host. Null in a build that cannot
-  /// reach a host's drain.
+  /// When the Floor last read each host's daemon update, by host name. The
+  /// read is kicked after the frame and again once the answer it holds is a
+  /// refresh old, and never while a read is still out.
+  final _drainKickedAt = <String, DateTime>{};
+
+  /// Wakes the Floor once the hosts it shows are due a read again. The host's
+  /// own answer is what moves the row: nothing is inferred here.
+  Timer? _drainReread;
+
+  /// [host]'s daemon update as the Studio last read it, kicking a read when
+  /// nothing has been read for it or the last answer is a refresh old. Null in
+  /// a build that cannot reach a host's drain.
   HostDrain? _drainOf(String host) {
     final observe = widget.observeDrain;
-    if (observe == null) return widget.drainFor?.call(host);
-    if (_drainReads.add(host)) {
+    final drain = widget.drainFor?.call(host);
+    if (observe == null) return drain;
+    final now = widget.store.now;
+    final kicked = _drainKickedAt[host];
+    if ((kicked == null || now.difference(kicked) >= _drainRefreshEvery) &&
+        drain?.reading != true) {
+      _drainKickedAt[host] = now;
       scheduleMicrotask(() => unawaited(observe(host)));
+      _armDrainReread();
     }
-    return widget.drainFor?.call(host);
+    return drain;
+  }
+
+  /// Sets one wake-up for [_drainRefreshEvery] from now, so the hosts the
+  /// Floor shows are read again even when nothing else tells it: a daemon that
+  /// begins a restart says nothing to this app until it is asked.
+  void _armDrainReread() {
+    if (_drainReread != null || _drainKickedAt.isEmpty) return;
+    _drainReread = Timer(_drainRefreshEvery, () {
+      _drainReread = null;
+      if (!mounted) return;
+      setState(() {});
+    });
   }
 
   /// What the Floor's queue view says about its read, in the design system's
@@ -1806,6 +1840,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     widget.store.removeListener(_pruneQueues);
     _tuiNoticeTimer?.cancel();
+    _drainReread?.cancel();
     _unsaved.dispose();
     _searchFocus.dispose();
     _queues.dispose();
@@ -1904,8 +1939,16 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     _rereadReports();
   }
 
-  /// Forgets the queue of every host the fleet no longer lists.
+  /// Forgets the queue of every host the fleet no longer lists, and when its
+  /// daemon update was last read: a host that left the fleet is read for
+  /// nothing.
   void _pruneQueues() {
+    if (_drainKickedAt.isNotEmpty) {
+      final live = {for (final host in widget.store.hosts) host.name};
+      for (final name in _drainKickedAt.keys.toList(growable: false)) {
+        if (!live.contains(name)) _drainKickedAt.remove(name);
+      }
+    }
     if (_queueReads.isEmpty) return;
     final live = {for (final host in widget.store.hosts) host.name};
     for (final name in _queueReads.toList(growable: false)) {
@@ -2003,6 +2046,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         widget.inbox,
         if (widget.factory != null) widget.factory!,
         if (widget.pulls != null) widget.pulls!,
+        // Each host's daemon update is read and answered on the model, so the
+        // Floor's restart row is drawn from what the host said last rather
+        // than from what it said when the screen was built (fast restart, R8).
+        if (widget.drainUpdates != null) widget.drainUpdates!,
         if (_place.kind == PlaceKind.overview && widget.signals != null)
           widget.signals!,
         // The Overview's warnings are read out of the plan readings, and the

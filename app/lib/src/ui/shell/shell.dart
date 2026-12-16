@@ -1475,6 +1475,24 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     return queue;
   }
 
+  /// The hosts whose daemon update the Floor has asked about. The read is
+  /// kicked once per host, after the frame, so a drain that starts later is
+  /// seen on the model's own watch rather than on every rebuild (fast restart,
+  /// R8).
+  final _drainReads = <String>{};
+
+  /// [host]'s daemon update as the Studio last read it, kicking its first read
+  /// the first time the Floor shows that host. Null in a build that cannot
+  /// reach a host's drain.
+  HostDrain? _drainOf(String host) {
+    final observe = widget.observeDrain;
+    if (observe == null) return widget.drainFor?.call(host);
+    if (_drainReads.add(host)) {
+      scheduleMicrotask(() => unawaited(observe(host)));
+    }
+    return widget.drainFor?.call(host);
+  }
+
   /// What the Floor's queue view says about its read, in the design system's
   /// states: loading before the first answer, empty when the host holds
   /// nothing, stale when a later read failed and the last rows are still
@@ -3420,7 +3438,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           name,
           widget.factory?.healthOf(name),
           store.now,
-          drain: widget.drainFor?.call(name),
+          drain: _drainOf(name),
         ))
           healthHosts.length > 1
               ? HealthRow(

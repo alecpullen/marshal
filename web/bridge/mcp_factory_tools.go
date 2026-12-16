@@ -3229,7 +3229,7 @@ func (s *Server) factoryToolAct(w http.ResponseWriter, r *http.Request, c MCPCli
 	// makes, because those are what the person is agreeing to.
 	summaryArgs := factorySummaryArgs{}
 	if len(a.Items) == 1 {
-		summaryArgs = factorySummaryArgs{Rounds: a.Items[0].Rounds, Head: a.Items[0].Head, Choice: a.Items[0].Choice}
+		summaryArgs = factorySummaryArgs{Rounds: a.Items[0].Rounds, Merges: a.Items[0].Merges, Head: a.Items[0].Head, Choice: a.Items[0].Choice}
 	}
 	summaryArgs.Routes = factoryRouteWords(routes)
 	summary := factoryActSummary(action, items, summaryArgs)
@@ -3404,6 +3404,12 @@ func factoryActArgsRefusal(action string, entry factoryToolActItemArg, item Fact
 	if action != "retry" && entry.Rounds != 0 {
 		return refuse("rounds", "rounds is the argument a retry takes")
 	}
+	if entry.Merges < 0 {
+		return refuse("merges", "merges cannot be negative")
+	}
+	if action != "retry" && entry.Merges != 0 {
+		return refuse("merges", "merges is the argument a retry takes")
+	}
 	if action != "drop_need" && strings.TrimSpace(entry.NeedID) != "" {
 		return refuse("needId", "needId is the argument a drop_need takes")
 	}
@@ -3463,6 +3469,7 @@ func factoryActCommand(action string, entry factoryToolActItemArg, item FactoryI
 	switch action {
 	case "retry":
 		cmd.AdditionalRounds = entry.Rounds
+		cmd.AdditionalMerges = entry.Merges
 		cmd.Reason = factoryActReason(reason, action)
 	case "adopt_head":
 		// The head the person confirmed travels with the command, so the apply
@@ -3514,12 +3521,13 @@ func factoryActRequestID(callRequestID, itemID string) string {
 // rounds is no evidence for five, nor for another head, so the arguments the
 // confirmation words are the arguments the receipt covers (design D5).
 func factoryActTargetArguments(action string, a factoryToolActArgs) []string {
-	out := make([]string, 0, 5+5*len(a.Items))
+	out := make([]string, 0, 6+6*len(a.Items))
 	out = append(out, action, strings.TrimSpace(a.Reason),
 		string(bytes.TrimSpace(a.ImplementerRouting)), string(bytes.TrimSpace(a.ReviewerRouting)), string(bytes.TrimSpace(a.FollowUpReviewerRouting)))
 	for _, entry := range a.Items {
 		out = append(out,
 			strconv.Itoa(entry.Rounds),
+			strconv.Itoa(entry.Merges),
 			strings.TrimSpace(entry.NeedID),
 			strings.TrimSpace(entry.Head),
 			strings.TrimSpace(entry.Choice),
@@ -4913,6 +4921,7 @@ type factoryToolActItemArg struct {
 	ItemID          string `json:"itemId"`
 	ExpectedVersion uint64 `json:"expectedVersion"`
 	Rounds          int    `json:"rounds"`
+	Merges          int    `json:"merges"`
 	NeedID          string `json:"needId"`
 	Head            string `json:"head"`
 	Choice          string `json:"choice"`
@@ -6011,6 +6020,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 								"itemId":          itemID,
 								"expectedVersion": expectedVersion,
 								"rounds":          map[string]any{"type": "integer", "minimum": 0, "description": "Additional retry rounds a retry grants"},
+								"merges":          map[string]any{"type": "integer", "minimum": 0, "description": "Additional conflict merges a retry grants past the merge cap"},
 								"needId":          map[string]any{"type": "string", "description": "The need a drop_need drops; omit for the one the decision names"},
 								"head":            map[string]any{"type": "string", "description": "The head an adopt_head adopts: the call is refused if the pull request's head is no longer this one"},
 								"choice":          map[string]any{"type": "string", "enum": factoryDeliveryChoices, "description": "The delivery choice a delivery_choice makes: finish ends the run where the merged pull request left it, new_pr continues it in a new pull request, hand_over moves its work to a new draft"},

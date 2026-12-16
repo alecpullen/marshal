@@ -165,17 +165,19 @@ func factoryActionProbe(kind string, i FactoryItem, now time.Time) (FactoryComma
 	}
 	switch kind {
 	case "retry":
-		// The item supplies how many rounds a retry needs: one when the
-		// allowance is spent, and none when the step it continues into is
-		// already allowed (legibility D4, the same question RetryNeedsRounds
-		// answers). A retry that granted nothing where rounds are needed would
-		// be probed into a refusal and offered to nobody.
+		// The item supplies how many rounds and merges a retry needs: one
+		// round when the allowance is spent and none when the step it
+		// continues into is already allowed (legibility D4, the same question
+		// RetryNeedsRounds answers), and the merges factoryRetryMergesNeeded
+		// counts — more than one when the journal is already past the merge
+		// cap, which is what the resume simulates. A retry that granted too
+		// little would be probed into a refusal and offered to nobody.
 		cmd.Reason = factoryActionProbeText
 		if factoryRetryNeedsRounds(i, factoryResumeTo(i, now)) {
 			cmd.AdditionalRounds = 1
 		}
 		if factoryRetryNeedsMerges(i, factoryResumeTo(i, now)) {
-			cmd.AdditionalMerges = 1
+			cmd.AdditionalMerges = factoryRetryMergesNeeded(i)
 		}
 	case "drop_need":
 		need := factoryDecisionNeed(i)
@@ -331,6 +333,8 @@ func factoryDecisionNeed(i FactoryItem) string {
 type factorySummaryArgs struct {
 	// Rounds is how many rounds a retry grants.
 	Rounds int
+	// Merges is how many conflict merges a retry grants.
+	Merges int
 	// Head is the head an adoption names, when the caller named one.
 	Head string
 	// Choice is the delivery choice a delivery_choice makes, when the caller
@@ -376,12 +380,29 @@ func factoryActSummary(action string, items []FactoryItem, args factorySummaryAr
 	title := "*" + items[0].Title + "*"
 	switch action {
 	case "retry":
+		rounds := ""
 		if args.Rounds > 0 {
-			rounds := "rounds"
+			noun := "rounds"
 			if args.Rounds == 1 {
-				rounds = "round"
+				noun = "round"
 			}
-			return fmt.Sprintf("Retry %s with %d more %s", title, args.Rounds, rounds)
+			rounds = fmt.Sprintf("%d more %s", args.Rounds, noun)
+		}
+		merges := ""
+		if args.Merges > 0 {
+			noun := "merges"
+			if args.Merges == 1 {
+				noun = "merge"
+			}
+			merges = fmt.Sprintf("%d more %s", args.Merges, noun)
+		}
+		switch {
+		case rounds != "" && merges != "":
+			return fmt.Sprintf("Retry %s with %s and %s", title, rounds, merges)
+		case rounds != "":
+			return fmt.Sprintf("Retry %s with %s", title, rounds)
+		case merges != "":
+			return fmt.Sprintf("Retry %s with %s", title, merges)
 		}
 		return "Retry " + title
 	case "adopt_head":

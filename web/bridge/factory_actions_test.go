@@ -345,3 +345,25 @@ func applyOfferedAction(item FactoryItem, action string, items factoryItems, now
 	probe := factoryCopy(item)
 	return factoryApplyCommandFrom(&probe, cmd, nil, true, nil, nil, items, now)
 }
+
+// TestFactoryActionProbeGrantsTheMergesNeededPastTheCap proves the retry the
+// status offers carries every merge it needs: a journal already past the cap by
+// more than one merge is granted what factoryResumeTo simulates, not a single
+// merge that would leave the cap spent and raise merge_cap again.
+func TestFactoryActionProbeGrantsTheMergesNeededPastTheCap(t *testing.T) {
+	now := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+	i, _ := parkedDeliveryItem(60)
+	i.Rounds = conflictRounds(8)
+	i.Decision = &FactoryDecision{ID: "d1", Kind: "merge_cap", Reason: "main moved faster than the work"}
+
+	cmd, ok := factoryActionProbe("retry", i, now)
+	if !ok {
+		t.Fatal("a retry past the merge cap was not admitted")
+	}
+	if cmd.AdditionalMerges != factoryRetryMergesNeeded(i) {
+		t.Fatalf("probe granted %d merges, want the %d the retry needs", cmd.AdditionalMerges, factoryRetryMergesNeeded(i))
+	}
+	if cmd.AdditionalMerges < 2 {
+		t.Fatalf("probe granted %d merges, want more than one for a journal already past the cap", cmd.AdditionalMerges)
+	}
+}

@@ -11,6 +11,7 @@ import '../../model/composer_model.dart';
 import '../../model/drafts_model.dart';
 import '../../model/factory_priority.dart';
 import '../../model/factory_store.dart';
+import '../../model/factory_usage_model.dart';
 import '../../model/floor_list_model.dart';
 import '../../model/floor_model.dart';
 import '../../model/floor_timeline_model.dart';
@@ -5385,6 +5386,23 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
     );
     final worker = _worker;
     final build = widget.threadStore;
+    final usageData = store.usageOf(host, item.id);
+    final usageReadAt = store.usageReadAt(host, item.id);
+    final usageIsStale = store.usageIsStale(host, item.id);
+    final usage = store.usageIsUnavailable(host, item.id)
+        ? const FactoryUsageView.unavailable()
+        : usageData == null
+        ? switch (store.usageFailure(host, item.id)) {
+            final failure? => FactoryUsageView.error(failure),
+            null => const FactoryUsageView.loading(),
+          }
+        : FactoryUsageView.of(
+            usageData,
+            stale: usageIsStale,
+            staleAge: usageIsStale && usageReadAt != null
+                ? relativeAge(usageReadAt, widget.now ?? DateTime.now())
+                : null,
+          );
     return WorkItemScreen(
       center: worker == null || build == null
           ? null
@@ -5506,6 +5524,8 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
       pulls: pulls,
       conflict: _error ?? store.conflictOf(host, item.id),
       outcome: store.outcomeOf(host, item.id),
+      usage: usage,
+      onRetryUsage: () async => store.rereadUsage(host, item.id),
       onRetry: widget.onRetry,
       onOpenItem: widget.onOpenItem,
       onSetPriority: (priority) => _command(() async {

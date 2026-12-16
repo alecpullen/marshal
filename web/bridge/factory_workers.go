@@ -21,6 +21,32 @@ type factoryWorkers struct {
 	synthesize func(ctx context.Context, req factorySynthRequest) (factorySynthResponse, error)
 }
 
+// factoryRolePhase maps a worker role to the lifecycle phase its turn's usage
+// is attributed to.
+func factoryRolePhase(role string) string {
+	if role == "reviewer" {
+		return UsagePhaseReview
+	}
+	return UsagePhaseImplement
+}
+
+// factoryUsageDriver is the trusted dispatch attribution for one Factory
+// effect's turn: the item, the approval revision it ran under, the effect and
+// the phase. A continuation keeps its effect's phase. It answers nil when the
+// identity names nothing, so a test fixture with no item/effect sends no
+// metadata.
+func factoryUsageDriver(item FactoryItem, effect FactoryEffect, phase string) *UsageDriver {
+	rev := effect.ApprovalRevision
+	if rev == 0 && len(item.Approvals) > 0 {
+		rev = item.Approvals[len(item.Approvals)-1].Revision
+	}
+	d := &UsageDriver{ItemID: item.ID, ApprovalRevision: rev, EffectID: effect.ID, Phase: phase}
+	if d.ItemID == "" && d.EffectID == "" {
+		return nil
+	}
+	return d
+}
+
 func newFactoryWorkers(fleet *Fleet) *factoryWorkers { return &factoryWorkers{fleet: fleet} }
 
 // ErrFactoryUnsupported reports the one thing that makes an approved snapshot
@@ -580,7 +606,8 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	}
 	oldFinal, _, _ := factoryFinal(before)
 	dispatched = true
-	h, err := rt.reg.StartPrompt(ctx, worker.SessionID, prompt)
+	driver := factoryUsageDriver(item, effect, factoryRolePhase(worker.Role))
+	h, err := rt.reg.StartPromptAttributed(ctx, worker.SessionID, prompt, driver)
 	if err != nil {
 		return result, err
 	}
@@ -1289,7 +1316,11 @@ func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect 
 	}
 	oldFinal, _, _ := factoryFinal(before)
 	dispatched = true
-	h, err := rt.reg.StartPrompt(ctx, worker.SessionID, prompt)
+	// A continuation is the same effect's next turn, so it keeps the effect's
+	// phase and attribution; a replacement worker is dispatched through the
+	// same path with the same effect identity.
+	driver := factoryUsageDriver(item, effect, factoryRolePhase(worker.Role))
+	h, err := rt.reg.StartPromptAttributed(ctx, worker.SessionID, prompt, driver)
 	if err != nil {
 		return result, err
 	}

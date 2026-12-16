@@ -181,6 +181,17 @@ var migrationColumns = []columnAdd{
 	{"turn_metrics", "intent_nudges", "INTEGER NOT NULL DEFAULT 0"},
 	{"turn_metrics", "reasoning_replayed_chars", "INTEGER NOT NULL DEFAULT 0"},
 	{"turn_metrics", "reasoning_trimmed", "INTEGER NOT NULL DEFAULT 0"},
+	// Trusted Factory dispatch attribution and coverage. Rows written before
+	// these columns read back with empty attribution, requests_known 0 and
+	// priced 0: unknown, never a known zero or a free model.
+	{"turn_metrics", "driver_item_id", "TEXT NOT NULL DEFAULT ''"},
+	{"turn_metrics", "driver_approval_revision", "INTEGER NOT NULL DEFAULT 0"},
+	{"turn_metrics", "driver_effect_id", "TEXT NOT NULL DEFAULT ''"},
+	{"turn_metrics", "driver_phase", "TEXT NOT NULL DEFAULT ''"},
+	{"turn_metrics", "requests", "INTEGER NOT NULL DEFAULT 0"},
+	{"turn_metrics", "requests_known", "INTEGER NOT NULL DEFAULT 0"},
+	{"turn_metrics", "usage_gaps", "INTEGER NOT NULL DEFAULT 0"},
+	{"turn_metrics", "priced", "INTEGER NOT NULL DEFAULT 0"},
 	// Which agent committed a write, so a stale-file error can name the writer.
 	{"file_writes", "written_by", "TEXT NOT NULL DEFAULT ''"},
 	{"file_reads", "revision", "INTEGER NOT NULL DEFAULT 0"},

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"marshal/internal/acpwire"
 	"marshal/internal/app/session"
 	"marshal/internal/interaction"
 	"marshal/internal/llm/pricing"
@@ -610,6 +611,14 @@ func NewSubagentTool(factory SubagentRunnerFactory, resolver SubagentModelResolv
 		// and turn-cancel (Esc) must not kill it. Session Shutdown still
 		// cancels it (State.Context is cancelled by Shutdown).
 		childCtx, cancel := context.WithCancel(state.Context())
+		// A child launched inside a dispatched Factory turn is part of that
+		// turn's work, so it carries the same trusted attribution: the item,
+		// approval, effect and phase are proven by the causal link of the
+		// tool call that started it. Its own metrics row then counts once as
+		// a separate row, never folded into the parent's.
+		if driver, ok := acpwire.UsageDriverFromContext(ctx); ok {
+			childCtx = acpwire.WithUsageDriver(childCtx, driver)
+		}
 		// A child launched by scoped exit analysis inherits the analysis epoch's
 		// authorization, so its own commands are registered in that epoch and are
 		// stopped and joined with it — the analysis cannot leave work behind, and

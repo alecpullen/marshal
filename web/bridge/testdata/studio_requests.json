@@ -711,6 +711,13 @@
     "body": []
   },
   {
+    "method": "factoryItemUsage",
+    "http": "GET",
+    "path": "/api/factory/items/item-1/usage",
+    "query": [],
+    "body": []
+  },
+  {
     "method": "factoryItems",
     "http": "GET",
     "path": "/api/factory/items",

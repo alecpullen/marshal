@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 
 	"github.com/pelletier/go-toml/v2"
 
@@ -39,6 +40,9 @@ func SaveProjectConfig(path string, cfg Config, layers Layers) error {
 
 	for name, p := range cfg.Providers {
 		if err := validateProviderBaseURL(p.BaseURL); err != nil {
+			return fmt.Errorf("provider %q: %w", name, err)
+		}
+		if err := validateProviderHeaders(p.Headers); err != nil {
 			return fmt.Errorf("provider %q: %w", name, err)
 		}
 	}
@@ -185,6 +189,9 @@ func SaveUserConfigSection(path string, cfg Config, baseline ...Config) error {
 	}
 	for name, p := range cfg.Providers {
 		if err := validateProviderBaseURL(p.BaseURL); err != nil {
+			return fmt.Errorf("provider %q: %w", name, err)
+		}
+		if err := validateProviderHeaders(p.Headers); err != nil {
 			return fmt.Errorf("provider %q: %w", name, err)
 		}
 	}
@@ -970,6 +977,7 @@ func SaveUserConfigProviderAPIKey(path, providerName string, pc ProviderConfig) 
 		merged.ThinkingBudget = in.ThinkingBudget
 		merged.ReasoningSummary = in.ReasoningSummary
 		merged.ReasoningField = in.ReasoningField
+		merged.Headers = in.Headers
 	} else {
 		// Credential-only update of an existing entry: preserve its
 		// non-credential metadata.
@@ -1030,6 +1038,9 @@ func SaveUserConfigProviders(path string, providers map[string]ProviderConfig, b
 	}
 	for name, p := range providers {
 		if err := validateProviderBaseURL(p.BaseURL); err != nil {
+			return fmt.Errorf("provider %q: %w", name, err)
+		}
+		if err := validateProviderHeaders(p.Headers); err != nil {
 			return fmt.Errorf("provider %q: %w", name, err)
 		}
 	}
@@ -1258,6 +1269,47 @@ func validateProviderBaseURL(raw string) error {
 		return fmt.Errorf("provider base_url %q: empty host", raw)
 	}
 	return nil
+}
+
+// validateProviderHeaders returns an error for a vendor header override the
+// adapter could not send: a name that is not an HTTP header token, a value
+// carrying a control character (a CR or LF would fold into a second header),
+// or a header that belongs to the transport or to authentication —
+// credentials live in api_key/api_key_env or the secret store, never in a
+// header override (factory provider pools design).
+func validateProviderHeaders(headers map[string]string) error {
+	for name, value := range headers {
+		if name == "" || !validHeaderToken(name) {
+			return fmt.Errorf("provider headers: %q is not a valid header name", name)
+		}
+		for _, r := range value {
+			if r < 0x20 && r != '\t' || r == 0x7f {
+				return fmt.Errorf("provider headers: %q has a control character in its value", name)
+			}
+		}
+		switch strings.ToLower(name) {
+		case "authorization", "cookie", "proxy-authorization":
+			return fmt.Errorf("provider headers: %q is a credential; use api_key or api_key_env", name)
+		case "host", "content-length", "transfer-encoding", "connection":
+			return fmt.Errorf("provider headers: %q is set by the transport, not by a provider profile", name)
+		}
+	}
+	return nil
+}
+
+// validHeaderToken reports whether s is an RFC 7230 token, the shape an HTTP
+// header name must have.
+func validHeaderToken(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		case strings.IndexByte("!#$%&'*+-.^_`|~", c) >= 0:
+		default:
+			return false
+		}
+	}
+	return len(s) > 0
 }
 
 func SaveUserConfigRule(path string, rule PermissionRule) error {

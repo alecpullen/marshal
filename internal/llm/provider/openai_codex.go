@@ -334,6 +334,7 @@ func (p *OpenAICodex) post(ctx context.Context, req schema.ChatRequest, token st
 	if acct := accountIDFromAccessToken(token); acct != "" {
 		httpReq.Header.Set(codexAccountIDHeader, acct)
 	}
+	applyVendorHeaders(httpReq, p.provCfg.Headers)
 
 	resp, err := p.httpClient.Do(httpReq)
 	if err != nil {

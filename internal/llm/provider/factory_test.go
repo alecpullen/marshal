@@ -1051,3 +1051,79 @@ func TestNewFromConfigWrappersKeepNonOAuthBehavior(t *testing.T) {
 		t.Fatalf("SessionID = %q, want %q", got, "sess-42")
 	}
 }
+
+// A provider profile's vendor headers reach every request the adapter sends
+// (factory provider pools design): OpenScale's "X-Wait-For-Slot: false" is
+// operator configuration alone, on both inference adapters a pool can route
+// to.
+func TestNewFromConfigSendsVendorHeaders(t *testing.T) {
+	var gotSlot, gotFlag string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotSlot = r.Header.Get("X-Wait-For-Slot")
+		gotFlag = r.Header.Get("X-Vendor-Flag")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"data":[]}`))
+	}))
+	defer server.Close()
+
+	pc := config.ProviderConfig{
+		Type:    "openai_compatible",
+		BaseURL: server.URL,
+		Headers: map[string]string{"X-Wait-For-Slot": "false", "X-Vendor-Flag": "on"},
+	}
+	p, err := NewFromConfig("openscale", pc, "", 0)
+	if err != nil {
+		t.Fatalf("NewFromConfig: %v", err)
+	}
+	if _, err := p.Models(t.Context()); err != nil {
+		t.Fatalf("Models: %v", err)
+	}
+	if gotSlot != "false" || gotFlag != "on" {
+		t.Fatalf("X-Wait-For-Slot = %q, X-Vendor-Flag = %q, want false/on", gotSlot, gotFlag)
+	}
+}
+
+func TestNewFromConfigSendsVendorHeadersToNativeOllama(t *testing.T) {
+	var gotSlot string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/show" {
+			http.NotFound(w, r)
+			return
+		}
+		gotSlot = r.Header.Get("X-Wait-For-Slot")
+		_, _ = w.Write([]byte(`{"models":[]}`))
+	}))
+	defer server.Close()
+
+	pc := config.ProviderConfig{
+		Type:    "ollama",
+		BaseURL: server.URL,
+		Headers: map[string]string{"X-Wait-For-Slot": "false"},
+	}
+	p, err := NewFromConfig("ollama-cloud", pc, "", 0)
+	if err != nil {
+		t.Fatalf("NewFromConfig: %v", err)
+	}
+	if _, err := p.Models(t.Context()); err != nil {
+		t.Fatalf("Models: %v", err)
+	}
+	if gotSlot != "false" {
+		t.Fatalf("X-Wait-For-Slot = %q, want false", gotSlot)
+	}
+}
+
+// The provider copies a profile's headers when it is built, so a caller that
+// reuses its config map cannot change what a running provider sends.
+func TestNewFromConfigClonesVendorHeaders(t *testing.T) {
+	headers := map[string]string{"X-Wait-For-Slot": "false"}
+	pc := config.ProviderConfig{Type: "openai_compatible", BaseURL: "http://127.0.0.1:1/v1", Headers: headers}
+	p, err := NewFromConfig("openscale", pc, "", 0)
+	if err != nil {
+		t.Fatalf("NewFromConfig: %v", err)
+	}
+	headers["X-Wait-For-Slot"] = "true"
+	if got := p.(*OpenAICompatible).headers["X-Wait-For-Slot"]; got != "false" {
+		t.Fatalf("provider header = %q, want false", got)
+	}
+}

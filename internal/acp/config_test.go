@@ -324,3 +324,23 @@ func TestConfigProbeProviderPopulatesModelCache(t *testing.T) {
 		t.Fatalf("thinking levels = %v", got)
 	}
 }
+
+// A provider profile's vendor header override travels through the settings
+// wire: set, read back, kept by a partial entry, and refused when it carries
+// a credential.
+func TestConfigProviderHeadersRoundTrip(t *testing.T) {
+	m := newConfigTestManager(t)
+	cfgCall(t, m.SetProviders, `{"providers":{"openscale":{"type":"openai_compatible","baseUrl":"https://api.openscale.so/v1","headers":{"X-Wait-For-Slot":"false"}}}}`)
+	pv := cfgGet(t, m).Providers["openscale"]
+	if got := pv.Headers["X-Wait-For-Slot"]; got != "false" {
+		t.Fatalf("Headers[X-Wait-For-Slot] = %q, want false", got)
+	}
+	// A partial entry keeps the headers it leaves out.
+	cfgCall(t, m.SetProviders, `{"providers":{"openscale":{"toolCalling":true}}}`)
+	pv = cfgGet(t, m).Providers["openscale"]
+	if got := pv.Headers["X-Wait-For-Slot"]; got != "false" {
+		t.Fatalf("headers after a partial set = %q, want false", got)
+	}
+	// A credential header is refused: credentials go in the secret store.
+	cfgErr(t, m.SetProviders, `{"providers":{"openscale":{"headers":{"Authorization":"Bearer secret"}}}}`)
+}

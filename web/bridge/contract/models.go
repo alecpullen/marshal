@@ -23,6 +23,11 @@ type ProviderView struct {
 	ReasoningField    string `json:"reasoningField,omitempty"`
 	StructuredOutput  bool   `json:"structuredOutput,omitempty"`
 	TemperatureLocked bool   `json:"temperatureLocked,omitempty"`
+	// Headers are operator-set vendor-specific headers sent on every
+	// inference request to this provider — OpenScale's
+	// "X-Wait-For-Slot: false" is the example (factory provider pools
+	// design). Credentials belong in api_key/api_key_env, never here.
+	Headers map[string]string `json:"headers,omitempty"`
 	// HasKey says a key can be read for this provider now; KeySource says
 	// where from: config, env or none.
 	HasKey    bool   `json:"hasKey"`
@@ -44,6 +49,11 @@ type ProviderWrite struct {
 	ReasoningField    string `json:"reasoningField,omitempty"`
 	StructuredOutput  bool   `json:"structuredOutput,omitempty"`
 	TemperatureLocked bool   `json:"temperatureLocked,omitempty"`
+	// Headers are operator-set vendor-specific headers sent on every
+	// inference request to this provider — OpenScale's
+	// "X-Wait-For-Slot: false" is the example (factory provider pools
+	// design). Credentials belong in api_key/api_key_env, never here.
+	Headers map[string]string `json:"headers,omitempty"`
 }
 
 // ProvidersUpdate is PUT /api/models/providers' body. A null provider is

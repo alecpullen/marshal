@@ -99,6 +99,11 @@ type providerWire struct {
 	ReasoningField    string `json:"reasoningField,omitempty"`
 	StructuredOutput  bool   `json:"structuredOutput,omitempty"`
 	TemperatureLocked bool   `json:"temperatureLocked,omitempty"`
+	// Headers are operator-set vendor-specific headers sent on every inference
+	// request to this provider — OpenScale's "X-Wait-For-Slot: false" is the
+	// example (factory provider pools design). Credentials belong in
+	// api_key/api_key_env, never here.
+	Headers map[string]string `json:"headers,omitempty"`
 }
 
 // providerView is providerWire plus the read-only credential facts.
@@ -116,6 +121,7 @@ func providerToWire(pc config.ProviderConfig) providerWire {
 		ReasoningSummary: pc.ReasoningSummary, ReasoningField: pc.ReasoningField,
 		StructuredOutput:  pc.StructuredOutput,
 		TemperatureLocked: pc.TemperatureLocked,
+		Headers:           pc.Headers,
 	}
 }
 
@@ -128,6 +134,7 @@ func (w providerWire) applyTo(pc config.ProviderConfig) config.ProviderConfig {
 	pc.ReasoningSummary, pc.StructuredOutput = w.ReasoningSummary, w.StructuredOutput
 	pc.ReasoningField = w.ReasoningField
 	pc.TemperatureLocked = w.TemperatureLocked
+	pc.Headers = w.Headers
 	return pc
 }
 

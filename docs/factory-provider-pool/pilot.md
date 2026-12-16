@@ -53,6 +53,9 @@ base_url = "https://api.openscale.so/v1"
 api_key_env = "OPENSCALE_API_KEY"
 tool_calling = true
 
+[providers.openscale.headers]
+"X-Wait-For-Slot" = "false"
+
 [providers.ollama-cloud]
 type = "openai_compatible"
 base_url = "https://ollama.com/v1"
@@ -61,13 +64,17 @@ tool_calling = true
 ```
 
 Keep the API keys in the existing secret store (`api_key_env`, or
-`marshal connect`), never in the host settings.
+`marshal connect`), never in the host settings, and never as a header: the
+`headers` table refuses a credential header (`Authorization`, `Cookie`,
+`Proxy-Authorization`) and the headers the transport sets itself (`Host`,
+`Content-Length`, `Transfer-Encoding`, `Connection`).
 
 OpenScale's `X-Wait-For-Slot: false` asks the provider not to hold a slot open
-for a request it cannot serve. The provider profile has no generic header
-override yet, so that vendor header has to come from the provider's own
-configuration or a proxy in front of it; capacity classification works from
-`plan_slots_busy` alone.
+for a request it cannot serve. A provider profile's `headers` table sends such
+vendor headers on every inference request to that profile, after the adapter's
+own headers; capacity classification works from `plan_slots_busy` alone. A
+vendor that reads its own configuration or a proxy instead needs no profile
+change.
 
 ## Replacing either profile
 

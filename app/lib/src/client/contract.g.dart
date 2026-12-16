@@ -20647,6 +20647,7 @@ class ProviderView {
     this.reasoningField,
     this.structuredOutput,
     this.temperatureLocked,
+    this.headers,
     required this.hasKey,
     required this.keySource,
   });
@@ -20665,6 +20666,11 @@ class ProviderView {
   final String? reasoningField;
   final bool? structuredOutput;
   final bool? temperatureLocked;
+  /// Headers are operator-set vendor-specific headers sent on every
+  /// inference request to this provider — OpenScale's
+  /// "X-Wait-For-Slot: false" is the example (factory provider pools
+  /// design). Credentials belong in api_key/api_key_env, never here.
+  final Map<String, String>? headers;
   /// HasKey says a key can be read for this provider now; KeySource says
   /// where from: config, env or none.
   final bool hasKey;
@@ -20684,6 +20690,10 @@ class ProviderView {
       reasoningField: json['reasoningField'] as String?,
       structuredOutput: json['structuredOutput'] as bool?,
       temperatureLocked: json['temperatureLocked'] as bool?,
+      headers: _mapOrNull(
+        json['headers'],
+        (value) => value as String,
+      ),
       hasKey: json['hasKey'] as bool,
       keySource: json['keySource'] as String,
     );
@@ -20721,6 +20731,9 @@ class ProviderView {
     if (temperatureLocked != null) {
       json['temperatureLocked'] = temperatureLocked;
     }
+    if (headers != null) {
+      json['headers'] = headers!;
+    }
     json['hasKey'] = hasKey;
     json['keySource'] = keySource;
     return json;
@@ -20743,6 +20756,7 @@ class ProviderWrite {
     this.reasoningField,
     this.structuredOutput,
     this.temperatureLocked,
+    this.headers,
   });
 
   final String type;
@@ -20757,6 +20771,11 @@ class ProviderWrite {
   final String? reasoningField;
   final bool? structuredOutput;
   final bool? temperatureLocked;
+  /// Headers are operator-set vendor-specific headers sent on every
+  /// inference request to this provider — OpenScale's
+  /// "X-Wait-For-Slot: false" is the example (factory provider pools
+  /// design). Credentials belong in api_key/api_key_env, never here.
+  final Map<String, String>? headers;
 
   factory ProviderWrite.fromJson(Map<String, dynamic> json) {
     return ProviderWrite(
@@ -20772,6 +20791,10 @@ class ProviderWrite {
       reasoningField: json['reasoningField'] as String?,
       structuredOutput: json['structuredOutput'] as bool?,
       temperatureLocked: json['temperatureLocked'] as bool?,
+      headers: _mapOrNull(
+        json['headers'],
+        (value) => value as String,
+      ),
     );
   }
 
@@ -20806,6 +20829,9 @@ class ProviderWrite {
     }
     if (temperatureLocked != null) {
       json['temperatureLocked'] = temperatureLocked;
+    }
+    if (headers != null) {
+      json['headers'] = headers!;
     }
     return json;
   }

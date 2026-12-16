@@ -57,6 +57,11 @@ type Options struct {
 	// exactly once, when the response body closes or reaches EOF, or when the
 	// attempt fails.
 	Budget *RequestBudget
+	// Headers are operator-set vendor-specific headers sent on every request
+	// to this provider — OpenScale's "X-Wait-For-Slot: false" is the
+	// example (factory provider pools design). They are applied after the
+	// adapter's own headers, so an operator can override a vendor default.
+	Headers map[string]string
 }
 
 type OpenAICompatible struct {
@@ -70,6 +75,7 @@ type OpenAICompatible struct {
 	replayField      string
 	replayRejected   atomic.Bool
 	sessionID        string
+	headers          map[string]string
 }
 
 func NewOpenAICompatible(opts Options) (*OpenAICompatible, error) {
@@ -101,7 +107,40 @@ func NewOpenAICompatible(opts Options) (*OpenAICompatible, error) {
 		replayField:      resolveReplayField(opts.ReasoningField),
 		thinkingLookup:   opts.ThinkingLookup,
 		sessionID:        opts.SessionID,
+		headers:          cloneVendorHeaders(opts.Headers),
 	}, nil
+}
+
+// cloneVendorHeaders copies a provider profile's vendor headers, so a caller
+// cannot change them after the provider is built.
+func cloneVendorHeaders(headers map[string]string) map[string]string {
+	if len(headers) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(headers))
+	for name, value := range headers {
+		out[name] = value
+	}
+	return out
+}
+
+// applyVendorHeaders sets a provider profile's operator-configured headers on a
+// request: vendor behavior such as OpenScale's "X-Wait-For-Slot: false"
+// (factory provider pools design). Applied after the adapter's own headers so
+// an operator can override a vendor default. Sorted, so the wire order of a
+// request is deterministic.
+func applyVendorHeaders(req *http.Request, headers map[string]string) {
+	if len(headers) == 0 {
+		return
+	}
+	names := make([]string, 0, len(headers))
+	for name := range headers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		req.Header.Set(name, headers[name])
+	}
 }
 
 // DefaultCapabilities returns the baseline capability set for an
@@ -160,6 +199,7 @@ func (p *OpenAICompatible) setHeaders(req *http.Request) {
 		}
 		req.Header.Set("User-Agent", UserAgent)
 	}
+	applyVendorHeaders(req, p.headers)
 }
 
 // Models lists available models via GET {base_url}/models.

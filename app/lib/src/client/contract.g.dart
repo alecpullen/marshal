@@ -13149,22 +13149,42 @@ class FactoryHostSettingsState {
 }
 
 /// FactoryQueueStatus is the host's factory queue: how many lanes it runs, how
-/// many of them an item holds now, and one entry per item the controller owns.
+/// many of them an item holds now, how many are free, the order the next freed
+/// lanes would be handed out in, and one entry per item the controller owns.
+///
+/// Free is the lanes less the lanes an item holds now, never below zero.
+///
+/// Next is the claim order: the items that would take the next freed lanes, in
+/// the order the scheduler hands them out, each with the step it would run
+/// there. It is computed with the scheduler's own comparator over the items the
+/// lane gate considers, so a client shows the order the lanes will go in and
+/// never derives it (factory queue page design D1).
 class FactoryQueueStatus {
   const FactoryQueueStatus({
     required this.lanes,
     required this.held,
+    required this.free,
+    required this.next,
     required this.items,
   });
 
   final int lanes;
   final int held;
+  /// Free is how many lanes are free right now: Lanes less Held, never
+  /// below zero.
+  final int free;
+  final List<FactoryQueueNext> next;
   final List<FactoryQueueEntry> items;
 
   factory FactoryQueueStatus.fromJson(Map<String, dynamic> json) {
     return FactoryQueueStatus(
       lanes: (json['lanes'] as num).toInt(),
       held: (json['held'] as num).toInt(),
+      free: (json['free'] as num).toInt(),
+      next: _list(
+        json['next'],
+        (value) => _object(value, FactoryQueueNext.fromJson),
+      ),
       items: _list(
         json['items'],
         (value) => _object(value, FactoryQueueEntry.fromJson),
@@ -13176,9 +13196,57 @@ class FactoryQueueStatus {
     final json = <String, dynamic>{};
     json['lanes'] = lanes;
     json['held'] = held;
+    json['free'] = free;
+    json['next'] = [
+      for (final value in next) value.toJson(),
+    ];
     json['items'] = [
       for (final value in items) value.toJson(),
     ];
+    return json;
+  }
+}
+
+/// FactoryQueueNext is one item in the queue's claim order: the item that would
+/// take the next freed lane, and the step it would run there.
+///
+/// Step names the step in words a client maps: the effect kind and the worker
+/// role it runs on. The two effect kinds that need a lane are spawn and resume,
+/// and a worker is an implementer or a reviewer, so a step is one of
+/// spawn_implementer, spawn_reviewer, resume_implementer or resume_reviewer.
+///
+/// Started reports whether the item has already started — it has a worker, a
+/// round or a pull request of its own, or it is past the queued state. A
+/// queued item with none of those starts fresh. EffectivePriority is the tier
+/// the scheduler uses, the same value a FactoryQueueEntry carries.
+class FactoryQueueNext {
+  const FactoryQueueNext({
+    required this.itemID,
+    required this.step,
+    required this.started,
+    required this.effectivePriority,
+  });
+
+  final String itemID;
+  final String step;
+  final bool started;
+  final String effectivePriority;
+
+  factory FactoryQueueNext.fromJson(Map<String, dynamic> json) {
+    return FactoryQueueNext(
+      itemID: json['itemId'] as String,
+      step: json['step'] as String,
+      started: json['started'] as bool,
+      effectivePriority: json['effectivePriority'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['itemId'] = itemID;
+    json['step'] = step;
+    json['started'] = started;
+    json['effectivePriority'] = effectivePriority;
     return json;
   }
 }
@@ -14350,6 +14418,7 @@ class FactoryItemStatus {
     this.held,
     this.waitingOn,
     required this.waitingSince,
+    this.waitingReason,
     this.asks,
     this.actions,
     this.priority,
@@ -14405,6 +14474,14 @@ class FactoryItemStatus {
   /// WaitingSince is when the item began waiting on WaitingOn, or zero when
   /// it is not known.
   final String waitingSince;
+  /// WaitingReason says, in words, what the item is about to do when the
+  /// scheduler has its next move and the queue names no gate: an item in
+  /// checking whose checks have finished on the head it pushed and whose
+  /// derivation makes no step yet is reported as waiting on the worker, and
+  /// this names the step it is about to derive, so the item never looks like
+  /// it is waiting on checks that have already answered. It is empty for every
+  /// other wait, whose reason is the WaitingOn vocabulary itself.
+  final String? waitingReason;
   /// Asks are the requests the item's worker agents are parked on when
   /// WaitingOn is person and the item holds no decision of its own, else
   /// empty: what each asks, which worker asks it, and the session and id an
@@ -14457,6 +14534,7 @@ class FactoryItemStatus {
       ),
       waitingOn: json['waitingOn'] as String?,
       waitingSince: json['waitingSince'] as String,
+      waitingReason: json['waitingReason'] as String?,
       asks: _listOrNull(
         json['asks'],
         (value) => _objectOrNull(value, FactoryWorkerAsk.fromJson),
@@ -14506,6 +14584,9 @@ class FactoryItemStatus {
       json['waitingOn'] = waitingOn;
     }
     json['waitingSince'] = waitingSince;
+    if (waitingReason != null) {
+      json['waitingReason'] = waitingReason;
+    }
     if (asks != null) {
       json['asks'] = [
         for (final value in asks!) value?.toJson(),
@@ -14725,6 +14806,7 @@ class FactoryHealth {
     this.providerPauses,
     this.providerHolds,
     required this.failingItems,
+    required this.idleItems,
     this.restart,
   });
 
@@ -14769,6 +14851,13 @@ class FactoryHealth {
   /// FailingItems is how many items are in a run of consecutive failed
   /// observations: items the factory cannot read right now but keeps trying.
   final int failingItems;
+  /// IdleItems is how many items should be moving: an item in checking whose
+  /// checks have finished on the head it pushed and whose derivation makes no
+  /// step, waiting longer than its ready poll interval. The checks have
+  /// answered and nothing else is running, so the scheduler owes the item its
+  /// next step; the Floor reports them as waiting on the worker, never on
+  /// checks (design D6).
+  final int idleItems;
   /// Restart is the daemon's own pending restart — a new build waiting to
   /// load — or nil when none waits.
   final DaemonRestart? restart;
@@ -14791,6 +14880,7 @@ class FactoryHealth {
         (value) => _object(value, FactoryProviderHold.fromJson),
       ),
       failingItems: (json['failingItems'] as num).toInt(),
+      idleItems: (json['idleItems'] as num).toInt(),
       restart: _objectOrNull(
         json['restart'],
         DaemonRestart.fromJson,
@@ -14822,6 +14912,7 @@ class FactoryHealth {
       ];
     }
     json['failingItems'] = failingItems;
+    json['idleItems'] = idleItems;
     if (restart != null) {
       json['restart'] = restart!.toJson();
     }
@@ -26744,6 +26835,7 @@ class DiskStatus {
     required this.floor,
     required this.free,
     required this.freeKnown,
+    this.measuring,
   });
 
   final int repos;
@@ -26762,6 +26854,10 @@ class DiskStatus {
   final int floor;
   final int free;
   final bool freeKnown;
+  /// Measuring is true while a fresher measurement is being taken: the
+  /// figures are the newest there are, from MeasuredAt, and a zero MeasuredAt
+  /// means none has finished yet.
+  final bool? measuring;
 
   factory DiskStatus.fromJson(Map<String, dynamic> json) {
     return DiskStatus(
@@ -26775,6 +26871,7 @@ class DiskStatus {
       floor: (json['floor'] as num).toInt(),
       free: (json['free'] as num).toInt(),
       freeKnown: json['freeKnown'] as bool,
+      measuring: json['measuring'] as bool?,
     );
   }
 
@@ -26790,6 +26887,9 @@ class DiskStatus {
     json['floor'] = floor;
     json['free'] = free;
     json['freeKnown'] = freeKnown;
+    if (measuring != null) {
+      json['measuring'] = measuring;
+    }
     return json;
   }
 }

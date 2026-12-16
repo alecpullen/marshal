@@ -27,6 +27,10 @@ type diskStatusResponse struct {
 	Floor           int64     `json:"floor"`
 	Free            int64     `json:"free"`
 	FreeKnown       bool      `json:"freeKnown"`
+	// Measuring is true while a fresher measurement is being taken: the
+	// figures above are the newest there are, from measuredAt, and a zero
+	// measuredAt means none has finished yet.
+	Measuring bool `json:"measuring,omitempty"`
 }
 
 // pruneResponse is the wire shape of POST /api/prune. Warning is empty
@@ -59,12 +63,13 @@ func (s *Server) requireFleet(w http.ResponseWriter) bool {
 // diskStatus reports how much disk the state directory consumes, split
 // between git mirrors (repos) and agent working trees (work), next to
 // the spawn-time budget. The fleet caches the measurement; this
-// handler never walks the tree itself.
+// handler never walks the tree itself, and never waits for a walk: it answers
+// with the newest measurement and says when a fresher one is being taken.
 func (s *Server) diskStatus(w http.ResponseWriter, r *http.Request) {
 	if !s.requireFleet(w) {
 		return
 	}
-	u := s.fleet.diskUsage()
+	u, measuring := s.fleet.diskUsageNow()
 	live, awaiting := s.fleet.factoryCheckouts(u)
 	room := factoryDiskRoom{}
 	if s.fleet.factory != nil {
@@ -85,6 +90,7 @@ func (s *Server) diskStatus(w http.ResponseWriter, r *http.Request) {
 		Floor:           floor,
 		Free:            room.Free,
 		FreeKnown:       room.Known,
+		Measuring:       measuring,
 	})
 }
 

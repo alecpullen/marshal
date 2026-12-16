@@ -952,7 +952,7 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 // person with a repeated_failure decision instead, and the derivation is thrown
 // away with it, so a loop of any kind is interrupted here rather than at the
 // path that happened to be retrying.
-func advanceFactoryGated(view factoryItemView, item FactoryItem, observed FactoryObservation, now time.Time, stepGate func(kind string) bool) (FactoryItem, *FactoryEffect, error) {
+func advanceFactoryGated(view factoryItemView, item FactoryItem, observed FactoryObservation, now time.Time, stepGate func(kind, role string) bool) (FactoryItem, *FactoryEffect, error) {
 	next, e, err := deriveFactoryEffect(view, item, observed, now, stepGate)
 	if err != nil || e == nil {
 		return next, e, err
@@ -972,7 +972,7 @@ func advanceFactoryGated(view factoryItemView, item FactoryItem, observed Factor
 
 // deriveFactoryEffect is the derivation advanceFactoryGated guards: one next
 // effect from the item's durable state and the fresh observation, or none.
-func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed FactoryObservation, now time.Time, stepGate func(kind string) bool) (FactoryItem, *FactoryEffect, error) {
+func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed FactoryObservation, now time.Time, stepGate func(kind, role string) bool) (FactoryItem, *FactoryEffect, error) {
 	i := factoryCopy(item)
 	now = now.UTC()
 	if i.State == "queued" && i.BaseSHA == "" {
@@ -1724,6 +1724,22 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				role = "implementer"
 			}
 		case "set_draft":
+			if step, ok := factoryDraftForWork(i, last.ID); ok && last.Outcome != nil && last.Outcome.Confirmed && last.Outcome.Error == "" {
+				// The draft was the first step of the step the item owes: the
+				// pull request is a draft now, so that step is derived again,
+				// exactly as it would have been had it been one already.
+				kind = step
+				role = factoryStepRole(step)
+				if kind == "update" {
+					target := strings.TrimSpace(observed.TargetHead)
+					if observed.PR == nil || observed.PR.State != "open" || observed.Error != "" || target == "" {
+						i.State = "checking"
+						return i, nil, nil
+					}
+					base = target
+				}
+				break
+			}
 			if factoryDraftForConflict(i, last.ID) && last.Outcome != nil && last.Outcome.Confirmed && last.Outcome.Error == "" {
 				// The ready pull request is a draft so that the implementer can
 				// merge the target branch into it. The repair needs the target
@@ -1929,11 +1945,29 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			// bridge's git did not prove descends from the recorded one.
 			if observed.PR != nil && len(i.Rounds) > 0 && (!factoryPRMatches(i, *observed.PR) || observed.PR.HeadSHA != i.Rounds[len(i.Rounds)-1].HeadSHA || observed.PR.BaseSHA != factoryRoundPRBase(i, i.Rounds[len(i.Rounds)-1])) {
 				factoryDecision(&i, "conflict", "PR revision changed after review", now)
+			} else if factoryReadyEvidenceDraftOwed(i, observed) && factoryJournalPRNotDraft(i) {
+				// The round is reviewed and green on the factory's own pull
+				// request, at its head over the base the round stands on, and
+				// the draft the ready step reads is the one thing missing: the
+				// item is not left with nothing to do, and the ready step
+				// derives again once the pull request is a draft.
+				return i, factoryDraftForStep(&i, "set_ready", now), nil
 			} else {
 				i.State = "checking"
 			}
 			return i, nil, nil
 		}
+	}
+	// A pull request the journal records as not a draft is a ready one: the
+	// factory marked it ready and the item has since gone back to work. Work —
+	// a restack, an implement, a review, an update — returns it to draft first,
+	// before the step runs and before any parked worker is resumed for it, so
+	// the ready step can fire again when the work is done and green and a
+	// person never reads a pull request as ready while its branch is rewritten.
+	// One rule covers every exit from ready: a refused merge, an answered need
+	// conflict, a retry.
+	if factoryWorkStep(kind) && factoryPRNeedsDraft(i, observed) {
+		return i, factoryDraftForStep(&i, kind, now), nil
 	}
 	// A step that runs in the implementer's checkout or session cannot run on a
 	// parked worker: the resume that reloads its saved session comes first,
@@ -1956,7 +1990,7 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			}
 		}
 	}
-	if stepGate != nil && factoryLaneEffects[kind] && !stepGate(kind) {
+	if stepGate != nil && factoryLaneEffects[kind] && !stepGate(kind, role) {
 		return i, nil, nil
 	}
 	e := factoryNextBased(&i, kind, role, round, base, now)
@@ -2456,14 +2490,35 @@ func factoryDraftForNeeds(i FactoryItem, effectID string) (string, bool) {
 	return "", false
 }
 
+// factoryReadyEvidence reports whether everything the ready step reads holds:
+// the pull request is the item's own, open and a draft, at the round's head on
+// the base the round stands on; the round is reviewed and its checks passed
+// there.
 func factoryReadyEvidence(i FactoryItem, o FactoryObservation) bool {
+	return factoryReadyEvidenceOn(i, o, true)
+}
+
+// factoryReadyEvidenceDraftOwed reports whether the ready step's evidence
+// holds in every part but the draft: the pull request is the item's own, open
+// and not a draft, at the round's head on the base the round stands on; the
+// round is reviewed and its checks passed there. The draft is the one thing
+// the ready step still lacks, and the pull request is the factory's own, so
+// returning it to draft and reading it ready again is safe.
+func factoryReadyEvidenceDraftOwed(i FactoryItem, o FactoryObservation) bool {
+	return factoryReadyEvidenceOn(i, o, false)
+}
+
+// factoryReadyEvidenceOn is the ready step's evidence with the draft flag it
+// reads: true asks for a draft pull request, and false for one that is not a
+// draft.
+func factoryReadyEvidenceOn(i FactoryItem, o FactoryObservation, draft bool) bool {
 	if len(i.Rounds) == 0 || len(i.PRs) == 0 || o.PR == nil || o.CI == nil {
 		return false
 	}
 	r := i.Rounds[len(i.Rounds)-1]
 	p := o.PR
 	conf := i.Approvals[len(i.Approvals)-1].Config
-	if !factoryPRMatches(i, *p) || p.State != "open" || !p.Draft || p.HeadSHA == "" || p.BaseSHA == "" || p.HeadSHA != r.HeadSHA || !factoryPRBaseSeen(i, r, p.BaseSHA) || o.CI.HeadSHA != r.HeadSHA || !factoryRoundReviewed(i, r) {
+	if !factoryPRMatches(i, *p) || p.State != "open" || p.Draft != draft || p.HeadSHA == "" || p.BaseSHA == "" || p.HeadSHA != r.HeadSHA || !factoryPRBaseSeen(i, r, p.BaseSHA) || o.CI.HeadSHA != r.HeadSHA || !factoryRoundReviewed(i, r) {
 		return false
 	}
 	status, _ := EvaluateFactoryCI(*o.CI, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged)
@@ -2885,6 +2940,13 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			// recorded and the item waits here, deriving set_ready again once
 			// every need is met.
 			factoryChecksStarted(&i, now, "the pull request went back to draft because a need left ready; the item waits on the checks of the head it re-readies")
+			break
+		}
+		if step, ok := factoryDraftForWork(i, effectID); ok {
+			// The ready pull request went back to draft so the step the item
+			// owes runs on a draft: nothing was revoked, and the step the
+			// journal names is the next one derived.
+			factoryChecksStarted(&i, now, factoryDraftForWorkReason(step))
 			break
 		}
 		factoryDecision(&i, "conflict", "PR readiness revoked after revision or CI evidence changed", now)
@@ -3733,7 +3795,7 @@ func (c *FactoryController) factoryLanesNow() int {
 // call, exactly as the scheduler derives it, so the answer can never drift from
 // the work the controller would dispatch next.
 func (c *FactoryController) Queue() FactoryQueueStatus {
-	status := FactoryQueueStatus{Lanes: c.factoryLanesNow(), Items: []FactoryQueueEntry{}}
+	status := FactoryQueueStatus{Lanes: c.factoryLanesNow(), Items: []FactoryQueueEntry{}, Next: []FactoryQueueNext{}}
 	if c == nil || c.store == nil {
 		return status
 	}
@@ -3755,7 +3817,7 @@ func (c *FactoryController) Queue() FactoryQueueStatus {
 	// from (priority design D3). The entry carries the tier, the effective tier
 	// and the item that raised it, so a client renders what the scheduler used
 	// rather than re-deriving it.
-	eff := factoryEffectivePriorities(queue.items)
+	eff := queue.priorities()
 	sort.SliceStable(owned, func(a, b int) bool { return factoryQueueBefore(owned[a], owned[b], eff) })
 	for _, i := range owned {
 		priority := eff[i.ID]
@@ -3784,6 +3846,25 @@ func (c *FactoryController) Queue() FactoryQueueStatus {
 			}
 		}
 		status.Items = append(status.Items, entry)
+	}
+	// How many lanes are free now: what the host runs less what an item holds,
+	// never below zero.
+	status.Free = status.Lanes - status.Held
+	if status.Free < 0 {
+		status.Free = 0
+	}
+	// The claim order: the items that would take the next freed lanes, in the
+	// order the lane gate hands them out, each with the step it would run
+	// there. It is the gate's own candidates and comparator, so the order a
+	// client shows is the order the scheduler starts (factory queue page design
+	// D1).
+	for _, claim := range queue.laneClaimants() {
+		status.Next = append(status.Next, FactoryQueueNext{
+			ItemID:            claim.item.ID,
+			Step:              claim.step,
+			Started:           factoryLaneStarted(claim.item),
+			EffectivePriority: eff[claim.item.ID].Effective,
+		})
 	}
 	return status
 }
@@ -4743,7 +4824,11 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 	// reaches such a step, and it remembers why it refused: a full lane count,
 	// a partner holding a lane, or the host's disk floor.
 	var gated, countBlocked, partnerBlocked, diskBlocked bool
-	stepGate := func(kind string) bool {
+	// gatedKind and gatedRole name the step the gate refused, so the want the
+	// pass remembers says what the item would run (factory queue page design
+	// D1).
+	var gatedKind, gatedRole string
+	stepGate := func(kind, role string) bool {
 		// The host's disk floor refuses a spawn whatever the lanes say, and
 		// never a resume: the resume reloads a checkout that already exists
 		// rather than making one.
@@ -4753,6 +4838,7 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 		// (factory_provider_usage.go, plan 4 decision 2).
 		if _, held := c.providerHeld(i, kind); held {
 			gated = true
+			gatedKind, gatedRole = kind, role
 			return false
 		}
 		free := c.factoryLaneFree(i.ID)
@@ -4761,6 +4847,7 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 			return true
 		}
 		gated, countBlocked, partnerBlocked = true, !free, partner
+		gatedKind, gatedRole = kind, role
 		return false
 	}
 	next, e, err := advanceFactoryGated(c.factoryNeedView(), i, obs, c.now(), stepGate)
@@ -4781,9 +4868,9 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 		// base is fixed when it actually starts and not while it waits.
 		switch {
 		case diskBlocked:
-			c.noteStepWant(i, next, factoryWaitDisk)
+			c.noteStepWant(i, next, factoryWaitDisk, gatedKind, gatedRole)
 		case countBlocked:
-			c.noteLaneWant(i, next)
+			c.noteLaneWant(i, next, gatedKind, gatedRole)
 		default:
 			// A step a provider's plan held back is not a lane wait: the item
 			// holds no lane and asks for none, so it must not hold one back from
@@ -4905,7 +4992,7 @@ func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e Facto
 		// and no drain reservation is taken for a step that will not run. The
 		// wait is remembered so the item's queue entry can say why it waits, and
 		// the first pass after a slot frees dispatches the step.
-		c.noteStepWant(i, i, factoryWaitSlot)
+		c.noteStepWant(i, i, factoryWaitSlot, e.Kind, e.WorkerRole)
 		return nil
 	}
 	c.mu.Lock()

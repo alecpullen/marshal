@@ -56,7 +56,15 @@ Map<String, Object?> queueStatus(
   List<Map<String, Object?>> items, {
   int lanes = 2,
   int held = 0,
-}) => {'lanes': lanes, 'held': held, 'items': items};
+  int? free,
+  List<Map<String, Object?>> next = const [],
+}) => {
+  'lanes': lanes,
+  'held': held,
+  'free': free ?? (lanes - held < 0 ? 0 : lanes - held),
+  'next': next,
+  'items': items,
+};
 
 /// The command answer the bridge gives for one item.
 FakeReply answered(FactoryItem item) =>
@@ -181,8 +189,13 @@ class _QueueMemoryTransport implements Transport {
   );
 }
 
-FactoryQueueStatus _emptyQueueStatus() =>
-    FactoryQueueStatus(lanes: 2, held: 0, items: const []);
+FactoryQueueStatus _emptyQueueStatus() => FactoryQueueStatus(
+  lanes: 2,
+  held: 0,
+  free: 2,
+  next: const [],
+  items: const [],
+);
 
 FactoryQueueStatus _queueState(
   List<Map<String, Object?>> items, {

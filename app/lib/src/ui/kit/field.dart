@@ -22,7 +22,28 @@ class Field extends StatefulWidget {
     this.mono = false,
   }) : focusNode = null,
        _multiline = false,
-       _search = false;
+       _search = false,
+       _secret = false;
+
+  /// A secret — an API key, a token — whose text is drawn as dots.
+  ///
+  /// It is the one field the keyboard's suggestions never learn: a key is
+  /// pasted once, and autocorrect or a suggestion would keep it in the
+  /// system's history.
+  const Field.secret({
+    super.key,
+    required this.label,
+    this.controller,
+    this.hint,
+    this.error,
+    this.enabled = true,
+    this.onChanged,
+    this.onSubmitted,
+  }) : focusNode = null,
+       mono = false,
+       _multiline = false,
+       _search = false,
+       _secret = true;
 
   /// A field for prose — a prompt, a body — that starts three lines tall and
   /// grows with what it holds.
@@ -42,7 +63,8 @@ class Field extends StatefulWidget {
     this.mono = false,
   }) : focusNode = null,
        _multiline = true,
-       _search = false;
+       _search = false,
+       _secret = false;
 
   /// The sidebar's search: no label above it, and a magnifying glass leads it.
   /// It is the one field without a label of its own, so the mark names it and
@@ -59,7 +81,8 @@ class Field extends StatefulWidget {
        error = null,
        mono = false,
        _multiline = false,
-       _search = true;
+       _search = true,
+       _secret = false;
 
   /// The words above the input. Null in [Field.search] alone, which is led by
   /// its mark instead.
@@ -88,6 +111,7 @@ class Field extends StatefulWidget {
 
   final bool _multiline;
   final bool _search;
+  final bool _secret;
 
   @override
   State<Field> createState() => _FieldState();
@@ -186,6 +210,9 @@ class _FieldState extends State<Field> {
         onSubmitted: widget.onSubmitted,
         minLines: widget._multiline ? 3 : null,
         maxLines: widget._multiline ? null : 1,
+        obscureText: widget._secret,
+        autocorrect: !widget._secret,
+        enableSuggestions: !widget._secret,
         style: !widget.enabled
             ? (widget.mono ? e.mono.tint(e.muted) : e.body.tint(e.muted))
             : (widget.mono ? e.mono : e.body),

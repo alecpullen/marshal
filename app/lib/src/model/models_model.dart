@@ -171,6 +171,14 @@ class ModelsModel extends SectionModel<ModelRow> {
 
   final BridgeClient? _client;
 
+  /// Whether this model can write: one without a bridge is a fixture, and the
+  /// section offers no write action on it.
+  bool get canWrite => _client != null;
+
+  /// Whether the config names a provider at all. The slot rows are drawn even
+  /// when it names none, so the first-run offer is this and not an empty list.
+  bool get hasProvider => _config?.providers.isNotEmpty ?? false;
+
   ModelsConfig? _config;
   final _slots = <String, String>{};
   final _overrides = <String, ModelOverride>{};

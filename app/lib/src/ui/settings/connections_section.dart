@@ -26,6 +26,7 @@ class ConnectionsSection extends StatelessWidget {
     this.state,
     this.plans,
     this.host,
+    this.onChanged,
   });
 
   final ConnectionsModel model;
@@ -41,6 +42,19 @@ class ConnectionsSection extends StatelessWidget {
   /// The host [model] reads, which is the one [plans] is asked about.
   final String? host;
 
+  /// Called when the host holds a provider the setup sheet created, so the
+  /// shell reads this host's Models and routing rows again: the same host's
+  /// catalog, with the key row and the discovered models.
+  final VoidCallback? onChanged;
+
+  /// Whether this host can be written now: a model without a bridge is
+  /// read-only, and a stale, unauthorized or unavailable host has no
+  /// confirmed write. The rows stay visible; the add is disabled.
+  bool get _canAddProvider => providerSetupWritable(
+    canWrite: model.canWrite,
+    state: state,
+  );
+
   @override
   Widget build(BuildContext context) {
     // Listening here, not only in the page, so the note above the rows is
@@ -50,6 +64,34 @@ class ConnectionsSection extends StatelessWidget {
       animation: listen,
       builder: (context, _) => _page(context),
     );
+  }
+
+  /// Opens the one setup sheet Models and routing opens too, on this host's
+  /// model, and opens a taken name's detail so the person verifies it there.
+  Future<void> _addProvider(BuildContext context) async {
+    final result = await showProviderSheet(
+      context,
+      model,
+      host: host ?? model.host,
+      enabled: _canAddProvider,
+      onChanged: onChanged,
+    );
+    final open = result.open;
+    if (open == null || !context.mounted) return;
+    for (final connection in model.items) {
+      if (connection.isProvider && connection.id == open) {
+        openSectionDetail<Connection>(
+          context,
+          model: model,
+          item: connection,
+          title: connection.name,
+          readOnly: true,
+          detail: (context, connection) =>
+              _ProviderDetail(model: model, connection: connection),
+        );
+        return;
+      }
+    }
   }
 
   Widget _page(BuildContext context) {
@@ -62,6 +104,14 @@ class ConnectionsSection extends StatelessWidget {
       model: model,
       state: state,
       readOnly: true,
+      actions: [
+        Btn(
+          'Add provider',
+          onTap: _canAddProvider
+              ? () => unawaited(_addProvider(context))
+              : null,
+        ),
+      ],
       emptyMessage:
           'Nothing is connected yet. Connect a repository to let Marshal push '
           'to it, and a provider to give it a model to run.',
@@ -96,28 +146,18 @@ class ConnectionsSection extends StatelessWidget {
       ),
       footer: [
         Rows([
-          if (model.canWrite) ...[
+          if (model.canWrite)
             RowItem(
               name: 'Connect a repository',
               description: _repositoryHint,
               onTap: () =>
                   unawaited(showConnectRepositorySheet(context, model)),
-            ),
-            RowItem(
-              name: 'Add a model provider',
-              description: _providerHint,
-              onTap: () => unawaited(showProviderSheet(context, model)),
-            ),
-          ] else ...const [
-            RowItem.planned(
+            )
+          else
+            const RowItem.planned(
               name: 'Connect a repository',
               description: _repositoryHint,
             ),
-            RowItem.planned(
-              name: 'Add a model provider',
-              description: _providerHint,
-            ),
-          ],
         ]),
       ],
       detail: (context, connection) => connection.isProvider
@@ -128,8 +168,6 @@ class ConnectionsSection extends StatelessWidget {
 
   static const _repositoryHint =
       'A repository Marshal can read issues from and push branches to';
-  static const _providerHint =
-      'A local server or a hosted API that answers with models';
 }
 
 /// The subscription plans this host's providers report (subscription usage

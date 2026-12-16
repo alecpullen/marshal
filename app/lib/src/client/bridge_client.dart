@@ -1072,6 +1072,17 @@ class BridgeClient {
   Future<ModelsConfig> models() =>
       _objectOf('/api/models', ModelsConfig.fromJson);
 
+  /// POST /api/models/providers: adds one provider profile, its key and its
+  /// static request headers in a single write. A duplicate name is a conflict
+  /// (409, `code: provider_exists`); the answer names the provider and its
+  /// sanitized view, never the key or a header value.
+  Future<ProviderCreated> createProvider(ProviderCreate request) => _objectOf(
+    '/api/models/providers',
+    ProviderCreated.fromJson,
+    method: 'POST',
+    body: request,
+  );
+
   /// PUT /api/models/providers: sends the named providers; a null one is
   /// removed.
   Future<void> setProviders(ProvidersUpdate update) =>

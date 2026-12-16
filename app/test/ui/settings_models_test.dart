@@ -1,12 +1,20 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/contract.g.dart'
-    show ModelOverridesUpdate, ProviderKey, RoutingUpdate;
+    show
+        ModelOverridesUpdate,
+        ModelsConfig,
+        ProviderKey,
+        RoutingUpdate;
 import 'package:marshal_app/src/client/transport.dart';
+import 'package:marshal_app/src/model/connections_model.dart';
+import 'package:marshal_app/src/model/handoff_choices.dart';
 import 'package:marshal_app/src/model/models_model.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
+import 'package:marshal_app/src/ui/settings/connection_forms.dart';
 import 'package:marshal_app/src/ui/settings/models_section.dart';
 
 /// A transport that answers canned routes and records what was asked.
@@ -289,4 +297,259 @@ void main() {
       'local/qwen3-coder',
     ]);
   });
+
+  testWidgets('the first-run Models state offers Add provider', (tester) async {
+    final body = configBody()..['providers'] = <String, dynamic>{};
+    final transport = _Scripted({
+      'GET /api/models': Response(status: 200, body: jsonEncode(body)),
+    });
+    final model = ModelsModel(BridgeClient(transport));
+    addTearDown(model.dispose);
+    await model.load();
+    expect(model.hasProvider, isFalse);
+
+    await pump(
+      tester,
+      ModelsSection(
+        model: model,
+        host: 'local',
+        onAddProvider: (context) async {},
+      ),
+    );
+
+    // No provider configured: the empty slots still make rows, and the
+    // first-run state offers Add provider rather than Add override.
+    expect(find.text('No provider is configured yet'), findsOneWidget);
+    expect(find.text('Add provider'), findsOneWidget);
+    expect(find.text('Add override'), findsNothing);
+    expect(
+      tester.widget<Btn>(find.widgetWithText(Btn, 'Add provider')).onTap,
+      isNotNull,
+    );
+  });
+
+  testWidgets('a configured host keeps Add override beside Add provider', (
+    tester,
+  ) async {
+    final transport = _Scripted({
+      'GET /api/models': Response(status: 200, body: jsonEncode(configBody())),
+    });
+    final model = ModelsModel(BridgeClient(transport));
+    addTearDown(model.dispose);
+    await model.load();
+
+    await pump(
+      tester,
+      ModelsSection(
+        model: model,
+        host: 'studio',
+        onAddProvider: (context) async {},
+      ),
+    );
+
+    // Both are offered, and the first-run note is not shown.
+    expect(find.text('Add provider'), findsOneWidget);
+    expect(find.text('Add override'), findsOneWidget);
+    expect(find.text('No provider is configured yet'), findsNothing);
+  });
+
+  testWidgets('a stale or read-only Models host disables Add provider', (
+    tester,
+  ) async {
+    final transport = _Scripted({
+      'GET /api/models': Response(status: 200, body: jsonEncode(configBody())),
+    });
+    final model = ModelsModel(BridgeClient(transport));
+    addTearDown(model.dispose);
+    await model.load();
+
+    await pump(
+      tester,
+      ModelsSection(
+        model: model,
+        state: StateKind.stale,
+        onAddProvider: (context) async {},
+      ),
+    );
+    expect(
+      tester.widget<Btn>(find.widgetWithText(Btn, 'Add provider')).onTap,
+      isNull,
+    );
+    expect(find.text('Add override'), findsOneWidget);
+
+    // A fixture has no bridge, so nothing can be written.
+    final fixture = ModelsModel.fixture(ModelsConfig.fromJson(configBody()));
+    addTearDown(fixture.dispose);
+    await pump(
+      tester,
+      ModelsSection(
+        model: fixture,
+        onAddProvider: (context) async {},
+      ),
+    );
+    expect(
+      tester.widget<Btn>(find.widgetWithText(Btn, 'Add provider')).onTap,
+      isNull,
+    );
+  });
+
+  testWidgets('a provider added from Models is discovered and its catalog read '
+      'again', (tester) async {
+    final bridge = _SetupBridge(configBody())
+      ..probeModels = [
+        {'id': 'qwen3-coder', 'contextWindow': 131072},
+      ];
+    final model = ModelsModel(BridgeClient(bridge));
+    final connections = ConnectionsModel(BridgeClient(bridge), host: 'local');
+    addTearDown(model.dispose);
+    addTearDown(connections.dispose);
+    await model.load();
+    await connections.load();
+
+    await pump(
+      tester,
+      ModelsSection(
+        model: model,
+        host: 'local',
+        onAddProvider: (context) => showProviderSheet(
+          context,
+          connections,
+          host: 'local',
+          onChanged: () => unawaited(model.load()),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Add provider'));
+    await tester.pumpAndSettle();
+    expect(find.text('On local'), findsOneWidget);
+
+    await tester.enterText(find.widgetWithText(Field, 'Name'), 'lmstudio');
+    await tester.pump();
+    await tester.tap(find.text('Save and discover models'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+
+    // The Models rows read the host again: the new key row is there, the
+    // discovered model is offered, and the default slot is unchanged.
+    expect(
+      model.items.any(
+        (row) => row.kind == ModelRowKind.key && row.subject == 'lmstudio',
+      ),
+      isTrue,
+    );
+    expect(
+      model.items.firstWhere((row) => row.id == 'slot/default').value,
+      'local/qwen3-coder',
+    );
+    expect(
+      model.choices.any((choice) => choice.ref == 'lmstudio/qwen3-coder'),
+      isTrue,
+    );
+
+    // The Factory handoff picker reads the same host's config anew, so the
+    // new model is offered without a restart and the slots stay as chosen.
+    final handoff = HandoffChoices.of(
+      repos: const [],
+      credentials: const [],
+      models: ModelsConfig.fromJson(bridge.config),
+    );
+    expect(
+      handoff.models.any((choice) => choice.ref == 'lmstudio/qwen3-coder'),
+      isTrue,
+    );
+    expect(handoff.defaultModel, 'local/qwen3-coder');
+  });
+}
+
+/// A bridge that keeps the provider its create wrote, so the next read of the
+/// config returns it and the discovered models its probe reported.
+class _SetupBridge implements Transport {
+  /// [body] is the document a configured host answers: its providers and
+  /// discovered lists are rebuilt as typed maps, so a create can add to them.
+  _SetupBridge(Map<String, dynamic> body)
+    : config = <String, dynamic>{
+        ...body,
+        'providers': <String, dynamic>{
+          for (final entry in (body['providers'] as Map).entries)
+            entry.key as String: <String, dynamic>{
+              ...(entry.value as Map).cast<String, dynamic>(),
+            },
+        },
+        'discovered': <String, dynamic>{
+          for (final entry in (body['discovered'] as Map).entries)
+            entry.key as String: <Map<String, dynamic>>[
+              for (final model in entry.value as List)
+                <String, dynamic>{...(model as Map).cast<String, dynamic>()},
+            ],
+        },
+      };
+
+  /// The config the bridge answers, mutated by a create and by a probe's
+  /// discovery, so the reads after them say what the host holds now.
+  final Map<String, dynamic> config;
+  List<Map<String, dynamic>> probeModels = const [];
+  final requests = <Request>[];
+
+  @override
+  Future<Response> send(Request request) async {
+    requests.add(request);
+    final key = '${request.method} ${request.path}';
+    switch (key) {
+      // The Connections model reads the host's repositories and credentials
+      // beside its config: the list it refreshes after a create carries all
+      // three.
+      case 'GET /api/repos':
+      case 'GET /api/credentials':
+        return const Response(status: 200, body: '[]');
+      case 'GET /api/models':
+        return Response(status: 200, body: jsonEncode(config));
+      case 'POST /api/models/providers':
+        final body =
+            jsonDecode(jsonEncode(request.body)) as Map<String, dynamic>;
+        final name = body['name'] as String;
+        final providers = config['providers'] as Map<String, dynamic>;
+        if (providers.containsKey(name)) {
+          return Response(
+            status: 409,
+            body: jsonEncode({
+              'error': 'provider "$name" already exists',
+              'code': 'provider_exists',
+            }),
+          );
+        }
+        providers[name] = {
+          'type': body['type'],
+          'baseUrl': body['baseUrl'],
+          'toolCalling': body['toolCalling'] == true,
+          'hasKey': body['apiKey'] != null,
+          'keySource': body['apiKey'] != null ? 'config' : 'none',
+        };
+        return Response(
+          status: 201,
+          body: jsonEncode({'name': name, 'provider': providers[name]}),
+        );
+      case 'POST /api/models/probe':
+        final body =
+            jsonDecode(jsonEncode(request.body)) as Map<String, dynamic>;
+        final name = body['name'] as String;
+        final discovered = config['discovered'] as Map<String, dynamic>;
+        if (probeModels.isNotEmpty) {
+          discovered[name] = <Map<String, dynamic>>[
+            for (final model in probeModels) {...model},
+          ];
+        }
+        return Response(
+          status: 200,
+          body: jsonEncode({'models': probeModels}),
+        );
+    }
+    return Response(
+      status: 404,
+      body: jsonEncode({'error': 'no route $key'}),
+    );
+  }
+
+  @override
+  Stream<String> lines(Request request) => const Stream.empty();
 }

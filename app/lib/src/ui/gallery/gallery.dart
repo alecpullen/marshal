@@ -1285,6 +1285,8 @@ class _GalleryState extends State<Gallery> {
         children: [
           Field(label: 'Branch', hint: 'main'),
           SizedBox(height: Space.s16),
+          Field.secret(label: 'API key', hint: 'Paste the key'),
+          SizedBox(height: Space.s16),
           Field.search(hint: 'Search or jump to'),
           SizedBox(height: Space.s16),
           Field(

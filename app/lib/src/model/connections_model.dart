@@ -2,8 +2,14 @@ import 'package:flutter/foundation.dart';
 
 import '../client/bridge_client.dart';
 import '../client/contract.g.dart';
+import '../client/transport.dart' show BridgeFailure;
 import 'fleet_store.dart' show describeFailure;
 import 'section_model.dart';
+
+// The create-only profile the setup sheet builds is the contract's own type,
+// and a screen reads it from here rather than reaching into client/ (which ui/
+// never does — test/boundary_test.dart).
+export '../client/contract.g.dart' show ProviderCreate;
 
 /// What a forge credential lets Marshal do, worked out from its kind
 /// (F7 decision 7). An ssh credential pushes; it cannot open a pull request or
@@ -91,6 +97,18 @@ String? credentialIDProblem(String id) => _credentialIDPattern.hasMatch(id)
     ? null
     : 'A credential id is 1 to 64 letters, digits, ".", "_" or "-", and starts '
           'with a letter or a digit.';
+
+/// A create the host refused because a provider already has that name: the
+/// existing endpoint and credentials are untouched, and the detail is where
+/// they are verified.
+class ProviderNameTaken implements Exception {
+  const ProviderNameTaken(this.name);
+
+  final String name;
+
+  @override
+  String toString() => 'A provider named $name already exists';
+}
 
 /// A value this Studio refuses before sending anything: its words are the
 /// whole message.
@@ -359,10 +377,15 @@ class ProbeAnswer {
 /// to and what each credential permits, and the model providers with their
 /// health and a probe.
 class ConnectionsModel extends SectionModel<Connection> {
-  ConnectionsModel(this._client);
+  ConnectionsModel(this._client, {this.host = ''});
+
+  /// The host this model is bound to: its client is that host's, so every write
+  /// and probe reaches that host alone. Empty for a model built without one.
+  final String host;
 
   /// A model already holding [connections], for a test or the gallery.
   ConnectionsModel.fixture({
+    this.host = '',
     List<Repo> repos = const [],
     List<Credential> credentials = const [],
     ModelsConfig? models,
@@ -648,6 +671,50 @@ class ConnectionsModel extends SectionModel<Connection> {
     );
     if (key != null && key.isNotEmpty) await client.setProviderKey(name, key);
     await _refresh();
+  }
+
+  /// Adds the provider [request] — its profile, key and static request
+  /// headers — in one write on this model's host, then reads the host again
+  /// so the row says what it holds now.
+  ///
+  /// A name the host already holds throws [ProviderNameTaken]: the existing
+  /// provider is untouched, and the caller links to its detail rather than
+  /// retrying a write over it.
+  ///
+  /// A create that got no answer is reconciled against the host's own list
+  /// rather than retried: the host, not the lost answer, says whether the
+  /// profile landed, and a name it now holds is a [ProviderNameTaken] too.
+  Future<ProviderCreated> createProvider(ProviderCreate request) async {
+    final ProviderCreated created;
+    try {
+      created = await _bridge().createProvider(request);
+    } on BridgeFailure catch (error) {
+      if (error.code == 'provider_exists' || error.status == 409) {
+        throw ProviderNameTaken(request.name);
+      }
+      rethrow;
+    } catch (error) {
+      var landed = false;
+      try {
+        landed = await reconcileProvider(request.name);
+      } catch (_) {
+        // A list that cannot be read says nothing either way: the create's
+        // own failure is what the person is shown.
+      }
+      if (landed) throw ProviderNameTaken(request.name);
+      rethrow;
+    }
+    _probes.remove(request.name);
+    await _refresh();
+    return created;
+  }
+
+  /// Reads the host's providers again and answers whether [name] exists now:
+  /// the reconciliation a create whose answer was lost needs, since the host,
+  /// not the lost response, says whether the profile landed.
+  Future<bool> reconcileProvider(String name) async {
+    await _refresh();
+    return _config?.providers.containsKey(name) ?? false;
   }
 
   /// Stores a new key for [name]. It goes one way.

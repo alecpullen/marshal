@@ -94,6 +94,8 @@ import 'src/ui/library/skills_tab.dart';
 import 'src/ui/settings/access_section.dart';
 import 'src/ui/settings/agents_section.dart';
 import 'src/ui/settings/audit_section.dart';
+import 'src/ui/settings/connection_forms.dart'
+    show providerSetupWritable, showProviderSheet;
 import 'src/ui/settings/connections_section.dart';
 import 'src/ui/settings/environment_designer.dart';
 import 'src/ui/settings/environments_section.dart';
@@ -1420,10 +1422,33 @@ class _Sections {
             state: state,
             host: host,
             plans: plans,
+            onChanged: () => unawaited(models.models.load()),
           ),
         ),
-        SettingsSectionKind.models: (state) =>
-            ModelsSection(model: models.models, state: state),
+        // The one setup sheet both sections open, on this host's shared
+        // Connections model: the Connections section opens it from there, and
+        // Models and routing is handed the same action here, on the same host's
+        // models. Creating or discovering reads the Models rows again, so the
+        // key row and the discovered models appear on this host alone, and
+        // the pickers (the model sheet, the Factory handoff) read the host's
+        // config anew rather than a stale copy.
+        SettingsSectionKind.models: (state) => ModelsSection(
+          model: models.models,
+          state: state,
+          host: host,
+          onAddProvider: (context) async {
+            await showProviderSheet(
+              context,
+              models.connections,
+              host: host,
+              enabled: providerSetupWritable(
+                canWrite: models.models.canWrite,
+                state: state,
+              ),
+              onChanged: () => unawaited(models.models.load()),
+            );
+          },
+        ),
         SettingsSectionKind.agents: (state) => AgentsSection(
           model: models.agents,
           // The registry this host installs from, which its one sheet reads
@@ -1581,7 +1606,7 @@ class _Settings {
          urlHosts: urlHosts,
        ),
        environments = EnvironmentsModel(client),
-       connections = ConnectionsModel(client),
+       connections = ConnectionsModel(client, host: host),
        models = ModelsModel(client),
        secrets = SecretsModel(client),
        network = NetworkModel(client),

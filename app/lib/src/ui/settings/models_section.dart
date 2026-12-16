@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import '../../model/model_choices.dart';
 import '../../model/models_model.dart';
 import '../kit/kit.dart';
 import '../sections/section_page.dart';
 import '../shared/model_picker_sheet.dart';
+import 'connection_forms.dart' show providerSetupWritable;
 
 /// Settings' Models and routing section: the four flat slots, the sparse
 /// per-model overrides, the caps and what happens at them, and each provider's
@@ -11,16 +14,45 @@ import '../shared/model_picker_sheet.dart';
 /// The note above the rows says where a save goes, because it is the rule
 /// people are most surprised by: providers, slots and overrides are the user's
 /// global config, never a project's.
+///
+/// **Add provider** sits beside the heading and opens the one setup sheet
+/// Settings → Connections opens, on the selected host's shared Connections
+/// model. Keeping **Add override** beside it when a provider is configured
+/// leaves the old edit where it was.
 class ModelsSection extends StatelessWidget {
-  const ModelsSection({super.key, required this.model, this.state});
+  const ModelsSection({
+    super.key,
+    required this.model,
+    this.state,
+    this.host,
+    this.onAddProvider,
+  });
 
   final ModelsModel model;
 
   /// The state the shell knows, when it knows more than the model does.
   final StateKind? state;
 
+  /// The host this section is open on, named to whoever sets up a provider.
+  final String? host;
+
+  /// Opens the one setup sheet the Connections section opens too, on this
+  /// host's shared Connections model. Null when the build has no flow (a
+  /// fixture, the gallery), which draws no setup action.
+  final Future<void> Function(BuildContext context)? onAddProvider;
+
+  /// Whether this host can be written now: a model without a bridge is
+  /// read-only, and a stale, unauthorized or unavailable host has no
+  /// confirmed write. The rows stay visible; the add is disabled.
+  bool get _canAddProvider => providerSetupWritable(
+    canWrite: model.canWrite,
+    state: state,
+  );
+
   @override
   Widget build(BuildContext context) {
+    final add = onAddProvider;
+    final configured = model.hasProvider;
     return SectionPage<ModelRow>(
       title: 'Models and routing',
       subtitle:
@@ -28,9 +60,31 @@ class ModelsSection extends StatelessWidget {
       model: model,
       state: state,
       emptyMessage: 'No provider is configured yet.',
-      header: const [_GlobalConfigNote()],
-      createLabel: 'Add override',
-      blank: _newOverride,
+      actions: [
+        if (add != null)
+          Btn(
+            'Add provider',
+            onTap: _canAddProvider ? () => unawaited(add(context)) : null,
+          ),
+      ],
+      emptyAction: add == null || !_canAddProvider
+          ? null
+          : StateAction(
+              'Add provider',
+              onTap: () => unawaited(add(context)),
+            ),
+      header: [
+        // The first-run state: the slot rows are drawn even when no provider
+        // exists, so the page says why they are empty. Only the state the
+        // shell has not replaced keeps the note.
+        if (add != null && state == null && !configured) ...[
+          _FirstRunNote(host: host ?? ''),
+          const SizedBox(height: Space.s20),
+        ],
+        const _GlobalConfigNote(),
+      ],
+      createLabel: configured ? 'Add override' : null,
+      blank: configured ? _newOverride : null,
       detailTitle: (row) => row.name,
       group: (row) => switch (row.kind) {
         ModelRowKind.slot => 'Models',
@@ -62,6 +116,38 @@ class ModelsSection extends StatelessWidget {
     override: ModelOverride(),
     emptyLabel: 'No tuning',
   );
+}
+
+/// The first-run note above Models' rows: the slot rows are drawn even when
+/// no provider exists, so the page says why they are empty and where setup is.
+///
+/// **Add provider** is the page action beside the heading, which this note
+/// points at rather than drawing a second one.
+class _FirstRunNote extends StatelessWidget {
+  const _FirstRunNote({required this.host});
+
+  final String host;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    final where = host.isEmpty ? 'this host' : host;
+    return Box(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('No provider is configured yet', style: e.bodyStrong),
+          const SizedBox(height: Space.s4),
+          Text(
+            'Add a local server or a hosted API on $where with Add provider, '
+            'and the models it answers with become the ones the slots below '
+            'can run.',
+            style: e.small.tint(e.muted),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 /// Where these settings are stored: the user's global config, never a

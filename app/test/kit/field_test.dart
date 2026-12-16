@@ -103,4 +103,21 @@ void main() {
       isTrue,
     );
   });
+
+  testWidgets('a secret is drawn as dots and keeps the suggestions off', (
+    tester,
+  ) async {
+    await pump(tester, const Field.secret(label: 'API key'));
+    final input = tester.widget<EditableText>(find.byType(EditableText));
+    expect(input.obscureText, isTrue);
+    expect(input.autocorrect, isFalse);
+    expect(input.enableSuggestions, isFalse);
+    expect(find.text('API key'), findsOneWidget);
+  });
+
+  testWidgets('a field that is not a secret is drawn as typed', (tester) async {
+    await pump(tester, const Field(label: 'Branch'));
+    final input = tester.widget<EditableText>(find.byType(EditableText));
+    expect(input.obscureText, isFalse);
+  });
 }

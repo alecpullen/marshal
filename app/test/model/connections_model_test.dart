@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/client/transport.dart'
+    show BridgeUnreachable, Request, Response, Transport;
 import 'package:marshal_app/src/model/connections_model.dart';
 
 import '../support/fake_bridge.dart';
@@ -189,4 +191,248 @@ void main() {
     expect(jsonDecode(writes.single.body), {'default': 'local/qwen3-8b'});
     expect(model.defaultModel, 'local/qwen3-8b');
   });
+
+  group('creating a provider', () {
+    const localView = {
+      'type': 'ollama',
+      'baseUrl': 'http://127.0.0.1:11434',
+      'toolCalling': true,
+      'hasKey': false,
+      'keySource': 'none',
+    };
+    const addedView = {
+      'type': 'openai_compatible',
+      'baseUrl': 'http://127.0.0.1:1234/v1',
+      'toolCalling': true,
+      'hasKey': true,
+      'keySource': 'config',
+      'headerNames': ['X-Wait-For-Slot'],
+    };
+
+    String modelsJson(Map<String, dynamic> providers) => jsonEncode({
+      'providers': providers,
+      'models': <String, dynamic>{},
+      'overrides': <String, dynamic>{},
+      'discovered': <String, dynamic>{},
+      'customAgents': <String>[],
+      'budgets': {
+        'dailyUsd': 0,
+        'perAgentUsd': 0,
+        'onDailyCap': 'pause',
+        'onAgentCap': 'pause',
+      },
+    });
+
+    const request = ProviderCreate(
+      name: 'lmstudio',
+      type: 'openai_compatible',
+      baseURL: 'http://127.0.0.1:1234/v1',
+      apiKey: 'sk-1',
+      headers: {'X-Wait-For-Slot': '1'},
+      toolCalling: true,
+    );
+
+    test('one write carries the key and headers, then a re-read', () async {
+      HttpOverrides.global = null;
+      final (model, bridge) = await _model();
+      addTearDown(model.dispose);
+      bridge
+        ..reply(
+          'POST',
+          '/api/models/providers',
+          FakeReply(
+            201,
+            body: jsonEncode({'name': 'lmstudio', 'provider': addedView}),
+          ),
+        )
+        ..replyOnce(
+          'GET',
+          '/api/models',
+          FakeReply(
+            200,
+            body: modelsJson({'local': localView, 'lmstudio': addedView}),
+          ),
+        );
+
+      final created = await model.createProvider(request);
+      expect(created.name, 'lmstudio');
+
+      final writes = bridge.requests
+          .where((r) => r.method == 'POST' && r.uri == '/api/models/providers')
+          .toList();
+      expect(writes, hasLength(1));
+      final body = jsonDecode(writes.single.body) as Map<String, dynamic>;
+      // The key and the static header are in the one create.
+      expect(body['apiKey'], 'sk-1');
+      expect(body['headers'], {'X-Wait-For-Slot': '1'});
+      // Nothing sent the key on its own.
+      expect(
+        bridge.requests.where((r) => r.uri.endsWith('/key')),
+        isEmpty,
+      );
+      // The row says what the host holds now, and carries neither the key
+      // nor the header value.
+      final row = model.items.firstWhere(
+        (one) => one.isProvider && one.id == 'lmstudio',
+      );
+      expect(row.value, contains('Key stored'));
+      expect(row.value.contains('sk-1'), isFalse);
+      expect(row.value.contains('X-Wait-For-Slot'), isFalse);
+      for (final fact in row.facts) {
+        expect(fact.$2.contains('sk-1'), isFalse);
+        expect(fact.$2.contains('X-Wait-For-Slot'), isFalse);
+        expect(fact.$2, isNot('1'));
+      }
+    });
+
+    test('a duplicate name is a conflict that leaves the provider alone', () async {
+      HttpOverrides.global = null;
+      final (model, bridge) = await _model();
+      addTearDown(model.dispose);
+      bridge.reply(
+        'POST',
+        '/api/models/providers',
+        const FakeReply(
+          409,
+          body:
+              '{"error":"provider \\"local\\" already exists",'
+              '"code":"provider_exists"}',
+        ),
+      );
+
+      await expectLater(
+        model.createProvider(
+          const ProviderCreate(
+            name: 'local',
+            type: 'ollama',
+            baseURL: 'https://other.example/v1',
+          ),
+        ),
+        throwsA(isA<ProviderNameTaken>()),
+      );
+      // The existing provider is untouched: its own endpoint is still what it
+      // holds, and nothing else was written.
+      final row = model.items.single;
+      expect(row.description, contains('http://127.0.0.1:11434'));
+      expect(
+        row.facts,
+        contains(('Base URL', 'http://127.0.0.1:11434')),
+      );
+      expect(
+        bridge.requests.where(
+          (r) => r.method != 'GET' && r.uri == '/api/models/providers',
+        ),
+        hasLength(1),
+      );
+    });
+
+    test('a create whose answer was lost is reconciled, not rewritten', () async {
+      final transport = _LostCreate();
+      final model = ConnectionsModel(BridgeClient(transport));
+      addTearDown(model.dispose);
+      await model.load();
+
+      await expectLater(
+        model.createProvider(request),
+        throwsA(isA<ProviderNameTaken>()),
+      );
+      // The create was attempted once, and the list was read again: the
+      // host's own list said the name landed, so nothing wrote over it.
+      expect(
+        transport.requests
+            .where((r) => r.method == 'POST' && r.path == '/api/models/providers'),
+        hasLength(1),
+      );
+      expect(
+        transport.requests
+            .where((r) => r.method == 'GET' && r.path == '/api/models'),
+        hasLength(2),
+      );
+      expect(transport.readAgain, isTrue);
+    });
+
+    test('a lost answer that did not land keeps the create failure', () async {
+      final transport = _LostCreate(landed: false);
+      final model = ConnectionsModel(BridgeClient(transport));
+      addTearDown(model.dispose);
+      await model.load();
+
+      await expectLater(
+        model.createProvider(request),
+        throwsA(isA<BridgeUnreachable>()),
+      );
+      // The list was still read to check, and the host did not hold it.
+      expect(transport.readAgain, isTrue);
+    });
+  });
+}
+
+/// A transport whose create got no answer: the connection dropped on the way
+/// back, and the host's own list says whether the profile landed.
+class _LostCreate implements Transport {
+  _LostCreate({this.landed = true});
+
+  /// Whether the host holds the provider the lost create wrote.
+  final bool landed;
+  bool _probed = false;
+
+  /// Whether the host's list was read after the lost answer.
+  bool get readAgain => _probed;
+
+  final requests = <Request>[];
+
+  @override
+  Future<Response> send(Request request) async {
+    requests.add(request);
+    final key = '${request.method} ${request.path}';
+    switch (key) {
+      case 'GET /api/repos':
+      case 'GET /api/credentials':
+        return const Response(status: 200, body: '[]');
+      case 'GET /api/models':
+        if (requests.any(
+          (r) => r.method == 'POST' && r.path == '/api/models/providers',
+        )) {
+          _probed = true;
+        }
+        return Response(
+          status: 200,
+          body: jsonEncode({
+            'providers': {
+              'local': {
+                'type': 'ollama',
+                'baseUrl': 'http://127.0.0.1:11434',
+                'toolCalling': true,
+                'hasKey': false,
+                'keySource': 'none',
+              },
+              if (landed && _probed)
+                'lmstudio': {
+                  'type': 'openai_compatible',
+                  'baseUrl': 'http://127.0.0.1:1234/v1',
+                  'toolCalling': true,
+                  'hasKey': true,
+                  'keySource': 'config',
+                },
+            },
+            'models': <String, dynamic>{},
+            'overrides': <String, dynamic>{},
+            'discovered': <String, dynamic>{},
+            'customAgents': <String>[],
+            'budgets': {
+              'dailyUsd': 0,
+              'perAgentUsd': 0,
+              'onDailyCap': 'pause',
+              'onAgentCap': 'pause',
+            },
+          }),
+        );
+      case 'POST /api/models/providers':
+        throw const BridgeUnreachable();
+    }
+    return Response(status: 404, body: jsonEncode({'error': 'no route $key'}));
+  }
+
+  @override
+  Stream<String> lines(Request request) => const Stream.empty();
 }

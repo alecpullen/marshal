@@ -227,7 +227,7 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `OutputBlock` | Output the agent produced | The only filled block: `codeBg`, mono at every density. A capped block says so in words |
 | `LiveRow` | The row work is happening on | One running dot, the headline, the latest line. The only row that moves |
 | `StateMessage` | Empty, loading, stale, error, planned | The only way these states are shown (§7) |
-| `Field` | A text input | Border only; the label is above it. `Field.multiline` is the same input for prose, taller and growing with what it holds; its `mono` flag sets the text in `mono` for a document a person edits line by line. `Field.search` is the one without a label above it, led by a magnifying glass; it alone takes a `focusNode` (`Field.search`'s), used instead of the field's own, so the shell can put the keyboard in the sidebar's search from anywhere (`⌘K`) |
+| `Field` | A text input | Border only; the label is above it. `Field.multiline` is the same input for prose, taller and growing with what it holds; its `mono` flag sets the text in `mono` for a document a person edits line by line. `Field.search` is the one without a label above it, led by a magnifying glass; it alone takes a `focusNode` (`Field.search`'s), used instead of the field's own, so the shell can put the keyboard in the sidebar's search from anywhere (`⌘K`). `Field.secret` draws what is typed as dots, for a key or a token; it is never for text a person reads, and the keyboard's suggestions never learn its value |
 | `Menu` | A popover of choices | Each item is a name and one line of explanation |
 | `SuggestionMenu` | A list of suggestions at the caret, in a field the person is typing in | Each item is a mono title and one muted line; the keyboard drives it (arrows, Enter, Escape) and a pointer may choose the same row. Its selection stays visible when the list scrolls (eight rows). Empty says `No matches`; still loading says `Loading…`. Not a menu of commands to run from a page — that is `Menu` |
 | `Sheet` | A dialog or bottom sheet; it dims what is behind it with `scrim` | One per screen at most. Below `Layout.narrow` it sits along the bottom edge and takes its own height; with `fullHeightNarrow` it takes the height under the safe area less `Space.s32`, draws a 40 × 5 handle in `faint` above its title, and a swipe down on that handle past a quarter of its height closes it. A swipe anywhere else scrolls the body and never closes it, and its Close button is always drawn (§9) |
@@ -320,7 +320,9 @@ F4: `RowItem.mono` and `NavRow.mono`, a row whose name is an identifier such
 as a path, and `RowItem.selected`, the row a list is showing, filled with
 `selected` as a `NavRow` is. Added in F7: `Field.mono`, the field set in
 `mono` for the environment designer's source — a document a person edits line
-by line, never prose. Added for the visual fixes: `Field.search`, the one field
+by line, never prose. Added for provider setup: `Field.secret`, the field whose
+text is drawn as dots, for a key or a token and never for text a person reads.
+Added for the visual fixes: `Field.search`, the one field
 without a label above it — the sidebar's search, which a leading magnifying
 glass names.
 

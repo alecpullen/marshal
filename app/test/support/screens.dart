@@ -2041,6 +2041,7 @@ Widget _settings({
   PlanUsageModel? plans,
   contract.CallerIdentity? identity = _signedInAsAlice,
   AuditLogModel? auditLog,
+  ModelsConfig modelsConfig = _settingsModels,
 }) {
   final preferences = GeneralPreferences();
   final hosts = HostsModel.fixture(
@@ -2125,7 +2126,7 @@ Widget _settings({
         set: true,
       ),
     ],
-    models: _settingsModels,
+    models: modelsConfig,
     capabilities: const {
       'acme-gitea-widgets': ForgeCapabilityReport(
         forge: 'forgejo',
@@ -2167,7 +2168,7 @@ Widget _settings({
       ),
     },
   );
-  final models = ModelsModel.fixture(_settingsModels);
+  final models = ModelsModel.fixture(modelsConfig);
   final environments = EnvironmentsModel.fixture(
     items: const [
       EnvListItem(
@@ -2429,8 +2430,12 @@ Widget _settings({
         host: 'local',
         plans: plans,
       ),
-      SettingsSectionKind.models: (state) =>
-          ModelsSection(model: models, state: state),
+      SettingsSectionKind.models: (state) => ModelsSection(
+        model: models,
+        state: state,
+        host: 'local',
+        onAddProvider: (context) async {},
+      ),
       SettingsSectionKind.agents: (state) => AgentsSection(
         model: agents,
         state: state,
@@ -2540,6 +2545,22 @@ const _settingsModels = ModelsConfig(
     perAgentUSD: 2,
     onDailyCap: 'warn',
     onAgentCap: 'block',
+  ),
+);
+
+/// The global models config with no provider at all: the first-run Models
+/// state, where the empty slots still make rows and Add provider is offered.
+const _settingsNoProvider = ModelsConfig(
+  providers: {},
+  models: ModelSlots(),
+  overrides: {},
+  discovered: {},
+  customAgents: [],
+  budgets: Budgets(
+    dailyUSD: 0,
+    perAgentUSD: 0,
+    onDailyCap: 'warn',
+    onAgentCap: 'warn',
   ),
 );
 
@@ -3990,6 +4011,20 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _settings(section: 3, state: kind),
+    },
+  ),
+  // The first-run Models state: no provider configured, so the slots make the
+  // list nonempty and the page says why they are empty and offers setup.
+  ScreenCase(
+    name: 'settings · models · no provider',
+    ready: () => _settings(section: 3, modelsConfig: _settingsNoProvider),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(
+          section: 3,
+          state: kind,
+          modelsConfig: _settingsNoProvider,
+        ),
     },
   ),
   ScreenCase(

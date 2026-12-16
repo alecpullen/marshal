@@ -2,7 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/bridge_client.dart';
-import 'package:marshal_app/src/client/contract.g.dart' show ProvidersUpdate;
+import 'package:marshal_app/src/client/contract.g.dart' show ModelsConfig;
 import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/connections_model.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
@@ -258,208 +258,519 @@ void main() {
     });
   });
 
-  group('adding a provider from the catalog', () {
-    Response catalog() => Response(
-      status: 200,
-      body: jsonEncode([
-        {
-          'id': 'lmstudio',
-          'label': 'LM Studio',
-          'type': 'openai_compatible',
-          'baseUrl': 'http://127.0.0.1:1234/v1',
-          'local': true,
-          'toolCalling': true,
-        },
-        {
-          'id': 'ollama',
-          'label': 'Ollama',
-          'type': 'ollama',
-          'baseUrl': 'http://127.0.0.1:11434',
-          'local': true,
-        },
-        {
-          'id': 'openai',
-          'label': 'OpenAI',
-          'type': 'openai_compatible',
-          'toolCalling': true,
-          'keyEnv': 'OPENAI_API_KEY',
-          'keyHint': 'sk-...',
-        },
-        {
-          'id': 'codex',
-          'label': 'ChatGPT',
-          'type': 'openai_codex',
-          'auth': 'oauth',
-        },
-      ]),
-    );
-
-    Future<(ConnectionsModel, _Scripted)> openCatalog(
+  group('adding a provider', () {
+    Future<(ConnectionsModel, _Bridge)> openSheet(
       WidgetTester tester, {
-      Response? probe,
+      _Bridge? bridge,
+      String host = 'local',
+      StateKind? state,
     }) async {
-      final transport = _Scripted({
-        'GET /api/repos': const Response(status: 200, body: '[]'),
-        'GET /api/credentials': const Response(status: 200, body: '[]'),
-        'GET /api/models': Response(
-          status: 200,
-          body: jsonEncode(modelsBody()),
-        ),
-        'GET /api/models/templates': catalog(),
-        'PUT /api/models/providers': const Response(status: 204, body: ''),
-        'POST /api/models/probe':
-            probe ?? Response(status: 200, body: jsonEncode({'models': []})),
-      });
-      final model = ConnectionsModel(BridgeClient(transport));
+      final fake = bridge ?? _Bridge();
+      final model = ConnectionsModel(BridgeClient(fake), host: host);
       addTearDown(model.dispose);
       await model.load();
-      await pump(tester, ConnectionsSection(model: model));
-      await tester.tap(find.text('Add a model provider'));
+      await pump(
+        tester,
+        ConnectionsSection(model: model, host: host, state: state),
+      );
+      await tester.tap(find.text('Add provider'));
       await tester.pumpAndSettle();
-      return (model, transport);
+      return (model, fake);
     }
 
-    testWidgets('local templates come first', (tester) async {
-      await openCatalog(tester);
+    Future<void> choose(
+      WidgetTester tester,
+      String anchor,
+      String choice,
+    ) async {
+      await tester.tap(find.text(anchor));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(choice).last);
+      await tester.pumpAndSettle();
+    }
 
-      // The agents' own catalog, the machine's servers above the hosted ones
-      // and the terminal-only sign-in last.
-      expect(find.text('On this machine'), findsOneWidget);
-      expect(find.text('Hosted'), findsOneWidget);
-      expect(
-        tester.getTopLeft(find.text('On this machine')).dy,
-        lessThan(tester.getTopLeft(find.text('Hosted')).dy),
-      );
-      expect(find.text('LM Studio'), findsOneWidget);
+    testWidgets('Add provider is at the top and opens the one sheet', (
+      tester,
+    ) async {
+      final seed = _Bridge()
+        ..providers['local'] = {
+          'type': 'ollama',
+          'baseUrl': 'http://127.0.0.1:11434',
+          'toolCalling': true,
+          'hasKey': false,
+          'keySource': 'none',
+        };
+      final (_, bridge) = await openSheet(tester, bridge: seed);
+
+      // One action at the top; the footer offers the repository alone.
+      expect(find.text('Add provider'), findsOneWidget);
+      expect(find.text('Add a model provider'), findsNothing);
+      expect(find.text('Connect a repository'), findsOneWidget);
+
+      // The sheet names the host it applies to and offers the profile's
+      // fields and the explicit auth choices.
+      expect(find.text('On local'), findsOneWidget);
+      expect(find.text('Name'), findsOneWidget);
+      expect(find.text('Protocol'), findsOneWidget);
+      expect(find.text('Base URL'), findsOneWidget);
+      expect(find.text('Authentication'), findsOneWidget);
+      expect(find.text('Save and discover models'), findsOneWidget);
+      expect(bridge.sent('POST', '/api/models/providers'), isEmpty);
     });
 
-    testWidgets('a template fills the form', (tester) async {
-      await openCatalog(tester);
+    testWidgets('a keyless local Ollama profile is created once and discovered', (
+      tester,
+    ) async {
+      final bridge = _Bridge()
+        ..probeModels = [
+          {'id': 'qwen3-coder', 'contextWindow': 131072},
+        ];
+      await openSheet(tester, bridge: bridge);
 
-      // The first "Use" is LM Studio's, the first local entry.
-      await tester.tap(find.text('Use').first);
-      await tester.pumpAndSettle();
+      await tester.enterText(find.widgetWithText(Field, 'Name'), 'ollama');
+      await choose(tester, 'OpenAI-compatible', 'Ollama');
 
-      expect(
-        tester
-            .widget<Field>(find.widgetWithText(Field, 'Name'))
-            .controller!
-            .text,
-        'lmstudio',
-      );
+      // Ollama's native local URL and no key: the key field is gone.
       expect(
         tester
             .widget<Field>(find.widgetWithText(Field, 'Base URL'))
             .controller!
             .text,
-        'http://127.0.0.1:1234/v1',
+        'http://127.0.0.1:11434',
       );
-      // The protocol, the tool-calling answer and the key variable come from
-      // the template too: the form is filled, and stays editable.
-      expect(find.text('OpenAI-compatible'), findsOneWidget);
-      expect(
-        tester
-            .widget<Field>(find.widgetWithText(Field, 'Key variable'))
-            .controller!
-            .text,
-        // LM Studio needs no key, so the template names no variable.
-        '',
-      );
+      expect(find.text('No authentication'), findsOneWidget);
+      expect(find.widgetWithText(Field, 'API key'), findsNothing);
+
+      await tester.tap(find.text('Save and discover models'));
+      await tester.pumpAndSettle();
+
+      final create = bridge.sent('POST', '/api/models/providers').single;
+      expect(create['name'], 'ollama');
+      expect(create['type'], 'ollama');
+      expect(create['baseUrl'], 'http://127.0.0.1:11434');
+      expect(create['apiKey'], isNull);
+      expect(create['apiKeyEnv'], isNull);
+      expect(create['headers'], isNull);
+      expect(create['toolCalling'], isTrue);
+
+      // The daemon discovered the models on that provider, and the sheet
+      // shows the IDs and closes.
+      expect(bridge.sent('POST', '/api/models/probe').single, {
+        'name': 'ollama',
+      });
+      expect(find.text('ollama is saved'), findsOneWidget);
+      expect(find.text('1 model discovered'), findsOneWidget);
+      expect(find.text('ollama/qwen3-coder'), findsOneWidget);
+      expect(find.text('131072 tokens'), findsOneWidget);
+      // The connection list was read again after the create.
+      expect(bridge.count('GET', '/api/models'), 2);
+
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+      expect(find.text('MODEL PROVIDERS'), findsOneWidget);
+      expect(find.text('ollama'), findsOneWidget);
     });
 
-    testWidgets('a template with no tool calling is saved as none', (
+    testWidgets('the key is masked and one create carries key and headers', (
       tester,
     ) async {
-      final (_, transport) = await openCatalog(tester);
+      final bridge = _Bridge()
+        ..probeModels = [
+          {'id': 'gpt-5'},
+        ];
+      final (model, _) = await openSheet(tester, bridge: bridge);
 
-      // Ollama's catalog entry omits toolCalling, which the wire reads as
-      // false: the local server stays on the envelope, as the TUI reads it.
-      await tester.tap(find.text('Use').at(1));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Add the provider'));
-      await tester.pumpAndSettle();
-
-      final put = transport.requests.firstWhere(
-        (request) =>
-            request.method == 'PUT' && request.path == '/api/models/providers',
+      await tester.enterText(
+        find.widgetWithText(Field, 'Name'),
+        'openrouter',
       );
-      // The transport carries the typed write the client built.
-      final ollama = (put.body! as ProvidersUpdate).providers['ollama']!;
-      expect(ollama.type, 'ollama');
-      expect(ollama.toolCalling, isFalse);
-      expect(ollama.apiKeyEnv, isNull);
+      await tester.enterText(
+        find.widgetWithText(Field, 'Base URL'),
+        'https://openrouter.ai/api/v1',
+      );
+      await tester.enterText(
+        find.widgetWithText(Field, 'API key'),
+        'sk-secret-key',
+      );
+      final key = tester.widget<EditableText>(
+        find.descendant(
+          of: find.widgetWithText(Field, 'API key'),
+          matching: find.byType(EditableText),
+        ),
+      );
+      expect(key.obscureText, isTrue);
+      expect(key.autocorrect, isFalse);
+      expect(key.enableSuggestions, isFalse);
+
+      // The advanced area holds tool calling and the static headers.
+      expect(find.text('Header name'), findsNothing);
+      await tester.tap(find.text('Advanced'));
+      await tester.pumpAndSettle();
+      expect(find.text('Tool calling'), findsOneWidget);
+      await tester.tap(find.text('Add header'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(Field, 'Header name'),
+        'X-Wait-For-Slot',
+      );
+      await tester.enterText(
+        find.widgetWithText(Field, 'Header value'),
+        '1',
+      );
+      await tester.pump();
+      await tester.tap(find.text('Save and discover models'));
+      await tester.pumpAndSettle();
+
+      final create = bridge.sent('POST', '/api/models/providers').single;
+      expect(create['apiKey'], 'sk-secret-key');
+      expect(create['apiKeyEnv'], isNull);
+      expect(create['headers'], {'X-Wait-For-Slot': '1'});
+
+      // The key and header value leave the sheet the moment the host stored
+      // them, and neither is drawn in the saved state or the list.
+      expect(find.textContaining('sk-secret-key'), findsNothing);
+      expect(find.textContaining('X-Wait-For-Slot'), findsNothing);
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('sk-secret-key'), findsNothing);
+      for (final row in model.items) {
+        expect(row.value.contains('sk-secret-key'), isFalse);
+        expect(row.description.contains('sk-secret-key'), isFalse);
+        expect(row.value.contains('X-Wait-For-Slot'), isFalse);
+        expect(row.description.contains('X-Wait-For-Slot'), isFalse);
+      }
     });
 
-    testWidgets('a hosted template saves its key variable', (tester) async {
-      final (_, transport) = await openCatalog(tester);
+    testWidgets('a double click creates the provider once', (tester) async {
+      final bridge = _Bridge()
+        ..probeModels = [
+          {'id': 'qwen3-coder'},
+        ];
+      await openSheet(tester, bridge: bridge);
+      await tester.enterText(find.widgetWithText(Field, 'Name'), 'lmstudio');
+      await tester.pump();
 
-      // The third "Use" is OpenAI's: a hosted template whose key is read from
-      // a variable, which choosing it fills in.
-      await tester.tap(find.text('Use').at(2));
-      await tester.pumpAndSettle();
-      expect(find.text('sk-...'), findsWidgets);
-      await tester.tap(find.text('Add the provider'));
+      final button = find.text('Save and discover models');
+      await tester.tap(button);
+      await tester.tap(button);
       await tester.pumpAndSettle();
 
-      final put = transport.requests.firstWhere(
-        (request) =>
-            request.method == 'PUT' && request.path == '/api/models/providers',
-      );
-      final openai = (put.body! as ProvidersUpdate).providers['openai']!;
-      // Saved with the key field blank, the provider still knows where its key
-      // comes from: the template's variable, not nothing.
-      expect(openai.apiKeyEnv, 'OPENAI_API_KEY');
-      expect(openai.toolCalling, isTrue);
+      expect(bridge.sent('POST', '/api/models/providers'), hasLength(1));
+      expect(bridge.sent('POST', '/api/models/probe'), hasLength(1));
     });
 
-    testWidgets('a local provider is probed when added', (tester) async {
-      final (_, transport) = await openCatalog(tester);
-
-      await tester.tap(find.text('Use').first);
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Add the provider'));
-      await tester.pumpAndSettle();
-
-      final probes = transport.requests.where(
-        (request) =>
-            request.method == 'POST' && request.path == '/api/models/probe',
+    testWidgets('a failed create keeps the form open with what was typed', (
+      tester,
+    ) async {
+      final bridge = _Bridge()
+        ..refuseCreate = 'base URL must be http or https'
+        ..refuseCreateStatus = 400;
+      await openSheet(tester, bridge: bridge);
+      await tester.enterText(find.widgetWithText(Field, 'Name'), 'lmstudio');
+      await tester.enterText(
+        find.widgetWithText(Field, 'Base URL'),
+        'ftp://x/v1',
       );
-      expect(probes, hasLength(1));
-      expect(jsonEncode(probes.single.body), contains('lmstudio'));
+      await tester.pump();
+      await tester.tap(find.text('Save and discover models'));
+      await tester.pumpAndSettle();
+
+      expect(bridge.sent('POST', '/api/models/providers'), hasLength(1));
+      expect(bridge.sent('POST', '/api/models/probe'), isEmpty);
+      expect(bridge.providers, isEmpty);
+      expect(find.text('base URL must be http or https'), findsOneWidget);
+      expect(find.text('lmstudio'), findsWidgets);
+      expect(find.text('ftp://x/v1'), findsWidgets);
+      expect(find.text('lmstudio is saved'), findsNothing);
     });
 
-    testWidgets('a failed probe names the address', (tester) async {
-      await openCatalog(
+    testWidgets('a duplicate name links to its detail and writes nothing over '
+        'it', (tester) async {
+      final bridge = _Bridge();
+      bridge.providers['lmstudio'] = {
+        'type': 'openai_compatible',
+        'baseUrl': 'http://127.0.0.1:1234/v1',
+        'toolCalling': true,
+        'hasKey': false,
+        'keySource': 'none',
+      };
+      final (model, _) = await openSheet(tester, bridge: bridge);
+      await tester.enterText(find.widgetWithText(Field, 'Name'), 'lmstudio');
+      await tester.enterText(
+        find.widgetWithText(Field, 'Base URL'),
+        'https://other.example/v1',
+      );
+      await tester.pump();
+      await tester.tap(find.text('Save and discover models'));
+      await tester.pumpAndSettle();
+
+      expect(bridge.sent('POST', '/api/models/providers'), hasLength(1));
+      expect(bridge.sent('POST', '/api/models/probe'), isEmpty);
+      expect(
+        find.text('A provider named lmstudio already exists'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('untouched'), findsOneWidget);
+      expect(find.text('lmstudio is saved'), findsNothing);
+      // The existing provider's endpoint is still the one it had.
+      expect(
+        bridge.providers['lmstudio']!['baseUrl'],
+        'http://127.0.0.1:1234/v1',
+      );
+
+      await tester.tap(find.text('Open lmstudio'));
+      await tester.pumpAndSettle();
+      expect(find.text('Remove provider'), findsOneWidget);
+      expect(
+        model.items.any((one) => one.isProvider && one.id == 'lmstudio'),
+        isTrue,
+      );
+    });
+
+    testWidgets('a lost create answer is reconciled against the host list', (
+      tester,
+    ) async {
+      // The host stored the profile and the answer was lost on the way back:
+      // the host's list says it landed, and nothing writes over it again.
+      final bridge = _Bridge()..loseCreate = const BridgeUnreachable();
+      bridge.providers['lmstudio'] = {
+        'type': 'openai_compatible',
+        'baseUrl': 'http://127.0.0.1:1234/v1',
+        'toolCalling': true,
+        'hasKey': true,
+        'keySource': 'config',
+      };
+      await openSheet(tester, bridge: bridge);
+      await tester.enterText(find.widgetWithText(Field, 'Name'), 'lmstudio');
+      await tester.enterText(find.widgetWithText(Field, 'API key'), 'sk-1');
+      await tester.pump();
+      await tester.tap(find.text('Save and discover models'));
+      await tester.pumpAndSettle();
+
+      expect(bridge.sent('POST', '/api/models/providers'), hasLength(1));
+      // The list was read again: the create, then the reconciliation.
+      expect(bridge.count('GET', '/api/models'), 2);
+      expect(bridge.sent('POST', '/api/models/probe'), isEmpty);
+      expect(
+        find.text('A provider named lmstudio already exists'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('could not reach'), findsNothing);
+    });
+
+    testWidgets('a lost create answer that did not land keeps the form open', (
+      tester,
+    ) async {
+      final bridge = _Bridge()..loseCreate = const BridgeUnreachable();
+      await openSheet(tester, bridge: bridge);
+      await tester.enterText(find.widgetWithText(Field, 'Name'), 'lmstudio');
+      await tester.pump();
+      await tester.tap(find.text('Save and discover models'));
+      await tester.pumpAndSettle();
+
+      expect(bridge.sent('POST', '/api/models/providers'), hasLength(1));
+      expect(bridge.count('GET', '/api/models'), 2);
+      expect(find.textContaining('could not reach the daemon'), findsOneWidget);
+      expect(find.text('Save and discover models'), findsOneWidget);
+    });
+
+    testWidgets('a failed discovery retries without rewriting the provider', (
+      tester,
+    ) async {
+      final bridge = _Bridge()..probeError = 'connection refused';
+      await openSheet(tester, bridge: bridge);
+      await tester.enterText(find.widgetWithText(Field, 'Name'), 'lmstudio');
+      await tester.pump();
+      await tester.tap(find.text('Save and discover models'));
+      await tester.pumpAndSettle();
+
+      // Saved and said so; the discovery failure is separate.
+      expect(find.text('lmstudio is saved'), findsOneWidget);
+      expect(find.text('Discovery failed: connection refused'), findsOneWidget);
+
+      bridge
+        ..probeError = null
+        ..probeModels = [
+          {'id': 'qwen3-coder'},
+        ];
+      await tester.tap(find.text('Retry discovery'));
+      await tester.pumpAndSettle();
+
+      // Retried discovery only: the provider was not written over.
+      expect(bridge.sent('POST', '/api/models/providers'), hasLength(1));
+      expect(bridge.sent('POST', '/api/models/probe'), hasLength(2));
+      expect(find.text('1 model discovered'), findsOneWidget);
+      expect(find.text('lmstudio/qwen3-coder'), findsOneWidget);
+    });
+
+    testWidgets('an empty discovery is reported apart from a failure', (
+      tester,
+    ) async {
+      await openSheet(tester);
+      await tester.enterText(find.widgetWithText(Field, 'Name'), 'lmstudio');
+      await tester.pump();
+      await tester.tap(find.text('Save and discover models'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('lmstudio is saved'), findsOneWidget);
+      expect(find.textContaining('no model was discovered'), findsOneWidget);
+      expect(find.textContaining('lmstudio/<model>'), findsOneWidget);
+      expect(find.text('Retry discovery'), findsNothing);
+      expect(find.textContaining('Discovery failed'), findsNothing);
+    });
+
+    testWidgets('a manually edited URL survives a protocol switch', (
+      tester,
+    ) async {
+      await openSheet(tester);
+      await tester.enterText(
+        find.widgetWithText(Field, 'Base URL'),
+        'https://box.ts.net/v1',
+      );
+      await tester.pump();
+      await choose(tester, 'OpenAI-compatible', 'Ollama');
+
+      expect(
+        tester
+            .widget<Field>(find.widgetWithText(Field, 'Base URL'))
+            .controller!
+            .text,
+        'https://box.ts.net/v1',
+      );
+    });
+
+    testWidgets('a named second host is where setup lands', (tester) async {
+      final local = _Bridge();
+      final studio = _Bridge()
+        ..probeModels = [
+          {'id': 'qwen3-coder'},
+        ];
+      final localModel = ConnectionsModel(
+        BridgeClient(local),
+        host: 'local',
+      );
+      final studioModel = ConnectionsModel(
+        BridgeClient(studio),
+        host: 'studio',
+      );
+      addTearDown(localModel.dispose);
+      addTearDown(studioModel.dispose);
+      await localModel.load();
+      await studioModel.load();
+      await pump(
         tester,
-        probe: Response(
-          status: 200,
-          body: jsonEncode({'models': [], 'error': 'connection refused'}),
-        ),
+        ConnectionsSection(model: studioModel, host: 'studio'),
       );
-
-      await tester.tap(find.text('Use').first);
+      await tester.tap(find.text('Add provider'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Add the provider'));
+      expect(find.text('On studio'), findsOneWidget);
+
+      await tester.enterText(find.widgetWithText(Field, 'Name'), 'lmstudio');
+      await tester.pump();
+      await tester.tap(find.text('Save and discover models'));
       await tester.pumpAndSettle();
 
-      expect(
-        find.textContaining(
-          'Nothing answered at http://127.0.0.1:1234/v1. Start the server',
-        ),
-        findsOneWidget,
-      );
-      // The form stays open: starting the server is all it needs.
-      expect(find.text('Add the provider'), findsOneWidget);
+      expect(studio.sent('POST', '/api/models/providers'), hasLength(1));
+      expect(studio.sent('POST', '/api/models/probe'), hasLength(1));
+      expect(local.sent('POST', '/api/models/providers'), isEmpty);
+      expect(local.sent('POST', '/api/models/probe'), isEmpty);
     });
 
-    testWidgets('an OAuth template points to the terminal', (tester) async {
-      await openCatalog(tester);
+    testWidgets('a host switch while typing keeps the input on its host', (
+      tester,
+    ) async {
+      final local = _Bridge()
+        ..probeModels = [
+          {'id': 'qwen3-coder'},
+        ];
+      final studio = _Bridge();
+      final localModel = ConnectionsModel(
+        BridgeClient(local),
+        host: 'local',
+      );
+      final studioModel = ConnectionsModel(
+        BridgeClient(studio),
+        host: 'studio',
+      );
+      addTearDown(localModel.dispose);
+      addTearDown(studioModel.dispose);
+      await localModel.load();
+      await studioModel.load();
+      final host = ValueNotifier('local');
+      tester.view.physicalSize = const Size(1200, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        EmberApp(
+          brightness: Brightness.light,
+          home: ValueListenableBuilder<String>(
+            valueListenable: host,
+            builder: (context, name, _) => ConnectionsSection(
+              model: name == 'local' ? localModel : studioModel,
+              host: name,
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Add provider'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.widgetWithText(Field, 'Name'), 'lmstudio');
+      await tester.pump();
 
-      expect(find.text('ChatGPT'), findsOneWidget);
-      // It is listed where it is, and says where the sign-in lives.
+      // The shell switches host behind the sheet: the sheet was opened on
+      // local and stays there, and no input reaches studio.
+      host.value = 'studio';
+      await tester.pumpAndSettle();
+      expect(find.text('On local'), findsOneWidget);
+
+      await tester.tap(find.text('Save and discover models'));
+      await tester.pumpAndSettle();
+
+      expect(local.sent('POST', '/api/models/providers'), hasLength(1));
+      expect(local.sent('POST', '/api/models/probe'), hasLength(1));
+      expect(studio.sent('POST', '/api/models/providers'), isEmpty);
+      expect(studio.sent('POST', '/api/models/probe'), isEmpty);
+    });
+
+    testWidgets('a stale or read-only host has no provider write action', (
+      tester,
+    ) async {
+      // Stale: the rows stay visible, and the add is disabled.
+      final bridge = _Bridge()
+        ..providers['local'] = {
+          'type': 'ollama',
+          'baseUrl': 'http://127.0.0.1:11434',
+          'toolCalling': true,
+          'hasKey': false,
+          'keySource': 'none',
+        };
+      final model = ConnectionsModel(BridgeClient(bridge), host: 'local');
+      addTearDown(model.dispose);
+      await model.load();
+      await pump(
+        tester,
+        ConnectionsSection(model: model, host: 'local', state: StateKind.stale),
+      );
+      expect(find.text('local'), findsOneWidget);
       expect(
-        find.byTooltip('Sign in from the terminal: run marshal, then /connect'),
-        findsOneWidget,
+        tester.widget<Btn>(find.widgetWithText(Btn, 'Add provider')).onTap,
+        isNull,
+      );
+      await tester.tap(find.text('Add provider'));
+      await tester.pumpAndSettle();
+      expect(find.text('On local'), findsNothing);
+      expect(bridge.sent('POST', '/api/models/providers'), isEmpty);
+
+      // Read-only: a fixture has no bridge, so adding is disabled too.
+      final fixture = ConnectionsModel.fixture(
+        host: 'local',
+        models: ModelsConfig.fromJson(modelsBody()),
+      );
+      addTearDown(fixture.dispose);
+      await pump(tester, ConnectionsSection(model: fixture, host: 'local'));
+      expect(
+        tester.widget<Btn>(find.widgetWithText(Btn, 'Add provider')).onTap,
+        isNull,
       );
     });
   });
@@ -470,10 +781,10 @@ void main() {
       _Bridge? bridge,
     }) async {
       final fake = bridge ?? _Bridge();
-      final model = ConnectionsModel(BridgeClient(fake));
+      final model = ConnectionsModel(BridgeClient(fake), host: 'local');
       addTearDown(model.dispose);
       await model.load();
-      await pump(tester, ConnectionsSection(model: model));
+      await pump(tester, ConnectionsSection(model: model, host: 'local'));
       return (fake, model);
     }
 
@@ -885,28 +1196,43 @@ void main() {
       await press('Set key');
       expect(find.text('Save key'), findsOneWidget);
       expect(tester.takeException(), isNull);
+      Navigator.of(tester.element(find.text('Save key'))).pop();
+      await tester.pumpAndSettle();
+
+      // The setup sheet, with its advanced area open, fits a phone too.
+      await press('Add provider');
+      expect(find.text('Save and discover models'), findsOneWidget);
+      await press('Advanced');
+      await press('Add header');
+      expect(find.text('Remove header'), findsOneWidget);
+      expect(tester.takeException(), isNull);
     });
 
-    testWidgets('adding a provider stores its key one way', (tester) async {
+    testWidgets('a provider added appears in the list with its key stored', (
+      tester,
+    ) async {
       final (bridge, _) = await open(tester);
-      await tester.tap(find.text('Add a model provider'));
+      await tester.tap(find.text('Add provider'));
       await tester.pumpAndSettle();
 
       await tester.enterText(find.widgetWithText(Field, 'Name'), 'lmstudio');
       await tester.enterText(find.widgetWithText(Field, 'API key'), 'sk-1');
       await tester.pump();
-      await tester.tap(find.text('Add the provider'));
+      await tester.tap(find.text('Save and discover models'));
       await tester.pumpAndSettle();
 
-      final put = bridge.sent('PUT', '/api/models/providers').single;
-      final provider = (put['providers'] as Map)['lmstudio'] as Map;
-      expect(provider['type'], 'openai_compatible');
-      expect(provider['baseUrl'], 'http://127.0.0.1:1234/v1');
-      expect(bridge.sent('PUT', '/api/models/providers/lmstudio/key').single, {
-        'key': 'sk-1',
-      });
+      final create = bridge.sent('POST', '/api/models/providers').single;
+      expect(create['type'], 'openai_compatible');
+      expect(create['baseUrl'], 'http://127.0.0.1:1234/v1');
+      expect(create['apiKey'], 'sk-1');
+      // The key went in the one create, never in a second request.
+      expect(bridge.sent('PUT', '/api/models/providers/lmstudio/key'), isEmpty);
+
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
       expect(find.text('MODEL PROVIDERS'), findsOneWidget);
       expect(find.text('lmstudio'), findsOneWidget);
+      expect(find.textContaining('sk-1'), findsNothing);
     });
   });
 }
@@ -916,6 +1242,7 @@ class _Bridge implements Transport {
   final repos = <Map<String, dynamic>>[];
   final credentials = <Map<String, dynamic>>[];
   final providers = <String, Map<String, dynamic>>{};
+  final discovered = <String, List<Map<String, dynamic>>>{};
   final order = <String>[];
   final _bodies = <String, List<Map<String, dynamic>>>{};
 
@@ -930,8 +1257,29 @@ class _Bridge implements Transport {
   /// When set, every write is refused with this message.
   String? refuse;
 
+  /// When set, the create route refuses with this message and status: a
+  /// duplicate name is 409 with `code: provider_exists`.
+  String? refuseCreate;
+  int refuseCreateStatus = 400;
+
+  /// When set, the create route throws this instead of answering: a create
+  /// whose response was lost on the way back.
+  Object? loseCreate;
+
+  /// What a probe answers with, and whether it failed.
+  List<Map<String, dynamic>> probeModels = const [];
+  String? probeError;
+
   List<Map<String, dynamic>> sent(String method, String path) =>
       _bodies['$method $path'] ?? const [];
+
+  /// How many requests reached [method] [path], reads included.
+  int count(String method, String path) => _order(path, method);
+
+  final _counts = <String, int>{};
+
+  int _order(String path, String method) =>
+      _counts['$method $path'] ?? 0;
 
   Response _json(Object body, [int status = 200]) =>
       Response(status: status, body: jsonEncode(body));
@@ -939,6 +1287,7 @@ class _Bridge implements Transport {
   @override
   Future<Response> send(Request request) async {
     final key = '${request.method} ${request.path}';
+    _counts[key] = (_counts[key] ?? 0) + 1;
     final raw = request.body;
     final body = raw == null
         ? null
@@ -959,7 +1308,7 @@ class _Bridge implements Transport {
           'providers': providers,
           'models': <String, dynamic>{},
           'overrides': <String, dynamic>{},
-          'discovered': <String, dynamic>{},
+          'discovered': discovered,
           'presets': <String, dynamic>{},
           'profiles': <String, dynamic>{},
           'customAgents': <String>[],
@@ -1022,6 +1371,56 @@ class _Bridge implements Transport {
           }
         });
         return const Response(status: 204, body: '');
+      case 'POST /api/models/providers':
+        final lost = loseCreate;
+        if (lost != null) throw lost;
+        final refusal = refuseCreate;
+        if (refusal != null) {
+          return _json({'error': refusal}, refuseCreateStatus);
+        }
+        final name = body!['name'] as String;
+        if (providers.containsKey(name)) {
+          return _json(
+            {
+              'error': 'provider "$name" already exists',
+              'code': 'provider_exists',
+            },
+            409,
+          );
+        }
+        final written = body['apiKey'];
+        final env = body['apiKeyEnv'];
+        final headers = body['headers'];
+        final view = <String, dynamic>{
+          'type': body['type'],
+          'baseUrl': body['baseUrl'],
+          'toolCalling': body['toolCalling'] == true,
+          'hasKey': written != null,
+          'keySource': written != null
+              ? 'config'
+              : env != null
+              ? 'env'
+              : 'none',
+          'apiKeyEnv': ?env,
+          if (headers is Map)
+            'headerNames': [
+              for (final key in headers.keys) key.toString(),
+            ],
+        };
+        providers[name] = view;
+        return _json({'name': name, 'provider': view}, 201);
+      case 'POST /api/models/probe':
+        final name = body?['name'] as String?;
+        final error = probeError;
+        if (error != null) {
+          return _json({'models': <Map<String, dynamic>>[], 'error': error});
+        }
+        if (name != null && probeModels.isNotEmpty) {
+          discovered[name] = [
+            for (final model in probeModels) {...model},
+          ];
+        }
+        return _json({'models': probeModels});
     }
     if (request.method == 'PUT') return const Response(status: 204, body: '');
     return _json({'error': 'no route $key'}, 404);

@@ -22,15 +22,54 @@ Future<void> showConnectRepositorySheet(
   ),
 );
 
-/// The sheet the Connections footer opens to add a model provider.
-Future<void> showProviderSheet(BuildContext context, ConnectionsModel model) =>
-    Sheet.show<void>(
+/// Whether this host's write capability is confirmed: a model without a bridge
+/// is a fixture, and a stale, unauthorized or unavailable host has none. Its
+/// reads stay visible, and the setup action is disabled rather than writing to
+/// a host the shell has not confirmed.
+bool providerSetupWritable({required bool canWrite, StateKind? state}) =>
+    canWrite &&
+    state != StateKind.stale &&
+    state != StateKind.unauthorized &&
+    state != StateKind.unavailable;
+
+/// What the provider setup sheet answered: a provider the host now holds that
+/// the sheet created (so its caller reads its list again), and a name the host
+/// already held, which the person chose to verify in its detail.
+@immutable
+class ProviderSetupResult {
+  const ProviderSetupResult({this.created = false, this.open});
+
+  final bool created;
+  final String? open;
+}
+
+/// The sheet the Connections section's top action and Models and routing both
+/// open: adding a model provider on [host].
+///
+/// [model] is that host's host-bound Connections model, captured when the
+/// sheet opens, so a host switch behind the sheet never sends this input to
+/// another host. [enabled] is false when the shell has not confirmed this
+/// host's write capability, and the form then has no write action.
+Future<ProviderSetupResult> showProviderSheet(
+  BuildContext context,
+  ConnectionsModel model, {
+  required String host,
+  bool enabled = true,
+  VoidCallback? onChanged,
+}) async =>
+    await Sheet.show<ProviderSetupResult>(
       context,
       Sheet(
-        title: 'Add a model provider',
-        child: ProviderForm(model: model),
+        title: 'Add a provider',
+        child: ProviderForm(
+          model: model,
+          host: host,
+          enabled: enabled,
+          onChanged: onChanged,
+        ),
       ),
-    );
+    ) ??
+    const ProviderSetupResult();
 
 /// One form's submit, shared by all four: it shows saving, keeps what was
 /// typed when the bridge refuses, and says why in the bridge's own words.
@@ -487,12 +526,42 @@ class _CredentialFormState extends State<CredentialForm> with _Submitting {
   }
 }
 
-/// Adding a provider: a name, the protocol it speaks, where it answers, and
-/// optionally its key.
+/// How a provider authenticates, chosen explicitly: a key pasted here, a
+/// variable on this host's environment, or no authentication at all.
+enum _Auth { apiKey, environment, none }
+
+/// Adding a provider on [host]: its name, the protocol it speaks, where it
+/// answers, and how it authenticates. The advanced area holds tool calling
+/// and any static request headers.
+///
+/// [model] is that host's host-bound Connections model: the sheet captures it
+/// when it opens, so an unfinished form never writes to another host. The
+/// whole profile — with its key and headers — is one create, and discovery of
+/// the models the selected host answers with follows it.
 class ProviderForm extends StatefulWidget {
-  const ProviderForm({super.key, required this.model});
+  const ProviderForm({
+    super.key,
+    required this.model,
+    required this.host,
+    this.enabled = true,
+    this.onChanged,
+  });
 
   final ConnectionsModel model;
+
+  /// The host this setup applies to. Its user's global config holds the
+  /// provider, so every project on [host] can use it, and a loopback URL is
+  /// that host's.
+  final String host;
+
+  /// Whether this host's write capability is confirmed. False leaves the form
+  /// with no write action: a stale, unauthorized or unavailable host is read
+  /// but never written.
+  final bool enabled;
+
+  /// Called when the host holds the provider now, so its caller reads its own
+  /// list again: Models and routing, for the key row and discovered models.
+  final VoidCallback? onChanged;
 
   @override
   State<ProviderForm> createState() => _ProviderFormState();
@@ -502,28 +571,34 @@ class _ProviderFormState extends State<ProviderForm> with _Submitting {
   final _name = TextEditingController();
   final _url = TextEditingController(text: 'http://127.0.0.1:1234/v1');
   final _key = TextEditingController();
-
-  /// The environment variable a key is read from instead of the stored one:
-  /// the chosen template's, still editable. Empty is "the stored key only".
   final _keyEnv = TextEditingController();
+  final _headers = <(TextEditingController, TextEditingController)>[];
   var _type = providerTypes.first.$1;
+  var _auth = _Auth.apiKey;
 
-  /// The URL follows the type until someone edits it themselves.
+  /// Whether the person chose the authentication themselves: a switch to a
+  /// local Ollama protocol only then sets "no authentication" by default.
+  var _authChosen = false;
+
+  /// The URL follows the protocol until someone edits it themselves.
   var _urlEdited = false;
 
-  /// The template the form was filled from, or null while the list is still
-  /// being chosen from or after "Something else" was picked.
-  ProviderTemplateChoice? _template;
-
-  /// Whether the person has left the list for the fields: a chosen template,
-  /// or "Something else" on a catalog host.
-  var _chosen = false;
-
-  /// The template's tool-calling support, saved with the provider.
   var _toolCalling = true;
+  var _advanced = false;
 
-  /// The key field's hint: the chosen template's, or the generic one.
-  String? _keyHint;
+  /// The provider the host holds now, whose discovery runs or answered: its
+  /// sensitive input left the form the moment it was stored.
+  String? _saved;
+
+  /// What the probe answered for [_saved], or null while it is still
+  /// running. A failed probe leaves the provider saved and offers a retry
+  /// that probes again, never writing it over.
+  ProbeAnswer? _answer;
+  var _discovering = false;
+
+  /// A name the host already holds: the person verifies it in its detail
+  /// rather than treating this sheet as a success or writing over it.
+  String? _taken;
 
   @override
   void dispose() {
@@ -531,6 +606,10 @@ class _ProviderFormState extends State<ProviderForm> with _Submitting {
     _url.dispose();
     _key.dispose();
     _keyEnv.dispose();
+    for (final (name, value) in _headers) {
+      name.dispose();
+      value.dispose();
+    }
     super.dispose();
   }
 
@@ -540,170 +619,157 @@ class _ProviderFormState extends State<ProviderForm> with _Submitting {
     _ => 'http://127.0.0.1:1234/v1',
   };
 
-  /// Fills the fields from [template], which they can still be edited from.
-  void _useTemplate(ProviderTemplateChoice template) {
+  /// Choosing a protocol fills its default URL unless the person edited the
+  /// URL themselves, and a local Ollama speaks to its native URL without a
+  /// key.
+  void _chooseType(String type) {
     setState(() {
-      _template = template;
-      _chosen = true;
-      // A type the protocol menu does not know is left as it was: the fields
-      // stay editable, and the save would otherwise have no protocol.
-      if (providerTypes.any((one) => one.$1 == template.type)) {
-        _type = template.type;
-      }
-      final name = template.id.trim();
-      if (name.isNotEmpty) _name.text = name;
-      final url = template.baseURL;
-      if (url.isNotEmpty) {
-        _url.text = url;
-        _urlEdited = true;
-      }
-      _toolCalling = template.toolCalling;
-      final env = template.keyEnv.trim();
-      if (env.isNotEmpty) _keyEnv.text = env;
-      final hint = template.keyHint.trim();
-      _keyHint = hint.isEmpty ? null : hint;
+      _type = type;
+      if (!_urlEdited) _url.text = _defaultUrl(type);
+      if (type == 'ollama' && !_authChosen) _auth = _Auth.none;
     });
   }
 
-  Future<void> _save() async {
-    final name = _name.text.trim();
-    final baseURL = _url.text.trim();
-    final local = _template?.local ?? false;
-    final keyEnv = _keyEnv.text.trim();
-    setState(() => failure = null);
-    final done = await submit(
-      () => widget.model.saveProvider(
-        name: name,
-        type: _type,
-        baseURL: baseURL,
-        // The variable a key is read from, when the provider has one: without
-        // it a hosted template saved with the key field blank would store a
-        // provider with neither a key nor a way to find one.
-        apiKeyEnv: keyEnv.isEmpty ? null : keyEnv,
-        key: _optional(_key.text),
-        toolCalling: _toolCalling,
-      ),
-    );
-    if (!done || !mounted) return;
-    // A local server is the one case where "saved" and "works" are different
-    // things: it is saved and probed here, so a server that is not running is
-    // said where it was added rather than left to be discovered later. The
-    // provider is kept either way — starting the server is all it needs.
-    if (local) {
-      ProbeAnswer answer;
-      try {
-        answer = await widget.model.probeProviderNamed(name);
-      } catch (error) {
-        answer = ProbeAnswer(models: const [], error: describeFailure(error));
-      }
-      if (!mounted) return;
-      if (answer.failed) {
-        setState(
-          () => failure =
-              'Nothing answered at $baseURL. Start the server, then probe '
-              'again.',
-        );
-        return;
-      }
-    }
-    if (mounted) Navigator.of(context).maybePop();
+  void _chooseAuth(_Auth auth) {
+    setState(() {
+      _auth = auth;
+      _authChosen = true;
+    });
   }
 
-  /// The list a person adds a provider from: the agent's catalog, the local
-  /// servers first, then the hosted ones, then a blank form.
-  Widget _templateList(BuildContext context) {
-    final e = Ember.of(context);
-    final templates = widget.model.templates;
-    final local = [
-      for (final one in templates)
-        if (one.local) one,
-    ];
-    final hosted = [
-      for (final one in templates)
-        if (!one.local && !one.terminalSignIn) one,
-    ];
-    final oauth = [
-      for (final one in templates)
-        if (!one.local && one.terminalSignIn) one,
-    ];
-    Widget heading(String text) => Padding(
-      padding: const EdgeInsets.only(top: Space.s12, bottom: Space.s4),
-      child: Text(text, style: e.small.tint(e.muted)),
+  void _addHeader() =>
+      setState(() => _headers.add((TextEditingController(), TextEditingController())));
+
+  void _removeHeader(int index) {
+    final (name, value) = _headers.removeAt(index);
+    name.dispose();
+    value.dispose();
+    setState(() {});
+  }
+
+  /// The host identity check: the host-bound model captured when the sheet
+  /// opened is the one for the host the sheet names. A host switch behind the
+  /// sheet leaves this input on the sheet's own host and never moves it.
+  bool get _ownHost => widget.model.host == widget.host;
+
+  /// Saves and discovers in one request: the whole profile — name, protocol,
+  /// base URL, authentication, tool calling and headers — is one create, and
+  /// the host is discovered afterwards. Submitting twice is one create.
+  Future<void> _save() async {
+    if (busy || _discovering || _saved != null || _taken != null) return;
+    final name = _name.text.trim();
+    final baseURL = _url.text.trim();
+    if (name.isEmpty || baseURL.isEmpty || !widget.enabled) return;
+    // The host identity check: the host-bound model captured when the sheet
+    // opened is the one for the host it names. Unfinished input is never
+    // sent to another host.
+    if (!_ownHost) {
+      setState(
+        () => failure =
+            'This sheet was opened on ${widget.host}. Close it and add the '
+            'provider again on ${widget.model.host}.',
+      );
+      return;
+    }
+    final headers = <String, String>{};
+    for (final (name, value) in _headers) {
+      final header = name.text.trim();
+      if (header.isEmpty) continue;
+      headers[header] = value.text.trim();
+    }
+    final request = ProviderCreate(
+      name: name,
+      type: _type,
+      baseURL: baseURL,
+      apiKey: _auth == _Auth.apiKey ? _optional(_key.text) : null,
+      apiKeyEnv: _auth == _Auth.environment ? _optional(_keyEnv.text) : null,
+      headers: headers.isEmpty ? null : headers,
+      toolCalling: _toolCalling,
     );
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (local.isNotEmpty) ...[
-          heading('On this machine'),
-          for (final one in local)
-            _TemplateRow(template: one, onChoose: _useTemplate),
-        ],
-        if (hosted.isNotEmpty) ...[
-          heading('Hosted'),
-          for (final one in hosted)
-            _TemplateRow(template: one, onChoose: _useTemplate),
-        ],
-        if (oauth.isNotEmpty) ...[
-          heading('Sign in from the terminal'),
-          for (final one in oauth)
-            Tip(
-              message: 'Sign in from the terminal: run marshal, then /connect',
-              child: _TemplateRow(template: one, onChoose: null),
-            ),
-        ],
-        heading('Something else'),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: Btn(
-            'Set the fields myself',
-            onTap: () {
-              setState(() => _chosen = true);
-            },
-          ),
-        ),
-      ],
-    );
+    setState(() {
+      busy = true;
+      failure = null;
+    });
+    try {
+      final created = await widget.model.createProvider(request);
+      if (!mounted) return;
+      // The host holds it: secret input leaves the form now, and nothing
+      // here draws a key or a header value again.
+      _key.clear();
+      for (final (_, value) in _headers) {
+        value.clear();
+      }
+      setState(() {
+        busy = false;
+        _saved = created.name;
+      });
+    } on ProviderNameTaken catch (taken) {
+      if (!mounted) return;
+      setState(() {
+        busy = false;
+        _taken = taken.name;
+      });
+      return;
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        busy = false;
+        failure = describeFailure(error);
+      });
+      return;
+    }
+    await _discover();
+  }
+
+  /// Probes the saved provider on this host. A failure leaves the provider
+  /// saved and says so, offering a retry that probes again rather than
+  /// writing it over; an empty model list is reported as its own answer.
+  Future<void> _discover() async {
+    final name = _saved;
+    if (name == null || _discovering) return;
+    setState(() {
+      _discovering = true;
+      _answer = null;
+    });
+    ProbeAnswer answer;
+    try {
+      answer = await widget.model.probeProviderNamed(name);
+    } catch (error) {
+      answer = ProbeAnswer(models: const [], error: describeFailure(error));
+    }
+    if (!mounted) return;
+    setState(() {
+      _discovering = false;
+      _answer = answer;
+    });
+    // The caller reads its own list again whichever way discovery answered:
+    // the host holds the provider either way, and the key row is its.
+    widget.onChanged?.call();
   }
 
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
+    if (_taken case final name?) return _alreadyExists(context, e, name);
+    if (_saved case final name?) return _discovery(context, e, name);
+    return _form(e);
+  }
+
+  /// The setup form itself: the host it applies to, the profile's fields, the
+  /// expandable advanced area, any refusal, and one primary action.
+  Widget _form(Ember e) {
     final typeName = providerTypes.firstWhere((one) => one.$1 == _type).$2;
-    // A host with no catalog — an agent too old to hold the method, or a
-    // catalog read that failed — offers the fields straight away, exactly as
-    // it did before the catalog existed.
-    if (!_chosen && widget.model.templates.isNotEmpty) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: [_templateList(context)],
-      );
-    }
+    final canSubmit =
+        widget.enabled &&
+        !busy &&
+        _name.text.trim().isNotEmpty &&
+        _url.text.trim().isNotEmpty;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (_template case final template?)
-          Padding(
-            padding: const EdgeInsets.only(bottom: Space.s16),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(template.label, style: e.small.tint(e.muted)),
-                ),
-                Btn(
-                  'Choose another',
-                  onTap: busy
-                      ? null
-                      : () => setState(() {
-                          _template = null;
-                          _chosen = false;
-                        }),
-                ),
-              ],
-            ),
-          ),
+        _hostNote(e),
+        const SizedBox(height: Space.s16),
         Field(
           label: 'Name',
           hint: 'lmstudio',
@@ -721,14 +787,7 @@ class _ProviderFormState extends State<ProviderForm> with _Submitting {
           enabled: !busy,
           choices: [
             for (final (type, name, about) in providerTypes)
-              MenuChoice(
-                name,
-                about,
-                onSelect: () => setState(() {
-                  _type = type;
-                  if (!_urlEdited) _url.text = _defaultUrl(type);
-                }),
-              ),
+              MenuChoice(name, about, onSelect: () => _chooseType(type)),
           ],
         ),
         const SizedBox(height: Space.s16),
@@ -744,83 +803,275 @@ class _ProviderFormState extends State<ProviderForm> with _Submitting {
           },
         ),
         const SizedBox(height: Space.s16),
-        Field(
-          label: 'API key',
-          hint: _keyHint ?? 'optional: a local server needs none',
-          controller: _key,
+        _Choice(
+          label: 'Authentication',
+          value: switch (_auth) {
+            _Auth.apiKey => 'API key',
+            _Auth.environment => 'Host environment variable',
+            _Auth.none => 'No authentication',
+          },
           enabled: !busy,
-          onChanged: typed,
-          onSubmitted: (_) => unawaited(_save()),
+          choices: [
+            MenuChoice(
+              'API key',
+              'Pasted here and stored write-only; never read back',
+              onSelect: () => _chooseAuth(_Auth.apiKey),
+            ),
+            MenuChoice(
+              'Host environment variable',
+              'A variable the daemon on this host reads the key from',
+              onSelect: () => _chooseAuth(_Auth.environment),
+            ),
+            MenuChoice(
+              'No authentication',
+              'A local server that needs no key',
+              onSelect: () => _chooseAuth(_Auth.none),
+            ),
+          ],
         ),
+        if (_auth == _Auth.apiKey) ...[
+          const SizedBox(height: Space.s16),
+          Field.secret(
+            label: 'API key',
+            hint: 'Paste the key; it is never shown again',
+            controller: _key,
+            enabled: !busy,
+            onChanged: typed,
+            onSubmitted: (_) => unawaited(_save()),
+          ),
+        ],
+        if (_auth == _Auth.environment) ...[
+          const SizedBox(height: Space.s16),
+          Field(
+            label: 'Host environment variable',
+            hint: 'OPENAI_API_KEY',
+            controller: _keyEnv,
+            mono: true,
+            enabled: !busy,
+            onChanged: typed,
+          ),
+        ],
         const SizedBox(height: Space.s16),
-        Field(
-          label: 'Key variable',
-          hint: 'optional: a variable the daemon reads the key from',
-          controller: _keyEnv,
-          mono: true,
-          enabled: !busy,
-          onChanged: typed,
+        Align(
+          alignment: Alignment.centerLeft,
+          child: Btn(
+            _advanced ? 'Hide advanced' : 'Advanced',
+            onTap: busy ? null : () => setState(() => _advanced = !_advanced),
+          ),
         ),
+        if (_advanced) ...[
+          const SizedBox(height: Space.s16),
+          _Choice(
+            label: 'Tool calling',
+            value: _toolCalling ? 'On' : 'Off',
+            enabled: !busy,
+            choices: [
+              MenuChoice(
+                'On',
+                'The provider’s native tool calls',
+                onSelect: () => setState(() => _toolCalling = true),
+              ),
+              MenuChoice(
+                'Off',
+                'The prompt envelope, without native calls',
+                onSelect: () => setState(() => _toolCalling = false),
+              ),
+            ],
+          ),
+          const SizedBox(height: Space.s16),
+          Text('Static request headers', style: e.small.tint(e.muted)),
+          const SizedBox(height: Space.s4),
+          Text(
+            'Sent to this provider’s own address and never followed to '
+            'another origin. Values are write-only.',
+            style: e.small.tint(e.muted),
+          ),
+          for (final (index, (name, value)) in _headers.indexed) ...[
+            const SizedBox(height: Space.s12),
+            Field(
+              label: 'Header name',
+              hint: 'X-Wait-For-Slot',
+              controller: name,
+              enabled: !busy,
+              onChanged: typed,
+            ),
+            const SizedBox(height: Space.s8),
+            Field.secret(
+              label: 'Header value',
+              hint: 'Value',
+              controller: value,
+              enabled: !busy,
+              onChanged: typed,
+            ),
+            const SizedBox(height: Space.s4),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Btn(
+                'Remove header',
+                onTap: busy ? null : () => _removeHeader(index),
+              ),
+            ),
+          ],
+          const SizedBox(height: Space.s12),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Btn('Add header', onTap: busy ? null : _addHeader),
+          ),
+        ],
+        if (failure case final message?) _Refusal(message),
         const SizedBox(height: Space.s12),
         Text(
-          'Saved to your global config, so every project can use it. A key is '
-          'written and never read back; a key variable names the environment '
-          'variable the daemon reads one from instead. Probe the provider '
-          'afterwards to check it answers.',
+          'Saved to ${widget.host} in one write, so every project on that '
+          'host can use it. A key and header values are written and never '
+          'read back, and a loopback URL refers to ${widget.host}.',
           style: e.small.tint(e.muted),
         ),
-        if (failure case final message?) _Refusal(message),
+        if (!widget.enabled) ...[
+          const SizedBox(height: Space.s8),
+          Text(
+            'This host is not confirmed for writing now. Its status is '
+            'unchanged, and setup waits until it answers again.',
+            style: e.small.tint(e.muted),
+          ),
+        ],
         const SizedBox(height: Space.s20),
         Align(
           alignment: Alignment.centerLeft,
           child: Btn.primary(
-            busy ? 'Saving' : 'Add the provider',
-            onTap: busy || _name.text.trim().isEmpty || _url.text.trim().isEmpty
-                ? null
-                : () => unawaited(_save()),
+            busy ? 'Saving' : 'Save and discover models',
+            onTap: canSubmit ? () => unawaited(_save()) : null,
           ),
         ),
       ],
     );
   }
-}
 
-/// One entry of the provider catalog: its name, what it is, and the action
-/// that fills the form from it. A null [onChoose] draws it disabled — the
-/// OAuth entries, which are signed in from the terminal — inside a [Tip] that
-/// says where.
-class _TemplateRow extends StatelessWidget {
-  const _TemplateRow({required this.template, required this.onChoose});
+  /// Where setup lands: the selected host's user config, so a loopback URL is
+  /// that host's.
+  Widget _hostNote(Ember e) => Box(
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('On ${widget.host}', style: e.bodyStrong),
+        const SizedBox(height: Space.s4),
+        Text(
+          'The provider is saved in the config of the user Marshal runs as '
+          'on ${widget.host}, so every project on that host can use it. A '
+          'loopback URL is ${widget.host}’s.',
+          style: e.small.tint(e.muted),
+        ),
+      ],
+    ),
+  );
 
-  final ProviderTemplateChoice template;
-  final void Function(ProviderTemplateChoice template)? onChoose;
-
-  @override
-  Widget build(BuildContext context) {
-    final e = Ember.of(context);
-    final about = [
-      if (template.baseURL.isNotEmpty) template.baseURL,
-      if (template.keyEnv.isNotEmpty) template.keyEnv,
-    ].join(' · ');
-    return Padding(
-      padding: const EdgeInsets.only(bottom: Space.s4),
-      child: Row(
+  /// A name the host already holds: said plainly, and the provider's detail
+  /// in Connections is where the person verifies it. Nothing here writes over
+  /// it or treats it as a saved provider.
+  Widget _alreadyExists(BuildContext context, Ember e, String name) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Text('A provider named $name already exists', style: e.bodyStrong),
+      const SizedBox(height: Space.s8),
+      Text(
+        'Its endpoint and credentials are untouched, and this sheet wrote '
+        'nothing over it. Open it in Connections to verify what is stored.',
+        style: e.small.tint(e.muted),
+      ),
+      const SizedBox(height: Space.s20),
+      Wrap(
+        spacing: Space.s8,
+        runSpacing: Space.s8,
         children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(template.label, style: e.body),
-                if (about.isNotEmpty) Text(about, style: e.small.tint(e.muted)),
-              ],
-            ),
+          Btn.primary(
+            'Open $name',
+            onTap: () =>
+                Navigator.of(context).pop(ProviderSetupResult(open: name)),
           ),
-          Btn(
-            'Use',
-            onTap: onChoose == null ? null : () => onChoose!(template),
-          ),
+          Btn('Close', onTap: () => Navigator.of(context).maybePop()),
         ],
       ),
+    ],
+  );
+
+  /// The provider saved, and the discovery this host runs: progress, the
+  /// discovered model IDs, an empty answer, or a failure with a retry that
+  /// probes again without rewriting it.
+  Widget _discovery(BuildContext context, Ember e, String name) {
+    final answer = _answer;
+    final running = _discovering || answer == null;
+    final failed = answer != null && answer.failed;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text('$name is saved', style: e.bodyStrong),
+        const SizedBox(height: Space.s8),
+        Text(
+          'Its key and headers are stored write-only on ${widget.host}; '
+          'nothing here shows them again.',
+          style: e.small.tint(e.muted),
+        ),
+        const SizedBox(height: Space.s16),
+        if (running)
+          Text(
+            'Discovering the models $name answers with…',
+            style: e.small.tint(e.muted),
+          )
+        else if (failed)
+          Text('Discovery failed: ${answer.error}', style: e.body.tint(e.err))
+        else if (answer.count == 0)
+          Text(
+            'The provider answered, and no model was discovered. Name one as '
+            '$name/<model> in Models and routing; it does not need discovery.',
+            style: e.small.tint(e.muted),
+          )
+        else ...[
+          Text(
+            '${answer.count} ${answer.count == 1 ? 'model' : 'models'} '
+            'discovered',
+            style: e.small.tint(e.muted),
+          ),
+          const SizedBox(height: Space.s8),
+          for (final (id, window) in answer.models)
+            Padding(
+              padding: const EdgeInsets.only(bottom: Space.s4),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '$name/$id',
+                      style: e.mono,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  if (window != null)
+                    Text('$window tokens', style: e.small.tint(e.muted)),
+                ],
+              ),
+            ),
+        ],
+        if (failed) ...[
+          const SizedBox(height: Space.s16),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Btn.primary(
+              'Retry discovery',
+              onTap: _discovering ? null : () => unawaited(_discover()),
+            ),
+          ),
+        ],
+        const SizedBox(height: Space.s20),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: Btn(
+            'Close',
+            onTap: () => Navigator.of(
+              context,
+            ).pop(const ProviderSetupResult(created: true)),
+          ),
+        ),
+      ],
     );
   }
 }

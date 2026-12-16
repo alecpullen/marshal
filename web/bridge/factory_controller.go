@@ -2177,10 +2177,11 @@ func factoryRestackRepair(e *FactoryEffect) bool {
 	return e != nil && e.Kind == "restack" && e.Outcome != nil && e.Outcome.Error != "" && e.Outcome.BaseSHA != ""
 }
 
-// factoryRoundCalledForRepair reports whether r produced a blocking review
-// finding or a failed CI run that the following round was expected to repair.
+// factoryRoundCalledForRepair reports whether r produced a review finding that
+// sends the item back or a failed CI run that the following round was expected
+// to repair.
 func factoryRoundCalledForRepair(i FactoryItem, r FactoryRound) bool {
-	if r.Review != nil && factoryReviewBlocks(*r.Review) {
+	if r.Review != nil && factoryRoundReviewSendsBack(i, r) {
 		return true
 	}
 	return factoryRoundCIState(i, r) == "failed"
@@ -2234,40 +2235,65 @@ func factoryNoProgressRepair(i FactoryItem) bool {
 		prev.TreeSHA != "" &&
 		prev.TreeSHA == prior.TreeSHA &&
 		prev.Review != nil &&
-		factoryReviewBlocks(*prev.Review) &&
+		factoryRoundReviewSendsBack(i, prev) &&
 		factoryNoRoundGrantSince(i, prev.FinishedAt)
 }
 
-// factoryReviewBlocks reports whether a review blocks the item's readiness: it
-// carries at least one finding a repair has to answer. Only blocking and
-// should-fix findings do — a nit is recorded on the item and never starts a
-// repair round (design C1: "only blocking and should-fix findings block
-// readiness"). Every other severity counts as blocking: ParseFactoryReport
-// refuses one, but a journalled review is read back rather than re-parsed, and a
-// finding the factory cannot classify must not be the one that declares an item
-// ready.
-func factoryReviewBlocks(r FactoryReport) bool {
-	for _, f := range r.Findings {
-		if factoryFindingBlocks(f) {
+// factoryRoundReviewRepeat reports whether the round's review is a repeat
+// review: an earlier completed review stands under the same approval revision
+// (design D5). The first review of an approval reads the whole branch.
+func factoryRoundReviewRepeat(i FactoryItem, r FactoryRound) bool {
+	_, ok := factoryRepairEvidenceOf(i, FactoryEffect{Round: r.Number, ApprovalRevision: r.ApprovalRevision})
+	return ok
+}
+
+// factoryFindingAnswerFixed reports whether the review's answers say the repair
+// fixed the earlier finding with this id. A missing or false answer leaves the
+// earlier finding unfixed, so the round is sent back.
+func factoryFindingAnswerFixed(answers []FindingAnswer, id string) bool {
+	for _, answer := range answers {
+		if answer.ID == id {
+			return answer.Fixed
+		}
+	}
+	return false
+}
+
+// factoryRoundReviewSendsBack reports whether the round's review sends the item
+// back for repair (design D5): an unfixed earlier finding, a finding inside the
+// repair's diff (a should-fix finding not marked outsideRepair, or any blocking
+// finding). A should-fix finding outside the repair does not send it back, and
+// a nit never does. The first review keeps its rule: every should-fix finding
+// sends the change back.
+func factoryRoundReviewSendsBack(i FactoryItem, r FactoryRound) bool {
+	if r.Review == nil {
+		return false
+	}
+	repeat := factoryRoundReviewRepeat(i, r)
+	for _, f := range r.Review.Findings {
+		if factoryFindingSendsBack(f, repeat) {
+			return true
+		}
+	}
+	for _, earlier := range factoryRoundRequiredAnswers(i, r) {
+		if !factoryFindingAnswerFixed(r.Review.FindingAnswers, earlier.ID) {
 			return true
 		}
 	}
 	return false
 }
 
-// factoryFindingBlocks reports whether one finding is one a repair has to
-// answer: every severity but a nit (design C1).
-func factoryFindingBlocks(f ReviewFinding) bool {
-	return f.Severity != "nit"
-}
-
-// factoryReviewBlockingFindings counts the findings of a review a repair has to
-// answer: the findings and not the severity words around them, so a review that
-// answers two of three reads as two (design C3).
-func factoryReviewBlockingFindings(r FactoryReport) int {
+// factoryRoundReviewSendBackCount counts the findings of the round's review that
+// send the item back (design D5): the count the not-converging rule reads, so a
+// should-fix finding outside the repair does not read as an unanswered finding.
+func factoryRoundReviewSendBackCount(i FactoryItem, r FactoryRound) int {
+	if r.Review == nil {
+		return 0
+	}
+	repeat := factoryRoundReviewRepeat(i, r)
 	n := 0
-	for _, f := range r.Findings {
-		if factoryFindingBlocks(f) {
+	for _, f := range r.Review.Findings {
+		if factoryFindingSendsBack(f, repeat) {
 			n++
 		}
 	}
@@ -2288,10 +2314,13 @@ const (
 )
 
 // factoryReviewed is one complete review of the item's current approval: the
-// round it was recorded on, and how many findings a repair has to answer.
+// round it was recorded on, how many findings a repair has to answer and
+// whether the review is a repeat review (so an outside-repair finding does not
+// count).
 type factoryReviewed struct {
-	Round FactoryRound
-	Count int
+	Round  FactoryRound
+	Count  int
+	Repeat bool
 }
 
 // factoryApprovalReviews collects the complete reviews of the rounds under the
@@ -2312,7 +2341,7 @@ func factoryApprovalReviews(i FactoryItem) []factoryReviewed {
 		if !factoryRevisionCurrent(i, r.ApprovalRevision) || r.Review == nil || r.Review.Outcome != "complete" {
 			continue
 		}
-		out = append(out, factoryReviewed{Round: r, Count: factoryReviewBlockingFindings(*r.Review)})
+		out = append(out, factoryReviewed{Round: r, Count: factoryRoundReviewSendBackCount(i, r), Repeat: factoryRoundReviewRepeat(i, r)})
 	}
 	return out
 }
@@ -2355,8 +2384,9 @@ func factoryNotConvergingReason(reviews []factoryReviewed) string {
 	}
 	reason := "should-fix and blocking per review: " + strings.Join(counts, ", ")
 	var open []string
-	for _, f := range reviews[len(reviews)-1].Round.Review.Findings {
-		if !factoryFindingBlocks(f) {
+	last := reviews[len(reviews)-1]
+	for _, f := range last.Round.Review.Findings {
+		if !factoryFindingSendsBack(f, last.Repeat) {
 			continue
 		}
 		title := factoryReviewWords(f.Title)
@@ -2369,67 +2399,6 @@ func factoryNotConvergingReason(reviews []factoryReviewed) string {
 		reason += "; still open: " + truncateRunes(strings.Join(open, "; "), factoryConvergenceOpenLimit)
 	}
 	return reason
-}
-
-// factoryCappedRepairFindings reports the findings a completed review is
-// recorded with: a should-fix finding in code the repair did not touch is
-// recorded as a nit, keeping the severity the reviewer stated in
-// ReportedSeverity (decision C2: a repair is reviewed as a repair). The cap
-// reads the paths the repair changed, so a review without a list — an approval's
-// first review, or a repair whose diff could not be computed — records the
-// reviewer's severities as they were given.
-//
-// The path is checked and not the line: lines move between rounds and a model's
-// line numbers are not reliable, so the file is the coarse answer that stays
-// true. Nothing else is capped. A blocking finding always stands, a finding with
-// no path is about the change as a whole rather than a place in it, and a
-// finding whose title an earlier review of this approval already reported is a
-// re-reported unresolved one, which keeps the severity it was first reported
-// with.
-func factoryCappedRepairFindings(i FactoryItem, r FactoryRound, findings []ReviewFinding, changed []string) []ReviewFinding {
-	if len(changed) == 0 {
-		return findings
-	}
-	// The repair a review answers is the earlier reviews of the same approval: a
-	// review with none of them is the approval's first, and there is no repair
-	// for a finding to be outside of.
-	evidence, ok := factoryRepairEvidenceOf(i, FactoryEffect{Round: r.Number, ApprovalRevision: r.ApprovalRevision})
-	if !ok {
-		return findings
-	}
-	repaired := make(map[string]bool, len(changed))
-	for _, path := range changed {
-		repaired[strings.TrimSpace(path)] = true
-	}
-	var out []ReviewFinding
-	for n, f := range findings {
-		if f.Severity != "should-fix" || f.Path == "" || repaired[strings.TrimSpace(f.Path)] || factoryEarlierReportsTitle(evidence, f.Title) {
-			continue
-		}
-		if out == nil {
-			out = append([]ReviewFinding(nil), findings...)
-		}
-		out[n].Severity = "nit"
-		out[n].ReportedSeverity = "should-fix"
-	}
-	if out == nil {
-		return findings
-	}
-	return out
-}
-
-// factoryEarlierReportsTitle reports whether an earlier review of the approval
-// the evidence covers already reported a finding with this title. Titles are
-// compared trimmed and case-folded, because the same defect is often re-worded
-// slightly between rounds, and a re-reported finding keeps its severity.
-func factoryEarlierReportsTitle(evidence factoryRepairEvidence, title string) bool {
-	title = strings.TrimSpace(title)
-	for _, earlier := range evidence.Findings {
-		if strings.EqualFold(strings.TrimSpace(earlier.Finding.Title), title) {
-			return true
-		}
-	}
-	return false
 }
 
 // factoryRoundReviewed reports whether the round's review describes the head the
@@ -2488,17 +2457,17 @@ func factoryRoundReviewOfAnOlderHead(i FactoryItem, r FactoryRound) bool {
 }
 
 // factoryRoundReviewClears reports whether the round's review leaves readiness
-// possible: it carries no finding a repair has to answer, or a person accepted
+// possible: it sends nothing back for repair (design D5), or a person accepted
 // the findings it carries at this head (design C1, C4). An acceptance never
 // clears a blocking finding, so the review's blocking ones always stand.
 func factoryRoundReviewClears(i FactoryItem, r FactoryRound) bool {
 	if r.Review == nil {
 		return false
 	}
-	if !factoryReviewBlocks(*r.Review) {
+	if !factoryRoundReviewSendsBack(i, r) {
 		return true
 	}
-	return factoryRoundAcceptanceApplies(i, r) && !factoryReviewBlocksAcceptance(*r.Review)
+	return factoryRoundAcceptanceApplies(i, r) && !factoryRoundReviewBlocksAcceptance(i, r)
 }
 
 // factoryRoundAcceptanceApplies reports whether a person accepted this round's
@@ -2520,14 +2489,28 @@ func factoryRoundAcceptanceApplies(i FactoryItem, r FactoryRound) bool {
 	return r.CarriedReviewFrom != "" && a.HeadSHA == r.CarriedReviewFrom
 }
 
-// factoryReviewBlocksAcceptance reports whether a review carries a finding no
-// person may accept: a blocking one, and any severity the factory cannot
-// classify, which fails safe exactly as factoryFindingBlocks does. A should-fix
-// finding is what an acceptance is for (design C4).
-func factoryReviewBlocksAcceptance(r FactoryReport) bool {
-	for _, f := range r.Findings {
+// factoryRoundReviewBlocksAcceptance reports whether the round's review carries
+// a finding no person may accept: a blocking finding or a severity the factory
+// cannot classify, or an unfixed earlier finding of that same kind, which fails
+// safe exactly as factoryFindingSendsBack does. A should-fix finding is what an
+// acceptance is for (design C4).
+func factoryRoundReviewBlocksAcceptance(i FactoryItem, r FactoryRound) bool {
+	if r.Review == nil {
+		return true
+	}
+	for _, f := range r.Review.Findings {
 		switch f.Severity {
 		case "should-fix", "nit":
+		default:
+			return true
+		}
+	}
+	for _, earlier := range factoryRoundRequiredAnswers(i, r) {
+		if factoryFindingAnswerFixed(r.Review.FindingAnswers, earlier.ID) {
+			continue
+		}
+		switch earlier.Finding.Severity {
+		case "should-fix":
 		default:
 			return true
 		}
@@ -2968,12 +2951,10 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			factoryRoundMovesTo(r, outcome.HeadSHA)
 			r.TreeSHA = outcome.TreeSHA
 		} else {
-			// The round records the review as a review of the repair: a
-			// should-fix finding in code the repair did not touch is recorded
-			// as a nit, and it is capped here — before anything reads the
-			// review for readiness (decision C2).
+			// The round records the review as the reviewer reported it: a
+			// finding in code the repair did not touch carries the reviewer's
+			// outsideRepair label (design D5), and its severity stands.
 			review := *outcome.Report
-			review.Findings = factoryCappedRepairFindings(i, *r, review.Findings, outcome.ChangedPaths)
 			r.Review = &review
 			r.FinishedAt = now
 			// A review whose checks changed the checkout is recorded as the fact
@@ -6083,7 +6064,7 @@ func factoryApplyAcceptance(i *FactoryItem, c FactoryCommand, p *factoryPrincipa
 	if !factoryRoundReviewCovers(*i, *r) {
 		return fmt.Errorf("%w: the newest round has no complete review of its head under the current approval", ErrFactoryConflict)
 	}
-	if factoryReviewBlocksAcceptance(*r.Review) {
+	if factoryRoundReviewBlocksAcceptance(*i, *r) {
 		return fmt.Errorf("%w: the review carries a blocking finding a repair has to answer", ErrFactoryConflict)
 	}
 	if factoryRoundCIState(*i, *r) != "passed" {

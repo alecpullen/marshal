@@ -31,7 +31,14 @@ void main() {
         if (byMethod != 0) return byMethod;
         final byHttp = (a['http'] as String).compareTo(b['http'] as String);
         if (byHttp != 0) return byHttp;
-        return (a['path'] as String).compareTo(b['path'] as String);
+        final byPath = (a['path'] as String).compareTo(b['path'] as String);
+        if (byPath != 0) return byPath;
+        // A method can send more than one shape that ties on all three —
+        // `factoryClosedItems` with and without a cursor. List.sort is not
+        // stable, and where it puts a tie depends on the list's length, so a
+        // method added elsewhere reorders them. Compare the whole record
+        // instead: equal records are the same request in either order.
+        return jsonEncode(a).compareTo(jsonEncode(b));
       });
     final encoded = '${const JsonEncoder.withIndent('  ').convert(records)}\n';
 

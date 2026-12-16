@@ -106,7 +106,12 @@
     "http": "GET",
     "path": "/api/audit",
     "query": [
-      "limit"
+      "actor",
+      "cursor",
+      "item",
+      "limit",
+      "project",
+      "surface"
     ],
     "body": []
   },
@@ -115,12 +120,7 @@
     "http": "GET",
     "path": "/api/audit",
     "query": [
-      "actor",
-      "cursor",
-      "item",
-      "limit",
-      "project",
-      "surface"
+      "limit"
     ],
     "body": []
   },
@@ -626,6 +626,7 @@
     "http": "GET",
     "path": "/api/factory/items",
     "query": [
+      "before",
       "limit",
       "state",
       "view"
@@ -637,7 +638,6 @@
     "http": "GET",
     "path": "/api/factory/items",
     "query": [
-      "before",
       "limit",
       "state",
       "view"

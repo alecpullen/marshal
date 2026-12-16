@@ -1956,6 +1956,66 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				kind = "set_ready"
 				break
 			}
+			if factoryDraftForOwnership(i, last.ID) || factoryDraftForAdoptedHead(i, last.ID) {
+				// The ready pull request went back to draft for a head an adoption
+				// moved the item onto: the factory adopted a head that moved forward,
+				// or the person adopted the head an ownership conflict named. The
+				// adopted head is the round's head, so its checks are read and a
+				// review of it starts, exactly as they do after any adoption (design
+				// D2): the draft is a step of the run, not a place the item waits.
+				if last.Outcome == nil || !last.Outcome.Confirmed || last.Outcome.Error != "" || len(i.Rounds) == 0 {
+					i.State = "checking"
+					return i, nil, nil
+				}
+				r := &i.Rounds[len(i.Rounds)-1]
+				if observed.CI != nil && observed.CI.HeadSHA == r.HeadSHA {
+					c := factoryCopy(*observed.CI)
+					r.CI = &c
+				}
+				conflictTarget := factoryConflictTarget(i, observed)
+				evidence := r.CI != nil && r.CI.HeadSHA == r.HeadSHA
+				if !evidence && conflictTarget == "" {
+					// The adopted head's checks have not been read yet: the item waits
+					// for them, as it does after a publish.
+					i.State = "checking"
+					if factoryStackedConflictPersists(i, observed) {
+						factoryDecision(&i, "restack_conflict", factoryStackedConflictReason(i, observed), now)
+					}
+					return i, nil, nil
+				}
+				conf := i.Approvals[len(i.Approvals)-1].Config
+				ciState := "waiting"
+				if evidence {
+					ciState, _ = EvaluateFactoryCI(*r.CI, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged)
+				}
+				switch ciState {
+				case "passed", "failed":
+					if ciState == "passed" && factoryReviewCarried(i) {
+						kind, role = "set_ready", ""
+						break
+					}
+					kind, role = "spawn", "reviewer"
+				case "waiting":
+					if conflictTarget != "" {
+						kind, role, conflictRepair = "resume", "implementer", conflictTarget
+						break
+					}
+					if factoryStackedConflictPersists(i, observed) {
+						factoryDecision(&i, "restack_conflict", factoryStackedConflictReason(i, observed), now)
+						return i, nil, nil
+					}
+					factoryNoteChecksWait(&i, *r, conf, now)
+					if factoryReviewCarried(i) {
+						i.State = "checking"
+						return i, nil, nil
+					}
+					kind, role = "spawn", "reviewer"
+				default:
+					factoryDecision(&i, "ci_unavailable", factoryChecksBlockedReason, now)
+					return i, nil, nil
+				}
+				break
+			}
 			proposalID, revision := factoryRevisionTransition(i, last.ID)
 			transitioned := revision && last.Outcome != nil && last.Outcome.Confirmed && last.Outcome.Error == "" && factoryRevisionTransitionConfirmed(i, proposalID)
 			if transitioned && len(i.Approvals) > 0 && last.ApprovalRevision < i.Approvals[len(i.Approvals)-1].Revision && !factoryRevisionCurrent(i, last.ApprovalRevision) {

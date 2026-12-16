@@ -193,3 +193,121 @@ func TestFactoryGitHeadDescentSeparatesDisprovedFromUnknown(t *testing.T) {
 		t.Fatalf("a mirror that could not be refreshed: proof = %d, want unknown", got)
 	}
 }
+
+// TestFactoryObserveAncestryGatesAskOnlyWhereTheAnswerCanBeUsed pins the three
+// gates around the Observe-side ancestry questions: the mirror refresh is paid
+// only where its answer can be used (the bridge has git, the item is stopped on
+// nothing, no step is in flight, the pull request is a candidate), and only a
+// proof is answered — a head that does not descend from the recorded one, and
+// one git could not settle, leave the observation with no advance, which is what
+// keeps D2's "a rewritten head is the person's" true end to end.
+func TestFactoryObserveAncestryGatesAskOnlyWhereTheAnswerCanBeUsed(t *testing.T) {
+	bare := newBareRepoFixture(t)
+	work := filepath.Join(t.TempDir(), "work")
+	gitText(t, "", "clone", bare, work)
+	gitText(t, work, "config", "user.email", "fixture@example.com")
+	gitText(t, work, "config", "user.name", "Fixture")
+	baseOld := gitText(t, work, "rev-parse", "HEAD")
+	gitText(t, work, "commit", "--allow-empty", "-m", "main moves")
+	gitText(t, work, "push", "origin", "HEAD:main")
+	baseNew := gitText(t, work, "rev-parse", "HEAD")
+	gitText(t, work, "commit", "--allow-empty", "-m", "the item's work")
+	gitText(t, work, "push", "origin", "HEAD:refs/heads/marshal/factory/item")
+	recorded := gitText(t, work, "rev-parse", "HEAD")
+	gitText(t, work, "commit", "--allow-empty", "-m", "a push on top of it")
+	gitText(t, work, "push", "origin", "HEAD:refs/heads/marshal/factory/item")
+	forward := gitText(t, work, "rev-parse", "HEAD")
+	gitText(t, work, "checkout", "--orphan", "rewritten")
+	gitText(t, work, "commit", "--allow-empty", "-m", "a rewritten head")
+	gitText(t, work, "push", "origin", "HEAD:refs/heads/rewritten")
+	rewritten := gitText(t, work, "rev-parse", "HEAD")
+	unknown := "0123456789abcdef0123456789abcdef01234567"
+
+	ws := NewWorkspace(filepath.Join(t.TempDir(), "fleet.json"))
+	if err := ws.PutRepo(Repo{ID: "repo", URL: bare, Branch: "main", OwnerID: DefaultOwnerID}); err != nil {
+		t.Fatal(err)
+	}
+	fleet := NewFleet(ws, "", nil, t.TempDir(), Limits{}, "")
+	t.Cleanup(func() { fleet.Close() })
+	f := &factoryEffects{fleet: fleet, git: newFactoryGit(fleet)}
+	ctx := context.Background()
+
+	item := FactoryItem{
+		ID: "item", RepoID: "repo", Branch: "marshal/factory/item",
+		Approvals: []FactoryApproval{{Revision: 1, Config: FactoryConfig{TargetBranch: "main"}}},
+		PRs: []FactoryPR{{Number: 1, NodeID: "node", HeadRef: "marshal/factory/item", BaseRef: "main", State: "open", HeadSHA: recorded, BaseSHA: baseOld}},
+	}
+	// The candidate for a forward head: the same pull request on its branch and
+	// base, open, and the remote branch standing on the observed head.
+	headPR := item.PRs[0]
+	headPR.HeadSHA = forward
+	if got := f.headAdvance(ctx, item, headPR, forward); got == nil || got.From != recorded || got.To != forward {
+		t.Fatalf("a proven forward head derived %+v, want %s -> %s", got, recorded, forward)
+	}
+	// The gates: no git, a decision held, and a step in flight each leave the
+	// question unasked, even with the proof available.
+	if got := (&factoryEffects{}).headAdvance(ctx, item, headPR, forward); got != nil {
+		t.Fatalf("a bridge with no git answered %+v", got)
+	}
+	held := item
+	held.Decision = &FactoryDecision{ID: "d1", Kind: "conflict", Reason: "ownership"}
+	if got := f.headAdvance(ctx, held, headPR, forward); got != nil {
+		t.Fatalf("a stopped item answered %+v", got)
+	}
+	inflight := item
+	inflight.Effects = []FactoryEffect{{ID: "e1", Kind: "implement", Status: "dispatched"}}
+	if got := f.headAdvance(ctx, inflight, headPR, forward); got != nil {
+		t.Fatalf("an item with a step in flight answered %+v", got)
+	}
+	// A completed step is the state the question belongs to.
+	done := item
+	done.Effects = []FactoryEffect{{ID: "e1", Kind: "implement", Status: "completed"}}
+	if got := f.headAdvance(ctx, done, headPR, forward); got == nil || got.To != forward {
+		t.Fatalf("an item with no step in flight derived %+v, want the proof", got)
+	}
+	// Only a proof is answered: a head that does not descend, one git could not
+	// settle, and a remote that does not stand on the observed head all leave
+	// the observation with no advance, so the item stops for the person as D2
+	// says.
+	for name, tc := range map[string]struct {
+		pr     FactoryPR
+		remote string
+	}{
+		"a rewritten head":         {pr: FactoryPR{Number: 1, NodeID: "node", HeadRef: "marshal/factory/item", BaseRef: "main", State: "open", HeadSHA: rewritten, BaseSHA: baseOld}, remote: rewritten},
+		"a head nobody has":        {pr: FactoryPR{Number: 1, NodeID: "node", HeadRef: "marshal/factory/item", BaseRef: "main", State: "open", HeadSHA: unknown, BaseSHA: baseOld}, remote: unknown},
+		"a remote on another head": {pr: headPR, remote: recorded},
+	} {
+		if got := f.headAdvance(ctx, item, tc.pr, tc.remote); got != nil {
+			t.Fatalf("%s: answered %+v, want no advance", name, got)
+		}
+	}
+
+	// The same gates for the base's question: a base the target moved forward
+	// is recorded, one git could not settle is reported unproven (not a stop),
+	// and one that does not descend is neither.
+	basePR := item.PRs[0]
+	basePR.BaseSHA = baseNew
+	adv, unproven := f.baseAdvance(ctx, item, basePR, recorded)
+	if adv == nil || adv.From != baseOld || adv.To != baseNew || unproven {
+		t.Fatalf("a base the target advanced to derived %+v unproven=%v", adv, unproven)
+	}
+	if adv, unproven := (&factoryEffects{}).baseAdvance(ctx, item, basePR, recorded); adv != nil || unproven {
+		t.Fatalf("a bridge with no git answered %+v unproven=%v", adv, unproven)
+	}
+	if adv, unproven := f.baseAdvance(ctx, held, basePR, recorded); adv != nil || unproven {
+		t.Fatalf("a stopped item answered %+v unproven=%v", adv, unproven)
+	}
+	if adv, unproven := f.baseAdvance(ctx, inflight, basePR, recorded); adv != nil || unproven {
+		t.Fatalf("an item with a step in flight answered %+v unproven=%v", adv, unproven)
+	}
+	unknownBase := item.PRs[0]
+	unknownBase.BaseSHA = unknown
+	if adv, unproven := f.baseAdvance(ctx, item, unknownBase, recorded); adv != nil || !unproven {
+		t.Fatalf("a base nobody has answered %+v unproven=%v, want waiting", adv, unproven)
+	}
+	rewrittenBase := item.PRs[0]
+	rewrittenBase.BaseSHA = rewritten
+	if adv, unproven := f.baseAdvance(ctx, item, rewrittenBase, recorded); adv != nil || unproven {
+		t.Fatalf("a rewritten base answered %+v unproven=%v, want neither", adv, unproven)
+	}
+}

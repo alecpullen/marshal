@@ -214,4 +214,141 @@ func TestFactoryReadyItemWhoseHeadMovedForwardReturnsToDraft(t *testing.T) {
 	if msg := lastEvent(done, factoryEventChecksStarted).Message; !strings.Contains(msg, "adopted head went back to draft") {
 		t.Fatalf("the last wait is %q, want the adopted head's checks", msg)
 	}
+
+	// The draft is a step of the run and not its end: the adopted head's review
+	// follows, and the item then goes ready on that head (design D2).
+	d.i = done
+	d.head, d.pushed = "forward-head", "forward-head"
+	obs2 := d.observe("clean", "base", "")
+	obs2.CI = passedCI("forward-head")
+	e = d.step("spawn", obs2)
+	d.noDecision()
+	if e.WorkerRole != "reviewer" || e.ExpectedHead != "forward-head" {
+		t.Fatalf("the adopted head did not go to a reviewer: %+v", e)
+	}
+	d.finish(e, func(o *FactoryOutcome) {
+		o.Worker = &FactoryWorker{AgentID: "reviewer-2", SessionID: "reviewer-2", Role: "reviewer", SpawnEffectID: e.ID}
+	})
+	e = d.step("review", obs2)
+	d.finish(e, func(o *FactoryOutcome) {
+		o.Report = &FactoryReport{OperationID: e.ID, Outcome: "complete", Summary: "fine", InputsAccessible: true, BaseSHA: "base", HeadSHA: "forward-head", Findings: []ReviewFinding{}}
+	})
+	e = d.step("park", obs2)
+	d.finish(e, nil)
+	e = d.step("set_ready", obs2)
+	d.noDecision()
+	if e.ExpectedHead != "forward-head" {
+		t.Fatalf("set_ready expects head %q, want the adopted head", e.ExpectedHead)
+	}
+	d.finish(e, func(o *FactoryOutcome) {
+		ready := *obs2.PR
+		ready.Draft = false
+		o.PR = &ready
+	})
+	if d.i.State != "ready" {
+		t.Fatalf("state = %s, want ready on the adopted head; decision=%+v", d.i.State, d.i.Decision)
+	}
+}
+
+// TestFactoryReadyItemWhoseHeadWasRewrittenIsAdoptedReviewedThenReady drives a
+// person's adoption of a rewritten head on a ready item past the draft: the
+// adopted head is the round's head, so a reviewer reads it and the item then
+// goes ready on it. The draft is a step of the run, not a place the item
+// strands (design D2).
+func TestFactoryReadyItemWhoseHeadWasRewrittenIsAdoptedReviewedThenReady(t *testing.T) {
+	d := adoptReadyDriver(t)
+	d.i.State = "ready"
+	d.i.PRs[0].Draft = false
+	d.pushed = "rewritten-head"
+	obs := d.observe("clean", "base", "")
+	obs.CI = passedCI("rewritten-head")
+	obs.HeadAdvance = nil
+
+	got, e, err := AdvanceFactory(d.i, obs, d.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e == nil || e.Kind != "set_draft" || !factoryDraftForOwnership(got, e.ID) {
+		t.Fatalf("effect = %+v, want the ownership draft", e)
+	}
+	draft := *obs.PR
+	draft.Draft = true
+	done, err := CompleteFactoryEffect(got, e.ID, FactoryOutcome{EffectID: e.ID, Confirmed: true, PR: &draft}, d.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done.Decision == nil || done.Decision.Kind != "conflict" {
+		t.Fatalf("decision = %+v, want the ownership conflict", done.Decision)
+	}
+	ev := &factoryCompletionEvidence{Link: draft}
+	if err := factoryApplyAdoptHead(&done, adoptCommand(done.Decision.ID, "force-pushed by hand"), nil, ev, d.now); err != nil {
+		t.Fatalf("the adoption at the ownership stop was refused: %v", err)
+	}
+
+	d.i = done
+	d.head, d.pushed = "rewritten-head", "rewritten-head"
+	obs2 := d.observe("clean", "base", "")
+	obs2.CI = passedCI("rewritten-head")
+	e = d.step("spawn", obs2)
+	d.noDecision()
+	if e.WorkerRole != "reviewer" || e.ExpectedHead != "rewritten-head" {
+		t.Fatalf("the adopted head did not go to a reviewer: %+v", e)
+	}
+	d.finish(e, func(o *FactoryOutcome) {
+		o.Worker = &FactoryWorker{AgentID: "reviewer-2", SessionID: "reviewer-2", Role: "reviewer", SpawnEffectID: e.ID}
+	})
+	e = d.step("review", obs2)
+	d.finish(e, func(o *FactoryOutcome) {
+		o.Report = &FactoryReport{OperationID: e.ID, Outcome: "complete", Summary: "fine", InputsAccessible: true, BaseSHA: "base", HeadSHA: "rewritten-head", Findings: []ReviewFinding{}}
+	})
+	e = d.step("park", obs2)
+	d.finish(e, nil)
+	e = d.step("set_ready", obs2)
+	d.noDecision()
+	if e.ExpectedHead != "rewritten-head" {
+		t.Fatalf("set_ready expects head %q, want the adopted head", e.ExpectedHead)
+	}
+	d.finish(e, func(o *FactoryOutcome) {
+		ready := *obs2.PR
+		ready.Draft = false
+		o.PR = &ready
+	})
+	if d.i.State != "ready" || d.i.Decision != nil {
+		t.Fatalf("state = %s decision=%+v, want ready on the adopted head", d.i.State, d.i.Decision)
+	}
+}
+
+// TestFactoryReadyItemWithAnOlderHeadReviewReturnsToDraftForItsAdoptedHead is
+// the ready-block branch for an item whose round already stands on a head an
+// adoption moved it onto while its recorded review is of the head the adoption
+// replaced: the pull request goes back to draft for that head's review rather
+// than stopping the item or marking it ready on the older review (design D2).
+func TestFactoryReadyItemWithAnOlderHeadReviewReturnsToDraftForItsAdoptedHead(t *testing.T) {
+	d := adoptReadyDriver(t)
+	d.i.State = "ready"
+	d.i.PRs[0].Draft = false
+	// The round stands on the adopted head; its review is of the head before it.
+	d.i.PRs[0].HeadSHA = "adopted-head"
+	d.i.Rounds[0].HeadSHA = "adopted-head"
+	d.i.Rounds[0].Review.HeadSHA = "head"
+	d.head, d.pushed = "adopted-head", "adopted-head"
+	obs := d.observe("clean", "base", "")
+	obs.CI = passedCI("adopted-head")
+
+	got, e, err := AdvanceFactory(d.i, obs, d.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Decision != nil {
+		t.Fatalf("a ready item with an older-head review raised %+v", got.Decision)
+	}
+	if e == nil || e.Kind != "set_draft" {
+		t.Fatalf("effect = %+v, want the draft the adopted head needs", e)
+	}
+	if !factoryDraftForAdoptedHead(got, e.ID) {
+		t.Fatalf("history %+v, want the draft marked as the adopted head's", got.History)
+	}
+	if got.State != "checking" {
+		t.Fatalf("state = %s, want checking for the draft", got.State)
+	}
 }

@@ -66,6 +66,61 @@ func TestFactoryUsageAttribution(t *testing.T) {
 		}
 	})
 
+	t.Run("continuation and replacement worker dispatch keep the effect identity", func(t *testing.T) {
+		// A continuation is a second turn of the same effect: it carries the
+		// effect's identity and phase on the wire.
+		fx := newTurnFixture(t, "attribution-continuation")
+		worker := fx.worker
+		d := &FactoryDelegatedTurn{
+			EffectID: "op1", WorkerID: worker.AgentID, SessionID: worker.SessionID,
+			ParentTurnID: "turn:1", ContinuationID: "cont-1", State: factoryDelegatedDispatched,
+		}
+		fx.item.Approvals = []FactoryApproval{{Revision: 3, Plan: "plan", Spec: "spec"}}
+		fx.item.Effects = []FactoryEffect{{ID: "op1", Kind: "implement", Status: "dispatched", ApprovalRevision: 3, Worker: &worker, Delegated: d}}
+		fx.liveTurn(t,
+			synthTurnStack(t, "turn:1", "do the work", nil, ""),
+			synthTurnStack(t, "turn:2", "Continuation ID: cont-1", nil, "done"))
+		fx.tr.results["session/status"] = delegatedStatus(t, true)
+		effect := FactoryEffect{ID: "op1", Kind: "implement", ApprovalRevision: 3, Worker: &worker, Delegated: d}
+		if _, err := fx.workers().Continue(ctx, fx.item, effect); err != nil {
+			t.Fatalf("Continue: %v", err)
+		}
+		var continuation struct {
+			Driver *UsageDriver `json:"driver"`
+		}
+		if err := json.Unmarshal([]byte(fx.tr.promptParams(t)), &continuation); err != nil {
+			t.Fatalf("decode continuation session/prompt params: %v", err)
+		}
+		wantContinuation := UsageDriver{ItemID: fx.item.ID, ApprovalRevision: 3, EffectID: "op1", Phase: UsagePhaseImplement}
+		if continuation.Driver == nil || *continuation.Driver != wantContinuation {
+			t.Fatalf("continuation driver = %+v, want %+v", continuation.Driver, wantContinuation)
+		}
+
+		// A replacement worker is dispatched through the same path with the same
+		// effect identity.
+		dw := newDelegatedWorkers(t, "i1", "s1", "s2")
+		dw.item.Approvals = []FactoryApproval{{Revision: 4, Plan: "plan", Spec: "spec"}}
+		dw.script(t, 1,
+			delegatedTurnStack(t, "turn:1", nil, ""),
+			delegatedTurnStack(t, "turn:2", nil, delegatedReport("op1")),
+			delegatedStatus(t, true))
+		replacement := dw.effect(1, "op1")
+		replacement.ApprovalRevision = 4
+		if _, err := newFactoryWorkers(dw.fleet).Execute(ctx, dw.item, replacement); err != nil {
+			t.Fatalf("replacement Execute: %v", err)
+		}
+		var replaced struct {
+			Driver *UsageDriver `json:"driver"`
+		}
+		if err := json.Unmarshal([]byte(dw.transports[1].promptParams(t)), &replaced); err != nil {
+			t.Fatalf("decode replacement session/prompt params: %v", err)
+		}
+		wantReplacement := UsageDriver{ItemID: "i1", ApprovalRevision: 4, EffectID: "op1", Phase: UsagePhaseImplement}
+		if replaced.Driver == nil || *replaced.Driver != wantReplacement {
+			t.Fatalf("replacement driver = %+v, want %+v", replaced.Driver, wantReplacement)
+		}
+	})
+
 	t.Run("synthesis carries the synthesis driver and ledgers its usage once", func(t *testing.T) {
 		f, now := usageFleet(t)
 		w := newFactoryWorkers(f)

@@ -111,9 +111,9 @@ they stay visible in totals and are marked stale.
 
 - A synthesis call that fails after sending a request returns no result, so its
   spend is not recorded; the absence of a synthesis row is a gap, not a zero.
-- Providers that report no token usage surface as `usageGaps` /
-  `tokensRequired`-style partial flags (`tokensPartial`, `missingUsageRequests`)
-  and are never counted as complete zero usage.
+- Providers that report no token usage surface as `usageGaps` and partial flags
+  (`tokensPartial`, `missingUsageRequests`) and are never counted as complete
+  zero usage.
 - An older bridge that does not serve the usage route answers 404; the Studio
   shows usage as unavailable rather than zero.
 - Rows written before attribution and coverage existed have no driver, unknown

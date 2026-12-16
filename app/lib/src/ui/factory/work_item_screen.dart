@@ -566,6 +566,11 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
       children: [
         const Label('Cost and time'),
         const SizedBox(height: Space.s4),
+        Text(
+          'micro-USD estimates over priced rows; not billed spend',
+          style: e.small.tint(e.muted),
+        ),
+        const SizedBox(height: Space.s8),
         switch (usage.kind) {
           FactoryUsageKind.loading => const StateMessage.loading(lines: 2),
           FactoryUsageKind.unavailable => StateMessage.unreadable(

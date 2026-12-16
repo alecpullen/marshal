@@ -15,6 +15,7 @@ import (
 	"marshal/internal/db"
 	"marshal/internal/llm/provider"
 	"marshal/internal/llm/schema"
+	"marshal/internal/pubsub"
 )
 
 // driverRunner records the dispatch metadata its turn context carried.
@@ -67,6 +68,54 @@ func TestFactoryUsageAttribution(t *testing.T) {
 		}
 		if _, err := sess.Prompt(context.Background(), acpwire.PromptParams{Text: "manual"}); err != nil {
 			t.Fatalf("manual Prompt: %v", err)
+		}
+		if got, ok := runner.seen(); ok || !got.IsZero() {
+			t.Fatalf("manual turn carried driver %+v (known %v), want none", got, ok)
+		}
+	})
+
+	t.Run("supervising legacy prompt carries metadata while a viewer's is refused", func(t *testing.T) {
+		runner := &driverRunner{}
+		newManager := func(viewer bool) *TurnManager {
+			return NewTurnManager(TurnManagerConfig{
+				Viewer: viewer,
+				Lookup: func(sessionID string) (*TurnRuntime, bool) {
+					return &TurnRuntime{
+						SessionID: sessionID,
+						BeginWork: identityBeginWork,
+						Run:       runner.Run,
+						Events:    pubsub.NewBroker[session.Event](),
+					}, sessionID == "s1"
+				},
+				Notify: func(string, any) error { return nil },
+			})
+		}
+		params, err := json.Marshal(PromptTurnParams{
+			SessionID: "s1",
+			Prompt:    []ContentBlock{{Type: "text", Text: "dispatched"}},
+			Driver:    &driver,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := newManager(false).PromptTurn(context.Background(), params); err != nil {
+			t.Fatalf("supervising PromptTurn: %v", err)
+		}
+		if got, ok := runner.seen(); !ok || got != driver {
+			t.Fatalf("runner saw driver %+v (known %v), want %+v", got, ok, driver)
+		}
+		if _, err := newManager(true).PromptTurn(context.Background(), params); err == nil || !strings.Contains(err.Error(), "driver metadata") {
+			t.Fatalf("viewer PromptTurn with driver metadata = %v, want refusal", err)
+		}
+		manual, err := json.Marshal(PromptTurnParams{
+			SessionID: "s1",
+			Prompt:    []ContentBlock{{Type: "text", Text: "manual"}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := newManager(false).PromptTurn(context.Background(), manual); err != nil {
+			t.Fatalf("manual PromptTurn: %v", err)
 		}
 		if got, ok := runner.seen(); ok || !got.IsZero() {
 			t.Fatalf("manual turn carried driver %+v (known %v), want none", got, ok)

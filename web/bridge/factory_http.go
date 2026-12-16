@@ -1575,6 +1575,9 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 		if !factoryDecode(w, r, &body) {
 			return
 		}
+		// The stored settings are read before the write, so the record can
+		// name the fields that differed once the write lands (D8).
+		stored, _, storedErr := concrete.store.HostSettings()
 		ifMatch := strings.Trim(strings.TrimSpace(r.Header.Get("If-Match")), `"`)
 		settings, etag, err := concrete.store.PutHostSettings(body, ifMatch)
 		if err != nil {
@@ -1589,6 +1592,9 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 			}
 			factoryWriteError(w, err, "", 0)
 			return
+		}
+		if storedErr == nil {
+			noteRequestChanges(r, settingsChanges("PUT /api/factory/host-settings", stored, settings))
 		}
 		var controller *FactoryController
 		if concrete.controller != nil {

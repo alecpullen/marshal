@@ -42,7 +42,10 @@ type requestRecorder struct {
 	// call is attributed to the client whose token authenticated it, never to
 	// the owner whose socket happened to carry the request (D3).
 	actor Actor
-	done  bool
+	// changes are the fields a settings handler found different, and their
+	// new values when the field is on the allowlist (D8).
+	changes []AuditChange
+	done    bool
 }
 
 // requestRecorderKey is how a handler finds the recorder watching its request,
@@ -194,6 +197,7 @@ func (rec *requestRecorder) commit() {
 		// The fragment is looked up here rather than by each handler, so no
 		// handler has to remember it (D7).
 		Summary: auditFragmentFor(route, rec.kind, rec.tool),
+		Changes: rec.changes,
 	})
 	if err != nil {
 		// The request was already answered. A log that cannot be written is
@@ -311,6 +315,18 @@ func noteRequestDetail(r *http.Request, kind, requestID string) {
 	if requestID != "" {
 		rec.requestID = auditOneSentence(requestID)
 	}
+}
+
+// noteRequestChanges is how a settings handler passes the fields its write
+// changed (D8), after comparing the stored settings with the requested ones.
+// A field whose value did not change is not passed. A field not on the route's
+// allowlist is named with no value of its own.
+func noteRequestChanges(r *http.Request, changes []AuditChange) {
+	rec, _ := r.Context().Value(requestRecorderKey{}).(*requestRecorder)
+	if rec == nil || len(changes) == 0 {
+		return
+	}
+	rec.changes = changes
 }
 
 // withRequestRecorder puts rec on r's context, so a handler can note what only

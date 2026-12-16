@@ -666,6 +666,16 @@ func (s *operatorStateStore) dismiss(req contract.OperatorDismissalSaveRequest) 
 	return next, nil
 }
 
+// destination is the place this daemon already holds under the request's key,
+// if it has one: the handler compares it with the requested one, so the record
+// can name the fields that changed (who-did-what D8).
+func (s *operatorStateStore) destination(req contract.OperatorDestinationSaveRequest) (contract.OperatorDestination, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, ok := s.destinations[operatorRecordKey(req.Daemon, req.Kind+"\x00"+req.ID)]
+	return d, ok
+}
+
 // rememberDestination records where the operator just opened work, and answers
 // the bounded list that daemon now holds. It is not revisioned: "the last place
 // I was" is a fact about this moment rather than an edit two devices could

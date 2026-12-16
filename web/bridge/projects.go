@@ -540,6 +540,9 @@ func (s *Server) putProjectSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	// The stored settings are read before the write, so the record can name
+	// the fields that differed once the write lands (who-did-what D8).
+	prev := s.fleet.ws.ProjectSettingsFor(root)
 	// Delegation settings are policy: this project's toggle and designated
 	// client decide whether a client may answer as the planner, so the write
 	// takes the same lock authorization reads them under. An ordinary settings
@@ -565,6 +568,7 @@ func (s *Server) putProjectSettings(w http.ResponseWriter, r *http.Request) {
 			writeStale(w, stored)
 			return
 		}
+		noteRequestChanges(r, settingsChanges("PUT /api/projects/settings", prev, stored))
 		writeSettings(w, http.StatusOK, stored)
 		return
 	}
@@ -577,6 +581,7 @@ func (s *Server) putProjectSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	noteRequestChanges(r, settingsChanges("PUT /api/projects/settings", prev, stored))
 	writeSettings(w, http.StatusOK, stored)
 }
 

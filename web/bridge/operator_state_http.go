@@ -246,10 +246,33 @@ func (s *Server) operatorDestination(w http.ResponseWriter, r *http.Request, sto
 	}
 	body.Daemon = s.operatorDaemon(body.Daemon)
 	requestID := strings.TrimSpace(r.URL.Query().Get("requestId"))
+	// The destination as it was stored, so the record can name the fields
+	// this save changed (who-did-what D8).
+	previous, hadPrevious := store.destination(body)
 	destinations, err := store.rememberDestination(body, requestID)
 	if err != nil {
 		writeOperatorError(w, err, nil, nil)
 		return
 	}
+	before := destinationFields(contract.OperatorDestination{})
+	if hadPrevious {
+		before = destinationFields(previous)
+	}
+	after := destinationFields(contract.OperatorDestination{
+		Kind: body.Kind, ID: body.ID, Project: body.Project, Title: body.Title,
+	})
+	noteRequestChanges(r, settingsChanges("PUT /api/operator/destinations", before, after))
 	writeJSON(w, http.StatusOK, map[string]any{"destinations": destinations})
+}
+
+// destinationFields is a destination's fields, by the names a record uses:
+// kind, id, project and title. The moment it was saved moves on every write,
+// and the daemon is the key it is stored under, so neither is a field.
+func destinationFields(d contract.OperatorDestination) map[string]any {
+	return map[string]any{
+		"kind":    d.Kind,
+		"id":      d.ID,
+		"project": d.Project,
+		"title":   d.Title,
+	}
 }

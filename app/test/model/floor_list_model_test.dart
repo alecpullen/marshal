@@ -245,6 +245,45 @@ void main() {
       },
     );
 
+    test('an unreadable entry has a row in waiting on you, not a decision', () {
+      final orders = ordersOf([itemWaiting('item-1', waitingOn: 'worker')]);
+      final statuses = {
+        ('strix', 'item-1'): statusOf(
+          id: 'item-1',
+          waitingOn: 'worker',
+          waitingSince: now
+              .subtract(const Duration(hours: 1))
+              .toIso8601String(),
+        ),
+      };
+      const unreadable = [
+        FloorUnreadableRow(
+          host: 'strix',
+          id: 'item-2',
+          title: 'Legacy approval',
+          error: 'type error',
+        ),
+      ];
+
+      final groups = floorListGroups(
+        orders,
+        statuses,
+        FloorGrouping.waitingOn,
+        now,
+        unreadable: unreadable,
+      );
+
+      final you = groups.firstWhere((group) => group.key == floorYouGroupKey);
+      expect(you.title, 'Waiting on you');
+      expect(you.rows, isEmpty);
+      expect(you.unreadable.single.id, 'item-2');
+      expect(you.unreadable.single.title, 'Legacy approval');
+      expect(you.unreadable.single.error, 'type error');
+      // The row is a reading failure, not a decision: the attention line
+      // still counts only the readable item.
+      expect(attentionLine(orders), '1 running');
+    });
+
     test('a forge-failing item sits in waiting on checks', () {
       final orders = ordersOf([
         itemWaiting('item-forge', waitingOn: 'forge', state: 'checking'),

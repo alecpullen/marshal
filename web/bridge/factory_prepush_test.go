@@ -250,6 +250,28 @@ func TestPrePushCheckSeesTheBase(t *testing.T) {
 	}
 }
 
+// TestPrePushCheckDropsTypedEnvMarker: a legacy configured check never inherits
+// the isolated verification runner's typed-result marker, even when the daemon
+// itself runs with it set; the compatibility guarantee cannot rest on the
+// daemon's ambient environment.
+func TestPrePushCheckDropsTypedEnvMarker(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("MARSHAL_VERIFY_TYPED", "1")
+	writeExecutable(t, dir, "env.sh", "#!/bin/sh\nif [ -n \"${MARSHAL_VERIFY_TYPED:-}\" ]; then echo \"typed=$MARSHAL_VERIFY_TYPED\" >&2; exit 3; fi\necho \"no-typed-marker\"\nexit 0\n")
+	for _, names := range [][]string{nil, {"MARSHAL_VERIFY_TYPED"}} {
+		check := &FactoryPrePushCheck{Command: []string{"env.sh"}, Env: names}
+		res := factoryRunPrePushCheck(context.Background(), dir, check, "round-base-sha")
+		if !res.Ran || !res.Passed {
+			t.Fatalf("legacy check with env %v saw the typed marker: %+v", names, res)
+		}
+	}
+	for _, entry := range factoryPrePushEnv([]string{"MARSHAL_VERIFY_TYPED"}, "base-sha") {
+		if strings.HasPrefix(entry, "MARSHAL_VERIFY_TYPED=") {
+			t.Fatalf("legacy check environment carried the typed marker: %q", entry)
+		}
+	}
+}
+
 // TestPrePushFailureResumesTheImplementerInTheSameRound: the implementer answers
 // the check in the round it is already in, and no new round is opened.
 func TestPrePushFailureResumesTheImplementerInTheSameRound(t *testing.T) {

@@ -1569,6 +1569,17 @@ func factoryNormalize(r *FactoryCreate) error {
 	if err := factoryValidatePrePushCheck(c.PrePushCheck); err != nil {
 		return err
 	}
+	if c.PrePublishProfile != "" {
+		if c.PrePushCheck != nil {
+			return factoryInputRefusal("config.prePublishProfile", "select either prePushCheck or prePublishProfile, not both")
+		}
+		if err := factoryValidatePrePublishProfileName(c.PrePublishProfile); err != nil {
+			return factoryInputRefusal("config.prePublishProfile", err.Error())
+		}
+	}
+	if err := factoryNormalizeOCRConfig(c.OCR); err != nil {
+		return factoryInputRefusal("config.ocr", err.Error())
+	}
 	// The edges are normalized here, where a draft is made, so a sorted and
 	// de-duplicated list is what the journal stores. Whether an edge may exist
 	// at all is a question about the journal's other items, which only the
@@ -1636,6 +1647,14 @@ func validateFactoryItem(i FactoryItem) error {
 		default:
 			return fmt.Errorf("invalid effect status")
 		}
+		// A stored direct CI repair payload is bounded wherever stored effects
+		// are validated: its identifiers are the only log-derived data a repair
+		// prompt is given (direct CI repair D2).
+		if e.DirectCIRepair != nil {
+			if err := validateFactoryDirectCIRepair(*e.DirectCIRepair); err != nil {
+				return err
+			}
+		}
 	}
 	if unsettled > 1 {
 		return fmt.Errorf("multiple unsettled effects")
@@ -1663,6 +1682,18 @@ func validateFactoryItem(i FactoryItem) error {
 				return fmt.Errorf("invalid approval subagent concurrency")
 			}
 		}
+		// An approval that selects a verification profile must carry the
+		// descriptor that was frozen for it, and the descriptor must name the
+		// profile the configuration selected with a digest. An approval that
+		// selects none carries none, so a journal written before profiles
+		// existed keeps replaying unchanged.
+		if a.Config.PrePublishProfile != "" {
+			if a.PrePublish == nil || a.PrePublish.Name != a.Config.PrePublishProfile || a.PrePublish.Digest == "" {
+				return fmt.Errorf("invalid approval verification profile")
+			}
+		} else if a.PrePublish != nil {
+			return fmt.Errorf("invalid approval verification profile")
+		}
 	}
 	for _, r := range i.Rounds {
 		if r.CI != nil {
@@ -1671,6 +1702,9 @@ func validateFactoryItem(i FactoryItem) error {
 					return fmt.Errorf("check log exceeds limit")
 				}
 			}
+		}
+		if err := factoryOCRRunValidate(r.OCRRun); err != nil {
+			return fmt.Errorf("invalid ocr run: %w", err)
 		}
 	}
 	unresolved := 0

@@ -965,7 +965,15 @@ func (r *Runner) chatOnceAttempt(ctx context.Context, p provider.Provider, model
 		defer watchdog.Done()
 		r.watchIdle(ctx, cancelIdle, &lastEvent, watchdogDone)
 	}()
+	// The send boundary: every provider request this runner sends is observed
+	// here, retries and reconnects included. A request whose response carries
+	// no usage report is counted as a gap so partial totals stay visible.
+	var usage *schema.TokenUsage
+	r.noteRequestAttempt()
 	events, err := p.Chat(ctx, req)
+	if err != nil {
+		r.noteUsageGap()
+	}
 	if err != nil && !r.turnRequestOptions.visionForced && carriesImages(req.Messages) && isVisionRejection(err) {
 		// A provider that refuses image input is recoverable: the turn is
 		// worth more without its screenshots than not at all. Retried once,
@@ -976,7 +984,11 @@ func (r *Runner) chatOnceAttempt(ctx context.Context, p provider.Provider, model
 		if retryMsgs, ok := withoutImages(req.Messages); ok {
 			retryReq := req
 			retryReq.Messages = retryMsgs
+			r.noteRequestAttempt()
 			retryEvents, retryErr := p.Chat(ctx, retryReq)
+			if retryErr != nil {
+				r.noteUsageGap()
+			}
 			if retryErr == nil {
 				// Latch the decision for the REST of this turn. The images that
 				// triggered the refusal are still on the wire (this turn's own
@@ -1015,6 +1027,14 @@ func (r *Runner) chatOnceAttempt(ctx context.Context, p provider.Provider, model
 	r.State.SetRequestInspectionOutcome(attemptID, session.InspectionOutcome{
 		Status: session.InspectionStreaming,
 	})
+	// The stream is now this attempt's response: a completion that carries no
+	// provider usage report is a gap in the token totals, whichever way the
+	// stream ends below.
+	defer func() {
+		if usage == nil {
+			r.noteUsageGap()
+		}
+	}()
 
 	r.State.BeginStreaming()
 	started := r.Now()
@@ -1031,7 +1051,6 @@ func (r *Runner) chatOnceAttempt(ctx context.Context, p provider.Provider, model
 	var sb strings.Builder
 	var thinkingBuf strings.Builder
 	var reasoningItems []schema.ReasoningItem
-	var usage *schema.TokenUsage
 	var quota *schema.QuotaInfo
 	var toolCalls []schema.ToolCall
 	var finishReason string

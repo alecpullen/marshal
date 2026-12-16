@@ -304,7 +304,7 @@ func (h *factoryLocalHost) CommitSession(ctx context.Context, item FactoryItem, 
 	}
 	_, rt, err := h.git.checkout(item, worker)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %v", ErrFactoryRefused, err)
 	}
 	_, err = h.fleet.commitSession(ctx, rt, message)
 	return err

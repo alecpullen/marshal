@@ -3063,7 +3063,6 @@ final screens = <ScreenCase>[
   // The question it answers is the case above.
   for (final (name, kind) in const [
     ('a failure', 'worker_failed'),
-    ('an unknown outcome', 'recovery'),
   ])
     ScreenCase(
       name: 'work item · $name',
@@ -3073,6 +3072,39 @@ final screens = <ScreenCase>[
           state: () => _workItemScreen(state: state, decisionKind: kind),
       },
     ),
+  // An unknown outcome after a worker's turn: the stop names the worker.
+  ScreenCase(
+    name: 'work item · an unknown outcome',
+    ready: () => _workItemScreen(
+      decisionKind: 'recovery',
+      uncertainStep: 'implement',
+    ),
+    states: {
+      for (final state in requiredStates)
+        state: () => _workItemScreen(
+          state: state,
+          decisionKind: 'recovery',
+          uncertainStep: 'implement',
+        ),
+    },
+  ),
+  // An unknown outcome at a bridge step: the stop names the step, and says no
+  // worker is involved.
+  ScreenCase(
+    name: 'work item · a recovery at a restack',
+    ready: () => _workItemScreen(
+      decisionKind: 'recovery',
+      uncertainStep: 'restack',
+    ),
+    states: {
+      for (final state in requiredStates)
+        state: () => _workItemScreen(
+          state: state,
+          decisionKind: 'recovery',
+          uncertainStep: 'restack',
+        ),
+    },
+  ),
   // An unknown outcome whose worker's runtime is still live: the attestation
   // would be refused, so the card offers to stop the worker and record it
   // stopped instead (web/bridge/factory_stop_worker.go).
@@ -4772,6 +4804,10 @@ Widget _marshalPlace({StateKind? state, MarshalModel? model}) {
 /// [deliveryMerged] is the item its delivery choice is asked on: its delivery
 /// pull request merged and the run waits on the person, so the item holds that
 /// merged pull request rather than an open one (factory reliability, finding 3).
+///
+/// [uncertainStep] is the newest effect, left uncertain by an interrupted
+/// effect of that kind: a recovery decision names that step rather than the
+/// worker when it is not a worker's turn.
 contract.FactoryItem _workItem({
   String id = 'item-8',
   String title = 'Work item thread',
@@ -4784,6 +4820,7 @@ contract.FactoryItem _workItem({
   List<String> needs = const [],
   bool legible = false,
   bool activeRun = false,
+  String? uncertainStep,
   bool deliveryMerged = false,
   bool reviewingBesideChecks = false,
   contract.FactoryDeliveryRecord? delivery,
@@ -4950,6 +4987,19 @@ contract.FactoryItem _workItem({
         'expectedHead': 'head-2',
         'expectedBase': 'base-1',
         'createdAt': '2026-11-17T04:10:00Z',
+      },
+    if (uncertainStep != null)
+      {
+        'id': 'effect-uncertain',
+        'kind': uncertainStep,
+        'status': 'uncertain',
+        'workerRole': 'implementer',
+        'round': 1,
+        'approvalRevision': 1,
+        'worker': null,
+        'expectedHead': 'head-1',
+        'expectedBase': 'base-1',
+        'createdAt': '2026-11-17T04:05:00Z',
       },
   ],
   // The work this item builds on, and the base its pull request was made on
@@ -5189,6 +5239,7 @@ Widget _workItemScreen({
   bool stopWorker = false,
   bool legible = false,
   bool activeRun = false,
+  String? uncertainStep,
   contract.FactoryDeliveryRecord? delivery,
   Map<String, Object?>? planFrom,
   Map<String, Object?>? specFrom,
@@ -5213,6 +5264,7 @@ Widget _workItemScreen({
       needs: needs,
       legible: legible,
       activeRun: activeRun,
+      uncertainStep: uncertainStep,
       deliveryMerged: deliveryMerged,
       delivery: delivery,
       planFrom: planFrom,

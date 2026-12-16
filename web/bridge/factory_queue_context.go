@@ -544,6 +544,12 @@ func (q *factoryQueueContext) waiting(i FactoryItem) (string, []string) {
 	if on := q.notAlongsideBlocked(i); len(on) > 0 {
 		return "not_alongside", on
 	}
+	// An item whose failed check also fails on the target branch's current head
+	// waits on the target, as it waits on a need, and starts no round (design
+	// D6).
+	if _, waiting := factoryRoundTargetWait(i); waiting {
+		return "target", nil
+	}
 	// An item the scheduler holds back for a paused model provider is waiting
 	// for the pause to lift, which nobody has to do. It gives its lane back, so
 	// it is neither waiting for a lane nor running (factory_provider_limits.go).
@@ -597,6 +603,15 @@ func (q *factoryQueueContext) waitingOn(i FactoryItem, now time.Time) (string, t
 	if i.Decision != nil {
 		return contract.FactoryWaitingPerson, i.Decision.CreatedAt
 	}
+	// A plan change waiting for its authorization is the person's move
+	// whatever the item's work is doing: the workers keep the revision they
+	// were started under until it is authorized, so no step of theirs waits on
+	// this and none of them can answer it (plan change review plan, task 1).
+	// The time is when the proposal was saved, because that is when the person
+	// began having something to answer.
+	if p, ok := factoryRevisionAwaitingPerson(i); ok {
+		return contract.FactoryWaitingPerson, p.CreatedAt
+	}
 	// A worker parked on a request a person answers has the next move taken
 	// from the worker: it is the person's, since the worker asked.
 	if c != nil {
@@ -625,7 +640,7 @@ func (q *factoryQueueContext) waitingOn(i FactoryItem, now time.Time) (string, t
 	}
 	// The queue's own reason, read once so this answer and the list's cannot
 	// disagree: it applies the scheduler's gates in the order they are read
-	// (need, not-alongside, provider, disk, slot, ci, lane).
+	// (need, not-alongside, target, provider, disk, slot, ci, lane).
 	waiting := ""
 	if c != nil {
 		waiting, _ = q.waiting(i)
@@ -640,6 +655,11 @@ func (q *factoryQueueContext) waitingOn(i FactoryItem, now time.Time) (string, t
 	switch waiting {
 	case "need", "not_alongside":
 		return contract.FactoryWaitingNeed, since
+	case "target":
+		if w, ok := factoryRoundTargetWait(i); ok && !w.Since.IsZero() {
+			return contract.FactoryWaitingTarget, w.Since
+		}
+		return contract.FactoryWaitingTarget, since
 	case "provider":
 		// A hold is answered above, before the queue is asked, so this case is
 		// here to keep the mapping whole rather than because it is reached: it

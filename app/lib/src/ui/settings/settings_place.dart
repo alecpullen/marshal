@@ -22,6 +22,11 @@ enum SettingsSectionKind {
   /// works on at once. It comes after the design's ten, which keep their order
   /// and their addresses.
   factory,
+
+  /// What changed on this host (who-did-what plan 3, task 2). It is appended
+  /// after the sections already here, which keep their order and their
+  /// addresses: a link a person saved to `settings/hosts` still opens Hosts.
+  audit,
 }
 
 /// What a section is called wherever it is named.
@@ -38,6 +43,7 @@ extension SettingsSectionName on SettingsSectionKind {
     SettingsSectionKind.notifications => 'Notifications',
     SettingsSectionKind.access => 'Access',
     SettingsSectionKind.factory => 'Factory',
+    SettingsSectionKind.audit => 'Audit',
     SettingsSectionKind.general => 'General',
   };
 }

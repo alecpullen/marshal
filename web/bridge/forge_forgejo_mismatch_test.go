@@ -88,8 +88,20 @@ func TestGiteaDeclaredForgejoServerWorksAndSaysSo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the capabilities: %v", err)
 	}
-	if missing, ok := capabilities.FirstMissing(FactoryForgeOperations); ok {
-		t.Fatalf("a working instance is missing %q", missing)
+	if missing, ok := capabilities.FirstMissing(FactoryRequiredOperations); ok {
+		t.Fatalf("a working instance is missing the required operation %q", missing)
+	}
+	for _, op := range FactoryForgeOperations {
+		if op == FactoryOperationReRunCheck {
+			if capabilities.Supports(op) {
+				t.Fatal("a Gitea-family instance claims a check re-run its API does not offer")
+			}
+			continue
+		}
+		if !capabilities.Supports(op) {
+			reason, _ := capabilities.Reason(op)
+			t.Fatalf("a working instance is missing %q: %s", op, reason)
+		}
 	}
 
 	// And it says so: the probe is recorded on the repository, naming the

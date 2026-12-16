@@ -3,6 +3,7 @@ package bridge
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode"
 
@@ -180,6 +181,14 @@ func factoryControlEscape(ch byte) string {
 // ParseFactoryReport accepts only the final structured block for this effect.
 // The caller is responsible for proving that the message came from this turn.
 func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (FactoryReport, error) {
+	return parseFactoryReport(text, operationID, role, baseSHA, headSHA, nil)
+}
+
+// parseFactoryReport is ParseFactoryReport for a repeat review: requiredAnswers
+// names the earlier findings its report must answer (design D5). A complete
+// review report that leaves one unanswered is incomplete evidence, exactly as
+// one missing its range is today.
+func parseFactoryReport(text, operationID, role, baseSHA, headSHA string, requiredAnswers []string) (FactoryReport, error) {
 	block, ok := factoryReportBlock(text)
 	if !ok {
 		return FactoryReport{}, fmt.Errorf("factory: missing final JSON report")
@@ -199,6 +208,7 @@ func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (Facto
 		HeadSHA          string            `json:"-"`
 		InputsAccessible *bool             `json:"-"`
 		Findings         *[]ReviewFinding  `json:"-"`
+		FindingAnswers   []FindingAnswer   `json:"-"`
 	}
 	if err := json.Unmarshal([]byte(block), &wire); err != nil {
 		return FactoryReport{}, fmt.Errorf("factory: malformed report: %w", err)
@@ -212,6 +222,7 @@ func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (Facto
 			HeadSHA          string          `json:"headSha"`
 			InputsAccessible *bool           `json:"inputsAccessible"`
 			Findings         json.RawMessage `json:"findings"`
+			FindingAnswers   json.RawMessage `json:"findingAnswers"`
 		}
 		if err := json.Unmarshal([]byte(block), &evidence); err != nil {
 			return FactoryReport{}, fmt.Errorf("factory: malformed report: %w", err)
@@ -223,6 +234,22 @@ func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (Facto
 				return FactoryReport{}, fmt.Errorf("factory: malformed report: findings must be an array of objects with severity and title: %w", err)
 			}
 			wire.Findings = &findings
+		}
+		if len(evidence.FindingAnswers) > 0 && string(evidence.FindingAnswers) != "null" {
+			var answers []struct {
+				ID    string `json:"id"`
+				Fixed *bool  `json:"fixed"`
+			}
+			if err := json.Unmarshal(evidence.FindingAnswers, &answers); err != nil {
+				return FactoryReport{}, fmt.Errorf("factory: malformed report: findingAnswers must be an array of objects with id and fixed: %w", err)
+			}
+			for _, answer := range answers {
+				id := strings.TrimSpace(answer.ID)
+				if id == "" || answer.Fixed == nil {
+					return FactoryReport{}, fmt.Errorf("factory: malformed report: findingAnswers must be an array of objects with id and fixed")
+				}
+				wire.FindingAnswers = append(wire.FindingAnswers, FindingAnswer{ID: id, Fixed: *answer.Fixed})
+			}
 		}
 	}
 	if operationID == "" || wire.OperationID != operationID {
@@ -276,6 +303,9 @@ func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (Facto
 	}
 	if role == "reviewer" && wire.Outcome == "complete" {
 		if wire.InputsAccessible == nil || !*wire.InputsAccessible || wire.Findings == nil || wire.BaseSHA != baseSHA || wire.HeadSHA != headSHA || baseSHA == "" || headSHA == "" {
+			return FactoryReport{}, fmt.Errorf("factory: review evidence incomplete or mismatched")
+		}
+		if !factoryFindingAnswersComplete(wire.FindingAnswers, requiredAnswers) {
 			return FactoryReport{}, fmt.Errorf("factory: review evidence incomplete or mismatched")
 		}
 		// A finding with no title takes one from its body, so a finished
@@ -339,7 +369,26 @@ func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (Facto
 			return nil
 		}
 		return *wire.Findings
-	}(), Narration: wire.Narration, Remaining: wire.Remaining, LeftForPerson: factoryCleanLeftForPerson(wire.LeftForPerson), Choices: choices, PersonOnly: personOnly}, nil
+	}(), Narration: wire.Narration, Remaining: wire.Remaining, LeftForPerson: factoryCleanLeftForPerson(wire.LeftForPerson), Choices: choices, PersonOnly: personOnly, FindingAnswers: wire.FindingAnswers}, nil
+}
+
+// factoryFindingAnswersComplete reports whether a repeat review answered every
+// earlier finding requiredAnswers names. An answer of false is still an answer:
+// the report said the earlier finding is not fixed, which sends the item back.
+func factoryFindingAnswersComplete(answers []FindingAnswer, required []string) bool {
+	if len(required) == 0 {
+		return true
+	}
+	answered := make(map[string]bool, len(answers))
+	for _, answer := range answers {
+		answered[answer.ID] = true
+	}
+	for _, id := range required {
+		if !answered[id] {
+			return false
+		}
+	}
+	return true
 }
 
 // factoryFindingTitleMaxRunes bounds a title derived from a finding's body,
@@ -754,19 +803,47 @@ const factoryRepairFindingsMax = 40
 
 // factoryEarlierFinding is one finding of an earlier completed review under the
 // approval revision a repair review runs under, with the round that reported
-// it.
+// it and the id a repeat review's answer names it by.
 type factoryEarlierFinding struct {
 	Round   int
+	Index   int
+	ID      string
 	Finding ReviewFinding
+}
+
+// factoryEarlierFindingID is the id a repeat review's prompt gives one earlier
+// finding and the answer about it names: the round that reported it and its
+// index in that round's review (design D5).
+func factoryEarlierFindingID(round, index int) string {
+	return fmt.Sprintf("%d/%d", round, index)
+}
+
+// factoryFindingSendsBack reports whether a finding of a review sends the item
+// back for repair (design D5): any blocking finding, any severity the factory
+// cannot classify, and on an approval's first review every should-fix finding.
+// On a repeat review a should-fix finding outside the repair goes to the
+// backlog instead of sending the item back, and a nit never sends it back.
+func factoryFindingSendsBack(f ReviewFinding, repeat bool) bool {
+	switch f.Severity {
+	case "nit":
+		return false
+	case "should-fix":
+		return !repeat || !f.OutsideRepair
+	default:
+		return true
+	}
 }
 
 // factoryRepairEvidence is what a repair review is told about the reviews
 // before it: the head the most recent of them saw, and every finding every one
-// of them reported, oldest round first.
+// of them reported, oldest round first. PreviousRound names the review before
+// this one (the review a repeat review checks the repair of), and
+// LastReviewRepeat reports whether that review was itself a repeat review.
 type factoryRepairEvidence struct {
-	PreviousHead    string
-	Findings        []factoryEarlierFinding
-	LastReviewClean bool
+	PreviousHead     string
+	PreviousRound    int
+	LastReviewRepeat bool
+	Findings         []factoryEarlierFinding
 }
 
 // factoryRepairEvidenceOf collects the earlier reviews of the approval the
@@ -791,8 +868,9 @@ func factoryRepairEvidenceOf(item FactoryItem, effect FactoryEffect) (factoryRep
 		if r.Review == nil || r.Review.Outcome != "complete" {
 			continue
 		}
+		out.LastReviewRepeat = found
 		found = true
-		out.LastReviewClean = !factoryReviewBlocks(*r.Review)
+		out.PreviousRound = r.Number
 		// The last earlier round is the review the repair answers, and the head
 		// it saw is where the repair's own range starts. A report always names
 		// the head it reviewed; the round's own head is the fallback for an
@@ -801,11 +879,66 @@ func factoryRepairEvidenceOf(item FactoryItem, effect FactoryEffect) (factoryRep
 		if out.PreviousHead == "" {
 			out.PreviousHead = r.HeadSHA
 		}
-		for _, finding := range r.Review.Findings {
-			out.Findings = append(out.Findings, factoryEarlierFinding{Round: r.Number, Finding: finding})
+		for index, finding := range r.Review.Findings {
+			out.Findings = append(out.Findings, factoryEarlierFinding{
+				Round: r.Number, Index: index, ID: factoryEarlierFindingID(r.Number, index), Finding: finding,
+			})
 		}
 	}
 	return out, found
+}
+
+// factoryRepairRequiredAnswers lists the earlier findings a repeat review must
+// answer: the blocking and should-fix findings of the review before it that
+// sent the change back, in the order the prompt lists them (newest findings
+// kept under factoryRepairFindingsMax). A finding already outside the repair is
+// not one the repair was asked to fix, so it is not one the review must answer.
+func factoryRepairRequiredAnswers(evidence factoryRepairEvidence) []factoryEarlierFinding {
+	findings := evidence.Findings
+	if len(findings) > factoryRepairFindingsMax {
+		findings = findings[len(findings)-factoryRepairFindingsMax:]
+	}
+	var out []factoryEarlierFinding
+	for _, earlier := range findings {
+		if earlier.Round != evidence.PreviousRound {
+			continue
+		}
+		if !factoryFindingSendsBack(earlier.Finding, evidence.LastReviewRepeat) {
+			continue
+		}
+		out = append(out, earlier)
+	}
+	return out
+}
+
+// factoryReviewRequiredAnswerIDs is the answer ids a review effect's report
+// must carry (design D5): the ids factoryRepairRequiredAnswers names for the
+// review before it. A first review requires none.
+func factoryReviewRequiredAnswerIDs(item FactoryItem, effect FactoryEffect) []string {
+	evidence, ok := factoryRepairEvidenceOf(item, effect)
+	if !ok {
+		return nil
+	}
+	required := factoryRepairRequiredAnswers(evidence)
+	if len(required) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(required))
+	for _, earlier := range required {
+		ids = append(ids, earlier.ID)
+	}
+	return ids
+}
+
+// factoryRoundRequiredAnswers is factoryRepairRequiredAnswers for a round's
+// recorded review, so the controller's readiness and convergence rules read
+// the same earlier findings the prompt asked the reviewer to answer.
+func factoryRoundRequiredAnswers(i FactoryItem, r FactoryRound) []factoryEarlierFinding {
+	evidence, ok := factoryRepairEvidenceOf(i, FactoryEffect{Round: r.Number, ApprovalRevision: r.ApprovalRevision})
+	if !ok {
+		return nil
+	}
+	return factoryRepairRequiredAnswers(evidence)
 }
 
 // factoryRepairReviewSection renders what a repair round's reviewer is told: the
@@ -827,11 +960,13 @@ func factoryRepairReviewSection(item FactoryItem, effect FactoryEffect) string {
 	}
 	var b strings.Builder
 	b.WriteString("Repair review:\n")
-	if evidence.LastReviewClean {
-		fmt.Fprintf(&b, "This is not the first review of this approval. The prior review of %s passed with no blocking or should-fix findings; this review was triggered by a CI or merge-conflict repair. Focus strictly on the delta %s..%s for regressions or defects introduced by that repair rather than re-auditing unchanged code (the full range from the review base to %s remains available for context only if needed to understand the delta).\n", previous, previous, head, head)
-	} else {
-		fmt.Fprintf(&b, "This is not the first review of this approval. The previous review saw head %s, and the candidate head is %s. Review the repair's own range %s..%s first; the full range from the review base to %s remains available for context.\n", previous, head, previous, head, head)
-	}
+	fmt.Fprintf(&b, "This is not the first review of this approval. The previous review saw head %s, and the candidate head is %s. Review the repair's own range %s..%s for new defects rather than re-auditing unchanged code; the full range from the review base to %s remains available for context only if needed to understand the delta.\n", previous, head, previous, head, head)
+	b.WriteString("A finding in code the repair did not touch is outside the repair: report it with outsideRepair. A should-fix finding outside the repair goes to the project backlog and does not send the change back; a blocking finding always sends it back.\n")
+	b.WriteString("Rules for this review:\n")
+	b.WriteString("- For each blocking or should-fix finding of the review before, listed below with its id, say whether the repair fixed it: fixed true when it did, false when it did not.\n")
+	b.WriteString("- Re-report an earlier blocking or should-fix finding that is still unresolved, using the title it was first reported with.\n")
+	b.WriteString("- A new finding in the repair's own changes takes its real severity.\n")
+	b.WriteString("- Do not raise a finding that undoes an earlier finding's fix, unless the fix is itself a blocking defect; when you raise one anyway, say so in the finding's body.\n")
 	b.WriteString("Earlier rounds of this approval reported:\n")
 	findings := evidence.Findings
 	if len(findings) > factoryRepairFindingsMax {
@@ -847,13 +982,8 @@ func factoryRepairReviewSection(item FactoryItem, effect FactoryEffect) string {
 		if earlier.Finding.Path != "" {
 			fmt.Fprintf(&b, " (%s)", earlier.Finding.Path)
 		}
-		b.WriteString("\n")
+		fmt.Fprintf(&b, " [id %s]\n", earlier.ID)
 	}
-	b.WriteString("Rules for this review:\n")
-	b.WriteString("- Re-report an earlier blocking or should-fix finding that is still unresolved, using the title it was first reported with.\n")
-	b.WriteString("- A new finding in the repair's own changes takes its real severity.\n")
-	b.WriteString("- A new finding outside the repair's own changes is at most a nit, unless it is blocking.\n")
-	b.WriteString("- Do not raise a finding that undoes an earlier finding's fix, unless the fix is itself a blocking defect; when you raise one anyway, say so in the finding's body.\n")
 	return b.String()
 }
 
@@ -916,6 +1046,7 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 		// line earlier (design D4).
 		b.WriteString("Implement the approved scope and run the relevant tests. Do not push or merge. If you are blocked on something the rules below do not settle, say plainly that human input is needed, and state the specific question and why you need it answered.\n")
 		b.WriteString(factoryImplementerStopsPrompt)
+		b.WriteString(factoryImplementerFactoryStepsPrompt)
 		b.WriteString("Write a clear plain-markdown engineering report for the pull request description. Cover the issue and the proposed solution (the issue and approach are required), the existing behaviour the change alters, the alternatives and trade-offs you considered, the implementation choice you made, how you verified it (the commands and tests you ran and their outcomes), and the change's limitations — naming every subagent you discarded, if you delegated. Short code excerpts are welcome, each under its repository-relative file path.\n")
 		b.WriteString(factoryImplementerDelegationSection(a.ImplementerSubagents))
 		b.WriteString(factoryPrePushSection(item, effect))
@@ -955,14 +1086,34 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 				b.WriteString(factoryContinuationSection(prev))
 				b.WriteString(factoryRoundCausesSection(item, causes))
 			} else {
-				fmt.Fprintf(&b, "Repair round %d from reviewed head %s. Diagnose and address the combined evidence below.\n", effect.Round, prev.HeadSHA)
-				b.WriteString(factoryRoundCausesSection(item, causes))
-				b.WriteString(factoryUnintegratedSection(unintegrated))
-				b.WriteString("For failed checks, reproduce or investigate before changing code. If not reproducible or infrastructure is suspected, return needs_input with reason not_reproducible or infrastructure_suspected. Do not disable checks to claim success.\n")
+				if effect.DirectCIRepair != nil {
+					// The direct route's previous head was published but never
+					// reviewed, so the lead-in must not call it reviewed.
+					fmt.Fprintf(&b, "Repair round %d from head %s. Diagnose and address the combined evidence below.\n", effect.Round, prev.HeadSHA)
+				} else {
+					fmt.Fprintf(&b, "Repair round %d from reviewed head %s. Diagnose and address the combined evidence below.\n", effect.Round, prev.HeadSHA)
+				}
+				if effect.DirectCIRepair != nil {
+					// A direct CI repair is told the compact evidence the route
+					// was prepared on, never the raw log tails the round's checks
+					// carry (direct CI repair D3). Everything else the round also
+					// owes — a conflict, earlier findings, an answered question —
+					// is still rendered beside it.
+					b.WriteString(factoryDirectCIRepairSection(*effect.DirectCIRepair))
+					causes.Checks = nil
+					b.WriteString(factoryRoundCausesSection(item, causes))
+					b.WriteString(factoryUnintegratedSection(unintegrated))
+					b.WriteString("Reproduce the failing tests locally before changing code, repair the candidate within the approved scope, and run the relevant tests. If the failure is not reproducible or looks like infrastructure, return needs_input with reason not_reproducible or infrastructure_suspected. Do not disable checks to claim success.\n")
+				} else {
+					b.WriteString(factoryRoundCausesSection(item, causes))
+					b.WriteString(factoryUnintegratedSection(unintegrated))
+					b.WriteString("For failed checks, reproduce or investigate before changing code. If not reproducible or infrastructure is suspected, return needs_input with reason not_reproducible or infrastructure_suspected. Do not disable checks to claim success.\n")
+				}
 			}
 		}
 	}
 	b.WriteString(factoryAnsweredQuestionSection(item, effect))
+	b.WriteString(factoryRetryReasonSection(item, effect))
 	b.WriteString(factoryDeliveryBriefSection(item, effect))
 	b.WriteString(factoryReportFieldsPrompt(effect.Kind))
 	return b.String(), nil
@@ -1048,10 +1199,154 @@ func factoryContinuationSection(prev FactoryRound) string {
 			for _, item := range impl.Remaining {
 				fmt.Fprintf(&b, "- %s\n", item)
 			}
+			if factoryOnlyFactorySteps(impl.Remaining) {
+				// Every item that round left is one the factory takes after
+				// the worker completes, so there is nothing left for the next
+				// round to do: told to finish them, it can only wait on a push,
+				// a CI run or a review that will not happen until it has
+				// completed, and each round hands the same list back (design
+				// D4, self-resolving stops 6).
+				b.WriteString("Every one of those is a step the factory takes after you complete: pushing the branch, the delivery pull request's CI runs and its review. Nothing that only you can do is left, so report complete this round, naming each of them in your report as the factory's to do, so the review can check it.\n")
+				return b.String()
+			}
 		}
 	}
 	b.WriteString("Finish the remaining items, run the relevant tests, and then report as usual: report the plan finished once it is, or hand back again with a fresh list of what is left if it still cannot be finished in one turn.\n")
 	return b.String()
+}
+
+// factoryOnlyFactorySteps reports whether every item a round left is a step
+// only the factory can take: pushing the branch, the delivery pull request's CI
+// runs and its review, which all happen after the worker completes (design D4,
+// self-resolving stops 6). The list is the round's own prose, so the test is
+// the words a worker uses for those steps, and it is deliberately conservative:
+// one item that reads as work of its own keeps the ordinary continuation
+// wording, because telling a round to complete with real work left is worse
+// than one more hand-back.
+func factoryOnlyFactorySteps(remaining []string) bool {
+	if len(remaining) == 0 {
+		return false
+	}
+	for _, item := range remaining {
+		if !factoryFactoryStep(item) {
+			return false
+		}
+	}
+	return true
+}
+
+// factoryFactoryStepPublish is the branch's publication, which is the factory's
+// alone: a worker is told never to push. Each form names the branch, the head or
+// the commits, so "add push notifications" is not it.
+var factoryFactoryStepPublish = regexp.MustCompile(`\b(?:push(?:es|ed|ing)?|publish(?:es|ed|ing)?)\s+(?:it\s+)?(?:the\s+|its\s+|your\s+|this\s+|these\s+|those\s+)?(?:branch|head|commit|commits|work|changes|pull request|pr)\b`)
+
+// factoryFactoryStepSubject is what a step the factory takes after the worker
+// completes acts on: the branch's push, a CI run and what it reports, or the
+// delivery pull request's review. The run itself and the possessive ("the pull
+// request's review") are required rather than the bare word: "review the
+// generated code", "checks the output" and "the pull request description" are a
+// worker's own work, and telling a round to complete with real work left is the
+// error this test must not make. Bare "CI" and an artifact such as "the CI
+// logs" are not a run either: "read the CI logs and fix the flake" is a repair
+// round, while "read the first CI run" waits on a run that cannot exist until
+// the worker completes.
+var factoryFactoryStepSubject = regexp.MustCompile(
+	`\bci\s+(?:run|runs|check|checks|job|jobs|workflow|workflows|pipeline|pipelines|build|builds)\b|` +
+		`\bcheck[- ]?(?:run|suite)s?\b|\bworkflow run\b|` +
+		`\bpush (?:landed|lands|succeeded|succeeds|finished|finishes|completed|completes|went through)\b|` +
+		`\b(?:the|its|their) checks\b|` +
+		`\bchecks? (?:pass|passes|passed|fail|fails|failed|run|runs|ran|finish|finishes|finished|complete|completes|completed|green|red|arrive|arrives)\b|` +
+		`\b(?:pull request|pr)'?s (?:checks?|check runs?|ci|review|approval)\b|` +
+		`\breview (?:of|on) (?:the\s+|its\s+|that\s+)?(?:delivery\s+)?(?:pull request|pr)\b|` +
+		`\b(?:the|its|that) review (?:pass|passes|passed|run|runs|ran|is in|has (?:run|passed|landed)|comes?|arrives?)\b`,
+)
+
+// factoryFactoryStepReading says the item reads or waits on that subject rather
+// than repairing the code around it. Only observation and waiting count: a CI
+// state the worker makes true ("make the checks green") and an artifact it
+// diagnoses ("read the CI logs") are not a wait on a run that cannot exist
+// before publication.
+var factoryFactoryStepReading = regexp.MustCompile(`\b(?:read|reads|reading|check|checks|checking|wait|waits|waiting|watch|watching|confirm|confirms|confirming|verify|verifies|verifying|await|awaiting|see|seeing|look|looking|observe|observes|observing)\b`)
+
+// factoryFactoryStepRepair names work of the worker's own: a step that changes
+// the code, its tests or its docs cannot be only the factory's, even when it
+// also says it will read a CI run or stands beside a publication clause. A
+// hand-back's items are often compound ("fix the flake, then the factory pushes
+// the branch"), and telling such a round to complete leaves the worker's own
+// change undone, which is worse than one more hand-back.
+var factoryFactoryStepRepair = regexp.MustCompile(`\b(?:` +
+	`fix(?:es|ed|ing)?|make|makes|making|turn(?:s|ed|ing)?|` +
+	`repair(?:s|ed|ing)?|debug(?:s|ged|ging)?|` +
+	`resolve|resolves|resolving|address(?:es|ed|ing)?|investigate|investigates|investigating|` +
+	`update|updates|updated|updating|change|changes|changed|changing|` +
+	`add|adds|added|adding|implement|implements|implemented|implementing|` +
+	`write|writes|writing|written|rewrite|rewrites|rewriting|rewritten|` +
+	`revise|revises|revising|revised|correct|corrects|correcting|corrected|` +
+	`document|documents|documenting|documented|reword|rewords|rewording|reworded|` +
+	`edit|edits|editing|edited|adjust|adjusts|adjusting|adjusted|` +
+	`polish|polishes|polishing|polished|amend|amends|amending|amended|` +
+	`modify|modifies|modifying|modified|alter|alters|altering|altered|` +
+	`tidy|tidies|tidying|tidy|clean|cleans|cleaning|cleaned|trim|trims|trimming|trimmed|` +
+	`format|formats|formatting|formatted|simplify|simplifies|simplifying|simplified|` +
+	`rename|renames|renaming|renamed|move|moves|moving|moved|` +
+	`extract|extracts|extracting|extracted|split|splits|splitting|` +
+	`replace|replaces|replacing|replaced|remove|removes|removing|removed|` +
+	`delete|deletes|deleting|deleted|refactor|refactors|refactoring|refactored|` +
+	`port|ports|porting|ported|rebase|rebases|rebasing|rebased|` +
+	`bump|bumps|bumping|bumped|migrate|migrates|migrating|migrated|` +
+	`expand|expands|expanding|expanded|extend|extends|extending|extended|` +
+	`apply|applies|applying|applied|wire|wires|wiring|wired|` +
+	`ensure|ensures|ensuring|shorten|shortens|shortening|tighten|tightens|tightening|` +
+	`harden|hardens|hardening` +
+	`)\b`)
+
+// factoryFactoryStepClauseSplit breaks a remaining item into its clauses. A
+// compound item is the factory's step only when every clause is. The
+// subordinating connectors are splits too: "finish the changelog once the
+// factory publishes the branch" puts the worker's own work and the factory's
+// step in one sentence, and the worker's clause must keep the item the
+// worker's.
+var factoryFactoryStepClauseSplit = regexp.MustCompile(`\s*(?:,|;|\b(?:then|and|once|before|after|when|while|until)\b)\s*`)
+
+// factoryFactoryStepFactoryAct names the factory doing its own step without
+// naming what it acts on: "once the factory publishes 8900614a2" is a clause
+// that waits on the factory, not work of the worker's.
+var factoryFactoryStepFactoryAct = regexp.MustCompile(`\b(?:factory|forge|bridge)\s+(?:publish(?:es|ed|ing)?|push(?:es|ed|ing)?|open(?:s|ed|ing)?|creat(?:es|ed|ing)?|merg(?:es|ed|ing)?)\b`)
+
+// factoryOnlyFactoryStepClause reports whether one clause of a remaining item
+// reads as the factory's step: it publishes the branch, names the factory's own
+// act, or reads or waits on a CI run, the push or the review.
+func factoryOnlyFactoryStepClause(clause string) bool {
+	return factoryFactoryStepPublish.MatchString(clause) ||
+		factoryFactoryStepFactoryAct.MatchString(clause) ||
+		(factoryFactoryStepReading.MatchString(clause) && factoryFactoryStepSubject.MatchString(clause))
+}
+
+// factoryFactoryStep reports whether one remaining item names a step the
+// factory takes after the worker completes.
+func factoryFactoryStep(item string) bool {
+	text := strings.ToLower(strings.Join(strings.Fields(item), " "))
+	// "Push back on the API proposal" is disagreement, not publication.
+	text = strings.ReplaceAll(strings.ReplaceAll(text, "push back", ""), "pushback", "")
+	// Work of the worker's own is checked before the publication branch, so a
+	// publication clause cannot swallow a repair beside it.
+	if factoryFactoryStepRepair.MatchString(text) {
+		return false
+	}
+	examined := false
+	for _, clause := range factoryFactoryStepClauseSplit.Split(text, -1) {
+		clause = strings.TrimSpace(clause)
+		if clause == "" {
+			continue
+		}
+		examined = true
+		if !factoryOnlyFactoryStepClause(clause) {
+			return false
+		}
+	}
+	// An item that normalizes to nothing ("push back", empty) names no factory
+	// step at all: it must not fall through to the completion wording.
+	return examined
 }
 
 // factoryUnintegratedSection renders, for a repair round, the subagents of the
@@ -1219,6 +1514,91 @@ func factoryDeliveryBriefSection(item FactoryItem, effect FactoryEffect) string 
 	return ""
 }
 
+// factoryLatestPersonGrant is the newest grant a person journalled with a
+// reason, and whether the journal holds one: a retry carries one always, and so
+// does the repair a person asked for when the round allowance was spent
+// (RequestRepair). Index 0 is the approval's own initial grant, which is the
+// approval rather than either of them.
+func factoryLatestPersonGrant(i FactoryItem) (FactoryGrant, bool) {
+	for n := len(i.Grants) - 1; n >= 1; n-- {
+		if strings.TrimSpace(i.Grants[n].Reason) != "" {
+			return i.Grants[n], true
+		}
+	}
+	return FactoryGrant{}, false
+}
+
+// factoryGrantIsRepairRequest reports whether a reason-carrying grant is the one
+// RequestRepair journals for a person who asked for a repair, rather than the
+// one the retry command journals. Both carry the person's words and reach the
+// same step; only the heading differs. RequestRepair journals its
+// "requested_repair" event beside the grant, with the same reason at the same
+// instant, which is what identifies it.
+func factoryGrantIsRepairRequest(i FactoryItem, grant FactoryGrant) bool {
+	reason := strings.TrimSpace(grant.Reason)
+	for _, e := range i.History {
+		if e.Kind == "requested_repair" && e.At.Equal(grant.At) && strings.TrimSpace(e.Message) == reason {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryRetryReasonSection tells the step a person's instruction continues into
+// why they asked for it (design D4, self-resolving stops 6). The retry command
+// journals a grant that carries the person's reason, and so does the repair a
+// person asked for when the allowance was spent (RequestRepair); the step
+// dispatched after either is the one the reason is about — a word to the worker,
+// exactly as an answer to a question is (factoryAnsweredQuestionSection).
+//
+// Only the first implement or review effect dispatched after the grant carries
+// it: that is the step the instruction continues into, and the worker keeps the
+// words in its own session from then on. A later round is a different piece of
+// work and is not shown it again. A second dispatch of the same effect (a retry
+// of the retry) is the same step and is shown it again. The section is per-item
+// text at the end of the prompt, after everything the item already carried, so
+// a prompt for an item with no reason is byte for byte what it was.
+func factoryRetryReasonSection(item FactoryItem, effect FactoryEffect) string {
+	grant, ok := factoryLatestPersonGrant(item)
+	if !ok {
+		return ""
+	}
+	// The first implement or review effect the journal put at or after the
+	// grant is the step it continues into. The effect the prompt is for may not
+	// be journalled yet — a prompt is built for the step the derivation just
+	// named — so it is that step when nothing journalled holds the place.
+	journalled := false
+	for _, e := range item.Effects {
+		if e.ID == effect.ID {
+			journalled = true
+			break
+		}
+	}
+	shown := false
+	for _, e := range item.Effects {
+		if e.Kind != "implement" && e.Kind != "review" {
+			continue
+		}
+		if e.CreatedAt.Before(grant.At) {
+			continue
+		}
+		shown = e.ID == effect.ID
+		break
+	}
+	if !shown && journalled {
+		// A journalled step follows the grant and is not this one, so this one
+		// is not the step it continues into.
+		return ""
+	}
+	// Nothing journalled comes at or after the grant, so the step being built
+	// is the one it continues into.
+	heading, why := "The person retried this step", "the retry was for"
+	if factoryGrantIsRepairRequest(item, grant) {
+		heading, why = "The person asked for this repair", "the request was for"
+	}
+	return fmt.Sprintf("%s, and their instruction for this step is:\n%s\nFollow it: it is what %s. Do not ask the same question again.\n", heading, strings.TrimSpace(grant.Reason), why)
+}
+
 // factoryAnsweredQuestionText renders the answer section: the question, the
 // choices the worker offered one per line with the worker's own pick marked,
 // and what was decided. A reply that is one of the offered labels is reported
@@ -1327,6 +1707,20 @@ const factoryImplementerStopsPrompt = "Settle these yourself; never stop the rou
 	"- A CI failure in code this branch does not touch: say so in your report as unrelated, and complete. Do not ask, and do not fix code this branch does not own.\n" +
 	"- Shipping: never ask whether to ship. A round with nothing left to repair reports complete, and the review decides.\n" +
 	"- Asking: when you must ask, mark a recommended choice, unless the question is about product intent or scope.\n"
+
+// factoryImplementerFactoryStepsPrompt is the implementer's rule for the steps
+// only the factory can take (design D4, self-resolving stops 6). Pushing the
+// branch, the delivery pull request's CI runs and its review all happen after
+// the worker completes, so a plan step that reads one of them can never be
+// finished by a worker that waits for it: the factory publishes only once the
+// turn is finished, and the checks and the review only once it has published.
+// A round that reached such a step therefore names it and completes, which is
+// what lets the factory's own CI gate and review read it.
+//
+// It is fixed text, so the prompt prefix stays cache-stable, and it stands
+// beside the stops rule because both settle a step the worker would otherwise
+// stop or hand back for.
+const factoryImplementerFactoryStepsPrompt = "The factory's own steps: pushing your branch, the delivery pull request's CI runs and its review all happen after you complete, never while you are working. A plan step that reads one of them — waiting for the first CI run of a job you added, checking the checks or the review, confirming the push — is finished by completing this round: do everything that comes before it, then complete and name that step in your report as the factory's to do, so the review can check it. Never hand the round back and never ask for it, because a step the factory has not taken yet cannot be read.\n"
 
 // factoryChoicesOfferPrompt is the half of the choices guidance both roles
 // share: the ways forward are written under the question, one line each, and a
@@ -1751,4 +2145,93 @@ func factoryRoundCausesSection(item FactoryItem, c factoryRoundCauses) string {
 // nothing about it depends on the step beside the implement.
 func factoryRestackConflict(i FactoryItem, at int) *FactoryEffect {
 	return factoryRestackRepairBefore(i, at)
+}
+
+const (
+	// factoryCIRepairMaxPairs bounds the parsed package/test pairs a direct CI
+	// repair prompt shows (design D3).
+	factoryCIRepairMaxPairs = 8
+	// factoryDirectCIRepairMaxBytes bounds the whole direct CI repair summary,
+	// its truncation note included (design D3: 2 KiB total).
+	factoryDirectCIRepairMaxBytes = 2048
+	// factoryDirectCIRepairTruncationNote is what an over-budget summary says.
+	factoryDirectCIRepairTruncationNote = "(summary truncated: only the first eight package/test pairs and 2 KiB are shown)\n"
+)
+
+// factoryDirectCIRepairSection renders the short diagnostic a direct CI repair
+// is given (design D3) from the immutable effect payload: the failed check
+// names, their safe links where available, and the parsed package/test pairs.
+// It omits raw log tails entirely, bounds the pairs to eight and the whole
+// summary to 2 KiB, and marks any truncation.
+func factoryDirectCIRepairSection(p FactoryDirectCIRepair) string {
+	var b strings.Builder
+	truncated := p.Truncated
+	content := factoryDirectCIRepairMaxBytes - len(factoryDirectCIRepairTruncationNote)
+	pairs := factoryCIRepairMaxPairs
+	for _, check := range p.Checks {
+		line := "- failed check: " + factoryDirectCIRepairCheckName(check)
+		if link := factorySafeCheckURL(check.URL); link != "" {
+			line += " (" + link + ")"
+		}
+		line += "\n"
+		if b.Len()+len(line) > content {
+			truncated = true
+			break
+		}
+		b.WriteString(line)
+		for _, pair := range check.Pairs {
+			if !factoryValidGoPackage(pair.Package) || !factoryValidGoTestName(pair.Test) {
+				continue
+			}
+			if pairs == 0 {
+				truncated = true
+				continue
+			}
+			pl := "  - " + pair.Package + " " + pair.Test + "\n"
+			if b.Len()+len(pl) > content {
+				truncated = true
+				pairs = 0
+				break
+			}
+			b.WriteString(pl)
+			pairs--
+		}
+	}
+	if b.Len() == 0 {
+		// A payload with no renderable check still names what failed, so the
+		// prompt never shows an empty summary; it is marked truncated because
+		// the details could not be shown.
+		b.WriteString("- failed check: required check\n")
+		truncated = true
+	}
+	if truncated {
+		b.WriteString(factoryDirectCIRepairTruncationNote)
+	}
+	if b.Len() > factoryDirectCIRepairMaxBytes {
+		// The note fits the reserved budget, so this can only be reached by a
+		// payload that bypassed the bounds; truncate defensively.
+		return b.String()[:factoryDirectCIRepairMaxBytes]
+	}
+	return b.String()
+}
+
+// factoryDirectCIRepairCheckName is a check's name as the prompt shows it: one
+// bounded line, with control characters flattened so a stored value can never
+// direct the prompt's structure.
+func factoryDirectCIRepairCheckName(c FactoryDirectCIRepairCheck) string {
+	name := strings.ToValidUTF8(c.Key.Name, "?")
+	name = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, name)
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "required check"
+	}
+	if runes := []rune(name); len(runes) > 80 {
+		name = string(runes[:80]) + "…"
+	}
+	return name
 }

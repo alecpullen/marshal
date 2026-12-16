@@ -10,6 +10,7 @@ import '../client/host.dart';
 import '../client/transport.dart';
 import 'expected_checks.dart';
 import 'factory_change.dart';
+import 'factory_priority.dart';
 import 'fleet_store.dart' show describeFailure;
 import 'merge_target.dart';
 import 'model_choices.dart';
@@ -2064,6 +2065,92 @@ class FactoryStore extends ChangeNotifier {
   Future<FactoryItem> complete(String host, String id) =>
       command(host, id, _command({'kind': 'complete'}));
 
+  /// Authorizes the plan change [proposal] names, with the routing and the
+  /// strategy the person chose (plan change review plan, task 3).
+  ///
+  /// Every field names the exact thing being authorized: the proposal and the
+  /// version it was read at, the approved revision and hash it was written
+  /// against, and the hash binding its candidate bytes. A command from a card
+  /// whose proposal has moved is refused, and the refusal says so.
+  ///
+  /// The refusal is thrown rather than kept as a conflict line: the card
+  /// shows the bridge's own words and offers what clears it, and a person
+  /// deciding on a stale proposal needs to see why (a conflict's general
+  /// words would hide the revision that moved).
+  Future<FactoryItem> authorizeRevision(
+    String host,
+    String id, {
+    required String proposalId,
+    required int proposalVersion,
+    required int baseRevision,
+    required String baseHash,
+    required String candidateHash,
+    required String routing,
+    required String strategy,
+  }) => command(
+    host,
+    id,
+    _command({
+      'kind': 'revision_authorize',
+      'revision': {
+        'proposalId': proposalId,
+        'proposalVersion': proposalVersion,
+        'baseRevision': baseRevision,
+        'baseHash': baseHash,
+        'candidateHash': candidateHash,
+        'routing': routing,
+        'strategy': strategy,
+      },
+    }),
+    rethrowConflict: true,
+  );
+
+  /// Rejects the plan change [proposal] names: the question is closed and the
+  /// work keeps the revision it was started under (plan change review plan,
+  /// task 3).
+  Future<FactoryItem> rejectRevision(
+    String host,
+    String id, {
+    required String proposalId,
+    required int proposalVersion,
+    String reason = '',
+  }) => command(
+    host,
+    id,
+    _command({
+      'kind': 'revision_reject',
+      'reason': reason,
+      'revision': {
+        'proposalId': proposalId,
+        'proposalVersion': proposalVersion,
+      },
+    }),
+    rethrowConflict: true,
+  );
+
+  /// Withdraws the plan change [proposal] names, which frees the item for a
+  /// replacement rather than closing the question (plan change review plan,
+  /// task 3).
+  Future<FactoryItem> withdrawRevision(
+    String host,
+    String id, {
+    required String proposalId,
+    required int proposalVersion,
+    String reason = '',
+  }) => command(
+    host,
+    id,
+    _command({
+      'kind': 'revision_supersede',
+      'reason': reason,
+      'revision': {
+        'proposalId': proposalId,
+        'proposalVersion': proposalVersion,
+      },
+    }),
+    rethrowConflict: true,
+  );
+
   /// Reopens a completed item. The records that called it done stay.
   Future<FactoryItem> reopen(String host, String id) =>
       command(host, id, _command({'kind': 'reopen'}));
@@ -2120,6 +2207,68 @@ class FactoryStore extends ChangeNotifier {
       notifyListeners();
     }
     return items;
+  }
+
+  /// Sets [id]'s priority with the `set_priority` command (factory queue
+  /// priority D5).
+  ///
+  /// The command names the version on screen, so the bridge refuses a change
+  /// decided against an item that moved. A refusal — a terminal state, a stale
+  /// version, or a tier below the item's inherited floor — is worded by
+  /// [command] on the way up, and the item is read again so the screen shows
+  /// where it stands.
+  Future<FactoryItem> setPriority(
+    String host,
+    String id,
+    FactoryPriority priority, {
+    String reason = '',
+  }) => command(
+    host,
+    id,
+    _command({
+      'kind': 'set_priority',
+      'reason': reason,
+      'queue': {'priority': priority.wire},
+    }),
+  );
+
+  /// Sets several items' priorities in one all-or-nothing request (D5): how a
+  /// submission or a selection is moved to a tier together, keeping the items
+  /// in their current queue order.
+  ///
+  /// Every item's version as the store read it travels with the request, so a
+  /// stale item refuses the whole batch. The answer carries the items as the
+  /// move left them, and they replace the store's copies.
+  Future<List<FactoryItem>> setPriorityBatch(
+    String host,
+    List<String> ids,
+    FactoryPriority priority, {
+    String reason = '',
+  }) async {
+    final owner = _ownerOf(host);
+    if (owner == null) throw StateError('no host named $host');
+    final generation = _nextCommandGeneration(owner);
+    final trimmed = reason.trim();
+    final request = FactorySetPriorityRequest(
+      requestID: _requestID(),
+      priority: priority.wire,
+      reason: trimmed.isEmpty ? null : trimmed,
+      items: [
+        for (final id in ids)
+          FactorySetPriorityItem(
+            id: id,
+            expectedVersion: byId(host, id)?.version ?? 0,
+          ),
+      ],
+    );
+    final result = await owner.client.factorySetPriority(request);
+    if (_isCurrentWrite(owner, generation)) {
+      for (final item in result.items) {
+        _apply(host, item, owner: owner, generation: generation);
+      }
+      notifyListeners();
+    }
+    return result.items;
   }
 
   /// Re-reads the files a draft records, at the refs it recorded, and replaces

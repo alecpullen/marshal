@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import '../client/contract.g.dart';
 import 'age.dart';
 import 'dag_model.dart';
+import 'factory_priority.dart';
 import 'nav_model.dart' show projectName;
 import 'overview_model.dart' show HostCapacity, SpendSummary;
 import 'plan_progress.dart' show PlanTaskProgress;
@@ -31,6 +32,7 @@ class FloorOrderSummary {
     this.held = false,
     this.hold,
     this.workerAsk,
+    this.priority = const PriorityInfo.normal(),
   });
 
   final String host;
@@ -43,6 +45,11 @@ class FloorOrderSummary {
   final int totalSteps;
   final String progressLabel;
   final String summaryLabel;
+
+  /// The item's priority as the bridge derived it (factory queue priority D2):
+  /// its own tier, the effective tier, and the donor that raised it when one
+  /// did. A bridge that served no status leaves the item's own tier alone.
+  final PriorityInfo priority;
 
   /// The status the summary is tinted with: the order's own, except that an
   /// order waiting on checks one of which has failed reads as failed.
@@ -75,6 +82,9 @@ class FloorLaneSlot {
     this.itemID,
     this.title,
     this.status = ThreadStatus.idle,
+    this.step = '',
+    this.heldFor = '',
+    this.heldSince,
   });
 
   /// The lane's 1-based number, as the host counts them.
@@ -92,8 +102,98 @@ class FloorLaneSlot {
   /// Running while an order holds the lane; idle while it is empty.
   final ThreadStatus status;
 
+  /// The holder's step in words ("implementing", "reviewing", "repairing"),
+  /// or empty when the lane is free or the step is unknown.
+  final String step;
+
+  /// How long the holder has held the lane, relative ("20m"), or empty when
+  /// the lane is free or the bridge gave no time.
+  final String heldFor;
+
+  /// When the holder took the lane, when the bridge said, for an exact-time tip.
+  final DateTime? heldSince;
+
   /// Whether an order holds this lane.
   bool get filled => itemID != null;
+}
+
+/// One row of the queue page's Up next section: a place in the bridge's claim
+/// order, the step it would run there, and whether it starts on the next pass.
+@immutable
+class FloorQueueNextRow {
+  const FloorQueueNextRow({
+    required this.rank,
+    required this.itemID,
+    required this.code,
+    required this.title,
+    required this.step,
+    required this.priority,
+    required this.nextPass,
+  });
+
+  /// Its 1-based place in the claim order.
+  final int rank;
+
+  final String itemID;
+
+  /// The order's short code, as a card shows it.
+  final String code;
+
+  final String title;
+
+  /// The step it would run, in words ("starts fresh", "resumes for review").
+  final String step;
+
+  /// The effective tier the scheduler uses, never re-derived here.
+  final PriorityInfo priority;
+
+  /// Whether it would take a lane on the next pass: one of the first *free
+  /// lanes* rows. The rest start when a lane frees.
+  final bool nextPass;
+}
+
+/// One item a blocked order waits on, for its link to that order.
+@immutable
+class FloorQueueWaitOn {
+  const FloorQueueWaitOn({required this.itemID, required this.title});
+
+  final String itemID;
+  final String title;
+}
+
+/// One row of the queue page's Blocked section: an owned item waiting on
+/// something other than a lane or a person, worded as what unblocks it.
+@immutable
+class FloorQueueBlocked {
+  const FloorQueueBlocked({
+    required this.itemID,
+    required this.code,
+    required this.title,
+    required this.reason,
+    required this.status,
+    this.waitsOn = const [],
+    this.priority = const PriorityInfo.normal(),
+  });
+
+  final String itemID;
+
+  /// The order's short code, as a card shows it.
+  final String code;
+
+  final String title;
+
+  /// What unblocks it, in words: "Starts when Native apps 1 is ready",
+  /// "Not alongside X, which holds a lane", "Waits for disk".
+  final String reason;
+
+  final ThreadStatus status;
+
+  /// The items it waits on, by id and title, for links; empty for a wait that
+  /// names no item (disk, provider, slot, CI).
+  final List<FloorQueueWaitOn> waitsOn;
+
+  /// The item's priority as the bridge derived it, never re-derived here.
+  final PriorityInfo priority;
 }
 
 /// One waiting order in the Floor's queue view: where it ranks, and why it
@@ -111,6 +211,8 @@ class FloorQueueRow {
     required this.rank,
     required this.reason,
     required this.status,
+    this.priority = const PriorityInfo.normal(),
+    this.showTierGroup = false,
   });
 
   final String itemID;
@@ -128,6 +230,14 @@ class FloorQueueRow {
   final String reason;
 
   final ThreadStatus status;
+
+  /// The item's priority as the bridge derived it (factory queue priority D2),
+  /// never re-derived in Dart.
+  final PriorityInfo priority;
+
+  /// Whether the waiting list draws tier headers: true when any waiting row
+  /// is above `normal`, so an unprioritized queue is calm and unchanged.
+  final bool showTierGroup;
 }
 
 /// One node of the queue's order graph: an order queued or running now.
@@ -379,6 +489,8 @@ class FloorModel {
     required this.queue,
     required this.queueNodes,
     required this.queueEdges,
+    this.queueNext,
+    this.queueBlocked = const [],
     required this.hosts,
     required this.projects,
     required this.projectFilter,
@@ -424,6 +536,14 @@ class FloorModel {
 
   /// Every waiting order, in rank order, with its reason in words.
   final List<FloorQueueRow> queue;
+
+  /// The bridge's claim order as Up next, or null when the bridge served no
+  /// claim order (an older daemon): Up next is left out rather than guessed.
+  final List<FloorQueueNextRow>? queueNext;
+
+  /// The owned orders blocked on something other than a lane or a person,
+  /// worded as what unblocks them.
+  final List<FloorQueueBlocked> queueBlocked;
 
   /// The queued and running orders, layered by what they need.
   final List<FloorQueueNode> queueNodes;
@@ -528,6 +648,8 @@ FloorModel buildFloorModel({
   int lanes = 0,
   int held = 0,
   String? queueHost,
+  List<FactoryQueueNext>? queueNext,
+  int? queueFree,
   SpendSummary? spend,
   String? projectFilter,
   String? selectedItemId,
@@ -538,6 +660,7 @@ FloorModel buildFloorModel({
   List<HealthRow> health = const [],
   Set<(String, String)> heldItems = const {},
   Map<(String, String), FactoryHold> holds = const {},
+  Map<(String, String), FactoryItemStatus> statuses = const {},
   DateTime? now,
 }) {
   final activeItems = [
@@ -640,6 +763,7 @@ FloorModel buildFloorModel({
         wait: queueHost == null || entry.host != queueHost
             ? null
             : waitOf[entry.item.id],
+        itemStatus: statuses[(entry.host, entry.item.id)],
         title: orderTitle,
       );
 
@@ -679,6 +803,10 @@ FloorModel buildFloorModel({
     lanes: lanes,
     host: queueHost,
     heldItems: heldItems,
+    statuses: statuses,
+    now: clock,
+    queueNext: queueNext,
+    queueFree: queueFree,
   );
 
   return FloorModel(
@@ -697,6 +825,8 @@ FloorModel buildFloorModel({
     held: held,
     queueHost: queueHost,
     queue: queueProjection.waiting,
+    queueNext: queueProjection.next,
+    queueBlocked: queueProjection.blocked,
     queueNodes: queueProjection.nodes,
     queueEdges: queueProjection.edges,
     hosts: List<HostCapacity>.unmodifiable(hosts),
@@ -720,6 +850,8 @@ FloorModel buildFloorModel({
 typedef _QueueProjection = ({
   List<FloorLaneSlot> lanes,
   List<FloorQueueRow> waiting,
+  List<FloorQueueNextRow>? next,
+  List<FloorQueueBlocked> blocked,
   List<FloorQueueNode> nodes,
   List<FloorQueueEdge> edges,
 });
@@ -729,6 +861,10 @@ _QueueProjection _projectQueue(
   required int lanes,
   required String? host,
   Set<(String, String)> heldItems = const {},
+  Map<(String, String), FactoryItemStatus> statuses = const {},
+  required DateTime now,
+  List<FactoryQueueNext>? queueNext,
+  int? queueFree,
 }) {
   final titleOf = <String, String>{
     for (final row in rows) row.itemID: row.title,
@@ -748,24 +884,73 @@ _QueueProjection _projectQueue(
   final laneSlots = <FloorLaneSlot>[
     for (var i = 0; i < lanes; i++)
       if (i < holding.length)
-        FloorLaneSlot(
+        _laneSlot(
+          holding[i],
           number: i + 1,
           host: host ?? '',
-          itemID: holding[i].itemID,
-          title: holding[i].title,
-          // An order a daemon update holds keeps its lane and runs nothing.
           status: heldItems.contains((host ?? '', holding[i].itemID))
               ? ThreadStatus.idle
               : ThreadStatus.running,
+          statusOf: statuses[(host ?? '', holding[i].itemID)],
+          now: now,
         )
       else
         FloorLaneSlot(number: i + 1, host: host ?? ''),
+  ];
+
+  // Up next is the bridge's claim order, in its own order and never derived
+  // here. An old daemon that served no claim order leaves the section out.
+  final freeCount =
+      queueFree ?? (lanes - holding.length < 0 ? 0 : lanes - holding.length);
+  final nextRows = queueNext == null
+      ? null
+      : <FloorQueueNextRow>[
+          for (final (index, next) in queueNext.indexed)
+            FloorQueueNextRow(
+              rank: index + 1,
+              itemID: next.itemID,
+              code: _orderCode(next.itemID),
+              title: title(next.itemID),
+              step: _queueNextStep(
+                next,
+                state:
+                    rows
+                        .where((row) => row.itemID == next.itemID)
+                        .map((row) => row.item?.state ?? '')
+                        .firstOrNull ??
+                    '',
+              ),
+              priority: _queueNextPriority(next, rows, title),
+              nextPass: index < freeCount,
+            ),
+        ];
+
+  // Blocked: every owned order waiting on something other than a lane or a
+  // person, worded as what unblocks it.
+  final blocked = <FloorQueueBlocked>[
+    for (final row in rows)
+      if (_isBlocked(row))
+        FloorQueueBlocked(
+          itemID: row.itemID,
+          code: _orderCode(row.itemID),
+          title: row.title,
+          reason: _queueBlockedReason(row, title, now),
+          status: _queueStatus(row),
+          waitsOn: [
+            for (final id in row.on)
+              FloorQueueWaitOn(itemID: id, title: title(id)),
+          ],
+          priority: row.priority,
+        ),
   ];
 
   final waitingRows = [
     for (final row in rows)
       if ((row.waiting ?? '').trim().isNotEmpty) row,
   ];
+  final showTierGroup = waitingRows.any(
+    (row) => row.priority.effective != FactoryPriority.normal,
+  );
   final waiting = <FloorQueueRow>[
     for (final (index, row) in waitingRows.indexed)
       FloorQueueRow(
@@ -775,6 +960,8 @@ _QueueProjection _projectQueue(
         rank: index + 1,
         reason: _queueReason(row, title),
         status: _queueStatus(row),
+        priority: row.priority,
+        showTierGroup: showTierGroup,
       ),
   ];
 
@@ -842,9 +1029,151 @@ _QueueProjection _projectQueue(
   return (
     lanes: List<FloorLaneSlot>.unmodifiable(laneSlots),
     waiting: List<FloorQueueRow>.unmodifiable(waiting),
+    next: nextRows == null
+        ? null
+        : List<FloorQueueNextRow>.unmodifiable(nextRows),
+    blocked: List<FloorQueueBlocked>.unmodifiable(blocked),
     nodes: List<FloorQueueNode>.unmodifiable(nodes),
     edges: List<FloorQueueEdge>.unmodifiable(edges),
   );
+}
+
+/// One lane's slot, with the holder's step in words and how long it has held
+/// the lane (factory queue page D2).
+///
+/// The step is the item's own state, worded by [queueStepWords]; the time held
+/// is when the bridge said the holder's step began, falling back to its newest
+/// effect's creation time when no status was served.
+FloorLaneSlot _laneSlot(
+  QueueRow row, {
+  required int number,
+  required String host,
+  required ThreadStatus status,
+  FactoryItemStatus? statusOf,
+  required DateTime now,
+}) {
+  final item = row.item;
+  final stateWords = queueStepWords((item?.state ?? '').trim());
+  final since =
+      _queueTimeOf(statusOf?.waitingSince) ??
+      (item?.effects.isNotEmpty ?? false
+          ? _queueTimeOf(item!.effects.last.createdAt)
+          : null);
+  return FloorLaneSlot(
+    number: number,
+    host: host,
+    itemID: row.itemID,
+    title: row.title,
+    status: status,
+    step: stateWords,
+    heldFor: since == null ? '' : relativeAge(since, now),
+    heldSince: since,
+  );
+}
+
+/// The words for a claim-order step (factory queue page D2): the bridge's lane
+/// step names, and the states an item holding a lane reports.
+///
+/// `repairing` refines a resume of the implementation: an item in that state
+/// repairs after its checks, not a fresh implementation.
+String queueStepWords(String step, {String state = ''}) => switch (step) {
+  'spawn_implementer' => 'starts fresh',
+  'spawn_reviewer' => 'starts the review',
+  'resume_implementer' =>
+    state == 'repairing'
+        ? 'repairs after checks'
+        : 'resumes the implementation',
+  'resume_reviewer' => 'resumes for review',
+  'implement' || 'implementing' => 'implementing',
+  'review' || 'reviewing' => 'reviewing',
+  'repairing' => 'repairing',
+  'publish' => 'publishing the work',
+  'seed' => 'preparing the checkout',
+  'restack' => 'restacking',
+  'update' => 'updating the branch',
+  'create_pr' => 'opening the pull request',
+  'set_ready' => 'marking the pull request ready',
+  'set_draft' => 'returning the pull request to draft',
+  'spawn' => 'starting a worker',
+  'resume' => 'resuming the worker',
+  final other when other.isNotEmpty => other.replaceAll('_', ' '),
+  _ => '',
+};
+
+String _queueNextStep(FactoryQueueNext next, {required String state}) =>
+    queueStepWords(next.step, state: state);
+
+PriorityInfo _queueNextPriority(
+  FactoryQueueNext next,
+  List<QueueRow> rows,
+  String Function(String) title,
+) {
+  QueueRow? row;
+  for (final candidate in rows) {
+    if (candidate.itemID == next.itemID) {
+      row = candidate;
+      break;
+    }
+  }
+  return PriorityInfo.fromWire(
+    priority: row?.entry.priority,
+    effectivePriority: next.effectivePriority,
+    inheritedFrom: row?.entry.inheritedFrom,
+    inheritedFromTitle: row?.inheritedFromTitle,
+  );
+}
+
+bool _isBlocked(QueueRow row) {
+  final waiting = (row.waiting ?? '').trim();
+  return waiting.isNotEmpty && waiting != 'lane' && waiting != 'person';
+}
+
+/// What unblocks a blocked order, in words (factory queue page D2): "Starts
+/// when *title* is ready", "Not alongside *title*, which holds a lane",
+/// "Ollama Cloud paused until 14:05", "Waits for disk", "Waits for an agent
+/// slot", "Waits for CI".
+String _queueBlockedReason(
+  QueueRow row,
+  String Function(String) title,
+  DateTime now,
+) {
+  final names = [for (final id in row.on) title(id)];
+  return switch ((row.waiting ?? '').trim()) {
+    'need' =>
+      names.isEmpty
+          ? 'Starts when its needs are ready'
+          : 'Starts when ${names.join(', ')} '
+                '${names.length == 1 ? 'is' : 'are'} ready',
+    'not_alongside' =>
+      names.isEmpty
+          ? 'Not alongside another work item holding a lane'
+          : 'Not alongside ${names.join(', ')}, which '
+                '${names.length == 1 ? 'holds' : 'hold'} a lane',
+    'provider' => _blockedProviderReason(row.entry, now),
+    'disk' => 'Waits for disk',
+    'slot' => 'Waits for an agent slot',
+    'ci' => 'Waits for CI',
+    final other when other.isNotEmpty =>
+      'Waits for ${other.replaceAll('_', ' ')}',
+    _ => 'Waits',
+  };
+}
+
+String _blockedProviderReason(FactoryQueueEntry entry, DateTime now) {
+  final name = providerDisplayName(entry.provider ?? '');
+  final who = name.isEmpty ? 'Provider' : name;
+  final until = DateTime.tryParse(entry.until ?? '');
+  return until == null
+      ? '$who paused'
+      : '$who paused until ${localClockLabel(until, now)}';
+}
+
+DateTime? _queueTimeOf(String? raw) {
+  final text = (raw ?? '').trim();
+  if (text.isEmpty) return null;
+  final at = DateTime.tryParse(text);
+  if (at == null || at.year <= 1) return null;
+  return at;
 }
 
 int _queueOrderOf(List<QueueRow> rows, String itemID) {
@@ -942,13 +1271,15 @@ Map<String, int> _queueLayers(List<QueueRow> rows, Set<String> inGraph) {
 /// One order's card. [wait] is the queue's row for it when the queue says it
 /// waits on the scheduler: nothing runs for it then, so it is idle however its
 /// state reads, and its summary says what it waits for in words. [title] names
-/// another order for those words.
+/// another order for those words. [itemStatus] is what the bridge derived about
+/// the item, the source of its priority when it served one.
 FloorOrderSummary _summarize(
   String host,
   FactoryItem item, {
   required bool held,
   FactoryHold? hold,
   QueueRow? wait,
+  FactoryItemStatus? itemStatus,
   required String Function(String) title,
 }) {
   final stage = stageOf(item);
@@ -992,6 +1323,30 @@ FloorOrderSummary _summarize(
     held: held,
     hold: hold,
     workerAsk: waitsOnPerson(waiting) ? wait?.ask : null,
+    priority: _priorityOf(
+      own: itemStatus?.priority ?? item.priority,
+      effective: itemStatus?.effectivePriority,
+      inheritedFrom: itemStatus?.inheritedFrom,
+      title: title,
+    ),
+  );
+}
+
+/// One item's priority from the bridge's own fields: its status when the
+/// bridge served one, else its own stored tier. The effective tier and donor
+/// come from the bridge alone — nothing here walks `needs` a second time.
+PriorityInfo _priorityOf({
+  required String? own,
+  String? effective,
+  String? inheritedFrom,
+  required String Function(String) title,
+}) {
+  final donor = (inheritedFrom ?? '').trim();
+  return PriorityInfo.fromWire(
+    priority: own,
+    effectivePriority: effective,
+    inheritedFrom: inheritedFrom,
+    inheritedFromTitle: donor.isEmpty ? null : title(donor),
   );
 }
 

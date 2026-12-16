@@ -344,6 +344,107 @@ func TestBacklogReviewsFilesOnceTheDecisionIsAnswered(t *testing.T) {
 	}
 }
 
+// clearedRepairItem is an item whose second round is a repeat review that
+// clears: round 1 reported a blocking finding, round 2 answered it fixed and
+// carries the given findings.
+func clearedRepairItem(findings ...ReviewFinding) FactoryItem {
+	item := reviewedItem()
+	item.State = "reviewing"
+	item.Rounds = []FactoryRound{
+		{Number: 1, ApprovalRevision: 1, HeadSHA: "head-1", Review: &FactoryReport{
+			Outcome: "complete", InputsAccessible: true, BaseSHA: "base", HeadSHA: "head-1",
+			Findings: []ReviewFinding{{Severity: "blocking", Title: "the earlier defect", Path: "web/repair.go"}},
+		}},
+		{Number: 2, ApprovalRevision: 1, HeadSHA: "head-2", Review: &FactoryReport{
+			Outcome: "complete", InputsAccessible: true, BaseSHA: "base", HeadSHA: "head-2",
+			Findings: findings, FindingAnswers: []FindingAnswer{{ID: "1/0", Fixed: true}},
+		}},
+	}
+	return item
+}
+
+// TestBacklogReviewsFilesShouldFixOutsideTheRepairWhenTheReviewClears pins design
+// D5 at the backlog: a should-fix finding outside the repair becomes one entry
+// in the item's project, naming the item, the file and the finding, once the
+// review clears.
+func TestBacklogReviewsFilesShouldFixOutsideTheRepairWhenTheReviewClears(t *testing.T) {
+	env := newBacklogReconcileEnv(t)
+	item := clearedRepairItem(ReviewFinding{
+		Severity: "should-fix", Title: "narrow the API", Path: "web/other.go", Line: 12,
+		Body: "the other file needs narrowing", OutsideRepair: true,
+	})
+	env.item(item)
+
+	env.follow.Observe(item)
+
+	entries := filedEntries(t, env)
+	if len(entries) != 1 {
+		t.Fatalf("filed %d entries, want one for the outside-repair should-fix: %+v", len(entries), entries)
+	}
+	entry := entries[0]
+	if entry.Title != "narrow the API" || entry.State != backlogOpen || entry.Source != (BacklogSource{Kind: backlogSourceFactory}) {
+		t.Fatalf("entry = %+v", entry)
+	}
+	if got, want := strings.Join(entry.Tags, ","), "review,should-fix"; got != want {
+		t.Fatalf("tags = %q, want %q", got, want)
+	}
+	wantLinks := []BacklogLink{
+		{Kind: "finding", Ref: "item-1/2/0", Title: "narrow the API"},
+		{Kind: "item", Ref: "item-1", Title: "Reliable session recovery"},
+	}
+	if len(entry.Links) != 2 || entry.Links[0] != wantLinks[0] || entry.Links[1] != wantLinks[1] {
+		t.Fatalf("links = %+v, want %+v", entry.Links, wantLinks)
+	}
+	wantNotes := "the other file needs narrowing\n\n- Where: web/other.go:12\n- Severity: should-fix\n- Item: Reliable session recovery (item-1)\n- Round: 2, head head-2"
+	if entry.Notes != wantNotes {
+		t.Fatalf("notes = %q, want %q", entry.Notes, wantNotes)
+	}
+}
+
+// TestBacklogReviewsHoldsOutsideRepairUntilTheReviewClears proves the filing
+// waits for the review that clears: while the round's review still carries a
+// blocking finding, its outside-repair should-fix finding is not filed yet.
+func TestBacklogReviewsHoldsOutsideRepairUntilTheReviewClears(t *testing.T) {
+	env := newBacklogReconcileEnv(t)
+	item := clearedRepairItem(
+		ReviewFinding{Severity: "blocking", Title: "still broken", Path: "web/repair.go"},
+		ReviewFinding{Severity: "should-fix", Title: "narrow the API", Path: "web/other.go", OutsideRepair: true},
+	)
+	env.item(item)
+
+	env.follow.Observe(item)
+
+	if got := backlogTestTitles(t, env.store, backlogTestRoot); len(got) != 0 {
+		t.Fatalf("titles = %v, want nothing filed while the review does not clear", got)
+	}
+}
+
+// TestBacklogReviewsFilesAnOutsideRepairReReportOnce proves a later review that
+// raises the same finding again does not add a second entry.
+func TestBacklogReviewsFilesAnOutsideRepairReReportOnce(t *testing.T) {
+	env := newBacklogReconcileEnv(t)
+	item := clearedRepairItem(ReviewFinding{
+		Severity: "should-fix", Title: "Narrow the API", Path: "web/other.go", OutsideRepair: true,
+	})
+	item.Rounds = append(item.Rounds, FactoryRound{
+		Number: 3, ApprovalRevision: 1, HeadSHA: "head-3",
+		Review: &FactoryReport{
+			Outcome: "complete", InputsAccessible: true, BaseSHA: "base", HeadSHA: "head-3",
+			Findings: []ReviewFinding{{
+				Severity: "should-fix", Title: "  narrow the api ", Path: "web/other.go", OutsideRepair: true,
+			}},
+		},
+	})
+	env.item(item)
+
+	env.follow.Observe(item)
+
+	got := backlogTestTitles(t, env.store, backlogTestRoot)
+	if len(got) != 1 || got[0] != "Narrow the API" {
+		t.Fatalf("titles = %v, want the same finding filed once under the first review's title", got)
+	}
+}
+
 // A title is cut to the store's limit exactly, with no ellipsis to carry it
 // over (truncateRunes would add one and the store would refuse the entry).
 func TestBacklogCutRunesStaysWithinTheTitleLimit(t *testing.T) {

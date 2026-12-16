@@ -331,6 +331,21 @@ void main() {
     test('usage, audit and disk answer', () async {
       await live!.client.usage();
       await live.client.audit();
+      // The whole log, and a page of it filtered the way the Audit section
+      // reads it (who-did-what D5). The fixture's own requests have been
+      // recorded by the time this runs, so the route answers a page.
+      final log = await live.client.auditLog();
+      expect(
+        log.routeMissing,
+        isFalse,
+        reason: 'the bridge serves no GET /api/audit',
+      );
+      final filtered = await live.client.auditLog(actor: 'nobody-by-this-name');
+      expect(
+        filtered.page?.records ?? const [],
+        isEmpty,
+        reason: 'a person no request named answered records',
+      );
       final disk = await live.client.disk();
       expect(disk, isNotNull);
     }, skip: skip);

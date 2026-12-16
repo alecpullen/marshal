@@ -39,6 +39,10 @@ type drainGateFake struct {
 	// serves is false for an owner whose process predates the drain protocol: it
 	// answers "no such method", as an older agent does.
 	serves bool
+	// refuseThaw makes the process answer a withdrawal the way an agent does
+	// when the drain ID names another operation: the gate stays as it is and
+	// the reply reports Thawed false.
+	refuseThaw bool
 }
 
 // set is what the process's own work does: it changes the gate the fake answers
@@ -77,8 +81,19 @@ func (g *drainGateFake) answer(method string, params json.RawMessage) (any, *rpc
 		return nil, &rpcError{Code: -32601, Message: "method not found: " + method}, true
 	}
 	if method == drainThawMethod {
+		// The real agent answers DrainThawResult: the gate nested under "state"
+		// and the outcome in "thawed" (internal/acpwire/drain.go).
+		if g.refuseThaw {
+			return map[string]any{
+				"state":  map[string]any{"drainId": "another-operation", "gate": g.gate},
+				"thawed": false,
+			}, nil, true
+		}
 		g.gate = "open"
-		return map[string]any{"drainId": "", "gate": "open"}, nil, true
+		return map[string]any{
+			"state":  map[string]any{"drainId": "", "gate": "open"},
+			"thawed": true,
+		}, nil, true
 	}
 	members := make([]map[string]any, g.running)
 	for i := range members {

@@ -4,6 +4,7 @@ import '../tokens.dart';
 import 'box.dart';
 import 'hairline.dart';
 import 'icon_btn.dart';
+import 'label.dart';
 import 'press.dart';
 import 'surface.dart';
 import 'tip.dart';
@@ -17,6 +18,8 @@ class RankedItem {
     required this.rank,
     required this.title,
     this.reason,
+    this.group,
+    this.trailing,
     this.onTap,
   });
 
@@ -30,6 +33,17 @@ class RankedItem {
 
   /// Why it sits where it does, in words: "Waiting for a lane".
   final String? reason;
+
+  /// The section this row belongs to, or null when the list has no sections.
+  /// When it is non-null and differs from the previous row's group, the list
+  /// draws a quiet [Label] above the row. The rows stay one list: dragging or
+  /// its arrows still cross the boundaries between groups.
+  final String? group;
+
+  /// A row-local control, such as the queue's priority picker. It sits
+  /// between the title and the arrows on a wide row, and beneath the title on
+  /// a narrow one, so it never steals the row's tap area.
+  final Widget? trailing;
 
   /// Opens what the row is about. Null leaves the row a fact.
   final VoidCallback? onTap;
@@ -79,12 +93,32 @@ class RankedList extends StatelessWidget {
         children: [
           for (var i = 0; i < items.length; i++) ...[
             if (i > 0) const Hairline(),
+            if (_startsGroup(i)) _groupHeader(context, items[i].group!),
             _rankedRow(context, i, movable),
           ],
         ],
       ),
     );
   }
+
+  /// Whether the row at [index] opens a section: it names a group and the row
+  /// before it named a different one (or there is no row before it).
+  bool _startsGroup(int index) {
+    final group = items[index].group;
+    if (group == null) return false;
+    return index == 0 || items[index - 1].group != group;
+  }
+
+  /// A quiet section header above the row that opens a group, in the kit's
+  /// uppercase label (design-system.md §5). It is a fact about the rows, so
+  /// it is never a drag target.
+  Widget _groupHeader(BuildContext context, String group) => Padding(
+    padding: const EdgeInsets.symmetric(
+      horizontal: Space.s12,
+      vertical: Space.s8,
+    ),
+    child: Label(group),
+  );
 
   Widget _rankedRow(BuildContext context, int index, bool movable) {
     return DragTarget<int>(
@@ -105,56 +139,74 @@ class RankedList extends StatelessWidget {
     final e = Ember.of(context);
     final item = items[index];
     final reason = item.reason;
-    final content = Padding(
-      padding: const EdgeInsets.symmetric(
-        horizontal: Space.s12,
-        vertical: Space.s8,
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (movable) ...[
-            _grip(context, index),
-            const SizedBox(width: Space.s8),
-          ],
-          SizedBox(
-            width: Space.s24,
-            child: Text('${item.rank}', style: e.mono.tint(e.faint)),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final narrow = constraints.maxWidth < Layout.narrow;
+        final trailing = item.trailing;
+        final content = Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: Space.s12,
+            vertical: Space.s8,
           ),
-          const SizedBox(width: Space.s8),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  item.title,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: e.bodyStrong,
-                ),
-                if (reason != null && reason.isNotEmpty) ...[
-                  const SizedBox(height: Space.s2),
-                  Text(
-                    reason,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: e.small.tint(e.muted),
-                  ),
-                ],
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (movable) ...[
+                _grip(context, index),
+                const SizedBox(width: Space.s8),
               ],
-            ),
+              SizedBox(
+                width: Space.s24,
+                child: Text('${item.rank}', style: e.mono.tint(e.faint)),
+              ),
+              const SizedBox(width: Space.s8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      item.title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: e.bodyStrong,
+                    ),
+                    if (reason != null && reason.isNotEmpty) ...[
+                      const SizedBox(height: Space.s2),
+                      Text(
+                        reason,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: e.small.tint(e.muted),
+                      ),
+                    ],
+                    // Below `Layout.narrow` the row-local control wraps under
+                    // the title rather than squeezing it: the row still fits
+                    // a phone at twice the text size, and the arrows stay
+                    // reachable.
+                    if (narrow && trailing != null) ...[
+                      const SizedBox(height: Space.s8),
+                      trailing,
+                    ],
+                  ],
+                ),
+              ),
+              if (!narrow && trailing != null) ...[
+                const SizedBox(width: Space.s8),
+                trailing,
+              ],
+              if (movable) ...[const SizedBox(width: Space.s8), _arrows(index)],
+            ],
           ),
-          if (movable) ...[const SizedBox(width: Space.s8), _arrows(index)],
-        ],
-      ),
-    );
-    if (item.onTap == null) return content;
-    return Press(
-      onTap: item.onTap,
-      ringInside: true,
-      builder: (context, state) =>
-          Container(color: state.hovered ? e.hover : null, child: content),
+        );
+        if (item.onTap == null) return content;
+        return Press(
+          onTap: item.onTap,
+          ringInside: true,
+          builder: (context, state) =>
+              Container(color: state.hovered ? e.hover : null, child: content),
+        );
+      },
     );
   }
 

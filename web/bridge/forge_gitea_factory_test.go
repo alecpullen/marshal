@@ -1311,6 +1311,38 @@ func TestGiteaSatisfiesTheFactoryForgeSuite(t *testing.T) {
 	})
 }
 
+// TestGiteaReportsReRunNotOffered: the Gitea family's API has no failed-job
+// re-run, so the adapter says so in its capability report and refuses a re-run
+// rather than pretending it happened (design D6).
+func TestGiteaReportsReRunNotOffered(t *testing.T) {
+	fake := newGiteaFake(t)
+	forge := fake.forge(t)
+	reporter, ok := forge.(bridge.FactoryForgeCapabilities)
+	if !ok {
+		t.Fatal("the Gitea forge has no capability report")
+	}
+	report, err := reporter.FactoryCapabilities(context.Background(), fake.repo(), bridge.Credential{Kind: "pat"})
+	if err != nil {
+		t.Fatalf("read the capability report: %v", err)
+	}
+	found := false
+	for _, c := range report {
+		if c.Operation != bridge.FactoryOperationReRunCheck {
+			continue
+		}
+		found = true
+		if c.Supported || c.Reason == "" {
+			t.Fatalf("a Gitea forge reports re-run check as %+v, want unsupported with a reason", c)
+		}
+	}
+	if !found {
+		t.Fatal("the capability report does not name the re-run operation")
+	}
+	if _, err := bridge.FactoryCheckRerunnerFor(forge); !errors.Is(err, bridge.ErrFactoryCheckReRunUnsupported) {
+		t.Fatalf("a Gitea forge without re-runs answered %v, want %v", err, bridge.ErrFactoryCheckReRunUnsupported)
+	}
+}
+
 // TestGiteaBranchDeleteSettlesARefusedDeleteByReadingTheBranch: Forgejo 13
 // answers the delete of a branch it no longer holds with a 500 whose message
 // says the object does not exist, where Gitea answers 404. A live run of the

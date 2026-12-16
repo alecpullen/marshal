@@ -458,3 +458,40 @@ func TestFactoryCIRequiredSkipAfterAFailureIsTheFailure(t *testing.T) {
 		t.Fatalf("a cancelled required check gave %q, want blocked", state)
 	}
 }
+
+// TestFactoryGitHubReRunsFailedCheck holds the GitHub adapter's re-run to the
+// two ways GitHub re-runs: the Actions rerun-failed-jobs endpoint when the
+// check's link names a workflow run, and the check-run re-request endpoint when
+// all the check carries is its own id. A check with neither is refused rather
+// than silently treated as re-run (design D6).
+func TestFactoryGitHubReRunsFailedCheck(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		check    CheckInfo
+		wantPath string
+	}{
+		{"actions run", CheckInfo{Name: "build", URL: "https://github.com/o/r/actions/runs/77/job/42"}, "/repos/o/r/actions/runs/77/rerun-failed-jobs"},
+		{"check run", CheckInfo{ID: 9, Name: "lint", URL: "https://ci.example/checks/9"}, "/repos/o/r/check-runs/9/rerequest"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotMethod, gotPath string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotMethod, gotPath = r.Method, r.URL.Path
+				fmt.Fprint(w, `{}`)
+			}))
+			defer srv.Close()
+			g := &githubForge{srv.Client()}
+			repo := Repo{URL: "https://github.com/o/r", APIBase: srv.URL}
+			if err := g.ReRunFactoryCheck(context.Background(), repo, tc.check, Credential{Kind: "pat"}); err != nil {
+				t.Fatalf("re-run the failed check: %v", err)
+			}
+			if gotMethod != http.MethodPost || gotPath != tc.wantPath {
+				t.Fatalf("re-run sent %s %s, want POST %s", gotMethod, gotPath, tc.wantPath)
+			}
+		})
+	}
+	err := (&githubForge{http.DefaultClient}).ReRunFactoryCheck(context.Background(), Repo{URL: "https://github.com/o/r"}, CheckInfo{Name: "build"}, Credential{Kind: "pat"})
+	if !errors.Is(err, ErrFactoryCheckReRunUnsupported) {
+		t.Fatalf("a check with no run to re-run answered %v, want %v", err, ErrFactoryCheckReRunUnsupported)
+	}
+}

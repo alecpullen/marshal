@@ -41,6 +41,9 @@ const (
 	// still at the reviewed head, so one somebody else pushed to is refused
 	// rather than merged.
 	FactoryOperationMergeHeadGuard FactoryForgeOperation = "merge with head guard"
+	// FactoryOperationReRunCheck re-runs a failed check's failed jobs, so a
+	// flaky failure is confirmed before it costs a round (design D6).
+	FactoryOperationReRunCheck FactoryForgeOperation = "re-run check"
 )
 
 // FactoryForgeOperations is every operation a capability report may name, in
@@ -56,6 +59,7 @@ var FactoryForgeOperations = []FactoryForgeOperation{
 	FactoryOperationDeleteBranch,
 	FactoryOperationMerge,
 	FactoryOperationMergeHeadGuard,
+	FactoryOperationReRunCheck,
 }
 
 // FactoryRequiredOperations is what a repository's forge must support for the
@@ -192,10 +196,36 @@ func FactoryCapabilitiesFrom(f Forge) FactoryCapabilitySet {
 		set[FactoryOperationMerge] = ""
 		set[FactoryOperationMergeHeadGuard] = ""
 	}
+	if _, ok := f.(FactoryCheckRerunner); ok {
+		set[FactoryOperationReRunCheck] = ""
+	}
 	return set
 }
 
 var ErrFactoryForgeUnsupported = errors.New("forge does not support factory CI and draft lifecycle")
+
+// FactoryCheckRerunner is optional: a forge that can re-run a failed check's
+// failed jobs. A forge whose API offers none does not implement it, and its
+// capability report says so; the factory skips the re-run and sends the item
+// back as it always has (design D6).
+type FactoryCheckRerunner interface {
+	ReRunFactoryCheck(ctx context.Context, repo Repo, check CheckInfo, cred Credential) error
+}
+
+// ErrFactoryCheckReRunUnsupported reports a forge that cannot re-run a failed
+// check, or a check its API has no failed jobs to re-run.
+var ErrFactoryCheckReRunUnsupported = errors.New("forge does not support re-running a failed check")
+
+// FactoryCheckRerunnerFor answers the forge's check re-run capability, or the
+// typed unsupported error. A check the forge cannot re-run is skipped rather
+// than simulated.
+func FactoryCheckRerunnerFor(f Forge) (FactoryCheckRerunner, error) {
+	v, ok := f.(FactoryCheckRerunner)
+	if !ok {
+		return nil, ErrFactoryCheckReRunUnsupported
+	}
+	return v, nil
+}
 
 // FactoryConflictConfirmFunc answers whether a pull request's head really
 // conflicts with its base, by a trial merge in the factory's own checkout. A

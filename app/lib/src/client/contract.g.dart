@@ -10459,6 +10459,85 @@ class FactoryAcceptance {
   }
 }
 
+/// FactoryFlakyCheck is one check on a round's head whose failure a single
+/// re-run cleared: the check and the link to the failed run it replaced (design
+/// D6).
+class FactoryFlakyCheck {
+  const FactoryFlakyCheck({
+    required this.key,
+    this.failedURL,
+  });
+
+  final FactoryCheckKey key;
+  final String? failedURL;
+
+  factory FactoryFlakyCheck.fromJson(Map<String, dynamic> json) {
+    return FactoryFlakyCheck(
+      key: _object(
+        json['key'],
+        FactoryCheckKey.fromJson,
+      ),
+      failedURL: json['failedUrl'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['key'] = key.toJson();
+    if (failedURL != null) {
+      json['failedUrl'] = failedURL;
+    }
+    return json;
+  }
+}
+
+/// FactoryCheckRerun records one failed check the factory re-ran once on a
+/// round's head before sending the item back. FailedID and FailedURL name the
+/// failed run it replaced, so a failure that was itself the re-run's result is
+/// sent back rather than re-run again; Skipped says the forge could not re-run
+/// the check, and the item goes back as it would have without a re-run (design
+/// D6).
+class FactoryCheckRerun {
+  const FactoryCheckRerun({
+    required this.key,
+    this.failedID,
+    this.failedURL,
+    this.skipped,
+  });
+
+  final FactoryCheckKey key;
+  final String? failedID;
+  final String? failedURL;
+  final bool? skipped;
+
+  factory FactoryCheckRerun.fromJson(Map<String, dynamic> json) {
+    return FactoryCheckRerun(
+      key: _object(
+        json['key'],
+        FactoryCheckKey.fromJson,
+      ),
+      failedID: json['failedId'] as String?,
+      failedURL: json['failedUrl'] as String?,
+      skipped: json['skipped'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['key'] = key.toJson();
+    if (failedID != null) {
+      json['failedId'] = failedID;
+    }
+    if (failedURL != null) {
+      json['failedUrl'] = failedURL;
+    }
+    if (skipped != null) {
+      json['skipped'] = skipped;
+    }
+    return json;
+  }
+}
+
 class FactoryRound {
   const FactoryRound({
     required this.number,
@@ -10476,6 +10555,8 @@ class FactoryRound {
     this.acceptance,
     this.prePush,
     this.causes,
+    this.flaky,
+    this.reruns,
   });
 
   final int number;
@@ -10514,6 +10595,13 @@ class FactoryRound {
   /// causes is one nobody derived, so it spends the allowance as rounds always
   /// did (design D1).
   final List<String>? causes;
+  /// Flaky records the checks whose failure a re-run cleared, with the failed
+  /// run's link, and Reruns records the failed checks already re-run once on
+  /// this head so a second failure is sent back rather than re-run again. Both
+  /// are appended last and omitted when empty, so a round journalled before
+  /// them replays unchanged (design D6).
+  final List<FactoryFlakyCheck>? flaky;
+  final List<FactoryCheckRerun>? reruns;
 
   factory FactoryRound.fromJson(Map<String, dynamic> json) {
     return FactoryRound(
@@ -10550,6 +10638,14 @@ class FactoryRound {
         json['causes'],
         (value) => value as String,
       ),
+      flaky: _listOrNull(
+        json['flaky'],
+        (value) => _object(value, FactoryFlakyCheck.fromJson),
+      ),
+      reruns: _listOrNull(
+        json['reruns'],
+        (value) => _object(value, FactoryCheckRerun.fromJson),
+      ),
     );
   }
 
@@ -10577,6 +10673,16 @@ class FactoryRound {
     }
     if (causes != null) {
       json['causes'] = causes!;
+    }
+    if (flaky != null) {
+      json['flaky'] = [
+        for (final value in flaky!) value.toJson(),
+      ];
+    }
+    if (reruns != null) {
+      json['reruns'] = [
+        for (final value in reruns!) value.toJson(),
+      ];
     }
     return json;
   }

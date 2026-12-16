@@ -32,6 +32,9 @@ type deliveryHarness struct {
 	loseKind                                  string
 	cancelTurn, readyRace                     bool
 	forcePRHead, loseCompensation, loseCancel bool
+	// rerun records that the fake forge was asked to re-run a failed check, so
+	// the next list reports the re-run's new attempt of the same check.
+	rerun bool
 	// handBack makes the first implementer turn hand the plan back with two
 	// pieces named as remaining, so a scenario can drive a continuation. It
 	// writes part-one.txt and leaves part-two.txt for the finishing turn.
@@ -109,6 +112,13 @@ func (d deliveryAdapter) Execute(ctx context.Context, i FactoryItem, e FactoryEf
 func (h *deliveryHarness) github(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if r.Method == "POST" && (strings.HasSuffix(r.URL.Path, "/rerequest") || strings.HasSuffix(r.URL.Path, "/rerun-failed-jobs")) {
+		// A re-run publishes a new attempt of the same check; this fixture's
+		// failed head fails that attempt too, so the item is sent back as today.
+		h.rerun = true
+		fmt.Fprint(w, `{}`)
+		return
+	}
 	if strings.Contains(r.URL.Path, "/check-runs/") {
 		fmt.Fprint(w, `{"output":{"text":"fixture failure"}}`)
 		return
@@ -120,7 +130,11 @@ func (h *deliveryHarness) github(w http.ResponseWriter, r *http.Request) {
 		if sha == h.firstHead {
 			conclusion = "failure"
 		}
-		fmt.Fprintf(w, `{"total_count":1,"check_runs":[{"id":9,"name":"build","head_sha":%q,"status":"completed","conclusion":%q,"app":{"id":7}}]}`, sha, conclusion)
+		id := 9
+		if h.rerun {
+			id = 10
+		}
+		fmt.Fprintf(w, `{"total_count":1,"check_runs":[{"id":%d,"name":"build","head_sha":%q,"status":"completed","conclusion":%q,"app":{"id":7}}]}`, id, sha, conclusion)
 		return
 	}
 	if strings.HasSuffix(r.URL.Path, "/statuses") {

@@ -396,6 +396,36 @@ func (g *githubForge) SetFactoryPRBase(ctx context.Context, repo Repo, number in
 	return nil
 }
 
+// ReRunFactoryCheck asks GitHub to re-run a failed check's failed jobs: the
+// Actions rerun-failed-jobs endpoint when the check's link names a workflow
+// run, and the check-run re-request endpoint when all the check carries is its
+// own id. A check that carries neither cannot be re-run, and says so rather
+// than pretending it was (design D6).
+func (g *githubForge) ReRunFactoryCheck(ctx context.Context, repo Repo, check CheckInfo, cred Credential) error {
+	if strings.TrimSpace(check.Name) == "" {
+		return fmt.Errorf("incomplete factory check re-run request")
+	}
+	root, err := factoryRepoPath(repo)
+	if err != nil {
+		return err
+	}
+	if m := githubRunRe.FindStringSubmatch(check.URL); len(m) > 1 {
+		req, err := g.newRequest(repo, "POST", root+"/actions/runs/"+m[1]+"/rerun-failed-jobs", nil, cred)
+		if err != nil {
+			return err
+		}
+		return doJSON(ctx, g.client, req, nil)
+	}
+	if check.ID > 0 {
+		req, err := g.newRequest(repo, "POST", root+"/check-runs/"+strconv.FormatInt(check.ID, 10)+"/rerequest", nil, cred)
+		if err != nil {
+			return err
+		}
+		return doJSON(ctx, g.client, req, nil)
+	}
+	return fmt.Errorf("%w: check %q carries no run to re-run", ErrFactoryCheckReRunUnsupported, check.Name)
+}
+
 // DeleteFactoryBranch removes a branch from the repository, which is how the
 // integration branch a stack no longer stands on is retired once its last need
 // has merged (spec §4.5). A branch GitHub no longer holds is the wanted state,

@@ -60,6 +60,10 @@ type (
 	FactoryExcerpt = contract.FactoryExcerpt
 	// FactoryRound is contract.FactoryRound.
 	FactoryRound = contract.FactoryRound
+	// FactoryFlakyCheck is contract.FactoryFlakyCheck.
+	FactoryFlakyCheck = contract.FactoryFlakyCheck
+	// FactoryCheckRerun is contract.FactoryCheckRerun.
+	FactoryCheckRerun = contract.FactoryCheckRerun
 	// FactoryDelegatedTurn is contract.FactoryDelegatedTurn.
 	FactoryDelegatedTurn = contract.FactoryDelegatedTurn
 	// FactoryEffect is contract.FactoryEffect.
@@ -339,6 +343,16 @@ type FactoryObservation struct {
 	// Both are bridge-internal and never serialized.
 	Branch     string `json:"-"`
 	InProgress bool   `json:"-"`
+	// CheckReRunnable says the item's forge offers a failed check's failed
+	// jobs re-run, read from the forge's optional interface, so the controller
+	// confirms a failed check before sending the item back (design D6). It is
+	// bridge-internal and never serialized.
+	CheckReRunnable bool `json:"-"`
+	// TargetFailed names the failed checks of the newest round that the target
+	// branch's current head also fails, read when the forge can say. The item
+	// waits on the target rather than starting a round (design D6). It is
+	// bridge-internal and never serialized.
+	TargetFailed []FactoryCheckKey `json:"-"`
 }
 
 // Approval authority origin values, recorded in provenance so an entry says

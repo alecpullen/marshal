@@ -173,6 +173,10 @@ func (g *giteaForge) FactoryCapabilities(ctx context.Context, repo Repo, cred Cr
 func giteaFamilyCapabilities() []FactoryForgeCapability {
 	report := make([]FactoryForgeCapability, 0, len(FactoryForgeOperations))
 	for _, op := range FactoryForgeOperations {
+		if op == FactoryOperationReRunCheck {
+			report = append(report, FactoryForgeCapability{Operation: op, Supported: false, Reason: "this forge's API offers no failed-job re-run"})
+			continue
+		}
 		report = append(report, FactoryForgeCapability{Operation: op, Supported: true})
 	}
 	return report

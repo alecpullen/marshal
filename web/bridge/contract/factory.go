@@ -554,6 +554,27 @@ const (
 	FactoryRoundCauseResume = "resume"
 )
 
+// FactoryFlakyCheck is one check on a round's head whose failure a single
+// re-run cleared: the check and the link to the failed run it replaced (design
+// D6).
+type FactoryFlakyCheck struct {
+	Key       FactoryCheckKey `json:"key"`
+	FailedURL string          `json:"failedUrl,omitempty"`
+}
+
+// FactoryCheckRerun records one failed check the factory re-ran once on a
+// round's head before sending the item back. FailedID and FailedURL name the
+// failed run it replaced, so a failure that was itself the re-run's result is
+// sent back rather than re-run again; Skipped says the forge could not re-run
+// the check, and the item goes back as it would have without a re-run (design
+// D6).
+type FactoryCheckRerun struct {
+	Key       FactoryCheckKey `json:"key"`
+	FailedID  string          `json:"failedId,omitempty"`
+	FailedURL string          `json:"failedUrl,omitempty"`
+	Skipped   bool            `json:"skipped,omitempty"`
+}
+
 type FactoryRound struct {
 	Number            int            `json:"number"`
 	ApprovalRevision  uint64         `json:"approvalRevision"`
@@ -591,6 +612,13 @@ type FactoryRound struct {
 	// causes is one nobody derived, so it spends the allowance as rounds always
 	// did (design D1).
 	Causes []string `json:"causes,omitempty"`
+	// Flaky records the checks whose failure a re-run cleared, with the failed
+	// run's link, and Reruns records the failed checks already re-run once on
+	// this head so a second failure is sent back rather than re-run again. Both
+	// are appended last and omitted when empty, so a round journalled before
+	// them replays unchanged (design D6).
+	Flaky  []FactoryFlakyCheck `json:"flaky,omitempty"`
+	Reruns []FactoryCheckRerun `json:"reruns,omitempty"`
 }
 
 // FactoryDelegatedTurn is one worker turn's delegated child work: the children
@@ -713,6 +741,11 @@ type FactoryOutcome struct {
 	// the wire: the controller journals the event from it, and the line the
 	// review's summary carries is already inside the report.
 	ReviewerDirtyPaths []string `json:"-"`
+	// Reruns is what a re-run effect did for each failed check it answered: the
+	// failed check's identity and link, and whether the forge could re-run it. A
+	// bridge-internal carrier, never on the wire: the controller copies it onto
+	// the round (design D6).
+	Reruns []FactoryCheckRerun `json:"-"`
 }
 
 // FactoryDecision is the question a work item stops on: its kind, the words a

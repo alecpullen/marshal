@@ -19,6 +19,7 @@ package factoryforgetest
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -136,6 +137,12 @@ type Unarranged interface {
 	Unarranged(behaviour string) (reason string, ok bool)
 }
 
+// ReRunCounter is optional: a server behind a forge that offers check re-runs
+// reports how many re-run requests it has received for a head since Reset.
+type ReRunCounter interface {
+	ReRuns(head string) int
+}
+
 // unarranged reports why the server behind this suite cannot arrange a
 // behaviour, or that it can.
 func unarranged(s Server, behaviour string) (string, bool) {
@@ -160,6 +167,7 @@ const (
 	behaviourCIEvidence         = "reports every CI report, newest per check"
 	behaviourCITruncated        = "never calls truncated evidence complete"
 	behaviourFailedCheck        = "offers a failed check a log or says where to look"
+	behaviourReRunCheck         = "re-runs a failed check's failed jobs"
 	behaviourMergeability       = "reports mergeability"
 	behaviourRetarget           = "retargets a pull request"
 	behaviourMergeMovedHead     = "refuses a merge at a moved head"
@@ -208,6 +216,7 @@ func Run(t *testing.T, s Suite) {
 		{behaviourCIEvidence, ciEvidence},
 		{behaviourCITruncated, ciTruncated},
 		{behaviourFailedCheck, failedCheckEvidence},
+		{behaviourReRunCheck, reRunFailedCheck},
 		{behaviourMergeability, mergeability},
 		{behaviourRetarget, retarget},
 		{behaviourMergeMovedHead, mergeMovedHead},
@@ -443,6 +452,57 @@ func failedCheckEvidence(t *testing.T, s Suite) {
 	}
 }
 
+// reRunFailedCheck: a forge that offers a failed check's failed jobs re-run
+// sends the request through its API, and the server behind it sees one re-run for
+// the head. A forge whose API has no re-run skips the behaviour, and its
+// capability report says the operation is unsupported (design D6).
+func reRunFailedCheck(t *testing.T, s Suite) {
+	runner, err := bridge.FactoryCheckRerunnerFor(s.Forge)
+	if err != nil {
+		if !errors.Is(err, bridge.ErrFactoryCheckReRunUnsupported) {
+			t.Fatalf("a forge without re-runs answered %v, want %v", err, bridge.ErrFactoryCheckReRunUnsupported)
+		}
+		t.Skip("this forge does not re-run failed checks; the suite records that as its capability")
+	}
+	forge := factoryForge(t, s)
+	s.Server.Open("marshal/factory/item", "main", "head-1")
+	kind := servedKinds(s)[0]
+	s.Server.Checks("head-1", Check{
+		Kind: kind, Name: "build", AppID: checkAppID(kind),
+		Status: "completed", Conclusion: "failure", Log: "boom",
+		URL: "https://forge.example/checks/7",
+	})
+	ci, err := forge.ObserveFactoryCI(context.Background(), s.Repo, "head-1", s.Cred)
+	if err != nil {
+		t.Fatalf("observe CI: %v", err)
+	}
+	var failed bridge.FactoryCheck
+	found := false
+	for _, c := range ci.Checks {
+		if c.Conclusion == "failure" {
+			failed, found = c, true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("the failed check the server published was not observed: %+v", ci.Checks)
+	}
+	check := bridge.CheckInfo{Name: failed.Key.Name, Conclusion: failed.Conclusion, URL: failed.URL, Ref: failed.SHA}
+	if id, err := strconv.ParseInt(failed.ID, 10, 64); err == nil {
+		check.ID = id
+	}
+	if err := runner.ReRunFactoryCheck(context.Background(), s.Repo, check, s.Cred); err != nil {
+		t.Fatalf("re-run the failed check: %v", err)
+	}
+	counter, ok := s.Server.(ReRunCounter)
+	if !ok {
+		t.Fatal("the server behind a forge that offers re-runs does not report its re-runs")
+	}
+	if got := counter.ReRuns("head-1"); got != 1 {
+		t.Fatalf("the server received %d re-run requests for head-1, want one", got)
+	}
+}
+
 // mergeability: what the forge says about merging reaches the factory as one of
 // three answers, and "not computed yet" is never read as a conflict.
 //
@@ -639,6 +699,8 @@ func unsupportedRefused(t *testing.T, s Suite) {
 			_, err = bridge.FactoryBranchDeleterFor(s.Forge)
 		case bridge.FactoryOperationMerge, bridge.FactoryOperationMergeHeadGuard:
 			_, err = bridge.FactoryPRMergerFor(s.Forge)
+		case bridge.FactoryOperationReRunCheck:
+			_, err = bridge.FactoryCheckRerunnerFor(s.Forge)
 		default:
 			continue
 		}

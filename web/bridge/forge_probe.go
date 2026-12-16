@@ -465,6 +465,10 @@ func probeFromDescription(d forgeAPIDescription) ([]string, forgeProbeResult) {
 	result.actions.Logs = d.hasOperation("GET", "/repos/{owner}/{repo}/actions/jobs/{job_id}/logs")
 	present[FactoryOperationCILogs] = result.actions.Runs && result.actions.Jobs && result.actions.Logs
 
+	// The Gitea family's API offers no failed-job re-run at all, so that
+	// operation is always absent.
+	present[FactoryOperationReRunCheck] = false
+
 	for _, op := range FactoryForgeOperations {
 		if present[op] {
 			continue
@@ -490,6 +494,8 @@ func (d forgeAPIDescription) reasonFor(op FactoryForgeOperation, present map[Fac
 		}
 	case FactoryOperationMergeHeadGuard:
 		return "this instance's API description merges a pull request without a head commit guard"
+	case FactoryOperationReRunCheck:
+		return "this instance's API description offers no failed-job re-run"
 	}
 	return "this instance's API description does not list it"
 }
@@ -530,6 +536,9 @@ func probeFromEndpoints(ctx context.Context, client *http.Client, repo Repo, roo
 		FactoryOperationMerge:          true,
 		FactoryOperationMergeHeadGuard: true,
 	}
+	// The Gitea family's API offers no failed-job re-run, so the re-run
+	// operation is reported absent with a reason of its own.
+	result.reasons[FactoryOperationReRunCheck] = "this instance's API offers no failed-job re-run"
 
 	owner, name, err := parseOwnerRepo(repo.URL)
 	if err != nil {

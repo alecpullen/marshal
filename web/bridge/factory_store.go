@@ -1580,6 +1580,7 @@ func factoryNormalize(r *FactoryCreate) error {
 		field string
 	}{
 		{c.MaxRounds, "config.maxRounds"},
+		{c.MaxMerges, "config.maxMerges"},
 		{c.CIPollSeconds, "config.ciPollSeconds"},
 		{c.CIWaitSeconds, "config.ciWaitSeconds"},
 	} {
@@ -1589,6 +1590,9 @@ func factoryNormalize(r *FactoryCreate) error {
 	}
 	if c.MaxRounds == 0 {
 		c.MaxRounds = 5
+	}
+	if c.MaxMerges == 0 {
+		c.MaxMerges = 6
 	}
 	if c.CIPollSeconds == 0 {
 		c.CIPollSeconds = 15

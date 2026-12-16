@@ -455,3 +455,44 @@ func TestFactoryActTargetBindsTheDeliveryChoice(t *testing.T) {
 		}
 	}
 }
+
+// TestFactoryActCarriesTheMergeGrant proves the merge grant a caller sends
+// reaches the command, so an MCP retry can continue an item stopped on the
+// merge cap as the status advertises (design D3).
+func TestFactoryActCarriesTheMergeGrant(t *testing.T) {
+	item := FactoryItem{ID: "i1", Decision: &FactoryDecision{ID: "d1", Kind: "merge_cap"}}
+	cmd := factoryActCommand("retry", factoryToolActItemArg{ItemID: "i1", ExpectedVersion: 3, Rounds: 1, Merges: 3},
+		item, "main moved faster than the work", "r1")
+	if cmd.AdditionalMerges != 3 {
+		t.Fatalf("command merges = %d, want the three the call named", cmd.AdditionalMerges)
+	}
+	if cmd.AdditionalRounds != 1 {
+		t.Fatalf("command rounds = %d, want the one the call named", cmd.AdditionalRounds)
+	}
+}
+
+// TestFactoryActRefusesAMisplacedMergeGrant proves merges belong to a retry
+// alone, and that a negative grant is refused.
+func TestFactoryActRefusesAMisplacedMergeGrant(t *testing.T) {
+	item := FactoryItem{ID: "i1", Decision: &FactoryDecision{ID: "d1", Kind: "merge_cap"}}
+	if _, refused := factoryActArgsRefusal("retry", factoryToolActItemArg{ItemID: "i1", Merges: -1}, item, 0); !refused {
+		t.Fatal("a retry with negative merges was admitted")
+	}
+	if _, refused := factoryActArgsRefusal("stop", factoryToolActItemArg{ItemID: "i1", Merges: 1}, item, 0); !refused {
+		t.Fatal("a stop carried a merge grant")
+	}
+}
+
+// TestFactoryActTargetBindsTheMergeGrant proves a user-direction receipt binds
+// the merge grant: a receipt confirmed for one grant is no evidence for another.
+func TestFactoryActTargetBindsTheMergeGrant(t *testing.T) {
+	base := factoryToolActArgs{Items: []factoryToolActItemArg{{ItemID: "i1", ExpectedVersion: 3, Rounds: 1, Merges: 1}}}
+	same := factoryToolActArgs{Items: []factoryToolActItemArg{{ItemID: "i1", ExpectedVersion: 3, Rounds: 1, Merges: 1}}}
+	if got, want := factoryActTargetArguments("retry", base), factoryActTargetArguments("retry", same); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the same merge grant gave two targets %v and %v", got, want)
+	}
+	more := factoryToolActArgs{Items: []factoryToolActItemArg{{ItemID: "i1", ExpectedVersion: 3, Rounds: 1, Merges: 3}}}
+	if reflect.DeepEqual(factoryActTargetArguments("retry", base), factoryActTargetArguments("retry", more)) {
+		t.Fatal("a receipt confirmed for one merge grant covered another")
+	}
+}

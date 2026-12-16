@@ -9925,6 +9925,7 @@ class FactoryConfig {
     required this.expectedChecks,
     required this.noRequiredCIAcknowledged,
     required this.maxRounds,
+    this.maxMerges,
     required this.ciPollSeconds,
     required this.ciWaitSeconds,
     this.implementerSubagents,
@@ -9949,6 +9950,11 @@ class FactoryConfig {
   /// The tag's spelling is pre-move and load-bearing; see factory_tags_test.go.
   final bool noRequiredCIAcknowledged;
   final int maxRounds;
+  /// MaxMerges caps the conflict merges one approval may use: the rounds that
+  /// merge the target branch into the delivery pull request (design D3). Six
+  /// by default, set per factory, and omitted when zero so a configuration
+  /// journalled before it existed keeps its bytes.
+  final int? maxMerges;
   final int ciPollSeconds;
   final int ciWaitSeconds;
   /// ImplementerSubagents and ReviewerSubagents hold only the work item's
@@ -9999,6 +10005,7 @@ class FactoryConfig {
       ),
       noRequiredCIAcknowledged: json['noRequiredCiAcknowledged'] as bool,
       maxRounds: (json['maxRounds'] as num).toInt(),
+      maxMerges: (json['maxMerges'] as num?)?.toInt(),
       ciPollSeconds: (json['ciPollSeconds'] as num).toInt(),
       ciWaitSeconds: (json['ciWaitSeconds'] as num).toInt(),
       implementerSubagents: _objectOrNull(
@@ -10039,6 +10046,9 @@ class FactoryConfig {
     ];
     json['noRequiredCiAcknowledged'] = noRequiredCIAcknowledged;
     json['maxRounds'] = maxRounds;
+    if (maxMerges != null) {
+      json['maxMerges'] = maxMerges;
+    }
     json['ciPollSeconds'] = ciPollSeconds;
     json['ciWaitSeconds'] = ciWaitSeconds;
     if (implementerSubagents != null) {
@@ -10484,12 +10494,17 @@ class FactoryGrant {
     required this.id,
     required this.reason,
     required this.additionalRounds,
+    this.additionalMerges,
     required this.at,
   });
 
   final String id;
   final String reason;
   final int additionalRounds;
+  /// AdditionalMerges extends the approval's conflict-merge cap rather than
+  /// its repair-round allowance (design D3). It is omitted when zero, so a
+  /// grant journalled before it existed keeps its bytes.
+  final int? additionalMerges;
   final String at;
 
   factory FactoryGrant.fromJson(Map<String, dynamic> json) {
@@ -10497,6 +10512,7 @@ class FactoryGrant {
       id: json['id'] as String,
       reason: json['reason'] as String,
       additionalRounds: (json['additionalRounds'] as num).toInt(),
+      additionalMerges: (json['additionalMerges'] as num?)?.toInt(),
       at: json['at'] as String,
     );
   }
@@ -10506,6 +10522,9 @@ class FactoryGrant {
     json['id'] = id;
     json['reason'] = reason;
     json['additionalRounds'] = additionalRounds;
+    if (additionalMerges != null) {
+      json['additionalMerges'] = additionalMerges;
+    }
     json['at'] = at;
     return json;
   }
@@ -12578,6 +12597,7 @@ class FactoryEvent {
     required this.message,
     required this.effectID,
     this.provenance,
+    this.targetSHA,
   });
 
   final int sequence;
@@ -12589,6 +12609,11 @@ class FactoryEvent {
   /// from every record journalled before it existed, so those bytes are
   /// unchanged.
   final FactoryProvenance? provenance;
+  /// TargetSHA is the target branch commit a recorded conflict merges, when a
+  /// conflict is journalled while a review or check result is still in flight
+  /// and no resume effect carries it yet (design D3, D4). It is omitted when
+  /// empty, so every earlier record keeps its bytes.
+  final String? targetSHA;
 
   factory FactoryEvent.fromJson(Map<String, dynamic> json) {
     return FactoryEvent(
@@ -12601,6 +12626,7 @@ class FactoryEvent {
         json['provenance'],
         FactoryProvenance.fromJson,
       ),
+      targetSHA: json['targetSha'] as String?,
     );
   }
 
@@ -12613,6 +12639,9 @@ class FactoryEvent {
     json['effectId'] = effectID;
     if (provenance != null) {
       json['provenance'] = provenance!.toJson();
+    }
+    if (targetSHA != null) {
+      json['targetSha'] = targetSHA;
     }
     return json;
   }
@@ -13414,6 +13443,7 @@ class FactoryCommand {
     required this.reason,
     required this.expectedVersion,
     required this.additionalRounds,
+    this.additionalMerges,
     this.replacement,
     required this.implementerRouting,
     required this.reviewerRouting,
@@ -13434,6 +13464,11 @@ class FactoryCommand {
   final String reason;
   final int expectedVersion;
   final int additionalRounds;
+  /// AdditionalMerges is the merge grant a retry of a merge_cap decision
+  /// carries: it extends the conflict-merge cap, never the repair allowance.
+  /// It is omitted when zero, so a command journalled before it existed keeps
+  /// its bytes.
+  final int? additionalMerges;
   final FactoryCreate? replacement;
   final Object? implementerRouting;
   final Object? reviewerRouting;
@@ -13488,6 +13523,7 @@ class FactoryCommand {
       reason: json['reason'] as String,
       expectedVersion: (json['expectedVersion'] as num).toInt(),
       additionalRounds: (json['additionalRounds'] as num).toInt(),
+      additionalMerges: (json['additionalMerges'] as num?)?.toInt(),
       replacement: _objectOrNull(
         json['replacement'],
         FactoryCreate.fromJson,
@@ -13526,6 +13562,9 @@ class FactoryCommand {
     json['reason'] = reason;
     json['expectedVersion'] = expectedVersion;
     json['additionalRounds'] = additionalRounds;
+    if (additionalMerges != null) {
+      json['additionalMerges'] = additionalMerges;
+    }
     json['replacement'] = replacement?.toJson();
     json['implementerRouting'] = implementerRouting;
     json['reviewerRouting'] = reviewerRouting;
@@ -23439,6 +23478,7 @@ class FactoryDefaults {
     this.reviewerInstructions,
     this.expectedChecks,
     this.maxRounds,
+    this.maxMerges,
     this.ciPollSeconds,
     this.ciWaitSeconds,
     this.implementerSubagents,
@@ -23457,6 +23497,7 @@ class FactoryDefaults {
   final String? reviewerInstructions;
   final List<FactoryCheckKey>? expectedChecks;
   final int? maxRounds;
+  final int? maxMerges;
   final int? ciPollSeconds;
   final int? ciWaitSeconds;
   final FactorySubagentOverrides? implementerSubagents;
@@ -23492,6 +23533,7 @@ class FactoryDefaults {
         (value) => _object(value, FactoryCheckKey.fromJson),
       ),
       maxRounds: (json['maxRounds'] as num?)?.toInt(),
+      maxMerges: (json['maxMerges'] as num?)?.toInt(),
       ciPollSeconds: (json['ciPollSeconds'] as num?)?.toInt(),
       ciWaitSeconds: (json['ciWaitSeconds'] as num?)?.toInt(),
       implementerSubagents: _objectOrNull(
@@ -23539,6 +23581,9 @@ class FactoryDefaults {
     }
     if (maxRounds != null) {
       json['maxRounds'] = maxRounds;
+    }
+    if (maxMerges != null) {
+      json['maxMerges'] = maxMerges;
     }
     if (ciPollSeconds != null) {
       json['ciPollSeconds'] = ciPollSeconds;

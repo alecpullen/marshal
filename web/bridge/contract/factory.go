@@ -265,8 +265,13 @@ type FactoryConfig struct {
 	// The tag's spelling is pre-move and load-bearing; see factory_tags_test.go.
 	NoRequiredCIAcknowledged bool `json:"noRequiredCiAcknowledged"`
 	MaxRounds                int  `json:"maxRounds"`
-	CIPollSeconds            int  `json:"ciPollSeconds"`
-	CIWaitSeconds            int  `json:"ciWaitSeconds"`
+	// MaxMerges caps the conflict merges one approval may use: the rounds that
+	// merge the target branch into the delivery pull request (design D3). Six
+	// by default, set per factory, and omitted when zero so a configuration
+	// journalled before it existed keeps its bytes.
+	MaxMerges     int `json:"maxMerges,omitempty"`
+	CIPollSeconds int `json:"ciPollSeconds"`
+	CIWaitSeconds int `json:"ciWaitSeconds"`
 	// ImplementerSubagents and ReviewerSubagents hold only the work item's
 	// explicit subagent overrides: nil means inherit. Nothing is copied onto
 	// the draft from the project's defaults, so a draft follows a project
@@ -499,9 +504,13 @@ func (w FactoryWorker) MarshalJSON() ([]byte, error) {
 }
 
 type FactoryGrant struct {
-	ID               string    `json:"id"`
-	Reason           string    `json:"reason"`
-	AdditionalRounds int       `json:"additionalRounds"`
+	ID               string `json:"id"`
+	Reason           string `json:"reason"`
+	AdditionalRounds int    `json:"additionalRounds"`
+	// AdditionalMerges extends the approval's conflict-merge cap rather than
+	// its repair-round allowance (design D3). It is omitted when zero, so a
+	// grant journalled before it existed keeps its bytes.
+	AdditionalMerges int       `json:"additionalMerges,omitempty"`
 	At               time.Time `json:"at"`
 }
 
@@ -1178,6 +1187,11 @@ type FactoryEvent struct {
 	// from every record journalled before it existed, so those bytes are
 	// unchanged.
 	Provenance *FactoryProvenance `json:"provenance,omitempty"`
+	// TargetSHA is the target branch commit a recorded conflict merges, when a
+	// conflict is journalled while a review or check result is still in flight
+	// and no resume effect carries it yet (design D3, D4). It is omitted when
+	// empty, so every earlier record keeps its bytes.
+	TargetSHA string `json:"targetSha,omitempty"`
 }
 
 // FactorySubmissionRef is the submission a work item came from: the identity a
@@ -1452,13 +1466,18 @@ type FactoryItemPage struct {
 }
 
 type FactoryCommand struct {
-	RequestID                    string          `json:"requestId"`
-	Kind                         string          `json:"kind"`
-	DecisionID                   string          `json:"decisionId"`
-	Answer                       string          `json:"answer"`
-	Reason                       string          `json:"reason"`
-	ExpectedVersion              uint64          `json:"expectedVersion"`
-	AdditionalRounds             int             `json:"additionalRounds"`
+	RequestID        string `json:"requestId"`
+	Kind             string `json:"kind"`
+	DecisionID       string `json:"decisionId"`
+	Answer           string `json:"answer"`
+	Reason           string `json:"reason"`
+	ExpectedVersion  uint64 `json:"expectedVersion"`
+	AdditionalRounds int    `json:"additionalRounds"`
+	// AdditionalMerges is the merge grant a retry of a merge_cap decision
+	// carries: it extends the conflict-merge cap, never the repair allowance.
+	// It is omitted when zero, so a command journalled before it existed keeps
+	// its bytes.
+	AdditionalMerges             int             `json:"additionalMerges,omitempty"`
 	Replacement                  *FactoryCreate  `json:"replacement"`
 	ImplementerRouting           json.RawMessage `json:"implementerRouting"`
 	ReviewerRouting              json.RawMessage `json:"reviewerRouting"`

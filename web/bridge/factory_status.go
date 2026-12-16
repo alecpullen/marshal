@@ -191,6 +191,36 @@ func factoryRetryNeedsRounds(i FactoryItem, next string) bool {
 	return factoryRepairRounds(i)+1 > factoryAllowance(i)
 }
 
+// factoryRetryNeedsMerges reports whether a retry of this item must grant merges
+// (design D3): it is true when the item stopped on the merge cap, and when the
+// step it continues into would open a conflict round past the cap. A retry that
+// grants nothing where merges are needed would be refused and offered to nobody.
+func factoryRetryNeedsMerges(i FactoryItem, next string) bool {
+	if i.Decision != nil && i.Decision.Kind == "merge_cap" {
+		return true
+	}
+	if next != "implement" {
+		return false
+	}
+	round := factoryNextRound(i, next)
+	if !factoryRoundOpensConflict(i, round, len(i.Effects)) {
+		return false
+	}
+	return factoryConflictCapSpent(i)
+}
+
+// factoryRetryMergesNeeded is how many merges a retry of the item must grant for
+// it to continue past the merge cap. It is one for the ordinary stop past the
+// cap, and more when a journal already carries more conflict rounds than its
+// cap allows.
+func factoryRetryMergesNeeded(i FactoryItem) int {
+	need := factoryConflictMerges(i) + 1 - factoryMergeAllowance(i)
+	if need < 1 {
+		need = 1
+	}
+	return need
+}
+
 // factoryWorkerFacts reports the item's newest worker as the fleet holds it, and
 // what the retained checkout of its newest implementer contains (legibility spec
 // D1).

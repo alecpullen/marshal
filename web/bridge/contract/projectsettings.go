@@ -32,6 +32,7 @@ type FactoryDefaults struct {
 	ReviewerInstructions    string                    `json:"reviewerInstructions,omitempty"`
 	ExpectedChecks          []FactoryCheckKey         `json:"expectedChecks,omitempty"`
 	MaxRounds               int                       `json:"maxRounds,omitempty"`
+	MaxMerges               int                       `json:"maxMerges,omitempty"`
 	CIPollSeconds           int                       `json:"ciPollSeconds,omitempty"`
 	CIWaitSeconds           int                       `json:"ciWaitSeconds,omitempty"`
 	ImplementerSubagents    *FactorySubagentOverrides `json:"implementerSubagents,omitempty"`

@@ -215,6 +215,7 @@ func TestFactoryCreateResolvesProjectDefaultsIntoStoredDraft(t *testing.T) {
 		ExpectedChecks:           []FactoryCheckKey{{Kind: "check_run", Name: "build", AppID: 7}},
 		NoRequiredCIAcknowledged: true,
 		MaxRounds:                9,
+		MaxMerges:                6,
 		CIPollSeconds:            30,
 		CIWaitSeconds:            900,
 	}
@@ -254,6 +255,7 @@ func TestFactoryCreateHandoffOverridesDefault(t *testing.T) {
 		ReviewerInstructions:     "be loud",
 		NoRequiredCIAcknowledged: true,
 		MaxRounds:                3,
+		MaxMerges:                6,
 		CIPollSeconds:            30,
 		CIWaitSeconds:            900,
 	}
@@ -1201,6 +1203,7 @@ func TestFactoryDefaultsEndToEnd(t *testing.T) {
 		ReviewerRouting:          json.RawMessage(`{"model":"test/model"}`),
 		NoRequiredCIAcknowledged: true,
 		MaxRounds:                5,
+		MaxMerges:                6,
 		CIPollSeconds:            15,
 		CIWaitSeconds:            1800,
 	}
@@ -1235,6 +1238,7 @@ func TestFactoryDefaultsEndToEnd(t *testing.T) {
 		ExpectedChecks:           []FactoryCheckKey{{Kind: "check_run", Name: "build", AppID: 7}},
 		NoRequiredCIAcknowledged: true,
 		MaxRounds:                5,
+		MaxMerges:                6,
 		CIPollSeconds:            15,
 		CIWaitSeconds:            1800,
 	}

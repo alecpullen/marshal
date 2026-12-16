@@ -1170,6 +1170,8 @@ func occurrenceFactoryWords(i FactoryItem) string {
 		words = "The pull request left ready"
 	case "exhausted":
 		words = "The repair rounds are used up"
+	case "merge_cap":
+		words = "The conflict merges are used up"
 	case "no_progress":
 		words = "The last repair changed nothing"
 	case "nothing_to_repair":

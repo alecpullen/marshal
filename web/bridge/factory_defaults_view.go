@@ -318,6 +318,7 @@ func factoryDefaultProblems(d *FactoryDefaults) []string {
 		value func() *FactoryDefaults
 	}{
 		{"maxRounds", func() *FactoryDefaults { return &FactoryDefaults{MaxRounds: d.MaxRounds} }},
+		{"maxMerges", func() *FactoryDefaults { return &FactoryDefaults{MaxMerges: d.MaxMerges} }},
 		{"ciPollSeconds", func() *FactoryDefaults { return &FactoryDefaults{CIPollSeconds: d.CIPollSeconds} }},
 		{"ciWaitSeconds", func() *FactoryDefaults { return &FactoryDefaults{CIWaitSeconds: d.CIWaitSeconds} }},
 		{"hostId", func() *FactoryDefaults { return &FactoryDefaults{HostID: d.HostID} }},

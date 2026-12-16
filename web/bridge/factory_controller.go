@@ -409,6 +409,19 @@ func factoryRoundOpensRepair(i FactoryItem, round, at int) bool {
 	return factoryRoundSpends(factoryRoundCauseNames(i, round, at))
 }
 
+// factoryRoundOpensConflict reports whether the implement round the pass would
+// open is a new round with the conflict cause — a merge of the target or of a
+// need. The merge cap counts these, whether the merge runs alone or rides with
+// a repair (design D1, D3).
+func factoryRoundOpensConflict(i FactoryItem, round, at int) bool {
+	for _, r := range i.Rounds {
+		if r.Number == round {
+			return false
+		}
+	}
+	return factoryCauseNamed(factoryRoundCauseNames(i, round, at), contract.FactoryRoundCauseConflict)
+}
+
 // factoryRoundNumbered is the round numbered round, and whether the journal
 // holds it.
 func factoryRoundNumbered(i FactoryItem, round int) (FactoryRound, bool) {
@@ -825,6 +838,24 @@ func factoryResumeTo(i FactoryItem, now time.Time) string {
 			cleared.Grants = append(cleared.Grants, FactoryGrant{
 				ID:               "synthetic-retry",
 				AdditionalRounds: need,
+				At:               at,
+			})
+		case "merge_cap":
+			// A merge-cap stop is cleared by a grant for merges, not rounds: the
+			// simulated grant is what a valid retry would carry, so the status
+			// names the step the retry continues into instead of the same stop.
+			at := now
+			for _, r := range cleared.Rounds {
+				if !at.After(r.FinishedAt) {
+					at = r.FinishedAt.Add(time.Nanosecond)
+				}
+			}
+			if len(cleared.Grants) == 0 {
+				cleared.Grants = append(cleared.Grants, FactoryGrant{ID: "synthetic-initial"})
+			}
+			cleared.Grants = append(cleared.Grants, FactoryGrant{
+				ID:               "synthetic-retry",
+				AdditionalMerges: factoryRetryMergesNeeded(cleared),
 				At:               at,
 			})
 		case factoryDecisionRepeatedFailure:
@@ -1542,6 +1573,10 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 		// the one the journal recorded, so a pull request somebody else pushed to
 		// is still a change outside the factory's ownership.
 		if target := factoryReadyConflictTarget(i, observed); target != "" && factoryPRMatches(i, *observed.PR) && observed.PR.HeadSHA == i.PRs[len(i.PRs)-1].HeadSHA && factoryReadyNeedsMet(view, i) {
+			if factoryConflictCapSpent(i) {
+				factoryDecision(&i, "merge_cap", factoryConflictCapReason(i), now)
+				return i, nil, nil
+			}
 			e := factoryNext(&i, "set_draft", "", 0, now)
 			i.State = "checking"
 			i.History = append(i.History, FactoryEvent{At: now, Kind: factoryEventReadyConflicting, EffectID: e.ID, Message: fmt.Sprintf("delivery PR #%d conflicts with %s; returning it to draft so the implementer can merge %s", observed.PR.Number, factoryTargetBranch(i), target)})
@@ -2043,8 +2078,10 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				// workflow run from the forge, so what the factory is waiting
 				// for would never come. That is checked before the wait, and
 				// before the wait's timeout, which is a question for a person
-				// the repair can answer.
-				conflictTarget := factoryConflictTarget(i, observed)
+				// the repair can answer. A conflict seen while a review or a
+				// check result for the current head is in flight is recorded
+				// and waits; the next round carries the merge (design D3).
+				conflictTarget := factoryConflictResumeTarget(i, observed)
 				evidence := r.CI != nil && r.CI.HeadSHA == r.HeadSHA
 				if !evidence && conflictTarget == "" {
 					i.State = "checking"
@@ -2064,12 +2101,30 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 					// that failed on the new base: those are a reviewer's to
 					// read and a repair's to answer, as on any other head.
 					if ciState == "passed" && factoryReviewCarried(i) {
+						if conflictTarget != "" {
+							// The review the restack carried is clean and describes
+							// this head: with nothing in flight, the conflict is the
+							// merge-only round (design D3).
+							if factoryConflictCapSpent(i) {
+								factoryDecision(&i, "merge_cap", factoryConflictCapReason(i), now)
+								return i, nil, nil
+							}
+							kind = "resume"
+							role = "implementer"
+							conflictRepair = conflictTarget
+							break
+						}
 						// The restack replayed the reviewed patches onto the new
 						// base, so the review the item already had describes this
 						// head: nothing is reviewed again (spec §4.3).
 						kind = "set_ready"
 						role = ""
 						break
+					}
+					if conflictTarget != "" {
+						// The checks have answered and a review is about to run:
+						// the conflict is recorded and waits for it (design D3).
+						factoryRecordPendingConflict(&i, conflictTarget, now)
 					}
 					if ciState == "failed" {
 						// A clear Go test failure on this head is the approved
@@ -2088,7 +2143,18 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 					kind = "spawn"
 					role = "reviewer"
 				case "waiting":
+					if conflictTarget != "" && factoryCIPendingForHead(r.CI, r.HeadSHA) {
+						// A check on this head is still running: hold the conflict
+						// resume for its result, record it, and let the next round
+						// carry it (design D3).
+						factoryRecordPendingConflict(&i, conflictTarget, now)
+						conflictTarget = ""
+					}
 					if conflictTarget != "" {
+						if factoryConflictCapSpent(i) {
+							factoryDecision(&i, "merge_cap", factoryConflictCapReason(i), now)
+							return i, nil, nil
+						}
 						kind = "resume"
 						role = "implementer"
 						conflictRepair = conflictTarget
@@ -2177,8 +2243,22 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				// from the forge, so the checks this join waits for would never
 				// come: the repair that merges the target is derived here, exactly
 				// as it is before the reviewer runs (spec §4.3). It is the one
-				// repair, and it carries the review's findings too.
-				if conflictTarget := factoryConflictTarget(i, observed); conflictTarget != "" {
+				// repair, and it carries the review's findings too. A conflict
+				// seen while a check for the current head is still running waits
+				// for its result; the journal records it so the next round
+				// carries the merge (design D3).
+				conflictTarget := factoryConflictResumeTarget(i, observed)
+				if conflictTarget != "" && ciState == "waiting" && factoryCIPendingForHead(r.CI, r.HeadSHA) {
+					factoryRecordPendingConflict(&i, conflictTarget, now)
+					i.State = "checking"
+					factoryNoteChecksWait(&i, *r, conf, now)
+					return i, nil, nil
+				}
+				if conflictTarget != "" {
+					if factoryConflictCapSpent(i) {
+						factoryDecision(&i, "merge_cap", factoryConflictCapReason(i), now)
+						return i, nil, nil
+					}
 					kind = "resume"
 					role = "implementer"
 					conflictRepair = conflictTarget
@@ -2295,6 +2375,10 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				target := strings.TrimSpace(observed.TargetHead)
 				if observed.PR == nil || observed.PR.State != "open" || observed.Error != "" || target == "" {
 					i.State = "checking"
+					return i, nil, nil
+				}
+				if factoryConflictCapSpent(i) {
+					factoryDecision(&i, "merge_cap", factoryConflictCapReason(i), now)
 					return i, nil, nil
 				}
 				kind = "resume"
@@ -2508,6 +2592,13 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				return i, nil, nil
 			}
 		}
+		if kind == "implement" && factoryRoundOpensConflict(i, round, len(i.Effects)) && factoryConflictCapSpent(i) {
+			// Conflict merges are free of the repair allowance but carry a cap
+			// of their own (design D3). Past it the person decides whether main
+			// is moving faster than the work can follow.
+			factoryDecision(&i, "merge_cap", factoryConflictCapReason(i), now)
+			return i, nil, nil
+		}
 		if kind == "implement" && factoryRoundOpensRepair(i, round, len(i.Effects)) && factoryRepairRounds(i)+1 > factoryAllowance(i) && !factoryRestackRepair(last) && factoryRestackRepairPending(i) == nil {
 			reason := "implementation round allowance exhausted"
 			// A conflict the journal still owes a merge of is what the round
@@ -2544,6 +2635,13 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				// that restack moved the item to.
 				base = repair.Outcome.BaseSHA
 			}
+		}
+	}
+	if kind == "review" || (kind == "spawn" && role == "reviewer") || (kind == "park" && role == "reviewer") {
+		// A conflict seen while the review is running is recorded and waits for
+		// the review's result; the next round carries the merge (design D3).
+		if target := factoryConflictTarget(i, observed); target != "" {
+			factoryRecordPendingConflict(&i, target, now)
 		}
 	}
 	if kind == "set_ready" {
@@ -2650,7 +2748,11 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 		// repair to stand on, and the event is what marks it a conflict repair.
 		i.Effects[len(i.Effects)-1].ExpectedBase = conflictRepair
 		e.ExpectedBase = conflictRepair
-		i.History = append(i.History, FactoryEvent{At: now, Kind: "pr_conflicting", EffectID: e.ID, Message: fmt.Sprintf("delivery PR #%d conflicts with %s; resuming the implementer to merge %s", observed.PR.Number, factoryTargetBranch(i), conflictRepair)})
+		number := 0
+		if len(i.PRs) > 0 {
+			number = i.PRs[len(i.PRs)-1].Number
+		}
+		i.History = append(i.History, FactoryEvent{At: now, Kind: "pr_conflicting", EffectID: e.ID, TargetSHA: conflictRepair, Message: fmt.Sprintf("delivery PR #%d conflicts with %s; resuming the implementer to merge %s", number, factoryTargetBranch(i), conflictRepair)})
 	}
 	if kind == "resume" && last != nil && last.Kind == "park" && last.ResumeTo != "" {
 		// The resume that follows a park is journalled as such, so the wait's
@@ -7065,11 +7167,17 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		if c.AdditionalRounds < 0 {
 			return fmt.Errorf("%w: additional rounds cannot be negative", ErrFactoryConflict)
 		}
+		if c.AdditionalMerges < 0 {
+			return fmt.Errorf("%w: additional merges cannot be negative", ErrFactoryConflict)
+		}
 		if strings.TrimSpace(c.Reason) == "" {
 			return fmt.Errorf("%w: a retry needs the person's reason", ErrFactoryConflict)
 		}
 		if c.AdditionalRounds == 0 && factoryRetryNeedsRounds(*i, factoryResumeTo(*i, now)) {
 			return fmt.Errorf("%w: the round allowance is spent; grant rounds to retry", ErrFactoryConflict)
+		}
+		if c.AdditionalMerges == 0 && factoryRetryNeedsMerges(*i, factoryResumeTo(*i, now)) {
+			return fmt.Errorf("%w: the merge cap is spent; grant merges to retry", ErrFactoryConflict)
 		}
 		if n, pending := factoryRevisionActivationPending(*i); pending {
 			// An authorized amendment is waiting for its safe boundary. A
@@ -7085,7 +7193,13 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 				return fmt.Errorf("%w: proposal %s is authorized and waits for a safe boundary; retry it after it activates or supersede it first", ErrFactoryConflict, i.Proposals[n].ID)
 			}
 		}
-		i.Grants = append(i.Grants, FactoryGrant{ID: c.RequestID, Reason: c.Reason, AdditionalRounds: c.AdditionalRounds, At: now})
+		// The merge-cap decision's grant extends the merge cap, never the repair
+		// allowance (design D3): a retry of merge_cap records only merges.
+		rounds := c.AdditionalRounds
+		if i.Decision.Kind == "merge_cap" {
+			rounds = 0
+		}
+		i.Grants = append(i.Grants, FactoryGrant{ID: c.RequestID, Reason: c.Reason, AdditionalRounds: rounds, AdditionalMerges: c.AdditionalMerges, At: now})
 		if c.Replacement != nil {
 			r := *c.Replacement
 			if err := factoryNormalize(&r); err != nil {

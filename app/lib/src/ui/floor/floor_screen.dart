@@ -68,6 +68,8 @@ class FloorScreen extends StatefulWidget {
     this.queueStaleAge,
     this.onMoveQueueRow,
     this.onSetQueuePriority,
+    this.onMoveQueueRowTop,
+    this.onMoveQueueRowBottom,
     this.queueMoveFailure,
     this.onRetryQueue,
     this.onApproveTogether,
@@ -194,6 +196,11 @@ class FloorScreen extends StatefulWidget {
   /// queue priority D5, D8). Null leaves the queue's priority pickers off.
   final void Function(String itemID, FactoryPriority priority)?
   onSetQueuePriority;
+
+  /// Moves an order to the top or bottom of its effective tier — the queue
+  /// row menu's Move to top and Move to bottom (factory queue page D2).
+  final void Function(String itemID)? onMoveQueueRowTop;
+  final void Function(String itemID)? onMoveQueueRowBottom;
 
   /// Why the last [onMoveQueueRow] was refused, said above the queue.
   final String? queueMoveFailure;
@@ -429,7 +436,9 @@ class _FloorScreenState extends State<FloorScreen> {
           final isWide = width >= Layout.medium;
           final isEmpty =
               state == StateKind.empty ||
-              (state == null && model.allOrders.isEmpty);
+              (state == null &&
+                  model.allOrders.isEmpty &&
+                  model.unreadable.isEmpty);
 
           // A read that gave no orders to count has no attention line to
           // give: "Nothing on the floor" would claim the floor was read and
@@ -491,6 +500,7 @@ class _FloorScreenState extends State<FloorScreen> {
                   const {},
                   widget.grouping,
                   widget.now,
+                  unreadable: model.unreadable,
                 );
           final folded = resolvedFloorFolded(
             groups,
@@ -1253,18 +1263,30 @@ class _FloorScreenState extends State<FloorScreen> {
     ],
   );
 
-  Widget _queueSection(FloorModel model) => FloorQueue(
-    model: model,
-    state: widget.queueState,
-    stateDetail: widget.queueDetail,
-    staleAge: widget.queueStaleAge ?? widget.staleAge,
-    onRetry: widget.onRetryQueue ?? widget.onRetry,
-    onMove: widget.onMoveQueueRow,
-    onSetPriority: widget.onSetQueuePriority,
-    moveFailure: widget.queueMoveFailure,
-    onOpenOrder: widget.onSelectOrder,
-    onShowBays: () => _showView(0),
-  );
+  Widget _queueSection(FloorModel model) {
+    // The Order graph is closed by default when it is large, or by the
+    // person's own choice kept with the Floor's other folds (D2).
+    final graphFolded =
+        _foldOverrides[floorQueueGraphKey] ?? model.queueNodes.length > 20;
+    return FloorQueue(
+      model: model,
+      state: widget.queueState,
+      stateDetail: widget.queueDetail,
+      staleAge: widget.queueStaleAge ?? widget.staleAge,
+      onRetry: widget.onRetryQueue ?? widget.onRetry,
+      onMove: widget.onMoveQueueRow,
+      onSetPriority: widget.onSetQueuePriority,
+      onMoveToTop: widget.onMoveQueueRowTop,
+      onMoveToBottom: widget.onMoveQueueRowBottom,
+      moveFailure: widget.queueMoveFailure,
+      onOpenOrder: widget.onSelectOrder,
+      onShowBays: () => _showView(0),
+      orderGraphFolded: graphFolded,
+      onToggleOrderGraph: () => _toggleGroup(floorQueueGraphKey, {
+        if (graphFolded) floorQueueGraphKey,
+      }),
+    );
+  }
 
   /// The worker rack, kept to a share of the floor: a worker's open children
   /// list scrolls inside the strip rather than pushing the lanes off the

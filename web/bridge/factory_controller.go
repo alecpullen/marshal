@@ -16,6 +16,98 @@ import (
 	"marshal/web/bridge/contract"
 )
 
+// factoryCheckRunKey names the workflow run a check's link belongs to, or "" when
+// the link names none. Checks of one run are re-run by one request.
+func factoryCheckRunKey(url string) string {
+	if m := githubRunRe.FindStringSubmatch(url); len(m) > 1 {
+		return m[1]
+	}
+	return ""
+}
+
+// factoryRoundChecksRunning reports whether any check observed on the round's
+// head has not finished. A workflow run that is still running cannot be
+// re-run, so the factory re-runs a failed check once the run has finished.
+func factoryRoundChecksRunning(r FactoryRound) bool {
+	if r.CI == nil || r.CI.HeadSHA != r.HeadSHA {
+		return false
+	}
+	for _, c := range r.CI.Checks {
+		if (c.SHA == "" || c.SHA == r.HeadSHA) && c.Status != "completed" {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryRerunAttemptsWithoutRecord is how many consecutive re-run steps may
+// end with the forge having deferred every request before the item goes back as
+// it would have without a re-run.
+const factoryRerunAttemptsWithoutRecord = 3
+
+// factoryRerunDeferredOut reports whether the item's newest re-run steps were
+// all deferred by the forge, so that the factory stops asking.
+func factoryRerunDeferredOut(i FactoryItem) bool {
+	n := 0
+	for k := len(i.Effects) - 1; k >= 0; k-- {
+		e := i.Effects[k]
+		if e.Kind != "rerun" || e.Outcome == nil || len(e.Outcome.Reruns) > 0 {
+			break
+		}
+		n++
+	}
+	return n >= factoryRerunAttemptsWithoutRecord
+}
+
+// factoryRerunInFlight reports whether a re-run the factory requested on the
+// round's head has not reported yet, so the evidence in hand may still be the
+// first attempt's: the forge answered after the request was made, a check on
+// the head is still running, or the re-run's check still shows the report it
+// replaced. The wait is bounded by the checks-wait budget like every re-run wait.
+func factoryRerunInFlight(r FactoryRound, conf FactoryConfig, now time.Time) bool {
+	if r.CI == nil {
+		return false
+	}
+	running := factoryRoundChecksRunning(r)
+	for _, rr := range r.Reruns {
+		if rr.Skipped || rr.RequestedAt == nil {
+			continue
+		}
+		if conf.CIWaitSeconds > 0 && now.Sub(*rr.RequestedAt) > time.Duration(conf.CIWaitSeconds)*time.Second {
+			continue
+		}
+		if running || r.CI.ObservedAt.Before(*rr.RequestedAt) {
+			return true
+		}
+		found := false
+		for _, c := range r.CI.Checks {
+			if c.Key != rr.Key {
+				continue
+			}
+			found = true
+			if c.Status != "completed" || (c.ID == rr.FailedID && !(c.CompletedAt != nil && c.CompletedAt.After(*rr.RequestedAt))) {
+				return true
+			}
+		}
+		if !found {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryRoundEvaluateCI is EvaluateFactoryCI with a re-run in mind: while a
+// requested re-run has not reported, a check that was skipped, cancelled or
+// timed out in the first attempt is the first attempt's result and not a block,
+// so the round keeps waiting (design D6).
+func factoryRoundEvaluateCI(r FactoryRound, conf FactoryConfig, now time.Time) string {
+	state, _ := EvaluateFactoryCI(*r.CI, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged)
+	if (state == "blocked" || state == "unavailable") && factoryRerunInFlight(r, conf, now) {
+		return "waiting"
+	}
+	return state
+}
+
 func factoryRoundCIState(i FactoryItem, r FactoryRound) string {
 	if r.CI == nil || len(i.Approvals) == 0 || r.CI.HeadSHA != r.HeadSHA {
 		return "unavailable"
@@ -232,6 +324,17 @@ func factoryRoundConfirmFailedCI(i *FactoryItem, r *FactoryRound, observed Facto
 		need = append(need, c)
 	}
 	if len(need) == 0 || !observed.CheckReRunnable {
+		return false, false
+	}
+	// The forge refuses to re-run a workflow that is still running, so the
+	// failed check is re-run once the run's other jobs have finished. A forge
+	// that deferred the last few requests anyway is not asked again.
+	if factoryRoundChecksRunning(*r) {
+		i.State = "checking"
+		factoryNoteChecksWait(i, *r, conf, now)
+		return true, false
+	}
+	if factoryRerunDeferredOut(*i) {
 		return false, false
 	}
 	return false, true
@@ -877,6 +980,42 @@ func factoryPRBaseAdvanced(i FactoryItem, o FactoryObservation) bool {
 	return ok && o.BaseAdvance.From == from && o.BaseAdvance.To == o.PR.BaseSHA
 }
 
+// factoryHeadAdvanceCandidate answers the head the journal recorded for the
+// item's delivery PR when the forge reports a different one and nothing else
+// about the pull request has changed: the same pull request on the same branch
+// and the same base, still open, and the remote branch standing on exactly the
+// head the forge reports. That is what a push on top of the factory's head looks
+// like, whoever made it. Whether it descends from the recorded head — a forward
+// move, as opposed to a force-push or a reset — is a git question the observation
+// answers (FactoryObservation.HeadAdvance); this says only that it is the one
+// worth asking (design D2).
+func factoryHeadAdvanceCandidate(i FactoryItem, observed FactoryPR, remoteHead string) (string, bool) {
+	if len(i.PRs) == 0 || len(i.Approvals) == 0 || !factoryPRMatches(i, observed) || observed.State != "open" {
+		return "", false
+	}
+	recorded := i.PRs[len(i.PRs)-1]
+	if recorded.HeadSHA == "" || observed.HeadSHA == "" || observed.HeadSHA == recorded.HeadSHA {
+		return "", false
+	}
+	if remoteHead != observed.HeadSHA {
+		return "", false
+	}
+	return recorded.HeadSHA, true
+}
+
+// factoryPRHeadAdvanced reports whether the head the forge reports for the
+// delivery PR descends from the head the journal recorded: a push on top of the
+// factory's own work, which the factory adopts rather than stopping for (design
+// D2). A head that does not descend from the recorded one is the person's, and so
+// is one the bridge's git could not settle, so neither is adopted here.
+func factoryPRHeadAdvanced(i FactoryItem, o FactoryObservation) bool {
+	if o.PR == nil || o.HeadAdvance == nil {
+		return false
+	}
+	from, ok := factoryHeadAdvanceCandidate(i, *o.PR, o.RemoteHead)
+	return ok && o.HeadAdvance.From == from && o.HeadAdvance.To == o.PR.HeadSHA
+}
+
 // factoryRoundPRBase is the base the forge reports for the pull request that
 // stands behind round r. Normally it is the round's own base. A conflict repair
 // moves the round onto the target branch's head, but a forge reports a pull
@@ -1311,6 +1450,29 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 		factoryDecision(&i, "ci_unavailable", "PR ownership evidence unavailable: "+observed.Error, now)
 		return i, nil, nil
 	}
+	// A pull request the forge moved onto the item's own target branch — which a
+	// forge does when the branch a stacked item was opened on is deleted after the
+	// need it was built on merged — is the retarget the factory's own pass makes,
+	// not a change outside factory ownership. It is recorded where that pass
+	// records it (pr_retargeted), the item carries on standing on the target, and
+	// the restack onto that branch's head follows at the next boundary (design
+	// D2). A retarget anywhere else is still somebody else's, and the ownership
+	// check below stops the item for it.
+	if observed.Error == "" && observed.PR != nil && factoryForgeRetarget(view, i, *observed.PR) {
+		ready := i.State == "ready"
+		factoryAcceptRetarget(&i, view, *observed.PR, now)
+		if ready {
+			// A ready pull request is never rewritten under its reviewer or its
+			// checks: it returns to draft first, and the restack follows the
+			// completed draft.
+			e := factoryNext(&i, "set_draft", "", 0, now)
+			i.State = "checking"
+			return i, e, nil
+		}
+		// Nothing more is derived on this pass: the item stands on the base the
+		// journal now names, and the next boundary derives the restack onto it.
+		return i, nil, nil
+	}
 	// A stacked item whose base a need moved is restacked at this boundary
 	// rather than conflicted (spec §4.3): no implement or review is in flight by
 	// now, which is what makes this the boundary — unless the newest round's
@@ -1453,6 +1615,23 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				// base git did not prove always has.
 			}
 		}
+		// A head that moved forward from the head the journal recorded — another
+		// push on top of the factory's own — is the item's own work, not a change
+		// outside factory ownership: the factory adopts it exactly as a person's
+		// adopt_head does (design D2), and its checks and a review of it follow
+		// from the next boundary. A head that does not descend from the recorded
+		// one, or one the bridge's git could not settle, is the person's, and
+		// falls to the check below as it always has.
+		if factoryPRHeadAdvanced(i, observed) {
+			ready := i.State == "ready"
+			factoryAdoptForwardHead(&i, *observed.PR, now)
+			p = i.PRs[len(i.PRs)-1]
+			if ready {
+				// A ready pull request is never rewritten under its checks: the adopted
+				// head returns it to draft, and its checks and a review of it follow.
+				return i, factoryDeriveAdoptedHeadDraft(&i, now), nil
+			}
+		}
 		// A stacked item's base is a branch its needs move, and the forge never
 		// moves the base it reported, so a difference the stack itself explains
 		// — a restack the journal made, or a head the stack records — is not a
@@ -1465,9 +1644,7 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 		moved := observed.PR.BaseSHA != "" && observed.PR.BaseSHA != p.BaseSHA && !factoryStackExplainsBase(i, observed.PR.BaseSHA) && !factoryRestackRepairStandsOnBase(i)
 		if !factoryPRMatches(i, *observed.PR) || observed.PR.State != "open" || moved || observed.RemoteHead != "" && observed.RemoteHead != observed.PR.HeadSHA || i.State != "ready" && observed.PR.HeadSHA != p.HeadSHA {
 			if i.State == "ready" {
-				e := factoryNext(&i, "set_draft", "", 0, now)
-				i.State = "checking"
-				return i, e, nil
+				return i, factoryDeriveOwnershipDraft(&i, now, fmt.Sprintf("delivery PR #%d changed identity, branch, base or remote head outside factory ownership; returning it to draft before the person answers", observed.PR.Number)), nil
 			}
 			if !(moved && (restack || needPending)) {
 				factoryDecision(&i, "conflict", "PR identity, branch, base, or remote head changed outside factory ownership", now)
@@ -1505,9 +1682,21 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			return i, e, nil
 		}
 		if observed.PR != nil && observed.PR.HeadSHA != i.PRs[len(i.PRs)-1].HeadSHA {
-			e := factoryNext(&i, "set_draft", "", 0, now)
-			i.State = "checking"
-			return i, e, nil
+			// The head moved without a proven forward descent (a rewrite, or one
+			// git could not settle): the person's to adopt, so the draft's
+			// completion raises the ownership conflict and admits an adoption
+			// (design D2).
+			return i, factoryDeriveOwnershipDraft(&i, now, fmt.Sprintf("delivery PR #%d stands on head %s outside factory ownership; returning it to draft before the person answers", observed.PR.Number, factorySeedShortSHA(observed.PR.HeadSHA))), nil
+		}
+		if len(i.Rounds) > 0 && factoryRoundReviewOfAnOlderHead(i, i.Rounds[len(i.Rounds)-1]) {
+			// The head the ready pull request stands on is one an adoption moved the
+			// item onto, and the round's review is of the head the adoption replaced.
+			// The pull request goes back to draft, and that head's checks and a review
+			// of it run before it merges, exactly as a person's adoption's do (design
+			// D2): the adopted head is the round's head, so the comparison above reads
+			// it as such rather than stopping the item a second time as "PR revision
+			// changed after review". Nothing was revoked, so no decision is raised.
+			return i, factoryDeriveAdoptedHeadDraft(&i, now), nil
 		}
 		if observed.PR == nil || observed.CI == nil {
 			e := factoryNext(&i, "set_draft", "", 0, now)
@@ -1536,6 +1725,11 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 	// failed pre-push check: that answer is the round the item already has, so
 	// no round is spent and the allowance is never consulted (design C4).
 	prePushRepair := false
+	// directCI is the evidence a direct CI repair is routed on by this pass: the
+	// effect derived below carries it, so a dedicated repair resume and the
+	// implementation that consumes the shortcut both name what they answer
+	// (direct CI repair D2).
+	var directCI *FactoryDirectCIRepair
 	// restack stays true while a restack is owed, so everything that reads the
 	// stack's news (the moved base above, the draft of a ready pull request)
 	// treats a deferred restack as the owed one it is. Only the derivation of
@@ -1756,6 +1950,26 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			} else if last.Kind == "resume" && len(i.Approvals) > 0 && last.ApprovalRevision != i.Approvals[len(i.Approvals)-1].Revision && factoryImplementerRouteChanged(i) {
 				kind = "spawn"
 				role = "implementer"
+			} else if last.Kind == "resume" && last.DirectCIRepair != nil {
+				// The dedicated repair resume is bound to the source head and
+				// approval it was opened on (direct CI repair D2). Its
+				// continuation revalidates that evidence: a CI rerun, a moved
+				// head or a superseded approval answers no, and the item returns
+				// to the park boundary for a fresh routing decision rather than
+				// spending the shortcut on stale evidence.
+				conf := i.Approvals[len(i.Approvals)-1].Config
+				if payload, ok := factoryDirectCIRepairContinue(i, *last, observed, conf); ok {
+					kind = "implement"
+					role = "implementer"
+					directCI = payload
+				} else if !factoryRevisionCurrent(i, last.DirectCIRepair.ApprovalRevision) {
+					// A superseded approval uses the existing revision flow.
+					kind = "implement"
+					role = "implementer"
+				} else {
+					kind = "park"
+					role = "implementer"
+				}
 			} else if to := factoryParkedResumeTo(i); last.Kind == "resume" && to != "" {
 				// The resume followed the park that handed this item to the
 				// person, so it continues into the step the wait interrupted
@@ -1842,7 +2056,7 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				conf := i.Approvals[len(i.Approvals)-1].Config
 				ciState := "waiting"
 				if evidence {
-					ciState, _ = EvaluateFactoryCI(*r.CI, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged)
+					ciState = factoryRoundEvaluateCI(*r, conf, now)
 				}
 				switch ciState {
 				case "passed", "failed":
@@ -1856,6 +2070,20 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 						kind = "set_ready"
 						role = ""
 						break
+					}
+					if ciState == "failed" {
+						// A clear Go test failure on this head is the approved
+						// implementer's to repair before a review is commissioned
+						// (direct CI repair D2): derive the ordinary implement step
+						// through its usual gates, carrying the compact evidence.
+						// Only one direct repair is consumed per approval revision,
+						// and any uncertainty keeps the existing reviewer path.
+						if payload, ok := factoryDirectCIRepairFor(i, *r, observed, conf); ok {
+							kind = "implement"
+							role = "implementer"
+							directCI = payload
+							break
+						}
 					}
 					kind = "spawn"
 					role = "reviewer"
@@ -1940,7 +2168,7 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				evidence := r.CI != nil && r.CI.HeadSHA == r.HeadSHA
 				ciState := "waiting"
 				if evidence {
-					ciState, _ = EvaluateFactoryCI(*r.CI, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged)
+					ciState = factoryRoundEvaluateCI(*r, conf, now)
 				}
 				if ciState != "failed" && r.TargetWait != nil {
 					factoryRoundClearTargetWait(&i, r, now, "the round's checks no longer fail; the wait on the target ends")
@@ -2097,6 +2325,66 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 					return i, nil, nil
 				}
 				kind = "set_ready"
+				break
+			}
+			if factoryDraftForOwnership(i, last.ID) || factoryDraftForAdoptedHead(i, last.ID) {
+				// The ready pull request went back to draft for a head an adoption
+				// moved the item onto: the factory adopted a head that moved forward,
+				// or the person adopted the head an ownership conflict named. The
+				// adopted head is the round's head, so its checks are read and a
+				// review of it starts, exactly as they do after any adoption (design
+				// D2): the draft is a step of the run, not a place the item waits.
+				if last.Outcome == nil || !last.Outcome.Confirmed || last.Outcome.Error != "" || len(i.Rounds) == 0 {
+					i.State = "checking"
+					return i, nil, nil
+				}
+				r := &i.Rounds[len(i.Rounds)-1]
+				if observed.CI != nil && observed.CI.HeadSHA == r.HeadSHA {
+					c := factoryCopy(*observed.CI)
+					r.CI = &c
+				}
+				conflictTarget := factoryConflictTarget(i, observed)
+				evidence := r.CI != nil && r.CI.HeadSHA == r.HeadSHA
+				if !evidence && conflictTarget == "" {
+					// The adopted head's checks have not been read yet: the item waits
+					// for them, as it does after a publish.
+					i.State = "checking"
+					if factoryStackedConflictPersists(i, observed) {
+						factoryDecision(&i, "restack_conflict", factoryStackedConflictReason(i, observed), now)
+					}
+					return i, nil, nil
+				}
+				conf := i.Approvals[len(i.Approvals)-1].Config
+				ciState := "waiting"
+				if evidence {
+					ciState, _ = EvaluateFactoryCI(*r.CI, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged)
+				}
+				switch ciState {
+				case "passed", "failed":
+					if ciState == "passed" && factoryReviewCarried(i) {
+						kind, role = "set_ready", ""
+						break
+					}
+					kind, role = "spawn", "reviewer"
+				case "waiting":
+					if conflictTarget != "" {
+						kind, role, conflictRepair = "resume", "implementer", conflictTarget
+						break
+					}
+					if factoryStackedConflictPersists(i, observed) {
+						factoryDecision(&i, "restack_conflict", factoryStackedConflictReason(i, observed), now)
+						return i, nil, nil
+					}
+					factoryNoteChecksWait(&i, *r, conf, now)
+					if factoryReviewCarried(i) {
+						i.State = "checking"
+						return i, nil, nil
+					}
+					kind, role = "spawn", "reviewer"
+				default:
+					factoryDecision(&i, "ci_unavailable", factoryChecksBlockedReason, now)
+					return i, nil, nil
+				}
 				break
 			}
 			proposalID, revision := factoryRevisionTransition(i, last.ID)
@@ -2330,6 +2618,22 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 		return i, nil, nil
 	}
 	e := factoryNextBased(&i, kind, role, round, base, now)
+	if directCI != nil && (kind == "implement" || kind == "resume") {
+		// The compact evidence rides the dedicated repair resume, when the
+		// implementer is parked, and the implementation that consumes the
+		// shortcut (direct CI repair D2). It is copied so the effect and the
+		// journal hold the same value, never an alias into the round.
+		payload := factoryCopy(*directCI)
+		e.DirectCIRepair = &payload
+		i.Effects[len(i.Effects)-1].DirectCIRepair = &payload
+		if kind == "implement" {
+			// One history entry at implementation preparation names the source
+			// round and why the reviewer was skipped (direct CI repair D3). The
+			// state transition itself is factoryNextBased's, as for every other
+			// implementation.
+			i.History = append(i.History, FactoryEvent{At: now, Kind: "direct_ci_repair", EffectID: e.ID, Message: factoryDirectCIRepairHistoryMessage(directCI)})
+		}
+	}
 	// A continuation is announced with the round it opens, so the history says
 	// the work was continued rather than repaired. It is written beside the
 	// effect that runs it, which is what a reader follows to the round, and the
@@ -2879,6 +3183,20 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 	// the factory's pushes run the check — a round's publish and an update's
 	// merge of the target — so both are answered here.
 	if factoryPrePushPush(e.Kind) && outcome.StopReason == factoryPrePushUnavailable {
+		// Record the bounded typed evidence before the decision, so the item's
+		// timeline and settings can show what the host reported without sending
+		// the implementer to fix its host.
+		if outcome.PrePush != nil && len(i.Rounds) > 0 {
+			rec := *outcome.PrePush
+			rec.Passed = false
+			if rec.Evidence != nil {
+				ev := *rec.Evidence
+				rec.Evidence = &ev
+			}
+			i.Rounds[len(i.Rounds)-1].PrePush = &rec
+			i.History = append(i.History, FactoryEvent{At: now, Kind: "prepush_unavailable", EffectID: effectID,
+				Message: fmt.Sprintf("the pre-push check %s could not run: %s", factoryPrePushLabel(rec), outcome.Error)})
+		}
 		factoryDecision(&i, factoryPrePushUnavailable, outcome.Error, now)
 		return i, nil
 	}
@@ -2906,7 +3224,7 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 		rec.Passed = false
 		rec.Failures = failures
 		r.PrePush = &rec
-		command := strings.Join(rec.Command, " ")
+		command := factoryPrePushLabel(rec)
 		i.History = append(i.History, FactoryEvent{At: now, Kind: "prepush_failed", EffectID: effectID, Message: fmt.Sprintf("the pre-push check %s failed; nothing was pushed (%d in a row)", command, failures)})
 		if failures >= factoryPrePushMaxFailures {
 			i.State = "needs_input"
@@ -2930,7 +3248,16 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 		}
 		kind := "worker_failed"
 		if e.Kind == "set_ready" {
-			kind = "conflict"
+			// A ready step that refused before dispatch says what it was. The pull
+			// request's identity, branch, base or head moving outside factory
+			// ownership is a conflict; everything else — a round with nothing to
+			// describe it, a forge that would not open, a pull request that is not
+			// there — is raised under its own kind with its own message, because
+			// `conflict` means ownership and nothing else (design D2).
+			kind = "ready_refused"
+			if outcome.StopReason == factoryStopOwnershipChanged {
+				kind = "conflict"
+			}
 		}
 		if e.Kind == "stack" {
 			// A base the needs cannot share is a question naming the two needs
@@ -3248,7 +3575,19 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 		i.State = "ready"
 	case "set_draft":
 		if outcome.PR != nil && len(i.PRs) > 0 {
-			i.PRs[len(i.PRs)-1] = *outcome.PR
+			if factoryDraftForOwnership(i, effectID) {
+				// The draft was derived for a change outside factory ownership:
+				// the journal keeps the identity, branch, base and head it
+				// recorded, because overwriting them with the foreign values
+				// would erase the difference the conflict is about and leave the
+				// person's adoption nothing to adopt (design D2). Only the draft
+				// flag is the factory's own change.
+				kept := i.PRs[len(i.PRs)-1]
+				kept.Draft = outcome.PR.Draft
+				i.PRs[len(i.PRs)-1] = kept
+			} else {
+				i.PRs[len(i.PRs)-1] = *outcome.PR
+			}
 		}
 		if proposalID, ok := factoryRevisionTransition(i, effectID); ok {
 			// A revision transition is not the external-conflict redraft: the
@@ -3265,6 +3604,13 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			// conflict, and the restack is the next step (spec §4.3).
 			i.History = append(i.History, FactoryEvent{At: now, Kind: "restack_pending", EffectID: effectID, Message: i.Stack.BaseBranch})
 			factoryChecksStarted(&i, now, "the pull request went back to draft for the restack onto the base a need moved to; the item waits on that head's checks")
+			break
+		}
+		if factoryDraftForAdoptedHead(i, effectID) {
+			// The ready pull request returned to draft because it stands on a head an
+			// adoption moved the item onto: nothing was revoked, and that head's
+			// checks and its review are the next steps (design D2).
+			factoryChecksStarted(&i, now, "the adopted head went back to draft so its checks and its review run before it merges")
 			break
 		}
 		if factoryDraftForConflict(i, effectID) {
@@ -3289,6 +3635,15 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			factoryChecksStarted(&i, now, "the pull request went back to draft because a need left ready; the item waits on the checks of the head it re-readies")
 			break
 		}
+		if factoryDraftForOwnership(i, effectID) {
+			// The ready pull request went back to draft because its identity,
+			// branch, base or head changed outside factory ownership: that is the
+			// ownership conflict, and the adoption it admits is the person's
+			// answer (design D2). `conflict` means ownership only, so this is not
+			// a revoked readiness.
+			factoryDecision(&i, "conflict", "PR identity, branch, base, or remote head changed outside factory ownership", now)
+			break
+		}
 		if step, ok := factoryDraftForWork(i, effectID); ok {
 			// The ready pull request went back to draft so the step the item
 			// owes runs on a draft: nothing was revoked, and the step the
@@ -3296,7 +3651,7 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			factoryChecksStarted(&i, now, factoryDraftForWorkReason(step))
 			break
 		}
-		factoryDecision(&i, "conflict", "PR readiness revoked after revision or CI evidence changed", now)
+		factoryDecision(&i, "readiness_revoked", "PR readiness revoked after revision or CI evidence changed", now)
 	}
 	i.History = append(i.History, FactoryEvent{At: now, Kind: "effect_completed", EffectID: effectID, Message: e.Kind})
 	return i, nil
@@ -3306,6 +3661,7 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 type FactoryController struct {
 	store       *FactoryStore
 	effects     FactoryEffects
+	hosts       map[string]factoryHost
 	now         func() time.Time
 	mu          sync.Mutex
 	ready       bool
@@ -3409,7 +3765,48 @@ func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func(
 	// that waits, a retarget, a resume after waiting) take theirs from here.
 	clock := now
 	now = func() time.Time { return clock().UTC() }
-	return &FactoryController{store: store, effects: effects, now: now, execCancels: map[string]context.CancelFunc{}, collectCancels: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, passWatchAfter: time.After, diskSpace: defaultDiskSpace()}
+	hosts := map[string]factoryHost{}
+	if provider, ok := effects.(interface{ factoryHosts() map[string]factoryHost }); ok {
+		for id, h := range provider.factoryHosts() {
+			hosts[id] = h
+		}
+	}
+	if hosts[factoryHostLocal] == nil {
+		if fx, ok := effects.(*factoryEffects); ok {
+			hosts[factoryHostLocal] = fx.localHost()
+		} else {
+			hosts[factoryHostLocal] = newFactoryLocalHost(nil, nil, nil)
+		}
+	}
+	return &FactoryController{store: store, effects: effects, hosts: hosts, now: now, execCancels: map[string]context.CancelFunc{}, collectCancels: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, passWatchAfter: time.After, diskSpace: defaultDiskSpace()}
+}
+
+// hostFor resolves one host by id, defaulting an item from before placement to
+// the local host.
+func (c *FactoryController) hostFor(hostID string) (factoryHost, error) {
+	if hostID == "" {
+		hostID = factoryHostLocal
+	}
+	if h := c.hosts[hostID]; h != nil {
+		return h, nil
+	}
+	if hostID == factoryHostLocal {
+		if fx, ok := c.effects.(*factoryEffects); ok {
+			return fx.localHost(), nil
+		}
+		return newFactoryLocalHost(nil, nil, nil), nil
+	}
+	return nil, fmt.Errorf("%w: unknown factory host %q", ErrFactoryRefused, hostID)
+}
+
+// hostForWorker resolves the host a worker runs on: its own recorded host when
+// it has one, else the item's host, else the local host for a journal written
+// before either was recorded.
+func (c *FactoryController) hostForWorker(item FactoryItem, worker *FactoryWorker) (factoryHost, error) {
+	if worker != nil && worker.Host != "" {
+		return c.hostFor(worker.Host)
+	}
+	return c.hostFor(item.HostID)
 }
 
 // SetPullRecorder installs the recorder the controller calls when it first
@@ -4818,6 +5215,79 @@ func (c *FactoryController) parkWaiting(ctx context.Context, i FactoryItem, obs 
 	return true, c.dispatch(ctx, saved, *e)
 }
 
+// factoryWorkerStale reports whether the observation named worker agentID as
+// one whose own process runs an older marshal build than the daemon's.
+func factoryWorkerStale(obs FactoryObservation, agentID string) bool {
+	for _, id := range obs.StaleWorkers {
+		if id == agentID {
+			return true
+		}
+	}
+	return false
+}
+
+// parkStaleWorker journals the park that moves a worker whose agent runs an
+// older marshal than the daemon's onto the current build at its item's next
+// step boundary (fast restart, R4 decision 2).
+//
+// The park is the one the controller journals for a wait, with ResumeTo naming
+// the step the derivation would send next: the derivation that follows resumes
+// the worker from its saved session (on a runtime started from the current
+// binary) and then sends that step. No round, grant or decision is used, and a
+// worker in the middle of a delegated turn is not parked until its continuation
+// settles — its effect stays dispatched until then, which is what
+// factoryEffectInFlight reads.
+func (c *FactoryController) parkStaleWorker(ctx context.Context, i FactoryItem, obs FactoryObservation) (bool, error) {
+	if i.Decision != nil || factoryEffectInFlight(i) || len(i.Effects) == 0 || len(obs.StaleWorkers) == 0 {
+		return false, nil
+	}
+	// Its last step has completed, and nothing of the item's is in flight:
+	// this is the boundary between two steps.
+	if last := i.Effects[len(i.Effects)-1]; last.Status != "completed" {
+		return false, nil
+	}
+	// A park asks the bridge to confirm the runtime is idle (ParkFactoryWorker
+	// → confirmFactoryRuntimeIdle), and a refusal settles as an uncertain
+	// effect that nothing recovers. The observation is the parameter, so the
+	// guard is the one parkWaiting makes: no runtime, no idle turn or a work
+	// snapshot that cannot be read is not a boundary yet.
+	if !obs.RuntimeKnown || !obs.TurnIdle || !obs.ActiveWorkKnown || !obs.WorkIdle {
+		return false, nil
+	}
+	var worker *FactoryWorker
+	for n := len(i.Workers) - 1; n >= 0; n-- {
+		w := i.Workers[n]
+		if w.Parked || !factoryWorkerStale(obs, w.AgentID) {
+			continue
+		}
+		worker = &w
+		break
+	}
+	if worker == nil {
+		return false, nil
+	}
+	now := c.now()
+	resumeTo := factoryResumeTo(i, now)
+	if resumeTo == "" || resumeTo == "park" || resumeTo == "resume" {
+		// Nothing this boundary continues into that a roll would carry: the
+		// derivation either sends nothing or parks the worker itself.
+		return false, nil
+	}
+	next := factoryCopy(i)
+	e := factoryNext(&next, "park", worker.Role, 0, now)
+	e.Worker = worker
+	e.ResumeTo = resumeTo
+	last := &next.Effects[len(next.Effects)-1]
+	last.Worker = worker
+	last.ResumeTo = resumeTo
+	next.History = append(next.History, FactoryEvent{At: now, Kind: "worker_rolled", EffectID: e.ID, Message: resumeTo})
+	saved, err := c.internalUpdate(i, "park_stale_worker", func(dst *FactoryItem) error { *dst = next; dst.Version = i.Version; return nil })
+	if err != nil {
+		return true, err
+	}
+	return true, c.dispatch(ctx, saved, *e)
+}
+
 // factoryWorkerObserver is the part of an effects adapter that reads an item's
 // workers from the fleet alone, with no forge API call. An adapter that
 // offers none (a test double) leaves a skipped observation as it always was.
@@ -4970,29 +5440,62 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 	if len(i.Effects) > 0 {
 		e := i.Effects[len(i.Effects)-1]
 		if e.Status == "prepared" && i.State != "stopping" {
-			// Every step a provider is spent on is checked, not only the two a
-			// worker runs a turn for: a prepared spawn or resume is the step that
-			// takes the lane and starts the worker whose first turn would then
-			// wait, so dispatching it while the provider is paused or full is
-			// exactly the lane the hold exists to keep free (plan 4 decision 2).
-			// The kind set is factoryProviderTurnSteps, the same one the
-			// derivation path and the hold reporting read.
-			if factoryProviderTurnSteps[e.Kind] && i.Decision == nil {
-				if _, _, waiting := c.providerWait(i); waiting {
-					// The provider this item's turn runs on is paused: the turn
-					// is sent when the pause lifts (factory_provider_limits.go).
-					return nil
+			if e.DirectCIRepair != nil && i.Decision == nil {
+				// The direct CI repair evidence is bound to its source head and
+				// approval, so it is revalidated at the dispatch boundary: a
+				// prepared effect that waited (a slot, a paused lane, a restart)
+				// is not dispatched on evidence a CI rerun has changed (direct CI
+				// repair D2). When it no longer holds, the prepared effect is
+				// withdrawn and the item derives from the park boundary again
+				// with the current observation.
+				updated, decision, err := c.revalidateDirectCIRepairAtDispatch(ctx, i, e)
+				if err != nil {
+					return err
 				}
-				if _, held := c.providerHeld(i, e.Kind); held {
-					// The provider's plan is too full to start the turn on, so it
-					// waits for the window that is full to reset rather than
-					// spending the turn on a refusal (factory_provider_usage.go,
-					// plan 4 decision 2). A turn already running is never stopped:
-					// only the start of the next one waits.
+				switch decision {
+				case directCIRepairDispatchWait:
+					// The forge did not answer this pass: the prepared effect
+					// stays prepared for a later tick and nothing is dispatched
+					// on evidence the forge did not give.
 					return nil
+				case directCIRepairDispatchWithdrawn:
+					i = updated
+				default:
+					if factoryProviderTurnSteps[e.Kind] && i.Decision == nil {
+						if _, _, waiting := c.providerWait(i); waiting {
+							return nil
+						}
+						if _, held := c.providerHeld(i, e.Kind); held {
+							return nil
+						}
+					}
+					return c.dispatchIfLaneFree(ctx, i, e)
 				}
+			} else {
+				// Every step a provider is spent on is checked, not only the two a
+				// worker runs a turn for: a prepared spawn or resume is the step that
+				// takes the lane and starts the worker whose first turn would then
+				// wait, so dispatching it while the provider is paused or full is
+				// exactly the lane the hold exists to keep free (plan 4 decision 2).
+				// The kind set is factoryProviderTurnSteps, the same one the
+				// derivation path and the hold reporting read.
+				if factoryProviderTurnSteps[e.Kind] && i.Decision == nil {
+					if _, _, waiting := c.providerWait(i); waiting {
+						// The provider this item's turn runs on is paused: the turn
+						// is sent when the pause lifts (factory_provider_limits.go).
+						return nil
+					}
+					if _, held := c.providerHeld(i, e.Kind); held {
+						// The provider's plan is too full to start the turn on, so it
+						// waits for the window that is full to reset rather than
+						// spending the turn on a refusal (factory_provider_usage.go,
+						// plan 4 decision 2). A turn already running is never stopped:
+						// only the start of the next one waits.
+						return nil
+					}
+				}
+				return c.dispatchIfLaneFree(ctx, i, e)
 			}
-			return c.dispatchIfLaneFree(ctx, i, e)
 		}
 	}
 	if i.State != "stopping" && i.Decision == nil {
@@ -5165,6 +5668,13 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 		if parked, err := c.parkWaiting(ctx, i, obs); err != nil || parked {
 			return err
 		}
+	}
+	// A worker whose agent runs an older marshal than the daemon's moves to the
+	// current build at this step boundary (fast restart, R4 decision 2): the
+	// park names the step the item resumes into, and that step's resume starts
+	// the worker on the new build. No round, grant or decision is used.
+	if parked, err := c.parkStaleWorker(ctx, i, obs); err != nil || parked {
+		return err
 	}
 	// The scheduler holds the journal's view, and a restack is a rule that spans
 	// two items: it reads the needs the item is built on through it.
@@ -5362,7 +5872,16 @@ func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e Facto
 		c.mu.Unlock()
 		return nil
 	}
-	dispatched, err := c.internalUpdate(i, "dispatch", func(dst *FactoryItem) error { dst.Effects[len(dst.Effects)-1].Status = "dispatched"; return nil })
+	dispatched, err := c.internalUpdate(i, "dispatch", func(dst *FactoryItem) error {
+		dst.Effects[len(dst.Effects)-1].Status = "dispatched"
+		// A profile pre-publish check records its intent in the same append that
+		// dispatches the push effect, before the check can start, so recovery
+		// always has the request that preceded it. A legacy command writes none.
+		if ev := factoryPrePublishIntentEvent(*dst, e, c.now()); ev != nil {
+			dst.History = append(dst.History, *ev)
+		}
+		return nil
+	})
 	c.mu.Unlock()
 	if err != nil {
 		release()
@@ -5398,6 +5917,14 @@ func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e Facto
 	}()
 	c.mu.Unlock()
 	if e.Kind == "implement" || e.Kind == "review" {
+		return nil
+	}
+	// A profile pre-publish check is slow host work and must not hold the
+	// scheduler pass open: the item's effect is already dispatched and durable,
+	// so the pass goes on and eligible unrelated items keep progressing. The
+	// goroutine wakes the controller when the check and push settle. A legacy
+	// command configuration keeps its synchronous dispatch unchanged.
+	if factoryPrePushPush(e.Kind) && factoryPrePublishProfileSelected(dispatched) {
 		return nil
 	}
 	return <-done
@@ -6444,6 +6971,7 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 			// the approval, so a later default change cannot reach it.
 			a.ImplementerSubagents, a.ReviewerSubagents = *c.ImplementerFreeze, *c.ReviewerFreeze
 		}
+		a.PrePublish = factoryClonePrePublish(c.PrePublishFreeze)
 		i.Approvals = append(i.Approvals, a)
 		i.Grants = append(i.Grants, FactoryGrant{ID: c.RequestID, Reason: "initial approval", AdditionalRounds: a.Config.MaxRounds, At: now})
 		i.State = "queued"
@@ -6553,6 +7081,7 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 			if c.ImplementerFreeze != nil && c.ReviewerFreeze != nil {
 				a.ImplementerSubagents, a.ReviewerSubagents = *c.ImplementerFreeze, *c.ReviewerFreeze
 			}
+			a.PrePublish = factoryClonePrePublish(c.PrePublishFreeze)
 			i.Approvals = append(i.Approvals, a)
 		} else {
 			// A route-only retry: the plan and the specification are carried

@@ -56,6 +56,14 @@ type DaemonInfo struct {
 	// restarted with work retained — so a client must not read its absence
 	// as "nothing is recovering".
 	Recovery *DaemonRecovery `json:"recovery,omitempty"`
+	// Rolling lists the agents still running an older marshal build than the
+	// daemon's own, each with the build it runs and what holds its roll back
+	// (fast restart, R4 decision 5). Nothing in the roll holds a drain or
+	// admission: it is how an operator watches the agents move onto a new
+	// build after a hand-over. It is absent when nothing is stale and on a
+	// daemon whose build is older than the field, so a client must not read
+	// its absence as "every agent is current".
+	Rolling []DaemonRolling `json:"rolling,omitempty"`
 	// Checks is this host's server setup report: one entry per check, each a
 	// sanitized fact and the operator's next step (plan 6 task 2). It is
 	// present only where the daemon advertises CapabilityServerChecks, so a
@@ -540,6 +548,24 @@ type DaemonRestart struct {
 	Reasons    []string `json:"reasons"`
 	WaitingFor string   `json:"waitingFor,omitempty"` // "" when nothing holds it
 	Refused    string   `json:"refused,omitempty"`    // the new build's failure; "" when none
+}
+
+// DaemonRolling is one agent still running an older marshal build, as GET
+// /api/daemon reports it while agents roll onto the daemon's current one after
+// a hand-over (fast restart, R4 decision 5). It names the agent, the project it
+// works in when it has one, the build it runs, and what holds its roll back —
+// a turn that is running, a viewer that is typing, or simply its turn in the
+// one-at-a-time queue.
+type DaemonRolling struct {
+	AgentID     string `json:"agentId"`
+	ProjectRoot string `json:"projectRoot,omitempty"`
+	// Build is the marshal build the agent runs, as its start recorded it. It
+	// is display text: two builds of one version are different builds, and the
+	// digest is what the roll compares.
+	Build string `json:"build,omitempty"`
+	// Waiting says what holds the roll back, or "" when nothing does and the
+	// agent moves at its next quiet moment.
+	Waiting string `json:"waiting,omitempty"`
 }
 
 // DrainPhase is where one drain operation stands, as its durable record says.

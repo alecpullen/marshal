@@ -341,13 +341,23 @@ class _HostFormState extends State<HostForm> {
 /// saved at an address nothing has answered on. A failed add keeps the fields
 /// and says why under them.
 class HostUrlForm extends StatefulWidget {
-  const HostUrlForm({super.key, required this.model, this.initialFailure});
+  const HostUrlForm({
+    super.key,
+    required this.model,
+    this.initialFailure,
+    this.onAdded,
+  });
 
   final HostsModel model;
 
   /// A failure shown under the fields before anything is submitted: what the
   /// caller already knows, or a fixture's.
   final String? initialFailure;
+
+  /// Called after a host answered and was kept. The sheet this form is usually
+  /// in closes itself; the phone's first run stands the form alone and uses
+  /// this to open the Studio on the host it just added (native apps D6).
+  final VoidCallback? onAdded;
 
   @override
   State<HostUrlForm> createState() => _HostUrlFormState();
@@ -439,6 +449,7 @@ class _HostUrlFormState extends State<HostUrlForm> {
         return;
       }
       Navigator.maybePop(context);
+      widget.onAdded?.call();
     } catch (failure) {
       if (!mounted) return;
       setState(() {

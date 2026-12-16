@@ -1,5 +1,10 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart';
+
 import '../../model/floor_list_model.dart';
-import '../../model/floor_model.dart' show FloorOrderSummary;
+import '../../model/floor_model.dart'
+    show FloorOrderSummary, FloorUnreadableRow;
 import '../../model/thread_ref.dart';
 import '../../model/work_item_model.dart' show exactTimeLabel;
 import '../factory/priority_control.dart';
@@ -144,6 +149,7 @@ class FloorList extends StatelessWidget {
                 narrow
                     ? _narrowRow(context, row)
                     : _wideRow(context, row, wide: wide),
+              for (final row in group.unreadable) _unreadableRow(context, row),
             ],
           ),
       ],
@@ -468,6 +474,64 @@ class FloorList extends StatelessWidget {
                 expand: true,
               ),
             ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// One item the Studio could not decode: a row of its own, never the whole
+  /// Floor emptied. It says what it is, names the item by its id, and offers
+  /// its decoding error on the clipboard.
+  Widget _unreadableRow(BuildContext context, FloorUnreadableRow row) {
+    final e = Ember.of(context);
+    final title = row.title.trim();
+    final id = row.id.trim();
+    final heading = title.isEmpty ? (id.isEmpty ? 'An item' : id) : title;
+    return Surface.flush(
+      level: SurfaceLevel.bg,
+      bordered: false,
+      radius: Radii.bar,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: Space.s8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                const Dot(Status.failed, tooltip: 'This item is unreadable'),
+                const SizedBox(width: Space.s8),
+                Expanded(
+                  child: Text(
+                    heading,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: e.bodyStrong,
+                  ),
+                ),
+              ],
+            ),
+            if (id.isNotEmpty && id != heading) ...[
+              const SizedBox(height: Space.s2),
+              Text(
+                id,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: e.monoSmall.tint(e.muted),
+              ),
+            ],
+            const SizedBox(height: Space.s8),
+            StateMessage.error(
+              message: "This item can't be read by this Studio",
+              retry: StateAction(
+                'Copy details',
+                onTap: () => unawaited(
+                  Clipboard.setData(ClipboardData(text: row.error)),
+                ),
+              ),
+            ),
           ],
         ),
       ),

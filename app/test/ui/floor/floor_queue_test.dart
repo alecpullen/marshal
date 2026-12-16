@@ -6,6 +6,7 @@ import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
 import 'package:marshal_app/src/model/queue_model.dart';
 import 'package:marshal_app/src/ui/floor/floor_list.dart';
+import 'package:marshal_app/src/ui/floor/floor_queue.dart';
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 
@@ -40,6 +41,7 @@ QueueRow row(
   String? priority,
   String? effectivePriority,
   String? inheritedFrom,
+  Map<String, Object?> extra = const {},
 }) {
   final entry = <String, Object?>{
     'itemId': item.id,
@@ -50,6 +52,7 @@ QueueRow row(
     'priority': ?priority,
     'effectivePriority': ?effectivePriority,
     'inheritedFrom': ?inheritedFrom,
+    ...extra,
   };
   return QueueRow(
     entry: FactoryQueueEntry.fromJson(entry),
@@ -66,6 +69,9 @@ void main() {
     int lanes = 2,
     int held = 1,
     List<QueueRow> rows = const [],
+    List<FactoryQueueNext>? queueNext,
+    int? queueFree,
+    Map<(String, String), FactoryItemStatus> statuses = const {},
   }) => buildFloorModel(
     items: [
       for (final entry in rows)
@@ -87,22 +93,58 @@ void main() {
     lanes: lanes,
     held: held,
     queueHost: 'studio-box',
+    queueNext: queueNext,
+    queueFree: queueFree,
+    statuses: statuses,
+    now: now,
   );
+
+  FactoryItemStatus statusOf(String id, {DateTime? since}) =>
+      FactoryItemStatus.fromJson({
+        'itemId': id,
+        'waitingOn': 'worker',
+        'waitingSince': since?.toIso8601String() ?? '',
+        'retryNeedsRounds': false,
+        'unpushed': 0,
+        'unpushedKnown': false,
+        'observedAt': '',
+      });
+
+  FactoryQueueNext nextEntry(
+    String id, {
+    String step = 'spawn_implementer',
+    bool started = false,
+    String effectivePriority = 'normal',
+  }) => FactoryQueueNext.fromJson({
+    'itemId': id,
+    'step': step,
+    'started': started,
+    'effectivePriority': effectivePriority,
+  });
 
   Widget screen(
     FloorModel model, {
     VoidCallback? onRetryQueue,
     void Function(String, {String? before, String? after})? onMove,
     void Function(String itemID, FactoryPriority priority)? onSetPriority,
+    void Function(String itemID)? onMoveToTop,
+    void Function(String itemID)? onMoveToBottom,
+    void Function(String host, String id)? onOpenOrder,
+    Map<String, bool>? foldOverrides,
+    void Function(Map<String, bool>)? onFolded,
     String? moveFailure,
   }) => FloorScreen(
     model: model,
     now: now,
     showQueue: true,
-    onSelectOrder: (_, _) {},
+    foldOverrides: foldOverrides,
+    onFolded: onFolded,
+    onSelectOrder: onOpenOrder ?? (_, _) {},
     onRetryQueue: onRetryQueue,
     onMoveQueueRow: onMove,
     onSetQueuePriority: onSetPriority,
+    onMoveQueueRowTop: onMoveToTop,
+    onMoveQueueRowBottom: onMoveToBottom,
     queueMoveFailure: moveFailure,
   );
 
@@ -270,9 +312,9 @@ void main() {
 
     expect(find.text('Last updated 1m ago'), findsOneWidget);
     expect(find.text('queue is down'), findsOneWidget);
-    // The rack is closed, so only the attention list and the last queue rows
-    // name the orders; the lane the rack would add is not drawn.
-    expect(find.text('Running order'), findsOneWidget);
+    // The rack is closed, so only the Lanes section and the order graph name
+    // the running order; the lane the rack would add is not drawn.
+    expect(find.text('Running order'), findsNWidgets(2));
     expect(find.text('Order wo-2'), findsNWidgets(2));
     expect(find.byType(RankedList), findsOneWidget);
   });
@@ -452,5 +494,272 @@ void main() {
       ),
       findsOneWidget,
     );
+  });
+
+  testWidgets('the queue reads lanes, Up next, Blocked, All queued, graph', (
+    tester,
+  ) async {
+    final held = order('wo-1', title: 'Held order', state: 'implementing');
+    final needed = order('wo-2', title: 'Native apps 1', state: 'ready');
+    final queued = order('wo-3', title: 'Queued order');
+    final blocked = order('wo-4', title: 'Blocked order');
+    final model = floor(
+      rows: [
+        row(held, rank: 'a0', lane: true),
+        row(needed, rank: 'a1', lane: true),
+        row(queued, rank: 'a2', waiting: 'lane'),
+        row(blocked, rank: 'a3', waiting: 'need', on: [needed.id]),
+      ],
+      queueNext: [nextEntry(queued.id)],
+      queueFree: 1,
+    );
+
+    await pumpKit(tester, screen(model), width: 1440, height: 900);
+
+    double top(String text) => tester.getTopLeft(find.text(text)).dy;
+    expect(top('LANES'), lessThan(top('UP NEXT')));
+    expect(top('UP NEXT'), lessThan(top('BLOCKED')));
+    expect(top('BLOCKED'), lessThan(top('ALL QUEUED')));
+    expect(top('ALL QUEUED'), lessThan(top('Order graph')));
+  });
+
+  testWidgets('lanes rows name the holder and free lanes say so', (
+    tester,
+  ) async {
+    final opened = <(String, String)>[];
+    final model = floor(
+      lanes: 2,
+      held: 1,
+      rows: [
+        row(
+          order('wo-1', title: 'Held order', state: 'implementing'),
+          rank: 'a0',
+          lane: true,
+        ),
+      ],
+      statuses: {
+        ('studio-box', 'wo-1'): statusOf(
+          'wo-1',
+          since: now.subtract(const Duration(minutes: 20)),
+        ),
+      },
+    );
+
+    await pumpKit(
+      tester,
+      screen(model, onOpenOrder: (host, id) => opened.add((host, id))),
+      width: 1440,
+      height: 900,
+    );
+
+    expect(find.text('L1'), findsOneWidget);
+    expect(find.text('L2'), findsOneWidget);
+    expect(find.text('implementing · 20m'), findsOneWidget);
+    expect(find.text('Free'), findsOneWidget);
+
+    await tester.tap(
+      find
+          .descendant(
+            of: find.byType(FloorQueue),
+            matching: find.text('Held order'),
+          )
+          .first,
+    );
+    await tester.pump();
+    expect(opened, [('studio-box', 'wo-1')]);
+  });
+
+  testWidgets('Up next names the step and tier, and opens its item', (
+    tester,
+  ) async {
+    final opened = <(String, String)>[];
+    final urgent = order('wo-1', title: 'Fix the sign-in redirect');
+    final review = order('wo-2', title: 'Telemetry chips');
+    final model = floor(
+      lanes: 2,
+      held: 0,
+      rows: [
+        row(urgent, rank: 'a0', waiting: 'lane', effectivePriority: 'urgent'),
+        row(review, rank: 'a1', waiting: 'lane'),
+      ],
+      queueFree: 1,
+      queueNext: [
+        nextEntry(
+          urgent.id,
+          step: 'spawn_implementer',
+          effectivePriority: 'urgent',
+        ),
+        nextEntry(review.id, step: 'resume_reviewer', started: true),
+      ],
+    );
+
+    await pumpKit(
+      tester,
+      screen(model, onOpenOrder: (host, id) => opened.add((host, id))),
+      width: 1440,
+      height: 900,
+    );
+
+    expect(find.text('UP NEXT'), findsOneWidget);
+    expect(find.text('starts fresh'), findsOneWidget);
+    expect(find.text('resumes for review'), findsOneWidget);
+    // Once in Up next and once on the queued row's own priority pill.
+    expect(find.text('Urgent'), findsNWidgets(2));
+    expect(find.text('next pass'), findsOneWidget);
+    expect(find.text('when a lane frees'), findsOneWidget);
+
+    await tester.tap(
+      find
+          .descendant(
+            of: find.byType(FloorQueue),
+            matching: find.text('Fix the sign-in redirect'),
+          )
+          .first,
+    );
+    await tester.pump();
+    expect(opened, [('studio-box', 'wo-1')]);
+  });
+
+  testWidgets('a blocked row links to the item it waits on', (tester) async {
+    final opened = <(String, String)>[];
+    final needed = order('wo-1', title: 'Native apps 1', state: 'ready');
+    final blocked = order('wo-2', title: 'Wire the labels');
+    final model = floor(
+      rows: [
+        row(needed, rank: 'a0'),
+        row(blocked, rank: 'a1', waiting: 'need', on: [needed.id]),
+      ],
+    );
+
+    await pumpKit(
+      tester,
+      screen(model, onOpenOrder: (host, id) => opened.add((host, id))),
+      width: 1440,
+      height: 900,
+    );
+
+    expect(find.text('BLOCKED'), findsOneWidget);
+    expect(find.text('Starts when Native apps 1 is ready'), findsOneWidget);
+
+    await tester.tap(find.text('Open Native apps 1'));
+    await tester.pump();
+    expect(opened, [('studio-box', 'wo-1')]);
+  });
+
+  testWidgets('an old daemon without Next leaves Up next out', (tester) async {
+    final model = floor(
+      rows: [row(order('wo-1'), rank: 'a0', waiting: 'lane')],
+      queueNext: null,
+    );
+
+    await pumpKit(tester, screen(model), width: 1440, height: 900);
+
+    expect(find.text('UP NEXT'), findsNothing);
+    expect(find.text('LANES'), findsOneWidget);
+    expect(find.text('ALL QUEUED'), findsOneWidget);
+  });
+
+  testWidgets('the row menu carries Move to top and Move to bottom', (
+    tester,
+  ) async {
+    final tops = <String>[];
+    final bottoms = <String>[];
+    final model = floor(
+      rows: [
+        row(order('wo-1'), rank: 'a0', waiting: 'lane'),
+        row(order('wo-2'), rank: 'a1', waiting: 'lane'),
+      ],
+    );
+
+    await pumpKit(
+      tester,
+      screen(model, onMoveToTop: tops.add, onMoveToBottom: bottoms.add),
+      width: 1440,
+      height: 900,
+    );
+
+    // With move callbacks and no priority callback the row still opens a
+    // menu, naming the tier it sits in and the two moves beside it.
+    await tester.tap(find.text('Normal').first);
+    await tester.pump();
+    expect(find.text('Move to top'), findsOneWidget);
+    expect(find.text('Move to bottom'), findsOneWidget);
+    await tester.tap(find.text('Move to top'));
+    await tester.pump();
+    expect(tops, ['wo-1']);
+
+    await tester.tap(find.text('Normal').first);
+    await tester.pump();
+    await tester.tap(find.text('Move to bottom'));
+    await tester.pump();
+    expect(bottoms, ['wo-1']);
+  });
+
+  testWidgets('the Order graph folds and unfolds', (tester) async {
+    final model = floor(
+      rows: [
+        row(
+          order('wo-1', title: 'Base order', state: 'ready'),
+          rank: 'a0',
+          lane: true,
+        ),
+        row(
+          order('wo-2', title: 'Stacked order', needs: ['wo-1']),
+          rank: 'a1',
+          waiting: 'need',
+          on: ['wo-1'],
+        ),
+      ],
+    );
+    final folds = <Map<String, bool>>[];
+
+    await pumpKit(
+      tester,
+      screen(
+        model,
+        foldOverrides: {floorQueueGraphKey: true},
+        onFolded: folds.add,
+      ),
+      width: 1440,
+      height: 900,
+    );
+    expect(find.byType(DagCanvas), findsNothing);
+
+    await tester.tap(find.text('Order graph'));
+    await tester.pump();
+    expect(find.byType(DagCanvas), findsOneWidget);
+    expect(folds.last[floorQueueGraphKey], isFalse);
+  });
+
+  testWidgets('a large Order graph starts folded unless the choice is open', (
+    tester,
+  ) async {
+    final model = floor(
+      lanes: 25,
+      held: 0,
+      rows: [
+        for (var i = 0; i < 21; i++)
+          row(
+            order('wo-$i', title: 'Order $i'),
+            rank: 'a$i',
+            waiting: 'lane',
+          ),
+      ],
+      queueNext: const [],
+      queueFree: 25,
+    );
+
+    await pumpKit(tester, screen(model), width: 1440, height: 900);
+    expect(find.byType(DagCanvas), findsNothing);
+
+    // A person who opened it keeps it open even above the default size.
+    await tester.pumpWidget(const SizedBox.shrink());
+    await pumpKit(
+      tester,
+      screen(model, foldOverrides: {floorQueueGraphKey: false}),
+      width: 1440,
+      height: 900,
+    );
+    expect(find.byType(DagCanvas), findsOneWidget);
   });
 }

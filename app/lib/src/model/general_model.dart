@@ -180,6 +180,7 @@ class GeneralModel extends SectionModel<GeneralSetting> {
     required this.preferences,
     this.mode,
     this.stopDaemon,
+    this.dropDaemonHosts,
     this.trayUnavailable,
     this.keyboard = const [],
     this.daemonReader,
@@ -192,6 +193,7 @@ class GeneralModel extends SectionModel<GeneralSetting> {
     required this.preferences,
     this.mode,
     this.stopDaemon,
+    this.dropDaemonHosts,
     this.trayUnavailable,
     this.keyboard = const [],
     DaemonInfo? daemon,
@@ -216,6 +218,14 @@ class GeneralModel extends SectionModel<GeneralSetting> {
   /// It stops the service and nothing else: the mode row never uninstalls, so
   /// a person who returns to *run here* finds the daemon still there.
   final Future<void> Function()? stopDaemon;
+
+  /// Drops the hosts a daemon found, called when the choice becomes *connect*
+  /// (native apps D3). Null in a build with no daemon to find any.
+  ///
+  /// It is what the choice means in the host list: *connect* runs no daemon, so
+  /// a host reached down this machine's socket is not one this app can reach.
+  /// The addresses the person added are the registry's to keep.
+  final void Function()? dropDaemonHosts;
 
   /// Why this desktop shows no menu-bar item, read when the rows are built, or
   /// null when it has one (native apps D3, task 3).
@@ -287,10 +297,17 @@ class GeneralModel extends SectionModel<GeneralSetting> {
         // this machine's daemon stops. Only the choice that says so stops it —
         // the mode row never removes a daemon, so returning to *run here*
         // finds it still installed.
+        //
+        // Leaving it also answers what the host list is: a daemon host is a
+        // socket this machine's daemon answers on, and *connect* runs none, so
+        // the hosts a daemon found go and the addresses the person added stay
+        // (native apps D3). Without this they would keep streaming under a mode
+        // that says they cannot be reached.
         final next = item.value == 'runHere'
             ? AppMode.runHere
             : AppMode.connect;
         if (item.value == 'connectStop') await stopDaemon?.call();
+        if (next == AppMode.connect) dropDaemonHosts?.call();
         mode?.choose(next);
       default:
         // The keyboard map and the daemon's state are read, not written.

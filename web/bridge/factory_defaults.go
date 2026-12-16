@@ -162,6 +162,7 @@ var factoryInheritableFields = []struct {
 	{"maxRounds", func(c FactoryConfig) bool { return c.MaxRounds != 0 }},
 	{"ciPollSeconds", func(c FactoryConfig) bool { return c.CIPollSeconds != 0 }},
 	{"ciWaitSeconds", func(c FactoryConfig) bool { return c.CIWaitSeconds != 0 }},
+	{"prePublishProfile", func(c FactoryConfig) bool { return c.PrePublishProfile != "" }},
 	{"ocr", func(c FactoryConfig) bool { return c.OCR != nil }},
 }
 
@@ -350,6 +351,9 @@ func factoryMergeDefaults(c FactoryConfig, d *FactoryDefaults) FactoryConfig {
 	if c.CIWaitSeconds == 0 {
 		c.CIWaitSeconds = d.CIWaitSeconds
 	}
+	if c.PrePublishProfile == "" {
+		c.PrePublishProfile = d.PrePublishProfile
+	}
 	if c.OCR == nil && d.OCR != nil {
 		// A default states a mode and a profile only; a descriptor is resolved
 		// from the host for the handoff, never inherited as authority.
@@ -532,6 +536,11 @@ func factoryValidateDefaults(d *FactoryDefaults) error {
 	for n, route := range []json.RawMessage{d.ImplementerRouting, d.ReviewerRouting, d.FollowUpReviewerRouting} {
 		if err := factoryValidateDefaultRoute(route); err != nil {
 			return fmt.Errorf("factory defaults: routing[%d] %v", n, err)
+		}
+	}
+	if d.PrePublishProfile != "" {
+		if err := factoryValidatePrePublishProfileName(d.PrePublishProfile); err != nil {
+			return fmt.Errorf("factory defaults: %v", err)
 		}
 	}
 	for n, k := range d.ExpectedChecks {

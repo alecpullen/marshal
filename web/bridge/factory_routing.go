@@ -536,6 +536,7 @@ func factoryAppendRouteOnlyApproval(i *FactoryItem, c FactoryCommand, routeOnly 
 	approval.SpecFrom = factoryCloneSource(previous.SpecFrom)
 	approval.ImplementerSubagents = previous.ImplementerSubagents
 	approval.ReviewerSubagents = previous.ReviewerSubagents
+	approval.PrePublish = factoryClonePrePublish(previous.PrePublish)
 	approval.RouteOnly = routeOnly
 	i.Approvals = append(i.Approvals, approval)
 	i.History = append(i.History, FactoryEvent{At: now, Kind: "route_changed", Message: factoryRouteChangeMessage(previous.Config, approval.Config)})

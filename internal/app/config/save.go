@@ -699,6 +699,26 @@ func writeGlobalSections(file *configFile, cfg Config, writeModelSlots bool, bas
 	} else {
 		file.Credentials = &fileCredentials{AgentKeys: &cfg.Credentials.AgentKeys}
 	}
+	// [verification] is user-global only. The catalog owns the commands the
+	// host may run for an approved Factory check, so it is persisted only in
+	// the user config and never written by a project save (writeSections does
+	// not touch it, and applyProjectLayer leaves an existing section alone).
+	if len(cfg.Verification.Profiles) == 0 {
+		file.Verification = nil
+	} else {
+		v := &fileVerification{Profiles: make([]fileVerificationProfile, 0, len(cfg.Verification.Profiles))}
+		for _, p := range cfg.Verification.Profiles {
+			v.Profiles = append(v.Profiles, fileVerificationProfile{
+				Name:           p.Name,
+				Command:        append([]string(nil), p.Command...),
+				Projects:       append([]string(nil), p.Projects...),
+				TimeoutSeconds: p.TimeoutSeconds,
+				Capability:     p.Capability,
+				Image:          p.Image,
+			})
+		}
+		file.Verification = v
+	}
 	// The section is written when the caller has entries or carried a
 	// baseline for it — a baseline map without matching entries is an
 	// intentional clear (e.g. the last key deleted), which must persist.

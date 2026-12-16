@@ -365,6 +365,37 @@ esac
     expect([for (final host in hosts) host.name], ['strix']);
   });
 
+  test('a phone asks no daemon, and runs no binary at all', () async {
+    // A phone is a client only: it has no `marshal` binary and no socket to
+    // dial (native apps D6), so discovery must not look for either. The fake
+    // binary would answer a healthy daemon — a phone build still never runs
+    // it, and the addresses the person added are the whole fleet.
+    final binary = await fakeMarshal(statusDocument('${dir.path}/daemon.sock'));
+    final urls = UrlHosts(_MemoryPreferences())
+      ..add(
+        UrlHost(name: 'strix', url: Uri.parse('https://strix.tailnet.ts.net')),
+      );
+
+    final hosts = await discoverHosts(
+      cli: DaemonCli(binary: binary),
+      urls: urls,
+      runsDaemon: false,
+    );
+
+    expect(
+      [for (final host in hosts) host.name],
+      ['strix'],
+      reason: 'the phone lists the address it was given, and nothing else',
+    );
+    expect(hosts.single.kind, HostKind.server);
+    expect(hosts.single.url, Uri.parse('https://strix.tailnet.ts.net'));
+    expect(
+      File('${dir.path}/calls').existsSync(),
+      isFalse,
+      reason: 'a phone has no marshal binary to run, so none is spawned',
+    );
+  });
+
   // Native apps D3, task 1: in connect mode there is no local daemon, so the
   // binary is never run and the list is only the addresses the person added.
   group('connect mode', () {

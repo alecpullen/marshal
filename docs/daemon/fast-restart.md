@@ -237,7 +237,12 @@ The drain coordinator has a second way to activate.
 
 ### R4. Agents roll onto a new agent build
 
-**Status: planned.**
+**Status: done.** An agent is stale when the marshal digest its socket record
+names differs from the daemon's own (`Fleet.staleAgents`, `web/bridge/roll.go`);
+a factory worker is parked at its step boundary with `ResumeTo` naming the step
+the derivation would send next (`parkStaleWorker`), and an operator's agent is
+restarted when idle (`RollStaleAgents`, one at a time, the longest idle first).
+`DaemonInfo.Rolling` lists each stale agent with its build and what holds it.
 
 After a hand-over, agents keep running the old `marshal`. Each one moves to
 the new build at its own next quiet moment, without a global freeze.

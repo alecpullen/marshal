@@ -103,6 +103,10 @@ type PromptCallParams struct {
 	Queued      bool          `json:"queued,omitempty"`
 	Images      []PromptImage `json:"images,omitempty"`
 	WatchResume *WatchResume  `json:"watchResume,omitempty"`
+	// Driver is the trusted Factory dispatch attribution for a dispatched turn.
+	// Only the supervising connection may set it; a viewer's input carrying it
+	// is refused.
+	Driver *UsageDriver `json:"driver,omitempty"`
 }
 
 // StopParams is session/stop's params.

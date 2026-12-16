@@ -5865,6 +5865,31 @@ func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e Facto
 		c.mu.Unlock()
 		return nil
 	}
+	// An implementer turn of an approved implementer pool takes the first
+	// route whose profile has a reservation free and is not temporarily
+	// unavailable (factory provider pools design). The selection and the
+	// journal write are both under c.mu, and the reservations are derived
+	// from the journal's unresolved effects, so two scheduler paths cannot
+	// oversubscribe one profile. When no route has room the turn stays
+	// prepared and the next pass after a route settles or its wait lifts
+	// chooses again.
+	var poolRoute *FactoryProviderPoolRoute
+	if e.Kind == "implement" && e.PoolRoute == nil {
+		if routes := factoryApprovedPoolRoutes(i); len(routes) > 0 {
+			settings, _, serr := c.store.HostSettings()
+			if serr != nil {
+				settings = FactoryHostSettings{}
+			}
+			capacity := c.factoryPoolCapacityFor(routes, c.store.List(), settings, c.now())
+			route, ok := factorySelectPoolRoute(routes, capacity, c.now())
+			if !ok {
+				c.mu.Unlock()
+				c.notePoolWant(i, e.Kind, e.WorkerRole)
+				return nil
+			}
+			poolRoute = &route
+		}
+	}
 	// Reserve before prepared → dispatched. A drain that is installing or draining
 	// refuses here, and the effect is left exactly as the journal has it.
 	release, err := c.reserveDispatch(i, e, "dispatch")
@@ -5875,6 +5900,13 @@ func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e Facto
 	dispatched, err := c.internalUpdate(i, "dispatch", func(dst *FactoryItem) error {
 		last := &dst.Effects[len(dst.Effects)-1]
 		last.Status = "dispatched"
+		// The selected route rides the same append that dispatches the turn,
+		// so a restart asks the agent for the turn on the route it was
+		// admitted on, and the reservation it holds is the route's.
+		if poolRoute != nil && last.PoolRoute == nil {
+			route := *poolRoute
+			last.PoolRoute = &route
+		}
 		// The process generation that sent this effect, so a later boot can
 		// prove a restart, and not the step itself, left it in flight (design
 		// D1). It is recorded once, when the effect is first sent: a
@@ -5894,6 +5926,12 @@ func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e Facto
 	if err != nil {
 		release()
 		return err
+	}
+	if n := len(dispatched.Effects); n > 0 && dispatched.Effects[n-1].ID == e.ID {
+		// The effect as the journal holds it now: the append that dispatched
+		// the turn also recorded the route it was admitted on, and the turn
+		// must run on that route rather than the prepared one handed in.
+		e = dispatched.Effects[n-1]
 	}
 	if c.beforeExecute != nil {
 		c.beforeExecute()
@@ -6435,6 +6473,13 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 			// the worker is parked, and the same step resumes on the new build
 			// in the same round (R5 decision 4).
 			return c.settleYielded(dispatched, e)
+		}
+		if capacity := factoryProviderCapacityOf(runErr, c.factoryHostProviderBudgets()); capacity != nil && (e.Kind == "implement" || e.Kind == "review") {
+			// The worker's model provider profile refused the turn with a
+			// capacity code the operator configured. The route is temporarily
+			// unavailable, not the provider paused: the turn is sent again,
+			// on overflow when it did nothing (factory_provider_pool_schedule.go).
+			return c.settleProviderCapacity(dispatched, e, capacity)
 		}
 		if limited := factoryProviderLimitOf(runErr); limited != nil && (e.Kind == "implement" || e.Kind == "review") {
 			// The worker's model provider refused the turn with a rate, usage

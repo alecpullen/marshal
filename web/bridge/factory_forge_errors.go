@@ -243,6 +243,15 @@ type factoryObserveState struct {
 	// providerItems is, per item, the provider whose limit stopped its
 	// worker's last turn: the item waits while that provider is paused.
 	providerItems map[string]string
+	// routeCapacityUntil is, per provider profile, when a temporary capacity
+	// limit on its route lifts (factory_provider_pool_schedule.go). A route
+	// held here is skipped at the next admission; the wait is memory, not
+	// journal, so a restart starts with the route eligible again.
+	routeCapacityUntil map[string]time.Time
+	// poolWants is, per item, the last implementer turn that found no route
+	// of its approved provider pool free. It is the lane want's twin and stands
+	// the same way: memory, and forgotten as soon as it stops being true.
+	poolWants map[string]factoryLaneWant
 }
 
 type factoryObserveFailing struct {

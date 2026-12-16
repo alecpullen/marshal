@@ -922,6 +922,14 @@ type FactoryEffect struct {
 	// implementation effect that consumes the shortcut, and omitted otherwise,
 	// so a record journalled before it existed keeps its bytes.
 	DirectCIRepair *FactoryDirectCIRepair `json:"directCiRepair,omitempty"`
+	// PoolRoute is the route the host controller selected for this implementer
+	// turn from the approval's frozen implementer pool (factory provider pools
+	// design). It is recorded in the same append that dispatches the turn, so a
+	// restart recovers the same reservation and asks the agent for the turn on
+	// the same route; the reservation is released only when the turn settles.
+	// It is absent for a turn outside a pool and for an older effect, which
+	// keeps its bytes.
+	PoolRoute *FactoryProviderPoolRoute `json:"poolRoute,omitempty"`
 }
 
 // FactoryDirectCIRepair is the compact evidence a direct CI repair carries: the

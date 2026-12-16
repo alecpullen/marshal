@@ -1,0 +1,435 @@
+package bridge
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Factory provider pools (factory provider pools design, task 3).
+//
+// A host defines ordered inference routes in named provider pools, and a draft
+// selects one by name; the approval freezes the ordered routes it resolved. At
+// each newly admitted implementer turn the controller picks the first route of
+// that approved pool whose profile has a reservation free and is not
+// temporarily unavailable, records it on the effect in the same append that
+// dispatches the turn, and releases it only when the turn settles.
+//
+// A turn's reservation is derived from the journal rather than counted in
+// memory: every unresolved implementer effect with a selected route holds one,
+// including its delegated children and continuation, and a restart recovers the
+// same reservations from the records the journal holds.
+//
+// A worker turn whose provider refuses it with HTTP 429 carrying one of the
+// capacity error codes the operator configured for its profile is typed
+// capacity exhaustion: the route is temporarily unavailable, the turn is sent
+// again (on overflow when the turn did nothing), and it is kept apart from the
+// timed provider pause an unlisted or missing code still gets.
+
+// factoryApprovedPoolRoutes is the ordered implementer routes the item's
+// latest approval froze from the host pool, or nil when the approval selected
+// no pool or was approved before pools existed. An approval that pinned its
+// implementer route instead keeps it and freezes nothing here.
+func factoryApprovedPoolRoutes(i FactoryItem) []FactoryProviderPoolRoute {
+	if len(i.Approvals) == 0 {
+		return nil
+	}
+	return i.Approvals[len(i.Approvals)-1].ImplementerPoolRoutes
+}
+
+// factoryPoolRouteProfile returns the provider profile one pool route names,
+// read from its canonical "<provider>/<model>" reference, or "" when the route
+// names none.
+func factoryPoolRouteProfile(route FactoryProviderPoolRoute) string {
+	provider, _, ok := parseBridgeModelRef(strings.TrimSpace(route.Model))
+	if !ok {
+		return ""
+	}
+	return provider
+}
+
+// factoryPoolReserves reports whether effect e holds an implementer turn's
+// route reservation: an implement turn with a selected route that is live or
+// unresolved. Its delegated children and continuation are turns of the same
+// effect, so they hold the reservation until it settles; the reservation is
+// released only at confirmed settlement.
+func factoryPoolReserves(e FactoryEffect) bool {
+	if e.Kind != "implement" || e.PoolRoute == nil {
+		return false
+	}
+	switch e.Status {
+	case "prepared", "dispatched", "uncertain":
+		return true
+	case "completed":
+		// A completed effect keeps its reservation until its outcome is
+		// confirmed: an unconfirmed outcome is still the recovery path's to
+		// reconcile.
+		return e.Outcome == nil || !e.Outcome.Confirmed
+	}
+	return false
+}
+
+// factoryPoolReservedTurns counts, per provider profile, the implementer turns
+// that currently hold a route reservation across every item of the journal.
+func factoryPoolReservedTurns(items []FactoryItem) map[string]int {
+	out := map[string]int{}
+	for _, i := range items {
+		for _, e := range i.Effects {
+			if !factoryPoolReserves(e) {
+				continue
+			}
+			if profile := factoryPoolRouteProfile(*e.PoolRoute); profile != "" {
+				out[profile]++
+			}
+		}
+	}
+	return out
+}
+
+// factoryPoolCapacity is what one provider profile has been observed to allow
+// at this admission: the host's turn cap for it (zero when uncapped), the
+// implementer turns already reserving it, and when a temporary capacity limit
+// on it lifts.
+type factoryPoolCapacity struct {
+	Turns    int
+	Reserved int
+	Until    time.Time
+}
+
+// factorySelectPoolRoute picks the first route of an ordered approved pool
+// whose profile has a reservation free and is not temporarily unavailable.
+// It is pure: the caller states the ordered routes and the capacity it has
+// observed, and nothing here reads the journal or the clock.
+func factorySelectPoolRoute(routes []FactoryProviderPoolRoute, capacity map[string]factoryPoolCapacity, now time.Time) (FactoryProviderPoolRoute, bool) {
+	for _, route := range routes {
+		profile := factoryPoolRouteProfile(route)
+		if profile == "" {
+			continue
+		}
+		c := capacity[profile]
+		if now.Before(c.Until) {
+			continue
+		}
+		// A host edit cannot silently add a destination provider to an
+		// approved item: the pool was frozen on the approval, and its routes
+		// were validated through the model catalog then.
+		if c.Turns > 0 && c.Reserved >= c.Turns {
+			continue
+		}
+		return route, true
+	}
+	return FactoryProviderPoolRoute{}, false
+}
+
+// notePoolWant remembers that the item's implementer turn found no route of
+// its approved provider pool free. It is the lane want's twin, kept apart from
+// it because a live worker holds its lane while the turn waits between rounds.
+func (c *FactoryController) notePoolWant(i FactoryItem, kind, role string) {
+	now := c.now()
+	c.obsMu.Lock()
+	defer c.obsMu.Unlock()
+	if c.obs.poolWants == nil {
+		c.obs.poolWants = map[string]factoryLaneWant{}
+	}
+	c.obs.poolWants[i.ID] = factoryLaneWant{state: i.State, at: now, reason: factoryWaitPool, kind: kind, role: role}
+}
+
+// clearPoolWant forgets the item's wait for a route of its pool.
+func (c *FactoryController) clearPoolWant(id string) {
+	c.obsMu.Lock()
+	delete(c.obs.poolWants, id)
+	c.obsMu.Unlock()
+}
+
+// factoryPoolWantStands reports whether the remembered pool wait still
+// describes the item as it is now. c.obsMu is not held.
+func (c *FactoryController) factoryPoolWantStands(w factoryLaneWant, i FactoryItem, now time.Time, pauseUntil time.Time) bool {
+	if !factoryOwnsState(i.State) || i.Decision != nil || i.State != w.state {
+		return false
+	}
+	last := w.at
+	if pauseUntil.After(last) {
+		last = pauseUntil
+	}
+	return now.Before(last.Add(c.factoryLaneWantTTL(i)))
+}
+
+// factoryPoolCapacityFor reads the observed capacity of every profile one
+// approved pool names: the host's turn cap and the temporary capacity limits
+// the controller holds, with the reservations derived from the journal.
+func (c *FactoryController) factoryPoolCapacityFor(routes []FactoryProviderPoolRoute, items []FactoryItem, settings FactoryHostSettings, now time.Time) map[string]factoryPoolCapacity {
+	reserved := factoryPoolReservedTurns(items)
+	out := map[string]factoryPoolCapacity{}
+	c.obsMu.Lock()
+	for _, route := range routes {
+		profile := factoryPoolRouteProfile(route)
+		if profile == "" {
+			continue
+		}
+		if _, ok := out[profile]; ok {
+			continue
+		}
+		cap := factoryPoolCapacity{Turns: settings.ProviderBudgets[profile].Turns, Reserved: reserved[profile]}
+		if until, ok := c.obs.routeCapacityUntil[profile]; ok {
+			cap.Until = until
+		}
+		out[profile] = cap
+	}
+	c.obsMu.Unlock()
+	return out
+}
+
+// factoryHostProviderBudgets reads the host's provider budgets from the
+// journal, or nil when the settings cannot be read.
+func (c *FactoryController) factoryHostProviderBudgets() map[string]FactoryProviderBudget {
+	if c == nil || c.store == nil {
+		return nil
+	}
+	settings, _, err := c.store.HostSettings()
+	if err != nil {
+		return nil
+	}
+	return settings.ProviderBudgets
+}
+
+// The wait after a profile refuses a turn with a configured capacity code
+// when the provider names no time: long enough that a burst of turns does not
+// hammer the saturated route, short enough that the next planned turn finds it
+// eligible again.
+const (
+	factoryProviderCapacityWait = 30 * time.Second
+	factoryProviderCapacityMin  = 5 * time.Second
+	factoryProviderCapacityMax  = 5 * time.Minute
+	// factoryEventProviderCapacity is the history kind a worker turn the
+	// provider's capacity limit ended is journalled under.
+	factoryEventProviderCapacity = "provider_capacity"
+)
+
+// FactoryProviderCapacityError is a worker turn a provider profile refused
+// with one of the capacity error codes the operator configured for it. It is
+// the provider's temporary concurrency saturation, kept distinct from the
+// timed provider pause a rate, usage or quota limit sets: the route is
+// temporarily unavailable, not the provider.
+type FactoryProviderCapacityError struct {
+	// Provider is the provider the turn failed against.
+	Provider string
+	// Code is the exact machine-readable code the 429 body carried.
+	Code string
+	// RetryAfter is the wait the provider named, or zero when it named none.
+	RetryAfter time.Duration
+	// Progressed reports whether the turn did anything before the refusal:
+	// a completed tool action or visible model output. A refusal before any
+	// of that is settled by sending the turn again on another route; one
+	// after it reuses the park and resume the provider pause uses.
+	Progressed bool
+	// Cause is the error the turn answered with.
+	Cause error
+}
+
+func (e *FactoryProviderCapacityError) Error() string {
+	return fmt.Sprintf("provider %q refused the worker turn with capacity code %q: %v", e.Provider, e.Code, e.Cause)
+}
+
+func (e *FactoryProviderCapacityError) Unwrap() error { return e.Cause }
+
+// isFactoryProviderCapacity reports whether err is a worker turn a provider
+// profile's capacity limit ended, which a worker adapter returns as it is.
+func isFactoryProviderCapacity(err error) bool {
+	var capacity *FactoryProviderCapacityError
+	return errors.As(err, &capacity)
+}
+
+// factoryProviderCapacityOf classifies a worker turn's error as temporary
+// capacity exhaustion of one provider profile: the agent's own answer (code
+// -32000), HTTP 429, and a body carrying one of the exact machine-readable
+// codes the operator configured for the profile. An unlisted or missing code
+// is not capacity, and stays on the existing rate-limit policy.
+func factoryProviderCapacityOf(err error, budgets map[string]FactoryProviderBudget) *FactoryProviderCapacityError {
+	if err == nil || len(budgets) == 0 {
+		return nil
+	}
+	var capacity *FactoryProviderCapacityError
+	if errors.As(err, &capacity) {
+		return capacity
+	}
+	var rpc *rpcError
+	if !errors.As(err, &rpc) || rpc.Code != -32000 {
+		return nil
+	}
+	m := factoryProviderTurnFailure.FindStringSubmatch(rpc.Message)
+	if m == nil {
+		return nil
+	}
+	status, perr := strconv.Atoi(m[2])
+	if perr != nil || status != http.StatusTooManyRequests {
+		return nil
+	}
+	provider := m[1]
+	budget, ok := budgets[provider]
+	if !ok || len(budget.CapacityErrorCodes) == 0 {
+		return nil
+	}
+	for _, code := range budget.CapacityErrorCodes {
+		if factoryProviderBodyHasCode(m[3], code) {
+			return &FactoryProviderCapacityError{Provider: provider, Code: code, RetryAfter: factoryProviderRetryAfterIn(m[3]), Cause: err}
+		}
+	}
+	return nil
+}
+
+// factoryProviderBodyHasCode reports whether a provider's 429 body carries
+// the exact machine-readable error code given: a JSON body's string value
+// equal to the code, or a body that is not JSON whose whole trimmed text is
+// the code. A phrase that merely mentions the code in a sentence is not one.
+func factoryProviderBodyHasCode(body, code string) bool {
+	if code == "" {
+		return false
+	}
+	trimmed := strings.TrimSpace(body)
+	if trimmed == "" {
+		return false
+	}
+	if trimmed == code {
+		return true
+	}
+	var decoded any
+	if json.Unmarshal([]byte(trimmed), &decoded) != nil {
+		return false
+	}
+	return factoryJSONHasString(decoded, code)
+}
+
+// factoryJSONHasString reports whether a decoded JSON value holds exactly the
+// string given, at any depth.
+func factoryJSONHasString(v any, want string) bool {
+	switch t := v.(type) {
+	case string:
+		return t == want
+	case []any:
+		for _, x := range t {
+			if factoryJSONHasString(x, want) {
+				return true
+			}
+		}
+	case map[string]any:
+		for _, x := range t {
+			if factoryJSONHasString(x, want) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// factoryProviderCapacityWaitFor is the wait a capacity refusal holds for: the
+// time the provider named, held to the floor and the cap, or the default when
+// it named none.
+func factoryProviderCapacityWaitFor(retryAfter time.Duration) time.Duration {
+	if retryAfter <= 0 {
+		return factoryProviderCapacityWait
+	}
+	return min(max(retryAfter, factoryProviderCapacityMin), factoryProviderCapacityMax)
+}
+
+// coolProviderRoute marks one provider profile's route temporarily
+// unavailable until the wait lifts, and returns when that is. A later refusal
+// while the route is already unavailable does not lengthen the wait; only a
+// refusal after it lifted starts a new one.
+func (c *FactoryController) coolProviderRoute(profile string, retryAfter time.Duration) time.Time {
+	now := c.now()
+	until := now.Add(factoryProviderCapacityWaitFor(retryAfter))
+	c.obsMu.Lock()
+	defer c.obsMu.Unlock()
+	if c.obs.routeCapacityUntil == nil {
+		c.obs.routeCapacityUntil = map[string]time.Time{}
+	}
+	if held, ok := c.obs.routeCapacityUntil[profile]; ok && now.Before(held) {
+		return held
+	}
+	c.obs.routeCapacityUntil[profile] = until
+	return until
+}
+
+// providerRouteUnavailable reports whether one provider profile's route is
+// temporarily unavailable now, and until when.
+func (c *FactoryController) providerRouteUnavailable(profile string) (time.Time, bool) {
+	now := c.now()
+	c.obsMu.Lock()
+	defer c.obsMu.Unlock()
+	until, ok := c.obs.routeCapacityUntil[profile]
+	if !ok {
+		return time.Time{}, false
+	}
+	if now.Before(until) {
+		return until, true
+	}
+	delete(c.obs.routeCapacityUntil, profile)
+	return time.Time{}, false
+}
+
+// settleProviderCapacity records a worker turn a provider profile refused with
+// its capacity code. The route is temporarily unavailable; the provider is not
+// paused, and nothing is asked of a person.
+//
+// A refusal before the turn did anything (a full plan, a saturated route at
+// admission) is settled by sending the turn again, so the effect goes back to
+// prepared and the next admission skips the saturated route for overflow. A
+// refusal after the turn progressed reuses the provider pause's park and
+// resume, keeping the item, round, worktree and session; where that proof
+// fails, the existing recovery handling stands instead of replaying a prompt
+// that may have done tool work.
+//
+// The caller holds c.mu.
+func (c *FactoryController) settleProviderCapacity(item FactoryItem, e FactoryEffect, capacity *FactoryProviderCapacityError) error {
+	until := c.coolProviderRoute(capacity.Provider, capacity.RetryAfter)
+	now := c.now()
+	msg := fmt.Sprintf("provider %q refused the %s turn with capacity code %q, so the factory holds that route until %s and sends the turn again then: %s",
+		capacity.Provider, e.Kind, capacity.Code, until.UTC().Format(time.RFC3339), capacity.Cause.Error())
+	_, err := c.internalUpdate(item, "provider_capacity", func(dst *FactoryItem) error {
+		last := &dst.Effects[len(dst.Effects)-1]
+		if last.ID != e.ID || last.Status != "dispatched" {
+			return ErrFactoryConflict
+		}
+		if d := last.Delegated; d != nil && d.State == factoryDelegatedDispatched {
+			next := *d
+			next.State = factoryDelegatedPrepared
+			last.Delegated = &next
+			dst.History = append(dst.History, FactoryEvent{At: now, Kind: factoryEventProviderCapacity, EffectID: e.ID, Message: msg})
+			return nil
+		}
+		if dst.State == "stopping" {
+			last.Status = "completed"
+			last.Outcome = &FactoryOutcome{EffectID: e.ID, Error: msg, Confirmed: true}
+			dst.History = append(dst.History, FactoryEvent{At: now, Kind: factoryEventProviderCapacity, EffectID: e.ID, Message: msg})
+			return nil
+		}
+		if !capacity.Progressed {
+			// Nothing ran: the turn is sent again as it was, and the selected
+			// route is released so the next admission skips the saturated
+			// route for overflow.
+			last.Status = "prepared"
+			last.PoolRoute = nil
+			dst.History = append(dst.History, FactoryEvent{At: now, Kind: factoryEventProviderCapacity, EffectID: e.ID, Message: msg})
+			return nil
+		}
+		stopped := *last
+		dst.History = append(dst.History, FactoryEvent{At: now, Kind: factoryEventProviderCapacity, EffectID: e.ID, Message: msg})
+		if !factorySettleParkedTurn(dst, stopped, msg, now, true) {
+			// The park and resume cannot prove the same step: preserve the
+			// existing recovery handling rather than guess or replay a prompt
+			// that may have done tool work.
+			dst.Effects[len(dst.Effects)-1].Status = "uncertain"
+			dst.Effects[len(dst.Effects)-1].PoolRoute = nil
+			factoryDecision(dst, "recovery", msg, now)
+		}
+		return nil
+	})
+	if err == nil {
+		c.Wake()
+	}
+	return err
+}

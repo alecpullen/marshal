@@ -11756,6 +11756,7 @@ class FactoryEffect {
     this.bootID,
     this.yieldRequested,
     this.directCIRepair,
+    this.poolRoute,
   });
 
   /// Outcome retains accepted stop reasons and confirmed adapter evidence.
@@ -11814,6 +11815,14 @@ class FactoryEffect {
   /// implementation effect that consumes the shortcut, and omitted otherwise,
   /// so a record journalled before it existed keeps its bytes.
   final FactoryDirectCIRepair? directCIRepair;
+  /// PoolRoute is the route the host controller selected for this implementer
+  /// turn from the approval's frozen implementer pool (factory provider pools
+  /// design). It is recorded in the same append that dispatches the turn, so a
+  /// restart recovers the same reservation and asks the agent for the turn on
+  /// the same route; the reservation is released only when the turn settles.
+  /// It is absent for a turn outside a pool and for an older effect, which
+  /// keeps its bytes.
+  final FactoryProviderPoolRoute? poolRoute;
 
   factory FactoryEffect.fromJson(Map<String, dynamic> json) {
     return FactoryEffect(
@@ -11854,6 +11863,10 @@ class FactoryEffect {
         json['directCiRepair'],
         FactoryDirectCIRepair.fromJson,
       ),
+      poolRoute: _objectOrNull(
+        json['poolRoute'],
+        FactoryProviderPoolRoute.fromJson,
+      ),
     );
   }
 
@@ -11893,6 +11906,9 @@ class FactoryEffect {
     }
     if (directCIRepair != null) {
       json['directCiRepair'] = directCIRepair!.toJson();
+    }
+    if (poolRoute != null) {
+      json['poolRoute'] = poolRoute!.toJson();
     }
     return json;
   }

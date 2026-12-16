@@ -671,11 +671,27 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		if len(failed) == 0 {
 			return out, fmt.Errorf("%w: re-run without a failed check", ErrFactoryRefused)
 		}
+		// A run-level re-run starts every failed job of the run, so one request
+		// serves all the failed checks of a run; asking again for the same run
+		// is refused while the first is running. A run the forge deferred is
+		// not asked about again by this effect either.
+		requested := map[string]FactoryCheckRerun{}
+		deferred := map[string]bool{}
 		for _, c := range failed {
 			if _, ok := factoryRoundRerun(r, c.Key); ok {
 				continue
 			}
 			rec := FactoryCheckRerun{Key: c.Key, FailedID: c.ID, FailedURL: c.URL}
+			run := factoryCheckRunKey(c.URL)
+			if run != "" {
+				if deferred[run] {
+					continue
+				}
+				if _, ok := requested[run]; ok {
+					out.Reruns = append(out.Reruns, rec)
+					continue
+				}
+			}
 			check := CheckInfo{Name: c.Key.Name, Conclusion: c.Conclusion, URL: c.URL, Ref: c.SHA}
 			if id, perr := strconv.ParseInt(c.ID, 10, 64); perr == nil {
 				check.ID = id
@@ -686,7 +702,20 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 					out.Reruns = append(out.Reruns, rec)
 					continue
 				}
+				if errors.Is(err, ErrFactoryCheckReRunDeferred) {
+					// The run is still running, so nothing was requested and
+					// nothing is recorded: the round has no re-run for the
+					// check, and a later pass asks again once the run has
+					// finished (factoryRoundConfirmFailedCI).
+					if run != "" {
+						deferred[run] = true
+					}
+					continue
+				}
 				return out, fmt.Errorf("%w: re-run %s: %v", ErrFactoryUncertain, c.Key.Name, err)
+			}
+			if run != "" {
+				requested[run] = rec
 			}
 			out.Reruns = append(out.Reruns, rec)
 		}

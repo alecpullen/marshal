@@ -16,6 +16,98 @@ import (
 	"marshal/web/bridge/contract"
 )
 
+// factoryCheckRunKey names the workflow run a check's link belongs to, or "" when
+// the link names none. Checks of one run are re-run by one request.
+func factoryCheckRunKey(url string) string {
+	if m := githubRunRe.FindStringSubmatch(url); len(m) > 1 {
+		return m[1]
+	}
+	return ""
+}
+
+// factoryRoundChecksRunning reports whether any check observed on the round's
+// head has not finished. A workflow run that is still running cannot be
+// re-run, so the factory re-runs a failed check once the run has finished.
+func factoryRoundChecksRunning(r FactoryRound) bool {
+	if r.CI == nil || r.CI.HeadSHA != r.HeadSHA {
+		return false
+	}
+	for _, c := range r.CI.Checks {
+		if (c.SHA == "" || c.SHA == r.HeadSHA) && c.Status != "completed" {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryRerunAttemptsWithoutRecord is how many consecutive re-run steps may
+// end with the forge having deferred every request before the item goes back as
+// it would have without a re-run.
+const factoryRerunAttemptsWithoutRecord = 3
+
+// factoryRerunDeferredOut reports whether the item's newest re-run steps were
+// all deferred by the forge, so that the factory stops asking.
+func factoryRerunDeferredOut(i FactoryItem) bool {
+	n := 0
+	for k := len(i.Effects) - 1; k >= 0; k-- {
+		e := i.Effects[k]
+		if e.Kind != "rerun" || e.Outcome == nil || len(e.Outcome.Reruns) > 0 {
+			break
+		}
+		n++
+	}
+	return n >= factoryRerunAttemptsWithoutRecord
+}
+
+// factoryRerunInFlight reports whether a re-run the factory requested on the
+// round's head has not reported yet, so the evidence in hand may still be the
+// first attempt's: the forge answered after the request was made, a check on
+// the head is still running, or the re-run's check still shows the report it
+// replaced. The wait is bounded by the checks-wait budget like every re-run wait.
+func factoryRerunInFlight(r FactoryRound, conf FactoryConfig, now time.Time) bool {
+	if r.CI == nil {
+		return false
+	}
+	running := factoryRoundChecksRunning(r)
+	for _, rr := range r.Reruns {
+		if rr.Skipped || rr.RequestedAt == nil {
+			continue
+		}
+		if conf.CIWaitSeconds > 0 && now.Sub(*rr.RequestedAt) > time.Duration(conf.CIWaitSeconds)*time.Second {
+			continue
+		}
+		if running || r.CI.ObservedAt.Before(*rr.RequestedAt) {
+			return true
+		}
+		found := false
+		for _, c := range r.CI.Checks {
+			if c.Key != rr.Key {
+				continue
+			}
+			found = true
+			if c.Status != "completed" || (c.ID == rr.FailedID && !(c.CompletedAt != nil && c.CompletedAt.After(*rr.RequestedAt))) {
+				return true
+			}
+		}
+		if !found {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryRoundEvaluateCI is EvaluateFactoryCI with a re-run in mind: while a
+// requested re-run has not reported, a check that was skipped, cancelled or
+// timed out in the first attempt is the first attempt's result and not a block,
+// so the round keeps waiting (design D6).
+func factoryRoundEvaluateCI(r FactoryRound, conf FactoryConfig, now time.Time) string {
+	state, _ := EvaluateFactoryCI(*r.CI, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged)
+	if (state == "blocked" || state == "unavailable") && factoryRerunInFlight(r, conf, now) {
+		return "waiting"
+	}
+	return state
+}
+
 func factoryRoundCIState(i FactoryItem, r FactoryRound) string {
 	if r.CI == nil || len(i.Approvals) == 0 || r.CI.HeadSHA != r.HeadSHA {
 		return "unavailable"
@@ -232,6 +324,17 @@ func factoryRoundConfirmFailedCI(i *FactoryItem, r *FactoryRound, observed Facto
 		need = append(need, c)
 	}
 	if len(need) == 0 || !observed.CheckReRunnable {
+		return false, false
+	}
+	// The forge refuses to re-run a workflow that is still running, so the
+	// failed check is re-run once the run's other jobs have finished. A forge
+	// that deferred the last few requests anyway is not asked again.
+	if factoryRoundChecksRunning(*r) {
+		i.State = "checking"
+		factoryNoteChecksWait(i, *r, conf, now)
+		return true, false
+	}
+	if factoryRerunDeferredOut(*i) {
 		return false, false
 	}
 	return false, true
@@ -1867,7 +1970,7 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				conf := i.Approvals[len(i.Approvals)-1].Config
 				ciState := "waiting"
 				if evidence {
-					ciState, _ = EvaluateFactoryCI(*r.CI, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged)
+					ciState = factoryRoundEvaluateCI(*r, conf, now)
 				}
 				switch ciState {
 				case "passed", "failed":
@@ -1979,7 +2082,7 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				evidence := r.CI != nil && r.CI.HeadSHA == r.HeadSHA
 				ciState := "waiting"
 				if evidence {
-					ciState, _ = EvaluateFactoryCI(*r.CI, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged)
+					ciState = factoryRoundEvaluateCI(*r, conf, now)
 				}
 				if ciState != "failed" && r.TargetWait != nil {
 					factoryRoundClearTargetWait(&i, r, now, "the round's checks no longer fail; the wait on the target ends")

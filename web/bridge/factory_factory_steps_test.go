@@ -79,6 +79,17 @@ func TestFactoryStepClassifierKeepsTheWorkersOwnWork(t *testing.T) {
 		"rewrite the failing test, then the factory pushes the branch",
 		"once the checks are green, rewrite the readme to document the flag",
 		"read the review of the pull request and revise the design docs to match",
+		// Subordinating connectors join the worker's work and the factory's
+		// step into one clause: the worker's clause keeps the item the
+		// worker's.
+		"finish the changelog once the factory publishes the branch",
+		"have the contract tests passing before the factory pushes the branch",
+		"complete the release notes when the factory opens the delivery pull request",
+		"trim the fixture until the delivery pull request's review arrives",
+		// A degenerate item that names no factory step at all.
+		"push back",
+		"pushback",
+		"   ",
 	} {
 		if factoryFactoryStep(item) {
 			t.Fatalf("a remaining item of the worker's own work reads as the factory's step: %q", item)
@@ -87,6 +98,7 @@ func TestFactoryStepClassifierKeepsTheWorkersOwnWork(t *testing.T) {
 	for _, item := range []string{
 		"once the factory publishes the branch, read the Forge conformance job's first CI run",
 		"once the factory publishes 8900614a2, read the Forge conformance job's first CI run",
+		"read the first CI run once the factory publishes the branch",
 		"check the delivery pull request's review",
 		"wait for the checks to pass on the delivery pull request's head",
 		"confirm the push landed",

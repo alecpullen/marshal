@@ -1129,8 +1129,12 @@ var factoryFactoryStepRepair = regexp.MustCompile(`\b(?:` +
 	`)\b`)
 
 // factoryFactoryStepClauseSplit breaks a remaining item into its clauses. A
-// compound item is the factory's step only when every clause is.
-var factoryFactoryStepClauseSplit = regexp.MustCompile(`\s*(?:,|;|\bthen\b|\band\b)\s*`)
+// compound item is the factory's step only when every clause is. The
+// subordinating connectors are splits too: "finish the changelog once the
+// factory publishes the branch" puts the worker's own work and the factory's
+// step in one sentence, and the worker's clause must keep the item the
+// worker's.
+var factoryFactoryStepClauseSplit = regexp.MustCompile(`\s*(?:,|;|\b(?:then|and|once|before|after|when|while|until)\b)\s*`)
 
 // factoryFactoryStepFactoryAct names the factory doing its own step without
 // naming what it acts on: "once the factory publishes 8900614a2" is a clause
@@ -1157,16 +1161,20 @@ func factoryFactoryStep(item string) bool {
 	if factoryFactoryStepRepair.MatchString(text) {
 		return false
 	}
+	examined := false
 	for _, clause := range factoryFactoryStepClauseSplit.Split(text, -1) {
 		clause = strings.TrimSpace(clause)
 		if clause == "" {
 			continue
 		}
+		examined = true
 		if !factoryOnlyFactoryStepClause(clause) {
 			return false
 		}
 	}
-	return true
+	// An item that normalizes to nothing ("push back", empty) names no factory
+	// step at all: it must not fall through to the completion wording.
+	return examined
 }
 
 // factoryUnintegratedSection renders, for a repair round, the subagents of the

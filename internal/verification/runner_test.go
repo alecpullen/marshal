@@ -385,4 +385,57 @@ echo 'local fixture reachable'
 			t.Fatalf("local fixture server hits = %d, want 1", hits.Load())
 		}
 	})
+
+	t.Run("typed runner env marker and project path redaction", func(t *testing.T) {
+		env := verificationEnv("/tmp/home", "/tmp/work", "base-sha", []string{
+			"PATH=/usr/bin", "ANTHROPIC_API_KEY=sk-secret", "MARSHAL_VERIFY_TYPED=0",
+		})
+		joined := strings.Join(env, "\n")
+		if !strings.Contains(joined, "MARSHAL_VERIFY_TYPED=1") {
+			t.Fatalf("the isolated runner env does not carry the typed-result marker:\n%s", joined)
+		}
+		if strings.Contains(joined, "ANTHROPIC_API_KEY") {
+			t.Fatalf("a provider credential leaked into the isolated env:\n%s", joined)
+		}
+		// A pre-dispatch refusal diagnostic that names the project path must be
+		// redacted before it is journalled.
+		f := newVerificationRunnerFixture(t, "#!/bin/sh\nexit 0\n")
+		file := filepath.Join(f.root, "not-a-dir")
+		if err := os.WriteFile(file, []byte("x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		badRoot := filepath.Join(file, "child")
+		in := f.input(f.desc, t.TempDir())
+		in.ProjectRoot = badRoot
+		ev := Run(context.Background(), in)
+		if ev.Verdict != VerdictUnavailable || ev.ExitReason != ExitReasonSetupFailed {
+			t.Fatalf("evidence = %+v, want unavailable setup failure", ev)
+		}
+		if strings.Contains(ev.Diagnostic, badRoot) || strings.Contains(ev.Diagnostic, f.root) {
+			t.Fatalf("project path leaked into diagnostic: %q", ev.Diagnostic)
+		}
+		// The final re-sanitise replaces the resolved project root in evidence
+		// an executor returned.
+		in = f.input(f.desc, t.TempDir())
+		in.Executor = diagnosticLeakExecutor{diagnostic: "failed in " + f.root + " (checkout " + f.root + "/checkout)"}
+		ev = Run(context.Background(), in)
+		if strings.Contains(ev.Diagnostic, f.root) {
+			t.Fatalf("executor diagnostic leaked the project path: %q", ev.Diagnostic)
+		}
+		if !strings.Contains(ev.Diagnostic, "<project>") {
+			t.Fatalf("diagnostic did not carry the redacted project placeholder: %q", ev.Diagnostic)
+		}
+	})
+}
+
+// diagnosticLeakExecutor returns a diagnostic that names the project path so a
+// test can prove Run redacts it before journalling.
+type diagnosticLeakExecutor struct{ diagnostic string }
+
+func (diagnosticLeakExecutor) Capability() Capability {
+	return Capability{Name: CapabilityIsolatedCheckout, Available: true, Backend: "restricted"}
+}
+
+func (e diagnosticLeakExecutor) Run(ctx context.Context, req RunRequest) Evidence {
+	return Evidence{Verdict: VerdictFailed, ExitReason: ExitReasonTestFailed, Diagnostic: e.diagnostic}
 }

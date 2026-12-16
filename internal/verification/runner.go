@@ -130,10 +130,11 @@ func Run(ctx context.Context, in RunInput) Evidence {
 		CaseID:           in.CaseID,
 		StartedAt:        start.Format(time.RFC3339Nano),
 	}
+	projectRoot := strings.TrimSpace(in.ProjectRoot)
 	finish := func(verdict, exitReason, diagnostic string) Evidence {
 		ev.Verdict = verdict
 		ev.ExitReason = exitReason
-		ev.Diagnostic = sanitizeDiagnostic(diagnostic, "", "", EvidenceDiagnosticLimit)
+		ev.Diagnostic = sanitizeDiagnostic(diagnostic, "", projectRoot, EvidenceDiagnosticLimit)
 		end := time.Now().UTC()
 		ev.FinishedAt = end.Format(time.RFC3339Nano)
 		ev.DurationMillis = end.Sub(start).Milliseconds()
@@ -154,6 +155,7 @@ func Run(ctx context.Context, in RunInput) Evidence {
 	if err != nil {
 		return finish(VerdictUnavailable, ExitReasonSetupFailed, "project root is not usable: "+err.Error())
 	}
+	projectRoot = root
 	lookup := in.Lookup
 	if lookup == nil {
 		lookup = HostLookup

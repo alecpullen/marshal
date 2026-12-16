@@ -34,6 +34,11 @@ const (
 	// factoryPrePushBaseEnv is the variable the command reads the commit to
 	// diff against from: the base the round stands on.
 	factoryPrePushBaseEnv = "MARSHAL_CHECK_BASE"
+	// factoryPrePushTypedEnv is the marker the isolated verification runner
+	// sets so a check script may emit typed exit statuses. A legacy configured
+	// command must never see it, even when the daemon's own environment carries
+	// it, or the compatibility guarantee would rest on an ambient variable.
+	factoryPrePushTypedEnv = "MARSHAL_VERIFY_TYPED"
 	// factoryPrePushMaxFailures is how many times one round may fail the check
 	// in a row before the factory asks a person instead of repairing again.
 	factoryPrePushMaxFailures = 3
@@ -585,8 +590,24 @@ func factoryPrePushProgramUsable(program string) error {
 // project said the check reads it, and a check that treats an empty value as
 // missing is the project's own rule to make.
 func factoryPrePushEnv(names []string, base string) []string {
-	env := os.Environ()
+	host := os.Environ()
+	env := make([]string, 0, len(host)+len(names)+1)
+	for _, entry := range host {
+		name, _, ok := strings.Cut(entry, "=")
+		if ok && name == factoryPrePushTypedEnv {
+			// The isolated verification runner's typed-result marker is never
+			// inherited by a legacy configured command: its exit statuses keep
+			// their original meaning regardless of the daemon's environment.
+			continue
+		}
+		env = append(env, entry)
+	}
 	for _, name := range names {
+		if name == factoryPrePushTypedEnv {
+			// A project naming the marker does not get it either: it belongs
+			// to the isolated runner alone.
+			continue
+		}
 		if _, ok := os.LookupEnv(name); ok {
 			// The host already supplies it, and it is already in env.
 			continue

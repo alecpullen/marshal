@@ -554,4 +554,3 @@ func TestDiagnoseWarnsForRemovedRemoteLimitDiscovery(t *testing.T) {
 		t.Fatalf("diagnostic emitted without the key: %+v", diagPaths(got))
 	}
 }
-

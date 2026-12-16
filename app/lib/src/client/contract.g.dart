@@ -9347,18 +9347,24 @@ class FactoryPrePushCheck {
 /// failed on this round. The round carries it so the item's timeline can say a
 /// check ran and what it cost, and so the factory knows when repeated failures
 /// are a question for a person rather than another repair (C4).
+///
+/// Evidence is present only when the check ran as an approved isolated profile
+/// (design D1/D2); a project's legacy command configuration leaves it nil, so
+/// records journalled before profiles existed keep their bytes.
 class FactoryPrePush {
   const FactoryPrePush({
     required this.command,
     required this.durationMillis,
     required this.passed,
     this.failures,
+    this.evidence,
   });
 
   final List<String> command;
   final int durationMillis;
   final bool passed;
   final int? failures;
+  final FactoryVerificationEvidence? evidence;
 
   factory FactoryPrePush.fromJson(Map<String, dynamic> json) {
     return FactoryPrePush(
@@ -9369,6 +9375,10 @@ class FactoryPrePush {
       durationMillis: (json['durationMillis'] as num).toInt(),
       passed: json['passed'] as bool,
       failures: (json['failures'] as num?)?.toInt(),
+      evidence: _objectOrNull(
+        json['evidence'],
+        FactoryVerificationEvidence.fromJson,
+      ),
     );
   }
 
@@ -9379,6 +9389,223 @@ class FactoryPrePush {
     json['passed'] = passed;
     if (failures != null) {
       json['failures'] = failures;
+    }
+    if (evidence != null) {
+      json['evidence'] = evidence!.toJson();
+    }
+    return json;
+  }
+}
+
+/// FactoryPrePublishProfile is the frozen descriptor of one approved check
+/// profile, as the host resolved it for the item's canonical project. It is
+/// what an approval freezes and what every later revision carries: the argv,
+/// the allowed projects, the capability, limits, the executable identity and
+/// the settings digest. A profile whose digest no longer matches the catalog
+/// is refused as changed rather than run under the older approval.
+class FactoryPrePublishProfile {
+  const FactoryPrePublishProfile({
+    required this.name,
+    required this.argv,
+    this.projects,
+    required this.workspaceCapability,
+    required this.timeoutSeconds,
+    this.executable,
+    this.executableDigest,
+    this.image,
+    required this.digest,
+    required this.available,
+    this.reason,
+  });
+
+  final String name;
+  final List<String> argv;
+  final List<String>? projects;
+  final String workspaceCapability;
+  final int timeoutSeconds;
+  final String? executable;
+  final String? executableDigest;
+  final String? image;
+  final String digest;
+  final bool available;
+  final String? reason;
+
+  factory FactoryPrePublishProfile.fromJson(Map<String, dynamic> json) {
+    return FactoryPrePublishProfile(
+      name: json['name'] as String,
+      argv: _list(
+        json['argv'],
+        (value) => value as String,
+      ),
+      projects: _listOrNull(
+        json['projects'],
+        (value) => value as String,
+      ),
+      workspaceCapability: json['workspaceCapability'] as String,
+      timeoutSeconds: (json['timeoutSeconds'] as num).toInt(),
+      executable: json['executable'] as String?,
+      executableDigest: json['executableDigest'] as String?,
+      image: json['image'] as String?,
+      digest: json['digest'] as String,
+      available: json['available'] as bool,
+      reason: json['reason'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['name'] = name;
+    json['argv'] = argv;
+    if (projects != null) {
+      json['projects'] = projects!;
+    }
+    json['workspaceCapability'] = workspaceCapability;
+    json['timeoutSeconds'] = timeoutSeconds;
+    if (executable != null) {
+      json['executable'] = executable;
+    }
+    if (executableDigest != null) {
+      json['executableDigest'] = executableDigest;
+    }
+    if (image != null) {
+      json['image'] = image;
+    }
+    json['digest'] = digest;
+    json['available'] = available;
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    return json;
+  }
+}
+
+/// FactoryVerificationEvidence is the bounded typed evidence one profile run
+/// returned (design D1): item and effect identity, approval revision, phase,
+/// the exact input base/head/tree, profile digest, environment identity,
+/// duration, verdict, exit reason and a short sanitized diagnostic. Artifacts
+/// are bounded references when a run produced any.
+class FactoryVerificationEvidence {
+  const FactoryVerificationEvidence({
+    this.itemID,
+    this.effectID,
+    this.approvalRevision,
+    this.phase,
+    this.profile,
+    this.profileDigest,
+    this.baseSHA,
+    this.headSHA,
+    this.treeSHA,
+    this.caseID,
+    this.environment,
+    this.verdict,
+    this.exitReason,
+    this.durationMillis,
+    this.diagnostic,
+    this.artifacts,
+    this.startedAt,
+    this.finishedAt,
+  });
+
+  final String? itemID;
+  final String? effectID;
+  final int? approvalRevision;
+  final String? phase;
+  final String? profile;
+  final String? profileDigest;
+  final String? baseSHA;
+  final String? headSHA;
+  final String? treeSHA;
+  final String? caseID;
+  final String? environment;
+  final String? verdict;
+  final String? exitReason;
+  final int? durationMillis;
+  final String? diagnostic;
+  final List<String>? artifacts;
+  final String? startedAt;
+  final String? finishedAt;
+
+  factory FactoryVerificationEvidence.fromJson(Map<String, dynamic> json) {
+    return FactoryVerificationEvidence(
+      itemID: json['itemId'] as String?,
+      effectID: json['effectId'] as String?,
+      approvalRevision: (json['approvalRevision'] as num?)?.toInt(),
+      phase: json['phase'] as String?,
+      profile: json['profile'] as String?,
+      profileDigest: json['profileDigest'] as String?,
+      baseSHA: json['baseSha'] as String?,
+      headSHA: json['headSha'] as String?,
+      treeSHA: json['treeSha'] as String?,
+      caseID: json['caseId'] as String?,
+      environment: json['environment'] as String?,
+      verdict: json['verdict'] as String?,
+      exitReason: json['exitReason'] as String?,
+      durationMillis: (json['durationMillis'] as num?)?.toInt(),
+      diagnostic: json['diagnostic'] as String?,
+      artifacts: _listOrNull(
+        json['artifacts'],
+        (value) => value as String,
+      ),
+      startedAt: json['startedAt'] as String?,
+      finishedAt: json['finishedAt'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (itemID != null) {
+      json['itemId'] = itemID;
+    }
+    if (effectID != null) {
+      json['effectId'] = effectID;
+    }
+    if (approvalRevision != null) {
+      json['approvalRevision'] = approvalRevision;
+    }
+    if (phase != null) {
+      json['phase'] = phase;
+    }
+    if (profile != null) {
+      json['profile'] = profile;
+    }
+    if (profileDigest != null) {
+      json['profileDigest'] = profileDigest;
+    }
+    if (baseSHA != null) {
+      json['baseSha'] = baseSHA;
+    }
+    if (headSHA != null) {
+      json['headSha'] = headSHA;
+    }
+    if (treeSHA != null) {
+      json['treeSha'] = treeSHA;
+    }
+    if (caseID != null) {
+      json['caseId'] = caseID;
+    }
+    if (environment != null) {
+      json['environment'] = environment;
+    }
+    if (verdict != null) {
+      json['verdict'] = verdict;
+    }
+    if (exitReason != null) {
+      json['exitReason'] = exitReason;
+    }
+    if (durationMillis != null) {
+      json['durationMillis'] = durationMillis;
+    }
+    if (diagnostic != null) {
+      json['diagnostic'] = diagnostic;
+    }
+    if (artifacts != null) {
+      json['artifacts'] = artifacts!;
+    }
+    if (startedAt != null) {
+      json['startedAt'] = startedAt;
+    }
+    if (finishedAt != null) {
+      json['finishedAt'] = finishedAt;
     }
     return json;
   }
@@ -9462,6 +9689,7 @@ class FactoryConfig {
     this.reviewerSubagents,
     this.followUpReviewerRouting,
     this.prePushCheck,
+    this.prePublishProfile,
     this.ocr,
   });
 
@@ -9499,6 +9727,13 @@ class FactoryConfig {
   /// project names none, so a configuration written before it existed keeps
   /// its bytes and publishes exactly as it did.
   final FactoryPrePushCheck? prePushCheck;
+  /// PrePublishProfile names one profile from the user-global verification
+  /// catalog as an alternative to PrePushCheck (design D2). Selecting both is
+  /// refused; a request cannot supply a command, path or flag here, only a
+  /// name the catalog already allows on the project. It is omitted when no
+  /// profile is selected, so records journalled before profiles existed keep
+  /// their bytes.
+  final String? prePublishProfile;
   /// OCR is the optional Open Code Review configuration (factory OCR D1-D4).
   /// It is omitted when unset, so a configuration written before it existed
   /// keeps its bytes and publishes exactly as it did.
@@ -9537,6 +9772,7 @@ class FactoryConfig {
         json['prePushCheck'],
         FactoryPrePushCheck.fromJson,
       ),
+      prePublishProfile: json['prePublishProfile'] as String?,
       ocr: _objectOrNull(
         json['ocr'],
         FactoryOCRConfig.fromJson,
@@ -9574,6 +9810,9 @@ class FactoryConfig {
     }
     if (prePushCheck != null) {
       json['prePushCheck'] = prePushCheck!.toJson();
+    }
+    if (prePublishProfile != null) {
+      json['prePublishProfile'] = prePublishProfile;
     }
     if (ocr != null) {
       json['ocr'] = ocr!.toJson();
@@ -9847,6 +10086,7 @@ class FactoryApproval {
     this.reviewerSubagents,
     required this.approvedAt,
     this.routeOnly,
+    this.prePublish,
   });
 
   final int revision;
@@ -9883,6 +10123,11 @@ class FactoryApproval {
   /// carries it, and an approval written before it existed decodes to false
   /// and keeps its bytes.
   final bool? routeOnly;
+  /// PrePublish is the profile descriptor this revision froze when its
+  /// configuration selects a PrePublishProfile. It is optional; an approval
+  /// that selected no profile — including every approval journalled before
+  /// profiles existed — carries none and keeps its bytes.
+  final FactoryPrePublishProfile? prePublish;
 
   factory FactoryApproval.fromJson(Map<String, dynamic> json) {
     return FactoryApproval(
@@ -9916,6 +10161,10 @@ class FactoryApproval {
       ),
       approvedAt: json['approvedAt'] as String,
       routeOnly: json['routeOnly'] as bool?,
+      prePublish: _objectOrNull(
+        json['prePublish'],
+        FactoryPrePublishProfile.fromJson,
+      ),
     );
   }
 
@@ -9944,6 +10193,9 @@ class FactoryApproval {
     json['approvedAt'] = approvedAt;
     if (routeOnly != null) {
       json['routeOnly'] = routeOnly;
+    }
+    if (prePublish != null) {
+      json['prePublish'] = prePublish!.toJson();
     }
     return json;
   }
@@ -22723,6 +22975,7 @@ class FactoryDefaults {
     this.reviewerSubagents,
     this.followUpReviewerRouting,
     this.autoAnswerRecommendation,
+    this.prePublishProfile,
     this.ocr,
   });
 
@@ -22745,6 +22998,12 @@ class FactoryDefaults {
   /// way. Nil means the default, which is on, so a project that says nothing
   /// gets the behaviour and can still turn it off.
   final bool? autoAnswerRecommendation;
+  /// PrePublishProfile names one profile from the user-global verification
+  /// catalog as this project's default pre-publish check. It is optional and
+  /// omitted when unset, so an existing settings record keeps its bytes; a
+  /// draft may still override it, and selecting a profile beside a legacy
+  /// pre-push command is refused.
+  final String? prePublishProfile;
   /// OCR is the project's default OCR setting, inherited by a handoff that
   /// states none (factory OCR D1-D4). A profile's resolved descriptor is
   /// never stored here: resolution reads host/ocr_profiles for the project.
@@ -22775,6 +23034,7 @@ class FactoryDefaults {
       ),
       followUpReviewerRouting: json['followUpReviewerRouting'],
       autoAnswerRecommendation: json['autoAnswerRecommendation'] as bool?,
+      prePublishProfile: json['prePublishProfile'] as String?,
       ocr: _objectOrNull(
         json['ocr'],
         FactoryOCRConfig.fromJson,
@@ -22827,6 +23087,9 @@ class FactoryDefaults {
     }
     if (autoAnswerRecommendation != null) {
       json['autoAnswerRecommendation'] = autoAnswerRecommendation;
+    }
+    if (prePublishProfile != null) {
+      json['prePublishProfile'] = prePublishProfile;
     }
     if (ocr != null) {
       json['ocr'] = ocr!.toJson();

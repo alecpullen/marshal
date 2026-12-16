@@ -51,6 +51,10 @@ type factoryEffects struct {
 	// previewSource reads the preview-environment report a description
 	// renders. It is a seam so a test can state the report without a forge.
 	previewSource func(context.Context, Repo, PreviewFilter) (*PreviewReport, error)
+	// prePublish runs one approved verification profile before a push. Nil uses
+	// session/verification_run on the worker's own session; a test states the
+	// typed evidence through this seam.
+	prePublish factoryPrePublishExecutor
 }
 
 func NewFactoryEffects(fleet *Fleet) FactoryEffects {
@@ -938,9 +942,24 @@ func (f *factoryEffects) executePublish(ctx context.Context, item FactoryItem, e
 			return out, fmt.Errorf("%w: commit: %v", ErrFactoryUncertain, err)
 		}
 	}
-	if factoryRunPrePushForPush(ctx, item, dir, factoryRoundBase(item), &out) {
+	// The project's own quick check runs here: after the round's commit and
+	// before anything is pushed, so a failure the host can find costs this
+	// round minutes instead of a CI round (design C4). The exact committed
+	// candidate is read once here, so a profile check and the push that follows
+	// it are bound to the same head and tree.
+	checkedHead, checkedTree := "", ""
+	if dir != "" && f.git != nil {
+		h, t, _, _, stateErr := f.git.state(ctx, dir)
+		if stateErr != nil {
+			return out, fmt.Errorf("%w: publish state: %v", ErrFactoryUncertain, stateErr)
+		}
+		checkedHead, checkedTree = h, t
+	}
+	if f.factoryRunPrePushForPush(ctx, item, e, *e.Worker, dir, factoryRoundBase(item), checkedHead, checkedTree, &out) {
 		return out, nil
 	}
+	// Never substitute the local candidate for the remote lease: the lease
+	// stays the last published head the item records.
 	head, tree, err := f.git.Publish(ctx, item, *e.Worker, factoryPublishExpected(item))
 	if err != nil {
 		return out, fmt.Errorf("%w: publish: %v", ErrFactoryUncertain, err)
@@ -983,7 +1002,7 @@ func (f *factoryEffects) executeRecoveredPublish(ctx context.Context, item Facto
 		return out, fmt.Errorf("%w: %w", errFactoryPublishHeld, err)
 	}
 	if co.remote != p.Target {
-		if factoryRunPrePushForPush(ctx, item, co.dir, factoryRoundBase(item), &out) {
+		if f.factoryRunPrePushForPush(ctx, item, e, *e.Worker, co.dir, factoryRoundBase(item), p.Target, p.TargetTree, &out) {
 			return out, nil
 		}
 		co, _, err = f.git.inspectPublishRecovery(ctx, item, e)

@@ -122,11 +122,62 @@ type FactoryPrePushCheck struct {
 // failed on this round. The round carries it so the item's timeline can say a
 // check ran and what it cost, and so the factory knows when repeated failures
 // are a question for a person rather than another repair (C4).
+//
+// Evidence is present only when the check ran as an approved isolated profile
+// (design D1/D2); a project's legacy command configuration leaves it nil, so
+// records journalled before profiles existed keep their bytes.
 type FactoryPrePush struct {
-	Command        []string `json:"command"`
-	DurationMillis int64    `json:"durationMillis"`
-	Passed         bool     `json:"passed"`
-	Failures       int      `json:"failures,omitempty"`
+	Command        []string                     `json:"command"`
+	DurationMillis int64                        `json:"durationMillis"`
+	Passed         bool                         `json:"passed"`
+	Failures       int                          `json:"failures,omitempty"`
+	Evidence       *FactoryVerificationEvidence `json:"evidence,omitempty"`
+}
+
+// FactoryPrePublishProfile is the frozen descriptor of one approved check
+// profile, as the host resolved it for the item's canonical project. It is
+// what an approval freezes and what every later revision carries: the argv,
+// the allowed projects, the capability, limits, the executable identity and
+// the settings digest. A profile whose digest no longer matches the catalog
+// is refused as changed rather than run under the older approval.
+type FactoryPrePublishProfile struct {
+	Name                string   `json:"name"`
+	Argv                []string `json:"argv"`
+	Projects            []string `json:"projects,omitempty"`
+	WorkspaceCapability string   `json:"workspaceCapability"`
+	TimeoutSeconds      int      `json:"timeoutSeconds"`
+	Executable          string   `json:"executable,omitempty"`
+	ExecutableDigest    string   `json:"executableDigest,omitempty"`
+	Image               string   `json:"image,omitempty"`
+	Digest              string   `json:"digest"`
+	Available           bool     `json:"available"`
+	Reason              string   `json:"reason,omitempty"`
+}
+
+// FactoryVerificationEvidence is the bounded typed evidence one profile run
+// returned (design D1): item and effect identity, approval revision, phase,
+// the exact input base/head/tree, profile digest, environment identity,
+// duration, verdict, exit reason and a short sanitized diagnostic. Artifacts
+// are bounded references when a run produced any.
+type FactoryVerificationEvidence struct {
+	ItemID           string    `json:"itemId,omitempty"`
+	EffectID         string    `json:"effectId,omitempty"`
+	ApprovalRevision uint64    `json:"approvalRevision,omitempty"`
+	Phase            string    `json:"phase,omitempty"`
+	Profile          string    `json:"profile,omitempty"`
+	ProfileDigest    string    `json:"profileDigest,omitempty"`
+	BaseSHA          string    `json:"baseSha,omitempty"`
+	HeadSHA          string    `json:"headSha,omitempty"`
+	TreeSHA          string    `json:"treeSha,omitempty"`
+	CaseID           string    `json:"caseId,omitempty"`
+	Environment      string    `json:"environment,omitempty"`
+	Verdict          string    `json:"verdict,omitempty"`
+	ExitReason       string    `json:"exitReason,omitempty"`
+	DurationMillis   int64     `json:"durationMillis,omitempty"`
+	Diagnostic       string    `json:"diagnostic,omitempty"`
+	Artifacts        []string  `json:"artifacts,omitempty"`
+	StartedAt        time.Time `json:"startedAt,omitempty"`
+	FinishedAt       time.Time `json:"finishedAt,omitempty"`
 }
 
 // FactoryOCRConfig is the optional Open Code Review setting on a factory
@@ -178,6 +229,13 @@ type FactoryConfig struct {
 	// project names none, so a configuration written before it existed keeps
 	// its bytes and publishes exactly as it did.
 	PrePushCheck *FactoryPrePushCheck `json:"prePushCheck,omitempty"`
+	// PrePublishProfile names one profile from the user-global verification
+	// catalog as an alternative to PrePushCheck (design D2). Selecting both is
+	// refused; a request cannot supply a command, path or flag here, only a
+	// name the catalog already allows on the project. It is omitted when no
+	// profile is selected, so records journalled before profiles existed keep
+	// their bytes.
+	PrePublishProfile string `json:"prePublishProfile,omitempty"`
 	// OCR is the optional Open Code Review configuration (factory OCR D1-D4).
 	// It is omitted when unset, so a configuration written before it existed
 	// keeps its bytes and publishes exactly as it did.
@@ -297,6 +355,11 @@ type FactoryApproval struct {
 	// carries it, and an approval written before it existed decodes to false
 	// and keeps its bytes.
 	RouteOnly bool `json:"routeOnly,omitempty"`
+	// PrePublish is the profile descriptor this revision froze when its
+	// configuration selects a PrePublishProfile. It is optional; an approval
+	// that selected no profile — including every approval journalled before
+	// profiles existed — carries none and keeps its bytes.
+	PrePublish *FactoryPrePublishProfile `json:"prePublish,omitempty"`
 }
 
 // legacyFactoryApproval is the approval object a journal written before
@@ -325,7 +388,7 @@ type legacyFactoryApproval struct {
 // it is a new approval, with no older bytes to preserve.
 func (a FactoryApproval) MarshalJSON() ([]byte, error) {
 	if a.ImplementerSubagents == (FactorySubagentSettings{}) && a.ReviewerSubagents == (FactorySubagentSettings{}) &&
-		a.PlanFrom == nil && a.SpecFrom == nil {
+		a.PlanFrom == nil && a.SpecFrom == nil && a.PrePublish == nil {
 		return json.Marshal(legacyFactoryApproval{
 			Revision:     a.Revision,
 			Plan:         a.Plan,
@@ -738,24 +801,24 @@ type FactoryOCRFinding struct {
 // "running" is transient: a run interrupted before its terminal result is
 // recovered as "unavailable" and never fabricated as clean.
 type FactoryOCRRun struct {
-	EffectID         string               `json:"effectId"`
-	ApprovalRevision uint64               `json:"approvalRevision"`
-	BaseSHA          string               `json:"baseSha"`
-	HeadSHA          string               `json:"headSha"`
-	Profile          string               `json:"profile,omitempty"`
-	Digest           string               `json:"digest,omitempty"`
-	State            string               `json:"state"`
-	ReasonCode       string               `json:"reasonCode,omitempty"`
-	RunID            string               `json:"runId,omitempty"`
-	EngineVersion    string               `json:"engineVersion,omitempty"`
-	Provider         string               `json:"provider,omitempty"`
-	Model            string               `json:"model,omitempty"`
-	SessionID        string               `json:"ocrSessionId,omitempty"`
-	Coverage         *FactoryOCRCoverage  `json:"coverage,omitempty"`
-	ElapsedMS        int64                `json:"elapsedMs,omitempty"`
+	EffectID         string              `json:"effectId"`
+	ApprovalRevision uint64              `json:"approvalRevision"`
+	BaseSHA          string              `json:"baseSha"`
+	HeadSHA          string              `json:"headSha"`
+	Profile          string              `json:"profile,omitempty"`
+	Digest           string              `json:"digest,omitempty"`
+	State            string              `json:"state"`
+	ReasonCode       string              `json:"reasonCode,omitempty"`
+	RunID            string              `json:"runId,omitempty"`
+	EngineVersion    string              `json:"engineVersion,omitempty"`
+	Provider         string              `json:"provider,omitempty"`
+	Model            string              `json:"model,omitempty"`
+	SessionID        string              `json:"ocrSessionId,omitempty"`
+	Coverage         *FactoryOCRCoverage `json:"coverage,omitempty"`
+	ElapsedMS        int64               `json:"elapsedMs,omitempty"`
 	Usage            *FactoryOCRUsage    `json:"usage,omitempty"`
-	Findings         []FactoryOCRFinding  `json:"findings,omitempty"`
-	Truncated        bool                 `json:"truncated,omitempty"`
+	Findings         []FactoryOCRFinding `json:"findings,omitempty"`
+	Truncated        bool                `json:"truncated,omitempty"`
 }
 
 // FactoryDelegatedTurn is one worker turn's delegated child work: the children
@@ -1348,6 +1411,11 @@ type FactoryCommand struct {
 	// are set together, or neither is.
 	ImplementerFreeze *FactorySubagentSettings `json:"-"`
 	ReviewerFreeze    *FactorySubagentSettings `json:"-"`
+	// PrePublishFreeze carries the frozen profile descriptor an approval appends,
+	// computed outside the journal's lock and never serialised: it rides the
+	// same append as the approval it belongs to, exactly as the subagent freezes
+	// do. Nil means the revision selects no profile.
+	PrePublishFreeze *FactoryPrePublishProfile `json:"-"`
 }
 
 // FactoryDeliveryChoice is the structured payload of the `delivery_choice`

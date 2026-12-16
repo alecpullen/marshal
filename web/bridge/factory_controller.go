@@ -2934,6 +2934,20 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 	// the factory's pushes run the check — a round's publish and an update's
 	// merge of the target — so both are answered here.
 	if factoryPrePushPush(e.Kind) && outcome.StopReason == factoryPrePushUnavailable {
+		// Record the bounded typed evidence before the decision, so the item's
+		// timeline and settings can show what the host reported without sending
+		// the implementer to fix its host.
+		if outcome.PrePush != nil && len(i.Rounds) > 0 {
+			rec := *outcome.PrePush
+			rec.Passed = false
+			if rec.Evidence != nil {
+				ev := *rec.Evidence
+				rec.Evidence = &ev
+			}
+			i.Rounds[len(i.Rounds)-1].PrePush = &rec
+			i.History = append(i.History, FactoryEvent{At: now, Kind: "prepush_unavailable", EffectID: effectID,
+				Message: fmt.Sprintf("the pre-push check %s could not run: %s", factoryPrePushLabel(rec), outcome.Error)})
+		}
 		factoryDecision(&i, factoryPrePushUnavailable, outcome.Error, now)
 		return i, nil
 	}
@@ -2961,7 +2975,7 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 		rec.Passed = false
 		rec.Failures = failures
 		r.PrePush = &rec
-		command := strings.Join(rec.Command, " ")
+		command := factoryPrePushLabel(rec)
 		i.History = append(i.History, FactoryEvent{At: now, Kind: "prepush_failed", EffectID: effectID, Message: fmt.Sprintf("the pre-push check %s failed; nothing was pushed (%d in a row)", command, failures)})
 		if failures >= factoryPrePushMaxFailures {
 			i.State = "needs_input"
@@ -5450,7 +5464,16 @@ func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e Facto
 		c.mu.Unlock()
 		return nil
 	}
-	dispatched, err := c.internalUpdate(i, "dispatch", func(dst *FactoryItem) error { dst.Effects[len(dst.Effects)-1].Status = "dispatched"; return nil })
+	dispatched, err := c.internalUpdate(i, "dispatch", func(dst *FactoryItem) error {
+		dst.Effects[len(dst.Effects)-1].Status = "dispatched"
+		// A profile pre-publish check records its intent in the same append that
+		// dispatches the push effect, before the check can start, so recovery
+		// always has the request that preceded it. A legacy command writes none.
+		if ev := factoryPrePublishIntentEvent(*dst, e, c.now()); ev != nil {
+			dst.History = append(dst.History, *ev)
+		}
+		return nil
+	})
 	c.mu.Unlock()
 	if err != nil {
 		release()
@@ -5486,6 +5509,14 @@ func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e Facto
 	}()
 	c.mu.Unlock()
 	if e.Kind == "implement" || e.Kind == "review" {
+		return nil
+	}
+	// A profile pre-publish check is slow host work and must not hold the
+	// scheduler pass open: the item's effect is already dispatched and durable,
+	// so the pass goes on and eligible unrelated items keep progressing. The
+	// goroutine wakes the controller when the check and push settle. A legacy
+	// command configuration keeps its synchronous dispatch unchanged.
+	if factoryPrePushPush(e.Kind) && factoryPrePublishProfileSelected(dispatched) {
 		return nil
 	}
 	return <-done
@@ -6532,6 +6563,7 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 			// the approval, so a later default change cannot reach it.
 			a.ImplementerSubagents, a.ReviewerSubagents = *c.ImplementerFreeze, *c.ReviewerFreeze
 		}
+		a.PrePublish = factoryClonePrePublish(c.PrePublishFreeze)
 		i.Approvals = append(i.Approvals, a)
 		i.Grants = append(i.Grants, FactoryGrant{ID: c.RequestID, Reason: "initial approval", AdditionalRounds: a.Config.MaxRounds, At: now})
 		i.State = "queued"
@@ -6641,6 +6673,7 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 			if c.ImplementerFreeze != nil && c.ReviewerFreeze != nil {
 				a.ImplementerSubagents, a.ReviewerSubagents = *c.ImplementerFreeze, *c.ReviewerFreeze
 			}
+			a.PrePublish = factoryClonePrePublish(c.PrePublishFreeze)
 			i.Approvals = append(i.Approvals, a)
 		} else {
 			// A route-only retry: the plan and the specification are carried

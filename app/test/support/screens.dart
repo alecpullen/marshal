@@ -214,6 +214,7 @@ import '../ui/floor/rack_fixture.dart'
     show busyRackFloor, manyParkedRackFloor, partnerWaitFloor;
 import 'floor_list.dart'
     show factoryStatusOf, floorGroupsOf, floorItemBuilder, floorItemFor;
+import 'queue_fixture.dart';
 
 /// One screen the enforcement tests pump: its ready state with fixture data,
 /// and one case for each §7 state it handles.
@@ -2836,6 +2837,33 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _floorQueueGraph(state: kind, folded: false),
+    },
+  ),
+  // The readable order graph (factory queue page D3): a 45-item queue with 25
+  // roots, 11 of them linked to nothing. The graph open as it starts, the
+  // same queue with one chain focused, and with a chain selected on a phone.
+  ScreenCase(
+    name: 'factory floor queue · 45 items',
+    ready: () => _floorQueueLarge(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorQueueLarge(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'factory floor queue · one chain focused',
+    ready: () => _floorQueueLarge(chainItem: 'wo-37'),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorQueueLarge(state: kind, chainItem: 'wo-37'),
+    },
+  ),
+  ScreenCase(
+    name: 'factory floor queue · a chain on a phone',
+    ready: () => _floorQueueLarge(chainItem: 'wo-38'),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorQueueLarge(state: kind, chainItem: 'wo-38'),
     },
   ),
   // The strix incident of 13 December: an order whose review finished waits
@@ -8023,14 +8051,19 @@ Widget _floorQueue({StateKind? state}) => _queuePage(
 
 /// One queue page fixture, wrapped in the Floor's queue view with the state a
 /// case asks for.
-Widget _queuePage(FloorModel model, {StateKind? state, bool? graphFolded}) =>
-    FloorScreen(
+Widget _queuePage(
+  FloorModel model, {
+  StateKind? state,
+  bool? graphFolded,
+  String? chainItem,
+}) => FloorScreen(
       model: model,
       now: shellNow,
       showQueue: true,
       foldOverrides: graphFolded == null
           ? null
           : {floorQueueGraphKey: graphFolded},
+      queueChainItem: chainItem,
       queueState: state,
       queueDetail: switch (state) {
         StateKind.error => 'The queue could not be read.',
@@ -8446,6 +8479,75 @@ Widget _floorQueueGraph({StateKind? state, required bool folded}) {
     ],
   );
   return _queuePage(model, state: state, graphFolded: folded);
+}
+
+/// The 45-item queue, shaped like strix's queue on 14 December (factory queue
+/// page D3): 25 roots, 11 of them linked to nothing, and 20 orders standing
+/// on the rest in three columns, with the order graph open.
+Widget _floorQueueLarge({StateKind? state, String? chainItem}) {
+  final orders = strixQueueFixture();
+  final items = [
+    for (final order in orders)
+      factoryItem(
+        id: order.id,
+        title: order.title,
+        state: order.state,
+        project: '/home/u/marshal',
+        repo: 'acme/marshal',
+        needs: order.needs,
+        notAlongside: order.notAlongside,
+      ),
+  ];
+  final rows = [
+    for (final (i, order) in orders.indexed)
+      _queueRow(
+        items[i],
+        rank: 'a${i.toString().padLeft(2, '0')}',
+        lane: order.lane,
+        waiting: order.waiting,
+        on: order.on,
+      ),
+  ];
+  final waitingLane = [
+    for (final order in orders)
+      if (!order.lane && order.waiting == 'lane') order,
+  ];
+  final model = _queuePageModel(
+    items: [
+      for (final item in items) (host: 'studio-box', item: item),
+    ],
+    rows: rows,
+    lanes: 2,
+    held: 2,
+    free: 0,
+    next: [
+      for (final (i, order) in waitingLane.take(6).indexed)
+        contract.FactoryQueueNext.fromJson({
+          'itemId': order.id,
+          'step': i.isEven ? 'spawn_implementer' : 'resume_reviewer',
+          'started': i.isOdd,
+          'effectivePriority': i == 0 ? 'high' : 'normal',
+        }),
+    ],
+    statuses: {
+      ('studio-box', 'wo-01'): factoryStatusOf(
+        'wo-01',
+        waitingOn: 'worker',
+        since: shellNow.subtract(const Duration(minutes: 12)),
+      ),
+      ('studio-box', 'wo-15'): factoryStatusOf(
+        'wo-15',
+        waitingOn: 'worker',
+        since: shellNow.subtract(const Duration(minutes: 40)),
+      ),
+    },
+  );
+  return _queuePage(
+    model,
+    state: state,
+    graphFolded: false,
+    chainItem: chainItem,
+  );
 }
 
 /// The Floor with the factory itself unwell (legibility plan 4): a stopped

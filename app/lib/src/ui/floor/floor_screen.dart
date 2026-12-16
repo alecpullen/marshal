@@ -52,6 +52,7 @@ class FloorScreen extends StatefulWidget {
     this.groups = const <FloorListGroup>[],
     this.grouping = FloorGrouping.waitingOn,
     this.foldOverrides,
+    this.queueChainItem,
     this.health = const FloorHealthLine(
       scheduler: 'unknown',
       lostNow: 0,
@@ -165,6 +166,11 @@ class FloorScreen extends StatefulWidget {
   /// group. Only the groups they touched are kept.
   final void Function(Map<String, bool> overrides)? onFolded;
 
+  /// The item whose chain the queue page's order graph highlights (wide) or
+  /// draws (narrow), or null for none (factory queue page D3). A fixture
+  /// seeds it; a person sets it by tapping a node or, on a phone, a queue row.
+  final String? queueChainItem;
+
   /// The queue read's own state: loading, empty, stale, error, unavailable or
   /// unauthorized. Null draws it.
   final StateKind? queueState;
@@ -254,6 +260,10 @@ class _FloorScreenState extends State<FloorScreen> {
   /// they touched are held: every other group keeps taking the default its
   /// width and grouping give it (D10), so a tap never freezes the rest.
   late Map<String, bool> _foldOverrides = {...?widget.foldOverrides};
+
+  /// The item whose chain the queue page's order graph shows (factory queue
+  /// page D3).
+  late String? _queueChainItem = widget.queueChainItem;
 
   @override
   void initState() {
@@ -1197,6 +1207,8 @@ class _FloorScreenState extends State<FloorScreen> {
       onOpenOrder: widget.onSelectOrder,
       onShowBays: () => _showView(0),
       orderGraphFolded: graphFolded,
+      chainItem: _queueChainItem,
+      onSelectChainItem: (id) => setState(() => _queueChainItem = id),
       onToggleOrderGraph: () => _toggleGroup(floorQueueGraphKey, {
         if (graphFolded) floorQueueGraphKey,
       }),

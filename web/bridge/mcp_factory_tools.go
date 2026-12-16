@@ -1176,7 +1176,7 @@ func (s *Server) factoryToolCreateDraft(w http.ResponseWriter, c MCPClient, id j
 		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "requestId is required"})
 		return
 	}
-	req, err := s.factoryToolProposal(a.ProjectID, a.RequestID, a.Title, a.Plan, a.Spec, a.PlanSource, a.SpecSource, a.Config, a.Needs, a.NotAlongside)
+	req, err := s.factoryToolProposal(a.ProjectID, a.RequestID, a.Title, a.Plan, a.Spec, a.PlanSource, a.SpecSource, a.Config, a.Needs, a.NotAlongside, a.AcceptanceCriteria)
 	if err != nil {
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
 		return
@@ -1645,7 +1645,7 @@ func (s *Server) factoryToolSubmissionPlan(work *factoryToolSubmissionWork, a fa
 	// The plan's request identity is the call's and its key, so a repeat of the
 	// call names the drafts the first attempt wrote (plan 6, finding 2).
 	req, err := s.factoryToolProposal(a.ProjectID, factorySubmissionPlanRequest(a.RequestID, key),
-		plan.Title, plan.Plan, planSpec, plan.PlanSource, planSpecSource, config, plan.Needs, plan.NotAlongside)
+		plan.Title, plan.Plan, planSpec, plan.PlanSource, planSpecSource, config, plan.Needs, plan.NotAlongside, plan.AcceptanceCriteria)
 	if err != nil {
 		return factoryToolSubmissionPrepared{}, factorySubmissionRefusalField(err, at, plan.Config, a.Defaults)
 	}
@@ -1763,7 +1763,18 @@ func (s *Server) factoryToolDryRunSubmit(w http.ResponseWriter, id json.RawMessa
 		// The plan's edges are answered as sent: a "key:" edge names a plan of
 		// this submission, and nothing has been written that could give it an
 		// id (spec 2 D4).
-		result.Items = append(result.Items, factoryDryRunItem(prepared.Plan.Key, prepared.Plan.Resolved, prepared.Sources))
+		item := factoryDryRunItem(prepared.Plan.Key, prepared.Plan.Resolved, prepared.Sources)
+		if len(prepared.Plan.Resolved.AcceptanceCriteria) > 0 {
+			evidence, evidenceErr := dry.DryRunAcceptanceCriteria(prepared.Plan.Resolved.Config.ProjectRoot, prepared.Plan.Resolved.AcceptanceCriteria)
+			if evidenceErr != nil {
+				refused := factoryDryRunItemOfArgs(strings.TrimSpace(plan.Key), plan)
+				refused.Refusal = factoryRefusalViewOf(evidenceErr)
+				result.Items = append(result.Items, refused)
+				continue
+			}
+			item.AcceptanceCriteria = evidence
+		}
+		result.Items = append(result.Items, item)
 	}
 	if len(resolved) > 0 {
 		if _, err := s.factoryToolSubmissionPrincipal(c, a.ProjectID, resolved); err != nil {
@@ -1976,7 +1987,7 @@ func (s *Server) factoryToolUpdateDraft(w http.ResponseWriter, c MCPClient, id j
 		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "expectedVersion is required"})
 		return
 	}
-	req, err := s.factoryToolProposal(a.ProjectID, a.RequestID, a.Title, a.Plan, a.Spec, a.PlanSource, a.SpecSource, a.Config, a.Needs, a.NotAlongside)
+	req, err := s.factoryToolProposal(a.ProjectID, a.RequestID, a.Title, a.Plan, a.Spec, a.PlanSource, a.SpecSource, a.Config, a.Needs, a.NotAlongside, a.AcceptanceCriteria)
 	if err != nil {
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
 		return
@@ -3762,7 +3773,7 @@ func (s *Server) factoryToolMutationRoot(projectID string) (string, error) {
 // included: they ride the same FactoryCreate the store checks and writes. The
 // sources are request options the same record carries, so the bridge reads them
 // once, outside the policy lock, exactly as it reads the text.
-func (s *Server) factoryToolProposal(projectID, requestID, title, plan, spec string, planSource, specSource *FactorySourceRef, rawConfig json.RawMessage, needs, notAlongside []string) (FactoryCreate, error) {
+func (s *Server) factoryToolProposal(projectID, requestID, title, plan, spec string, planSource, specSource *FactorySourceRef, rawConfig json.RawMessage, needs, notAlongside []string, criteria []FactoryAcceptanceCriterion) (FactoryCreate, error) {
 	root, err := s.factoryToolMutationRoot(projectID)
 	if err != nil {
 		return FactoryCreate{}, err
@@ -3776,6 +3787,7 @@ func (s *Server) factoryToolProposal(projectID, requestID, title, plan, spec str
 		RequestID: requestID, Title: title, Plan: plan, Spec: spec, Config: config,
 		PlanSource: planSource, SpecSource: specSource,
 		Needs: needs, NotAlongside: notAlongside,
+		AcceptanceCriteria: criteria,
 	}, nil
 }
 
@@ -4777,6 +4789,10 @@ type factoryToolCreateArgs struct {
 	// member (spec 4 D5). It is optional and, unlike an update's, part of the
 	// request: the draft a create makes is the one that call described.
 	SubmissionID string `json:"submissionId,omitempty"`
+	// AcceptanceCriteria are the draft's structured acceptance criteria (design
+	// D4). They are optional, so a prose-only plan is exactly the request it
+	// always was.
+	AcceptanceCriteria []FactoryAcceptanceCriterion `json:"acceptanceCriteria,omitempty"`
 }
 
 type factoryToolUpdateArgs struct {
@@ -4814,6 +4830,10 @@ type factoryToolUpdateArgs struct {
 	// is a pointer because those three are different requests, and it is a request
 	// option outside the replacement's hashed content (decision 4).
 	SubmissionID *string `json:"submissionId,omitempty"`
+	// AcceptanceCriteria replaces the draft's structured criteria (design D4).
+	// An absent list leaves the draft with none, as a replacement restates the
+	// draft it writes.
+	AcceptanceCriteria []FactoryAcceptanceCriterion `json:"acceptanceCriteria,omitempty"`
 }
 
 type factoryToolRankArgs struct {
@@ -5001,6 +5021,9 @@ type factoryToolSubmitPlanArgs struct {
 	Needs          []string          `json:"needs"`
 	NotAlongside   []string          `json:"notAlongside"`
 	BacklogEntryID string            `json:"backlogEntryId"`
+	// AcceptanceCriteria are this plan's structured acceptance criteria (design
+	// D4), optional like a create's.
+	AcceptanceCriteria []FactoryAcceptanceCriterion `json:"acceptanceCriteria,omitempty"`
 }
 
 // factoryToolSubmitApprove is the approval a submission asks for. The authority

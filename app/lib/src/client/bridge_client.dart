@@ -2481,6 +2481,15 @@ class BridgeClient {
     return answer.settingsVersion;
   }
 
+  /// GET /api/factory/defaults?projectRoot=…: what a draft inherits in one
+  /// project, including the host's verification profiles a criterion may
+  /// select from. Nothing here carries an executable, command or project path.
+  Future<FactoryDefaultsView> factoryDefaults(String projectRoot) => _objectOf(
+    '/api/factory/defaults',
+    FactoryDefaultsView.fromJson,
+    query: {'projectRoot': projectRoot},
+  );
+
   // A project's settings, its health and its discovery report (F6).
 
   /// One settings document and the ETag that names it.

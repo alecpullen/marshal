@@ -70,21 +70,28 @@ class PriorityPickerMenu extends StatelessWidget {
     required this.info,
     required this.onSelect,
     this.compact = false,
+    this.extraChoices = const [],
   });
 
   final PriorityInfo info;
 
-  /// Called with the chosen tier. Null renders the read-only fact.
+  /// Called with the chosen tier. Null renders the read-only fact, unless
+  /// [extraChoices] offer something else to choose.
   final ValueChanged<FactoryPriority>? onSelect;
 
   /// Compact draws only the effective tier's word, for a list row whose tier
   /// header already says where it sits; the inherited note stays in the tip.
   final bool compact;
 
+  /// More choices in the same menu, after the four tiers: the queue row's Move
+  /// to top and Move to bottom (factory queue page D2). Empty for a surface
+  /// that only sets priority.
+  final List<MenuChoice> extraChoices;
+
   @override
   Widget build(BuildContext context) {
     final select = onSelect;
-    if (select == null) {
+    if (select == null && extraChoices.isEmpty) {
       if (info.isNotable) return PriorityPill(info);
       final e = Ember.of(context);
       return Text(
@@ -96,12 +103,14 @@ class PriorityPickerMenu extends StatelessWidget {
     }
     return Menu(
       choices: [
-        for (final tier in FactoryPriority.values)
-          MenuChoice(
-            tier.label,
-            tier.explanation,
-            onSelect: () => select(tier),
-          ),
+        if (select != null)
+          for (final tier in FactoryPriority.values)
+            MenuChoice(
+              tier.label,
+              tier.explanation,
+              onSelect: () => select(tier),
+            ),
+        ...extraChoices,
       ],
       anchor: (context, toggle) => _anchor(context, toggle),
     );

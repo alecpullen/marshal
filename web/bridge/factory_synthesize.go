@@ -54,6 +54,25 @@ type factorySynthRequest struct {
 	GitContext              *factorySynthGitContext    `json:"gitContext,omitempty"`
 	ReviewContext           *factorySynthReviewContext `json:"reviewContext,omitempty"`
 	Routing                 json.RawMessage            `json:"routing,omitempty"`
+	// Driver is the trusted Factory dispatch attribution for this synthesis
+	// call: the item, approval, effect and the synthesis phase.
+	Driver *UsageDriver `json:"driver,omitempty"`
+}
+
+// factorySynthUsage mirrors acpwire.SynthesizeUsage: what one synthesis call
+// spent, measured at the provider send boundary.
+type factorySynthUsage struct {
+	UsageID          string `json:"usageId,omitempty"`
+	Requests         int    `json:"requests"`
+	RequestsKnown    bool   `json:"requestsKnown,omitempty"`
+	UsageGaps        int    `json:"usageGaps,omitempty"`
+	PromptTokens     int    `json:"promptTokens,omitempty"`
+	CompletionTokens int    `json:"completionTokens,omitempty"`
+	ReasoningTokens  int    `json:"reasoningTokens,omitempty"`
+	CacheReadTokens  int    `json:"cacheReadTokens,omitempty"`
+	CacheWriteTokens int    `json:"cacheWriteTokens,omitempty"`
+	CostMicroUSD     int64  `json:"costMicroUsd,omitempty"`
+	Priced           bool   `json:"priced,omitempty"`
 }
 
 // factorySynthGitContext is the round's committed changes, between the round's
@@ -110,6 +129,9 @@ type factorySynthResponse struct {
 	RoundNote string `json:"roundNote"`
 	Model     string `json:"model"`
 	Attempts  int    `json:"attempts"`
+	// Usage is what the synthesis call spent; absent from an older host, which
+	// is reported as a gap rather than a zero cost.
+	Usage *factorySynthUsage `json:"usage,omitempty"`
 }
 
 // factorySynthFinding is one reviewer finding as the synthesizer reported it.
@@ -312,6 +334,12 @@ func (w *factoryWorkers) synthesizeReport(ctx context.Context, item FactoryItem,
 	if err != nil {
 		return FactoryReport{}, err
 	}
+	// Synthesis spend is charged to the item, effect and synthesis phase in
+	// the ledger once, keyed by the call's durable usage id; a bridge without a
+	// ledger, or an older host that sent no usage, records nothing.
+	if w.fleet != nil {
+		w.fleet.recordSynthesisUsage(item, effect, worker, res)
+	}
 	return factoryReportFromSynthesis(res, effect, worker.Role, factoryReviewRequiredAnswerIDs(item, effect)...)
 }
 
@@ -365,6 +393,7 @@ func factorySynthParams(req factorySynthRequest) (map[string]any, error) {
 func (w *factoryWorkers) factorySynthRequest(ctx context.Context, item FactoryItem, effect FactoryEffect, worker FactoryWorker, turn factoryTurnOutput) factorySynthRequest {
 	req := factorySynthRequest{
 		Role:                    worker.Role,
+		Driver:                  factoryUsageDriver(item, effect, UsagePhaseSynthesis),
 		TaskTitle:               item.Title,
 		FinalMessage:            turn.FinalMessage,
 		RecentAssistantMessages: turn.Recent,

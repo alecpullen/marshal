@@ -204,12 +204,72 @@ func factoryTimelineWork(i FactoryItem) []contract.FactoryTimelineSpan {
 			// how a prepared step a stop retired would read as work.
 			continue
 		}
+		// A pre-publish check runs inside the publish or update step. Its
+		// elapsed time is recorded on the outcome, so split it out of the step's
+		// span instead of counting the same seconds as both work and check.
+		if pre, ok := factoryTimelinePrePublishSpan(i, e); ok {
+			if span.End.IsZero() || pre.Start.Before(span.End) {
+				if !pre.Start.Before(span.Start) {
+					span.End = pre.Start
+				}
+			}
+			spans = append(spans, pre)
+		}
 		spans = append(spans, span)
 	}
 	// Nobody works the item while the forge reads the head it pushed, so the
 	// wait for those checks is a kind of its own, derived after the steps it
 	// sits between.
 	return append(spans, factoryTimelineChecks(i)...)
+}
+
+// factoryTimelinePrePublishSpan is the elapsed time one publish or update effect
+// spent in its pre-publish check, if the journal recorded both a duration and
+// the moment the check finished. The check is held inside the effect, so its
+// span ends where the check's own entry was written and starts at the recorded
+// duration before that.
+func factoryTimelinePrePublishSpan(i FactoryItem, e FactoryEffect) (contract.FactoryTimelineSpan, bool) {
+	if e.Kind != "publish" && e.Kind != "update" {
+		return contract.FactoryTimelineSpan{}, false
+	}
+	if e.Outcome == nil || e.Outcome.PrePush == nil {
+		return contract.FactoryTimelineSpan{}, false
+	}
+	duration := e.Outcome.PrePush.DurationMillis
+	if duration <= 0 {
+		return contract.FactoryTimelineSpan{}, false
+	}
+	end, ok := factoryTimelinePrePushEnd(i, e.ID)
+	if !ok {
+		return contract.FactoryTimelineSpan{}, false
+	}
+	start := end.Add(-time.Duration(duration) * time.Millisecond)
+	if start.Before(e.CreatedAt) {
+		start = e.CreatedAt
+	}
+	if !end.After(start) {
+		return contract.FactoryTimelineSpan{}, false
+	}
+	return contract.FactoryTimelineSpan{Kind: contract.FactorySpanPrePublish, Start: start, End: end, EffectID: e.ID}, true
+}
+
+// factoryTimelinePrePushEnd is when a pre-push check's outcome was journalled:
+// the passed, failed or unavailable entry naming the effect that ran it.
+func factoryTimelinePrePushEnd(i FactoryItem, effectID string) (time.Time, bool) {
+	if effectID == "" {
+		return time.Time{}, false
+	}
+	for n := len(i.History) - 1; n >= 0; n-- {
+		ev := i.History[n]
+		if ev.EffectID != effectID {
+			continue
+		}
+		switch ev.Kind {
+		case "prepush_passed", "prepush_failed", "prepush_unavailable":
+			return ev.At, true
+		}
+	}
+	return time.Time{}, false
 }
 
 // How far back a timeline may be asked for. The default is the window a person

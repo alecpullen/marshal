@@ -21,6 +21,32 @@ type factoryWorkers struct {
 	synthesize func(ctx context.Context, req factorySynthRequest) (factorySynthResponse, error)
 }
 
+// factoryRolePhase maps a worker role to the lifecycle phase its turn's usage
+// is attributed to.
+func factoryRolePhase(role string) string {
+	if role == "reviewer" {
+		return UsagePhaseReview
+	}
+	return UsagePhaseImplement
+}
+
+// factoryUsageDriver is the trusted dispatch attribution for one Factory
+// effect's turn: the item, the approval revision it ran under, the effect and
+// the phase. A continuation keeps its effect's phase. It answers nil when the
+// identity names nothing, so a test fixture with no item/effect sends no
+// metadata.
+func factoryUsageDriver(item FactoryItem, effect FactoryEffect, phase string) *UsageDriver {
+	rev := effect.ApprovalRevision
+	if rev == 0 && len(item.Approvals) > 0 {
+		rev = item.Approvals[len(item.Approvals)-1].Revision
+	}
+	d := &UsageDriver{ItemID: item.ID, ApprovalRevision: rev, EffectID: effect.ID, Phase: phase}
+	if d.ItemID == "" && d.EffectID == "" {
+		return nil
+	}
+	return d
+}
+
 func newFactoryWorkers(fleet *Fleet) *factoryWorkers { return &factoryWorkers{fleet: fleet} }
 
 // ErrFactoryUnsupported reports the one thing that makes an approved snapshot
@@ -593,7 +619,8 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	}
 	oldFinal, _, _ := factoryFinal(before)
 	dispatched = true
-	h, err := rt.reg.StartPrompt(ctx, worker.SessionID, prompt)
+	driver := factoryUsageDriver(item, effect, factoryRolePhase(worker.Role))
+	h, err := rt.reg.StartPromptAttributed(ctx, worker.SessionID, prompt, driver)
 	if err != nil {
 		return result, err
 	}
@@ -1340,7 +1367,11 @@ func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect 
 	}
 	oldFinal, _, _ := factoryFinal(before)
 	dispatched = true
-	h, err := rt.reg.StartPrompt(ctx, worker.SessionID, prompt)
+	// A continuation is the same effect's next turn, so it keeps the effect's
+	// phase and attribution; a replacement worker is dispatched through the
+	// same path with the same effect identity.
+	driver := factoryUsageDriver(item, effect, factoryRolePhase(worker.Role))
+	h, err := rt.reg.StartPromptAttributed(ctx, worker.SessionID, prompt, driver)
 	if err != nil {
 		return result, err
 	}
@@ -1615,6 +1646,7 @@ func (w *factoryWorkers) Observe(ctx context.Context, item FactoryItem) (Factory
 			obs.LiveRuntimes = append(obs.LiveRuntimes, worker.AgentID)
 		}
 	}
+	gitRole := ""
 	for _, worker := range item.Workers {
 		a, ok := w.fleet.ws.Agent(worker.AgentID)
 		if !ok || a.FactoryItemID != item.ID || a.FactoryRole != worker.Role || a.FactorySpawnEffectID != worker.SpawnEffectID {
@@ -1628,7 +1660,17 @@ func (w *factoryWorkers) Observe(ctx context.Context, item FactoryItem) (Factory
 		}
 		// Git evidence comes from the retained checkout, not the runtime, so it
 		// stays available while a worker is interrupted or reattaching.
-		if w.fleet.git != nil {
+		//
+		// The observation carries one checkout's evidence, and more than one
+		// worker can be live at once: a reviewer is only parked after its
+		// review's round has finished, so a repair's implementer resumes beside
+		// it. The implementer's checkout is the one the factory records and
+		// publishes, so it is the one read when both run; the last worker read
+		// used to win, which recorded the reviewer's reviewed head as the head
+		// of the repair the implementer had just committed.
+		if w.fleet.git != nil && (worker.Role == "implementer" || gitRole != "implementer") {
+			gitRole = worker.Role
+			obs.HeadSHA, obs.TreeSHA, obs.Dirty, obs.Branch, obs.InProgress, obs.RemoteHead = "", "", false, "", false, ""
 			out, err := w.fleet.git.runCtx(ctx, a.Project, Credential{}, "rev-parse", "HEAD")
 			if err == nil {
 				obs.HeadSHA = strings.TrimSpace(string(out))
@@ -1662,6 +1704,14 @@ func (w *factoryWorkers) Observe(ctx context.Context, item FactoryItem) (Factory
 			continue
 		}
 		obs.RuntimeKnown = true
+		// A worker whose agent runs an older marshal than the daemon's moves to
+		// the current build at its next step boundary (fast restart, R4
+		// decision 2): the controller reads this beside the idle flags it
+		// already has. The runtime is the one resolved above, so the record is
+		// read once per worker per tick.
+		if w.fleet.agentStaleAt(rt) {
+			obs.StaleWorkers = append(obs.StaleWorkers, worker.AgentID)
+		}
 		if info, ok := rt.reg.lookup(worker.SessionID); ok {
 			obs.TurnIdle = !info.Busy && rt.reg.Pending(worker.SessionID) == ""
 		}

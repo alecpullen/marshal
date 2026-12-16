@@ -224,6 +224,13 @@ type FactoryCheckRerunner interface {
 // check, or a check its API has no failed jobs to re-run.
 var ErrFactoryCheckReRunUnsupported = errors.New("forge does not support re-running a failed check")
 
+// ErrFactoryCheckReRunDeferred reports a re-run the forge refused only because
+// the workflow run is still running (GitHub answers 403 "This workflow is
+// already running" to a run-level re-run while any of the run's jobs is in
+// progress). It is a wait, not a failure: nothing was requested, and the
+// factory asks again once the run has finished.
+var ErrFactoryCheckReRunDeferred = errors.New("forge cannot re-run the check while its workflow is still running")
+
 // FactoryCheckRerunnerFor answers the forge's check re-run capability, or the
 // typed unsupported error. A check the forge cannot re-run is skipped rather
 // than simulated.

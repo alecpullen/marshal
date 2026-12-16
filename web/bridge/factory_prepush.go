@@ -34,6 +34,11 @@ const (
 	// factoryPrePushBaseEnv is the variable the command reads the commit to
 	// diff against from: the base the round stands on.
 	factoryPrePushBaseEnv = "MARSHAL_CHECK_BASE"
+	// factoryPrePushTypedEnv is the marker the isolated verification runner
+	// sets so a check script may emit typed exit statuses. A legacy configured
+	// command must never see it, even when the daemon's own environment carries
+	// it, or the compatibility guarantee would rest on an ambient variable.
+	factoryPrePushTypedEnv = "MARSHAL_VERIFY_TYPED"
 	// factoryPrePushMaxFailures is how many times one round may fail the check
 	// in a row before the factory asks a person instead of repairing again.
 	factoryPrePushMaxFailures = 3
@@ -109,6 +114,225 @@ func factoryRunPrePushForPush(ctx context.Context, item FactoryItem, dir, base s
 	return false
 }
 
+// factoryPrePushApproval answers the approval revision in force, where the
+// chosen check — a legacy command or a frozen verification profile — lives.
+func factoryPrePushApproval(i FactoryItem) *FactoryApproval {
+	if len(i.Approvals) == 0 {
+		return nil
+	}
+	return &i.Approvals[len(i.Approvals)-1]
+}
+
+// factoryPrePushLabel names one pre-push check in activity messages: the
+// profile's name when it ran an approved profile, otherwise the command string
+// exactly as a legacy check always read.
+func factoryPrePushLabel(rec FactoryPrePush) string {
+	if rec.Evidence != nil && strings.TrimSpace(rec.Evidence.Profile) != "" {
+		return "profile " + rec.Evidence.Profile
+	}
+	return strings.Join(rec.Command, " ")
+}
+
+// factoryPrePublishProfileSelected reports whether the item's approval in force
+// selects an approved verification profile rather than a legacy command.
+func factoryPrePublishProfileSelected(i FactoryItem) bool {
+	approval := factoryPrePushApproval(i)
+	return approval != nil && strings.TrimSpace(approval.Config.PrePublishProfile) != ""
+}
+
+// factoryPrePublishIntentEvent is the journal entry that records a profile check
+// being requested before the push that will depend on it can proceed. It is
+// written in the same append that turns the effect from prepared to dispatched,
+// so a crash during the check leaves an intent recovery can read; a legacy
+// command configuration writes none, exactly as before.
+func factoryPrePublishIntentEvent(i FactoryItem, e FactoryEffect, now time.Time) *FactoryEvent {
+	if !factoryPrePushPush(e.Kind) {
+		return nil
+	}
+	approval := factoryPrePushApproval(i)
+	if approval == nil || strings.TrimSpace(approval.Config.PrePublishProfile) == "" {
+		return nil
+	}
+	digest := ""
+	if approval.PrePublish != nil {
+		digest = approval.PrePublish.Digest
+	}
+	msg := fmt.Sprintf("pre-publish profile %s requested before pushing over %s", approval.Config.PrePublishProfile, factorySeedShortSHA(e.ExpectedBase))
+	if digest != "" {
+		msg += " (" + digest + ")"
+	}
+	return &FactoryEvent{At: now, Kind: "prepush_started", EffectID: e.ID, Message: msg}
+}
+
+// factoryRunPrePushForPush runs whichever pre-push check the approval in force
+// selected — an approved verification profile when one is named, otherwise the
+// project's legacy configured command — in the checkout the push is about to
+// send. It records what the check produced on out and answers whether the push
+// must stop.
+func (f *factoryEffects) factoryRunPrePushForPush(ctx context.Context, item FactoryItem, e FactoryEffect, worker FactoryWorker, dir, base, head, tree string, out *FactoryOutcome) bool {
+	approval := factoryPrePushApproval(item)
+	if approval == nil || dir == "" {
+		return false
+	}
+	if approval.Config.PrePublishProfile != "" {
+		return f.factoryRunPrePublishProfile(ctx, item, e, worker, dir, base, head, tree, approval, out)
+	}
+	return factoryRunPrePushForPush(ctx, item, dir, base, out)
+}
+
+// factoryRunPrePublishProfile runs the frozen verification profile against the
+// exact committed candidate and maps its typed evidence onto the pre-push
+// outcome: a passed run lets the push proceed, a failed test returns
+// prepush_failed with the bounded diagnostic for the same round, and timeout,
+// setup failure, interruption or changed/unavailable evidence returns
+// prepush_unavailable with the host-side reason.
+func (f *factoryEffects) factoryRunPrePublishProfile(ctx context.Context, item FactoryItem, e FactoryEffect, worker FactoryWorker, dir, base, head, tree string, approval *FactoryApproval, out *FactoryOutcome) bool {
+	profile := approval.PrePublish
+	name := approval.Config.PrePublishProfile
+	profileArgv := func() []string {
+		if profile != nil && len(profile.Argv) > 0 {
+			return append([]string(nil), profile.Argv...)
+		}
+		return []string{name}
+	}
+	evFor := func(verdict, exitReason, diagnostic string) FactoryVerificationEvidence {
+		now := time.Now().UTC()
+		return FactoryVerificationEvidence{
+			ItemID: item.ID, EffectID: e.ID, ApprovalRevision: approval.Revision,
+			Phase: "prepublish", Profile: name, ProfileDigest: profileDigestOf(profile),
+			BaseSHA: base, HeadSHA: head, TreeSHA: tree,
+			Verdict: verdict, ExitReason: exitReason,
+			Diagnostic: tailString(diagnostic, factoryPrePushOutputLimit),
+			StartedAt:  now, FinishedAt: now,
+		}
+	}
+	stopUnavailable := func(ev FactoryVerificationEvidence, reason string) bool {
+		out.PrePush = &FactoryPrePush{Command: profileArgv(), DurationMillis: ev.DurationMillis, Passed: false, Evidence: &ev}
+		out.StopReason = factoryPrePushUnavailable
+		out.Error = reason
+		out.Confirmed = true
+		return true
+	}
+	if profile == nil || profile.Name != name || strings.TrimSpace(profile.Digest) == "" || !profile.Available {
+		return stopUnavailable(evFor("unavailable", "unavailable", "the approval has no frozen verification profile descriptor"), "the approval has no frozen verification profile descriptor")
+	}
+	// The exact committed candidate is read from the owned checkout when the
+	// caller did not already have it, so the check and the push bind to one
+	// head and tree.
+	if (head == "" || tree == "") && f.git != nil && dir != "" {
+		if curHead, curTree, _, _, err := f.git.state(ctx, dir); err == nil {
+			if head == "" {
+				head = curHead
+			}
+			if tree == "" {
+				tree = curTree
+			}
+		}
+	}
+	if base == "" || head == "" || tree == "" {
+		return stopUnavailable(evFor("unavailable", "setup_failed", "the checked candidate is unknown"), "the checked candidate is unknown; nothing was pushed")
+	}
+	ev, err := f.verifyPrePublish(ctx, item, e, worker, profile, base, head, tree)
+	if err != nil {
+		reason := "pre-publish check unavailable: " + err.Error()
+		return stopUnavailable(evFor("unavailable", "unavailable", reason), tailsanitize(reason, factoryPrePushOutputLimit))
+	}
+	ev.Diagnostic = tailString(ev.Diagnostic, factoryPrePushOutputLimit)
+	if !factoryPrePublishEvidenceMatches(ev, item, e, approval, base, head, tree) {
+		stale := evFor("unavailable", factoryVerificationStaleEvidence,
+			"the verification evidence does not match the checked candidate; nothing was pushed")
+		return stopUnavailable(stale, stale.Diagnostic)
+	}
+	rec := &FactoryPrePush{
+		Command:        profileArgv(),
+		DurationMillis: ev.DurationMillis,
+		Passed:         ev.Verdict == verificationVerdictPassed,
+		Evidence:       &ev,
+	}
+	out.PrePush = rec
+	switch ev.Verdict {
+	case verificationVerdictPassed:
+		// Bind the push to the candidate the check proved: the checkout must
+		// still be at exactly that head and tree, or nothing is pushed.
+		if f.git != nil && dir != "" {
+			curHead, curTree, _, _, stateErr := f.git.state(ctx, dir)
+			if stateErr != nil || curHead != head || curTree != tree {
+				stale := evFor("unavailable", factoryVerificationStaleEvidence,
+					"the checkout changed after the pre-publish check; nothing was pushed")
+				return stopUnavailable(stale, stale.Diagnostic)
+			}
+		}
+		return false
+	case verificationVerdictFailed:
+		out.StopReason = factoryPrePushFailed
+		out.Output = tailString(ev.Diagnostic, factoryPrePushOutputLimit)
+		out.Confirmed = true
+		return true
+	case verificationVerdictTimedOut:
+		reason := ev.Diagnostic
+		if strings.TrimSpace(reason) == "" {
+			reason = "the pre-publish check timed out before it finished"
+		}
+		out.StopReason = factoryPrePushUnavailable
+		out.Error = reason
+		out.Confirmed = true
+		return true
+	case verificationVerdictInterrupted:
+		out.StopReason = factoryPrePushUnavailable
+		out.Error = "the pre-publish check was interrupted; nothing was pushed"
+		out.Confirmed = true
+		return true
+	default:
+		reason := ev.Diagnostic
+		if strings.TrimSpace(reason) == "" {
+			reason = "the pre-publish check could not run on this host"
+		}
+		out.StopReason = factoryPrePushUnavailable
+		out.Error = reason
+		out.Confirmed = true
+		return true
+	}
+}
+
+const (
+	verificationVerdictPassed        = "passed"
+	verificationVerdictFailed        = "failed"
+	verificationVerdictTimedOut      = "timed_out"
+	verificationVerdictInterrupted   = "interrupted"
+	factoryVerificationStaleEvidence = "stale_evidence"
+)
+
+func profileDigestOf(p *FactoryPrePublishProfile) string {
+	if p == nil {
+		return ""
+	}
+	return p.Digest
+}
+
+func tailsanitize(s string, limit int) string {
+	s = strings.ToValidUTF8(s, "?")
+	s = strings.ReplaceAll(s, "\x00", "")
+	return tailString(strings.TrimSpace(s), limit)
+}
+
+// factoryPrePublishEvidenceMatches reports whether a result is bound to the
+// exact input identity the bridge asked for: the same item, effect, approval
+// revision, frozen profile digest and committed base/head/tree. Evidence from a
+// mutable or wrong checkout is never accepted as this candidate's result.
+func factoryPrePublishEvidenceMatches(ev FactoryVerificationEvidence, item FactoryItem, e FactoryEffect, approval *FactoryApproval, base, head, tree string) bool {
+	if approval == nil || approval.PrePublish == nil {
+		return false
+	}
+	return ev.ItemID == item.ID &&
+		ev.EffectID == e.ID &&
+		ev.ApprovalRevision == approval.Revision &&
+		ev.Profile == approval.PrePublish.Name &&
+		ev.ProfileDigest == approval.PrePublish.Digest &&
+		ev.BaseSHA == base &&
+		ev.HeadSHA == head &&
+		ev.TreeSHA == tree
+}
+
 // factoryRoundPrePushPassed records a check that ran and passed on the round and
 // in the item's timeline (design C4, decision 6): a round that was checked and
 // pushed is a different round from one that was never checked, and both of the
@@ -123,7 +347,7 @@ func factoryRoundPrePushPassed(i *FactoryItem, now time.Time, effectID string, o
 	rec.Failures = 0
 	i.Rounds[len(i.Rounds)-1].PrePush = &rec
 	i.History = append(i.History, FactoryEvent{At: now, Kind: "prepush_passed", EffectID: effectID,
-		Message: fmt.Sprintf("the pre-push check %s passed in %s", strings.Join(rec.Command, " "), factoryPrePushDurationText(rec.DurationMillis))})
+		Message: fmt.Sprintf("the pre-push check %s passed in %s", factoryPrePushLabel(rec), factoryPrePushDurationText(rec.DurationMillis))})
 }
 
 // factoryPrePushCountRestarts reports whether a person answered this round's
@@ -366,8 +590,24 @@ func factoryPrePushProgramUsable(program string) error {
 // project said the check reads it, and a check that treats an empty value as
 // missing is the project's own rule to make.
 func factoryPrePushEnv(names []string, base string) []string {
-	env := os.Environ()
+	host := os.Environ()
+	env := make([]string, 0, len(host)+len(names)+1)
+	for _, entry := range host {
+		name, _, ok := strings.Cut(entry, "=")
+		if ok && name == factoryPrePushTypedEnv {
+			// The isolated verification runner's typed-result marker is never
+			// inherited by a legacy configured command: its exit statuses keep
+			// their original meaning regardless of the daemon's environment.
+			continue
+		}
+		env = append(env, entry)
+	}
 	for _, name := range names {
+		if name == factoryPrePushTypedEnv {
+			// A project naming the marker does not get it either: it belongs
+			// to the isolated runner alone.
+			continue
+		}
 		if _, ok := os.LookupEnv(name); ok {
 			// The host already supplies it, and it is already in env.
 			continue

@@ -277,13 +277,14 @@ func (h *agentHost) chainedCancel(ctx context.Context, sessionID string) error {
 // per-connection clients that send outbound JSON-RPC requests to the
 // connected client. marshal reports whether that client declared the marshal
 // capability, which selects the stack flush cadence.
-func newTurnManagerFor(manager *SessionManager, log *slog.Logger, notify NotifyFunc, perms PermissionClient, questions QuestionClient, alive *atomic.Bool, marshal func() bool, drain *drainGate, turns *turnLedger, origin *Server, connOwner func() *Server) *TurnManager {
+func newTurnManagerFor(manager *SessionManager, log *slog.Logger, notify NotifyFunc, perms PermissionClient, questions QuestionClient, alive *atomic.Bool, marshal func() bool, viewer bool, drain *drainGate, turns *turnLedger, origin *Server, connOwner func() *Server) *TurnManager {
 	// tm is pre-declared so the Lookup closure below can capture it before
 	// the construction call returns: the closure only runs after
 	// construction completes, so the capture is safe.
 	var tm *TurnManager
 	tm = NewTurnManager(TurnManagerConfig{
-		Drain: drain,
+		Viewer: viewer,
+		Drain:  drain,
 		// turns is the host's ledger, not this connection's. It is what makes
 		// session/turn answer for a turn the agent kept running after the
 		// connection that sent its prompt closed, and what lets a cancel on a
@@ -669,7 +670,7 @@ func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify Not
 		connOwner = func() *Server { return h.conn.Load() }
 	}
 	turns := newTurnManagerFor(manager, h.log, notify,
-		perms, questions, alive, srv.marshalClient, h.drain, h.turns, origin, connOwner)
+		perms, questions, alive, srv.marshalClient, viewer, h.drain, h.turns, origin, connOwner)
 	// The control manager serves a marshal client's turns, controls and work on
 	// the session's service (P3 plan 6b decision 1). A client without the
 	// capability keeps today's handlers, which registerControls routes to.
@@ -677,6 +678,7 @@ func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify Not
 		Lookup:  manager.Service,
 		Notify:  notify,
 		Marshal: srv.marshalClient,
+		Viewer:  viewer,
 	})
 
 	registerInitialize(srv)
@@ -963,6 +965,32 @@ func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify Not
 		})
 	} else {
 		srv.Handle(acpwire.MethodHostSynthesizeReport, synth.SynthesizeReport)
+	}
+
+	// host/verification_profiles serves the safe descriptors of the
+	// user-global verification catalog and what this host can enforce (design
+	// D1). Like synthesis it is a driver-only method: a viewer is refused it,
+	// and it is absent from contract.ContainerViewerMethods so a containerized
+	// agent's viewer socket cannot carry it either.
+	verifyProfiles := NewVerificationProfilesReporter(cfgMgr)
+	if viewer {
+		srv.Handle(acpwire.MethodHostVerificationProfiles, func(context.Context, json.RawMessage) (any, error) {
+			return nil, viewerLifecycleRefusal()
+		})
+	} else {
+		srv.Handle(acpwire.MethodHostVerificationProfiles, verifyProfiles.Profiles)
+	}
+
+	// session/verification_run runs one approved profile against the exact
+	// committed candidate of a bound session (design D1, D2). It is refused to a
+	// viewer and to any request that does not name a session this agent owns.
+	verifyRun := NewVerificationRunHandler(h.manager, cfgMgr)
+	if viewer {
+		srv.Handle(acpwire.MethodSessionVerificationRun, func(context.Context, json.RawMessage) (any, error) {
+			return nil, viewerLifecycleRefusal()
+		})
+	} else {
+		srv.Handle(acpwire.MethodSessionVerificationRun, verifyRun.Run)
 	}
 
 	// A marshal client's config/probe_provider and config/set_provider_key

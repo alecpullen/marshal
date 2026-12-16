@@ -142,7 +142,7 @@ func (f *factoryEffects) update(ctx context.Context, item FactoryItem, e Factory
 	if n := len(item.Rounds); n > 0 {
 		oldBase = item.Rounds[n-1].BaseSHA
 	}
-	head, _, conflicts, err := f.git.MergeTarget(ctx, item, *e.Worker, oldHead, target)
+	head, mergedTree, conflicts, err := f.git.MergeTarget(ctx, item, *e.Worker, oldHead, target)
 	if err != nil {
 		return out, fmt.Errorf("%w: update: %v", ErrFactoryUncertain, err)
 	}
@@ -163,7 +163,7 @@ func (f *factoryEffects) update(ctx context.Context, item FactoryItem, e Factory
 		if err != nil {
 			return out, fmt.Errorf("%w: %v", ErrFactoryRefused, err)
 		}
-		if factoryRunPrePushForPush(ctx, item, a.Project, target, &out) {
+		if f.factoryRunPrePushForPush(ctx, item, e, *e.Worker, a.Project, target, head, mergedTree, &out) {
 			// Nothing is pushed, and the merge is undone, so the checkout is
 			// exactly where it was: the implementer answers the check in the
 			// round it is already in, on the target it could not merge.

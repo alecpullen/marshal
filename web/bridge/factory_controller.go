@@ -16,6 +16,98 @@ import (
 	"marshal/web/bridge/contract"
 )
 
+// factoryCheckRunKey names the workflow run a check's link belongs to, or "" when
+// the link names none. Checks of one run are re-run by one request.
+func factoryCheckRunKey(url string) string {
+	if m := githubRunRe.FindStringSubmatch(url); len(m) > 1 {
+		return m[1]
+	}
+	return ""
+}
+
+// factoryRoundChecksRunning reports whether any check observed on the round's
+// head has not finished. A workflow run that is still running cannot be
+// re-run, so the factory re-runs a failed check once the run has finished.
+func factoryRoundChecksRunning(r FactoryRound) bool {
+	if r.CI == nil || r.CI.HeadSHA != r.HeadSHA {
+		return false
+	}
+	for _, c := range r.CI.Checks {
+		if (c.SHA == "" || c.SHA == r.HeadSHA) && c.Status != "completed" {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryRerunAttemptsWithoutRecord is how many consecutive re-run steps may
+// end with the forge having deferred every request before the item goes back as
+// it would have without a re-run.
+const factoryRerunAttemptsWithoutRecord = 3
+
+// factoryRerunDeferredOut reports whether the item's newest re-run steps were
+// all deferred by the forge, so that the factory stops asking.
+func factoryRerunDeferredOut(i FactoryItem) bool {
+	n := 0
+	for k := len(i.Effects) - 1; k >= 0; k-- {
+		e := i.Effects[k]
+		if e.Kind != "rerun" || e.Outcome == nil || len(e.Outcome.Reruns) > 0 {
+			break
+		}
+		n++
+	}
+	return n >= factoryRerunAttemptsWithoutRecord
+}
+
+// factoryRerunInFlight reports whether a re-run the factory requested on the
+// round's head has not reported yet, so the evidence in hand may still be the
+// first attempt's: the forge answered after the request was made, a check on
+// the head is still running, or the re-run's check still shows the report it
+// replaced. The wait is bounded by the checks-wait budget like every re-run wait.
+func factoryRerunInFlight(r FactoryRound, conf FactoryConfig, now time.Time) bool {
+	if r.CI == nil {
+		return false
+	}
+	running := factoryRoundChecksRunning(r)
+	for _, rr := range r.Reruns {
+		if rr.Skipped || rr.RequestedAt == nil {
+			continue
+		}
+		if conf.CIWaitSeconds > 0 && now.Sub(*rr.RequestedAt) > time.Duration(conf.CIWaitSeconds)*time.Second {
+			continue
+		}
+		if running || r.CI.ObservedAt.Before(*rr.RequestedAt) {
+			return true
+		}
+		found := false
+		for _, c := range r.CI.Checks {
+			if c.Key != rr.Key {
+				continue
+			}
+			found = true
+			if c.Status != "completed" || (c.ID == rr.FailedID && !(c.CompletedAt != nil && c.CompletedAt.After(*rr.RequestedAt))) {
+				return true
+			}
+		}
+		if !found {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryRoundEvaluateCI is EvaluateFactoryCI with a re-run in mind: while a
+// requested re-run has not reported, a check that was skipped, cancelled or
+// timed out in the first attempt is the first attempt's result and not a block,
+// so the round keeps waiting (design D6).
+func factoryRoundEvaluateCI(r FactoryRound, conf FactoryConfig, now time.Time) string {
+	state, _ := EvaluateFactoryCI(*r.CI, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged)
+	if (state == "blocked" || state == "unavailable") && factoryRerunInFlight(r, conf, now) {
+		return "waiting"
+	}
+	return state
+}
+
 func factoryRoundCIState(i FactoryItem, r FactoryRound) string {
 	if r.CI == nil || len(i.Approvals) == 0 || r.CI.HeadSHA != r.HeadSHA {
 		return "unavailable"
@@ -232,6 +324,17 @@ func factoryRoundConfirmFailedCI(i *FactoryItem, r *FactoryRound, observed Facto
 		need = append(need, c)
 	}
 	if len(need) == 0 || !observed.CheckReRunnable {
+		return false, false
+	}
+	// The forge refuses to re-run a workflow that is still running, so the
+	// failed check is re-run once the run's other jobs have finished. A forge
+	// that deferred the last few requests anyway is not asked again.
+	if factoryRoundChecksRunning(*r) {
+		i.State = "checking"
+		factoryNoteChecksWait(i, *r, conf, now)
+		return true, false
+	}
+	if factoryRerunDeferredOut(*i) {
 		return false, false
 	}
 	return false, true
@@ -1876,7 +1979,7 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				conf := i.Approvals[len(i.Approvals)-1].Config
 				ciState := "waiting"
 				if evidence {
-					ciState, _ = EvaluateFactoryCI(*r.CI, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged)
+					ciState = factoryRoundEvaluateCI(*r, conf, now)
 				}
 				switch ciState {
 				case "passed", "failed":
@@ -1990,7 +2093,7 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				evidence := r.CI != nil && r.CI.HeadSHA == r.HeadSHA
 				ciState := "waiting"
 				if evidence {
-					ciState, _ = EvaluateFactoryCI(*r.CI, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged)
+					ciState = factoryRoundEvaluateCI(*r, conf, now)
 				}
 				if ciState != "failed" && r.TargetWait != nil {
 					factoryRoundClearTargetWait(&i, r, now, "the round's checks no longer fail; the wait on the target ends")
@@ -2969,6 +3072,20 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 	// the factory's pushes run the check — a round's publish and an update's
 	// merge of the target — so both are answered here.
 	if factoryPrePushPush(e.Kind) && outcome.StopReason == factoryPrePushUnavailable {
+		// Record the bounded typed evidence before the decision, so the item's
+		// timeline and settings can show what the host reported without sending
+		// the implementer to fix its host.
+		if outcome.PrePush != nil && len(i.Rounds) > 0 {
+			rec := *outcome.PrePush
+			rec.Passed = false
+			if rec.Evidence != nil {
+				ev := *rec.Evidence
+				rec.Evidence = &ev
+			}
+			i.Rounds[len(i.Rounds)-1].PrePush = &rec
+			i.History = append(i.History, FactoryEvent{At: now, Kind: "prepush_unavailable", EffectID: effectID,
+				Message: fmt.Sprintf("the pre-push check %s could not run: %s", factoryPrePushLabel(rec), outcome.Error)})
+		}
 		factoryDecision(&i, factoryPrePushUnavailable, outcome.Error, now)
 		return i, nil
 	}
@@ -2996,7 +3113,7 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 		rec.Passed = false
 		rec.Failures = failures
 		r.PrePush = &rec
-		command := strings.Join(rec.Command, " ")
+		command := factoryPrePushLabel(rec)
 		i.History = append(i.History, FactoryEvent{At: now, Kind: "prepush_failed", EffectID: effectID, Message: fmt.Sprintf("the pre-push check %s failed; nothing was pushed (%d in a row)", command, failures)})
 		if failures >= factoryPrePushMaxFailures {
 			i.State = "needs_input"
@@ -4920,6 +5037,79 @@ func (c *FactoryController) parkWaiting(ctx context.Context, i FactoryItem, obs 
 	return true, c.dispatch(ctx, saved, *e)
 }
 
+// factoryWorkerStale reports whether the observation named worker agentID as
+// one whose own process runs an older marshal build than the daemon's.
+func factoryWorkerStale(obs FactoryObservation, agentID string) bool {
+	for _, id := range obs.StaleWorkers {
+		if id == agentID {
+			return true
+		}
+	}
+	return false
+}
+
+// parkStaleWorker journals the park that moves a worker whose agent runs an
+// older marshal than the daemon's onto the current build at its item's next
+// step boundary (fast restart, R4 decision 2).
+//
+// The park is the one the controller journals for a wait, with ResumeTo naming
+// the step the derivation would send next: the derivation that follows resumes
+// the worker from its saved session (on a runtime started from the current
+// binary) and then sends that step. No round, grant or decision is used, and a
+// worker in the middle of a delegated turn is not parked until its continuation
+// settles — its effect stays dispatched until then, which is what
+// factoryEffectInFlight reads.
+func (c *FactoryController) parkStaleWorker(ctx context.Context, i FactoryItem, obs FactoryObservation) (bool, error) {
+	if i.Decision != nil || factoryEffectInFlight(i) || len(i.Effects) == 0 || len(obs.StaleWorkers) == 0 {
+		return false, nil
+	}
+	// Its last step has completed, and nothing of the item's is in flight:
+	// this is the boundary between two steps.
+	if last := i.Effects[len(i.Effects)-1]; last.Status != "completed" {
+		return false, nil
+	}
+	// A park asks the bridge to confirm the runtime is idle (ParkFactoryWorker
+	// → confirmFactoryRuntimeIdle), and a refusal settles as an uncertain
+	// effect that nothing recovers. The observation is the parameter, so the
+	// guard is the one parkWaiting makes: no runtime, no idle turn or a work
+	// snapshot that cannot be read is not a boundary yet.
+	if !obs.RuntimeKnown || !obs.TurnIdle || !obs.ActiveWorkKnown || !obs.WorkIdle {
+		return false, nil
+	}
+	var worker *FactoryWorker
+	for n := len(i.Workers) - 1; n >= 0; n-- {
+		w := i.Workers[n]
+		if w.Parked || !factoryWorkerStale(obs, w.AgentID) {
+			continue
+		}
+		worker = &w
+		break
+	}
+	if worker == nil {
+		return false, nil
+	}
+	now := c.now()
+	resumeTo := factoryResumeTo(i, now)
+	if resumeTo == "" || resumeTo == "park" || resumeTo == "resume" {
+		// Nothing this boundary continues into that a roll would carry: the
+		// derivation either sends nothing or parks the worker itself.
+		return false, nil
+	}
+	next := factoryCopy(i)
+	e := factoryNext(&next, "park", worker.Role, 0, now)
+	e.Worker = worker
+	e.ResumeTo = resumeTo
+	last := &next.Effects[len(next.Effects)-1]
+	last.Worker = worker
+	last.ResumeTo = resumeTo
+	next.History = append(next.History, FactoryEvent{At: now, Kind: "worker_rolled", EffectID: e.ID, Message: resumeTo})
+	saved, err := c.internalUpdate(i, "park_stale_worker", func(dst *FactoryItem) error { *dst = next; dst.Version = i.Version; return nil })
+	if err != nil {
+		return true, err
+	}
+	return true, c.dispatch(ctx, saved, *e)
+}
+
 // factoryWorkerObserver is the part of an effects adapter that reads an item's
 // workers from the fleet alone, with no forge API call. An adapter that
 // offers none (a test double) leaves a skipped observation as it always was.
@@ -5301,6 +5491,13 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 			return err
 		}
 	}
+	// A worker whose agent runs an older marshal than the daemon's moves to the
+	// current build at this step boundary (fast restart, R4 decision 2): the
+	// park names the step the item resumes into, and that step's resume starts
+	// the worker on the new build. No round, grant or decision is used.
+	if parked, err := c.parkStaleWorker(ctx, i, obs); err != nil || parked {
+		return err
+	}
 	// The scheduler holds the journal's view, and a restack is a rule that spans
 	// two items: it reads the needs the item is built on through it.
 	//
@@ -5497,7 +5694,16 @@ func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e Facto
 		c.mu.Unlock()
 		return nil
 	}
-	dispatched, err := c.internalUpdate(i, "dispatch", func(dst *FactoryItem) error { dst.Effects[len(dst.Effects)-1].Status = "dispatched"; return nil })
+	dispatched, err := c.internalUpdate(i, "dispatch", func(dst *FactoryItem) error {
+		dst.Effects[len(dst.Effects)-1].Status = "dispatched"
+		// A profile pre-publish check records its intent in the same append that
+		// dispatches the push effect, before the check can start, so recovery
+		// always has the request that preceded it. A legacy command writes none.
+		if ev := factoryPrePublishIntentEvent(*dst, e, c.now()); ev != nil {
+			dst.History = append(dst.History, *ev)
+		}
+		return nil
+	})
 	c.mu.Unlock()
 	if err != nil {
 		release()
@@ -5533,6 +5739,14 @@ func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e Facto
 	}()
 	c.mu.Unlock()
 	if e.Kind == "implement" || e.Kind == "describe" || e.Kind == "review" {
+		return nil
+	}
+	// A profile pre-publish check is slow host work and must not hold the
+	// scheduler pass open: the item's effect is already dispatched and durable,
+	// so the pass goes on and eligible unrelated items keep progressing. The
+	// goroutine wakes the controller when the check and push settle. A legacy
+	// command configuration keeps its synchronous dispatch unchanged.
+	if factoryPrePushPush(e.Kind) && factoryPrePublishProfileSelected(dispatched) {
 		return nil
 	}
 	return <-done
@@ -6579,6 +6793,7 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 			// the approval, so a later default change cannot reach it.
 			a.ImplementerSubagents, a.ReviewerSubagents = *c.ImplementerFreeze, *c.ReviewerFreeze
 		}
+		a.PrePublish = factoryClonePrePublish(c.PrePublishFreeze)
 		i.Approvals = append(i.Approvals, a)
 		i.Grants = append(i.Grants, FactoryGrant{ID: c.RequestID, Reason: "initial approval", AdditionalRounds: a.Config.MaxRounds, At: now})
 		i.State = "queued"
@@ -6688,6 +6903,7 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 			if c.ImplementerFreeze != nil && c.ReviewerFreeze != nil {
 				a.ImplementerSubagents, a.ReviewerSubagents = *c.ImplementerFreeze, *c.ReviewerFreeze
 			}
+			a.PrePublish = factoryClonePrePublish(c.PrePublishFreeze)
 			i.Approvals = append(i.Approvals, a)
 		} else {
 			// A route-only retry: the plan and the specification are carried

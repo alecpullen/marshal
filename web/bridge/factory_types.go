@@ -40,6 +40,11 @@ type (
 	FactoryPrePushCheck = contract.FactoryPrePushCheck
 	// FactoryPrePush is contract.FactoryPrePush.
 	FactoryPrePush = contract.FactoryPrePush
+	// FactoryPrePublishProfile is contract.FactoryPrePublishProfile: the frozen
+	// descriptor of one approved verification profile.
+	FactoryPrePublishProfile = contract.FactoryPrePublishProfile
+	// FactoryVerificationEvidence is contract.FactoryVerificationEvidence.
+	FactoryVerificationEvidence = contract.FactoryVerificationEvidence
 	// FactoryCreate is contract.FactoryCreate.
 	FactoryCreate = contract.FactoryCreate
 	// FactoryApproval is contract.FactoryApproval.
@@ -329,6 +334,13 @@ type FactoryObservation struct {
 	// RuntimeKnown stays false for it, and it is the controller's to park rather
 	// than a decision for a person. It is bridge-internal and never serialized.
 	AbsentWorkers []string `json:"-"`
+	// StaleWorkers names each worker whose agent runs a marshal build older
+	// than the daemon's (fast restart, R4 decision 2). The controller parks it
+	// at its item's next step boundary, with ResumeTo naming the step the
+	// derivation would send next, and that step resumes it on the new build: no
+	// round, grant or decision is used. It is bridge-internal and never
+	// serialized.
+	StaleWorkers []string `json:"-"`
 	// Children is each live worker session's own child projection, keyed by the
 	// session that reported it: child ids are session-local, so a child is the
 	// pair and never the id alone. A session whose projection could not be read

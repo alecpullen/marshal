@@ -24,6 +24,218 @@ func factoryRoundCIState(i FactoryItem, r FactoryRound) string {
 	state, _ := EvaluateFactoryCI(*r.CI, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged)
 	return state
 }
+
+// factoryRoundFailedChecks returns the failed checks on r's head: completed
+// checks on the round's head whose conclusion is failure or error (design D6).
+func factoryRoundFailedChecks(r FactoryRound) []FactoryCheck {
+	if r.CI == nil || r.HeadSHA == "" || r.CI.HeadSHA != r.HeadSHA {
+		return nil
+	}
+	var failed []FactoryCheck
+	for _, c := range r.CI.Checks {
+		if c.SHA != "" && c.SHA != r.HeadSHA {
+			continue
+		}
+		if c.Status == "completed" && (c.Conclusion == "failure" || c.Conclusion == "error") {
+			failed = append(failed, c)
+		}
+	}
+	return failed
+}
+
+// factoryRoundRerun answers the re-run record for key on the round, if the
+// check was already re-run on this head.
+func factoryRoundRerun(r FactoryRound, key FactoryCheckKey) (FactoryCheckRerun, bool) {
+	for _, rr := range r.Reruns {
+		if rr.Key == key {
+			return rr, true
+		}
+	}
+	return FactoryCheckRerun{}, false
+}
+
+// factoryRoundFlakyRecorded reports whether the round already records key as
+// flaky: a re-run passed and cleared it.
+func factoryRoundFlakyRecorded(r FactoryRound, key FactoryCheckKey) bool {
+	for _, f := range r.Flaky {
+		if f.Key == key {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryRoundCheckPassed reports whether the round's evidence now shows key
+// passed on the round's head.
+func factoryRoundCheckPassed(r FactoryRound, key FactoryCheckKey) bool {
+	if r.CI == nil || r.CI.HeadSHA != r.HeadSHA {
+		return false
+	}
+	passed := false
+	for _, c := range r.CI.Checks {
+		if c.Key == key {
+			passed = c.Status == "completed" && c.Conclusion == "success"
+		}
+	}
+	return passed
+}
+
+// factoryRoundAdoptCI copies freshly observed CI evidence onto the round and
+// records a re-run that passed as flaky, with the failed run's link (design D6).
+func factoryRoundAdoptCI(r *FactoryRound, ci *FactoryCI) {
+	if ci == nil || r.HeadSHA == "" || ci.HeadSHA != r.HeadSHA {
+		return
+	}
+	c := factoryCopy(*ci)
+	r.CI = &c
+	for _, rr := range r.Reruns {
+		if rr.Skipped || factoryRoundFlakyRecorded(*r, rr.Key) {
+			continue
+		}
+		if factoryRoundCheckPassed(*r, rr.Key) {
+			r.Flaky = append(r.Flaky, FactoryFlakyCheck{Key: rr.Key, FailedURL: rr.FailedURL})
+		}
+	}
+}
+
+// factoryRoundTargetWait answers the newest round's wait on the target branch,
+// when the item is waiting on a failure the target branch's head shares (design
+// D6).
+func factoryRoundTargetWait(i FactoryItem) (FactoryTargetWait, bool) {
+	if len(i.Rounds) == 0 {
+		return FactoryTargetWait{}, false
+	}
+	w := i.Rounds[len(i.Rounds)-1].TargetWait
+	if w == nil {
+		return FactoryTargetWait{}, false
+	}
+	return *w, true
+}
+
+// factoryRoundClearTargetWait clears the target wait on r, journalling why when
+// the wait was set (design D6).
+func factoryRoundClearTargetWait(i *FactoryItem, r *FactoryRound, now time.Time, why string) {
+	if r == nil || r.TargetWait == nil {
+		return
+	}
+	r.TargetWait = nil
+	if i != nil {
+		i.History = append(i.History, FactoryEvent{At: now, Kind: "ci_target_cleared", Message: why})
+	}
+}
+
+// factorySharedFailedChecks answers the failed checks on the round's head that
+// the target branch's head also failed.
+func factorySharedFailedChecks(failed []FactoryCheck, target []FactoryCheckKey) []FactoryCheckKey {
+	shared := make([]FactoryCheckKey, 0, len(failed))
+	for _, c := range failed {
+		for _, key := range target {
+			if c.Key == key {
+				shared = append(shared, key)
+				break
+			}
+		}
+	}
+	return shared
+}
+
+// factoryRoundFailedCheckNames names the checks a target wait holds, for the
+// journal entry that records it.
+func factoryRoundFailedCheckNames(keys []FactoryCheckKey) string {
+	names := make([]string, 0, len(keys))
+	for _, k := range keys {
+		names = append(names, k.Name)
+	}
+	return strings.Join(names, ", ")
+}
+
+// factoryRerunPending reports whether the failed check c is still the report
+// the factory re-ran, so the item waits for the re-run's own result rather than
+// sending itself back. A forge that re-runs a check in place keeps its id, so a
+// completed failure the forge finished after the re-run was requested is that
+// re-run's own result, not the report it replaced; and a wait that outlives the
+// checks-wait budget ends too, so an item can never wait on a re-run forever
+// (design D6).
+func factoryRerunPending(rr FactoryCheckRerun, c FactoryCheck, conf FactoryConfig, now time.Time) bool {
+	if rr.Skipped || rr.FailedID != c.ID {
+		return false
+	}
+	if rr.RequestedAt == nil {
+		// A re-run journalled before RequestedAt existed cannot be timed: its
+		// wait ends and the item goes back as today, rather than waiting forever
+		// on a same-id forge.
+		return false
+	}
+	if c.CompletedAt != nil && c.CompletedAt.After(*rr.RequestedAt) {
+		return false
+	}
+	if conf.CIWaitSeconds > 0 && now.Sub(*rr.RequestedAt) > time.Duration(conf.CIWaitSeconds)*time.Second {
+		return false
+	}
+	return true
+}
+
+// factoryRoundConfirmFailedCI decides what to do about the failed checks on the
+// round's head before the item is sent back for them (design D6). wait means the
+// item waits for a re-run's result or on the target branch; rerun means the pass
+// derives the re-run step. Neither means the item is sent back as before.
+func factoryRoundConfirmFailedCI(i *FactoryItem, r *FactoryRound, observed FactoryObservation, now time.Time) (wait, rerun bool) {
+	failed := factoryRoundFailedChecks(*r)
+	if len(failed) == 0 {
+		factoryRoundClearTargetWait(i, r, now, "the round's checks no longer fail; the wait on the target ends")
+		return false, false
+	}
+	// A failure the target branch's current head also has, in the same check,
+	// is the target's: the item waits on the target, as it waits on a need, and
+	// starts no round (design D6).
+	shared := factorySharedFailedChecks(failed, observed.TargetFailed)
+	if len(shared) == len(failed) {
+		if r.TargetWait == nil {
+			r.TargetWait = &FactoryTargetWait{Checks: shared, TargetHead: observed.TargetCheckHead, Since: now}
+			i.History = append(i.History, FactoryEvent{At: now, Kind: "ci_target_wait", Message: fmt.Sprintf("the failed check %s also fails on the target branch's head %s; the item waits on the target", factoryRoundFailedCheckNames(shared), factorySeedShortSHA(observed.TargetCheckHead))})
+		} else {
+			r.TargetWait.Checks = shared
+			if observed.TargetCheckHead != "" {
+				r.TargetWait.TargetHead = observed.TargetCheckHead
+			}
+		}
+		i.State = "checking"
+		return true, false
+	}
+	if r.TargetWait != nil {
+		if !observed.TargetChecked {
+			// This pass carries no answer about the target — a status
+			// derivation, or a caller with no observation — so the wait stands.
+			i.State = "checking"
+			return true, false
+		}
+		factoryRoundClearTargetWait(i, r, now, "the target branch's head no longer fails the check, or the forge could not say; the item carries on")
+	}
+	// The same report the factory re-ran is still showing: the re-run is
+	// pending, so the item waits for its result. A newer report that fails is
+	// the check that was itself a re-run, which is never re-run again.
+	conf := i.Approvals[len(i.Approvals)-1].Config
+	for _, c := range failed {
+		if rr, ok := factoryRoundRerun(*r, c.Key); ok && factoryRerunPending(rr, c, conf, now) {
+			i.State = "checking"
+			return true, false
+		}
+	}
+	var need []FactoryCheck
+	for _, c := range failed {
+		if _, ok := factoryRoundRerun(*r, c.Key); ok {
+			continue
+		}
+		if factoryRoundFlakyRecorded(*r, c.Key) {
+			continue
+		}
+		need = append(need, c)
+	}
+	if len(need) == 0 || !observed.CheckReRunnable {
+		return false, false
+	}
+	return false, true
+}
 func factoryAllowance(i FactoryItem) int {
 	n := 0
 	for _, g := range i.Grants {
@@ -814,6 +1026,8 @@ func factoryNextBased(i *FactoryItem, kind, role string, round int, base string,
 		i.State = "checking"
 	case "spawn", "seed", "create_pr":
 		i.State = "preparing"
+	case "rerun":
+		i.State = "checking"
 	case "restack", "update":
 		// The item holds its place while its commits are replayed onto the base
 		// its needs moved to, or the target that moved is merged into them; the
@@ -1260,6 +1474,12 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				return i, nil, nil
 			}
 		}
+		// An adoption made before it moved the round left the round on a head
+		// the pull request no longer carries: the round follows the head the
+		// adoption named, so the checks and the reviewer read the right commit.
+		if i.State != "ready" && observed.PR.HeadSHA == p.HeadSHA {
+			factoryRealignAdoptedRound(&i, now)
+		}
 	}
 	if i.State == "ready" {
 		if len(i.PRs) == 0 {
@@ -1552,7 +1772,10 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				kind = "implement"
 				role = "implementer"
 			}
-		case "park":
+		case "park", "rerun":
+			// A completed re-run waits on the same join the reviewer's park
+			// does: the round's checks are read again, and a pass clears the
+			// failure while a second failure sends the item back (design D6).
 			if last.ResumeTo != "" && last.ResumeTo != "park" && last.ResumeTo != "resume" {
 				// A park that handed the item to the person: the step it was
 				// waiting for is the step it continues into once the decision
@@ -1600,8 +1823,7 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				}
 				r := &i.Rounds[len(i.Rounds)-1]
 				if observed.CI != nil && observed.CI.HeadSHA == r.HeadSHA {
-					c := factoryCopy(*observed.CI)
-					r.CI = &c
+					factoryRoundAdoptCI(r, observed.CI)
 				}
 				// A delivery PR that conflicts with its target branch gets no
 				// workflow run from the forge, so what the factory is waiting
@@ -1696,8 +1918,7 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				// when the reviewer started (design C3, decision 2).
 				r := &i.Rounds[len(i.Rounds)-1]
 				if observed.CI != nil && observed.CI.HeadSHA == r.HeadSHA {
-					c := factoryCopy(*observed.CI)
-					r.CI = &c
+					factoryRoundAdoptCI(r, observed.CI)
 				}
 				conf := i.Approvals[len(i.Approvals)-1].Config
 				if !factoryRevisionCurrent(i, r.ApprovalRevision) {
@@ -1720,6 +1941,9 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				ciState := "waiting"
 				if evidence {
 					ciState, _ = EvaluateFactoryCI(*r.CI, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged)
+				}
+				if ciState != "failed" && r.TargetWait != nil {
+					factoryRoundClearTargetWait(&i, r, now, "the round's checks no longer fail; the wait on the target ends")
 				}
 				// A delivery PR that conflicts with its target gets no workflow run
 				// from the forge, so the checks this join waits for would never
@@ -1753,28 +1977,39 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 						factoryDecision(&i, "ci_unavailable", factoryChecksBlockedReason, now)
 						return i, nil, nil
 					}
-					switch {
-					case ciState == "passed" && factoryRoundReviewed(i, *r):
-						// Both clear on the head the round stands on: nothing is left
-						// for a repair to answer.
-						kind = "set_ready"
-						role = ""
-					case factoryRoundReviewOfAnOlderHead(i, *r):
-						// The head moved while the reviewer was reading it, and no
-						// restack carried that review across: it describes a head the
-						// item has left, so it neither marks this one ready nor is
-						// repaired. The head the round stands on is reviewed instead
-						// (design C3, decision 4).
-						kind = "review"
-						role = "reviewer"
-					case r.ApprovalRevision != i.Approvals[len(i.Approvals)-1].Revision && factoryImplementerRouteChanged(i):
-						kind = "spawn"
-						role = "implementer"
-					default:
-						// A failed check, or findings a repair has to answer: one round
-						// answering both, exactly as the plan's repair turn always did.
-						kind = "resume"
-						role = "implementer"
+					if ciState == "failed" {
+						wait, rerun := factoryRoundConfirmFailedCI(&i, r, observed, now)
+						if wait {
+							return i, nil, nil
+						}
+						if rerun {
+							kind, role = "rerun", ""
+						}
+					}
+					if kind != "rerun" {
+						switch {
+						case ciState == "passed" && factoryRoundReviewed(i, *r):
+							// Both clear on the head the round stands on: nothing is left
+							// for a repair to answer.
+							kind = "set_ready"
+							role = ""
+						case factoryRoundReviewOfAnOlderHead(i, *r):
+							// The head moved while the reviewer was reading it, and no
+							// restack carried that review across: it describes a head the
+							// item has left, so it neither marks this one ready nor is
+							// repaired. The head the round stands on is reviewed instead
+							// (design C3, decision 4).
+							kind = "review"
+							role = "reviewer"
+						case r.ApprovalRevision != i.Approvals[len(i.Approvals)-1].Revision && factoryImplementerRouteChanged(i):
+							kind = "spawn"
+							role = "implementer"
+						default:
+							// A failed check, or findings a repair has to answer: one round
+							// answering both, exactly as the plan's repair turn always did.
+							kind = "resume"
+							role = "implementer"
+						}
 					}
 				}
 			}
@@ -2177,10 +2412,11 @@ func factoryRestackRepair(e *FactoryEffect) bool {
 	return e != nil && e.Kind == "restack" && e.Outcome != nil && e.Outcome.Error != "" && e.Outcome.BaseSHA != ""
 }
 
-// factoryRoundCalledForRepair reports whether r produced a blocking review
-// finding or a failed CI run that the following round was expected to repair.
+// factoryRoundCalledForRepair reports whether r produced a review finding that
+// sends the item back or a failed CI run that the following round was expected
+// to repair.
 func factoryRoundCalledForRepair(i FactoryItem, r FactoryRound) bool {
-	if r.Review != nil && factoryReviewBlocks(*r.Review) {
+	if r.Review != nil && factoryRoundReviewSendsBack(i, r) {
 		return true
 	}
 	return factoryRoundCIState(i, r) == "failed"
@@ -2234,40 +2470,65 @@ func factoryNoProgressRepair(i FactoryItem) bool {
 		prev.TreeSHA != "" &&
 		prev.TreeSHA == prior.TreeSHA &&
 		prev.Review != nil &&
-		factoryReviewBlocks(*prev.Review) &&
+		factoryRoundReviewSendsBack(i, prev) &&
 		factoryNoRoundGrantSince(i, prev.FinishedAt)
 }
 
-// factoryReviewBlocks reports whether a review blocks the item's readiness: it
-// carries at least one finding a repair has to answer. Only blocking and
-// should-fix findings do — a nit is recorded on the item and never starts a
-// repair round (design C1: "only blocking and should-fix findings block
-// readiness"). Every other severity counts as blocking: ParseFactoryReport
-// refuses one, but a journalled review is read back rather than re-parsed, and a
-// finding the factory cannot classify must not be the one that declares an item
-// ready.
-func factoryReviewBlocks(r FactoryReport) bool {
-	for _, f := range r.Findings {
-		if factoryFindingBlocks(f) {
+// factoryRoundReviewRepeat reports whether the round's review is a repeat
+// review: an earlier completed review stands under the same approval revision
+// (design D5). The first review of an approval reads the whole branch.
+func factoryRoundReviewRepeat(i FactoryItem, r FactoryRound) bool {
+	_, ok := factoryRepairEvidenceOf(i, FactoryEffect{Round: r.Number, ApprovalRevision: r.ApprovalRevision})
+	return ok
+}
+
+// factoryFindingAnswerFixed reports whether the review's answers say the repair
+// fixed the earlier finding with this id. A missing or false answer leaves the
+// earlier finding unfixed, so the round is sent back.
+func factoryFindingAnswerFixed(answers []FindingAnswer, id string) bool {
+	for _, answer := range answers {
+		if answer.ID == id {
+			return answer.Fixed
+		}
+	}
+	return false
+}
+
+// factoryRoundReviewSendsBack reports whether the round's review sends the item
+// back for repair (design D5): an unfixed earlier finding, a finding inside the
+// repair's diff (a should-fix finding not marked outsideRepair, or any blocking
+// finding). A should-fix finding outside the repair does not send it back, and
+// a nit never does. The first review keeps its rule: every should-fix finding
+// sends the change back.
+func factoryRoundReviewSendsBack(i FactoryItem, r FactoryRound) bool {
+	if r.Review == nil {
+		return false
+	}
+	repeat := factoryRoundReviewRepeat(i, r)
+	for _, f := range r.Review.Findings {
+		if factoryFindingSendsBack(f, repeat) {
+			return true
+		}
+	}
+	for _, earlier := range factoryRoundRequiredAnswers(i, r) {
+		if !factoryFindingAnswerFixed(r.Review.FindingAnswers, earlier.ID) {
 			return true
 		}
 	}
 	return false
 }
 
-// factoryFindingBlocks reports whether one finding is one a repair has to
-// answer: every severity but a nit (design C1).
-func factoryFindingBlocks(f ReviewFinding) bool {
-	return f.Severity != "nit"
-}
-
-// factoryReviewBlockingFindings counts the findings of a review a repair has to
-// answer: the findings and not the severity words around them, so a review that
-// answers two of three reads as two (design C3).
-func factoryReviewBlockingFindings(r FactoryReport) int {
+// factoryRoundReviewSendBackCount counts the findings of the round's review that
+// send the item back (design D5): the count the not-converging rule reads, so a
+// should-fix finding outside the repair does not read as an unanswered finding.
+func factoryRoundReviewSendBackCount(i FactoryItem, r FactoryRound) int {
+	if r.Review == nil {
+		return 0
+	}
+	repeat := factoryRoundReviewRepeat(i, r)
 	n := 0
-	for _, f := range r.Findings {
-		if factoryFindingBlocks(f) {
+	for _, f := range r.Review.Findings {
+		if factoryFindingSendsBack(f, repeat) {
 			n++
 		}
 	}
@@ -2288,10 +2549,13 @@ const (
 )
 
 // factoryReviewed is one complete review of the item's current approval: the
-// round it was recorded on, and how many findings a repair has to answer.
+// round it was recorded on, how many findings a repair has to answer and
+// whether the review is a repeat review (so an outside-repair finding does not
+// count).
 type factoryReviewed struct {
-	Round FactoryRound
-	Count int
+	Round  FactoryRound
+	Count  int
+	Repeat bool
 }
 
 // factoryApprovalReviews collects the complete reviews of the rounds under the
@@ -2312,7 +2576,7 @@ func factoryApprovalReviews(i FactoryItem) []factoryReviewed {
 		if !factoryRevisionCurrent(i, r.ApprovalRevision) || r.Review == nil || r.Review.Outcome != "complete" {
 			continue
 		}
-		out = append(out, factoryReviewed{Round: r, Count: factoryReviewBlockingFindings(*r.Review)})
+		out = append(out, factoryReviewed{Round: r, Count: factoryRoundReviewSendBackCount(i, r), Repeat: factoryRoundReviewRepeat(i, r)})
 	}
 	return out
 }
@@ -2355,8 +2619,9 @@ func factoryNotConvergingReason(reviews []factoryReviewed) string {
 	}
 	reason := "should-fix and blocking per review: " + strings.Join(counts, ", ")
 	var open []string
-	for _, f := range reviews[len(reviews)-1].Round.Review.Findings {
-		if !factoryFindingBlocks(f) {
+	last := reviews[len(reviews)-1]
+	for _, f := range last.Round.Review.Findings {
+		if !factoryFindingSendsBack(f, last.Repeat) {
 			continue
 		}
 		title := factoryReviewWords(f.Title)
@@ -2369,67 +2634,6 @@ func factoryNotConvergingReason(reviews []factoryReviewed) string {
 		reason += "; still open: " + truncateRunes(strings.Join(open, "; "), factoryConvergenceOpenLimit)
 	}
 	return reason
-}
-
-// factoryCappedRepairFindings reports the findings a completed review is
-// recorded with: a should-fix finding in code the repair did not touch is
-// recorded as a nit, keeping the severity the reviewer stated in
-// ReportedSeverity (decision C2: a repair is reviewed as a repair). The cap
-// reads the paths the repair changed, so a review without a list — an approval's
-// first review, or a repair whose diff could not be computed — records the
-// reviewer's severities as they were given.
-//
-// The path is checked and not the line: lines move between rounds and a model's
-// line numbers are not reliable, so the file is the coarse answer that stays
-// true. Nothing else is capped. A blocking finding always stands, a finding with
-// no path is about the change as a whole rather than a place in it, and a
-// finding whose title an earlier review of this approval already reported is a
-// re-reported unresolved one, which keeps the severity it was first reported
-// with.
-func factoryCappedRepairFindings(i FactoryItem, r FactoryRound, findings []ReviewFinding, changed []string) []ReviewFinding {
-	if len(changed) == 0 {
-		return findings
-	}
-	// The repair a review answers is the earlier reviews of the same approval: a
-	// review with none of them is the approval's first, and there is no repair
-	// for a finding to be outside of.
-	evidence, ok := factoryRepairEvidenceOf(i, FactoryEffect{Round: r.Number, ApprovalRevision: r.ApprovalRevision})
-	if !ok {
-		return findings
-	}
-	repaired := make(map[string]bool, len(changed))
-	for _, path := range changed {
-		repaired[strings.TrimSpace(path)] = true
-	}
-	var out []ReviewFinding
-	for n, f := range findings {
-		if f.Severity != "should-fix" || f.Path == "" || repaired[strings.TrimSpace(f.Path)] || factoryEarlierReportsTitle(evidence, f.Title) {
-			continue
-		}
-		if out == nil {
-			out = append([]ReviewFinding(nil), findings...)
-		}
-		out[n].Severity = "nit"
-		out[n].ReportedSeverity = "should-fix"
-	}
-	if out == nil {
-		return findings
-	}
-	return out
-}
-
-// factoryEarlierReportsTitle reports whether an earlier review of the approval
-// the evidence covers already reported a finding with this title. Titles are
-// compared trimmed and case-folded, because the same defect is often re-worded
-// slightly between rounds, and a re-reported finding keeps its severity.
-func factoryEarlierReportsTitle(evidence factoryRepairEvidence, title string) bool {
-	title = strings.TrimSpace(title)
-	for _, earlier := range evidence.Findings {
-		if strings.EqualFold(strings.TrimSpace(earlier.Finding.Title), title) {
-			return true
-		}
-	}
-	return false
 }
 
 // factoryRoundReviewed reports whether the round's review describes the head the
@@ -2488,17 +2692,17 @@ func factoryRoundReviewOfAnOlderHead(i FactoryItem, r FactoryRound) bool {
 }
 
 // factoryRoundReviewClears reports whether the round's review leaves readiness
-// possible: it carries no finding a repair has to answer, or a person accepted
+// possible: it sends nothing back for repair (design D5), or a person accepted
 // the findings it carries at this head (design C1, C4). An acceptance never
 // clears a blocking finding, so the review's blocking ones always stand.
 func factoryRoundReviewClears(i FactoryItem, r FactoryRound) bool {
 	if r.Review == nil {
 		return false
 	}
-	if !factoryReviewBlocks(*r.Review) {
+	if !factoryRoundReviewSendsBack(i, r) {
 		return true
 	}
-	return factoryRoundAcceptanceApplies(i, r) && !factoryReviewBlocksAcceptance(*r.Review)
+	return factoryRoundAcceptanceApplies(i, r) && !factoryRoundReviewBlocksAcceptance(i, r)
 }
 
 // factoryRoundAcceptanceApplies reports whether a person accepted this round's
@@ -2520,14 +2724,28 @@ func factoryRoundAcceptanceApplies(i FactoryItem, r FactoryRound) bool {
 	return r.CarriedReviewFrom != "" && a.HeadSHA == r.CarriedReviewFrom
 }
 
-// factoryReviewBlocksAcceptance reports whether a review carries a finding no
-// person may accept: a blocking one, and any severity the factory cannot
-// classify, which fails safe exactly as factoryFindingBlocks does. A should-fix
-// finding is what an acceptance is for (design C4).
-func factoryReviewBlocksAcceptance(r FactoryReport) bool {
-	for _, f := range r.Findings {
+// factoryRoundReviewBlocksAcceptance reports whether the round's review carries
+// a finding no person may accept: a blocking finding or a severity the factory
+// cannot classify, or an unfixed earlier finding of that same kind, which fails
+// safe exactly as factoryFindingSendsBack does. A should-fix finding is what an
+// acceptance is for (design C4).
+func factoryRoundReviewBlocksAcceptance(i FactoryItem, r FactoryRound) bool {
+	if r.Review == nil {
+		return true
+	}
+	for _, f := range r.Review.Findings {
 		switch f.Severity {
 		case "should-fix", "nit":
+		default:
+			return true
+		}
+	}
+	for _, earlier := range factoryRoundRequiredAnswers(i, r) {
+		if factoryFindingAnswerFixed(r.Review.FindingAnswers, earlier.ID) {
+			continue
+		}
+		switch earlier.Finding.Severity {
+		case "should-fix":
 		default:
 			return true
 		}
@@ -2542,6 +2760,10 @@ func factoryReviewBlocksAcceptance(r FactoryReport) bool {
 func factoryRoundMovesTo(r *FactoryRound, head string) {
 	if head != "" && head != r.HeadSHA {
 		r.Acceptance = nil
+		// A re-run or target wait recorded for the head the round left describes
+		// that head and nothing the new one reports (design D6).
+		r.Reruns = nil
+		r.TargetWait = nil
 	}
 	r.HeadSHA = head
 }
@@ -2734,6 +2956,8 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			}
 			if len(i.Rounds) > 0 {
 				i.Rounds[len(i.Rounds)-1].CI = nil
+				i.Rounds[len(i.Rounds)-1].Reruns = nil
+				i.Rounds[len(i.Rounds)-1].TargetWait = nil
 			}
 			i.History = append(i.History, FactoryEvent{At: now, Kind: "restack_conflict", EffectID: effectID, Message: outcome.Error})
 			i.History = append(i.History, FactoryEvent{At: now, Kind: "effect_completed", EffectID: effectID, Message: e.Kind})
@@ -2812,6 +3036,8 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			// The checks and the draft flag the old head carried say nothing
 			// about this one: the item waits for the forge to report again.
 			r.CI = nil
+			r.Reruns = nil
+			r.TargetWait = nil
 			r.CarriedReviewFrom = ""
 			if outcome.Report != nil && outcome.Report.HeadSHA != "" {
 				// The rebase replayed the reviewed patches, so the review the
@@ -2855,6 +3081,8 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			// The checks of the old head ran against the old target: the item
 			// waits for the forge to report on this one.
 			r.CI = nil
+			r.Reruns = nil
+			r.TargetWait = nil
 			r.CarriedReviewFrom = ""
 			// The project's check ran on the merged tree before it was pushed,
 			// so the round says so exactly as it does after a publish
@@ -2968,12 +3196,10 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			factoryRoundMovesTo(r, outcome.HeadSHA)
 			r.TreeSHA = outcome.TreeSHA
 		} else {
-			// The round records the review as a review of the repair: a
-			// should-fix finding in code the repair did not touch is recorded
-			// as a nit, and it is capped here — before anything reads the
-			// review for readiness (decision C2).
+			// The round records the review as the reviewer reported it: a
+			// finding in code the repair did not touch carries the reviewer's
+			// outsideRepair label (design D5), and its severity stands.
 			review := *outcome.Report
-			review.Findings = factoryCappedRepairFindings(i, *r, review.Findings, outcome.ChangedPaths)
 			r.Review = &review
 			r.FinishedAt = now
 			// A review whose checks changed the checkout is recorded as the fact
@@ -2985,6 +3211,22 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 				i.History = append(i.History, FactoryEvent{At: now, Kind: "reviewer_checkout_dirty", EffectID: effectID, Message: "the review's checks changed the checkout: " + strings.Join(outcome.ReviewerDirtyPaths, ", ") + "; it was reset to the reviewed head"})
 			}
 		}
+	case "rerun":
+		if len(i.Rounds) == 0 {
+			return item, fmt.Errorf("factory: missing round")
+		}
+		r := &i.Rounds[len(i.Rounds)-1]
+		for _, rr := range outcome.Reruns {
+			if _, ok := factoryRoundRerun(*r, rr.Key); ok {
+				continue
+			}
+			if rr.RequestedAt == nil {
+				at := now
+				rr.RequestedAt = &at
+			}
+			r.Reruns = append(r.Reruns, rr)
+		}
+		i.State = "checking"
 	case "park", "resume":
 		for n := range i.Workers {
 			if e.Worker != nil && i.Workers[n].AgentID == e.Worker.AgentID {
@@ -6131,7 +6373,7 @@ func factoryApplyAcceptance(i *FactoryItem, c FactoryCommand, p *factoryPrincipa
 	if !factoryRoundReviewCovers(*i, *r) {
 		return fmt.Errorf("%w: the newest round has no complete review of its head under the current approval", ErrFactoryConflict)
 	}
-	if factoryReviewBlocksAcceptance(*r.Review) {
+	if factoryRoundReviewBlocksAcceptance(*i, *r) {
 		return fmt.Errorf("%w: the review carries a blocking finding a repair has to answer", ErrFactoryConflict)
 	}
 	if factoryRoundCIState(*i, *r) != "passed" {

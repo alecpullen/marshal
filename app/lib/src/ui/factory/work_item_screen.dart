@@ -157,6 +157,7 @@ class WorkItemScreen extends StatefulWidget {
     this.onProposeChange,
     this.onRefreshSources,
     this.onSetEdges,
+    this.onOpenAudit,
     this.onAddToBacklog,
     this.pullActionsFor,
     this.onAccept,
@@ -268,6 +269,11 @@ class WorkItemScreen extends StatefulWidget {
   /// Opens the edges sheet: what this order needs, and what it may not run
   /// alongside (queue spec §5.1). Null leaves the action off.
   final VoidCallback? onSetEdges;
+
+  /// Opens Settings' Audit section filtered to this item: what changed about
+  /// it, read from the log rather than guessed (who-did-what D5). Null leaves
+  /// the action off, which is what a build with no log gets.
+  final VoidCallback? onOpenAudit;
 
   /// Sends one review finding to the project's backlog (queue spec §6.4), and
   /// answers where it went in words. Null leaves the findings as facts.
@@ -421,6 +427,16 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
           ),
         if (widget.onSetEdges != null)
           Btn('Set needs', icon: Glyphs.arrow_branch, onTap: widget.onSetEdges),
+        // What changed about this item, read from the log rather than guessed
+        // (who-did-what D5). It sits beside Set needs because both answer
+        // "what is going on with this order" — one about what it needs, one
+        // about what people did to it.
+        if (widget.onOpenAudit != null)
+          Btn(
+            'Changes to this item',
+            icon: Glyphs.clock,
+            onTap: widget.onOpenAudit,
+          ),
         if (widget.onStop != null)
           Menu(
             choices: [

@@ -129,8 +129,13 @@ const (
 	SeverityUnknown  Severity = "unknown"
 )
 
-// Profile is the resolved, trusted OCR profile for a run. SecretRef is a
-// reference, never the secret itself.
+// Profile is the resolved, trusted OCR profile for a run. SecretRef carries
+// the effective API key value already resolved from the user-global profile's
+// secret reference for this run; credential-store resolution is the caller's
+// job (outside this package) and happens before Request is built. The value is
+// never placed in argv, environment or logs; it is written only into the
+// private 0600 generated provider config (or an explicit no-key placeholder for
+// locally hosted endpoints when empty).
 type Profile struct {
 	BinaryPath   string
 	BinarySHA256 string
@@ -367,6 +372,9 @@ func DecodeRange(raw []byte, expected Request, exitCode int) (Result, error) {
 	if err != nil {
 		return errorResult(errCode(err))
 	}
+	// Exit-code consistency must use the full failed list, never the bounded
+	// evidence sample (which can hide a non-budget failure after the first 20).
+	allFailedBudget := allFailedItemsBudget(m.Coverage.Failed)
 
 	// Recompute the terminal state from coverage plus run_failure. Exit zero
 	// alone proves nothing: a failed task, truncation or missing coverage can
@@ -384,7 +392,7 @@ func DecodeRange(raw []byte, expected Request, exitCode int) (Result, error) {
 	if err := checkSummary(env.Summary, len(env.Comments)); err != nil {
 		return errorResult(errCode(err))
 	}
-	if err := checkExitCode(state, cov, exitCode); err != nil {
+	if err := checkExitCode(state, allFailedBudget, exitCode); err != nil {
 		return errorResult(errCode(err))
 	}
 
@@ -624,17 +632,26 @@ func checkSummary(s *rawSummary, comments int) error {
 	return nil
 }
 
-func checkExitCode(state State, cov Coverage, exitCode int) error {
+// allFailedItemsBudget reports whether every failed coverage item was caused
+// by a budget limit, evaluated over the full failed list rather than the
+// bounded FailedItems sample.
+func allFailedItemsBudget(items []rawCoverageItem) bool {
+	for _, it := range items {
+		if it.Classification != string(CodeBudget) {
+			return false
+		}
+	}
+	return true
+}
+
+func checkExitCode(state State, allFailedBudget bool, exitCode int) error {
 	want := 0
 	switch state {
 	case StateFailed:
 		want = 1
 	case StatePartial:
-		for _, it := range cov.FailedItems {
-			if it.Classification != string(CodeBudget) {
-				want = 1
-				break
-			}
+		if !allFailedBudget {
+			want = 1
 		}
 	}
 	if exitCode != want {

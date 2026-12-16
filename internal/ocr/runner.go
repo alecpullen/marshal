@@ -101,7 +101,7 @@ func (r *Runner) Run(ctx context.Context, req Request) (Result, error) {
 	if out.exitCode != 0 && (code == CodeInvalidOutput || code == CodeMissingManifest || code == CodeUnsupportedVersion) {
 		// A non-zero exit without a usable JSON document is an operational
 		// process failure, not a malformed successful run.
-		return Result{State: StateUnavailable, ReasonCode: CodeExitFailure, Truncated: res.Truncated}, errorWith(CodeExitFailure)
+		return Result{State: StateUnavailable, ReasonCode: CodeExitFailure}, errorWith(CodeExitFailure)
 	}
 	return res, errorWith(code)
 }
@@ -204,7 +204,6 @@ loop:
 			return invocationOutcome{code: CodeExitFailure}
 		}
 	}
-	_ = deadline
 	return invocationOutcome{
 		stdout:   stdoutBuf,
 		stderr:   []byte(sanitizeBound(string(stderrBuf), stderrLimit)),

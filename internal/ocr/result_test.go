@@ -177,6 +177,49 @@ func TestDecodeRange(t *testing.T) {
 		wantCode(t, err, CodeInconsistentOutput)
 	})
 
+	t.Run("partial exit code uses full failed list beyond sample", func(t *testing.T) {
+		// 21 failed items: the bounded FailedItems sample holds only the first
+		// 20 (all budget) while the 21st is a provider failure, which upstream
+		// reports with exit 1.
+		res, err := DecodeRange(loadFixture(t, "partial_many_failed.json"), testRequest(), 1)
+		if err != nil {
+			t.Fatalf("DecodeRange: %v", err)
+		}
+		if res.State != StatePartial || res.Coverage.Failed != 21 {
+			t.Fatalf("result = %+v", res)
+		}
+		if len(res.Coverage.FailedItems) != maxSampleItems {
+			t.Fatalf("failed sample = %d, want %d", len(res.Coverage.FailedItems), maxSampleItems)
+		}
+		if !res.Truncated {
+			t.Fatal("truncation not marked for clipped failed sample")
+		}
+		// Exit 0 must be rejected even though the first 20 sampled failures are
+		// all budget: the 21st non-budget failure requires exit 1.
+		_, err = DecodeRange(loadFixture(t, "partial_many_failed.json"), testRequest(), 0)
+		if err == nil {
+			t.Fatal("DecodeRange accepted exit 0 for a partial with a non-budget failure beyond the sample")
+		}
+		wantCode(t, err, CodeInconsistentOutput)
+
+		// When every failed item is budget, exit 0 is accepted and exit 1 rejected.
+		allBudget := strings.Replace(
+			string(loadFixture(t, "partial_many_failed.json")),
+			`"classification": "provider"`,
+			`"classification": "budget"`,
+			1,
+		)
+		res, err = DecodeRange([]byte(allBudget), testRequest(), 0)
+		if err != nil {
+			t.Fatalf("DecodeRange all-budget: %v", err)
+		}
+		if res.State != StatePartial {
+			t.Fatalf("state = %q, want partial", res.State)
+		}
+		_, err = DecodeRange([]byte(allBudget), testRequest(), 1)
+		wantCode(t, err, CodeInconsistentOutput)
+	})
+
 	t.Run("missing manifest", func(t *testing.T) {
 		res, err := DecodeRange(loadFixture(t, "missing_manifest.json"), testRequest(), 0)
 		wantCode(t, err, CodeMissingManifest)

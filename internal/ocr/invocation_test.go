@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -261,11 +260,14 @@ func TestInvocation(t *testing.T) {
 		if err := json.Unmarshal(ruleBytes, &rc); err != nil {
 			t.Fatalf("rule JSON: %v\n%s", err, ruleBytes)
 		}
-		if len(rc.Rules) == 0 || !isCatchAllPattern(rc.Rules[0].Path) {
-			t.Fatalf("rule override lacks catch-all entry: %s", ruleBytes)
+		if len(rc.Rules) == 0 || !isCatchAllPattern(rc.Rules[0].Path) || rc.Rules[0].Rule != "" || !rc.Rules[0].MergeSystemRule {
+			t.Fatalf("rule override lacks catch-all merge_system_rule entry: %s", ruleBytes)
 		}
-		if len(rc.Include) == 0 && len(rc.Exclude) == 0 {
-			t.Fatalf("rule override lacks a filter to block project filters: %s", ruleBytes)
+		if len(rc.Include) != 0 {
+			t.Fatalf("rule override must not set an include allowlist: %s", ruleBytes)
+		}
+		if len(rc.Exclude) != 1 || rc.Exclude[0] != ruleSentinelPattern {
+			t.Fatalf("rule override lacks sentinel exclude to own the filter: %s", ruleBytes)
 		}
 
 		bg, err := os.ReadFile(inv.backgroundPath)
@@ -411,8 +413,11 @@ func TestInvocation(t *testing.T) {
 		if len(rc.Rules) != 1 || rc.Rules[0].Rule != "Check approved criteria." {
 			t.Fatalf("approved rules lost: %s", data)
 		}
-		if len(rc.Include) == 0 && len(rc.Exclude) == 0 {
-			t.Fatalf("generated rule lacks blocking filter: %s", data)
+		if len(rc.Include) != 0 {
+			t.Fatalf("generated rule must not set an include allowlist: %s", data)
+		}
+		if len(rc.Exclude) != 1 || rc.Exclude[0] != ruleSentinelPattern {
+			t.Fatalf("generated rule lacks sentinel exclude filter: %s", data)
 		}
 		inv.cleanup()
 
@@ -482,6 +487,4 @@ func TestInvocation(t *testing.T) {
 			t.Fatalf("setup failure left temp files: %v", names)
 		}
 	})
-
-	_ = runtime.GOOS
 }

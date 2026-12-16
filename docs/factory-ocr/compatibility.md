@@ -11,7 +11,7 @@ OCR source tree.
 | Repository | `github.com/alibaba/open-code-review` |
 | Revision | `9cb5ae13aa2a842e0f03e5638e5ac2f00df56931` |
 | Manifest schema | `ocr.run-manifest/v1` |
-| Source files inspected | `internal/session/manifest.go`, `internal/diff/git.go`, `internal/diff/comparison.go`, `internal/agent/identity.go`, `internal/model/review.go`, `internal/config/rules/system_rules.go`, `internal/config/rules/snapshot.go`, `internal/ocrhome/home.go`, `cmd/opencodereview/{review_cmd.go,shared.go,output.go}`, and the linked `cli-reference.md`, `configuration.md`, `review-rules.md` |
+| Source files inspected | `internal/session/manifest.go`, `internal/diff/git.go`, `internal/diff/comparison.go`, `internal/agent/{identity.go,agent.go,selection.go,preview.go}`, `internal/scan/agent.go`, `internal/model/review.go`, `internal/config/rules/{system_rules.go,snapshot.go}`, `internal/ocrhome/home.go`, `cmd/opencodereview/{review_cmd.go,shared.go,output.go}`, and the linked `cli-reference.md`, `configuration.md`, `review-rules.md` |
 
 The spec links the same commit; no tagged release in this tree declares v1, so
 the adapter starts from that commit. A build pinned by a profile must report
@@ -99,6 +99,24 @@ Manifest (`internal/session/manifest.go`, `RunManifest`):
 - Mask secrets (`internal/redact`) and strip terminal control characters from
   every decoded string; preserve UTF-8 boundaries when truncating.
 
+## Profile secret contract
+
+`Profile.SecretRef` carries the effective API key value already resolved from
+the user-global profile's secret reference for this run. Resolution (credential
+store lookup, OAuth exchange and so on) is the caller's responsibility and is
+outside this package; in this plan it is a later hook. The value is never
+written to argv, the child environment, the manifest digest or decoded output;
+it is written only into the private 0600 generated provider config as
+`api_key`. When it is empty the generated config uses the explicit local
+placeholder `marshal-local-no-key`, appropriate only for locally hosted
+endpoints that ignore the key.
+
+Exit-code consistency for a partial result is decided over the full
+`coverage.failed` list, not the bounded evidence sample: upstream exits `1` when
+any failed item is not a `budget` failure (`reviewManifestRequiresNonZeroExit`
+in `cmd/opencodereview/review_cmd.go`), even when the non-budget item is beyond
+the 20-item sample kept in `Coverage.FailedItems`.
+
 ## Rule isolation proof (pinned revision)
 
 The project-level rule file and the global rule file are evaluated through
@@ -125,10 +143,26 @@ approved rules:
   SHA-256 and requires it to be self-contained (no path-like rule bodies), so
   the custom layer is loaded verbatim.
 - When no rule file is supplied, `prepare` writes a private rule file
-  containing a catch-all custom entry (`{"path":"**/*","rule":"...",
-  "merge_system_rule":false}`) so the custom layer matches every file and
-  every pattern; the project and global layers are never consulted, and the
-  filter comes entirely from the custom layer.
+  containing `exclude: ["**/__marshal_ocr_private_sentinel_never_match__/**"]`
+  and a catch-all custom entry `{"path":"**/*","rule":"",
+  "merge_system_rule":true}`. The catch-all matches every path in the custom
+  layer (`matchProjectRuleEntry` accepts an entry with an empty rule when
+  `merge_system_rule` is true), and `mergeWithSystemRule` returns the system
+  rule unchanged when the custom rule text is empty. Project and global rule
+  entries are therefore never reached, and the embedded system rules are the
+  effective rules.
+- The filter sentinel is placed in `exclude`, not `include`. Verified in the
+  pinned source: `buildFileFilterFor` gives the filter to the first layer that
+  configures any `include` or `exclude` pattern (`custom > project > global`),
+  so the custom layer owns it and candidate project/global filters never
+  apply. `FileFilter.IsUserExcluded` is a denylist check (`staticExclusion` in
+  `internal/agent/selection.go`; same logic in `internal/scan/agent.go`), so a
+  pattern matching no path changes nothing. By contrast `include` in this
+  revision is consulted only as a force-include (`HasInclude() &&
+  IsUserIncluded(path)` returns `ExcludeNone` early), and non-matching paths
+  fall through to the built-in extension/default-path gates; using the sentinel
+  in `exclude` is robust under either interpretation. A rule file without its
+  own filter gets the same sentinel exclude appended to a private copy.
 - `OCR_HOME` and `HOME` point at a fresh private directory outside the
   checkout, so no global `rule.json`, session data, config or credential is
   read. No repository-provided command, endpoint, environment or provider

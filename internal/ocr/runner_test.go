@@ -548,6 +548,23 @@ func TestRun(t *testing.T) {
 		}
 	})
 
+	t.Run("busy without queuing", func(t *testing.T) {
+		root, base, head := makeTestRepo(t)
+		isolated := t.TempDir()
+		t.Setenv("TMPDIR", isolated)
+		req := helperRunRequest(t, root, base, head, "helper:ok")
+		activeOCRRun.Store(true)
+		defer activeOCRRun.Store(false)
+		res, err := (&Runner{Deadline: 5 * time.Second}).Run(context.Background(), req)
+		wantCode(t, err, CodeBusy)
+		if res.State != StateUnavailable {
+			t.Fatalf("state = %q, want unavailable", res.State)
+		}
+		if leftovers := dirEntries(t, isolated); len(leftovers) != 0 {
+			t.Fatalf("busy rejection left temp files: %v", leftovers)
+		}
+	})
+
 	t.Run("checkout mutation is detected after run", func(t *testing.T) {
 		root, base, head := makeTestRepo(t)
 		isolated := t.TempDir()

@@ -15,10 +15,12 @@ import (
 
 const (
 	// ruleSentinelPattern matches no real repository path (a literal directory
-	// name no project uses). Declaring it in the custom rule layer makes that
-	// layer own the file filter, so a candidate's project rule filter cannot
-	// override or extend the approved rules; because it matches nothing, it
-	// does not change file selection.
+	// name no project uses). It is placed in the Exclude list of the custom
+	// rule layer: buildFileFilterFor gives the filter to the first layer that
+	// configures any include/exclude pattern, so the custom layer owns the
+	// filter and candidate project/global filters never apply; because the
+	// sentinel matches nothing and exclude is a denylist (pinned
+	// internal/agent/selection.go staticExclusion), file selection is unchanged.
 	ruleSentinelPattern = "**/__marshal_ocr_private_sentinel_never_match__/**"
 
 	defaultLocalAPIKey = "marshal-local-no-key"
@@ -339,11 +341,15 @@ func validateBinary(root string, p Profile) error {
 // verified) or a private rule file to write. Approved rules must be trusted
 // files outside the checkout, hash-verified, self-contained and effective for
 // every file path; a rule without its own filter gets a private copy with the
-// blocking sentinel filter so project filters can never apply.
+// sentinel exclude so the custom layer owns the filter and project/global
+// filters can never apply. With no approved rule file the private override
+// catches every path in the custom layer (empty rule, merge_system_rule true,
+// which resolves to the embedded system rules) and owns the filter with the
+// same sentinel exclude.
 func resolveRule(p Profile, root string) (approvedPath string, generated *ruleFile, err error) {
 	if p.RulePath == "" {
 		return "", &ruleFile{
-			Include: []string{ruleSentinelPattern},
+			Exclude: []string{ruleSentinelPattern},
 			Rules: []ruleEntry{{
 				Path:            "**/*",
 				Rule:            "",
@@ -417,7 +423,7 @@ func resolveRule(p Profile, root string) (approvedPath string, generated *ruleFi
 	}
 	if len(rf.Include) == 0 && len(rf.Exclude) == 0 {
 		copyRule := rf
-		copyRule.Include = append([]string{ruleSentinelPattern}, rf.Include...)
+		copyRule.Exclude = append([]string{ruleSentinelPattern}, rf.Exclude...)
 		return "", &copyRule, nil
 	}
 	return filepath.Clean(p.RulePath), nil, nil

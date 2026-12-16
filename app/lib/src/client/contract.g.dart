@@ -10054,6 +10054,7 @@ class FactoryCheck {
     required this.url,
     required this.logTail,
     required this.observedAt,
+    this.completedAt,
   });
 
   final FactoryCheckKey key;
@@ -10064,6 +10065,12 @@ class FactoryCheck {
   final String url;
   final String logTail;
   final String observedAt;
+  /// CompletedAt is when the forge says the check finished, when it reports
+  /// one. A forge that re-runs a check in place keeps its id and moves this;
+  /// it is what tells a re-run's own failure apart from the report it
+  /// replaced (design D6). It is omitted when the forge does not say, so a
+  /// record journalled before it existed replays unchanged.
+  final String? completedAt;
 
   factory FactoryCheck.fromJson(Map<String, dynamic> json) {
     return FactoryCheck(
@@ -10078,6 +10085,7 @@ class FactoryCheck {
       url: json['url'] as String,
       logTail: json['logTail'] as String,
       observedAt: json['observedAt'] as String,
+      completedAt: json['completedAt'] as String?,
     );
   }
 
@@ -10091,6 +10099,9 @@ class FactoryCheck {
     json['url'] = url;
     json['logTail'] = logTail;
     json['observedAt'] = observedAt;
+    if (completedAt != null) {
+      json['completedAt'] = completedAt;
+    }
     return json;
   }
 }
@@ -10513,6 +10524,135 @@ class FactoryAcceptance {
   }
 }
 
+/// FactoryFlakyCheck is one check on a round's head whose failure a single
+/// re-run cleared: the check and the link to the failed run it replaced (design
+/// D6).
+class FactoryFlakyCheck {
+  const FactoryFlakyCheck({
+    required this.key,
+    this.failedURL,
+  });
+
+  final FactoryCheckKey key;
+  final String? failedURL;
+
+  factory FactoryFlakyCheck.fromJson(Map<String, dynamic> json) {
+    return FactoryFlakyCheck(
+      key: _object(
+        json['key'],
+        FactoryCheckKey.fromJson,
+      ),
+      failedURL: json['failedUrl'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['key'] = key.toJson();
+    if (failedURL != null) {
+      json['failedUrl'] = failedURL;
+    }
+    return json;
+  }
+}
+
+/// FactoryCheckRerun records one failed check the factory re-ran once on a
+/// round's head before sending the item back. FailedID and FailedURL name the
+/// failed run it replaced, so a failure that was itself the re-run's result is
+/// sent back rather than re-run again; Skipped says the forge could not re-run
+/// the check, and the item goes back as it would have without a re-run (design
+/// D6). RequestedAt is when the re-run was asked for, so a same-id forge's
+/// completed failure that finished after it is read as the second failure, and
+/// the wait is bounded past the checks-wait budget.
+class FactoryCheckRerun {
+  const FactoryCheckRerun({
+    required this.key,
+    this.failedID,
+    this.failedURL,
+    this.skipped,
+    this.requestedAt,
+  });
+
+  final FactoryCheckKey key;
+  final String? failedID;
+  final String? failedURL;
+  final bool? skipped;
+  final String? requestedAt;
+
+  factory FactoryCheckRerun.fromJson(Map<String, dynamic> json) {
+    return FactoryCheckRerun(
+      key: _object(
+        json['key'],
+        FactoryCheckKey.fromJson,
+      ),
+      failedID: json['failedId'] as String?,
+      failedURL: json['failedUrl'] as String?,
+      skipped: json['skipped'] as bool?,
+      requestedAt: json['requestedAt'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['key'] = key.toJson();
+    if (failedID != null) {
+      json['failedId'] = failedID;
+    }
+    if (failedURL != null) {
+      json['failedUrl'] = failedURL;
+    }
+    if (skipped != null) {
+      json['skipped'] = skipped;
+    }
+    if (requestedAt != null) {
+      json['requestedAt'] = requestedAt;
+    }
+    return json;
+  }
+}
+
+/// FactoryTargetWait records a failed check on a round's head that the target
+/// branch's current head also fails: the item waits on the target, as it waits
+/// on a need, and starts no round (design D6). Checks names the shared failed
+/// checks, TargetHead the target commit they were seen on, and Since when the
+/// wait began.
+class FactoryTargetWait {
+  const FactoryTargetWait({
+    this.checks,
+    this.targetHead,
+    required this.since,
+  });
+
+  final List<FactoryCheckKey>? checks;
+  final String? targetHead;
+  final String since;
+
+  factory FactoryTargetWait.fromJson(Map<String, dynamic> json) {
+    return FactoryTargetWait(
+      checks: _listOrNull(
+        json['checks'],
+        (value) => _object(value, FactoryCheckKey.fromJson),
+      ),
+      targetHead: json['targetHead'] as String?,
+      since: json['since'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (checks != null) {
+      json['checks'] = [
+        for (final value in checks!) value.toJson(),
+      ];
+    }
+    if (targetHead != null) {
+      json['targetHead'] = targetHead;
+    }
+    json['since'] = since;
+    return json;
+  }
+}
+
 class FactoryRound {
   const FactoryRound({
     required this.number,
@@ -10530,6 +10670,9 @@ class FactoryRound {
     this.acceptance,
     this.prePush,
     this.causes,
+    this.flaky,
+    this.reruns,
+    this.targetWait,
   });
 
   final int number;
@@ -10568,6 +10711,18 @@ class FactoryRound {
   /// causes is one nobody derived, so it spends the allowance as rounds always
   /// did (design D1).
   final List<String>? causes;
+  /// Flaky records the checks whose failure a re-run cleared, with the failed
+  /// run's link, and Reruns records the failed checks already re-run once on
+  /// this head so a second failure is sent back rather than re-run again. Both
+  /// are appended last and omitted when empty, so a round journalled before
+  /// them replays unchanged (design D6).
+  final List<FactoryFlakyCheck>? flaky;
+  final List<FactoryCheckRerun>? reruns;
+  /// TargetWait records that this round's failed check is also failing on the
+  /// target branch's current head: the item waits on the target rather than
+  /// starting a round (design D6). It is omitted when there is no wait, so a
+  /// round journalled before the wait existed replays unchanged.
+  final FactoryTargetWait? targetWait;
 
   factory FactoryRound.fromJson(Map<String, dynamic> json) {
     return FactoryRound(
@@ -10604,6 +10759,18 @@ class FactoryRound {
         json['causes'],
         (value) => value as String,
       ),
+      flaky: _listOrNull(
+        json['flaky'],
+        (value) => _object(value, FactoryFlakyCheck.fromJson),
+      ),
+      reruns: _listOrNull(
+        json['reruns'],
+        (value) => _object(value, FactoryCheckRerun.fromJson),
+      ),
+      targetWait: _objectOrNull(
+        json['targetWait'],
+        FactoryTargetWait.fromJson,
+      ),
     );
   }
 
@@ -10631,6 +10798,19 @@ class FactoryRound {
     }
     if (causes != null) {
       json['causes'] = causes!;
+    }
+    if (flaky != null) {
+      json['flaky'] = [
+        for (final value in flaky!) value.toJson(),
+      ];
+    }
+    if (reruns != null) {
+      json['reruns'] = [
+        for (final value in reruns!) value.toJson(),
+      ];
+    }
+    if (targetWait != null) {
+      json['targetWait'] = targetWait!.toJson();
     }
     return json;
   }
@@ -13369,9 +13549,9 @@ class FactoryQueueNext {
 /// FactoryQueueEntry is one item's place in the queue: the rank it is ordered
 /// by, whether it holds a lane, and why it is waiting when it is not running.
 ///
-/// Waiting is one of lane, disk, need, not_alongside, provider, slot, ci or
-/// person, and empty when the item is not waiting. On names the items a need or
-/// a not_alongside wait refers to; every other reason names none.
+/// Waiting is one of lane, disk, need, not_alongside, target, provider, slot, ci
+/// or person, and empty when the item is not waiting. On names the items a need
+/// or a not_alongside wait refers to; every other reason names none.
 ///
 /// A slot wait is a step that needs an agent slot and found none: its lane is
 /// free behind the question, and a slot comes back when a worker elsewhere
@@ -13404,7 +13584,7 @@ class FactoryQueueEntry {
   final String itemID;
   final String? rank;
   final bool lane;
-  /// lane | disk | need | not_alongside | provider | slot | ci | person
+  /// lane | disk | need | not_alongside | target | provider | slot | ci | person
   final String? waiting;
   /// the items a need or not_alongside wait names
   final List<String>? on;
@@ -14584,7 +14764,7 @@ class FactoryItemStatus {
   /// with no drain in flight.
   final FactoryHold? held;
   /// WaitingOn is who has the item's next move, from a closed vocabulary:
-  /// person, worker, checks, forge, need, lane, disk, provider, none.
+  /// person, worker, checks, forge, need, target, lane, disk, provider, none.
   final String? waitingOn;
   /// WaitingSince is when the item began waiting on WaitingOn, or zero when
   /// it is not known.

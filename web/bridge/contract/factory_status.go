@@ -53,7 +53,7 @@ type FactoryItemStatus struct {
 	// with no drain in flight.
 	Held *FactoryHold `json:"held,omitempty"`
 	// WaitingOn is who has the item's next move, from a closed vocabulary:
-	// person, worker, checks, forge, need, lane, disk, provider, none.
+	// person, worker, checks, forge, need, target, lane, disk, provider, none.
 	WaitingOn string `json:"waitingOn,omitempty"`
 	// WaitingSince is when the item began waiting on WaitingOn, or zero when
 	// it is not known.
@@ -104,6 +104,10 @@ const (
 	FactoryWaitingChecks = "checks"
 	FactoryWaitingForge  = "forge"
 	FactoryWaitingNeed   = "need"
+	// FactoryWaitingTarget is an item whose failed check also fails on the
+	// target branch's current head: it waits on the target branch, as it waits
+	// on a need, and starts no round (design D6).
+	FactoryWaitingTarget = "target"
 	FactoryWaitingLane   = "lane"
 	// FactoryWaitingSlot is a step that needs an agent slot and found every one
 	// taken: the lanes were free, but the host's slots were held by this

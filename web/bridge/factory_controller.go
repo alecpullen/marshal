@@ -24,6 +24,218 @@ func factoryRoundCIState(i FactoryItem, r FactoryRound) string {
 	state, _ := EvaluateFactoryCI(*r.CI, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged)
 	return state
 }
+
+// factoryRoundFailedChecks returns the failed checks on r's head: completed
+// checks on the round's head whose conclusion is failure or error (design D6).
+func factoryRoundFailedChecks(r FactoryRound) []FactoryCheck {
+	if r.CI == nil || r.HeadSHA == "" || r.CI.HeadSHA != r.HeadSHA {
+		return nil
+	}
+	var failed []FactoryCheck
+	for _, c := range r.CI.Checks {
+		if c.SHA != "" && c.SHA != r.HeadSHA {
+			continue
+		}
+		if c.Status == "completed" && (c.Conclusion == "failure" || c.Conclusion == "error") {
+			failed = append(failed, c)
+		}
+	}
+	return failed
+}
+
+// factoryRoundRerun answers the re-run record for key on the round, if the
+// check was already re-run on this head.
+func factoryRoundRerun(r FactoryRound, key FactoryCheckKey) (FactoryCheckRerun, bool) {
+	for _, rr := range r.Reruns {
+		if rr.Key == key {
+			return rr, true
+		}
+	}
+	return FactoryCheckRerun{}, false
+}
+
+// factoryRoundFlakyRecorded reports whether the round already records key as
+// flaky: a re-run passed and cleared it.
+func factoryRoundFlakyRecorded(r FactoryRound, key FactoryCheckKey) bool {
+	for _, f := range r.Flaky {
+		if f.Key == key {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryRoundCheckPassed reports whether the round's evidence now shows key
+// passed on the round's head.
+func factoryRoundCheckPassed(r FactoryRound, key FactoryCheckKey) bool {
+	if r.CI == nil || r.CI.HeadSHA != r.HeadSHA {
+		return false
+	}
+	passed := false
+	for _, c := range r.CI.Checks {
+		if c.Key == key {
+			passed = c.Status == "completed" && c.Conclusion == "success"
+		}
+	}
+	return passed
+}
+
+// factoryRoundAdoptCI copies freshly observed CI evidence onto the round and
+// records a re-run that passed as flaky, with the failed run's link (design D6).
+func factoryRoundAdoptCI(r *FactoryRound, ci *FactoryCI) {
+	if ci == nil || r.HeadSHA == "" || ci.HeadSHA != r.HeadSHA {
+		return
+	}
+	c := factoryCopy(*ci)
+	r.CI = &c
+	for _, rr := range r.Reruns {
+		if rr.Skipped || factoryRoundFlakyRecorded(*r, rr.Key) {
+			continue
+		}
+		if factoryRoundCheckPassed(*r, rr.Key) {
+			r.Flaky = append(r.Flaky, FactoryFlakyCheck{Key: rr.Key, FailedURL: rr.FailedURL})
+		}
+	}
+}
+
+// factoryRoundTargetWait answers the newest round's wait on the target branch,
+// when the item is waiting on a failure the target branch's head shares (design
+// D6).
+func factoryRoundTargetWait(i FactoryItem) (FactoryTargetWait, bool) {
+	if len(i.Rounds) == 0 {
+		return FactoryTargetWait{}, false
+	}
+	w := i.Rounds[len(i.Rounds)-1].TargetWait
+	if w == nil {
+		return FactoryTargetWait{}, false
+	}
+	return *w, true
+}
+
+// factoryRoundClearTargetWait clears the target wait on r, journalling why when
+// the wait was set (design D6).
+func factoryRoundClearTargetWait(i *FactoryItem, r *FactoryRound, now time.Time, why string) {
+	if r == nil || r.TargetWait == nil {
+		return
+	}
+	r.TargetWait = nil
+	if i != nil {
+		i.History = append(i.History, FactoryEvent{At: now, Kind: "ci_target_cleared", Message: why})
+	}
+}
+
+// factorySharedFailedChecks answers the failed checks on the round's head that
+// the target branch's head also failed.
+func factorySharedFailedChecks(failed []FactoryCheck, target []FactoryCheckKey) []FactoryCheckKey {
+	shared := make([]FactoryCheckKey, 0, len(failed))
+	for _, c := range failed {
+		for _, key := range target {
+			if c.Key == key {
+				shared = append(shared, key)
+				break
+			}
+		}
+	}
+	return shared
+}
+
+// factoryRoundFailedCheckNames names the checks a target wait holds, for the
+// journal entry that records it.
+func factoryRoundFailedCheckNames(keys []FactoryCheckKey) string {
+	names := make([]string, 0, len(keys))
+	for _, k := range keys {
+		names = append(names, k.Name)
+	}
+	return strings.Join(names, ", ")
+}
+
+// factoryRerunPending reports whether the failed check c is still the report
+// the factory re-ran, so the item waits for the re-run's own result rather than
+// sending itself back. A forge that re-runs a check in place keeps its id, so a
+// completed failure the forge finished after the re-run was requested is that
+// re-run's own result, not the report it replaced; and a wait that outlives the
+// checks-wait budget ends too, so an item can never wait on a re-run forever
+// (design D6).
+func factoryRerunPending(rr FactoryCheckRerun, c FactoryCheck, conf FactoryConfig, now time.Time) bool {
+	if rr.Skipped || rr.FailedID != c.ID {
+		return false
+	}
+	if rr.RequestedAt == nil {
+		// A re-run journalled before RequestedAt existed cannot be timed: its
+		// wait ends and the item goes back as today, rather than waiting forever
+		// on a same-id forge.
+		return false
+	}
+	if c.CompletedAt != nil && c.CompletedAt.After(*rr.RequestedAt) {
+		return false
+	}
+	if conf.CIWaitSeconds > 0 && now.Sub(*rr.RequestedAt) > time.Duration(conf.CIWaitSeconds)*time.Second {
+		return false
+	}
+	return true
+}
+
+// factoryRoundConfirmFailedCI decides what to do about the failed checks on the
+// round's head before the item is sent back for them (design D6). wait means the
+// item waits for a re-run's result or on the target branch; rerun means the pass
+// derives the re-run step. Neither means the item is sent back as before.
+func factoryRoundConfirmFailedCI(i *FactoryItem, r *FactoryRound, observed FactoryObservation, now time.Time) (wait, rerun bool) {
+	failed := factoryRoundFailedChecks(*r)
+	if len(failed) == 0 {
+		factoryRoundClearTargetWait(i, r, now, "the round's checks no longer fail; the wait on the target ends")
+		return false, false
+	}
+	// A failure the target branch's current head also has, in the same check,
+	// is the target's: the item waits on the target, as it waits on a need, and
+	// starts no round (design D6).
+	shared := factorySharedFailedChecks(failed, observed.TargetFailed)
+	if len(shared) == len(failed) {
+		if r.TargetWait == nil {
+			r.TargetWait = &FactoryTargetWait{Checks: shared, TargetHead: observed.TargetCheckHead, Since: now}
+			i.History = append(i.History, FactoryEvent{At: now, Kind: "ci_target_wait", Message: fmt.Sprintf("the failed check %s also fails on the target branch's head %s; the item waits on the target", factoryRoundFailedCheckNames(shared), factorySeedShortSHA(observed.TargetCheckHead))})
+		} else {
+			r.TargetWait.Checks = shared
+			if observed.TargetCheckHead != "" {
+				r.TargetWait.TargetHead = observed.TargetCheckHead
+			}
+		}
+		i.State = "checking"
+		return true, false
+	}
+	if r.TargetWait != nil {
+		if !observed.TargetChecked {
+			// This pass carries no answer about the target — a status
+			// derivation, or a caller with no observation — so the wait stands.
+			i.State = "checking"
+			return true, false
+		}
+		factoryRoundClearTargetWait(i, r, now, "the target branch's head no longer fails the check, or the forge could not say; the item carries on")
+	}
+	// The same report the factory re-ran is still showing: the re-run is
+	// pending, so the item waits for its result. A newer report that fails is
+	// the check that was itself a re-run, which is never re-run again.
+	conf := i.Approvals[len(i.Approvals)-1].Config
+	for _, c := range failed {
+		if rr, ok := factoryRoundRerun(*r, c.Key); ok && factoryRerunPending(rr, c, conf, now) {
+			i.State = "checking"
+			return true, false
+		}
+	}
+	var need []FactoryCheck
+	for _, c := range failed {
+		if _, ok := factoryRoundRerun(*r, c.Key); ok {
+			continue
+		}
+		if factoryRoundFlakyRecorded(*r, c.Key) {
+			continue
+		}
+		need = append(need, c)
+	}
+	if len(need) == 0 || !observed.CheckReRunnable {
+		return false, false
+	}
+	return false, true
+}
 func factoryAllowance(i FactoryItem) int {
 	n := 0
 	for _, g := range i.Grants {
@@ -814,6 +1026,8 @@ func factoryNextBased(i *FactoryItem, kind, role string, round int, base string,
 		i.State = "checking"
 	case "spawn", "seed", "create_pr":
 		i.State = "preparing"
+	case "rerun":
+		i.State = "checking"
 	case "restack", "update":
 		// The item holds its place while its commits are replayed onto the base
 		// its needs moved to, or the target that moved is merged into them; the
@@ -1558,7 +1772,10 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				kind = "implement"
 				role = "implementer"
 			}
-		case "park":
+		case "park", "rerun":
+			// A completed re-run waits on the same join the reviewer's park
+			// does: the round's checks are read again, and a pass clears the
+			// failure while a second failure sends the item back (design D6).
 			if last.ResumeTo != "" && last.ResumeTo != "park" && last.ResumeTo != "resume" {
 				// A park that handed the item to the person: the step it was
 				// waiting for is the step it continues into once the decision
@@ -1606,8 +1823,7 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				}
 				r := &i.Rounds[len(i.Rounds)-1]
 				if observed.CI != nil && observed.CI.HeadSHA == r.HeadSHA {
-					c := factoryCopy(*observed.CI)
-					r.CI = &c
+					factoryRoundAdoptCI(r, observed.CI)
 				}
 				// A delivery PR that conflicts with its target branch gets no
 				// workflow run from the forge, so what the factory is waiting
@@ -1702,8 +1918,7 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				// when the reviewer started (design C3, decision 2).
 				r := &i.Rounds[len(i.Rounds)-1]
 				if observed.CI != nil && observed.CI.HeadSHA == r.HeadSHA {
-					c := factoryCopy(*observed.CI)
-					r.CI = &c
+					factoryRoundAdoptCI(r, observed.CI)
 				}
 				conf := i.Approvals[len(i.Approvals)-1].Config
 				if !factoryRevisionCurrent(i, r.ApprovalRevision) {
@@ -1726,6 +1941,9 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				ciState := "waiting"
 				if evidence {
 					ciState, _ = EvaluateFactoryCI(*r.CI, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged)
+				}
+				if ciState != "failed" && r.TargetWait != nil {
+					factoryRoundClearTargetWait(&i, r, now, "the round's checks no longer fail; the wait on the target ends")
 				}
 				// A delivery PR that conflicts with its target gets no workflow run
 				// from the forge, so the checks this join waits for would never
@@ -1759,28 +1977,39 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 						factoryDecision(&i, "ci_unavailable", factoryChecksBlockedReason, now)
 						return i, nil, nil
 					}
-					switch {
-					case ciState == "passed" && factoryRoundReviewed(i, *r):
-						// Both clear on the head the round stands on: nothing is left
-						// for a repair to answer.
-						kind = "set_ready"
-						role = ""
-					case factoryRoundReviewOfAnOlderHead(i, *r):
-						// The head moved while the reviewer was reading it, and no
-						// restack carried that review across: it describes a head the
-						// item has left, so it neither marks this one ready nor is
-						// repaired. The head the round stands on is reviewed instead
-						// (design C3, decision 4).
-						kind = "review"
-						role = "reviewer"
-					case r.ApprovalRevision != i.Approvals[len(i.Approvals)-1].Revision && factoryImplementerRouteChanged(i):
-						kind = "spawn"
-						role = "implementer"
-					default:
-						// A failed check, or findings a repair has to answer: one round
-						// answering both, exactly as the plan's repair turn always did.
-						kind = "resume"
-						role = "implementer"
+					if ciState == "failed" {
+						wait, rerun := factoryRoundConfirmFailedCI(&i, r, observed, now)
+						if wait {
+							return i, nil, nil
+						}
+						if rerun {
+							kind, role = "rerun", ""
+						}
+					}
+					if kind != "rerun" {
+						switch {
+						case ciState == "passed" && factoryRoundReviewed(i, *r):
+							// Both clear on the head the round stands on: nothing is left
+							// for a repair to answer.
+							kind = "set_ready"
+							role = ""
+						case factoryRoundReviewOfAnOlderHead(i, *r):
+							// The head moved while the reviewer was reading it, and no
+							// restack carried that review across: it describes a head the
+							// item has left, so it neither marks this one ready nor is
+							// repaired. The head the round stands on is reviewed instead
+							// (design C3, decision 4).
+							kind = "review"
+							role = "reviewer"
+						case r.ApprovalRevision != i.Approvals[len(i.Approvals)-1].Revision && factoryImplementerRouteChanged(i):
+							kind = "spawn"
+							role = "implementer"
+						default:
+							// A failed check, or findings a repair has to answer: one round
+							// answering both, exactly as the plan's repair turn always did.
+							kind = "resume"
+							role = "implementer"
+						}
 					}
 				}
 			}
@@ -2531,6 +2760,10 @@ func factoryRoundReviewBlocksAcceptance(i FactoryItem, r FactoryRound) bool {
 func factoryRoundMovesTo(r *FactoryRound, head string) {
 	if head != "" && head != r.HeadSHA {
 		r.Acceptance = nil
+		// A re-run or target wait recorded for the head the round left describes
+		// that head and nothing the new one reports (design D6).
+		r.Reruns = nil
+		r.TargetWait = nil
 	}
 	r.HeadSHA = head
 }
@@ -2723,6 +2956,8 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			}
 			if len(i.Rounds) > 0 {
 				i.Rounds[len(i.Rounds)-1].CI = nil
+				i.Rounds[len(i.Rounds)-1].Reruns = nil
+				i.Rounds[len(i.Rounds)-1].TargetWait = nil
 			}
 			i.History = append(i.History, FactoryEvent{At: now, Kind: "restack_conflict", EffectID: effectID, Message: outcome.Error})
 			i.History = append(i.History, FactoryEvent{At: now, Kind: "effect_completed", EffectID: effectID, Message: e.Kind})
@@ -2801,6 +3036,8 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			// The checks and the draft flag the old head carried say nothing
 			// about this one: the item waits for the forge to report again.
 			r.CI = nil
+			r.Reruns = nil
+			r.TargetWait = nil
 			r.CarriedReviewFrom = ""
 			if outcome.Report != nil && outcome.Report.HeadSHA != "" {
 				// The rebase replayed the reviewed patches, so the review the
@@ -2844,6 +3081,8 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			// The checks of the old head ran against the old target: the item
 			// waits for the forge to report on this one.
 			r.CI = nil
+			r.Reruns = nil
+			r.TargetWait = nil
 			r.CarriedReviewFrom = ""
 			// The project's check ran on the merged tree before it was pushed,
 			// so the round says so exactly as it does after a publish
@@ -2972,6 +3211,22 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 				i.History = append(i.History, FactoryEvent{At: now, Kind: "reviewer_checkout_dirty", EffectID: effectID, Message: "the review's checks changed the checkout: " + strings.Join(outcome.ReviewerDirtyPaths, ", ") + "; it was reset to the reviewed head"})
 			}
 		}
+	case "rerun":
+		if len(i.Rounds) == 0 {
+			return item, fmt.Errorf("factory: missing round")
+		}
+		r := &i.Rounds[len(i.Rounds)-1]
+		for _, rr := range outcome.Reruns {
+			if _, ok := factoryRoundRerun(*r, rr.Key); ok {
+				continue
+			}
+			if rr.RequestedAt == nil {
+				at := now
+				rr.RequestedAt = &at
+			}
+			r.Reruns = append(r.Reruns, rr)
+		}
+		i.State = "checking"
 	case "park", "resume":
 		for n := range i.Workers {
 			if e.Worker != nil && i.Workers[n].AgentID == e.Worker.AgentID {

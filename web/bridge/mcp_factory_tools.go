@@ -5530,6 +5530,15 @@ func factoryMCPToolDefinitions() []map[string]any {
 				"maxRounds":                map[string]any{"type": "integer", "minimum": 0},
 				"ciPollSeconds":            map[string]any{"type": "integer", "minimum": 0},
 				"ciWaitSeconds":            map[string]any{"type": "integer", "minimum": 0},
+				"ocr": map[string]any{
+					"type":                 "object",
+					"description":          "Optional Open Code Review setting: off by default, shadow (evidence kept outside the prompt) or assisted (matching quoted evidence in the reviewer prompt); the host resolves the named profile",
+					"additionalProperties": false,
+					"properties": map[string]any{
+						"mode":    map[string]any{"type": "string", "enum": []string{"off", "shadow", "assisted"}},
+						"profile": map[string]any{"type": "string", "description": "A user-global OCR profile allowed on this host"},
+					},
+				},
 			},
 			"required": []string{"repoId"},
 		},

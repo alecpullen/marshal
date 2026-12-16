@@ -23,14 +23,22 @@ import (
 // re-resolution.
 
 const (
-	factoryOCRModeOff    = "off"
-	factoryOCRModeShadow = "shadow"
+	factoryOCRModeOff      = "off"
+	factoryOCRModeShadow   = "shadow"
+	factoryOCRModeAssisted = "assisted"
 
 	// factoryOCRProfilesTimeout bounds the host/ocr_profiles inspection. The
 	// call never contacts a provider; it only reads the host's user-global
 	// profile descriptors.
 	factoryOCRProfilesTimeout = 30 * time.Second
 )
+
+// factoryOCRModeActive reports whether mode runs an OCR review pass. Shadow
+// keeps the evidence outside the prompt; assisted supplies matching evidence
+// to the reviewer as quoted data (factory OCR D4, D5).
+func factoryOCRModeActive(mode string) bool {
+	return mode == factoryOCRModeShadow || mode == factoryOCRModeAssisted
+}
 
 // factoryOCRProfileName is the alias shape internal/app/config accepts for an
 // [ocr.profiles.<name>] entry.
@@ -148,9 +156,9 @@ func factoryNormalizeOCRConfig(o *FactoryOCRConfig) error {
 		// Off freezes no descriptor: a profile may stay named so a person can
 		// switch back on, but no resolved destination or digest is kept.
 		o.Digest, o.Origin, o.Model, o.Version = "", "", "", ""
-	case factoryOCRModeShadow:
+	case factoryOCRModeShadow, factoryOCRModeAssisted:
 		if !factoryOCRProfileName.MatchString(o.Profile) {
-			return fmt.Errorf("ocr shadow mode requires a profile")
+			return fmt.Errorf("ocr %s mode requires a profile", o.Mode)
 		}
 		if !factoryOCRDigestPattern.MatchString(o.Digest) {
 			return fmt.Errorf("ocr profile digest must be a lowercase SHA-256")
@@ -190,9 +198,9 @@ func factoryValidateOCRDefault(o *FactoryOCRConfig) error {
 		if profile != "" && !factoryOCRProfileName.MatchString(profile) {
 			return fmt.Errorf("invalid ocr profile name")
 		}
-	case factoryOCRModeShadow:
+	case factoryOCRModeShadow, factoryOCRModeAssisted:
 		if !factoryOCRProfileName.MatchString(profile) {
-			return fmt.Errorf("ocr shadow mode requires a profile")
+			return fmt.Errorf("ocr %s mode requires a profile", mode)
 		}
 	default:
 		return fmt.Errorf("unsupported ocr mode %q", mode)
@@ -245,15 +253,15 @@ func (a *factoryAPI) factoryResolveOCRConfig(ctx context.Context, c FactoryConfi
 		}
 		c.OCR = o
 		return c, nil
-	case factoryOCRModeShadow:
+	case factoryOCRModeShadow, factoryOCRModeAssisted:
 		if !factoryOCRProfileName.MatchString(o.Profile) {
-			return c, factoryConfigRefusal("config.ocr.profile", "ocr shadow mode requires a profile", nil)
+			return c, factoryConfigRefusal("config.ocr.profile", fmt.Sprintf("ocr %s mode requires a profile", o.Mode), nil)
 		}
 		desc, err := a.factoryOCRProfileDescriptor(ctx, o.Profile)
 		if err != nil {
 			return c, err
 		}
-		o.Mode = factoryOCRModeShadow
+		o.Mode = strings.ToLower(strings.TrimSpace(o.Mode))
 		o.Profile = desc.Alias
 		o.Digest = desc.Digest
 		o.Origin = desc.Origin
@@ -281,7 +289,7 @@ func (a *factoryAPI) factoryVerifyOCRConfig(ctx context.Context, c FactoryConfig
 	if o.Mode == "" || o.Mode == factoryOCRModeOff {
 		return nil
 	}
-	if o.Mode != factoryOCRModeShadow {
+	if !factoryOCRModeActive(o.Mode) {
 		return fmt.Errorf("%w: unsupported ocr mode %q", errFactoryConfig, o.Mode)
 	}
 	if err := factoryNormalizeOCRConfig(o); err != nil {
@@ -1119,6 +1127,18 @@ func factoryOCRApprovalForEffect(item FactoryItem, effect FactoryEffect) (Factor
 	return item.Approvals[len(item.Approvals)-1], true
 }
 
+// factoryOCRPromptAssisted reports whether the review effect runs under the
+// assisted OCR mode, the one mode that supplies matching evidence to the
+// reviewer prompt as quoted data. Shadow never supplies evidence to the prompt
+// (factory OCR D4, D5).
+func factoryOCRPromptAssisted(item FactoryItem, effect FactoryEffect) bool {
+	if effect.Kind != "review" {
+		return false
+	}
+	approval, ok := factoryOCRApprovalForEffect(item, effect)
+	return ok && approval.Config.OCR != nil && approval.Config.OCR.Mode == factoryOCRModeAssisted
+}
+
 // factoryOCRRoundForEffect answers the round a review effect names.
 func factoryOCRRoundForEffect(item FactoryItem, effect FactoryEffect) *FactoryRound {
 	if len(item.Rounds) == 0 {
@@ -1258,7 +1278,7 @@ func (w *factoryWorkers) factoryOCRShadowPass(ctx context.Context, item FactoryI
 		return nil
 	}
 	ocr := approval.Config.OCR
-	if ocr.Mode != factoryOCRModeShadow {
+	if !factoryOCRModeActive(ocr.Mode) {
 		return nil
 	}
 	controller := w.fleet.factory

@@ -28,6 +28,36 @@ void main() {
     },
   );
 
+  testWidgets('the value and the chevron sit at the row’s right edge', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      rows([
+        RowItem(
+          name: 'Hosts',
+          description: 'Where work runs',
+          value: '3 of 8 slots',
+          onTap: () {},
+        ),
+      ]),
+    );
+    final row = tester.getRect(find.byType(Rows));
+    final value = tester.getRect(find.text('3 of 8 slots'));
+    final chevron = tester.getRect(find.byIcon(Glyphs.chevron_right));
+    // The chevron ends at the row's right inset; the value sits beside it
+    // with the row's gap between them. The name is the row's only flexible
+    // child, so nothing is left blank after the chevron.
+    expect(
+      chevron.right,
+      moreOrLessEquals(row.right - Space.s16, epsilon: 1.5),
+    );
+    expect(
+      chevron.left - value.right,
+      moreOrLessEquals(Space.s8, epsilon: 0.5),
+    );
+  });
+
   testWidgets('a row that opens has a chevron and takes a tap', (tester) async {
     var opened = 0;
     await pumpKit(

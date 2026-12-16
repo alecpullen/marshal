@@ -112,54 +112,60 @@ class _Row extends StatelessWidget {
           horizontal: Space.s16,
           vertical: Space.s12,
         ),
-        child: Row(
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(row.name, style: row.mono ? e.mono : e.bodyStrong),
-                  const SizedBox(height: Space.s2),
-                  Text(row.description, style: e.small.tint(e.muted)),
-                ],
-              ),
-            ),
-            if (row.spark case final spark?) ...[
-              const SizedBox(width: Space.s12),
-              SizedBox(
-                width: Sizes.touch * 2,
-                child: Spark(spark.values, semanticLabel: spark.label),
-              ),
-            ],
-            if (value != null) ...[
-              const SizedBox(width: Space.s12),
-              // At the right edge, and never wider than the sidebar, so a
-              // long value ellipsizes rather than crowding out the name. It is
-              // flexible as well, so a phone's row — or one read at 130% —
-              // gives it less room instead of overflowing (native apps 3,
-              // task 2).
-              Flexible(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: Layout.sidebar),
-                  child: Text(
-                    value,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.end,
-                    style: e.small.tint(e.muted),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            // The name is the row's one flexible child, so whatever trails it
+            // — the value and the chevron — stays flush at the right edge. The
+            // value is bounded instead of flexible: at most the sidebar's
+            // width, and never more than half a row, so a long value
+            // ellipsizes and a phone's row — or one read at 130% — still
+            // leaves the name room (native apps 3, task 2). Half of an
+            // unbounded width is infinity, which the sidebar's cap wins.
+            final half = constraints.maxWidth * 0.5;
+            final maxValue = half < Layout.sidebar ? half : Layout.sidebar;
+            return Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(row.name, style: row.mono ? e.mono : e.bodyStrong),
+                      const SizedBox(height: Space.s2),
+                      Text(row.description, style: e.small.tint(e.muted)),
+                    ],
                   ),
                 ),
-              ),
-            ],
-            if (state.enabled) ...[
-              const SizedBox(width: Space.s8),
-              Icon(
-                Glyphs.chevron_right,
-                size: Sizes.iconInline,
-                color: e.faint,
-              ),
-            ],
-          ],
+                if (row.spark case final spark?) ...[
+                  const SizedBox(width: Space.s12),
+                  SizedBox(
+                    width: Sizes.touch * 2,
+                    child: Spark(spark.values, semanticLabel: spark.label),
+                  ),
+                ],
+                if (value != null) ...[
+                  const SizedBox(width: Space.s12),
+                  ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: maxValue),
+                    child: Text(
+                      value,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.end,
+                      style: e.small.tint(e.muted),
+                    ),
+                  ),
+                ],
+                if (state.enabled) ...[
+                  const SizedBox(width: Space.s8),
+                  Icon(
+                    Glyphs.chevron_right,
+                    size: Sizes.iconInline,
+                    color: e.faint,
+                  ),
+                ],
+              ],
+            );
+          },
         ),
       ),
     );

@@ -191,6 +191,9 @@ func (rec *requestRecorder) commit() {
 		Status:    status,
 		Reason:    rec.reason,
 		RequestID: rec.requestID,
+		// The fragment is looked up here rather than by each handler, so no
+		// handler has to remember it (D7).
+		Summary: auditFragmentFor(route, rec.kind, rec.tool),
 	})
 	if err != nil {
 		// The request was already answered. A log that cannot be written is

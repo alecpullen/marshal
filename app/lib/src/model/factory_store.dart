@@ -2077,6 +2077,92 @@ class FactoryStore extends ChangeNotifier {
   Future<FactoryItem> complete(String host, String id) =>
       command(host, id, _command({'kind': 'complete'}));
 
+  /// Authorizes the plan change [proposal] names, with the routing and the
+  /// strategy the person chose (plan change review plan, task 3).
+  ///
+  /// Every field names the exact thing being authorized: the proposal and the
+  /// version it was read at, the approved revision and hash it was written
+  /// against, and the hash binding its candidate bytes. A command from a card
+  /// whose proposal has moved is refused, and the refusal says so.
+  ///
+  /// The refusal is thrown rather than kept as a conflict line: the card
+  /// shows the bridge's own words and offers what clears it, and a person
+  /// deciding on a stale proposal needs to see why (a conflict's general
+  /// words would hide the revision that moved).
+  Future<FactoryItem> authorizeRevision(
+    String host,
+    String id, {
+    required String proposalId,
+    required int proposalVersion,
+    required int baseRevision,
+    required String baseHash,
+    required String candidateHash,
+    required String routing,
+    required String strategy,
+  }) => command(
+    host,
+    id,
+    _command({
+      'kind': 'revision_authorize',
+      'revision': {
+        'proposalId': proposalId,
+        'proposalVersion': proposalVersion,
+        'baseRevision': baseRevision,
+        'baseHash': baseHash,
+        'candidateHash': candidateHash,
+        'routing': routing,
+        'strategy': strategy,
+      },
+    }),
+    rethrowConflict: true,
+  );
+
+  /// Rejects the plan change [proposal] names: the question is closed and the
+  /// work keeps the revision it was started under (plan change review plan,
+  /// task 3).
+  Future<FactoryItem> rejectRevision(
+    String host,
+    String id, {
+    required String proposalId,
+    required int proposalVersion,
+    String reason = '',
+  }) => command(
+    host,
+    id,
+    _command({
+      'kind': 'revision_reject',
+      'reason': reason,
+      'revision': {
+        'proposalId': proposalId,
+        'proposalVersion': proposalVersion,
+      },
+    }),
+    rethrowConflict: true,
+  );
+
+  /// Withdraws the plan change [proposal] names, which frees the item for a
+  /// replacement rather than closing the question (plan change review plan,
+  /// task 3).
+  Future<FactoryItem> withdrawRevision(
+    String host,
+    String id, {
+    required String proposalId,
+    required int proposalVersion,
+    String reason = '',
+  }) => command(
+    host,
+    id,
+    _command({
+      'kind': 'revision_supersede',
+      'reason': reason,
+      'revision': {
+        'proposalId': proposalId,
+        'proposalVersion': proposalVersion,
+      },
+    }),
+    rethrowConflict: true,
+  );
+
   /// Reopens a completed item. The records that called it done stay.
   Future<FactoryItem> reopen(String host, String id) =>
       command(host, id, _command({'kind': 'reopen'}));

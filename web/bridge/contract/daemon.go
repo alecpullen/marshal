@@ -584,6 +584,20 @@ const (
 	DrainPhaseOverridden DrainPhase = "overridden"
 )
 
+// The two kinds a drain operation can have (fast restart, R3), as
+// DrainStatus.Kind reports them.
+const (
+	// DrainKindHandover means the operation waits only for work that runs in the
+	// bridge process: its own factory effects, management actions and terminals.
+	// An agent's turn, watch or command does not hold it, because the next daemon
+	// reattaches to that agent and the turn keeps running there.
+	DrainKindHandover = "handover"
+	// DrainKindFull means the operation waits for every owner, as the first
+	// version of the drain did. DrainStatus.FullReason says why it cannot hand
+	// over.
+	DrainKindFull = "full"
+)
+
 // DrainPair is one build pair's identity: the ID minted for the pair of
 // artifacts the daemon verified, and the version they report.
 //
@@ -635,6 +649,11 @@ type DrainBlocker struct {
 	Installing bool `json:"installing,omitempty"`
 	// Detail is what is still holding it, in the operator's terms.
 	Detail string `json:"detail,omitempty"`
+	// CarriedOver marks a blocker a hand-over does not wait for: the work runs
+	// inside a socket-served agent, which the next daemon reattaches to rather
+	// than ends (fast restart, R3). It is shown so an operator can see what the
+	// restart is leaving running, and it is never a reason activation waits.
+	CarriedOver bool `json:"carriedOver,omitempty"`
 	// Work names an existing session, approval or Factory item the blocker
 	// belongs to, so a screen can open it.
 	Work *WorkRef `json:"work,omitempty"`
@@ -700,6 +719,15 @@ type DrainStatus struct {
 	// away from, newest last: one restart that installed three fixes can say
 	// what it replaced.
 	SupersededFrom []string `json:"supersededFrom,omitempty"`
+	// Kind is how this operation can end: a hand-over, which waits only for the
+	// bridge's own work and leaves the agents running for the next process to
+	// reattach to, or a full drain, which waits for everything as the first
+	// version did (fast restart, R3). It is empty when there is no operation.
+	Kind string `json:"kind,omitempty"`
+	// FullReason says why a full drain cannot hand over: the pair names no
+	// level it can compare, the staged bridge cannot drive an agent build, or
+	// the agents it names are not socket-served. It is empty for a hand-over.
+	FullReason string `json:"fullReason,omitempty"`
 	// Yield is whether the operator asked this operation to yield running
 	// Factory worker turns at a safe point rather than wait for them (R5). It is
 	// never set on its own, and once set it stays set: withdrawing the operation

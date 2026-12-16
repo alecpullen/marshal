@@ -14,6 +14,7 @@ import 'factory_priority.dart';
 import 'floor_model.dart'
     show FloorOrderSummary, FloorUnreadableRow, workerAskReason;
 import 'merge_order.dart' show shortItemID;
+import 'revision_model.dart' show PlanChangeView;
 import 'thread_ref.dart';
 import 'work_item_model.dart'
     show
@@ -266,6 +267,11 @@ const stageKeyPrefix = 'stage:';
 const floorStageQueuedGroupKey = 'stage:queued';
 const floorStageMergedGroupKey = 'stage:merged';
 
+/// What the Floor's row says for an item whose plan change waits for its
+/// authorization (plan change review plan, task 2): the person's next move is
+/// to decide the change, not to merge what the change would replace.
+const planChangeWaitingLabel = 'Plan change waiting for you';
+
 /// The Floor's orders and statuses as the attention list's groups.
 ///
 /// [statuses] is what each host's bridge derived, keyed by host and item id; an
@@ -456,8 +462,15 @@ FloorWaitGroup? _waitGroupOf(
     // A worker parked on a request is the person's move of another kind: the
     // request is answered before anything is merged, so such an item stays in
     // Waiting on you however its pull request reads.
+    //
+    // A plan change waiting for its authorization is the person's move of a
+    // third kind, and it comes before any merge: the change decides what the
+    // work is, so an item carrying one stays in Waiting on you (plan change
+    // review plan, task 2).
     'person' =>
-      _readyToMerge(order.item) && order.workerAsk == null
+      _readyToMerge(order.item) &&
+              order.workerAsk == null &&
+              _planChangeAwaiting(order.item) == null
           ? FloorWaitGroup.ready
           : FloorWaitGroup.you,
     'worker' => FloorWaitGroup.working,
@@ -470,6 +483,15 @@ FloorWaitGroup? _waitGroupOf(
     _ =>
       merged && finishedRow() ? FloorWaitGroup.merged : FloorWaitGroup.queued,
   };
+}
+
+/// The plan change still waiting for the person on [item], or null: one the
+/// person authorized applies at the item's next step and is not their move any
+/// more, so it does not keep the item in Waiting on you (plan change review
+/// plan, task 2).
+PlanChangeView? _planChangeAwaiting(FactoryItem item) {
+  final change = PlanChangeView.of(item);
+  return change != null && change.awaitingPerson ? change : null;
 }
 
 /// Whether [item] is ready and nothing but the person's merge is left: no
@@ -567,6 +589,11 @@ String _nowLine(
           ? 'Ready to merge after $short'
           : 'Ready to merge after ${_lower(title)} ($short)';
     case FloorWaitGroup.you:
+      // A plan change waiting for its authorization is what the person has to
+      // answer, and the row says so rather than "Waits for you": the change
+      // decides what the work is, so it comes before any merge the item also
+      // waits for (plan change review plan, task 2).
+      if (_planChangeAwaiting(item) != null) return planChangeWaitingLabel;
       final decision = item.decision;
       final question = _firstLine(decision?.question ?? '');
       if (question.isNotEmpty) return question;
@@ -690,6 +717,11 @@ String _programmeLine(FloorOrderSummary order) {
 String _actionOf(FloorOrderSummary order) {
   final item = order.item;
   if (item.state == 'draft') return 'Review plans';
+  // A plan change waiting for its authorization is opened, not answered: the
+  // comparison and the two choices live on the item's page (plan change review
+  // plan, task 2). It comes before a decision's action for the same reason the
+  // row's line does.
+  if (_planChangeAwaiting(item) != null) return 'Open';
   final decision = item.decision;
   if (decision == null) return order.workerAsk == null ? 'Open' : 'Answer';
   if (decision.kind == 'question') return 'Answer';

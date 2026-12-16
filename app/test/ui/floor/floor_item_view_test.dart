@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/host.dart' show HostReach;
+import 'package:marshal_app/src/model/factory_priority.dart';
 import 'package:marshal_app/src/model/floor_list_model.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
@@ -9,6 +10,7 @@ import 'package:marshal_app/src/ui/floor/floor_item_view.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 
 import '../../model/support.dart';
+import '../../support/floor_list.dart';
 import '../../support/kit.dart';
 
 /// The one item surface (floor-attention D5, D10): the ask first, the parts the
@@ -37,19 +39,38 @@ void main() {
   FactoryItem item({
     String id = 'wo-answer',
     String title = 'Restack the capture branch',
+    String state = '',
+    String? priority,
     List<String> needs = const [],
     List<FactoryPR> prs = const [],
     FactoryDecision? decision,
+    DateTime? updatedAt,
   }) => factoryItem(
     id: id,
     title: title,
-    state: decision == null ? 'implementing' : 'needs_input',
+    state: state.isNotEmpty
+        ? state
+        : (decision == null ? 'implementing' : 'needs_input'),
     project: '/home/u/marshal',
     needs: needs,
     prs: prs,
     decision: decision,
     history: history(),
+    priority: priority,
+    updatedAt: updatedAt,
   );
+
+  FactoryPR mergedPR() => FactoryPR.fromJson({
+    'number': 301,
+    'url': 'https://forge.test/acme/marshal/pull/301',
+    'nodeId': 'node-301',
+    'headRef': 'factory/wo-answer',
+    'baseRef': 'main',
+    'headSha': 'sha-301',
+    'baseSha': 'base-1',
+    'state': 'merged',
+    'draft': false,
+  });
 
   /// The order one item is drawn for, as the Floor's model builds it.
   FloorOrderSummary orderOf(List<FactoryItem> items, String id) {
@@ -81,6 +102,8 @@ void main() {
     FloorItemTimeline? timeline,
     Future<void> Function(String answer)? onAnswer,
     void Function(String host, String id)? onOpenItem,
+    ValueChanged<FactoryPriority>? onSetPriority,
+    FactoryItemStatus? status,
     List<FactoryPR> prs = const [],
   }) {
     final all = items;
@@ -93,9 +116,16 @@ void main() {
       twoColumns: twoColumns,
       scrollToAsk: scrollToAsk,
       timeline: timeline,
-      itemView: WorkItemView.of('strix', target, items: all, now: now),
+      itemView: WorkItemView.of(
+        'strix',
+        target,
+        items: all,
+        status: status,
+        now: now,
+      ),
       onAnswer: onAnswer,
       onOpenItem: onOpenItem,
+      onSetPriority: onSetPriority,
       onOpenFullPage: () {},
     );
   }
@@ -275,5 +305,82 @@ void main() {
     await tester.tap(find.text('Restack the capture branch'));
     await tester.pump();
     expect(opened, [('strix', 'wo-dependent')]);
+  });
+
+  testWidgets('an active item offers the priority picker', (tester) async {
+    final picked = <FactoryPriority>[];
+    await pumpKit(
+      tester,
+      view([item()], onSetPriority: picked.add),
+      width: 1000,
+      height: 2000,
+    );
+
+    expect(find.text('PRIORITY'), findsOneWidget);
+    await tester.tap(find.text('Normal'));
+    await tester.pump();
+    await tester.tap(find.text('High'));
+    await tester.pump();
+    expect(picked, [FactoryPriority.high]);
+  });
+
+  testWidgets('a terminal item shows its priority read-only', (tester) async {
+    for (final state in ['closed', 'stopped', 'discarded']) {
+      await pumpKit(
+        tester,
+        view(
+          [
+            // The Floor's model keeps a historical item only when it merged
+            // today; a merged PR and today's clock put the terminal item in
+            // the orders so its view can be drawn.
+            item(
+              state: state,
+              priority: 'urgent',
+              prs: [mergedPR()],
+              updatedAt: now,
+            ),
+          ],
+          status: factoryStatusOf(
+            'wo-answer',
+            priority: 'urgent',
+            effectivePriority: 'urgent',
+          ),
+          onSetPriority: (_) {},
+        ),
+        width: 1000,
+        height: 2000,
+      );
+      expect(find.byType(Menu), findsNothing, reason: state);
+      expect(find.text('Urgent'), findsOneWidget, reason: state);
+    }
+  });
+
+  testWidgets('an inherited tier links to the donor that raised it', (
+    tester,
+  ) async {
+    final donor = item(id: 'wo-donor', title: 'Urgent fix', state: 'queued');
+    final target = item();
+    final opened = <(String, String)>[];
+    await pumpKit(
+      tester,
+      view(
+        [donor, target],
+        status: factoryStatusOf(
+          'wo-answer',
+          priority: 'normal',
+          effectivePriority: 'urgent',
+          inheritedFrom: 'wo-donor',
+        ),
+        onOpenItem: (host, id) => opened.add((host, id)),
+      ),
+      width: 1000,
+      height: 2000,
+    );
+
+    expect(find.text('Urgent · inherited'), findsOneWidget);
+    expect(find.text('Inherited from'), findsOneWidget);
+    await tester.tap(find.widgetWithText(Btn, 'Urgent fix'));
+    await tester.pump();
+    expect(opened, [('strix', 'wo-donor')]);
   });
 }

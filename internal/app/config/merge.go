@@ -191,6 +191,14 @@ func merge(cfg *Config, file configFile) error {
 			cfg.ExternalAgents[name] = a
 		}
 	}
+	if file.OCR != nil {
+		if cfg.OCR.Profiles == nil {
+			cfg.OCR.Profiles = map[string]OCRProfileConfig{}
+		}
+		for name, p := range file.OCR.Profiles {
+			cfg.OCR.Profiles[name] = p
+		}
+	}
 	if file.Agents != nil {
 		if cfg.Agents == nil {
 			cfg.Agents = map[routing.AgentRole]AgentRoleConfig{}

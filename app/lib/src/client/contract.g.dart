@@ -6864,6 +6864,7 @@ class DrainBlocker {
     this.needsPerson,
     this.installing,
     this.detail,
+    this.carriedOver,
     this.work,
   });
 
@@ -6895,6 +6896,11 @@ class DrainBlocker {
   final bool? installing;
   /// Detail is what is still holding it, in the operator's terms.
   final String? detail;
+  /// CarriedOver marks a blocker a hand-over does not wait for: the work runs
+  /// inside a socket-served agent, which the next daemon reattaches to rather
+  /// than ends (fast restart, R3). It is shown so an operator can see what the
+  /// restart is leaving running, and it is never a reason activation waits.
+  final bool? carriedOver;
   /// Work names an existing session, approval or Factory item the blocker
   /// belongs to, so a screen can open it.
   final WorkRef? work;
@@ -6909,6 +6915,7 @@ class DrainBlocker {
       needsPerson: (json['needsPerson'] as num?)?.toInt(),
       installing: json['installing'] as bool?,
       detail: json['detail'] as String?,
+      carriedOver: json['carriedOver'] as bool?,
       work: _objectOrNull(
         json['work'],
         WorkRef.fromJson,
@@ -6937,6 +6944,9 @@ class DrainBlocker {
     }
     if (detail != null) {
       json['detail'] = detail;
+    }
+    if (carriedOver != null) {
+      json['carriedOver'] = carriedOver;
     }
     if (work != null) {
       json['work'] = work!.toJson();
@@ -6973,6 +6983,8 @@ class DrainStatus {
     this.activatedAt,
     this.longestBlocker,
     this.supersededFrom,
+    this.kind,
+    this.fullReason,
     this.yield,
     this.rawEnums = const {},
   });
@@ -7024,6 +7036,15 @@ class DrainStatus {
   /// away from, newest last: one restart that installed three fixes can say
   /// what it replaced.
   final List<String>? supersededFrom;
+  /// Kind is how this operation can end: a hand-over, which waits only for the
+  /// bridge's own work and leaves the agents running for the next process to
+  /// reattach to, or a full drain, which waits for everything as the first
+  /// version did (fast restart, R3). It is empty when there is no operation.
+  final String? kind;
+  /// FullReason says why a full drain cannot hand over: the pair names no
+  /// level it can compare, the staged bridge cannot drive an agent build, or
+  /// the agents it names are not socket-served. It is empty for a hand-over.
+  final String? fullReason;
   /// Yield is whether the operator asked this operation to yield running
   /// Factory worker turns at a safe point rather than wait for them (R5). It is
   /// never set on its own, and once set it stays set: withdrawing the operation
@@ -7074,6 +7095,8 @@ class DrainStatus {
         json['supersededFrom'],
         (value) => value as String,
       ),
+      kind: json['kind'] as String?,
+      fullReason: json['fullReason'] as String?,
       yield: json['yield'] as bool?,
       rawEnums: rawEnums,
     );
@@ -7116,6 +7139,12 @@ class DrainStatus {
     }
     if (supersededFrom != null) {
       json['supersededFrom'] = supersededFrom!;
+    }
+    if (kind != null) {
+      json['kind'] = kind;
+    }
+    if (fullReason != null) {
+      json['fullReason'] = fullReason;
     }
     if (yield != null) {
       json['yield'] = yield;
@@ -9355,6 +9384,63 @@ class FactoryPrePush {
   }
 }
 
+/// FactoryOCRConfig is the optional Open Code Review setting on a factory
+/// handoff (factory OCR design D1-D4). Mode is "off" or "shadow"; Profile
+/// names a user-global OCR profile. Digest, Origin, Model and Version are the
+/// resolved descriptor the bridge freezes from host/ocr_profiles, never a
+/// caller-supplied descriptor.
+class FactoryOCRConfig {
+  const FactoryOCRConfig({
+    this.mode,
+    this.profile,
+    this.digest,
+    this.origin,
+    this.model,
+    this.version,
+  });
+
+  final String? mode;
+  final String? profile;
+  final String? digest;
+  final String? origin;
+  final String? model;
+  final String? version;
+
+  factory FactoryOCRConfig.fromJson(Map<String, dynamic> json) {
+    return FactoryOCRConfig(
+      mode: json['mode'] as String?,
+      profile: json['profile'] as String?,
+      digest: json['digest'] as String?,
+      origin: json['origin'] as String?,
+      model: json['model'] as String?,
+      version: json['version'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (mode != null) {
+      json['mode'] = mode;
+    }
+    if (profile != null) {
+      json['profile'] = profile;
+    }
+    if (digest != null) {
+      json['digest'] = digest;
+    }
+    if (origin != null) {
+      json['origin'] = origin;
+    }
+    if (model != null) {
+      json['model'] = model;
+    }
+    if (version != null) {
+      json['version'] = version;
+    }
+    return json;
+  }
+}
+
 class FactoryConfig {
   const FactoryConfig({
     required this.repoID,
@@ -9376,6 +9462,7 @@ class FactoryConfig {
     this.reviewerSubagents,
     this.followUpReviewerRouting,
     this.prePushCheck,
+    this.ocr,
   });
 
   final String repoID;
@@ -9412,6 +9499,10 @@ class FactoryConfig {
   /// project names none, so a configuration written before it existed keeps
   /// its bytes and publishes exactly as it did.
   final FactoryPrePushCheck? prePushCheck;
+  /// OCR is the optional Open Code Review configuration (factory OCR D1-D4).
+  /// It is omitted when unset, so a configuration written before it existed
+  /// keeps its bytes and publishes exactly as it did.
+  final FactoryOCRConfig? ocr;
 
   factory FactoryConfig.fromJson(Map<String, dynamic> json) {
     return FactoryConfig(
@@ -9446,6 +9537,10 @@ class FactoryConfig {
         json['prePushCheck'],
         FactoryPrePushCheck.fromJson,
       ),
+      ocr: _objectOrNull(
+        json['ocr'],
+        FactoryOCRConfig.fromJson,
+      ),
     );
   }
 
@@ -9479,6 +9574,9 @@ class FactoryConfig {
     }
     if (prePushCheck != null) {
       json['prePushCheck'] = prePushCheck!.toJson();
+    }
+    if (ocr != null) {
+      json['ocr'] = ocr!.toJson();
     }
     return json;
   }
@@ -10673,6 +10771,7 @@ class FactoryRound {
     this.flaky,
     this.reruns,
     this.targetWait,
+    this.ocrRun,
   });
 
   final int number;
@@ -10723,6 +10822,10 @@ class FactoryRound {
   /// starting a round (design D6). It is omitted when there is no wait, so a
   /// round journalled before the wait existed replays unchanged.
   final FactoryTargetWait? targetWait;
+  /// OCRRun is this round's bounded shadow OCR evidence (factory OCR D3, D4).
+  /// It is omitted when no run was attempted, so a round journalled before it
+  /// existed replays unchanged.
+  final FactoryOCRRun? ocrRun;
 
   factory FactoryRound.fromJson(Map<String, dynamic> json) {
     return FactoryRound(
@@ -10771,6 +10874,10 @@ class FactoryRound {
         json['targetWait'],
         FactoryTargetWait.fromJson,
       ),
+      ocrRun: _objectOrNull(
+        json['ocrRun'],
+        FactoryOCRRun.fromJson,
+      ),
     );
   }
 
@@ -10811,6 +10918,367 @@ class FactoryRound {
     }
     if (targetWait != null) {
       json['targetWait'] = targetWait!.toJson();
+    }
+    if (ocrRun != null) {
+      json['ocrRun'] = ocrRun!.toJson();
+    }
+    return json;
+  }
+}
+
+/// FactoryOCRCoverage is the bounded coverage of one OCR run: counts and
+/// bounded path/item samples, with excluded paths kept separate.
+class FactoryOCRCoverage {
+  const FactoryOCRCoverage({
+    required this.selected,
+    this.completed,
+    this.reused,
+    this.failed,
+    this.waived,
+    this.excluded,
+    this.completedPaths,
+    this.failedItems,
+    this.excludedPaths,
+  });
+
+  final int selected;
+  final int? completed;
+  final int? reused;
+  final int? failed;
+  final int? waived;
+  final int? excluded;
+  final List<String>? completedPaths;
+  final List<FactoryOCRFailedItem>? failedItems;
+  final List<String>? excludedPaths;
+
+  factory FactoryOCRCoverage.fromJson(Map<String, dynamic> json) {
+    return FactoryOCRCoverage(
+      selected: (json['selected'] as num).toInt(),
+      completed: (json['completed'] as num?)?.toInt(),
+      reused: (json['reused'] as num?)?.toInt(),
+      failed: (json['failed'] as num?)?.toInt(),
+      waived: (json['waived'] as num?)?.toInt(),
+      excluded: (json['excluded'] as num?)?.toInt(),
+      completedPaths: _listOrNull(
+        json['completedPaths'],
+        (value) => value as String,
+      ),
+      failedItems: _listOrNull(
+        json['failedItems'],
+        (value) => _object(value, FactoryOCRFailedItem.fromJson),
+      ),
+      excludedPaths: _listOrNull(
+        json['excludedPaths'],
+        (value) => value as String,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['selected'] = selected;
+    if (completed != null) {
+      json['completed'] = completed;
+    }
+    if (reused != null) {
+      json['reused'] = reused;
+    }
+    if (failed != null) {
+      json['failed'] = failed;
+    }
+    if (waived != null) {
+      json['waived'] = waived;
+    }
+    if (excluded != null) {
+      json['excluded'] = excluded;
+    }
+    if (completedPaths != null) {
+      json['completedPaths'] = completedPaths!;
+    }
+    if (failedItems != null) {
+      json['failedItems'] = [
+        for (final value in failedItems!) value.toJson(),
+      ];
+    }
+    if (excludedPaths != null) {
+      json['excludedPaths'] = excludedPaths!;
+    }
+    return json;
+  }
+}
+
+/// FactoryOCRFailedItem is one bounded sample of a failed coverage item.
+class FactoryOCRFailedItem {
+  const FactoryOCRFailedItem({
+    this.path,
+    this.classification,
+    this.reason,
+  });
+
+  final String? path;
+  final String? classification;
+  final String? reason;
+
+  factory FactoryOCRFailedItem.fromJson(Map<String, dynamic> json) {
+    return FactoryOCRFailedItem(
+      path: json['path'] as String?,
+      classification: json['classification'] as String?,
+      reason: json['reason'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (path != null) {
+      json['path'] = path;
+    }
+    if (classification != null) {
+      json['classification'] = classification;
+    }
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    return json;
+  }
+}
+
+/// FactoryOCRUsage is the actual token usage one OCR run reported.
+class FactoryOCRUsage {
+  const FactoryOCRUsage({
+    this.inputTokens,
+    this.outputTokens,
+    this.totalTokens,
+    this.cacheReadTokens,
+    this.cacheWriteTokens,
+    this.budgetExceeded,
+  });
+
+  final int? inputTokens;
+  final int? outputTokens;
+  final int? totalTokens;
+  final int? cacheReadTokens;
+  final int? cacheWriteTokens;
+  final bool? budgetExceeded;
+
+  factory FactoryOCRUsage.fromJson(Map<String, dynamic> json) {
+    return FactoryOCRUsage(
+      inputTokens: (json['inputTokens'] as num?)?.toInt(),
+      outputTokens: (json['outputTokens'] as num?)?.toInt(),
+      totalTokens: (json['totalTokens'] as num?)?.toInt(),
+      cacheReadTokens: (json['cacheReadTokens'] as num?)?.toInt(),
+      cacheWriteTokens: (json['cacheWriteTokens'] as num?)?.toInt(),
+      budgetExceeded: json['budgetExceeded'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (inputTokens != null) {
+      json['inputTokens'] = inputTokens;
+    }
+    if (outputTokens != null) {
+      json['outputTokens'] = outputTokens;
+    }
+    if (totalTokens != null) {
+      json['totalTokens'] = totalTokens;
+    }
+    if (cacheReadTokens != null) {
+      json['cacheReadTokens'] = cacheReadTokens;
+    }
+    if (cacheWriteTokens != null) {
+      json['cacheWriteTokens'] = cacheWriteTokens;
+    }
+    if (budgetExceeded != null) {
+      json['budgetExceeded'] = budgetExceeded;
+    }
+    return json;
+  }
+}
+
+/// FactoryOCRFinding is one bounded, sanitized OCR finding (factory OCR D3): a
+/// run-local id, the original severity (unknown kept explicit), category, a
+/// relative path, an optional line range and its explanation.
+class FactoryOCRFinding {
+  const FactoryOCRFinding({
+    this.id,
+    required this.severity,
+    this.category,
+    this.path,
+    this.startLine,
+    this.endLine,
+    this.explanation,
+  });
+
+  final String? id;
+  final String severity;
+  final String? category;
+  final String? path;
+  final int? startLine;
+  final int? endLine;
+  final String? explanation;
+
+  factory FactoryOCRFinding.fromJson(Map<String, dynamic> json) {
+    return FactoryOCRFinding(
+      id: json['id'] as String?,
+      severity: json['severity'] as String,
+      category: json['category'] as String?,
+      path: json['path'] as String?,
+      startLine: (json['startLine'] as num?)?.toInt(),
+      endLine: (json['endLine'] as num?)?.toInt(),
+      explanation: json['explanation'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (id != null) {
+      json['id'] = id;
+    }
+    json['severity'] = severity;
+    if (category != null) {
+      json['category'] = category;
+    }
+    if (path != null) {
+      json['path'] = path;
+    }
+    if (startLine != null) {
+      json['startLine'] = startLine;
+    }
+    if (endLine != null) {
+      json['endLine'] = endLine;
+    }
+    if (explanation != null) {
+      json['explanation'] = explanation;
+    }
+    return json;
+  }
+}
+
+/// FactoryOCRRun is one round's bounded shadow OCR evidence (factory OCR D3,
+/// D4). It is keyed by the review effect that requested it, the approval
+/// revision, the approved base and head, and the frozen profile digest. State
+/// "running" is transient: a run interrupted before its terminal result is
+/// recovered as "unavailable" and never fabricated as clean.
+class FactoryOCRRun {
+  const FactoryOCRRun({
+    required this.effectID,
+    required this.approvalRevision,
+    required this.baseSHA,
+    required this.headSHA,
+    this.profile,
+    this.digest,
+    required this.state,
+    this.reasonCode,
+    this.runID,
+    this.engineVersion,
+    this.provider,
+    this.model,
+    this.sessionID,
+    this.coverage,
+    this.elapsedMS,
+    this.usage,
+    this.findings,
+    this.truncated,
+  });
+
+  final String effectID;
+  final int approvalRevision;
+  final String baseSHA;
+  final String headSHA;
+  final String? profile;
+  final String? digest;
+  final String state;
+  final String? reasonCode;
+  final String? runID;
+  final String? engineVersion;
+  final String? provider;
+  final String? model;
+  final String? sessionID;
+  final FactoryOCRCoverage? coverage;
+  final int? elapsedMS;
+  final FactoryOCRUsage? usage;
+  final List<FactoryOCRFinding>? findings;
+  final bool? truncated;
+
+  factory FactoryOCRRun.fromJson(Map<String, dynamic> json) {
+    return FactoryOCRRun(
+      effectID: json['effectId'] as String,
+      approvalRevision: (json['approvalRevision'] as num).toInt(),
+      baseSHA: json['baseSha'] as String,
+      headSHA: json['headSha'] as String,
+      profile: json['profile'] as String?,
+      digest: json['digest'] as String?,
+      state: json['state'] as String,
+      reasonCode: json['reasonCode'] as String?,
+      runID: json['runId'] as String?,
+      engineVersion: json['engineVersion'] as String?,
+      provider: json['provider'] as String?,
+      model: json['model'] as String?,
+      sessionID: json['ocrSessionId'] as String?,
+      coverage: _objectOrNull(
+        json['coverage'],
+        FactoryOCRCoverage.fromJson,
+      ),
+      elapsedMS: (json['elapsedMs'] as num?)?.toInt(),
+      usage: _objectOrNull(
+        json['usage'],
+        FactoryOCRUsage.fromJson,
+      ),
+      findings: _listOrNull(
+        json['findings'],
+        (value) => _object(value, FactoryOCRFinding.fromJson),
+      ),
+      truncated: json['truncated'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['effectId'] = effectID;
+    json['approvalRevision'] = approvalRevision;
+    json['baseSha'] = baseSHA;
+    json['headSha'] = headSHA;
+    if (profile != null) {
+      json['profile'] = profile;
+    }
+    if (digest != null) {
+      json['digest'] = digest;
+    }
+    json['state'] = state;
+    if (reasonCode != null) {
+      json['reasonCode'] = reasonCode;
+    }
+    if (runID != null) {
+      json['runId'] = runID;
+    }
+    if (engineVersion != null) {
+      json['engineVersion'] = engineVersion;
+    }
+    if (provider != null) {
+      json['provider'] = provider;
+    }
+    if (model != null) {
+      json['model'] = model;
+    }
+    if (sessionID != null) {
+      json['ocrSessionId'] = sessionID;
+    }
+    if (coverage != null) {
+      json['coverage'] = coverage!.toJson();
+    }
+    if (elapsedMS != null) {
+      json['elapsedMs'] = elapsedMS;
+    }
+    if (usage != null) {
+      json['usage'] = usage!.toJson();
+    }
+    if (findings != null) {
+      json['findings'] = [
+        for (final value in findings!) value.toJson(),
+      ];
+    }
+    if (truncated != null) {
+      json['truncated'] = truncated;
     }
     return json;
   }
@@ -10929,6 +11397,7 @@ class FactoryEffect {
     this.delegated,
     this.resumeTo,
     this.yieldRequested,
+    this.directCIRepair,
   });
 
   /// Outcome retains accepted stop reasons and confirmed adapter evidence.
@@ -10973,6 +11442,13 @@ class FactoryEffect {
   /// implement or review turn while a drain asked for a yield, and it is what
   /// turns that turn's `cancelled` ending into `yielded` instead of a failure.
   final bool? yieldRequested;
+  /// DirectCIRepair is the evidence a direct CI repair was routed on: a
+  /// required check run failed with a clear Go test failure on the source
+  /// head, so the implementer repairs it before a reviewer is spawned (direct
+  /// CI repair D2). It is set on the dedicated repair resume and on the
+  /// implementation effect that consumes the shortcut, and omitted otherwise,
+  /// so a record journalled before it existed keeps its bytes.
+  final FactoryDirectCIRepair? directCIRepair;
 
   factory FactoryEffect.fromJson(Map<String, dynamic> json) {
     return FactoryEffect(
@@ -11008,6 +11484,10 @@ class FactoryEffect {
       ),
       resumeTo: json['resumeTo'] as String?,
       yieldRequested: json['yieldRequested'] as bool?,
+      directCIRepair: _objectOrNull(
+        json['directCiRepair'],
+        FactoryDirectCIRepair.fromJson,
+      ),
     );
   }
 
@@ -11042,6 +11522,129 @@ class FactoryEffect {
     if (yieldRequested != null) {
       json['yieldRequested'] = yieldRequested;
     }
+    if (directCIRepair != null) {
+      json['directCiRepair'] = directCIRepair!.toJson();
+    }
+    return json;
+  }
+}
+
+/// FactoryDirectCIRepair is the compact evidence a direct CI repair carries: the
+/// round, approval revision and head the failure was observed on, and the bounded
+/// failed checks with their parsed Go package/test identifiers (direct CI repair
+/// D1, D2). It is the only record of the failure that reaches the repair prompt;
+/// the raw log tail never does.
+class FactoryDirectCIRepair {
+  const FactoryDirectCIRepair({
+    required this.sourceRound,
+    required this.approvalRevision,
+    required this.sourceHead,
+    required this.checks,
+    this.truncated,
+  });
+
+  final int sourceRound;
+  final int approvalRevision;
+  final String sourceHead;
+  final List<FactoryDirectCIRepairCheck> checks;
+  /// Truncated says the retained log carried more pairs than the bounded
+  /// payload keeps, so a rendered summary can mark the cut.
+  final bool? truncated;
+
+  factory FactoryDirectCIRepair.fromJson(Map<String, dynamic> json) {
+    return FactoryDirectCIRepair(
+      sourceRound: (json['sourceRound'] as num).toInt(),
+      approvalRevision: (json['approvalRevision'] as num).toInt(),
+      sourceHead: json['sourceHead'] as String,
+      checks: _list(
+        json['checks'],
+        (value) => _object(value, FactoryDirectCIRepairCheck.fromJson),
+      ),
+      truncated: json['truncated'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['sourceRound'] = sourceRound;
+    json['approvalRevision'] = approvalRevision;
+    json['sourceHead'] = sourceHead;
+    json['checks'] = [
+      for (final value in checks) value.toJson(),
+    ];
+    if (truncated != null) {
+      json['truncated'] = truncated;
+    }
+    return json;
+  }
+}
+
+/// FactoryDirectCIRepairCheck is one failed required check a direct CI repair
+/// answers: its exact approved key, the forge's run ID, the check's safe link
+/// when it has one, and the bounded package/test pairs parsed from its log.
+class FactoryDirectCIRepairCheck {
+  const FactoryDirectCIRepairCheck({
+    required this.key,
+    required this.runID,
+    this.url,
+    required this.pairs,
+  });
+
+  final FactoryCheckKey key;
+  final String runID;
+  final String? url;
+  final List<FactoryDirectCIRepairPair> pairs;
+
+  factory FactoryDirectCIRepairCheck.fromJson(Map<String, dynamic> json) {
+    return FactoryDirectCIRepairCheck(
+      key: _object(
+        json['key'],
+        FactoryCheckKey.fromJson,
+      ),
+      runID: json['runId'] as String,
+      url: json['url'] as String?,
+      pairs: _list(
+        json['pairs'],
+        (value) => _object(value, FactoryDirectCIRepairPair.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['key'] = key.toJson();
+    json['runId'] = runID;
+    if (url != null) {
+      json['url'] = url;
+    }
+    json['pairs'] = [
+      for (final value in pairs) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// FactoryDirectCIRepairPair is one parsed Go package/test failure identifier.
+class FactoryDirectCIRepairPair {
+  const FactoryDirectCIRepairPair({
+    required this.package,
+    required this.test,
+  });
+
+  final String package;
+  final String test;
+
+  factory FactoryDirectCIRepairPair.fromJson(Map<String, dynamic> json) {
+    return FactoryDirectCIRepairPair(
+      package: json['package'] as String,
+      test: json['test'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['package'] = package;
+    json['test'] = test;
     return json;
   }
 }
@@ -14715,6 +15318,7 @@ class FactoryItemStatus {
     required this.waitingSince,
     this.waitingReason,
     this.asks,
+    this.pendingRevision,
     this.actions,
     this.priority,
     this.effectivePriority,
@@ -14786,6 +15390,13 @@ class FactoryItemStatus {
   /// card answers where the agent's own request is answered and leaves when
   /// the next status read no longer carries it.
   final List<FactoryWorkerAsk?>? asks;
+  /// PendingRevision names the plan change waiting for the person to
+  /// authorize, reject or withdraw it, or is nil when none is: a proposal the
+  /// journal holds as proposed or awaiting_authorization whose assessment has
+  /// settled. It is what lets a client open the one thing being asked without
+  /// reading the item's whole proposal history, and it names the proposal and
+  /// the version an authorization sends (plan revisions spec D6).
+  final FactoryPendingPlanChange? pendingRevision;
   /// Actions is the command kinds this item admits now, in a fixed order
   /// (factory-manager design D4). It is derived by probing each kind against
   /// the same rules the controller refuses by, so an action offered here is
@@ -14833,6 +15444,10 @@ class FactoryItemStatus {
       asks: _listOrNull(
         json['asks'],
         (value) => _objectOrNull(value, FactoryWorkerAsk.fromJson),
+      ),
+      pendingRevision: _objectOrNull(
+        json['pendingRevision'],
+        FactoryPendingPlanChange.fromJson,
       ),
       actions: _listOrNull(
         json['actions'],
@@ -14886,6 +15501,9 @@ class FactoryItemStatus {
       json['asks'] = [
         for (final value in asks!) value?.toJson(),
       ];
+    }
+    if (pendingRevision != null) {
+      json['pendingRevision'] = pendingRevision!.toJson();
     }
     if (actions != null) {
       json['actions'] = actions!;
@@ -14949,6 +15567,82 @@ class FactoryHold {
       json['provider'] = provider;
     }
     json['until'] = until;
+    return json;
+  }
+}
+
+/// FactoryPendingPlanChange names the plan change waiting for the person: the
+/// proposal whose authorization, rejection or withdrawal is the item's next
+/// move, and the version a command against it must name.
+///
+/// It is a pointer on the status because most items have none, and it is
+/// derived on request like the rest of the status, never journalled.
+class FactoryPendingPlanChange {
+  const FactoryPendingPlanChange({
+    required this.id,
+    required this.version,
+    required this.baseRevision,
+    required this.baseHash,
+    required this.candidateHash,
+    this.createdBy,
+    required this.createdAt,
+    required this.status,
+    this.assessmentState,
+  });
+
+  /// ID is the proposal's id, which every revision command names.
+  final String id;
+  /// Version is the version the proposal had when the status was derived: a
+  /// command written from a stale read is refused rather than applied to a
+  /// proposal that has moved.
+  final int version;
+  /// BaseRevision and BaseHash name the approved revision the candidate was
+  /// written against, so a client can send an authorization without reading
+  /// the item's approvals.
+  final int baseRevision;
+  final String baseHash;
+  /// CandidateHash binds the exact candidate bytes the authorization names.
+  final String candidateHash;
+  /// CreatedBy says who proposed it, and CreatedAt when.
+  final String? createdBy;
+  final String createdAt;
+  /// Status is the proposal's own word for where it is: proposed or
+  /// awaiting_authorization.
+  final String status;
+  /// AssessmentState is how the planner's judgement ended, or not_requested
+  /// when nothing assessed it. The shipped daemon has no planner, so it is
+  /// unavailable and the person chooses the routing and the strategy.
+  final String? assessmentState;
+
+  factory FactoryPendingPlanChange.fromJson(Map<String, dynamic> json) {
+    return FactoryPendingPlanChange(
+      id: json['id'] as String,
+      version: (json['version'] as num).toInt(),
+      baseRevision: (json['baseRevision'] as num).toInt(),
+      baseHash: json['baseHash'] as String,
+      candidateHash: json['candidateHash'] as String,
+      createdBy: json['createdBy'] as String?,
+      createdAt: json['createdAt'] as String,
+      status: json['status'] as String,
+      assessmentState: json['assessmentState'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['version'] = version;
+    json['baseRevision'] = baseRevision;
+    json['baseHash'] = baseHash;
+    json['candidateHash'] = candidateHash;
+    if (createdBy != null) {
+      json['createdBy'] = createdBy;
+    }
+    json['createdAt'] = createdAt;
+    json['status'] = status;
+    if (assessmentState != null) {
+      json['assessmentState'] = assessmentState;
+    }
     return json;
   }
 }
@@ -21522,6 +22216,7 @@ class FactoryDefaults {
     this.reviewerSubagents,
     this.followUpReviewerRouting,
     this.autoAnswerRecommendation,
+    this.ocr,
   });
 
   final String? targetBranch;
@@ -21543,6 +22238,10 @@ class FactoryDefaults {
   /// way. Nil means the default, which is on, so a project that says nothing
   /// gets the behaviour and can still turn it off.
   final bool? autoAnswerRecommendation;
+  /// OCR is the project's default OCR setting, inherited by a handoff that
+  /// states none (factory OCR D1-D4). A profile's resolved descriptor is
+  /// never stored here: resolution reads host/ocr_profiles for the project.
+  final FactoryOCRConfig? ocr;
 
   factory FactoryDefaults.fromJson(Map<String, dynamic> json) {
     return FactoryDefaults(
@@ -21569,6 +22268,10 @@ class FactoryDefaults {
       ),
       followUpReviewerRouting: json['followUpReviewerRouting'],
       autoAnswerRecommendation: json['autoAnswerRecommendation'] as bool?,
+      ocr: _objectOrNull(
+        json['ocr'],
+        FactoryOCRConfig.fromJson,
+      ),
     );
   }
 
@@ -21618,6 +22321,60 @@ class FactoryDefaults {
     if (autoAnswerRecommendation != null) {
       json['autoAnswerRecommendation'] = autoAnswerRecommendation;
     }
+    if (ocr != null) {
+      json['ocr'] = ocr!.toJson();
+    }
+    return json;
+  }
+}
+
+/// FactoryOCRProfile is one safe OCR profile choice a project's settings read
+/// offers: alias, frozen digest, destination origin, model, version and
+/// whether its local prerequisites hold on this host right now. It carries no
+/// binary path, rule path or credential, and inspecting it never contacts a
+/// provider.
+class FactoryOCRProfile {
+  const FactoryOCRProfile({
+    required this.alias,
+    required this.digest,
+    this.origin,
+    this.model,
+    this.version,
+    required this.available,
+  });
+
+  final String alias;
+  final String digest;
+  final String? origin;
+  final String? model;
+  final String? version;
+  final bool available;
+
+  factory FactoryOCRProfile.fromJson(Map<String, dynamic> json) {
+    return FactoryOCRProfile(
+      alias: json['alias'] as String,
+      digest: json['digest'] as String,
+      origin: json['origin'] as String?,
+      model: json['model'] as String?,
+      version: json['version'] as String?,
+      available: json['available'] as bool,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['alias'] = alias;
+    json['digest'] = digest;
+    if (origin != null) {
+      json['origin'] = origin;
+    }
+    if (model != null) {
+      json['model'] = model;
+    }
+    if (version != null) {
+      json['version'] = version;
+    }
+    json['available'] = available;
     return json;
   }
 }
@@ -21639,6 +22396,7 @@ class ProjectSettings {
     this.plannerDelegationEnabled,
     this.designatedMCPClientID,
     this.autoAssessPlanChanges,
+    this.ocrProfiles,
   });
 
   final String? workspace;
@@ -21668,6 +22426,10 @@ class ProjectSettings {
   /// AutoAssessPlanChanges turns automatic assessment of a proposed factory
   /// plan revision on or off. Nil means the default, which is on.
   final bool? autoAssessPlanChanges;
+  /// OCRProfiles lists the safe OCR profile choices the host offers, filled
+  /// on a settings read and never stored (factory OCR D2). It is omitted when
+  /// the host reports none or cannot be reached.
+  final List<FactoryOCRProfile>? ocrProfiles;
 
   factory ProjectSettings.fromJson(Map<String, dynamic> json) {
     return ProjectSettings(
@@ -21693,6 +22455,10 @@ class ProjectSettings {
       plannerDelegationEnabled: json['plannerDelegationEnabled'] as bool?,
       designatedMCPClientID: json['designatedMCPClientId'] as String?,
       autoAssessPlanChanges: json['autoAssessPlanChanges'] as bool?,
+      ocrProfiles: _listOrNull(
+        json['ocrProfiles'],
+        (value) => _object(value, FactoryOCRProfile.fromJson),
+      ),
     );
   }
 
@@ -21734,6 +22500,11 @@ class ProjectSettings {
     }
     if (autoAssessPlanChanges != null) {
       json['autoAssessPlanChanges'] = autoAssessPlanChanges;
+    }
+    if (ocrProfiles != null) {
+      json['ocrProfiles'] = [
+        for (final value in ocrProfiles!) value.toJson(),
+      ];
     }
     return json;
   }

@@ -1,0 +1,5 @@
+--- FAIL: TestHang (10.00s)
+    x_test.go:1: boom
+panic: test timed out after 10m0s
+FAIL	github.com/acme/proj/pkg	10.010s
+FAIL

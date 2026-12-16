@@ -470,13 +470,14 @@ func (c *FactoryController) activateRevision(item FactoryItem, n int) (FactoryIt
 		// was approved under, so the subagent settings the active revision
 		// froze ride along, as a route change carries them. Dropped, the
 		// approval would be journalled in the legacy shape and bind nothing
-		// for the workers started under it.
+		// for the workers started under it. The config is a copy of its own so
+		// a later edit to this approval never reaches the one it came from.
 		approval := FactoryApproval{
 			Revision:             active.Revision + 1,
 			Plan:                 p.Plan,
 			Spec:                 p.Spec,
 			PlanHash:             factoryApprovalHash(p.Plan, p.Spec, active.EditSnapshot),
-			Config:               active.Config,
+			Config:               factoryCloneConfig(active.Config),
 			EditSnapshot:         factoryCloneSnapshot(active.EditSnapshot),
 			ImplementerSubagents: active.ImplementerSubagents,
 			ReviewerSubagents:    active.ReviewerSubagents,

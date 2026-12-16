@@ -41,6 +41,23 @@ var (
 	ErrFactoryNotFound    = errors.New("factory item not found")
 )
 
+// factoryLockPIDPrefix starts the ownership lock's first line, which names the
+// process that took it. A complete note is that line, then a hex-encoded 32-byte
+// token: factoryLockTokenLength is its length, so a half-written file is never
+// mistaken for a stale one.
+const (
+	factoryLockPIDPrefix   = "pid:"
+	factoryLockTokenLength = 64
+)
+
+// factoryLockContent is what the ownership lock records: the writing process and
+// a random token. On Unix the kernel's flock is the ownership and this is only a
+// note; on other platforms a complete note naming a dead process is what makes a
+// lock reclaimable.
+func factoryLockContent(pid int, token []byte) string {
+	return fmt.Sprintf("%s%d\n%s\n", factoryLockPIDPrefix, pid, hex.EncodeToString(token))
+}
+
 type factoryPayload struct {
 	Format      uint64      `json:"format"`
 	Sequence    uint64      `json:"sequence"`
@@ -516,10 +533,7 @@ func openFactoryStore(dir string, opts factoryStoreOptions) (*FactoryStore, erro
 		return nil, e
 	}
 	p := filepath.Join(dir, "owner.lock")
-	l, e := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
-	if os.IsExist(e) {
-		return nil, ErrFactoryLocked
-	}
+	l, e := acquireFactoryLock(p)
 	if e != nil {
 		return nil, e
 	}
@@ -535,7 +549,7 @@ func openFactoryStore(dir string, opts factoryStoreOptions) (*FactoryStore, erro
 	if _, e = rand.Read(token); e != nil {
 		return fail(e)
 	}
-	if _, e = l.Write(token); e != nil {
+	if _, e = io.WriteString(l, factoryLockContent(os.Getpid(), token)); e != nil {
 		return fail(e)
 	}
 	if e = l.Sync(); e != nil {
@@ -1266,14 +1280,7 @@ func (s *FactoryStore) Close() error {
 		e = s.file.Close()
 	}
 	if s.lock != nil {
-		a, ae := s.lock.Stat()
-		b, be := os.Stat(s.lockPath)
-		if ae == nil && be == nil && os.SameFile(a, b) {
-			if x := os.Remove(s.lockPath); e == nil {
-				e = x
-			}
-		}
-		if x := s.lock.Close(); e == nil {
+		if x := releaseFactoryLock(s.lock, s.lockPath); e == nil {
 			e = x
 		}
 	}

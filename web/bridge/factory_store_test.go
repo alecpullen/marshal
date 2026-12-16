@@ -129,9 +129,16 @@ func TestFactoryStoreExclusiveOwner(t *testing.T) {
 	if _, e = OpenFactoryStore(dir); !errors.Is(e, ErrFactoryLocked) {
 		t.Fatal(e)
 	}
-	s.Close()
-	os.WriteFile(filepath.Join(dir, "owner.lock"), []byte("stale"), 0600)
-	if _, e = OpenFactoryStore(dir); !errors.Is(e, ErrFactoryLocked) {
+	if e = s.Close(); e != nil {
+		t.Fatal(e)
+	}
+	// Closing released the lock, so the next opener takes the store: a lock
+	// file with no holder is the unlocked state.
+	s, e = OpenFactoryStore(dir)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = s.Close(); e != nil {
 		t.Fatal(e)
 	}
 	dir = t.TempDir()

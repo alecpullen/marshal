@@ -128,7 +128,10 @@ class MarshalPlace extends StatelessWidget {
         // of that comes from (access finding 1, decision 2). Overrides are
         // shown, never edited here.
         if (model.task != null && model.canReadAccess)
-          _FactoryAccess(model: model),
+          _FactoryAccess(
+            key: ValueKey('${model.task!.host}/${model.task!.id}'),
+            model: model,
+          ),
         if (_offersScope) _ScopeBand(model: model, host: host, onOpen: onOpen),
         // The work that runs on another daemon, with the owner of each row: the
         // handoff band below cannot carry a host, and a coordinated task's rows
@@ -762,7 +765,7 @@ class _Bar extends StatelessWidget {
 /// Nothing here writes: a session override is set from the session, and this
 /// is a report of what is in force (access decision 2).
 class _FactoryAccess extends StatefulWidget {
-  const _FactoryAccess({required this.model});
+  const _FactoryAccess({super.key, required this.model});
 
   final MarshalModel model;
 
@@ -836,6 +839,13 @@ class _FactoryAccessState extends State<_FactoryAccess> {
               // The failure lives in this row alone: the task's own bands are
               // drawn as they were.
               Text(failure, style: e.small.tint(e.err))
+            else if (view != null && view.state != 'connected')
+              // The bridge answers 200 in every state, and a view that is not
+              // connected carries an unresolved effective layer (a host-local
+              // task with no candidates, an ambiguous enrollment, a project
+              // the session is not associated with). Drawing those as denials
+              // would be a report the bridge never made.
+              Text(_stateWords(view.state), style: e.small.tint(e.muted))
             else if (view != null) ...[
               Rows([
                 for (final (field, label) in marshalAccessFields)
@@ -850,7 +860,7 @@ class _FactoryAccessState extends State<_FactoryAccess> {
                   value: _fieldWords(marshalAuthorityField, view),
                 ),
               ]),
-              if (_sessionSetsAnything(view)) ...[
+              if (view.override != null) ...[
                 const SizedBox(height: Space.s8),
                 Text(
                   'This session has its own access. It is set from the '
@@ -874,14 +884,25 @@ class _FactoryAccessState extends State<_FactoryAccess> {
     return fromSession ? 'From this session' : 'From the project';
   }
 
-  static bool _sessionSetsAnything(MarshalAccessView view) {
-    final override = view.override;
-    if (override == null) return false;
-    return [
-      for (final (field, _) in marshalAccessFields) field,
-      marshalAuthorityField,
-    ].any((field) => _set(override.access, field) != _unset);
-  }
+  /// Why a view that is not connected reports no access: the bridge's own
+  /// state in a person's words, and never a denial it did not compute.
+  static String _stateWords(String state) => switch (state) {
+    'unavailable' =>
+      'This session has no project the daemon tracks yet, so what it may do '
+          'in the factory is not known.',
+    'ambiguous' =>
+      'This session could be on more than one project, so what it may do in '
+          'the factory is not resolved.',
+    'unauthorized' =>
+      'This session is not associated with the project it named, so what it '
+          'may do in the factory is not known.',
+    'unsupported' =>
+      'This daemon has no Studio connection, so what this session may do in '
+          'the factory is not reported.',
+    _ =>
+      'This session is not connected, so what it may do in the factory is '
+          'not known.',
+  };
 
   /// A field's effective value in words. The bridge resolves `effective`, so
   /// the row reports it rather than recomputing another surface's policy.
@@ -917,6 +938,7 @@ class _FactoryAccessState extends State<_FactoryAccess> {
         'answerQuestion' => access.answerQuestion,
         'approveAndQueue' => access.approveAndQueue,
         'operate' => access.operate,
+        'merge' => access.merge,
         _ => null,
       };
 }

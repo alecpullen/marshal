@@ -59,7 +59,8 @@ class MarshalAccessModel extends ChangeNotifier {
        write = ((_) async => view ?? marshalAccessFixture()) {
     if (stale) {
       _stale = true;
-      _pending = const MarshalFactoryAccess(createDraft: true);
+      _pendingField = 'createDraft';
+      _pendingBool = true;
     }
   }
 
@@ -81,9 +82,12 @@ class MarshalAccessModel extends ChangeNotifier {
   bool _saving = false;
   bool _loaded = false;
 
-  /// The layer a refused write tried to store, kept so the person can apply
-  /// their own choice to the value that won instead of retyping it.
-  MarshalFactoryAccess? _pending;
+  /// The one change a refused write tried to make: the field, and the value it
+  /// would set it to. [applyPending] reapplies that field to the layer that
+  /// won, so the winner's changes to other fields survive.
+  String? _pendingField;
+  bool? _pendingBool;
+  String? _pendingAuthority;
 
   /// The view the bridge last answered, or null before it has answered.
   MarshalAccessView? get view => _view;
@@ -95,8 +99,31 @@ class MarshalAccessModel extends ChangeNotifier {
   /// what the person chose, and [applyPending] writes it onto the new version.
   bool get stale => _stale;
 
-  /// The choice a stale write tried to store, or null when there is none.
-  MarshalFactoryAccess? get pending => _pending;
+  /// The field whose choice a refused write kept, or null when none is kept.
+  String? get pendingField => _pendingField;
+
+  /// The kept choice applied to the layer that won: the layer [applyPending]
+  /// would write. Null when there is no kept choice to apply.
+  MarshalFactoryAccess? get pending {
+    final field = _pendingField;
+    final current = _view;
+    if (field == null || current == null) return null;
+    final base = current.default_.access;
+    return field == marshalAuthorityField
+        ? _withAuthority(base, _pendingAuthority)
+        : _withField(base, field, _pendingBool);
+  }
+
+  /// The kept choice in the section's own words: the field's label and the
+  /// value it was set to. Null when none is kept.
+  String? get pendingWords {
+    final field = _pendingField;
+    if (field == null) return null;
+    final value = field == marshalAuthorityField
+        ? _authorityChoiceWords(_pendingAuthority)
+        : _boolChoiceWords(_pendingBool);
+    return '${_fieldLabel(field)}: $value';
+  }
 
   /// Whether the view has been read at least once.
   bool get loaded => _loaded;
@@ -159,8 +186,11 @@ class MarshalAccessModel extends ChangeNotifier {
   Future<void> set(String field, AccessChoice choice) async {
     final current = _view;
     if (current == null) return;
+    final value = _boolOf(choice);
     await _writeLayer(
-      _withField(current.default_.access, field, _boolOf(choice)),
+      _withField(current.default_.access, field, value),
+      field: field,
+      boolValue: value,
     );
   }
 
@@ -172,38 +202,48 @@ class MarshalAccessModel extends ChangeNotifier {
     final base = _view?.default_.access;
     if (base == null) return;
     await _writeLayer(
-      MarshalFactoryAccess(
-        read: base.read,
-        createDraft: base.createDraft,
-        editDraft: base.editDraft,
-        answerQuestion: base.answerQuestion,
-        approveAndQueue: base.approveAndQueue,
-        approvalAuthority: authorityValue,
-        operate: base.operate,
-        operateAuthority: base.operateAuthority,
-        merge: base.merge,
-        mergeAuthority: base.mergeAuthority,
-        mergeStanding: base.mergeStanding,
-      ),
+      _withAuthority(base, authorityValue),
+      field: marshalAuthorityField,
+      authorityValue: authorityValue,
     );
   }
 
-  /// Writes the choice a stale write kept, against the version that won.
+  /// Writes the choice a stale write kept, rebased on the version that won.
+  ///
+  /// Only the field the person changed is written: the winner's changes to
+  /// other fields survive, rather than being reverted by replaying the layer
+  /// the person last saw.
   Future<void> applyPending() async {
-    final pending = _pending;
-    if (pending == null) return;
-    await _writeLayer(pending);
+    final field = _pendingField;
+    final current = _view;
+    if (field == null || current == null) return;
+    final base = current.default_.access;
+    await _writeLayer(
+      field == marshalAuthorityField
+          ? _withAuthority(base, _pendingAuthority)
+          : _withField(base, field, _pendingBool),
+      field: field,
+      boolValue: _pendingBool,
+      authorityValue: _pendingAuthority,
+    );
   }
 
   /// Drops a kept choice without writing it.
   void dismissPending() {
-    if (_pending == null) return;
-    _pending = null;
+    if (_pendingField == null) return;
+    _pendingField = null;
+    _pendingBool = null;
+    _pendingAuthority = null;
     _stale = false;
     notifyListeners();
   }
 
-  Future<void> _writeLayer(MarshalFactoryAccess access) async {
+  Future<void> _writeLayer(
+    MarshalFactoryAccess access, {
+    String? field,
+    bool? boolValue,
+    String? authorityValue,
+  }) async {
     final current = _view;
     if (current == null || _saving || !hasProjectId) return;
     if (!editable) {
@@ -225,13 +265,17 @@ class MarshalAccessModel extends ChangeNotifier {
         ),
       );
       _stale = false;
-      _pending = null;
+      _pendingField = null;
+      _pendingBool = null;
+      _pendingAuthority = null;
     } on BridgeFailure catch (failure) {
       if (failure.status == 409) {
         // The layer moved. Keep the person's choice, and read what won, so
         // the retry is theirs to make against the value they now see.
         _stale = true;
-        _pending = access;
+        _pendingField = field;
+        _pendingBool = boolValue;
+        _pendingAuthority = authorityValue;
         try {
           _apply(await read());
         } catch (error) {
@@ -262,6 +306,7 @@ class MarshalAccessModel extends ChangeNotifier {
       'answerQuestion' => access.answerQuestion,
       'approveAndQueue' => access.approveAndQueue,
       'operate' => access.operate,
+      'merge' => access.merge,
       _ => null,
     };
   }
@@ -270,6 +315,31 @@ class MarshalAccessModel extends ChangeNotifier {
     AccessChoice.inherit => null,
     AccessChoice.allow => true,
     AccessChoice.deny => false,
+  };
+
+  /// A field's label as the section draws it, for [pendingWords].
+  static String _fieldLabel(String field) {
+    if (field == marshalAuthorityField) return 'Approve on its own authority';
+    for (final (wire, label) in marshalAccessFields) {
+      if (wire == field) return label;
+    }
+    return field;
+  }
+
+  /// A kept boolean choice in the section's words.
+  static String _boolChoiceWords(bool? value) => switch (value) {
+    null => 'Inherited',
+    true => 'Allowed',
+    false => 'Denied',
+  };
+
+  /// A kept authority choice in the section's words.
+  static String _authorityChoiceWords(String? authority) => switch (authority) {
+    'standing' => 'Standing',
+    'user_directed' => 'When you direct it',
+    'none' => 'None',
+    null => 'Inherited',
+    _ => authority,
   };
 
   static String _authorityWords(String? authority) => switch (authority) {
@@ -297,6 +367,25 @@ class MarshalAccessModel extends ChangeNotifier {
     approveAndQueue: field == 'approveAndQueue' ? value : base.approveAndQueue,
     approvalAuthority: base.approvalAuthority,
     operate: field == 'operate' ? value : base.operate,
+    operateAuthority: base.operateAuthority,
+    merge: base.merge,
+    mergeAuthority: base.mergeAuthority,
+    mergeStanding: base.mergeStanding,
+  );
+
+  /// [base] with its approval authority replaced and every other field exactly
+  /// as it was read.
+  static MarshalFactoryAccess _withAuthority(
+    MarshalFactoryAccess base,
+    String? authority,
+  ) => MarshalFactoryAccess(
+    read: base.read,
+    createDraft: base.createDraft,
+    editDraft: base.editDraft,
+    answerQuestion: base.answerQuestion,
+    approveAndQueue: base.approveAndQueue,
+    approvalAuthority: authority,
+    operate: base.operate,
     operateAuthority: base.operateAuthority,
     merge: base.merge,
     mergeAuthority: base.mergeAuthority,

@@ -430,15 +430,19 @@ class DefaultsTab extends StatelessWidget {
       ...heading,
       if (access.stale) ...[
         Text(
-          'Someone else changed this project\'s access. Your choice was kept.',
+          'Someone else changed this project\'s access. Your choice'
+          '${access.pendingWords == null ? '' : ' (${access.pendingWords})'} '
+          'was kept.',
           style: e.small.tint(e.attention),
         ),
         const SizedBox(height: Space.s8),
         Row(
           children: [
             Btn(
-              'Apply my choice',
-              onTap: () => unawaited(access.applyPending()),
+              access.saving ? 'Applying…' : 'Apply my choice',
+              onTap: access.saving
+                  ? null
+                  : () => unawaited(access.applyPending()),
             ),
             const SizedBox(width: Space.s8),
             Btn('Discard it', onTap: access.dismissPending),
@@ -472,7 +476,9 @@ class DefaultsTab extends StatelessWidget {
   ) => _choose(
     context,
     title: label,
-    current: _accessChoiceWords(access.choiceOf(field)),
+    // The sheet marks an option by its wire value, so the current choice is
+    // given as one: the words the row shows are for the row.
+    current: access.choiceOf(field).name,
     choices: const [
       ('Inherit', 'inherit'),
       ('Allow', 'allow'),
@@ -493,9 +499,7 @@ class DefaultsTab extends StatelessWidget {
   ) => _choose(
     context,
     title: 'Approve on its own authority',
-    current: access.authority == null
-        ? 'Inherit'
-        : _authorityWords(access.authority),
+    current: access.authority ?? 'inherit',
     choices: const [
       ('Inherit', 'inherit'),
       ('None', 'none'),

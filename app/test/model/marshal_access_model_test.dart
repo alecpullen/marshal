@@ -95,7 +95,77 @@ void main() {
 
     expect(f.model.stale, isTrue);
     expect(f.model.pending?.createDraft, isTrue);
+    expect(f.model.pendingField, 'createDraft');
+    expect(f.model.pendingWords, 'Create drafts: Allowed');
     expect(f.model.failure, isNull, reason: 'a conflict is not a failure');
+  });
+
+  test(
+    'a field this build draws no control for travels back with the write',
+    () async {
+      final f = fixture(
+        stored: const MarshalFactoryAccess(
+          merge: true,
+          mergeAuthority: 'standing',
+          mergeStanding: MergeStandingGrant(grantedBy: 'studio'),
+          operate: true,
+          operateAuthority: 'user_directed',
+        ),
+      );
+      await f.model.load();
+      await f.model.set('createDraft', AccessChoice.allow);
+      await f.model.setAuthority('standing');
+
+      for (final write in f.writes) {
+        expect(write.access.merge, isTrue, reason: 'merge must survive');
+        expect(write.access.mergeAuthority, 'standing');
+        expect(
+          write.access.mergeStanding?.grantedBy,
+          'studio',
+          reason: 'a standing merge grant must survive',
+        );
+        expect(write.access.operate, isTrue);
+        expect(write.access.operateAuthority, 'user_directed');
+      }
+    },
+  );
+
+  test('applying a kept choice rebases its one field on the winner', () async {
+    var refused = false;
+    final writes = <PutMarshalAccessDefaultRequest>[];
+    final model = MarshalAccessModel(
+      projectId: 'p-1',
+      // After the conflict the winner has changed another field: `read` is
+      // now false. Applying the person's choice must keep that.
+      read: () async => marshalAccessFixture(
+        stored: refused
+            ? const MarshalFactoryAccess(read: false)
+            : const MarshalFactoryAccess(read: true),
+        version: refused ? 'v2' : 'v1',
+      ),
+      write: (write) async {
+        writes.add(write);
+        if (!refused) {
+          refused = true;
+          throw BridgeFailure(409, 'the layer moved');
+        }
+        return marshalAccessFixture(version: 'v3');
+      },
+    );
+    await model.load();
+    await model.set('editDraft', AccessChoice.allow);
+    expect(model.stale, isTrue);
+
+    await model.applyPending();
+    final write = writes.last;
+    expect(write.version, 'v2', reason: 'the version that won');
+    expect(write.access.editDraft, isTrue);
+    expect(
+      write.access.read,
+      isFalse,
+      reason: 'the winner\'s change to another field survives',
+    );
+    expect(model.stale, isFalse);
   });
 
   test('applying a kept choice writes against the version that won', () async {

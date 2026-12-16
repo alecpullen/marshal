@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/library_model.dart';
+import 'package:marshal_app/src/model/per_host.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/library/memory_tab.dart';
 
@@ -15,19 +18,38 @@ void main() {
     isolation: 'available',
   );
 
-  MemoryModel model(String root) =>
-      MemoryModel.fixture(const [], project: root);
+  MemoryEntry entry(String content) => MemoryEntry(
+    id: content.length,
+    kind: 'fact',
+    content: content,
+    confidence: 'confirmed',
+    createdAt: '2026-11-17T03:00:00Z',
+    updatedAt: '2026-11-17T03:05:00Z',
+  );
 
-  Widget show(MemoryModel first, {List<String> projects = const []}) =>
-      EmberApp(
-        brightness: Brightness.light,
-        home: MemoryTab(
-          model: first,
-          project: first.project,
-          projects: projects.isEmpty ? [first.project] : projects,
-          modelFor: (root) => model(root),
-        ),
-      );
+  /// The models the Library place keeps: one per project, built and loaded
+  /// when a project is asked for, as `_Library` does at `main.dart`.
+  ForProject<MemoryModel> store() => ForProject<MemoryModel>((root) {
+    final model = MemoryModel.fixture([
+      entry('what $root learned'),
+    ], project: root);
+    unawaited(model.load());
+    return model;
+  }, dispose: (model) => model.dispose());
+
+  Widget show(
+    ForProject<MemoryModel> models,
+    String first, {
+    List<String> projects = const [],
+  }) => EmberApp(
+    brightness: Brightness.light,
+    home: MemoryTab(
+      model: models.of(first)!,
+      project: first,
+      projects: projects.isEmpty ? [first] : projects,
+      modelFor: models.of,
+    ),
+  );
 
   test('memory opens on the project last opened on that host', () {
     final projects = [project('/home/u/alpha'), project('/home/u/beta')];
@@ -68,17 +90,26 @@ void main() {
 
   testWidgets('the tab names its project', (tester) async {
     await tester.pumpWidget(
-      show(model('/home/u/alpha'), projects: ['/home/u/alpha', '/home/u/beta']),
+      show(
+        store(),
+        '/home/u/alpha',
+        projects: ['/home/u/alpha', '/home/u/beta'],
+      ),
     );
     await tester.pumpAndSettle();
 
     expect(find.text('Project'), findsOneWidget);
     expect(find.text('alpha'), findsOneWidget);
+    expect(find.text('what /home/u/alpha learned'), findsOneWidget);
   });
 
   testWidgets('choosing a project reads its memory', (tester) async {
     await tester.pumpWidget(
-      show(model('/home/u/alpha'), projects: ['/home/u/alpha', '/home/u/beta']),
+      show(
+        store(),
+        '/home/u/alpha',
+        projects: ['/home/u/alpha', '/home/u/beta'],
+      ),
     );
     await tester.pumpAndSettle();
 
@@ -91,13 +122,16 @@ void main() {
     await tester.tap(find.text('beta'));
     await tester.pumpAndSettle();
 
-    // The tab now names, and reads, the project that was chosen.
+    // The tab now names, and reads, the project that was chosen: the rows are
+    // beta's, not alpha's under beta's name.
     expect(find.text('beta'), findsOneWidget);
     expect(find.text('alpha'), findsNothing);
+    expect(find.text('what /home/u/beta learned'), findsOneWidget);
+    expect(find.text('what /home/u/alpha learned'), findsNothing);
   });
 
   testWidgets('one project offers no menu', (tester) async {
-    await tester.pumpWidget(show(model('/home/u/alpha')));
+    await tester.pumpWidget(show(store(), '/home/u/alpha'));
     await tester.pumpAndSettle();
 
     expect(find.text('Project'), findsOneWidget);

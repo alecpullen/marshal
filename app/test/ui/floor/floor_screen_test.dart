@@ -111,6 +111,20 @@ void main() {
     );
   }
 
+  testWidgets('an authoritative empty list does not restore fallback rows', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      FloorScreen(model: sampleFloor(), now: now, groups: const []),
+      width: 1440,
+      height: 1000,
+    );
+
+    expect(find.text('Agents working'), findsNothing);
+    expect(find.text('Stacked PR DAG & conduits'), findsNothing);
+  });
+
   testWidgets('renders the attention list, worker rack and the three views', (
     tester,
   ) async {

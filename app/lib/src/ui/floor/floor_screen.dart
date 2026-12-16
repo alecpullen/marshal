@@ -49,7 +49,7 @@ class FloorScreen extends StatefulWidget {
     this.linkedItem,
     this.showQueue = false,
     this.showTimeline = false,
-    this.groups = const <FloorListGroup>[],
+    this.groups,
     this.grouping = FloorGrouping.waitingOn,
     this.foldOverrides,
     this.health = const FloorHealthLine(
@@ -143,8 +143,9 @@ class FloorScreen extends StatefulWidget {
   final bool showTimeline;
 
   /// The attention list's groups, worked out by `floorListGroups` from the
-  /// orders and the bridge's statuses (floor-attention D3, D4).
-  final List<FloorListGroup> groups;
+  /// orders and the bridge's statuses (floor-attention D3, D4). Null asks the
+  /// screen to project groups from the order summaries alone.
+  final List<FloorListGroup>? groups;
 
   /// How the groups are grouped.
   final FloorGrouping grouping;
@@ -480,15 +481,15 @@ class _FloorScreenState extends State<FloorScreen> {
           // groups then fall back to the thread statuses the model already
           // carries, with no age on any row — the same fallback `floorListGroups`
           // applies to a row whose item the bridge did not name.
-          final groups = widget.groups.isNotEmpty
-              ? widget.groups
-              : floorListGroups(
-                  model.allOrders,
-                  const {},
-                  widget.grouping,
-                  widget.now,
-                  unreadable: model.unreadable,
-                );
+          final groups =
+              widget.groups ??
+              floorListGroups(
+                model.allOrders,
+                const {},
+                widget.grouping,
+                widget.now,
+                unreadable: model.unreadable,
+              );
           final folded = resolvedFloorFolded(
             groups,
             narrow: isNarrow,
@@ -1387,7 +1388,7 @@ class _FloorScreenState extends State<FloorScreen> {
   /// Who has [order]'s next move, as plan 3's rows worked it out, so the item
   /// says the same thing its row does.
   FloorWaitGroup _groupOf(FloorOrderSummary order) {
-    for (final group in widget.groups) {
+    for (final group in widget.groups ?? const <FloorListGroup>[]) {
       for (final row in group.rows) {
         if (row.order.host == order.host &&
             row.order.item.id == order.item.id) {

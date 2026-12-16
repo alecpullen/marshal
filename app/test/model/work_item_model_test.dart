@@ -13,7 +13,7 @@ void main() {
     // strip. An interrupting state keeps the stage the bridge recorded.
     const table = <String, (Stage, ThreadStatus, String?)>{
       'draft': (Stage.plan, ThreadStatus.needsYou, null),
-      'queued': (Stage.plan, ThreadStatus.running, null),
+      'queued': (Stage.plan, ThreadStatus.idle, null),
       'preparing': (Stage.plan, ThreadStatus.running, null),
       'implementing': (Stage.implement, ThreadStatus.running, null),
       'repairing': (Stage.implement, ThreadStatus.running, null),

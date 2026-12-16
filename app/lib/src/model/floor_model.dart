@@ -1313,7 +1313,7 @@ FloorOrderSummary _summarize(
   required String Function(String) title,
 }) {
   final stage = stageOf(item);
-  final waiting = wait?.waiting;
+  final waiting = wait?.waiting ?? itemStatus?.waitingOn;
   final status = statusOfItem(item, held: held, waiting: waiting);
   final dag = buildItemDag(item, held: held, waiting: waiting);
   final doneSteps = dag.nodes

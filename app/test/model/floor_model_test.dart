@@ -439,6 +439,31 @@ void main() {
       expect(order.priority.inheritedFromTitle, 'Fix the sign-in redirect');
     });
 
+    test('an item status shows a scheduler wait without a queue snapshot', () {
+      final item = queued('item-1', state: 'reviewing');
+      final model = buildFloorModel(
+        items: [(host: 'local', item: item)],
+        independentAgents: const [],
+        hosts: [_host('local')],
+        needsYouCount: 0,
+        readyPullCount: 0,
+        statuses: {
+          ('local', item.id): FactoryItemStatus.fromJson({
+            'itemId': item.id,
+            'retryNeedsRounds': false,
+            'unpushed': 0,
+            'unpushedKnown': false,
+            'observedAt': '2026-12-12T12:00:00Z',
+            'waitingOn': 'provider',
+            'waitingSince': '',
+          }),
+        },
+      );
+
+      expect(model.allOrders.single.status, ThreadStatus.idle);
+      expect(attentionLine(model.allOrders), isNot(contains('running')));
+    });
+
     test('lanes fill the rack, and the ones nothing holds are empty', () {
       final held = queued('item-1', title: 'Held order');
       final model = project(

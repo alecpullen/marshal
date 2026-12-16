@@ -23,7 +23,8 @@ import 'work_item_model.dart'
         completeLabel,
         completionReceiptOf,
         isNeedDecision,
-        lastActiveOfItem;
+        lastActiveOfItem,
+        waitsForChecksItself;
 
 /// How the Floor's attention list is grouped (D4).
 enum FloorGrouping { waitingOn, programme, stage }
@@ -445,6 +446,10 @@ FloorWaitGroup? _waitGroupOf(
     if (merged) return finishedRow() ? FloorWaitGroup.merged : null;
     return switch (order.status) {
       ThreadStatus.needsYou => FloorWaitGroup.you,
+      ThreadStatus.running
+          when order.item.state == 'checking' ||
+              waitsForChecksItself(order.item) =>
+        FloorWaitGroup.checks,
       ThreadStatus.running => FloorWaitGroup.working,
       ThreadStatus.ready when _readyToMerge(order.item) => FloorWaitGroup.ready,
       _ => FloorWaitGroup.queued,
@@ -473,6 +478,9 @@ FloorWaitGroup? _waitGroupOf(
               _planChangeAwaiting(order.item) == null
           ? FloorWaitGroup.ready
           : FloorWaitGroup.you,
+    // The scheduler can report its next move before it prepares a worker.
+    // Keep an approved order in the queue until its journal advances.
+    'worker' when order.item.state == 'queued' => FloorWaitGroup.queued,
     'worker' => FloorWaitGroup.working,
     // D3 puts a forge the factory cannot read in Waiting on checks: the item
     // is waiting on the forge's answer like it waits on CI's.

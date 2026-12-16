@@ -133,6 +133,7 @@ class FloorList extends StatelessWidget {
     final isFolded = folded.contains(group.key);
     final programme = group.key.startsWith(programmeKeyPrefix);
     return Column(
+      key: ValueKey(group.key),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -146,9 +147,12 @@ class FloorList extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               for (final row in group.rows)
-                narrow
-                    ? _narrowRow(context, row)
-                    : _wideRow(context, row, wide: wide),
+                KeyedSubtree(
+                  key: ValueKey((row.order.host, row.order.item.id)),
+                  child: narrow
+                      ? _narrowRow(context, row)
+                      : _wideRow(context, row, wide: wide),
+                ),
               for (final row in group.unreadable) _unreadableRow(context, row),
             ],
           ),

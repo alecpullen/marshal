@@ -1073,11 +1073,11 @@ Map<String, dynamic> _drain({
   'observedAt': 1763300040000,
   'reason': ?reason,
   'action': ?action,
-  if (kind != null) 'kind': kind,
-  if (fullReason != null) 'fullReason': fullReason,
+  'kind': ?kind,
+  'fullReason': ?fullReason,
   'requestedAt': ?requestedAt,
   'activatedAt': ?activatedAt,
-  if (longestBlocker != null) 'longestBlocker': longestBlocker,
+  'longestBlocker': ?longestBlocker,
   if (blockers.isNotEmpty) 'blockers': blockers,
 };
 

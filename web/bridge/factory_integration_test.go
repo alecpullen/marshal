@@ -284,6 +284,9 @@ func (h *deliveryHarness) spawn(e FactoryEffect) FactoryWorker {
 					return err
 				}
 				report = fmt.Sprintf(`{"operationId":%q,"outcome":"complete","summary":"implemented","narration":{"issue":"fixture issue","approach":"fixture approach","verification":"fixture verification"}}`, fx.ID)
+				if fx.Round > 1 {
+					report = fmt.Sprintf(`{"operationId":%q,"outcome":"complete","summary":"implemented","roundNote":"fixture repair round","narration":{"issue":"fixture issue","approach":"fixture approach","verification":"fixture verification"}}`, fx.ID)
+				}
 				if h.handBack && h.implements == 1 {
 					// The first turn hands the plan back: it finished one piece
 					// and named the two it did not.

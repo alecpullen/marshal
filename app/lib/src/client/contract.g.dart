@@ -10168,6 +10168,7 @@ class FactoryReport {
     required this.inputsAccessible,
     required this.findings,
     this.narration,
+    this.roundNote,
     this.choices,
     this.personOnly,
     this.remaining,
@@ -10184,6 +10185,14 @@ class FactoryReport {
   final bool inputsAccessible;
   final List<ReviewFinding> findings;
   final FactoryNarration? narration;
+  /// RoundNote is what this round did and why, in the worker's own words:
+  /// one or two sentences a repair round writes beside the whole-change
+  /// narration. The bridge assembles every later round's note into the pull
+  /// request description so the round history survives whichever round wrote
+  /// the narration last (design D7). A round-1 report needs none, and it is
+  /// omitted when empty so a report journalled before it existed keeps its
+  /// bytes.
+  final String? roundNote;
   /// Choices is what the worker offered the person when it stopped on a
   /// needs_input report: the ways forward it already weighed, cleaned by the
   /// bridge (design C1, C2). It is omitted when empty and appended last, so a
@@ -10234,6 +10243,7 @@ class FactoryReport {
         json['narration'],
         FactoryNarration.fromJson,
       ),
+      roundNote: json['roundNote'] as String?,
       choices: _listOrNull(
         json['choices'],
         (value) => _object(value, FactoryChoice.fromJson),
@@ -10265,6 +10275,9 @@ class FactoryReport {
     ];
     if (narration != null) {
       json['narration'] = narration!.toJson();
+    }
+    if (roundNote != null) {
+      json['roundNote'] = roundNote;
     }
     if (choices != null) {
       json['choices'] = [

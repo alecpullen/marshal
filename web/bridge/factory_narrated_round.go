@@ -9,11 +9,29 @@ package bridge
 // round while an earlier one did the work: nothing rewrites a round, and a
 // retry resumes into the same step, so a refusal there is permanent.
 func factoryNarratedRound(item FactoryItem) (FactoryRound, bool) {
-	for n := len(item.Rounds) - 1; n >= 0; n-- {
-		r := item.Rounds[n]
+	return factoryNarratedRoundIn(item.Rounds)
+}
+
+// factoryNarratedRoundIn is factoryNarratedRound over a slice of rounds, so a
+// caller holding the item's rounds rather than the item itself reads the same
+// newest narration.
+func factoryNarratedRoundIn(rounds []FactoryRound) (FactoryRound, bool) {
+	for n := len(rounds) - 1; n >= 0; n-- {
+		r := rounds[n]
 		if r.Implementation != nil && r.Implementation.Narration != nil {
 			return r, true
 		}
 	}
 	return FactoryRound{}, false
+}
+
+// factoryCurrentDescription renders the narration factoryNarratedRound selects
+// now: the whole-change account the pull request description currently carries.
+// An item with no narration has no description to show.
+func factoryCurrentDescription(item FactoryItem) string {
+	narrated, ok := factoryNarratedRound(item)
+	if !ok || narrated.Implementation == nil || narrated.Implementation.Narration == nil {
+		return ""
+	}
+	return factoryNarrationText(*narrated.Implementation.Narration)
 }

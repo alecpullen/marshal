@@ -978,10 +978,14 @@ func TestFactoryPlainMarkdownLifecycle(t *testing.T) {
 			return res, nil
 		default:
 			implementCalls++
-			return factorySynthResponse{
+			res := factorySynthResponse{
 				Outcome: "complete", Summary: "implemented",
 				Narration: &factorySynthNarration{Issue: "the issue", Approach: "the approach", Verification: "go test ./web/bridge/..."},
-			}, nil
+			}
+			if implementCalls > 1 {
+				res.RoundNote = "fixed the earlier finding"
+			}
+			return res, nil
 		}
 	}
 

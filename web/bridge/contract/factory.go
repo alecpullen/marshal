@@ -436,6 +436,14 @@ type FactoryReport struct {
 	InputsAccessible bool              `json:"inputsAccessible"`
 	Findings         []ReviewFinding   `json:"findings"`
 	Narration        *FactoryNarration `json:"narration,omitempty"`
+	// RoundNote is what this round did and why, in the worker's own words:
+	// one or two sentences a repair round writes beside the whole-change
+	// narration. The bridge assembles every later round's note into the pull
+	// request description so the round history survives whichever round wrote
+	// the narration last (design D7). A round-1 report needs none, and it is
+	// omitted when empty so a report journalled before it existed keeps its
+	// bytes.
+	RoundNote string `json:"roundNote,omitempty"`
 	// Choices is what the worker offered the person when it stopped on a
 	// needs_input report: the ways forward it already weighed, cleaned by the
 	// bridge (design C1, C2). It is omitted when empty and appended last, so a

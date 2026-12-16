@@ -67,12 +67,13 @@ const (
 const synthesizeImplementerSchema = `{
   "type": "object",
   "additionalProperties": false,
-  "required": ["outcome", "summary", "question", "reason", "choices", "personOnly", "remaining", "leftForPerson", "narration"],
+  "required": ["outcome", "summary", "question", "reason", "choices", "personOnly", "remaining", "leftForPerson", "narration", "roundNote"],
   "properties": {
     "outcome": {"type": "string", "enum": ["complete", "needs_input", "incomplete", "partial"]},
     "summary": {"type": "string"},
     "question": {"type": "string"},
     "reason": {"type": "string"},
+    "roundNote": {"type": "string"},
     "choices": {
       "type": "array",
       "items": {
@@ -623,6 +624,7 @@ func synthesizeDropForeignFields(res *acpwire.SynthesizeReportResult, role, outc
 	}
 	if role != acpwire.SynthesizeRoleImplementer || outcome != acpwire.SynthesizeOutcomeComplete {
 		res.Narration = nil
+		res.RoundNote = ""
 	}
 }
 
@@ -646,6 +648,7 @@ func synthesizeNormalizeNarration(res *acpwire.SynthesizeReportResult, outcome s
 	if res.Narration != nil {
 		synthesizeClampNarration(res.Narration)
 	}
+	res.RoundNote = synthesizeTruncateRunes(strings.TrimSpace(res.RoundNote), synthesizeMaxSectionRunes)
 	return nil
 }
 
@@ -909,6 +912,7 @@ Rules:
 
 Rules:
 - Use outcome "complete" only when the turn finished the task. It needs a summary of what changed and a narration: issue (the problem the change solves) and approach (what the change does about it), plus existingBehaviour, alternatives, tradeoffs, choice, verification and limitations wherever the turn shows them.
+- If the turn wrote a separate short note on what this round did and why (a round note, beside the whole-change narration), copy it into roundNote in the turn's own words; otherwise leave roundNote empty. Never invent one for a round that wrote none.
 - Use outcome "partial" when the turn handed work back on purpose: it finished part of the plan, committed that work, and said what is left. It needs a non-empty summary of what it finished and a non-empty "remaining" list, one entry per piece of plan work still to do, in the turn's own words. "I stopped at task 2; tasks 2b and 3 remain" is partial. Say what remains as work, not as an apology.
 - Use outcome "incomplete" when the turn did not reach a state it chose: it was cut off, its output stopped mid-sentence or ran out of room, it stopped without saying why, or its output cannot be read. That is a turn with no usable account of itself, and a person has to look at it.
 - These two are not interchangeable. A hand-back names what is left and can be resumed exactly where it stopped; a cut-off turn cannot be resumed, because nothing in it says what is missing. When the turn names what remains, answer "partial". When you cannot tell what it did or what is left, answer "incomplete". Never answer "complete" for either, and never answer "partial" for a turn you could not read.

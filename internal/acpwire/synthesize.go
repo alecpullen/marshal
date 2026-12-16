@@ -142,6 +142,10 @@ type SynthesizeReportResult struct {
 	Findings []SynthesizeFinding `json:"findings"`
 	// Narration is a completed implementer's account of the change.
 	Narration *SynthesizeNarration `json:"narration,omitempty"`
+	// RoundNote is what this round did and why, a sentence or two the worker
+	// wrote beside the whole-change narration of a later round. It is omitted
+	// when the turn wrote none (round 1, a review, a partial or a question).
+	RoundNote string `json:"roundNote,omitempty"`
 	// Model and Attempts are diagnostics: which model answered, and how many
 	// attempts the bounded repair retry took.
 	Model    string `json:"model,omitempty"`

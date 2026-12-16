@@ -49,6 +49,24 @@ type FactoryDefaults struct {
 	// draft may still override it, and selecting a profile beside a legacy
 	// pre-push command is refused.
 	PrePublishProfile string `json:"prePublishProfile,omitempty"`
+	// OCR is the project's default OCR setting, inherited by a handoff that
+	// states none (factory OCR D1-D4). A profile's resolved descriptor is
+	// never stored here: resolution reads host/ocr_profiles for the project.
+	OCR *FactoryOCRConfig `json:"ocr,omitempty"`
+}
+
+// FactoryOCRProfile is one safe OCR profile choice a project's settings read
+// offers: alias, frozen digest, destination origin, model, version and
+// whether its local prerequisites hold on this host right now. It carries no
+// binary path, rule path or credential, and inspecting it never contacts a
+// provider.
+type FactoryOCRProfile struct {
+	Alias     string `json:"alias"`
+	Digest    string `json:"digest"`
+	Origin    string `json:"origin,omitempty"`
+	Model     string `json:"model,omitempty"`
+	Version   string `json:"version,omitempty"`
+	Available bool   `json:"available"`
 }
 
 // ProjectSettings is one project's settings document. The ETag that names a
@@ -81,6 +99,10 @@ type ProjectSettings struct {
 	// AutoAssessPlanChanges turns automatic assessment of a proposed factory
 	// plan revision on or off. Nil means the default, which is on.
 	AutoAssessPlanChanges *bool `json:"autoAssessPlanChanges,omitempty"`
+	// OCRProfiles lists the safe OCR profile choices the host offers, filled
+	// on a settings read and never stored (factory OCR D2). It is omitted when
+	// the host reports none or cannot be reached.
+	OCRProfiles []FactoryOCRProfile `json:"ocrProfiles,omitempty"`
 }
 
 // MirrorHealth is whether a repository's mirror exists and how fresh it is.

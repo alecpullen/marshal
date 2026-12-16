@@ -9,6 +9,7 @@ import '../../model/backlog_model.dart';
 import '../../model/child_thread_model.dart';
 import '../../model/composer_model.dart';
 import '../../model/drafts_model.dart';
+import '../../model/factory_priority.dart';
 import '../../model/factory_store.dart';
 import '../../model/floor_list_model.dart';
 import '../../model/floor_model.dart';
@@ -1529,6 +1530,14 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                       position: item.submission!.position,
                       size: item.submission!.size,
                     ),
+              // The draft's derived priority, read from the bridge's status when
+              // it served one, else its own stored tier (factory queue priority
+              // D2, D8). A draft's effective tier can still be inherited.
+              priority: _priorityInfoOf(
+                host,
+                id: item.id,
+                ownPriority: item.priority,
+              ),
             ),
       ];
     }
@@ -1569,11 +1578,50 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                 for (final other in saved.notAlongside) titleOf(other),
               ],
               submission: draft.submission,
+              priority: draft.priority,
             );
           }
           return null;
         },
+        // A whole submission's unapproved drafts are moved to one tier in the
+        // batch request (factory queue priority D5, D8). The factory store keeps
+        // the answer and notifies the sheet; the queue is read again so a Floor
+        // behind it shows the move.
+        onSetSubmissionPriority: (ids, priority) async {
+          try {
+            await factory.setPriorityBatch(host, ids, priority);
+            final latest = _queueFor(host);
+            if (latest != null) unawaited(latest.refresh());
+            return null;
+          } catch (error) {
+            return describeFailure(error);
+          }
+        },
       ),
+    );
+  }
+
+  /// One item's derived priority from the bridge's status when it served one,
+  /// else its own stored tier (factory queue priority D2). The donor title is
+  /// resolved from the same list the sheet draws its rows from.
+  PriorityInfo _priorityInfoOf(
+    String host, {
+    required String id,
+    String? ownPriority,
+  }) {
+    final status = widget.factory?.statusOf(host, id);
+    final donor = (status?.inheritedFrom ?? '').trim();
+    String? donorTitle;
+    if (donor.isNotEmpty) {
+      final other = widget.factory?.byId(host, donor);
+      final name = other?.title.trim() ?? '';
+      donorTitle = name.isEmpty ? donor : name;
+    }
+    return PriorityInfo.fromWire(
+      priority: status?.priority ?? ownPriority,
+      effectivePriority: status?.effectivePriority,
+      inheritedFrom: status?.inheritedFrom,
+      inheritedFromTitle: donorTitle,
     );
   }
 
@@ -2533,6 +2581,13 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           // an answer lands, so the card leaves when the bridge says so.
           inbox: widget.inbox,
           onWorkerAsked: () => unawaited(factory.refresh(thread.host)),
+          // A priority change moves the order in the host's queue too, so the
+          // Floor's queue view is read again when one is present (factory queue
+          // priority D8).
+          onPriorityChanged: () {
+            final queue = _queueFor(thread.host);
+            if (queue != null) unawaited(queue.refresh());
+          },
           // A need, and a merge that waits for one, open another item's
           // thread: the item's screen is where a person decides about it.
           onOpenItem: (id) =>
@@ -3486,6 +3541,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             ? null
             : (itemID, {before, after}) =>
                   unawaited(queue.move(itemID, before: before, after: after)),
+        onSetQueuePriority: queue == null
+            ? null
+            : (itemID, priority) =>
+                  unawaited(queue.setPriority(itemID, priority)),
         queueMoveFailure: queue?.moveFailure,
         onRetryQueue: queue == null ? null : () => unawaited(queue.refresh()),
         onApproveTogether: queue == null || widget.factory == null
@@ -3549,6 +3608,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
               // `ask` is the bridge's answer about the fleet, which no stream
               // carries to it.
               onWorkerAsked: () =>
+                  unawaited(queue?.refresh() ?? Future.value()),
+              onPriorityChanged: () =>
                   unawaited(queue?.refresh() ?? Future.value()),
               readModels: () =>
                   retryModelChoices(widget.inbox.client(order.host)),
@@ -5067,6 +5128,7 @@ class _WorkItemPlace extends StatefulWidget {
     this.onDiscarded,
     this.inbox,
     this.onWorkerAsked,
+    this.onPriorityChanged,
   });
 
   final model.ThreadRef thread;
@@ -5124,6 +5186,10 @@ class _WorkItemPlace extends StatefulWidget {
   /// Asks again what the host's items are doing, after a worker's request was
   /// answered: the card leaves when the bridge stops reporting it, not before.
   final VoidCallback? onWorkerAsked;
+
+  /// Called once the item's priority moved, so the host's queue view can be
+  /// read again (factory queue priority D8).
+  final VoidCallback? onPriorityChanged;
 
   @override
   State<_WorkItemPlace> createState() => _WorkItemPlaceState();
@@ -5320,6 +5386,50 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
       onProposeChange: build == null
           ? null
           : () => unawaited(_propose(context, host, view)),
+      // The plan change waiting for the person (plan change review plan,
+      // task 3): one card's three commands, each naming the exact proposal,
+      // version and candidate the person read, so a stale one is refused and
+      // the card says so in the bridge's words.
+      onAuthorizePlanChange: view.planChange == null
+          ? null
+          : (routing, strategy) => store.authorizeRevision(
+              host,
+              item.id,
+              proposalId: view.planChange!.id,
+              proposalVersion: view.planChange!.version,
+              baseRevision: view.planChange!.baseRevision,
+              baseHash: view.planChange!.baseHash,
+              candidateHash: view.planChange!.candidateHash,
+              routing: routing,
+              strategy: strategy,
+            ),
+      onRejectPlanChange: view.planChange == null
+          ? null
+          : () => store.rejectRevision(
+              host,
+              item.id,
+              proposalId: view.planChange!.id,
+              proposalVersion: view.planChange!.version,
+            ),
+      onWithdrawPlanChange: view.planChange == null
+          ? null
+          : () => store.withdrawRevision(
+              host,
+              item.id,
+              proposalId: view.planChange!.id,
+              proposalVersion: view.planChange!.version,
+            ),
+      // A proposal written against a revision that has moved is proposed again
+      // against the revision approved now, carrying the same text: the bridge
+      // refuses the old one rather than rebasing it silently.
+      onReproposePlanChange: view.planChange == null
+          ? null
+          : () => _propose(
+              context,
+              host,
+              view,
+              proposed: view.planChange!.proposed,
+            ),
       // The files this draft was built from, re-read at the refs it recorded
       // (factory-authoring 4 D2). Only a draft with a recorded source offers it,
       // which the tab decides from the item it draws.
@@ -5371,6 +5481,11 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
       outcome: store.outcomeOf(host, item.id),
       onRetry: widget.onRetry,
       onOpenItem: widget.onOpenItem,
+      onSetPriority: (priority) => _command(() async {
+        await store.setPriority(host, item.id, priority);
+        widget.onPriorityChanged?.call();
+        return null;
+      }),
       onDropNeed: (needID) =>
           _command(() => store.dropNeed(host, item.id, needID)),
       onApprove: () => _command(() => store.approve(host, item.id)),
@@ -5445,11 +5560,17 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
 
   /// Opens the plan-revision sheet: the approved plan against the proposed
   /// one, and the one action that sends it (F6 decision 6).
+  ///
+  /// [proposed] pre-fills the field with a change that was written before —
+  /// what a proposal refused for naming a revision that has moved is answered
+  /// with, since the same text is proposed again against the revision approved
+  /// now (plan change review plan, task 3).
   Future<void> _propose(
     BuildContext context,
     String host,
-    WorkItemView view,
-  ) async {
+    WorkItemView view, {
+    String? proposed,
+  }) async {
     final model = RevisionModel(
       approved: view.plan,
       spec: view.spec,
@@ -5466,6 +5587,7 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
         );
       },
     );
+    if (proposed != null) model.change(proposed);
     await showRevisionSheet(context, model);
     model.dispose();
   }
@@ -5952,6 +6074,7 @@ class _FloorItemHost extends StatefulWidget {
     this.factory,
     this.inbox,
     this.onWorkerAsked,
+    this.onPriorityChanged,
     required this.readModels,
     required this.steerWorker,
     required this.onAttachTui,
@@ -5986,6 +6109,10 @@ class _FloorItemHost extends StatefulWidget {
   /// Called once a worker's request was answered, so the queue that reported it
   /// is read again.
   final VoidCallback? onWorkerAsked;
+
+  /// Called once the item's priority moved, so the host's queue view can be
+  /// read again (factory queue priority D8).
+  final VoidCallback? onPriorityChanged;
   final Future<List<ModelChoice>> Function() readModels;
   final Future<void> Function(String sessionId, String text) steerWorker;
   final void Function(String command) onAttachTui;
@@ -6188,6 +6315,13 @@ class _FloorItemHostState extends State<_FloorItemHost> {
       workerAskRole: order.workerAsk?.role ?? '',
       attachCommand: attachCommand,
       onOpenItem: widget.onOpenItem,
+      onSetPriority: store == null
+          ? null
+          : (priority) => _command(() async {
+              await store.setPriority(host, item.id, priority);
+              widget.onPriorityChanged?.call();
+              return null;
+            }),
       onTogglePin: widget.onTogglePin,
       onClose: widget.onClose,
       onAnswerWorkerAsk: inbox == null

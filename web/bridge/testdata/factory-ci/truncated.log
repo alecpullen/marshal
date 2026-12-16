@@ -1,0 +1,3 @@
+    x_test.go:99: some earlier failure body line
+FAIL	github.com/acme/proj/pkg	0.021s
+FAIL

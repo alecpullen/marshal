@@ -977,8 +977,14 @@ def register(s: Suite) -> None:
             response=r,
         )
 
-    def answering_the_ask_lets_the_restart_serve_the_new_generation(c: Ctx) -> None:
-        """The held request fires only once the ask is answered, and reports the new build."""
+    def a_hand_over_carries_the_parked_ask_to_the_new_generation(c: Ctx) -> None:
+        """A compatible pair hands over: the restart serves the new generation, and
+        the parked ask moves with its agent to it and is answered there.
+
+        The staged pair is this build and the worker's agents are socket-served, so
+        the drain is a hand-over (fast restart, R3): it waits for the bridge's own
+        work and not for the parked turn, which the next process carries.
+        """
         fixture = _fixture(c)
         a, b = fixture.contexts["A"], fixture.contexts["B"]
         restarted = fixture.request_restart
@@ -987,38 +993,41 @@ def register(s: Suite) -> None:
         )
         instance = fixture.summary["hosts"]["worker"]["instanceId"]
         pair = c.get("drain_pair")
-
-        # The deployment's own non-forced restart request, which the drain's
-        # final barrier holds: it is one request the operator can leave here.
-        handle = restarted("worker")
-        s.expect(
-            handle.wait_for(lambda text: "waiting for" in text, timeout=_WAIT),
-            "the restart request did not report a drain holding it: "
-            f"{handle.output()[-500:]}",
-        )
-        s.expect(
-            "restarting" not in handle.output(),
-            f"the daemon restarted while its work was still parked: {handle.output()[-500:]}",
-        )
-
-        # Answering the ask is what lets the gate seal, and only then does the
-        # activation commit. The decision names the tool call this drain's park
-        # reported — the one the marker recorded — never a fixed id.
-        session = c.get("drain_session")
         tool_call = c.get("drain_tool_call")
         if not tool_call:
-            handle.stop()
             raise Failure(
                 "the drain's park recorded no tool call to answer, so the ask holding the "
                 "drain cannot be settled and activation is unproved"
             )
-        resolved = a.post(
-            f"/api/hosts/worker/api/permissions/{tool_call}", {"approved": True}
+
+        # The drain says which kind it is, and the parked turn is listed as work
+        # the restart leaves running rather than waits for.
+        drain = _drain_status(a, "worker")
+        s.expect(
+            drain.get("kind") == "handover",
+            f"the drain reports kind {drain.get('kind')!r}, want 'handover': the staged pair "
+            "can drive the agents already running",
+            request="GET /api/hosts/worker/api/daemon",
+            response=drain,
         )
-        s.expect_ok(resolved, request=f"POST /api/hosts/worker/api/permissions/{tool_call}")
+        s.expect(
+            any(x.get("carriedOver") for x in (drain.get("blockers") or [])),
+            "no blocker is marked carried over for the parked turn: "
+            + json.dumps((drain.get("blockers") or [])[:400]),
+            request="GET /api/hosts/worker/api/daemon",
+            response=drain,
+        )
+
+        # The deployment's own non-forced restart request. A hand-over does not
+        # wait for the parked turn: the request serves the new generation.
+        handle = restarted("worker")
         s.expect(
             handle.wait_for(lambda text: "restarted" in text, timeout=_WAIT + 30),
-            "the restart never completed after the ask was answered: " + handle.output()[-800:],
+            "the restart request did not serve the new generation: " + handle.output()[-800:],
+        )
+        s.expect(
+            "waiting for" not in handle.output(),
+            f"a hand-over reported a drain holding it: {handle.output()[-500:]}",
         )
         _receipt(fixture, "restart-output", {"worker": handle.output()})
 
@@ -1030,6 +1039,35 @@ def register(s: Suite) -> None:
             _wait_for_worker_live(a) is not None,
             "the worker never came back live over its tunnel after the restart",
             request="GET /api/hosts",
+        )
+
+        # The parked ask outlived the re-exec: the agent re-offered it to the new
+        # generation, which reports the same tool call parked again. Answering it
+        # there lets the turn finish, once.
+        s.expect(
+            wait_until(
+                lambda: _agent_parked_on(a, tool_call),
+                timeout=_WAIT,
+                what="the parked ask to be offered again on the new generation",
+            ),
+            "the parked ask was not offered again after the hand-over: "
+            + json.dumps(a.get("/api/hosts/worker/api/agents").body)[:400],
+            request="GET /api/hosts/worker/api/agents",
+            response=a.get("/api/hosts/worker/api/agents").body,
+        )
+        resolved = a.post(
+            f"/api/hosts/worker/api/permissions/{tool_call}", {"approved": True}
+        )
+        s.expect_ok(resolved, request=f"POST /api/hosts/worker/api/permissions/{tool_call}")
+        marks = fixture.markers_of("worker")
+        s.expect(
+            wait_until(
+                lambda: _lines(marks["result"]) == [tool_call],
+                timeout=_WAIT,
+                what="the carried turn to record its one result",
+            ),
+            f"the carried turn recorded {_lines(marks['result'])!r}, want one line {tool_call!r}",
+            response=_read(marks["result"]),
         )
 
         # Both devices read the new generation from the daemon itself. The
@@ -1232,7 +1270,7 @@ def register(s: Suite) -> None:
         ("one drain is one operation on both devices", one_drain_is_one_operation_on_both_devices),
         ("the drain's blocker names the parked work", the_blocker_names_the_parked_work),
         ("a send a drain refuses is retryable, never queued", a_refused_prompt_is_retryable_and_not_queued),
-        ("answering the ask lets the restart serve the new generation", answering_the_ask_lets_the_restart_serve_the_new_generation),
+        ("a hand-over serves the new generation and carries the parked ask", a_hand_over_carries_the_parked_ask_to_the_new_generation),
         ("a withdrawn drain reopens admission", a_withdrawn_drain_reopens_admission),
         ("a destination with its Studio opt-in off refuses both actions", a_destination_with_its_opt_in_off_refuses_both_actions),
         ("a restarted worker keeps its identity through the tunnel", worker_restart_keeps_its_identity),
@@ -1270,6 +1308,24 @@ def _agent_pending(context, agent_id: str, tool_call_id: str) -> bool:
     for agent in resp.body:
         if agent.get("id") != agent_id:
             continue
+        pending = agent.get("pending") or {}
+        if pending.get("id") == tool_call_id:
+            return True
+    return False
+
+
+def _agent_parked_on(context, tool_call_id: str) -> bool:
+    """Whether any agent the daemon reports is parked on tool_call_id.
+
+    A hand-over carries the agent into the new generation under its own record,
+    and the ask it re-offered names the same tool call; the agent is found by
+    that rather than by an id the operator journey does not hold across the
+    re-exec.
+    """
+    resp = context.get("/api/hosts/worker/api/agents")
+    if not resp.ok or not isinstance(resp.body, list):
+        return False
+    for agent in resp.body:
         pending = agent.get("pending") or {}
         if pending.get("id") == tool_call_id:
             return True

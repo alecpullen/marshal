@@ -1536,6 +1536,11 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 	// failed pre-push check: that answer is the round the item already has, so
 	// no round is spent and the allowance is never consulted (design C4).
 	prePushRepair := false
+	// directCI is the evidence a direct CI repair is routed on by this pass: the
+	// effect derived below carries it, so a dedicated repair resume and the
+	// implementation that consumes the shortcut both name what they answer
+	// (direct CI repair D2).
+	var directCI *FactoryDirectCIRepair
 	// restack stays true while a restack is owed, so everything that reads the
 	// stack's news (the moved base above, the draft of a ready pull request)
 	// treats a deferred restack as the owed one it is. Only the derivation of
@@ -1756,6 +1761,26 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			} else if last.Kind == "resume" && len(i.Approvals) > 0 && last.ApprovalRevision != i.Approvals[len(i.Approvals)-1].Revision && factoryImplementerRouteChanged(i) {
 				kind = "spawn"
 				role = "implementer"
+			} else if last.Kind == "resume" && last.DirectCIRepair != nil {
+				// The dedicated repair resume is bound to the source head and
+				// approval it was opened on (direct CI repair D2). Its
+				// continuation revalidates that evidence: a CI rerun, a moved
+				// head or a superseded approval answers no, and the item returns
+				// to the park boundary for a fresh routing decision rather than
+				// spending the shortcut on stale evidence.
+				conf := i.Approvals[len(i.Approvals)-1].Config
+				if payload, ok := factoryDirectCIRepairContinue(i, *last, observed, conf); ok {
+					kind = "implement"
+					role = "implementer"
+					directCI = payload
+				} else if !factoryRevisionCurrent(i, last.DirectCIRepair.ApprovalRevision) {
+					// A superseded approval uses the existing revision flow.
+					kind = "implement"
+					role = "implementer"
+				} else {
+					kind = "park"
+					role = "implementer"
+				}
 			} else if to := factoryParkedResumeTo(i); last.Kind == "resume" && to != "" {
 				// The resume followed the park that handed this item to the
 				// person, so it continues into the step the wait interrupted
@@ -1856,6 +1881,20 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 						kind = "set_ready"
 						role = ""
 						break
+					}
+					if ciState == "failed" {
+						// A clear Go test failure on this head is the approved
+						// implementer's to repair before a review is commissioned
+						// (direct CI repair D2): derive the ordinary implement step
+						// through its usual gates, carrying the compact evidence.
+						// Only one direct repair is consumed per approval revision,
+						// and any uncertainty keeps the existing reviewer path.
+						if payload, ok := factoryDirectCIRepairFor(i, *r, observed, conf); ok {
+							kind = "implement"
+							role = "implementer"
+							directCI = payload
+							break
+						}
 					}
 					kind = "spawn"
 					role = "reviewer"
@@ -2330,6 +2369,22 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 		return i, nil, nil
 	}
 	e := factoryNextBased(&i, kind, role, round, base, now)
+	if directCI != nil && (kind == "implement" || kind == "resume") {
+		// The compact evidence rides the dedicated repair resume, when the
+		// implementer is parked, and the implementation that consumes the
+		// shortcut (direct CI repair D2). It is copied so the effect and the
+		// journal hold the same value, never an alias into the round.
+		payload := factoryCopy(*directCI)
+		e.DirectCIRepair = &payload
+		i.Effects[len(i.Effects)-1].DirectCIRepair = &payload
+		if kind == "implement" {
+			// One history entry at implementation preparation names the source
+			// round and why the reviewer was skipped (direct CI repair D3). The
+			// state transition itself is factoryNextBased's, as for every other
+			// implementation.
+			i.History = append(i.History, FactoryEvent{At: now, Kind: "direct_ci_repair", EffectID: e.ID, Message: factoryDirectCIRepairHistoryMessage(directCI)})
+		}
+	}
 	// A continuation is announced with the round it opens, so the history says
 	// the work was continued rather than repaired. It is written beside the
 	// effect that runs it, which is what a reader follows to the round, and the
@@ -2760,6 +2815,10 @@ func factoryRoundReviewBlocksAcceptance(i FactoryItem, r FactoryRound) bool {
 func factoryRoundMovesTo(r *FactoryRound, head string) {
 	if head != "" && head != r.HeadSHA {
 		r.Acceptance = nil
+		// Shadow OCR evidence describes the range it was keyed to. A new head is
+		// a new candidate, so old evidence is never attached to it (D4). A
+		// carried review keeps its own provenance on the report itself.
+		r.OCRRun = nil
 		// A re-run or target wait recorded for the head the round left describes
 		// that head and nothing the new one reports (design D6).
 		r.Reruns = nil
@@ -4980,29 +5039,62 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 	if len(i.Effects) > 0 {
 		e := i.Effects[len(i.Effects)-1]
 		if e.Status == "prepared" && i.State != "stopping" {
-			// Every step a provider is spent on is checked, not only the two a
-			// worker runs a turn for: a prepared spawn or resume is the step that
-			// takes the lane and starts the worker whose first turn would then
-			// wait, so dispatching it while the provider is paused or full is
-			// exactly the lane the hold exists to keep free (plan 4 decision 2).
-			// The kind set is factoryProviderTurnSteps, the same one the
-			// derivation path and the hold reporting read.
-			if factoryProviderTurnSteps[e.Kind] && i.Decision == nil {
-				if _, _, waiting := c.providerWait(i); waiting {
-					// The provider this item's turn runs on is paused: the turn
-					// is sent when the pause lifts (factory_provider_limits.go).
-					return nil
+			if e.DirectCIRepair != nil && i.Decision == nil {
+				// The direct CI repair evidence is bound to its source head and
+				// approval, so it is revalidated at the dispatch boundary: a
+				// prepared effect that waited (a slot, a paused lane, a restart)
+				// is not dispatched on evidence a CI rerun has changed (direct CI
+				// repair D2). When it no longer holds, the prepared effect is
+				// withdrawn and the item derives from the park boundary again
+				// with the current observation.
+				updated, decision, err := c.revalidateDirectCIRepairAtDispatch(ctx, i, e)
+				if err != nil {
+					return err
 				}
-				if _, held := c.providerHeld(i, e.Kind); held {
-					// The provider's plan is too full to start the turn on, so it
-					// waits for the window that is full to reset rather than
-					// spending the turn on a refusal (factory_provider_usage.go,
-					// plan 4 decision 2). A turn already running is never stopped:
-					// only the start of the next one waits.
+				switch decision {
+				case directCIRepairDispatchWait:
+					// The forge did not answer this pass: the prepared effect
+					// stays prepared for a later tick and nothing is dispatched
+					// on evidence the forge did not give.
 					return nil
+				case directCIRepairDispatchWithdrawn:
+					i = updated
+				default:
+					if factoryProviderTurnSteps[e.Kind] && i.Decision == nil {
+						if _, _, waiting := c.providerWait(i); waiting {
+							return nil
+						}
+						if _, held := c.providerHeld(i, e.Kind); held {
+							return nil
+						}
+					}
+					return c.dispatchIfLaneFree(ctx, i, e)
 				}
+			} else {
+				// Every step a provider is spent on is checked, not only the two a
+				// worker runs a turn for: a prepared spawn or resume is the step that
+				// takes the lane and starts the worker whose first turn would then
+				// wait, so dispatching it while the provider is paused or full is
+				// exactly the lane the hold exists to keep free (plan 4 decision 2).
+				// The kind set is factoryProviderTurnSteps, the same one the
+				// derivation path and the hold reporting read.
+				if factoryProviderTurnSteps[e.Kind] && i.Decision == nil {
+					if _, _, waiting := c.providerWait(i); waiting {
+						// The provider this item's turn runs on is paused: the turn
+						// is sent when the pause lifts (factory_provider_limits.go).
+						return nil
+					}
+					if _, held := c.providerHeld(i, e.Kind); held {
+						// The provider's plan is too full to start the turn on, so it
+						// waits for the window that is full to reset rather than
+						// spending the turn on a refusal (factory_provider_usage.go,
+						// plan 4 decision 2). A turn already running is never stopped:
+						// only the start of the next one waits.
+						return nil
+					}
+				}
+				return c.dispatchIfLaneFree(ctx, i, e)
 			}
-			return c.dispatchIfLaneFree(ctx, i, e)
 		}
 	}
 	if i.State != "stopping" && i.Decision == nil {
@@ -6465,7 +6557,7 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		if i.State != "draft" {
 			return fmt.Errorf("%w: the item is %s, and only a draft can be approved", ErrFactoryConflict, i.State)
 		}
-		a := FactoryApproval{Revision: uint64(len(i.Approvals) + 1), Plan: i.Draft.Plan, Spec: i.Draft.Spec, PlanFrom: factoryCloneSource(i.Draft.PlanFrom), SpecFrom: factoryCloneSource(i.Draft.SpecFrom), PlanHash: factoryApprovalHash(i.Draft.Plan, i.Draft.Spec, i.Draft.EditSnapshot), Config: i.Draft.Config, EditSnapshot: factoryCloneSnapshot(i.Draft.EditSnapshot), ApprovedAt: now}
+		a := FactoryApproval{Revision: uint64(len(i.Approvals) + 1), Plan: i.Draft.Plan, Spec: i.Draft.Spec, PlanFrom: factoryCloneSource(i.Draft.PlanFrom), SpecFrom: factoryCloneSource(i.Draft.SpecFrom), PlanHash: factoryApprovalHash(i.Draft.Plan, i.Draft.Spec, i.Draft.EditSnapshot), Config: factoryCloneConfig(i.Draft.Config), EditSnapshot: factoryCloneSnapshot(i.Draft.EditSnapshot), ApprovedAt: now}
 		if c.ImplementerFreeze != nil && c.ReviewerFreeze != nil {
 			// The resolved pair this revision freezes rides the same append as
 			// the approval, so a later default change cannot reach it.
@@ -6577,7 +6669,7 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 			// omits the snapshot drops the selection, because the caller said
 			// what this draft is now made of. The record of where the text came
 			// from is taken the same way, for the same reason.
-			a := FactoryApproval{Revision: uint64(len(i.Approvals) + 1), Plan: r.Plan, Spec: r.Spec, PlanFrom: factoryCloneSource(r.PlanFrom), SpecFrom: factoryCloneSource(r.SpecFrom), PlanHash: factoryApprovalHash(r.Plan, r.Spec, r.EditSnapshot), Config: r.Config, EditSnapshot: factoryCloneSnapshot(r.EditSnapshot), ApprovedAt: now}
+			a := FactoryApproval{Revision: uint64(len(i.Approvals) + 1), Plan: r.Plan, Spec: r.Spec, PlanFrom: factoryCloneSource(r.PlanFrom), SpecFrom: factoryCloneSource(r.SpecFrom), PlanHash: factoryApprovalHash(r.Plan, r.Spec, r.EditSnapshot), Config: factoryCloneConfig(r.Config), EditSnapshot: factoryCloneSnapshot(r.EditSnapshot), ApprovedAt: now}
 			if c.ImplementerFreeze != nil && c.ReviewerFreeze != nil {
 				a.ImplementerSubagents, a.ReviewerSubagents = *c.ImplementerFreeze, *c.ReviewerFreeze
 			}

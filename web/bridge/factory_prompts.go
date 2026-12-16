@@ -871,6 +871,26 @@ func factoryRepairReviewSection(item FactoryItem, effect FactoryEffect) string {
 	return b.String()
 }
 
+// factoryReviewerDescriptionSection shows the reviewer the description the pull
+// request carries now — the newest whole-change narration and the round history
+// the bridge assembles — and makes a description that does not describe the diff
+// a should-fix finding named "description" (design D7).
+func factoryReviewerDescriptionSection(item FactoryItem) string {
+	var b strings.Builder
+	b.WriteString("Pull request description:\n")
+	if description := factoryCurrentDescription(item); description != "" {
+		b.WriteString(description)
+		b.WriteString("\n")
+	}
+	if rounds := factoryRoundsBody(item.Rounds); rounds != "" {
+		b.WriteString("## Rounds\n\n")
+		b.WriteString(rounds)
+		b.WriteString("\n")
+	}
+	b.WriteString("A description which does not describe the diff (a missing feature, a stale approach, or an account of only one round) is a should-fix finding named \"description\".\n")
+	return b.String()
+}
+
 // BuildFactoryPrompt answers a worker's prompt. builtOn names the needs a
 // stacked item is built on, and is read only for a review: a reviewer sees what
 // its candidate stands on, and an implementer never gets that section.
@@ -922,6 +942,7 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 		b.WriteString(factoryReviewerNeedsInputPrompt)
 		b.WriteString(factoryBuiltOnSection(builtOn))
 		b.WriteString(factoryRepairReviewSection(item, effect))
+		b.WriteString(factoryReviewerDescriptionSection(item))
 	} else if effect.Kind == "describe" {
 		// The describe step rewrites an item's description that a repair round
 		// wrote under the old prompt. It asks only for a whole-change narration:

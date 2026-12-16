@@ -2456,6 +2456,7 @@ void main() {
       WidgetTester tester, {
       List<String>? clipboard,
       bool parked = false,
+      List<FactoryEffect> effects = const [],
       ParkedTranscriptStore Function(String host, String agentId)?
       parkedTranscriptFor,
       List<String>? sessionReads,
@@ -2494,6 +2495,7 @@ void main() {
             parked: parked,
           ),
         ],
+        effects: effects,
       );
       final started = await tester.runAsync(
         () => ModelFixture.start([
@@ -2723,6 +2725,51 @@ void main() {
       expect(asked, 0);
       expect(sessionReads, isNotEmpty);
     });
+
+    testWidgets(
+      'a worker the record calls finished but the route calls live shows '
+      'the live body',
+      (tester) async {
+        final sessionReads = <String>[];
+        var asked = 0;
+        await pumpFloorStudio(
+          tester,
+          effects: [
+            factoryEffect(
+              'spawn',
+              id: 'effect-implementer',
+              status: 'completed',
+            ),
+          ],
+          sessionReads: sessionReads,
+          parkedTranscriptFor: (host, agentId) {
+            asked++;
+            return ParkedTranscriptStore(
+              () async =>
+                  FactoryWorkerTranscript(agentID: agentId, state: 'live'),
+            );
+          },
+        );
+
+        await tester.tap(
+          find.descendant(
+            of: find.byType(WorkerRack),
+            matching: find.text('Implementer'),
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 30)),
+        );
+        await tester.pump();
+
+        expect(asked, 1);
+        expect(find.byType(Transcript), findsOneWidget);
+        expect(find.text('Parked — not live'), findsNothing);
+        expect(sessionReads, isNotEmpty);
+      },
+    );
   });
 
   testWidgets('opening an item writes the link without pushing history', (

@@ -11907,7 +11907,13 @@ class FactoryItem {
 ///     checks that failed, the findings a repair answers), the approval's or
 ///     the draft's Config (MaxRounds, TargetBranch), the latest approval's
 ///     Revision, PlanHead and PlanTasks (the plan stage's line), History
-///     (a conflict being repaired, a long checks wait).
+///     (a conflict being repaired, a long checks wait), Priority.
+///   - floor_list_model.dart (the Floor's rows, their wait group and their
+///     priority): ID, Title, State, Needs, Priority, PRs, Submission, Stack.
+///   - dag_model.dart (the stage strip the Floor's card draws): State, Decision,
+///     Draft, Rounds (the latest round's CI checks and head, and the count),
+///     the latest approval's Revision, Config and plan (through PlanHead and
+///     PlanTasks), PRs, Workers.
 ///   - rack_model.dart (the worker rack): Workers, Effects (a worker's spawn
 ///     effect for its state, a delegated turn that is waiting), Title,
 ///     ProjectRoot, PlanTasks (the plan-task count a worker's progress is read
@@ -11915,10 +11921,16 @@ class FactoryItem {
 ///   - queue_model.dart, nav_model.dart, inbox_model.dart (the queue, the
 ///     project lists and the asks): ID, Title, State, ProjectRoot, RepoID, Rank,
 ///     Needs, NotAlongside, Submission, Stack, Decision, Completion, UpdatedAt,
-///     CreatedAt, ApprovedAt, Version, PlanHead for a draft's approval ask.
+///     CreatedAt, ApprovedAt, Version, Priority, PlanHead for a draft's approval
+///     ask.
 ///   - work_item_model.dart (status, stage, the ask an item raises): the fields
-///     above, and the latest round's review and CI, the latest effect, and the
-///     latest approval's Revision.
+///     above, and the latest round's review and CI, the latest effect, the
+///     latest approval's Revision, and Priority.
+///   - plan_progress.dart (a worker's plan-task progress, read beside its item):
+///     PlanHead and PlanTasks, which stand for the plan it counts task headings
+///     in.
+///   - merge_order.dart (the base a delivery merges into): the latest approval's
+///     Config (TargetBranch), PRs.
 ///   - factory_store.dart (polling, commands, the checks a project editor
 ///     offers): Version, State, Workers, PRs, Completion, and the latest round's
 ///     CI checks.
@@ -11948,6 +11960,7 @@ class FactoryItemSummary {
     required this.branch,
     required this.baseSHA,
     required this.version,
+    this.priority,
     required this.draft,
     required this.approvals,
     required this.grants,
@@ -11983,6 +11996,13 @@ class FactoryItemSummary {
   final String branch;
   final String baseSHA;
   final int version;
+  /// Priority is the item's own tier, as FactoryItem carries it: urgent, high,
+  /// normal or low, and "" for an item authored before priorities existed. A
+  /// list read can arrive before the status route has answered for the item,
+  /// and the Floor's rows, the work item's asks and the approve-together sheet
+  /// fall back to it, so it is the summary's and not only the status's. The
+  /// effective tier is derived on read and stays on the status.
+  final String? priority;
   /// Draft is the draft without its plan and spec text; PlanHead and PlanTasks
   /// stand for the plan.
   final FactoryCreate draft;
@@ -12031,6 +12051,7 @@ class FactoryItemSummary {
       branch: json['branch'] as String,
       baseSHA: json['baseSha'] as String,
       version: (json['version'] as num).toInt(),
+      priority: json['priority'] as String?,
       draft: _object(
         json['draft'],
         FactoryCreate.fromJson,
@@ -12117,6 +12138,9 @@ class FactoryItemSummary {
     json['branch'] = branch;
     json['baseSha'] = baseSHA;
     json['version'] = version;
+    if (priority != null) {
+      json['priority'] = priority;
+    }
     json['draft'] = draft.toJson();
     json['approvals'] = [
       for (final value in approvals) value.toJson(),

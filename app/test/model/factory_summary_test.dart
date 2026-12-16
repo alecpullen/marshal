@@ -16,10 +16,12 @@ FactoryItem longRunning(
   String id, {
   int rounds = 6,
   String state = 'reviewing',
+  String? priority,
 }) => factoryItem(
   id: id,
   state: state,
   plan: _plan,
+  priority: priority,
   rounds: [
     for (var n = 1; n <= rounds; n++)
       factoryRound(
@@ -54,7 +56,7 @@ void main() {
       final fixture = await ModelFixture.start([
         FixtureHost(
           name: 'local',
-          factoryItems: [longRunning('item-1', rounds: 6)],
+          factoryItems: [longRunning('item-1', rounds: 6, priority: 'urgent')],
         ),
       ]);
       final client = fixture.registry.hosts.single.client;
@@ -66,6 +68,11 @@ void main() {
         contains('/api/factory/items?view=summary'),
       );
       final item = read.items.single;
+      expect(
+        item.priority,
+        'urgent',
+        reason: 'a list read can arrive before the status route has',
+      );
       expect(item.rounds, hasLength(6), reason: 'the count is the truth');
       expect(item.rounds.last.number, 6);
       expect(item.rounds.last.review?.outcome, 'complete');

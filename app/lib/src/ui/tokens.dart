@@ -480,9 +480,15 @@ abstract final class Layout {
   /// Top Factory Floor telemetry bar height.
   static const double telemetryBar = 48;
 
-  /// Fixed width and height of one DAG node card.
+  /// Fixed width and height of one DAG node card: the height carries its
+  /// status word as well as its title (design-system.md §4, §10).
   static const double dagNodeWidth = 200;
-  static const double dagNodeHeight = 84;
+  static const double dagNodeHeight = 96;
+
+  /// The least a DAG column narrows to before the canvas pans sideways inside
+  /// its own frame rather than squeezing: the node's width less one spacing
+  /// step (design-system.md §4, §10).
+  static const double dagNodeMinWidth = 176;
 
   /// Bottom live worker rack strip height.
   static const double rackHeight = 96;

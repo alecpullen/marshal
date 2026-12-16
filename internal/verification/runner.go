@@ -209,7 +209,7 @@ func Run(ctx context.Context, in RunInput) Evidence {
 	if res.DurationMillis == 0 {
 		res.DurationMillis = time.Since(start).Milliseconds()
 	}
-	res.Diagnostic = sanitizeDiagnostic(res.Diagnostic, "", "", EvidenceDiagnosticLimit)
+	res.Diagnostic = sanitizeDiagnostic(res.Diagnostic, "", root, EvidenceDiagnosticLimit)
 	return res
 }
 
@@ -334,8 +334,12 @@ func (e *IsolatedExecutor) Run(ctx context.Context, req RunRequest) (ev Evidence
 		StartedAt:        start.Format(time.RFC3339Nano),
 	}
 	cleanup := ""
+	// projectRoot is filled in once the canonical root is known, so a clone or
+	// setup diagnostic that names the project's absolute path is redacted from
+	// journalled evidence.
+	projectRoot := strings.TrimSpace(req.ProjectRoot)
 	finish := func(verdict, exitReason, diagnostic string) Evidence {
-		diagnostic = sanitizeDiagnostic(diagnostic, cleanup, "", e.outputLimit())
+		diagnostic = sanitizeDiagnostic(diagnostic, cleanup, projectRoot, e.outputLimit())
 		end := e.clock()
 		ev.Verdict = verdict
 		ev.ExitReason = exitReason
@@ -356,6 +360,7 @@ func (e *IsolatedExecutor) Run(ctx context.Context, req RunRequest) (ev Evidence
 	if err != nil {
 		return finish(VerdictUnavailable, ExitReasonSetupFailed, "project root is not usable: "+err.Error())
 	}
+	projectRoot = root
 	if !fullCommitPattern.MatchString(req.BaseSHA) || !fullCommitPattern.MatchString(req.HeadSHA) || !fullCommitPattern.MatchString(req.TreeSHA) {
 		return finish(VerdictUnavailable, ExitReasonSetupFailed, "base, head and tree must be full commit ids")
 	}
@@ -365,10 +370,11 @@ func (e *IsolatedExecutor) Run(ctx context.Context, req RunRequest) (ev Evidence
 	if err := verifyProfileExecutable(req.Profile, root); err != nil {
 		return finish(VerdictUnavailable, ExitReasonProfileChanged, err.Error())
 	}
-	if e.TempRoot == "" {
-		e.TempRoot = os.TempDir()
+	tempRoot := e.TempRoot
+	if tempRoot == "" {
+		tempRoot = os.TempDir()
 	}
-	tmp, err := os.MkdirTemp(e.TempRoot, RunTempPrefix)
+	tmp, err := os.MkdirTemp(tempRoot, RunTempPrefix)
 	if err != nil {
 		return finish(VerdictUnavailable, ExitReasonSetupFailed, "create isolated checkout: "+err.Error())
 	}
@@ -531,6 +537,12 @@ func verificationEnv(home, tmpDir, base string, host []string) []string {
 		"TMP=" + tmpDir,
 		"TEMP=" + tmpDir,
 		"MARSHAL_CHECK_BASE=" + base,
+		// Tells a check script it is running under the isolated verification
+		// runner, so it may emit typed exit statuses (setup failure, required
+		// portion unavailable) that the runner maps onto typed evidence. A
+		// legacy configured-command check runs without it and keeps its
+		// original behavior.
+		"MARSHAL_VERIFY_TYPED=1",
 		"GOPROXY=off",
 		"GIT_TERMINAL_PROMPT=0",
 	}

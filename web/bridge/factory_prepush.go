@@ -191,12 +191,14 @@ func (f *factoryEffects) factoryRunPrePublishProfile(ctx context.Context, item F
 		return []string{name}
 	}
 	evFor := func(verdict, exitReason, diagnostic string) FactoryVerificationEvidence {
+		now := time.Now().UTC()
 		return FactoryVerificationEvidence{
 			ItemID: item.ID, EffectID: e.ID, ApprovalRevision: approval.Revision,
 			Phase: "prepublish", Profile: name, ProfileDigest: profileDigestOf(profile),
 			BaseSHA: base, HeadSHA: head, TreeSHA: tree,
 			Verdict: verdict, ExitReason: exitReason,
 			Diagnostic: tailString(diagnostic, factoryPrePushOutputLimit),
+			StartedAt:  now, FinishedAt: now,
 		}
 	}
 	stopUnavailable := func(ev FactoryVerificationEvidence, reason string) bool {

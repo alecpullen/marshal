@@ -1093,4 +1093,32 @@ func TestFactoryPrePublishLegacyCommandCompatibility(t *testing.T) {
 			t.Fatalf("legacy pass remote = %q, want %s", got, out.HeadSHA)
 		}
 	})
+
+	t.Run("legacy nonzero status stays a failure", func(t *testing.T) {
+		// A legacy command's nonzero exit status, including the statuses the
+		// shipped script now reserves for typed results under the isolated
+		// runner, keeps its original meaning: prepush_failed, never
+		// prepush_unavailable.
+		for _, code := range []string{"2", "3"} {
+			fx, item, worker, work := prepushPublishFixture(t)
+			item.Approvals[0].Revision = 1
+			script := filepath.Join(t.TempDir(), "legacy.sh")
+			if err := os.WriteFile(script, []byte("#!/bin/sh\nexit "+code+"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			item.Approvals[0].Config.PrePushCheck = &FactoryPrePushCheck{Command: []string{script}}
+			item.Approvals[0].Config.PrePublishProfile = ""
+			item.Approvals[0].PrePublish = nil
+			if err := os.WriteFile(filepath.Join(work, "impl.txt"), []byte("work\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			out, err := fx.Execute(context.Background(), item, prePublishPublishEffect(item, worker))
+			if err != nil {
+				t.Fatalf("legacy exit %s: %v", code, err)
+			}
+			if out.StopReason != factoryPrePushFailed || !out.Confirmed {
+				t.Fatalf("legacy exit %s outcome = %+v, want prepush_failed", code, out)
+			}
+		}
+	})
 }

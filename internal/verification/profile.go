@@ -404,6 +404,11 @@ var (
 // changed setting, project list or executable digest is a change: the frozen
 // descriptor is not silently updated, and the caller reports unavailable
 // instead of running a check the approval did not select.
+//
+// Reserved for Plan 4's criterion freezing, where a revision re-checks the
+// descriptors it carries; Plan 1's refusal path is the settings-version catalog
+// digest at approval and LookupByDigest at run time, so today only the config
+// tests exercise this directly.
 func VerifyDescriptor(frozen Descriptor, c Catalog, projectRoot string, lookup Lookup) (Descriptor, bool, error) {
 	p, ok := c.Find(frozen.Name)
 	if !ok {

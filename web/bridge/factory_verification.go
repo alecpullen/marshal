@@ -226,15 +226,6 @@ func (a *factoryAPI) factoryVerificationCatalogDigest(ctx context.Context) strin
 	return res.CatalogDigest
 }
 
-// factoryPrePublishFrozen answers the descriptor an approval in force froze for
-// its selected profile, or nil when no profile is selected.
-func factoryPrePublishFrozen(i FactoryItem) *FactoryPrePublishProfile {
-	if len(i.Approvals) == 0 {
-		return nil
-	}
-	return i.Approvals[len(i.Approvals)-1].PrePublish
-}
-
 // factoryClonePrePublish copies a frozen profile descriptor so an approval
 // append never shares slices with the command that carried it.
 func factoryClonePrePublish(p *FactoryPrePublishProfile) *FactoryPrePublishProfile {

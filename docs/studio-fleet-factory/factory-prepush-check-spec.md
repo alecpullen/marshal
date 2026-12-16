@@ -97,13 +97,16 @@ command read-only on the item's Settings, beside its other approved settings.
   the diff can affect;
 - it adds `flutter analyze` and `flutter test` when the diff touches `app/` and
   `flutter` is on the path;
-- it says which checks ran, and a host without flutter is reported as a skip
-  rather than a failure: the project asked for a quick check, not for a
-  toolchain it may not have.
+- it says which checks ran, and on a legacy configured-command check a host
+  without flutter skips the app checks and passes: the project asked for a
+  quick check, not for a toolchain it may not have. Under the isolated
+  verification runner (below) the same missing toolchain is a required portion
+  that could not run, reported as unavailable.
 
 `scripts/ci/prepush_test.sh` exercises it against throwaway checkouts: a Go-only
-change, an app change, an app change with no flutter, a failing Go check, and a
-run with no base.
+change, an app change, an app change with no flutter (legacy and typed), a
+failing Go check, a missing test script (legacy and typed), and a run with no
+base.
 
 ## Approved isolated profiles (plan 1, design D1–D2)
 
@@ -130,9 +133,12 @@ HOME and no provider credentials, and cancellation/timeout kills the process
 group. It returns bounded typed evidence (`FactoryVerificationEvidence`) with
 item and effect identity, approval revision, phase, candidate identity, profile
 digest, environment, duration, verdict, exit reason and a short sanitized
-diagnostic. `scripts/ci/prepush.sh` now gives typed results through its exit
+diagnostic. Under the runner (`MARSHAL_VERIFY_TYPED=1`, set by its allowlisted
+environment) `scripts/ci/prepush.sh` gives typed results through its exit
 status: 0 passed, 1 test failure, 2 setup failure, 3 required portion
-unavailable.
+unavailable. A legacy configured-command check runs the script without that
+marker and keeps the original behavior — a missing flutter is a skip and the
+run passes, and only the exit statuses the script always used are produced.
 
 Hooks extended by the change:
 

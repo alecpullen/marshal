@@ -107,7 +107,7 @@ Plan 2 implemented this decision with the local host behind the seam.
 - There is no generic "run git" or "run command" over the seam. Each
   operation is named, bounded and checked on the host.
 
-### H3. Credentials stay home
+### H3. Credentials stay home — done
 
 - Hosts never hold a forge credential.
 - **To a host:** the home feeds the host's mirror of a repository with git

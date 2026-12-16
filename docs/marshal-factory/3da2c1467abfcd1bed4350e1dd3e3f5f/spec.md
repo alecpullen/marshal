@@ -1,0 +1,5 @@
+Bug report, 17 December 2026 (operator, strix): Native apps 5 (PR #472) stopped for no progress with its rounds spent. Its only failing check was a GitHub Actions run created on 15 December, which the factory had re-run eight times; a GitHub re-run tests the merge commit made when the run was created, against a main that then failed the same test. Main has since been fixed, the branch merges cleanly, and every repair found nothing to change.
+
+From the "Rounds that count" design (docs/marshal-factory/b337aa58c3671e89ccd0c0ae9ad2bf37/spec.md), D6: a CI failure is confirmed before it costs a round. Re-run once: a failed check is re-run once, through the forge, before the item is sent back for it, where the forge offers re-runs. The same failure on the target: a failure the target branch's head also has, in the same check, is the target's; the item waits on the target and costs no round.
+
+Expected: confirming a failure tests the item against the target as it is now, and no repair or round is spent on a failure only an old merge had.

@@ -1384,6 +1384,12 @@ func factoryValidateHostSettings(v FactoryHostSettings) error {
 		(v.ProviderLimitPercent < factoryProviderLimitMinPercent || v.ProviderLimitPercent > factoryProviderLimitMaxPercent) {
 		return fmt.Errorf("host settings provider limit percent %d, want %d to %d", v.ProviderLimitPercent, factoryProviderLimitMinPercent, factoryProviderLimitMaxPercent)
 	}
+	if err := factoryValidateProviderPools(v.ProviderPools); err != nil {
+		return err
+	}
+	if err := factoryValidateProviderBudgets(v.ProviderBudgets); err != nil {
+		return err
+	}
 	return nil
 }
 

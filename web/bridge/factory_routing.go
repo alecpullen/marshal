@@ -310,21 +310,29 @@ func (m factoryModelConfig) factoryDiscoveredThinkingLevels(provider, model stri
 // the configuration's default model, which is the model the profile's preset
 // would have run, and it is refused when the configuration names no default.
 //
+// A configuration that selects an implementer pool instead of a pinned
+// implementer route is validated the other way round: the pool must exist on
+// the host, its routes are validated through the same rules, and selecting both
+// a pool and a pinned implementer route is refused as ambiguous. Reviewers keep
+// their pinned routes either way.
+//
 // The preflight and the route-only retry both call this, so "the same rules
 // apply" is a structural property rather than a convention. Every message
 // names the role whose route was at fault, because the helper checks both
 // routes of a configuration.
 func (a *factoryAPI) factoryValidateRoutes(ctx context.Context, c FactoryConfig) error {
-	if a.fleet == nil {
-		return fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable)
-	}
-	raw, err := a.fleet.controlCall(ctx, "config/get", nil, false)
+	modelConfig, err := a.factoryModelConfigFor(ctx)
 	if err != nil {
-		return fmt.Errorf("%w: model configuration unavailable", ErrFactoryUnavailable)
+		return err
 	}
-	var modelConfig factoryModelConfig
-	if json.Unmarshal(raw, &modelConfig) != nil {
-		return fmt.Errorf("%w: invalid model configuration", ErrFactoryUnavailable)
+	pool := strings.TrimSpace(c.ImplementerPool)
+	if pool != "" {
+		if len(factoryUnsetRoute(c.ImplementerRouting)) != 0 {
+			return factoryConfigRefusal("config.implementerPool", "select either implementerPool or an implementer routing, not both", nil)
+		}
+		if _, err := a.factoryResolvePoolRoutes(modelConfig, pool); err != nil {
+			return err
+		}
 	}
 	for _, spec := range []struct {
 		role     string
@@ -339,6 +347,11 @@ func (a *factoryAPI) factoryValidateRoutes(ctx context.Context, c FactoryConfig)
 		role := spec.role
 		field := spec.field
 		route := spec.route
+		if role == "implementer" && pool != "" {
+			// The pool stands for the implementer's route; there is no pinned
+			// route to check, and a pinned one was refused above.
+			continue
+		}
 		if spec.optional && len(route) == 0 {
 			continue
 		}
@@ -358,37 +371,119 @@ func (a *factoryAPI) factoryValidateRoutes(ctx context.Context, c FactoryConfig)
 				return factoryConfigRefusal(field, "explicit "+role+" model required", nil)
 			}
 		}
-		provider, modelID, ok := parseBridgeModelRef(model)
-		if !ok {
-			return factoryConfigRefusal(field, "invalid "+role+" model", nil)
-		}
-		p, ok := modelConfig.Providers[provider]
-		if !ok || p.Type == "" {
-			return factoryConfigRefusal(field, role+" provider unavailable", nil)
-		}
-		if p.Type != "openai_codex" && (p.Type == "anthropic" || p.APIKeyEnv != "") && !p.HasKey {
-			return factoryConfigRefusal(field, role+" provider credential unavailable", nil)
-		}
-		thinking := strings.TrimSpace(read.Thinking)
-		if !factoryThinkingValid(thinking) {
-			return factoryConfigRefusal(field, "invalid "+role+" thinking level", nil)
-		}
-		if thinking == "" {
-			continue
-		}
-		// A model discovery knows the controls of constrains its levels: an
-		// offered level is the only one the provider will start a turn at.
-		if levels, known := modelConfig.factoryDiscoveredThinkingLevels(provider, modelID); known && len(levels) > 0 {
-			offered := false
-			for _, level := range levels {
-				offered = offered || level == thinking
-			}
-			if !offered {
-				return factoryConfigRefusal(field, "invalid "+role+" thinking level", nil)
-			}
+		if err := factoryValidateRouteModel(modelConfig, field, role, model, strings.TrimSpace(read.Thinking), false); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// factoryModelConfigFor reads the model catalog the route rules validate
+// against: the configured providers and their credentials, the flat model slots
+// and the discovered model list.
+func (a *factoryAPI) factoryModelConfigFor(ctx context.Context) (factoryModelConfig, error) {
+	if a == nil || a.fleet == nil {
+		return factoryModelConfig{}, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable)
+	}
+	raw, err := a.fleet.controlCall(ctx, "config/get", nil, false)
+	if err != nil {
+		return factoryModelConfig{}, fmt.Errorf("%w: model configuration unavailable", ErrFactoryUnavailable)
+	}
+	var modelConfig factoryModelConfig
+	if json.Unmarshal(raw, &modelConfig) != nil {
+		return factoryModelConfig{}, fmt.Errorf("%w: invalid model configuration", ErrFactoryUnavailable)
+	}
+	return modelConfig, nil
+}
+
+// factoryValidateRouteModel applies the route rules to one model reference and
+// the thinking level it starts at: a canonical "<provider>/<model>" reference, a
+// configured provider, the provider's credential when it needs one, the engine
+// support when engine is set (a pool route may only name a provider engine the
+// factory's implementer can run a turn through), and a thinking level discovery
+// offered when it advertised any.
+//
+// field names the configuration member the route came from and role names whose
+// route it is, so the refusal points at what the person has to change.
+func factoryValidateRouteModel(modelConfig factoryModelConfig, field, role, model, thinking string, engine bool) error {
+	provider, modelID, ok := parseBridgeModelRef(model)
+	if !ok {
+		return factoryConfigRefusal(field, "invalid "+role+" model", nil)
+	}
+	p, ok := modelConfig.Providers[provider]
+	if !ok || p.Type == "" {
+		return factoryConfigRefusal(field, role+" provider unavailable", nil)
+	}
+	if engine && !factoryPoolProviderEngineSupported(p.Type) {
+		return factoryConfigRefusal(field, role+" provider engine unsupported", nil)
+	}
+	if p.Type != "openai_codex" && (p.Type == "anthropic" || p.APIKeyEnv != "") && !p.HasKey {
+		return factoryConfigRefusal(field, role+" provider credential unavailable", nil)
+	}
+	if !factoryThinkingValid(thinking) {
+		return factoryConfigRefusal(field, "invalid "+role+" thinking level", nil)
+	}
+	if thinking == "" {
+		return nil
+	}
+	// A model discovery knows the controls of constrains its levels: an
+	// offered level is the only one the provider will start a turn at.
+	if levels, known := modelConfig.factoryDiscoveredThinkingLevels(provider, modelID); known && len(levels) > 0 {
+		offered := false
+		for _, level := range levels {
+			offered = offered || level == thinking
+		}
+		if !offered {
+			return factoryConfigRefusal(field, "invalid "+role+" thinking level", nil)
+		}
+	}
+	return nil
+}
+
+// factoryResolvePoolRoutes returns the ordered routes a named host pool stands
+// for, validated through the model catalog: the pool must exist on the host, it
+// must have routes, and every route is checked by the same rules a pinned route
+// is, engine support included. A pool the host does not define, or one whose
+// routes the catalog refuses, is the configuration's refusal, never a silent
+// skip.
+func (a *factoryAPI) factoryResolvePoolRoutes(modelConfig factoryModelConfig, name string) ([]FactoryProviderPoolRoute, error) {
+	if a == nil || a.store == nil {
+		return nil, fmt.Errorf("%w: host provider pools unavailable", ErrFactoryUnavailable)
+	}
+	settings, _, err := a.store.HostSettings()
+	if err != nil {
+		return nil, fmt.Errorf("%w: host provider pools unavailable", ErrFactoryUnavailable)
+	}
+	routes, ok := factoryPoolByName(settings, name)
+	if !ok {
+		return nil, factoryConfigRefusal("config.implementerPool", "unknown implementer pool", nil)
+	}
+	if len(routes) == 0 {
+		return nil, factoryConfigRefusal("config.implementerPool", "implementer pool has no routes", nil)
+	}
+	for _, route := range routes {
+		if err := factoryValidateRouteModel(modelConfig, "config.implementerPool", "implementer", strings.TrimSpace(route.Model), strings.TrimSpace(route.Thinking), true); err != nil {
+			return nil, err
+		}
+	}
+	return factoryClonePoolRoutes(routes), nil
+}
+
+// factoryFreezeProviderPool resolves the ordered routes an approval's
+// implementer pool selection freezes, or nil when the configuration selects no
+// pool. It reads the host's current pool and validates its routes through the
+// model catalog, so an approval freezes exactly the routes the catalog accepted
+// at that moment; a later host edit cannot reach them.
+func (a *factoryAPI) factoryFreezeProviderPool(ctx context.Context, c FactoryConfig) ([]FactoryProviderPoolRoute, error) {
+	name := strings.TrimSpace(c.ImplementerPool)
+	if name == "" {
+		return nil, nil
+	}
+	modelConfig, err := a.factoryModelConfigFor(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return a.factoryResolvePoolRoutes(modelConfig, name)
 }
 
 // ValidateRoutes runs the route rules over a configuration's routes. It is the
@@ -537,6 +632,7 @@ func factoryAppendRouteOnlyApproval(i *FactoryItem, c FactoryCommand, routeOnly 
 	approval.ImplementerSubagents = previous.ImplementerSubagents
 	approval.ReviewerSubagents = previous.ReviewerSubagents
 	approval.PrePublish = factoryClonePrePublish(previous.PrePublish)
+	approval.ImplementerPoolRoutes = factoryClonePoolRoutes(previous.ImplementerPoolRoutes)
 	approval.RouteOnly = routeOnly
 	i.Approvals = append(i.Approvals, approval)
 	i.History = append(i.History, FactoryEvent{At: now, Kind: "route_changed", Message: factoryRouteChangeMessage(previous.Config, approval.Config)})

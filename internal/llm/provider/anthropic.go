@@ -51,6 +51,10 @@ func NewAnthropic(opts Options) (*Anthropic, error) {
 	if client == nil {
 		client = defaultHTTPClient()
 	}
+	client, err := withRequestBudget(client, opts.Budget)
+	if err != nil {
+		return nil, fmt.Errorf("provider %q: %w", opts.Name, err)
+	}
 	caps := schema.ProviderCapabilities{ToolCalling: true, JSONMode: false, StructuredOutput: false, Reasoning: true}
 	if opts.Capabilities != nil {
 		caps = *opts.Capabilities

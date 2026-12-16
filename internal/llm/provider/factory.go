@@ -49,9 +49,21 @@ func NewFromConfigWithSession(name string, pc config.ProviderConfig, dataDir str
 // Passing a nil auth is an error; callers that want production behavior pass
 // DefaultAuthResolver() explicitly.
 func NewFromConfigWithAuth(name string, pc config.ProviderConfig, dataDir string, thinkingBudgetMargin int, sessionID string, auth AuthResolver) (Provider, error) {
+	return NewFromConfigWithBudgets(name, pc, dataDir, thinkingBudgetMargin, sessionID, auth, nil)
+}
+
+// NewFromConfigWithBudgets is NewFromConfigWithAuth with the process's
+// operator-controlled request budgets (factory provider pools design, task 2):
+// a profile the mapping names as capped gets a transport gate over its shared
+// slot directory, so every model call through this provider — a turn, a
+// subagent, a retry — holds one of the profile's request slots across every
+// process that shares the directory. A profile the mapping does not name runs
+// uncapped.
+func NewFromConfigWithBudgets(name string, pc config.ProviderConfig, dataDir string, thinkingBudgetMargin int, sessionID string, auth AuthResolver, budgets map[string]RequestBudget) (Provider, error) {
 	if auth == nil {
 		return nil, fmt.Errorf("provider %q: auth resolver is required", name)
 	}
+	budget := budgetForProfile(budgets, name)
 	switch pc.Type {
 	case "", "openai_compatible":
 		apiKey, err := ResolveAPIKey(pc)
@@ -71,6 +83,7 @@ func NewFromConfigWithAuth(name string, pc config.ProviderConfig, dataDir string
 			ReasoningSummary: pc.ReasoningSummary,
 			ReasoningField:   pc.ReasoningField,
 			SessionID:        sessionID,
+			Budget:           budget,
 		})
 	case "ollama":
 		apiKey, err := ResolveAPIKey(pc)
@@ -102,6 +115,7 @@ func NewFromConfigWithAuth(name string, pc config.ProviderConfig, dataDir string
 			Capabilities:   &caps,
 			KeepAlive:      keepAlive,
 			ReasoningField: pc.ReasoningField,
+			Budget:         budget,
 		})
 	case "anthropic":
 		apiKey, err := ResolveAPIKey(pc)
@@ -121,6 +135,7 @@ func NewFromConfigWithAuth(name string, pc config.ProviderConfig, dataDir string
 			ModelThinking:        cachedThinkingOptions(dataDir, name, pc),
 			ThinkingLookup:       func(model string) *schema.ThinkingOptions { return cachedThinkingOptions(dataDir, name, pc)[model] },
 			ThinkingBudgetMargin: thinkingBudgetMargin,
+			Budget:               budget,
 		})
 	case "openai_codex":
 		// The resolver's engine: under the default adapter that is the

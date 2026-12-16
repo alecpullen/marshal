@@ -58,6 +58,28 @@ void main() {
     );
   });
 
+  testWidgets('a spark row does not overflow at a very narrow width', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 240,
+        child: Rows([
+          RowItem(
+            name: 'Watch',
+            description: 'Samples today',
+            value: '128 of 200',
+            spark: const RowSpark([1, 2, 3, 2, 4], label: 'Samples'),
+            onTap: () {},
+          ),
+        ]),
+      ),
+    );
+    expect(tester.takeException(), isNull);
+    expect(find.text('128 of 200'), findsOneWidget);
+  });
+
   testWidgets('a row that opens has a chevron and takes a tap', (tester) async {
     var opened = 0;
     await pumpKit(

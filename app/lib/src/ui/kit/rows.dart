@@ -121,8 +121,18 @@ class _Row extends StatelessWidget {
             // ellipsizes and a phone's row — or one read at 130% — still
             // leaves the name room (native apps 3, task 2). Half of an
             // unbounded width is infinity, which the sidebar's cap wins.
-            final half = constraints.maxWidth * 0.5;
-            final maxValue = half < Layout.sidebar ? half : Layout.sidebar;
+            // The trailing fixed children (a spark, the chevron and their
+            // gaps) also come out of the row before the value gets its cap,
+            // so a spark row cannot overflow at a very narrow width.
+            final fixed =
+                (row.spark != null ? Space.s12 + Sizes.touch * 2 : 0.0) +
+                (value != null ? Space.s12 : 0.0) +
+                (state.enabled ? Space.s8 + Sizes.iconInline : 0.0);
+            final room = constraints.maxWidth - fixed;
+            var maxValue = constraints.maxWidth * 0.5;
+            if (Layout.sidebar < maxValue) maxValue = Layout.sidebar;
+            if (room < maxValue) maxValue = room;
+            if (maxValue < 0) maxValue = 0;
             return Row(
               children: [
                 Expanded(

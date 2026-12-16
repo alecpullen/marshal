@@ -174,6 +174,19 @@ class _ProjectPageState extends State<ProjectPage> {
   }
 
   @override
+  void didUpdateWidget(ProjectPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // The page can be rebuilt with another access model: the host may report
+    // the project's id after the page was built, and the access model is keyed
+    // by it (a model built with none can read nothing).
+    if (oldWidget.access != widget.access) {
+      oldWidget.access?.removeListener(_changed);
+      widget.access?.addListener(_changed);
+      unawaited(widget.access?.load() ?? Future<void>.value());
+    }
+  }
+
+  @override
   void dispose() {
     widget.guard?.unwatch(widget.model);
     widget.model.removeListener(_changed);

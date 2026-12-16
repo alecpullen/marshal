@@ -5630,11 +5630,14 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
     widget.root,
   );
 
-  /// What Marshal may do in this project's factory, built once with the page.
-  late final MarshalAccessModel? _access = widget.marshalAccess?.call(
-    widget.host,
-    widget.root,
-  );
+  /// What Marshal may do in this project's factory, built with the page and
+  /// rebuilt when the id its host reports for the project changes.
+  ///
+  /// The route is keyed by that id, and a host can answer the projects list
+  /// after the page is built (or mint the id later), so a model built with
+  /// none would say "no id yet" for the page's whole life.
+  MarshalAccessModel? _access;
+  String _accessId = '';
 
   /// The repository the evidence beside the editor was last read for.
   String _repo = '';
@@ -5647,6 +5650,7 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
     // The project's own settings are where its intake repository is, and that
     // is what the evidence offered beside the editor is filtered by.
     _model.addListener(_repositoryChanged);
+    _syncAccess();
   }
 
   @override
@@ -5655,8 +5659,22 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
     widget.factory?.removeListener(_changed);
     _model.removeListener(_repositoryChanged);
     _backlog?.dispose();
+    _access?.dispose();
     _model.dispose();
     super.dispose();
+  }
+
+  /// Builds the access model with the project's id as the store holds it now,
+  /// and rebuilds it when that id changes.
+  void _syncAccess() {
+    final build = widget.marshalAccess;
+    if (build == null) return;
+    final id = widget.store.projectId(widget.host, widget.root) ?? '';
+    if (_access != null && id == _accessId) return;
+    final held = _access;
+    _access = build(widget.host, widget.root);
+    _accessId = id;
+    held?.dispose();
   }
 
   /// Rebuilds when the project names another repository.
@@ -5673,7 +5691,9 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
   }
 
   void _changed() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    _syncAccess();
+    setState(() {});
   }
 
   @override

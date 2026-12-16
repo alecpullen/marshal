@@ -2600,6 +2600,19 @@ const _identityNotTrusted = contract.CallerIdentity(
       '([daemon] web_proxy_secret)',
 );
 
+/// A loopback listener whose identity header is Tailscale's, with no proxy
+/// secret: the listener cannot trust it, so Access suggests the unix web
+/// listener tailscale serve can publish (who-did-what D9).
+const _tailscaleNotTrusted = contract.CallerIdentity(
+  actor: contract.Actor(kind: 'unidentified'),
+  configured: true,
+  trusted: false,
+  reason:
+      'the web listener is a loopback address and no proxy secret is set '
+      '([daemon] web_proxy_secret)',
+  header: 'Tailscale-User-Login',
+);
+
 /// The registry of screens. F0 has one, the gallery; each later phase adds
 /// its screens here with fixture data, and `tooltips_test.dart`,
 /// `states_test.dart` and `overflow_test.dart` then hold them to the design
@@ -4121,6 +4134,15 @@ final screens = <ScreenCase>[
       for (final kind in requiredStates)
         kind: () =>
             _settings(section: 9, state: kind, identity: _identityNotTrusted),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · access · Tailscale header not trusted',
+    ready: () => _settings(section: 9, identity: _tailscaleNotTrusted),
+    states: {
+      for (final kind in requiredStates)
+        kind: () =>
+            _settings(section: 9, state: kind, identity: _tailscaleNotTrusted),
     },
   ),
   ScreenCase(

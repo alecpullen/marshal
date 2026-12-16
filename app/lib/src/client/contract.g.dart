@@ -17886,6 +17886,7 @@ class CallerIdentity {
     required this.configured,
     required this.trusted,
     this.reason,
+    this.header,
   });
 
   final Actor actor;
@@ -17895,6 +17896,12 @@ class CallerIdentity {
   final bool trusted;
   /// Reason says why not, when a header is configured and not trusted.
   final String? reason;
+  /// Header names the request header the operator named as the identity
+  /// header, when one is configured (who-did-what D1, D9). It is a setting's
+  /// name, never a secret and never a person: the Studio's Access section
+  /// reads it to suggest Tailscale's setup where this listener cannot trust
+  /// a Tailscale header.
+  final String? header;
 
   factory CallerIdentity.fromJson(Map<String, dynamic> json) {
     return CallerIdentity(
@@ -17905,6 +17912,7 @@ class CallerIdentity {
       configured: json['configured'] as bool,
       trusted: json['trusted'] as bool,
       reason: json['reason'] as String?,
+      header: json['header'] as String?,
     );
   }
 
@@ -17915,6 +17923,9 @@ class CallerIdentity {
     json['trusted'] = trusted;
     if (reason != null) {
       json['reason'] = reason;
+    }
+    if (header != null) {
+      json['header'] = header;
     }
     return json;
   }

@@ -99,6 +99,13 @@ type agentRecord struct {
 	// binary reported when it was started.
 	Marshal string `json:"marshal"`
 	Version string `json:"version"`
+	// MarshalDigest is the digest of the marshal binary this process was
+	// started from, taken when it started (fast restart, R4 decision 1): a pair
+	// names its marshal by digest, so the digest — not the path a deployment
+	// may have replaced under it — is what says an agent is still on an older
+	// build than the daemon's. It is empty on a record written before the field
+	// existed, and the version is what decides then.
+	MarshalDigest string `json:"marshalDigest,omitempty"`
 	// ControlLevel is the daemon–agent control protocol level the process's
 	// build speaks (fast restart, R3): the level the daemon that started it
 	// recorded, refreshed from agent/identity whenever the process is
@@ -427,7 +434,12 @@ func (s *socketTransport) start() (io.WriteCloser, io.ReadCloser, io.ReadCloser,
 		Marshal:      s.bin,
 		Version:      s.version,
 		ControlLevel: s.controlLevel,
-		StartedAt:    time.Now(),
+		// What says this agent is on an older build than the daemon's once a
+		// deployment replaces the path it was started from (fast restart, R4
+		// decision 1). A digest that cannot be taken is left empty, and the
+		// version is what decides the roll then.
+		MarshalDigest: digestOrEmpty(s.bin),
+		StartedAt:     time.Now(),
 	}
 	if err := writeAgentRecord(s.recordPath(), rec); err != nil {
 		// The agent is running and unrecorded; it must not be left behind.

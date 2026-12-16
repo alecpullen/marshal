@@ -4887,6 +4887,79 @@ func (c *FactoryController) parkWaiting(ctx context.Context, i FactoryItem, obs 
 	return true, c.dispatch(ctx, saved, *e)
 }
 
+// factoryWorkerStale reports whether the observation named worker agentID as
+// one whose own process runs an older marshal build than the daemon's.
+func factoryWorkerStale(obs FactoryObservation, agentID string) bool {
+	for _, id := range obs.StaleWorkers {
+		if id == agentID {
+			return true
+		}
+	}
+	return false
+}
+
+// parkStaleWorker journals the park that moves a worker whose agent runs an
+// older marshal than the daemon's onto the current build at its item's next
+// step boundary (fast restart, R4 decision 2).
+//
+// The park is the one the controller journals for a wait, with ResumeTo naming
+// the step the derivation would send next: the derivation that follows resumes
+// the worker from its saved session (on a runtime started from the current
+// binary) and then sends that step. No round, grant or decision is used, and a
+// worker in the middle of a delegated turn is not parked until its continuation
+// settles — its effect stays dispatched until then, which is what
+// factoryEffectInFlight reads.
+func (c *FactoryController) parkStaleWorker(ctx context.Context, i FactoryItem, obs FactoryObservation) (bool, error) {
+	if i.Decision != nil || factoryEffectInFlight(i) || len(i.Effects) == 0 || len(obs.StaleWorkers) == 0 {
+		return false, nil
+	}
+	// Its last step has completed, and nothing of the item's is in flight:
+	// this is the boundary between two steps.
+	if last := i.Effects[len(i.Effects)-1]; last.Status != "completed" {
+		return false, nil
+	}
+	// A park asks the bridge to confirm the runtime is idle (ParkFactoryWorker
+	// → confirmFactoryRuntimeIdle), and a refusal settles as an uncertain
+	// effect that nothing recovers. The observation is the parameter, so the
+	// guard is the one parkWaiting makes: no runtime, no idle turn or a work
+	// snapshot that cannot be read is not a boundary yet.
+	if !obs.RuntimeKnown || !obs.TurnIdle || !obs.ActiveWorkKnown || !obs.WorkIdle {
+		return false, nil
+	}
+	var worker *FactoryWorker
+	for n := len(i.Workers) - 1; n >= 0; n-- {
+		w := i.Workers[n]
+		if w.Parked || !factoryWorkerStale(obs, w.AgentID) {
+			continue
+		}
+		worker = &w
+		break
+	}
+	if worker == nil {
+		return false, nil
+	}
+	now := c.now()
+	resumeTo := factoryResumeTo(i, now)
+	if resumeTo == "" || resumeTo == "park" || resumeTo == "resume" {
+		// Nothing this boundary continues into that a roll would carry: the
+		// derivation either sends nothing or parks the worker itself.
+		return false, nil
+	}
+	next := factoryCopy(i)
+	e := factoryNext(&next, "park", worker.Role, 0, now)
+	e.Worker = worker
+	e.ResumeTo = resumeTo
+	last := &next.Effects[len(next.Effects)-1]
+	last.Worker = worker
+	last.ResumeTo = resumeTo
+	next.History = append(next.History, FactoryEvent{At: now, Kind: "worker_rolled", EffectID: e.ID, Message: resumeTo})
+	saved, err := c.internalUpdate(i, "park_stale_worker", func(dst *FactoryItem) error { *dst = next; dst.Version = i.Version; return nil })
+	if err != nil {
+		return true, err
+	}
+	return true, c.dispatch(ctx, saved, *e)
+}
+
 // factoryWorkerObserver is the part of an effects adapter that reads an item's
 // workers from the fleet alone, with no forge API call. An adapter that
 // offers none (a test double) leaves a skipped observation as it always was.
@@ -5267,6 +5340,13 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 		if parked, err := c.parkWaiting(ctx, i, obs); err != nil || parked {
 			return err
 		}
+	}
+	// A worker whose agent runs an older marshal than the daemon's moves to the
+	// current build at this step boundary (fast restart, R4 decision 2): the
+	// park names the step the item resumes into, and that step's resume starts
+	// the worker on the new build. No round, grant or decision is used.
+	if parked, err := c.parkStaleWorker(ctx, i, obs); err != nil || parked {
+		return err
 	}
 	// The scheduler holds the journal's view, and a restack is a rule that spans
 	// two items: it reads the needs the item is built on through it.

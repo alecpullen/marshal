@@ -32,6 +32,88 @@ func factoryAllowance(i FactoryItem) int {
 	return n
 }
 
+// factoryRoundSpends reports whether a round with these causes spends the
+// approval's allowance: the repairs do — first, ci, review, continuation — and a
+// round whose only causes are a merge, a question or a resume is free, so main
+// moving costs the person nothing. A round with no causes at all is one
+// journalled before rounds recorded them, and it counts as it always did (design
+// D1).
+func factoryRoundSpends(causes []string) bool {
+	if len(causes) == 0 {
+		return true
+	}
+	for _, c := range causes {
+		switch c {
+		case contract.FactoryRoundCauseFirst, contract.FactoryRoundCauseCI,
+			contract.FactoryRoundCauseReview, contract.FactoryRoundCauseContinuation:
+			return true
+		}
+	}
+	return false
+}
+
+// factoryRepairRounds counts the rounds of the item's journal that spend its
+// allowance: the repairs, and every round journalled before rounds recorded
+// their causes (design D1).
+func factoryRepairRounds(i FactoryItem) int {
+	n := 0
+	for _, r := range i.Rounds {
+		if factoryRoundSpends(r.Causes) {
+			n++
+		}
+	}
+	return n
+}
+
+// factoryRetryRoundsNeeded is how many rounds a retry of the item has to buy for
+// it to derive the step its stop interrupted. A round-stopping decision is only
+// cleared by a grant that extends the allowance after the newest finished round,
+// so the simulated grant is the difference between the repairs spent and the
+// repairs allowed, counting the one the retry runs — never the raw number of
+// rounds the journal holds, which merges, questions and resumes pad without
+// spending anything (design D1).
+func factoryRetryRoundsNeeded(i FactoryItem) int {
+	need := factoryRepairRounds(i) + 1 - factoryAllowance(i)
+	if need < 1 {
+		need = 1
+	}
+	return need
+}
+
+// factoryRoundOpensRepair reports whether the implement round the pass would
+// open is a new repair that spends one more of the approval's rounds. A turn
+// that runs in a round the journal already holds spends nothing more — the
+// round was counted when it opened (design D2) — and nor does a round whose only
+// causes are a merge, a question or a resume (design D1).
+func factoryRoundOpensRepair(i FactoryItem, round, at int) bool {
+	for _, r := range i.Rounds {
+		if r.Number == round {
+			return false
+		}
+	}
+	return factoryRoundSpends(factoryRoundCauseNames(i, round, at))
+}
+
+// factoryRoundNumbered is the round numbered round, and whether the journal
+// holds it.
+func factoryRoundNumbered(i FactoryItem, round int) (FactoryRound, bool) {
+	for _, r := range i.Rounds {
+		if r.Number == round {
+			return r, true
+		}
+	}
+	return FactoryRound{}, false
+}
+
+// factoryEffectIDAt is the id of the effect at position at, or empty when no
+// effect is journalled there yet.
+func factoryEffectIDAt(i FactoryItem, at int) string {
+	if at >= 0 && at < len(i.Effects) {
+		return i.Effects[at].ID
+	}
+	return ""
+}
+
 // factoryRemainingMessage renders a hand-back's remaining list for the journal
 // and for the decision a person reads: one line, each item as the turn worded
 // it, so neither has to parse prose to find the work that is left. An empty
@@ -424,10 +506,7 @@ func factoryResumeTo(i FactoryItem, now time.Time) string {
 				// as the initial approval grant.
 				cleared.Grants = append(cleared.Grants, FactoryGrant{ID: "synthetic-initial"})
 			}
-			need := len(cleared.Rounds) + 1 - factoryAllowance(cleared)
-			if need < 1 {
-				need = 1
-			}
+			need := factoryRetryRoundsNeeded(cleared)
 			cleared.Grants = append(cleared.Grants, FactoryGrant{
 				ID:               "synthetic-retry",
 				AdditionalRounds: need,
@@ -710,7 +789,12 @@ func factoryNextBased(i *FactoryItem, kind, role string, round int, base string,
 		switch {
 		case sameRound:
 			// The round is already in the journal and this turn answers it, so
-			// there is nothing to open and nothing to append.
+			// there is nothing to open and nothing to append. What the round is
+			// for can still change: a turn that continues it after an answered
+			// question or an interruption is exactly the cause the round had not
+			// recorded when it opened, so its causes are re-derived and merged in
+			// (design D1, D2).
+			factoryRestampRoundCauses(i, len(i.Rounds)-1, len(i.Effects)-1)
 		case len(i.Rounds) > 0 && i.Rounds[len(i.Rounds)-1].Number == round && i.Rounds[len(i.Rounds)-1].ImplementEffectID == "":
 			// The round a new_pr choice started (factoryDeliveryRoundAwaited) is
 			// this implement's: it keeps the base and the start the choice
@@ -722,7 +806,7 @@ func factoryNextBased(i *FactoryItem, kind, role string, round int, base string,
 			if roundBase == "" {
 				roundBase = factoryRoundBase(*i)
 			}
-			i.Rounds = append(i.Rounds, FactoryRound{Number: round, ApprovalRevision: e.ApprovalRevision, ImplementEffectID: e.ID, BaseSHA: roundBase, StartedAt: now})
+			i.Rounds = append(i.Rounds, FactoryRound{Number: round, ApprovalRevision: e.ApprovalRevision, ImplementEffectID: e.ID, BaseSHA: roundBase, Causes: factoryRoundCauseNames(*i, round, len(i.Effects)-1), StartedAt: now})
 		}
 	case "review":
 		i.State = "reviewing"
@@ -1820,12 +1904,29 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 		}
 	}
 	if kind == "implement" {
+		// continuesRound is set when this turn is the newest round's own work
+		// continued rather than a new round opened (design D2). The rules that
+		// govern a new round — readiness, progress, convergence, the allowance —
+		// are about rounds and do not apply to it.
+		continuesRound := false
 		if prePushRepair {
 			// The check failed before anything was pushed, so this turn answers
 			// it in the round it is already in: the round is not spent, and the
 			// rules that govern a new round — readiness, progress, convergence,
 			// the allowance — are about rounds and do not apply (design C4).
 			round = len(i.Rounds)
+		} else if n, continues := factoryRoundContinues(i, ""); continues {
+			// Work that is not a repair stays in its round (design D2): the turn
+			// a question's answer unblocks, and the turn a restart, a recovery or
+			// a confirmed stop interrupted, are the round's own work, so they run
+			// in it and spend nothing. The free work is bounded the way a pre-push
+			// failure is: a round resumed three times without publishing anything
+			// is a person's question rather than another turn.
+			if resumes := factoryRoundFreeResumes(i, i.Rounds[len(i.Rounds)-1]); resumes >= factoryRoundFreeResumeLimit {
+				factoryFreeResumeDecision(&i, i.Rounds[len(i.Rounds)-1], resumes, now)
+				return i, nil, nil
+			}
+			round, continuesRound = n, true
 		} else {
 			if factoryRestackRepairPending(i) != nil {
 				// An attempt of the repair that failed before it published left a
@@ -1841,7 +1942,7 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			// implement takes it rather than opening a round after it.
 			round = i.Rounds[len(i.Rounds)-1].Number
 		}
-		if len(i.Rounds) > 0 && !prePushRepair {
+		if len(i.Rounds) > 0 && !prePushRepair && !continuesRound {
 			prev := i.Rounds[len(i.Rounds)-1]
 			// A conflict repair of a ready item follows a round that was reviewed
 			// and passed: that round is what conflicts now, so it is the reason
@@ -1870,7 +1971,7 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				return i, nil, nil
 			}
 		}
-		if kind == "implement" && !prePushRepair {
+		if kind == "implement" && !prePushRepair && !continuesRound {
 			// The rounds are not converging: the reviews of this approval keep
 			// finding as much as they did, so another round buys the same
 			// repair again. That is said as its own stop, and before the
@@ -1884,7 +1985,7 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				return i, nil, nil
 			}
 		}
-		if kind == "implement" && round > factoryAllowance(i) && !factoryRestackRepair(last) && factoryRestackRepairPending(i) == nil {
+		if kind == "implement" && factoryRoundOpensRepair(i, round, len(i.Effects)) && factoryRepairRounds(i)+1 > factoryAllowance(i) && !factoryRestackRepair(last) && factoryRestackRepairPending(i) == nil {
 			reason := "implementation round allowance exhausted"
 			// A conflict the journal still owes a merge of is what the round
 			// would be for, so the stop says so rather than that the count ran
@@ -3287,7 +3388,7 @@ func (c *FactoryController) RequestRepair(itemID, requestID, reason string) (Fac
 		case "draft", "closed", "stopped", "discarded":
 			return fmt.Errorf("%w: item %s is %s", ErrFactoryConflict, dst.ID, dst.State)
 		}
-		if len(dst.Rounds) >= factoryAllowance(*dst) {
+		if factoryRepairRounds(*dst) >= factoryAllowance(*dst) {
 			dst.Grants = append(dst.Grants, FactoryGrant{
 				ID: requestID, Reason: reason, AdditionalRounds: 1, At: c.now(),
 			})

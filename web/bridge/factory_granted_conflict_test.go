@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"marshal/web/bridge/contract"
 )
 
 // parkWaitingFor journals the park parkWaiting writes for an item stopped for a
@@ -37,14 +39,13 @@ func resumeIntoImplement(t *testing.T, i FactoryItem, obs FactoryObservation, no
 	return completeEffect(t, got, e, now)
 }
 
-// TestFactoryGrantedConflictRoundNamesTheMerge is the live loop on CI speed 2:
-// the delivery pull request conflicts, the implementer is resumed to merge the
-// target, the round that repair opens is beyond the allowance, the person grants
-// one, and the implement that follows reported "no findings and no failed check"
-// because its prompt never named the conflict. The round exists to answer the
-// conflict, and its prompt says so — the target head and all — however many
-// parks and resumes stand between the conflict and the turn.
-func TestFactoryGrantedConflictRoundNamesTheMerge(t *testing.T) {
+// TestConflictRoundNamesTheMerge is the live loop on CI speed 2: the delivery
+// pull request conflicts, the implementer is resumed to merge the target, and
+// the implement that follows reported "no findings and no failed check" because
+// its prompt never named the conflict. The round that answers the conflict is
+// free work (design D1), and its prompt says so — the target head and all —
+// however many parks and resumes stand between the conflict and the turn.
+func TestConflictRoundNamesTheMerge(t *testing.T) {
 	i, published := parkedDeliveryItem(60)
 	i.Grants = []FactoryGrant{{ID: "initial", AdditionalRounds: 1, At: published}}
 	now := published.Add(time.Hour)
@@ -58,32 +59,17 @@ func TestFactoryGrantedConflictRoundNamesTheMerge(t *testing.T) {
 	}
 	got = completeEffect(t, got, e, now)
 
-	// The round that repair opens is beyond the allowance, and the stop says
-	// what the round was for rather than that the count ran out.
+	// A merge of the target spends no allowance, so the round starts on the
+	// target head rather than stopping for one the person would have to grant.
 	got, e, err = AdvanceFactory(got, obs, now)
-	if err != nil || e != nil || got.Decision == nil || got.Decision.Kind != "exhausted" {
-		t.Fatalf("effect=%+v decision=%+v err=%v, want exhausted", e, got.Decision, err)
-	}
-	if !strings.Contains(got.Decision.Reason, "conflicts with") {
-		t.Fatalf("the stop does not say the round was for the conflict: %q", got.Decision.Reason)
-	}
-
-	// The decision hands the item's lane and agent slot back, and the person
-	// grants one more round.
-	got = parkWaitingFor(t, got, "implement", now)
-	if err := factoryApplyCommand(&got, FactoryCommand{RequestID: "more", Kind: "retry", DecisionID: got.Decision.ID, AdditionalRounds: 1, Reason: "one more"}, now); err != nil {
-		t.Fatal(err)
-	}
-
-	// The wait ends with a resume, and the implement that follows it is the
-	// round the grant bought.
-	got = resumeIntoImplement(t, got, obs, now)
-	got, e, err = AdvanceFactory(got, obs, now)
-	if err != nil || e == nil || e.Kind != "implement" {
-		t.Fatalf("after the resume derived %+v (decision %+v) err=%v, want the implement", e, got.Decision, err)
+	if err != nil || e == nil || e.Kind != "implement" || got.Decision != nil {
+		t.Fatalf("effect=%+v decision=%+v err=%v, want the round that merges the target", e, got.Decision, err)
 	}
 	if r := got.Rounds[len(got.Rounds)-1]; r.BaseSHA != "0123abcd" {
-		t.Fatalf("the granted round stands on %q, want the target head", r.BaseSHA)
+		t.Fatalf("the conflict round stands on %q, want the target head", r.BaseSHA)
+	}
+	if r := got.Rounds[len(got.Rounds)-1]; len(r.Causes) != 1 || r.Causes[0] != contract.FactoryRoundCauseConflict {
+		t.Fatalf("the round's causes = %v, want exactly %q", r.Causes, contract.FactoryRoundCauseConflict)
 	}
 	prompt, err := BuildFactoryPrompt(got, *e)
 	if err != nil {
@@ -97,7 +83,7 @@ func TestFactoryGrantedConflictRoundNamesTheMerge(t *testing.T) {
 		"Do not push",
 	} {
 		if !strings.Contains(prompt, want) {
-			t.Fatalf("the granted round's prompt lacks %q:\n%s", want, prompt)
+			t.Fatalf("the conflict round's prompt lacks %q:\n%s", want, prompt)
 		}
 	}
 }

@@ -332,6 +332,14 @@ func Diagnose(cfg Config, layers Layers) []Diagnostic {
 			Source:   LayerProject.String(),
 		})
 	}
+	if layers.ProjectOCRIgnored {
+		ds = append(ds, Diagnostic{
+			Severity: SeverityWarning,
+			Path:     "ocr",
+			Message:  "[ocr] in the project config is ignored; it belongs in the user config",
+			Source:   LayerProject.String(),
+		})
+	}
 
 	if layers.ProjectCredentialsIgnored {
 		ds = append(ds, Diagnostic{

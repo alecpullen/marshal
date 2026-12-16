@@ -15,7 +15,7 @@ work the old one started, instead of waiting for all of it to finish.
 | 4. Children roll onto a new agent build | An agent on an old `marshal` moves to the new one at its own next quiet moment. Nothing else is held. | 3 | planned |
 | 5. Yield at a safe point | On request, a factory worker turn stops after its current tool call and continues on the new build, with no round spent. | 2 | planned |
 | 6. The factory keeps moving, and a newer build takes over | Read-only factory work continues during a drain, and a newer staged build replaces a waiting one without a second drain. | — (not beside 3) | planned |
-| 7. The Floor shows a restart | The Floor says what a restart waits on and for how long, and offers *Pause running work now*. | 3, 5, 6 | planned |
+| 7. The Floor shows a restart | The Floor says what a restart waits on and for how long, and offers *Pause running work now*. | 3, 5, 6 | **done** (R8) |
 
 Plans 1 and 2 are implemented; the sections that describe them are
 [R1](#r1-host-agents-serve-their-control-channel-on-a-socket) and
@@ -321,15 +321,19 @@ retarget.
 
 ### R8. A restart is visible, and it is measured
 
-**Status: planned.**
+**Status: done.**
 
 - **The Floor.** While a drain waits, the Floor's health area says
   "Restarting to `<build>`" with the kind, what it waits on, and for how long.
   For a full drain with factory turns running, it offers *Pause running work
-  now* (R5).
+  now* (R5). An older daemon that reports no kind keeps the row it had. The row
+  links to the host's *Daemon update*, which adds the kind, the full reason,
+  blockers marked carried over, and the timing.
 - **The record.** The drain record keeps when it was requested, when it
   activated, its kind, and its longest blocker. `marshal daemon status --json`
-  reports them, so improvements can be compared with today's numbers.
+  reports them, so improvements can be compared with today's numbers;
+  `DrainStatus.RequestedAt` carries the request time the Studio measures
+  "waiting" from.
 
 ## What a deploy costs afterwards
 

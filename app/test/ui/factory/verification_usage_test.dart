@@ -295,10 +295,7 @@ void main() {
   ) async {
     await pumpScreen(tester, _sampleView());
     expect(find.text('COST AND TIME'), findsOneWidget);
-    expect(
-      find.textContaining('not billed spend'),
-      findsOneWidget,
-    );
+    expect(find.textContaining('not billed spend'), findsOneWidget);
     expect(find.text('Implementation'), findsOneWidget);
     expect(find.text(r'$0.0015 · 1.2s'), findsOneWidget);
     expect(find.text('Unpriced · 500ms'), findsOneWidget);

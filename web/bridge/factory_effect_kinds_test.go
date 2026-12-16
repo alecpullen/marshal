@@ -41,6 +41,7 @@ import (
 var heldEffectKinds = map[string]string{
 	"spawn":     "starts an agent, which a full drain must not do",
 	"implement": "a worker turn: exactly the work a full drain waits for",
+	"describe":  "a worker turn: exactly the work a full drain waits for",
 	"review":    "a worker turn: exactly the work a full drain waits for",
 	"park":      "changes a worker's state rather than making progress",
 	"resume":    "changes a worker's state rather than making progress",

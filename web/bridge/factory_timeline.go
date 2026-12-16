@@ -67,6 +67,7 @@ var factoryTimelineDecisionKinds = map[string]bool{
 var factoryTimelineStepKinds = map[string]string{
 	"review":    contract.FactorySpanReviewing,
 	"implement": contract.FactorySpanWorking,
+	"describe":  contract.FactorySpanWorking,
 	"resume":    contract.FactorySpanWorking,
 	"restack":   contract.FactorySpanWorking,
 	"update":    contract.FactorySpanWorking,

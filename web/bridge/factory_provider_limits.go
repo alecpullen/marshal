@@ -325,7 +325,7 @@ func (c *FactoryController) factoryProviderHold(i FactoryItem) (string, time.Tim
 		switch {
 		case e.Delegated != nil && e.Delegated.State == factoryDelegatedPrepared:
 			// A continuation is sent when the pause lifts.
-		case e.Status == "prepared" && (e.Kind == "implement" || e.Kind == "review"):
+		case e.Status == "prepared" && (e.Kind == "implement" || e.Kind == "describe" || e.Kind == "review"):
 		case e.Status == "prepared" || e.Status == "dispatched":
 			return "", time.Time{}, false
 		}
@@ -510,7 +510,7 @@ func factoryProviderParkKeepsStep(candidate FactoryItem, turn FactoryEffect, wor
 // provider's limit (factoryLegacyProviderLimit). The history is read rather
 // than the decision, because a later check replaces the decision's sentence.
 func factoryProviderLimitedDispatch(item FactoryItem, e FactoryEffect) (string, bool) {
-	if e.Status != "uncertain" || e.Outcome != nil || (e.Kind != "implement" && e.Kind != "review") || e.Delegated != nil {
+	if e.Status != "uncertain" || e.Outcome != nil || (e.Kind != "implement" && e.Kind != "describe" && e.Kind != "review") || e.Delegated != nil {
 		return "", false
 	}
 	for n := len(item.History) - 1; n >= 0; n-- {

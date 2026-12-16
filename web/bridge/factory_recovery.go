@@ -400,7 +400,7 @@ func (c *FactoryController) recoveryOutcome(ctx context.Context, item FactoryIte
 			return out, false
 		}
 		out.PR = o.PR
-	case "implement", "review":
+	case "implement", "describe", "review":
 		if e.Delegated == nil {
 			// An ordinary worker prompt has no completion receipt: its report
 			// reached the journal or it did not.
@@ -631,7 +631,7 @@ func (c *FactoryController) collectWorkerEffect(item FactoryItem, e FactoryEffec
 	if !ok || fx == nil || fx.workers == nil || fx.fleet == nil {
 		return item, false
 	}
-	if e.Kind != "implement" && e.Kind != "review" {
+	if e.Kind != "implement" && e.Kind != "describe" && e.Kind != "review" {
 		return item, false
 	}
 	if e.Worker == nil || e.TurnID == "" || e.PreTurn == nil || e.Delegated != nil {
@@ -753,7 +753,7 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 	if len(item.Effects) > 0 {
 		e := item.Effects[len(item.Effects)-1]
 		if e.Status == "dispatched" || e.Status == "uncertain" {
-			if item.State == "stopping" && (e.Kind == "implement" || e.Kind == "review") && len(item.Workers) > 0 && recoveryStopConfirmed(item, obs) {
+			if item.State == "stopping" && (e.Kind == "implement" || e.Kind == "describe" || e.Kind == "review") && len(item.Workers) > 0 && recoveryStopConfirmed(item, obs) {
 				return c.internalUpdate(item, "stop_confirmed_idle", func(dst *FactoryItem) error {
 					last := &dst.Effects[len(dst.Effects)-1]
 					last.Status = "completed"
@@ -968,7 +968,7 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 			// derivation resumes it; with nothing owed it is left as it is, and
 			// the first step that needs it settles the same way when it is
 			// dispatched.
-			if last := factoryLastEffect(item); item.Decision == nil && last.Status == "prepared" && (last.Kind == "implement" || last.Kind == "review") && last.Delegated == nil && last.Worker != nil && last.Worker.AgentID == w.AgentID {
+			if last := factoryLastEffect(item); item.Decision == nil && last.Status == "prepared" && (last.Kind == "implement" || last.Kind == "describe" || last.Kind == "review") && last.Delegated == nil && last.Worker != nil && last.Worker.AgentID == w.AgentID {
 				step := *last
 				return c.internalUpdate(item, "worker_restarted", func(dst *FactoryItem) error {
 					return factorySettleRestartedWorker(dst, step, w, c.now())
@@ -1039,7 +1039,7 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 // the decision. Any other error, including a process that died mid-turn, does
 // not match and stays uncertain.
 func factoryDrainRefusedDispatch(item FactoryItem, e FactoryEffect) bool {
-	if e.Status != "uncertain" || e.Outcome != nil || (e.Kind != "implement" && e.Kind != "review") {
+	if e.Status != "uncertain" || e.Outcome != nil || (e.Kind != "implement" && e.Kind != "describe" && e.Kind != "review") {
 		return false
 	}
 	if d := e.Delegated; d != nil && d.State != factoryDelegatedDispatched && d.State != factoryDelegatedUncertain {
@@ -1184,6 +1184,8 @@ func factoryStateAfterRecovery(e FactoryEffect) string {
 		if e.Round > 1 {
 			return "repairing"
 		}
+		return "implementing"
+	case "describe":
 		return "implementing"
 	case "review":
 		return "reviewing"

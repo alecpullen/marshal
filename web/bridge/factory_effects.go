@@ -611,7 +611,7 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		}
 	case "update":
 		return f.update(ctx, item, e)
-	case "implement", "review":
+	case "implement", "review", "describe":
 		o, err := f.workers.Execute(ctx, item, e)
 		if err != nil {
 			return o, err

@@ -210,7 +210,7 @@ func factoryMergeRunChoice(i FactoryItem, choice string) (string, error) {
 // which is why a merge of a reviewed item, whose park and set_ready steps are
 // routinely prepared when the person presses Merge, records no run choice
 // (factory reliability, finding 3).
-var factoryTurnEffectKinds = map[string]bool{"spawn": true, "resume": true, "implement": true, "review": true}
+var factoryTurnEffectKinds = map[string]bool{"spawn": true, "resume": true, "implement": true, "describe": true, "review": true}
 
 // factoryBatchRunActive reports whether the item's own run is active, judged
 // from the journal alone: work the factory still owns with a worker in a turn,

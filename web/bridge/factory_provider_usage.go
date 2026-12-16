@@ -54,6 +54,7 @@ const (
 // — is never held by a reading, however full the plan is.
 var factoryProviderTurnSteps = map[string]bool{
 	"implement": true,
+	"describe":  true,
 	"review":    true,
 	"spawn":     true,
 	"resume":    true,
@@ -364,7 +365,7 @@ func (c *FactoryController) askPlanUsage(ctx context.Context, items []FactoryIte
 			continue
 		}
 		e := factoryLastEffect(i)
-		if e == nil || (e.Kind != "implement" && e.Kind != "review") || (e.Status != "dispatched" && e.Status != "uncertain") {
+		if e == nil || (e.Kind != "implement" && e.Kind != "describe" && e.Kind != "review") || (e.Status != "dispatched" && e.Status != "uncertain") {
 			continue
 		}
 		go seam.refresh(ctx)

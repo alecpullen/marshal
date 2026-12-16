@@ -87,7 +87,7 @@ const factoryEventDraftForWork = "ready_drafted"
 // resume of a parked worker that runs one.
 func factoryWorkStep(kind string) bool {
 	switch kind {
-	case "restack", "implement", "review", "update", "resume":
+	case "restack", "implement", "describe", "review", "update", "resume":
 		return true
 	}
 	return false

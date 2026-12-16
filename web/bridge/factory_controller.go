@@ -546,7 +546,7 @@ func factoryParkedWaiting(i FactoryItem, e FactoryEffect) bool {
 // steps that run in its checkout or session, and the reviewer's for a review.
 func factoryStepRole(kind string) string {
 	switch kind {
-	case "implement", "publish", "seed", "create_pr", "spawn", "resume", "restack", "update":
+	case "implement", "describe", "publish", "seed", "create_pr", "spawn", "resume", "restack", "update":
 		return "implementer"
 	case "review":
 		return "reviewer"
@@ -810,6 +810,8 @@ func factoryNextBased(i *FactoryItem, kind, role string, round int, base string,
 		}
 	case "review":
 		i.State = "reviewing"
+	case "describe":
+		i.State = "implementing"
 	case "set_ready":
 		i.State = "checking"
 	case "spawn", "seed", "create_pr":
@@ -1316,6 +1318,10 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 	// failed pre-push check: that answer is the round the item already has, so
 	// no round is spent and the allowance is never consulted (design C4).
 	prePushRepair := false
+	// resumeTo names the step a resume derived for a parked worker continues
+	// into when it is not the generic implementer continuation, such as the
+	// describe step that rewrites a whole-change description.
+	resumeTo := ""
 	// restack stays true while a restack is owed, so everything that reads the
 	// stack's news (the moved base above, the draft of a ready pull request)
 	// treats a deferred restack as the owed one it is. Only the derivation of
@@ -1513,7 +1519,10 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			// already carries the current approval revision was opened under
 			// the new route — the operator-attested fresh resume — so it
 			// continues.
-			if last.Kind == "resume" && last.WorkerRole == "implementer" && factoryUpdateAwaited(i) {
+			if last.Kind == "resume" && last.ResumeTo == "describe" {
+				kind = "describe"
+				role = "implementer"
+			} else if last.Kind == "resume" && last.WorkerRole == "implementer" && factoryUpdateAwaited(i) {
 				// The implementer was reopened for the update its draft began:
 				// the update runs now, merging the target's current head.
 				target := strings.TrimSpace(observed.TargetHead)
@@ -1627,10 +1636,12 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 					// A carried review answers for the patches, not for checks
 					// that failed on the new base: those are a reviewer's to
 					// read and a repair's to answer, as on any other head.
-					if ciState == "passed" && factoryReviewCarried(i) {
+					if ciState == "passed" && (factoryReviewCarried(i) || factoryRoundReviewed(i, *r)) {
 						// The restack replayed the reviewed patches onto the new
 						// base, so the review the item already had describes this
-						// head: nothing is reviewed again (spec §4.3).
+						// head (spec §4.3); the same holds after a describe step
+						// parked the implementer again on an already reviewed
+						// round.
 						kind = "set_ready"
 						role = ""
 						break
@@ -1795,6 +1806,17 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			}
 			kind = "park"
 			role = "reviewer"
+		case "describe":
+			if last.Outcome != nil && last.Outcome.Error != "" {
+				kind = "describe"
+				role = "implementer"
+			} else {
+				// The description is written; park the implementer the describe
+				// turn used, as a publish does, so the item holds no lane while
+				// the already reviewed round reaches the ready step.
+				kind = "park"
+				role = "implementer"
+			}
 		case "set_ready":
 			if last.Outcome != nil && last.Outcome.Confirmed && last.Outcome.Error == "" && factoryRevisionCurrent(i, last.ApprovalRevision) {
 				i.State = "ready"
@@ -2059,6 +2081,12 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			return i, nil, nil
 		}
 	}
+	// An item whose description was written by a repair round under the old
+	// prompt is described again as the whole change before it can become ready
+	// (design D7).
+	if kind == "set_ready" && factoryDescriptionOwed(i) {
+		kind, role, round = "describe", "implementer", 0
+	}
 	// A pull request the journal records as not a draft is a ready one: the
 	// factory marked it ready and the item has since gone back to work. Work —
 	// a restack, an implement, a review, an update — returns it to draft first,
@@ -2074,8 +2102,11 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 	// parked worker: the resume that reloads its saved session comes first,
 	// exactly as a set_ready whose evidence changed already derives it
 	// (spec §3.3).
-	if kind == "implement" || kind == "publish" || kind == "seed" || kind == "restack" || kind == "update" {
+	if kind == "implement" || kind == "publish" || kind == "seed" || kind == "restack" || kind == "update" || kind == "describe" {
 		if w := factoryWorker(i, "implementer"); w != nil && w.Parked {
+			if kind == "describe" {
+				resumeTo = "describe"
+			}
 			kind, role, round = "resume", "implementer", 0
 		}
 	}
@@ -2095,6 +2126,10 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 		return i, nil, nil
 	}
 	e := factoryNextBased(&i, kind, role, round, base, now)
+	if resumeTo != "" && kind == "resume" {
+		i.Effects[len(i.Effects)-1].ResumeTo = resumeTo
+		e.ResumeTo = resumeTo
+	}
 	// A continuation is announced with the round it opens, so the history says
 	// the work was continued rather than repaired. It is written beside the
 	// effect that runs it, which is what a reader follows to the round, and the
@@ -2877,7 +2912,7 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			return item, fmt.Errorf("factory: missing draft PR")
 		}
 		i.PRs = append(i.PRs, *outcome.PR)
-	case "implement", "review":
+	case "implement", "review", "describe":
 		if outcome.Report == nil || outcome.Report.OperationID != effectID {
 			return item, fmt.Errorf("factory: missing matching report")
 		}
@@ -2967,6 +3002,18 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			r.Implementation = outcome.Report
 			factoryRoundMovesTo(r, outcome.HeadSHA)
 			r.TreeSHA = outcome.TreeSHA
+		} else if e.Kind == "describe" {
+			// The describe step's narration replaces the newest round's
+			// description, leaving its own round note and history intact.
+			if r.Implementation == nil {
+				r.Implementation = &FactoryReport{OperationID: e.ID, Outcome: "complete", Summary: outcome.Report.Summary}
+			}
+			if outcome.Report.Narration != nil {
+				narration := *outcome.Report.Narration
+				r.Implementation.Narration = &narration
+			}
+			i.State = "checking"
+			i.History = append(i.History, FactoryEvent{At: now, Kind: "described", EffectID: e.ID, Message: "the pull request description was rewritten as the whole change"})
 		} else {
 			// The round records the review as a review of the repair: a
 			// should-fix finding in code the repair did not touch is recorded
@@ -5147,7 +5194,7 @@ func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e Facto
 		done <- c.finishDispatch(execCtx, dispatched, e)
 	}()
 	c.mu.Unlock()
-	if e.Kind == "implement" || e.Kind == "review" {
+	if e.Kind == "implement" || e.Kind == "describe" || e.Kind == "review" {
 		return nil
 	}
 	return <-done
@@ -5646,7 +5693,7 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 			// in the same round (R5 decision 4).
 			return c.settleYielded(dispatched, e)
 		}
-		if limited := factoryProviderLimitOf(runErr); limited != nil && (e.Kind == "implement" || e.Kind == "review") {
+		if limited := factoryProviderLimitOf(runErr); limited != nil && (e.Kind == "implement" || e.Kind == "describe" || e.Kind == "review") {
 			// The worker's model provider refused the turn with a rate, usage
 			// or quota limit. The turn ended, so its outcome is not uncertain,
 			// and every item on that provider would stop the same way: the
@@ -5657,7 +5704,7 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 			// The item's own worker lost its runtime to a daemon restart and its
 			// saved session is intact: the step never started, so the worker is
 			// parked and resumed rather than the step failed for a person.
-			if e.Worker != nil && lost.AgentID == e.Worker.AgentID && e.Delegated == nil && (e.Kind == "implement" || e.Kind == "review") {
+			if e.Worker != nil && lost.AgentID == e.Worker.AgentID && e.Delegated == nil && (e.Kind == "implement" || e.Kind == "describe" || e.Kind == "review") {
 				if err := c.settleRestartedWorker(dispatched, e); err == nil || !errors.Is(err, ErrFactoryConflict) {
 					return err
 				}

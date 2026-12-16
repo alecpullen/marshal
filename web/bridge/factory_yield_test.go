@@ -565,7 +565,7 @@ func TestYieldResumesWithTheCarryOnNote(t *testing.T) {
 	if !factoryResumedFromYield(item, step) {
 		t.Fatal("the step after a yield's park and resume was not recognised as a continuation of it")
 	}
-	prompt, err := buildFactoryPrompt(item, step, nil, nil, factoryResumedFromYield(item, step))
+	prompt, err := buildFactoryPrompt(item, step, nil, nil, factoryResumedFromYield(item, step), "")
 	if err != nil {
 		t.Fatalf("buildFactoryPrompt: %v", err)
 	}

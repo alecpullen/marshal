@@ -1167,6 +1167,15 @@ func factoryNextBased(i *FactoryItem, kind, role string, round int, base string,
 		i.State = "preparing"
 	case "rerun":
 		i.State = "checking"
+	case "resume":
+		// The resume runs the step the handed-over worker resumes into: the
+		// item reads as waiting on the factory for the whole hand-over, and
+		// never on a person in between.
+		if role == "reviewer" {
+			i.State = "reviewing"
+		} else {
+			i.State = "implementing"
+		}
 	case "restack", "update":
 		// The item holds its place while its commits are replayed onto the base
 		// its needs moved to, or the target that moved is merged into them; the

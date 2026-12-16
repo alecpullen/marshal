@@ -900,6 +900,13 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 					if next.State != "recovering" && next.Decision != nil && next.Decision.Kind == "recovery" {
 						next.Decision = nil
 					}
+					if next.Decision == nil && next.State == "needs_input" {
+						// The step the reconcile just confirmed is the factory's
+						// own: an item that still reads as stopped on a decision
+						// no longer carries one, so it holds the state its step
+						// runs in rather than a decisionless needs_input.
+						next.State = factoryStateAfterRecovery(e)
+					}
 					return c.internalUpdate(item, "reconciled", func(dst *FactoryItem) error { *dst = next; dst.Version = item.Version; return nil })
 				}
 			}
@@ -1282,6 +1289,16 @@ func factoryStateAfterRecovery(e FactoryEffect) string {
 		return "implementing"
 	case "review":
 		return "reviewing"
+	case "park":
+		// A park hands the item's worker back to the factory: the item waits
+		// on the factory to resume the step the park recorded, and never on a
+		// person. A decision of the person's owns the item and keeps it.
+		return "queued"
+	case "resume":
+		if e.WorkerRole == "reviewer" {
+			return "reviewing"
+		}
+		return "implementing"
 	default:
 		return "checking"
 	}

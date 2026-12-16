@@ -709,9 +709,14 @@ type DrainStatus struct {
 	// as every owner being sealed: see DrainBlocker.
 	Blockers []DrainBlocker `json:"blockers,omitempty"`
 	// ActivatedAt is when the operation's activation committed, in Unix
-	// milliseconds, and is zero while it has not. With ObservedAt and the
-	// record's request time it is what makes a deploy's cost measurable.
+	// milliseconds, and is zero while it has not. With RequestedAt it is what
+	// makes a deploy's cost measurable.
 	ActivatedAt int64 `json:"activatedAt,omitempty"`
+	// RequestedAt is when the operation was asked for, in Unix milliseconds,
+	// and is zero on a record written before this field. It is what a screen
+	// measures "waiting" from, and what ActivatedAt is compared with to say
+	// what a deploy cost (fast restart, R8).
+	RequestedAt int64 `json:"requestedAt,omitempty"`
 	// LongestBlocker is the work that held this operation longest, and for how
 	// long. It is display-only, and it survives the process that measured it.
 	LongestBlocker *DrainBlockerHeld `json:"longestBlocker,omitempty"`

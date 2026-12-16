@@ -32,6 +32,8 @@ class FloorScreen extends StatefulWidget {
     this.stateDetail,
     this.staleAge,
     this.onRetry,
+    this.onOpenHostUpdate,
+    this.onPauseRunningWork,
     this.onNewWorkOrder,
     this.onSelectOrder,
     this.onSelectProject,
@@ -85,6 +87,17 @@ class FloorScreen extends StatefulWidget {
   final String? stateDetail;
   final String? staleAge;
   final VoidCallback? onRetry;
+
+  /// Opens [host]'s Daemon update: the one place the restart row's host is read
+  /// and its drain controlled (fast restart, R8). Null leaves the row a fact
+  /// rather than a link.
+  final void Function(String host)? onOpenHostUpdate;
+
+  /// Asks [pause]'s host to pause the running Factory worker turns its drain
+  /// waits for (fast restart, R5). Null leaves the restart row without the
+  /// offer — a build that cannot reach a host's drain offers none.
+  final Future<void> Function(HealthPause pause)? onPauseRunningWork;
+
   final VoidCallback? onNewWorkOrder;
   final void Function(String host, String itemId)? onSelectOrder;
   final void Function(String? project)? onSelectProject;
@@ -743,8 +756,22 @@ class _FloorScreenState extends State<FloorScreen> {
                 name: row.name,
                 description: row.description,
                 value: row.value,
+                onTap: row.host == null || widget.onOpenHostUpdate == null
+                    ? null
+                    : () => widget.onOpenHostUpdate!(row.host!),
               ),
           ]),
+          for (final row in model.health)
+            if (row.pause != null && widget.onPauseRunningWork != null) ...[
+              const SizedBox(height: Space.s8),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Btn(
+                  'Pause running work now',
+                  onTap: () => _pauseRunningWork(row.pause!),
+                ),
+              ),
+            ],
         ],
       ),
     );
@@ -753,6 +780,61 @@ class _FloorScreenState extends State<FloorScreen> {
       constraints: BoxConstraints(maxHeight: maxHeight),
       child: SingleChildScrollView(child: content),
     );
+  }
+
+  /// Asks the host's drain to pause the Factory worker turns it waits for,
+  /// after a sheet that says what it does and names how many turns stop (fast
+  /// restart, R5/R8).
+  ///
+  /// A host that reports its update without letting this Studio ask is shown
+  /// the command to run there instead, as the Daemon update panel does — the
+  /// sheet never offers an action the host would refuse.
+  Future<void> _pauseRunningWork(HealthPause pause) async {
+    final ask = widget.onPauseRunningWork;
+    if (ask == null) return;
+    final turns = pause.turns;
+    final turnWord = turns == 1 ? 'turn' : 'turns';
+    final confirmed = await Sheet.show<bool>(
+      context,
+      Sheet(
+        title: pause.permitted
+            ? 'Pause $turns running $turnWord on ${pause.host}?'
+            : 'Pause the running work on ${pause.host}',
+        actions: [Btn('Cancel', onTap: () => Navigator.maybePop(context))],
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (pause.permitted) ...[
+              Text(
+                'Each of the $turns worker $turnWord stops after its current '
+                'tool call and carries on with the same step on the new build. '
+                'No round is spent.',
+              ),
+              const SizedBox(height: Space.s16),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Btn.primary(
+                  'Pause $turns $turnWord',
+                  onTap: () => Navigator.maybePop(context, true),
+                ),
+              ),
+            ] else ...[
+              Text(
+                'This host reports its update but does not let this Studio ask '
+                'for a yield. Run this on ${pause.host}:',
+              ),
+              const SizedBox(height: Space.s8),
+              Text(
+                'marshal daemon restart --yield-drain ${pause.drainId}',
+                style: Ember.of(context).mono,
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+    if (confirmed != true) return;
+    await ask(pause);
   }
 
   /// Whether [state] says the orders were not read: loading, an error, an

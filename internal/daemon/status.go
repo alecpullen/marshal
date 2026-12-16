@@ -85,6 +85,12 @@ func DrainFromGeneration(state GenerationState) *contract.DrainStatus {
 		if !state.Record.UpdatedAt.IsZero() {
 			st.ObservedAt = state.Record.UpdatedAt.UnixMilli()
 		}
+		if !state.Record.RequestedAt.IsZero() {
+			st.RequestedAt = state.Record.RequestedAt.UnixMilli()
+		}
+		if !state.Record.ActivatedAt.IsZero() {
+			st.ActivatedAt = state.Record.ActivatedAt.UnixMilli()
+		}
 		switch {
 		case st.Phase == contract.DrainPhaseActivating && state.Record.LaunchAttempt:
 			st.Action = "marshal daemon recover --drain " + state.Record.RequestID + " --target PAIR_ID"

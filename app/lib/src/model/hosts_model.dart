@@ -49,7 +49,7 @@ enum HostDrainControl {
 /// A status the host did not report is never inferred: a lost answer leaves
 /// [unknown], which no further action is accepted under until a read settles
 /// it (durable-restart-drain: "Never infer safety from silence").
-enum HostDrainAction { none, starting, withdrawing, unknown }
+enum HostDrainAction { none, starting, withdrawing, yielding, unknown }
 
 /// One host's daemon update, as the last confirmed read of that host described
 /// it (durable-restart-drain § Marshal Studio).
@@ -73,6 +73,7 @@ class HostDrain {
     this.error,
     this.reachable = false,
     this.reading = false,
+    this.yieldAsked = false,
   });
 
   /// The host this is about: the name the Studio's switcher uses.
@@ -119,6 +120,11 @@ class HostDrain {
   /// Whether a read is in flight now.
   final bool reading;
 
+  /// Whether this Studio asked the operation to yield and has not yet seen the
+  /// yield in the host's status (fast restart, R5). The row says "Pausing N
+  /// turns" for as long as it holds.
+  final bool yieldAsked;
+
   /// The work owners the host last named as holding activation. Empty is what
   /// the host reported, never a claim that nothing holds it.
   List<contract.DrainBlocker> get blockers => status?.blockers ?? const [];
@@ -126,6 +132,15 @@ class HostDrain {
   /// Whether an operation is still on its way to an outcome: recorded, and not
   /// yet withdrawn, activated, failed or overridden.
   bool get pending => _pendingPhase(status?.phase);
+
+  /// Whether the operation is pausing the turns it waits for: this Studio
+  /// asked for a yield and the host has not reported one yet.
+  bool get pausing => yieldAsked && status?.yield != true;
+
+  /// The Factory worker turns the operation is still running, summed over the
+  /// blockers that reported them.
+  int get runningTurns =>
+      blockers.fold(0, (turns, blocker) => turns + blocker.running);
 }
 
 /// Whether [phase] is an operation still on its way to an outcome.
@@ -161,6 +176,11 @@ class _DrainState {
   /// second click is not a second request.
   bool sending = false;
 
+  /// Whether a yield was asked for and the host has not reported it yet. It is
+  /// cleared by a status that carries `yield`, so the row says "Pausing N
+  /// turns" until the host itself says the operation is yielding.
+  bool yieldAsked = false;
+
   /// The read whose answer is still wanted. An answer to an older one is late,
   /// and late is what a host switch, a reconnect and a repointed alias leave
   /// behind.
@@ -177,6 +197,11 @@ class _DrainState {
 
   bool get pending => _pendingPhase(status?.phase);
 
+  /// Whether the host's own status already reports the operation yielding. It
+  /// is the guard the yield route reads before sending, and it is a getter
+  /// because `yield` cannot be named inside an async body.
+  bool get yieldReported => status?.yield == true;
+
   HostDrain snapshot() => HostDrain(
     host: host,
     instanceId: instanceId,
@@ -190,6 +215,7 @@ class _DrainState {
     error: error,
     reachable: reachable,
     reading: reading,
+    yieldAsked: yieldAsked,
   );
 }
 
@@ -675,6 +701,27 @@ class HostsModel extends SectionModel<HostView> {
     );
   }
 
+  /// Asks the operation [host] last reported to pause its running Factory
+  /// worker turns at a safe point rather than wait for them (fast restart,
+  /// R5).
+  ///
+  /// It names only that instance and that drain, and it is sent once: while
+  /// the request is in flight, and while a yield has been asked for and the
+  /// host has not yet reported it, nothing else is asked. A yield is never the
+  /// default — the person pressed the button.
+  Future<void> pauseRunningWork(String host) async {
+    final state = _drains.of(host);
+    final instance = state.instanceId;
+    final drainId = state.status?.operationID ?? '';
+    if (instance == null || drainId.isEmpty) return;
+    if (state.yieldReported || state.yieldAsked) return;
+    await _mutate(
+      host,
+      HostDrainAction.yielding,
+      (client) => client.yieldDrain(instance, drainId),
+    );
+  }
+
   /// Sends one update route on [host], when that host may take one, and keeps
   /// what came back: the status it answered with, or the unknown outcome a
   /// lost answer leaves.
@@ -695,6 +742,9 @@ class HostsModel extends SectionModel<HostView> {
       ..sending = true
       ..action = intent
       ..conflict = null;
+    // The yield the person asked for is said at once and stands until the host
+    // reports it: the row says "Pausing N turns" for as long as that holds.
+    if (intent == HostDrainAction.yielding) state.yieldAsked = true;
     _notify();
     var settled = false;
     try {
@@ -770,6 +820,7 @@ class HostsModel extends SectionModel<HostView> {
         ..legacy = null
         ..targetId = null
         ..conflict = null
+        ..yieldAsked = false
         ..action = HostDrainAction.none;
     }
     state
@@ -811,6 +862,9 @@ class HostsModel extends SectionModel<HostView> {
         isUtc: true,
       )
       ..reachable = true;
+    // The host has reported the yield this Studio asked for: the row stops
+    // saying "Pausing N turns" and says what the operation now is.
+    if (status.yield == true) state.yieldAsked = false;
     return true;
   }
 

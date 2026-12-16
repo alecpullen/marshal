@@ -6981,6 +6981,7 @@ class DrainStatus {
     this.action,
     this.blockers,
     this.activatedAt,
+    this.requestedAt,
     this.longestBlocker,
     this.supersededFrom,
     this.kind,
@@ -7026,9 +7027,14 @@ class DrainStatus {
   /// as every owner being sealed: see DrainBlocker.
   final List<DrainBlocker>? blockers;
   /// ActivatedAt is when the operation's activation committed, in Unix
-  /// milliseconds, and is zero while it has not. With ObservedAt and the
-  /// record's request time it is what makes a deploy's cost measurable.
+  /// milliseconds, and is zero while it has not. With RequestedAt it is what
+  /// makes a deploy's cost measurable.
   final int? activatedAt;
+  /// RequestedAt is when the operation was asked for, in Unix milliseconds,
+  /// and is zero on a record written before this field. It is what a screen
+  /// measures "waiting" from, and what ActivatedAt is compared with to say
+  /// what a deploy cost (fast restart, R8).
+  final int? requestedAt;
   /// LongestBlocker is the work that held this operation longest, and for how
   /// long. It is display-only, and it survives the process that measured it.
   final DrainBlockerHeld? longestBlocker;
@@ -7087,6 +7093,7 @@ class DrainStatus {
         (value) => _object(value, DrainBlocker.fromJson),
       ),
       activatedAt: (json['activatedAt'] as num?)?.toInt(),
+      requestedAt: (json['requestedAt'] as num?)?.toInt(),
       longestBlocker: _objectOrNull(
         json['longestBlocker'],
         DrainBlockerHeld.fromJson,
@@ -7133,6 +7140,9 @@ class DrainStatus {
     }
     if (activatedAt != null) {
       json['activatedAt'] = activatedAt;
+    }
+    if (requestedAt != null) {
+      json['requestedAt'] = requestedAt;
     }
     if (longestBlocker != null) {
       json['longestBlocker'] = longestBlocker!.toJson();

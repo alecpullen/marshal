@@ -951,6 +951,9 @@ func (c *drainCoordinator) statusLocked() contract.DrainStatus {
 		st.Revision = c.rec.Revision
 		st.Phase = contract.DrainPhase(c.rec.Phase)
 		st.Target = &contract.DrainPair{ID: c.rec.Target.ID, Version: c.rec.Target.Version}
+		if !c.rec.RequestedAt.IsZero() {
+			st.RequestedAt = c.rec.RequestedAt.UTC().UnixMilli()
+		}
 		if !c.rec.ActivatedAt.IsZero() {
 			st.ActivatedAt = c.rec.ActivatedAt.UTC().UnixMilli()
 		}

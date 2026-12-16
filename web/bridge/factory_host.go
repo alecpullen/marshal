@@ -33,10 +33,14 @@ type factoryCheckoutState struct {
 }
 
 // factoryHostResult is what a host produces for the home to publish: the head
-// and tree of a worker's result.
+// and tree of a worker's result, and from a peer a bundle of the commits from
+// the base the home named up to that head (design H3). A local host leaves
+// Bundle nil: its checkout is the home's own, and its result is read in place
+// (design H3, decision 3).
 type factoryHostResult struct {
 	HeadSHA string
 	TreeSHA string
+	Bundle  *factoryBundleResult
 }
 
 // factoryPrePushRun is the result of running the item's configured pre-push
@@ -120,8 +124,12 @@ type factoryHost interface {
 	// UndoTargetMerge puts the checkout back after a merge the factory will not
 	// push.
 	UndoTargetMerge(ctx context.Context, item FactoryItem, worker FactoryWorker, head string) error
-	// ProduceResult reads the worker's result for the home to push.
-	ProduceResult(ctx context.Context, item FactoryItem, worker FactoryWorker) (factoryHostResult, error)
+	// ProduceResult reads the worker's result for the home to push, and from a
+	// peer a bundle of the commits from the base the home named up to its head
+	// (design H3, decision 2). The base is the commit the home named for the
+	// operation: the round's base for a publish, the new base for a restack,
+	// the target for an update.
+	ProduceResult(ctx context.Context, item FactoryItem, worker FactoryWorker, base string) (factoryHostResult, error)
 	// MirrorTips reports the commits the host's mirror of the item's
 	// repository holds, so the home sends only what it lacks (design H3,
 	// decision 1). A host with no mirror reports none.
@@ -393,7 +401,7 @@ func (h *factoryLocalHost) UndoTargetMerge(ctx context.Context, item FactoryItem
 	return h.git.UndoTargetMerge(ctx, item, worker, head)
 }
 
-func (h *factoryLocalHost) ProduceResult(ctx context.Context, item FactoryItem, worker FactoryWorker) (factoryHostResult, error) {
+func (h *factoryLocalHost) ProduceResult(ctx context.Context, item FactoryItem, worker FactoryWorker, _ string) (factoryHostResult, error) {
 	if h.git == nil {
 		return factoryHostResult{}, fmt.Errorf("factory: git unavailable")
 	}

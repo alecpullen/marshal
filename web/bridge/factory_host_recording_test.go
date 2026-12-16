@@ -174,7 +174,7 @@ func (h *recordingFactoryHost) UndoTargetMerge(context.Context, FactoryItem, Fac
 	return nil
 }
 
-func (h *recordingFactoryHost) ProduceResult(context.Context, FactoryItem, FactoryWorker) (factoryHostResult, error) {
+func (h *recordingFactoryHost) ProduceResult(context.Context, FactoryItem, FactoryWorker, string) (factoryHostResult, error) {
 	h.record("ProduceResult")
 	if h.produced == (factoryHostResult{}) {
 		return factoryHostResult{HeadSHA: "produced-head", TreeSHA: "produced-tree"}, nil

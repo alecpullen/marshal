@@ -112,15 +112,21 @@ func (f *factoryEffects) hostForWorker(item FactoryItem, worker *FactoryWorker) 
 }
 
 // pushResult is the home's half of a publication: the host produced the
-// result, and the home pushes it (design H2, decision 2).
-func (f *factoryEffects) pushResult(ctx context.Context, item FactoryItem, worker FactoryWorker, head, tree, expectedRemote string, lease bool) (string, string, error) {
+// result, and the home pushes it (design H2, decision 2). Locally the result
+// is read in place and pushed from the checkout exactly as it always was
+// (design H3, decision 3); from a peer it arrives as a bundle the home
+// verifies and pushes from its own mirror (design H3, decision 2).
+func (f *factoryEffects) pushResult(ctx context.Context, item FactoryItem, worker FactoryWorker, res factoryHostResult, base, expectedRemote string, lease bool) (string, string, error) {
 	if f.publishResult != nil {
-		return f.publishResult(ctx, item, worker, head, tree, expectedRemote, lease)
+		return f.publishResult(ctx, item, worker, res.HeadSHA, res.TreeSHA, expectedRemote, lease)
 	}
 	if f.git == nil {
 		return "", "", fmt.Errorf("factory: git unavailable")
 	}
-	return f.git.pushResult(ctx, item, worker, head, tree, expectedRemote, lease)
+	if res.Bundle != nil {
+		return f.git.pushHostResult(ctx, item, worker, res, base, expectedRemote, lease)
+	}
+	return f.git.pushResult(ctx, item, worker, res.HeadSHA, res.TreeSHA, expectedRemote, lease)
 }
 
 // ensureHostMirror makes sure a host's mirror of the item's repository holds
@@ -790,11 +796,11 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 			out.Confirmed = true
 			return out, nil
 		}
-		res, err := host.ProduceResult(ctx, item, *e.Worker)
+		res, err := host.ProduceResult(ctx, item, *e.Worker, newBase)
 		if err != nil {
 			return out, fmt.Errorf("%w: restack publish: %v", ErrFactoryUncertain, err)
 		}
-		if head, tree, err = f.pushResult(ctx, item, *e.Worker, res.HeadSHA, res.TreeSHA, oldHead, true); err != nil {
+		if head, tree, err = f.pushResult(ctx, item, *e.Worker, res, newBase, oldHead, true); err != nil {
 			return out, fmt.Errorf("%w: restack publish: %v", ErrFactoryUncertain, err)
 		}
 		out.HeadSHA, out.TreeSHA, out.BaseSHA = head, tree, newBase
@@ -1126,11 +1132,11 @@ func (f *factoryEffects) executePublish(ctx context.Context, item FactoryItem, e
 			return out, nil
 		}
 	}
-	res, err := host.ProduceResult(ctx, item, *e.Worker)
+	res, err := host.ProduceResult(ctx, item, *e.Worker, factoryRoundBase(item))
 	if err != nil {
 		return out, fmt.Errorf("%w: publish: %v", ErrFactoryUncertain, err)
 	}
-	head, tree, err := f.pushResult(ctx, item, *e.Worker, res.HeadSHA, res.TreeSHA, factoryPublishExpected(item), false)
+	head, tree, err := f.pushResult(ctx, item, *e.Worker, res, factoryRoundBase(item), factoryPublishExpected(item), false)
 	if err != nil {
 		return out, fmt.Errorf("%w: publish: %v", ErrFactoryUncertain, err)
 	}

@@ -17,7 +17,7 @@ type publishRecordingHost struct {
 	calls    *[]string
 }
 
-func (h *publishRecordingHost) ProduceResult(context.Context, FactoryItem, FactoryWorker) (factoryHostResult, error) {
+func (h *publishRecordingHost) ProduceResult(context.Context, FactoryItem, FactoryWorker, string) (factoryHostResult, error) {
 	*h.calls = append(*h.calls, "produce")
 	if h.err != nil {
 		return factoryHostResult{}, h.err

@@ -178,11 +178,11 @@ func (f *factoryEffects) update(ctx context.Context, item FactoryItem, e Factory
 			return out, nil
 		}
 	}
-	res, err := host.ProduceResult(ctx, item, *e.Worker)
+	res, err := host.ProduceResult(ctx, item, *e.Worker, target)
 	if err != nil {
 		return out, fmt.Errorf("%w: update publish: %v", ErrFactoryUncertain, err)
 	}
-	head, tree, err := f.pushResult(ctx, item, *e.Worker, res.HeadSHA, res.TreeSHA, oldHead, false)
+	head, tree, err := f.pushResult(ctx, item, *e.Worker, res, target, oldHead, false)
 	if err != nil {
 		return out, fmt.Errorf("%w: update publish: %v", ErrFactoryUncertain, err)
 	}

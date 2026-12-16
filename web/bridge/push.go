@@ -58,6 +58,48 @@ func (g *gitRunner) PushLease(dir, branch, expected string, cred Credential) (st
 	return string(out), nil
 }
 
+// PushRef sends one local ref to a branch on origin. It is Push for a
+// repository whose working tree is not what is being published: the home's
+// mirror, which has no checkout, pushes a result bundle's head from there
+// (multi-host factory design H3).
+//
+// The mirror's own origin is configured with remote.origin.mirror, which makes
+// git refuse an explicit refspec, so the push turns that config off for this
+// one command. No other push passes it: a checkout's publication is unchanged.
+func (g *gitRunner) PushRef(dir, ref, branch string, cred Credential) (string, error) {
+	if strings.TrimSpace(branch) == "" {
+		return "", fmt.Errorf("bridge: push requires a branch name")
+	}
+	if strings.TrimSpace(ref) == "" {
+		return "", fmt.Errorf("bridge: push requires a source ref")
+	}
+	out, err := g.run(dir, cred, "-c", "remote.origin.mirror=false", "push", "origin", ref+":refs/heads/"+branch)
+	if err != nil {
+		return string(out), pushFailure(branch, out, err)
+	}
+	return string(out), nil
+}
+
+// PushRefLease is PushRef with PushLease's lease: the branch moves only while
+// the remote still holds the exact commit the caller expects.
+func (g *gitRunner) PushRefLease(dir, ref, branch, expected string, cred Credential) (string, error) {
+	if strings.TrimSpace(branch) == "" {
+		return "", fmt.Errorf("bridge: push requires a branch name")
+	}
+	if strings.TrimSpace(ref) == "" {
+		return "", fmt.Errorf("bridge: push requires a source ref")
+	}
+	if strings.TrimSpace(expected) == "" {
+		return "", fmt.Errorf("bridge: a lease requires the expected remote commit")
+	}
+	lease := "--force-with-lease=refs/heads/" + branch + ":" + expected
+	out, err := g.run(dir, cred, "-c", "remote.origin.mirror=false", "push", lease, "origin", ref+":refs/heads/"+branch)
+	if err != nil {
+		return string(out), pushFailure(branch, out, err)
+	}
+	return string(out), nil
+}
+
 // pushFailureLimit bounds what a failed push contributes to its error: enough
 // for git's rejection lines, not a hostile server's whole reply.
 const pushFailureLimit = 600

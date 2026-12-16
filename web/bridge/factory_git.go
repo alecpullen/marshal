@@ -668,10 +668,141 @@ func (g *factoryGit) pushResult(ctx context.Context, item FactoryItem, worker Fa
 	return g.pushAt(ctx, a.Project, item, head, tree, expectedRemote, lease)
 }
 
+// pushHostResult is the home's push of a peer host's result (design H3,
+// decision 2). The host sends a bundle of the commits from the base the home
+// named up to the head it produced; the home verifies the bundle, fetches it
+// into its own mirror, and pushes from there with the same expected-remote
+// checks every other publication makes. A bundle that fails any check is
+// refused and nothing is pushed (design H3, decision 5).
+func (g *factoryGit) pushHostResult(ctx context.Context, item FactoryItem, worker FactoryWorker, res factoryHostResult, base, expectedRemote string, lease bool) (string, string, error) {
+	if worker.Role != "implementer" {
+		return "", "", fmt.Errorf("factory: only implementer can publish")
+	}
+	if res.Bundle == nil {
+		return "", "", fmt.Errorf("factory: the host produced no result bundle")
+	}
+	mirror, err := g.receiveResult(ctx, item, res, base)
+	if err != nil {
+		return "", "", err
+	}
+	// The item's branch in the home's mirror now stands on the verified head,
+	// and nothing else in that mirror moved, so the push from there is the push
+	// the checkout would have made.
+	return g.pushRefAt(ctx, mirror, "refs/heads/"+item.Branch, item, res.HeadSHA, res.TreeSHA, expectedRemote, lease)
+}
+
+// receiveResult verifies a peer host's result bundle and fetches it into the
+// home's mirror (design H3, decision 2). Every rule decision 2 names is checked
+// here, before anything can be pushed:
+//
+//   - the bundle's prerequisites are commits the home already holds — git's
+//     own bundle verify answers that — and the base the home named is the one
+//     it was made from;
+//   - the head the host claims is in the bundle, and it is the only head the
+//     bundle carries: a foreign head is refused;
+//   - that head descends from the base the home named, and its tree is the one
+//     the host claimed.
+//
+// A bundle that fails any of them is refused and the home's mirror keeps the
+// refs it had (decision 5): the objects that arrived are left unreferenced for
+// git to prune, and no ref can push them.
+func (g *factoryGit) receiveResult(ctx context.Context, item FactoryItem, res factoryHostResult, base string) (string, error) {
+	if g == nil || g.fleet == nil || g.fleet.git == nil {
+		return "", fmt.Errorf("factory: git unavailable")
+	}
+	if !factoryCommitPattern.MatchString(res.HeadSHA) || !factoryCommitPattern.MatchString(res.TreeSHA) {
+		return "", fmt.Errorf("factory: result names %q/%q, not full commits", res.HeadSHA, res.TreeSHA)
+	}
+	if !factoryCommitPattern.MatchString(base) {
+		return "", fmt.Errorf("factory: result base %q is not a full commit", base)
+	}
+	if !factoryGitBranchOwned(item) {
+		return "", fmt.Errorf("factory: unsafe item ID or branch")
+	}
+	offer := res.Bundle.Offer
+	if len(distinctSHAs(offer.Refs)) != 1 || !factoryOfferNamesSHA(offer, res.HeadSHA) {
+		return "", fmt.Errorf("factory: result bundle does not carry the produced head %s and nothing else", res.HeadSHA)
+	}
+	if !factoryOfferHasPrereq(offer, base) {
+		return "", fmt.Errorf("factory: result bundle is not made from the base %s the home named", base)
+	}
+	mirror := g.fleet.mirrorDirForSource(item.RepoID)
+	if _, err := os.Stat(filepath.Join(mirror, "HEAD")); err != nil {
+		return "", fmt.Errorf("factory: the home has no mirror of %s to verify a result against", item.RepoID)
+	}
+	git := g.fleet.git
+	mu := git.mirrorMutex(mirror)
+	mu.Lock()
+	defer mu.Unlock()
+	if _, err := git.runCtx(ctx, mirror, Credential{}, "cat-file", "-e", base+"^{commit}"); err != nil {
+		return "", fmt.Errorf("factory: the home does not hold the base %s the result was made from", base)
+	}
+	// The bundle is received under the ref its own offer names, so a refusal
+	// below never leaves the item's branch moved in the home's mirror.
+	if err := factoryReceiveBundle(ctx, git, mirror, *res.Bundle, g.fleet.factoryBundleLimit()); err != nil {
+		return "", err
+	}
+	headRef := offerRefFor(offer, res.HeadSHA)
+	drop := func() {
+		_, _ = git.runCtx(context.WithoutCancel(ctx), mirror, Credential{}, "update-ref", "-d", headRef)
+	}
+	if _, err := git.runCtx(ctx, mirror, Credential{}, "merge-base", "--is-ancestor", base, res.HeadSHA); err != nil {
+		drop()
+		return "", fmt.Errorf("factory: result head %s does not descend from the base %s the home named", res.HeadSHA, base)
+	}
+	tree, err := git.runCtx(ctx, mirror, Credential{}, "rev-parse", res.HeadSHA+"^{tree}")
+	if err != nil || strings.TrimSpace(string(tree)) != res.TreeSHA {
+		drop()
+		return "", fmt.Errorf("factory: result head %s is not the tree %s the host claimed", res.HeadSHA, res.TreeSHA)
+	}
+	if _, err := git.runCtx(ctx, mirror, Credential{}, "update-ref", "refs/heads/"+item.Branch, res.HeadSHA); err != nil {
+		drop()
+		return "", fmt.Errorf("factory: record the result in the home's mirror: %w", err)
+	}
+	drop()
+	return mirror, nil
+}
+
+// factoryOfferHasPrereq reports whether an offer names this commit as one the
+// bundle excludes: the base it was made from.
+func factoryOfferHasPrereq(offer factoryBundleOffer, sha string) bool {
+	for _, pre := range offer.Prereqs {
+		if pre == sha {
+			return true
+		}
+	}
+	return false
+}
+
+// offerRefFor answers the ref an offer moves this commit to.
+func offerRefFor(offer factoryBundleOffer, sha string) string {
+	refs := make([]string, 0, len(offer.Refs))
+	for ref, named := range offer.Refs {
+		if named == sha {
+			refs = append(refs, ref)
+		}
+	}
+	sort.Strings(refs)
+	if len(refs) == 0 {
+		return ""
+	}
+	return refs[0]
+}
+
 // pushAt sends one produced head to the item's branch only from the remote head
 // the controller expects, with the remote read back afterwards so an uncertain
-// push is settled by evidence.
+// push is settled by evidence. The checkout pushes its own HEAD; a peer host's
+// result is pushed from the home's mirror by pushHostResult.
 func (g *factoryGit) pushAt(ctx context.Context, dir string, item FactoryItem, head, tree, expectedRemote string, lease bool) (string, string, error) {
+	return g.pushRefAt(ctx, dir, "HEAD", item, head, tree, expectedRemote, lease)
+}
+
+// pushRefAt is the one publication push: source names the local ref that
+// carries head (HEAD in a checkout, the fetched result branch in the home's
+// mirror). The remote head is read, compared with the one the controller
+// expects, and read back after the push, so an uncertain push is settled by
+// evidence whichever repository it came from.
+func (g *factoryGit) pushRefAt(ctx context.Context, dir, ref string, item FactoryItem, head, tree, expectedRemote string, lease bool) (string, string, error) {
 	repo, ok := g.fleet.ws.Repo(item.RepoID)
 	if !ok {
 		return "", "", ErrUnknownRepo
@@ -698,10 +829,18 @@ func (g *factoryGit) pushAt(ctx context.Context, dir string, item FactoryItem, h
 		lease = true
 	}
 	var pushErr error
-	if lease && expectedRemote != "" {
-		_, pushErr = g.fleet.git.PushLease(dir, item.Branch, expectedRemote, cred)
+	if ref == "HEAD" {
+		// A checkout's own publication is unchanged: the same push the factory
+		// has always made from the worker's tree.
+		if lease && expectedRemote != "" {
+			_, pushErr = g.fleet.git.PushLease(dir, item.Branch, expectedRemote, cred)
+		} else {
+			_, pushErr = g.fleet.git.Push(dir, item.Branch, cred)
+		}
+	} else if lease && expectedRemote != "" {
+		_, pushErr = g.fleet.git.PushRefLease(dir, ref, item.Branch, expectedRemote, cred)
 	} else {
-		_, pushErr = g.fleet.git.Push(dir, item.Branch, cred)
+		_, pushErr = g.fleet.git.PushRef(dir, ref, item.Branch, cred)
 	}
 	remote, readErr := g.remoteHead(ctx, dir, item.Branch, cred)
 	if readErr == nil && remote == head {

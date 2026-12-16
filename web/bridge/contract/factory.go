@@ -152,6 +152,62 @@ type FactoryPrePublishProfile struct {
 	Digest              string   `json:"digest"`
 	Available           bool     `json:"available"`
 	Reason              string   `json:"reason,omitempty"`
+	// Cases are the stable test case IDs this profile defines. A Factory
+	// acceptance criterion names one of them; it is optional and omitted when
+	// the profile declares none, so descriptors journalled before cases existed
+	// keep their bytes.
+	Cases []string `json:"cases,omitempty"`
+}
+
+// FactoryAcceptanceCriterion is one structured acceptance criterion a Factory
+// draft declares (design D4). It carries a unique stable ID, a short observable
+// assertion, the name of an approved verification profile, a stable test case
+// ID from that profile, and its mode: observe (evidence only) or required (a
+// pass is needed before the item is ready). The profile is a name only; the
+// bridge resolves its descriptor and freezes it at approval.
+type FactoryAcceptanceCriterion struct {
+	ID        string `json:"id"`
+	Assertion string `json:"assertion"`
+	Profile   string `json:"profile"`
+	CaseID    string `json:"caseId"`
+	Mode      string `json:"mode"`
+}
+
+// The acceptance criterion modes and bounds (design D4). A submission may
+// declare up to eight criteria; a prose-only plan declares none.
+const (
+	FactoryAcceptanceModeObserve  = "observe"
+	FactoryAcceptanceModeRequired = "required"
+	FactoryAcceptanceMaxCriteria = 8
+)
+
+// FactoryResolvedAcceptanceCriterion is one criterion with the profile
+// descriptor digest the host resolved when the approval was frozen. It is what
+// an approval stores: a later catalog change moves the digest and is refused as
+// changed rather than silently running under the older approval.
+type FactoryResolvedAcceptanceCriterion struct {
+	ID            string `json:"id"`
+	Assertion     string `json:"assertion"`
+	Profile       string `json:"profile"`
+	ProfileDigest string `json:"profileDigest"`
+	CaseID        string `json:"caseId"`
+	Mode          string `json:"mode"`
+}
+
+// FactoryDryRunAcceptanceCriterion is one resolution a dry run reports beside
+// the criterion it resolves: the descriptor digest, the workspace capability,
+// and whether the host can run it. Reason explains a criterion that cannot run
+// without carrying a host path or descriptor.
+type FactoryDryRunAcceptanceCriterion struct {
+	ID                  string `json:"id"`
+	Assertion           string `json:"assertion"`
+	Profile             string `json:"profile"`
+	ProfileDigest       string `json:"profileDigest,omitempty"`
+	WorkspaceCapability string `json:"workspaceCapability,omitempty"`
+	CaseID              string `json:"caseId"`
+	Mode                string `json:"mode"`
+	Runnable            bool   `json:"runnable"`
+	Reason              string `json:"reason,omitempty"`
 }
 
 // FactoryVerificationEvidence is the bounded typed evidence one profile run
@@ -318,6 +374,10 @@ type FactoryCreate struct {
 	// its bytes, and "" means normal — the canonical shape a draft authored at
 	// normal stores.
 	Priority string `json:"priority,omitempty"`
+	// AcceptanceCriteria are the structured criteria the draft declares (design
+	// D4). It is optional, so a prose-only plan — and every draft written
+	// before criteria existed — stores exactly the bytes it always did.
+	AcceptanceCriteria []FactoryAcceptanceCriterion `json:"acceptanceCriteria,omitempty"`
 }
 
 type FactoryApproval struct {
@@ -360,6 +420,13 @@ type FactoryApproval struct {
 	// that selected no profile — including every approval journalled before
 	// profiles existed — carries none and keeps its bytes.
 	PrePublish *FactoryPrePublishProfile `json:"prePublish,omitempty"`
+	// AcceptanceCriteria are the resolved criteria this revision froze, each
+	// naming the profile descriptor digest the host computed. AcceptanceCriteriaDigest
+	// binds them. Both are optional: an approval of a prose-only plan — and
+	// every approval journalled before criteria existed — carries neither and
+	// keeps its bytes.
+	AcceptanceCriteria       []FactoryResolvedAcceptanceCriterion `json:"acceptanceCriteria,omitempty"`
+	AcceptanceCriteriaDigest string                               `json:"acceptanceCriteriaDigest,omitempty"`
 }
 
 // legacyFactoryApproval is the approval object a journal written before
@@ -388,7 +455,8 @@ type legacyFactoryApproval struct {
 // it is a new approval, with no older bytes to preserve.
 func (a FactoryApproval) MarshalJSON() ([]byte, error) {
 	if a.ImplementerSubagents == (FactorySubagentSettings{}) && a.ReviewerSubagents == (FactorySubagentSettings{}) &&
-		a.PlanFrom == nil && a.SpecFrom == nil && a.PrePublish == nil {
+		a.PlanFrom == nil && a.SpecFrom == nil && a.PrePublish == nil &&
+		len(a.AcceptanceCriteria) == 0 && a.AcceptanceCriteriaDigest == "" {
 		return json.Marshal(legacyFactoryApproval{
 			Revision:     a.Revision,
 			Plan:         a.Plan,
@@ -1447,6 +1515,11 @@ type FactoryCommand struct {
 	// same append as the approval it belongs to, exactly as the subagent freezes
 	// do. Nil means the revision selects no profile.
 	PrePublishFreeze *FactoryPrePublishProfile `json:"-"`
+	// AcceptanceCriteriaFreeze carries the resolved acceptance criteria an
+	// approval, a revision proposal or a replacement freezes, computed outside
+	// the journal's lock and never serialised. Nil means the candidate states
+	// no criteria.
+	AcceptanceCriteriaFreeze []FactoryResolvedAcceptanceCriterion `json:"-"`
 }
 
 // FactoryDeliveryChoice is the structured payload of the `delivery_choice`
@@ -1645,6 +1718,10 @@ type FactoryDryRunItem struct {
 	// (`urgent | high | normal | low`): a dry run reports the resolved value
 	// rather than the sparse one, so a client can show what the item would be.
 	Priority string `json:"priority,omitempty"`
+	// AcceptanceCriteria is the resolved evidence for the draft's criteria:
+	// each criterion with its profile descriptor digest, workspace capability
+	// and whether it can run. It is absent for a prose-only plan.
+	AcceptanceCriteria []FactoryDryRunAcceptanceCriterion `json:"acceptanceCriteria,omitempty"`
 }
 
 // FactoryDryRunResult is what a dry run answers: what each item would be
@@ -1718,7 +1795,27 @@ type FactoryDefaultsView struct {
 	// read the fields and send its own routes.
 	Models            []FactoryDefaultsModel `json:"models,omitempty"`
 	ModelsUnavailable string                 `json:"modelsUnavailable,omitempty"`
-	SettingsVersion   string                 `json:"settingsVersion"`
+	// VerificationProfiles are the host's approved verification profiles a
+	// draft may select a criterion from (design D4): each name, its stable case
+	// IDs and whether the host can run it. They carry no executable, path or
+	// argv, and are absent when the host serves no catalog, so a legacy host
+	// keeps the defaults answer it always gave.
+	VerificationProfiles []FactoryVerificationProfileView `json:"verificationProfiles,omitempty"`
+	SettingsVersion      string                            `json:"settingsVersion"`
+}
+
+// FactoryVerificationProfileView is one host-advertised verification profile a
+// draft or a revision may select: its name, the stable case IDs it defines, and
+// whether the host can run it. It deliberately carries no command, executable
+// or project path.
+type FactoryVerificationProfileView struct {
+	Name                string   `json:"name"`
+	Cases               []string `json:"cases,omitempty"`
+	WorkspaceCapability string   `json:"workspaceCapability,omitempty"`
+	TimeoutSeconds      int      `json:"timeoutSeconds,omitempty"`
+	Digest              string   `json:"digest,omitempty"`
+	Available           bool     `json:"available"`
+	Reason              string   `json:"reason,omitempty"`
 }
 
 // FactoryEffectiveRoute is one route in the canonical {model, thinking} shape,
@@ -2004,8 +2101,15 @@ type FactoryRevisionProposal struct {
 	Delivery            *FactoryRevisionDelivery   `json:"delivery,omitempty"`
 	FollowUpRequestID   string                     `json:"followUpRequestId,omitempty"`
 	FollowUpItemID      string                     `json:"followUpItemId,omitempty"`
-	CreatedAt           time.Time                  `json:"createdAt"`
-	UpdatedAt           time.Time                  `json:"updatedAt"`
+	// AcceptanceCriteria and AcceptanceCriteriaDigest are the resolved criteria
+	// this proposal would freeze if activated. A proposal that changes only
+	// plan/spec carries the active approval's criteria unchanged, so the
+	// comparison shows criteria only when they moved. They are optional, so
+	// proposals journalled before criteria existed keep their bytes.
+	AcceptanceCriteria       []FactoryResolvedAcceptanceCriterion `json:"acceptanceCriteria,omitempty"`
+	AcceptanceCriteriaDigest string                               `json:"acceptanceCriteriaDigest,omitempty"`
+	CreatedAt                time.Time                            `json:"createdAt"`
+	UpdatedAt                time.Time                            `json:"updatedAt"`
 }
 
 // FactoryRevisionCommand is one plan-revision command's structured payload.
@@ -2027,6 +2131,13 @@ type FactoryRevisionCommand struct {
 	Routing         string                     `json:"routing,omitempty"`
 	Strategy        string                     `json:"strategy,omitempty"`
 	FollowUp        *FactoryCreate             `json:"followUp,omitempty"`
+	// AcceptanceCriteria is the criteria list a revision_propose changes. An
+	// omitted list inherits the active approval's criteria. AcceptanceCriteriaDigest
+	// is what an authorization names to bind the exact criteria it approves;
+	// a command whose digest does not match the proposal conflicts rather than
+	// approving a different list.
+	AcceptanceCriteria       []FactoryAcceptanceCriterion `json:"acceptanceCriteria,omitempty"`
+	AcceptanceCriteriaDigest string                       `json:"acceptanceCriteriaDigest,omitempty"`
 }
 
 // FactoryCompletionCommand is the structured payload of the completion

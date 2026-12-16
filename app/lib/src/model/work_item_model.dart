@@ -2676,9 +2676,19 @@ class WorkItemView {
     this.planFrom,
     this.specFrom,
     this.leftForPerson = const [],
+    this.projectRoot = '',
+    this.acceptanceCriteria = const [],
     this.priority = const PriorityInfo.normal(),
     this.canSetPriority = false,
   });
+
+  /// The project root the item belongs to: where its host-advertised
+  /// verification profiles are read when a revision is proposed.
+  final String projectRoot;
+
+  /// The acceptance criteria the active approval froze (design D4). Empty for
+  /// a prose-only plan or an item approved before criteria existed.
+  final List<FactoryResolvedAcceptanceCriterion> acceptanceCriteria;
 
   /// The item's own priority and the effective tier the bridge derived for it
   /// (factory queue priority D2), never re-derived here.
@@ -2738,6 +2748,10 @@ class WorkItemView {
     return WorkItemView(
       host: host,
       id: item.id,
+      projectRoot: item.projectRoot,
+      acceptanceCriteria:
+          approval?.acceptanceCriteria ??
+          const <FactoryResolvedAcceptanceCriterion>[],
       retryNeedsRounds: status?.retryNeedsRounds ?? true,
       discarded: _discardedOf(item),
       // An approved item reads its approval's record; a draft reads its own.

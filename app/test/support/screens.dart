@@ -133,6 +133,8 @@ import 'package:marshal_app/src/ui/debug/connection_check.dart';
 import 'package:marshal_app/src/ui/first_run/first_run_screen.dart';
 import 'package:marshal_app/src/ui/fleet/recovery_panel.dart';
 import 'package:marshal_app/src/ui/floor/floor_item_view.dart';
+import 'package:marshal_app/src/ui/floor/floor_queue.dart'
+    show floorQueueGraphKey;
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/floor/parked_transcript_body.dart';
 import 'package:marshal_app/src/ui/gallery/gallery.dart';
@@ -2783,6 +2785,57 @@ final screens = <ScreenCase>[
     ready: () => _floorQueue(),
     states: {
       for (final kind in requiredStates) kind: () => _floorQueue(state: kind),
+    },
+  ),
+  // The queue page's sections (factory queue page D2): lanes, the bridge's
+  // claim order as Up next, and the blocked orders worded as what unblocks
+  // them.
+  ScreenCase(
+    name: 'factory floor queue · lanes busy',
+    ready: () => _floorQueueBusy(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorQueueBusy(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'factory floor queue · free lanes',
+    ready: () => _floorQueueFreeLanes(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorQueueFreeLanes(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'factory floor queue · blocked',
+    ready: () => _floorQueueBlocked(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorQueueBlocked(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'factory floor queue · old daemon',
+    ready: () => _floorQueueOldDaemon(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorQueueOldDaemon(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'factory floor queue · graph collapsed',
+    ready: () => _floorQueueGraph(folded: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorQueueGraph(state: kind, folded: true),
+    },
+  ),
+  ScreenCase(
+    name: 'factory floor queue · graph open',
+    ready: () => _floorQueueGraph(folded: false),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorQueueGraph(state: kind, folded: false),
     },
   ),
   // The strix incident of 13 December: an order whose review finished waits
@@ -6829,6 +6882,8 @@ FloorModel _floorModel({
   List<contract.WorkerSubagent>? subagents,
   bool waiting = false,
   List<HealthRow> health = const [],
+  List<contract.FactoryQueueNext>? queueNext,
+  int? queueFree,
 }) {
   final planItem = factoryItem(
     id: 'wo-15',
@@ -7086,6 +7141,18 @@ FloorModel _floorModel({
     lanes: 2,
     held: 1,
     queueHost: 'studio-box',
+    queueNext: queueNext,
+    queueFree: queueFree,
+    statuses: {
+      ('studio-box', multiPrItem.id): factoryStatusOf(
+        multiPrItem.id,
+        waitingOn: 'worker',
+        since: shellNow.subtract(const Duration(minutes: 12)),
+        priority: 'urgent',
+        effectivePriority: 'urgent',
+      ),
+    },
+    now: shellNow,
     // The implementers report what they are doing, their todos and their
     // route; wo-12's plan has five tasks of which two are committed, and
     // wo-14's commits could not be read.
@@ -7930,30 +7997,456 @@ Widget _floorWaiting({StateKind? state}) => _floorWith(
   openChildren: const {'studio-box/ag-impl-1'},
 );
 
-/// The Floor with the queue open: a lane held, three orders waiting, and the
-/// needs and not-alongside edges between them.
-Widget _floorQueue({StateKind? state}) => FloorScreen(
-  model: _floorModel(),
-  now: shellNow,
-  showQueue: true,
-  queueState: state,
-  queueDetail: switch (state) {
-    StateKind.error => 'The queue could not be read.',
-    StateKind.empty => 'Nothing is queued',
-    _ => null,
-  },
-  queueStaleAge: state == StateKind.stale ? '2m' : null,
-  onRetry: () {},
-  onRetryQueue: () {},
-  onNewWorkOrder: () {},
-  onSelectOrder: (_, _) {},
-  onSelectProject: (_) {},
-  onSelectHost: (_) {},
-  onAttachTui: (_) {},
-  onOpenTranscript: (_, _) {},
-  onMoveQueueRow: (_, {before, after}) {},
-  onSetQueuePriority: (_, _) {},
+/// The Floor with the queue open: a lane held, three orders waiting, the
+/// claim order beside them, and the needs and not-alongside edges between
+/// them.
+Widget _floorQueue({StateKind? state}) => _queuePage(
+  _floorModel(
+    queueNext: [
+      contract.FactoryQueueNext.fromJson({
+        'itemId': 'wo-15',
+        'step': 'spawn_implementer',
+        'started': false,
+        'effectivePriority': 'urgent',
+      }),
+      contract.FactoryQueueNext.fromJson({
+        'itemId': 'wo-16',
+        'step': 'resume_reviewer',
+        'started': true,
+        'effectivePriority': 'normal',
+      }),
+    ],
+    queueFree: 1,
+  ),
+  state: state,
 );
+
+/// One queue page fixture, wrapped in the Floor's queue view with the state a
+/// case asks for.
+Widget _queuePage(FloorModel model, {StateKind? state, bool? graphFolded}) =>
+    FloorScreen(
+      model: model,
+      now: shellNow,
+      showQueue: true,
+      foldOverrides: graphFolded == null
+          ? null
+          : {floorQueueGraphKey: graphFolded},
+      queueState: state,
+      queueDetail: switch (state) {
+        StateKind.error => 'The queue could not be read.',
+        StateKind.empty => 'Nothing is queued',
+        _ => null,
+      },
+      queueStaleAge: state == StateKind.stale ? '2m' : null,
+      onRetry: () {},
+      onRetryQueue: () {},
+      onNewWorkOrder: () {},
+      onSelectOrder: (_, _) {},
+      onSelectProject: (_) {},
+      onSelectHost: (_) {},
+      onAttachTui: (_) {},
+      onOpenTranscript: (_, _) {},
+      onMoveQueueRow: (_, {before, after}) {},
+      onSetQueuePriority: (_, _) {},
+      onMoveQueueRowTop: (_) {},
+      onMoveQueueRowBottom: (_) {},
+    );
+
+/// One queue entry for the section fixtures.
+QueueRow _queueRow(
+  FactoryItem item, {
+  required String rank,
+  bool lane = false,
+  String? waiting,
+  List<String> on = const [],
+  String? priority,
+  String? effectivePriority,
+  Map<String, Object?> extra = const {},
+}) => QueueRow(
+  entry: contract.FactoryQueueEntry.fromJson({
+    'itemId': item.id,
+    'rank': rank,
+    'lane': lane,
+    'waiting': ?waiting,
+    'on': on,
+    'priority': ?priority,
+    'effectivePriority': ?effectivePriority,
+    ...extra,
+  }),
+  item: item,
+  on: on,
+);
+
+/// One queue page model over [items] and [rows], with the bridge's statuses
+/// and claim order.
+FloorModel _queuePageModel({
+  required List<({String host, FactoryItem item})> items,
+  required List<QueueRow> rows,
+  required int lanes,
+  required int held,
+  List<contract.FactoryQueueNext>? next,
+  int? free,
+  Map<(String, String), contract.FactoryItemStatus> statuses = const {},
+}) => buildFloorModel(
+  items: items,
+  independentAgents: const [],
+  hosts: [
+    HostCapacity(
+      host: 'studio-box',
+      reach: HostReach.live,
+      lastContact: shellNow,
+      threads: items.length,
+      needsYou: 0,
+    ),
+  ],
+  needsYouCount: 0,
+  readyPullCount: 0,
+  queueRows: rows,
+  lanes: lanes,
+  held: held,
+  queueHost: 'studio-box',
+  queueNext: next,
+  queueFree: free,
+  statuses: statuses,
+  now: shellNow,
+);
+
+/// The queue page with every lane busy and a long Up next.
+Widget _floorQueueBusy({StateKind? state}) {
+  final held = [
+    factoryItem(
+      id: 'wo-lane-1',
+      title: 'Factory floor DAG & conduits',
+      state: 'implementing',
+      project: '/home/u/marshal',
+      repo: 'acme/marshal',
+    ),
+    factoryItem(
+      id: 'wo-lane-2',
+      title: 'Telemetry host reachability chips',
+      state: 'reviewing',
+      project: '/home/u/widgets',
+      repo: 'acme/widgets',
+    ),
+    factoryItem(
+      id: 'wo-lane-3',
+      title: 'Reclaim abandoned checkouts after a crash',
+      state: 'repairing',
+      project: '/home/u/widgets',
+      repo: 'acme/widgets',
+    ),
+  ];
+  final queued = [
+    for (var i = 1; i <= 5; i++)
+      factoryItem(
+        id: 'wo-next-$i',
+        title: 'Queued order $i: a long enough title to wrap on a phone',
+        state: 'queued',
+        project: '/home/u/marshal',
+        repo: 'acme/marshal',
+      ),
+  ];
+  final rows = [
+    _queueRow(held[0], rank: 'a0', lane: true, effectivePriority: 'urgent'),
+    _queueRow(held[1], rank: 'a1', lane: true),
+    _queueRow(held[2], rank: 'a2', lane: true),
+    for (var i = 0; i < queued.length; i++)
+      _queueRow(
+        queued[i],
+        rank: 'b$i',
+        waiting: 'lane',
+        priority: i == 0 ? 'urgent' : 'normal',
+        effectivePriority: i == 0 ? 'urgent' : 'normal',
+      ),
+  ];
+  final model = _queuePageModel(
+    items: [
+      for (final item in [...held, ...queued]) (host: 'studio-box', item: item),
+    ],
+    rows: rows,
+    lanes: 3,
+    held: 3,
+    free: 0,
+    next: [
+      for (var i = 0; i < queued.length; i++)
+        contract.FactoryQueueNext.fromJson({
+          'itemId': queued[i].id,
+          'step': i.isEven ? 'spawn_implementer' : 'resume_reviewer',
+          'started': i.isOdd,
+          'effectivePriority': i == 0 ? 'urgent' : 'normal',
+        }),
+    ],
+    statuses: {
+      ('studio-box', held[0].id): factoryStatusOf(
+        held[0].id,
+        waitingOn: 'worker',
+        since: shellNow.subtract(const Duration(minutes: 12)),
+      ),
+      ('studio-box', held[1].id): factoryStatusOf(
+        held[1].id,
+        waitingOn: 'worker',
+        since: shellNow.subtract(const Duration(minutes: 40)),
+      ),
+      ('studio-box', held[2].id): factoryStatusOf(
+        held[2].id,
+        waitingOn: 'worker',
+        since: shellNow.subtract(const Duration(hours: 1, minutes: 5)),
+      ),
+    },
+  );
+  return _queuePage(model, state: state);
+}
+
+/// The queue page with free lanes: one held, two free, and the first two
+/// claim-order rows starting on the next pass.
+Widget _floorQueueFreeLanes({StateKind? state}) {
+  final held = factoryItem(
+    id: 'wo-lane-1',
+    title: 'Factory floor DAG & conduits',
+    state: 'implementing',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+  );
+  final nextA = factoryItem(
+    id: 'wo-free-1',
+    title: 'Prioritize intake queue labels',
+    state: 'queued',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+  );
+  final nextB = factoryItem(
+    id: 'wo-free-2',
+    title: 'Telemetry host reachability chips',
+    state: 'queued',
+    project: '/home/u/widgets',
+    repo: 'acme/widgets',
+  );
+  final nextC = factoryItem(
+    id: 'wo-free-3',
+    title: 'Reap inherited children',
+    state: 'queued',
+    project: '/home/u/widgets',
+    repo: 'acme/widgets',
+  );
+  final model = _queuePageModel(
+    items: [
+      for (final item in [held, nextA, nextB, nextC])
+        (host: 'studio-box', item: item),
+    ],
+    rows: [
+      _queueRow(held, rank: 'a0', lane: true),
+      _queueRow(nextA, rank: 'a1', waiting: 'lane'),
+      _queueRow(nextB, rank: 'a2', waiting: 'lane'),
+      _queueRow(nextC, rank: 'a3', waiting: 'lane'),
+    ],
+    lanes: 3,
+    held: 1,
+    free: 2,
+    next: [
+      contract.FactoryQueueNext.fromJson({
+        'itemId': nextA.id,
+        'step': 'spawn_implementer',
+        'started': false,
+        'effectivePriority': 'normal',
+      }),
+      contract.FactoryQueueNext.fromJson({
+        'itemId': nextB.id,
+        'step': 'resume_reviewer',
+        'started': true,
+        'effectivePriority': 'normal',
+      }),
+      contract.FactoryQueueNext.fromJson({
+        'itemId': nextC.id,
+        'step': 'spawn_implementer',
+        'started': false,
+        'effectivePriority': 'normal',
+      }),
+    ],
+    statuses: {
+      ('studio-box', held.id): factoryStatusOf(
+        held.id,
+        waitingOn: 'worker',
+        since: shellNow.subtract(const Duration(minutes: 8)),
+      ),
+    },
+  );
+  return _queuePage(model, state: state);
+}
+
+/// The queue page with a Blocked list naming every blocking reason.
+Widget _floorQueueBlocked({StateKind? state}) {
+  final needed = factoryItem(
+    id: 'wo-needed',
+    title: 'Native apps 1',
+    state: 'ready',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+  );
+  final partner = factoryItem(
+    id: 'wo-partner',
+    title: 'Journal size 3',
+    state: 'implementing',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+  );
+  final need = factoryItem(
+    id: 'wo-need',
+    title: 'Wire the intake labels',
+    state: 'queued',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+  );
+  final alone = factoryItem(
+    id: 'wo-alone',
+    title: 'Runs beside the journal work',
+    state: 'queued',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+  );
+  final disk = factoryItem(
+    id: 'wo-disk',
+    title: 'Reclaim old checkouts',
+    state: 'queued',
+    project: '/home/u/widgets',
+    repo: 'acme/widgets',
+  );
+  final slot = factoryItem(
+    id: 'wo-slot',
+    title: 'Reap inherited children',
+    state: 'queued',
+    project: '/home/u/widgets',
+    repo: 'acme/widgets',
+  );
+  final provider = factoryItem(
+    id: 'wo-provider',
+    title: 'Retry the weekly summary',
+    state: 'queued',
+    project: '/home/u/widgets',
+    repo: 'acme/widgets',
+  );
+  final ci = factoryItem(
+    id: 'wo-ci',
+    title: 'Wait for its checks',
+    state: 'queued',
+    project: '/home/u/widgets',
+    repo: 'acme/widgets',
+  );
+  final until = shellNow.add(const Duration(hours: 1));
+  final model = _queuePageModel(
+    items: [
+      for (final item in [
+        needed,
+        partner,
+        need,
+        alone,
+        disk,
+        slot,
+        provider,
+        ci,
+      ])
+        (host: 'studio-box', item: item),
+    ],
+    rows: [
+      _queueRow(needed, rank: 'a0'),
+      _queueRow(partner, rank: 'a1', lane: true),
+      _queueRow(need, rank: 'a2', waiting: 'need', on: [needed.id]),
+      _queueRow(alone, rank: 'a3', waiting: 'not_alongside', on: [partner.id]),
+      _queueRow(disk, rank: 'a4', waiting: 'disk'),
+      _queueRow(slot, rank: 'a5', waiting: 'slot'),
+      _queueRow(
+        provider,
+        rank: 'a6',
+        waiting: 'provider',
+        extra: {'provider': 'ollama-cloud', 'until': until.toIso8601String()},
+      ),
+      _queueRow(ci, rank: 'a7', waiting: 'ci'),
+    ],
+    lanes: 2,
+    held: 1,
+    free: 1,
+    next: [
+      contract.FactoryQueueNext.fromJson({
+        'itemId': need.id,
+        'step': 'spawn_implementer',
+        'started': false,
+        'effectivePriority': 'normal',
+      }),
+    ],
+  );
+  return _queuePage(model, state: state);
+}
+
+/// The queue page from a daemon that serves no claim order: Up next is left
+/// out rather than guessed.
+Widget _floorQueueOldDaemon({StateKind? state}) {
+  final item = factoryItem(
+    id: 'wo-old',
+    title: 'Prioritize intake queue labels',
+    state: 'queued',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+  );
+  final model = _queuePageModel(
+    items: [(host: 'studio-box', item: item)],
+    rows: [_queueRow(item, rank: 'a0', waiting: 'lane')],
+    lanes: 2,
+    held: 0,
+    free: 2,
+    next: null,
+  );
+  return _queuePage(model, state: state);
+}
+
+/// A small queue page with an edge between two orders, for the Order graph
+/// folded open and closed fixtures.
+Widget _floorQueueGraph({StateKind? state, required bool folded}) {
+  final base = factoryItem(
+    id: 'wo-base',
+    title: 'Base order',
+    state: 'ready',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+  );
+  final stacked = factoryItem(
+    id: 'wo-stacked',
+    title: 'Stacked order',
+    state: 'queued',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+    needs: const ['wo-base'],
+  );
+  final apart = factoryItem(
+    id: 'wo-apart',
+    title: 'Apart order',
+    state: 'queued',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+    notAlongside: const ['wo-base'],
+  );
+  final model = _queuePageModel(
+    items: [
+      for (final item in [base, stacked, apart])
+        (host: 'studio-box', item: item),
+    ],
+    rows: [
+      _queueRow(base, rank: 'a0', lane: true),
+      _queueRow(stacked, rank: 'a1', waiting: 'need', on: [base.id]),
+      _queueRow(apart, rank: 'a2', waiting: 'not_alongside', on: [base.id]),
+    ],
+    lanes: 2,
+    held: 1,
+    free: 1,
+    next: [
+      contract.FactoryQueueNext.fromJson({
+        'itemId': stacked.id,
+        'step': 'spawn_implementer',
+        'started': false,
+        'effectivePriority': 'normal',
+      }),
+    ],
+  );
+  return _queuePage(model, state: state, graphFolded: folded);
+}
 
 /// The Floor with the factory itself unwell (legibility plan 4): a stopped
 /// scheduler and a new build waiting to load, above the assembly line.

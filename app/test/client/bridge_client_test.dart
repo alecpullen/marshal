@@ -1556,8 +1556,10 @@ void main() {
       ),
     );
 
-    final queue = await client.factoryQueue();
+    final read = await client.factoryQueue();
+    final queue = read.status;
 
+    expect(read.nextKnown, isTrue);
     expect(queue.lanes, 2);
     expect(queue.held, 1);
     expect(queue.free, 1);
@@ -1579,6 +1581,25 @@ void main() {
     expect(waiting.on, ['item-1']);
     expect(fake.requests.single.method, 'GET');
     expect(fake.requests.single.uri, '/api/factory/queue');
+  });
+
+  test('an older bridge without next leaves the claim order unknown', () async {
+    fake.reply(
+      'GET',
+      '/api/factory/queue',
+      const FakeReply(
+        200,
+        body:
+            '{"lanes":2,"held":1,"items":['
+            '{"itemId":"item-1","rank":"a0","lane":true}]}',
+      ),
+    );
+
+    final read = await client.factoryQueue();
+
+    expect(read.nextKnown, isFalse);
+    expect(read.status.next, isEmpty);
+    expect(read.status.free, 1);
   });
 
   test(

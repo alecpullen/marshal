@@ -3444,7 +3444,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         lanes: queue?.lanes ?? 0,
         held: queue?.held ?? 0,
         queueHost: queueHost,
+        queueNext: queue != null && queue.nextKnown ? queue.next : null,
+        queueFree: queue?.free ?? 0,
         health: health,
+        now: store.now,
         heldItems: widget.factory?.heldItems ?? const {},
         holds: widget.factory?.holds ?? const {},
         statuses: statuses,
@@ -3545,6 +3548,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             ? null
             : (itemID, priority) =>
                   unawaited(queue.setPriority(itemID, priority)),
+        onMoveQueueRowTop: queue == null
+            ? null
+            : (itemID) => unawaited(queue.moveToTop(itemID)),
+        onMoveQueueRowBottom: queue == null
+            ? null
+            : (itemID) => unawaited(queue.moveToBottom(itemID)),
         queueMoveFailure: queue?.moveFailure,
         onRetryQueue: queue == null ? null : () => unawaited(queue.refresh()),
         onApproveTogether: queue == null || widget.factory == null

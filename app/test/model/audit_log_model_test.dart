@@ -23,6 +23,7 @@ Map<String, dynamic> record({
   String? kind = 'approve',
   int status = 200,
   String? reason,
+  String? summary,
 }) => {
   'ts': ts,
   'actor': {'kind': actorKind, 'name': ?actorName},
@@ -35,6 +36,7 @@ Map<String, dynamic> record({
   'kind': ?kind,
   'status': status,
   'reason': ?reason,
+  'summary': ?summary,
 };
 
 /// What a test says the Studio holds, so an id is named by its title.
@@ -207,6 +209,27 @@ void main() {
     // a glance and still name itself exactly.
     expect(model.items.first.detail, 'POST /api/factory/items/{id}/commands');
     expect(model.items.last.detail, 'POST /api/hosts');
+  });
+
+  test('a record with a summary is worded by it', () async {
+    page([
+      record(
+        summary: "changed the factory's host settings",
+      ),
+      record(ts: '2026-12-14T02:00:00Z'),
+    ]);
+    final model = modelOf(
+      titles: const _Titles(items: {'w-1': 'Factory reliability 2'}),
+    );
+    addTearDown(model.dispose);
+
+    await model.load();
+
+    // The daemon's summary wins over the Studio's table and the item's name:
+    // it words a record the table cannot (D1).
+    expect(model.items.first.what, "changed the factory's host settings");
+    // A record written before summaries existed still reads from the table.
+    expect(model.items.last.what, 'approved Factory reliability 2');
   });
 
   test('a route the table does not name still reads', () async {

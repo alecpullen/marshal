@@ -623,6 +623,11 @@ class AuditLogModel extends SectionModel<AuditRow> {
     final tool = record.tool?.trim() ?? '';
     final name = tool.isNotEmpty ? tool : _nameOf(subject, subjectId);
     final reason = record.reason?.trim() ?? '';
+    // The daemon's summary wins (D1): it words a record this Studio's table
+    // cannot, and the table stays for records written before summaries
+    // existed.
+    final summary = record.summary?.trim() ?? '';
+    final worded = name.isEmpty ? word : '$word $name';
     // A refusal is not only a status a route answered with: a JSON-RPC tool
     // call refused on /mcp is an HTTP 200 that carries an error, and the
     // recorder writes its reason for it (contract AuditRecord). A record with
@@ -632,7 +637,7 @@ class AuditLogModel extends SectionModel<AuditRow> {
       id: '${record.ts}|$route',
       who: auditActorWords(record.actor),
       person: auditActorValue(record.actor),
-      what: name.isEmpty ? word : '$word $name',
+      what: summary.isNotEmpty ? summary : worded,
       detail: route.isEmpty
           ? [
               record.method ?? '',

@@ -45,6 +45,9 @@ type ocrHost struct {
 	// containerized marks a containerized agent host: container workers are
 	// unsupported for OCR initially (D1).
 	containerized bool
+	// leaseDir is the private per-user state directory holding the host's
+	// one-active-run lock, shared by every ACP child of the user (D3).
+	leaseDir string
 
 	mu       sync.Mutex
 	bindings map[string]acpwire.OCRWorkerBinding
@@ -60,6 +63,9 @@ func newOCRHost(cfg runConfig, manager *SessionManager) *ocrHost {
 	home, _ := os.UserHomeDir()
 	if h.dataDir == "" && home != "" {
 		h.dataDir = config.DataDir(home)
+	}
+	if h.dataDir != "" {
+		h.leaseDir = filepath.Join(h.dataDir, "ocr")
 	}
 	h.load = func() (config.Config, error) {
 		if home == "" {
@@ -299,6 +305,27 @@ func (h *ocrHost) Review(ctx context.Context, params json.RawMessage) (any, erro
 	if err != nil {
 		return nil, serverErrorf("ocr review: profile %q is not usable: %s", p.Profile, ocr.CodeOf(err))
 	}
+
+	// One active OCR run per host across every ACP child of the user (D3).
+	// The OS-backed lease is nonblocking and released automatically if this
+	// process exits abruptly; it is held here through the runner's process
+	// cleanup, which finishes before h.run returns.
+	lease, lerr := ocr.AcquireLease(ctx, h.leaseDir)
+	if lerr != nil {
+		code := ocr.CodeOf(lerr)
+		switch code {
+		case ocr.CodeCancelled:
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, serverErrorf("ocr review: cancelled")
+		case ocr.CodeBusy:
+			return ocrReviewResult(ocr.Result{State: ocr.StateUnavailable, ReasonCode: ocr.CodeBusy}), nil
+		default:
+			return nil, serverErrorf("ocr review: host capacity unavailable: %s", code)
+		}
+	}
+	defer func() { _ = lease.Release() }()
 
 	res, runErr := h.run(ctx, ocr.Request{
 		Root:       checkout,

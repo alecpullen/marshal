@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart' hide matches;
 import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/model/factory_priority.dart';
 import 'package:marshal_app/src/model/inbox_model.dart';
 import 'package:marshal_app/src/model/thread_ref.dart';
 import 'package:marshal_app/src/model/work_item_model.dart';
@@ -243,7 +244,51 @@ void main() {
         ).text,
         'You said the worker had stopped',
       );
+      // The factory's own counterpart to that attestation (design D1): a
+      // restart took the worker mid-turn, and the factory recovered the step
+      // itself. The entry says who decided, and the bridge's message — which
+      // names the boot — stays beside it as the detail.
+      final attested = entryOf(
+        'factory_attestation',
+        'the factory recorded worker agent-1 stopped after a daemon restart '
+            '(boot boot-2); its saved session resumes in the same checkout',
+      );
+      expect(
+        attested.text,
+        'Recovered after a restart: the factory resumed the worker',
+      );
+      expect(attested.detail, contains('boot-2'));
+      expect(
+        entryOf(
+          'factory_restart_recovered',
+          'a restart left the review in '
+              'flight (boot boot-2); the review runs again for the same head',
+        ).text,
+        'Recovered after a restart',
+      );
     });
+
+    test(
+      'a priority change names the new tier, the old one and the reason',
+      () {
+        final changed = entryOf('priority_changed', 'normal -> high');
+        expect(changed.text, 'Priority set to high (was normal)');
+        expect(changed.detail, 'normal -> high');
+
+        final withReason = entryOf(
+          'priority_changed',
+          'normal -> urgent: drop everything else',
+        );
+        expect(
+          withReason.text,
+          'Priority set to urgent (was normal): drop everything else',
+        );
+
+        // A message this build cannot read still says the kind, not the raw
+        // bridge words.
+        expect(entryOf('priority_changed', '??').text, 'Priority changed');
+      },
+    );
 
     test('a policy answer names the choice it took and the options it passed '
         'over', () {
@@ -668,11 +713,17 @@ void main() {
         state: 'recovering',
         decision: decisionOf('recovery'),
         workers: [factoryWorker(agentId: 'agent-1')],
+        effects: [factoryEffect('implement', status: 'uncertain')],
       ),
     ).single;
     expect(ask.kind, AskKind.recovery);
     expect(ask.id, 'item-1:recovery');
     expect(ask.title, 'The factory lost track of the worker');
+    expect(
+      ask.body,
+      contains('agent-1'),
+      reason: 'the worker turn names the agent whose turn it was',
+    );
     expect(
       ask.body,
       allOf(
@@ -828,6 +879,25 @@ void main() {
       factoryItem(state: 'stopping', decision: decisionOf('worker_failed')),
     );
     expect(asks, isEmpty, reason: 'the work is being stopped, not continued');
+  });
+
+  test('an uncertain restack recovery names the step it is in', () {
+    final ask = asksOf(
+      'local',
+      factoryItem(
+        state: 'recovering',
+        decision: decisionOf('recovery'),
+        workers: [factoryWorker(agentId: 'agent-1')],
+        effects: [factoryEffect('restack', status: 'uncertain')],
+      ),
+    ).single;
+    expect(
+      ask.title,
+      "The factory can't tell whether moving the work onto its new base "
+      'finished',
+    );
+    expect(ask.body, contains('No worker is involved'));
+    expect(ask.body, isNot(contains('agent-1')));
   });
 
   /// A decision of [kind] whose reason is [reason], as the bridge records it.
@@ -1162,6 +1232,71 @@ void main() {
     );
   });
 
+  test('a typed publication hold explains what could not be verified', () {
+    final ask = asksOf(
+      'local',
+      factoryItem(
+        state: 'recovering',
+        decision: decisionSaying(
+          'recovery',
+          'the checkout contains uncommitted changes',
+        ),
+        workers: [factoryWorker(agentId: 'agent-1')],
+      ),
+      status: statusOf(cause: 'publish_failed'),
+    ).single;
+    expect(ask.title, 'The Factory couldn’t publish the changes');
+    expect(ask.body, 'the checkout contains uncommitted changes');
+    expect(ask.actions, [const AskAction(checkAgainLabel, primary: true)]);
+  });
+
+  test(
+    'a legacy publication hold filters worker controls from served actions',
+    () {
+      final item = factoryItem(
+        state: 'recovering',
+        decision: decisionSaying('recovery', 'the remote branch changed'),
+        effects: [
+          factoryEffect('publish', status: 'uncertain'),
+          factoryEffect('park', status: 'completed'),
+        ],
+        workers: [factoryWorker(agentId: 'agent-1')],
+      );
+      for (final status in [
+        null,
+        statusOf(
+          cause: 'recovery',
+          actions: ['reconcile', 'recover', 'stop_worker'],
+        ),
+      ]) {
+        final ask = asksOf('local', item, status: status).single;
+        expect(ask.title, 'The Factory couldn’t publish the changes');
+        expect(ask.body, 'the remote branch changed');
+        expect(ask.actions, [const AskAction(checkAgainLabel, primary: true)]);
+      }
+    },
+  );
+
+  test('automatic publication recovery appears only in activity', () {
+    final item = factoryItem(
+      state: 'checking',
+      effects: [factoryEffect('publish', status: 'completed')],
+      history: [
+        factoryEvent(
+          1,
+          'publish_recovery_prepared',
+          'Integrated the recorded seed and the detached implementation for publication',
+          effectId: 'effect-publish',
+        ),
+      ],
+    );
+    expect(asksOf('local', item), isEmpty);
+    final activity = activityOf(item).single;
+    expect(activity.who, 'The factory');
+    expect(activity.text, 'The Factory prepared publication recovery');
+    expect(activity.detail, contains('Integrated the recorded seed'));
+  });
+
   test('recovery keeps its two actions', () {
     final ask = asksOf(
       'local',
@@ -1169,6 +1304,7 @@ void main() {
         state: 'recovering',
         decision: decisionSaying('recovery', 'the worker vanished'),
         workers: [factoryWorker(agentId: 'agent-1')],
+        effects: [factoryEffect('implement', status: 'uncertain')],
       ),
       status: statusOf(cause: 'recovery', next: 'publish'),
     ).single;
@@ -1325,6 +1461,77 @@ void main() {
       reason: 'no decision is no kind',
     );
     expect(WorkItemView.of('local', factoryItem()).workerID, isEmpty);
+  });
+
+  test(
+    'the view carries the bridge\u2019s priority and whether it is set-able',
+    () {
+      FactoryItemStatus status({
+        required String itemId,
+        String? priority,
+        String? effectivePriority,
+        String? inheritedFrom,
+      }) => FactoryItemStatus.fromJson({
+        'itemId': itemId,
+        'retryNeedsRounds': false,
+        'unpushed': 0,
+        'unpushedKnown': false,
+        'observedAt': '2026-12-12T12:00:00Z',
+        'waitingSince': '',
+        'priority': ?priority,
+        'effectivePriority': ?effectivePriority,
+        'inheritedFrom': ?inheritedFrom,
+      });
+
+      final donor = factoryItem(
+        id: 'item-1',
+        title: 'Fix the sign-in redirect',
+        state: 'queued',
+      );
+      final item = factoryItem(id: 'item-2', state: 'queued');
+      final view = WorkItemView.of(
+        'local',
+        item,
+        items: [donor, item],
+        status: status(
+          itemId: 'item-2',
+          priority: 'normal',
+          effectivePriority: 'urgent',
+          inheritedFrom: 'item-1',
+        ),
+      );
+      expect(view.priority.own, FactoryPriority.normal);
+      expect(view.priority.effective, FactoryPriority.urgent);
+      expect(view.priority.inherited, isTrue);
+      expect(view.priority.inheritedFromTitle, 'Fix the sign-in redirect');
+      expect(view.canSetPriority, isTrue);
+
+      // Without a status the item's own stored tier is the whole answer.
+      final own = WorkItemView.of(
+        'local',
+        factoryItem(state: 'queued', priority: 'high'),
+      );
+      expect(own.priority.own, FactoryPriority.high);
+      expect(own.priority.effective, FactoryPriority.high);
+      expect(own.priority.inherited, isFalse);
+    },
+  );
+
+  test('a terminal item cannot have its priority set', () {
+    for (final state in const ['stopping', 'stopped', 'closed', 'discarded']) {
+      expect(
+        WorkItemView.of('local', factoryItem(state: state)).canSetPriority,
+        isFalse,
+        reason: state,
+      );
+    }
+    for (final state in const ['draft', 'queued', 'implementing', 'ready']) {
+      expect(
+        WorkItemView.of('local', factoryItem(state: state)).canSetPriority,
+        isTrue,
+        reason: state,
+      );
+    }
   });
 
   test('a finished item asks for nothing', () {
@@ -1747,15 +1954,74 @@ void main() {
       expect(blocked.explanation, isNot(unreachable.explanation));
     });
 
-    test('recovery names the agent', () {
-      final named = stopCopyOf('recovery', 'recovery', agent: 'agent-2');
-      expect(named.title, 'The factory lost track of the worker');
-      expect(named.explanation, contains('agent-2'));
+    test('recovery names the agent on a worker turn', () {
+      for (final step in ['implement', 'review']) {
+        final named = stopCopyOf(
+          'recovery',
+          'recovery',
+          step: step,
+          agent: 'agent-2',
+        );
+        expect(
+          named.title,
+          'The factory lost track of the worker',
+          reason: step,
+        );
+        expect(named.explanation, contains('agent-2'), reason: step);
+      }
       expect(
-        stopCopyOf('recovery', 'recovery').explanation,
+        stopCopyOf('recovery', 'recovery', step: 'implement').explanation,
         contains('the worker'),
         reason: 'an item that names no agent still says who may be running',
       );
+    });
+
+    test('a recovery at a bridge step names the step, not the worker', () {
+      for (final (step, words) in [
+        ('restack', 'moving the work onto its new base'),
+        ('publish', 'publishing the work'),
+        ('push', 'pushing the work'),
+        ('merge', 'merging the work'),
+        ('update', 'bringing the work up to date with its target branch'),
+      ]) {
+        final copy = stopCopyOf(
+          'recovery',
+          'recovery',
+          step: step,
+          agent: 'agent-2',
+        );
+        expect(
+          copy.title,
+          "The factory can't tell whether $words finished",
+          reason: step,
+        );
+        expect(
+          copy.explanation.toLowerCase(),
+          contains('no worker'),
+          reason: step,
+        );
+        expect(copy.explanation.toLowerCase(), contains('retry'), reason: step);
+        expect(copy.explanation, isNot(contains('agent-2')), reason: step);
+      }
+    });
+
+    test('a recovery at an unknown step reads a step, never the worker', () {
+      for (final step in ['', 'a_kind_from_a_newer_bridge']) {
+        final copy = stopCopyOf(
+          'recovery',
+          'recovery',
+          step: step,
+          agent: 'agent-2',
+        );
+        expect(
+          copy.title,
+          "The factory can't tell whether a step finished",
+          reason: step,
+        );
+        expect(copy.explanation.toLowerCase(), contains('no worker'));
+        expect(copy.explanation, isNot(contains('lost track')));
+        expect(copy.explanation, isNot(contains('still running')));
+      }
     });
 
     test('an unknown kind falls back to the work stopped', () {
@@ -1777,6 +2043,52 @@ void main() {
       );
       expect(nextStepNote('', 0), isNull);
     });
+  });
+
+  test('a provider hold says which provider and when it resets', () {
+    final item = factoryItem(state: 'queued');
+    final hold = FactoryHold(
+      reason: 'provider_limit',
+      step: 'spawn',
+      provider: 'ollama-cloud',
+      until: '2026-12-13T14:00:00Z',
+    );
+    // The Studio's existing hold display: the words name the provider, and the
+    // reset in the reader's own zone (subscription usage plan 4 decision 7).
+    final words = heldWords(hold);
+    expect(words, startsWith("Waiting for ollama-cloud's limit to reset at "));
+    expect(endStateWord(item, held: true, hold: hold), words);
+    expect(heldWords(hold), isNot(heldForUpdateWords));
+  });
+
+  test('a hold with no reset names the provider and no time', () {
+    final hold = FactoryHold(
+      reason: 'provider_limit',
+      step: 'spawn',
+      provider: 'ollama-cloud',
+      until: '0001-01-01T00:00:00Z',
+    );
+    expect(heldWords(hold), "Waiting for ollama-cloud's limit to reset");
+  });
+
+  test('a daemon update keeps its own words, and no hold says nothing', () {
+    final item = factoryItem(state: 'queued');
+    final update = FactoryHold(
+      reason: 'daemon_update',
+      step: 'publish',
+      until: '0001-01-01T00:00:00Z',
+    );
+    expect(heldWords(update), heldForUpdateWords);
+    expect(endStateWord(item, held: true, hold: update), heldForUpdateWords);
+    // A reason this build does not know still reads as a hold, never as
+    // nothing: the item is waiting either way.
+    final unknown = FactoryHold(
+      reason: 'a_kind_from_a_newer_bridge',
+      step: 'publish',
+      until: '0001-01-01T00:00:00Z',
+    );
+    expect(heldWords(unknown), heldForUpdateWords);
+    expect(endStateWord(item, held: false), isNull);
   });
 
   // A worker parked on a request for the person (factory reliability finding

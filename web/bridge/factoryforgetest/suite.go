@@ -19,6 +19,7 @@ package factoryforgetest
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -121,11 +122,70 @@ func checkAppID(kind string) int64 {
 	return 0
 }
 
+// Unarranged is optional: the states a server cannot arrange for the suite,
+// each with the reason, keyed by the behaviour name the suite reports under
+// (the constants below).
+//
+// A recorded fake arranges every state and does not implement it. A live driver
+// cannot arrange a few, because it drives a real server rather than a fake:
+// something that claims more evidence than it holds, a page list that points
+// back at itself, a merge answer the network loses. Those behaviours are
+// skipped with that reason rather than failed — the forge was never given the
+// state to show — and the reason is printed by `go test -v` and by the by-hand
+// report, so nothing is skipped silently.
+type Unarranged interface {
+	Unarranged(behaviour string) (reason string, ok bool)
+}
+
+// ReRunCounter is optional: a server behind a forge that offers check re-runs
+// reports how many re-run requests it has received for a head since Reset.
+type ReRunCounter interface {
+	ReRuns(head string) int
+}
+
+// unarranged reports why the server behind this suite cannot arrange a
+// behaviour, or that it can.
+func unarranged(s Server, behaviour string) (string, bool) {
+	if v, ok := s.(Unarranged); ok {
+		return v.Unarranged(behaviour)
+	}
+	return "", false
+}
+
 // checkKey is the key a forge reports one check under, for the kind's own
 // identity.
 func checkKey(kind, name string) bridge.FactoryCheckKey {
 	return bridge.FactoryCheckKey{Kind: kind, Name: name, AppID: checkAppID(kind)}
 }
+
+// The behaviours, by the name the suite reports each under. A server that
+// cannot arrange one names it to Unarranged with the same string, so a
+// driver's declaration and the suite's table cannot drift apart.
+const (
+	behaviourFindPullRequest    = "finds a pull request by head and base"
+	behaviourDraftRoundTrip     = "sets a draft and clears it again"
+	behaviourCIEvidence         = "reports every CI report, newest per check"
+	behaviourCITruncated        = "never calls truncated evidence complete"
+	behaviourFailedCheck        = "offers a failed check a log or says where to look"
+	behaviourReRunCheck         = "re-runs a failed check's failed jobs"
+	behaviourReadCheck          = "reads a check's conclusion on another commit"
+	behaviourMergeability       = "reports mergeability"
+	behaviourRetarget           = "retargets a pull request"
+	behaviourMergeMovedHead     = "refuses a merge at a moved head"
+	behaviourMergeAmbiguous     = "reports an ambiguous merge as uncertain"
+	behaviourDeleteBranch       = "deletes a branch it is asked to delete"
+	behaviourPaginationCycle    = "refuses a pagination cycle"
+	behaviourUnsupportedRefused = "refuses what it does not implement"
+)
+
+// mergeableStates are the three answers the factory acts on (design F4), in the
+// order the suite asks for them. Each is its own subtest so a server that can
+// arrange two of them is held to those two rather than to none.
+var mergeableStates = []string{"clean", "conflicting", "unknown"}
+
+// mergeabilityKey is the name one mergeability state is reported and asked
+// under: the behaviour's own name and the state.
+func mergeabilityKey(state string) string { return behaviourMergeability + "/" + state }
 
 // Suite is one forge under test: the forge, the repository it serves, the
 // credential the factory would use, and the server behind it.
@@ -139,6 +199,10 @@ type Suite struct {
 // Run holds the forge to every behaviour a factory forge must show. Each
 // behaviour starts from a reset server, so no behaviour can depend on what
 // another left behind.
+//
+// A behaviour the server behind the forge cannot arrange is skipped with the
+// reason the server gives (Unarranged), never failed and never passed: a live
+// instance is held to what a live instance can be given.
 func Run(t *testing.T, s Suite) {
 	t.Helper()
 	if s.Forge == nil || s.Server == nil {
@@ -148,21 +212,26 @@ func Run(t *testing.T, s Suite) {
 		name string
 		run  func(*testing.T, Suite)
 	}{
-		{"finds a pull request by head and base", findPullRequest},
-		{"sets a draft and clears it again", draftRoundTrip},
-		{"reports every CI report, newest per check", ciEvidence},
-		{"never calls truncated evidence complete", ciTruncated},
-		{"offers a failed check a log or says where to look", failedCheckEvidence},
-		{"reports mergeability", mergeability},
-		{"retargets a pull request", retarget},
-		{"refuses a merge at a moved head", mergeMovedHead},
-		{"reports an ambiguous merge as uncertain", mergeAmbiguous},
-		{"deletes a branch it is asked to delete", deleteBranch},
-		{"refuses a pagination cycle", paginationCycle},
-		{"refuses what it does not implement", unsupportedRefused},
+		{behaviourFindPullRequest, findPullRequest},
+		{behaviourDraftRoundTrip, draftRoundTrip},
+		{behaviourCIEvidence, ciEvidence},
+		{behaviourCITruncated, ciTruncated},
+		{behaviourFailedCheck, failedCheckEvidence},
+		{behaviourReRunCheck, reRunFailedCheck},
+		{behaviourReadCheck, readCheckOnAnotherCommit},
+		{behaviourMergeability, mergeability},
+		{behaviourRetarget, retarget},
+		{behaviourMergeMovedHead, mergeMovedHead},
+		{behaviourMergeAmbiguous, mergeAmbiguous},
+		{behaviourDeleteBranch, deleteBranch},
+		{behaviourPaginationCycle, paginationCycle},
+		{behaviourUnsupportedRefused, unsupportedRefused},
 	} {
 		b := b
 		t.Run(b.name, func(t *testing.T) {
+			if reason, ok := unarranged(s.Server, b.name); ok {
+				t.Skipf("this server cannot arrange it: %s", reason)
+			}
 			s.Server.Reset()
 			b.run(t, s)
 		})
@@ -385,20 +454,121 @@ func failedCheckEvidence(t *testing.T, s Suite) {
 	}
 }
 
+// reRunFailedCheck: a forge that offers a failed check's failed jobs re-run
+// sends the request through its API, and the server behind it sees one re-run for
+// the head. A forge whose API has no re-run skips the behaviour, and its
+// capability report says the operation is unsupported (design D6).
+func reRunFailedCheck(t *testing.T, s Suite) {
+	runner, err := bridge.FactoryCheckRerunnerFor(s.Forge)
+	if err != nil {
+		if !errors.Is(err, bridge.ErrFactoryCheckReRunUnsupported) {
+			t.Fatalf("a forge without re-runs answered %v, want %v", err, bridge.ErrFactoryCheckReRunUnsupported)
+		}
+		t.Skip("this forge does not re-run failed checks; the suite records that as its capability")
+	}
+	forge := factoryForge(t, s)
+	s.Server.Open("marshal/factory/item", "main", "head-1")
+	kind := servedKinds(s)[0]
+	s.Server.Checks("head-1", Check{
+		Kind: kind, Name: "build", AppID: checkAppID(kind),
+		Status: "completed", Conclusion: "failure", Log: "boom",
+		URL: "https://forge.example/checks/7",
+	})
+	ci, err := forge.ObserveFactoryCI(context.Background(), s.Repo, "head-1", s.Cred)
+	if err != nil {
+		t.Fatalf("observe CI: %v", err)
+	}
+	var failed bridge.FactoryCheck
+	found := false
+	for _, c := range ci.Checks {
+		if c.Conclusion == "failure" {
+			failed, found = c, true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("the failed check the server published was not observed: %+v", ci.Checks)
+	}
+	check := bridge.CheckInfo{Name: failed.Key.Name, Conclusion: failed.Conclusion, URL: failed.URL, Ref: failed.SHA}
+	if id, err := strconv.ParseInt(failed.ID, 10, 64); err == nil {
+		check.ID = id
+	}
+	if err := runner.ReRunFactoryCheck(context.Background(), s.Repo, check, s.Cred); err != nil {
+		t.Fatalf("re-run the failed check: %v", err)
+	}
+	counter, ok := s.Server.(ReRunCounter)
+	if !ok {
+		t.Fatal("the server behind a forge that offers re-runs does not report its re-runs")
+	}
+	if got := counter.ReRuns("head-1"); got != 1 {
+		t.Fatalf("the server received %d re-run requests for head-1, want one", got)
+	}
+}
+
+// readCheckOnAnotherCommit: a forge reads one check's conclusion on a commit
+// that is not the item's head — the newest report for the check on that commit
+// — and reports a check the commit never reported as absent, never as passing
+// (design D6).
+func readCheckOnAnotherCommit(t *testing.T, s Suite) {
+	reader, err := bridge.FactoryCheckReaderFor(s.Forge)
+	if err != nil {
+		if !errors.Is(err, bridge.ErrFactoryCheckReadUnsupported) {
+			t.Fatalf("a forge that cannot read a check answered %v, want %v", err, bridge.ErrFactoryCheckReadUnsupported)
+		}
+		t.Skip("this forge does not read a check on another commit; the suite records that as its capability")
+	}
+	s.Server.Open("marshal/factory/item", "main", "head-1")
+	for _, kind := range servedKinds(s) {
+		kind := kind
+		t.Run(kind, func(t *testing.T) {
+			s.Server.Checks("head-1", Check{
+				Kind: kind, Name: "build", AppID: checkAppID(kind),
+				Status: "completed", Conclusion: "failure", Log: "boom",
+				URL: "https://forge.example/checks/7",
+			})
+			s.Server.Checks("head-1", Check{
+				Kind: kind, Name: "build", AppID: checkAppID(kind),
+				Status: "completed", Conclusion: "success",
+			})
+			got, found, err := reader.ReadFactoryCheck(context.Background(), s.Repo, "head-1", checkKey(kind, "build"), s.Cred)
+			if err != nil {
+				t.Fatalf("read the check on head-1: %v", err)
+			}
+			if !found || got != "success" {
+				t.Fatalf("read conclusion %q found=%v, want the newest report's success", got, found)
+			}
+			never, foundNever, err := reader.ReadFactoryCheck(context.Background(), s.Repo, "head-1", checkKey(kind, "never-published"), s.Cred)
+			if err == nil && foundNever {
+				t.Fatalf("a check the commit never reported read as found with conclusion %q", never)
+			}
+		})
+	}
+}
+
 // mergeability: what the forge says about merging reaches the factory as one of
 // three answers, and "not computed yet" is never read as a conflict.
+//
+// Each state is its own subtest: a server that can arrange a clean merge and a
+// conflicting one, but not the window where an instance has not computed it
+// yet, is held to the two it can.
 func mergeability(t *testing.T, s Suite) {
-	forge := factoryForge(t, s)
 	number, _ := s.Server.Open("marshal/factory/item", "main", "head-1")
-	for _, want := range []string{"clean", "conflicting", "unknown"} {
-		s.Server.Mergeable(number, want)
-		pr, err := forge.GetFactoryPR(context.Background(), s.Repo, number, s.Cred)
-		if err != nil {
-			t.Fatalf("%s: read the pull request: %v", want, err)
-		}
-		if pr.Mergeable != want {
-			t.Fatalf("the server computes %q, the forge said %q", want, pr.Mergeable)
-		}
+	for _, want := range mergeableStates {
+		want := want
+		t.Run(want, func(t *testing.T) {
+			if reason, ok := unarranged(s.Server, mergeabilityKey(want)); ok {
+				t.Skipf("this server cannot arrange it: %s", reason)
+			}
+			forge := factoryForge(t, s)
+			s.Server.Mergeable(number, want)
+			pr, err := forge.GetFactoryPR(context.Background(), s.Repo, number, s.Cred)
+			if err != nil {
+				t.Fatalf("%s: read the pull request: %v", want, err)
+			}
+			if pr.Mergeable != want {
+				t.Fatalf("the server computes %q, the forge said %q", want, pr.Mergeable)
+			}
+		})
 	}
 }
 
@@ -571,6 +741,10 @@ func unsupportedRefused(t *testing.T, s Suite) {
 			_, err = bridge.FactoryBranchDeleterFor(s.Forge)
 		case bridge.FactoryOperationMerge, bridge.FactoryOperationMergeHeadGuard:
 			_, err = bridge.FactoryPRMergerFor(s.Forge)
+		case bridge.FactoryOperationReRunCheck:
+			_, err = bridge.FactoryCheckRerunnerFor(s.Forge)
+		case bridge.FactoryOperationReadCheck:
+			_, err = bridge.FactoryCheckReaderFor(s.Forge)
 		default:
 			continue
 		}

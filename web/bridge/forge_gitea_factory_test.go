@@ -1310,3 +1310,130 @@ func TestGiteaSatisfiesTheFactoryForgeSuite(t *testing.T) {
 		Server: fake,
 	})
 }
+
+// TestGiteaReportsReRunNotOffered: the Gitea family's API has no failed-job
+// re-run, so the adapter says so in its capability report and refuses a re-run
+// rather than pretending it happened (design D6).
+func TestGiteaReportsReRunNotOffered(t *testing.T) {
+	fake := newGiteaFake(t)
+	forge := fake.forge(t)
+	reporter, ok := forge.(bridge.FactoryForgeCapabilities)
+	if !ok {
+		t.Fatal("the Gitea forge has no capability report")
+	}
+	report, err := reporter.FactoryCapabilities(context.Background(), fake.repo(), bridge.Credential{Kind: "pat"})
+	if err != nil {
+		t.Fatalf("read the capability report: %v", err)
+	}
+	found := false
+	for _, c := range report {
+		if c.Operation != bridge.FactoryOperationReRunCheck {
+			continue
+		}
+		found = true
+		if c.Supported || c.Reason == "" {
+			t.Fatalf("a Gitea forge reports re-run check as %+v, want unsupported with a reason", c)
+		}
+	}
+	if !found {
+		t.Fatal("the capability report does not name the re-run operation")
+	}
+	if _, err := bridge.FactoryCheckRerunnerFor(forge); !errors.Is(err, bridge.ErrFactoryCheckReRunUnsupported) {
+		t.Fatalf("a Gitea forge without re-runs answered %v, want %v", err, bridge.ErrFactoryCheckReRunUnsupported)
+	}
+}
+
+// TestGiteaReadsCheckOnAnotherCommit: the Gitea family reads one commit status's
+// conclusion on a commit that is not the item's head, taking the newest report
+// and reporting a check it never saw as absent (design D6).
+func TestGiteaReadsCheckOnAnotherCommit(t *testing.T) {
+	fake := newGiteaFake(t)
+	fake.Open("marshal/factory/item", "main", "target-head")
+	fake.Checks("target-head", factoryforgetest.Check{
+		Kind: "commit_status", Name: "Build / test (push)",
+		Status: "completed", Conclusion: "failure", Log: "boom",
+	})
+	reader, err := bridge.FactoryCheckReaderFor(fake.forge(t))
+	if err != nil {
+		t.Fatalf("Gitea reads a check: %v", err)
+	}
+	key := bridge.FactoryCheckKey{Kind: "commit_status", Name: "Build / test (push)"}
+	got, found, err := reader.ReadFactoryCheck(context.Background(), fake.repo(), "target-head", key, bridge.Credential{Kind: "pat"})
+	if err != nil || !found || got != "failure" {
+		t.Fatalf("failed status on target = %q found=%v err=%v, want failure", got, found, err)
+	}
+	fake.Checks("target-head", factoryforgetest.Check{
+		Kind: "commit_status", Name: "Build / test (push)",
+		Status: "completed", Conclusion: "success",
+	})
+	got, found, err = reader.ReadFactoryCheck(context.Background(), fake.repo(), "target-head", key, bridge.Credential{Kind: "pat"})
+	if err != nil || !found || got != "success" {
+		t.Fatalf("newest status on target = %q found=%v err=%v, want success", got, found, err)
+	}
+	if _, found, err := reader.ReadFactoryCheck(context.Background(), fake.repo(), "target-head", bridge.FactoryCheckKey{Kind: "commit_status", Name: "never"}, bridge.Credential{Kind: "pat"}); err != nil || found {
+		t.Fatalf("an absent status read as found=%v err=%v, want absent", found, err)
+	}
+}
+
+// TestGiteaBranchDeleteSettlesARefusedDeleteByReadingTheBranch: Forgejo 13
+// answers the delete of a branch it no longer holds with a 500 whose message
+// says the object does not exist, where Gitea answers 404. A live run of the
+// behaviour suite found it (design F8): the suite's delete behaviour says a
+// branch the server no longer holds is the wanted state, not a failure.
+//
+// So a refused delete is settled by reading the branch back. Absent is done;
+// still there is the instance's error, returned as it came.
+func TestGiteaBranchDeleteSettlesARefusedDeleteByReadingTheBranch(t *testing.T) {
+	const branch = "marshal/factory/item"
+	for _, tc := range []struct {
+		name    string
+		absent  bool
+		wantErr bool
+	}{
+		{"the branch was already gone", true, false},
+		{"the branch survived the refused delete", false, true},
+	} {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method {
+				case http.MethodDelete:
+					// Forgejo's answer to a branch it does not hold.
+					w.WriteHeader(http.StatusInternalServerError)
+					_, _ = w.Write([]byte(`{"message":"object does not exist [id: refs/heads/marshal/factory/item, rel_path: ]"}`))
+				case http.MethodGet:
+					if tc.absent {
+						w.WriteHeader(http.StatusNotFound)
+						_, _ = w.Write([]byte(`{"message":"not found"}`))
+						return
+					}
+					writeFakeJSON(w, map[string]any{"name": branch})
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(srv.Close)
+			repo := bridge.Repo{
+				ID:      "gitea-delete-" + tc.name,
+				Forge:   "gitea",
+				URL:     "https://code.example.com/" + fakeRepoName,
+				APIBase: srv.URL + "/api/v1",
+			}
+			forge, err := bridge.ForgeFor(repo, srv.Client())
+			if err != nil {
+				t.Fatalf("build the forge: %v", err)
+			}
+			deleter, err := bridge.FactoryBranchDeleterFor(forge)
+			if err != nil {
+				t.Fatalf("the forge does not delete branches: %v", err)
+			}
+			err = deleter.DeleteFactoryBranch(context.Background(), repo, branch, bridge.Credential{Kind: "pat"})
+			switch {
+			case tc.wantErr && err == nil:
+				t.Fatal("a delete the instance refused, with the branch still there, was reported as done")
+			case !tc.wantErr && err != nil:
+				t.Fatalf("a branch the instance no longer holds was reported as a failure: %v", err)
+			}
+		})
+	}
+}

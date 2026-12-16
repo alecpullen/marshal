@@ -54,6 +54,25 @@ type factorySynthRequest struct {
 	GitContext              *factorySynthGitContext    `json:"gitContext,omitempty"`
 	ReviewContext           *factorySynthReviewContext `json:"reviewContext,omitempty"`
 	Routing                 json.RawMessage            `json:"routing,omitempty"`
+	// Driver is the trusted Factory dispatch attribution for this synthesis
+	// call: the item, approval, effect and the synthesis phase.
+	Driver *UsageDriver `json:"driver,omitempty"`
+}
+
+// factorySynthUsage mirrors acpwire.SynthesizeUsage: what one synthesis call
+// spent, measured at the provider send boundary.
+type factorySynthUsage struct {
+	UsageID          string `json:"usageId,omitempty"`
+	Requests         int    `json:"requests"`
+	RequestsKnown    bool   `json:"requestsKnown,omitempty"`
+	UsageGaps        int    `json:"usageGaps,omitempty"`
+	PromptTokens     int    `json:"promptTokens,omitempty"`
+	CompletionTokens int    `json:"completionTokens,omitempty"`
+	ReasoningTokens  int    `json:"reasoningTokens,omitempty"`
+	CacheReadTokens  int    `json:"cacheReadTokens,omitempty"`
+	CacheWriteTokens int    `json:"cacheWriteTokens,omitempty"`
+	CostMicroUSD     int64  `json:"costMicroUsd,omitempty"`
+	Priced           bool   `json:"priced,omitempty"`
 }
 
 // factorySynthGitContext is the round's committed changes, between the round's
@@ -68,11 +87,13 @@ type factorySynthGitContext struct {
 
 // factorySynthReviewContext is the round under review plus the findings earlier
 // rounds of the same approval reported, so a re-reported finding keeps the
-// title it was first given.
+// title it was first given. RequiredAnswers names the earlier findings the
+// repeat review must answer, by id (design D5).
 type factorySynthReviewContext struct {
 	BaseSHA         string   `json:"baseSha,omitempty"`
 	HeadSHA         string   `json:"headSha,omitempty"`
 	EarlierFindings []string `json:"earlierFindings,omitempty"`
+	RequiredAnswers []string `json:"requiredAnswers,omitempty"`
 }
 
 // factorySynthResponse is host/synthesize_report's result: the canonical report
@@ -100,18 +121,23 @@ type factorySynthResponse struct {
 	LeftForPerson    []string               `json:"leftForPerson"`
 	InputsAccessible *bool                  `json:"inputsAccessible"`
 	Findings         []factorySynthFinding  `json:"findings"`
+	FindingAnswers   []FindingAnswer        `json:"findingAnswers"`
 	Narration        *factorySynthNarration `json:"narration"`
 	Model            string                 `json:"model"`
 	Attempts         int                    `json:"attempts"`
+	// Usage is what the synthesis call spent; absent from an older host, which
+	// is reported as a gap rather than a zero cost.
+	Usage *factorySynthUsage `json:"usage,omitempty"`
 }
 
 // factorySynthFinding is one reviewer finding as the synthesizer reported it.
 type factorySynthFinding struct {
-	Severity string `json:"severity"`
-	Title    string `json:"title"`
-	Path     string `json:"path"`
-	Line     int    `json:"line"`
-	Body     string `json:"body"`
+	Severity      string `json:"severity"`
+	Title         string `json:"title"`
+	Path          string `json:"path"`
+	Line          int    `json:"line"`
+	Body          string `json:"body"`
+	OutsideRepair bool   `json:"outsideRepair"`
 }
 
 // factorySynthNarration is a completed implementer's account of the change.
@@ -265,6 +291,33 @@ func factoryCapRunes(s string, max int) string {
 	return string(runes[:max])
 }
 
+// factorySynthInput is one approved input as a synthesis request carries it:
+// capped at max runes and, when it had to be cut, followed by a line saying so.
+//
+// A cut that says nothing reads as the whole input, which is how a review's
+// input pack came to end mid-sentence with no way to tell what was left out
+// (design D5). The line names how much was shown, how much there was, and where
+// the whole input is.
+//
+// The seed runs once, with the first approval's plan and spec (factory_git.go),
+// so the checkout copy exists for revision 1 alone: naming it from a later
+// revision would send a reader to the older plan its own seed wrote. The notice
+// gates on the revision exactly as the prompt does (factorySourcePrompt), and a
+// later revision says where the rest really is — the approval the turn ran
+// under, which the seed never copied into the checkout.
+func factorySynthInput(itemID, name string, revision uint64, text string, max int) string {
+	runes := []rune(text)
+	if max <= 0 || len(runes) <= max {
+		return factoryCapRunes(text, max)
+	}
+	where := fmt.Sprintf("The whole input is at %s in your checkout.", factorySeedFilePath(itemID, name))
+	if revision > 1 {
+		where = fmt.Sprintf("The whole input is revision %d of this item's approved plan; the seed wrote no copy of it to the checkout.", revision)
+	}
+	return fmt.Sprintf("%s\n\n[This input was shortened: the first %d of %d characters are shown. %s]",
+		string(runes[:max]), max, len(runes), where)
+}
+
 // synthesizeReport turns one finished turn into its canonical report: it builds
 // the request from the item, the effect and the turn, asks the synthesizer, and
 // validates and stamps the answer.
@@ -277,7 +330,13 @@ func (w *factoryWorkers) synthesizeReport(ctx context.Context, item FactoryItem,
 	if err != nil {
 		return FactoryReport{}, err
 	}
-	return factoryReportFromSynthesis(res, effect, worker.Role)
+	// Synthesis spend is charged to the item, effect and synthesis phase in
+	// the ledger once, keyed by the call's durable usage id; a bridge without a
+	// ledger, or an older host that sent no usage, records nothing.
+	if w.fleet != nil {
+		w.fleet.recordSynthesisUsage(item, effect, worker, res)
+	}
+	return factoryReportFromSynthesis(res, effect, worker.Role, factoryReviewRequiredAnswerIDs(item, effect)...)
 }
 
 // synthesizeFactoryReport is the production synthesizer: one stateless request
@@ -330,12 +389,13 @@ func factorySynthParams(req factorySynthRequest) (map[string]any, error) {
 func (w *factoryWorkers) factorySynthRequest(ctx context.Context, item FactoryItem, effect FactoryEffect, worker FactoryWorker, turn factoryTurnOutput) factorySynthRequest {
 	req := factorySynthRequest{
 		Role:                    worker.Role,
+		Driver:                  factoryUsageDriver(item, effect, UsagePhaseSynthesis),
 		TaskTitle:               item.Title,
 		FinalMessage:            turn.FinalMessage,
 		RecentAssistantMessages: turn.Recent,
 	}
 	if approval, ok := factorySynthApprovalOf(item, effect); ok {
-		req.Plan = factoryCapRunes(approval.Plan, factorySynthPlanMaxRunes)
+		req.Plan = factorySynthInput(item.ID, "plan.md", approval.Revision, approval.Plan, factorySynthPlanMaxRunes)
 		req.Routing = factoryWorkerRoute(approval.Config.ImplementerRouting, "implementer")
 	}
 	if worker.Role == "reviewer" {
@@ -366,7 +426,8 @@ func factorySynthApprovalOf(item FactoryItem, effect FactoryEffect) (FactoryAppr
 
 // factorySynthReviewContextOf states the range under review and the findings
 // earlier reviews of this approval reported, in the same "round N [severity]
-// title (path)" shape the repair prompt renders them.
+// title (path) [id R/I]" shape the repair prompt renders them, plus the ids
+// the repeat review must answer about (design D5).
 func factorySynthReviewContextOf(item FactoryItem, effect FactoryEffect) *factorySynthReviewContext {
 	out := &factorySynthReviewContext{BaseSHA: effect.ExpectedBase, HeadSHA: effect.ExpectedHead}
 	evidence, ok := factoryRepairEvidenceOf(item, effect)
@@ -382,7 +443,11 @@ func factorySynthReviewContextOf(item FactoryItem, effect FactoryEffect) *factor
 		if earlier.Finding.Path != "" {
 			line += " (" + earlier.Finding.Path + ")"
 		}
+		line += " [id " + earlier.ID + "]"
 		out.EarlierFindings = append(out.EarlierFindings, line)
+	}
+	for _, earlier := range factoryRepairRequiredAnswers(evidence) {
+		out.RequiredAnswers = append(out.RequiredAnswers, earlier.ID)
 	}
 	return out
 }
@@ -440,7 +505,7 @@ const factoryReviewInputsQuestion = "The reviewer could not read an input it nee
 // invariants, and validates the fields a downstream reader depends on. An
 // incomplete answer is never coerced into a finished one, and a hand-back is
 // never coerced into either.
-func factoryReportFromSynthesis(res factorySynthResponse, effect FactoryEffect, role string) (FactoryReport, error) {
+func factoryReportFromSynthesis(res factorySynthResponse, effect FactoryEffect, role string, requiredAnswers ...string) (FactoryReport, error) {
 	report := FactoryReport{OperationID: effect.ID, Summary: res.Summary, Question: res.Question, Reason: res.Reason}
 	switch res.Outcome {
 	case "incomplete":
@@ -515,6 +580,10 @@ func factoryReportFromSynthesis(res factorySynthResponse, effect FactoryEffect, 
 				return FactoryReport{}, err
 			}
 			report.Findings = kept
+			if !factoryFindingAnswersComplete(res.FindingAnswers, requiredAnswers) {
+				return FactoryReport{}, fmt.Errorf("factory: review evidence incomplete or mismatched")
+			}
+			report.FindingAnswers = factorySynthFindingAnswers(res.FindingAnswers)
 		}
 	case "implementer":
 		if report.Outcome == "complete" {
@@ -611,7 +680,7 @@ func factoryCleanLeftForPerson(left []string) []string {
 func factorySynthFindings(findings []factorySynthFinding) ([]ReviewFinding, error) {
 	kept := make([]ReviewFinding, 0, len(findings))
 	for _, finding := range findings {
-		out := ReviewFinding{Severity: finding.Severity, Title: finding.Title, Path: finding.Path, Line: finding.Line, Body: finding.Body}
+		out := ReviewFinding{Severity: finding.Severity, Title: finding.Title, Path: finding.Path, Line: finding.Line, Body: finding.Body, OutsideRepair: finding.OutsideRepair}
 		if strings.TrimSpace(out.Title) == "" {
 			out.Title = factoryFindingTitleFromBody(out.Body)
 		}
@@ -629,6 +698,21 @@ func factorySynthFindings(findings []factorySynthFinding) ([]ReviewFinding, erro
 		kept = append(kept, out)
 	}
 	return kept, nil
+}
+
+// factorySynthFindingAnswers normalizes a synthesized repeat review's answers
+// about earlier findings: the id is trimmed and an answer with no id is
+// dropped, because it names nothing a check can match.
+func factorySynthFindingAnswers(answers []FindingAnswer) []FindingAnswer {
+	var kept []FindingAnswer
+	for _, answer := range answers {
+		id := strings.TrimSpace(answer.ID)
+		if id == "" {
+			continue
+		}
+		kept = append(kept, FindingAnswer{ID: id, Fixed: answer.Fixed})
+	}
+	return kept
 }
 
 // factorySynthNarrationOf converts a synthesized narration to the narration the
@@ -680,7 +764,7 @@ func (w *factoryWorkers) resolveTurnReport(ctx context.Context, item FactoryItem
 	if !errors.As(err, &unsupported) {
 		return factoryResolvedReport{}, fmt.Errorf("%w: %v", ErrFactoryInvalidResult, err)
 	}
-	parsed, perr := ParseFactoryReport(turn.FinalMessage, effect.ID, worker.Role, effect.ExpectedBase, effect.ExpectedHead)
+	parsed, perr := parseFactoryReport(turn.FinalMessage, effect.ID, worker.Role, effect.ExpectedBase, effect.ExpectedHead, factoryReviewRequiredAnswerIDs(item, effect))
 	if perr != nil {
 		return factoryResolvedReport{}, fmt.Errorf("%w: %v", ErrFactoryInvalidResult, perr)
 	}

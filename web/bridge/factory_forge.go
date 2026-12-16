@@ -41,6 +41,13 @@ const (
 	// still at the reviewed head, so one somebody else pushed to is refused
 	// rather than merged.
 	FactoryOperationMergeHeadGuard FactoryForgeOperation = "merge with head guard"
+	// FactoryOperationReRunCheck re-runs a failed check's failed jobs, so a
+	// flaky failure is confirmed before it costs a round (design D6).
+	FactoryOperationReRunCheck FactoryForgeOperation = "re-run check"
+	// FactoryOperationReadCheck reads one check's conclusion on a commit that
+	// is not the item's head, so a failure the target branch's head also has
+	// is known to be the target's (design D6).
+	FactoryOperationReadCheck FactoryForgeOperation = "read check"
 )
 
 // FactoryForgeOperations is every operation a capability report may name, in
@@ -56,6 +63,8 @@ var FactoryForgeOperations = []FactoryForgeOperation{
 	FactoryOperationDeleteBranch,
 	FactoryOperationMerge,
 	FactoryOperationMergeHeadGuard,
+	FactoryOperationReRunCheck,
+	FactoryOperationReadCheck,
 }
 
 // FactoryRequiredOperations is what a repository's forge must support for the
@@ -192,10 +201,68 @@ func FactoryCapabilitiesFrom(f Forge) FactoryCapabilitySet {
 		set[FactoryOperationMerge] = ""
 		set[FactoryOperationMergeHeadGuard] = ""
 	}
+	if _, ok := f.(FactoryCheckRerunner); ok {
+		set[FactoryOperationReRunCheck] = ""
+	}
+	if _, ok := f.(FactoryCheckReader); ok {
+		set[FactoryOperationReadCheck] = ""
+	}
 	return set
 }
 
 var ErrFactoryForgeUnsupported = errors.New("forge does not support factory CI and draft lifecycle")
+
+// FactoryCheckRerunner is optional: a forge that can re-run a failed check's
+// failed jobs. A forge whose API offers none does not implement it, and its
+// capability report says so; the factory skips the re-run and sends the item
+// back as it always has (design D6).
+type FactoryCheckRerunner interface {
+	ReRunFactoryCheck(ctx context.Context, repo Repo, check CheckInfo, cred Credential) error
+}
+
+// ErrFactoryCheckReRunUnsupported reports a forge that cannot re-run a failed
+// check, or a check its API has no failed jobs to re-run.
+var ErrFactoryCheckReRunUnsupported = errors.New("forge does not support re-running a failed check")
+
+// ErrFactoryCheckReRunDeferred reports a re-run the forge refused only because
+// the workflow run is still running (GitHub answers 403 "This workflow is
+// already running" to a run-level re-run while any of the run's jobs is in
+// progress). It is a wait, not a failure: nothing was requested, and the
+// factory asks again once the run has finished.
+var ErrFactoryCheckReRunDeferred = errors.New("forge cannot re-run the check while its workflow is still running")
+
+// FactoryCheckRerunnerFor answers the forge's check re-run capability, or the
+// typed unsupported error. A check the forge cannot re-run is skipped rather
+// than simulated.
+func FactoryCheckRerunnerFor(f Forge) (FactoryCheckRerunner, error) {
+	v, ok := f.(FactoryCheckRerunner)
+	if !ok {
+		return nil, ErrFactoryCheckReRunUnsupported
+	}
+	return v, nil
+}
+
+// FactoryCheckReader is optional: a forge that can read one check's conclusion
+// on a commit that is not the item's head — the target branch's current head.
+// A forge that cannot say returns an error, and the item goes back as it always
+// has (design D6).
+type FactoryCheckReader interface {
+	ReadFactoryCheck(ctx context.Context, repo Repo, sha string, key FactoryCheckKey, cred Credential) (conclusion string, found bool, err error)
+}
+
+// ErrFactoryCheckReadUnsupported reports a forge that cannot read a check's
+// conclusion on another commit.
+var ErrFactoryCheckReadUnsupported = errors.New("forge does not support reading a check on another commit")
+
+// FactoryCheckReaderFor answers the forge's check-read capability, or the typed
+// unsupported error.
+func FactoryCheckReaderFor(f Forge) (FactoryCheckReader, error) {
+	v, ok := f.(FactoryCheckReader)
+	if !ok {
+		return nil, ErrFactoryCheckReadUnsupported
+	}
+	return v, nil
+}
 
 // FactoryConflictConfirmFunc answers whether a pull request's head really
 // conflicts with its base, by a trial merge in the factory's own checkout. A

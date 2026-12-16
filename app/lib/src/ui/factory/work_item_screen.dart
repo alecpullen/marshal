@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import '../../model/age.dart';
+import '../../model/factory_priority.dart';
+import '../../model/factory_usage_model.dart';
 import '../../model/model_choices.dart';
 import '../../model/pulls_model.dart';
 import '../../model/thread_ref.dart';
@@ -12,7 +14,9 @@ import 'activity_block.dart';
 import 'agents_tab.dart';
 import 'item_asks.dart';
 import 'checks_tab.dart';
+import 'plan_change_card.dart';
 import 'plan_tab.dart';
+import 'priority_control.dart';
 import 'reason_sheet.dart';
 import 'recovery_form.dart';
 import 'stop_confirm.dart';
@@ -149,11 +153,13 @@ class WorkItemScreen extends StatefulWidget {
     this.onDiscard,
     this.dependents = const [],
     this.onDropNeed,
+    this.onSetPriority,
     this.onOpenItem,
     this.onOpenWorker,
     this.onProposeChange,
     this.onRefreshSources,
     this.onSetEdges,
+    this.onOpenAudit,
     this.onAddToBacklog,
     this.pullActionsFor,
     this.onAccept,
@@ -162,6 +168,12 @@ class WorkItemScreen extends StatefulWidget {
     this.onDeliveryChoice,
     this.workerAsks = const [],
     this.onAnswerWorkerAsk,
+    this.usage,
+    this.onRetryUsage,
+    this.onAuthorizePlanChange,
+    this.onRejectPlanChange,
+    this.onWithdrawPlanChange,
+    this.onReproposePlanChange,
   });
 
   final WorkItemView item;
@@ -242,6 +254,11 @@ class WorkItemScreen extends StatefulWidget {
   /// (factory-queue decision 3).
   final Future<void> Function(String needID)? onDropNeed;
 
+  /// Sets the item's own priority (factory queue priority D5, D8). Null leaves
+  /// the priority row a read-only fact; [WorkItemView.canSetPriority] decides
+  /// whether a terminal item offers a picker at all.
+  final ValueChanged<FactoryPriority>? onSetPriority;
+
   /// Opens another work item's thread: what a need ("Builds on") and a merge
   /// that waits for one ("Merge *need* first") do.
   final void Function(String itemID)? onOpenItem;
@@ -260,6 +277,11 @@ class WorkItemScreen extends StatefulWidget {
   /// Opens the edges sheet: what this order needs, and what it may not run
   /// alongside (queue spec §5.1). Null leaves the action off.
   final VoidCallback? onSetEdges;
+
+  /// Opens Settings' Audit section filtered to this item: what changed about
+  /// it, read from the log rather than guessed (who-did-what D5). Null leaves
+  /// the action off, which is what a build with no log gets.
+  final VoidCallback? onOpenAudit;
 
   /// Sends one review finding to the project's backlog (queue spec §6.4), and
   /// answers where it went in words. Null leaves the findings as facts.
@@ -305,6 +327,35 @@ class WorkItemScreen extends StatefulWidget {
   /// Answers a worker's request, the way the inbox answers one. Null leaves the
   /// card drawn without a control that would do nothing.
   final AnswerAsk? onAnswerWorkerAsk;
+
+  /// The item's measured cost and time breakdown by phase, when the host
+  /// reports it. Null leaves the section off: a caller that wired no usage
+  /// read draws the page it always did.
+  final FactoryUsageView? usage;
+
+  /// Reads the item's usage again, for a failed read's one retry. Null leaves a
+  /// failure drawn without a control that would do nothing.
+  final Future<void> Function()? onRetryUsage;
+
+  /// Authorizes the plan change waiting for the person, with the routing and
+  /// the strategy they chose (plan change review plan, task 3). Null leaves the
+  /// card's Authorize drawn without a control that would do nothing, which is
+  /// what a host that cannot send revision commands gets.
+  final Future<void> Function(String routing, String strategy)?
+  onAuthorizePlanChange;
+
+  /// Rejects the plan change: the question is closed and the work keeps the
+  /// revision it was started under. Null leaves the action off.
+  final Future<void> Function()? onRejectPlanChange;
+
+  /// Withdraws the plan change, freeing the item for a replacement. Null
+  /// leaves the action off.
+  final Future<void> Function()? onWithdrawPlanChange;
+
+  /// Proposes the same change again against the revision that is approved now,
+  /// which is what a proposal written against a revision that has moved is
+  /// answered with. Null leaves the offer off.
+  final Future<void> Function()? onReproposePlanChange;
 
   @override
   State<WorkItemScreen> createState() => _WorkItemScreenState();
@@ -385,6 +436,8 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
             ],
           ],
           const SizedBox(height: Space.s16),
+          ..._priority(context, item),
+          const SizedBox(height: Space.s16),
           Tabs(
             tabs: [for (final label in _tabs) TabItem(label)],
             index: _tab,
@@ -411,6 +464,16 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
           ),
         if (widget.onSetEdges != null)
           Btn('Set needs', icon: Glyphs.arrow_branch, onTap: widget.onSetEdges),
+        // What changed about this item, read from the log rather than guessed
+        // (who-did-what D5). It sits beside Set needs because both answer
+        // "what is going on with this order" — one about what it needs, one
+        // about what people did to it.
+        if (widget.onOpenAudit != null)
+          Btn(
+            'Changes to this item',
+            icon: Glyphs.clock,
+            onTap: widget.onOpenAudit,
+          ),
         if (widget.onStop != null)
           Menu(
             choices: [
@@ -456,6 +519,29 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
             ),
           ],
         ],
+        // The plan change waiting for the person comes before the item's other
+        // asks: it decides what the work is, so nothing else on the item is
+        // worth answering first (plan change review plan, task 2).
+        if (item.planChange case final change?) ...[
+          const SizedBox(height: Space.s16),
+          PlanChangeCard(
+            change: change,
+            now: _now,
+            itemStopped: item.asks.isNotEmpty || item.decisionKind.isNotEmpty,
+            onAuthorize: widget.onAuthorizePlanChange,
+            onReject: widget.onRejectPlanChange,
+            onWithdraw: widget.onWithdrawPlanChange,
+            onRepropose: widget.onReproposePlanChange,
+            // The change applies at the item's next step, and a decision the
+            // item is stopped on is what stops one from being taken: Retry
+            // beside the sentence is the one action that moves it on.
+            onRetry: widget.item.planChange?.authorizedNotApplied == true
+                ? widget.onRetryWork == null
+                      ? null
+                      : () => widget.onRetryWork!(const RecoveryChoice())
+                : null,
+          ),
+        ],
         if (item.asks.isNotEmpty ||
             item.completionReceipt != null ||
             (widget.conflict?.isNotEmpty ?? false) ||
@@ -500,6 +586,12 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
               ),
           ]),
         ],
+        if (widget.usage case final usage?) ...[
+          const SizedBox(height: Space.s16),
+          _usageSection(context, usage),
+        ],
+        const SizedBox(height: Space.s16),
+        ..._priority(context, item),
         // The steps the item's workers could not do are the person's (design
         // D4): they are listed under their own heading, in the workers' words,
         // so a step left at the merge is read here rather than rediscovered.
@@ -539,6 +631,80 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     );
   }
 
+  /// The item's measured cost and time, by phase and journal fact (§7 states,
+  /// partial gaps named in words): an estimate, never a billed total, and an
+  /// unpriced model reads "Unpriced" rather than free.
+  Widget _usageSection(BuildContext context, FactoryUsageView usage) {
+    final e = Ember.of(context);
+    void retry() => unawaited(widget.onRetryUsage?.call());
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Label('Cost and time'),
+        const SizedBox(height: Space.s4),
+        Text(
+          'micro-USD estimates over priced rows; not billed spend',
+          style: e.small.tint(e.muted),
+        ),
+        const SizedBox(height: Space.s8),
+        switch (usage.kind) {
+          FactoryUsageKind.loading => const StateMessage.loading(lines: 2),
+          FactoryUsageKind.unavailable => StateMessage.unreadable(
+            what: 'Usage',
+            reason: usage.reason ?? 'This bridge does not report item usage.',
+          ),
+          FactoryUsageKind.error =>
+            widget.onRetryUsage == null
+                ? StateMessage.unreadable(
+                    what: 'Usage',
+                    reason: usage.failure ?? 'The usage read failed.',
+                  )
+                : StateMessage.error(
+                    message: usage.failure ?? 'The usage read failed.',
+                    retry: StateAction('Try again', onTap: retry),
+                  ),
+          FactoryUsageKind.empty => StateMessage.empty(
+            message: 'No usage has been recorded for this item yet.',
+            action: widget.onRetryUsage == null
+                ? StateAction('Nothing to do', onTap: () {})
+                : StateAction('Read the usage again', onTap: retry),
+          ),
+          FactoryUsageKind.stale || FactoryUsageKind.ready => Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (usage.kind == FactoryUsageKind.stale) ...[
+                StateMessage.stale(age: usage.staleAge ?? 'unknown'),
+                const SizedBox(height: Space.s8),
+              ],
+              Rows([
+                RowItem(
+                  name: 'Total',
+                  description: usage.totalDescription,
+                  value: usage.totalValue,
+                ),
+                for (final row in usage.rows)
+                  RowItem(
+                    name: row.name,
+                    description: row.description,
+                    value: row.value,
+                  ),
+              ]),
+              if (usage.notes.isNotEmpty) ...[
+                const SizedBox(height: Space.s8),
+                const Pill('Partial data'),
+                const SizedBox(height: Space.s4),
+                for (final note in usage.notes) ...[
+                  Text(note, style: e.small.tint(e.muted)),
+                  const SizedBox(height: Space.s4),
+                ],
+              ],
+            ],
+          ),
+        },
+      ],
+    );
+  }
+
   /// The item's history (factory-legibility D6): with [latest] the newest few
   /// entries, newest first, and the whole list behind [showAllActivityLabel]
   /// when there are more; without it, every entry, which is what the sheet
@@ -556,6 +722,31 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
   /// Opens the whole history: the list the page used to end with.
   Future<void> _showAllActivity() =>
       Sheet.show<void>(context, Sheet(title: 'Activity', child: _activity()));
+
+  /// The item's priority (factory queue priority D8): its own and effective
+  /// tier in the shared picker, a read-only fact when the item is terminal,
+  /// and — when a dependent's need raised the tier — a link to the donor.
+  List<Widget> _priority(BuildContext context, WorkItemView item) {
+    final info = item.priority;
+    final canSet = item.canSetPriority && widget.onSetPriority != null;
+    return [
+      const Label('Priority'),
+      const SizedBox(height: Space.s4),
+      PriorityPickerMenu(
+        info: info,
+        onSelect: canSet ? widget.onSetPriority : null,
+      ),
+      if (info.inherited) ...[
+        const SizedBox(height: Space.s6),
+        PriorityInheritedLine(
+          info: info,
+          onOpenDonor: widget.onOpenItem == null
+              ? null
+              : (id) => widget.onOpenItem!(id),
+        ),
+      ],
+    ];
+  }
 
   Widget _tabContent(BuildContext context) => switch (_tab) {
     0 => PlanTab(

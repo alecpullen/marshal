@@ -1,6 +1,7 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show setEquals;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb, setEquals;
 import 'package:flutter/services.dart'
     show Clipboard, ClipboardData, SystemNavigator;
 
@@ -9,11 +10,14 @@ import '../../model/backlog_model.dart';
 import '../../model/child_thread_model.dart';
 import '../../model/composer_model.dart';
 import '../../model/drafts_model.dart';
+import '../../model/factory_priority.dart';
 import '../../model/factory_store.dart';
+import '../../model/factory_usage_model.dart';
 import '../../model/floor_list_model.dart';
 import '../../model/floor_model.dart';
 import '../../model/floor_timeline_model.dart';
 import '../../model/handoff_model.dart';
+import '../../model/marshal_access_model.dart';
 import '../../model/marshal_model.dart';
 import '../../model/model_choices.dart';
 import '../../model/new_project_model.dart';
@@ -30,6 +34,7 @@ import '../../model/place_host.dart'
     show OwnerRead, OwnerResolution, OwnerState, placeHost, resolveOwner;
 import '../../model/per_host.dart';
 import '../../model/plan_handoff_model.dart';
+import '../../model/plan_usage_model.dart';
 import '../../model/plan_progress.dart';
 import '../../model/plan_snapshot.dart';
 import '../../model/project_model.dart';
@@ -76,6 +81,7 @@ import '../kit/kit.dart';
 import '../marshal/marshal_place.dart';
 import '../overview/overview.dart' show Overview;
 import '../project/project_page.dart';
+import '../shared/plan_usage.dart' show PlanUsageScope;
 import '../pulls/fix_control.dart';
 import '../pulls/merge_control.dart';
 import '../pulls/send_back_control.dart';
@@ -218,6 +224,7 @@ class Shell extends StatefulWidget {
     this.onAttachTui,
     this.onDismissNotice,
     this.searchFocus,
+    this.initiallyExpanded = false,
     this.onHostScope,
     this.onNavigation,
     this.subagentStore,
@@ -302,7 +309,7 @@ class Shell extends StatefulWidget {
   final VoidCallback? onLeaveSettings;
 
   /// Copies a `marshal attach` / `marshal fleet` TUI command and shows notice
-  /// feedback. When null, the rail's TUI shortcut copies directly to the
+  /// feedback. When null, the panel's TUI shortcut copies directly to the
   /// system clipboard.
   final void Function(String command)? onAttachTui;
 
@@ -313,6 +320,9 @@ class Shell extends StatefulWidget {
   /// put the keyboard there from anywhere on a wide window. Null leaves the
   /// field its own node.
   final FocusNode? searchFocus;
+
+  /// Starts with the navigation panel expanded rather than slim.
+  final bool initiallyExpanded;
 
   /// Called when the host scope changes: the screen that reads the fleet's
   /// audit and usage reads them again for the newly selected hosts, so a scope
@@ -349,10 +359,42 @@ class _ShellState extends State<Shell> {
   /// The host the tree shows, or null for every host.
   String? _host;
 
-  /// The narrow layout's navigation panel is open.
-  bool _panel = false;
+  /// The navigation panel is expanded on the wide layout, or open on the narrow
+  /// one, where it is a drawer beneath the app bar.
+  late bool _panel = widget.initiallyExpanded;
 
   DateTime get _now => widget.now ?? DateTime.now();
+
+  /// Whether the window is wide enough for the panel to stand beside the page
+  /// rather than be a drawer over it.
+  bool get _wide => MediaQuery.sizeOf(context).width >= Layout.narrow;
+
+  /// Whether the first place's panel has been settled; see
+  /// [didChangeDependencies].
+  bool _panelSettled = false;
+
+  /// Settings opens with its sections named: entering it expands the panel
+  /// on a wide window, whichever way it was left. The person may still
+  /// collapse it there. A narrow window keeps its drawer closed until asked.
+  void _expandForSettings() {
+    if (widget.place.kind == PlaceKind.settings && _wide) _panel = true;
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // The window's width is first readable here, so a Studio opened straight
+    // into Settings expands here rather than in initState.
+    if (_panelSettled) return;
+    _panelSettled = true;
+    _expandForSettings();
+  }
+
+  @override
+  void didUpdateWidget(Shell old) {
+    super.didUpdateWidget(old);
+    if (old.place.kind != PlaceKind.settings) _expandForSettings();
+  }
 
   @override
   void initState() {
@@ -378,97 +420,92 @@ class _ShellState extends State<Shell> {
       _host = null;
     }
     final narrow = MediaQuery.sizeOf(context).width < Layout.narrow;
-    if (!narrow) {
-      final useSidebar = widget.place.kind == PlaceKind.settings;
-      return Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (useSidebar) ...[
-            SizedBox(width: Layout.sidebar, child: _sidebar(inPanel: false)),
-            const Hairline.vertical(),
-          ] else
-            _rail(),
-          Expanded(child: _content()),
-        ],
-      );
-    }
-    return Column(
+    final layout = narrow
+        ? Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _appBar(),
+              Expanded(
+                child: _panel
+                    ? _sidebar(expanded: true, docked: false)
+                    : _content(),
+              ),
+            ],
+          )
+        : _desktop();
+    return Actions(
+      actions: {
+        FocusSearchIntent: CallbackAction<FocusSearchIntent>(
+          onInvoke: (_) {
+            final search = widget.searchFocus;
+            if (search == null || widget.place.kind == PlaceKind.settings) {
+              return null;
+            }
+            if (!_panel) setState(() => _panel = true);
+            search.requestFocus();
+            return null;
+          },
+        ),
+      },
+      child: Focus(autofocus: true, child: layout),
+    );
+  }
+
+  /// The wide layout: the one navigation panel, slim or expanded, beside the
+  /// page. The toggle changes the panel in place; there is no second column.
+  Widget _desktop() {
+    return Row(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _appBar(),
-        Expanded(child: _panel ? _sidebar(inPanel: true) : _content()),
+        _sidebar(expanded: _panel, docked: true, onToggle: _togglePanel),
+        Expanded(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final media = MediaQuery.of(context);
+              // Docking the expanded panel can make the page narrow enough to
+              // need compact controls and a sheet inspector.
+              return MediaQuery(
+                data: _panel
+                    ? media.copyWith(
+                        size: Size(constraints.maxWidth, media.size.height),
+                      )
+                    : media,
+                child: _content(),
+              );
+            },
+          ),
+        ),
       ],
     );
   }
 
-  int? _navCount(PlaceKind kind) {
-    for (final entry in widget.nav.fixed) {
-      if (entry.kind == kind) return entry.count;
+  String get _panelTooltip =>
+      _panel ? 'Close the navigation' : 'Projects and threads';
+
+  void _togglePanel() => setState(() => _panel = !_panel);
+
+  void _closeNarrowPanel() {
+    if (_panel && MediaQuery.sizeOf(context).width < Layout.narrow) {
+      setState(() => _panel = false);
     }
-    return null;
   }
 
-  Widget _rail() => Rail(
-    items: [
-      RailItem(
-        icon: Glyphs.square_grid_2x2,
-        tooltip: 'Factory floor',
-        active: widget.place.kind == PlaceKind.floor,
-        onTap: () => _leave(() => _select(const Place.floor())),
-      ),
-      RailItem(
-        icon: Glyphs.tray,
-        tooltip: 'Needs you',
-        count: _navCount(PlaceKind.inbox),
-        countTone: Status.needsYou,
-        active: widget.place.kind == PlaceKind.inbox,
-        onTap: () => _leave(() => _select(const Place(PlaceKind.inbox))),
-      ),
-      RailItem(
-        icon: Glyphs.arrow_branch,
-        tooltip: 'Pull requests',
-        count: _navCount(PlaceKind.pulls),
-        countTone: Status.ready,
-        active: widget.place.kind == PlaceKind.pulls,
-        onTap: () => _leave(() => _select(const Place(PlaceKind.pulls))),
-      ),
-      RailItem(
-        icon: Glyphs.bolt,
-        tooltip: 'Automations',
-        active: widget.place.kind == PlaceKind.automations,
-        onTap: () => _leave(() => _select(const Place(PlaceKind.automations))),
-      ),
-      RailItem(
-        icon: Glyphs.book,
-        tooltip: 'Library',
-        active: widget.place.kind == PlaceKind.library,
-        onTap: () => _leave(() => _select(const Place(PlaceKind.library))),
-      ),
-      RailItem(
-        icon: Glyphs.gear,
-        tooltip: 'Settings',
-        active: widget.place.kind == PlaceKind.settings,
-        onTap: () => _leave(() => _select(const Place(PlaceKind.settings))),
-      ),
-    ],
-    footer: [
-      RailItem(
-        icon: Glyphs.chevron_right_square,
-        tooltip: 'Open Fleet in TUI',
-        onTap: () {
-          final cmd = tuiFleetCommand(host: _host);
-          final onAttach = widget.onAttachTui;
-          if (onAttach != null) {
-            onAttach(cmd);
-          } else {
-            unawaited(Clipboard.setData(ClipboardData(text: cmd)));
-          }
-        },
-      ),
-    ],
-  );
+  void _openFleetInTui() {
+    _closeNarrowPanel();
+    final command = tuiFleetCommand(host: _host);
+    final onAttach = widget.onAttachTui;
+    if (onAttach != null) {
+      onAttach(command);
+    } else {
+      unawaited(Clipboard.setData(ClipboardData(text: command)));
+    }
+  }
 
-  Widget _sidebar({required bool inPanel}) => Sidebar(
+  Widget _sidebar({
+    required bool expanded,
+    required bool docked,
+    VoidCallback? onToggle,
+  }) => Sidebar(
     nav: widget.nav,
     hosts: widget.hosts,
     place: widget.place,
@@ -477,13 +514,16 @@ class _ShellState extends State<Shell> {
     onSelect: (place) => _leave(() => _select(place)),
     onAddProject: widget.onAddProject,
     onNew: widget.onNew == null ? null : () => _leave(widget.onNew!),
+    onOpenFleetInTui: _openFleetInTui,
     // Settings' Back row is a way out of a place like any other, so it asks
     // the one guard through [_leave] as the rows do (design-system.md §9).
     onLeaveSettings: widget.onLeaveSettings == null
         ? null
         : () => _leave(widget.onLeaveSettings!),
     now: widget.now,
-    inPanel: inPanel,
+    expanded: expanded,
+    docked: docked,
+    onToggle: onToggle,
     searchFocus: widget.searchFocus,
   );
 
@@ -586,7 +626,7 @@ class _ShellState extends State<Shell> {
       }
     }
     if (!mounted) return;
-    setState(() => _panel = false);
+    _closeNarrowPanel();
     go();
   }
 
@@ -604,10 +644,8 @@ class _ShellState extends State<Shell> {
               children: [
                 IconBtn(
                   _panel ? Glyphs.xmark : Glyphs.sidebar_left,
-                  tooltip: _panel
-                      ? 'Close the navigation'
-                      : 'Projects and threads',
-                  onTap: () => setState(() => _panel = !_panel),
+                  tooltip: _panelTooltip,
+                  onTap: _togglePanel,
                 ),
                 const SizedBox(width: Space.s6),
                 Expanded(
@@ -978,15 +1016,19 @@ class Studio extends StatefulWidget {
     this.rosterFor,
     this.ownerFor,
     this.projectFor,
+    this.marshalAccessFor,
     this.backlogFor,
     this.automationsFor,
     this.libraryFor,
     this.settingsFor,
     this.onNavigation,
+    this.onOpenAuditFor,
     this.signals,
+    this.plans,
     this.density = Density.comfortable,
     this.initialPlace = const Place.floor(),
     this.startPage,
+    this.onResumed,
     this.readPreference,
     this.writePreference,
   });
@@ -1015,6 +1057,13 @@ class Studio extends StatefulWidget {
   /// Reads the fleet: discovery when the app starts, and again when a person
   /// asks.
   final Future<void> Function()? read;
+
+  /// Reconnects what the platform dropped while the app was in the background,
+  /// when the app comes back to the foreground (native apps 3, task 2): the
+  /// composition root has the hosts, so restarting their event streams is its
+  /// to do. The fleet's own read follows here, once. Null leaves the return
+  /// from the background a plain re-read.
+  final Future<void> Function()? onResumed;
 
   /// Reads the audit tail of every host in [hosts], each event with its source
   /// and read time, for the Overview's activity feed (remote-studio F06). A
@@ -1164,6 +1213,12 @@ class Studio extends StatefulWidget {
   /// never draws an editor that cannot save.
   final ProjectModel Function(String host, String root)? projectFor;
 
+  /// Builds what Marshal's own session may do in one project's factory, for
+  /// the Defaults tab's section of that name. Null leaves the section out, so
+  /// a host that wires no access never draws controls whose read could only
+  /// fail.
+  final MarshalAccessModel Function(String host, String root)? marshalAccessFor;
+
   /// Builds a project's backlog for one host and root (queue spec §8). Null
   /// leaves the Backlog tab saying the bridge holds none, so a host that wires
   /// no backlog never draws a list whose read could only fail.
@@ -1191,10 +1246,22 @@ class Studio extends StatefulWidget {
   /// nowhere.
   final void Function(void Function(Place place) go)? onNavigation;
 
+  /// Opens Settings' Audit section filtered to one work item: an item's page
+  /// asks what changed about it (who-did-what D5, plan 3 task 3). It sets the
+  /// filter before it navigates, so the section opens on the item's records
+  /// rather than on the whole log. Null leaves the item page's action off a
+  /// build whose root wires no audit section.
+  final void Function(String host, String itemID)? onOpenAuditFor;
+
   /// Every host's tripped watches, blocked requests and held drafts (spec D4).
   /// Null leaves the Overview's Automations card with nothing to list, so a
   /// test or an embedded host that supplies none still builds.
   final SignalsStore? signals;
+
+  /// The subscription-plan readings, when this build reads them (subscription
+  /// usage design U5). The Overview warns from it, and opening the Overview
+  /// keeps its hosts reading. Null draws no warning and reads nothing.
+  final PlanUsageModel? plans;
 
   /// The density a thread opens at, as Settings' General section set it: what
   /// General picks is what a transcript starts as. A thread's own switch still
@@ -1298,6 +1365,16 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   bool _read = false;
   String? _failure;
   int _readGeneration = 0;
+
+  /// Whether the app has been in the background since the last resume, so a
+  /// resume can tell a return from the background (a real reconnect) from a
+  /// regained focus (an alt-tab, a browser tab clicked again), which must not
+  /// redial anything.
+  ///
+  /// It is a flag rather than the last state seen: the framework synthesises
+  /// the states in between, so `resumed` is preceded by `inactive` on a
+  /// desktop restore and on the web as well as by a regained focus.
+  bool _backgrounded = false;
   int _reportGeneration = 0;
   Set<String>? _reportHosts;
 
@@ -1481,6 +1558,14 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                       position: item.submission!.position,
                       size: item.submission!.size,
                     ),
+              // The draft's derived priority, read from the bridge's status when
+              // it served one, else its own stored tier (factory queue priority
+              // D2, D8). A draft's effective tier can still be inherited.
+              priority: _priorityInfoOf(
+                host,
+                id: item.id,
+                ownPriority: item.priority,
+              ),
             ),
       ];
     }
@@ -1521,11 +1606,50 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                 for (final other in saved.notAlongside) titleOf(other),
               ],
               submission: draft.submission,
+              priority: draft.priority,
             );
           }
           return null;
         },
+        // A whole submission's unapproved drafts are moved to one tier in the
+        // batch request (factory queue priority D5, D8). The factory store keeps
+        // the answer and notifies the sheet; the queue is read again so a Floor
+        // behind it shows the move.
+        onSetSubmissionPriority: (ids, priority) async {
+          try {
+            await factory.setPriorityBatch(host, ids, priority);
+            final latest = _queueFor(host);
+            if (latest != null) unawaited(latest.refresh());
+            return null;
+          } catch (error) {
+            return describeFailure(error);
+          }
+        },
       ),
+    );
+  }
+
+  /// One item's derived priority from the bridge's status when it served one,
+  /// else its own stored tier (factory queue priority D2). The donor title is
+  /// resolved from the same list the sheet draws its rows from.
+  PriorityInfo _priorityInfoOf(
+    String host, {
+    required String id,
+    String? ownPriority,
+  }) {
+    final status = widget.factory?.statusOf(host, id);
+    final donor = (status?.inheritedFrom ?? '').trim();
+    String? donorTitle;
+    if (donor.isNotEmpty) {
+      final other = widget.factory?.byId(host, donor);
+      final name = other?.title.trim() ?? '';
+      donorTitle = name.isEmpty ? donor : name;
+    }
+    return PriorityInfo.fromWire(
+      priority: status?.priority ?? ownPriority,
+      effectivePriority: status?.effectivePriority,
+      inheritedFrom: status?.inheritedFrom,
+      inheritedFromTitle: donorTitle,
     );
   }
 
@@ -1609,8 +1733,13 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     // touch the platform's navigation at all.
     if (widget.startPage != null) {
       unawaited(SystemNavigator.selectMultiEntryHistory());
-      WidgetsBinding.instance.addObserver(this);
     }
+    // The app is watched on every platform: a phone is put down and picked up
+    // again, and a desktop window is minimised, and what the background
+    // dropped has to be dialled again (native apps 3, task 2). It is
+    // registered outside the `startPage` guard above because the lifecycle is
+    // the app's, not a page's.
+    WidgetsBinding.instance.addObserver(this);
     // A host the fleet stops listing keeps no queue here: the store notifies
     // precisely when the registry adds or drops a host, so this is where the
     // cache is pruned rather than only on a screen-wide re-read.
@@ -1647,15 +1776,68 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
 
   @override
   void dispose() {
-    if (widget.startPage != null) {
-      WidgetsBinding.instance.removeObserver(this);
-    }
+    WidgetsBinding.instance.removeObserver(this);
     widget.store.removeListener(_pruneQueues);
     _tuiNoticeTimer?.cancel();
     _unsaved.dispose();
     _searchFocus.dispose();
     _queues.dispose();
     super.dispose();
+  }
+
+  /// The app left the foreground, or came back to it.
+  ///
+  /// Coming back is the one that matters: an Android app in the background has
+  /// its connections dropped under it, and the Studio must not sit on a stream
+  /// that is no longer connected or on a Floor that is minutes old (native apps
+  /// 3, task 2). The streams are dialled again, and the fleet is read once —
+  /// nothing is reloaded, so the place, the drafts and the open session stay as
+  /// they were.
+  ///
+  /// Only a return from the *background* counts. Every regained focus reports
+  /// `inactive → resumed` — an alt-tab on a desktop, a return to a browser tab
+  /// — and redialling every host's stream and re-reading the fleet on each of
+  /// those would make an app that reconnects whenever a window is clicked.
+  ///
+  /// The backgrounding is remembered as a flag rather than read back from the
+  /// state that arrived last, because the framework does not deliver only the
+  /// states a device reports: `_generateStateTransitions` in
+  /// `services/binding.dart` walks the intermediate states and notifies every
+  /// observer of each one. A real return from the background on Android is
+  /// dispatched `paused → resumed`, but on a desktop restore and on the web it
+  /// is `hidden → inactive → resumed`, so the state before `resumed` is
+  /// `inactive` — the very state a regained focus reports. A flag the walk
+  /// cannot disturb is what tells the two apart.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) {
+      // `paused` (Android, iOS) and `hidden` (the desktop and the web) are the
+      // states that mean the screen stopped being used rather than merely
+      // losing the keyboard, so those are the ones a resume answers.
+      if (state == AppLifecycleState.paused ||
+          state == AppLifecycleState.hidden) {
+        _backgrounded = true;
+      }
+      return;
+    }
+    // `inactive` alone — a regained focus — leaves the flag clear, so nothing
+    // is dialled when a window is clicked or a tab returned to.
+    if (!_backgrounded) return;
+    _backgrounded = false;
+    unawaited(_resumed());
+  }
+
+  /// Reconnects what the background dropped, and reads the fleet once.
+  Future<void> _resumed() async {
+    try {
+      await widget.onResumed?.call();
+    } catch (_) {
+      // A host that will not answer is the fleet's own state to report; a
+      // failed reconnect is not an error to draw over the place the person
+      // left open.
+    }
+    if (!mounted) return;
+    await _reread();
   }
 
   /// Reads the place the daemon remembers the person was in (remote Studio plan
@@ -1796,6 +1978,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         if (widget.pulls != null) widget.pulls!,
         if (_place.kind == PlaceKind.overview && widget.signals != null)
           widget.signals!,
+        // The Overview's warnings are read out of the plan readings, and the
+        // readings arrive after the first build: without this the place would
+        // draw the list it was built with and never see a warning appear or
+        // clear (subscription usage design decision 4).
+        if (_place.kind == PlaceKind.overview && widget.plans != null)
+          widget.plans!,
       ]),
       builder: (context, _) {
         final store = widget.store;
@@ -1853,65 +2041,101 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             _rereadReports();
           },
         );
-        // The shell's keys (f9-parity decision 6): one Shortcuts above the
-        // place, so `⌘N` and `⌘1/⌘2/⌘3` work wherever a person is rather than
-        // only inside a thread. Nothing below gains keyboard policy.
-        return Shortcuts(
-          shortcuts: shellShortcuts,
-          child: Actions(
-            actions: {
-              NewWorkIntent: CallbackAction<NewWorkIntent>(
-                onInvoke: (_) {
-                  _newWorkFromKeys();
-                  return null;
-                },
-              ),
-              // A text field keeps its own keys, so `⌘1/⌘2/⌘3` typed into a
-              // composer are text rather than navigation, exactly as `⌘N` is
-              // (f9-parity decision 6). One guard, one spelling.
-              GoFloorIntent: CallbackAction<GoFloorIntent>(
-                onInvoke: (_) {
-                  if (_editingText()) return null;
-                  _go(const Place.floor());
-                  return null;
-                },
-              ),
-              GoOverviewIntent: CallbackAction<GoOverviewIntent>(
-                onInvoke: (_) {
-                  if (_editingText()) return null;
-                  _go(const Place.overview());
-                  return null;
-                },
-              ),
-              GoInboxIntent: CallbackAction<GoInboxIntent>(
-                onInvoke: (_) {
-                  if (_editingText()) return null;
-                  _go(const Place(PlaceKind.inbox));
-                  return null;
-                },
-              ),
-              GoPullsIntent: CallbackAction<GoPullsIntent>(
-                onInvoke: (_) {
-                  if (_editingText()) return null;
-                  _go(const Place(PlaceKind.pulls));
-                  return null;
-                },
-              ),
-              // `⌘K` is the one key a text field does not keep (f9-parity
-              // decision 6): moving the keyboard to the search loses nothing
-              // typed, so this asks no guard and works from a composer.
-              FocusSearchIntent: CallbackAction<FocusSearchIntent>(
-                onInvoke: (_) {
-                  _searchFocus.requestFocus();
-                  return null;
-                },
-              ),
-            },
-            child: Focus(autofocus: true, child: shell),
+        // Android's back gesture goes back inside the Studio before it leaves
+        // the app (native apps 3, task 2): an open Floor item, then Settings,
+        // then any place that is not the Floor, and — with nothing behind —
+        // the gesture is the platform's, so it closes the app. A browser's
+        // Back already walks the places its address wrote, so this answers on
+        // Android alone and elsewhere `canPop` is always true.
+        final back = _backAction();
+        return PopScope(
+          canPop: back == null,
+          onPopInvokedWithResult: (didPop, _) {
+            if (didPop) return;
+            unawaited(_back());
+          },
+          child: Shortcuts(
+            shortcuts: shellShortcuts,
+            child: Actions(
+              actions: {
+                NewWorkIntent: CallbackAction<NewWorkIntent>(
+                  onInvoke: (_) {
+                    _newWorkFromKeys();
+                    return null;
+                  },
+                ),
+                // A text field keeps its own keys, so `⌘1/⌘2/⌘3` typed into a
+                // composer are text rather than navigation, exactly as `⌘N` is
+                // (f9-parity decision 6). One guard, one spelling.
+                GoFloorIntent: CallbackAction<GoFloorIntent>(
+                  onInvoke: (_) {
+                    if (_editingText()) return null;
+                    _go(const Place.floor());
+                    return null;
+                  },
+                ),
+                GoOverviewIntent: CallbackAction<GoOverviewIntent>(
+                  onInvoke: (_) {
+                    if (_editingText()) return null;
+                    _go(const Place.overview());
+                    return null;
+                  },
+                ),
+                GoInboxIntent: CallbackAction<GoInboxIntent>(
+                  onInvoke: (_) {
+                    if (_editingText()) return null;
+                    _go(const Place(PlaceKind.inbox));
+                    return null;
+                  },
+                ),
+                GoPullsIntent: CallbackAction<GoPullsIntent>(
+                  onInvoke: (_) {
+                    if (_editingText()) return null;
+                    _go(const Place(PlaceKind.pulls));
+                    return null;
+                  },
+                ),
+                // `⌘K` and the shell's autofocus moved into `Shell` itself,
+                // beside the sidebar search field they move the keyboard to,
+                // so this map carries the place keys alone.
+              },
+              child: shell,
+            ),
           ),
         );
       },
     );
+  }
+
+  /// What Android's back gesture does from this place, or null when there is
+  /// nothing behind it and the gesture should leave the app.
+  ///
+  /// The order is the one a person expects: the item they opened closes, then
+  /// Settings returns to the place it was entered from, then any place returns
+  /// to the Floor. The Floor itself has nothing behind it.
+  ///
+  /// It answers on an Android *app* alone. `defaultTargetPlatform` follows the
+  /// browser's operating system on the web, so an Android browser would
+  /// otherwise have its own Back key pressed into service here — pushing a
+  /// history entry to the Floor instead of leaving the page, which is what a
+  /// browser's Back is for. A browser's Back walks the places its address
+  /// wrote, so this leaves it alone.
+  VoidCallback? _backAction() {
+    if (kIsWeb) return null;
+    if (defaultTargetPlatform != TargetPlatform.android) return null;
+    if (_floorSelection != null) return () => _showFloorItem(null, null);
+    if (_place.kind == PlaceKind.settings) return _leaveSettings;
+    if (_place.kind != PlaceKind.floor) return () => _go(const Place.floor());
+    return null;
+  }
+
+  /// Back: a way out of a place like any other, so it asks the one guard every
+  /// other way out asks before it discards an edit (design-system.md §9).
+  Future<void> _back() async {
+    if (_backAction() == null) return;
+    if (!await _mayLeave()) return;
+    if (!mounted) return;
+    _backAction()?.call();
   }
 
   /// Opens [next] as the screen's place, whether a row, a control or a key
@@ -2306,7 +2530,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       return _marshal(place, nav, navigation);
     }
     if (place.kind == PlaceKind.overview) {
-      return Overview(
+      final plans = widget.plans;
+      final overview = Overview(
         overview: buildOverview(
           widget.store,
           widget.inbox,
@@ -2321,6 +2546,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         automations: widget.signals?.tripped ?? const [],
         manyHosts: widget.signals?.manyHosts ?? false,
         pulls: widget.pulls?.views ?? const [],
+        // The windows near a limit come from the plan readings, not from the
+        // bridge's attention feed (subscription usage design decision 4).
+        planWarnings: plans?.warnings ?? const [],
         state: _state(widget.store),
         onSelect: navigation.go,
         onAnswer: widget.inbox.answer,
@@ -2330,6 +2558,13 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         // selected, a selector when several could be meant, or Connect
         // repository when none is (agent-first Studio, task 2).
         onNewWork: widget.newWorkFor == null ? null : _newWork,
+      );
+      // Opening the Overview is what keeps the readings live: it is the one
+      // place that warns about every host, so it watches all of them.
+      return PlanUsageScope(
+        model: plans,
+        hosts: {for (final host in widget.store.hosts) host.name},
+        child: overview,
       );
     }
     if (place.kind == PlaceKind.inbox) {
@@ -2395,6 +2630,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         root: root,
         host: host,
         build: build,
+        marshalAccess: widget.marshalAccessFor,
         backlog: widget.backlogFor,
         factory: widget.factory,
         store: widget.store,
@@ -2477,6 +2713,13 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           // an answer lands, so the card leaves when the bridge says so.
           inbox: widget.inbox,
           onWorkerAsked: () => unawaited(factory.refresh(thread.host)),
+          // A priority change moves the order in the host's queue too, so the
+          // Floor's queue view is read again when one is present (factory queue
+          // priority D8).
+          onPriorityChanged: () {
+            final queue = _queueFor(thread.host);
+            if (queue != null) unawaited(queue.refresh());
+          },
           // A need, and a merge that waits for one, open another item's
           // thread: the item's screen is where a person decides about it.
           onOpenItem: (id) =>
@@ -2489,6 +2732,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           onSetEdges: widget.queueFor == null
               ? null
               : () => unawaited(_editEdges(thread.host, thread.id)),
+          // What changed about this item, read from the audit log rather than
+          // guessed (who-did-what D5, plan 3 task 3). Null leaves the action
+          // off a build whose root wires no audit section.
+          onOpenAudit: widget.onOpenAuditFor == null
+              ? null
+              : () => widget.onOpenAuditFor!(thread.host, thread.id),
           backlog: widget.backlogFor,
           // The item is in no list once it is discarded, so the page gives way
           // to the Floor and says how many drafts went with it.
@@ -2684,6 +2933,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         host,
         item,
         held: widget.factory?.isHeld(host, id) ?? false,
+        hold: widget.factory?.holdOf(host, id),
       );
     }
     // A session the bridge's index lists is a thread of its own (P7). The two
@@ -3239,11 +3489,26 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       for (final entry in allItems)
         if (hostFilter == null || entry.host == hostFilter) entry,
     ];
+    // The items the Studio could not decode, one row each beside the readable
+    // orders (self-resolving stops 8).
+    final unreadable = [
+      if (widget.factory != null)
+        for (final host in store.hosts)
+          if (hostFilter == null || host.name == hostFilter)
+            for (final item in widget.factory!.unreadable(host.name))
+              FloorUnreadableRow(
+                host: host.name,
+                id: item.id,
+                title: item.title,
+                error: item.error,
+              ),
+    ];
     // Whether the link that opened the Floor named an item its host does not
     // hold, asked of everything the store has rather than of the filtered view
     // (floor-attention D10).
     final missing = _missingFloorItem([
       for (final entry in allItems) (entry.host, entry.item.id),
+      for (final entry in unreadable) (entry.host, entry.id),
     ]);
     final workerIds = widget.factory?.workerAgentIds ?? const <String>{};
     final independentAgents = [
@@ -3299,6 +3564,17 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     // rows, its lanes and how much it holds are the scheduler's, so a read, a
     // move or an approval changes what the view draws.
     Widget floor() {
+      // Who has each item's next move, as the bridge derived it (floor-attention
+      // D2): the list never infers a party, or a time, from history prose. The
+      // same map gives the Floor's order summaries their priority (factory
+      // queue priority D2), so the model reads it before the list is built.
+      final statuses = {
+        for (final entry in items)
+          (entry.host, entry.item.id): ?widget.factory?.statusOf(
+            entry.host,
+            entry.item.id,
+          ),
+      };
       final floorModel = buildFloorModel(
         items: items,
         independentAgents: independentAgents,
@@ -3315,23 +3591,21 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         lanes: queue?.lanes ?? 0,
         held: queue?.held ?? 0,
         queueHost: queueHost,
+        queueNext: queue != null && queue.nextKnown ? queue.next : null,
+        queueFree: queue?.free ?? 0,
         health: health,
+        now: store.now,
         heldItems: widget.factory?.heldItems ?? const {},
+        holds: widget.factory?.holds ?? const {},
+        unreadable: unreadable,
+        statuses: statuses,
       );
       final (state, detail) = _floorState(
         store,
         hostFilter: hostFilter,
-        hasOrders: floorModel.allOrders.isNotEmpty,
+        hasOrders:
+            floorModel.allOrders.isNotEmpty || floorModel.unreadable.isNotEmpty,
       );
-      // Who has each item's next move, as the bridge derived it (floor-attention
-      // D2): the list never infers a party, or a time, from history prose.
-      final statuses = {
-        for (final entry in items)
-          (entry.host, entry.item.id): ?widget.factory?.statusOf(
-            entry.host,
-            entry.item.id,
-          ),
-      };
       // The Timeline view's rows (D8) and the health line's lost time (D9),
       // both read from the timelines the store already holds. Nothing is
       // fetched here: the view's own opening is what asks for them.
@@ -3362,6 +3636,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           statuses,
           _floorGrouping,
           store.now,
+          unreadable: floorModel.unreadable,
         ),
         grouping: _floorGrouping,
         foldOverrides: _floorFoldOverrides,
@@ -3419,6 +3694,16 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             ? null
             : (itemID, {before, after}) =>
                   unawaited(queue.move(itemID, before: before, after: after)),
+        onSetQueuePriority: queue == null
+            ? null
+            : (itemID, priority) =>
+                  unawaited(queue.setPriority(itemID, priority)),
+        onMoveQueueRowTop: queue == null
+            ? null
+            : (itemID) => unawaited(queue.moveToTop(itemID)),
+        onMoveQueueRowBottom: queue == null
+            ? null
+            : (itemID) => unawaited(queue.moveToBottom(itemID)),
         queueMoveFailure: queue?.moveFailure,
         onRetryQueue: queue == null ? null : () => unawaited(queue.refresh()),
         onApproveTogether: queue == null || widget.factory == null
@@ -3482,6 +3767,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
               // `ask` is the bridge's answer about the fleet, which no stream
               // carries to it.
               onWorkerAsked: () =>
+                  unawaited(queue?.refresh() ?? Future.value()),
+              onPriorityChanged: () =>
                   unawaited(queue?.refresh() ?? Future.value()),
               readModels: () =>
                   retryModelChoices(widget.inbox.client(order.host)),
@@ -4995,15 +5282,22 @@ class _WorkItemPlace extends StatefulWidget {
     this.onOpenItem,
     this.readModels,
     this.onSetEdges,
+    this.onOpenAudit,
     this.backlog,
     this.onDiscarded,
     this.inbox,
     this.onWorkerAsked,
+    this.onPriorityChanged,
   });
 
   final model.ThreadRef thread;
   final FactoryStore factory;
   final PullsModel? pulls;
+
+  /// Opens Settings' Audit section filtered to this item: what changed about
+  /// it, read from the log rather than guessed (who-did-what D5, plan 3 task
+  /// 3). Null leaves the action off a build that wires no log.
+  final VoidCallback? onOpenAudit;
 
   /// Opens another work item's thread, on this host: what a need and a merge
   /// that waits for one do (factory-queue decision 6).
@@ -5051,6 +5345,10 @@ class _WorkItemPlace extends StatefulWidget {
   /// Asks again what the host's items are doing, after a worker's request was
   /// answered: the card leaves when the bridge stops reporting it, not before.
   final VoidCallback? onWorkerAsked;
+
+  /// Called once the item's priority moved, so the host's queue view can be
+  /// read again (factory queue priority D8).
+  final VoidCallback? onPriorityChanged;
 
   @override
   State<_WorkItemPlace> createState() => _WorkItemPlaceState();
@@ -5212,12 +5510,30 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
       item,
       items: widget.factory.items(host: host),
       held: widget.factory.isHeld(host, item.id),
+      hold: widget.factory.holdOf(host, item.id),
       // The bridge's derived status is what a stop card explains itself from
       // (factory-legibility D1, D3).
       status: store.statusOf(host, item.id),
     );
     final worker = _worker;
     final build = widget.threadStore;
+    final usageData = store.usageOf(host, item.id);
+    final usageReadAt = store.usageReadAt(host, item.id);
+    final usageIsStale = store.usageIsStale(host, item.id);
+    final usage = store.usageIsUnavailable(host, item.id)
+        ? const FactoryUsageView.unavailable()
+        : usageData == null
+        ? switch (store.usageFailure(host, item.id)) {
+            final failure? => FactoryUsageView.error(failure),
+            null => const FactoryUsageView.loading(),
+          }
+        : FactoryUsageView.of(
+            usageData,
+            stale: usageIsStale,
+            staleAge: usageIsStale && usageReadAt != null
+                ? relativeAge(usageReadAt, widget.now ?? DateTime.now())
+                : null,
+          );
     return WorkItemScreen(
       center: worker == null || build == null
           ? null
@@ -5242,9 +5558,54 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
       onBack: () => setState(() => _worker = null),
       onOpenWorker: (opened) => setState(() => _worker = opened),
       onSetEdges: widget.onSetEdges,
+      onOpenAudit: widget.onOpenAudit,
       onProposeChange: build == null
           ? null
           : () => unawaited(_propose(context, host, view)),
+      // The plan change waiting for the person (plan change review plan,
+      // task 3): one card's three commands, each naming the exact proposal,
+      // version and candidate the person read, so a stale one is refused and
+      // the card says so in the bridge's words.
+      onAuthorizePlanChange: view.planChange == null
+          ? null
+          : (routing, strategy) => store.authorizeRevision(
+              host,
+              item.id,
+              proposalId: view.planChange!.id,
+              proposalVersion: view.planChange!.version,
+              baseRevision: view.planChange!.baseRevision,
+              baseHash: view.planChange!.baseHash,
+              candidateHash: view.planChange!.candidateHash,
+              routing: routing,
+              strategy: strategy,
+            ),
+      onRejectPlanChange: view.planChange == null
+          ? null
+          : () => store.rejectRevision(
+              host,
+              item.id,
+              proposalId: view.planChange!.id,
+              proposalVersion: view.planChange!.version,
+            ),
+      onWithdrawPlanChange: view.planChange == null
+          ? null
+          : () => store.withdrawRevision(
+              host,
+              item.id,
+              proposalId: view.planChange!.id,
+              proposalVersion: view.planChange!.version,
+            ),
+      // A proposal written against a revision that has moved is proposed again
+      // against the revision approved now, carrying the same text: the bridge
+      // refuses the old one rather than rebasing it silently.
+      onReproposePlanChange: view.planChange == null
+          ? null
+          : () => _propose(
+              context,
+              host,
+              view,
+              proposed: view.planChange!.proposed,
+            ),
       // The files this draft was built from, re-read at the refs it recorded
       // (factory-authoring 4 D2). Only a draft with a recorded source offers it,
       // which the tab decides from the item it draws.
@@ -5294,8 +5655,15 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
       pulls: pulls,
       conflict: _error ?? store.conflictOf(host, item.id),
       outcome: store.outcomeOf(host, item.id),
+      usage: usage,
+      onRetryUsage: () async => store.rereadUsage(host, item.id),
       onRetry: widget.onRetry,
       onOpenItem: widget.onOpenItem,
+      onSetPriority: (priority) => _command(() async {
+        await store.setPriority(host, item.id, priority);
+        widget.onPriorityChanged?.call();
+        return null;
+      }),
       onDropNeed: (needID) =>
           _command(() => store.dropNeed(host, item.id, needID)),
       onApprove: () => _command(() => store.approve(host, item.id)),
@@ -5370,16 +5738,29 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
 
   /// Opens the plan-revision sheet: the approved plan against the proposed
   /// one, and the one action that sends it (F6 decision 6).
+  ///
+  /// [proposed] pre-fills the field with a change that was written before —
+  /// what a proposal refused for naming a revision that has moved is answered
+  /// with, since the same text is proposed again against the revision approved
+  /// now (plan change review plan, task 3).
   Future<void> _propose(
     BuildContext context,
     String host,
-    WorkItemView view,
-  ) async {
+    WorkItemView view, {
+    String? proposed,
+  }) async {
+    final profiles = await widget.factory.verificationProfiles(
+      host,
+      view.projectRoot,
+    );
+    if (!context.mounted) return;
     final model = RevisionModel(
       approved: view.plan,
       spec: view.spec,
       baseRevision: view.revision,
       baseHash: view.baseHash,
+      activeCriteria: view.acceptanceCriteria,
+      profiles: profiles,
       submit: (plan) async {
         await widget.factory.proposeRevision(
           host,
@@ -5390,7 +5771,19 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
           baseHash: view.baseHash,
         );
       },
+      submitWithCriteria: (plan, criteria) async {
+        await widget.factory.proposeRevision(
+          host,
+          view.id,
+          plan: plan,
+          spec: view.spec,
+          baseRevision: view.revision,
+          baseHash: view.baseHash,
+          acceptanceCriteria: criteria,
+        );
+      },
     );
+    if (proposed != null) model.change(proposed);
     await showRevisionSheet(context, model);
     model.dispose();
   }
@@ -5512,6 +5905,7 @@ class _ProjectPlace extends StatefulWidget {
     required this.host,
     required this.build,
     required this.store,
+    this.marshalAccess,
     this.backlog,
     this.factory,
     this.guard,
@@ -5528,6 +5922,10 @@ class _ProjectPlace extends StatefulWidget {
   final String root;
   final String host;
   final ProjectModel Function(String host, String root) build;
+
+  /// Builds what Marshal's own session may do in this project's factory. Null
+  /// leaves the Defaults tab's section of that name out.
+  final MarshalAccessModel Function(String host, String root)? marshalAccess;
 
   /// Builds the project's backlog (queue spec §8). Null leaves the Backlog tab
   /// saying the bridge holds none.
@@ -5565,6 +5963,15 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
     widget.root,
   );
 
+  /// What Marshal may do in this project's factory, built with the page and
+  /// rebuilt when the id its host reports for the project changes.
+  ///
+  /// The route is keyed by that id, and a host can answer the projects list
+  /// after the page is built (or mint the id later), so a model built with
+  /// none would say "no id yet" for the page's whole life.
+  MarshalAccessModel? _access;
+  String _accessId = '';
+
   /// The repository the evidence beside the editor was last read for.
   String _repo = '';
 
@@ -5576,6 +5983,7 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
     // The project's own settings are where its intake repository is, and that
     // is what the evidence offered beside the editor is filtered by.
     _model.addListener(_repositoryChanged);
+    _syncAccess();
   }
 
   @override
@@ -5584,8 +5992,22 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
     widget.factory?.removeListener(_changed);
     _model.removeListener(_repositoryChanged);
     _backlog?.dispose();
+    _access?.dispose();
     _model.dispose();
     super.dispose();
+  }
+
+  /// Builds the access model with the project's id as the store holds it now,
+  /// and rebuilds it when that id changes.
+  void _syncAccess() {
+    final build = widget.marshalAccess;
+    if (build == null) return;
+    final id = widget.store.projectId(widget.host, widget.root) ?? '';
+    if (_access != null && id == _accessId) return;
+    final held = _access;
+    _access = build(widget.host, widget.root);
+    _accessId = id;
+    held?.dispose();
   }
 
   /// Rebuilds when the project names another repository.
@@ -5602,7 +6024,9 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
   }
 
   void _changed() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    _syncAccess();
+    setState(() {});
   }
 
   @override
@@ -5618,6 +6042,7 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
           widget.host,
           item,
           held: factory?.isHeld(widget.host, item.id) ?? false,
+          hold: factory?.holdOf(widget.host, item.id),
         ),
     ];
     // A factory worker is not an independent agent (F6 decision 13).
@@ -5645,6 +6070,7 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
       ),
       onNewWork: widget.onNewWork,
       backlog: _backlog,
+      access: _access,
       onOpenDraft: widget.onOpenDraft,
       observedChecks:
           factory?.observedChecks(
@@ -5876,6 +6302,7 @@ class _FloorItemHost extends StatefulWidget {
     this.factory,
     this.inbox,
     this.onWorkerAsked,
+    this.onPriorityChanged,
     required this.readModels,
     required this.steerWorker,
     required this.onAttachTui,
@@ -5910,6 +6337,10 @@ class _FloorItemHost extends StatefulWidget {
   /// Called once a worker's request was answered, so the queue that reported it
   /// is read again.
   final VoidCallback? onWorkerAsked;
+
+  /// Called once the item's priority moved, so the host's queue view can be
+  /// read again (factory queue priority D8).
+  final VoidCallback? onPriorityChanged;
   final Future<List<ModelChoice>> Function() readModels;
   final Future<void> Function(String sessionId, String text) steerWorker;
   final void Function(String command) onAttachTui;
@@ -6012,11 +6443,15 @@ class _FloorItemHostState extends State<_FloorItemHost> {
   ) async {
     final store = widget.factory;
     if (store == null) return;
+    final profiles = await store.verificationProfiles(host, view.projectRoot);
+    if (!context.mounted) return;
     final model = RevisionModel(
       approved: view.plan,
       spec: view.spec,
       baseRevision: view.revision,
       baseHash: view.baseHash,
+      activeCriteria: view.acceptanceCriteria,
+      profiles: profiles,
       submit: (plan) async {
         await store.proposeRevision(
           host,
@@ -6025,6 +6460,17 @@ class _FloorItemHostState extends State<_FloorItemHost> {
           spec: view.spec,
           baseRevision: view.revision,
           baseHash: view.baseHash,
+        );
+      },
+      submitWithCriteria: (plan, criteria) async {
+        await store.proposeRevision(
+          host,
+          view.id,
+          plan: plan,
+          spec: view.spec,
+          baseRevision: view.revision,
+          baseHash: view.baseHash,
+          acceptanceCriteria: criteria,
         );
       },
     );
@@ -6047,6 +6493,7 @@ class _FloorItemHostState extends State<_FloorItemHost> {
       // (factory-queue decision 7).
       items: store?.items(host: host) ?? const [],
       held: order.held,
+      hold: order.hold,
       // The bridge's derived status is what a stop card explains itself from
       // (factory-legibility D1, D3).
       status: store?.statusOf(host, item.id),
@@ -6111,6 +6558,13 @@ class _FloorItemHostState extends State<_FloorItemHost> {
       workerAskRole: order.workerAsk?.role ?? '',
       attachCommand: attachCommand,
       onOpenItem: widget.onOpenItem,
+      onSetPriority: store == null
+          ? null
+          : (priority) => _command(() async {
+              await store.setPriority(host, item.id, priority);
+              widget.onPriorityChanged?.call();
+              return null;
+            }),
       onTogglePin: widget.onTogglePin,
       onClose: widget.onClose,
       onAnswerWorkerAsk: inbox == null

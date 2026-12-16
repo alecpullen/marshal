@@ -53,6 +53,21 @@ void main() {
       fixture.serve('local', '/api/factory/queue', {
         'lanes': 2,
         'held': 0,
+        'free': 2,
+        'next': [
+          {
+            'itemId': 'item-1',
+            'step': 'spawn_implementer',
+            'started': false,
+            'effectivePriority': 'normal',
+          },
+          {
+            'itemId': 'item-2',
+            'step': 'spawn_implementer',
+            'started': false,
+            'effectivePriority': 'normal',
+          },
+        ],
         'items': [entry('item-1', 'a0'), entry('item-2', 'a1')],
       });
       fixture.bridges['local']!.reply(

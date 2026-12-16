@@ -3,6 +3,7 @@ import 'package:flutter/scheduler.dart';
 import 'dart:async';
 
 import '../../model/age.dart';
+import '../../model/factory_priority.dart';
 import '../../model/floor_list_model.dart';
 import '../../model/floor_model.dart';
 import '../../model/floor_timeline_model.dart';
@@ -51,6 +52,7 @@ class FloorScreen extends StatefulWidget {
     this.groups = const <FloorListGroup>[],
     this.grouping = FloorGrouping.waitingOn,
     this.foldOverrides,
+    this.queueChainItem,
     this.health = const FloorHealthLine(
       scheduler: 'unknown',
       lostNow: 0,
@@ -64,6 +66,9 @@ class FloorScreen extends StatefulWidget {
     this.queueDetail,
     this.queueStaleAge,
     this.onMoveQueueRow,
+    this.onSetQueuePriority,
+    this.onMoveQueueRowTop,
+    this.onMoveQueueRowBottom,
     this.queueMoveFailure,
     this.onRetryQueue,
     this.onApproveTogether,
@@ -161,6 +166,11 @@ class FloorScreen extends StatefulWidget {
   /// group. Only the groups they touched are kept.
   final void Function(Map<String, bool> overrides)? onFolded;
 
+  /// The item whose chain the queue page's order graph highlights (wide) or
+  /// draws (narrow), or null for none (factory queue page D3). A fixture
+  /// seeds it; a person sets it by tapping a node or, on a phone, a queue row.
+  final String? queueChainItem;
+
   /// The queue read's own state: loading, empty, stale, error, unavailable or
   /// unauthorized. Null draws it.
   final StateKind? queueState;
@@ -174,6 +184,16 @@ class FloorScreen extends StatefulWidget {
   /// Ranks an order beside a neighbour — `QueueModel.move`.
   final void Function(String itemID, {String? before, String? after})?
   onMoveQueueRow;
+
+  /// Moves an order into a priority tier — `QueueModel.setPriority` (factory
+  /// queue priority D5, D8). Null leaves the queue's priority pickers off.
+  final void Function(String itemID, FactoryPriority priority)?
+  onSetQueuePriority;
+
+  /// Moves an order to the top or bottom of its effective tier — the queue
+  /// row menu's Move to top and Move to bottom (factory queue page D2).
+  final void Function(String itemID)? onMoveQueueRowTop;
+  final void Function(String itemID)? onMoveQueueRowBottom;
 
   /// Why the last [onMoveQueueRow] was refused, said above the queue.
   final String? queueMoveFailure;
@@ -241,6 +261,10 @@ class _FloorScreenState extends State<FloorScreen> {
   /// width and grouping give it (D10), so a tap never freezes the rest.
   late Map<String, bool> _foldOverrides = {...?widget.foldOverrides};
 
+  /// The item whose chain the queue page's order graph shows (factory queue
+  /// page D3).
+  late String? _queueChainItem = widget.queueChainItem;
+
   @override
   void initState() {
     super.initState();
@@ -253,6 +277,24 @@ class _FloorScreenState extends State<FloorScreen> {
   void _toggleGroup(String key, Set<String> current) {
     final next = {..._foldOverrides, key: !current.contains(key)};
     setState(() => _foldOverrides = next);
+    widget.onFolded?.call(next);
+  }
+
+  /// Picks the item whose chain the queue page's order graph shows (factory
+  /// queue page D3). Picking one also unfolds the graph, so a pick from a queue
+  /// row on a phone shows its chain: the graph is folded by default when the
+  /// queue is large, and a pick that left it folded would change nothing on
+  /// screen.
+  void _selectChainItem(String? id) {
+    if (id == null) {
+      setState(() => _queueChainItem = null);
+      return;
+    }
+    final next = {..._foldOverrides, floorQueueGraphKey: false};
+    setState(() {
+      _queueChainItem = id;
+      _foldOverrides = next;
+    });
     widget.onFolded?.call(next);
   }
 
@@ -409,7 +451,9 @@ class _FloorScreenState extends State<FloorScreen> {
           final isWide = width >= Layout.medium;
           final isEmpty =
               state == StateKind.empty ||
-              (state == null && model.allOrders.isEmpty);
+              (state == null &&
+                  model.allOrders.isEmpty &&
+                  model.unreadable.isEmpty);
 
           // A read that gave no orders to count has no attention line to
           // give: "Nothing on the floor" would claim the floor was read and
@@ -471,6 +515,7 @@ class _FloorScreenState extends State<FloorScreen> {
                   const {},
                   widget.grouping,
                   widget.now,
+                  unreadable: model.unreadable,
                 );
           final folded = resolvedFloorFolded(
             groups,
@@ -1164,17 +1209,32 @@ class _FloorScreenState extends State<FloorScreen> {
     ],
   );
 
-  Widget _queueSection(FloorModel model) => FloorQueue(
-    model: model,
-    state: widget.queueState,
-    stateDetail: widget.queueDetail,
-    staleAge: widget.queueStaleAge ?? widget.staleAge,
-    onRetry: widget.onRetryQueue ?? widget.onRetry,
-    onMove: widget.onMoveQueueRow,
-    moveFailure: widget.queueMoveFailure,
-    onOpenOrder: widget.onSelectOrder,
-    onShowBays: () => _showView(0),
-  );
+  Widget _queueSection(FloorModel model) {
+    // The Order graph is closed by default when it is large, or by the
+    // person's own choice kept with the Floor's other folds (D2).
+    final graphFolded =
+        _foldOverrides[floorQueueGraphKey] ?? model.queueNodes.length > 20;
+    return FloorQueue(
+      model: model,
+      state: widget.queueState,
+      stateDetail: widget.queueDetail,
+      staleAge: widget.queueStaleAge ?? widget.staleAge,
+      onRetry: widget.onRetryQueue ?? widget.onRetry,
+      onMove: widget.onMoveQueueRow,
+      onSetPriority: widget.onSetQueuePriority,
+      onMoveToTop: widget.onMoveQueueRowTop,
+      onMoveToBottom: widget.onMoveQueueRowBottom,
+      moveFailure: widget.queueMoveFailure,
+      onOpenOrder: widget.onSelectOrder,
+      onShowBays: () => _showView(0),
+      orderGraphFolded: graphFolded,
+      chainItem: _queueChainItem,
+      onSelectChainItem: _selectChainItem,
+      onToggleOrderGraph: () => _toggleGroup(floorQueueGraphKey, {
+        if (graphFolded) floorQueueGraphKey,
+      }),
+    );
+  }
 
   /// The worker rack, kept to a share of the floor: a worker's open children
   /// list scrolls inside the strip rather than pushing the lanes off the

@@ -102,7 +102,7 @@ func TestSubmissionSpecSourceIsReadOncePerPlan(t *testing.T) {
 	reads := 0
 	orig := fx.fleet.git.exec
 	fx.fleet.git.exec = func(dir string, env []string, args ...string) ([]byte, error) {
-		if len(args) > 5 && args[4] == "show" && strings.HasSuffix(args[5], ":docs/spec.md") {
+		if n := len(args); n >= 2 && args[n-2] == "show" && strings.HasSuffix(args[n-1], ":docs/spec.md") {
 			reads++
 		}
 		if orig != nil {

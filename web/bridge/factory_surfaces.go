@@ -59,9 +59,14 @@ var factoryCommandSurfaces = map[string]factorySurface{
 
 	// The run controls, all through factory_act: retry, stop, drop a need,
 	// adopt a head, reconcile, recover, answer a continued run's delivery
-	// decision, and stop a stuck worker (design D4). What an item admits now is
-	// its status's `actions`, so one tool with one action argument is the whole
-	// surface.
+	// decision, stop a stuck worker's runtime, and change an approved item's
+	// routes (design D4). What an item admits now is its status's `actions`, so
+	// one tool with one action argument is the whole surface. The set is
+	// factoryRunControls', which is also that tool's own `action` enum, so the
+	// two cannot disagree about how many controls there are. The last three
+	// arrived with the commands themselves (#416, #421, #433) and this record
+	// was not brought with them, which is the drift
+	// TestEveryCommandKindHasASurface exists to catch.
 	"retry":           {Tool: factoryToolAct},
 	"stop":            {Tool: factoryToolAct},
 	"drop_need":       {Tool: factoryToolAct},
@@ -78,6 +83,15 @@ var factoryCommandSurfaces = map[string]factorySurface{
 	// work is ordered, each with the tool named for it.
 	"rank":      {Tool: factoryToolRank},
 	"set_edges": {Tool: factoryToolSetEdges},
+	// set_priority moves an item — or a whole submission, in one request —
+	// between the queue's tiers. It is a queue-organization command like rank
+	// and set_edges, so it is neither a run control nor a stop-card action. The
+	// tool that serves it for a client is the next plan's: the bridge's side is
+	// here first, and the Studio reaches it through POST /api/factory/priority
+	// today.
+	"set_priority": {
+		StudioOnly: "served by factory_set_priority in factory-queue-priority-2",
+	},
 
 	// Plan revisions. A client may claim an assessment and deliver its result —
 	// those are the two the authoring tools carry — and the rest of the
@@ -185,6 +199,15 @@ var factoryReadSurfaces = map[string]factorySurface{
 	},
 	"GET /api/factory/working-drafts/installation": {
 		StudioOnly: "whether the Studio has an installation to draft against is a browser-side setup question; a client's draft names its repository in config",
+	},
+	// Usage and cost are the Studio's item-view breakdown for one item and for a
+	// bounded project window; a client reads the same item's status and journal,
+	// and the reporting seam is deliberately local to the Studio's ledger.
+	"GET /api/factory/items/{id}/usage": {
+		StudioOnly: "the Studio's compact per-item cost and time breakdown; an agent answers the same question through the item status and its own local reporting rather than a provider call",
+	},
+	"GET /api/factory/usage": {
+		StudioOnly: "the Studio's bounded project/window usage projection over the local usage ledger; it is a human-facing report, not a work command",
 	},
 }
 

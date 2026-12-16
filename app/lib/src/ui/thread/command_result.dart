@@ -28,49 +28,60 @@ class CommandResultView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
-    return Box(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
+    // A command's output can be long, and it is drawn in the composer's slot:
+    // capped to two fifths of the screen and scrolling inside that, it can
+    // never push the field it belongs to off the screen — which is what a
+    // panel of rows did on a phone held sideways (native apps 3, task 2).
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.sizeOf(context).height * 2 / 5,
+      ),
+      child: Box(
+        child: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Expanded(
-                child: Text(
-                  '/$name',
-                  style: e.monoSmall.tint(e.muted),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '/$name',
+                      style: e.monoSmall.tint(e.muted),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  if (onDismiss != null)
+                    IconBtn(
+                      Glyphs.xmark,
+                      tooltip: 'Dismiss this command\'s output',
+                      onTap: onDismiss,
+                    ),
+                ],
               ),
-              if (onDismiss != null)
-                IconBtn(
-                  Glyphs.xmark,
-                  tooltip: 'Dismiss this command\'s output',
-                  onTap: onDismiss,
-                ),
+              if (result.hasText) ...[
+                const SizedBox(height: Space.s8),
+                for (final paragraph in _paragraphs(result.text!))
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: Space.s6),
+                    child: Text(paragraph, style: e.body),
+                  ),
+              ],
+              if (result.hasPanel) ...[
+                if (result.title != null && result.title!.isNotEmpty) ...[
+                  const SizedBox(height: Space.s8),
+                  Text(result.title!, style: e.title),
+                ],
+                const SizedBox(height: Space.s8),
+                for (final row in result.rows) _Row(row: row),
+                if (result.footer != null && result.footer!.isNotEmpty) ...[
+                  const SizedBox(height: Space.s8),
+                  Text(result.footer!, style: e.small.tint(e.muted)),
+                ],
+              ],
             ],
           ),
-          if (result.hasText) ...[
-            const SizedBox(height: Space.s8),
-            for (final paragraph in _paragraphs(result.text!))
-              Padding(
-                padding: const EdgeInsets.only(bottom: Space.s6),
-                child: Text(paragraph, style: e.body),
-              ),
-          ],
-          if (result.hasPanel) ...[
-            if (result.title != null && result.title!.isNotEmpty) ...[
-              const SizedBox(height: Space.s8),
-              Text(result.title!, style: e.title),
-            ],
-            const SizedBox(height: Space.s8),
-            for (final row in result.rows) _Row(row: row),
-            if (result.footer != null && result.footer!.isNotEmpty) ...[
-              const SizedBox(height: Space.s8),
-              Text(result.footer!, style: e.small.tint(e.muted)),
-            ],
-          ],
-        ],
+        ),
       ),
     );
   }

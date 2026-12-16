@@ -73,6 +73,151 @@ func factoryDraftForConflict(i FactoryItem, effectID string) bool {
 	return false
 }
 
+// factoryEventReadyAdoptedHead marks the set_draft a ready item derives because it
+// stands on a head an adoption moved it onto that no review has read yet. Like the
+// conflict draft it is a step of the run, never a revocation: the adopted head's
+// checks and its review follow, and no decision is raised (design D2).
+const factoryEventReadyAdoptedHead = "ready_head_adopted"
+
+// factoryDraftForAdoptedHead reports whether effectID is the set_draft a ready item
+// derived for a head an adoption moved it onto: the head the item stands on is
+// reviewed again before the pull request merges.
+func factoryDraftForAdoptedHead(i FactoryItem, effectID string) bool {
+	if effectID == "" {
+		return false
+	}
+	for _, ev := range i.History {
+		if ev.Kind == factoryEventReadyAdoptedHead && ev.EffectID == effectID {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryEventDraftForWork marks the set_draft an item derives to return its
+// delivery pull request to draft before the step it owes: the work it
+// continues into (a restack, an implement, a review, an update), or its ready
+// step, whose evidence reads the draft. It is the one rule every exit from
+// ready goes through — a refused merge, an answered need conflict, a retry —
+// and, like the conflict and target drafts, a step of the run and never a
+// revocation. Message names the step the draft precedes.
+const factoryEventDraftForWork = "ready_drafted"
+
+// factoryWorkStep reports whether kind is a step that does the item's work or
+// brings a worker to it: a restack, an implement, a review, an update, or the
+// resume of a parked worker that runs one.
+func factoryWorkStep(kind string) bool {
+	switch kind {
+	case "restack", "implement", "review", "update", "resume":
+		return true
+	}
+	return false
+}
+
+// factoryEventReadyOwnership marks the set_draft a ready item derives because the
+// pull request's identity, branch, base or head moved outside factory ownership.
+// Its completion raises the ownership conflict, not a revoked readiness: the
+// person's adoption is the answer, and `conflict` means ownership only (design D2).
+const factoryEventReadyOwnership = "ready_ownership_changed"
+
+// factoryDraftForOwnership reports whether effectID is the set_draft a ready item
+// derived for a change outside factory ownership.
+func factoryDraftForOwnership(i FactoryItem, effectID string) bool {
+	if effectID == "" {
+		return false
+	}
+	for _, ev := range i.History {
+		if ev.Kind == factoryEventReadyOwnership && ev.EffectID == effectID {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryDeriveOwnershipDraft derives the set_draft a ready pull request takes when
+// its identity, branch, base or head moved outside factory ownership. The ready
+// pull request steps back to draft and its completion raises the ownership conflict
+// the person answers, rather than a revoked readiness that would not admit an
+// adoption (design D2).
+func factoryDeriveOwnershipDraft(i *FactoryItem, now time.Time, message string) *FactoryEffect {
+	e := factoryNext(i, "set_draft", "", 0, now)
+	i.State = "checking"
+	i.History = append(i.History, FactoryEvent{At: now, Kind: factoryEventReadyOwnership, EffectID: e.ID, Message: message})
+	return e
+}
+
+// factoryDeriveAdoptedHeadDraft derives the set_draft a ready pull request takes when
+// the head it stands on is one an adoption moved the item onto. A ready pull request
+// is never rewritten under its reviewer or its checks, so it steps back to draft, and
+// the adopted head's checks and a review of it run before it merges again (design D2).
+func factoryDeriveAdoptedHeadDraft(i *FactoryItem, now time.Time) *FactoryEffect {
+	e := factoryNext(i, "set_draft", "", 0, now)
+	i.History = append(i.History, FactoryEvent{At: now, Kind: factoryEventReadyAdoptedHead, EffectID: e.ID,
+		Message: fmt.Sprintf("delivery PR #%d stands on head %s, which no review has read; returning it to draft so that head's checks and review run before it merges",
+			i.PRs[len(i.PRs)-1].Number, factorySeedShortSHA(i.Rounds[len(i.Rounds)-1].HeadSHA))})
+	i.State = "checking"
+	return e
+}
+
+// factoryJournalPRNotDraft reports whether the journal records the item's
+// newest pull request as an open pull request that is not a draft: the ready
+// pull request the factory marked ready and has not returned to draft since.
+func factoryJournalPRNotDraft(i FactoryItem) bool {
+	if len(i.PRs) == 0 {
+		return false
+	}
+	p := i.PRs[len(i.PRs)-1]
+	return p.State == "open" && !p.Draft
+}
+
+// factoryPRNeedsDraft reports whether the item's delivery pull request has to be
+// returned to draft before the work it owes: the journal records it as open and
+// not a draft, and the observation — when it carries the pull request — does not
+// already report it a draft. A forge that reports a draft needs no draft
+// derived for it, whatever the journal still says.
+func factoryPRNeedsDraft(i FactoryItem, o FactoryObservation) bool {
+	if !factoryJournalPRNotDraft(i) {
+		return false
+	}
+	if o.PR != nil && factoryPRMatches(i, *o.PR) && o.PR.State == "open" && o.PR.Draft {
+		return false
+	}
+	return true
+}
+
+// factoryDraftForWork reports the step a set_draft was derived to precede, and
+// whether the draft was derived to return a ready pull request to draft at all.
+func factoryDraftForWork(i FactoryItem, effectID string) (string, bool) {
+	if effectID == "" {
+		return "", false
+	}
+	for _, ev := range i.History {
+		if ev.Kind == factoryEventDraftForWork && ev.EffectID == effectID {
+			return ev.Message, true
+		}
+	}
+	return "", false
+}
+
+// factoryDraftForStep derives the set_draft an item owes before the step it
+// continues into: it journals the step the draft precedes, and puts the item
+// where a draft's wait is read.
+func factoryDraftForStep(i *FactoryItem, step string, now time.Time) *FactoryEffect {
+	e := factoryNext(i, "set_draft", "", 0, now)
+	i.State = "checking"
+	i.History = append(i.History, FactoryEvent{At: now, Kind: factoryEventDraftForWork, EffectID: e.ID, Message: step})
+	return e
+}
+
+// factoryDraftForWorkReason says, for the journal and the timeline, why a
+// ready pull request went back to draft and what the item waits on next.
+func factoryDraftForWorkReason(step string) string {
+	if step == "set_ready" {
+		return "the pull request went back to draft so the ready step can read it as a draft again; the item waits on the checks of the head it re-readies"
+	}
+	return "the pull request went back to draft for the " + step + " the item owes; the item waits on the head that step pushes"
+}
+
 // factoryConflictRepairOwed reports whether the journal owes the item a conflict
 // repair that the next observation has to carry the target head for: a ready item
 // whose merge the forge refused for conflicts, or one whose conflict draft is

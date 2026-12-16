@@ -300,6 +300,9 @@ type Fleet struct {
 
 	// ctl is the lazily started control agent (see control.go).
 	ctl *controlRuntime
+	// planUsage keeps the newest subscription-plan reading per provider that
+	// this host's agents have reported (see planusage.go).
+	planUsage planUsageHolder
 	// usage is the monthly spend ledger; budgets enforce caps over it.
 	usage   *UsageLog
 	budgets *budgetState
@@ -404,6 +407,12 @@ type Fleet struct {
 	// request names the generation this daemon runs from while a sweep may hold
 	// sweepMu through a build check.
 	ownExe atomic.Pointer[string]
+	// drainAgentSnapshot is the live agents the hand-over decision reads (fast
+	// restart, R3), published as a snapshot so the coordinator can read it under
+	// its own lock without calling back into the fleet — the lock order that
+	// would deadlock. refreshDrainAgents rebuilds it wherever the set can have
+	// changed; every path that decides the kind refreshes first.
+	drainAgentSnapshot atomic.Pointer[[]drainAgentFact]
 
 	// intakeMu guards intakeStore, the journal of work the drain gate deferred
 	// (plan 3 task 2). It is a pointer rather than a value so a fleet that never
@@ -451,6 +460,19 @@ type Fleet struct {
 	diskCache   diskUsage
 	diskCacheMu sync.Mutex
 	diskCacheOK bool
+	// diskLast is the newest measurement ever taken, kept across
+	// invalidations so a reader that must not wait (GET /api/disk) can show
+	// it while diskRefreshing re-measures in the background. diskHaveLast
+	// says whether there is one yet; diskGen counts invalidations, so a
+	// background walk that an invalidation overtook does not mark its result
+	// current. All are guarded by diskCacheMu.
+	diskLast       diskUsage
+	diskHaveLast   bool
+	diskRefreshing bool
+	diskGen        uint64
+	// measure is the walk diskUsage runs; nil means measureDisk. Tests set it
+	// on their own fleet to hold a walk open.
+	measure func(stateDir string) (diskUsage, error)
 
 	// provMu guards provisioning. It is a leaf lock by design: Prune
 	// copies the map under it and lets go before walking, and the
@@ -509,6 +531,19 @@ type Fleet struct {
 	// sweepMu keeps one restart sweep at a time, and guards the bridge's own
 	// restart state below except where noted.
 	sweepMu sync.Mutex
+	// rollMu keeps one agent roll at a time per host (fast restart, R4
+	// decision 4): a resume costs a full prompt, so a burst after a deploy
+	// would spend the prompt cache of every worker together. It is taken with
+	// TryLock by the roll loop, so a second sweep that arrives while one is in
+	// flight returns rather than queueing behind it.
+	rollMu sync.Mutex
+	// rollFailedMu guards rollFailed, which remembers each agent whose roll
+	// stopped its old process and then failed to start again (fast restart, R4
+	// decision 3). The record and the runtime are both gone by then, so
+	// staleAgents no longer sees the agent: this map is what retries it on the
+	// next sweep and what the daemon's status reports until it is back.
+	rollFailedMu sync.Mutex
+	rollFailed   map[string]rollFailure
 
 	// ownPath is the daemon's own executable, recorded by SetOwnBinary; empty
 	// until then, which is what leaves the restart route answering 501
@@ -569,6 +604,16 @@ func (f *Fleet) SetFactoryController(c *FactoryController) {
 	// completes, closes or stops corrects the entry that began it
 	// (backlog_reconcile.go).
 	c.SetItemObserver(f.observeFactoryItem)
+	// The factory plans around its providers' subscription plans: the holder is
+	// this fleet's, so it is wired here, and the controller only ever asks it
+	// (factory_provider_usage.go, subscription usage plan 4).
+	c.SetPlanUsage(factoryPlanUsage{
+		reading: f.PlanUsageReading,
+		list: func() contract.ProviderUsageList {
+			return f.planUsage.list(f.now())
+		},
+		refresh: f.RefreshPlanUsage,
+	})
 	// A worker parked on a request only a person answers is a wait on the
 	// person, which the queue reads from the fleet (factory_worker_ask.go).
 	c.SetWorkerAsk(f.factoryWorkerAsk)
@@ -918,7 +963,10 @@ func (f *Fleet) endProvisioning(id string) {
 // provisioningSnapshot copies the in-flight set. Prune consults the
 // copy rather than the map so it never holds provMu across a walk: a
 // spawn registering before the snapshot is protected for the whole
-// prune, and one registering after it has created no state yet.
+// prune. The copy is not enough on its own — a spawn that registers
+// after it still creates its tree before the walk reaches that
+// directory — so Prune asks isProvisioning again per entry, at the
+// moment it deletes.
 func (f *Fleet) provisioningSnapshot() map[string]string {
 	f.provMu.Lock()
 	defer f.provMu.Unlock()
@@ -927,6 +975,33 @@ func (f *Fleet) provisioningSnapshot() map[string]string {
 		out[id] = mirror
 	}
 	return out
+}
+
+// isProvisioning reports whether a spawn is still in flight, asked per
+// directory at the moment Prune deletes it: the snapshot a prune walks
+// with was taken before the walk, and a walk over a real state
+// directory (mirrors first, then work trees) can outlive a spawn that
+// started after it. provMu is a leaf lock, so this nests under pruneMu
+// without adding an order.
+func (f *Fleet) isProvisioning(id string) bool {
+	f.provMu.Lock()
+	defer f.provMu.Unlock()
+	_, ok := f.provisioning[id]
+	return ok
+}
+
+// isProvisioningMirror reports whether a mirror belongs to a spawn still
+// in flight, for the same reason isProvisioning re-asks about a tree:
+// a spawn cloning its mirror mid-walk has state no snapshot explains.
+func (f *Fleet) isProvisioningMirror(dir string) bool {
+	f.provMu.Lock()
+	defer f.provMu.Unlock()
+	for _, mirror := range f.provisioning {
+		if mirror == dir {
+			return true
+		}
+	}
+	return false
 }
 
 // newAgentID mints the bridge-side identifier for an agent. It is
@@ -1688,6 +1763,10 @@ type SpawnOptions struct {
 	// nothing, so a spawn that resolved no snapshot keeps the runtime's own
 	// defaults and its frame stays byte-for-byte what it always was.
 	Subagents *FactorySubagentSettings
+	// OCRWorker is the trusted control metadata a factory reviewer session
+	// binds for the driver-only session/ocr_review call (factory OCR D2). Nil
+	// sends nothing, so an ordinary spawn keeps the frame it always sent.
+	OCRWorker *factoryOCRWorkerBinding
 	// Workspace is a workspace reference (see ParseWSRef). Empty falls back
 	// to the project's default, then to the profile and devcontainer.
 	Workspace string
@@ -1897,6 +1976,7 @@ func (f *Fleet) lockSpawnClaim(scope, requestID string) func() {
 type factorySpawnTag struct {
 	itemID, role, effectID string
 	native                 bool
+	branch                 string
 }
 
 // agentTitleOrName names the agent a stored spawn runs on. A resumed spawn
@@ -2086,6 +2166,12 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 			workDir, err = f.git.PrepareTree(f.stateDir, a.ID, mirror, src.url, src.gitRef)
 			if err != nil {
 				return "", err
+			}
+			if tag != nil && tag.branch != "" {
+				if err := f.git.attachFactoryBranch(ctx, workDir, tag.branch, src.gitRef); err != nil {
+					_ = f.git.RemoveTree(f.stateDir, a.ID)
+					return "", err
+				}
 			}
 		}
 	} else {
@@ -2282,6 +2368,12 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 	// an absent key is what every spawn sent before this field existed.
 	if opts.Subagents != nil {
 		params["subagentSettings"] = pinFactorySessionSubagents(*opts.Subagents)
+	}
+	if opts.OCRWorker != nil {
+		params["ocrWorker"] = map[string]any{
+			"project": opts.OCRWorker.Project,
+			"worker":  opts.OCRWorker.Worker,
+		}
 	}
 	// One combined starting policy goes to session/new. The requested tuple
 	// (which the caller already merged over the project's defaults) wins over
@@ -3613,6 +3705,36 @@ const drainInstallMethod = "daemon/drain_install"
 // process was asked to enter (acpwire.MethodDrainThaw).
 const drainThawMethod = "daemon/drain_thaw"
 
+// drainStateMethod is the owner-control method that reads a process's gate, and
+// the drain ID it holds.
+const drainStateMethod = "daemon/drain_state"
+
+// drainThawReply is what daemon/drain_thaw answers with (acpwire.DrainThawResult):
+// the gate state after the attempt, nested under "state", and whether this call
+// withdrew the drain it named. It is a local shape because everything under
+// web/ is standard-library only and so may not import the agent's package.
+type drainThawReply struct {
+	State struct {
+		Gate string `json:"gate"`
+	} `json:"state"`
+	Thawed bool `json:"thawed"`
+}
+
+// parseDrainThawReply reads a daemon/drain_thaw reply. An answer this build
+// cannot name is reported as an error, never as an open gate: the caller must
+// not mistake a refusal — or a reply shaped by something else — for a thaw.
+func parseDrainThawReply(raw json.RawMessage) (drainThawReply, error) {
+	var res drainThawReply
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return res, err
+	}
+	return res, nil
+}
+
+// drainGateOpen is the gate state the agent reports for a withdrawn drain
+// (acpwire.DrainGateOpen).
+const drainGateOpen = "open"
+
 // drainInstallTimeout bounds one gate request to an owner. It is short on
 // purpose: an owner that cannot answer must show up as a blocker rather than
 // stall the fleet's start path.
@@ -3675,6 +3797,12 @@ type drainMember struct {
 	// with "no such method". It finishes its work and leaves through its
 	// ordinary lifecycle; nothing evicts it to obtain an acknowledgement.
 	unsupported bool
+	// carried is true when this owner's process is one a hand-over moves rather
+	// than ends: a socket-served agent, or a container, whose control channel
+	// outlives the daemon (fast restart, R3). What it reports is then carried
+	// over rather than waited for — unless the fleet itself holds something on
+	// it, which is the bridge's own work and would be ended by the re-exec.
+	carried bool
 	// gone is set once the fleet has proven the owner's process exited. A
 	// verified exit accounts for the owner's work the way a seal does.
 	gone bool
@@ -3703,6 +3831,13 @@ type fleetDrain struct {
 	// shut from that decision until the process is replaced, whatever phase the
 	// durable record then settles at.
 	closing atomic.Bool
+	// opening is set when this process started into an activation a hand-over
+	// committed (fast restart, R3). Admission stays shut until every agent the
+	// previous daemon carried has had its gate opened for the operation the record
+	// names as active: a prompt delivered to an agent still holding a closed gate
+	// is refused with daemon_draining, so the new daemon must not admit anything
+	// before it has finished reopening what it carried.
+	opening atomic.Bool
 }
 
 func newFleetDrain(c *drainCoordinator, instanceID, bootID string) *fleetDrain {
@@ -3839,6 +3974,25 @@ func (d *fleetDrain) intake(key intakeKey) (*drainReservation, error) {
 	return &res, nil
 }
 
+// intakeCarried is intake for work that runs inside a socket-served agent: a
+// Factory worker's turn (fast restart, R3). The reservation is taken exactly as
+// any other — the work is admitted, and it is released only once its outcome is
+// recorded — but it is marked carried, so a hand-over shows it and does not wait
+// for it.
+func (d *fleetDrain) intakeCarried(key intakeKey) (*drainReservation, error) {
+	if d == nil {
+		return nil, errors.New("bridge: this fleet has no drain account to reserve with")
+	}
+	res, _, err := d.c.ReserveCarriedRoot(d.inst, "intake/"+key.String())
+	if err != nil {
+		return nil, fmt.Errorf("bridge: reserve intake %s: %w", key.String(), err)
+	}
+	if res.ID == "" {
+		return nil, fmt.Errorf("bridge: reserve intake %s: the account answered no reservation", key.String())
+	}
+	return &res, nil
+}
+
 // bind records the generation of the process an owner is now running, after its
 // child has started or respawned.
 //
@@ -3879,6 +4033,22 @@ func (d *fleetDrain) bind(owner, name string, epoch uint64) {
 // finish releases the reservation a spawn took, once the owner has the work or
 // refused it before admitting anything. Completion is idempotent in the
 // coordinator, so a path that gives up and one that succeeds both call it.
+// carry marks one admission's reservation as work a hand-over moves rather than
+// waits for (fast restart, R3, Decision 3): the turn it admits is running inside
+// an agent that outlives the daemon, so the next process picks it up instead of
+// the drain waiting for it to finish.
+//
+// It marks and never releases: the reservation still accounts for the work until
+// its outcome is recorded, so a full drain waits for it exactly as it did before.
+func (d *fleetDrain) carry(res *drainReservation) {
+	if d == nil || res == nil {
+		return
+	}
+	if _, err := d.c.CarryReservation(d.inst, res.ID); err != nil {
+		slog.Default().Warn("webbridge: a carried admission could not be marked", "reservation", res.ID, "err", err)
+	}
+}
+
 func (d *fleetDrain) finish(res *drainReservation) {
 	if d == nil || res == nil {
 		return
@@ -4237,7 +4407,19 @@ func (d *fleetDrain) install(ctx context.Context, owner string, child *Child, re
 		d.mu.Unlock()
 		return
 	}
-	d.record(owner, raw, reg)
+	d.record(owner, raw, reg, drainCarriedProcess(child))
+}
+
+// drainCarriedProcess reports whether one live child is a process a hand-over
+// moves rather than ends (fast restart, R3): a host agent or project child on a
+// control socket of its own, or a containerized agent, whose control channel
+// outlives the daemon. A pipe-served child is the re-exec's casualty, so what it
+// holds is waited for.
+func drainCarriedProcess(child *Child) bool {
+	if child == nil {
+		return false
+	}
+	return child.Socket != nil || child.Containerized
 }
 
 // reopen asks an owner's process to withdraw the operation the daemon this one
@@ -4260,16 +4442,8 @@ func (d *fleetDrain) reopen(ctx context.Context, owner string, child *Child) {
 	if id == "" {
 		return
 	}
-	sctx, cancel := context.WithTimeout(ctx, drainInstallTimeout)
-	defer cancel()
-	raw, err := child.Request(sctx, drainThawMethod, map[string]any{"drainId": id})
-	if err != nil {
-		return
-	}
-	var st struct {
-		Gate string `json:"gate"`
-	}
-	if json.Unmarshal(raw, &st) != nil || (st.Gate != "" && st.Gate != "open") {
+	open, err := d.withdrawChildGate(ctx, child, id)
+	if err != nil || !open {
 		return
 	}
 	d.mu.Lock()
@@ -4279,10 +4453,101 @@ func (d *fleetDrain) reopen(ctx context.Context, owner string, child *Child) {
 	d.recordOpenGateLocked(owner)
 }
 
+// childGateView is what a process answers about its gate, in either shape the
+// drain methods use: daemon/drain_state and daemon/drain_install answer the
+// state itself, and daemon/drain_thaw answers {state, thawed} around it.
+type childGateView struct {
+	DrainID string `json:"drainId"`
+	Gate    string `json:"gate"`
+	State   *struct {
+		DrainID string `json:"drainId"`
+		Gate    string `json:"gate"`
+	} `json:"state"`
+}
+
+// parseChildGate reads a gate answer. ok is false for an answer that is not a
+// JSON object this build can read at all.
+func parseChildGate(raw json.RawMessage) (drainID, gate string, ok bool) {
+	var v childGateView
+	if json.Unmarshal(raw, &v) != nil {
+		return "", "", false
+	}
+	if v.State != nil {
+		return v.State.DrainID, v.State.Gate, true
+	}
+	return v.DrainID, v.Gate, true
+}
+
+// withdrawChildGate opens one process's gate and reports whether it is open.
+//
+// It first names the operation the coordinator holds, which is the gate this
+// daemon (or the one it replaced) closed on the process and what answers in
+// every ordinary case. The process opens a gate only for the ID it holds
+// (internal/acp/drain.go), so that answer can be "still closed, under another
+// ID": a child that outlived several hand-overs keeps the ID of the drain that
+// last installed on it, and by the time the operation settles the coordinator
+// names a newer one. Nothing else would ever open that gate — the child would
+// refuse every prompt with "the process is draining" for the life of the
+// process — so the ID it actually holds is read (daemon/drain_state) and
+// withdrawn by name.
+//
+// That is safe because the ID check is not what is relaxed: a thaw still names
+// exactly the drain the process holds, so a race with a drain that installs
+// meanwhile finds a different ID and changes nothing. What is guarded here is
+// the decision to withdraw a drain this instance is not running: it is made only
+// when no operation is live (an installing, draining, target_changed or
+// activating one, or a fleet that is closing), where every gate is meant to be
+// shut. When one is live and the process does not hold its ID, the live
+// operation is installed instead, which replaces the stale ID and is the
+// answer install would have given.
+func (d *fleetDrain) withdrawChildGate(ctx context.Context, child *Child, id string) (bool, error) {
+	sctx, cancel := context.WithTimeout(ctx, drainInstallTimeout)
+	defer cancel()
+	raw, err := child.Request(sctx, drainThawMethod, map[string]any{"drainId": id})
+	if err != nil {
+		return false, err
+	}
+	if _, gate, ok := parseChildGate(raw); ok && (gate == "open" || gate == "") {
+		return true, nil
+	} else if !ok {
+		return false, nil
+	}
+	// The named drain did not open it. Ask what it does hold.
+	raw, err = child.Request(sctx, drainStateMethod, struct{}{})
+	if err != nil {
+		return false, err
+	}
+	held, gate, ok := parseChildGate(raw)
+	if !ok {
+		return false, nil
+	}
+	if gate == "open" || gate == "" {
+		return true, nil
+	}
+	if held == "" || held == id {
+		// Closed under the ID that was just named and not opened by it (or
+		// under none this build can name): nothing more to try by ID.
+		return false, nil
+	}
+	if d.closing.Load() || gatedDrainPhase(d.c.Status().Phase) {
+		// A live operation is not the one the process holds: it enters that one.
+		if _, err = child.Request(sctx, drainInstallMethod, map[string]any{"drainId": id}); err != nil {
+			return false, err
+		}
+		return false, nil
+	}
+	raw, err = child.Request(sctx, drainThawMethod, map[string]any{"drainId": held})
+	if err != nil {
+		return false, err
+	}
+	_, gate, ok = parseChildGate(raw)
+	return ok && (gate == "open" || gate == ""), nil
+}
+
 // record stores one owner's answer about its gate. The counts it reports are
 // display only: what the coordinator decides on is the gate, and the fleet adds
 // its own holds to it.
-func (d *fleetDrain) record(owner string, raw json.RawMessage, reg *Registry) {
+func (d *fleetDrain) record(owner string, raw json.RawMessage, reg *Registry, carried bool) {
 	if d == nil || owner == "" {
 		return
 	}
@@ -4310,6 +4575,7 @@ func (d *fleetDrain) record(owner string, raw json.RawMessage, reg *Registry) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	o := d.memberLocked(owner, owner)
+	o.carried = carried
 	switch {
 	case st.Empty || st.Gate == "drained":
 		o.reportGate = drainGateSealed
@@ -4462,6 +4728,13 @@ func (d *fleetDrain) busy() bool {
 	if d.closing.Load() {
 		return true
 	}
+	// A hand-over's new generation holds admission shut until it has opened the
+	// gates it carried: an agent still holding a closed gate refuses the work, and
+	// the next daemon must not hand it any until it has reopened them (fast
+	// restart, R3).
+	if d.opening.Load() {
+		return true
+	}
 	return unsettledDrainPhase(d.c.Status().Phase)
 }
 
@@ -4539,8 +4812,13 @@ func (d *fleetDrain) ackLocked(owner string, o *drainMember) {
 		Running:     o.running,
 		Waiting:     waiting,
 		NeedsPerson: o.needsPerson,
-		Detail:      o.detail,
-		Work:        o.work,
+		// Carried over only when everything the owner holds is its own agent's
+		// work: a terminal or an unfinished admission is the bridge's own, and a
+		// re-exec would end it (fast restart, R3).
+		CarriedOver: o.carried && gate == drainGateWaiting &&
+			len(o.terminals) == 0 && len(o.reservations) == 0,
+		Detail: o.detail,
+		Work:   o.work,
 	})
 }
 
@@ -4601,6 +4879,12 @@ func (f *Fleet) InstallDrainGates(ctx context.Context) []string {
 	if d == nil || !d.busy() {
 		return nil
 	}
+	// The kind of the operation is decided over the agents that are running now,
+	// and this pass is the one every waiting drain goes through before anything
+	// decides it: publishing the facts here is what lets a pipe-served agent
+	// started during the wait turn a hand-over into a full drain (fast restart,
+	// R3).
+	f.refreshDrainAgents()
 	var asked []string
 	for _, owner := range d.ownerIDs() {
 		if child, reg := f.drainOwnerFor(owner); child != nil {
@@ -4652,6 +4936,38 @@ func (f *Fleet) ThawDrainGates(ctx context.Context) []string {
 	// for it rather than assuming the withdrawal landed.
 	if !d.busy() {
 		f.releaseHeldIntake(context.WithoutCancel(ctx))
+	}
+	return asked
+}
+
+// ReopenSettledDrainGates opens the gate of every live owner once no operation
+// holds admission closed, and returns the owners it asked.
+//
+// install and reopen only run when a child is started, restarted or
+// reconnected, and only for the state the record has at that moment. A child
+// that survived a hand-over is discovered while the activation is still
+// `activating` (the Factory's recovery runs before the report that settles it),
+// so it is given the live operation, and the report then commits `active` with
+// nothing left to open it: the child refuses every prompt with "the process is
+// draining" for the life of the process while admission is open. This is the
+// reconcile that follows the settlement, and it is what reopen is for — it
+// names the recorded operation and, for a gate that holds another one, reads
+// the ID the child holds and withdraws that (withdrawChildGate). It changes
+// nothing on an owner whose gate is open, and does nothing while an operation
+// is live, where the gates are meant to be shut.
+func (f *Fleet) ReopenSettledDrainGates(ctx context.Context) []string {
+	d := f.drainOwners()
+	if d == nil || d.busy() {
+		return nil
+	}
+	var asked []string
+	for _, owner := range d.ownerIDs() {
+		child := f.drainChildFor(owner)
+		if child == nil {
+			continue
+		}
+		d.reopen(ctx, owner, child)
+		asked = append(asked, owner)
 	}
 	return asked
 }
@@ -4857,9 +5173,7 @@ func (d *fleetDrain) thaw(ctx context.Context, owner string, child *Child) {
 	if id == "" {
 		return
 	}
-	sctx, cancel := context.WithTimeout(ctx, drainInstallTimeout)
-	defer cancel()
-	raw, err := child.Request(sctx, drainThawMethod, map[string]any{"drainId": id})
+	thawed, err := d.withdrawChildGate(ctx, child, id)
 	if err != nil {
 		d.mu.Lock()
 		if o := d.owners[owner]; o != nil {
@@ -4871,11 +5185,6 @@ func (d *fleetDrain) thaw(ctx context.Context, owner string, child *Child) {
 		d.mu.Unlock()
 		return
 	}
-	var st struct {
-		Gate   string `json:"gate"`
-		Detail string `json:"detail"`
-	}
-	thawed := json.Unmarshal(raw, &st) == nil && (st.Gate == "open" || st.Gate == "")
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	o := d.owners[owner]

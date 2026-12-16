@@ -427,12 +427,13 @@ func workingDraftFactoryRequest(draft WorkingDraft, requestID string) (FactoryCr
 	// item the factory stores names it from its first record and the entry can
 	// follow the work it started (backlog_reconcile.go).
 	return FactoryCreate{
-		RequestID:      requestID,
-		Title:          content.Title,
-		Plan:           content.Plan,
-		Spec:           content.Spec,
-		BacklogEntryID: strings.TrimSpace(content.BacklogEntryID),
-		Config:         config,
+		RequestID:          requestID,
+		Title:              content.Title,
+		Plan:               content.Plan,
+		Spec:               content.Spec,
+		BacklogEntryID:     strings.TrimSpace(content.BacklogEntryID),
+		AcceptanceCriteria: factoryCloneAcceptanceCriteria(content.AcceptanceCriteria),
+		Config:             config,
 	}, nil
 }
 

@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -41,6 +42,9 @@ type factoryDryRunAPI interface {
 	// PrepareDraftWithSources is PrepareDraft with, per field, the layer that
 	// filled it.
 	PrepareDraftWithSources(req FactoryCreate) (FactoryCreate, map[string]string, error)
+	// DryRunAcceptanceCriteria resolves one draft's criteria into the evidence
+	// a dry run reports, using the host's allowed profile descriptors.
+	DryRunAcceptanceCriteria(root string, criteria []FactoryAcceptanceCriterion) ([]FactoryDryRunAcceptanceCriterion, error)
 }
 
 // DryRunDraft answers what a create or a replacement would store, without
@@ -73,7 +77,15 @@ func (a *factoryAPI) DryRunDraft(req FactoryCreate, journalRequestID string, rep
 	if err := a.dryRunCheckEdges(FactoryItem{ID: replaceItemID(replace), RepoID: resolved.Config.RepoID}, resolved.Needs, resolved.NotAlongside); err != nil {
 		return FactoryDryRunResult{}, err
 	}
-	return FactoryDryRunResult{Items: []FactoryDryRunItem{factoryDryRunItem("", resolved, sources)}}, nil
+	item := factoryDryRunItem("", resolved, sources)
+	if len(resolved.AcceptanceCriteria) > 0 {
+		_, evidence, err := a.factoryResolveAcceptanceCriteria(context.Background(), resolved.Config.ProjectRoot, resolved.AcceptanceCriteria, false)
+		if err != nil {
+			return FactoryDryRunResult{}, err
+		}
+		item.AcceptanceCriteria = evidence
+	}
+	return FactoryDryRunResult{Items: []FactoryDryRunItem{item}}, nil
 }
 
 // replaceItemID is the id a dry run's edge check must treat as the draft being
@@ -180,6 +192,9 @@ func factoryDryRunItem(key string, c FactoryCreate, sources map[string]string) F
 		Sources:      sources,
 		Needs:        c.Needs,
 		NotAlongside: c.NotAlongside,
+		// The resolved tier rather than the sparse stored one: a dry run says
+		// what the item would be, and "" is not a tier a client can render.
+		Priority: factoryPriorityTier(c.Priority),
 	}
 }
 

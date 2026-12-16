@@ -40,6 +40,7 @@ var fixtureFiles = []string{
 	"planner.json",
 	"projectsettings.json",
 	"projects.json",
+	"providerusage.json",
 	"recipes.json",
 	"review.json",
 	"runs.json",
@@ -337,6 +338,12 @@ var fixtureTypes = map[string]reflect.Type{
 	"UsagePoint":  reflect.TypeOf(UsagePoint{}),
 	"UsageReport": reflect.TypeOf(UsageReport{}),
 	"UsageTotals": reflect.TypeOf(UsageTotals{}),
+	// providerusage.go — what each subscription plan has left (subscription
+	// usage plan 2).
+	"ProviderUsage":     reflect.TypeOf(ProviderUsage{}),
+	"ProviderUsageList": reflect.TypeOf(ProviderUsageList{}),
+	"UsageBalance":      reflect.TypeOf(UsageBalance{}),
+	"UsageWindow":       reflect.TypeOf(UsageWindow{}),
 	// notifications.go — where Marshal reaches the user.
 	"NotifyConfig":     reflect.TypeOf(NotifyConfig{}),
 	"NotifyEvent":      reflect.TypeOf(NotifyEvent("")),
@@ -374,11 +381,13 @@ var fixtureTypes = map[string]reflect.Type{
 	"FactoryGrant":          reflect.TypeOf(FactoryGrant{}),
 	"FactoryCompletion":     reflect.TypeOf(FactoryCompletion{}),
 	// factory_status.go — the derived status served beside the journal record.
-	"FactoryItemStatus":   reflect.TypeOf(FactoryItemStatus{}),
-	"FactoryWorkerStatus": reflect.TypeOf(FactoryWorkerStatus{}),
-	"FactoryStatuses":     reflect.TypeOf(FactoryStatuses{}),
+	"FactoryItemStatus":        reflect.TypeOf(FactoryItemStatus{}),
+	"FactoryWorkerStatus":      reflect.TypeOf(FactoryWorkerStatus{}),
+	"FactoryPendingPlanChange": reflect.TypeOf(FactoryPendingPlanChange{}),
+	"FactoryStatuses":          reflect.TypeOf(FactoryStatuses{}),
 	// factory_status.go — how the factory's own machinery is doing.
 	"FactoryHealth":             reflect.TypeOf(FactoryHealth{}),
+	"FactoryProviderHold":       reflect.TypeOf(FactoryProviderHold{}),
 	"FactoryCompletionRecord":   reflect.TypeOf(FactoryCompletionRecord{}),
 	"FactoryAssessment":         reflect.TypeOf(FactoryAssessment{}),
 	"FactoryPRLink":             reflect.TypeOf(FactoryPRLink{}),

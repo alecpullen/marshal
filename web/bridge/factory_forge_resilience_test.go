@@ -531,6 +531,9 @@ func TestFactoryTickObservesAnItemOnce(t *testing.T) {
 }
 
 // The closure pass still sees a closed pull request through the shared read.
+// The item is a run that is still going, so the merge it reads is the person's
+// to decide about rather than a closure (factoryClosureModeOf): what the shared
+// read has to prove is that the pass noticed it at all.
 func TestFactoryTickStillNoticesAClosedPullRequest(t *testing.T) {
 	x := newResilienceFixture(t, func(_ int, it FactoryItem) (FactoryObservation, error) {
 		o := resilienceGoodObservation(it)
@@ -541,8 +544,9 @@ func TestFactoryTickStillNoticesAClosedPullRequest(t *testing.T) {
 	})
 	i := resilienceItem(t, x.s, "plan", nil)
 	x.tick(t)
-	if got := x.item(t, i.ID); got.State != "closed" && got.State != "stopping" {
-		t.Fatalf("a merged pull request left the item %s", got.State)
+	got := x.item(t, i.ID)
+	if got.State != "needs_input" || got.Decision == nil || got.Decision.Kind != "delivery_decision" {
+		t.Fatalf("a merged pull request left the item %s with decision %+v, want the delivery question", got.State, got.Decision)
 	}
 	if calls := x.f.observed(); calls != 1 {
 		t.Fatalf("%d observations, want 1", calls)

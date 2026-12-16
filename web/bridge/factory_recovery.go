@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -90,14 +91,32 @@ func (c *FactoryController) Recover(ctx context.Context) error {
 		return ErrFactoryUnavailable
 	}
 	for _, item := range c.store.List() {
+		// An OCR run still marked running at recovery has no process left to
+		// finish it. It becomes unavailable once and is never repeated, so the
+		// journal cannot present an interrupted run as clean (factory OCR D4).
+		if factoryOCRHasRunning(item) {
+			saved, err := c.internalUpdate(item, "ocr_interrupted", func(dst *FactoryItem) error {
+				if !factoryOCRMarkInterrupted(dst) {
+					return ErrFactoryConflict
+				}
+				return nil
+			})
+			if err != nil && !errors.Is(err, ErrFactoryConflict) {
+				return err
+			}
+			if err == nil {
+				item = saved
+			}
+		}
 		if item.State == "draft" || item.State == "closed" || item.State == "stopped" || item.State == "discarded" {
 			continue
 		}
-		if fx, ok := c.effects.(*factoryEffects); ok && fx.fleet != nil {
-			for _, w := range item.Workers {
-				if !w.Parked {
-					_ = fx.fleet.reattachFactoryWorker(ctx, item, w)
-				}
+		for _, w := range item.Workers {
+			if w.Parked {
+				continue
+			}
+			if host, err := c.hostForWorker(item, &w); err == nil {
+				_ = host.Reattach(ctx, item, w)
 			}
 		}
 		if _, err := c.reconcile(ctx, item, false, ""); err != nil {
@@ -160,10 +179,19 @@ func factoryRestackDidNotRun(item FactoryItem, o FactoryObservation) bool {
 // stays uncertain, and so does one with no repair owed before it: nothing else
 // says the checkout was the thing that was wrong.
 func factoryRestackRefusedOnBase(item FactoryItem, e FactoryEffect) bool {
-	if e.Kind != "restack" || e.Status != "uncertain" || e.Outcome != nil || len(item.Effects) == 0 || item.Effects[len(item.Effects)-1].ID != e.ID {
+	if !factoryRestackRefusalOnBaseJournalled(item, e) {
 		return false
 	}
-	if factoryRestackRepairBefore(item, len(item.Effects)-1) == nil {
+	return factoryRestackRepairBefore(item, len(item.Effects)-1) != nil
+}
+
+// factoryRestackRefusalOnBaseJournalled reports whether e is the newest effect,
+// a restack journalled uncertain, and a recovery event no older than it carries
+// the text of the refusal Restack makes when the checkout does not stand on the
+// base it replays from. The refusal changes nothing; whether a repair was owed
+// before it is what factoryRestackRefusedOnBase adds.
+func factoryRestackRefusalOnBaseJournalled(item FactoryItem, e FactoryEffect) bool {
+	if e.Kind != "restack" || e.Status != "uncertain" || e.Outcome != nil || len(item.Effects) == 0 || item.Effects[len(item.Effects)-1].ID != e.ID {
 		return false
 	}
 	for _, h := range item.History {
@@ -172,6 +200,69 @@ func factoryRestackRefusedOnBase(item FactoryItem, e FactoryEffect) bool {
 		}
 	}
 	return false
+}
+
+// factoryRestackRefusedOffBase reports a restack that refused on its base with nothing
+// owed before it, while the checkout is observed clean on the item's own branch
+// at the head the journal recorded. That is the branch standing off a base the
+// journal says it is on — a conflicted restack moved the item onto the new base
+// and the repair that followed published without merging it — and the refusal
+// is exactly the fault Restack now answers as an owed merge. The observation
+// is the proof the checkout is as the refusal left it, so it is not read for an
+// item whose work in progress makes the tree anything but clean.
+func factoryRestackRefusedOffBase(item FactoryItem, e FactoryEffect, o FactoryObservation) bool {
+	if e.ExpectedBase == "" || o.Dirty || o.InProgress {
+		return false
+	}
+	if o.Branch != "" && item.Branch != "" && o.Branch != item.Branch {
+		return false
+	}
+	return factoryRestackRefusalOnBaseJournalled(item, e) && factoryRestackDidNotRun(item, o)
+}
+
+// settleRestackOffBase gives an item whose restack refused on its base the merge
+// that restack could not make. The restack is completed as the definite outcome
+// it would have had: the base the journal named is the one the branch has to
+// take, which the implementer's repair merges. The recovery decision that named
+// the refusal is cleared and no attestation is needed or recorded.
+func (c *FactoryController) settleRestackOffBase(item FactoryItem, e FactoryEffect) (FactoryItem, error) {
+	copy := factoryCopy(item)
+	copy.Effects[len(copy.Effects)-1].Status = "dispatched"
+	next, err := CompleteFactoryEffect(copy, e.ID, FactoryOutcome{
+		EffectID:  e.ID,
+		BaseSHA:   e.ExpectedBase,
+		Error:     factoryRestackOffBaseReason(e.ExpectedBase, e.ExpectedBase, nil),
+		Confirmed: true,
+	}, c.now())
+	if err != nil {
+		return item, err
+	}
+	if next.Decision != nil && next.Decision.Kind == "recovery" {
+		next.Decision = nil
+	}
+	if next.State == "needs_input" || next.State == "recovering" {
+		next.State = factoryStateAfterRecovery(next.Effects[len(next.Effects)-1])
+	}
+	return c.internalUpdate(item, "reconciled", func(dst *FactoryItem) error { *dst = next; dst.Version = item.Version; return nil })
+}
+
+// factoryRestackNotRunReason says what was observed about a checkout whose
+// restack never rewrote the branch: whether it was clean, which branch it was
+// on, and that it stands at the head the journal recorded. A dirty checkout is
+// the restack's own precondition refusing over uncommitted work, and is named
+// so; a clean one is not, because the restack can stop for other reasons.
+func factoryRestackNotRunReason(item FactoryItem, o FactoryObservation) string {
+	where := "the item's own branch"
+	if o.Branch != "" {
+		where = "branch " + o.Branch
+		if o.Branch != item.Branch {
+			where += " (not the item's own)"
+		}
+	}
+	if o.Dirty {
+		return fmt.Sprintf("the restack did not run: the checkout was not clean (it holds uncommitted changes) on %s, and it still stands at the head the journal recorded", where)
+	}
+	return fmt.Sprintf("the restack did not run: the checkout was clean on %s, and it still stands at the head the journal recorded, so the restack stopped before it rewrote anything", where)
 }
 
 // settleRestackRefusedOnBase records that the restack refused and rewrote
@@ -372,7 +463,7 @@ func (c *FactoryController) recoveryContinuationOutcome(ctx context.Context, ite
 	// plain markdown is synthesized through the same seam a live turn uses, and
 	// a synthesis that fails or is unavailable leaves the effect uncertain
 	// rather than guessing: recovery never fabricates a result.
-	report, err := ParseFactoryReport(proof.Report, e.ID, worker.Role, e.ExpectedBase, e.ExpectedHead)
+	report, err := parseFactoryReport(proof.Report, e.ID, worker.Role, e.ExpectedBase, e.ExpectedHead, factoryReviewRequiredAnswerIDs(item, e))
 	if err != nil {
 		synthesizer, ok := c.effects.(factoryReportSynthesizer)
 		if !ok {
@@ -554,8 +645,7 @@ func factoryReason(err error) string {
 // is exactly what a restart is meant to stop doing. The effect stays dispatched
 // — in flight — until the outcome is journalled.
 func (c *FactoryController) collectWorkerEffect(item FactoryItem, e FactoryEffect) (FactoryItem, bool) {
-	fx, ok := c.effects.(*factoryEffects)
-	if !ok || fx == nil || fx.workers == nil || fx.fleet == nil {
+	if c.effects == nil {
 		return item, false
 	}
 	if e.Kind != "implement" && e.Kind != "review" {
@@ -564,7 +654,8 @@ func (c *FactoryController) collectWorkerEffect(item FactoryItem, e FactoryEffec
 	if e.Worker == nil || e.TurnID == "" || e.PreTurn == nil || e.Delegated != nil {
 		return item, false
 	}
-	if _, err := fx.fleet.runtimeForAgent(e.Worker.AgentID); err != nil {
+	host, err := c.hostForWorker(item, e.Worker)
+	if err != nil || !host.WorkerLive(context.Background(), item, *e.Worker) {
 		// The worker's runtime is gone: its session cannot be asked anything.
 		return item, false
 	}
@@ -584,7 +675,7 @@ func (c *FactoryController) collectWorkerEffect(item FactoryItem, e FactoryEffec
 		// its own rather than the pass's — but not one no shutdown can close:
 		// Quiesce cancels it, Collect reports the cancellation, and the effect
 		// stays dispatched for the next boot to collect.
-		out, err := fx.workers.Collect(collectCtx, item, e)
+		out, err := host.CollectTurn(collectCtx, item, e)
 		c.applyCollected(item, e, out, err)
 	}()
 	return item, true
@@ -661,11 +752,17 @@ func (c *FactoryController) applyCollected(item FactoryItem, e FactoryEffect, ou
 }
 
 func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, attest bool, reason string) (FactoryItem, error) {
-	if fx, ok := c.effects.(*factoryEffects); ok && fx.fleet != nil {
-		for _, w := range item.Workers {
-			if !w.Parked {
-				_ = fx.fleet.reattachFactoryWorker(ctx, item, w)
-			}
+	for _, w := range item.Workers {
+		if w.Parked {
+			continue
+		}
+		if host, err := c.hostForWorker(item, &w); err == nil {
+			_ = host.Reattach(ctx, item, w)
+		}
+	}
+	if e := factoryLastEffect(item); e != nil && e.Kind == "publish" && (e.Status == "dispatched" || e.Status == "uncertain") {
+		if next, handled, err := c.reconcileDetachedPublish(ctx, item, *e); handled {
+			return next, err
 		}
 	}
 	obs, observeErr := c.effects.Observe(ctx, item)
@@ -698,6 +795,15 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 			// attestation cannot clear while the worker's runtime is live.
 			if provider, ok := factoryProviderLimitedDispatch(item, e); ok && !c.executing(e.ID) {
 				return c.settleProviderLimitRecovery(item, e, provider)
+			}
+			// A restart the factory can prove took this effect is recovered by
+			// the factory itself, the way its kind allows (design D1). It comes
+			// before everything below that reads the turn's own progress: a
+			// process that died holding the turn cannot have advanced it, so
+			// its continuation state, its "did not run" reading and its
+			// unconfirmed-outcome question are all beside the point.
+			if saved, recovered, err := c.reconcileRestartCasualty(ctx, item, e, obs); recovered || err != nil {
+				return saved, err
 			}
 			// A turn that handed back delegated work is reconciled against the
 			// continuation it journaled, never against the observation alone.
@@ -748,6 +854,14 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 			if e.Kind == "restack" && !c.executing(e.ID) && factoryRestackRefusedOnBase(item, e) {
 				return c.settleRestackRefusedOnBase(item, e)
 			}
+			if e.Kind == "restack" && !c.executing(e.ID) && factoryRestackRefusedOffBase(item, e, obs) {
+				// The restack refused because the branch does not stand on the
+				// base the journal replays from, and the checkout is clean at the
+				// recorded head, so nothing was rewritten. A retry would derive
+				// the same restack and the same refusal; the merge of that base
+				// is the implementer's repair, which is what the item is given.
+				return c.settleRestackOffBase(item, e)
+			}
 			if e.Kind == "restack" && !c.executing(e.ID) && factoryRestackDidNotRun(item, obs) {
 				// The checkout still stands at the head the journal recorded, on
 				// the item's own branch with no rebase under way, so the restack
@@ -759,7 +873,7 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 				// person's retry is what continues the item.
 				return c.internalUpdate(item, "restack_not_run", func(dst *FactoryItem) error {
 					last := &dst.Effects[len(dst.Effects)-1]
-					const msg = "the restack did not run: the checkout was not clean on the item's own branch, and it still stands at the head the journal recorded"
+					msg := factoryRestackNotRunReason(item, obs)
 					last.Status = "completed"
 					last.Outcome = &FactoryOutcome{EffectID: e.ID, Error: msg, Confirmed: true}
 					dst.Stage = e.Kind
@@ -839,7 +953,7 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 						}
 					}
 					dst.History = append(dst.History, FactoryEvent{At: now, Kind: "operator_attestation", EffectID: e.ID, Message: "previous worker " + known.AgentID + " stopped: " + reason})
-					factoryDecision(dst, "worker_failed", "Previous worker stopped; retry requires additional allowance", now)
+					factoryDecision(dst, "worker_failed", factoryWorkerStoppedReason, now)
 					return nil
 				})
 			}
@@ -1079,10 +1193,16 @@ func (c *FactoryController) attestSettledWorker(item FactoryItem, w FactoryWorke
 			}
 		}
 		dst.History = append(dst.History, FactoryEvent{At: now, Kind: "operator_attestation", EffectID: e.ID, Message: "previous worker " + w.AgentID + " stopped: " + reason})
-		factoryDecision(dst, "worker_failed", "Previous worker stopped; retry requires additional allowance", now)
+		factoryDecision(dst, "worker_failed", factoryWorkerStoppedReason, now)
 		return nil
 	})
 }
+
+// factoryWorkerStoppedReason is what a confirmed stop asks the person. The
+// retry it offers continues the work the stopped worker held — the round it was
+// in, resumed in place (design D2) — so it spends no allowance and the decision
+// says so rather than demanding one.
+const factoryWorkerStoppedReason = "Previous worker stopped; the retry resumes the work it held"
 
 func factoryStateAfterRecovery(e FactoryEffect) string {
 	switch e.Kind {
@@ -1100,16 +1220,26 @@ func factoryStateAfterRecovery(e FactoryEffect) string {
 	}
 }
 
+// factoryLastAttested reports whether the item's newest effect is one an
+// attestation settled: a person's, or the factory's own after a restart. Both
+// start the same fresh resume — the worker stopped, so the next step resumes it
+// from its saved session in the checkout it kept — and the difference is only
+// who decided it, which the journal's own entry records.
 func factoryLastAttested(i FactoryItem) bool {
 	if len(i.Effects) == 0 {
 		return false
 	}
 	e := i.Effects[len(i.Effects)-1]
-	if e.Status != "completed" || e.Outcome == nil || e.Outcome.Confirmed || !strings.HasPrefix(e.Outcome.Error, "operator attested previous worker stopped: ") {
+	kind, ok := factoryAttestedEffect(e)
+	if !ok {
 		return false
 	}
+	want := "operator_attestation"
+	if kind == factoryRestartAttestation {
+		want = factoryAttestationKind
+	}
 	for _, h := range i.History {
-		if h.Kind == "operator_attestation" && h.EffectID == e.ID {
+		if h.Kind == want && h.EffectID == e.ID {
 			return true
 		}
 	}
@@ -1123,4 +1253,176 @@ func factoryFreshResume(i FactoryItem, e FactoryEffect) bool {
 	previous := factoryCopy(i)
 	previous.Effects = previous.Effects[:len(previous.Effects)-1]
 	return factoryLastAttested(previous)
+}
+
+func factoryPublishRetryCount(item FactoryItem, effectID string) int {
+	count := 0
+	for _, event := range item.History {
+		if event.Kind == factoryPublishRetryEvent && event.EffectID == effectID {
+			count++
+		}
+	}
+	return count
+}
+
+func (c *FactoryController) requeuePublish(item FactoryItem, e FactoryEffect, message string) (FactoryItem, error) {
+	return c.internalUpdate(item, "publish_retry", func(dst *FactoryItem) error {
+		last := &dst.Effects[len(dst.Effects)-1]
+		if last.ID != e.ID || dst.State == "stopping" {
+			return ErrFactoryConflict
+		}
+		last.Status = "prepared"
+		dst.Decision = nil
+		dst.State = "repairing"
+		dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: factoryPublishRetryEvent, EffectID: e.ID, Message: message})
+		return nil
+	})
+}
+
+func (c *FactoryController) holdPublish(item FactoryItem, e FactoryEffect, cause error) (FactoryItem, error) {
+	reason := cause.Error()
+	reason = strings.TrimPrefix(reason, errFactoryPublishHeld.Error()+": ")
+	if errors.Is(cause, errFactoryPublishRemoteMoved) && item.State != "stopping" {
+		return c.internalUpdate(item, "publish_ownership_changed", func(dst *FactoryItem) error {
+			last := factoryLastEffect(*dst)
+			if last == nil || last.ID != e.ID {
+				return ErrFactoryConflict
+			}
+			last.Status = "completed"
+			last.Outcome = &FactoryOutcome{EffectID: e.ID, Error: reason, Confirmed: true}
+			factoryDecision(dst, "conflict", reason, c.now())
+			dst.Decision.EffectID = e.ID
+			return nil
+		})
+	}
+	if item.Decision != nil && item.Decision.Kind == "recovery" && item.Decision.EffectID == e.ID && item.Decision.Reason == reason {
+		return item, nil
+	}
+	return c.internalUpdate(item, "publish_held", func(dst *FactoryItem) error {
+		last := &dst.Effects[len(dst.Effects)-1]
+		if last.ID != e.ID {
+			return ErrFactoryConflict
+		}
+		last.Status = "uncertain"
+		stopping := dst.State == "stopping"
+		factoryDecision(dst, "recovery", reason, c.now())
+		dst.Decision.EffectID = e.ID
+		dst.History[len(dst.History)-1].Kind = factoryCausePublishFailed
+		dst.History[len(dst.History)-1].EffectID = e.ID
+		dst.State = "recovering"
+		if stopping {
+			dst.State = "stopping"
+		}
+		return nil
+	})
+}
+
+// reconcileDetachedPublish only observes or requeues a proven effect. Its
+// ref writes and pre-push check belong to the ordinary admitted dispatch.
+func (c *FactoryController) reconcileDetachedPublish(ctx context.Context, item FactoryItem, e FactoryEffect) (FactoryItem, bool, error) {
+	f, ok := c.effects.(*factoryEffects)
+	if !ok || item.State == "stopping" {
+		return item, false, nil
+	}
+	if c.executing(e.ID) {
+		return item, true, nil
+	}
+	co, recover, err := f.git.inspectPublishRecovery(ctx, item, e)
+	if !recover {
+		return item, false, nil
+	}
+	if ctx.Err() != nil {
+		return item, true, ctx.Err()
+	}
+	if err != nil {
+		if errors.Is(err, errFactoryImplementationHeadDiffers) {
+			if next, adopted, aerr := c.adoptImplementationHead(ctx, f, item, e, co); adopted {
+				return next, true, aerr
+			}
+		}
+		next, err := c.holdPublish(item, e, err)
+		return next, true, err
+	}
+	if e.PublishPreparation != nil && co.remote == e.PublishPreparation.Target && co.branch == item.Branch {
+		p := e.PublishPreparation
+		if _, err := f.git.preparePublishTarget(ctx, item, e, co); err != nil {
+			next, err := c.holdPublish(item, e, err)
+			return next, true, err
+		}
+		copy := factoryCopy(item)
+		copy.Decision = nil
+		copy.Effects[len(copy.Effects)-1].Status = "dispatched"
+		next, err := CompleteFactoryEffect(copy, e.ID, FactoryOutcome{EffectID: e.ID, Confirmed: true, HeadSHA: p.Target, TreeSHA: p.TargetTree}, c.now())
+		if err != nil {
+			return item, true, err
+		}
+		saved, err := c.internalUpdate(item, "publish_reconciled", func(dst *FactoryItem) error { *dst = next; dst.Version = item.Version; return nil })
+		return saved, true, err
+	}
+	if factoryPublishRetryCount(item, e.ID) >= factoryRepeatedFailureLimit-1 {
+		next, err := c.holdPublish(item, e, errors.New("the detached publication reached its retry limit"))
+		return next, true, err
+	}
+	next, err := c.requeuePublish(item, e, "Resumed the verified detached publication from the journal")
+	return next, true, err
+}
+
+// adoptImplementationHead settles a publish held because the checkout stands
+// past the head the journal recorded for the finished implementation. The
+// implementer's own commits — a merge of the target it resolved, the repair on
+// top of it — make exactly this difference when the outcome was recorded from a
+// checkout other than the implementer's, and a hold on it can never lift: the
+// record is what stays stale.
+//
+// It adopts the checkout's head only when every one of these holds, each read
+// from git: the checkout is the owned delivery branch and clean, its head
+// descends from the recorded head (so nothing recorded was lost), and the
+// publish has not been prepared. The implementation effect and the round then
+// name the real head, the publish is requeued with it, and the ordinary publish
+// path — pre-push checks, lease, read-back — runs on it unchanged. It reports
+// false when any condition fails, and the hold stands as it was.
+func (c *FactoryController) adoptImplementationHead(ctx context.Context, f *factoryEffects, item FactoryItem, e FactoryEffect, co factoryPublishCheckout) (FactoryItem, bool, error) {
+	if e.PublishPreparation != nil || co.dirty || co.branch == "" || co.branch != item.Branch || item.State == "stopping" ||
+		!factoryCommitPattern.MatchString(co.head) || !factoryCommitPattern.MatchString(co.tree) {
+		return item, false, nil
+	}
+	candidate := factoryPublishCandidate(item, e)
+	if candidate == nil || candidate.HeadSHA == co.head {
+		return item, false, nil
+	}
+	if _, err := f.git.git(ctx, co.dir, "merge-base", "--is-ancestor", candidate.HeadSHA, co.head); err != nil {
+		return item, false, nil
+	}
+	recorded := candidate.HeadSHA
+	saved, err := c.internalUpdate(item, "implementation_head_adopted", func(dst *FactoryItem) error {
+		last := &dst.Effects[len(dst.Effects)-1]
+		if last.ID != e.ID || last.Status != "uncertain" || dst.State == "stopping" || len(dst.Rounds) == 0 {
+			return ErrFactoryConflict
+		}
+		r := &dst.Rounds[len(dst.Rounds)-1]
+		var implement *FactoryEffect
+		for n := len(dst.Effects) - 1; n >= 0; n-- {
+			if dst.Effects[n].Kind == "implement" {
+				implement = &dst.Effects[n]
+				break
+			}
+		}
+		if implement == nil || implement.Outcome == nil || implement.Outcome.HeadSHA != recorded || r.HeadSHA != recorded {
+			return ErrFactoryConflict
+		}
+		implement.Outcome.HeadSHA, implement.Outcome.TreeSHA = co.head, co.tree
+		factoryRoundMovesTo(r, co.head)
+		r.TreeSHA = co.tree
+		last.ExpectedHead = co.head
+		last.Status = "prepared"
+		dst.Decision = nil
+		dst.State = "repairing"
+		dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "implementation_head_adopted", EffectID: e.ID,
+			Message: fmt.Sprintf("the implementer's checkout is at %s, a clean descendant of the %s recorded for its implementation; recorded as the implementation's head", factorySeedShortSHA(co.head), factorySeedShortSHA(recorded))})
+		return nil
+	})
+	if errors.Is(err, ErrFactoryConflict) {
+		return item, false, nil
+	}
+	return saved, true, err
 }

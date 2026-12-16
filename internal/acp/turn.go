@@ -34,6 +34,10 @@ import (
 type PromptTurnParams struct {
 	SessionID string         `json:"sessionId"`
 	Prompt    []ContentBlock `json:"prompt"`
+	// Driver is the trusted Factory dispatch attribution a supervising
+	// connection (the bridge or an owning marshal client) may carry on
+	// session/prompt. A viewer's input carrying metadata is refused.
+	Driver *acpwire.UsageDriver `json:"driver,omitempty"`
 }
 
 // PromptTurnResult is the JSON-RPC result for session/prompt.
@@ -158,6 +162,10 @@ type TurnManagerConfig struct {
 	// Marshal reports whether the connection's client declared the marshal
 	// capability. Nil reports false.
 	Marshal func() bool
+	// Viewer reports whether this connection serves a viewer (a screen
+	// attached to a session) rather than the supervising client. A viewer's
+	// prompt carrying driver metadata is refused.
+	Viewer bool
 	// Service resolves a session's service, for the follower and for a
 	// cancel that reaches a followed run. Nil disables both.
 	Service func(sessionID string) (*service.Session, bool)
@@ -241,6 +249,9 @@ type TurnManager struct {
 	// marshal reports whether the connection's client declared the marshal
 	// capability; it selects the stack flush cadence. Nil reports false.
 	marshal func() bool
+	// viewer marks a viewer connection, whose prompt may not carry driver
+	// metadata. The supervising connection's prompt may.
+	viewer bool
 	// drain is the process's admission gate, so a wake this manager delivers
 	// runs under the reservation its watch issued (durable restart, plan 2 task
 	// 3). Nil is an embedded session with no owner: its work keeps ordinary
@@ -348,6 +359,7 @@ func NewTurnManager(cfg TurnManagerConfig) *TurnManager {
 		notify:          cfg.Notify,
 		perms:           cfg.Perms,
 		marshal:         cfg.Marshal,
+		viewer:          cfg.Viewer,
 		activeTurns:     map[string]*activeTurn{},
 		pipelineRunners: map[string]*sddRun{},
 		baseRefs:        map[string]string{},
@@ -668,6 +680,16 @@ func (m *TurnManager) PromptTurn(ctx context.Context, params json.RawMessage) (a
 	}
 	if p.SessionID == "" {
 		return nil, fmt.Errorf("acp: session/prompt requires sessionId")
+	}
+	// The supervising connection may attribute its turn to Factory work; a
+	// viewer's prompt carrying metadata is refused rather than silently charged
+	// to an effect. The trusted metadata travels on the turn's context so the
+	// runner's metrics row carries it (a manual prompt carries none).
+	if p.Driver != nil && !p.Driver.IsZero() {
+		if m.viewer {
+			return nil, invalidParamsError("driver metadata is not accepted from a viewer")
+		}
+		ctx = acpwire.WithUsageDriver(ctx, *p.Driver)
 	}
 
 	// Normalise content blocks into a flat prompt string.
@@ -1829,6 +1851,17 @@ type TelemetryUsageRow struct {
 	// CostMicroUSD is the same estimate in millionths of a dollar. Sum this,
 	// not CostUSD, for usage and budget totals.
 	CostMicroUSD int64 `json:"costMicroUsd"`
+	// Optional attribution and coverage. They are absent from an older agent's
+	// rows, which is read as unknown rather than as an unattributed known zero.
+	ItemID           string `json:"itemId,omitempty"`
+	ApprovalRevision uint64 `json:"approvalRevision,omitempty"`
+	EffectID         string `json:"effectId,omitempty"`
+	Phase            string `json:"phase,omitempty"`
+	Outcome          string `json:"outcome,omitempty"`
+	Requests         int    `json:"requests,omitempty"`
+	RequestsKnown    bool   `json:"requestsKnown,omitempty"`
+	UsageGaps        int    `json:"usageGaps,omitempty"`
+	Priced           bool   `json:"priced,omitempty"`
 }
 
 // usageRowLimit bounds how many recent metrics rows one telemetry reads.
@@ -1864,6 +1897,15 @@ func (m *TurnManager) newUsageRows(sessionID string, usageDB *db.DB, projectID i
 			CacheWriteTokens: r.CacheWriteTokens,
 			CostUSD:          float64(r.EstimatedCostCents) / 100,
 			CostMicroUSD:     r.EstimatedCostMicroUSD,
+			ItemID:           r.DriverItemID,
+			ApprovalRevision: r.DriverApprovalRevision,
+			EffectID:         r.DriverEffectID,
+			Phase:            r.DriverPhase,
+			Outcome:          r.Outcome,
+			Requests:         r.Requests,
+			RequestsKnown:    r.RequestsKnown,
+			UsageGaps:        r.UsageGaps,
+			Priced:           r.Priced,
 		})
 	}
 	m.usageHW[sessionID] = hw

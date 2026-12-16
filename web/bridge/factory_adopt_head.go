@@ -88,6 +88,14 @@ func factoryApplyAdoptHead(i *FactoryItem, c FactoryCommand, p *factoryPrincipal
 	if strings.TrimSpace(ev.Link.BaseSHA) != "" {
 		recorded.BaseSHA = ev.Link.BaseSHA
 	}
+	// The adopted head is the item's candidate now, and the latest round is
+	// where the factory keeps its candidate: CI evidence is matched to it, the
+	// reviewer starts on it and the ready step compares the pull request to it.
+	// Leaving the round on the head it recorded before (a commit that may never
+	// have been pushed) would strand the item, so the round moves with the pull
+	// request. No round is opened: an adoption is no repair, and a new round
+	// would spend allowance for work nobody asked the factory to redo.
+	factoryRoundAdoptsHead(i, ev.Link.HeadSHA)
 	i.History = append(i.History, p.event("pr_head_adopted",
 		fmt.Sprintf("adopted head %s for pull request #%d, replacing %s: %s",
 			factorySeedShortSHA(ev.Link.HeadSHA), ev.Link.Number, factorySeedShortSHA(previous), reason),
@@ -100,4 +108,104 @@ func factoryApplyAdoptHead(i *FactoryItem, c FactoryCommand, p *factoryPrincipal
 	// publish completion dates this wait either: the adoption does.
 	i.History = append(i.History, FactoryEvent{At: now, Kind: factoryEventChecksStarted, Message: "the adopted head waits on its checks"})
 	return nil
+}
+
+// factoryRoundAdoptsHead moves the latest round onto a head the factory did not
+// push. What the round recorded about its old head describes a different
+// commit, so it goes: the acceptance (factoryRoundMovesTo), the tree, the
+// checks and a carried review's origin, exactly as a restack drops them. The
+// round's review stays on the round as the record of what was read, and no
+// longer covers the round's head, so the adopted head is reviewed afresh.
+// Nothing is recorded for a round that has no head yet: it has no candidate to
+// move.
+func factoryRoundAdoptsHead(i *FactoryItem, head string) {
+	if len(i.Rounds) == 0 || i.Rounds[len(i.Rounds)-1].HeadSHA == "" || strings.TrimSpace(head) == "" {
+		return
+	}
+	r := &i.Rounds[len(i.Rounds)-1]
+	if r.HeadSHA == head {
+		return
+	}
+	factoryRoundMovesTo(r, head)
+	r.TreeSHA = ""
+	r.CI = nil
+	r.CarriedReviewFrom = ""
+}
+
+// factoryHeadAdopted moves the item onto a head the journal adopted, whether a
+// person's command or the factory's own observation made the adoption (design
+// D2). The pull request's head becomes that head, and the base is recorded too
+// when the forge reports one.
+//
+// The adopted head becomes the round's own. That is what makes the rest of the
+// run follow it: the checks the item waits on are the adopted head's, a review of
+// the head the adoption replaced reads as a review of an older head and runs
+// again, and the ready step compares the pull request with the adopted head
+// rather than with the one it replaced.
+//
+// The adopted head has not been checked, so the item stands where CI and the
+// review are read, and the ready step derives itself once they pass.
+func factoryHeadAdopted(i *FactoryItem, head, base string, now time.Time) {
+	recorded := &i.PRs[len(i.PRs)-1]
+	recorded.HeadSHA = head
+	if strings.TrimSpace(base) != "" {
+		recorded.BaseSHA = base
+	}
+	factoryRoundAdoptsHead(i, head)
+	i.Decision = nil
+	factoryChecksStarted(i, now, "the adopted head waits on its checks")
+}
+
+// factoryAdoptForwardHead records the head a push moved the item's delivery pull
+// request onto, as the factory's own adoption of it (design D2). A head that
+// descends from the head the journal recorded is a push on the top of the
+// factory's own work, so the factory takes it rather than stopping a person for
+// it, and the adopted head's checks and a review of it follow exactly as a
+// person's adoption's do.
+//
+// Nothing else about the pull request has moved: its identity, its branch, its
+// base and the remote branch's head are the ones the journal recorded, because
+// that is what factoryPRHeadAdvanced proved before this was called. A head that
+// does not descend from the recorded one — a force-push or a reset — never reaches
+// this function: it stays the person's to adopt.
+func factoryAdoptForwardHead(i *FactoryItem, observed FactoryPR, now time.Time) {
+	previous := i.PRs[len(i.PRs)-1].HeadSHA
+	i.History = append(i.History, FactoryEvent{At: now, Kind: "pr_head_adopted",
+		Message: fmt.Sprintf("the factory adopted head %s for pull request #%d, replacing %s: it descends from the head the factory recorded, so it is the item's own work",
+			factorySeedShortSHA(observed.HeadSHA), observed.Number, factorySeedShortSHA(previous))})
+	factoryHeadAdopted(i, observed.HeadSHA, observed.BaseSHA, now)
+}
+
+// factoryRealignAdoptedRound repairs an item whose head was adopted before the
+// adoption moved the round: the pull request records the adopted head, the
+// journal's last adoption names it, and the latest round still stands on the
+// commit it recorded earlier. A publish or a restack writes both heads at once,
+// so a round that disagrees with a pull request whose head an adoption named is
+// that adoption's, and the round follows the pull request. It reports whether
+// it moved the round.
+func factoryRealignAdoptedRound(i *FactoryItem, now time.Time) bool {
+	if len(i.Rounds) == 0 || len(i.PRs) == 0 {
+		return false
+	}
+	head := i.PRs[len(i.PRs)-1].HeadSHA
+	r := i.Rounds[len(i.Rounds)-1]
+	if head == "" || r.HeadSHA == "" || r.HeadSHA == head {
+		return false
+	}
+	short := factorySeedShortSHA(head)
+	for n := len(i.History) - 1; n >= 0; n-- {
+		ev := i.History[n]
+		if ev.Kind != "pr_head_adopted" {
+			continue
+		}
+		if !strings.Contains(ev.Message, "adopted head "+short+" ") {
+			return false
+		}
+		previous := factorySeedShortSHA(r.HeadSHA)
+		factoryRoundAdoptsHead(i, head)
+		i.History = append(i.History, FactoryEvent{At: now, Kind: "round_head_realigned",
+			Message: fmt.Sprintf("round %d stood on %s, which is not the adopted head %s; it now stands on the pull request's head", r.Number, previous, short)})
+		return true
+	}
+	return false
 }

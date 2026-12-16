@@ -29,6 +29,7 @@ import (
 	"marshal/internal/daemon"
 	"marshal/internal/procenv"
 	"marshal/web/bridge"
+	"marshal/web/bridge/contract"
 	"marshal/web/bridge/drainstate"
 )
 
@@ -36,9 +37,11 @@ import (
 // A plain `go build` leaves it empty and versionString reports "dev".
 var version = ""
 
-// versionString renders the one-line version banner printed by --version.
+// versionString renders the banner printed by --version: the build's version
+// word on the first line, which every reader of that word finds where it always
+// was, and the daemon–agent control levels on the second (fast restart, R3).
 func versionString() string {
-	return fmt.Sprintf("webbridge %s", daemonVersion())
+	return fmt.Sprintf("webbridge %s\n%s", daemonVersion(), contract.ControlVersionLine())
 }
 
 // daemonVersion is the bare version: the stamped release version, else the
@@ -1408,7 +1411,7 @@ func runWithFactoryRecovery(ctx context.Context, args []string, stdout, stderr i
 	// web listeners are bound before reconciliation; the preview listener has
 	// its own guard below. All three close from one failure path.
 	var socketSrv, webSrv, previewSrv *http.Server
-	var webLn net.Listener
+	var socketLn, webLn, previewLn net.Listener
 	var webListen, webErr string
 	// webNetwork is the web listener's network once it is bound: "unix" trusts
 	// the proxy's identity header outright, and a loopback listener trusts it
@@ -1416,18 +1419,27 @@ func runWithFactoryRecovery(ctx context.Context, args []string, stdout, stderr i
 	// the daemon serves no web listener.
 	var webNetwork string
 	serveErr := make(chan error, 2)
+	closeBoundListeners := func() {
+		// A bound listener belongs to startup until Serve registers it. Close
+		// it directly as well, so cleanup also unlinks sockets if Serve has
+		// not registered them by the time the server shuts down.
+		for _, ln := range []net.Listener{socketLn, webLn, previewLn} {
+			if ln != nil {
+				_ = ln.Close()
+			}
+		}
+	}
 	closeListeners := func() {
 		if previewSrv != nil {
 			_ = previewSrv.Close()
 		}
 		if socketSrv != nil {
-			// Closing the socket server closes the unix listener, which is
-			// what removes the socket file.
 			_ = socketSrv.Close()
 		}
 		if webSrv != nil {
 			_ = webSrv.Close()
 		}
+		closeBoundListeners()
 	}
 	failStart := func(err error) error {
 		stopStreams()
@@ -1523,6 +1535,7 @@ func runWithFactoryRecovery(ctx context.Context, args []string, stdout, stderr i
 		// releases the journal as a listener error after serving.
 		return failStart(lerr)
 	}
+	socketLn = sln
 	// The web listener is bound after the socket's directory exists and
 	// before anything serves, so SetDaemonInfo below can report what the
 	// bind did. "unix" puts web.sock beside the daemon's own socket. A
@@ -1612,6 +1625,7 @@ func runWithFactoryRecovery(ctx context.Context, args []string, stdout, stderr i
 		if perr != nil {
 			slog.Default().Warn("webbridge: previews unavailable", "err", perr)
 		} else {
+			previewLn = pln
 			api.SetPreviewAddr(pln.Addr().(*net.TCPAddr))
 			if cfg.previewURL != "" {
 				if uerr := api.SetPreviewURL(cfg.previewURL); uerr != nil {
@@ -1757,6 +1771,10 @@ func runWithFactoryRecovery(ctx context.Context, args []string, stdout, stderr i
 		// still working on: one owner drives a given worker.
 		go fleet.RunIdleSweep(ctx)
 		go fleet.RunRestartSweep(ctx)
+		// The roll moves agents that came through a hand-over onto this build
+		// one at a time (fast restart, R4). It starts here too, so a rolled
+		// agent is never one a restore is still working on.
+		go fleet.RunAgentRoll(ctx)
 	}()
 
 	// Each pinned project's child starts on its own goroutine, one after
@@ -1781,11 +1799,30 @@ func runWithFactoryRecovery(ctx context.Context, args []string, stdout, stderr i
 	// arrives; nothing else would ever ask those owners to open their gates, so
 	// a deployment an operator withdrew would go on refusing work until the
 	// daemon was restarted again (FinishRestoredWithdrawal).
+	//
+	// A hand-over reopens what it carried before any of that: the agents were
+	// left running with their gates shut, so each one is asked to open for the
+	// operation the record names as active before this daemon admits anything
+	// into it (fast restart, R3). An agent that could not be reattached is
+	// reported here and its sessions restore through the ordinary recovery path;
+	// waiting for it would be a daemon that never admits anything again.
 	go func() {
 		discovered.Wait()
+		if opened, unreachable := fleet.OpenHandoverGates(ctx); len(opened) > 0 || len(unreachable) > 0 {
+			slog.Default().Info("webbridge: reopened the gates this hand-over carried",
+				"opened", len(opened), "unreachable", strings.Join(unreachable, ","))
+			if len(unreachable) > 0 {
+				slog.Default().Warn("webbridge: a carried agent could not be reattached; its sessions restore through recovery",
+					"owners", strings.Join(unreachable, ","))
+			}
+		}
 		fleet.InstallDrainGates(ctx)
 		fleet.EndDrainDiscovery()
 		fleet.FinishRestoredWithdrawal(ctx)
+		// A child that survived the hand-over and was found while the
+		// activation was still `activating` holds the gate it was given then.
+		// The record is `active` now, so open it (ReopenSettledDrainGates).
+		fleet.ReopenSettledDrainGates(ctx)
 	}()
 
 	// Watch labelled issues on registered repos. Off by default; only
@@ -1837,6 +1874,7 @@ func runWithFactoryRecovery(ctx context.Context, args []string, stdout, stderr i
 		for _, srv := range timedOut {
 			_ = srv.Close()
 		}
+		closeBoundListeners()
 		shutdownFactory()
 		fleet.Close()
 	})

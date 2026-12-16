@@ -25,6 +25,7 @@ type factoryGit struct {
 func newFactoryGit(fleet *Fleet) *factoryGit { return &factoryGit{fleet: fleet} }
 
 var factorySafeID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9-]{0,79}$`)
+var factoryDeliveryRoundPattern = regexp.MustCompile(`^[1-9][0-9]*$`)
 
 // factoryGitIdentity is the committer identity the factory supplies to git
 // commands that create commits (merge, rebase) under gitEnv's
@@ -39,13 +40,32 @@ func factoryGitArgs(args ...string) []string {
 	return out
 }
 
-func (g *factoryGit) checkout(item FactoryItem, worker FactoryWorker) (Agent, *agentRuntime, error) {
-	if !factorySafeID.MatchString(item.ID) || item.Branch != "marshal/factory/"+item.ID {
-		return Agent{}, nil, fmt.Errorf("factory: unsafe item ID or branch")
+func factoryGitBranchOwned(item FactoryItem) bool {
+	if !factorySafeID.MatchString(item.ID) || !factoryBranchOwned(item) {
+		return false
+	}
+	if item.Branch == "marshal/factory/"+item.ID {
+		return true
+	}
+	suffix, ok := strings.CutPrefix(item.Branch, "marshal/factory/"+item.ID+"-r")
+	return ok && factoryDeliveryRoundPattern.MatchString(suffix)
+}
+
+func (g *factoryGit) ownedCheckout(item FactoryItem, worker FactoryWorker) (Agent, error) {
+	if !factoryGitBranchOwned(item) {
+		return Agent{}, fmt.Errorf("factory: unsafe item ID or branch")
 	}
 	a, ok := g.fleet.ws.Agent(worker.AgentID)
 	if !ok || a.FactoryItemID != item.ID || a.FactoryRole != worker.Role || a.FactorySpawnEffectID != worker.SpawnEffectID || a.SessionID != worker.SessionID || a.FactoryParked || a.SourceKind != "git" || a.SourceRef != item.RepoID {
-		return Agent{}, nil, fmt.Errorf("factory: checkout ownership mismatch")
+		return Agent{}, fmt.Errorf("factory: checkout ownership mismatch")
+	}
+	return a, nil
+}
+
+func (g *factoryGit) checkout(item FactoryItem, worker FactoryWorker) (Agent, *agentRuntime, error) {
+	a, err := g.ownedCheckout(item, worker)
+	if err != nil {
+		return Agent{}, nil, err
 	}
 	rt, err := g.fleet.runtimeForAgent(worker.AgentID)
 	if err != nil {
@@ -58,7 +78,7 @@ func (g *factoryGit) checkout(item FactoryItem, worker FactoryWorker) (Agent, *a
 }
 
 func (g *factoryGit) git(ctx context.Context, dir string, args ...string) (string, error) {
-	out, err := g.fleet.git.runCtx(ctx, dir, Credential{}, args...)
+	out, err := g.fleet.git.runCtx(ctx, dir, Credential{}, append([]string{"--no-replace-objects"}, args...)...)
 	if err != nil {
 		return "", err
 	}
@@ -73,10 +93,13 @@ func (g *factoryGit) state(ctx context.Context, dir string) (head, tree, branch 
 		return
 	}
 	if branch, err = g.git(ctx, dir, "symbolic-ref", "--quiet", "--short", "HEAD"); err != nil {
-		return
+		if !isGitExit(err, 1) {
+			return
+		}
+		branch, err = "", nil
 	}
 	var status string
-	if status, err = g.git(ctx, dir, "status", "--porcelain", "--untracked-files=all"); err != nil {
+	if status, err = g.git(ctx, dir, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"); err != nil {
 		return
 	}
 	dirty = status != ""
@@ -138,6 +161,14 @@ func (g *factoryGit) Seed(ctx context.Context, item FactoryItem, worker FactoryW
 	if err != nil {
 		return "", "", factorySeedRefused(err)
 	}
+	// So is every approved input. The seed commits each one into the item's
+	// factory folder at the path it was read from, with the bytes the approval
+	// bound, so a worker never depends on a commit its clone cannot fetch
+	// (design D5).
+	inputs, err := factorySeedInputs(a.Project, item.ID, ap)
+	if err != nil {
+		return "", "", factorySeedRefused(err)
+	}
 	if _, err = g.git(ctx, a.Project, "show-ref", "--verify", "refs/heads/"+item.Branch); err == nil {
 		return "", "", factorySeedRefused(fmt.Errorf("factory: branch already exists"))
 	}
@@ -161,7 +192,7 @@ func (g *factoryGit) Seed(ctx context.Context, item FactoryItem, worker FactoryW
 	if err = os.MkdirAll(dir, 0o755); err != nil {
 		return "", "", err
 	}
-	staged := make([]string, 0, 2+len(edits))
+	staged := make([]string, 0, 2+len(edits)+len(inputs))
 	for name, data := range map[string]string{"plan.md": ap.Plan, "spec.md": ap.Spec} {
 		p := filepath.Join(dir, name)
 		if _, e := os.Lstat(p); e == nil {
@@ -173,6 +204,16 @@ func (g *factoryGit) Seed(ctx context.Context, item FactoryItem, worker FactoryW
 			return "", "", err
 		}
 		staged = append(staged, "docs/marshal-factory/"+item.ID+"/"+name)
+	}
+	// Every approved input is written beside the plan and spec, with the bytes
+	// the approval bound. applySeedEdit creates the input's directories, refuses
+	// a path outside the checkout or through a symlink, and writes through a
+	// temp file so the destination never resolves one.
+	for _, input := range inputs {
+		if err = applySeedEdit(a.Project, input); err != nil {
+			return "", "", err
+		}
+		staged = append(staged, input.Path)
 	}
 	for _, edit := range edits {
 		if g.beforeSeedWrite != nil {
@@ -200,7 +241,7 @@ func (g *factoryGit) Seed(ctx context.Context, item FactoryItem, worker FactoryW
 	if branch != item.Branch || dirty || head == old {
 		return "", "", fmt.Errorf("factory: seed commit did not produce a clean owned branch")
 	}
-	if err = g.verifySeed(ctx, a.Project, head, edits); err != nil {
+	if err = g.verifySeed(ctx, a.Project, head, append(edits, inputs...)); err != nil {
 		return "", "", err
 	}
 	return head, tree, nil
@@ -264,7 +305,7 @@ func factorySeedShortSHA(sha string) string {
 
 // raw runs git and returns its output untrimmed, because a seed compares bytes.
 func (g *factoryGit) raw(ctx context.Context, dir string, args ...string) ([]byte, error) {
-	return g.fleet.git.runCtx(ctx, dir, Credential{}, args...)
+	return g.fleet.git.runCtx(ctx, dir, Credential{}, append([]string{"--no-replace-objects"}, args...)...)
 }
 
 // baseFileAt reads one repository-relative path as it was at commit. A path
@@ -455,6 +496,65 @@ func applySeedEdit(root string, edit factorySeedEdit) error {
 	return nil
 }
 
+// factorySeedInputPath is where the seed commits one recorded input: under the
+// item's factory folder, at the path it was read from. It is the path a prompt
+// names, so a worker reads the approved bytes from its own checkout.
+func factorySeedInputPath(itemID, rawPath string) string {
+	rel, err := factorySourcePath(rawPath)
+	if err != nil {
+		// An approval the bridge would have refused: name the path as recorded
+		// rather than inventing one, so the prompt does not claim a file it
+		// never wrote.
+		rel = rawPath
+	}
+	return "docs/marshal-factory/" + itemID + "/inputs/" + rel
+}
+
+// factorySeedFilePath is where the seed commits the plan or the spec itself,
+// beside the inputs it was read from.
+func factorySeedFilePath(itemID, name string) string {
+	return "docs/marshal-factory/" + itemID + "/" + name
+}
+
+// factorySeedInput is one approved input as the seed writes it: the checkout
+// path under the item's factory folder, and the approved bytes. It is a seed
+// edit so the same writer, the same refusals and the same after-commit
+// verification apply to an input as to a reviewed file selection.
+//
+// factorySeedInputs answers them for one approval, before the seed creates the
+// branch: an input whose path leaves the checkout, or would be written twice
+// with different bytes, is a refusal that changes nothing (design D5).
+func factorySeedInputs(root, itemID string, ap FactoryApproval) ([]factorySeedEdit, error) {
+	inputs := factoryApprovalInputs(ap.Plan, ap.Spec, ap.PlanFrom, ap.SpecFrom)
+	edits := make([]factorySeedEdit, 0, len(inputs))
+	seen := make(map[string][]byte, len(inputs))
+	for _, input := range inputs {
+		rel, err := factorySourcePath(input.Source.Path)
+		if err != nil {
+			return nil, err
+		}
+		target := factorySeedInputPath(itemID, rel)
+		if prior, ok := seen[target]; ok {
+			// A plan and a spec read from one file are one input. Only the same
+			// bytes, though: two different approvals of one path would make the
+			// second write the first's bytes, so the seed refuses instead.
+			if !bytes.Equal(prior, []byte(input.Text)) {
+				return nil, fmt.Errorf("factory: the plan and the spec both name %s, with different bytes", rel)
+			}
+			continue
+		}
+		seen[target] = []byte(input.Text)
+		if err := factoryInsideCheckout(root, target); err != nil {
+			return nil, err
+		}
+		if err := factoryNoSymlinkComponent(root, target); err != nil {
+			return nil, err
+		}
+		edits = append(edits, factorySeedEdit{Path: target, Operation: plannerFileCreate, Content: []byte(input.Text)})
+	}
+	return edits, nil
+}
+
 // verifySeed holds the commit to the selection it applied: every selected file's
 // committed bytes are the frozen bytes, and every deleted path is gone.
 func (g *factoryGit) verifySeed(ctx context.Context, dir, head string, edits []factorySeedEdit) error {
@@ -539,6 +639,39 @@ func (g *factoryGit) publish(ctx context.Context, item FactoryItem, worker Facto
 	if branch != item.Branch || dirty {
 		return "", "", fmt.Errorf("factory: publication requires clean owned branch")
 	}
+	return g.pushAt(ctx, a.Project, item, head, tree, expectedRemote, lease)
+}
+
+// pushResult is the home's push of a result a host produced (design H2,
+// decision 2). On the home's own host the checkout and the home are the same
+// machine, so the push is today's push from that checkout; plan 3 changes only
+// the transport. The checkout is checked again for ownership and cleanliness
+// and must still stand on the produced head and tree.
+func (g *factoryGit) pushResult(ctx context.Context, item FactoryItem, worker FactoryWorker, head, tree, expectedRemote string, lease bool) (string, string, error) {
+	a, _, err := g.checkout(item, worker)
+	if err != nil {
+		return "", "", err
+	}
+	if worker.Role != "implementer" {
+		return "", "", fmt.Errorf("factory: only implementer can publish")
+	}
+	current, currentTree, branch, dirty, err := g.state(ctx, a.Project)
+	if err != nil {
+		return "", "", err
+	}
+	if branch != item.Branch || dirty {
+		return "", "", fmt.Errorf("factory: publication requires clean owned branch")
+	}
+	if current != head || currentTree != tree {
+		return "", "", fmt.Errorf("factory: checkout does not match the produced result")
+	}
+	return g.pushAt(ctx, a.Project, item, head, tree, expectedRemote, lease)
+}
+
+// pushAt sends one produced head to the item's branch only from the remote head
+// the controller expects, with the remote read back afterwards so an uncertain
+// push is settled by evidence.
+func (g *factoryGit) pushAt(ctx context.Context, dir string, item FactoryItem, head, tree, expectedRemote string, lease bool) (string, string, error) {
 	repo, ok := g.fleet.ws.Repo(item.RepoID)
 	if !ok {
 		return "", "", ErrUnknownRepo
@@ -547,7 +680,7 @@ func (g *factoryGit) publish(ctx context.Context, item FactoryItem, worker Facto
 	if err != nil {
 		return "", "", err
 	}
-	remote, err := g.remoteHead(ctx, a.Project, item.Branch, cred)
+	remote, err := g.remoteHead(ctx, dir, item.Branch, cred)
 	if err != nil {
 		return "", "", err
 	}
@@ -561,16 +694,16 @@ func (g *factoryGit) publish(ctx context.Context, item FactoryItem, worker Facto
 	// rewrote history — cannot be a fast-forward, so a plain push would be
 	// rejected every time. It is sent leased on the head the item published,
 	// which replaces exactly that head and nothing else.
-	if !lease && expectedRemote != "" && !g.descends(ctx, a.Project, expectedRemote, head) {
+	if !lease && expectedRemote != "" && !g.descends(ctx, dir, expectedRemote, head) {
 		lease = true
 	}
 	var pushErr error
 	if lease && expectedRemote != "" {
-		_, pushErr = g.fleet.git.PushLease(a.Project, item.Branch, expectedRemote, cred)
+		_, pushErr = g.fleet.git.PushLease(dir, item.Branch, expectedRemote, cred)
 	} else {
-		_, pushErr = g.fleet.git.Push(a.Project, item.Branch, cred)
+		_, pushErr = g.fleet.git.Push(dir, item.Branch, cred)
 	}
-	remote, readErr := g.remoteHead(ctx, a.Project, item.Branch, cred)
+	remote, readErr := g.remoteHead(ctx, dir, item.Branch, cred)
 	if readErr == nil && remote == head {
 		return head, tree, nil
 	}
@@ -718,6 +851,16 @@ func (g *factoryGit) BaseAdvanced(ctx context.Context, item FactoryItem, oldBase
 	return g.BaseDescent(ctx, item, oldBase, newBase) == factoryBaseDescends
 }
 
+// HeadDescent answers whether newHead descends from oldHead in the repository as
+// the remote has it now: the head the forge reports for the item's delivery PR
+// moved forward from the head the journal recorded, rather than being rewritten.
+// It is the same question BaseDescent asks of a base, and it is asked of the
+// same mirror; only the meaning differs, so it answers in the same three values
+// and a caller reads no proof as "the person's" (design D2).
+func (g *factoryGit) HeadDescent(ctx context.Context, item FactoryItem, oldHead, newHead string) factoryBaseProof {
+	return g.BaseDescent(ctx, item, oldHead, newHead)
+}
+
 // isGitExit reports whether err is git exiting with the given status, as
 // opposed to failing to run, being cancelled or timing out.
 func isGitExit(err error, code int) bool {
@@ -775,7 +918,10 @@ func (g *factoryGit) Restack(ctx context.Context, item FactoryItem, worker Facto
 	// Only the commits after the base the item stands on are its own: a
 	// checkout that does not descend from oldBase would replay someone else's.
 	if _, err := g.git(ctx, a.Project, "merge-base", "--is-ancestor", oldBase, "HEAD"); err != nil {
-		return "", "", nil, fmt.Errorf("factory: %s %s", factoryRestackNotOnBase, factorySeedShortSHA(oldBase))
+		if !isGitExit(err, 1) {
+			return "", "", nil, fmt.Errorf("factory: restack could not read whether the checkout stands on %s: %v", factorySeedShortSHA(oldBase), err)
+		}
+		return "", "", nil, g.restackOffBase(ctx, a.Project, oldBase, newBase)
 	}
 	if _, err := g.git(ctx, a.Project, factoryGitArgs("rebase", "--onto", newBase, oldBase)...); err != nil {
 		// NUL-separated, so a path that holds a space or a non-ASCII byte is
@@ -796,6 +942,51 @@ func (g *factoryGit) Restack(ctx context.Context, item FactoryItem, worker Facto
 		return "", "", nil, fmt.Errorf("factory: restack did not produce a clean rebased branch")
 	}
 	return head, tree, nil, nil
+}
+
+// factoryRestackOffBase is Restack's answer when the checkout does not descend
+// from the base the restack replays from, and so has nothing of its own to
+// replay from there. It changed nothing, and it is not a failure to read: the
+// journal names a base the branch never merged, which is the implementer's merge
+// to make, exactly as a rebase git could not apply is. Paths are the files a
+// merge of the new base into the branch would conflict in; none means it merges
+// cleanly.
+type factoryRestackOffBase struct {
+	OldBase string
+	Paths   []string
+}
+
+func (e *factoryRestackOffBase) Error() string {
+	return fmt.Sprintf("factory: %s %s", factoryRestackNotOnBase, factorySeedShortSHA(e.OldBase))
+}
+
+// restackOffBase answers why a restack whose branch is off oldBase can go on
+// only as a merge: it asks git what merging newBase into the checkout's head
+// would do, without touching the checkout. A branch that already holds newBase
+// has nothing to merge and keeps the plain refusal, as does a merge git could
+// not be asked about.
+func (g *factoryGit) restackOffBase(ctx context.Context, dir, oldBase, newBase string) error {
+	refused := fmt.Errorf("factory: %s %s", factoryRestackNotOnBase, factorySeedShortSHA(oldBase))
+	if _, err := g.git(ctx, dir, "merge-base", "--is-ancestor", newBase, "HEAD"); err == nil || !isGitExit(err, 1) {
+		return refused
+	}
+	off := &factoryRestackOffBase{OldBase: oldBase}
+	out, err := g.raw(ctx, dir, "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", "HEAD", newBase)
+	switch {
+	case err == nil:
+	case isGitExit(err, 1):
+		// The tree's name, then each conflicted path, then an empty field.
+		fields := bytes.Split(out, []byte{0})
+		for _, field := range fields[1:] {
+			if len(field) == 0 {
+				break
+			}
+			off.Paths = append(off.Paths, string(field))
+		}
+	default:
+		return refused
+	}
+	return off
 }
 
 // MergeTarget merges target — the head of the item's target branch — into the

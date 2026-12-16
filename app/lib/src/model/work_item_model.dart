@@ -4,11 +4,13 @@ import '../client/bridge_client.dart';
 import '../client/contract.g.dart';
 import 'age.dart';
 import 'attention.dart';
+import 'factory_priority.dart';
 import 'inbox_model.dart';
 import 'merge_order.dart';
 import 'merge_target.dart';
 import 'model_choices.dart';
 import 'provider_words.dart';
+import 'revision_model.dart' show PlanChangeView;
 import 'thread_ref.dart';
 
 /// The five stages a work item is drawn on (F6 decision 2), in order. Checks
@@ -92,21 +94,59 @@ Stage _endStage(FactoryItem item) => switch (item.stage) {
 /// item that is working: stopping, stopped and closed are words, never a fifth
 /// stage (F6 decision 2).
 ///
-/// An item whose next step a daemon update holds ([held]) says so in the same
-/// place: it is waiting, and nothing is running for it.
-String? endStateWord(FactoryItem item, {bool held = false}) =>
-    switch (item.state) {
-      'stopping' => 'Stopping',
-      'stopped' => 'Stopped',
-      'closed' => 'Closed',
-      'discarded' => 'Discarded',
-      _ => held ? heldForUpdateWords : null,
-    };
+/// An item whose next step is held ([held]) says so in the same place: it is
+/// waiting, and nothing is running for it. [hold] is the hold itself, which says
+/// what it waits for; without one the words are the daemon update's.
+String? endStateWord(
+  FactoryItem item, {
+  bool held = false,
+  FactoryHold? hold,
+}) => switch (item.state) {
+  'stopping' => 'Stopping',
+  'stopped' => 'Stopped',
+  'closed' => 'Closed',
+  'discarded' => 'Discarded',
+  _ => held ? heldWords(hold) : null,
+};
 
 /// What an item says while the daemon is being updated and its next step, which
 /// the factory has recorded, has not started. The new daemon starts it, so the
 /// item is waiting rather than running.
 const heldForUpdateWords = 'Waiting for the daemon update';
+
+/// The closed vocabulary of hold reasons a bridge sends (contract.FactoryHold).
+const factoryHoldDaemonUpdate = 'daemon_update';
+const factoryHoldProviderLimit = 'provider_limit';
+
+/// What [hold] says in words: a daemon update's own sentence, or the provider
+/// whose plan window has to reset before the next turn can start, and when
+/// (subscription usage plan 4 decision 7).
+///
+/// A reason this build does not know reads as the daemon update's sentence
+/// rather than as nothing: the item is waiting either way, and a hold is never
+/// hidden from the person whose work it holds.
+String heldWords(FactoryHold? hold) {
+  if (hold == null || hold.reason != factoryHoldProviderLimit) {
+    return heldForUpdateWords;
+  }
+  final provider = (hold.provider ?? '').trim();
+  final at = DateTime.tryParse(hold.until);
+  // A hold that names no time stamps the zero instant, which is year 1 rather
+  // than the epoch: it is not a time to show.
+  final when = at == null || at.year <= 1
+      ? ''
+      : ' at ${_clockTime(at.toLocal())}';
+  if (provider.isEmpty) {
+    return 'Waiting for a provider limit to reset$when';
+  }
+  return "Waiting for $provider's limit to reset$when";
+}
+
+/// A time of day as a person reads it in their own zone: "14:00".
+String _clockTime(DateTime at) {
+  String two(int value) => value.toString().padLeft(2, '0');
+  return '${two(at.hour)}:${two(at.minute)}';
+}
 
 /// Whether [item] only waits for its checks, which the factory keeps reading
 /// itself: a wait is never a question for the person.
@@ -272,22 +312,27 @@ DateTime lastActiveOfItem(FactoryItem item) =>
     DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
 
 /// The thread [item] is, on [host]: what the sidebar, the overview and the
-/// inbox draw it as (F6 decision 13).
-ThreadRef threadOfItem(String host, FactoryItem item, {bool held = false}) =>
-    ThreadRef(
-      host: host,
-      id: item.id,
-      project: item.projectRoot,
-      title: item.title.trim().isEmpty ? item.id : item.title.trim(),
-      kind: ThreadKind.workItem,
-      status: statusOfItem(item, held: held),
-      headline: _headline(item, held),
-      lastActive: lastActiveOfItem(item),
-    );
+/// inbox draw it as (F6 decision 13). [hold] says what keeps the item's next
+/// step from starting, when something does.
+ThreadRef threadOfItem(
+  String host,
+  FactoryItem item, {
+  bool held = false,
+  FactoryHold? hold,
+}) => ThreadRef(
+  host: host,
+  id: item.id,
+  project: item.projectRoot,
+  title: item.title.trim().isEmpty ? item.id : item.title.trim(),
+  kind: ThreadKind.workItem,
+  status: statusOfItem(item, held: held),
+  headline: _headline(item, held, hold),
+  lastActive: lastActiveOfItem(item),
+);
 
 /// One line about what the item is doing: the decision it waits on, else the
 /// stage it is at. Empty when the state says it all.
-String _headline(FactoryItem item, bool held) {
+String _headline(FactoryItem item, bool held, [FactoryHold? hold]) {
   final decision = item.decision;
   if (decision != null && decision.question.trim().isNotEmpty) {
     return decision.question.trim();
@@ -307,8 +352,11 @@ String _headline(FactoryItem item, bool held) {
     final receipt = completionReceiptOf(item);
     if (receipt != null) return receipt.title;
   }
-  if (held && endStateWord(item, held: true) == heldForUpdateWords) {
-    return heldForUpdateWords;
+  if (held) {
+    final words = heldWords(hold);
+    if (endStateWord(item, held: true, hold: hold) == words) {
+      return words;
+    }
   }
   return switch (item.state) {
     'draft' => 'Waiting for approval',
@@ -424,6 +472,12 @@ String? _policyAnswerAlternatives(FactoryItem item, FactoryEvent event) {
 String? activitySentence(FactoryItem item, FactoryEvent event) {
   final kind = event.kind;
   switch (kind) {
+    case 'publish_recovery_prepared':
+      return 'The Factory prepared publication recovery';
+    case 'publish_retry':
+      return 'The Factory queued the publication again';
+    case 'publish_failed':
+      return publishFailedTitle;
     case 'effect_completed':
       for (final effect in item.effects) {
         if (effect.id == event.effectID) {
@@ -446,6 +500,14 @@ String? activitySentence(FactoryItem item, FactoryEvent event) {
           'reviewer was parked';
     case 'operator_attestation':
       return 'You said the worker had stopped';
+    // The factory recovered a step itself, without asking: a daemon restart
+    // took the worker mid-turn, and the journal says so under its own kind so
+    // the entry says who decided (design D1). The bridge's message names the
+    // boot it happened in, and stays beside the sentence as its detail.
+    case 'factory_attestation':
+      return 'Recovered after a restart: the factory resumed the worker';
+    case 'factory_restart_recovered':
+      return 'Recovered after a restart';
     case 'answer_by_policy':
       // The factory took the worker's own in-scope recommendation instead of
       // waiting (factory reliability finding 9). The bridge's message is the
@@ -467,6 +529,8 @@ String? activitySentence(FactoryItem item, FactoryEvent event) {
                 'again'
           : '${providerDisplayName(settled.group(1)!)} had refused the '
                 '${settled.group(2)} turn with a limit; it is sent again';
+    case 'priority_changed':
+      return _priorityChangedSentence(event.message);
   }
   // A decision's kind reads as the title its card gives it (D3). One the table
   // does not name has no words of its own and keeps the bridge's.
@@ -479,6 +543,44 @@ String? activitySentence(FactoryItem item, FactoryEvent event) {
 final _providerLimitFacts = RegExp(
   r'provider "([^"]+)"[^"]*?(?:limited|refused) the (\w+) turn',
 );
+
+/// The tiers and reason a `priority_changed` message names: `"<old> -> <new>"`
+/// and an optional `": <reason>"` (factory queue priority D5).
+final _priorityChangedFacts = RegExp(r'^(\S+)\s*->\s*(\S+?)(?::\s*(.*))?$');
+
+/// A priority change in a sentence: `"Priority set to high (was normal)"`,
+/// with the person's reason when the bridge journalled one.
+String _priorityChangedSentence(String message) {
+  final match = _priorityChangedFacts.firstMatch(message.trim());
+  if (match == null) return 'Priority changed';
+  final from = match.group(1)!;
+  final to = match.group(2)!;
+  final reason = (match.group(3) ?? '').trim();
+  final sentence = 'Priority set to $to (was $from)';
+  return reason.isEmpty ? sentence : '$sentence: $reason';
+}
+
+/// The item's priority from the bridge's own fields: its status when the
+/// bridge served one, else its own stored tier. The effective tier and donor
+/// come from the bridge alone — nothing here walks `needs` a second time.
+PriorityInfo _priorityOfItem(
+  FactoryItem item,
+  FactoryItemStatus? status,
+  Map<String, FactoryItem> byID,
+) {
+  final donor = (status?.inheritedFrom ?? '').trim();
+  String? donorTitle;
+  if (donor.isNotEmpty) {
+    final name = byID[donor]?.title.trim() ?? '';
+    donorTitle = name.isEmpty ? donor : name;
+  }
+  return PriorityInfo.fromWire(
+    priority: status?.priority ?? item.priority,
+    effectivePriority: status?.effectivePriority,
+    inheritedFrom: status?.inheritedFrom,
+    inheritedFromTitle: donorTitle,
+  );
+}
 
 /// A turn a model provider's limit ended, in a sentence: which provider, which
 /// step, and until when the factory holds it. The bridge's own message stays
@@ -683,7 +785,12 @@ String whoActed(FactoryItem item, FactoryEvent event) {
   // The factory refusing a child's model is the same policy deciding: a
   // `worker_model_refused` entry matches no role prefix, so without this it
   // would be shown with the person as the actor.
-  if (event.kind == 'worker_model_refused') return 'The factory';
+  if (event.kind == 'worker_model_refused' ||
+      event.kind == 'publish_recovery_prepared' ||
+      event.kind == 'publish_retry' ||
+      event.kind == 'publish_failed') {
+    return 'The factory';
+  }
   final named = actorWords(event.provenance?.actor);
   if (named != null) return named;
   for (final effect in item.effects) {
@@ -1013,6 +1120,7 @@ const workerStoppedLabel = 'The worker has stopped';
 const stopWorkerLabel = 'Stop the worker and confirm';
 const failedAskTitle = 'The work stopped';
 const recoveryAskTitle = 'What happened is not known';
+const publishFailedTitle = 'The Factory couldn’t publish the changes';
 const deliveryAskTitle = 'A change waits for a delivery choice';
 const keepWaitingLabel = 'Keep waiting';
 const changeRetryLabel = 'Change rounds or profile';
@@ -1039,6 +1147,8 @@ class StopCopy {
 /// after "The".
 String stepWords(String kind) => switch (kind) {
   'publish' => 'publishing the work',
+  'push' => 'pushing the work',
+  'merge' => 'merging the work',
   'implement' => 'the implementation',
   'resume' => 'reopening the implementer',
   'spawn' => 'starting a worker',
@@ -1053,6 +1163,15 @@ String stepWords(String kind) => switch (kind) {
   'stack' => 'making the base',
   _ => kind,
 };
+
+/// The words a recovery stop names an uncertain step with: the step's own
+/// words when this build knows its kind, else "a step", never "the worker".
+String _recoveryStepWords(String kind) {
+  final trimmed = kind.trim();
+  if (trimmed.isEmpty) return 'a step';
+  final words = stepWords(trimmed);
+  return words == trimmed ? 'a step' : words;
+}
 
 /// The words for a stop, from its decision kind and the bridge's cause
 /// (factory-legibility D2, D3).
@@ -1072,6 +1191,8 @@ StopCopy stopCopyOf(
       ? 'the worker'
       : roleWords(role.trim()).toLowerCase();
   switch (cause) {
+    case 'publish_failed':
+      return const StopCopy(publishFailedTitle, '');
     case 'report_rejected':
       return StopCopy(
         "The worker's report couldn't be read",
@@ -1134,11 +1255,21 @@ StopCopy stopCopyOf(
       // times it failed and the error itself, so nothing is re-worded here.
       return const StopCopy('Failing repeatedly', '');
     case 'recovery':
+      // Only a worker's turn can leave a worker running; a bridge step leaves
+      // its outcome uncertain and is retried when the person asks.
+      final uncertain = step.trim();
+      if (uncertain == 'implement' || uncertain == 'review') {
+        return StopCopy(
+          'The factory lost track of the worker',
+          "It can't tell whether ${agent.trim().isEmpty ? 'the worker' : agent.trim()} "
+              "is still running. Say it has stopped only if you know it isn't "
+              'running.',
+        );
+      }
+      final words = _recoveryStepWords(uncertain);
       return StopCopy(
-        'The factory lost track of the worker',
-        "It can't tell whether ${agent.trim().isEmpty ? 'the worker' : agent.trim()} "
-            "is still running. Say it has stopped only if you know it isn't "
-            'running.',
+        "The factory can't tell whether $words finished",
+        'No worker is involved, and retrying runs the step again.',
       );
   }
   return const StopCopy(failedAskTitle, '');
@@ -1401,13 +1532,29 @@ List<Ask> asksOf(
     // (factory-legibility D2, D3). Without a status the kind alone is read, so
     // a bridge that serves no statuses keeps a card that still explains.
     final effect = item.effects.isEmpty ? null : item.effects.last;
+    final relevantEffect = item.effects.reversed
+        .where(
+          (e) => e.kind != 'park' || (e.outcome?.error.isNotEmpty ?? false),
+        )
+        .firstOrNull;
+    final publishHeld =
+        status?.cause == 'publish_failed' ||
+        (decision.kind == 'recovery' &&
+            relevantEffect?.kind == 'publish' &&
+            (relevantEffect?.status == 'uncertain' ||
+                relevantEffect?.status == 'dispatched'));
     final copy = stopCopyOf(
       decision.kind,
-      status?.cause ?? '',
+      publishHeld ? 'publish_failed' : status?.cause ?? '',
       role: effect?.workerRole ?? '',
       step: effect?.kind ?? '',
       agent: stopped,
     );
+    final servedActions = [
+      for (final action in status?.actions ?? const <String>[])
+        if (!publishHeld || (action != 'recover' && action != 'stop_worker'))
+          action,
+    ];
     final note = nextStepNote(status?.next ?? '', status?.nextRound ?? 0);
     asks.add(
       Ask(
@@ -1440,17 +1587,10 @@ List<Ask> asksOf(
                       ? reason
                       : 'The factory said: $reason',
               ].join('\n\n'),
-        // The bridge says which run controls this item admits now
-        // (factory-manager D4). Its list is used as served, so the card cannot
-        // offer a button the controller would refuse; a bridge that serves
-        // none — an older bridge, or a stop it holds no status for — leaves
-        // the local choice below, which reads the decision's kind.
+        // A legacy bridge can offer worker actions for a publication hold.
+        // The publication evidence only calls for rechecking Git.
         actions:
-            askActionsFromServed(
-              decision,
-              status?.actions ?? const <String>[],
-              note,
-            ) ??
+            askActionsFromServed(decision, servedActions, note) ??
             switch (decision.kind) {
               // The outcome is not known, so the person either reads it again
               // or attests the worker stopped and the next attempt may start.
@@ -1461,7 +1601,7 @@ List<Ask> asksOf(
               // (stop_worker). Either way the two are never offered together.
               'recovery' => [
                 const AskAction(checkAgainLabel, primary: true),
-                if (stopped.isNotEmpty)
+                if (!publishHeld && stopped.isNotEmpty)
                   if (offersStopWorker(status))
                     const AskAction(stopWorkerLabel)
                   else
@@ -1963,6 +2103,389 @@ class WorkItemFinding {
   /// backlog entry made from it names beside the item (queue spec §6.1). Zero
   /// when this build cannot read the round the review came from.
   final int round;
+}
+
+/// The state one Open Code Review shadow run ended in (factory OCR D3).
+///
+/// Only [complete] covered every eligible file. A skipped, failed,
+/// unavailable, partial or still-running run is never drawn as a clean
+/// result, however few comments it carries.
+enum OcrRunState { running, complete, partial, skipped, failed, unavailable }
+
+/// Where one Open Code Review finding points, as the Checks tab draws it.
+///
+/// The severity is the engine's own, the four levels it states plus an
+/// explicit `unknown`, and it is never mapped onto Marshal's blocking,
+/// should-fix and nit vocabulary (factory OCR D3, D5).
+class WorkItemOcrFinding {
+  const WorkItemOcrFinding({
+    required this.severity,
+    this.category = '',
+    this.path = '',
+    this.startLine = 0,
+    this.endLine = 0,
+    this.explanation = '',
+  });
+
+  /// The severity Open Code Review stated, `unknown` kept explicit.
+  final String severity;
+
+  /// The kind of problem it named, when it named one.
+  final String category;
+
+  /// The repository-relative path the finding names, or "" when it names none.
+  final String path;
+  final int startLine;
+
+  /// The last line of the range, or [startLine] for a single line, or 0 when
+  /// the finding names no line.
+  final int endLine;
+
+  /// What it said about the location, as untrusted prose drawn in the text
+  /// roles: never parsed, never run.
+  final String explanation;
+
+  /// Whether the finding names a location a diff can be opened at: a
+  /// repository-relative path and a line inside the file. A finding without
+  /// one is a fact, not a link.
+  bool get hasLocation =>
+      _relativeOcrPath(path) &&
+      startLine >= 1 &&
+      (endLine == 0 || endLine >= startLine);
+
+  /// The location in one line: `path:12`, `path:12-18` or the path alone.
+  String get locationWords {
+    if (path.trim().isEmpty) return '';
+    if (startLine < 1) return path.trim();
+    if (endLine > startLine) return '${path.trim()}:$startLine-$endLine';
+    return '${path.trim()}:$startLine';
+  }
+}
+
+/// Whether [path] is one a screen may draw as a location: repository-relative,
+/// with no parent step and no Windows separator. The bridge validates its own
+/// copy of every path; this keeps a hand-written or truncated record from
+/// drawing a path off the host.
+bool _relativeOcrPath(String path) {
+  final trimmed = path.trim();
+  if (trimmed.isEmpty || trimmed.startsWith('/') || trimmed.contains('\\')) {
+    return false;
+  }
+  for (final part in trimmed.split('/')) {
+    if (part == '..' || part == '.') return false;
+  }
+  return true;
+}
+
+/// One bounded exclusion, with the reason it was left out, in words.
+class WorkItemOcrExclusion {
+  const WorkItemOcrExclusion({this.reason = '', this.classification = ''});
+
+  final String reason;
+  final String classification;
+
+  /// The reason it was excluded, in one line.
+  String get words {
+    final kind = classification.trim();
+    final why = reason.trim();
+    if (kind.isEmpty && why.isEmpty) return 'Excluded';
+    if (why.isEmpty) return kind;
+    if (kind.isEmpty) return why;
+    return '$kind: $why';
+  }
+}
+
+/// One round's Open Code Review shadow evidence, projected for the Checks tab
+/// (factory OCR D3, D4): coverage, exclusions, reasons, engine, model, tokens,
+/// elapsed time and findings.
+///
+/// It is evidence beside the verdict and never the verdict: it reaches no
+/// repair, no pull-request text and no backlog entry, and an OCR failure
+/// cannot fail CI or consume a round.
+class WorkItemOcr {
+  const WorkItemOcr({
+    required this.state,
+    this.reason = '',
+    this.engineVersion = '',
+    this.provider = '',
+    this.model = '',
+    this.elapsedMs = 0,
+    this.inputTokens,
+    this.outputTokens,
+    this.totalTokens,
+    this.budgetExceeded = false,
+    this.truncated = false,
+    this.eligible = 0,
+    this.reviewed = 0,
+    this.reused = 0,
+    this.failed = 0,
+    this.waived = 0,
+    this.excluded = 0,
+    this.excludedPaths = const [],
+    this.failures = const [],
+    this.findings = const [],
+    this.stale = false,
+    this.carriedFrom = '',
+  });
+
+  final OcrRunState state;
+
+  /// The bridge's fixed reason code for the state, and its words beneath.
+  final String reason;
+
+  /// The Open Code Review engine version the run reported.
+  final String engineVersion;
+
+  final String provider;
+  final String model;
+
+  final int elapsedMs;
+  final int? inputTokens;
+  final int? outputTokens;
+  final int? totalTokens;
+
+  /// Whether the run reported reaching its soft token budget: the CLI's limit
+  /// is soft, so the run can go past it.
+  final bool budgetExceeded;
+
+  /// Whether the bridged evidence was cut to its bound: a truncated run can
+  /// never read complete.
+  final bool truncated;
+
+  /// The eligible files the run selected, the ones it reviewed itself, the
+  /// ones it reused from a compatible earlier session, and those it failed,
+  /// waived or left out.
+  final int eligible;
+  final int reviewed;
+  final int reused;
+  final int failed;
+  final int waived;
+  final int excluded;
+
+  final List<String> excludedPaths;
+
+  /// The exclusions that carried a reason, beside the paths it left out.
+  final List<WorkItemOcrExclusion> failures;
+
+  final List<WorkItemOcrFinding> findings;
+
+  /// Whether the evidence was keyed to a range other than the one on screen —
+  /// another head, base or approval revision. Such evidence says nothing
+  /// about what is displayed, and is never drawn as its result.
+  final bool stale;
+
+  /// The head the evidence belongs to when the review on this round was
+  /// carried from it: a carried review keeps its original provenance.
+  final String carriedFrom;
+
+  /// The state in one word.
+  String get stateWord => switch (state) {
+    OcrRunState.running => 'Running',
+    OcrRunState.complete => 'Complete',
+    OcrRunState.partial => 'Partial',
+    OcrRunState.skipped => 'Skipped',
+    OcrRunState.failed => 'Failed',
+    OcrRunState.unavailable => 'Unavailable',
+  };
+
+  /// What the run covered, in words: "reviewed 3 of 4 eligible files". Empty
+  /// until the run reported coverage.
+  String get coverageWords {
+    if (eligible <= 0 && reviewed <= 0 && reused <= 0) return '';
+    final covered = reviewed + reused;
+    final noun = eligible == 1 ? 'file' : 'files';
+    return 'reviewed $covered of $eligible eligible $noun';
+  }
+
+  /// The destination the run sent the change to, in one line.
+  String get destinationWords {
+    if (provider.isEmpty) return model;
+    if (model.isEmpty) return provider;
+    return '$provider/$model';
+  }
+
+  /// The elapsed wall time in the design system's short words: "0s", "48s",
+  /// "1m 12s". Empty when the run reported none.
+  String get elapsedWords {
+    if (elapsedMs <= 0) return '';
+    final seconds = (elapsedMs / 1000).round();
+    if (seconds < 60) return '${seconds}s';
+    final minutes = seconds ~/ 60;
+    final rest = seconds % 60;
+    return rest == 0 ? '${minutes}m' : '${minutes}m ${rest}s';
+  }
+
+  /// Why the run is not complete, in plain words, or "" when it carried no
+  /// reason code.
+  String get reasonWords => _ocrReasonWords(reason);
+
+  /// Whether the run may read as a clean result: only a complete, current,
+  /// untruncated run with coverage of every eligible file and no comments
+  /// may. A skipped, failed, unavailable, partial, running or stale run is
+  /// never clean, however many comments it has.
+  bool get clean =>
+      state == OcrRunState.complete &&
+      !stale &&
+      !truncated &&
+      failed == 0 &&
+      waived == 0 &&
+      eligible > 0 &&
+      reviewed + reused >= eligible &&
+      findings.isEmpty;
+
+  /// What the section says first: the state, and enough words that a skipped,
+  /// failed, unavailable or stale run is never mistaken for a clean one.
+  String get summaryWords {
+    if (stale) {
+      final head = carriedFrom.trim();
+      if (head.isNotEmpty) {
+        final short = head.length <= 8 ? head : head.substring(0, 8);
+        return 'Carried from $short: this evidence described that head, not '
+            'the one on screen.';
+      }
+      return 'Stale: this evidence was keyed to another range than the one on '
+          'screen.';
+    }
+    final comments = findings.length;
+    final many = comments == 1 ? 'comment' : 'comments';
+    final why = reasonWords;
+    return switch (state) {
+      OcrRunState.running => 'Still running: no evidence yet.',
+      OcrRunState.complete =>
+        comments > 0
+            ? '$comments $many beside the verdict.'
+            : eligible <= 0
+            ? 'Completed, but no eligible file was reported to review.'
+            : 'Reviewed every eligible file and commented on nothing.',
+      OcrRunState.partial =>
+        'Partial: $comments $many${why.isEmpty ? '' : ' — $why'}.',
+      OcrRunState.skipped =>
+        'Skipped: nothing was reviewed${why.isEmpty ? '' : ' — $why'}.',
+      OcrRunState.failed =>
+        'Failed: nothing was reviewed${why.isEmpty ? '' : ' — $why'}.',
+      OcrRunState.unavailable =>
+        'Unavailable: nothing was reviewed${why.isEmpty ? '' : ' — $why'}.',
+    };
+  }
+
+  /// Whether [finding]'s location may be opened: only when the evidence
+  /// covers the range on screen (so the line numbers are the ones the diff
+  /// shows) and the finding names a real place.
+  bool navigable(WorkItemOcrFinding finding) => !stale && finding.hasLocation;
+}
+
+/// The reason code the bridge recorded, in plain words. A code this build
+/// does not know is stated as it is rather than dropped.
+String _ocrReasonWords(String code) {
+  final trimmed = code.trim();
+  if (trimmed.isEmpty) return '';
+  switch (trimmed) {
+    case 'cancelled':
+      return 'the work was cancelled';
+    case 'deadline':
+      return 'it reached its wall deadline';
+    case 'busy':
+      return 'another run was already going on this host';
+    case 'checkout_drift':
+      return 'the checkout moved while it ran';
+    case 'profile_changed':
+      return 'the profile changed since it was approved';
+    case 'profile_mismatch':
+      return 'the run answered for a different profile';
+    case 'profile_denied':
+      return 'the host would not run that profile';
+    case 'unsupported':
+      return 'this host cannot run it';
+    case 'unavailable':
+      return 'the host could not run it';
+    case 'interrupted':
+      return 'the bridge stopped before it finished';
+    case 'truncated':
+      return 'the evidence was truncated';
+    case 'incomplete_coverage':
+      return 'not every eligible file was reviewed';
+    case 'missing_coverage':
+      return 'the run reported no coverage';
+    case 'invalid_coverage':
+    case 'invalid_state':
+    case 'invalid_result':
+      return 'the result could not be read';
+    case 'payload_too_large':
+      return 'the result was too large to keep';
+    default:
+      return trimmed;
+  }
+}
+
+/// [round]'s shadow OCR evidence, projected for the screen, or null when the
+/// round recorded none — the legacy record, and every project with OCR off.
+WorkItemOcr? ocrOfRound(FactoryRound? round) {
+  final run = round?.ocrRun;
+  if (round == null || run == null) return null;
+  final coverage = run.coverage;
+  final usage = run.usage;
+  final carriedFrom = (round.carriedReviewFrom ?? '').trim();
+  final matches =
+      run.baseSHA == round.baseSHA &&
+      run.headSHA == round.headSHA &&
+      run.approvalRevision == round.approvalRevision;
+  final carried =
+      !matches && carriedFrom.isNotEmpty && run.headSHA == carriedFrom;
+  final findings = <WorkItemOcrFinding>[
+    for (final finding in run.findings ?? const <FactoryOCRFinding>[])
+      WorkItemOcrFinding(
+        severity: finding.severity.trim().isEmpty
+            ? 'unknown'
+            : finding.severity.trim(),
+        category: (finding.category ?? '').trim(),
+        path: (finding.path ?? '').trim(),
+        startLine: finding.startLine ?? 0,
+        endLine: finding.endLine ?? 0,
+        explanation: (finding.explanation ?? '').trim(),
+      ),
+  ];
+  final failures = <WorkItemOcrExclusion>[
+    for (final item in coverage?.failedItems ?? const <FactoryOCRFailedItem>[])
+      WorkItemOcrExclusion(
+        reason: (item.reason ?? '').trim(),
+        classification: (item.classification ?? '').trim(),
+      ),
+  ];
+  return WorkItemOcr(
+    state: switch (run.state.trim().toLowerCase()) {
+      'running' => OcrRunState.running,
+      'complete' => OcrRunState.complete,
+      'partial' => OcrRunState.partial,
+      'skipped' => OcrRunState.skipped,
+      'failed' => OcrRunState.failed,
+      // A state this build cannot read is never clean.
+      _ => OcrRunState.unavailable,
+    },
+    reason: (run.reasonCode ?? '').trim(),
+    engineVersion: (run.engineVersion ?? '').trim(),
+    provider: (run.provider ?? '').trim(),
+    model: (run.model ?? '').trim(),
+    elapsedMs: run.elapsedMS ?? 0,
+    inputTokens: usage?.inputTokens,
+    outputTokens: usage?.outputTokens,
+    totalTokens: usage?.totalTokens,
+    budgetExceeded: usage?.budgetExceeded ?? false,
+    truncated: run.truncated ?? false,
+    eligible: coverage?.selected ?? 0,
+    reviewed: coverage?.completed ?? 0,
+    reused: coverage?.reused ?? 0,
+    failed: coverage?.failed ?? 0,
+    waived: coverage?.waived ?? 0,
+    excluded: coverage?.excluded ?? 0,
+    excludedPaths: [
+      for (final path in coverage?.excludedPaths ?? const <String>[])
+        path.trim(),
+    ],
+    failures: failures,
+    findings: findings,
+    stale: !matches,
+    carriedFrom: carried ? carriedFrom : '',
+  );
 }
 
 /// One finding of the review a stopped item's card lists (design C5): its
@@ -2519,6 +3042,7 @@ class WorkItemView {
     required this.asks,
     this.workerAsks = const [],
     required this.proposals,
+    this.planChange,
     this.convergence,
     this.merge,
     this.mergeOrder = const MergeOrder.none(baseRef: '', targetBranch: ''),
@@ -2535,7 +3059,34 @@ class WorkItemView {
     this.planFrom,
     this.specFrom,
     this.leftForPerson = const [],
+    this.projectRoot = '',
+    this.acceptanceCriteria = const [],
+    this.priority = const PriorityInfo.normal(),
+    this.canSetPriority = false,
+    this.ocr,
   });
+
+  /// The newest round's Open Code Review shadow evidence, or null when the
+  /// round recorded none — the legacy record, and every project with OCR off.
+  /// Shadow evidence is drawn beside the verdict and never as it (factory OCR
+  /// D4): it reaches no repair, no pull request and no backlog entry.
+  final WorkItemOcr? ocr;
+
+  /// The project root the item belongs to: where its host-advertised
+  /// verification profiles are read when a revision is proposed.
+  final String projectRoot;
+
+  /// The acceptance criteria the active approval froze (design D4). Empty for
+  /// a prose-only plan or an item approved before criteria existed.
+  final List<FactoryResolvedAcceptanceCriterion> acceptanceCriteria;
+
+  /// The item's own priority and the effective tier the bridge derived for it
+  /// (factory queue priority D2), never re-derived here.
+  final PriorityInfo priority;
+
+  /// Whether the item admits a `set_priority` command (D5): false for an item
+  /// that is stopping, stopped, closed or discarded.
+  final bool canSetPriority;
 
   /// The conflict with the base the factory found and has not finished
   /// answering, or null: repairing when the factory is resolving it itself.
@@ -2574,6 +3125,7 @@ class WorkItemView {
     FactoryItem item, {
     List<FactoryItem> items = const [],
     bool held = false,
+    FactoryHold? hold,
     FactoryItemStatus? status,
     DateTime? now,
   }) {
@@ -2586,6 +3138,10 @@ class WorkItemView {
     return WorkItemView(
       host: host,
       id: item.id,
+      projectRoot: item.projectRoot,
+      acceptanceCriteria:
+          approval?.acceptanceCriteria ??
+          const <FactoryResolvedAcceptanceCriterion>[],
       retryNeedsRounds: status?.retryNeedsRounds ?? true,
       discarded: _discardedOf(item),
       // An approved item reads its approval's record; a draft reads its own.
@@ -2596,7 +3152,7 @@ class WorkItemView {
       state: item.state,
       stage: stageOf(item),
       status: statusOfItem(item, held: held),
-      endWord: endStateWord(item, held: held),
+      endWord: endStateWord(item, held: held, hold: hold),
       lastActive: lastActiveOfItem(item),
       version: item.version,
       decisionID: item.decision?.id ?? '',
@@ -2623,6 +3179,10 @@ class WorkItemView {
           _check(check),
       ],
       hasRound: round != null,
+      // Shadow Open Code Review evidence for the round on screen: null on the
+      // legacy record and on every project with OCR off, which draws exactly
+      // what it drew before (factory OCR D4).
+      ocr: ocrOfRound(round),
       findings: [
         for (final finding in review?.findings ?? const <ReviewFinding>[])
           WorkItemFinding(
@@ -2638,6 +3198,13 @@ class WorkItemView {
       activity: activityOf(item),
       now: nowOf(item, status, now ?? DateTime.now()),
       leftForPerson: item.leftForPerson ?? const [],
+      priority: _priorityOfItem(item, status, byID),
+      canSetPriority: !const {
+        'stopping',
+        'stopped',
+        'closed',
+        'discarded',
+      }.contains(item.state),
       conflict: conflictOfItem(item),
       asks: asksOf(host, item, items: items, held: held, status: status),
       // The requests this item's workers are parked on, as the bridge's
@@ -2690,6 +3257,7 @@ class WorkItemView {
           'Revision ${proposal.baseRevision + 1} · '
               '${proposal.status.replaceAll('_', ' ')}',
       ],
+      planChange: PlanChangeView.of(item),
     );
   }
 
@@ -2834,6 +3402,12 @@ class WorkItemView {
 
   /// Its proposed plan revisions, in words.
   final List<String> proposals;
+
+  /// The plan change waiting for the person — the approved plan against the
+  /// proposed one, how the assessment ended, and who proposed it and when —
+  /// or null when the item carries none in play (plan change review plan,
+  /// task 2).
+  final PlanChangeView? planChange;
 
   /// What the card shows when it stopped on known findings (design C5): the
   /// review's open findings, the trend of the rounds, and whether the bridge

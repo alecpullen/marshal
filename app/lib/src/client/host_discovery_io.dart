@@ -3,6 +3,7 @@ import '../daemon/status.dart';
 import 'app_mode.dart';
 import 'bridge_client.dart';
 import 'host.dart';
+import 'platform.dart' show runsLocalDaemon;
 import 'transport.dart';
 import 'url_hosts.dart';
 
@@ -25,17 +26,26 @@ const localHostName = 'local';
 /// them. One that does not answer is kept and marked unreachable by the fleet,
 /// never dropped (F1 decision 8).
 ///
-/// In [AppMode.connect] the daemon part is not discovered at all (native apps
-/// D3): there is no local daemon to ask, the binary is not run, and the hosts
-/// are only the addresses the person added. That is the whole of the
-/// difference the mode makes here — the same list, one way in.
+/// Two things keep the daemon part from being asked, and each is the whole of
+/// its own answer. A phone asks no daemon and looks for no socket at all
+/// (native apps D6): `marshal` is not installed there, so the binary is never
+/// spawned and the only hosts discovered are the ones the person added.
+/// [runsDaemon] says which of the two this call is — it is the build's own
+/// answer by default, and a test asks for the other to pin the split down. In
+/// [AppMode.connect] the daemon part is not discovered either (native apps D3):
+/// there is no local daemon to ask, the binary is not run, and the hosts are
+/// only the addresses the person added. Both are one check here, because both
+/// mean the same thing to the list — no daemon to ask, the same list with one
+/// way in.
 Future<List<HostSpec>> discoverHosts({
   DaemonCli? cli,
   UrlHosts? urls,
+  bool? runsDaemon,
   AppMode mode = AppMode.runHere,
 }) async {
+  final asksDaemon = (runsDaemon ?? runsLocalDaemon) && mode == AppMode.runHere;
   return [
-    if (mode == AppMode.runHere) ...await _daemonHosts(cli ?? DaemonCli()),
+    if (asksDaemon) ...await _daemonHosts(cli ?? DaemonCli()),
     ..._urlHosts(urls),
   ];
 }

@@ -93,6 +93,79 @@ void main() {
         expect(asksFirst(AppStart.ask, saved), isFalse);
       }
     });
+
+    test('a phone never probes for a daemon, so it has nothing to ask about', () {
+      // The probe spawns `marshal daemon status --json`, and a phone has no
+      // binary to spawn (native apps D6). Making the call anyway would be a
+      // spawn that cannot work, so the phone never makes it — and the question
+      // it feeds is a desktop's.
+      expect(probesDaemon(saved: null, runsLocally: false), isFalse);
+      expect(
+        probesDaemon(saved: AppMode.connect, runsLocally: true),
+        isFalse,
+        reason: 'a saved choice is not re-examined',
+      );
+      expect(probesDaemon(saved: null, runsLocally: true), isTrue);
+    });
+
+    test(
+      'a phone with no host opens the add-a-host form, never the question',
+      () {
+        // Plan task 1: a phone starts into the Studio with the addresses it was
+        // given, and with none opens on the form (D6). Whatever `startOf` would
+        // have said had it probed, the platform answers no here — this is the
+        // home switch `main()` reads, which a test can otherwise not reach.
+        final start = startOf(saved: null, localDaemonAnswers: false);
+
+        expect(
+          asksFirstHere(
+            start: start,
+            saved: null,
+            supported: true,
+            runsLocally: false,
+          ),
+          isFalse,
+          reason: 'a phone runs no daemon, so it has no choice to offer',
+        );
+        expect(
+          asksFirstHere(
+            start: start,
+            saved: null,
+            supported: true,
+            runsLocally: true,
+          ),
+          isTrue,
+          reason: 'a desktop with nothing saved and nothing answering asks',
+        );
+      },
+    );
+
+    test('a browser asks nothing either', () {
+      // The same rule on the other platform: a browser was served by the daemon
+      // it reaches, so it never chose and has nothing to choose (D3).
+      expect(
+        asksFirstHere(
+          start: AppStart.ask,
+          saved: null,
+          supported: false,
+          runsLocally: false,
+        ),
+        isFalse,
+      );
+    });
+
+    test('a build that cannot keep a choice asks nothing', () {
+      expect(
+        asksFirstHere(
+          start: AppStart.ask,
+          saved: null,
+          supported: false,
+          runsLocally: true,
+        ),
+        isFalse,
+        reason: 'the answer would be forgotten, so it is not asked for',
+      );
+    });
   });
 
   group('the choice kept on this device', () {

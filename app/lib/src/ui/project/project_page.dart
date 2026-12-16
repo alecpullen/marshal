@@ -4,6 +4,7 @@ import '../../model/age.dart';
 import '../../model/backlog_model.dart';
 import '../../model/drafts_model.dart' show DraftVersion;
 import '../../model/expected_checks.dart';
+import '../../model/marshal_access_model.dart';
 import '../../model/place.dart' show automationsSections;
 import '../../model/project_model.dart';
 import '../../model/section_model.dart' show SaveState;
@@ -57,6 +58,7 @@ class ProjectPage extends StatefulWidget {
     this.backlog,
     this.onOpenDraft,
     this.observedChecks = const <ObservedCheck>[],
+    this.access,
   });
 
   final ProjectModel model;
@@ -122,6 +124,12 @@ class ProjectPage extends StatefulWidget {
   /// Defaults tab may offer beside the editor, never a requirement.
   final List<ObservedCheck> observedChecks;
 
+  /// What Marshal's own session may do in this project's factory, for the
+  /// Defaults tab's "What Marshal may do here" section. Null leaves the
+  /// section out, so a host that wires no access never draws controls whose
+  /// read could only fail.
+  final MarshalAccessModel? access;
+
   @override
   State<ProjectPage> createState() => _ProjectPageState();
 }
@@ -161,12 +169,28 @@ class _ProjectPageState extends State<ProjectPage> {
     unawaited(widget.model.load());
     unawaited(widget.model.loadHealth());
     unawaited(widget.model.loadRuns());
+    widget.access?.addListener(_changed);
+    unawaited(widget.access?.load() ?? Future<void>.value());
+  }
+
+  @override
+  void didUpdateWidget(ProjectPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // The page can be rebuilt with another access model: the host may report
+    // the project's id after the page was built, and the access model is keyed
+    // by it (a model built with none can read nothing).
+    if (oldWidget.access != widget.access) {
+      oldWidget.access?.removeListener(_changed);
+      widget.access?.addListener(_changed);
+      unawaited(widget.access?.load() ?? Future<void>.value());
+    }
   }
 
   @override
   void dispose() {
     widget.guard?.unwatch(widget.model);
     widget.model.removeListener(_changed);
+    widget.access?.removeListener(_changed);
     super.dispose();
   }
 
@@ -222,6 +246,7 @@ class _ProjectPageState extends State<ProjectPage> {
                     state: widget.state,
                     now: widget.now,
                     observedChecks: widget.observedChecks,
+                    access: widget.access,
                   ),
                   _ => HealthTab(
                     model: model,

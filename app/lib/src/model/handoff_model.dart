@@ -4,10 +4,14 @@ import '../client/contract.g.dart';
 import '../client/transport.dart' show BridgeFailure;
 import 'drafts_model.dart';
 import 'expected_checks.dart';
+import 'factory_priority.dart';
 import 'fleet_store.dart' show describeFailure;
 import 'handoff_choices.dart';
 import 'model_choices.dart';
 import 'plan_snapshot.dart';
+
+export '../client/contract.g.dart'
+    show FactoryAcceptanceCriterion, FactoryVerificationProfileView;
 
 // The create route and the defaults are passed in, so their fields stay
 // private: Dart has no private named parameter.
@@ -60,6 +64,12 @@ abstract final class HandoffField {
   /// How many repair rounds it may take.
   static const rounds = 'Round allowance';
 
+  /// The Open Code Review destination a shadow run would send the change to
+  /// (factory OCR D1-D4). The sheet shows the project's choice and what
+  /// leaves the machine; the choice itself is the project's, made in Settings,
+  /// because a working draft does not carry it.
+  static const ocr = 'Open Code Review';
+
   /// Every field, in the order the sheet draws them.
   static const all = [
     scope,
@@ -72,7 +82,99 @@ abstract final class HandoffField {
     reviewerThinking,
     checks,
     rounds,
+    ocr,
   ];
+}
+
+/// One Open Code Review profile a host offers a project (factory OCR D2): the
+/// alias a project default names, the digest that names its nonsecret
+/// settings, the destination a shadow run would send the change to, the model
+/// it would call there, the engine version, and whether its local
+/// prerequisites hold on this host now.
+///
+/// It carries no credential, binary path or rule path: those stay on the host,
+/// and inspecting a profile never contacts a provider.
+@immutable
+class OcrProfile {
+  const OcrProfile({
+    required this.alias,
+    required this.digest,
+    this.origin = '',
+    this.model = '',
+    this.version = '',
+    required this.available,
+  });
+
+  /// Reads one safe descriptor the bridge sent on a settings read.
+  factory OcrProfile.of(FactoryOCRProfile profile) => OcrProfile(
+    alias: profile.alias.trim(),
+    digest: profile.digest.trim(),
+    origin: (profile.origin ?? '').trim(),
+    model: (profile.model ?? '').trim(),
+    version: (profile.version ?? '').trim(),
+    available: profile.available,
+  );
+
+  final String alias;
+
+  /// The digest of the profile's nonsecret settings — endpoint, model, budgets
+  /// and effective rules. A different digest is a different destination, so
+  /// the choice must be made again (factory OCR D2).
+  final String digest;
+
+  /// The scheme://host[:port] a shadow run would send the change to.
+  final String origin;
+
+  /// The model the shadow run would call at [origin].
+  final String model;
+
+  /// The engine version the profile pins.
+  final String version;
+
+  /// Whether the host's local prerequisites hold for it right now.
+  final bool available;
+
+  /// Whether a shadow run could use it: available here, and naming a
+  /// destination and a model to send the change to.
+  bool get usable => available && origin.isNotEmpty && model.isNotEmpty;
+}
+
+/// What the person is told leaves the machine when a shadow run is on: the
+/// change and the review context go to the profile's endpoint, and nothing the
+/// run finds reaches the verdict, the pull request or the backlog (factory OCR
+/// D3, D4). Empty when no usable destination is named.
+String ocrDisclosureOf(OcrProfile? profile) {
+  if (profile == null || !profile.usable) return '';
+  return 'Shadow sends this change and its review context to '
+      '${profile.origin} with ${profile.model}. Its findings stay outside the '
+      'verdict, the pull request and the backlog.';
+}
+
+/// The Open Code Review setting a project default or a handoff states: off, or
+/// shadow with one profile the host offers, named by its alias. A descriptor
+/// is never stated here — the host resolves it from the alias.
+@immutable
+class OcrSetting {
+  const OcrSetting({this.mode = 'off', this.profile = ''});
+
+  const OcrSetting.off() : mode = 'off', profile = '';
+
+  const OcrSetting.shadow(this.profile) : mode = 'shadow';
+
+  /// `off` or `shadow`, as the bridge's `FactoryOCRConfig.Mode` spells them.
+  final String mode;
+
+  /// The alias of the profile the setting names, or empty for none.
+  final String profile;
+
+  bool get isShadow => mode == 'shadow';
+
+  @override
+  bool operator ==(Object other) =>
+      other is OcrSetting && other.mode == mode && other.profile == profile;
+
+  @override
+  int get hashCode => Object.hash(mode, profile);
 }
 
 /// What a project's factory defaults say (web/bridge/factory_types.go's
@@ -96,6 +198,9 @@ class ProjectDefaults {
     this.maxRounds = 5,
     this.ciPollSeconds = 0,
     this.ciWaitSeconds = 0,
+    this.ocrMode = 'off',
+    this.ocrProfile = '',
+    this.ocrProfiles = const [],
   });
 
   /// The repository the project's work lands in. Empty means the project
@@ -137,6 +242,32 @@ class ProjectDefaults {
   /// its own default.
   final int ciWaitSeconds;
 
+  /// The project's Open Code Review mode: `off` unless it states `shadow`.
+  final String ocrMode;
+
+  /// The profile alias the project's `shadow` setting names, or empty for
+  /// none. A default names a profile by alias only — never a descriptor.
+  final String ocrProfile;
+
+  /// The safe profiles the host offered on the settings read: the aliases a
+  /// project may name, and the destination each resolves to. Empty on a host
+  /// that offers none, which keeps OCR off there (factory OCR D2).
+  final List<OcrProfile> ocrProfiles;
+
+  /// The Open Code Review setting the project states.
+  OcrSetting get ocr => OcrSetting(mode: ocrMode, profile: ocrProfile);
+
+  /// The offered profile [alias] names, or null when the host offers none
+  /// under that alias.
+  OcrProfile? ocrProfileNamed(String alias) {
+    final name = alias.trim();
+    if (name.isEmpty) return null;
+    for (final profile in ocrProfiles) {
+      if (profile.alias == name) return profile;
+    }
+    return null;
+  }
+
   /// The factory defaults a project's settings state (F6 decision 8): what a
   /// handoff review inherits from the project the plan was made for.
   ///
@@ -166,8 +297,23 @@ class ProjectDefaults {
       maxRounds: factory?.maxRounds ?? 5,
       ciPollSeconds: factory?.ciPollSeconds ?? 0,
       ciWaitSeconds: factory?.ciWaitSeconds ?? 0,
+      // A default states a mode and a profile alias; the descriptor is the
+      // host's, resolved for the handoff from the profiles the same read
+      // offered, and never inherited as authority.
+      ocrMode: _ocrModeWord(factory?.ocr?.mode),
+      ocrProfile: (factory?.ocr?.profile ?? '').trim(),
+      ocrProfiles: [
+        for (final profile
+            in settings.ocrProfiles ?? const <FactoryOCRProfile>[])
+          OcrProfile.of(profile),
+      ],
     );
   }
+
+  /// The bridge's own spelling of a stated mode: anything but `shadow` is off,
+  /// which is what the bridge normalizes an empty mode to as well.
+  static String _ocrModeWord(String? mode) =>
+      (mode ?? '').trim().toLowerCase() == 'shadow' ? 'shadow' : 'off';
 }
 
 /// One handoff review (F6 decision 8): the plan a planning thread produced,
@@ -246,6 +392,112 @@ class HandoffModel extends ChangeNotifier {
   /// The host's repositories and profiles: what a handoff may choose from.
   final HandoffChoices choices;
 
+  /// The structured acceptance criteria this draft declares (design D4). A
+  /// prose-only plan declares none, and keeps the draft it always sent.
+  List<FactoryAcceptanceCriterion> get acceptanceCriteria =>
+      List.unmodifiable(_acceptanceCriteria);
+  final List<FactoryAcceptanceCriterion> _acceptanceCriteria = [];
+
+  /// The host-advertised verification profiles a criterion may select.
+  List<FactoryVerificationProfileView> get verificationProfiles =>
+      choices.verificationProfiles;
+
+  /// The host-advertised profile named [name], or null when there is none.
+  FactoryVerificationProfileView? profileNamed(String name) =>
+      choices.verificationProfile(name);
+
+  /// Whether [profileName] can run a required criterion: the host advertised
+  /// it and reports it available. Until execution capability exists only
+  /// observation is accepted in drafts, which the bridge enforces too.
+  bool canUseRequiredMode(String profileName) =>
+      profileNamed(profileName)?.available ?? false;
+
+  /// Whether the host advertised a profile with at least one case a new
+  /// criterion can select.
+  bool get canAddCriterion => choices.verificationProfiles.any(
+    (profile) => (profile.cases ?? const <String>[]).isNotEmpty,
+  );
+
+  /// Adds one criterion on the first host-advertised profile and case, in
+  /// observation mode.
+  void addCriterion() {
+    FactoryVerificationProfileView? profile;
+    for (final candidate in choices.verificationProfiles) {
+      if ((candidate.cases ?? const <String>[]).isNotEmpty) {
+        profile = candidate;
+        break;
+      }
+    }
+    final cases = profile?.cases ?? const <String>[];
+    if (profile == null || cases.isEmpty) return;
+    final firstCase = cases.first;
+    final used = {for (final criterion in _acceptanceCriteria) criterion.id};
+    var n = _acceptanceCriteria.length + 1;
+    while (used.contains('criterion-$n')) {
+      n++;
+    }
+    _acceptanceCriteria.add(
+      FactoryAcceptanceCriterion(
+        id: 'criterion-$n',
+        assertion: 'The change meets its acceptance check',
+        profile: profile.name,
+        caseID: firstCase,
+        mode: 'observe',
+      ),
+    );
+    _autosave();
+    notifyListeners();
+  }
+
+  /// Changes one criterion in place. Changing the profile selects its first
+  /// declared case when the current one is not declared; a required mode is
+  /// kept only when the host reports that profile available.
+  void updateCriterion(
+    String id, {
+    String? assertion,
+    String? profile,
+    String? caseID,
+    String? mode,
+  }) {
+    final at = _acceptanceCriteria.indexWhere((c) => c.id == id);
+    if (at < 0) return;
+    final current = _acceptanceCriteria[at];
+    final nextProfile = profile ?? current.profile;
+    var nextCase = caseID ?? current.caseID;
+    if (profile != null && profile != current.profile) {
+      final cases = profileNamed(nextProfile)?.cases ?? const <String>[];
+      if (cases.isNotEmpty && !cases.contains(nextCase)) nextCase = cases.first;
+    }
+    var nextMode = mode ?? current.mode;
+    if (nextMode == 'required' && !canUseRequiredMode(nextProfile)) {
+      nextMode = 'observe';
+    }
+    if (current.assertion == (assertion ?? current.assertion) &&
+        current.profile == nextProfile &&
+        current.caseID == nextCase &&
+        current.mode == nextMode) {
+      return;
+    }
+    _acceptanceCriteria[at] = FactoryAcceptanceCriterion(
+      id: current.id,
+      assertion: assertion ?? current.assertion,
+      profile: nextProfile,
+      caseID: nextCase,
+      mode: nextMode,
+    );
+    _autosave();
+    notifyListeners();
+  }
+
+  /// Removes one criterion.
+  void removeCriterion(String id) {
+    final before = _acceptanceCriteria.length;
+    _acceptanceCriteria.removeWhere((c) => c.id == id);
+    if (_acceptanceCriteria.length == before) return;
+    _autosave();
+    notifyListeners();
+  }
+
   /// The host whose factory the item is created on. Every bridge is `local` to
   /// itself, so the Studio always names that one (factory-ready decision 1).
   static const localHost = 'local';
@@ -294,6 +546,19 @@ class HandoffModel extends ChangeNotifier {
   String? _failure;
   String? _failureField;
   FactoryItem? _created;
+
+  /// The tier the item is authored at (factory queue priority D5). Normal is
+  /// the default, and a handoff left at normal sends no priority at all.
+  FactoryPriority get priority => _priority;
+  FactoryPriority _priority = FactoryPriority.normal;
+
+  /// Sets the tier the draft is authored at.
+  void setPriority(FactoryPriority value) {
+    if (_priority == value) return;
+    _priority = value;
+    _autosave();
+    notifyListeners();
+  }
 
   /// Whether this review has been disposed: a create, save or conversion that
   /// answers after its sheet closed has no listener left to tell.
@@ -446,8 +711,70 @@ class HandoffModel extends ChangeNotifier {
       ).thinking,
       HandoffField.checks => defaults.expectedChecks,
       HandoffField.rounds => defaults.maxRounds,
+      HandoffField.ocr => defaults.ocr,
       _ => null,
     };
+  }
+
+  /// The Open Code Review setting this handoff runs with: the project's
+  /// default. A working draft carries no OCR setting of its own, so the
+  /// handoff review shows the project's choice rather than making a second
+  /// one the conversion would lose.
+  OcrSetting get ocrSetting =>
+      (valueOf(HandoffField.ocr) as OcrSetting?) ?? defaults.ocr;
+
+  /// The offered profile the OCR setting names, or null when the host offers
+  /// none under that alias — a saved profile that is gone must stay visible
+  /// and block, never silently point somewhere else (factory OCR D2).
+  OcrProfile? get ocrProfile {
+    if (!ocrSetting.isShadow) return null;
+    return defaults.ocrProfileNamed(ocrSetting.profile);
+  }
+
+  /// What the person is told leaves the machine, in the sheet's words. Empty
+  /// while Open Code Review is off or names no usable destination.
+  String get ocrDisclosure => ocrDisclosureOf(ocrProfile);
+
+  /// Why the Open Code Review setting cannot run as it stands, in the sheet's
+  /// words, or null when it can. A project that keeps OCR off is never blocked
+  /// by it: an old host that offers no profile stays usable (factory OCR D2).
+  String? get ocrBlocker {
+    final setting = ocrSetting;
+    if (!setting.isShadow) return null;
+    final alias = setting.profile.trim();
+    if (alias.isEmpty) {
+      return 'Choose the Open Code Review profile the shadow run uses, or turn '
+          'Open Code Review off.';
+    }
+    final offered = defaults.ocrProfileNamed(alias);
+    if (offered == null) {
+      return 'This host does not offer the Open Code Review profile "$alias". '
+          'Choose it again in the project settings, or turn Open Code Review '
+          'off.';
+    }
+    if (!offered.available) {
+      return 'The Open Code Review profile "$alias" is not available on this '
+          'host now. It runs once the host can start it, or you can turn Open '
+          'Code Review off.';
+    }
+    if (!offered.usable) {
+      return 'The Open Code Review profile "$alias" names no destination, so a '
+          'shadow run cannot send the change anywhere.';
+    }
+    return null;
+  }
+
+  /// The Open Code Review setting the request carries: none while it is off,
+  /// so a handoff of a project that never enabled it keeps the bytes it always
+  /// sent; and mode and profile alias only while it is shadow, because the
+  /// host resolves the descriptor and never trusts one this build sent
+  /// (factory OCR D2, D3).
+  FactoryOCRConfig? _ocrConfig() {
+    final setting = ocrSetting;
+    if (!setting.isShadow) return null;
+    final alias = setting.profile.trim();
+    if (alias.isEmpty) return null;
+    return FactoryOCRConfig(mode: 'shadow', profile: alias);
   }
 
   /// The branch the field shows while nobody has typed one: the project's
@@ -475,6 +802,12 @@ class HandoffModel extends ChangeNotifier {
 
   /// The value [field] runs with, as words the sheet draws.
   String words(String field) => switch (valueOf(field)) {
+    final OcrSetting setting =>
+      setting.isShadow
+          ? (setting.profile.trim().isEmpty
+                ? 'Shadow'
+                : 'Shadow \u00b7 ${setting.profile.trim()}')
+          : 'Off',
     final List<ExpectedCheck> checks =>
       checks.isEmpty
           ? 'None required'
@@ -639,6 +972,9 @@ class HandoffModel extends ChangeNotifier {
     nativeChosen: true,
     implementerAuto: true,
     noRequiredCIAcknowledged: _noRequiredCIAcknowledged,
+    acceptanceCriteria: _acceptanceCriteria.isEmpty
+        ? null
+        : List.unmodifiable(_acceptanceCriteria),
   );
 
   /// The repository the draft stores: the person's own when they chose one, and
@@ -835,7 +1171,33 @@ class HandoffModel extends ChangeNotifier {
         acknowledge(acknowledged: false, text: null);
         choose(HandoffField.checks, null);
     }
+    final storedCriteria =
+        content.acceptanceCriteria ?? const <FactoryAcceptanceCriterion>[];
+    if (!_sameAcceptanceCriteria(_acceptanceCriteria, storedCriteria)) {
+      _acceptanceCriteria
+        ..clear()
+        ..addAll(storedCriteria);
+      changed = true;
+    }
     return changed;
+  }
+
+  /// Whether two criteria lists name the same criteria in the same order.
+  static bool _sameAcceptanceCriteria(
+    List<FactoryAcceptanceCriterion> a,
+    List<FactoryAcceptanceCriterion> b,
+  ) {
+    if (a.length != b.length) return false;
+    for (var n = 0; n < a.length; n++) {
+      if (a[n].id != b[n].id ||
+          a[n].assertion != b[n].assertion ||
+          a[n].profile != b[n].profile ||
+          a[n].caseID != b[n].caseID ||
+          a[n].mode != b[n].mode) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /// What stops approval, in plain words. Empty means the action may be
@@ -848,6 +1210,10 @@ class HandoffModel extends ChangeNotifier {
   List<String> get blockers => List.unmodifiable([
     if (_repoID.isEmpty) 'Choose the repository the work is on.',
     if (planToSend.trim().isEmpty) 'There is no plan text to hand over.',
+    // Open Code Review is shadow evidence: a setting the host cannot resolve
+    // stops approval rather than running against an unknown destination. A
+    // project that keeps it off is never blocked (factory OCR D2).
+    ?ocrBlocker,
     if (_rounds < 1) 'The round allowance must be at least one.',
     if (title.trim().isEmpty) 'Give the work a name.',
     // Checks text that cannot be read is not approvable: posting it would
@@ -874,6 +1240,13 @@ class HandoffModel extends ChangeNotifier {
       'The host configures no provider for $_reviewer.',
     if (_checks.isEmpty && !_noRequiredCIAcknowledged)
       'State the checks that must pass, or acknowledge that none is required.',
+    for (final criterion in _acceptanceCriteria)
+      if (criterion.assertion.trim().isEmpty)
+        'Give criterion ${criterion.id} an assertion.',
+    for (final criterion in _acceptanceCriteria)
+      if (criterion.profile.isNotEmpty &&
+          profileNamed(criterion.profile) == null)
+        'Criterion ${criterion.id} names a profile the host does not offer.',
   ]);
 
   /// Whether every field the bridge needs is stated.
@@ -988,8 +1361,15 @@ class HandoffModel extends ChangeNotifier {
       // then applies its own defaults rather than the sheet inventing them.
       ciPollSeconds: defaults.ciPollSeconds,
       ciWaitSeconds: defaults.ciWaitSeconds,
+      ocr: _ocrConfig(),
     ),
+    acceptanceCriteria: _acceptanceCriteria.isEmpty
+        ? null
+        : List.unmodifiable(_acceptanceCriteria),
     editSnapshot: editSnapshot,
+    // Normal is the shape a draft authored at normal stores: the field is
+    // omitted so an unprioritized handoff keeps the bytes it always had.
+    priority: _priority == FactoryPriority.normal ? null : _priority.wire,
   );
 
   /// This review's request id, made once and kept: two approvals in one review

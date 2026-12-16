@@ -2,16 +2,18 @@
 
 ## What runs
 
-Pull requests and pushes to `main` run seven GitHub Actions jobs
-(`.github/workflows/go-checks.yml`). The Go, app and remote-operator jobs wait
-for the first — *What this change affects* — and follow the flags it sets; the
-other four start at once and run as before. A pull request runs only what its
-diff can reach; a push to `main` and the release run everything. See *What a
-pull request runs* below.
+Pull requests and pushes to `main` run ten GitHub Actions jobs
+(`.github/workflows/go-checks.yml`). The Go job, the app's three test shards,
+the Studio build and the remote-operator job wait for the first — *What this
+change affects* — and follow the flags it sets; the other four start at once
+and run as before. A pull request runs only what its diff can reach; a push to
+`main` and the release run everything. See *What a pull request runs* below.
 
 - **What this change affects** — `scripts/ci/changes.sh` reads the changed
-  files and sets the `go`, `app` and `all` flags the other jobs follow.
-- **Go tests and vet** — the Go suite, without the Go test result cache,
+  files and sets the `go`, `app` and `all` flags the other jobs follow. Its own
+  test and the app shard selector's test run before it decides anything.
+- **Go tests and vet** — the Go suite, without the Go test result cache, with
+  four packages tested at a time and the serial group alone after them,
   followed by `go vet`. CI excludes the 12 named wall-clock latency budget
   tests listed below. It includes `test/daemon`, bridge and ACP integration
   tests, architectural boundaries, and security-related behavior.
@@ -20,12 +22,23 @@ pull request runs* below.
 - **Scripted usability** — scenarios against a freshly built Marshal binary and
   a test-owned provider. A missing binary is an error; reports are uploaded
   even when a test fails.
-- **App tests and Studio build** — the app's pure-Dart tests, the drain journey
-  on a GTK desktop build, the Studio's web build, the check that its CanvasKit
-  engine is local rather than a CDN, and a smoke test that has a real daemon
-  serve it.
+- **App tests, shard 1/2/3 of 3** — a matrix job: one shard's share of the
+  app's pure-Dart tests, chosen by `scripts/ci/app_test_shard.sh` and run with
+  `flutter test --reporter json`, whose per-file times and failures the job
+  summary records (`scripts/ci/flutter_test_times.py`). See *The app's Dart
+  tests in shards* below.
+- **Studio build and app checks** — `flutter analyze`, the Studio's client
+  against a real bridge, the drain journey on a GTK desktop build, the Studio's
+  web build, the check that its CanvasKit engine is local rather than a CDN,
+  the `studio-web-appjob` artifact, the Svelte guard, a smoke test that has a
+  real daemon serve the build, and the format check. It runs beside the shards.
+- **App tests and Studio build** — the gate over the shards and the build
+  above, and the check name branch protection and the factory's expected checks
+  use. It reports once and passes only when both passed, or when the change has
+  no app work and both were skipped.
 - **Remote operator acceptance** — `scripts/e2e` group J against two real
-  daemons and an SSH forward; it consumes the Studio the app job built.
+  daemons and an SSH forward; it consumes the Studio `Studio build and app
+  checks` built.
 - **Installer and release config** — the installer's uninstall gate,
   `goreleaser check`, and an archive packed from a stand-in Studio.
 
@@ -69,10 +82,11 @@ test is `scripts/ci/changes_test.sh`.
   the workflow, `scripts/ui-shots.sh`, `scripts/studio-smoke.sh`,
   `scripts/compress-studio.sh` or `scripts/e2e/` changed — the webbridge trees
   and the last four because the app and acceptance jobs build or execute them:
-  the app job compiles `./cmd/webbridge` and serves the Studio through it, and
-  the acceptance job boots both binaries as real daemons. The
-  remote operator job follows the app job, because it serves the Studio the app
-  job builds.
+  `Studio build and app checks` compiles `./cmd/webbridge` and serves the Studio
+  through it, and the acceptance job boots both binaries as real daemons. The
+  remote operator job follows `Studio build and app checks`, because it serves
+  the Studio that job builds; it does not wait for the gate, which would only
+  delay it.
 - **Every check still reports.** A job with nothing to run executes one step
   that says why and passes. A required check that never reports holds the
   factory's item in `checking` forever, so "skip the job" is not an option;
@@ -156,9 +170,9 @@ run) and `--go-only` (CI mode, Go job and vet only).
 | --- | --- | ---: |
 | `changed` (default) | the packages the diff touches, plus every package that imports them, with `-count=1` | 2m22 for a test-only change in two packages |
 | `quick` | `go test -short ./...`, cache enabled | 2m09 for 123 packages with a warm cache |
-| `full` | `go test -count=1 ./...`, parallel | 2m50 warm, ~9m cold |
+| `full` | `go test -count=1`, in the same two phases as `ci` | 2m50 warm, ~9m cold |
 | `budgets` | only the 12 named latency budgets, `-p=1` | under a minute when the machine is idle |
-| `ci` | the CI jobs in workflow order | ~7m Go job, plus usability and the app/Studio job |
+| `ci` | the CI jobs in workflow order | Go job ~2m at `-p=4` on a 4-vCPU emulation (6m at `-p=1`), plus usability and the app/Studio job |
 
 `changed` is the default because most edits touch one or two packages. It maps
 each changed file to its nearest package ancestor (`testdata/` and `//go:embed`
@@ -211,9 +225,12 @@ exercises real Git delivery end to end; and in `internal/snapshot` the
 multi-process tiny-budget run, crash recovery at every durable boundary, the
 crash-in-one-workspace case, the closure walk larger than one batch, and the
 migration restart at every boundary. Every one of those still runs in `full` and
-in CI; `quick` trades them for wall-clock time, not for a category of test. The
-serialized CI command (`-p=1`) trades speed for reduced concurrency; do not copy
-it as the default local command without measuring on the laptop.
+in CI; `quick` trades them for wall-clock time, not for a category of test. CI no
+longer serializes packages: the Go job tests four at a time and then the serial
+group alone, and both modes the Go job runs — `scripts/test.sh full` on `main`
+and `changed --base` on a pull request — are that same run. "Parallel package
+measurement (2026-12-13)" below has the measurement and the twelve tests it
+found.
 
 The first GitHub run exposed a race in `TestASecondEmbeddingWaitsAndTakesOver`:
 its first runtime retried at the production 30-second interval after a probe
@@ -342,6 +359,228 @@ Final checks also passed `go vet ./...` and three interruption-group repeats
 with `-parallel=2` (9.44–10.32 seconds each). The smaller concurrency limit
 preserves all scenarios and models a shared runner more closely, but it is
 still a laptop measurement rather than a hosted result.
+
+## Parallel package measurement (2026-12-13)
+
+The Go job ran `go test -p=1 ./...`, one package at a time. `-p=1` went in with
+PR 57 to keep package load off the laptop latency budgets, and CI now skips
+those budgets by name (`docs/ci-speed/design.md`, C2), so the serialization
+buys nothing it was added for. The plan asked for the measurement on GitHub
+Actions first, twenty times, before the step changed. That run needs a push the
+delivery branch did not have. The reviewer accepted the 4-vCPU emulation below
+as Decision 1's measurement, on the record, and runs the hosted twenty-run
+measurement after merge; the numbers here are what that run should be compared
+against, and a hosted figure far outside them is worth a look before the step is
+trusted.
+
+The emulation is the runner the job gets, not this machine's 32 cores: the
+whole suite under `taskset -c 0-3`, with `GOMAXPROCS=4` and `-p=4`, uncached,
+with the 12 latency budgets skipped exactly as CI skips them. The last batch
+ran the same two phases the Go job runs, through `scripts/test.sh ci --go-only`,
+under the same pin:
+
+```sh
+taskset -c 0-3 env GOMAXPROCS=4 scripts/test.sh ci --go-only
+```
+
+The same suite serialized on the same four CPUs (`-p=1`) took **365 s**. At
+`-p=4` the runs below took **118–156 s**, so the Go job is about 2.5–3× faster
+on the runner it gets.
+
+Thirty-eight runs at `-p=4`, in five batches:
+
+| Batch | Runs | Wall time | Failed |
+| --- | ---: | ---: | --- |
+| before fixes | 5 | 122–156 s | 4 of 5 |
+| with the step, mid-fix | 10 | 118–139 s | 3 of 10 |
+| after the nine test fixes | 10 | 116–130 s | 1 of 10 |
+| after all eleven fixes | 10 | 117–137 s | 2 of 10 |
+| with `./test/daemon` in the serial group | 3 | 129–145 s | 0 of 3 |
+
+The last row is the step as it ships: 144 packages at `-p=4`, then the serial
+group alone. It costs 10–15 s of wall time against the batch before it — the
+price of running that package beside nothing — and it is the first batch of the
+measurement with no failure at all.
+
+Twelve tests failed at least once and each has an outcome. Ten were the test's
+own setup. The eleventh is worth reading twice: it was a product race that the
+test exists to catch, and only the second reproduction named it. The twelfth is
+a pair of failures in one package, which is why that package is now serial. Each
+fix was verified by repeating the test alone on two CPUs — which is how a
+failure that only appears under load is reproduced on demand:
+
+| Test | Seen | Cause, and what changed |
+| --- | --- | --- |
+| `internal/app/tui` `TestAcceptEndErrorDoesNotDeadlockActiveWorkModal` | 2 of 5 | Its refusal was a cancelled context. The call is on the wire before the caller notices the cancellation, so the test agent answers it anyway: the RPC's select takes whichever case is ready, and a loaded machine schedules the reply first. The refusal is now a session stub hook. |
+| `web/bridge` `TestFactoryItemOnARestartRefusalRecoversOnACheck` (`parked=false`) | 3 of 5 | It sampled "at least two effects ran" and required the last two to be resume then implement. How many effects precede the implement depends on the recovery path, and an effect's kind is recorded before it runs. It now waits for the implement. |
+| `internal/app` `TestTheHelperReleasesWhenNoProviderIsLeft` | 1 of 5 | It waited on the second *built* worker. A config that changes while it is read is rebuilt and the build it replaced is dropped unrun, so the second build can be a worker no one starts. It now waits for a worker that started. |
+| `web/bridge` `TestCoordinatorLostReplyAfterRemoteAcceptReconcilesToOneWorker` | 2 of 10 | It required the assignment to read dispatching right after its answer was cut, but the observation that follows can already see the destination's worker. It now accepts dispatching or running and still refuses a failure. |
+| `web/bridge` `TestCoordinatorRemoteWithoutTheInterfaceIsUnavailableWhileSiblingsProceed` | 1 of 10 | It required one of the two messages that write the destination record; which probe lands last is scheduling. It now requires a record that explains the host, either message. |
+| `internal/agent` `TestParallelAgentRunDispatchesConcurrently` | 1 of 10 | It read the subagent report queue once, after `WaitSubagent`; the completion goroutine pushes the report afterwards. It now polls the queue. |
+| `web/bridge` `TestTheViewersHearTheDaemonRestart` | 1 of 10 | It swept for a self-restart after attaching a viewer, but the attach counts the viewer before it starts the relay goroutine, and the announcement reaches only tracked relays. It now waits for the relay. 3 of 20 failed alone on two CPUs, which is what proved it was not load. |
+| `internal/tools/native` `TestManagedCommandRejectedCapacityDoesNotExecute` | 1 of 10 | It read the runner's run count before the occupying command's goroutine reached the runner. It now waits for that run. |
+| `internal/app` `TestRuntimeCommandLifecycleSurvivesReloadAndSettlesOnce` | 1 of 10 | It read the running-job count before the completion path decremented it. It now waits for zero. |
+| `web/bridge` `TestDrainOwnerInventory` | 1 of 10 | It asserted the destination stopped being a blocker the instant `d.finish` returned, and the controller's status still said `Installing`. Releasing the transfer and the controller's view of it are two steps. It now polls for the status to settle, and reports the blocker it saw if it does not. |
+| `web/bridge` `TestConcurrentSpawnsSurviveConcurrentPrunes` | 2 of 20 | **A product race, and the second reproduction named it.** `Prune` took its in-flight snapshot and then walked: mirrors first, then work trees. A spawn that registered after the snapshot still had its tree on disk by the time the walk reached it, so the prune removed a tree a live `git clone` was writing — `prune work dir …: unlinkat …/.git: directory not empty`, then `create workspace: git clone …: exit status 128` for every spawn in the batch. The first sighting showed only the clone failing, which is why it read as resource pressure. `Prune` now re-asks the in-flight set per directory, at the moment it deletes (`isProvisioning`, `isProvisioningMirror`). |
+| `test/daemon` `TestAPinnedProjectIndexesWithNoSession` | 1 of 10 | **Not fixed; the package is serial.** The pin's startup scan indexed `main.go`, and `later.go` never arrived in sixty seconds — the watcher lost the create rather than being slow, so the window is between the scan and the watcher starting, which sharing four CPUs with the whole suite widens. |
+| `test/daemon` `TestTheFleetCancelsAViewersTurn` | 1 of 10 | **Not fixed; the package is serial.** The fixture provider read the body of the request the fleet had just cancelled and reported `unreadable request body` as a provider failure, so the cancelled prompt came back with no error to show. A cancelled caller's body is expected to be unreadable; the fixture treats it as a fault. |
+
+The serial group holds one package, and it earned the place: `./test/daemon`
+runs a real daemon child per test and times its viewer turns against a fixture
+provider, and beside the whole suite on four CPUs it failed twice in ten runs,
+once per test above. `scripts/test.sh` carries the reason beside the entry so
+the entry cannot become a reflex. `web/bridge` stays parallel: what it found was
+a product race, now fixed, and isolating the package would have hidden it.
+
+With `./test/daemon` alone in the second phase the step passed all three runs of
+the shipping configuration, at 129–145 s against 116–146 s for the batches where
+it ran beside everything. Three clean runs prove less than thirty-eight, which
+is the acceptance this measurement was given: an emulation of the runner,
+agreed as Decision 1's measurement, with the hosted twenty-run measurement
+running after merge. If either `test/daemon` cause shows up there, the fix
+belongs in that fixture, not in a longer serial list.
+
+### The first hosted run of the step (2026-12-14)
+
+The pull request's first hosted run of the Go step (then `scripts/test.sh ci
+--go-only`; the job now reaches the same two phases through `full` and
+`changed`)
+([job 151442910355](https://github.com/alecpullen/marshal/actions/runs/49227376644/job/151442910355),
+on the merge of the branch into `3c66f908c`) reached the step and failed on two
+tests. Both are in packages this work does not touch, and neither had failed in
+the thirty-eight emulated runs above.
+
+The suite phase took **5 m 46 s** (346 s) before failing, down from the 533 s
+the serialized step took, but less of a gain than the emulation's 2.5–3×. The
+difference is the hosted runner's build: the emulation reused a warm `GOCACHE`
+and measured test time, while the runner compiles the whole tree with cgo
+first. `ci` runs `go vet ./...` after the suite, so a run that fails the suite
+never reaches vet; a warm-cache run is what the twenty-run measurement will
+report.
+
+| Test | Cause, and what changed |
+| --- | --- |
+| `internal/tools/native` `TestExecRunnerRetainOutputTailTimeoutStillApplies` | **Fixed.** Its 50 ms deadline bounds a `bash -lc 'printf started; sleep 30'`, and it asserts the observer saw `started` before the kill. A login shell reaches its first command in a few milliseconds idle, but the same wrapper measured p90 79 ms and a worst case of 88 ms with four CPUs saturated, so under load the deadline fired before `printf` ran at all and the observer correctly saw nothing. The deadline is now 2 s: the timeout still kills the 30-second sleep, the kill is still reported as a timeout, and the elapsed assertion still proves the bound is enforced. Ten of ten runs pass with four CPUs saturated. |
+| `internal/app/tui` `TestSendNowComposerRoutesSuspendedAsyncResultsOnce` | **Open, not reproduced, and accepted — the package stays parallel.** In its expiry section the model opens the composer over an open access panel, and the composer did not open because the dock was already empty — the reconcile that runs on every update had closed the panel. That reconcile closes the panel when `ReconcileAccess` reports no pending request, and this seam reports a failed or not-yet-settled mirror read the same way (`acpclient/rpc` returns `(AccessRequest{}, false)` on a read error, and the first `session/pending` read is a call that can fail when the runner is at capacity). If that is the mechanism, a transient read failure closes a pending approval, which is a product weakness rather than a test's. Not reproduced locally: ten runs under four saturated CPUs, and twelve runs of every `SendNow` test beside a whole `web/bridge` package, all green. |
+| `internal/agent` `TestRunnerCopyFromConcurrentWithRunTask` | **Fixed.** Not in the hosted log: re-running the same step locally during this repair failed it. The test starts a reload goroutine and then runs three turns, asserting afterwards that at least one install was handed over. On a saturated machine the goroutine can go unscheduled until after the turns finish and `stop` closes, so nothing races and the count is zero — the failure names the reload, but it is the harness. It now waits for the loop's first install (10 s deadline) before the turns start, which is what makes the race the test is named for actually happen. 40 of 40 runs pass on four saturated CPUs, against 5 of 30 failing before. |
+
+Both fixes above are in this measurement section's own terms: a test that asserted a deadline shorter than its subject's start-up, and a test that assumed a goroutine had run. Neither weakens what it checks — one still proves the timeout kills the command and forwards its output, the other still races a real reload against real turns.
+
+The serial group is unchanged by this run: both failures were in the parallel
+phase, so the second phase never started, and neither failing package is a
+candidate for it on this evidence. Serializing `internal/app/tui` would cost the
+package's own duration on every run — 38 s in the pinned local run, 192 s on the
+first hosted one — and could still miss a cause that lives inside the package's
+own scheduling. **The reviewer took that trade as the wrong one:** one failure
+in one hosted run, unreproduced in twenty-two local runs, does not buy an entry
+that spends the package's duration on every run and may still miss the cause.
+`internal/app/tui` stays in the parallel phase, and a second hosted sighting of
+that test reopens the decision rather than being explained away.
+
+## The app's Dart tests in shards (2026-12-17)
+
+The app check became the longest required one: 14 minutes on pull request #545
+on 16 December, 9 m 28 s of it `flutter test`, against 4 m 47 s four days
+earlier. `docs/ci-speed/design.md` C5 splits that into shards beside the build
+and keeps one check name over both.
+
+### What the jobs are now
+
+- `app-tests` — a matrix of three, named `App tests, shard 1 of 3` and so on.
+  Each runs `flutter pub get` and its own files through `flutter test`. The
+  names are deliberately not `App tests and Studio build (n)`: a suffixed name
+  is not the check branch protection and the factory expect.
+- `app-build` — named `Studio build and app checks`: `flutter analyze`, the
+  Studio's client against a real bridge, the drain journey, the Studio's web
+  build and CDN check, the `studio-web-appjob` artifact, the Svelte guard, the
+  smoke test and the format check, in that order, beside the shards.
+- `app` — still named **App tests and Studio build**. It is the gate: `needs`
+  the selector, the shards and the build, runs with `if: always()`, and passes
+  only when both halves passed, or when the change has no app work and both
+  were skipped. A shard that failed, was cancelled or timed out fails it, and so
+  does a `changes` job that did not finish — its empty `app` output would
+  otherwise read as "no app work" and pass the gate over an untested app.
+  `remote-operator` needs `app-build`, not the gate, so it is not delayed.
+
+### How the shards were chosen
+
+Measured on 17 December 2026 on a 32-core Linux box with the pinned Flutter
+3.50.0, against this checkout, with `flutter test --reporter json` and
+`python3 scripts/ci/flutter_test_times.py` — not on the runner, because the
+branch that makes the change cannot start a CI run. The reporter's `time` is
+milliseconds since the run began, so a file spans its first `testStart` to its
+last `testDone`.
+
+| | Files | Time |
+| --- | --- | --- |
+| Ran | 293 of 297 `*_test.dart` | 921.7 s of per-file time, 171.5 s wall |
+| Loading/compiling a file | 293 | 384.2 s (42%) |
+| Running the tests | 293 | 533.8 s (58%) |
+
+The four that did not run are the browser-only suites (`@TestOn('browser')`),
+which a bare `flutter test` skips on the VM; `docs/ci-speed/design.md` keeps the
+browser tests out of CI. Naming one explicitly is a hard failure (`No tests were
+found.`, exit 79), so the shard selector leaves them out exactly as a bare run
+does.
+
+The slow files are not the ones the plan expected: `test/gallery_test.dart` is
+8.7 s here. Two files carry a quarter of the suite.
+
+| File | Time | Share |
+| --- | --- | --- |
+| `test/overflow_test.dart` | 152.8 s | 17% |
+| `test/tooltips_test.dart` | 83.6 s | 9% |
+| `test/states_test.dart` | 29.2 s | 3% |
+| `test/ui/thread/performance_test.dart` | 13.9 s | 2% |
+| `test/ui/shell_test.dart` | 13.3 s | 1% |
+
+**`--total-shards` splits tests, not files.** `flutter test` passes the flag
+straight to `package:test`, whose `_shardSuite` filters the tests *within* each
+already-loaded suite: every shard still loads and compiles every file, and then
+runs a slice of each one. Measured: `flutter test --total-shards 3 --shard-index
+0` over `test/kit test/model` (127 files) took 181 s, of which 154 s was compile
+— 80% of the full run's 192 s compile time for those files — and 27 s was test
+execution (52% of 52 s, against the third it should have been). With compile at
+42% of the suite, three shards would each pay all of it: about 1150 s of compile
+work where there is 384 s today.
+
+So `scripts/ci/app_test_shard.sh` gives each shard its own files, which splits
+both halves. Per-shard totals over the sorted file list dealt round robin (local
+per-file compile + test time):
+
+| Shards | Shard totals (s) | Slowest (s) |
+| --- | --- | --- |
+| 2 | 400, 522 | 522 |
+| 3 | 368, 212, 341 | 368 |
+| 4 | 238, 213, 162, 309 | 309 |
+| 5 | 143, 164, 147, 114, 354 | 354 |
+
+**Three is the count.** It brings the slowest shard to 40% of the suite's work,
+against a build job that took about 4–5 minutes of the 14; four buys 16% more on
+the slowest shard for another shard's setup (about half a minute of Flutter
+per shard, per the design), and beyond three the deal is set by the two big
+files, which stay whole in one shard each. Round robin over sorted paths is the
+deal because it needs no table to maintain and is as balanced as the
+alternatives: file size does not track test time here (correlation 0.02), and
+even dealing by measured time only moves the slowest shard of three from 368 s
+to 375 s.
+
+Running the workflow's own step for shard 3 of 3 here confirms the mechanism
+end to end: `scripts/ci/app_test_shard.sh` named 97 files, every test in them
+passed, the job summary was written, and the step reported `flutter test`'s own
+exit status — 403 s of per-file time on that run, against the 341 s the table
+projects, which is the run-to-run spread of a widget-heavy suite rather than a
+different set of files.
+
+`test/overflow_test.dart` is the floor: whichever shard it is in cannot finish
+sooner than the file itself, which is 17% of the suite's work and, on the
+runner, likely about half of the app check's wall time. Splitting or speeding
+that file up is a separate change, and the non-goal this plan named. Every
+shard's job summary records its 25 slowest files, so the runner's own per-file
+times, the app check's wall time and its total runner-minutes can be recorded
+here from the first real factory pull requests that touch the app, as task 4 of
+the plan asks. Until then the numbers above are the local measurement, and the
+effect on the runner is the design's expectation, not a result.
 
 ## The Studio's client against a real bridge
 

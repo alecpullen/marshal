@@ -1164,6 +1164,10 @@ func occurrenceFactoryWords(i FactoryItem) string {
 		words = "The checks are taking a long time"
 	case "conflict":
 		words = "The pull request changed outside the factory"
+	case "ready_refused":
+		words = "The pull request could not be marked ready"
+	case "readiness_revoked":
+		words = "The pull request left ready"
 	case "exhausted":
 		words = "The repair rounds are used up"
 	case "no_progress":
@@ -1176,6 +1180,9 @@ func occurrenceFactoryWords(i FactoryItem) string {
 		words = "The worker has a question"
 	case "delivery_decision":
 		words = "Choose what happens to the delivery"
+	}
+	if factoryDecisionIsPublish(i) {
+		words = "The Factory couldn’t publish the changes"
 	}
 	if title := strings.TrimSpace(i.Title); title != "" {
 		return title + ": " + words

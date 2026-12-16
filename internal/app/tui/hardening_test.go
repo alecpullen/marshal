@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -24,10 +25,18 @@ import (
 // endStopping made Esc and "Keep Marshal open" no-ops, and the next Ctrl+C
 // settled — and quit — without an accepted end.
 func TestAcceptEndErrorDoesNotDeadlockActiveWorkModal(t *testing.T) {
-	m := newTestModel(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	m.ctx = ctx
+	// The refusal comes from the session stub, not from a cancelled context.
+	// The call is on the wire before the caller notices the cancellation, so a
+	// cancelled context still lets the test agent accept the end: the select in
+	// the RPC picks whichever case is ready, and a loaded runner schedules the
+	// reply first. That made this test fail only under parallel load. A stub
+	// that always refuses is the deterministic version.
+	stub := &stubSession{onAcceptEnd: func(acpwire.EndAcceptParams) (acpwire.EndDecision, error) {
+		return acpwire.EndDecision{}, errors.New("the runtime refused the end")
+	}}
+	m := testModelStub(t, seamState(t, unnamedSessionID), stub)
+	m.resize(80, 24)
+	m.refreshViewport()
 
 	// The warning is up: the failure must return to the question.
 	m.endWarning = mcpauth.NewPanel("warning", mcpauth.NewDisplay())

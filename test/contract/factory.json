@@ -357,7 +357,29 @@
     "mergeable": "conflicting",
     "observedAt": "2026-11-17T09:45:00Z",
     "waitingOn": "person",
-    "waitingSince": "2026-11-17T09:45:00Z"
+    "waitingSince": "2026-11-17T09:45:00Z",
+    "pendingRevision": {
+      "id": "rev-4f2a",
+      "version": 3,
+      "baseRevision": 1,
+      "baseHash": "9c1f0ab",
+      "candidateHash": "5e8d2b1",
+      "createdBy": "studio",
+      "createdAt": "2026-11-17T09:40:00Z",
+      "status": "awaiting_authorization",
+      "assessmentState": "unavailable"
+    }
+  },
+  "FactoryPendingPlanChange": {
+    "id": "rev-4f2a",
+    "version": 3,
+    "baseRevision": 1,
+    "baseHash": "9c1f0ab",
+    "candidateHash": "5e8d2b1",
+    "createdBy": "studio",
+    "createdAt": "2026-11-17T09:40:00Z",
+    "status": "awaiting_authorization",
+    "assessmentState": "unavailable"
   },
   "FactoryStatuses": {
     "statuses": {
@@ -401,11 +423,24 @@
     "lastError": "tick: item item-1 could not be advanced",
     "lastErrorAt": "2026-11-17T09:56:00Z",
     "forgePausedUntil": "2026-11-17T10:15:00Z",
+    "providerHolds": [
+      {
+        "provider": "ollama-cloud",
+        "reason": "its week window is 96% used",
+        "until": "2026-11-17T10:40:00Z"
+      }
+    ],
     "failingItems": 1,
+    "idleItems": 0,
     "restart": {
       "reasons": ["new build"],
       "waitingFor": "a running turn"
     }
+  },
+  "FactoryProviderHold": {
+    "provider": "ollama-cloud",
+    "reason": "its week window is 96% used",
+    "until": "2026-11-17T10:40:00Z"
   },
   "FactoryItemClosed": {
     "id": "item-8",

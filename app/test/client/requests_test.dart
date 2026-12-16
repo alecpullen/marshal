@@ -398,6 +398,20 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   await r.call('hold', () => c.hold('agent-1', on: true));
   await r.call('usage', c.usage);
   await r.call('audit', c.audit);
+  // The whole audit log: the first page, and a page filtered by every
+  // dimension the section offers, which is what makes the filter keys part of
+  // the record the bridge replays.
+  await r.call('auditLog', c.auditLog);
+  await r.call(
+    'auditLog',
+    () => c.auditLog(
+      cursor: 'c-1',
+      actor: 'alice',
+      surface: 'web',
+      project: root,
+      item: id,
+    ),
+  );
   await r.call('disk', c.disk);
   await r.call('prune', c.prune);
 
@@ -488,6 +502,16 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   );
 
   await r.call('factoryClosedItems', () => c.factoryClosedItems(limit: 5));
+  await r.call(
+    'factorySetPriority',
+    () => c.factorySetPriority(
+      const FactorySetPriorityRequest(
+        requestID: 'request-1',
+        priority: 'high',
+        items: [FactorySetPriorityItem(id: id, expectedVersion: 1)],
+      ),
+    ),
+  );
 
   // Schedules, recipes and watches.
   await r.call('schedules', c.schedules);
@@ -660,6 +684,7 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   await r.call('deleteCredential', () => c.deleteCredential('cred-1'));
   await r.call('models', c.models);
   await r.call('providerTemplates', c.providerTemplates);
+  await r.call('providerUsage', c.providerUsage);
   await r.call(
     'setProviders',
     () => c.setProviders(const ProvidersUpdate(providers: {})),
@@ -934,6 +959,7 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
     'factoryTimeline',
     () => c.factoryTimeline('item-1', since: DateTime.utc(2026, 12, 12, 4, 2)),
   );
+  await r.call('factoryItemUsage', () => c.factoryItemUsage('item-1'));
   await r.call('factoryCommand', () => c.factoryCommand('item-1', _approve()));
   await r.call('factoryHostSettings', c.factoryHostSettings);
   await r.call(
@@ -979,6 +1005,7 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
     () => c.startBacklogEntry('entry-1', 'request-1', 1),
   );
   await r.call('factorySettingsVersion', () => c.factorySettingsVersion(root));
+  await r.call('factoryDefaults', () => c.factoryDefaults(root));
   await r.call('projectSettings', () => c.projectSettings(root));
   await r.call(
     'putProjectSettings',

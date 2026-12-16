@@ -104,6 +104,7 @@ class _GalleryState extends State<Gallery> {
         ..._section('Rows', _rows()),
         ..._section('RankedList', _rankedLists()),
         ..._section('NavRow', _navRows()),
+        ..._section('NavPanel', _navPanels()),
         ..._section('AskCard', _asks()),
         ..._section('PrCard', _pulls()),
         ..._section('ThreadRow', _threads()),
@@ -737,6 +738,77 @@ class _GalleryState extends State<Gallery> {
         RankedItem(id: 'wo-14', rank: 1, title: 'Worker rack TUI handoff'),
       ],
     ),
+    // Grouped rows with a row-local control (factory queue priority D8): the
+    // tier header is a fact about the rows, and the trailing control sits
+    // beside the arrows on a wide row and under the title on a narrow one.
+    RankedList(
+      items: [
+        RankedItem(
+          id: 'wo-21',
+          rank: 1,
+          title: 'Fix the broken sign-in redirect',
+          reason: 'Waiting for a lane',
+          group: 'Urgent',
+          trailing: Menu(
+            choices: [
+              for (final (name, why) in _priorityChoices)
+                MenuChoice(name, why, onSelect: _noop),
+            ],
+            anchor: (context, toggle) => IconBtn(
+              Glyphs.chevron_down,
+              tooltip: 'Set priority',
+              onTap: toggle,
+            ),
+          ),
+        ),
+        RankedItem(
+          id: 'wo-22',
+          rank: 2,
+          title: 'Telemetry host reachability chips',
+          reason: 'Waiting for WO-21 · Fix the broken sign-in redirect',
+          group: 'Urgent',
+          trailing: Menu(
+            choices: [
+              for (final (name, why) in _priorityChoices)
+                MenuChoice(name, why, onSelect: _noop),
+            ],
+            anchor: (context, toggle) => IconBtn(
+              Glyphs.chevron_down,
+              tooltip: 'Set priority',
+              onTap: toggle,
+            ),
+          ),
+        ),
+        RankedItem(
+          id: 'wo-23',
+          rank: 3,
+          title: 'Clean up the stale fixture snapshots',
+          reason: 'Waiting for a lane',
+          group: 'Low',
+          trailing: Menu(
+            choices: [
+              for (final (name, why) in _priorityChoices)
+                MenuChoice(name, why, onSelect: _noop),
+            ],
+            anchor: (context, toggle) => IconBtn(
+              Glyphs.chevron_down,
+              tooltip: 'Set priority',
+              onTap: toggle,
+            ),
+          ),
+        ),
+      ],
+      onMove: (from, to) {},
+    ),
+  ];
+
+  /// The priority tiers a queue row's picker offers: its name and one line
+  /// saying when it runs (factory queue priority D1).
+  static const _priorityChoices = [
+    ('Urgent', 'Takes the next free lane ahead of all lower tiers'),
+    ('High', 'Runs ahead of normal and low work'),
+    ('Normal', 'Standard queue order'),
+    ('Low', 'Runs when no higher-priority work needs a lane'),
   ];
 
   List<Widget> _asks() => [
@@ -1099,6 +1171,74 @@ class _GalleryState extends State<Gallery> {
     ),
   ];
 
+  /// The one navigation panel in each of its two states, and Settings' sections
+  /// in the same panel: slim and expanded side by side, so the icons can be
+  /// seen not to move.
+  List<Widget> _navPanels() {
+    NavPanelItem item(
+      IconData icon,
+      String label, {
+      bool active = false,
+      int? count,
+      Status tone = Status.needsYou,
+    }) => NavPanelItem(
+      icon: icon,
+      label: label,
+      active: active,
+      count: count,
+      countTone: tone,
+      onTap: () {},
+    );
+    final places = [
+      item(Glyphs.square_grid_2x2, 'Factory floor', active: true),
+      item(Glyphs.tray, 'Needs you', count: 3),
+      item(Glyphs.arrow_merge, 'Pull requests', count: 1, tone: Status.ready),
+      item(Glyphs.bolt, 'Automations'),
+      item(Glyphs.gear, 'Settings'),
+    ];
+    final sections = [
+      item(Glyphs.slider_horizontal_3, 'General', active: true),
+      item(Glyphs.link, 'Connections'),
+      item(Glyphs.desktopcomputer, 'Hosts'),
+    ];
+    final back = item(Glyphs.chevron_left, 'Back');
+    Widget panel(NavPanel panel) => SizedBox(height: 360, child: panel);
+    return [
+      _row([
+        panel(NavPanel(expanded: false, onToggle: () {}, items: places)),
+        panel(
+          NavPanel(
+            onToggle: () {},
+            items: places,
+            header: const Padding(
+              padding: EdgeInsets.symmetric(horizontal: Space.s8),
+              child: Pill('All hosts'),
+            ),
+            body: const [Label('Projects')],
+            footer: [item(Glyphs.chevron_right_square, 'Open Fleet in TUI')],
+          ),
+        ),
+        panel(
+          NavPanel(
+            expanded: false,
+            onToggle: () {},
+            back: back,
+            heading: 'Settings',
+            items: sections,
+          ),
+        ),
+        panel(
+          NavPanel(
+            onToggle: () {},
+            back: back,
+            heading: 'Settings',
+            items: sections,
+          ),
+        ),
+      ]),
+    ];
+  }
+
   Widget _narrow(double width, Widget child) => Align(
     alignment: Alignment.topLeft,
     child: ConstrainedBox(
@@ -1442,7 +1582,65 @@ class _GalleryState extends State<Gallery> {
     ],
   );
 
-  /// Factory Floor primitives: Surface, Rail, TelemetryBar, DagCanvas,
+  /// The gallery DAG's three nodes: each carries its status in words and its
+  /// chain, so a focus can show one chain and fade the rest.
+  List<DagNodeData> _dagNodes() => [
+    DagNodeData(
+      id: 'ff-1',
+      badge: 'PR #101',
+      title: 'Tokens and rules',
+      status: Status.ready,
+      layer: 0,
+      index: 0,
+      workerLabel: 'impl · studio-box',
+      metricLabel: '4m',
+      statusWord: 'Ready',
+      chain: const {'ff-1', 'ff-2', 'ff-3'},
+      onOpen: _noop,
+    ),
+    DagNodeData(
+      id: 'ff-2',
+      badge: 'PR #102',
+      title: 'Floor kit primitives',
+      status: Status.running,
+      layer: 1,
+      index: 0,
+      workerLabel: 'impl · studio-box',
+      metricLabel: '2m',
+      statusWord: 'Running',
+      chain: const {'ff-1', 'ff-2', 'ff-3'},
+      selected: true,
+      onOpen: _noop,
+    ),
+    DagNodeData(
+      id: 'ff-3',
+      badge: 'PR #103',
+      title: 'Verify & ship',
+      status: Status.idle,
+      layer: 2,
+      index: 0,
+      workerLabel: 'waiting',
+      metricLabel: '—',
+      statusWord: 'Waiting for a lane',
+      chain: const {'ff-1', 'ff-2', 'ff-3'},
+      onOpen: _noop,
+    ),
+  ];
+
+  /// The gallery DAG's edges, each on its own track in the gap it crosses.
+  List<DagEdgeData> _dagEdges() => const [
+    DagEdgeData(from: 'ff-1', to: 'ff-2', status: Status.ready, tracks: [0]),
+    DagEdgeData(from: 'ff-2', to: 'ff-3', status: Status.running, tracks: [0]),
+  ];
+
+  /// One edge per gap: `Space.s24` plus one track, and no trailing gap.
+  List<double> get _dagGaps => const [
+    Space.s24 + Space.s8,
+    Space.s24 + Space.s8,
+    0,
+  ];
+
+  /// Factory Floor primitives: Surface, TelemetryBar, DagCanvas,
   /// WorkerRack, and TuiAttachBtn.
   List<Widget> _factoryFloor(Ember e) => [
     _row([
@@ -1487,76 +1685,27 @@ class _GalleryState extends State<Gallery> {
       filter: const Pill('All'),
       primaryAction: Btn.primary('New order', onTap: _noop),
     ),
-    SizedBox(
-      height: Layout.dagNodeWidth,
-      child: Align(
-        alignment: Alignment.topLeft,
-        child: Rail(
-          items: [
-            RailItem(
-              icon: Glyphs.square_grid_2x2,
-              tooltip: 'Factory floor',
-              active: true,
-              onTap: _noop,
-            ),
-            RailItem(
-              icon: Glyphs.tray,
-              tooltip: 'Needs you',
-              count: 2,
-              countTone: Status.needsYou,
-              onTap: _noop,
-            ),
-          ],
-          footer: [
-            RailItem(
-              icon: Glyphs.chevron_right,
-              tooltip: 'Open in TUI',
-              onTap: _noop,
-            ),
-          ],
+    DagCanvas(nodes: _dagNodes(), edges: _dagEdges(), gaps: _dagGaps),
+    // The narrow graph: one item's chain — its needs above, the item, and
+    // its dependents below (factory queue page D3). The canvas decides narrow
+    // from the window's width, as the rest of the Studio does; the gallery has
+    // no route to size it, so it tells the canvas that width through
+    // `MediaQuery`, as the full-height sheet specimen does. `_narrow` holds
+    // the frame to the phone's width the specimen is meant to show.
+    _narrow(
+      Layout.phone - Space.s32 * 2,
+      Builder(
+        builder: (context) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(size: const Size(Layout.phone, Layout.narrow)),
+          child: DagCanvas(
+            nodes: _dagNodes(),
+            edges: _dagEdges(),
+            gaps: _dagGaps,
+            selected: 'ff-2',
+          ),
         ),
       ),
-    ),
-    DagCanvas(
-      nodes: [
-        DagNodeData(
-          id: 'ff-1',
-          badge: 'PR #101',
-          title: 'Tokens and rules',
-          status: Status.ready,
-          layer: 0,
-          index: 0,
-          workerLabel: 'impl · studio-box',
-          metricLabel: '4m',
-          onTap: _noop,
-        ),
-        DagNodeData(
-          id: 'ff-2',
-          badge: 'PR #102',
-          title: 'Floor kit primitives',
-          status: Status.running,
-          layer: 1,
-          index: 0,
-          workerLabel: 'impl · studio-box',
-          metricLabel: '2m',
-          selected: true,
-          onTap: _noop,
-        ),
-        const DagNodeData(
-          id: 'ff-3',
-          badge: 'PR #103',
-          title: 'Verify & ship',
-          status: Status.idle,
-          layer: 2,
-          index: 0,
-          workerLabel: 'queued',
-          metricLabel: '—',
-        ),
-      ],
-      edges: const [
-        DagEdgeData(from: 'ff-1', to: 'ff-2', status: Status.ready),
-        DagEdgeData(from: 'ff-2', to: 'ff-3', status: Status.running),
-      ],
     ),
     // The rack closed: one line, which is what it is until it is opened.
     const WorkerRack(

@@ -5,6 +5,7 @@ import (
 	"runtime"
 	"runtime/debug"
 
+	"marshal/internal/acpwire"
 	"marshal/internal/buildinfo"
 )
 
@@ -38,8 +39,11 @@ func versionString() string {
 	if d == "" {
 		d = "unknown"
 	}
-	return fmt.Sprintf("marshal %s (commit %s, built %s, %s, %s/%s)",
-		v, c, d, runtime.Version(), runtime.GOOS, runtime.GOARCH)
+	// The control level is a line of its own (fast restart, R3): the banner's
+	// second word is the build's version, and every reader of that word — a
+	// staging's probe, the restart sweep — keeps finding it where it was.
+	return fmt.Sprintf("marshal %s (commit %s, built %s, %s, %s/%s)\n%s",
+		v, c, d, runtime.Version(), runtime.GOOS, runtime.GOARCH, acpwire.ControlVersionLine())
 }
 
 // buildStamps reads the vcs.revision and vcs.time settings the Go toolchain

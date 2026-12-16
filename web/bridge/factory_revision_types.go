@@ -1,6 +1,8 @@
 package bridge
 
 import (
+	"encoding/json"
+
 	"marshal/web/bridge/contract"
 )
 
@@ -66,6 +68,47 @@ func factoryRevisionUnresolved(status string) bool {
 	return false
 }
 
+// factoryRevisionAwaitingPerson finds the plan change waiting for the person:
+// the proposal the journal holds as proposed or awaiting_authorization whose
+// assessment has settled, so what is being asked is known.
+//
+// An assessment that is still pending or running is not the person's yet: it
+// is the planner's judgement that says what the change touches, so offering it
+// first would ask the person to answer half a question (plan change review
+// plan, task 1). A proposal the person already answered — authorized,
+// activated, rejected, superseded, or a follow-up that is pending or linked —
+// is not their move either, so it is skipped rather than reported.
+func factoryRevisionAwaitingPerson(i FactoryItem) (FactoryRevisionProposal, bool) {
+	for n := len(i.Proposals) - 1; n >= 0; n-- {
+		p := i.Proposals[n]
+		if p.Status != "proposed" && p.Status != "awaiting_authorization" {
+			continue
+		}
+		switch p.AssessmentState {
+		case "pending", "assessing":
+			continue
+		}
+		return p, true
+	}
+	return FactoryRevisionProposal{}, false
+}
+
+// factoryPendingPlanChange is the status view of the one plan change waiting
+// for the person, or nil when none is.
+func factoryPendingPlanChange(i FactoryItem) *FactoryPendingPlanChange {
+	p, ok := factoryRevisionAwaitingPerson(i)
+	if !ok {
+		return nil
+	}
+	return &FactoryPendingPlanChange{
+		ID: p.ID, Version: p.Version,
+		BaseRevision: p.BaseRevision, BaseHash: p.BaseHash,
+		CandidateHash: p.CandidateHash,
+		CreatedBy:     p.CreatedBy, CreatedAt: p.CreatedAt,
+		Status: p.Status, AssessmentState: p.AssessmentState,
+	}
+}
+
 // factoryRevisionProposalID is the identity a proposal is journalled under. It
 // is derived from the item and the request that created it, so a replayed
 // request names the same proposal and a different request names a new one.
@@ -78,4 +121,34 @@ func factoryRevisionProposalID(itemID, requestID string) string {
 // intent, so a client retrying sees the same intent rather than a second one.
 func factoryRevisionAssessmentAttemptID(proposalID string) string {
 	return proposalID + ":assessment:1"
+}
+
+// factoryCriteriaInputEqual reports whether two input criteria lists are the
+// same list in the same order. It is what an authorization and a revision
+// comparison check so a criteria change is never mistaken for the same one.
+func factoryCriteriaInputEqual(a, b []FactoryAcceptanceCriterion) bool {
+	if len(a) == 0 && len(b) == 0 {
+		return true
+	}
+	rawA, _ := json.Marshal(a)
+	rawB, _ := json.Marshal(b)
+	return string(rawA) == string(rawB)
+}
+
+// factoryCriteriaResolvedEqual reports whether two resolved criteria lists are
+// the same list, including each profile descriptor digest.
+func factoryCriteriaResolvedEqual(a, b []FactoryResolvedAcceptanceCriterion) bool {
+	if len(a) == 0 && len(b) == 0 {
+		return true
+	}
+	rawA, _ := json.Marshal(a)
+	rawB, _ := json.Marshal(b)
+	return string(rawA) == string(rawB)
+}
+
+// factoryCriteriaChanged reports whether a proposal and the approval it would
+// replace differ in their acceptance criteria: the comparison a revision
+// surface shows and the authority a criteria change needs.
+func factoryCriteriaChanged(active []FactoryResolvedAcceptanceCriterion, proposal []FactoryResolvedAcceptanceCriterion) bool {
+	return !factoryCriteriaResolvedEqual(active, proposal)
 }

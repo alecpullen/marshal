@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"math/rand"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"marshal/web/bridge/contract"
 )
 
 // TestFactoryRankBetweenSortsBetween holds the rank function to the promise the
@@ -851,5 +854,177 @@ func TestStartedDependentRaisesNeedFailedWhenNeedStops(t *testing.T) {
 	}
 	if after.Decision == nil || after.Decision.NeedID != need.ID {
 		t.Fatalf("the question was lost on a later pass: %+v", after.Decision)
+	}
+}
+
+// priorityQueueItems answers the two readers a queue command takes: one item by
+// id, and the whole set as the journal holds it.
+func priorityQueueItems(all []FactoryItem) (factoryItemView, factoryItems) {
+	view := func(id string) (FactoryItem, bool) {
+		for _, i := range all {
+			if i.ID == id {
+				return i, true
+			}
+		}
+		return FactoryItem{}, false
+	}
+	return view, func() []FactoryItem { return all }
+}
+
+// TestFactoryCrossTierRankUpdatesPriorityAndAvoidsRankCollision proves a move
+// beside an item of another tier adopts that tier and computes its rank inside
+// it — bisecting past a rank another tier already holds, because a rank string
+// is only unique once it has been made so (design D4).
+func TestFactoryCrossTierRankUpdatesPriorityAndAvoidsRankCollision(t *testing.T) {
+	now := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
+	low := FactoryItem{ID: "low", Title: "background cleanup", State: "queued", Priority: contract.FactoryPriorityLow, Rank: "1"}
+	normal := FactoryItem{ID: "normal", Title: "the feature", State: "queued", Rank: "3"}
+	// An urgent item already holds the rank the move would otherwise be given,
+	// so the generator has to find another one.
+	urgent := FactoryItem{ID: "urgent", Title: "the fix", State: "queued", Priority: contract.FactoryPriorityUrgent, Rank: "2"}
+	all := []FactoryItem{low, normal, urgent}
+	_, items := priorityQueueItems(all)
+
+	i := normal
+	if err := factoryApplyRank(&i, FactoryCommand{Kind: "rank", RequestID: "move", Queue: &FactoryQueueCommand{After: "low"}}, items, nil, now); err != nil {
+		t.Fatalf("rank after the low item: %v", err)
+	}
+	if i.Priority != contract.FactoryPriorityLow {
+		t.Fatalf("priority = %q, want the neighbour's tier low", i.Priority)
+	}
+	if i.Draft.Priority != "" {
+		t.Fatalf("a non-draft item's draft was rewritten to %q", i.Draft.Priority)
+	}
+	if i.Rank == "" || i.Rank == urgent.Rank {
+		t.Fatalf("rank = %q, want a fresh rank that is not the one the urgent item holds", i.Rank)
+	}
+	if i.Rank <= low.Rank {
+		t.Fatalf("rank = %q, want it after the neighbour's %q", i.Rank, low.Rank)
+	}
+	for _, other := range all {
+		if other.ID != i.ID && other.Rank == i.Rank {
+			t.Fatalf("rank %q collides with %s's", i.Rank, other.ID)
+		}
+	}
+	last := i.History[len(i.History)-1]
+	if last.Kind != "priority_changed" || last.Message != "normal -> low" {
+		t.Fatalf("history event = %+v, want the tier change recorded", last)
+	}
+
+	// A move within the item's own tier leaves its priority alone, and naming
+	// neither neighbour puts it at the bottom of that tier rather than of the
+	// journal.
+	same := FactoryItem{ID: "same", Title: "another low item", State: "queued", Priority: contract.FactoryPriorityLow, Rank: "4"}
+	other := FactoryItem{ID: "normal2", State: "queued", Rank: "3"}
+	_, items = priorityQueueItems([]FactoryItem{low, same, other})
+	moved := same
+	if err := factoryApplyRank(&moved, FactoryCommand{Kind: "rank", RequestID: "bottom", Queue: &FactoryQueueCommand{}}, items, nil, now); err != nil {
+		t.Fatalf("rank to the bottom of the tier: %v", err)
+	}
+	if moved.Priority != contract.FactoryPriorityLow {
+		t.Fatalf("priority = %q, want it unchanged at low", moved.Priority)
+	}
+	if len(moved.History) != 0 {
+		t.Fatalf("history = %+v, want no event for a move within one tier", moved.History)
+	}
+	if moved.Rank <= low.Rank {
+		t.Fatalf("rank = %q, want the bottom of the low tier, after %q", moved.Rank, low.Rank)
+	}
+}
+
+// TestFactoryRankBelowInheritedFloorIsRefusedNamingDonor proves a cross-tier
+// drag cannot demote an item below the tier a live dependent needs it at, and
+// that the refusal names the item the person can act on (design D4).
+func TestFactoryRankBelowInheritedFloorIsRefusedNamingDonor(t *testing.T) {
+	now := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
+	dependency := FactoryItem{ID: "dep", Title: "the dependency", State: "queued", Rank: "1"}
+	urgent := FactoryItem{ID: "urgent", Title: "the urgent fix", State: "queued", Priority: contract.FactoryPriorityUrgent, Rank: "2", Needs: []string{"dep"}}
+	low := FactoryItem{ID: "low", Title: "background cleanup", State: "queued", Priority: contract.FactoryPriorityLow, Rank: "3"}
+	_, items := priorityQueueItems([]FactoryItem{dependency, urgent, low})
+
+	i := dependency
+	err := factoryApplyRank(&i, FactoryCommand{Kind: "rank", RequestID: "demote", Queue: &FactoryQueueCommand{After: "low"}}, items, nil, now)
+	if !errors.Is(err, ErrFactoryConflict) {
+		t.Fatalf("rank below the inherited floor = %v, want a conflict", err)
+	}
+	for _, want := range []string{"dep", "urgent", "the urgent fix", "lower urgent's priority or drop its need"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("refusal %q does not name %q", err.Error(), want)
+		}
+	}
+	if i.Priority != "" || i.Rank != "1" {
+		t.Fatalf("refused move still moved the item: priority=%q rank=%q", i.Priority, i.Rank)
+	}
+
+	// Once the dependent is stopped, the floor is gone and the same move is
+	// accepted: inheritance ends the moment its donor does.
+	stopped := urgent
+	stopped.State = "stopped"
+	_, items = priorityQueueItems([]FactoryItem{dependency, stopped, low})
+	i = dependency
+	if err := factoryApplyRank(&i, FactoryCommand{Kind: "rank", RequestID: "demote-2", Queue: &FactoryQueueCommand{After: "low"}}, items, nil, now); err != nil {
+		t.Fatalf("rank below a stopped dependent's floor: %v", err)
+	}
+	if i.Priority != contract.FactoryPriorityLow {
+		t.Fatalf("priority = %q, want low once the dependent stopped", i.Priority)
+	}
+}
+
+// TestFactoryApprovePlacesItemAtBottomOfItsOwnTier proves a newly approved item
+// joins the end of its own priority tier rather than the end of the journal
+// (design D4): an urgent item approved now must sort after the urgent items
+// already queued, and never after a low item's rank.
+func TestFactoryApprovePlacesItemAtBottomOfItsOwnTier(t *testing.T) {
+	now := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
+	normal := FactoryItem{ID: "normal", Title: "queued normal", State: "queued", Rank: "1"}
+	urgent := FactoryItem{ID: "urgent", Title: "queued urgent", State: "queued", Priority: contract.FactoryPriorityUrgent, Rank: "2"}
+	low := FactoryItem{ID: "low", Title: "queued low", State: "queued", Priority: contract.FactoryPriorityLow, Rank: "9"}
+	draft := FactoryItem{
+		ID: "draft", Title: "new urgent work", State: "draft",
+		Priority: contract.FactoryPriorityUrgent,
+		Draft:    FactoryCreate{RequestID: "create-draft", Title: "new urgent work", Plan: "plan", Spec: "spec", Priority: contract.FactoryPriorityUrgent},
+	}
+	all := []FactoryItem{normal, urgent, low, draft}
+	view, items := priorityQueueItems(all)
+
+	i := draft
+	if err := factoryApplyCommandFrom(&i, FactoryCommand{Kind: "approve", RequestID: "approve"}, nil, false, nil, view, items, now); err != nil {
+		t.Fatalf("approve: %v", err)
+	}
+	if i.State != "queued" {
+		t.Fatalf("state = %q, want queued", i.State)
+	}
+	if i.Rank <= urgent.Rank {
+		t.Fatalf("rank = %q, want it after the urgent tier's last rank %q", i.Rank, urgent.Rank)
+	}
+	// Rank strings are independent across tiers, so "inside the urgent tier" is
+	// a question about the queue's order and not about the two strings: the new
+	// item reads ahead of the low item because its tier does.
+	eff := factoryEffectivePriorities(append(append([]FactoryItem{}, all...), i))
+	if !factoryQueueBefore(i, low, eff) {
+		t.Fatalf("the approved urgent item reads after the low item: %q vs %q", i.Rank, low.Rank)
+	}
+	for _, other := range all {
+		if other.ID != i.ID && other.Rank == i.Rank {
+			t.Fatalf("rank %q collides with %s's", i.Rank, other.ID)
+		}
+	}
+
+	// A normal draft still lands at the bottom of normal, which is where every
+	// item landed before priorities existed.
+	plain := draft
+	plain.ID, plain.Priority, plain.Rank = "plain", "", ""
+	plain.Draft.Priority = ""
+	_, items = priorityQueueItems([]FactoryItem{normal, urgent, low, plain})
+	i = plain
+	if err := factoryApplyCommandFrom(&i, FactoryCommand{Kind: "approve", RequestID: "approve-plain"}, nil, false, nil, nil, items, now); err != nil {
+		t.Fatalf("approve a normal draft: %v", err)
+	}
+	if i.Rank <= normal.Rank {
+		t.Fatalf("rank = %q, want it after the normal tier's last rank %q", i.Rank, normal.Rank)
+	}
+	eff = factoryEffectivePriorities(append(append([]FactoryItem{}, all...), i))
+	if !factoryQueueBefore(i, low, eff) {
+		t.Fatalf("the approved normal item reads after the low item: %q vs %q", i.Rank, low.Rank)
 	}
 }

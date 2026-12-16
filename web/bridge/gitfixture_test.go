@@ -44,6 +44,20 @@ func mustGit(t *testing.T, dir string, args ...string) {
 	}
 }
 
+// mustGitAt runs git with the author and committer dates pinned, so a fixture
+// that builds its own repository twice produces the same commit ids both
+// times. A commit id covers its timestamps, so a test that compares two
+// independent checkouts by SHA is otherwise a race against the clock.
+func mustGitAt(t *testing.T, dir, when string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_AUTHOR_DATE="+when, "GIT_COMMITTER_DATE="+when)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
 // testGitRunner returns a real (non-faked) runner for fixture tests.
 func testGitRunner(t *testing.T) *gitRunner {
 	t.Helper()

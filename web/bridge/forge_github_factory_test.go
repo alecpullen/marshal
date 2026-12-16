@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestFactoryGitHubEvidence(t *testing.T) {
@@ -456,5 +457,106 @@ func TestFactoryCIRequiredSkipAfterAFailureIsTheFailure(t *testing.T) {
 	ci.Checks = []FactoryCheck{check(goKey, "failure"), check(planKey, "cancelled")}
 	if state, _ := EvaluateFactoryCI(ci, expected, false); state != "blocked" {
 		t.Fatalf("a cancelled required check gave %q, want blocked", state)
+	}
+}
+
+// TestFactoryGitHubReRunsFailedCheck holds the GitHub adapter's re-run to the
+// two ways GitHub re-runs: the Actions rerun-failed-jobs endpoint when the
+// check's link names a workflow run, and the check-run re-request endpoint when
+// all the check carries is its own id. A check with neither is refused rather
+// than silently treated as re-run (design D6).
+func TestFactoryGitHubReRunsFailedCheck(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		check    CheckInfo
+		wantPath string
+	}{
+		{"actions run", CheckInfo{Name: "build", URL: "https://github.com/o/r/actions/runs/77/job/42"}, "/repos/o/r/actions/runs/77/rerun-failed-jobs"},
+		{"check run", CheckInfo{ID: 9, Name: "lint", URL: "https://ci.example/checks/9"}, "/repos/o/r/check-runs/9/rerequest"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotMethod, gotPath string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotMethod, gotPath = r.Method, r.URL.Path
+				fmt.Fprint(w, `{}`)
+			}))
+			defer srv.Close()
+			g := &githubForge{srv.Client()}
+			repo := Repo{URL: "https://github.com/o/r", APIBase: srv.URL}
+			if err := g.ReRunFactoryCheck(context.Background(), repo, tc.check, Credential{Kind: "pat"}); err != nil {
+				t.Fatalf("re-run the failed check: %v", err)
+			}
+			if gotMethod != http.MethodPost || gotPath != tc.wantPath {
+				t.Fatalf("re-run sent %s %s, want POST %s", gotMethod, gotPath, tc.wantPath)
+			}
+		})
+	}
+	err := (&githubForge{http.DefaultClient}).ReRunFactoryCheck(context.Background(), Repo{URL: "https://github.com/o/r"}, CheckInfo{Name: "build"}, Credential{Kind: "pat"})
+	if !errors.Is(err, ErrFactoryCheckReRunUnsupported) {
+		t.Fatalf("a check with no run to re-run answered %v, want %v", err, ErrFactoryCheckReRunUnsupported)
+	}
+}
+
+// TestFactoryGitHubReadsCheckCompletionTime proves the GitHub adapter carries a
+// completed check's completed_at, which tells a re-run that completed in place
+// (same check id) apart from the report it replaced (design D6).
+func TestFactoryGitHubReadsCheckCompletionTime(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "check-runs") {
+			fmt.Fprint(w, `{"total_count":1,"check_runs":[{"id":7,"name":"build","head_sha":"sha","status":"completed","conclusion":"failure","completed_at":"2026-12-16T09:00:00Z","app":{"id":1}}]}`)
+			return
+		}
+		if strings.Contains(r.URL.Path, "/check-runs/") {
+			fmt.Fprint(w, `{"output":{"text":"failed log"}}`)
+			return
+		}
+		fmt.Fprint(w, `[]`)
+	}))
+	defer srv.Close()
+	ci, err := (&githubForge{client: srv.Client()}).ObserveFactoryCI(context.Background(), Repo{URL: "https://github.com/o/r", APIBase: srv.URL}, "sha", Credential{})
+	if err != nil || len(ci.Checks) != 1 || ci.Checks[0].CompletedAt == nil {
+		t.Fatalf("ci=%+v err=%v, want the check's completed_at", ci, err)
+	}
+	if want := time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC); !ci.Checks[0].CompletedAt.Equal(want) {
+		t.Fatalf("completedAt = %v, want %v", *ci.Checks[0].CompletedAt, want)
+	}
+}
+
+// TestFactoryGitHubReadsCheckOnAnotherCommit proves the GitHub adapter reads a
+// check's conclusion on a commit that is not the item's head, taking the newest
+// report for the check, and reports a check with no report there as absent
+// (design D6).
+func TestFactoryGitHubReadsCheckOnAnotherCommit(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/check-runs"):
+			fmt.Fprint(w, `{"total_count":3,"check_runs":[
+				{"id":1,"name":"build","head_sha":"target","status":"completed","conclusion":"success","app":{"id":7}},
+				{"id":3,"name":"build","head_sha":"target","status":"completed","conclusion":"failure","app":{"id":7}},
+				{"id":2,"name":"lint","head_sha":"target","status":"completed","conclusion":"failure","app":{"id":7}}]}`)
+		case strings.HasSuffix(r.URL.Path, "/statuses"):
+			fmt.Fprint(w, `[{"id":1,"context":"ci/build","state":"success","created_at":"2026-01-01T00:00:00Z"},{"id":2,"context":"ci/build","state":"failure","created_at":"2026-01-01T00:01:00Z"}]`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	g := &githubForge{srv.Client()}
+	repo := Repo{URL: "https://github.com/o/r", APIBase: srv.URL}
+	ctx := context.Background()
+
+	conclusion, found, err := g.ReadFactoryCheck(ctx, repo, "target", FactoryCheckKey{Kind: "check_run", Name: "build", AppID: 7}, Credential{Kind: "pat"})
+	if err != nil || !found || conclusion != "failure" {
+		t.Fatalf("check run on target = %q found=%v err=%v, want the newest report's failure", conclusion, found, err)
+	}
+	if _, found, err := g.ReadFactoryCheck(ctx, repo, "target", FactoryCheckKey{Kind: "check_run", Name: "build", AppID: 8}, Credential{Kind: "pat"}); err != nil || found {
+		t.Fatalf("another app's check read as found=%v err=%v, want absent", found, err)
+	}
+	conclusion, found, err = g.ReadFactoryCheck(ctx, repo, "target", FactoryCheckKey{Kind: "commit_status", Name: "ci/build"}, Credential{Kind: "pat"})
+	if err != nil || !found || conclusion != "failure" {
+		t.Fatalf("commit status on target = %q found=%v err=%v, want failure", conclusion, found, err)
+	}
+	if _, found, err := g.ReadFactoryCheck(ctx, repo, "target", FactoryCheckKey{Kind: "check_run", Name: "never", AppID: 7}, Credential{Kind: "pat"}); err != nil || found {
+		t.Fatalf("an absent check read as found=%v err=%v, want absent", found, err)
 	}
 }

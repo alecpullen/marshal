@@ -126,7 +126,7 @@ const synthesizeImplementerSchema = `{
 const synthesizeReviewerSchema = `{
   "type": "object",
   "additionalProperties": false,
-  "required": ["outcome", "summary", "question", "reason", "choices", "personOnly", "inputsAccessible", "findings"],
+  "required": ["outcome", "summary", "question", "reason", "choices", "personOnly", "inputsAccessible", "findings", "findingAnswers"],
   "properties": {
     "outcome": {"type": "string", "enum": ["complete", "needs_input", "incomplete"]},
     "summary": {"type": "string"},
@@ -152,13 +152,26 @@ const synthesizeReviewerSchema = `{
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["severity", "title", "path", "line", "body"],
+        "required": ["severity", "title", "path", "line", "body", "outsideRepair"],
         "properties": {
           "severity": {"type": "string", "enum": ["blocking", "should-fix", "nit"]},
           "title": {"type": "string"},
           "path": {"type": "string"},
           "line": {"type": "integer"},
-          "body": {"type": "string"}
+          "body": {"type": "string"},
+          "outsideRepair": {"type": "boolean"}
+        }
+      }
+    },
+    "findingAnswers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "fixed"],
+        "properties": {
+          "id": {"type": "string"},
+          "fixed": {"type": "boolean"}
         }
       }
     }
@@ -198,8 +211,9 @@ func SynthesizeFactoryReport(ctx context.Context, p provider.Provider, model str
 	tier := synthesizeTierFor(caps)
 
 	var lastErr error
+	var meter synthesizeMeter
 	for attempt := 1; attempt <= synthesizeMaxAttempts; attempt++ {
-		out, err := synthesizeCall(ctx, p, synthesizeRequest(model, conv, roleSchema, caps, tier))
+		out, err := synthesizeCall(ctx, p, synthesizeRequest(model, conv, roleSchema, caps, tier), &meter)
 		if err != nil {
 			// A provider that rejects json_schema outright is downgraded once,
 			// on the same conversation: nothing the model said is being
@@ -216,6 +230,7 @@ func SynthesizeFactoryReport(ctx context.Context, p provider.Provider, model str
 		res, verr := synthesizeParse(raw, role)
 		if verr == nil {
 			res.Attempts = attempt
+			res.Usage = meter.snapshot()
 			return res, nil
 		}
 		lastErr = verr
@@ -359,13 +374,70 @@ func (a synthesizeAnswer) jsonBytes() []byte {
 	return synthesizeExtractJSON(a.text)
 }
 
+// synthesizeMeter records what a synthesis call spent at the provider send
+// boundary: each observed request (retries and the schema downgrade included),
+// each request that ended without a provider usage report, and the reported
+// token totals. It is per-call local state; nothing is shared between calls.
+type synthesizeMeter struct {
+	requests   int
+	usageGaps  int
+	prompt     int
+	completion int
+	reasoning  int
+	cacheRead  int
+	cacheWrite int
+}
+
+func (m *synthesizeMeter) add(u *schema.TokenUsage) {
+	if u == nil {
+		return
+	}
+	m.prompt += u.PromptTokens
+	m.completion += u.CompletionTokens
+	m.reasoning += u.ReasoningTokens
+	m.cacheRead += u.CacheReadTokens
+	m.cacheWrite += u.CacheWriteTokens
+}
+
+// snapshot renders the measured call as the wire's optional usage record. The
+// request boundary is instrumented for every synthesis call, so RequestsKnown
+// is true even when no request was made (a known zero).
+func (m *synthesizeMeter) snapshot() *acpwire.SynthesizeUsage {
+	if m == nil {
+		return nil
+	}
+	return &acpwire.SynthesizeUsage{
+		Requests:         m.requests,
+		RequestsKnown:    true,
+		UsageGaps:        m.usageGaps,
+		PromptTokens:     m.prompt,
+		CompletionTokens: m.completion,
+		ReasoningTokens:  m.reasoning,
+		CacheReadTokens:  m.cacheRead,
+		CacheWriteTokens: m.cacheWrite,
+	}
+}
+
 // synthesizeCall drains one streaming synthesis exchange.
 //
 // Thinking deltas are ignored: a reasoning model's narration is not the report.
 // A truncated stream is an error, never a partial report: an answer that was
 // cut off says nothing trustworthy about a finished turn.
-func synthesizeCall(ctx context.Context, p provider.Provider, req schema.ChatRequest) (synthesizeAnswer, error) {
+//
+// Every provider send is observed at the p.Chat boundary: meter counts the
+// request, and a request that ends without a provider usage event is counted as
+// a gap so partial token totals are never shown as complete.
+func synthesizeCall(ctx context.Context, p provider.Provider, req schema.ChatRequest, meter *synthesizeMeter) (synthesizeAnswer, error) {
 	var out synthesizeAnswer
+	if meter != nil {
+		meter.requests++
+	}
+	usageReported := false
+	defer func() {
+		if meter != nil && !usageReported {
+			meter.usageGaps++
+		}
+	}()
 	events, err := p.Chat(ctx, req)
 	if err != nil {
 		return out, err
@@ -391,6 +463,12 @@ func synthesizeCall(ctx context.Context, p provider.Provider, req schema.ChatReq
 			return out, errors.New("the answer stream was interrupted before it finished")
 		case schema.ChatEventDone:
 			done = true
+			if ev.Usage != nil {
+				usageReported = true
+				if meter != nil {
+					meter.add(ev.Usage)
+				}
+			}
 			b.WriteString(ev.Delta)
 			for _, call := range ev.ToolCalls {
 				if call.Name == synthesizeToolName && len(call.Args) > 0 {
@@ -616,6 +694,7 @@ func synthesizeNormalizeChoices(res *acpwire.SynthesizeReportResult, outcome str
 func synthesizeDropForeignFields(res *acpwire.SynthesizeReportResult, role, outcome string) {
 	if role != acpwire.SynthesizeRoleReviewer {
 		res.Findings = nil
+		res.FindingAnswers = nil
 		res.InputsAccessible = nil
 	}
 	if outcome != acpwire.SynthesizeOutcomePartial {
@@ -694,6 +773,18 @@ func synthesizeNormalizeReview(res *acpwire.SynthesizeReportResult, outcome stri
 	// A completed review genuinely found nothing: the empty slice says so, and a
 	// consumer can tell it from "there was no review".
 	res.Findings = kept
+	answers := make([]acpwire.SynthesizeFindingAnswer, 0, len(res.FindingAnswers))
+	for _, answer := range res.FindingAnswers {
+		answer.ID = strings.TrimSpace(answer.ID)
+		if answer.ID == "" {
+			continue
+		}
+		answers = append(answers, answer)
+	}
+	if len(answers) == 0 {
+		answers = nil
+	}
+	res.FindingAnswers = answers
 	return nil
 }
 
@@ -896,6 +987,8 @@ Rules:
 - Use outcome "complete" only when the review actually finished. It needs a summary, an inputsAccessible flag, and the reviewer's findings.
 - Report every finding the reviewer reported, with the severity the reviewer gave it: "blocking", "should-fix" or "nit". Never drop a finding, never merge two into one, and never downgrade or upgrade a severity — a "blocking" finding stays "blocking".
 - Quote the reviewer's own title, or use its first line; keep its path, line and body. Do not invent a finding, a file or a line number.
+- A finding the reviewer reports in code the repair did not touch is marked outsideRepair true; leave outsideRepair false for a finding inside the repair's changes or on a first review.
+- When the review context lists required finding answers — each with its id — transcribe the reviewer's answer for every one into findingAnswers: {"id": the id, "fixed": true if the reviewer says the repair fixed it, false if it did not}. Every listed id must appear once. Leave findingAnswers empty when no ids are listed.
 - When the review says it could not read something it needed (a missing file, an unreadable diff, a truncated plan), set inputsAccessible to false and put a reason naming that input. Never report a review of a change the reviewer could not see.
 - findings is an empty array only when the reviewer completed the review and found nothing.
 - Use "needs_input" with a non-empty question and reason when the turn ended by asking the person something; use "incomplete" with a reason when the review was cut off or never reached a verdict. Never report "incomplete" work as "complete".
@@ -975,6 +1068,14 @@ func synthesizeUserPrompt(params acpwire.SynthesizeReportParams) string {
 			for _, finding := range r.EarlierFindings {
 				if finding = strings.TrimSpace(finding); finding != "" {
 					fmt.Fprintf(&b, "- %s\n", finding)
+				}
+			}
+		}
+		if len(r.RequiredAnswers) > 0 {
+			b.WriteString("\nThis repeat review must answer, for each finding id below, whether the repair fixed it. Transcribe each answer into findingAnswers:\n")
+			for _, id := range r.RequiredAnswers {
+				if id = strings.TrimSpace(id); id != "" {
+					fmt.Fprintf(&b, "- %s\n", id)
 				}
 			}
 		}

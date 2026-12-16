@@ -324,10 +324,10 @@ func TestWorkingDraftHTTPIncompleteRoundTrip(t *testing.T) {
 		t.Fatalf("create = %d: %s", rec.Code, rec.Body.String())
 	}
 	draft := workingDraftResponse(t, rec)
-	if draft.Content != incomplete || draft.Version != 1 || draft.State != workingDraftEditing {
+	if !sameWorkingDraftContent(draft.Content, incomplete) || draft.Version != 1 || draft.State != workingDraftEditing {
 		t.Fatalf("incomplete draft = %+v", draft)
 	}
-	if got := workingDraftResponse(t, env.get(draft.ID)); got.Content != incomplete || got.Version != 1 {
+	if got := workingDraftResponse(t, env.get(draft.ID)); !sameWorkingDraftContent(got.Content, incomplete) || got.Version != 1 {
 		t.Fatalf("get = %+v", got)
 	}
 
@@ -339,10 +339,10 @@ func TestWorkingDraftHTTPIncompleteRoundTrip(t *testing.T) {
 		t.Fatalf("save = %d: %s", saved.Code, saved.Body.String())
 	}
 	afterSave := workingDraftResponse(t, saved)
-	if afterSave.Version != 2 || afterSave.State != workingDraftEditing || afterSave.Content != edited {
+	if afterSave.Version != 2 || afterSave.State != workingDraftEditing || !sameWorkingDraftContent(afterSave.Content, edited) {
 		t.Fatalf("saved draft = %+v", afterSave)
 	}
-	if got := workingDraftResponse(t, env.get(draft.ID)); got.Version != 2 || got.Content != edited {
+	if got := workingDraftResponse(t, env.get(draft.ID)); got.Version != 2 || !sameWorkingDraftContent(got.Content, edited) {
 		t.Fatalf("get after save = %+v", got)
 	}
 
@@ -353,7 +353,7 @@ func TestWorkingDraftHTTPIncompleteRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
 		t.Fatalf("decode list: %v", err)
 	}
-	if len(list.Drafts) != 1 || list.Drafts[0].Version != 2 || list.Drafts[0].Content != edited {
+	if len(list.Drafts) != 1 || list.Drafts[0].Version != 2 || !sameWorkingDraftContent(list.Drafts[0].Content, edited) {
 		t.Fatalf("list = %+v", list.Drafts)
 	}
 }
@@ -385,10 +385,10 @@ func TestWorkingDraftHTTPConflictAndReplay(t *testing.T) {
 	if err := json.Unmarshal(stale.Body.Bytes(), &conflict); err != nil {
 		t.Fatalf("decode conflict: %v", err)
 	}
-	if conflict.Code != "conflict" || conflict.Draft.ID != draft.ID || conflict.Draft.Version != 2 || conflict.Draft.Content != first {
+	if conflict.Code != "conflict" || conflict.Draft.ID != draft.ID || conflict.Draft.Version != 2 || !sameWorkingDraftContent(conflict.Draft.Content, first) {
 		t.Fatalf("conflict body = %+v", conflict)
 	}
-	if got := workingDraftResponse(t, env.get(draft.ID)); got.Version != 2 || got.Content != first {
+	if got := workingDraftResponse(t, env.get(draft.ID)); got.Version != 2 || !sameWorkingDraftContent(got.Content, first) {
 		t.Fatalf("conflict mutated the draft: %+v", got)
 	}
 

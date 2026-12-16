@@ -9,6 +9,7 @@ import 'package:marshal_app/src/client/event_stream.dart';
 import 'package:marshal_app/src/client/relayed_transport.dart';
 import 'package:marshal_app/src/client/transport.dart';
 
+import '../model/support.dart' show factoryItem;
 import '../support/fake_bridge.dart';
 import '../support/sockets.dart';
 
@@ -315,6 +316,66 @@ void main() {
     expect(fake.requests.single.uri, '/api/projects');
   });
 
+  test('access reads by project id', () async {
+    fake.reply(
+      'GET',
+      '/api/marshal/access',
+      const FakeReply(
+        200,
+        body:
+            '{"state":"connected","projectId":"p-alpha",'
+            '"default":{"access":{"read":true},"version":"v1"},'
+            '"effective":{"read":true},'
+            '"source":{"project":"default"},"editable":true}',
+      ),
+    );
+
+    final view = await client.marshalAccess(projectId: 'p-alpha');
+
+    expect(view.state, 'connected');
+    expect(view.default_.access.read, isTrue);
+    expect(view.default_.version, 'v1');
+    expect(view.editable, isTrue);
+    // The route is keyed by the daemon's opaque id, never a root or a path.
+    expect(fake.requests.single.uri, '/api/marshal/access?projectId=p-alpha');
+  });
+
+  test('a default write names its version', () async {
+    fake.reply(
+      'PUT',
+      '/api/marshal/access/default',
+      const FakeReply(
+        200,
+        body:
+            '{"state":"connected","projectId":"p-alpha",'
+            '"default":{"access":{"createDraft":true},"version":"v2"},'
+            '"effective":{"createDraft":true},"editable":true}',
+      ),
+    );
+
+    final view = await client.putMarshalAccessDefault(
+      PutMarshalAccessDefaultRequest(
+        projectID: 'p-alpha',
+        access: MarshalFactoryAccess(createDraft: true),
+        version: 'v1',
+      ),
+    );
+
+    final put = fake.requests.single;
+    expect(put.method, 'PUT');
+    expect(put.uri, '/api/marshal/access/default');
+    final body = jsonDecode(put.body) as Map<String, dynamic>;
+    expect(body['projectId'], 'p-alpha');
+    expect(body['version'], 'v1', reason: 'a write is conditional');
+    expect((body['access'] as Map)['createDraft'], isTrue);
+    expect(
+      body['access'],
+      isNot(contains('read')),
+      reason: 'an unset field inherits rather than being written false',
+    );
+    expect(view.default_.version, 'v2');
+  });
+
   test('inbox decodes the queue and its groups', () async {
     fake.reply(
       'GET',
@@ -461,6 +522,46 @@ void main() {
     expect(report.daily.day, '2026-11-17');
     expect(report.budgets.dailyUSD, 10.0);
     expect(fake.requests.single.uri, '/api/budgets');
+  });
+
+  test('providerUsage reads the plan usage route', () async {
+    fake.reply(
+      'GET',
+      '/api/models/usage',
+      const FakeReply(
+        200,
+        body:
+            '{"providers":[{"provider":"codex","plan":"plus",'
+            '"windows":[{"label":"5 hours","used":0.5,'
+            '"resetsAt":"2026-12-13T12:00:00Z"}],'
+            '"observedAt":"2026-12-13T10:00:00Z","source":"response",'
+            '"ageSeconds":90},'
+            '{"provider":"ollama-cloud","balances":[{"label":"included",'
+            '"remaining":72.5,"allowance":100,"currency":"USD"}],'
+            '"ageSeconds":150,"error":"the endpoint answered 503"}]}',
+      ),
+    );
+
+    final usage = await client.providerUsage();
+
+    expect(usage.providers.map((entry) => entry.provider), [
+      'codex',
+      'ollama-cloud',
+    ]);
+    final codex = usage.providers.first;
+    expect(codex.plan, 'plus');
+    expect(codex.ageSeconds, 90);
+    expect(codex.windows!.single.label, '5 hours');
+    expect(codex.windows!.single.used, 0.5);
+    expect(codex.balances, isNull);
+    // The failed poll keeps its last good reading in view, with the error
+    // beside it, so a client shows a stale number rather than an empty meter.
+    final ollama = usage.providers.last;
+    expect(ollama.balances!.single.remaining, 72.5);
+    expect(ollama.balances!.single.allowance, 100);
+    expect(ollama.error, 'the endpoint answered 503');
+    expect(fake.requests.single.method, 'GET');
+    expect(fake.requests.single.uri, '/api/models/usage');
   });
 
   test('recentPrompts decodes the prompts', () async {
@@ -1506,17 +1607,27 @@ void main() {
       const FakeReply(
         200,
         body:
-            '{"lanes":2,"held":1,"items":['
+            '{"lanes":2,"held":1,"free":1,"next":['
+            '{"itemId":"item-1","step":"resume_reviewer","started":true,'
+            '"effectivePriority":"high"}],"items":['
             '{"itemId":"item-1","rank":"a0","lane":true},'
             '{"itemId":"item-2","rank":"a1","lane":false,"waiting":"need",'
             '"on":["item-1"]}]}',
       ),
     );
 
-    final queue = await client.factoryQueue();
+    final read = await client.factoryQueue();
+    final queue = read.status;
 
+    expect(read.nextKnown, isTrue);
     expect(queue.lanes, 2);
     expect(queue.held, 1);
+    expect(queue.free, 1);
+    expect(queue.next, hasLength(1));
+    expect(queue.next.first.itemID, 'item-1');
+    expect(queue.next.first.step, 'resume_reviewer');
+    expect(queue.next.first.started, isTrue);
+    expect(queue.next.first.effectivePriority, 'high');
     expect(queue.items, hasLength(2));
     final running = queue.items.first;
     expect(running.itemID, 'item-1');
@@ -1530,6 +1641,102 @@ void main() {
     expect(waiting.on, ['item-1']);
     expect(fake.requests.single.method, 'GET');
     expect(fake.requests.single.uri, '/api/factory/queue');
+  });
+
+  test('an older bridge without next leaves the claim order unknown', () async {
+    fake.reply(
+      'GET',
+      '/api/factory/queue',
+      const FakeReply(
+        200,
+        body:
+            '{"lanes":2,"held":1,"items":['
+            '{"itemId":"item-1","rank":"a0","lane":true}]}',
+      ),
+    );
+
+    final read = await client.factoryQueue();
+
+    expect(read.nextKnown, isFalse);
+    expect(read.status.next, isEmpty);
+    expect(read.status.free, 1);
+  });
+
+  test(
+    'factorySetPriority posts the request and reads the moved items',
+    () async {
+      fake.reply(
+        'POST',
+        '/api/factory/priority',
+        FakeReply(
+          200,
+          body: jsonEncode({
+            'items': [
+              factoryItem(
+                id: 'item-1',
+                title: 'Fix the sign-in redirect',
+                state: 'queued',
+              ).toJson(),
+            ],
+          }),
+        ),
+      );
+
+      final result = await client.factorySetPriority(
+        const FactorySetPriorityRequest(
+          requestID: 'priority-1',
+          priority: 'high',
+          reason: 'drop everything else',
+          items: [FactorySetPriorityItem(id: 'item-1', expectedVersion: 3)],
+        ),
+      );
+
+      expect(result.items, hasLength(1));
+      expect(result.items.single.id, 'item-1');
+      final request = fake.requests.single;
+      expect(request.method, 'POST');
+      expect(request.uri, '/api/factory/priority');
+      expect(jsonDecode(request.body), {
+        'requestId': 'priority-1',
+        'priority': 'high',
+        'reason': 'drop everything else',
+        'items': [
+          {'id': 'item-1', 'expectedVersion': 3},
+        ],
+      });
+    },
+  );
+
+  test('factorySetPriority keeps a refusal\u2019s status and words', () async {
+    fake.reply(
+      'POST',
+      '/api/factory/priority',
+      const FakeReply(
+        409,
+        body:
+            '{"error":"factory conflict","reason":"item item-2 inherits urgent '
+            'priority from item-1"}',
+      ),
+    );
+
+    await expectLater(
+      client.factorySetPriority(
+        const FactorySetPriorityRequest(
+          requestID: 'priority-2',
+          priority: 'low',
+          items: [FactorySetPriorityItem(id: 'item-2', expectedVersion: 3)],
+        ),
+      ),
+      throwsA(
+        isA<BridgeFailure>()
+            .having((failure) => failure.status, 'status', 409)
+            .having(
+              (failure) => failure.message,
+              'words',
+              contains('inherits urgent priority'),
+            ),
+      ),
+    );
   });
 
   test('backlog reads one project\u2019s entries', () async {

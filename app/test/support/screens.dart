@@ -78,6 +78,7 @@ import 'package:marshal_app/src/model/fleet_recovery.dart'
         RecoveryState,
         TurnState;
 import 'package:marshal_app/src/model/factory_settings_model.dart';
+import 'package:marshal_app/src/model/factory_priority.dart';
 import 'package:marshal_app/src/model/fleet_store.dart'
     show HostTunnel, HostView;
 import 'package:marshal_app/src/model/floor_list_model.dart';
@@ -115,6 +116,8 @@ import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_ref.dart' as model;
 import 'package:marshal_app/src/model/thread_view_state.dart';
 import 'package:marshal_app/src/model/usage_model.dart';
+import 'package:marshal_app/src/model/audit_log_model.dart';
+import 'package:marshal_app/src/model/plan_usage_model.dart';
 import 'package:marshal_app/src/model/notifications_model.dart';
 import 'package:marshal_app/src/model/access_model.dart';
 import 'package:marshal_app/src/model/agents_model.dart';
@@ -130,6 +133,8 @@ import 'package:marshal_app/src/ui/debug/connection_check.dart';
 import 'package:marshal_app/src/ui/first_run/first_run_screen.dart';
 import 'package:marshal_app/src/ui/fleet/recovery_panel.dart';
 import 'package:marshal_app/src/ui/floor/floor_item_view.dart';
+import 'package:marshal_app/src/ui/floor/floor_queue.dart'
+    show floorQueueGraphKey;
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/floor/parked_transcript_body.dart';
 import 'package:marshal_app/src/ui/gallery/gallery.dart';
@@ -151,6 +156,7 @@ import 'package:marshal_app/src/ui/settings/secrets_section.dart';
 import 'package:marshal_app/src/ui/settings/usage_section.dart';
 import 'package:marshal_app/src/ui/settings/notifications_section.dart';
 import 'package:marshal_app/src/ui/settings/access_section.dart';
+import 'package:marshal_app/src/ui/settings/audit_section.dart';
 import 'package:marshal_app/src/ui/settings/agents_section.dart';
 import 'package:marshal_app/src/ui/settings/agent_registry_sheet.dart';
 import 'package:marshal_app/src/ui/settings/settings_place.dart';
@@ -163,11 +169,15 @@ import 'package:marshal_app/src/ui/inspector/preview_tab.dart';
 import 'package:marshal_app/src/ui/inspector/terminal_tab.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/overview/overview.dart';
+import 'package:marshal_app/src/model/marshal_access_model.dart';
 import 'package:marshal_app/src/ui/project/project_page.dart';
 import 'package:marshal_app/src/ui/pulls/pulls_place.dart';
+import 'package:marshal_app/src/ui/shell/first_run.dart';
 import 'package:marshal_app/src/ui/shell/placeholder.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
+import 'package:marshal_app/src/ui/thread/command_result.dart';
 import 'package:marshal_app/src/ui/factory/approve_together_sheet.dart';
+import 'package:marshal_app/src/ui/factory/checks_tab.dart';
 import 'package:marshal_app/src/ui/factory/convergence_card.dart'
     show acceptLabel;
 import 'package:marshal_app/src/ui/factory/edges_sheet.dart';
@@ -202,12 +212,14 @@ import '../model/support.dart'
         factoryCheck,
         factoryCI,
         factoryItem,
+        factoryOcrRun,
         factoryRound,
         factoryWorker;
 import '../ui/floor/rack_fixture.dart'
     show busyRackFloor, manyParkedRackFloor, partnerWaitFloor;
 import 'floor_list.dart'
     show factoryStatusOf, floorGroupsOf, floorItemBuilder, floorItemFor;
+import 'queue_fixture.dart';
 
 /// One screen the enforcement tests pump: its ready state with fixture data,
 /// and one case for each §7 state it handles.
@@ -445,8 +457,15 @@ NavModel shellNavFor(Place place) => NavModel(
   ],
 );
 
+/// Settings at its General section, which the navigation fixtures open on.
+const _settingsAt = Place(PlaceKind.settings, section: 'general');
+
 /// The shell with its fixture data, in [state] when one is given.
-Widget _shell({StateKind? state, Place place = const Place.floor()}) {
+Widget _shell({
+  StateKind? state,
+  Place place = const Place.floor(),
+  bool expanded = false,
+}) {
   final nav = shellNavFor(place);
   return Shell(
     nav: nav,
@@ -454,8 +473,12 @@ Widget _shell({StateKind? state, Place place = const Place.floor()}) {
     place: place,
     state: state,
     now: shellNow,
+    initiallyExpanded: expanded,
     onRetry: () {},
     onSelect: (_) {},
+    onLeaveSettings: () {},
+    onAddProject: () {},
+    onNew: () {},
     content: (_) => place.kind == PlaceKind.floor
         ? _floorScreen(state: state)
         : plannedPlace(place, nav),
@@ -603,46 +626,53 @@ Widget _inbox({StateKind? state}) => Inbox(
   onAnswer: (_, _, {reply, answers}) {},
 );
 
-Widget _overview({StateKind? state, List<HostSetup> setups = const []}) =>
-    Overview(
-      overview: _overviewModel(stale: state == StateKind.stale, setups: setups),
-      now: shellNow,
-      hosts: shellHosts,
-      pulls: [
-        _pull(number: 131, title: 'Quiet capture mode', group: PullGroup.ready),
-        _pull(
-          number: 132,
-          title: 'Fix flaky calendar test',
-          group: PullGroup.failing,
-          checkSummary: '1 failing: unit',
-          checks: const [
-            PullCheckView('build', PullCheckState.passed),
-            PullCheckView('unit', PullCheckState.failed),
-          ],
-        ),
+Widget _overview({
+  StateKind? state,
+  List<HostSetup> setups = const [],
+  List<PlanWarning> planWarnings = const [],
+}) => Overview(
+  overview: _overviewModel(stale: state == StateKind.stale, setups: setups),
+  now: shellNow,
+  hosts: shellHosts,
+  // The warning each window at or above 90% raises, as the usage model hands
+  // them to the Overview (subscription usage design decision 4). They come
+  // from the readings, never from the bridge's attention feed.
+  planWarnings: planWarnings,
+  pulls: [
+    _pull(number: 131, title: 'Quiet capture mode', group: PullGroup.ready),
+    _pull(
+      number: 132,
+      title: 'Fix flaky calendar test',
+      group: PullGroup.failing,
+      checkSummary: '1 failing: unit',
+      checks: const [
+        PullCheckView('build', PullCheckState.passed),
+        PullCheckView('unit', PullCheckState.failed),
       ],
-      automations: [
-        TrippedWatch(
-          host: 'local',
-          name: 'the gate',
-          agent: 'Agent a-1',
-          action: 'Reroutes default to local/deepseek',
-          age: '4m',
-        ),
-        TrippedWatch(
-          host: 'studio',
-          name: 'the queue',
-          agent: 'studio',
-          action: 'Notifies you',
-          age: '12m',
-        ),
-      ],
-      manyHosts: true,
-      state: state,
-      onRetry: () {},
-      onSelect: (_) {},
-      onAnswer: (_, _, {reply, answers}) {},
-    );
+    ),
+  ],
+  automations: [
+    TrippedWatch(
+      host: 'local',
+      name: 'the gate',
+      agent: 'Agent a-1',
+      action: 'Reroutes default to local/deepseek',
+      age: '4m',
+    ),
+    TrippedWatch(
+      host: 'studio',
+      name: 'the queue',
+      agent: 'studio',
+      action: 'Notifies you',
+      age: '12m',
+    ),
+  ],
+  manyHosts: true,
+  state: state,
+  onRetry: () {},
+  onSelect: (_) {},
+  onAnswer: (_, _, {reply, answers}) {},
+);
 
 /// The schedules the Automations fixture lists: one that ran, one paused.
 SchedulesModel _schedulesFixture() => SchedulesModel.fixture(const [
@@ -925,12 +955,40 @@ Widget _library({StateKind? state, int tab = 0}) {
       contract.SessionSummary(sessionID: 'sess_1', title: 'A session'),
     ],
   );
+  // One memory model per project, as `_Library` keeps: choosing another
+  // project in the Memory tab lists, and writes, that project's own memory.
+  unawaited(memory.load());
+  final memories = <String, MemoryModel>{'/home/u/marshal': memory};
+  MemoryModel memoryFor(String root) => memories.putIfAbsent(root, () {
+    final model = MemoryModel.fixture(const [
+      MemoryEntry(
+        id: 8,
+        kind: 'fact',
+        content: 'The studio builds on Flutter 3.50',
+        confidence: 'confirmed',
+        createdAt: '2026-11-17T03:00:00Z',
+        updatedAt: '2026-11-17T03:05:00Z',
+        scope: 'project',
+        learnedAgent: 'a-1',
+        learnedProjectRoot: '/home/u/other',
+      ),
+    ], project: root);
+    unawaited(model.load());
+    return model;
+  });
   return LibraryPlace(
     skills: (tabs, state) => SkillsTab(model: skills, tabs: tabs, state: state),
     plugins: (tabs, state) =>
         PluginsTab(model: plugins, tabs: tabs, state: state),
     mcp: (tabs, state) => McpTab(model: clients, tabs: tabs, state: state),
-    memory: (tabs, state) => MemoryTab(model: memory, tabs: tabs, state: state),
+    memory: (tabs, state) => MemoryTab(
+      model: memory,
+      tabs: tabs,
+      state: state,
+      project: '/home/u/marshal',
+      projects: const ['/home/u/marshal', '/home/u/other'],
+      modelFor: memoryFor,
+    ),
     sessions: (tabs, state) =>
         SessionsTab(model: sessions, tabs: tabs, state: state),
     tab: tab,
@@ -1750,12 +1808,273 @@ RegistryInstall _installIn(String state) => switch (state) {
   ),
 };
 
+/// What the Settings fixture says the Studio holds for the audit fixture's
+/// ids, so a record is worded with a title rather than an id.
+class _FixtureAuditTitles implements AuditTitles {
+  const _FixtureAuditTitles();
+
+  @override
+  String? item(String id) => switch (id) {
+    'w-1' => 'Factory reliability 2',
+    'w-2' => 'Nightly mirror sweep',
+    _ => null,
+  };
+
+  @override
+  String? session(String id) => null;
+
+  @override
+  String? project(String root) => root == '/srv/widgets' ? 'widgets' : null;
+}
+
+/// What the audit fixture says changed on this host, newest first, with a
+/// record from every surface the daemon records (who-did-what plan 3, task 2):
+/// a person approving work over the web listener, the owner adding a host over
+/// the socket, an MCP client calling a tool, a project added, and one refusal
+/// that says why.
+final _auditRecords = <contract.AuditRecord>[
+  const contract.AuditRecord(
+    ts: '2026-11-17T04:10:00Z',
+    actor: contract.Actor(kind: 'person', name: 'alice'),
+    surface: 'web',
+    method: 'POST',
+    route: 'POST /api/factory/items/{id}/commands',
+    iDs: {'id': 'w-1'},
+    item: 'w-1',
+    kind: 'approve',
+    status: 200,
+  ),
+  const contract.AuditRecord(
+    ts: '2026-11-17T04:02:00Z',
+    actor: contract.Actor(kind: 'owner'),
+    surface: 'socket',
+    method: 'POST',
+    route: 'POST /api/hosts',
+    iDs: {'name': 'neararc'},
+    status: 200,
+  ),
+  const contract.AuditRecord(
+    ts: '2026-11-17T03:55:00Z',
+    actor: contract.Actor(kind: 'client', name: 'neararc-cli'),
+    surface: 'mcp',
+    method: 'POST',
+    route: 'POST /mcp',
+    tool: 'marshal_work_item',
+    status: 200,
+  ),
+  const contract.AuditRecord(
+    ts: '2026-11-17T03:40:00Z',
+    actor: contract.Actor(kind: 'person', name: 'bob'),
+    surface: 'web',
+    method: 'POST',
+    route: 'POST /api/factory/items/{id}/commands',
+    iDs: {'id': 'w-2'},
+    item: 'w-2',
+    kind: 'merge_pr',
+    status: 409,
+    reason: 'the item is not ready to merge',
+  ),
+  const contract.AuditRecord(
+    ts: '2026-11-17T03:20:00Z',
+    actor: contract.Actor(kind: 'person', name: 'alice'),
+    surface: 'web',
+    method: 'POST',
+    route: 'POST /api/projects',
+    project: '/srv/widgets',
+    status: 201,
+  ),
+];
+
+/// A log whose newest record is a refusal the transport answered 200: a
+/// JSON-RPC tool call on `/mcp` that carried an error. It renders with the
+/// refusal marker and its reason, which a status threshold alone would miss.
+final _auditRefusedRecords = <contract.AuditRecord>[
+  const contract.AuditRecord(
+    ts: '2026-11-17T04:20:00Z',
+    actor: contract.Actor(kind: 'client', name: 'neararc-cli'),
+    surface: 'mcp',
+    method: 'POST',
+    route: 'POST /mcp',
+    tool: 'marshal_merge',
+    status: 200,
+    reason: 'the item is not a draft',
+  ),
+  ..._auditRecords,
+];
+
+/// The subscription-plan readings the Connections, Usage and Overview fixtures
+/// draw (subscription usage design U5).
+///
+/// Three shapes the readers actually report: a legacy Ollama plan (two windows
+/// and no balance), a current one (a balance out of an allowance, and the month
+/// window it is spent from), and Codex's two windows. Every reading is taken
+/// four minutes ago, so it is old enough to show its age and too fresh to be
+/// stale.
+List<PlanReading> _planReadings() => [
+  PlanReading(
+    host: 'local',
+    provider: 'ollama-cloud',
+    windows: [
+      PlanWindow(
+        label: '5 hours',
+        used: .72,
+        resetAt: shellNow.add(const Duration(hours: 2, minutes: 18)),
+      ),
+      PlanWindow(
+        label: 'week',
+        used: .31,
+        resetAt: shellNow.add(const Duration(days: 3)),
+      ),
+    ],
+    observedAt: shellNow.subtract(const Duration(minutes: 4)),
+    source: 'poll',
+  ),
+  PlanReading(
+    host: 'local',
+    provider: 'ollama-cloud-pro',
+    plan: 'pro',
+    windows: [
+      PlanWindow(
+        label: 'month',
+        used: .275,
+        resetAt: shellNow.add(const Duration(days: 19)),
+      ),
+    ],
+    balances: [
+      PlanBalance(
+        label: 'included',
+        remaining: 72.5,
+        allowance: 100,
+        currency: 'USD',
+      ),
+      PlanBalance(label: 'purchased', remaining: 25, currency: 'USD'),
+    ],
+    observedAt: shellNow.subtract(const Duration(minutes: 4)),
+    source: 'poll',
+  ),
+  PlanReading(
+    host: 'local',
+    provider: 'chatgpt',
+    plan: 'plus',
+    windows: [
+      PlanWindow(
+        label: '5 hours',
+        used: .94,
+        resetAt: shellNow.add(const Duration(minutes: 41)),
+      ),
+      PlanWindow(
+        label: 'week',
+        used: .5,
+        resetAt: shellNow.add(const Duration(days: 2)),
+      ),
+    ],
+    observedAt: shellNow.subtract(const Duration(minutes: 2)),
+    source: 'response',
+  ),
+];
+
+/// The plan readings as the sections hold them, with the clock pinned to
+/// [shellNow] so an age and a reset read the same on every run.
+PlanUsageModel _plans() =>
+    PlanUsageModel.fixture(readings: _planReadings(), now: () => shellNow);
+
+/// The windows at or above 90%, as the Overview warns about them (decision 4).
+/// One, out of the fixture's three readers: Codex's five-hour window at 94% —
+/// the legacy plan's session window sits at 72 and reports no warning.
+List<PlanWarning> _planWarnings() => [
+  for (final reading in _plans().readings)
+    for (final window in reading.nearLimit)
+      PlanWarning(reading: reading, window: window),
+];
+
+/// The readings at the edges decision 2 names, for the screen cases that draw
+/// them: one old enough to be stale, one whose last attempt failed while its
+/// numbers stand, a provider that reports nothing at all (which draws nothing),
+/// and a plan name long enough to test the header's pill where it is narrowest.
+///
+/// [stale] is false for the state cases: a stale marker is a `StateMessage` of
+/// its own, and states_test allows a case to show only the state it is
+/// registered for. The stale rendering is drawn by the `ready` case, which is
+/// the one every gauntlet pumps first.
+PlanUsageModel _edgePlans({bool stale = true}) => PlanUsageModel.fixture(
+  readings: [
+    PlanReading(
+      host: 'local',
+      provider: 'ollama-cloud',
+      windows: [
+        PlanWindow(
+          label: '5 hours',
+          used: .72,
+          resetAt: shellNow.add(const Duration(hours: 2)),
+        ),
+      ],
+      // Twelve minutes: past the ten the design marks a reading stale at.
+      observedAt: shellNow.subtract(Duration(minutes: stale ? 12 : 4)),
+      source: 'poll',
+    ),
+    PlanReading(
+      host: 'local',
+      provider: 'chatgpt',
+      plan: 'plus',
+      windows: [
+        PlanWindow(
+          label: '5 hours',
+          used: .94,
+          resetAt: shellNow.add(const Duration(minutes: 41)),
+        ),
+      ],
+      observedAt: shellNow.subtract(const Duration(minutes: 2)),
+      source: 'response',
+      error:
+          'the balance endpoint answered 429: you have reached your session '
+          'usage limit',
+    ),
+    // A provider the bridge names and reports nothing about, and which the
+    // local host has a row for: it must draw no meter at all.
+    PlanReading(
+      host: 'local',
+      provider: 'local',
+      observedAt: shellNow.subtract(const Duration(minutes: 1)),
+      source: 'poll',
+    ),
+    PlanReading(
+      host: 'local',
+      provider: 'ollama-cloud-pro',
+      plan: 'a plan name long enough that it has to be cut where it is drawn',
+      windows: [
+        PlanWindow(
+          label: 'month',
+          used: .34,
+          resetAt: shellNow.add(const Duration(days: 19)),
+        ),
+      ],
+      balances: [
+        PlanBalance(
+          label: 'included',
+          remaining: 66,
+          allowance: 100,
+          currency: 'USD',
+        ),
+      ],
+      observedAt: shellNow.subtract(const Duration(minutes: 3)),
+      source: 'poll',
+    ),
+  ],
+  now: () => shellNow,
+);
+
 /// The Settings place, with the sections this build has and the rest planned.
 /// [section] is the index in the design's order: 0 Hosts … 9 General.
+///
+/// [plans] is the subscription-plan readings the Connections and Usage
+/// sections draw (subscription usage design U5): null is a build with no plan
+/// reader, which must draw no meter at all.
 Widget _settings({
   int section = 0,
   StateKind? state,
+  PlanUsageModel? plans,
   contract.CallerIdentity? identity = _signedInAsAlice,
+  AuditLogModel? auditLog,
 }) {
   final preferences = GeneralPreferences();
   final hosts = HostsModel.fixture(
@@ -1929,6 +2248,17 @@ Widget _settings({
     ),
     now: () => shellNow,
   );
+  // What changed on this host, from every surface (who-did-what plan 3, task
+  // 2): a person approving work over the web listener, the owner adding a host
+  // over the socket, an MCP client calling a tool, a project added, and one
+  // refusal that says why.
+  final audit =
+      auditLog ??
+      AuditLogModel.fixture(
+        records: _auditRecords,
+        titles: const _FixtureAuditTitles(),
+        now: () => shellNow,
+      );
   final notifications = NotificationsModel.fixture(
     webhooks: const [
       NotifyWebhook(
@@ -2127,8 +2457,12 @@ Widget _settings({
           ),
         ),
       ),
-      SettingsSectionKind.connections: (state) =>
-          ConnectionsSection(model: connections, state: state),
+      SettingsSectionKind.connections: (state) => ConnectionsSection(
+        model: connections,
+        state: state,
+        host: 'local',
+        plans: plans,
+      ),
       SettingsSectionKind.models: (state) =>
           ModelsSection(model: models, state: state),
       SettingsSectionKind.agents: (state) => AgentsSection(
@@ -2145,13 +2479,15 @@ Widget _settings({
       SettingsSectionKind.network: (state) =>
           NetworkSection(model: network, state: state),
       SettingsSectionKind.usage: (state) =>
-          UsageSection(model: usage, state: state),
+          UsageSection(model: usage, state: state, host: 'local', plans: plans),
       SettingsSectionKind.notifications: (state) =>
           NotificationsSection(model: notifications, state: state),
       SettingsSectionKind.access: (state) =>
           AccessSection(model: access, state: state),
       SettingsSectionKind.factory: (state) =>
           FactorySection(model: factoryLanes, state: state),
+      SettingsSectionKind.audit: (state) =>
+          AuditSection(model: audit, state: state),
       SettingsSectionKind.general: (state) =>
           GeneralSection(model: general, state: state),
     },
@@ -2296,6 +2632,19 @@ const _identityNotTrusted = contract.CallerIdentity(
       '([daemon] web_proxy_secret)',
 );
 
+/// A loopback listener whose identity header is Tailscale's, with no proxy
+/// secret: the listener cannot trust it, so Access suggests the unix web
+/// listener tailscale serve can publish (who-did-what D9).
+const _tailscaleNotTrusted = contract.CallerIdentity(
+  actor: contract.Actor(kind: 'unidentified'),
+  configured: true,
+  trusted: false,
+  reason:
+      'the web listener is a loopback address and no proxy secret is set '
+      '([daemon] web_proxy_secret)',
+  header: 'Tailscale-User-Login',
+);
+
 /// The registry of screens. F0 has one, the gallery; each later phase adds
 /// its screens here with fixture data, and `tooltips_test.dart`,
 /// `states_test.dart` and `overflow_test.dart` then hold them to the design
@@ -2369,10 +2718,29 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'marshal · factory access',
+    ready: () => _marshalAccessPlace(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _marshalAccessPlace(state: kind),
+    },
+  ),
+  ScreenCase(
     name: 'overview',
     ready: () => _overview(),
     states: {
       for (final kind in requiredStates) kind: () => _overview(state: kind),
+    },
+  ),
+  // A plan window at or above 90% (subscription usage design decision 4): the
+  // warning names the provider, the host and the reset, and opens that host's
+  // Connections section.
+  ScreenCase(
+    name: 'overview · a plan near its limit',
+    ready: () => _overview(planWarnings: _planWarnings()),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _overview(state: kind, planWarnings: _planWarnings()),
     },
   ),
   // A first run (first-run plan, task 3): the "Getting set up" card, on a new
@@ -2472,6 +2840,84 @@ final screens = <ScreenCase>[
     ready: () => _floorQueue(),
     states: {
       for (final kind in requiredStates) kind: () => _floorQueue(state: kind),
+    },
+  ),
+  // The queue page's sections (factory queue page D2): lanes, the bridge's
+  // claim order as Up next, and the blocked orders worded as what unblocks
+  // them.
+  ScreenCase(
+    name: 'factory floor queue · lanes busy',
+    ready: () => _floorQueueBusy(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorQueueBusy(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'factory floor queue · free lanes',
+    ready: () => _floorQueueFreeLanes(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorQueueFreeLanes(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'factory floor queue · blocked',
+    ready: () => _floorQueueBlocked(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorQueueBlocked(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'factory floor queue · old daemon',
+    ready: () => _floorQueueOldDaemon(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorQueueOldDaemon(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'factory floor queue · graph collapsed',
+    ready: () => _floorQueueGraph(folded: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorQueueGraph(state: kind, folded: true),
+    },
+  ),
+  ScreenCase(
+    name: 'factory floor queue · graph open',
+    ready: () => _floorQueueGraph(folded: false),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorQueueGraph(state: kind, folded: false),
+    },
+  ),
+  // The readable order graph (factory queue page D3): a 45-item queue with 25
+  // roots, 11 of them linked to nothing. The graph open as it starts, the
+  // same queue with one chain focused, and with a chain selected on a phone.
+  ScreenCase(
+    name: 'factory floor queue · 45 items',
+    ready: () => _floorQueueLarge(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorQueueLarge(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'factory floor queue · one chain focused',
+    ready: () => _floorQueueLarge(chainItem: 'wo-37'),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorQueueLarge(state: kind, chainItem: 'wo-37'),
+    },
+  ),
+  ScreenCase(
+    name: 'factory floor queue · a chain on a phone',
+    ready: () => _floorQueueLarge(chainItem: 'wo-38'),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorQueueLarge(state: kind, chainItem: 'wo-38'),
     },
   ),
   // The strix incident of 13 December: an order whose review finished waits
@@ -2575,6 +3021,16 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _floorAttention(withReady: true, state: kind),
+    },
+  ),
+  // One item the Studio could not decode (self-resolving stops 8): one row
+  // saying so, beside the readable orders.
+  ScreenCase(
+    name: 'floor · an unreadable item',
+    ready: () => _floorUnreadable(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorUnreadable(state: kind),
     },
   ),
   // A factory worker parked on a request for the person (the queue's `ask`):
@@ -2728,6 +3184,82 @@ final screens = <ScreenCase>[
         kind: () => _workItemScreen(state: kind, itemState: 'ready'),
     },
   ),
+  // A plan change waiting for the person (plan change review plan, task 2):
+  // the approved plan against the proposed one as changed lines, the
+  // assessment's state — "Not assessed", which is what the shipped daemon's
+  // proposals carry — and who proposed it. The card's three commands are
+  // wired, so the Authorize sheet, Reject and Withdraw are drawn.
+  ScreenCase(
+    name: 'work item · a plan change waiting',
+    ready: () => _workItemScreen(
+      itemState: 'implementing',
+      decisionKind: null,
+      proposals: [planProposal()],
+      planChangeActions: true,
+    ),
+    states: {
+      for (final state in requiredStates)
+        state: () => _workItemScreen(
+          state: state,
+          itemState: 'implementing',
+          decisionKind: null,
+          proposals: [planProposal()],
+          planChangeActions: true,
+        ),
+    },
+  ),
+  // The same change with a planner's judgement on it: the card says what the
+  // assessment recommends, and the sheet's defaults follow it.
+  ScreenCase(
+    name: 'work item · a plan change assessed',
+    ready: () => _workItemScreen(
+      itemState: 'implementing',
+      decisionKind: null,
+      proposals: [
+        planProposal(
+          assessmentState: 'assessed',
+          assessment: planChangeAssessment,
+        ),
+      ],
+      planChangeActions: true,
+    ),
+    states: {
+      for (final state in requiredStates)
+        state: () => _workItemScreen(
+          state: state,
+          itemState: 'implementing',
+          decisionKind: null,
+          proposals: [
+            planProposal(
+              assessmentState: 'assessed',
+              assessment: planChangeAssessment,
+            ),
+          ],
+          planChangeActions: true,
+        ),
+    },
+  ),
+  // Authorized but not yet applied: the change applies at the item's next
+  // step, and the decision the item is stopped on is Retry beside it.
+  ScreenCase(
+    name: 'work item · a plan change authorized',
+    ready: () => _workItemScreen(
+      itemState: 'needs_input',
+      decisionKind: 'worker_failed',
+      proposals: [planProposal(status: 'authorized')],
+      planChangeActions: true,
+    ),
+    states: {
+      for (final state in requiredStates)
+        state: () => _workItemScreen(
+          state: state,
+          itemState: 'needs_input',
+          decisionKind: 'worker_failed',
+          proposals: [planProposal(status: 'authorized')],
+          planChangeActions: true,
+        ),
+    },
+  ),
   // A ready item whose merge waits on a need (factory reliability 10): the
   // card names the need by short id and title, opens it, and draws Merge and
   // complete disabled with the sentence that says what brings it.
@@ -2851,10 +3383,7 @@ final screens = <ScreenCase>[
   // What a work item waits for, one case per decision kind (factory decision
   // 7): a failure it retries, and an outcome nobody knows that it reconciles.
   // The question it answers is the case above.
-  for (final (name, kind) in const [
-    ('a failure', 'worker_failed'),
-    ('an unknown outcome', 'recovery'),
-  ])
+  for (final (name, kind) in const [('a failure', 'worker_failed')])
     ScreenCase(
       name: 'work item · $name',
       ready: () => _workItemScreen(decisionKind: kind),
@@ -2863,6 +3392,35 @@ final screens = <ScreenCase>[
           state: () => _workItemScreen(state: state, decisionKind: kind),
       },
     ),
+  // An unknown outcome after a worker's turn: the stop names the worker.
+  ScreenCase(
+    name: 'work item · an unknown outcome',
+    ready: () =>
+        _workItemScreen(decisionKind: 'recovery', uncertainStep: 'implement'),
+    states: {
+      for (final state in requiredStates)
+        state: () => _workItemScreen(
+          state: state,
+          decisionKind: 'recovery',
+          uncertainStep: 'implement',
+        ),
+    },
+  ),
+  // An unknown outcome at a bridge step: the stop names the step, and says no
+  // worker is involved.
+  ScreenCase(
+    name: 'work item · a recovery at a restack',
+    ready: () =>
+        _workItemScreen(decisionKind: 'recovery', uncertainStep: 'restack'),
+    states: {
+      for (final state in requiredStates)
+        state: () => _workItemScreen(
+          state: state,
+          decisionKind: 'recovery',
+          uncertainStep: 'restack',
+        ),
+    },
+  ),
   // An unknown outcome whose worker's runtime is still live: the attestation
   // would be refused, so the card offers to stop the worker and record it
   // stopped instead (web/bridge/factory_stop_worker.go).
@@ -3221,8 +3779,45 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
-    name: 'project · defaults',
+    name: 'project · defaults · marshal access',
     ready: () => _projectScreen(tab: 3),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _projectScreen(tab: 3, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'project · defaults · marshal access stale',
+    ready: () =>
+        _projectScreen(tab: 3, access: MarshalAccessModel.fixture(stale: true)),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _projectScreen(tab: 3, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'project · defaults · marshal access read-only',
+    ready: () => _projectScreen(
+      tab: 3,
+      access: MarshalAccessModel.fixture(
+        view: marshalAccessFixture(editable: false),
+      ),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _projectScreen(tab: 3, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'project · defaults · marshal access without id',
+    ready: () => _projectScreen(
+      tab: 3,
+      access: MarshalAccessModel(
+        projectId: '',
+        read: () async => marshalAccessFixture(),
+        write: (_) async => marshalAccessFixture(),
+      ),
+    ),
     states: {
       for (final kind in requiredStates)
         kind: () => _projectScreen(tab: 3, state: kind),
@@ -3241,6 +3836,34 @@ final screens = <ScreenCase>[
     ready: () => _shell(),
     states: {
       for (final kind in requiredStates) kind: () => _shell(state: kind),
+    },
+  ),
+  // The one navigation panel in each of its states (design-system.md
+  // §Navigation): expanded, and slim, over the app's places and over
+  // Settings' sections. Below `Layout.narrow` the expanded panel is the
+  // drawer beneath the app bar.
+  ScreenCase(
+    name: 'shell · navigation expanded',
+    ready: () => _shell(expanded: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _shell(state: kind, expanded: true),
+    },
+  ),
+  ScreenCase(
+    name: 'shell · settings expanded',
+    ready: () => _shell(place: _settingsAt, expanded: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _shell(state: kind, place: _settingsAt, expanded: true),
+    },
+  ),
+  ScreenCase(
+    name: 'shell · settings collapsed',
+    ready: () => _shell(place: _settingsAt),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _shell(state: kind, place: _settingsAt),
     },
   ),
   ScreenCase(
@@ -3453,6 +4076,33 @@ final screens = <ScreenCase>[
         kind: () => _settings(section: 2, state: kind),
     },
   ),
+  // The subscription plans a host's providers report (subscription usage design
+  // U5, decision 2): a legacy two-window plan, a current one with a balance and
+  // its month window, and Codex's two windows, all drawn above the rows.
+  ScreenCase(
+    name: 'settings · connections · plans',
+    ready: () => _settings(section: 2, plans: _plans()),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 2, state: kind, plans: _plans()),
+    },
+  ),
+  // The same readers at the three edges decision 2 names (plan task 2): a
+  // reading old enough to be stale, one whose last attempt failed while its
+  // numbers stand, a provider that reports nothing, and a plan name long enough
+  // to test the pillar the header draws it in where the window is narrowest.
+  ScreenCase(
+    name: 'settings · connections · plans · stale and failed',
+    ready: () => _settings(section: 2, plans: _edgePlans()),
+    states: {
+      // The state cases carry the same readings but no stale one: a stale
+      // marker is its own `StateMessage`, and a state case may show only the
+      // state it is registered for.
+      for (final kind in requiredStates)
+        kind: () =>
+            _settings(section: 2, state: kind, plans: _edgePlans(stale: false)),
+    },
+  ),
   ScreenCase(
     name: 'settings · models',
     ready: () => _settings(section: 3),
@@ -3534,6 +4184,16 @@ final screens = <ScreenCase>[
         kind: () => _settings(section: 7, state: kind),
     },
   ),
+  // The *Plans* group above the spend chart (decision 3): absent without a
+  // reading, present with one.
+  ScreenCase(
+    name: 'settings · usage · plans',
+    ready: () => _settings(section: 7, plans: _plans()),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 7, state: kind, plans: _plans()),
+    },
+  ),
   ScreenCase(
     name: 'settings · notifications',
     ready: () => _settings(section: 8),
@@ -3581,6 +4241,15 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'settings · access · Tailscale header not trusted',
+    ready: () => _settings(section: 9, identity: _tailscaleNotTrusted),
+    states: {
+      for (final kind in requiredStates)
+        kind: () =>
+            _settings(section: 9, state: kind, identity: _tailscaleNotTrusted),
+    },
+  ),
+  ScreenCase(
     name: 'settings · general',
     ready: () => _settings(section: 10),
     states: {
@@ -3594,6 +4263,83 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _settings(section: 11, state: kind),
+    },
+  ),
+  // What changed on this host (who-did-what plan 3, task 2). The ready case is
+  // a list with a record from every surface the daemon records.
+  ScreenCase(
+    name: 'settings · audit',
+    ready: () => _settings(section: 12),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 12, state: kind),
+    },
+  ),
+  // The same log narrowed to one person: the filter in force is on the menu.
+  ScreenCase(
+    name: 'settings · audit · filtered',
+    ready: () => _settings(
+      section: 12,
+      auditLog: AuditLogModel.fixture(
+        records: _auditRecords,
+        person: 'bob',
+        now: () => shellNow,
+      ),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(
+          section: 12,
+          state: kind,
+          auditLog: AuditLogModel.fixture(
+            records: _auditRecords,
+            person: 'bob',
+            now: () => shellNow,
+          ),
+        ),
+    },
+  ),
+  // A refusal, which says why it was refused: the newest record is an MCP tool
+  // call the bridge turned down on a 200, so its reason is read from the
+  // record rather than from a status threshold.
+  ScreenCase(
+    name: 'settings · audit · refused',
+    ready: () => _settings(
+      section: 12,
+      auditLog: AuditLogModel.fixture(
+        records: _auditRefusedRecords,
+        titles: const _FixtureAuditTitles(),
+        now: () => shellNow,
+      ),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(
+          section: 12,
+          state: kind,
+          auditLog: AuditLogModel.fixture(
+            records: _auditRefusedRecords,
+            titles: const _FixtureAuditTitles(),
+            now: () => shellNow,
+          ),
+        ),
+    },
+  ),
+  // A host that keeps no audit log at all: an older daemon, which says so in
+  // words rather than reporting a failed read.
+  ScreenCase(
+    name: 'settings · audit · no log',
+    ready: () => _settings(
+      section: 12,
+      auditLog: AuditLogModel.fixture(noLog: true, now: () => shellNow),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(
+          section: 12,
+          state: kind,
+          auditLog: AuditLogModel.fixture(noLog: true, now: () => shellNow),
+        ),
     },
   ),
   ScreenCase(
@@ -3842,6 +4588,15 @@ final screens = <ScreenCase>[
         kind: () => ChangesTab(model: _changesModel(), state: kind),
     },
   ),
+  // A work item's Checks tab beside the reviewer's verdict (factory OCR D4):
+  // the Open Code Review shadow section, its coverage and its findings.
+  ScreenCase(
+    name: 'work item checks · open code review',
+    ready: () => _ocrChecksTab(),
+    states: {
+      for (final kind in requiredStates) kind: () => _ocrChecksTab(state: kind),
+    },
+  ),
   ScreenCase(
     name: 'fleet recovery',
     ready: () => _recoveryPanel(),
@@ -3851,6 +4606,51 @@ final screens = <ScreenCase>[
     },
   ),
 ];
+
+/// The views that are not screens, and so have no §7 data state to handle.
+///
+/// They draw inside another screen — the add-a-host form the app opens on with
+/// nothing reachable (native apps 3, task 1), and a command's output under the
+/// composer — so they are registered here rather than in [screens]: the shape
+/// loop pumps them at every width, scale and phone shape, which is what keeps
+/// a layout regression in a band this small from passing quietly.
+final views = <ScreenCase>[
+  ScreenCase(name: 'first run', ready: _firstRunScreen, states: const {}),
+  ScreenCase(
+    name: 'command result',
+    ready: _commandResultView,
+    states: const {},
+  ),
+];
+
+/// The app with nothing reachable yet (native apps D3, D6): the add-a-host form
+/// itself, which is what a phone with no host added opens on.
+Widget _firstRunScreen() => FirstRun(
+  model: HostsModel.fixture(
+    const [],
+    urlHosts: UrlHosts(_MemoryPreferences()),
+    probeUrl: _fixtureProbe,
+  ),
+  onAdded: () {},
+);
+
+/// A command's answer under the composer: a panel of rows, which is the shape
+/// whose height cap this change added (native apps 3, task 2).
+Widget _commandResultView() => CommandResultView(
+  name: 'status',
+  result: const CommandOutput(
+    title: '/status',
+    footer: 'Read from the daemon the Studio is attached to.',
+    rows: [
+      CommandOutputRow(header: 'Session'),
+      CommandOutputRow(text: 'a-1', detail: 'Clean up the test fixtures'),
+      CommandOutputRow(text: 'step 3 of 7', detail: 'Removing the fixtures'),
+      CommandOutputRow(header: 'Fleet'),
+      CommandOutputRow(text: '3 agents', detail: '1 needs you'),
+    ],
+  ),
+  onDismiss: () {},
+);
 
 /// The retained work the recovery screen shows: one record in each state the
 /// operator has to tell apart (F02), the uncertain one carrying the checkout
@@ -4472,6 +5272,54 @@ Widget _marshalPlace({StateKind? state, MarshalModel? model}) {
   );
 }
 
+/// The Marshal destination on a task whose factory access can be read: the
+/// task's Factory access row (access findings 1-2, decision 2).
+Widget _marshalAccessPlace({StateKind? state}) {
+  final task = MarshalTask(
+    id: 't-1',
+    sessionId: 'sess-1',
+    title: 'Which project needs a decision?',
+    state: MarshalTaskState.open,
+    updatedAt: shellNow.subtract(const Duration(minutes: 4)),
+    host: 'local',
+    scope: const [MarshalTarget(host: 'local', projectId: 'p-alpha')],
+  );
+  return _marshalPlace(
+    state: state,
+    model: MarshalModel.seeded(
+      host: 'local',
+      tasks: [task],
+      task: task,
+      read: _marshalRead(),
+      readAt: shellNow,
+      now: () => shellNow,
+      access: ({required projectId, sessionId}) async =>
+          contract.MarshalAccessView(
+            state: 'connected',
+            projectID: projectId,
+            default_: contract.MarshalAccessLayer(
+              access: const contract.MarshalFactoryAccess(
+                read: true,
+                createDraft: true,
+              ),
+              version: 'v1',
+            ),
+            override: contract.MarshalAccessLayer(
+              access: const contract.MarshalFactoryAccess(editDraft: true),
+              version: 'v2',
+            ),
+            effective: const contract.MarshalFactoryAccess(
+              read: true,
+              createDraft: true,
+              editDraft: true,
+              approvalAuthority: 'user_directed',
+            ),
+            editable: true,
+          ),
+    ),
+  );
+}
+
 /// One work item as the enforcement tests pump it: a decision pending, one
 /// worker, a round with a passing check and a review finding, and its history.
 ///
@@ -4497,6 +5345,10 @@ Widget _marshalPlace({StateKind? state, MarshalModel? model}) {
 /// [deliveryMerged] is the item its delivery choice is asked on: its delivery
 /// pull request merged and the run waits on the person, so the item holds that
 /// merged pull request rather than an open one (factory reliability, finding 3).
+///
+/// [uncertainStep] is the newest effect, left uncertain by an interrupted
+/// effect of that kind: a recovery decision names that step rather than the
+/// worker when it is not a worker's turn.
 contract.FactoryItem _workItem({
   String id = 'item-8',
   String title = 'Work item thread',
@@ -4509,6 +5361,7 @@ contract.FactoryItem _workItem({
   List<String> needs = const [],
   bool legible = false,
   bool activeRun = false,
+  String? uncertainStep,
   bool deliveryMerged = false,
   bool reviewingBesideChecks = false,
   contract.FactoryDeliveryRecord? delivery,
@@ -4519,6 +5372,12 @@ contract.FactoryItem _workItem({
   // Whether the history names who did each thing, as a journal written after
   // actors existed does (who-did-what D3).
   bool named = false,
+  // The plan changes the journal holds for this item (plan change review plan,
+  // task 2): one proposal each, in the shape the bridge writes them.
+  List<Map<String, Object?>> proposals = const [],
+  // The newest round's Open Code Review shadow evidence (factory OCR D4): the
+  // Checks tab draws it beside the verdict, and the legacy fixture carries none.
+  contract.FactoryOCRRun? ocrRun,
 }) => contract.FactoryItem.fromJson({
   'id': id,
   'title': title,
@@ -4620,6 +5479,7 @@ contract.FactoryItem _workItem({
             },
       'startedAt': '2026-11-17T03:50:00Z',
       'finishedAt': '2026-11-17T04:00:00Z',
+      'ocrRun': ?ocrRun?.toJson(),
     },
   ],
   'workers': <Object?>[
@@ -4676,6 +5536,19 @@ contract.FactoryItem _workItem({
         'expectedBase': 'base-1',
         'createdAt': '2026-11-17T04:10:00Z',
       },
+    if (uncertainStep != null)
+      {
+        'id': 'effect-uncertain',
+        'kind': uncertainStep,
+        'status': 'uncertain',
+        'workerRole': 'implementer',
+        'round': 1,
+        'approvalRevision': 1,
+        'worker': null,
+        'expectedHead': 'head-1',
+        'expectedBase': 'base-1',
+        'createdAt': '2026-11-17T04:05:00Z',
+      },
   ],
   // The work this item builds on, and the base its pull request was made on
   // (queue spec §4.2): what a finish that waits on another merge reads.
@@ -4711,6 +5584,9 @@ contract.FactoryItem _workItem({
             ],
         },
   if (delivery != null) 'delivery': delivery.toJson(),
+  // The plan changes the journal holds, oldest first (plan change review plan,
+  // task 2). An item with none is drawn exactly as it was before they existed.
+  if (proposals.isNotEmpty) 'proposals': proposals,
   'history': legible
       ? _legibilityHistory(decisionKind ?? '')
       : <Object?>[
@@ -4790,6 +5666,53 @@ const List<String> leftForPersonSteps = [
   'Run the suite on Fedora (needs a Fedora machine)',
   'Publish the package (needs a registry token)',
 ];
+
+/// One plan change as the journal holds it (plan change review plan, task 2):
+/// the candidate, the approved revision it was written against, its state and
+/// how its assessment ended.
+///
+/// The candidate differs from the draft's plan, so the card draws changed lines
+/// rather than an empty comparison. `assessmentState` is `unavailable` by
+/// default, which is what the shipped daemon's proposals carry: it wires no
+/// plan-revision planner.
+Map<String, Object?> planProposal({
+  String id = 'rev-plan-change',
+  int version = 3,
+  String status = 'awaiting_authorization',
+  String assessmentState = 'unavailable',
+  String plan =
+      '## Task 1\nRead the plan change.\n## Task 2\nAuthorize it.\n'
+      '## Task 3\nShip it.\n',
+  String createdBy = 'studio',
+  Map<String, Object?>? assessment,
+}) => {
+  'id': id,
+  'version': version,
+  'baseRevision': 1,
+  'baseHash': 'hash-1',
+  'plan': plan,
+  'spec': 'Ship the work item thread.',
+  'candidateHash': 'candidate-$id',
+  'createdBy': createdBy,
+  'autoAssess': true,
+  'status': status,
+  'assessmentState': assessmentState,
+  'assessment': ?assessment,
+  'createdAt': '2026-11-17T04:10:00Z',
+  'updatedAt': '2026-11-17T04:10:00Z',
+};
+
+/// A planner's recorded judgement, as an assessed proposal carries one: what
+/// the change touches, the routing it recommends and when it should apply.
+const Map<String, Object?> planChangeAssessment = {
+  'classification': 'scope_change',
+  'reason': 'the second task decides how the delivery is cut',
+  'recommendation': 'amend',
+  'strategy': 'wait_safe',
+  'assessorId': 'planner-1',
+  'candidateHash': 'candidate-rev-plan-change',
+  'baseRevision': 1,
+};
 
 /// What the bridge wrote when [decisionKind] stopped the item, in the
 /// fixture's own words: the evidence a stop card and an activity entry keep
@@ -4879,6 +5802,47 @@ Widget _discardSheet() => discardSheetFor(
   ],
 );
 
+/// The work item's Checks tab with an Open Code Review shadow run (factory OCR
+/// D4): the separate section a person reads beside the reviewer's verdict. It
+/// sits in a scroll view because the page the tab lives on scrolls, so a long
+/// coverage list at a large text scale grows rather than overflowing.
+Widget _ocrChecksTab({StateKind? state}) => SingleChildScrollView(
+  padding: const EdgeInsets.all(Space.s16),
+  child: ChecksTab(
+    item: wmodel.WorkItemView.of(
+      'local',
+      _workItem(
+        itemState: 'checking',
+        ocrRun: factoryOcrRun(
+          state: 'complete',
+          selected: 3,
+          completed: 2,
+          reused: 1,
+          elapsedMs: 48000,
+          usage: const {
+            'inputTokens': 1200,
+            'outputTokens': 400,
+            'totalTokens': 1600,
+          },
+          findings: const [
+            {
+              'id': 'f1',
+              'severity': 'high',
+              'category': 'correctness',
+              'path': 'app/lib/src/a.dart',
+              'startLine': 12,
+              'endLine': 18,
+              'explanation': 'The change reads a field before checking it.',
+            },
+          ],
+        ),
+      ),
+    ),
+    state: state,
+    onOpenOcrLocation: (_) {},
+  ),
+);
+
 /// The work item's thread, or one of its §7 states.
 ///
 /// [adoptHead] is the host's adoption: a host that cannot adopt draws none, so
@@ -4914,6 +5878,7 @@ Widget _workItemScreen({
   bool stopWorker = false,
   bool legible = false,
   bool activeRun = false,
+  String? uncertainStep,
   contract.FactoryDeliveryRecord? delivery,
   Map<String, Object?>? planFrom,
   Map<String, Object?>? specFrom,
@@ -4923,6 +5888,8 @@ Widget _workItemScreen({
   bool named = false,
   List<WorkerAskView> workerAsk = const [],
   List<String> leftForPerson = const [],
+  List<Map<String, Object?>> proposals = const [],
+  bool planChangeActions = false,
 }) => WorkItemScreen(
   item: wmodel.WorkItemView.of(
     'local',
@@ -4938,6 +5905,7 @@ Widget _workItemScreen({
       needs: needs,
       legible: legible,
       activeRun: activeRun,
+      uncertainStep: uncertainStep,
       deliveryMerged: deliveryMerged,
       delivery: delivery,
       planFrom: planFrom,
@@ -4945,9 +5913,27 @@ Widget _workItemScreen({
       discardedReason: discardedReason,
       leftForPerson: leftForPerson,
       named: named,
+      proposals: proposals,
     ),
-    items: items,
-    status: status,
+    items: items.isNotEmpty
+        ? items
+        : [
+            factoryItem(
+              id: 'wo-donor',
+              title: 'Urgent fix',
+              state: 'queued',
+              project: '/home/u/alpha',
+              repo: 'repo-1',
+            ),
+          ],
+    status:
+        status ??
+        factoryStatusOf(
+          id,
+          priority: 'normal',
+          effectivePriority: 'urgent',
+          inheritedFrom: 'wo-donor',
+        ),
   ),
   state: state,
   now: shellNow,
@@ -4958,6 +5944,10 @@ Widget _workItemScreen({
   // The host's navigation: a card whose finish waits on another merge opens
   // that item, and a host that cannot navigate draws no such action.
   onOpenItem: openItem ? (_) {} : null,
+  onSetPriority: (_) {},
+  // What changed about this item, read from the audit log (who-did-what D5,
+  // plan 3 task 3).
+  onOpenAudit: () {},
   onRefreshSources: specFrom == null && planFrom == null
       ? null
       : () async => const <wmodel.WorkItemSourceRefresh>[],
@@ -4973,6 +5963,14 @@ Widget _workItemScreen({
   // The workers parked on a request for the person, as the item page draws
   // them (factory reliability finding 7).
   workerAsks: workerAsk,
+  // The plan change waiting for the person, and the three commands a host
+  // sends from its card (plan change review plan, tasks 2 and 3).
+  onAuthorizePlanChange: planChangeActions
+      ? (routing, strategy) async {}
+      : null,
+  onRejectPlanChange: planChangeActions ? () async {} : null,
+  onWithdrawPlanChange: planChangeActions ? () async {} : null,
+  onReproposePlanChange: planChangeActions ? () async {} : null,
   onAnswerWorkerAsk: workerAsk.isEmpty
       ? null
       : (ask, action, {reply, answers}) async {},
@@ -5802,6 +6800,8 @@ HandoffModel _movedBranchReview() {
   );
   // The bridge needs a check or the acknowledgement before it stores an item.
   review.setNoRequiredCIAcknowledged(true);
+  // The tier the review would author the draft at (factory queue priority D8).
+  review.setPriority(FactoryPriority.urgent);
   // The refusal is what the sheet is showing: approving is how it is asked for.
   unawaited(review.approve());
   return review;
@@ -6012,11 +7012,17 @@ ProjectModel _projectModel() => ProjectModel(
         'reviewerInstructions': 'Look for missing tests.',
       },
       'automations': {
-        'reviewBot': {'enabled': true, 'repoId': 'repo-1', 'autoPost': false},
+        'reviewBot': {
+          'enabled': true,
+          'repoId': 'repo-1',
+          'skipDrafts': false,
+          'autoPost': false,
+        },
         'ciFixer': {
           'enabled': false,
           'repoId': 'repo-1',
           'branches': ['main'],
+          'push': false,
         },
       },
     }),
@@ -6141,9 +7147,14 @@ BacklogModel _backlogModel() => BacklogModel(
 );
 
 /// The project's page, or one of its §7 states, on one tab.
-Widget _projectScreen({int tab = 0, StateKind? state}) => ProjectPage(
+Widget _projectScreen({
+  int tab = 0,
+  StateKind? state,
+  MarshalAccessModel? access,
+}) => ProjectPage(
   model: _projectModel(),
   backlog: _backlogModel(),
+  access: access ?? MarshalAccessModel.fixture(),
   items: [
     for (final item in [
       factoryItem(id: 'item-1', title: 'Draft the intake', state: 'queued'),
@@ -6213,6 +7224,8 @@ FloorModel _floorModel({
   List<contract.WorkerSubagent>? subagents,
   bool waiting = false,
   List<HealthRow> health = const [],
+  List<contract.FactoryQueueNext>? queueNext,
+  int? queueFree,
 }) {
   final planItem = factoryItem(
     id: 'wo-15',
@@ -6424,6 +7437,8 @@ FloorModel _floorModel({
           'itemId': multiPrItem.id,
           'rank': 'a0',
           'lane': true,
+          'priority': 'urgent',
+          'effectivePriority': 'urgent',
         }),
         item: multiPrItem,
         on: const [],
@@ -6434,6 +7449,8 @@ FloorModel _floorModel({
           'rank': 'a1',
           'lane': false,
           'waiting': 'lane',
+          'priority': 'urgent',
+          'effectivePriority': 'urgent',
         }),
         item: planItem,
         on: const [],
@@ -6456,6 +7473,8 @@ FloorModel _floorModel({
           'lane': false,
           'waiting': 'not_alongside',
           'on': [multiPrItem.id],
+          'priority': 'low',
+          'effectivePriority': 'low',
         }),
         item: readyItem,
         on: [multiPrItem.id],
@@ -6464,6 +7483,18 @@ FloorModel _floorModel({
     lanes: 2,
     held: 1,
     queueHost: 'studio-box',
+    queueNext: queueNext,
+    queueFree: queueFree,
+    statuses: {
+      ('studio-box', multiPrItem.id): factoryStatusOf(
+        multiPrItem.id,
+        waitingOn: 'worker',
+        since: shellNow.subtract(const Duration(minutes: 12)),
+        priority: 'urgent',
+        effectivePriority: 'urgent',
+      ),
+    },
+    now: shellNow,
     // The implementers report what they are doing, their todos and their
     // route; wo-12's plan has five tasks of which two are committed, and
     // wo-14's commits could not be read.
@@ -6623,6 +7654,50 @@ Widget _floorAttention({StateKind? state, bool withReady = false}) {
     ],
   );
 
+  // The bridge's derived statuses, including the priority fields (factory
+  // queue priority D2): wo-chain is urgent, wo-answer inherits it, and wo-lost
+  // is low.
+  final statuses = {
+    ('strix', 'wo-answer'): factoryStatusOf(
+      'wo-answer',
+      waitingOn: 'person',
+      since: shellNow.subtract(const Duration(hours: 6)),
+      priority: 'normal',
+      effectivePriority: 'urgent',
+      inheritedFrom: 'wo-chain',
+    ),
+    ('strix', 'wo-lost'): factoryStatusOf(
+      'wo-lost',
+      waitingOn: 'person',
+      since: shellNow.subtract(const Duration(hours: 5)),
+      priority: 'low',
+      effectivePriority: 'low',
+    ),
+    ('strix', 'wo-chain'): factoryStatusOf(
+      'wo-chain',
+      waitingOn: 'need',
+      since: shellNow.subtract(const Duration(hours: 4)),
+      priority: 'urgent',
+      effectivePriority: 'urgent',
+    ),
+    if (withReady) ...{
+      ('strix', 'wo-top'): factoryStatusOf(
+        'wo-top',
+        waitingOn: 'person',
+        since: shellNow.subtract(const Duration(hours: 3)),
+        priority: 'high',
+        effectivePriority: 'high',
+      ),
+      ('strix', 'wo-base'): factoryStatusOf(
+        'wo-base',
+        waitingOn: 'person',
+        since: shellNow.subtract(const Duration(hours: 1)),
+      ),
+    },
+    ('strix', 'wo-merged-1'): factoryStatusOf('wo-merged-1', waitingOn: 'none'),
+    ('strix', 'wo-merged-2'): factoryStatusOf('wo-merged-2', waitingOn: 'none'),
+  };
+
   final model = buildFloorModel(
     items: [
       (
@@ -6716,40 +7791,9 @@ Widget _floorAttention({StateKind? state, bool withReady = false}) {
     lanes: 3,
     held: 1,
     queueHost: 'strix',
+    statuses: statuses,
     now: shellNow,
   );
-
-  final statuses = {
-    ('strix', 'wo-answer'): factoryStatusOf(
-      'wo-answer',
-      waitingOn: 'person',
-      since: shellNow.subtract(const Duration(hours: 6)),
-    ),
-    ('strix', 'wo-lost'): factoryStatusOf(
-      'wo-lost',
-      waitingOn: 'person',
-      since: shellNow.subtract(const Duration(hours: 5)),
-    ),
-    ('strix', 'wo-chain'): factoryStatusOf(
-      'wo-chain',
-      waitingOn: 'need',
-      since: shellNow.subtract(const Duration(hours: 4)),
-    ),
-    if (withReady) ...{
-      ('strix', 'wo-top'): factoryStatusOf(
-        'wo-top',
-        waitingOn: 'person',
-        since: shellNow.subtract(const Duration(hours: 3)),
-      ),
-      ('strix', 'wo-base'): factoryStatusOf(
-        'wo-base',
-        waitingOn: 'person',
-        since: shellNow.subtract(const Duration(hours: 1)),
-      ),
-    },
-    ('strix', 'wo-merged-1'): factoryStatusOf('wo-merged-1', waitingOn: 'none'),
-    ('strix', 'wo-merged-2'): factoryStatusOf('wo-merged-2', waitingOn: 'none'),
-  };
 
   return FloorScreen(
     model: model,
@@ -6952,6 +7996,39 @@ Widget _workerAskPanel({required bool question}) {
 Widget _floorScreen({StateKind? state}) =>
     _floorWith(_floorModel(), state: state);
 
+/// The Floor with one item the Studio could not decode (self-resolving stops
+/// 8): a readable running item beside a row that says it cannot be read.
+Widget _floorUnreadable({StateKind? state}) => _floorWith(
+  buildFloorModel(
+    items: [
+      (
+        host: 'strix',
+        item: factoryItem(
+          id: 'wo-running',
+          title: 'Running item',
+          state: 'implementing',
+          project: '/home/u/marshal',
+          repo: 'acme/marshal',
+        ),
+      ),
+    ],
+    unreadable: const [
+      FloorUnreadableRow(
+        host: 'strix',
+        id: 'wo-bad',
+        title: 'Legacy approval',
+        error: "type 'Null' is not a subtype of type 'String'",
+      ),
+    ],
+    independentAgents: const [],
+    hosts: const <HostCapacity>[],
+    needsYouCount: 0,
+    readyPullCount: 0,
+    now: shellNow,
+  ),
+  state: state,
+);
+
 /// The Floor with an item pinned to the side (floor-attention D5, D6): one
 /// column beside the list, and the list still usable beside it.
 Widget _floorPinned({StateKind? state}) =>
@@ -6962,7 +8039,8 @@ Widget _floorPinned({StateKind? state}) =>
 /// columns — a phone gets the one-column sheet — so the fixture asks the width
 /// the way `FloorScreen` does rather than pinning the flag on.
 Widget _floorItemModal() {
-  final order = _floorModel().selectedOrder!;
+  final model = _floorModel();
+  final order = model.selectedOrder!;
   return SingleChildScrollView(
     child: Padding(
       padding: const EdgeInsets.all(Space.s16),
@@ -6970,6 +8048,14 @@ Widget _floorItemModal() {
         builder: (context) => floorItemFor(
           order,
           now: shellNow,
+          items: [for (final o in model.allOrders) o.item],
+          status: factoryStatusOf(
+            order.item.id,
+            priority: 'normal',
+            effectivePriority: 'urgent',
+            inheritedFrom: 'wo-15',
+          ),
+          onSetPriority: (_) {},
           twoColumns: MediaQuery.sizeOf(context).width >= Layout.medium,
         ),
       ),
@@ -6980,11 +8066,23 @@ Widget _floorItemModal() {
 /// The item alone, as the phone's sheet draws it (D10): one column, the ask
 /// first.
 Widget _floorItemSheet() {
-  final order = _floorModel().selectedOrder!;
+  final model = _floorModel();
+  final order = model.selectedOrder!;
   return SingleChildScrollView(
     child: Padding(
       padding: const EdgeInsets.all(Space.s16),
-      child: floorItemFor(order, now: shellNow),
+      child: floorItemFor(
+        order,
+        now: shellNow,
+        items: [for (final o in model.allOrders) o.item],
+        status: factoryStatusOf(
+          order.item.id,
+          priority: 'normal',
+          effectivePriority: 'urgent',
+          inheritedFrom: 'wo-15',
+        ),
+        onSetPriority: (_) {},
+      ),
     ),
   );
 }
@@ -7006,7 +8104,21 @@ Widget _floorWith(
   staleAge: state == StateKind.stale ? '4m' : null,
   openChildren: openChildren,
   pinned: pinned,
-  itemBuilder: itemBuilder ? floorItemBuilder(now: shellNow) : null,
+  itemBuilder: itemBuilder
+      ? floorItemBuilder(
+          now: shellNow,
+          items: [for (final o in model.allOrders) o.item],
+          statusFor: (order) => order.item.id == 'wo-12'
+              ? factoryStatusOf(
+                  order.item.id,
+                  priority: 'normal',
+                  effectivePriority: 'urgent',
+                  inheritedFrom: 'wo-15',
+                )
+              : null,
+          onSetPriority: (_) {},
+        )
+      : null,
   onPinned: (_) {},
   onCloseOrder: () {},
   onRetry: () {},
@@ -7260,12 +8372,43 @@ Widget _floorWaiting({StateKind? state}) => _floorWith(
   openChildren: const {'studio-box/ag-impl-1'},
 );
 
-/// The Floor with the queue open: a lane held, three orders waiting, and the
-/// needs and not-alongside edges between them.
-Widget _floorQueue({StateKind? state}) => FloorScreen(
-  model: _floorModel(),
+/// The Floor with the queue open: a lane held, three orders waiting, the
+/// claim order beside them, and the needs and not-alongside edges between
+/// them.
+Widget _floorQueue({StateKind? state}) => _queuePage(
+  _floorModel(
+    queueNext: [
+      contract.FactoryQueueNext.fromJson({
+        'itemId': 'wo-15',
+        'step': 'spawn_implementer',
+        'started': false,
+        'effectivePriority': 'urgent',
+      }),
+      contract.FactoryQueueNext.fromJson({
+        'itemId': 'wo-16',
+        'step': 'resume_reviewer',
+        'started': true,
+        'effectivePriority': 'normal',
+      }),
+    ],
+    queueFree: 1,
+  ),
+  state: state,
+);
+
+/// One queue page fixture, wrapped in the Floor's queue view with the state a
+/// case asks for.
+Widget _queuePage(
+  FloorModel model, {
+  StateKind? state,
+  bool? graphFolded,
+  String? chainItem,
+}) => FloorScreen(
+  model: model,
   now: shellNow,
   showQueue: true,
+  foldOverrides: graphFolded == null ? null : {floorQueueGraphKey: graphFolded},
+  queueChainItem: chainItem,
   queueState: state,
   queueDetail: switch (state) {
     StateKind.error => 'The queue could not be read.',
@@ -7282,7 +8425,473 @@ Widget _floorQueue({StateKind? state}) => FloorScreen(
   onAttachTui: (_) {},
   onOpenTranscript: (_, _) {},
   onMoveQueueRow: (_, {before, after}) {},
+  onSetQueuePriority: (_, _) {},
+  onMoveQueueRowTop: (_) {},
+  onMoveQueueRowBottom: (_) {},
 );
+
+/// One queue entry for the section fixtures.
+QueueRow _queueRow(
+  FactoryItem item, {
+  required String rank,
+  bool lane = false,
+  String? waiting,
+  List<String> on = const [],
+  String? priority,
+  String? effectivePriority,
+  Map<String, Object?> extra = const {},
+}) => QueueRow(
+  entry: contract.FactoryQueueEntry.fromJson({
+    'itemId': item.id,
+    'rank': rank,
+    'lane': lane,
+    'waiting': ?waiting,
+    'on': on,
+    'priority': ?priority,
+    'effectivePriority': ?effectivePriority,
+    ...extra,
+  }),
+  item: item,
+  on: on,
+);
+
+/// One queue page model over [items] and [rows], with the bridge's statuses
+/// and claim order.
+FloorModel _queuePageModel({
+  required List<({String host, FactoryItem item})> items,
+  required List<QueueRow> rows,
+  required int lanes,
+  required int held,
+  List<contract.FactoryQueueNext>? next,
+  int? free,
+  Map<(String, String), contract.FactoryItemStatus> statuses = const {},
+}) => buildFloorModel(
+  items: items,
+  independentAgents: const [],
+  hosts: [
+    HostCapacity(
+      host: 'studio-box',
+      reach: HostReach.live,
+      lastContact: shellNow,
+      threads: items.length,
+      needsYou: 0,
+    ),
+  ],
+  needsYouCount: 0,
+  readyPullCount: 0,
+  queueRows: rows,
+  lanes: lanes,
+  held: held,
+  queueHost: 'studio-box',
+  queueNext: next,
+  queueFree: free,
+  statuses: statuses,
+  now: shellNow,
+);
+
+/// The queue page with every lane busy and a long Up next.
+Widget _floorQueueBusy({StateKind? state}) {
+  final held = [
+    factoryItem(
+      id: 'wo-lane-1',
+      title: 'Factory floor DAG & conduits',
+      state: 'implementing',
+      project: '/home/u/marshal',
+      repo: 'acme/marshal',
+    ),
+    factoryItem(
+      id: 'wo-lane-2',
+      title: 'Telemetry host reachability chips',
+      state: 'reviewing',
+      project: '/home/u/widgets',
+      repo: 'acme/widgets',
+    ),
+    factoryItem(
+      id: 'wo-lane-3',
+      title: 'Reclaim abandoned checkouts after a crash',
+      state: 'repairing',
+      project: '/home/u/widgets',
+      repo: 'acme/widgets',
+    ),
+  ];
+  final queued = [
+    for (var i = 1; i <= 5; i++)
+      factoryItem(
+        id: 'wo-next-$i',
+        title: 'Queued order $i: a long enough title to wrap on a phone',
+        state: 'queued',
+        project: '/home/u/marshal',
+        repo: 'acme/marshal',
+      ),
+  ];
+  final rows = [
+    _queueRow(held[0], rank: 'a0', lane: true, effectivePriority: 'urgent'),
+    _queueRow(held[1], rank: 'a1', lane: true),
+    _queueRow(held[2], rank: 'a2', lane: true),
+    for (var i = 0; i < queued.length; i++)
+      _queueRow(
+        queued[i],
+        rank: 'b$i',
+        waiting: 'lane',
+        priority: i == 0 ? 'urgent' : 'normal',
+        effectivePriority: i == 0 ? 'urgent' : 'normal',
+      ),
+  ];
+  final model = _queuePageModel(
+    items: [
+      for (final item in [...held, ...queued]) (host: 'studio-box', item: item),
+    ],
+    rows: rows,
+    lanes: 3,
+    held: 3,
+    free: 0,
+    next: [
+      for (var i = 0; i < queued.length; i++)
+        contract.FactoryQueueNext.fromJson({
+          'itemId': queued[i].id,
+          'step': i.isEven ? 'spawn_implementer' : 'resume_reviewer',
+          'started': i.isOdd,
+          'effectivePriority': i == 0 ? 'urgent' : 'normal',
+        }),
+    ],
+    statuses: {
+      ('studio-box', held[0].id): factoryStatusOf(
+        held[0].id,
+        waitingOn: 'worker',
+        since: shellNow.subtract(const Duration(minutes: 12)),
+      ),
+      ('studio-box', held[1].id): factoryStatusOf(
+        held[1].id,
+        waitingOn: 'worker',
+        since: shellNow.subtract(const Duration(minutes: 40)),
+      ),
+      ('studio-box', held[2].id): factoryStatusOf(
+        held[2].id,
+        waitingOn: 'worker',
+        since: shellNow.subtract(const Duration(hours: 1, minutes: 5)),
+      ),
+    },
+  );
+  return _queuePage(model, state: state);
+}
+
+/// The queue page with free lanes: one held, two free, and the first two
+/// claim-order rows starting on the next pass.
+Widget _floorQueueFreeLanes({StateKind? state}) {
+  final held = factoryItem(
+    id: 'wo-lane-1',
+    title: 'Factory floor DAG & conduits',
+    state: 'implementing',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+  );
+  final nextA = factoryItem(
+    id: 'wo-free-1',
+    title: 'Prioritize intake queue labels',
+    state: 'queued',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+  );
+  final nextB = factoryItem(
+    id: 'wo-free-2',
+    title: 'Telemetry host reachability chips',
+    state: 'queued',
+    project: '/home/u/widgets',
+    repo: 'acme/widgets',
+  );
+  final nextC = factoryItem(
+    id: 'wo-free-3',
+    title: 'Reap inherited children',
+    state: 'queued',
+    project: '/home/u/widgets',
+    repo: 'acme/widgets',
+  );
+  final model = _queuePageModel(
+    items: [
+      for (final item in [held, nextA, nextB, nextC])
+        (host: 'studio-box', item: item),
+    ],
+    rows: [
+      _queueRow(held, rank: 'a0', lane: true),
+      _queueRow(nextA, rank: 'a1', waiting: 'lane'),
+      _queueRow(nextB, rank: 'a2', waiting: 'lane'),
+      _queueRow(nextC, rank: 'a3', waiting: 'lane'),
+    ],
+    lanes: 3,
+    held: 1,
+    free: 2,
+    next: [
+      contract.FactoryQueueNext.fromJson({
+        'itemId': nextA.id,
+        'step': 'spawn_implementer',
+        'started': false,
+        'effectivePriority': 'normal',
+      }),
+      contract.FactoryQueueNext.fromJson({
+        'itemId': nextB.id,
+        'step': 'resume_reviewer',
+        'started': true,
+        'effectivePriority': 'normal',
+      }),
+      contract.FactoryQueueNext.fromJson({
+        'itemId': nextC.id,
+        'step': 'spawn_implementer',
+        'started': false,
+        'effectivePriority': 'normal',
+      }),
+    ],
+    statuses: {
+      ('studio-box', held.id): factoryStatusOf(
+        held.id,
+        waitingOn: 'worker',
+        since: shellNow.subtract(const Duration(minutes: 8)),
+      ),
+    },
+  );
+  return _queuePage(model, state: state);
+}
+
+/// The queue page with a Blocked list naming every blocking reason.
+Widget _floorQueueBlocked({StateKind? state}) {
+  final needed = factoryItem(
+    id: 'wo-needed',
+    title: 'Native apps 1',
+    state: 'ready',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+  );
+  final partner = factoryItem(
+    id: 'wo-partner',
+    title: 'Journal size 3',
+    state: 'implementing',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+  );
+  final need = factoryItem(
+    id: 'wo-need',
+    title: 'Wire the intake labels',
+    state: 'queued',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+  );
+  final alone = factoryItem(
+    id: 'wo-alone',
+    title: 'Runs beside the journal work',
+    state: 'queued',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+  );
+  final disk = factoryItem(
+    id: 'wo-disk',
+    title: 'Reclaim old checkouts',
+    state: 'queued',
+    project: '/home/u/widgets',
+    repo: 'acme/widgets',
+  );
+  final slot = factoryItem(
+    id: 'wo-slot',
+    title: 'Reap inherited children',
+    state: 'queued',
+    project: '/home/u/widgets',
+    repo: 'acme/widgets',
+  );
+  final provider = factoryItem(
+    id: 'wo-provider',
+    title: 'Retry the weekly summary',
+    state: 'queued',
+    project: '/home/u/widgets',
+    repo: 'acme/widgets',
+  );
+  final ci = factoryItem(
+    id: 'wo-ci',
+    title: 'Wait for its checks',
+    state: 'queued',
+    project: '/home/u/widgets',
+    repo: 'acme/widgets',
+  );
+  final until = shellNow.add(const Duration(hours: 1));
+  final model = _queuePageModel(
+    items: [
+      for (final item in [
+        needed,
+        partner,
+        need,
+        alone,
+        disk,
+        slot,
+        provider,
+        ci,
+      ])
+        (host: 'studio-box', item: item),
+    ],
+    rows: [
+      _queueRow(needed, rank: 'a0'),
+      _queueRow(partner, rank: 'a1', lane: true),
+      _queueRow(need, rank: 'a2', waiting: 'need', on: [needed.id]),
+      _queueRow(alone, rank: 'a3', waiting: 'not_alongside', on: [partner.id]),
+      _queueRow(disk, rank: 'a4', waiting: 'disk'),
+      _queueRow(slot, rank: 'a5', waiting: 'slot'),
+      _queueRow(
+        provider,
+        rank: 'a6',
+        waiting: 'provider',
+        extra: {'provider': 'ollama-cloud', 'until': until.toIso8601String()},
+      ),
+      _queueRow(ci, rank: 'a7', waiting: 'ci'),
+    ],
+    lanes: 2,
+    held: 1,
+    free: 1,
+    next: [
+      contract.FactoryQueueNext.fromJson({
+        'itemId': need.id,
+        'step': 'spawn_implementer',
+        'started': false,
+        'effectivePriority': 'normal',
+      }),
+    ],
+  );
+  return _queuePage(model, state: state);
+}
+
+/// The queue page from a daemon that serves no claim order: Up next is left
+/// out rather than guessed.
+Widget _floorQueueOldDaemon({StateKind? state}) {
+  final item = factoryItem(
+    id: 'wo-old',
+    title: 'Prioritize intake queue labels',
+    state: 'queued',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+  );
+  final model = _queuePageModel(
+    items: [(host: 'studio-box', item: item)],
+    rows: [_queueRow(item, rank: 'a0', waiting: 'lane')],
+    lanes: 2,
+    held: 0,
+    free: 2,
+    next: null,
+  );
+  return _queuePage(model, state: state);
+}
+
+/// A small queue page with an edge between two orders, for the Order graph
+/// folded open and closed fixtures.
+Widget _floorQueueGraph({StateKind? state, required bool folded}) {
+  final base = factoryItem(
+    id: 'wo-base',
+    title: 'Base order',
+    state: 'ready',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+  );
+  final stacked = factoryItem(
+    id: 'wo-stacked',
+    title: 'Stacked order',
+    state: 'queued',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+    needs: const ['wo-base'],
+  );
+  final apart = factoryItem(
+    id: 'wo-apart',
+    title: 'Apart order',
+    state: 'queued',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+    notAlongside: const ['wo-base'],
+  );
+  final model = _queuePageModel(
+    items: [
+      for (final item in [base, stacked, apart])
+        (host: 'studio-box', item: item),
+    ],
+    rows: [
+      _queueRow(base, rank: 'a0', lane: true),
+      _queueRow(stacked, rank: 'a1', waiting: 'need', on: [base.id]),
+      _queueRow(apart, rank: 'a2', waiting: 'not_alongside', on: [base.id]),
+    ],
+    lanes: 2,
+    held: 1,
+    free: 1,
+    next: [
+      contract.FactoryQueueNext.fromJson({
+        'itemId': stacked.id,
+        'step': 'spawn_implementer',
+        'started': false,
+        'effectivePriority': 'normal',
+      }),
+    ],
+  );
+  return _queuePage(model, state: state, graphFolded: folded);
+}
+
+/// The 45-item queue, shaped like strix's queue on 14 December (factory queue
+/// page D3): 25 roots, 11 of them linked to nothing, and 20 orders standing
+/// on the rest in three columns, with the order graph open.
+Widget _floorQueueLarge({StateKind? state, String? chainItem}) {
+  final orders = strixQueueFixture();
+  final items = [
+    for (final order in orders)
+      factoryItem(
+        id: order.id,
+        title: order.title,
+        state: order.state,
+        project: '/home/u/marshal',
+        repo: 'acme/marshal',
+        needs: order.needs,
+        notAlongside: order.notAlongside,
+      ),
+  ];
+  final rows = [
+    for (final (i, order) in orders.indexed)
+      _queueRow(
+        items[i],
+        rank: 'a${i.toString().padLeft(2, '0')}',
+        lane: order.lane,
+        waiting: order.waiting,
+        on: order.on,
+      ),
+  ];
+  final waitingLane = [
+    for (final order in orders)
+      if (!order.lane && order.waiting == 'lane') order,
+  ];
+  final model = _queuePageModel(
+    items: [for (final item in items) (host: 'studio-box', item: item)],
+    rows: rows,
+    lanes: 2,
+    held: 2,
+    free: 0,
+    next: [
+      for (final (i, order) in waitingLane.take(6).indexed)
+        contract.FactoryQueueNext.fromJson({
+          'itemId': order.id,
+          'step': i.isEven ? 'spawn_implementer' : 'resume_reviewer',
+          'started': i.isOdd,
+          'effectivePriority': i == 0 ? 'high' : 'normal',
+        }),
+    ],
+    statuses: {
+      ('studio-box', 'wo-01'): factoryStatusOf(
+        'wo-01',
+        waitingOn: 'worker',
+        since: shellNow.subtract(const Duration(minutes: 12)),
+      ),
+      ('studio-box', 'wo-15'): factoryStatusOf(
+        'wo-15',
+        waitingOn: 'worker',
+        since: shellNow.subtract(const Duration(minutes: 40)),
+      ),
+    },
+  );
+  return _queuePage(
+    model,
+    state: state,
+    graphFolded: false,
+    chainItem: chainItem,
+  );
+}
 
 /// The Floor with the factory itself unwell (legibility plan 4): a stopped
 /// scheduler and a new build waiting to load, above the assembly line.
@@ -7336,6 +8945,7 @@ Widget _floorPassStuck({StateKind? state}) => FloorScreen(
         lastErrorAt: '',
         forgePausedTil: '',
         failingItems: 0,
+        idleItems: 0,
       ),
       shellNow,
     ),
@@ -7433,6 +9043,10 @@ Widget _approveTogetherSheet({StateKind? state}) => SingleChildScrollView(
           position: 1,
           size: 3,
         ),
+        priority: PriorityInfo(
+          own: FactoryPriority.urgent,
+          effective: FactoryPriority.urgent,
+        ),
       ),
       ApproveDraft(
         id: 'wo-13',
@@ -7443,11 +9057,21 @@ Widget _approveTogetherSheet({StateKind? state}) => SingleChildScrollView(
           position: 2,
           size: 3,
         ),
+        priority: PriorityInfo(
+          own: FactoryPriority.normal,
+          effective: FactoryPriority.high,
+          inheritedFrom: 'wo-12',
+          inheritedFromTitle: 'Factory floor DAG & conduits',
+        ),
       ),
       ApproveDraft(
         id: 'wo-14',
         title: 'Worker rack TUI attach handoff',
         notAlongside: ['Factory floor DAG & conduits'],
+        priority: PriorityInfo(
+          own: FactoryPriority.low,
+          effective: FactoryPriority.low,
+        ),
       ),
     ],
     approve: (ids) async* {
@@ -7456,6 +9080,7 @@ Widget _approveTogetherSheet({StateKind? state}) => SingleChildScrollView(
       }
     },
     onEditEdges: (id) async => null,
+    onSetSubmissionPriority: (ids, priority) async => null,
     state: state,
     stateDetail: switch (state) {
       StateKind.error => 'The drafts could not be read.',

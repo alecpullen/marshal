@@ -3,6 +3,7 @@ import '../../model/fleet_store.dart' show HostView;
 import '../../model/nav_model.dart' show projectName;
 import '../../model/overview_model.dart';
 import '../../model/place.dart';
+import '../../model/plan_usage_model.dart';
 import '../../model/pulls_model.dart';
 import '../../model/setup_model.dart';
 import '../../model/source_state.dart';
@@ -11,6 +12,7 @@ import '../../model/watches_model.dart' show TrippedWatch;
 import '../kit/kit.dart';
 import '../inbox/answerable_ask.dart';
 import '../pulls/pull_facts.dart';
+import '../shared/plan_usage.dart';
 
 /// The Overview (F2 decision 8): what needs you, what is running, every
 /// project, and — beside them, or below on a narrow window — the hosts'
@@ -28,6 +30,7 @@ class Overview extends StatelessWidget {
     this.automations = const [],
     this.manyHosts = false,
     this.pulls = const [],
+    this.planWarnings = const [],
     this.state,
     this.onSelect,
     this.onAnswer,
@@ -55,6 +58,12 @@ class Overview extends StatelessWidget {
   /// (F5 decision 14). They sit directly under Needs you, and the place is one
   /// link away.
   final List<PullView> pulls;
+
+  /// The subscription-plan windows at or above 90% (subscription usage design
+  /// decision 4). They come from the usage model, never from the bridge's
+  /// attention feed, and a window that drops below the threshold takes its
+  /// warning with it.
+  final List<PlanWarning> planWarnings;
 
   /// The fleet's data state, when it is not ready (§7).
   final StateKind? state;
@@ -113,6 +122,7 @@ class Overview extends StatelessWidget {
             final main = Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                ..._planWarnings(context),
                 ..._needsYou(context),
                 const SizedBox(height: Space.s24),
                 ..._pullRequests(context),
@@ -224,6 +234,29 @@ class Overview extends StatelessWidget {
                 : () => onSelect!(const Place(PlaceKind.automations)),
           ),
       ]),
+    ];
+  }
+
+  /// The subscription-plan warning: one row per window at or above 90%, each
+  /// naming its provider, its host and its reset, and opening that host's
+  /// Connections section where the meters are (decision 4).
+  ///
+  /// It comes from the usage model the Studio watches, never from the bridge's
+  /// attention feed, so it appears and goes as the readings move.
+  List<Widget> _planWarnings(BuildContext context) {
+    if (planWarnings.isEmpty) return const [];
+    final select = onSelect;
+    return [
+      PlanUsageWarnings(
+        warnings: planWarnings,
+        now: now,
+        onOpen: select == null
+            ? null
+            : (host) => select(
+                Place(PlaceKind.settings, host: host, section: 'connections'),
+              ),
+      ),
+      const SizedBox(height: Space.s24),
     ];
   }
 
@@ -404,7 +437,12 @@ class Overview extends StatelessWidget {
         Rows([
           for (final project in projects)
             RowItem(
-              name: project.name,
+              // With more than one host in scope the row says which host the
+              // project is on: two daemons can list the same root, and a bare
+              // name would read as one project (access decision 5).
+              name: manyHosts && project.host != null
+                  ? '${project.host} · ${project.name}'
+                  : project.name,
               description: _projectDetail(project),
               value: _projectWorth(project),
               onTap: onSelect == null
@@ -512,6 +550,16 @@ class Overview extends StatelessWidget {
               style: Ember.of(context).small.tint(Ember.of(context).muted),
             ),
           ],
+          // The spend is summed over the hosts that answered; the ones that
+          // did not are named here, so the figure is never read as the whole
+          // fleet's.
+          for (final failure in overview.spendFailures) ...[
+            const SizedBox(height: Space.s8),
+            Text(
+              '${failure.host} did not answer: ${failure.failure}',
+              style: Ember.of(context).small.tint(Ember.of(context).muted),
+            ),
+          ],
         ],
         const SizedBox(height: Space.s24),
         const Label('Activity'),
@@ -526,15 +574,42 @@ class Overview extends StatelessWidget {
           )
         else
           Rows([
-            for (final event in overview.activity)
+            // The sourced feed is the same events with the host behind each
+            // one; a view built before that existed carries only the events,
+            // and still draws them, just without a host to name.
+            for (final (host, event) in _activityLines())
               RowItem(
-                name: _eventWords(event.event),
+                // With more than one host in scope the line says which host
+                // it happened on: the feed is merged, and a bare event would
+                // read as the fleet's single history (access finding 5).
+                name: manyHosts && host != null
+                    ? '$host · ${_eventWords(event.event)}'
+                    : _eventWords(event.event),
                 description: _eventDetail(event),
                 value: _eventAge(event.ts),
               ),
           ]),
+        // A host that did not answer is named under the card rather than
+        // dropped: the rest of the feed still shows, and the gap says where.
+        for (final failure in overview.auditFailures) ...[
+          const SizedBox(height: Space.s8),
+          Text(
+            '${failure.host} did not answer: ${failure.failure}',
+            style: Ember.of(context).small.tint(Ember.of(context).muted),
+          ),
+        ],
       ],
     );
+  }
+
+  /// The activity rows as (host, event) pairs: the sourced feed when the model
+  /// carries one, else the plain events with no host to name.
+  List<(String?, AuditEvent)> _activityLines() {
+    final sourced = overview.sourcedActivity;
+    if (sourced.isNotEmpty) {
+      return [for (final one in sourced) (one.host, one.event)];
+    }
+    return [for (final event in overview.activity) (null, event)];
   }
 
   /// An audit event's kind, worded for a person: `agent.spawn` reads

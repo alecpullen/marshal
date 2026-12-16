@@ -179,5 +179,31 @@ Refusals before invocation (viewer, unknown session, unbound session, non-Ask
 mode, untrusted project, unsupported workspace, wrong digest, revoked grant)
 return a JSON-RPC error and never invoke the runner.
 
+## Host capacity
+
+The pilot allows one active OCR run per host, reported busy without queuing.
+Every ACP child process of the user (project child and agent child alike)
+shares one OS-backed advisory lock file at `<data dir>/ocr/ocr-host.lock`
+(`~/.local/share/marshal/ocr/ocr-host.lock` by default):
+
+- The lock is nonblocking (an exclusive `flock`/advisory lock); a second claim
+  returns `busy` immediately and invokes no runner.
+- The OS releases it automatically when the owning process exits, including an
+  abrupt kill — there is no PID file to read or guess.
+- The claim is held through the runner's child-process cleanup and temp-file
+  removal, and is released after.
+- Cancellation propagates: a cancelled request claims nothing and returns an
+  error.
+- The state directory is created `0700` and the lock file `0600`; a state
+  directory that is not owned by the current user, is group- or
+  world-accessible, or is a symlink is refused (`lease_unsafe`), so the lock
+  never lives on a cross-user writable path.
+
+Supported OS restrictions: advisory file locks are available on Linux, macOS
+(`darwin`), FreeBSD, OpenBSD, DragonFly BSD, NetBSD and illumos. On Solaris
+(whose `syscall` package has no `Flock`) and on non-Unix platforms the lease
+fails closed with `unsupported_platform` rather than allowing an unguarded run;
+the OCR runner's process-group isolation has the same restriction.
+
 See `compatibility.md` for the pinned OCR contract, rule-isolation proof and
 output bounds.

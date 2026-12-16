@@ -515,3 +515,87 @@ func TestOCRDriver(t *testing.T) {
 		}
 	})
 }
+
+// TestOCRLeaseHostCapacity proves multiple ACP children share one host OCR
+// slot through the OS lock: while one agent host runs a review another child
+// sharing the same private state directory reports busy, invokes no runner,
+// propagates cancellation, and succeeds once the first releases the slot.
+func TestOCRLeaseHostCapacity(t *testing.T) {
+	probe, perr := ocr.AcquireLease(context.Background(), filepath.Join(t.TempDir(), "probe"))
+	if perr != nil {
+		if ocr.CodeOf(perr) == ocr.CodeUnsupportedPlatform {
+			t.Skip("advisory file locks unsupported on this platform")
+		}
+		t.Fatalf("lease probe: %v", perr)
+	}
+	_ = probe.Release()
+
+	f := newOCRFixture(t)
+	leaseDir := filepath.Join(t.TempDir(), "ocr")
+	first := newOCRTestHarness(t, f.cfg, f.project, false)
+	second := newOCRTestHarness(t, f.cfg, f.project, false)
+	first.host.ocr.leaseDir = leaseDir
+	second.host.ocr.leaseDir = leaseDir
+	f.addSession(t, first, f.sessionID, f.checkout, interaction.ModeAsk, true)
+	f.addSession(t, second, f.sessionID, f.checkout, interaction.ModeAsk, true)
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	first.host.ocr.run = func(ctx context.Context, req ocr.Request) (ocr.Result, error) {
+		first.runs.Add(1)
+		once.Do(func() { close(started) })
+		<-release
+		return ocr.Result{State: ocr.StateComplete}, nil
+	}
+	second.runReply = ocr.Result{State: ocr.StateComplete}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := first.driver[acpwire.MethodSessionOCRReview](context.Background(), ocrReviewParamsJSON(t, f.reviewParams(f.sessionID)))
+		done <- err
+	}()
+	<-started
+
+	out, err := second.driver[acpwire.MethodSessionOCRReview](context.Background(), ocrReviewParamsJSON(t, f.reviewParams(f.sessionID)))
+	if err != nil {
+		t.Fatalf("busy review returned an error: %v", err)
+	}
+	busy, ok := out.(acpwire.OCRReviewResult)
+	if !ok {
+		t.Fatalf("busy result = %T, want acpwire.OCRReviewResult", out)
+	}
+	if busy.State != string(ocr.StateUnavailable) || busy.ReasonCode != string(ocr.CodeBusy) {
+		t.Fatalf("busy result = %+v, want unavailable/busy", busy)
+	}
+	if second.runs.Load() != 0 {
+		t.Fatalf("a busy child invoked the runner %d times", second.runs.Load())
+	}
+
+	// Context cancellation propagates while another child holds the slot.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := second.driver[acpwire.MethodSessionOCRReview](ctx, ocrReviewParamsJSON(t, f.reviewParams(f.sessionID))); err == nil {
+		t.Fatal("a cancelled review succeeded")
+	}
+	if second.runs.Load() != 0 {
+		t.Fatalf("a cancelled review invoked the runner %d times", second.runs.Load())
+	}
+
+	// After the holder finishes and releases, a fresh claim succeeds.
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatalf("first review: %v", err)
+	}
+	out, err = second.driver[acpwire.MethodSessionOCRReview](context.Background(), ocrReviewParamsJSON(t, f.reviewParams(f.sessionID)))
+	if err != nil {
+		t.Fatalf("fresh review after release: %v", err)
+	}
+	fresh, ok := out.(acpwire.OCRReviewResult)
+	if !ok || fresh.State != string(ocr.StateComplete) {
+		t.Fatalf("fresh review result = %+v", out)
+	}
+	if second.runs.Load() != 1 {
+		t.Fatalf("fresh review runner calls = %d, want 1", second.runs.Load())
+	}
+}

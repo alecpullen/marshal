@@ -426,6 +426,110 @@ func (g *githubForge) ReRunFactoryCheck(ctx context.Context, repo Repo, check Ch
 	return fmt.Errorf("%w: check %q carries no run to re-run", ErrFactoryCheckReRunUnsupported, check.Name)
 }
 
+// ReadFactoryCheck reads one check's conclusion on a commit that is not the
+// item's head — the target branch's current head — without fetching its log.
+// A check with no report on the commit answers found=false, and a report that
+// has not concluded answers an empty conclusion: only a completed failure is
+// read as the target branch sharing the failure (design D6).
+func (g *githubForge) ReadFactoryCheck(ctx context.Context, repo Repo, sha string, key FactoryCheckKey, cred Credential) (string, bool, error) {
+	if strings.TrimSpace(sha) == "" {
+		return "", false, fmt.Errorf("missing head SHA")
+	}
+	root, err := factoryRepoPath(repo)
+	if err != nil {
+		return "", false, err
+	}
+	if key.Kind == "commit_status" {
+		type status struct {
+			ID      int64     `json:"id"`
+			Context string    `json:"context"`
+			State   string    `json:"state"`
+			Created time.Time `json:"created_at"`
+		}
+		newest, found := status{}, false
+		path := root + "/commits/" + url.PathEscape(sha) + "/statuses?per_page=100"
+		visited := map[string]bool{}
+		for path != "" {
+			if visited[path] {
+				return "", false, fmt.Errorf("pagination cycle")
+			}
+			visited[path] = true
+			var page []status
+			next, e := g.factoryPage(ctx, repo, path, cred, &page)
+			if e != nil {
+				return "", false, e
+			}
+			if page == nil {
+				return "", false, fmt.Errorf("missing commit status evidence")
+			}
+			for _, s := range page {
+				if s.Context != key.Name {
+					continue
+				}
+				if !found || s.Created.After(newest.Created) || (s.Created.Equal(newest.Created) && s.ID > newest.ID) {
+					newest, found = s, true
+				}
+			}
+			path = next
+		}
+		if !found {
+			return "", false, nil
+		}
+		switch newest.State {
+		case "success", "warning":
+			return "success", true, nil
+		case "failure", "error":
+			return "failure", true, nil
+		default:
+			return "", true, nil
+		}
+	}
+	newest, found := factoryRun{}, false
+	count, total := 0, 0
+	path := root + "/commits/" + url.PathEscape(sha) + "/check-runs?per_page=100&filter=all"
+	visited := map[string]bool{}
+	for path != "" {
+		if visited[path] {
+			return "", false, fmt.Errorf("pagination cycle")
+		}
+		visited[path] = true
+		var page struct {
+			Total int          `json:"total_count"`
+			Runs  []factoryRun `json:"check_runs"`
+		}
+		next, e := g.factoryPage(ctx, repo, path, cred, &page)
+		if e != nil {
+			return "", false, e
+		}
+		if page.Runs == nil {
+			return "", false, fmt.Errorf("missing check_runs evidence")
+		}
+		count += len(page.Runs)
+		if page.Total > total {
+			total = page.Total
+		}
+		for _, r := range page.Runs {
+			if r.Name != key.Name || r.App.ID != key.AppID {
+				continue
+			}
+			if !found || r.ID > newest.ID {
+				newest, found = r, true
+			}
+		}
+		path = next
+	}
+	if count < total {
+		return "", false, fmt.Errorf("truncated check runs: got %d of %d", count, total)
+	}
+	if !found {
+		return "", false, nil
+	}
+	if newest.Status != "completed" {
+		return "", true, nil
+	}
+	return newest.Conclusion, true, nil
+}
+
 // DeleteFactoryBranch removes a branch from the repository, which is how the
 // integration branch a stack no longer stands on is retired once its last need
 // has merged (spec §4.5). A branch GitHub no longer holds is the wanted state,

@@ -64,6 +64,8 @@ type (
 	FactoryFlakyCheck = contract.FactoryFlakyCheck
 	// FactoryCheckRerun is contract.FactoryCheckRerun.
 	FactoryCheckRerun = contract.FactoryCheckRerun
+	// FactoryTargetWait is contract.FactoryTargetWait.
+	FactoryTargetWait = contract.FactoryTargetWait
 	// FactoryDelegatedTurn is contract.FactoryDelegatedTurn.
 	FactoryDelegatedTurn = contract.FactoryDelegatedTurn
 	// FactoryEffect is contract.FactoryEffect.
@@ -353,6 +355,16 @@ type FactoryObservation struct {
 	// waits on the target rather than starting a round (design D6). It is
 	// bridge-internal and never serialized.
 	TargetFailed []FactoryCheckKey `json:"-"`
+	// TargetChecked says this observation asked the target branch's head about
+	// the round's failed checks. It is true even when the target head or the
+	// check could not be read, so an empty TargetFailed with TargetChecked true
+	// is an answer that the target does not share the failure (design D6). It
+	// is bridge-internal and never serialized.
+	TargetChecked bool `json:"-"`
+	// TargetCheckHead is the target branch's head read for that check, kept
+	// apart from TargetHead, which is read only for a conflict or an update.
+	// It is bridge-internal and never serialized.
+	TargetCheckHead string `json:"-"`
 }
 
 // Approval authority origin values, recorded in provenance so an entry says

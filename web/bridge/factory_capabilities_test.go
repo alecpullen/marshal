@@ -88,6 +88,10 @@ func (factoryOptionalForge) ReRunFactoryCheck(context.Context, Repo, CheckInfo, 
 	return nil
 }
 
+func (factoryOptionalForge) ReadFactoryCheck(context.Context, Repo, string, FactoryCheckKey, Credential) (string, bool, error) {
+	return "", false, nil
+}
+
 // TestFactoryCapabilitiesFromJudgesTheInterfaces: a forge without a report is
 // judged by the interfaces it implements, and only those. The set can
 // under-claim but never over-claim, which is why a forge that implements the
@@ -100,7 +104,7 @@ func TestFactoryCapabilitiesFromJudgesTheInterfaces(t *testing.T) {
 			t.Fatalf("a factory forge without options does not support %q", op)
 		}
 	}
-	for _, op := range []FactoryForgeOperation{FactoryOperationDescription, FactoryOperationRetarget, FactoryOperationDeleteBranch, FactoryOperationMerge, FactoryOperationMergeHeadGuard, FactoryOperationReRunCheck} {
+	for _, op := range []FactoryForgeOperation{FactoryOperationDescription, FactoryOperationRetarget, FactoryOperationDeleteBranch, FactoryOperationMerge, FactoryOperationMergeHeadGuard, FactoryOperationReRunCheck, FactoryOperationReadCheck} {
 		if core.Supports(op) {
 			t.Fatalf("a factory forge without options claims %q", op)
 		}

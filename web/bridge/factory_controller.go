@@ -98,14 +98,92 @@ func factoryRoundAdoptCI(r *FactoryRound, ci *FactoryCI) {
 	}
 }
 
+// factoryRoundTargetWait answers the newest round's wait on the target branch,
+// when the item is waiting on a failure the target branch's head shares (design
+// D6).
+func factoryRoundTargetWait(i FactoryItem) (FactoryTargetWait, bool) {
+	if len(i.Rounds) == 0 {
+		return FactoryTargetWait{}, false
+	}
+	w := i.Rounds[len(i.Rounds)-1].TargetWait
+	if w == nil {
+		return FactoryTargetWait{}, false
+	}
+	return *w, true
+}
+
+// factoryRoundClearTargetWait clears the target wait on r, journalling why when
+// the wait was set (design D6).
+func factoryRoundClearTargetWait(i *FactoryItem, r *FactoryRound, now time.Time, why string) {
+	if r == nil || r.TargetWait == nil {
+		return
+	}
+	r.TargetWait = nil
+	if i != nil {
+		i.History = append(i.History, FactoryEvent{At: now, Kind: "ci_target_cleared", Message: why})
+	}
+}
+
+// factorySharedFailedChecks answers the failed checks on the round's head that
+// the target branch's head also failed.
+func factorySharedFailedChecks(failed []FactoryCheck, target []FactoryCheckKey) []FactoryCheckKey {
+	shared := make([]FactoryCheckKey, 0, len(failed))
+	for _, c := range failed {
+		for _, key := range target {
+			if c.Key == key {
+				shared = append(shared, key)
+				break
+			}
+		}
+	}
+	return shared
+}
+
+// factoryRoundFailedCheckNames names the checks a target wait holds, for the
+// journal entry that records it.
+func factoryRoundFailedCheckNames(keys []FactoryCheckKey) string {
+	names := make([]string, 0, len(keys))
+	for _, k := range keys {
+		names = append(names, k.Name)
+	}
+	return strings.Join(names, ", ")
+}
+
 // factoryRoundConfirmFailedCI decides what to do about the failed checks on the
 // round's head before the item is sent back for them (design D6). wait means the
-// item waits for a re-run's result; rerun means the pass derives the re-run
-// step. Neither means the item is sent back as before.
+// item waits for a re-run's result or on the target branch; rerun means the pass
+// derives the re-run step. Neither means the item is sent back as before.
 func factoryRoundConfirmFailedCI(i *FactoryItem, r *FactoryRound, observed FactoryObservation, now time.Time) (wait, rerun bool) {
 	failed := factoryRoundFailedChecks(*r)
 	if len(failed) == 0 {
+		factoryRoundClearTargetWait(i, r, now, "the round's checks no longer fail; the wait on the target ends")
 		return false, false
+	}
+	// A failure the target branch's current head also has, in the same check,
+	// is the target's: the item waits on the target, as it waits on a need, and
+	// starts no round (design D6).
+	shared := factorySharedFailedChecks(failed, observed.TargetFailed)
+	if len(shared) == len(failed) {
+		if r.TargetWait == nil {
+			r.TargetWait = &FactoryTargetWait{Checks: shared, TargetHead: observed.TargetCheckHead, Since: now}
+			i.History = append(i.History, FactoryEvent{At: now, Kind: "ci_target_wait", Message: fmt.Sprintf("the failed check %s also fails on the target branch's head %s; the item waits on the target", factoryRoundFailedCheckNames(shared), factorySeedShortSHA(observed.TargetCheckHead))})
+		} else {
+			r.TargetWait.Checks = shared
+			if observed.TargetCheckHead != "" {
+				r.TargetWait.TargetHead = observed.TargetCheckHead
+			}
+		}
+		i.State = "checking"
+		return true, false
+	}
+	if r.TargetWait != nil {
+		if !observed.TargetChecked {
+			// This pass carries no answer about the target — a status
+			// derivation, or a caller with no observation — so the wait stands.
+			i.State = "checking"
+			return true, false
+		}
+		factoryRoundClearTargetWait(i, r, now, "the target branch's head no longer fails the check, or the forge could not say; the item carries on")
 	}
 	// The same report the factory re-ran is still showing: the re-run is
 	// pending, so the item waits for its result. A newer report that fails is
@@ -1834,6 +1912,9 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				if evidence {
 					ciState, _ = EvaluateFactoryCI(*r.CI, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged)
 				}
+				if ciState != "failed" && r.TargetWait != nil {
+					factoryRoundClearTargetWait(&i, r, now, "the round's checks no longer fail; the wait on the target ends")
+				}
 				// A delivery PR that conflicts with its target gets no workflow run
 				// from the forge, so the checks this join waits for would never
 				// come: the repair that merges the target is derived here, exactly
@@ -2666,9 +2747,10 @@ func factoryReviewBlocksAcceptance(r FactoryReport) bool {
 func factoryRoundMovesTo(r *FactoryRound, head string) {
 	if head != "" && head != r.HeadSHA {
 		r.Acceptance = nil
-		// A re-run recorded for the head the round left describes that head and
-		// nothing the new one reports (design D6).
+		// A re-run or target wait recorded for the head the round left describes
+		// that head and nothing the new one reports (design D6).
 		r.Reruns = nil
+		r.TargetWait = nil
 	}
 	r.HeadSHA = head
 }
@@ -2862,6 +2944,7 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			if len(i.Rounds) > 0 {
 				i.Rounds[len(i.Rounds)-1].CI = nil
 				i.Rounds[len(i.Rounds)-1].Reruns = nil
+				i.Rounds[len(i.Rounds)-1].TargetWait = nil
 			}
 			i.History = append(i.History, FactoryEvent{At: now, Kind: "restack_conflict", EffectID: effectID, Message: outcome.Error})
 			i.History = append(i.History, FactoryEvent{At: now, Kind: "effect_completed", EffectID: effectID, Message: e.Kind})
@@ -2941,6 +3024,7 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			// about this one: the item waits for the forge to report again.
 			r.CI = nil
 			r.Reruns = nil
+			r.TargetWait = nil
 			r.CarriedReviewFrom = ""
 			if outcome.Report != nil && outcome.Report.HeadSHA != "" {
 				// The rebase replayed the reviewed patches, so the review the
@@ -2985,6 +3069,7 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			// waits for the forge to report on this one.
 			r.CI = nil
 			r.Reruns = nil
+			r.TargetWait = nil
 			r.CarriedReviewFrom = ""
 			// The project's check ran on the merged tree before it was pushed,
 			// so the round says so exactly as it does after a publish

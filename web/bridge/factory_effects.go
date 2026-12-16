@@ -314,6 +314,35 @@ func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (Factory
 			o.CI = &ci
 		}
 	}
+	// A round whose checks failed may be failing on the target branch's head
+	// too: read the same check there so the item waits on the target rather
+	// than starting a round (design D6). An answer that cannot be read — no
+	// target head, no reader, a failed read — leaves TargetFailed empty, and the
+	// item goes back as today.
+	if o.CI != nil && len(item.Rounds) > 0 && len(item.Approvals) > 0 && f.fleet.git != nil {
+		r := item.Rounds[len(item.Rounds)-1]
+		if r.HeadSHA != "" && o.CI.HeadSHA == r.HeadSHA {
+			conf := item.Approvals[len(item.Approvals)-1].Config
+			state, _ := EvaluateFactoryCI(*o.CI, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged)
+			if state == "failed" || r.TargetWait != nil {
+				o.TargetChecked = true
+				if head, e := f.targetHead(ctx, item, repo, cred); e == nil && head != "" {
+					o.TargetCheckHead = head
+					if reader, rerr := FactoryCheckReaderFor(baseForge); rerr == nil {
+						for _, c := range factoryRoundFailedChecks(FactoryRound{HeadSHA: r.HeadSHA, CI: o.CI}) {
+							conclusion, found, rerr := reader.ReadFactoryCheck(ctx, repo, head, c.Key, cred)
+							if rerr != nil || !found {
+								continue
+							}
+							if conclusion == "failure" || conclusion == "error" {
+								o.TargetFailed = append(o.TargetFailed, c.Key)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
 	return o, nil
 }
 

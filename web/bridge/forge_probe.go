@@ -466,8 +466,10 @@ func probeFromDescription(d forgeAPIDescription) ([]string, forgeProbeResult) {
 	present[FactoryOperationCILogs] = result.actions.Runs && result.actions.Jobs && result.actions.Logs
 
 	// The Gitea family's API offers no failed-job re-run at all, so that
-	// operation is always absent.
+	// operation is always absent. Reading one check's conclusion on another
+	// commit uses the same commit statuses endpoint observe CI reads.
 	present[FactoryOperationReRunCheck] = false
+	present[FactoryOperationReadCheck] = present[FactoryOperationObserveCI]
 
 	for _, op := range FactoryForgeOperations {
 		if present[op] {
@@ -496,6 +498,8 @@ func (d forgeAPIDescription) reasonFor(op FactoryForgeOperation, present map[Fac
 		return "this instance's API description merges a pull request without a head commit guard"
 	case FactoryOperationReRunCheck:
 		return "this instance's API description offers no failed-job re-run"
+	case FactoryOperationReadCheck:
+		return "this instance's API description offers no commit statuses"
 	}
 	return "this instance's API description does not list it"
 }
@@ -535,6 +539,7 @@ func probeFromEndpoints(ctx context.Context, client *http.Client, repo Repo, roo
 		FactoryOperationDeleteBranch:   true,
 		FactoryOperationMerge:          true,
 		FactoryOperationMergeHeadGuard: true,
+		FactoryOperationReadCheck:      true,
 	}
 	// The Gitea family's API offers no failed-job re-run, so the re-run
 	// operation is reported absent with a reason of its own.

@@ -575,6 +575,17 @@ type FactoryCheckRerun struct {
 	Skipped   bool            `json:"skipped,omitempty"`
 }
 
+// FactoryTargetWait records a failed check on a round's head that the target
+// branch's current head also fails: the item waits on the target, as it waits
+// on a need, and starts no round (design D6). Checks names the shared failed
+// checks, TargetHead the target commit they were seen on, and Since when the
+// wait began.
+type FactoryTargetWait struct {
+	Checks     []FactoryCheckKey `json:"checks,omitempty"`
+	TargetHead string            `json:"targetHead,omitempty"`
+	Since      time.Time         `json:"since"`
+}
+
 type FactoryRound struct {
 	Number            int            `json:"number"`
 	ApprovalRevision  uint64         `json:"approvalRevision"`
@@ -619,6 +630,11 @@ type FactoryRound struct {
 	// them replays unchanged (design D6).
 	Flaky  []FactoryFlakyCheck `json:"flaky,omitempty"`
 	Reruns []FactoryCheckRerun `json:"reruns,omitempty"`
+	// TargetWait records that this round's failed check is also failing on the
+	// target branch's current head: the item waits on the target rather than
+	// starting a round (design D6). It is omitted when there is no wait, so a
+	// round journalled before the wait existed replays unchanged.
+	TargetWait *FactoryTargetWait `json:"targetWait,omitempty"`
 }
 
 // FactoryDelegatedTurn is one worker turn's delegated child work: the children
@@ -1562,9 +1578,9 @@ type FactoryQueueNext struct {
 // FactoryQueueEntry is one item's place in the queue: the rank it is ordered
 // by, whether it holds a lane, and why it is waiting when it is not running.
 //
-// Waiting is one of lane, disk, need, not_alongside, provider, slot, ci or
-// person, and empty when the item is not waiting. On names the items a need or
-// a not_alongside wait refers to; every other reason names none.
+// Waiting is one of lane, disk, need, not_alongside, target, provider, slot, ci
+// or person, and empty when the item is not waiting. On names the items a need
+// or a not_alongside wait refers to; every other reason names none.
 //
 // A slot wait is a step that needs an agent slot and found none: its lane is
 // free behind the question, and a slot comes back when a worker elsewhere
@@ -1583,7 +1599,7 @@ type FactoryQueueEntry struct {
 	ItemID   string            `json:"itemId"`
 	Rank     string            `json:"rank,omitempty"`
 	Lane     bool              `json:"lane"`
-	Waiting  string            `json:"waiting,omitempty"`  // lane | disk | need | not_alongside | provider | slot | ci | person
+	Waiting  string            `json:"waiting,omitempty"`  // lane | disk | need | not_alongside | target | provider | slot | ci | person
 	On       []string          `json:"on,omitempty"`       // the items a need or not_alongside wait names
 	Provider string            `json:"provider,omitempty"` // the paused provider a provider wait names
 	Until    *time.Time        `json:"until,omitempty"`    // when that provider's pause lifts

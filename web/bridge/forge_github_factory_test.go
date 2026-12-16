@@ -495,3 +495,42 @@ func TestFactoryGitHubReRunsFailedCheck(t *testing.T) {
 		t.Fatalf("a check with no run to re-run answered %v, want %v", err, ErrFactoryCheckReRunUnsupported)
 	}
 }
+
+// TestFactoryGitHubReadsCheckOnAnotherCommit proves the GitHub adapter reads a
+// check's conclusion on a commit that is not the item's head, taking the newest
+// report for the check, and reports a check with no report there as absent
+// (design D6).
+func TestFactoryGitHubReadsCheckOnAnotherCommit(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/check-runs"):
+			fmt.Fprint(w, `{"total_count":3,"check_runs":[
+				{"id":1,"name":"build","head_sha":"target","status":"completed","conclusion":"success","app":{"id":7}},
+				{"id":3,"name":"build","head_sha":"target","status":"completed","conclusion":"failure","app":{"id":7}},
+				{"id":2,"name":"lint","head_sha":"target","status":"completed","conclusion":"failure","app":{"id":7}}]}`)
+		case strings.HasSuffix(r.URL.Path, "/statuses"):
+			fmt.Fprint(w, `[{"id":1,"context":"ci/build","state":"success","created_at":"2026-01-01T00:00:00Z"},{"id":2,"context":"ci/build","state":"failure","created_at":"2026-01-01T00:01:00Z"}]`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	g := &githubForge{srv.Client()}
+	repo := Repo{URL: "https://github.com/o/r", APIBase: srv.URL}
+	ctx := context.Background()
+
+	conclusion, found, err := g.ReadFactoryCheck(ctx, repo, "target", FactoryCheckKey{Kind: "check_run", Name: "build", AppID: 7}, Credential{Kind: "pat"})
+	if err != nil || !found || conclusion != "failure" {
+		t.Fatalf("check run on target = %q found=%v err=%v, want the newest report's failure", conclusion, found, err)
+	}
+	if _, found, err := g.ReadFactoryCheck(ctx, repo, "target", FactoryCheckKey{Kind: "check_run", Name: "build", AppID: 8}, Credential{Kind: "pat"}); err != nil || found {
+		t.Fatalf("another app's check read as found=%v err=%v, want absent", found, err)
+	}
+	conclusion, found, err = g.ReadFactoryCheck(ctx, repo, "target", FactoryCheckKey{Kind: "commit_status", Name: "ci/build"}, Credential{Kind: "pat"})
+	if err != nil || !found || conclusion != "failure" {
+		t.Fatalf("commit status on target = %q found=%v err=%v, want failure", conclusion, found, err)
+	}
+	if _, found, err := g.ReadFactoryCheck(ctx, repo, "target", FactoryCheckKey{Kind: "check_run", Name: "never", AppID: 7}, Credential{Kind: "pat"}); err != nil || found {
+		t.Fatalf("an absent check read as found=%v err=%v, want absent", found, err)
+	}
+}

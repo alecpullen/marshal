@@ -89,6 +89,7 @@ var (
 	_ FactoryBranchDeleter     = (*giteaForge)(nil)
 	_ FactoryPRMerger          = (*giteaForge)(nil)
 	_ FactoryConflictConfirmer = (*giteaForge)(nil)
+	_ FactoryCheckReader       = (*giteaForge)(nil)
 )
 
 // giteaDraftTitle answers the title a pull request must carry to be a draft, or
@@ -448,6 +449,53 @@ func (g *giteaForge) ObserveFactoryCI(ctx context.Context, repo Repo, sha string
 	}
 	ci.Complete = true
 	return ci, nil
+}
+
+// ReadFactoryCheck reads one commit status's conclusion on a commit that is not
+// the item's head, without reading its job log. The Gitea family's CI evidence
+// is commit statuses (design F2); a check key of another kind has no report
+// here. A status with no report answers found=false, and one that has not
+// concluded answers an empty conclusion, so only a completed failure reads as
+// the target branch sharing the failure (design D6).
+func (g *giteaForge) ReadFactoryCheck(ctx context.Context, repo Repo, sha string, key FactoryCheckKey, cred Credential) (string, bool, error) {
+	if strings.TrimSpace(sha) == "" {
+		return "", false, fmt.Errorf("missing head SHA")
+	}
+	if key.Kind != "" && key.Kind != "commit_status" {
+		return "", false, nil
+	}
+	root, err := factoryRepoPath(repo)
+	if err != nil {
+		return "", false, err
+	}
+	newest, found := giteaCommitStatus{}, false
+	err = g.giteaEachPage(ctx, repo, root+"/commits/"+url.PathEscape(sha)+"/statuses", cred, func(raw json.RawMessage) error {
+		var s giteaCommitStatus
+		if err := json.Unmarshal(raw, &s); err != nil {
+			return fmt.Errorf("decode commit status: %w", err)
+		}
+		if s.Context != key.Name {
+			return nil
+		}
+		if !found || s.CreatedAt.After(newest.CreatedAt) || (s.CreatedAt.Equal(newest.CreatedAt) && s.ID > newest.ID) {
+			newest, found = s, true
+		}
+		return nil
+	})
+	if err != nil {
+		return "", false, err
+	}
+	if !found {
+		return "", false, nil
+	}
+	switch newest.Status {
+	case "success", "warning":
+		return "success", true, nil
+	case "failure", "error":
+		return "failure", true, nil
+	default:
+		return "", true, nil
+	}
 }
 
 // giteaStatusFallbackLog is a failed status's own evidence: its description,

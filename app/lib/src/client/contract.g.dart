@@ -10538,6 +10538,48 @@ class FactoryCheckRerun {
   }
 }
 
+/// FactoryTargetWait records a failed check on a round's head that the target
+/// branch's current head also fails: the item waits on the target, as it waits
+/// on a need, and starts no round (design D6). Checks names the shared failed
+/// checks, TargetHead the target commit they were seen on, and Since when the
+/// wait began.
+class FactoryTargetWait {
+  const FactoryTargetWait({
+    this.checks,
+    this.targetHead,
+    required this.since,
+  });
+
+  final List<FactoryCheckKey>? checks;
+  final String? targetHead;
+  final String since;
+
+  factory FactoryTargetWait.fromJson(Map<String, dynamic> json) {
+    return FactoryTargetWait(
+      checks: _listOrNull(
+        json['checks'],
+        (value) => _object(value, FactoryCheckKey.fromJson),
+      ),
+      targetHead: json['targetHead'] as String?,
+      since: json['since'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (checks != null) {
+      json['checks'] = [
+        for (final value in checks!) value.toJson(),
+      ];
+    }
+    if (targetHead != null) {
+      json['targetHead'] = targetHead;
+    }
+    json['since'] = since;
+    return json;
+  }
+}
+
 class FactoryRound {
   const FactoryRound({
     required this.number,
@@ -10557,6 +10599,7 @@ class FactoryRound {
     this.causes,
     this.flaky,
     this.reruns,
+    this.targetWait,
   });
 
   final int number;
@@ -10602,6 +10645,11 @@ class FactoryRound {
   /// them replays unchanged (design D6).
   final List<FactoryFlakyCheck>? flaky;
   final List<FactoryCheckRerun>? reruns;
+  /// TargetWait records that this round's failed check is also failing on the
+  /// target branch's current head: the item waits on the target rather than
+  /// starting a round (design D6). It is omitted when there is no wait, so a
+  /// round journalled before the wait existed replays unchanged.
+  final FactoryTargetWait? targetWait;
 
   factory FactoryRound.fromJson(Map<String, dynamic> json) {
     return FactoryRound(
@@ -10646,6 +10694,10 @@ class FactoryRound {
         json['reruns'],
         (value) => _object(value, FactoryCheckRerun.fromJson),
       ),
+      targetWait: _objectOrNull(
+        json['targetWait'],
+        FactoryTargetWait.fromJson,
+      ),
     );
   }
 
@@ -10683,6 +10735,9 @@ class FactoryRound {
       json['reruns'] = [
         for (final value in reruns!) value.toJson(),
       ];
+    }
+    if (targetWait != null) {
+      json['targetWait'] = targetWait!.toJson();
     }
     return json;
   }
@@ -13374,9 +13429,9 @@ class FactoryQueueNext {
 /// FactoryQueueEntry is one item's place in the queue: the rank it is ordered
 /// by, whether it holds a lane, and why it is waiting when it is not running.
 ///
-/// Waiting is one of lane, disk, need, not_alongside, provider, slot, ci or
-/// person, and empty when the item is not waiting. On names the items a need or
-/// a not_alongside wait refers to; every other reason names none.
+/// Waiting is one of lane, disk, need, not_alongside, target, provider, slot, ci
+/// or person, and empty when the item is not waiting. On names the items a need
+/// or a not_alongside wait refers to; every other reason names none.
 ///
 /// A slot wait is a step that needs an agent slot and found none: its lane is
 /// free behind the question, and a slot comes back when a worker elsewhere
@@ -13409,7 +13464,7 @@ class FactoryQueueEntry {
   final String itemID;
   final String? rank;
   final bool lane;
-  /// lane | disk | need | not_alongside | provider | slot | ci | person
+  /// lane | disk | need | not_alongside | target | provider | slot | ci | person
   final String? waiting;
   /// the items a need or not_alongside wait names
   final List<String>? on;
@@ -14589,7 +14644,7 @@ class FactoryItemStatus {
   /// with no drain in flight.
   final FactoryHold? held;
   /// WaitingOn is who has the item's next move, from a closed vocabulary:
-  /// person, worker, checks, forge, need, lane, disk, provider, none.
+  /// person, worker, checks, forge, need, target, lane, disk, provider, none.
   final String? waitingOn;
   /// WaitingSince is when the item began waiting on WaitingOn, or zero when
   /// it is not known.

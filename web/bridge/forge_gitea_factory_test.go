@@ -1343,6 +1343,38 @@ func TestGiteaReportsReRunNotOffered(t *testing.T) {
 	}
 }
 
+// TestGiteaReadsCheckOnAnotherCommit: the Gitea family reads one commit status's
+// conclusion on a commit that is not the item's head, taking the newest report
+// and reporting a check it never saw as absent (design D6).
+func TestGiteaReadsCheckOnAnotherCommit(t *testing.T) {
+	fake := newGiteaFake(t)
+	fake.Open("marshal/factory/item", "main", "target-head")
+	fake.Checks("target-head", factoryforgetest.Check{
+		Kind: "commit_status", Name: "Build / test (push)",
+		Status: "completed", Conclusion: "failure", Log: "boom",
+	})
+	reader, err := bridge.FactoryCheckReaderFor(fake.forge(t))
+	if err != nil {
+		t.Fatalf("Gitea reads a check: %v", err)
+	}
+	key := bridge.FactoryCheckKey{Kind: "commit_status", Name: "Build / test (push)"}
+	got, found, err := reader.ReadFactoryCheck(context.Background(), fake.repo(), "target-head", key, bridge.Credential{Kind: "pat"})
+	if err != nil || !found || got != "failure" {
+		t.Fatalf("failed status on target = %q found=%v err=%v, want failure", got, found, err)
+	}
+	fake.Checks("target-head", factoryforgetest.Check{
+		Kind: "commit_status", Name: "Build / test (push)",
+		Status: "completed", Conclusion: "success",
+	})
+	got, found, err = reader.ReadFactoryCheck(context.Background(), fake.repo(), "target-head", key, bridge.Credential{Kind: "pat"})
+	if err != nil || !found || got != "success" {
+		t.Fatalf("newest status on target = %q found=%v err=%v, want success", got, found, err)
+	}
+	if _, found, err := reader.ReadFactoryCheck(context.Background(), fake.repo(), "target-head", bridge.FactoryCheckKey{Kind: "commit_status", Name: "never"}, bridge.Credential{Kind: "pat"}); err != nil || found {
+		t.Fatalf("an absent status read as found=%v err=%v, want absent", found, err)
+	}
+}
+
 // TestGiteaBranchDeleteSettlesARefusedDeleteByReadingTheBranch: Forgejo 13
 // answers the delete of a branch it no longer holds with a 500 whose message
 // says the object does not exist, where Gitea answers 404. A live run of the

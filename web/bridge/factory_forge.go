@@ -44,6 +44,10 @@ const (
 	// FactoryOperationReRunCheck re-runs a failed check's failed jobs, so a
 	// flaky failure is confirmed before it costs a round (design D6).
 	FactoryOperationReRunCheck FactoryForgeOperation = "re-run check"
+	// FactoryOperationReadCheck reads one check's conclusion on a commit that
+	// is not the item's head, so a failure the target branch's head also has
+	// is known to be the target's (design D6).
+	FactoryOperationReadCheck FactoryForgeOperation = "read check"
 )
 
 // FactoryForgeOperations is every operation a capability report may name, in
@@ -60,6 +64,7 @@ var FactoryForgeOperations = []FactoryForgeOperation{
 	FactoryOperationMerge,
 	FactoryOperationMergeHeadGuard,
 	FactoryOperationReRunCheck,
+	FactoryOperationReadCheck,
 }
 
 // FactoryRequiredOperations is what a repository's forge must support for the
@@ -199,6 +204,9 @@ func FactoryCapabilitiesFrom(f Forge) FactoryCapabilitySet {
 	if _, ok := f.(FactoryCheckRerunner); ok {
 		set[FactoryOperationReRunCheck] = ""
 	}
+	if _, ok := f.(FactoryCheckReader); ok {
+		set[FactoryOperationReadCheck] = ""
+	}
 	return set
 }
 
@@ -223,6 +231,28 @@ func FactoryCheckRerunnerFor(f Forge) (FactoryCheckRerunner, error) {
 	v, ok := f.(FactoryCheckRerunner)
 	if !ok {
 		return nil, ErrFactoryCheckReRunUnsupported
+	}
+	return v, nil
+}
+
+// FactoryCheckReader is optional: a forge that can read one check's conclusion
+// on a commit that is not the item's head — the target branch's current head.
+// A forge that cannot say returns an error, and the item goes back as it always
+// has (design D6).
+type FactoryCheckReader interface {
+	ReadFactoryCheck(ctx context.Context, repo Repo, sha string, key FactoryCheckKey, cred Credential) (conclusion string, found bool, err error)
+}
+
+// ErrFactoryCheckReadUnsupported reports a forge that cannot read a check's
+// conclusion on another commit.
+var ErrFactoryCheckReadUnsupported = errors.New("forge does not support reading a check on another commit")
+
+// FactoryCheckReaderFor answers the forge's check-read capability, or the typed
+// unsupported error.
+func FactoryCheckReaderFor(f Forge) (FactoryCheckReader, error) {
+	v, ok := f.(FactoryCheckReader)
+	if !ok {
+		return nil, ErrFactoryCheckReadUnsupported
 	}
 	return v, nil
 }

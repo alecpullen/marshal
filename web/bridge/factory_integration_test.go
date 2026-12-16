@@ -35,6 +35,9 @@ type deliveryHarness struct {
 	// rerun records that the fake forge was asked to re-run a failed check, so
 	// the next list reports the re-run's new attempt of the same check.
 	rerun bool
+	// targetFails makes the fake forge fail the same check on the target
+	// branch's head, so an observation reads the target sharing the failure.
+	targetFails bool
 	// handBack makes the first implementer turn hand the plan back with two
 	// pieces named as remaining, so a scenario can drive a continuation. It
 	// writes part-one.txt and leaves part-two.txt for the finishing turn.
@@ -127,7 +130,7 @@ func (h *deliveryHarness) github(w http.ResponseWriter, r *http.Request) {
 		parts := strings.Split(r.URL.Path, "/")
 		sha := parts[len(parts)-2]
 		conclusion := "success"
-		if sha == h.firstHead {
+		if sha == h.firstHead || (h.targetFails && sha == h.base) {
 			conclusion = "failure"
 		}
 		id := 9
@@ -794,5 +797,40 @@ func TestFactoryObserveReadsTheTargetHeadForAConflictingPR(t *testing.T) {
 		if o.TargetHead != tc.wantHead {
 			t.Fatalf("mergeable %q: target head %q, want %q", tc.mergeable, o.TargetHead, tc.wantHead)
 		}
+	}
+}
+
+// TestFactoryObserveReadsTheTargetCheckForAFailedRound proves the observation
+// reads the failed check on the target branch's head when the round's own check
+// failed, so the controller can tell a failure the target shares from one it
+// does not (design D6).
+func TestFactoryObserveReadsTheTargetCheckForAFailedRound(t *testing.T) {
+	h := newDeliveryHarness(t)
+	h.targetFails = true
+	var i FactoryItem
+	for n := 0; n < 80; n++ {
+		i = h.tick()
+		if h.firstHead != "" && len(i.Rounds) > 0 && i.Rounds[0].HeadSHA == h.firstHead {
+			break
+		}
+		if len(i.Effects) > 0 && i.Effects[len(i.Effects)-1].Status == "dispatched" {
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	if h.firstHead == "" || len(i.Rounds) == 0 || i.Rounds[0].HeadSHA != h.firstHead {
+		t.Fatalf("fixture never published the round head: firstHead=%q rounds=%+v", h.firstHead, i.Rounds)
+	}
+	o, err := h.effects.Observe(context.Background(), i)
+	if err != nil {
+		t.Fatalf("observe: %v", err)
+	}
+	if !o.TargetChecked {
+		t.Fatal("the observation did not ask the target branch's head about the failed check")
+	}
+	if o.TargetCheckHead != h.base {
+		t.Fatalf("target check head = %q, want the target branch's %q", o.TargetCheckHead, h.base)
+	}
+	if len(o.TargetFailed) != 1 || o.TargetFailed[0].Name != "build" {
+		t.Fatalf("target failed checks = %+v, want the round's build check", o.TargetFailed)
 	}
 }

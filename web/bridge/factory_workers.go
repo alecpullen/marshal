@@ -1611,8 +1611,9 @@ func (w *factoryWorkers) Observe(ctx context.Context, item FactoryItem) (Factory
 		// A worker whose agent runs an older marshal than the daemon's moves to
 		// the current build at its next step boundary (fast restart, R4
 		// decision 2): the controller reads this beside the idle flags it
-		// already has.
-		if w.fleet.agentStale(a) {
+		// already has. The runtime is the one resolved above, so the record is
+		// read once per worker per tick.
+		if w.fleet.agentStaleAt(rt) {
 			obs.StaleWorkers = append(obs.StaleWorkers, worker.AgentID)
 		}
 		if info, ok := rt.reg.lookup(worker.SessionID); ok {

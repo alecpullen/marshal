@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -168,21 +169,35 @@ func TestAgentOnTheActivePairIsNotStale(t *testing.T) {
 // TestContainerAgentIsNotRolled pins decision 1's exclusion: a containerized
 // agent's build is its image, which the existing image check decides, and this
 // plan neither lists nor rolls it.
+//
+// Both marks a containerized agent carries are covered: the runtime's own flag
+// and the child's, which is the one a container agent is actually built with
+// (fleet.go) — a real container never sets the runtime flag alone.
 func TestContainerAgentIsNotRolled(t *testing.T) {
-	f, state, _ := rollFleet(t)
-	oldBin := writeMarshalScript(t, t.TempDir(), `echo "marshal v1"`)
-	addRollAgent(t, f, state, oldBin, "a1", "s1", time.Now().Add(-time.Hour))
-	rt, err := f.runtimeForAgent("a1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	rt.containerized = true
+	for _, tc := range []struct {
+		name string
+		mark func(rt *agentRuntime)
+	}{
+		{name: "runtime flag", mark: func(rt *agentRuntime) { rt.containerized = true }},
+		{name: "containerized child", mark: func(rt *agentRuntime) { rt.child.Containerized = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, state, _ := rollFleet(t)
+			oldBin := writeMarshalScript(t, t.TempDir(), `echo "marshal v1"`)
+			addRollAgent(t, f, state, oldBin, "a1", "s1", time.Now().Add(-time.Hour))
+			rt, err := f.runtimeForAgent("a1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.mark(rt)
 
-	if stale := f.staleAgents(); len(stale) != 0 {
-		t.Fatalf("staleAgents = %+v, want none for a containerized agent", stale)
-	}
-	if f.RollStaleAgents(context.Background(), time.Now()) {
-		t.Fatal("RollStaleAgents rolled a containerized agent")
+			if stale := f.staleAgents(); len(stale) != 0 {
+				t.Fatalf("staleAgents = %+v, want none for a containerized agent", stale)
+			}
+			if f.RollStaleAgents(context.Background(), time.Now()) {
+				t.Fatal("RollStaleAgents rolled a containerized agent")
+			}
+		})
 	}
 }
 
@@ -303,6 +318,12 @@ func TestViewersSeeTheRestartLine(t *testing.T) {
 	}
 	if !strings.Contains(line, `"version":"v2"`) {
 		t.Errorf("viewer heard %q, want the new build's version", line)
+	}
+	// The screen a viewer actually renders reads "<label> is restarting:
+	// <reason>" and never the version field, so the reason must carry the
+	// build: "Restarting on <version>" is what decision 3 promises.
+	if !strings.Contains(line, `"reason":"onto v2, a new marshal build"`) {
+		t.Errorf("viewer heard %q, want the reason to name the build it restarts on", line)
 	}
 }
 
@@ -501,6 +522,91 @@ func TestStaleWorkerIsParkedAfterItsStepAndResumedOnTheNewBuild(t *testing.T) {
 	}
 }
 
+// TestStaleWorkerIsNotParkedWhileItsWorkIsNotIdle pins the guard the park
+// itself makes: a park asks the bridge to confirm the runtime is idle
+// (ParkFactoryWorker → confirmFactoryRuntimeIdle), and a refusal settles as an
+// uncertain effect that holds the item. So a worker whose turn is busy, whose
+// active work is still running, or whose work snapshot cannot be read is not
+// parked at this boundary — it keeps running on its own build and the next
+// pass asks again.
+func TestStaleWorkerIsNotParkedWhileItsWorkIsNotIdle(t *testing.T) {
+	idle := FactoryObservation{StaleWorkers: []string{"a1"}, RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true}
+	for _, tc := range []struct {
+		name   string
+		mutate func(obs *FactoryObservation)
+	}{
+		{name: "turn busy", mutate: func(o *FactoryObservation) { o.TurnIdle = false }},
+		{name: "work still running", mutate: func(o *FactoryObservation) { o.WorkIdle = false }},
+		{name: "work snapshot unreadable", mutate: func(o *FactoryObservation) { o.ActiveWorkKnown = false }},
+		{name: "runtime unknown", mutate: func(o *FactoryObservation) { o.RuntimeKnown = false }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, s, _ := staleWorkerFleet(t)
+			w := FactoryWorker{AgentID: "a1", SessionID: "s1", Role: "implementer", SpawnEffectID: "e1"}
+			item := staleWorkerItem(t, f, s, w)
+			c := NewFactoryController(s, parkedResumeEffects(f, item), time.Now)
+			obs := idle
+			tc.mutate(&obs)
+
+			parked, err := c.parkStaleWorker(context.Background(), item, obs)
+			if err != nil {
+				t.Fatalf("parkStaleWorker: %v", err)
+			}
+			if parked {
+				t.Fatal("a stale worker whose idleness the observation cannot confirm was parked")
+			}
+			got, _ := s.Get(item.ID)
+			if len(got.Effects) != 1 || got.Effects[0].Status != "completed" {
+				t.Fatalf("effects = %+v, want the step boundary left as it was", got.Effects)
+			}
+		})
+	}
+}
+
+// TestStaleWorkerIsParkedThroughTheSchedulerWiring pins the two seams this
+// feature hangs on, which the tests that call parkStaleWorker directly cannot:
+// the worker observation names the stale worker (factoryWorkers.Observe fills
+// StaleWorkers), and the scheduler journals the park from it (scheduleItem
+// calls parkStaleWorker). A seam that stopped populating or stopped being
+// called would leave the roll doing nothing while every other test passed.
+func TestStaleWorkerIsParkedThroughTheSchedulerWiring(t *testing.T) {
+	f, s, _ := staleWorkerFleet(t)
+	// The retained checkout is a fixture, not a repository: the production
+	// observation reads the forge through the fake the effects pin, and asks
+	// git nothing (parkedResumeItem's fixture does the same).
+	f.git = nil
+	w := FactoryWorker{AgentID: "a1", SessionID: "s1", Role: "implementer", SpawnEffectID: "e1"}
+	item := staleWorkerItem(t, f, s, w)
+
+	// The observation the controller is handed comes from the fleet alone.
+	obs, err := newFactoryWorkers(f).Observe(context.Background(), item)
+	if err != nil {
+		t.Fatalf("Observe: %v", err)
+	}
+	if len(obs.StaleWorkers) != 1 || obs.StaleWorkers[0] != w.AgentID {
+		t.Fatalf("StaleWorkers = %v, want %s: the observation stopped naming the stale worker", obs.StaleWorkers, w.AgentID)
+	}
+	if !obs.RuntimeKnown || !obs.TurnIdle || !obs.ActiveWorkKnown || !obs.WorkIdle {
+		t.Fatalf("observation = %+v, want the worker confirmed idle", obs)
+	}
+
+	c := NewFactoryController(s, parkedResumeEffects(f, item), time.Now)
+	if err := c.scheduleItem(context.Background(), item); err != nil {
+		t.Fatalf("scheduleItem: %v", err)
+	}
+	got, _ := s.Get(item.ID)
+	last := got.Effects[len(got.Effects)-1]
+	if last.Kind != "park" {
+		t.Fatalf("last effect = %q, want the park the scheduler journals for a stale worker", last.Kind)
+	}
+	if last.Worker == nil || last.Worker.AgentID != w.AgentID {
+		t.Fatalf("park effect names worker %+v, want %s", last.Worker, w.AgentID)
+	}
+	if last.ResumeTo == "" {
+		t.Fatal("the park names no step to resume into")
+	}
+}
+
 // TestStaleWorkerIsNotParkedWithAStepInFlight pins decision 2's first guard: a
 // worker whose item has an effect in flight is left alone.
 func TestStaleWorkerIsNotParkedWithAStepInFlight(t *testing.T) {
@@ -584,6 +690,118 @@ func TestStaleWorkerInADelegatedTurnWaitsForTheContinuation(t *testing.T) {
 	}
 	if parked {
 		t.Fatal("a worker in the middle of a delegated turn was parked before its continuation settled")
+	}
+}
+
+// TestRollWhoseResumeFailsIsReportedAndRetried pins what a roll must not do
+// when the resume onto the new build fails: stop the old process and then leave
+// the agent down with nothing coming back for it. The agent has neither runtime
+// nor record by then, so staleAgents no longer sees it at all. It is reported
+// in the status as failed and the next sweep starts it again.
+func TestRollWhoseResumeFailsIsReportedAndRetried(t *testing.T) {
+	f, state, _ := rollFleet(t)
+	oldBin := writeMarshalScript(t, t.TempDir(), `echo "marshal v1"`)
+	now := time.Now()
+	addRollAgent(t, f, state, oldBin, "a1", "s1", now.Add(-time.Hour))
+	// The new binary cannot start an agent: the roll stops the old process and
+	// the resume that follows fails.
+	f.newRuntime = func(a Agent) (*Child, error) {
+		return nil, errors.New("the marshal binary is gone")
+	}
+
+	if f.RollStaleAgents(context.Background(), now) {
+		t.Fatal("RollStaleAgents reported a roll whose resume failed as done")
+	}
+	if _, err := f.runtimeForAgent("a1"); err == nil {
+		t.Fatal("the agent still has a runtime after a roll whose resume failed")
+	}
+	status := f.rollingStatus(now)
+	if len(status) != 1 {
+		t.Fatalf("rolling status = %+v, want the agent the failed roll left stopped", status)
+	}
+	if status[0].AgentID != "a1" || status[0].Build != "v1" {
+		t.Errorf("status entry = %+v, want a1 with the build it was on", status[0])
+	}
+	if !strings.HasPrefix(status[0].Waiting, rollWaitingFailed) {
+		t.Errorf("waiting = %q, want it to say %q", status[0].Waiting, rollWaitingFailed)
+	}
+	if !strings.Contains(status[0].Waiting, "binary is gone") {
+		t.Errorf("waiting = %q, want the reason it did not come back", status[0].Waiting)
+	}
+
+	// The next sweep brings it back once the build starts agents again.
+	resumes := stubResumeRuntime(f)
+	if !f.RollStaleAgents(context.Background(), now.Add(rollSweepInterval)) {
+		t.Fatal("the sweep did not retry the agent its failed roll left stopped")
+	}
+	if got := resumes.count(); got != 1 {
+		t.Fatalf("resumes = %d, want the agent restarted once", got)
+	}
+	if _, err := f.runtimeForAgent("a1"); err != nil {
+		t.Fatalf("the agent has no runtime after its retry: %v", err)
+	}
+	if got := f.rollingStatus(now.Add(rollSweepInterval)); len(got) != 0 {
+		t.Errorf("rolling status = %+v, want none once the agent is back", got)
+	}
+}
+
+// TestFailedRollOfAPausedAgentIsNotRetried pins the other side of the retry: an
+// operator who paused the agent after a failed roll meant it, so nothing brings
+// it back and the status stops reporting it.
+func TestFailedRollOfAPausedAgentIsNotRetried(t *testing.T) {
+	f, state, _ := rollFleet(t)
+	oldBin := writeMarshalScript(t, t.TempDir(), `echo "marshal v1"`)
+	now := time.Now()
+	addRollAgent(t, f, state, oldBin, "a1", "s1", now.Add(-time.Hour))
+	f.newRuntime = func(a Agent) (*Child, error) {
+		return nil, errors.New("the marshal binary is gone")
+	}
+	f.RollStaleAgents(context.Background(), now)
+	if len(f.rollingStatus(now)) != 1 {
+		t.Fatal("the failed roll was not reported")
+	}
+	if err := f.ws.SetDesiredLifecycle("a1", DesiredPaused); err != nil {
+		t.Fatal(err)
+	}
+	resumes := stubResumeRuntime(f)
+	if f.RollStaleAgents(context.Background(), now.Add(rollSweepInterval)) {
+		t.Fatal("a paused agent was restarted by the roll loop")
+	}
+	if got := resumes.count(); got != 0 {
+		t.Fatalf("resumes = %d, want none for an agent the operator paused", got)
+	}
+	if got := f.rollingStatus(now.Add(rollSweepInterval)); len(got) != 0 {
+		t.Errorf("rolling status = %+v, want none for an agent the operator paused", got)
+	}
+}
+
+// TestRollingStatusNamesTheDrainWhileItHoldsTheRoll pins what the status says
+// while a drain is in flight: the roll loop refuses to move anything then, so
+// nothing is reported as next and every stale agent says the drain is what
+// holds it, rather than one of them claiming nothing does.
+func TestRollingStatusNamesTheDrainWhileItHoldsTheRoll(t *testing.T) {
+	f, state, _ := rollFleet(t)
+	oldBin := writeMarshalScript(t, t.TempDir(), `echo "marshal v1"`)
+	now := time.Now()
+	addRollAgent(t, f, state, oldBin, "a1", "s1", now.Add(-2*time.Hour))
+	addRollAgent(t, f, state, oldBin, "a2", "s2", now.Add(-time.Hour))
+	stubResumeRuntime(f)
+
+	d := &fleetDrain{}
+	d.closing.Store(true)
+	f.drain.Store(d)
+
+	status := f.rollingStatus(now)
+	if len(status) != 2 {
+		t.Fatalf("rolling status = %+v, want both stale agents", status)
+	}
+	for _, entry := range status {
+		if entry.Waiting != rollWaitingDrain {
+			t.Errorf("status entry = %+v, want %q while the drain holds the roll", entry, rollWaitingDrain)
+		}
+	}
+	if f.RollStaleAgents(context.Background(), now) {
+		t.Fatal("RollStaleAgents rolled an agent while a drain in flight owns their lifetimes")
 	}
 }
 

@@ -4904,6 +4904,14 @@ func (c *FactoryController) parkStaleWorker(ctx context.Context, i FactoryItem, 
 	if last := i.Effects[len(i.Effects)-1]; last.Status != "completed" {
 		return false, nil
 	}
+	// A park asks the bridge to confirm the runtime is idle (ParkFactoryWorker
+	// → confirmFactoryRuntimeIdle), and a refusal settles as an uncertain
+	// effect that nothing recovers. The observation is the parameter, so the
+	// guard is the one parkWaiting makes: no runtime, no idle turn or a work
+	// snapshot that cannot be read is not a boundary yet.
+	if !obs.RuntimeKnown || !obs.TurnIdle || !obs.ActiveWorkKnown || !obs.WorkIdle {
+		return false, nil
+	}
 	var worker *FactoryWorker
 	for n := len(i.Workers) - 1; n >= 0; n-- {
 		w := i.Workers[n]

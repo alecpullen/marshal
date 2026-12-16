@@ -39,13 +39,13 @@ const (
 	// (restartQuiet) made shorter, because an agent's roll restores its session
 	// rather than losing the turn it was between.
 	rollQuiet = time.Minute
-	// rollReason is the reason a viewer is given for its agent's restart, the
-	// same word a project child's viewers are given.
-	rollReason = "a new marshal build"
 	// rollSweepInterval is how often the roll loop looks for an agent to move.
 	// It is the restart sweep's interval: both are the same kind of quiet
 	// housekeeping and neither is urgent.
 	rollSweepInterval = restartSweepInterval
+	// rollReasonMax caps the error text a failed roll puts in the status, so a
+	// long start error does not become the whole list.
+	rollReasonMax = 160
 )
 
 // The reasons a stale agent's status carries for not having rolled yet
@@ -56,7 +56,37 @@ const (
 	rollWaitingViewer  = "a viewer is typing"
 	rollWaitingStep    = "waiting for its step"
 	rollWaitingItsTurn = "waiting its turn"
+	// rollWaitingDrain is why nothing rolls while a drain owns the agents'
+	// lifetimes (RollStaleAgents refuses then).
+	rollWaitingDrain = "a daemon update is in flight"
+	// rollWaitingFailed is the prefix of the reason an agent whose roll
+	// stopped its old process and then failed to start again reports.
+	rollWaitingFailed = "restarting failed"
 )
+
+// rollReason is the reason a viewer is given for its agent's restart. The
+// viewer's own screen reads "<label> is restarting: <reason>", so the version
+// is folded into the reason: the version field on the frame is carried for
+// clients that want it, but no viewer renders it, and a roll nobody can see
+// the build of is a restart for no stated cause.
+func rollReason(version string) string {
+	if version == "" {
+		return "a new marshal build"
+	}
+	return "onto " + version + ", a new marshal build"
+}
+
+// rollFailure is one agent whose roll stopped its old process and whose resume
+// onto the current build then failed (fast restart, R4 decision 3).
+type rollFailure struct {
+	Agent   string
+	Project string
+	// Build is the marshal version the stopped process was running, for the
+	// status: the agent is not on the new build yet.
+	Build string
+	// Err is the failure as the status shows it.
+	Err string
+}
 
 // staleAgent is one live agent whose own process runs an older marshal build
 // than the daemon's current one (fast restart, R4 decision 1).
@@ -163,16 +193,10 @@ func recordOlderMarshal(rec agentRecord, digest string, fleet *Fleet) bool {
 	return false
 }
 
-// staleAgentRecord is the socket record of one live agent's own child, when
-// that agent runs a process of its own that this plan may roll: a project's
-// shared child is the project's process and a container's build is its image,
-// so neither is here.
-func (f *Fleet) staleAgentRecord(a Agent) (agentRecord, bool) {
-	if f == nil || f.stateDir == "" {
-		return agentRecord{}, false
-	}
-	rt, err := f.runtimeForAgent(a.ID)
-	if err != nil || rt == nil || rt.child == nil {
+// staleRecordFor is staleAgentRecord for a runtime already in hand, so an
+// observation over many workers does not resolve each one twice.
+func (f *Fleet) staleRecordFor(rt *agentRuntime) (agentRecord, bool) {
+	if f == nil || f.stateDir == "" || rt == nil || rt.child == nil {
 		return agentRecord{}, false
 	}
 	if rt.project != nil || rt.containerized || rt.child.Containerized {
@@ -188,11 +212,41 @@ func (f *Fleet) staleAgentRecord(a Agent) (agentRecord, bool) {
 	return rec, true
 }
 
+// staleAgentRecord is the socket record of one live agent's own child, when
+// that agent runs a process of its own that this plan may roll: a project's
+// shared child is the project's process and a container's build is its image,
+// so neither is here.
+func (f *Fleet) staleAgentRecord(a Agent) (agentRecord, bool) {
+	if f == nil || f.stateDir == "" {
+		return agentRecord{}, false
+	}
+	rt, err := f.runtimeForAgent(a.ID)
+	if err != nil || rt == nil {
+		return agentRecord{}, false
+	}
+	return f.staleRecordFor(rt)
+}
+
 // agentStale reports whether one agent's own process runs an older marshal
 // build than the daemon's (fast restart, R4 decision 1): the fact a factory
 // worker's roll turns on.
 func (f *Fleet) agentStale(a Agent) bool {
 	rec, ok := f.staleAgentRecord(a)
+	if !ok {
+		return false
+	}
+	digest := f.currentMarshalDigest()
+	if digest == "" {
+		return false
+	}
+	return recordOlderMarshal(rec, digest, f)
+}
+
+// agentStaleAt is agentStale for a runtime in hand: the worker observation
+// resolves the runtime itself, so asking twice per worker per tick is a record
+// read and a map lock it does not need.
+func (f *Fleet) agentStaleAt(rt *agentRuntime) bool {
+	rec, ok := f.staleRecordFor(rt)
 	if !ok {
 		return false
 	}
@@ -310,23 +364,34 @@ func (f *Fleet) rollCandidates(now time.Time) []rollCandidate {
 // nothing.
 func (f *Fleet) rollingStatus(now time.Time) []contract.DaemonRolling {
 	stale := f.staleAgents()
-	if len(stale) == 0 {
+	failed := f.rollFailures()
+	if len(stale) == 0 && len(failed) == 0 {
 		return nil
 	}
 	// Which of the rollable agents rolls next: everything else that nothing
-	// else holds is waiting its turn.
+	// else holds is waiting its turn. While a drain is in flight the loop rolls
+	// nothing at all, so nothing is next and the drain is what holds them.
 	next := ""
-	if c := f.rollCandidates(now); len(c) > 0 {
-		next = c[0].stale.Agent.ID
+	draining := f.intakeGateClosed()
+	if !draining {
+		if c := f.rollCandidates(now); len(c) > 0 {
+			next = c[0].stale.Agent.ID
+		}
 	}
-	out := make([]contract.DaemonRolling, 0, len(stale))
+	out := make([]contract.DaemonRolling, 0, len(stale)+len(failed))
+	seen := make(map[string]bool, len(stale))
 	for _, sa := range stale {
+		seen[sa.Agent.ID] = true
 		waiting := ""
 		if rt, err := f.runtimeForAgent(sa.Agent.ID); err == nil && rt != nil {
 			waiting = f.rollWaiting(sa.Agent, rt, now)
 		}
-		if waiting == "" && sa.Agent.ID != next {
-			waiting = rollWaitingItsTurn
+		if waiting == "" {
+			if draining {
+				waiting = rollWaitingDrain
+			} else if sa.Agent.ID != next {
+				waiting = rollWaitingItsTurn
+			}
 		}
 		out = append(out, contract.DaemonRolling{
 			AgentID:     sa.Agent.ID,
@@ -335,7 +400,104 @@ func (f *Fleet) rollingStatus(now time.Time) []contract.DaemonRolling {
 			Waiting:     waiting,
 		})
 	}
+	// An agent whose roll stopped its old process and whose resume then failed
+	// has no runtime and no record, so staleAgents no longer sees it. It is the
+	// one entry an operator most needs: the agent is down, not merely old.
+	sort.Slice(failed, func(i, j int) bool { return failed[i].Agent < failed[j].Agent })
+	for _, fail := range failed {
+		if seen[fail.Agent] {
+			continue
+		}
+		out = append(out, contract.DaemonRolling{
+			AgentID:     fail.Agent,
+			ProjectRoot: fail.Project,
+			Build:       fail.Build,
+			Waiting:     fail.Err,
+		})
+	}
 	return out
+}
+
+// rollFailures is a snapshot of the agents whose roll left them stopped.
+func (f *Fleet) rollFailures() []rollFailure {
+	f.rollFailedMu.Lock()
+	defer f.rollFailedMu.Unlock()
+	if len(f.rollFailed) == 0 {
+		return nil
+	}
+	out := make([]rollFailure, 0, len(f.rollFailed))
+	for _, fail := range f.rollFailed {
+		out = append(out, fail)
+	}
+	return out
+}
+
+// recordRollFailure remembers an agent whose roll stopped its old process and
+// then failed to start again (decision 3), so the next sweep retries it and
+// the status says it is down.
+func (f *Fleet) recordRollFailure(sa staleAgent, err error) {
+	msg := err.Error()
+	if len(msg) > rollReasonMax {
+		msg = msg[:rollReasonMax]
+	}
+	f.rollFailedMu.Lock()
+	defer f.rollFailedMu.Unlock()
+	if f.rollFailed == nil {
+		f.rollFailed = map[string]rollFailure{}
+	}
+	f.rollFailed[sa.Agent.ID] = rollFailure{
+		Agent:   sa.Agent.ID,
+		Project: sa.Agent.Project,
+		Build:   sa.Build,
+		Err:     rollWaitingFailed + ": " + msg,
+	}
+}
+
+// clearRollFailure forgets a failed roll: the agent is back, or it is gone.
+func (f *Fleet) clearRollFailure(id string) {
+	f.rollFailedMu.Lock()
+	defer f.rollFailedMu.Unlock()
+	delete(f.rollFailed, id)
+}
+
+// retryRolled resumes one agent whose earlier roll stopped it and could not
+// start it again, and reports whether it is back (decision 3). A roll that
+// ends with nothing running would otherwise leave the agent down until a person
+// resumed it, because the record its staleness was read from went with the
+// process.
+func (f *Fleet) retryRolled(ctx context.Context) bool {
+	for _, fail := range f.rollFailures() {
+		a, ok := f.ws.Agent(fail.Agent)
+		if !ok || a.DesiredLifecycle == DesiredPaused {
+			// Removed, or an operator paused it: there is nothing to bring back.
+			// An agent with no intent recorded is retried: a failed resume's
+			// revert leaves it unset, and the roll is what stopped it.
+			f.clearRollFailure(fail.Agent)
+			continue
+		}
+		if err := f.resume(ctx, a.ID, true); err != nil {
+			f.rollFailedMu.Lock()
+			if kept, ok := f.rollFailed[a.ID]; ok {
+				msg := err.Error()
+				if len(msg) > rollReasonMax {
+					msg = msg[:rollReasonMax]
+				}
+				kept.Err = rollWaitingFailed + ": " + msg
+				f.rollFailed[a.ID] = kept
+			}
+			f.rollFailedMu.Unlock()
+			slog.Default().Warn("webbridge: restoring an agent whose roll failed did not start it",
+				"agent", a.ID, "err", err)
+			// Nothing started, so the pass may still roll another agent: the one
+			// at a time rule is about resumes that cost a prompt.
+			continue
+		}
+		f.clearRollFailure(a.ID)
+		slog.Default().Info("webbridge: restored an agent whose roll failed",
+			"agent", a.ID, "version", f.buildVersion)
+		return true
+	}
+	return false
 }
 
 // RunAgentRoll rolls stale agents onto the daemon's current marshal every
@@ -379,6 +541,11 @@ func (f *Fleet) RollStaleAgents(ctx context.Context, now time.Time) bool {
 		return false
 	}
 	defer f.rollMu.Unlock()
+	// An agent an earlier roll left stopped is brought back first: it is down,
+	// and it is the one agent here whose absence an operator notices.
+	if f.retryRolled(ctx) {
+		return true
+	}
 	cands := f.rollCandidates(now)
 	if len(cands) == 0 {
 		return false
@@ -428,7 +595,7 @@ func (f *Fleet) rollAgent(ctx context.Context, c rollCandidate) error {
 	}
 	// One line to the viewers before anything ends, as a project child's
 	// viewers are told.
-	f.announceRestart(rt.reg, rollReason, f.buildVersion)
+	f.announceRestart(rt.reg, rollReason(f.buildVersion), f.buildVersion)
 	// End this process for good. A detach would leave it running, and the start
 	// below would reattach to it — still on the old build.
 	if err := f.stopForRoll(a, rt); err != nil {
@@ -436,8 +603,15 @@ func (f *Fleet) rollAgent(ctx context.Context, c rollCandidate) error {
 		return err
 	}
 	release()
-	// Its session is restored the way a daemon restart restores one.
-	return f.resume(ctx, id, true)
+	// Its session is restored the way a daemon restart restores one. If that
+	// fails the agent is down with neither record nor runtime, so the failure
+	// is remembered: the next sweep retries it and the status says so.
+	if err := f.resume(ctx, id, true); err != nil {
+		f.recordRollFailure(c.stale, err)
+		return err
+	}
+	f.clearRollFailure(id)
+	return nil
 }
 
 // confirmAgentIdle reads the agent's own work snapshot: a watch or a command
@@ -446,7 +620,9 @@ func (f *Fleet) rollAgent(ctx context.Context, c rollCandidate) error {
 func (f *Fleet) confirmAgentIdle(ctx context.Context, rt *agentRuntime) error {
 	sid := f.sessionIDFor(rt)
 	if sid == "" || rt.child == nil {
-		return nil
+		// A state that cannot be read is not a quiet moment: the agent is left
+		// running on its own build and the next sweep asks again.
+		return errors.New("the agent's session cannot be read")
 	}
 	if info, ok := rt.reg.lookup(sid); ok && info.Busy {
 		return errors.New("a turn is running")

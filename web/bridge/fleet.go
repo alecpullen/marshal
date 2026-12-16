@@ -537,6 +537,13 @@ type Fleet struct {
 	// TryLock by the roll loop, so a second sweep that arrives while one is in
 	// flight returns rather than queueing behind it.
 	rollMu sync.Mutex
+	// rollFailedMu guards rollFailed, which remembers each agent whose roll
+	// stopped its old process and then failed to start again (fast restart, R4
+	// decision 3). The record and the runtime are both gone by then, so
+	// staleAgents no longer sees the agent: this map is what retries it on the
+	// next sweep and what the daemon's status reports until it is back.
+	rollFailedMu sync.Mutex
+	rollFailed   map[string]rollFailure
 
 	// ownPath is the daemon's own executable, recorded by SetOwnBinary; empty
 	// until then, which is what leaves the restart route answering 501

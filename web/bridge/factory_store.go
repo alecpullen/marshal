@@ -1474,32 +1474,41 @@ func (s *FactoryStore) hostSettings() (FactoryHostSettings, string, error) {
 // sees one complete value or the other and never a half-written file. The
 // returned tag names the bytes just written, never a later read.
 func (s *FactoryStore) PutHostSettings(v FactoryHostSettings, ifMatch string) (FactoryHostSettings, string, error) {
+	_, next, etag, err := s.putHostSettings(v, ifMatch)
+	return next, etag, err
+}
+
+// putHostSettings is PutHostSettings returning the settings the write replaced,
+// read under the same lock that wrote them. A handler compares that value with
+// the written one, so the fields a record names are the write's own and not a
+// prior read another writer could race (who-did-what D8).
+func (s *FactoryStore) putHostSettings(v FactoryHostSettings, ifMatch string) (FactoryHostSettings, FactoryHostSettings, string, error) {
 	if v.Lanes < 1 {
-		return FactoryHostSettings{}, "", fmt.Errorf("%w: host settings need at least one lane", errFactoryInput)
+		return FactoryHostSettings{}, FactoryHostSettings{}, "", fmt.Errorf("%w: host settings need at least one lane", errFactoryInput)
 	}
 	if e := factoryValidateHostSettings(v); e != nil {
-		return FactoryHostSettings{}, "", fmt.Errorf("%w: %v", errFactoryInput, e)
+		return FactoryHostSettings{}, FactoryHostSettings{}, "", fmt.Errorf("%w: %v", errFactoryInput, e)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.refused() {
-		return FactoryHostSettings{}, "", ErrFactoryUnavailable
+		return FactoryHostSettings{}, FactoryHostSettings{}, "", ErrFactoryUnavailable
 	}
-	_, current, e := s.hostSettings()
+	prev, current, e := s.hostSettings()
 	if e != nil {
-		return FactoryHostSettings{}, "", e
+		return FactoryHostSettings{}, FactoryHostSettings{}, "", e
 	}
 	if ifMatch != "" && ifMatch != current {
-		return FactoryHostSettings{}, current, ErrFactoryConflict
+		return FactoryHostSettings{}, FactoryHostSettings{}, current, ErrFactoryConflict
 	}
 	raw, e := json.Marshal(v)
 	if e != nil {
-		return FactoryHostSettings{}, "", e
+		return FactoryHostSettings{}, FactoryHostSettings{}, "", e
 	}
 	if e := factoryWriteFileAtomic(s.factoryHostSettingsPath(), raw); e != nil {
-		return FactoryHostSettings{}, "", e
+		return FactoryHostSettings{}, FactoryHostSettings{}, "", e
 	}
-	return v, factoryDigest(raw), nil
+	return prev, v, factoryDigest(raw), nil
 }
 
 // factoryWriteFileAtomic replaces path with raw by writing a temporary file in

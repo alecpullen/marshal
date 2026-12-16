@@ -132,6 +132,10 @@ type AuditEvent struct {
 // every request record names one, and no event does.
 type AuditRecord = contract.AuditRecord
 
+// AuditChange is contract.AuditChange: one field a settings write changed,
+// named, and given its new value only when the field is on the allowlist (D8).
+type AuditChange = contract.AuditChange
+
 // AuditPage is contract.AuditPage: GET /api/audit's answer.
 type AuditPage = contract.AuditPage
 

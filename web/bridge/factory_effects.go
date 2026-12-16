@@ -126,6 +126,11 @@ func (f *factoryEffects) pushResult(ctx context.Context, item FactoryItem, worke
 	if res.Bundle != nil {
 		return f.git.pushHostResult(ctx, item, worker, res, base, expectedRemote, lease)
 	}
+	// Nothing travels from the local host (design H3, decision 3): a worker on
+	// any other host must send its result as a bundle.
+	if host := factoryWorkerHost(worker); host != factoryHostLocal {
+		return "", "", fmt.Errorf("factory: host %s produced no result bundle", host)
+	}
 	return f.git.pushResult(ctx, item, worker, res.HeadSHA, res.TreeSHA, expectedRemote, lease)
 }
 

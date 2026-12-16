@@ -419,6 +419,9 @@ func (h *factoryLocalHost) ProduceResult(ctx context.Context, item FactoryItem, 
 	if branch != item.Branch || dirty {
 		return factoryHostResult{}, fmt.Errorf("factory: publication requires clean owned branch")
 	}
+	// Nothing travels from the local host (design H3, decision 3): its checkout
+	// is the home's own, and the home reads the result in place. The base the
+	// home named changes nothing here, and no bundle is made.
 	return factoryHostResult{HeadSHA: head, TreeSHA: tree}, nil
 }
 

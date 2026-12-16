@@ -34,12 +34,17 @@ void main() {
             final error = tester.takeException();
             expect(error, isNull, reason: '$error');
 
+            // design-system.md §4, §10: a screen never scrolls sideways. The
+            // one sideways scroll allowed is a DagCanvas's own frame, which
+            // pans when its columns do not fit at their least width.
             final sideways = [
               for (final s in tester.stateList<ScrollableState>(
                 find.byType(Scrollable),
               ))
                 if (s.position.axis == Axis.horizontal &&
-                    s.position.maxScrollExtent > 0)
+                    s.position.maxScrollExtent > 0 &&
+                    s.context.findAncestorWidgetOfExactType<DagCanvas>() ==
+                        null)
                   s.widget,
             ];
             expect(sideways, isEmpty, reason: 'scrolls sideways: $sideways');

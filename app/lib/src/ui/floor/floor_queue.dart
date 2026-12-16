@@ -521,7 +521,7 @@ class FloorQueue extends StatelessWidget {
                   index: node.index,
                   workerLabel: node.workerLabel,
                   metricLabel: node.metricLabel,
-                  onTap: onOpenOrder != null
+                  onOpen: onOpenOrder != null
                       ? () => onOpenOrder!(model.queueHost ?? '', node.itemID)
                       : null,
                 ),

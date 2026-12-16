@@ -2,7 +2,6 @@ package bridge
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"path/filepath"
@@ -140,11 +139,12 @@ func (d *fleetDrain) openGate(ctx context.Context, owner string, child *Child, i
 	if err != nil {
 		return err
 	}
-	var st struct {
-		Gate string `json:"gate"`
+	res, err := parseDrainThawReply(raw)
+	if err != nil {
+		return fmt.Errorf("bridge: the agent's thaw reply cannot be read: %w", err)
 	}
-	if json.Unmarshal(raw, &st) == nil && st.Gate != "" && st.Gate != "open" {
-		return fmt.Errorf("bridge: the agent reports its gate as %q", st.Gate)
+	if !res.Thawed || res.State.Gate != drainGateOpen {
+		return fmt.Errorf("bridge: the agent did not open its gate (gate %q, thawed %t)", res.State.Gate, res.Thawed)
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()

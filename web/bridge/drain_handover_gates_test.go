@@ -94,6 +94,39 @@ func TestNewGenerationOpensReattachedGatesBeforeAdmission(t *testing.T) {
 	}
 }
 
+// TestRefusedThawIsReportedNotRecordedAsOpened pins the reply check against the
+// real daemon/drain_thaw shape (state.gate nested, thawed separate): a process
+// that refuses the withdrawal — as it does for a drain ID naming another
+// operation — must be reported unreachable, not recorded as opened while it
+// keeps refusing every submission.
+func TestRefusedThawIsReportedNotRecordedAsOpened(t *testing.T) {
+	x := newDrainOwnerFixture(t)
+	f := x.f
+	ctx := ctlContext(t)
+	f.SetDrainCoordinator(activeHandoverCoordinator(t))
+
+	root := t.TempDir()
+	if _, err := f.Spawn(ctx, root, SpawnOptions{Name: "worker"}); err != nil {
+		t.Fatalf("spawn the agent the hand-over carried: %v", err)
+	}
+	gate := x.gateForRoot(root)
+	if gate == nil {
+		t.Fatal("the project child's gate was not created")
+	}
+	gate.mu.Lock()
+	gate.refuseThaw = true
+	gate.mu.Unlock()
+
+	f.noteHandoverActivation()
+	opened, unreachable := f.OpenHandoverGates(ctx)
+	if len(opened) != 0 {
+		t.Fatalf("opened = %v, want none: the agent refused the withdrawal", opened)
+	}
+	if len(unreachable) != 1 || unreachable[0] != drainOwnerProject(root) {
+		t.Fatalf("unreachable = %v, want the refusing agent reported", unreachable)
+	}
+}
+
 // TestUnreattachableAgentIsReportedAndRecovered is the other half: an agent this
 // process could not reach is reported, and admission opens anyway. Holding
 // admission shut for a process that is gone would be a daemon that never admits

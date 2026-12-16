@@ -3652,6 +3652,32 @@ const drainInstallMethod = "daemon/drain_install"
 // process was asked to enter (acpwire.MethodDrainThaw).
 const drainThawMethod = "daemon/drain_thaw"
 
+// drainThawReply is what daemon/drain_thaw answers with (acpwire.DrainThawResult):
+// the gate state after the attempt, nested under "state", and whether this call
+// withdrew the drain it named. It is a local shape because everything under
+// web/ is standard-library only and so may not import the agent's package.
+type drainThawReply struct {
+	State struct {
+		Gate string `json:"gate"`
+	} `json:"state"`
+	Thawed bool `json:"thawed"`
+}
+
+// parseDrainThawReply reads a daemon/drain_thaw reply. An answer this build
+// cannot name is reported as an error, never as an open gate: the caller must
+// not mistake a refusal — or a reply shaped by something else — for a thaw.
+func parseDrainThawReply(raw json.RawMessage) (drainThawReply, error) {
+	var res drainThawReply
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return res, err
+	}
+	return res, nil
+}
+
+// drainGateOpen is the gate state the agent reports for a withdrawn drain
+// (acpwire.DrainGateOpen).
+const drainGateOpen = "open"
+
 // drainInstallTimeout bounds one gate request to an owner. It is short on
 // purpose: an owner that cannot answer must show up as a blocker rather than
 // stall the fleet's start path.
@@ -4365,10 +4391,8 @@ func (d *fleetDrain) reopen(ctx context.Context, owner string, child *Child) {
 	if err != nil {
 		return
 	}
-	var st struct {
-		Gate string `json:"gate"`
-	}
-	if json.Unmarshal(raw, &st) != nil || (st.Gate != "" && st.Gate != "open") {
+	res, err := parseDrainThawReply(raw)
+	if err != nil || res.State.Gate != drainGateOpen {
 		return
 	}
 	d.mu.Lock()
@@ -4989,11 +5013,8 @@ func (d *fleetDrain) thaw(ctx context.Context, owner string, child *Child) {
 		d.mu.Unlock()
 		return
 	}
-	var st struct {
-		Gate   string `json:"gate"`
-		Detail string `json:"detail"`
-	}
-	thawed := json.Unmarshal(raw, &st) == nil && (st.Gate == "open" || st.Gate == "")
+	res, perr := parseDrainThawReply(raw)
+	thawed := perr == nil && res.State.Gate == drainGateOpen
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	o := d.owners[owner]

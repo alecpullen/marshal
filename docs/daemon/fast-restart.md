@@ -192,8 +192,7 @@ that sent it.
 
 ### R3. A compatible pair hands over instead of draining
 
-**Status: implemented** (plan 3; plan 3's end-to-end fixture task is still
-outstanding).
+**Status: implemented** (plan 3, including its end-to-end fixture).
 
 The drain coordinator has a second way to activate.
 

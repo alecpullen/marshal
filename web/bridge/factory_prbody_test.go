@@ -79,7 +79,7 @@ func assertSubstringOrder(t *testing.T, body string, wants ...string) {
 }
 
 func TestFactoryPRBodyComposesCIThenNarration(t *testing.T) {
-	body, err := composeFactoryPRBody(prBodyRound(fullNarration()), nil, "")
+	body, err := composeFactoryPRBody([]FactoryRound{prBodyRound(fullNarration())}, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +101,7 @@ func TestFactoryPRBodyComposesCIThenNarration(t *testing.T) {
 }
 
 func TestFactoryPRBodyOmitsEmptySections(t *testing.T) {
-	body, err := composeFactoryPRBody(prBodyRound(&FactoryNarration{Issue: "only issue", Approach: "only approach"}), nil, "")
+	body, err := composeFactoryPRBody([]FactoryRound{prBodyRound(&FactoryNarration{Issue: "only issue", Approach: "only approach"})}, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestFactoryPRBodyRendersExcerptsAsFencedBlocks(t *testing.T) {
 		{Path: ".gitignore", Code: "bin/"},
 		{Path: "docs/note.md", Lang: "markdown", Code: "a ``` run"},
 	}
-	body, err := composeFactoryPRBody(prBodyRound(n), nil, "")
+	body, err := composeFactoryPRBody([]FactoryRound{prBodyRound(n)}, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +150,7 @@ func TestFactoryPRBodyRendersExcerptsAsFencedBlocks(t *testing.T) {
 func TestFactoryPRBodyFenceSurvivesAnUnvalidatedLanguage(t *testing.T) {
 	n := fullNarration()
 	n.Excerpts = []FactoryExcerpt{{Path: "internal/app/x.go", Lang: "go\n```", Code: "func A() {}"}}
-	body, err := composeFactoryPRBody(prBodyRound(n), nil, "")
+	body, err := composeFactoryPRBody([]FactoryRound{prBodyRound(n)}, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +186,7 @@ func TestFactoryPRBodyBucketsChecksByConclusion(t *testing.T) {
 	)
 	r := prBodyRound(fullNarration())
 	r.CI = &FactoryCI{HeadSHA: "head", Complete: true, Checks: checks}
-	body, err := composeFactoryPRBody(r, nil, "")
+	body, err := composeFactoryPRBody([]FactoryRound{r}, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +247,7 @@ func TestFactoryPRBodyAlwaysCarriesCISection(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := prBodyRound(fullNarration())
 			r.CI = tc.ci
-			body, err := composeFactoryPRBody(r, nil, "")
+			body, err := composeFactoryPRBody([]FactoryRound{r}, nil, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -275,14 +275,14 @@ func TestFactoryPRBodyAlwaysCarriesCISection(t *testing.T) {
 func TestFactoryPRBodyRendersTheGivenRound(t *testing.T) {
 	older := prBodyRound(&FactoryNarration{Issue: "older issue"})
 	newer := prBodyRound(&FactoryNarration{Issue: "newer issue"})
-	body, err := composeFactoryPRBody(older, nil, "")
+	body, err := composeFactoryPRBody([]FactoryRound{older}, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(body, "older issue") || strings.Contains(body, "newer issue") {
 		t.Fatalf("composer did not render the round it was given:\n%s", body)
 	}
-	body, err = composeFactoryPRBody(newer, nil, "")
+	body, err = composeFactoryPRBody([]FactoryRound{newer}, nil, "")
 	if err != nil || !strings.Contains(body, "newer issue") || strings.Contains(body, "older issue") {
 		t.Fatalf("composer did not render the round it was given: %v\n%s", err, body)
 	}
@@ -290,11 +290,11 @@ func TestFactoryPRBodyRendersTheGivenRound(t *testing.T) {
 
 func TestFactoryPRBodyRefusesARoundWithoutNarration(t *testing.T) {
 	r := prBodyRound(nil)
-	if _, err := composeFactoryPRBody(r, nil, ""); err == nil {
+	if _, err := composeFactoryPRBody([]FactoryRound{r}, nil, ""); err == nil {
 		t.Fatal("round without a narration composed a body")
 	}
 	r.Implementation = nil
-	if _, err := composeFactoryPRBody(r, nil, ""); err == nil {
+	if _, err := composeFactoryPRBody([]FactoryRound{r}, nil, ""); err == nil {
 		t.Fatal("round without an implementation report composed a body")
 	}
 }
@@ -326,10 +326,10 @@ func reviewNotesSection(t *testing.T, body string) string {
 }
 
 func TestFactoryPRBodyRecordsTheReviewsNits(t *testing.T) {
-	body, err := composeFactoryPRBody(prBodyReviewRound(
+	body, err := composeFactoryPRBody([]FactoryRound{prBodyReviewRound(
 		ReviewFinding{Severity: "nit", Path: "internal/app/x.go", Line: 42, Title: "name it plainly", Body: "call it done"},
 		ReviewFinding{Severity: "nit", Path: "docs/note.md", Title: "tidy the note"},
-	), nil, "")
+	)}, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -361,7 +361,7 @@ func TestFactoryPRBodyOmitsReviewNotesWithoutFindings(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := prBodyRound(fullNarration())
 			r.Review = tc.review
-			body, err := composeFactoryPRBody(r, nil, "")
+			body, err := composeFactoryPRBody([]FactoryRound{r}, nil, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -375,10 +375,10 @@ func TestFactoryPRBodyOmitsReviewNotesWithoutFindings(t *testing.T) {
 // A should-fix is not a note: only a nit is recorded here. The person accepts a
 // should-fix explicitly, and the acceptance lists it under "## Known findings".
 func TestFactoryPRBodyRecordsOnlyNits(t *testing.T) {
-	body, err := composeFactoryPRBody(prBodyReviewRound(
+	body, err := composeFactoryPRBody([]FactoryRound{prBodyReviewRound(
 		ReviewFinding{Severity: "should-fix", Path: "internal/app/x.go", Title: "keep the clock injected"},
 		ReviewFinding{Severity: "nit", Path: "docs/note.md", Title: "tidy the note"},
-	), nil, "")
+	)}, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -393,13 +393,13 @@ func TestFactoryPRBodyRecordsOnlyNits(t *testing.T) {
 // Review text is model output: it renders as protected inline code on one
 // line, so it can neither open a heading of its own nor ping a person.
 func TestFactoryPRBodyNeutralisesReviewText(t *testing.T) {
-	body, err := composeFactoryPRBody(prBodyReviewRound(ReviewFinding{
+	body, err := composeFactoryPRBody([]FactoryRound{prBodyReviewRound(ReviewFinding{
 		Severity: "nit",
 		Path:     "internal/app/x.go",
 		Line:     7,
 		Title:    "see @octocat",
 		Body:     "first line\n\n## Not a heading\nping @octocat and `close` it",
-	}), nil, "")
+	})}, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -447,10 +447,10 @@ func knownFindingsSection(t *testing.T, body string) string {
 // reason, then one line per accepted blocking and should-fix finding, after the
 // limitations it accepted.
 func TestFactoryPRBodyRendersTheAcceptedFindings(t *testing.T) {
-	body, err := composeFactoryPRBody(prBodyAcceptedRound("waiting another round would not change it",
+	body, err := composeFactoryPRBody([]FactoryRound{prBodyAcceptedRound("waiting another round would not change it",
 		ReviewFinding{Severity: "blocking", Path: "internal/app/x.go", Title: "broken API"},
 		ReviewFinding{Severity: "should-fix", Path: "web/other.go", Title: "narrow the API"},
-	), nil, "")
+	)}, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -486,7 +486,7 @@ func TestFactoryPRBodyOmitsKnownFindingsWithoutAnAcceptance(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			body, err := composeFactoryPRBody(tc.body, nil, "")
+			body, err := composeFactoryPRBody([]FactoryRound{tc.body}, nil, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -500,10 +500,10 @@ func TestFactoryPRBodyOmitsKnownFindingsWithoutAnAcceptance(t *testing.T) {
 // A nit is not an accepted finding: it never blocked the round, so it stays in
 // the review notes rather than being reported here as accepted.
 func TestFactoryPRBodyKnownFindingsSkipNits(t *testing.T) {
-	body, err := composeFactoryPRBody(prBodyAcceptedRound("ship it",
+	body, err := composeFactoryPRBody([]FactoryRound{prBodyAcceptedRound("ship it",
 		ReviewFinding{Severity: "blocking", Path: "internal/app/x.go", Title: "broken API"},
 		ReviewFinding{Severity: "nit", Path: "docs/note.md", Title: "tidy the note"},
-	), nil, "")
+	)}, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -520,10 +520,10 @@ func TestFactoryPRBodyKnownFindingsSkipNits(t *testing.T) {
 // render as protected inline code on one line, so neither can open a heading
 // of its own nor ping a person.
 func TestFactoryPRBodyNeutralisesAcceptedText(t *testing.T) {
-	body, err := composeFactoryPRBody(prBodyAcceptedRound(
+	body, err := composeFactoryPRBody([]FactoryRound{prBodyAcceptedRound(
 		"accepting @octocat's call\n\n## Not a heading",
 		ReviewFinding{Severity: "should-fix", Path: "web/x.go", Title: "see @octocat\n## Not a heading"},
-	), nil, "")
+	)}, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -789,7 +789,7 @@ func TestFactoryPreviewBodyStatesEmptyAndUnreadable(t *testing.T) {
 		if got := factoryPreviewBody(previewRound(), nil, "8e4c1b2"); got != previewUnreadable {
 			t.Fatalf("unreadable body = %q, want %q", got, previewUnreadable)
 		}
-		body, err := composeFactoryPRBody(previewRound(), nil, "8e4c1b2")
+		body, err := composeFactoryPRBody([]FactoryRound{previewRound()}, nil, "8e4c1b2")
 		if err != nil {
 			t.Fatal(err)
 		}

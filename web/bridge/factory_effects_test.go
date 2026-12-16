@@ -205,7 +205,7 @@ func TestFactoryEffectReadyPublishesComposedDescription(t *testing.T) {
 	if err != nil || !out.Confirmed || out.Error != "" {
 		t.Fatalf("ready: %+v %v", out, err)
 	}
-	want, err := composeFactoryPRBody(i.Rounds[0], nil, "old")
+	want, err := composeFactoryPRBody(i.Rounds, nil, "old")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +253,7 @@ func TestFactoryEffectReadyFetchesPreviewAtRender(t *testing.T) {
 	if filters[0].SHA != "" {
 		t.Fatalf("filter scoped by SHA: %+v", filters[0])
 	}
-	want, err := composeFactoryPRBody(i.Rounds[0], report, "old")
+	want, err := composeFactoryPRBody(i.Rounds, report, "old")
 	if err != nil {
 		t.Fatal(err)
 	}

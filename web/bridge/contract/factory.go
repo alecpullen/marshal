@@ -618,6 +618,44 @@ type FactoryEffect struct {
 	// implement or review turn while a drain asked for a yield, and it is what
 	// turns that turn's `cancelled` ending into `yielded` instead of a failure.
 	YieldRequested bool `json:"yieldRequested,omitempty"`
+	// DirectCIRepair is the evidence a direct CI repair was routed on: a
+	// required check run failed with a clear Go test failure on the source
+	// head, so the implementer repairs it before a reviewer is spawned (direct
+	// CI repair D2). It is set on the dedicated repair resume and on the
+	// implementation effect that consumes the shortcut, and omitted otherwise,
+	// so a record journalled before it existed keeps its bytes.
+	DirectCIRepair *FactoryDirectCIRepair `json:"directCiRepair,omitempty"`
+}
+
+// FactoryDirectCIRepair is the compact evidence a direct CI repair carries: the
+// round, approval revision and head the failure was observed on, and the bounded
+// failed checks with their parsed Go package/test identifiers (direct CI repair
+// D1, D2). It is the only record of the failure that reaches the repair prompt;
+// the raw log tail never does.
+type FactoryDirectCIRepair struct {
+	SourceRound      int                            `json:"sourceRound"`
+	ApprovalRevision uint64                         `json:"approvalRevision"`
+	SourceHead       string                         `json:"sourceHead"`
+	Checks           []FactoryDirectCIRepairCheck  `json:"checks"`
+	// Truncated says the retained log carried more pairs than the bounded
+	// payload keeps, so a rendered summary can mark the cut.
+	Truncated bool `json:"truncated,omitempty"`
+}
+
+// FactoryDirectCIRepairCheck is one failed required check a direct CI repair
+// answers: its exact approved key, the forge's run ID, the check's safe link
+// when it has one, and the bounded package/test pairs parsed from its log.
+type FactoryDirectCIRepairCheck struct {
+	Key   FactoryCheckKey            `json:"key"`
+	RunID string                     `json:"runId"`
+	URL   string                     `json:"url,omitempty"`
+	Pairs []FactoryDirectCIRepairPair `json:"pairs"`
+}
+
+// FactoryDirectCIRepairPair is one parsed Go package/test failure identifier.
+type FactoryDirectCIRepairPair struct {
+	Package string `json:"package"`
+	Test    string `json:"test"`
 }
 
 // FactoryPreTurn is the pre-turn state a worker effect recorded before its

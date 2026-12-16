@@ -10632,6 +10632,7 @@ class FactoryEffect {
     this.delegated,
     this.resumeTo,
     this.yieldRequested,
+    this.directCIRepair,
   });
 
   /// Outcome retains accepted stop reasons and confirmed adapter evidence.
@@ -10675,6 +10676,13 @@ class FactoryEffect {
   /// implement or review turn while a drain asked for a yield, and it is what
   /// turns that turn's `cancelled` ending into `yielded` instead of a failure.
   final bool? yieldRequested;
+  /// DirectCIRepair is the evidence a direct CI repair was routed on: a
+  /// required check run failed with a clear Go test failure on the source
+  /// head, so the implementer repairs it before a reviewer is spawned (direct
+  /// CI repair D2). It is set on the dedicated repair resume and on the
+  /// implementation effect that consumes the shortcut, and omitted otherwise,
+  /// so a record journalled before it existed keeps its bytes.
+  final FactoryDirectCIRepair? directCIRepair;
 
   factory FactoryEffect.fromJson(Map<String, dynamic> json) {
     return FactoryEffect(
@@ -10706,6 +10714,10 @@ class FactoryEffect {
       ),
       resumeTo: json['resumeTo'] as String?,
       yieldRequested: json['yieldRequested'] as bool?,
+      directCIRepair: _objectOrNull(
+        json['directCiRepair'],
+        FactoryDirectCIRepair.fromJson,
+      ),
     );
   }
 
@@ -10737,6 +10749,129 @@ class FactoryEffect {
     if (yieldRequested != null) {
       json['yieldRequested'] = yieldRequested;
     }
+    if (directCIRepair != null) {
+      json['directCiRepair'] = directCIRepair!.toJson();
+    }
+    return json;
+  }
+}
+
+/// FactoryDirectCIRepair is the compact evidence a direct CI repair carries: the
+/// round, approval revision and head the failure was observed on, and the bounded
+/// failed checks with their parsed Go package/test identifiers (direct CI repair
+/// D1, D2). It is the only record of the failure that reaches the repair prompt;
+/// the raw log tail never does.
+class FactoryDirectCIRepair {
+  const FactoryDirectCIRepair({
+    required this.sourceRound,
+    required this.approvalRevision,
+    required this.sourceHead,
+    required this.checks,
+    this.truncated,
+  });
+
+  final int sourceRound;
+  final int approvalRevision;
+  final String sourceHead;
+  final List<FactoryDirectCIRepairCheck> checks;
+  /// Truncated says the retained log carried more pairs than the bounded
+  /// payload keeps, so a rendered summary can mark the cut.
+  final bool? truncated;
+
+  factory FactoryDirectCIRepair.fromJson(Map<String, dynamic> json) {
+    return FactoryDirectCIRepair(
+      sourceRound: (json['sourceRound'] as num).toInt(),
+      approvalRevision: (json['approvalRevision'] as num).toInt(),
+      sourceHead: json['sourceHead'] as String,
+      checks: _list(
+        json['checks'],
+        (value) => _object(value, FactoryDirectCIRepairCheck.fromJson),
+      ),
+      truncated: json['truncated'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['sourceRound'] = sourceRound;
+    json['approvalRevision'] = approvalRevision;
+    json['sourceHead'] = sourceHead;
+    json['checks'] = [
+      for (final value in checks) value.toJson(),
+    ];
+    if (truncated != null) {
+      json['truncated'] = truncated;
+    }
+    return json;
+  }
+}
+
+/// FactoryDirectCIRepairCheck is one failed required check a direct CI repair
+/// answers: its exact approved key, the forge's run ID, the check's safe link
+/// when it has one, and the bounded package/test pairs parsed from its log.
+class FactoryDirectCIRepairCheck {
+  const FactoryDirectCIRepairCheck({
+    required this.key,
+    required this.runID,
+    this.url,
+    required this.pairs,
+  });
+
+  final FactoryCheckKey key;
+  final String runID;
+  final String? url;
+  final List<FactoryDirectCIRepairPair> pairs;
+
+  factory FactoryDirectCIRepairCheck.fromJson(Map<String, dynamic> json) {
+    return FactoryDirectCIRepairCheck(
+      key: _object(
+        json['key'],
+        FactoryCheckKey.fromJson,
+      ),
+      runID: json['runId'] as String,
+      url: json['url'] as String?,
+      pairs: _list(
+        json['pairs'],
+        (value) => _object(value, FactoryDirectCIRepairPair.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['key'] = key.toJson();
+    json['runId'] = runID;
+    if (url != null) {
+      json['url'] = url;
+    }
+    json['pairs'] = [
+      for (final value in pairs) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// FactoryDirectCIRepairPair is one parsed Go package/test failure identifier.
+class FactoryDirectCIRepairPair {
+  const FactoryDirectCIRepairPair({
+    required this.package,
+    required this.test,
+  });
+
+  final String package;
+  final String test;
+
+  factory FactoryDirectCIRepairPair.fromJson(Map<String, dynamic> json) {
+    return FactoryDirectCIRepairPair(
+      package: json['package'] as String,
+      test: json['test'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['package'] = package;
+    json['test'] = test;
     return json;
   }
 }

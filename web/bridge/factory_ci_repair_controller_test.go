@@ -1,0 +1,644 @@
+package bridge
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func directCIRepairCheck(t *testing.T) FactoryCheck {
+	t.Helper()
+	return FactoryCheck{
+		Key: conflictCheck, ID: "run-1", SHA: "head", Status: "completed",
+		Conclusion: "failure", URL: "https://github.com/acme/proj/actions/runs/1",
+		LogTail: factoryCIFixture(t, "plain_failure.log"),
+	}
+}
+
+// directCIRepairItem is an implementer parked after publishing round one whose
+// required check failed with a clear named Go test failure.
+func directCIRepairItem(t *testing.T) (FactoryItem, time.Time) {
+	t.Helper()
+	i, published := parkedDeliveryItem(60)
+	r := &i.Rounds[0]
+	r.CI = &FactoryCI{HeadSHA: r.HeadSHA, Complete: true, Checks: []FactoryCheck{directCIRepairCheck(t)}}
+	return i, published
+}
+
+func directCIRepairObservation(t *testing.T, i FactoryItem) FactoryObservation {
+	t.Helper()
+	obs := waitingObservation(i, "clean", "")
+	obs.CI = &FactoryCI{HeadSHA: i.Rounds[len(i.Rounds)-1].HeadSHA, Complete: true, Checks: []FactoryCheck{directCIRepairCheck(t)}}
+	return obs
+}
+
+// seedDirectCIRepairItem journals an item's state into a fresh store while
+// keeping the store's own identity and version fields.
+func seedDirectCIRepairItem(t *testing.T, s *FactoryStore, prepared FactoryItem, now time.Time) FactoryItem {
+	t.Helper()
+	created, err := s.Create(factoryReq(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := s.Update(created.ID, "seed", created.Version, json.RawMessage(`{"seed":true}`), func(dst *FactoryItem) error {
+		id, version, createdAt := dst.ID, dst.Version, dst.CreatedAt
+		*dst = factoryCopy(prepared)
+		dst.ID, dst.Version, dst.CreatedAt = id, version, createdAt
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return saved
+}
+
+func directCIRepairHistoryCount(i FactoryItem, kind string) int {
+	n := 0
+	for _, ev := range i.History {
+		if ev.Kind == kind {
+			n++
+		}
+	}
+	return n
+}
+
+func directCIRepairEffectHasPayload(i FactoryItem, kind string) bool {
+	for _, e := range i.Effects {
+		if e.Kind == kind && e.DirectCIRepair != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// TestFactoryDirectCIRepairRoute pins D2: a clear failed Check lets the parked
+// implementer repair before a reviewer is spawned, at most once per approval,
+// with every uncertain or stale case falling back to the existing path.
+func TestFactoryDirectCIRepairRoute(t *testing.T) {
+	t.Run("eligible evidence derives implementer resume then round-two implement", func(t *testing.T) {
+		i, published := directCIRepairItem(t)
+		obs := directCIRepairObservation(t, i)
+		now := published.Add(time.Minute)
+
+		got, e, err := AdvanceFactory(i, obs, now)
+		if err != nil || e == nil {
+			t.Fatalf("derive resume: e=%+v err=%v", e, err)
+		}
+		if e.Kind != "resume" || e.WorkerRole != "implementer" {
+			t.Fatalf("eligible failed CI derived %+v, want an implementer resume", e)
+		}
+		p := e.DirectCIRepair
+		if p == nil || p.SourceRound != 1 || p.ApprovalRevision != 1 || p.SourceHead != "head" || len(p.Checks) != 1 {
+			t.Fatalf("resume payload = %+v", p)
+		}
+		c := p.Checks[0]
+		if c.Key != conflictCheck || c.RunID != "run-1" || c.URL != "https://github.com/acme/proj/actions/runs/1" {
+			t.Fatalf("payload check = %+v", c)
+		}
+		if len(c.Pairs) != 1 || c.Pairs[0].Package != "github.com/acme/proj/pkg" || c.Pairs[0].Test != "TestSomething" {
+			t.Fatalf("payload pairs = %+v", c.Pairs)
+		}
+		if len(got.Rounds) != 1 {
+			t.Fatalf("the dedicated repair resume opened a round: %+v", got.Rounds)
+		}
+		last := got.Effects[len(got.Effects)-1]
+		if last.ID != e.ID || last.DirectCIRepair == nil {
+			t.Fatalf("journalled resume = %+v", last)
+		}
+		for _, eff := range got.Effects {
+			if eff.Kind == "review" || (eff.Kind == "spawn" && eff.WorkerRole == "reviewer") {
+				t.Fatalf("a reviewer was commissioned for a clear failed check: %+v", eff)
+			}
+		}
+
+		n, err := CompleteFactoryEffect(got, e.ID, FactoryOutcome{EffectID: e.ID, Confirmed: true}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		impl, e2, err := AdvanceFactory(n, obs, now.Add(time.Second))
+		if err != nil || e2 == nil {
+			t.Fatalf("derive implement: e=%+v err=%v", e2, err)
+		}
+		if e2.Kind != "implement" || e2.WorkerRole != "implementer" || e2.Round != 2 || e2.ApprovalRevision != 1 {
+			t.Fatalf("continuation derived %+v, want a round-two implement", e2)
+		}
+		if e2.DirectCIRepair == nil || !factoryDirectCIRepairMatches(p, e2.DirectCIRepair) {
+			t.Fatalf("implement payload = %+v, want the routed evidence", e2.DirectCIRepair)
+		}
+		if len(impl.Rounds) != 2 || impl.Rounds[1].Number != 2 || impl.Rounds[1].ApprovalRevision != 1 || impl.Rounds[1].ImplementEffectID != e2.ID || impl.Rounds[1].BaseSHA != "base" {
+			t.Fatalf("round two = %+v", impl.Rounds)
+		}
+		if impl.State != "repairing" {
+			t.Fatalf("state after direct repair preparation = %q", impl.State)
+		}
+		if n := directCIRepairHistoryCount(impl, "direct_ci_repair"); n != 1 {
+			t.Fatalf("direct_ci_repair history entries = %d, want 1", n)
+		}
+		for _, ev := range impl.History {
+			if ev.Kind != "direct_ci_repair" {
+				continue
+			}
+			if ev.EffectID != e2.ID || !strings.Contains(ev.Message, "round 1") || !strings.Contains(ev.Message, "build") || !strings.Contains(ev.Message, "reviewer skipped") {
+				t.Fatalf("direct repair history = %+v", ev)
+			}
+		}
+	})
+
+	t.Run("exhaustion before launch", func(t *testing.T) {
+		i, published := directCIRepairItem(t)
+		obs := directCIRepairObservation(t, i)
+		now := published.Add(time.Minute)
+		i.Grants = []FactoryGrant{{ID: "initial", AdditionalRounds: 1, At: published}}
+		got, e, err := AdvanceFactory(i, obs, now)
+		if err != nil || e != nil {
+			t.Fatalf("exhausted allowance derived %+v err=%v", e, err)
+		}
+		if got.Decision == nil || got.Decision.Kind != "exhausted" {
+			t.Fatalf("decision = %+v, want exhausted", got.Decision)
+		}
+		if directCIRepairEffectHasPayload(got, "implement") || directCIRepairEffectHasPayload(got, "resume") {
+			t.Fatalf("an exhausted item minted a direct repair: %+v", got.Effects)
+		}
+	})
+
+	t.Run("changed approval", func(t *testing.T) {
+		i, published := directCIRepairItem(t)
+		obs := directCIRepairObservation(t, i)
+		now := published.Add(time.Minute)
+		a2 := i.Approvals[0]
+		a2.Revision = 2
+		a2.Plan = a2.Plan + "\nUpdated plan."
+		a2.PlanHash = FactoryPlanHash(a2.Plan, a2.Spec)
+		i.Approvals = append(i.Approvals, a2)
+		got, e, err := AdvanceFactory(i, obs, now)
+		if err != nil || e == nil {
+			t.Fatalf("stale approval: e=%+v err=%v", e, err)
+		}
+		if e.Kind != "spawn" || e.WorkerRole != "reviewer" || e.DirectCIRepair != nil {
+			t.Fatalf("stale approval derived %+v, want the existing reviewer path", e)
+		}
+		if directCIRepairEffectHasPayload(got, "implement") || directCIRepairEffectHasPayload(got, "resume") {
+			t.Fatalf("stale approval minted a direct repair: %+v", got.Effects)
+		}
+	})
+
+	t.Run("changed PR head", func(t *testing.T) {
+		i, published := directCIRepairItem(t)
+		obs := directCIRepairObservation(t, i)
+		now := published.Add(time.Minute)
+		pr := *obs.PR
+		pr.HeadSHA = "moved-head"
+		obs.PR = &pr
+		got, _, err := AdvanceFactory(i, obs, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Decision == nil || got.Decision.Kind != "conflict" {
+			t.Fatalf("a moved PR head was not the existing conflict: %+v", got.Decision)
+		}
+		if directCIRepairEffectHasPayload(got, "implement") || directCIRepairEffectHasPayload(got, "resume") {
+			t.Fatalf("a moved PR head minted a direct repair: %+v", got.Effects)
+		}
+	})
+
+	t.Run("changed PR base", func(t *testing.T) {
+		i, published := directCIRepairItem(t)
+		obs := directCIRepairObservation(t, i)
+		now := published.Add(time.Minute)
+		pr := *obs.PR
+		pr.BaseSHA = "other-base"
+		obs.PR = &pr
+		got, _, err := AdvanceFactory(i, obs, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Decision == nil || got.Decision.Kind != "conflict" {
+			t.Fatalf("a changed PR base was not the existing conflict: %+v", got.Decision)
+		}
+		if directCIRepairEffectHasPayload(got, "implement") || directCIRepairEffectHasPayload(got, "resume") {
+			t.Fatalf("a changed PR base minted a direct repair: %+v", got.Effects)
+		}
+	})
+
+	t.Run("carried review", func(t *testing.T) {
+		i, published := directCIRepairItem(t)
+		obs := directCIRepairObservation(t, i)
+		now := published.Add(time.Minute)
+		i.Rounds[0].Review = &FactoryReport{Outcome: "complete", InputsAccessible: true, BaseSHA: "base", HeadSHA: "head", Findings: []ReviewFinding{}}
+		i.Rounds[0].CarriedReviewFrom = "older-head"
+		got, e, err := AdvanceFactory(i, obs, now)
+		if err != nil || e == nil {
+			t.Fatalf("carried review: e=%+v err=%v", e, err)
+		}
+		if e.Kind != "spawn" || e.WorkerRole != "reviewer" || e.DirectCIRepair != nil {
+			t.Fatalf("carried review derived %+v, want the existing reviewer path", e)
+		}
+		if directCIRepairEffectHasPayload(got, "implement") || directCIRepairEffectHasPayload(got, "resume") {
+			t.Fatalf("a carried review minted a direct repair: %+v", got.Effects)
+		}
+	})
+
+	t.Run("missing or older observation", func(t *testing.T) {
+		i, published := directCIRepairItem(t)
+		now := published.Add(time.Minute)
+		missing := waitingObservation(i, "clean", "")
+		older := directCIRepairObservation(t, i)
+		older.CI = &FactoryCI{HeadSHA: "older-head", Complete: true, Checks: []FactoryCheck{directCIRepairCheck(t)}}
+		for name, obs := range map[string]FactoryObservation{"missing": missing, "older": older} {
+			got, e, err := AdvanceFactory(i, obs, now)
+			if err != nil || e == nil {
+				t.Fatalf("%s observation: e=%+v err=%v", name, e, err)
+			}
+			if e.Kind != "spawn" || e.WorkerRole != "reviewer" || e.DirectCIRepair != nil {
+				t.Fatalf("%s observation derived %+v, want the existing reviewer path", name, e)
+			}
+			if directCIRepairEffectHasPayload(got, "implement") || directCIRepairEffectHasPayload(got, "resume") {
+				t.Fatalf("%s observation minted a direct repair: %+v", name, got.Effects)
+			}
+		}
+	})
+
+	t.Run("CI rerun after resume returns to the park boundary then routes afresh", func(t *testing.T) {
+		i, published := directCIRepairItem(t)
+		obs := directCIRepairObservation(t, i)
+		now := published.Add(time.Minute)
+		got, e, err := AdvanceFactory(i, obs, now)
+		if err != nil || e == nil || e.Kind != "resume" || e.DirectCIRepair == nil {
+			t.Fatalf("resume: e=%+v err=%v", e, err)
+		}
+		n, err := CompleteFactoryEffect(got, e.ID, FactoryOutcome{EffectID: e.ID, Confirmed: true}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rerun := obs
+		recheck := directCIRepairCheck(t)
+		recheck.ID = "run-2"
+		rerun.CI = &FactoryCI{HeadSHA: "head", Complete: true, Checks: []FactoryCheck{recheck}}
+		back, e2, err := AdvanceFactory(n, rerun, now.Add(time.Second))
+		if err != nil || e2 == nil {
+			t.Fatalf("rerun: e=%+v err=%v", e2, err)
+		}
+		if e2.Kind != "park" || e2.WorkerRole != "implementer" || e2.DirectCIRepair != nil {
+			t.Fatalf("a rerun after resume derived %+v, want the park boundary", e2)
+		}
+		parked, err := CompleteFactoryEffect(back, e2.ID, FactoryOutcome{EffectID: e2.ID, Confirmed: true}, now.Add(2*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		fresh, e3, err := AdvanceFactory(parked, rerun, now.Add(3*time.Second))
+		if err != nil || e3 == nil {
+			t.Fatalf("fresh routing: e=%+v err=%v", e3, err)
+		}
+		if e3.Kind != "resume" || e3.DirectCIRepair == nil || len(e3.DirectCIRepair.Checks) != 1 || e3.DirectCIRepair.Checks[0].RunID != "run-2" {
+			t.Fatalf("fresh routing decision = %+v", e3)
+		}
+		if len(fresh.Rounds) != 1 || directCIRepairHistoryCount(fresh, "direct_ci_repair") != 0 {
+			t.Fatalf("a rerun consumed the shortcut early: rounds=%d history=%+v", len(fresh.Rounds), fresh.History)
+		}
+	})
+
+	t.Run("paused lane derives nothing", func(t *testing.T) {
+		i, published := directCIRepairItem(t)
+		obs := directCIRepairObservation(t, i)
+		now := published.Add(time.Minute)
+		got, e, err := advanceFactoryGated(nil, i, obs, now, func(kind string) bool { return kind != "resume" })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e != nil {
+			t.Fatalf("a paused lane derived %+v", e)
+		}
+		if len(got.Effects) != len(i.Effects) {
+			t.Fatalf("a paused lane journalled effects: %+v", got.Effects)
+		}
+	})
+
+	t.Run("worker replacement", func(t *testing.T) {
+		i, published := directCIRepairItem(t)
+		obs := directCIRepairObservation(t, i)
+		now := published.Add(time.Minute)
+		i.Workers = []FactoryWorker{{AgentID: "agent2", SessionID: "session2", Role: "implementer", SpawnEffectID: "spawn2", Parked: false}}
+		got, e, err := AdvanceFactory(i, obs, now)
+		if err != nil || e == nil {
+			t.Fatalf("replaced worker: e=%+v err=%v", e, err)
+		}
+		if e.Kind != "implement" || e.WorkerRole != "implementer" || e.Round != 2 {
+			t.Fatalf("replaced worker derived %+v, want the direct implement", e)
+		}
+		if e.Worker == nil || e.Worker.AgentID != "agent2" {
+			t.Fatalf("direct implement worker = %+v", e.Worker)
+		}
+		if e.DirectCIRepair == nil || directCIRepairHistoryCount(got, "direct_ci_repair") != 1 {
+			t.Fatalf("replaced worker lost the evidence: %+v history=%+v", e.DirectCIRepair, got.History)
+		}
+	})
+
+	t.Run("only one direct implement is consumed per approval", func(t *testing.T) {
+		i, published := directCIRepairItem(t)
+		obs := directCIRepairObservation(t, i)
+		now := published.Add(time.Minute)
+		got, e, err := AdvanceFactory(i, obs, now)
+		if err != nil || e == nil || e.Kind != "resume" || e.DirectCIRepair == nil {
+			t.Fatalf("resume: e=%+v err=%v", e, err)
+		}
+		n, err := CompleteFactoryEffect(got, e.ID, FactoryOutcome{EffectID: e.ID, Confirmed: true}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		impl, e2, err := AdvanceFactory(n, obs, now.Add(time.Second))
+		if err != nil || e2 == nil || e2.Kind != "implement" || e2.DirectCIRepair == nil {
+			t.Fatalf("implement: e=%+v err=%v", e2, err)
+		}
+		// Round two publishes a new head, which fails CI again.
+		done, err := CompleteFactoryEffect(impl, e2.ID, FactoryOutcome{
+			EffectID: e2.ID, Confirmed: true, HeadSHA: "head2", TreeSHA: "tree",
+			Report: &FactoryReport{OperationID: e2.ID, Outcome: "complete", BaseSHA: "base", HeadSHA: "head2", InputsAccessible: true, Findings: []ReviewFinding{}},
+		}, now.Add(2*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		done = factoryCopy(done)
+		done.Rounds[1].HeadSHA = "head2"
+		done.PRs[0].HeadSHA = "head2"
+		done.Workers[0].Parked = true
+		done.Effects = append(done.Effects,
+			FactoryEffect{ID: "publish2", Kind: "publish", Status: "completed", WorkerRole: "implementer", Round: 2, ApprovalRevision: 1, Outcome: &FactoryOutcome{EffectID: "publish2", Confirmed: true, HeadSHA: "head2", TreeSHA: "tree"}},
+			FactoryEffect{ID: "park2", Kind: "park", Status: "completed", WorkerRole: "implementer", ApprovalRevision: 1, Worker: &done.Workers[0]},
+		)
+		nextObs := waitingObservation(done, "clean", "")
+		check2 := directCIRepairCheck(t)
+		check2.ID = "run-3"
+		check2.SHA = "head2"
+		nextObs.CI = &FactoryCI{HeadSHA: "head2", Complete: true, Checks: []FactoryCheck{check2}}
+		after, e3, err := AdvanceFactory(done, nextObs, now.Add(3*time.Second))
+		if err != nil || e3 == nil {
+			t.Fatalf("second failure: e=%+v err=%v", e3, err)
+		}
+		if e3.Kind != "spawn" || e3.WorkerRole != "reviewer" || e3.DirectCIRepair != nil {
+			t.Fatalf("a second failed head derived %+v, want the existing reviewer path", e3)
+		}
+		if directCIRepairHistoryCount(after, "direct_ci_repair") != 1 {
+			t.Fatalf("a second direct repair was journalled: %+v", after.History)
+		}
+	})
+
+	t.Run("restart after prepare replays and dispatches without another shortcut", func(t *testing.T) {
+		i, published := directCIRepairItem(t)
+		obs := directCIRepairObservation(t, i)
+		now := published.Add(time.Minute)
+		got, e, err := AdvanceFactory(i, obs, now)
+		if err != nil || e == nil || e.Kind != "resume" {
+			t.Fatalf("resume: e=%+v err=%v", e, err)
+		}
+		n, err := CompleteFactoryEffect(got, e.ID, FactoryOutcome{EffectID: e.ID, Confirmed: true}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prepared, e2, err := AdvanceFactory(n, obs, now.Add(time.Second))
+		if err != nil || e2 == nil || e2.Kind != "implement" || e2.DirectCIRepair == nil {
+			t.Fatalf("implement: e=%+v err=%v", e2, err)
+		}
+		// The journal persists the prepared effect and replays it unchanged.
+		s, err := OpenFactoryStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		saved := seedDirectCIRepairItem(t, s, prepared, now)
+		if len(saved.Effects) == 0 {
+			t.Fatal("prepared implement was not journalled")
+		}
+		last := saved.Effects[len(saved.Effects)-1]
+		if last.Kind != "implement" || last.Status != "prepared" || last.DirectCIRepair == nil {
+			t.Fatalf("replayed effect = %+v", last)
+		}
+		if !factoryDirectCIRepairConsumed(saved, 1) {
+			t.Fatal("the replayed prepared implement did not count toward the one shortcut")
+		}
+		if !factoryDirectCIRepairRevalidated(saved, last, obs, saved.Approvals[0].Config) {
+			t.Fatal("the replayed payload no longer revalidates")
+		}
+		// A tick after a restart dispatches the prepared implement once, without
+		// deriving another shortcut or a reviewer.
+		eff := &directCIEffects{loopEffects: loopEffects{store: s, observation: obs}}
+		c := NewFactoryController(s, eff, func() time.Time { return now.Add(2 * time.Second) })
+		c.admitAfterRecovery()
+		if err := c.tick(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		kinds := eff.seenKinds()
+		if len(kinds) != 1 || kinds[0] != "implement" {
+			t.Fatalf("after restart dispatched %v, want one implement", kinds)
+		}
+	})
+
+	t.Run("dispatch revalidation withdraws stale evidence and reroutes afresh", func(t *testing.T) {
+		i, published := directCIRepairItem(t)
+		obs := directCIRepairObservation(t, i)
+		now := published.Add(time.Minute)
+		got, e, err := AdvanceFactory(i, obs, now)
+		if err != nil || e == nil || e.Kind != "resume" {
+			t.Fatalf("resume: e=%+v err=%v", e, err)
+		}
+		n, err := CompleteFactoryEffect(got, e.ID, FactoryOutcome{EffectID: e.ID, Confirmed: true}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prepared, e2, err := AdvanceFactory(n, obs, now.Add(time.Second))
+		if err != nil || e2 == nil || e2.Kind != "implement" || e2.DirectCIRepair == nil {
+			t.Fatalf("implement: e=%+v err=%v", e2, err)
+		}
+		s, err := OpenFactoryStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		saved := seedDirectCIRepairItem(t, s, prepared, now)
+		rerun := obs
+		recheck := directCIRepairCheck(t)
+		recheck.ID = "run-2"
+		rerun.CI = &FactoryCI{HeadSHA: "head", Complete: true, Checks: []FactoryCheck{recheck}}
+		eff := &directCIEffects{loopEffects: loopEffects{store: s, observation: rerun}}
+		c := NewFactoryController(s, eff, func() time.Time { return now.Add(2 * time.Second) })
+		c.admitAfterRecovery()
+		if err := c.tick(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		kinds := eff.seenKinds()
+		if len(kinds) != 1 || kinds[0] != "park" {
+			t.Fatalf("a stale prepared repair dispatched %v, want a park boundary", kinds)
+		}
+		after, err := s.Get(saved.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !factoryHistoryHas(after, "direct_ci_repair_withdrawn") {
+			t.Fatalf("withdrawal was not journalled: %+v", after.History)
+		}
+		if len(after.Rounds) != 1 {
+			t.Fatalf("the withdrawn implement left its empty round: %+v", after.Rounds)
+		}
+		// The first pass after the park boundary routes afresh on the new run.
+		if err := c.tick(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		after, err = s.Get(saved.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(after.Effects) == 0 {
+			t.Fatal("no effect journalled after the park boundary")
+		}
+		fresh := after.Effects[len(after.Effects)-1]
+		if fresh.Kind != "resume" || fresh.DirectCIRepair == nil || len(fresh.DirectCIRepair.Checks) != 1 || fresh.DirectCIRepair.Checks[0].RunID != "run-2" {
+			t.Fatalf("fresh routing after withdrawal = %+v", fresh)
+		}
+	})
+}
+
+// directCIEffects is the scripted effect runner these tests use: it records
+// each dispatched kind and completes it with a valid outcome so the controller
+// keeps advancing.
+type directCIEffects struct {
+	loopEffects
+	execMu sync.Mutex
+	kinds  []string
+}
+
+func (f *directCIEffects) Execute(_ context.Context, i FactoryItem, e FactoryEffect) (FactoryOutcome, error) {
+	f.execMu.Lock()
+	f.kinds = append(f.kinds, e.Kind)
+	f.execMu.Unlock()
+	out := FactoryOutcome{EffectID: e.ID, Confirmed: true}
+	switch e.Kind {
+	case "implement":
+		head := ""
+		if e.DirectCIRepair != nil {
+			head = e.DirectCIRepair.SourceHead
+		} else if len(i.Rounds) > 0 {
+			head = i.Rounds[len(i.Rounds)-1].HeadSHA
+		}
+		out.HeadSHA, out.TreeSHA = head, "tree"
+		out.Report = &FactoryReport{OperationID: e.ID, Outcome: "complete", BaseSHA: e.ExpectedBase, HeadSHA: head, InputsAccessible: true, Findings: []ReviewFinding{}}
+	case "review":
+		head := ""
+		if len(i.Rounds) > 0 {
+			head = i.Rounds[len(i.Rounds)-1].HeadSHA
+		}
+		out.HeadSHA = head
+		out.Report = &FactoryReport{OperationID: e.ID, Outcome: "complete", BaseSHA: e.ExpectedBase, HeadSHA: head, InputsAccessible: true, Findings: []ReviewFinding{}}
+	}
+	return out, nil
+}
+
+func (f *directCIEffects) seenKinds() []string {
+	f.execMu.Lock()
+	defer f.execMu.Unlock()
+	return append([]string(nil), f.kinds...)
+}
+
+// TestFactoryDirectCIRepairReplay proves the new optional field keeps legacy
+// effect bytes exactly as they were and that a stored payload replays while an
+// out-of-bounds one is refused.
+func TestFactoryDirectCIRepairReplay(t *testing.T) {
+	t.Run("legacy effect omits the field", func(t *testing.T) {
+		e := FactoryEffect{ID: "e1", Kind: "implement", Status: "completed", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1}
+		raw, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), "directCiRepair") {
+			t.Fatalf("an effect without a payload wrote the field: %s", raw)
+		}
+		legacy := `{"outcome":null,"id":"e1","kind":"implement","status":"completed","workerRole":"implementer","round":1,"approvalRevision":1,"worker":null,"expectedHead":"","expectedBase":"","createdAt":"0001-01-01T00:00:00Z"}`
+		var got FactoryEffect
+		if err := json.Unmarshal([]byte(legacy), &got); err != nil {
+			t.Fatal(err)
+		}
+		again, err := json.Marshal(got)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(again) != legacy {
+			t.Fatalf("legacy effect replayed as %s", again)
+		}
+	})
+
+	t.Run("payload survives the journal", func(t *testing.T) {
+		item, _ := directCIRepairItem(t)
+		item.Effects = append(item.Effects, FactoryEffect{
+			ID: "repair", Kind: "implement", Status: "prepared", WorkerRole: "implementer", Round: 2,
+			ApprovalRevision: 1, DirectCIRepair: &FactoryDirectCIRepair{
+				SourceRound: 1, ApprovalRevision: 1, SourceHead: "head",
+				Checks: []FactoryDirectCIRepairCheck{{
+					Key: conflictCheck, RunID: "run-1", URL: "https://github.com/acme/proj/actions/runs/1",
+					Pairs: []FactoryDirectCIRepairPair{{Package: "github.com/acme/proj/pkg", Test: "TestSomething"}},
+				}},
+			},
+		})
+		dir := t.TempDir()
+		s, err := OpenFactoryStore(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		saved := seedDirectCIRepairItem(t, s, item, time.Now())
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		replayed, err := OpenFactoryStore(dir)
+		if err != nil {
+			t.Fatalf("journal did not replay the payload: %v", err)
+		}
+		defer replayed.Close()
+		again, err := replayed.Get(saved.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		last := again.Effects[len(again.Effects)-1]
+		p := last.DirectCIRepair
+		if p == nil || p.SourceRound != 1 || p.ApprovalRevision != 1 || p.SourceHead != "head" || len(p.Checks) != 1 || p.Checks[0].RunID != "run-1" || len(p.Checks[0].Pairs) != 1 {
+			t.Fatalf("replayed payload = %+v", p)
+		}
+	})
+
+	t.Run("out-of-bounds payloads are refused", func(t *testing.T) {
+		valid := FactoryDirectCIRepair{
+			SourceRound: 1, ApprovalRevision: 1, SourceHead: "head",
+			Checks: []FactoryDirectCIRepairCheck{{
+				Key: conflictCheck, RunID: "run-1",
+				Pairs: []FactoryDirectCIRepairPair{{Package: "github.com/acme/proj/pkg", Test: "TestSomething"}},
+			}},
+		}
+		if err := validateFactoryDirectCIRepair(valid); err != nil {
+			t.Fatalf("valid payload refused: %v", err)
+		}
+		cases := map[string]func(p *FactoryDirectCIRepair){
+			"no round":       func(p *FactoryDirectCIRepair) { p.SourceRound = 0 },
+			"no approval":    func(p *FactoryDirectCIRepair) { p.ApprovalRevision = 0 },
+			"no head":        func(p *FactoryDirectCIRepair) { p.SourceHead = "" },
+			"no checks":      func(p *FactoryDirectCIRepair) { p.Checks = nil },
+			"bad key kind":   func(p *FactoryDirectCIRepair) { p.Checks[0].Key.Kind = "commit_status" },
+			"bad app id":     func(p *FactoryDirectCIRepair) { p.Checks[0].Key.AppID = 0 },
+			"no run id":      func(p *FactoryDirectCIRepair) { p.Checks[0].RunID = "" },
+			"long url":       func(p *FactoryDirectCIRepair) { p.Checks[0].URL = "https://" + strings.Repeat("a", 600) },
+			"no pairs":       func(p *FactoryDirectCIRepair) { p.Checks[0].Pairs = nil },
+			"bad test":       func(p *FactoryDirectCIRepair) { p.Checks[0].Pairs[0].Test = "TestSomething; rm -rf /" },
+			"bad package":    func(p *FactoryDirectCIRepair) { p.Checks[0].Pairs[0].Package = "" },
+			"too many pairs": func(p *FactoryDirectCIRepair) {
+				for n := 0; n < factoryCIRepairMaxPairsPerCheck+1; n++ {
+					p.Checks[0].Pairs = append(p.Checks[0].Pairs, FactoryDirectCIRepairPair{Package: "github.com/acme/proj/pkg", Test: "TestSomething"})
+				}
+			},
+		}
+		for name, mutate := range cases {
+			p := factoryCopy(valid)
+			mutate(&p)
+			if err := validateFactoryDirectCIRepair(p); err == nil {
+				t.Fatalf("%s payload was accepted", name)
+			}
+		}
+	})
+}

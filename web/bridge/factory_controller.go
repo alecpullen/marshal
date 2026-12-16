@@ -1160,6 +1160,11 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 	// failed pre-push check: that answer is the round the item already has, so
 	// no round is spent and the allowance is never consulted (design C4).
 	prePushRepair := false
+	// directCI is the evidence a direct CI repair is routed on by this pass: the
+	// effect derived below carries it, so a dedicated repair resume and the
+	// implementation that consumes the shortcut both name what they answer
+	// (direct CI repair D2).
+	var directCI *FactoryDirectCIRepair
 	// restack stays true while a restack is owed, so everything that reads the
 	// stack's news (the moved base above, the draft of a ready pull request)
 	// treats a deferred restack as the owed one it is. Only the derivation of
@@ -1380,6 +1385,26 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			} else if last.Kind == "resume" && len(i.Approvals) > 0 && last.ApprovalRevision != i.Approvals[len(i.Approvals)-1].Revision && factoryImplementerRouteChanged(i) {
 				kind = "spawn"
 				role = "implementer"
+			} else if last.Kind == "resume" && last.DirectCIRepair != nil {
+				// The dedicated repair resume is bound to the source head and
+				// approval it was opened on (direct CI repair D2). Its
+				// continuation revalidates that evidence: a CI rerun, a moved
+				// head or a superseded approval answers no, and the item returns
+				// to the park boundary for a fresh routing decision rather than
+				// spending the shortcut on stale evidence.
+				conf := i.Approvals[len(i.Approvals)-1].Config
+				if payload, ok := factoryDirectCIRepairContinue(i, *last, observed, conf); ok {
+					kind = "implement"
+					role = "implementer"
+					directCI = payload
+				} else if !factoryRevisionCurrent(i, last.DirectCIRepair.ApprovalRevision) {
+					// A superseded approval uses the existing revision flow.
+					kind = "implement"
+					role = "implementer"
+				} else {
+					kind = "park"
+					role = "implementer"
+				}
 			} else if to := factoryParkedResumeTo(i); last.Kind == "resume" && to != "" {
 				// The resume followed the park that handed this item to the
 				// person, so it continues into the step the wait interrupted
@@ -1478,6 +1503,20 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 						kind = "set_ready"
 						role = ""
 						break
+					}
+					if ciState == "failed" {
+						// A clear Go test failure on this head is the approved
+						// implementer's to repair before a review is commissioned
+						// (direct CI repair D2): derive the ordinary implement step
+						// through its usual gates, carrying the compact evidence.
+						// Only one direct repair is consumed per approval revision,
+						// and any uncertainty keeps the existing reviewer path.
+						if payload, ok := factoryDirectCIRepairFor(i, *r, observed, conf); ok {
+							kind = "implement"
+							role = "implementer"
+							directCI = payload
+							break
+						}
 					}
 					kind = "spawn"
 					role = "reviewer"
@@ -1888,6 +1927,22 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 		return i, nil, nil
 	}
 	e := factoryNextBased(&i, kind, role, round, base, now)
+	if directCI != nil && (kind == "implement" || kind == "resume") {
+		// The compact evidence rides the dedicated repair resume, when the
+		// implementer is parked, and the implementation that consumes the
+		// shortcut (direct CI repair D2). It is copied so the effect and the
+		// journal hold the same value, never an alias into the round.
+		payload := factoryCopy(*directCI)
+		e.DirectCIRepair = &payload
+		i.Effects[len(i.Effects)-1].DirectCIRepair = &payload
+		if kind == "implement" {
+			// One history entry at implementation preparation names the source
+			// round and why the reviewer was skipped (direct CI repair D3). The
+			// state transition itself is factoryNextBased's, as for every other
+			// implementation.
+			i.History = append(i.History, FactoryEvent{At: now, Kind: "direct_ci_repair", EffectID: e.ID, Message: factoryDirectCIRepairHistoryMessage(directCI)})
+		}
+	}
 	// A continuation is announced with the round it opens, so the history says
 	// the work was continued rather than repaired. It is written beside the
 	// effect that runs it, which is what a reader follows to the round, and the
@@ -4441,14 +4496,38 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 	if len(i.Effects) > 0 {
 		e := i.Effects[len(i.Effects)-1]
 		if e.Status == "prepared" && i.State != "stopping" {
-			if (e.Kind == "implement" || e.Kind == "review") && i.Decision == nil {
-				if _, _, waiting := c.providerWait(i); waiting {
-					// The provider this item's turn runs on is paused: the turn
-					// is sent when the pause lifts (factory_provider_limits.go).
-					return nil
+			if e.DirectCIRepair != nil && i.Decision == nil {
+				// The direct CI repair evidence is bound to its source head and
+				// approval, so it is revalidated at the dispatch boundary: a
+				// prepared effect that waited (a slot, a paused lane, a restart)
+				// is not dispatched on evidence a CI rerun has changed (direct CI
+				// repair D2). When it no longer holds, the prepared effect is
+				// withdrawn and the item derives from the park boundary again
+				// with the current observation.
+				updated, keep, err := c.revalidateDirectCIRepairAtDispatch(ctx, i, e)
+				if err != nil {
+					return err
 				}
+				if !keep {
+					i = updated
+				} else {
+					if (e.Kind == "implement" || e.Kind == "review") && i.Decision == nil {
+						if _, _, waiting := c.providerWait(i); waiting {
+							return nil
+						}
+					}
+					return c.dispatchIfLaneFree(ctx, i, e)
+				}
+			} else {
+				if (e.Kind == "implement" || e.Kind == "review") && i.Decision == nil {
+					if _, _, waiting := c.providerWait(i); waiting {
+						// The provider this item's turn runs on is paused: the turn
+						// is sent when the pause lifts (factory_provider_limits.go).
+						return nil
+					}
+				}
+				return c.dispatchIfLaneFree(ctx, i, e)
 			}
-			return c.dispatchIfLaneFree(ctx, i, e)
 		}
 	}
 	if i.State != "stopping" && i.Decision == nil {

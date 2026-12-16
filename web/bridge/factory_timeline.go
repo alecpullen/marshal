@@ -36,6 +36,7 @@ var factoryTimelineDecisionKinds = map[string]bool{
 	"worker_failed":  true,
 	"invalid_result": true,
 	"exhausted":      true,
+	"merge_cap":      true,
 	"no_progress":    true,
 	"not_converging": true,
 	// nothing_to_repair: the round was granted but the journal owes nothing it

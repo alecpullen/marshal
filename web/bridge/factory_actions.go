@@ -174,6 +174,9 @@ func factoryActionProbe(kind string, i FactoryItem, now time.Time) (FactoryComma
 		if factoryRetryNeedsRounds(i, factoryResumeTo(i, now)) {
 			cmd.AdditionalRounds = 1
 		}
+		if factoryRetryNeedsMerges(i, factoryResumeTo(i, now)) {
+			cmd.AdditionalMerges = 1
+		}
 	case "drop_need":
 		need := factoryDecisionNeed(i)
 		if need == "" {

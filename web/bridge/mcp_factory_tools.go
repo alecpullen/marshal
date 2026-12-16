@@ -5505,6 +5505,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 				"expectedChecks":           map[string]any{"type": "array", "items": map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"kind": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"}, "appId": map[string]any{"type": "integer"}}, "required": []string{"kind", "name"}}},
 				"noRequiredCiAcknowledged": map[string]any{"type": "boolean"},
 				"maxRounds":                map[string]any{"type": "integer", "minimum": 0},
+				"maxMerges":                map[string]any{"type": "integer", "minimum": 0},
 				"ciPollSeconds":            map[string]any{"type": "integer", "minimum": 0},
 				"ciWaitSeconds":            map[string]any{"type": "integer", "minimum": 0},
 			},

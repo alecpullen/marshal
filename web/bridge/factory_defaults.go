@@ -160,6 +160,7 @@ var factoryInheritableFields = []struct {
 	{"reviewerInstructions", func(c FactoryConfig) bool { return c.ReviewerInstructions != "" }},
 	{"expectedChecks", func(c FactoryConfig) bool { return c.ExpectedChecks != nil }},
 	{"maxRounds", func(c FactoryConfig) bool { return c.MaxRounds != 0 }},
+	{"maxMerges", func(c FactoryConfig) bool { return c.MaxMerges != 0 }},
 	{"ciPollSeconds", func(c FactoryConfig) bool { return c.CIPollSeconds != 0 }},
 	{"ciWaitSeconds", func(c FactoryConfig) bool { return c.CIWaitSeconds != 0 }},
 }
@@ -343,6 +344,9 @@ func factoryMergeDefaults(c FactoryConfig, d *FactoryDefaults) FactoryConfig {
 	if c.MaxRounds == 0 {
 		c.MaxRounds = d.MaxRounds
 	}
+	if c.MaxMerges == 0 {
+		c.MaxMerges = d.MaxMerges
+	}
 	if c.CIPollSeconds == 0 {
 		c.CIPollSeconds = d.CIPollSeconds
 	}
@@ -511,6 +515,9 @@ func factoryValidateDefaults(d *FactoryDefaults) error {
 	}
 	if d.MaxRounds < 0 {
 		return fmt.Errorf("factory defaults: maxRounds must not be negative")
+	}
+	if d.MaxMerges < 0 {
+		return fmt.Errorf("factory defaults: maxMerges must not be negative")
 	}
 	if d.CIPollSeconds < 0 {
 		return fmt.Errorf("factory defaults: ciPollSeconds must not be negative")

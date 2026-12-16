@@ -1589,6 +1589,87 @@ void main() {
       hasLength(1),
     );
   });
+  // Fast restart R5/R8: the restart row's *Pause running work now*, and the
+  // sheet that says what it does — or shows the command on a host that does
+  // not let this Studio ask.
+  testWidgets('the pause sheet names the turns and asks once', (tester) async {
+    var asked = 0;
+    await pumpKit(
+      tester,
+      FloorScreen(
+        model: sampleFloor(
+          health: const [
+            HealthRow(
+              'Daemon',
+              'Restarting to 1.1.0 — waiting for 2 running turns.',
+              pause: HealthPause(
+                host: 'studio-box',
+                drainId: 'op-1',
+                turns: 2,
+                permitted: true,
+              ),
+            ),
+          ],
+        ),
+        now: now,
+        onPauseRunningWork: (_) async => asked++,
+      ),
+      width: 1440,
+      height: 900,
+    );
+
+    await tester.tap(find.widgetWithText(Btn, 'Pause running work now'));
+    // The Floor's pulse never settles, so the sheet's own entrance is waited
+    // out rather than pumped until quiet.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(
+      find.textContaining('Each of the 2 worker turns stops after its current '
+          'tool call'),
+      findsOneWidget,
+    );
+    expect(asked, 0, reason: 'a sheet asks first; nothing is sent yet');
+
+    await tester.tap(find.widgetWithText(Btn, 'Pause 2 turns'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(asked, 1);
+  });
+
+  testWidgets('without the opt-in the sheet shows the command', (tester) async {
+    await pumpKit(
+      tester,
+      FloorScreen(
+        model: sampleFloor(
+          health: const [
+            HealthRow(
+              'Daemon',
+              'Restarting to 1.1.0 — waiting for 1 running turn.',
+              pause: HealthPause(
+                host: 'studio-box',
+                drainId: 'op-1',
+                turns: 1,
+                permitted: false,
+              ),
+            ),
+          ],
+        ),
+        now: now,
+        onPauseRunningWork: (_) async {},
+      ),
+      width: 1440,
+      height: 900,
+    );
+
+    await tester.tap(find.widgetWithText(Btn, 'Pause running work now'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(
+      find.text('marshal daemon restart --yield-drain op-1'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('does not let this Studio ask'), findsOneWidget);
+  });
 }
 
 /// A Floor over a live [FactoryStore]: the screen rebuilds as the store does,

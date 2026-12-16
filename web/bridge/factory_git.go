@@ -639,6 +639,39 @@ func (g *factoryGit) publish(ctx context.Context, item FactoryItem, worker Facto
 	if branch != item.Branch || dirty {
 		return "", "", fmt.Errorf("factory: publication requires clean owned branch")
 	}
+	return g.pushAt(ctx, a.Project, item, head, tree, expectedRemote, lease)
+}
+
+// pushResult is the home's push of a result a host produced (design H2,
+// decision 2). On the home's own host the checkout and the home are the same
+// machine, so the push is today's push from that checkout; plan 3 changes only
+// the transport. The checkout is checked again for ownership and cleanliness
+// and must still stand on the produced head and tree.
+func (g *factoryGit) pushResult(ctx context.Context, item FactoryItem, worker FactoryWorker, head, tree, expectedRemote string, lease bool) (string, string, error) {
+	a, _, err := g.checkout(item, worker)
+	if err != nil {
+		return "", "", err
+	}
+	if worker.Role != "implementer" {
+		return "", "", fmt.Errorf("factory: only implementer can publish")
+	}
+	current, currentTree, branch, dirty, err := g.state(ctx, a.Project)
+	if err != nil {
+		return "", "", err
+	}
+	if branch != item.Branch || dirty {
+		return "", "", fmt.Errorf("factory: publication requires clean owned branch")
+	}
+	if current != head || currentTree != tree {
+		return "", "", fmt.Errorf("factory: checkout does not match the produced result")
+	}
+	return g.pushAt(ctx, a.Project, item, head, tree, expectedRemote, lease)
+}
+
+// pushAt sends one produced head to the item's branch only from the remote head
+// the controller expects, with the remote read back afterwards so an uncertain
+// push is settled by evidence.
+func (g *factoryGit) pushAt(ctx context.Context, dir string, item FactoryItem, head, tree, expectedRemote string, lease bool) (string, string, error) {
 	repo, ok := g.fleet.ws.Repo(item.RepoID)
 	if !ok {
 		return "", "", ErrUnknownRepo
@@ -647,7 +680,7 @@ func (g *factoryGit) publish(ctx context.Context, item FactoryItem, worker Facto
 	if err != nil {
 		return "", "", err
 	}
-	remote, err := g.remoteHead(ctx, a.Project, item.Branch, cred)
+	remote, err := g.remoteHead(ctx, dir, item.Branch, cred)
 	if err != nil {
 		return "", "", err
 	}
@@ -661,16 +694,16 @@ func (g *factoryGit) publish(ctx context.Context, item FactoryItem, worker Facto
 	// rewrote history — cannot be a fast-forward, so a plain push would be
 	// rejected every time. It is sent leased on the head the item published,
 	// which replaces exactly that head and nothing else.
-	if !lease && expectedRemote != "" && !g.descends(ctx, a.Project, expectedRemote, head) {
+	if !lease && expectedRemote != "" && !g.descends(ctx, dir, expectedRemote, head) {
 		lease = true
 	}
 	var pushErr error
 	if lease && expectedRemote != "" {
-		_, pushErr = g.fleet.git.PushLease(a.Project, item.Branch, expectedRemote, cred)
+		_, pushErr = g.fleet.git.PushLease(dir, item.Branch, expectedRemote, cred)
 	} else {
-		_, pushErr = g.fleet.git.Push(a.Project, item.Branch, cred)
+		_, pushErr = g.fleet.git.Push(dir, item.Branch, cred)
 	}
-	remote, readErr := g.remoteHead(ctx, a.Project, item.Branch, cred)
+	remote, readErr := g.remoteHead(ctx, dir, item.Branch, cred)
 	if readErr == nil && remote == head {
 		return head, tree, nil
 	}
@@ -816,6 +849,16 @@ func (g *factoryGit) BaseDescent(ctx context.Context, item FactoryItem, oldBase,
 // BaseAdvanced reports whether git proved newBase descends from oldBase.
 func (g *factoryGit) BaseAdvanced(ctx context.Context, item FactoryItem, oldBase, newBase string) bool {
 	return g.BaseDescent(ctx, item, oldBase, newBase) == factoryBaseDescends
+}
+
+// HeadDescent answers whether newHead descends from oldHead in the repository as
+// the remote has it now: the head the forge reports for the item's delivery PR
+// moved forward from the head the journal recorded, rather than being rewritten.
+// It is the same question BaseDescent asks of a base, and it is asked of the
+// same mirror; only the meaning differs, so it answers in the same three values
+// and a caller reads no proof as "the person's" (design D2).
+func (g *factoryGit) HeadDescent(ctx context.Context, item FactoryItem, oldHead, newHead string) factoryBaseProof {
+	return g.BaseDescent(ctx, item, oldHead, newHead)
 }
 
 // isGitExit reports whether err is git exiting with the given status, as

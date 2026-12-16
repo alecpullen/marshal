@@ -1771,6 +1771,10 @@ func runWithFactoryRecovery(ctx context.Context, args []string, stdout, stderr i
 		// still working on: one owner drives a given worker.
 		go fleet.RunIdleSweep(ctx)
 		go fleet.RunRestartSweep(ctx)
+		// The roll moves agents that came through a hand-over onto this build
+		// one at a time (fast restart, R4). It starts here too, so a rolled
+		// agent is never one a restore is still working on.
+		go fleet.RunAgentRoll(ctx)
 	}()
 
 	// Each pinned project's child starts on its own goroutine, one after

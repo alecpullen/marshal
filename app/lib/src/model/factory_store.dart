@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 
 import '../client/bridge_client.dart';
 import '../client/contract.g.dart';
+import '../client/factory_summary.dart' show UnreadableFactoryItem;
 import '../client/event_stream.dart';
 import '../client/host.dart';
 import '../client/transport.dart';
@@ -107,6 +108,11 @@ class FactoryStore extends ChangeNotifier {
   int _pollEpoch = 0;
   final _items = <String, List<FactoryItem>>{};
 
+  /// The items each host listed that this Studio could not decode, beside the
+  /// readable ones. One unreadable item is one row on the Floor rather than an
+  /// empty list.
+  final _unreadable = <String, List<UnreadableFactoryItem>>{};
+
   /// The rows in [_items] that hold the whole record, as `host|id`. The list
   /// the store polls is of summaries, which carry what a list draws and not
   /// the rounds, the plan or the journal; an item is whole once it has been
@@ -183,6 +189,16 @@ class FactoryStore extends ChangeNotifier {
   /// One serial batch queue per host lifetime. Each batch starts at most four
   /// requests at once, and a later poll cannot overlap the batch before it.
   final _timelineReads = <Host, Future<void>>{};
+
+  /// The last usage read each item served, by `host|id`; why the last read
+  /// failed; whether the bridge does not serve the usage route (an older
+  /// daemon, which is unavailable rather than an error); when it was read; and
+  /// which reads are in flight so an open item's reads coalesce.
+  final _usage = <String, FactoryItemUsage>{};
+  final _usageFailures = <String, String>{};
+  final _usageUnavailable = <String>{};
+  final _usageReadAt = <String, DateTime>{};
+  final _usageReading = <String>{};
 
   // How the factory's own machinery is doing, per host (legibility spec D8):
   // the scheduler, the forge's pause, the items that cannot be read, and any
@@ -328,6 +344,11 @@ class FactoryStore extends ChangeNotifier {
     ]);
   }
 
+  /// The items [host]'s bridge listed that this Studio could not decode, in
+  /// the bridge's order.
+  List<UnreadableFactoryItem> unreadable(String host) =>
+      _unreadable[host] ?? const [];
+
   /// One item, or null when no host has it.
   ///
   /// A discarded draft is in no list (factory-authoring 1 D4) but is readable
@@ -387,6 +408,7 @@ class FactoryStore extends ChangeNotifier {
           }),
         );
       }
+      unawaited(_readUsage(host, id));
     }
     unawaited(_readOpened(host, id));
   }
@@ -433,6 +455,9 @@ class FactoryStore extends ChangeNotifier {
       final item = await owner.client.factoryItem(id);
       if (_disposed || !identical(_ownerOf(host), owner)) return;
       _apply(host, item, owner: owner);
+      // A changed item re-reads its usage so the breakdown follows the work;
+      // the in-flight guard coalesces this with the read an open starts.
+      unawaited(_readUsage(host, id));
     } catch (error) {
       if (_disposed) return;
       _detailFailure[key] = error is BridgeUnreachable
@@ -463,6 +488,66 @@ class FactoryStore extends ChangeNotifier {
   bool timelineIsStale(String host, String id) {
     final key = _key(host, id);
     return _timelines.containsKey(key) && _timelineFailures.containsKey(key);
+  }
+
+  /// The last usage read for [id] on [host], or null when none has arrived.
+  FactoryItemUsage? usageOf(String host, String id) => _usage[_key(host, id)];
+
+  /// Why [id]'s last usage read failed, or null after a successful read.
+  String? usageFailure(String host, String id) =>
+      _usageFailures[_key(host, id)];
+
+  /// Whether [host]'s bridge answered that it does not serve the usage route:
+  /// an older daemon, whose item usage is unavailable rather than zero.
+  bool usageIsUnavailable(String host, String id) =>
+      _usageUnavailable.contains(_key(host, id));
+
+  /// Whether the usage shown for [id] is an older answer whose refresh failed.
+  bool usageIsStale(String host, String id) {
+    final key = _key(host, id);
+    return _usage.containsKey(key) && _usageFailures.containsKey(key);
+  }
+
+  /// When [id]'s held usage was read, or null when none was read.
+  DateTime? usageReadAt(String host, String id) => _usageReadAt[_key(host, id)];
+
+  /// Reads an item's usage again, for a screen whose read failed.
+  void rereadUsage(String host, String id) {
+    final key = _key(host, id);
+    _usageFailures.remove(key);
+    _usageUnavailable.remove(key);
+    unawaited(_readUsage(host, id));
+  }
+
+  /// Reads one item's usage once, coalescing an in-flight read of the same
+  /// item. A 404 the bridge answers for an unknown route marks the item
+  /// unavailable instead of drawing a zero cost.
+  Future<void> _readUsage(String host, String id) async {
+    final owner = _ownerOf(host);
+    if (owner == null || _disposed) return;
+    final key = _key(host, id);
+    if (!_usageReading.add(key)) return;
+    try {
+      final usage = await owner.client.factoryItemUsage(id);
+      if (_disposed || !identical(_ownerOf(host), owner)) return;
+      if (usage == null) {
+        _usage.remove(key);
+        _usageReadAt.remove(key);
+        _usageFailures.remove(key);
+        _usageUnavailable.add(key);
+      } else {
+        _usage[key] = usage;
+        _usageReadAt[key] = _now().toUtc();
+        _usageFailures.remove(key);
+        _usageUnavailable.remove(key);
+      }
+    } catch (error) {
+      if (_disposed || !identical(_ownerOf(host), owner)) return;
+      _usageFailures[key] = describeFailure(error);
+    } finally {
+      _usageReading.remove(key);
+    }
+    if (!_disposed) notifyListeners();
   }
 
   /// Reads the timelines of [ids] on [host] for [since], at most four at a
@@ -893,6 +978,7 @@ class FactoryStore extends ChangeNotifier {
         changed = _failure.containsKey(name) || !_loaded.contains(name);
       } else {
         _mergeSummaries(owner, read.items);
+        _unreadable[name] = read.unreadable;
         _closedWorkers[name] = read.closedWorkerIDs;
         if (read.etag.isEmpty) {
           _listEtags.remove(owner);
@@ -2046,6 +2132,7 @@ class FactoryStore extends ChangeNotifier {
     required int baseRevision,
     required String baseHash,
     bool autoAssess = true,
+    List<FactoryAcceptanceCriterion>? acceptanceCriteria,
   }) => command(
     host,
     id,
@@ -2057,9 +2144,30 @@ class FactoryStore extends ChangeNotifier {
         'baseRevision': baseRevision,
         'baseHash': baseHash,
         'autoAssess': autoAssess,
+        if (acceptanceCriteria != null)
+          'acceptanceCriteria': [
+            for (final criterion in acceptanceCriteria) criterion.toJson(),
+          ],
       },
     }),
   );
+
+  /// The host-advertised verification profiles for [projectRoot] on [host], as
+  /// the defaults view serves them. A host that cannot be read, or one that
+  /// serves no catalog, answers an empty list rather than blocking the sheet.
+  Future<List<FactoryVerificationProfileView>> verificationProfiles(
+    String host,
+    String projectRoot,
+  ) async {
+    final owner = _ownerOf(host);
+    if (owner == null) return const [];
+    try {
+      final view = await owner.client.factoryDefaults(projectRoot);
+      return view.verificationProfiles ?? const [];
+    } catch (_) {
+      return const [];
+    }
+  }
 
   /// Says the work counts as done.
   Future<FactoryItem> complete(String host, String id) =>
@@ -2882,6 +2990,11 @@ class FactoryStore extends ChangeNotifier {
     _timelineReads.remove(owner);
     _progressPending.remove(owner);
     _dropProgressHints(owner);
+    _usage.removeWhere((key, _) => key.startsWith('${owner.name}|'));
+    _usageFailures.removeWhere((key, _) => key.startsWith('${owner.name}|'));
+    _usageUnavailable.removeWhere((key) => key.startsWith('${owner.name}|'));
+    _usageReadAt.removeWhere((key, _) => key.startsWith('${owner.name}|'));
+    _usageReading.removeWhere((key) => key.startsWith('${owner.name}|'));
   }
 
   /// Cancels a host's pending hint windows and forgets its hint state. Reads
@@ -2981,6 +3094,7 @@ class FactoryStore extends ChangeNotifier {
     for (final name in _items.keys.toList(growable: false)) {
       if (listed.contains(name)) continue;
       _items.remove(name);
+      _unreadable.remove(name);
       _closedWorkers.remove(name);
       _full.removeWhere((key) => key.startsWith('$name|'));
       _open.removeWhere((key, _) => key.startsWith('$name|'));
@@ -3005,6 +3119,12 @@ class FactoryStore extends ChangeNotifier {
       // Timelines and their failures are host-scoped for the same reason.
       _timelines.removeWhere((key, _) => key.startsWith('$name|'));
       _timelineFailures.removeWhere((key, _) => key.startsWith('$name|'));
+      // Usage and its failures belong to the host that answered too.
+      _usage.removeWhere((key, _) => key.startsWith('$name|'));
+      _usageFailures.removeWhere((key, _) => key.startsWith('$name|'));
+      _usageUnavailable.removeWhere((key) => key.startsWith('$name|'));
+      _usageReadAt.removeWhere((key, _) => key.startsWith('$name|'));
+      _usageReading.removeWhere((key) => key.startsWith('$name|'));
       // Health is per host too, and about that host's daemon: a host added
       // again must not open on the troubles the host it replaced reported.
       _health.remove(name);
@@ -3014,6 +3134,7 @@ class FactoryStore extends ChangeNotifier {
     for (final owner in _hosts.hosts) {
       if (_items.containsKey(owner.name)) continue;
       _items[owner.name] = const [];
+      _unreadable[owner.name] = const [];
       added = true;
     }
     for (final owner in _hosts.hosts) {

@@ -1050,6 +1050,12 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 		b.WriteString("Write a clear plain-markdown engineering report for the pull request description. Cover the issue and the proposed solution (the issue and approach are required), the existing behaviour the change alters, the alternatives and trade-offs you considered, the implementation choice you made, how you verified it (the commands and tests you ran and their outcomes), and the change's limitations — naming every subagent you discarded, if you delegated. Short code excerpts are welcome, each under its repository-relative file path.\n")
 		b.WriteString(factoryImplementerDelegationSection(a.ImplementerSubagents))
 		b.WriteString(factoryPrePushSection(item, effect))
+		if agentID, ok := factoryRestartCutOffWorker(item, effect); ok {
+			// The previous turn on this item was cut off by a daemon restart,
+			// so this one continues it from the checkout it kept rather than
+			// diagnosing a failure no review ever found.
+			b.WriteString(factoryRestartCutOffSection(agentID))
+		}
 		at := factoryEffectAt(item, effect.ID)
 		causes := factoryRoundCausesOf(item, effect.Round, at)
 		if _, continues := factoryRoundContinuesAt(item, effect.Round, at); continues {
@@ -1150,11 +1156,28 @@ func factoryPrePushSection(item FactoryItem, effect FactoryEffect) string {
 		return ""
 	}
 	command := ""
+	profile := ""
+	exitReason := ""
 	if prev.Outcome.PrePush != nil {
 		command = strings.Join(prev.Outcome.PrePush.Command, " ")
+		if ev := prev.Outcome.PrePush.Evidence; ev != nil {
+			profile = ev.Profile
+			exitReason = ev.ExitReason
+			if command == "" {
+				command = profile
+			}
+		}
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "Pre-push check failure %s: %s\n", command, prev.Outcome.Output)
+	if profile != "" {
+		if exitReason != "" {
+			fmt.Fprintf(&b, "Pre-publish check failure (profile %s, %s) %s: %s\n", profile, exitReason, command, prev.Outcome.Output)
+		} else {
+			fmt.Fprintf(&b, "Pre-publish check failure (profile %s) %s: %s\n", profile, command, prev.Outcome.Output)
+		}
+	} else {
+		fmt.Fprintf(&b, "Pre-push check failure %s: %s\n", command, prev.Outcome.Output)
+	}
 	if prev.Kind == "update" {
 		// The check ran on a merge of the target the factory made and then
 		// undid, so the implementer has to make that merge itself to see what

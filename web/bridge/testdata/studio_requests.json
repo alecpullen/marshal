@@ -648,6 +648,15 @@
     ]
   },
   {
+    "method": "factoryDefaults",
+    "http": "GET",
+    "path": "/api/factory/defaults",
+    "query": [
+      "projectRoot"
+    ],
+    "body": []
+  },
+  {
     "method": "factoryDiscard",
     "http": "POST",
     "path": "/api/factory/discard",
@@ -699,6 +708,13 @@
     "query": [
       "view"
     ],
+    "body": []
+  },
+  {
+    "method": "factoryItemUsage",
+    "http": "GET",
+    "path": "/api/factory/items/item-1/usage",
+    "query": [],
     "body": []
   },
   {

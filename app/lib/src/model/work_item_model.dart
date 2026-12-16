@@ -500,6 +500,14 @@ String? activitySentence(FactoryItem item, FactoryEvent event) {
           'reviewer was parked';
     case 'operator_attestation':
       return 'You said the worker had stopped';
+    // The factory recovered a step itself, without asking: a daemon restart
+    // took the worker mid-turn, and the journal says so under its own kind so
+    // the entry says who decided (design D1). The bridge's message names the
+    // boot it happened in, and stays beside the sentence as its detail.
+    case 'factory_attestation':
+      return 'Recovered after a restart: the factory resumed the worker';
+    case 'factory_restart_recovered':
+      return 'Recovered after a restart';
     case 'answer_by_policy':
       // The factory took the worker's own in-scope recommendation instead of
       // waiting (factory reliability finding 9). The bridge's message is the
@@ -1139,6 +1147,8 @@ class StopCopy {
 /// after "The".
 String stepWords(String kind) => switch (kind) {
   'publish' => 'publishing the work',
+  'push' => 'pushing the work',
+  'merge' => 'merging the work',
   'implement' => 'the implementation',
   'resume' => 'reopening the implementer',
   'spawn' => 'starting a worker',
@@ -1153,6 +1163,15 @@ String stepWords(String kind) => switch (kind) {
   'stack' => 'making the base',
   _ => kind,
 };
+
+/// The words a recovery stop names an uncertain step with: the step's own
+/// words when this build knows its kind, else "a step", never "the worker".
+String _recoveryStepWords(String kind) {
+  final trimmed = kind.trim();
+  if (trimmed.isEmpty) return 'a step';
+  final words = stepWords(trimmed);
+  return words == trimmed ? 'a step' : words;
+}
 
 /// The words for a stop, from its decision kind and the bridge's cause
 /// (factory-legibility D2, D3).
@@ -1236,11 +1255,21 @@ StopCopy stopCopyOf(
       // times it failed and the error itself, so nothing is re-worded here.
       return const StopCopy('Failing repeatedly', '');
     case 'recovery':
+      // Only a worker's turn can leave a worker running; a bridge step leaves
+      // its outcome uncertain and is retried when the person asks.
+      final uncertain = step.trim();
+      if (uncertain == 'implement' || uncertain == 'review') {
+        return StopCopy(
+          'The factory lost track of the worker',
+          "It can't tell whether ${agent.trim().isEmpty ? 'the worker' : agent.trim()} "
+              "is still running. Say it has stopped only if you know it isn't "
+              'running.',
+        );
+      }
+      final words = _recoveryStepWords(uncertain);
       return StopCopy(
-        'The factory lost track of the worker',
-        "It can't tell whether ${agent.trim().isEmpty ? 'the worker' : agent.trim()} "
-            "is still running. Say it has stopped only if you know it isn't "
-            'running.',
+        "The factory can't tell whether $words finished",
+        'No worker is involved, and retrying runs the step again.',
       );
   }
   return const StopCopy(failedAskTitle, '');
@@ -3030,6 +3059,8 @@ class WorkItemView {
     this.planFrom,
     this.specFrom,
     this.leftForPerson = const [],
+    this.projectRoot = '',
+    this.acceptanceCriteria = const [],
     this.priority = const PriorityInfo.normal(),
     this.canSetPriority = false,
     this.ocr,
@@ -3040,6 +3071,14 @@ class WorkItemView {
   /// Shadow evidence is drawn beside the verdict and never as it (factory OCR
   /// D4): it reaches no repair, no pull request and no backlog entry.
   final WorkItemOcr? ocr;
+
+  /// The project root the item belongs to: where its host-advertised
+  /// verification profiles are read when a revision is proposed.
+  final String projectRoot;
+
+  /// The acceptance criteria the active approval froze (design D4). Empty for
+  /// a prose-only plan or an item approved before criteria existed.
+  final List<FactoryResolvedAcceptanceCriterion> acceptanceCriteria;
 
   /// The item's own priority and the effective tier the bridge derived for it
   /// (factory queue priority D2), never re-derived here.
@@ -3099,6 +3138,10 @@ class WorkItemView {
     return WorkItemView(
       host: host,
       id: item.id,
+      projectRoot: item.projectRoot,
+      acceptanceCriteria:
+          approval?.acceptanceCriteria ??
+          const <FactoryResolvedAcceptanceCriterion>[],
       retryNeedsRounds: status?.retryNeedsRounds ?? true,
       discarded: _discardedOf(item),
       // An approved item reads its approval's record; a draft reads its own.

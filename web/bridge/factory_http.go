@@ -264,6 +264,9 @@ func (a *factoryAPI) createFrom(p *factoryPrincipal, req FactoryCreate) (Factory
 	if err = a.preflight(context.Background(), resolved.Config, req.RequestID); err != nil {
 		return FactoryItem{}, err
 	}
+	if err = a.factoryValidateAcceptanceCriteria(context.Background(), resolved.Config.ProjectRoot, resolved.AcceptanceCriteria, false); err != nil {
+		return FactoryItem{}, err
+	}
 	return a.store.CreateResolvedFrom(req, resolved, p, time.Now().UTC())
 }
 
@@ -359,7 +362,7 @@ func (a *factoryAPI) factorySessionSubagents(ctx context.Context) *factorySubage
 // stays the project's ETag alone and a review of a project without a Marshal
 // snapshot behaves exactly as it always did.
 func (a *factoryAPI) factorySettingsVersion(ctx context.Context, root string) (string, error) {
-	return a.factorySettingsVersionOf(root, a.factorySessionSubagents(ctx))
+	return a.factorySettingsVersionOf(ctx, root, a.factorySessionSubagents(ctx))
 }
 
 // factorySettingsRecheckTimeout bounds the version recheck a conversion makes
@@ -402,7 +405,7 @@ func (a *factoryAPI) FactoryIntakeRepo(root string) string {
 // factorySettingsVersionOf composes the version from an already-read runtime
 // report, so an approval that needs the report for resolution as well reads
 // the control session once.
-func (a *factoryAPI) factorySettingsVersionOf(root string, rt *factorySubagentRuntime) (string, error) {
+func (a *factoryAPI) factorySettingsVersionOf(ctx context.Context, root string, rt *factorySubagentRuntime) (string, error) {
 	if a == nil || a.fleet == nil || a.fleet.ws == nil {
 		return "", fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable)
 	}
@@ -410,10 +413,19 @@ func (a *factoryAPI) factorySettingsVersionOf(root string, rt *factorySubagentRu
 	if err != nil {
 		return "", fmt.Errorf("%w: project settings version: %v", ErrFactoryUnavailable, err)
 	}
+	version := etag
 	if rt != nil && rt.Digest != "" {
-		return etag + ":" + rt.Digest, nil
+		version += ":" + rt.Digest
 	}
-	return etag, nil
+	// The verification catalog's own digest joins the version when the host
+	// serves one: a profile changed between a review (or dry run) and an
+	// approval is then refused as settings changed instead of freezing a
+	// different descriptor under the same name. A host without the method adds
+	// nothing, so an older daemon keeps the exact version it had.
+	if digest := a.factoryVerificationCatalogDigest(ctx); digest != "" {
+		version += ":verify=" + digest
+	}
+	return version, nil
 }
 
 // factoryFreezeSubagents resolves the subagent settings an approval revision
@@ -431,7 +443,7 @@ func (a *factoryAPI) factorySettingsVersionOf(root string, rt *factorySubagentRu
 // concurrency outside the enforceable range is refused too, never clamped.
 func (a *factoryAPI) factoryFreezeSubagents(ctx context.Context, root string, c FactoryConfig, displayed string) (*factorySubagentFreeze, error) {
 	runtime := a.factorySessionSubagents(ctx)
-	current, err := a.factorySettingsVersionOf(root, runtime)
+	current, err := a.factorySettingsVersionOf(ctx, root, runtime)
 	if err != nil {
 		return nil, err
 	}
@@ -502,6 +514,9 @@ func (a *factoryAPI) prepareDraftWithSources(req FactoryCreate) (FactoryCreate, 
 		return FactoryCreate{}, nil, factoryInputError(err)
 	}
 	if err = a.preflight(context.Background(), resolved.Config, req.RequestID); err != nil {
+		return FactoryCreate{}, nil, err
+	}
+	if err = a.factoryValidateAcceptanceCriteria(context.Background(), resolved.Config.ProjectRoot, resolved.AcceptanceCriteria, false); err != nil {
 		return FactoryCreate{}, nil, err
 	}
 	return resolved, sources, nil
@@ -680,6 +695,39 @@ func (a *factoryAPI) CommandAuthorized(ctx context.Context, id string, cmd Facto
 	if strings.TrimSpace(cmd.RequestID) == "" || cmd.ExpectedVersion == 0 {
 		return FactoryItem{}, fmt.Errorf("%w: requestId and expectedVersion required", errFactoryInput)
 	}
+	// An authorized approval or replacement freezes its verification profile
+	// descriptor here, outside the journal's lock, exactly as the Studio path
+	// does: the command carries only the name, and the host resolves it.
+	if !a.priorRequest(cmd.RequestID) && (cmd.Kind == "approve" || (cmd.Kind == "retry" && cmd.Replacement != nil)) {
+		item, err := a.store.Get(id)
+		if err != nil {
+			return FactoryItem{}, err
+		}
+		conf := item.Draft.Config
+		if cmd.Kind == "retry" {
+			if err := factoryNormalize(cmd.Replacement); err != nil {
+				return FactoryItem{}, factoryInputError(err)
+			}
+			conf = cmd.Replacement.Config
+		}
+		if err := a.factoryValidatePrePublish(ctx, conf); err != nil {
+			return FactoryItem{}, err
+		}
+		profile, err := a.factoryResolvePrePublish(ctx, conf.ProjectRoot, conf.PrePublishProfile)
+		if err != nil {
+			return FactoryItem{}, err
+		}
+		cmd.PrePublishFreeze = profile
+		criteria := item.Draft.AcceptanceCriteria
+		if cmd.Kind == "retry" {
+			criteria = cmd.Replacement.AcceptanceCriteria
+		}
+		frozenCriteria, _, err := a.factoryFreezeAcceptanceCriteria(ctx, conf.ProjectRoot, criteria)
+		if err != nil {
+			return FactoryItem{}, err
+		}
+		cmd.AcceptanceCriteriaFreeze = frozenCriteria
+	}
 	return a.controller.CommandAuthorized(ctx, id, cmd, p)
 }
 
@@ -704,6 +752,9 @@ func (a *factoryAPI) CreateFrozen(req, resolved FactoryCreate) (FactoryItem, err
 		return FactoryItem{}, factoryInputError(err)
 	}
 	if err := a.preflight(context.Background(), resolved.Config, req.RequestID); err != nil {
+		return FactoryItem{}, err
+	}
+	if err := a.factoryValidateAcceptanceCriteria(context.Background(), resolved.Config.ProjectRoot, resolved.AcceptanceCriteria, false); err != nil {
 		return FactoryItem{}, err
 	}
 	return a.store.CreateResolved(req, resolved, time.Now().UTC())
@@ -753,6 +804,39 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 	if err != nil {
 		return FactoryItem{}, err
 	}
+	if cmd.Kind == "revision_propose" && cmd.Revision != nil && cmd.Revision.AcceptanceCriteria != nil {
+		root := item.ProjectRoot
+		if root == "" && len(item.Approvals) > 0 {
+			root = item.Approvals[len(item.Approvals)-1].Config.ProjectRoot
+		}
+		resolved, _, err := a.factoryResolveAcceptanceCriteria(ctx, root, cmd.Revision.AcceptanceCriteria, false)
+		if err != nil {
+			return FactoryItem{}, err
+		}
+		digest := factoryAcceptanceCriteriaDigest(resolved)
+		if strings.TrimSpace(cmd.Revision.AcceptanceCriteriaDigest) != "" && cmd.Revision.AcceptanceCriteriaDigest != digest {
+			return FactoryItem{}, fmt.Errorf("%w: acceptanceCriteriaDigest does not bind the proposed criteria", ErrFactoryConflict)
+		}
+		cmd.AcceptanceCriteriaFreeze = resolved
+	}
+	if cmd.Kind == "revision_authorize" && cmd.Revision != nil {
+		if n, ok := factoryRevisionProposalByID(item, cmd.Revision.ProposalID); ok {
+			proposal := item.Proposals[n]
+			if len(proposal.AcceptanceCriteria) > 0 {
+				root := item.ProjectRoot
+				if root == "" && len(item.Approvals) > 0 {
+					root = item.Approvals[len(item.Approvals)-1].Config.ProjectRoot
+				}
+				resolved, _, err := a.factoryResolveAcceptanceCriteria(ctx, root, factoryResolvedCriteriaInput(proposal.AcceptanceCriteria), true)
+				if err != nil {
+					return FactoryItem{}, err
+				}
+				if digest := factoryAcceptanceCriteriaDigest(resolved); digest != proposal.AcceptanceCriteriaDigest {
+					return FactoryItem{}, fmt.Errorf("%w: the verification profile changed since the criteria were proposed", ErrFactoryConflict)
+				}
+			}
+		}
+	}
 	if cmd.Kind == "approve" {
 		if len(item.Draft.Config.ExpectedChecks) == 0 && !item.Draft.Config.NoRequiredCIAcknowledged {
 			return FactoryItem{}, fmt.Errorf("%w: select expected CI checks or acknowledge none are required", errFactoryConfig)
@@ -782,6 +866,16 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 			return FactoryItem{}, err
 		}
 		cmd.ImplementerFreeze, cmd.ReviewerFreeze = &frozen.implementer, &frozen.reviewer
+		profile, err := a.factoryResolvePrePublish(ctx, item.Draft.Config.ProjectRoot, item.Draft.Config.PrePublishProfile)
+		if err != nil {
+			return FactoryItem{}, err
+		}
+		cmd.PrePublishFreeze = profile
+		frozenCriteria, _, err := a.factoryFreezeAcceptanceCriteria(ctx, item.Draft.Config.ProjectRoot, item.Draft.AcceptanceCriteria)
+		if err != nil {
+			return FactoryItem{}, err
+		}
+		cmd.AcceptanceCriteriaFreeze = frozenCriteria
 	}
 	if cmd.Kind == "retry" {
 		if cmd.Replacement != nil {
@@ -833,6 +927,16 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 				return FactoryItem{}, err
 			}
 			cmd.ImplementerFreeze, cmd.ReviewerFreeze = &frozen.implementer, &frozen.reviewer
+			profile, err := a.factoryResolvePrePublish(ctx, cmd.Replacement.Config.ProjectRoot, cmd.Replacement.Config.PrePublishProfile)
+			if err != nil {
+				return FactoryItem{}, err
+			}
+			cmd.PrePublishFreeze = profile
+			frozenCriteria, _, err := a.factoryFreezeAcceptanceCriteria(ctx, cmd.Replacement.Config.ProjectRoot, cmd.Replacement.AcceptanceCriteria)
+			if err != nil {
+				return FactoryItem{}, err
+			}
+			cmd.AcceptanceCriteriaFreeze = frozenCriteria
 		}
 	}
 	if cmd.Kind == "set_route" {
@@ -865,6 +969,9 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 			return FactoryItem{}, err
 		}
 		if err := a.preflight(ctx, candidate.Config, cmd.RequestID); err != nil {
+			return FactoryItem{}, err
+		}
+		if err := a.factoryValidateAcceptanceCriteria(ctx, candidate.Config.ProjectRoot, candidate.AcceptanceCriteria, false); err != nil {
 			return FactoryItem{}, err
 		}
 	}
@@ -946,6 +1053,9 @@ func (a *factoryAPI) preflight(ctx context.Context, c FactoryConfig, requestID s
 		}
 	}
 	if err := a.factoryValidateRoutes(ctx, c); err != nil {
+		return err
+	}
+	if err := a.factoryValidatePrePublish(ctx, c); err != nil {
 		return err
 	}
 	// The forge decides, not its name: a repository is accepted when the forge
@@ -1288,6 +1398,71 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 			return
 		}
 		writeJSON(w, 200, factoryTimeline(item, since, until))
+	})
+	// One item's usage: cost, token, request and duration totals by phase and
+	// outcome, plus the journal's CI wait, pre-push time and repair causes. It
+	// reads the local usage ledger and the item's journal only — no forge, no
+	// git, no provider call — and keeps account subscription quota separate
+	// (/api/models/usage).
+	s.mux.HandleFunc("GET /api/factory/items/{id}/usage", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		item, err := api.Get(id)
+		if err != nil {
+			if errors.Is(err, ErrFactoryNotFound) {
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown factory item"})
+				return
+			}
+			factoryWriteError(w, err, id, 0)
+			return
+		}
+		concrete, ok := api.(*factoryAPI)
+		if !ok || concrete.fleet == nil || concrete.fleet.usage == nil {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "factory usage is not available"})
+			return
+		}
+		q := r.URL.Query()
+		since, until, err := factoryUsageWindow(q.Get("since"), q.Get("until"), concrete.statusNow())
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		out, err := concrete.ItemUsage(item, since, until)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, out)
+	})
+	// The bounded project/window usage projection across items, paginated. Every
+	// stopped and exhausted item is included, late rows are deduplicated by
+	// durable identity, and a window wider than the cap is clamped.
+	s.mux.HandleFunc("GET /api/factory/usage", func(w http.ResponseWriter, r *http.Request) {
+		concrete, ok := api.(*factoryAPI)
+		if !ok || concrete.fleet == nil || concrete.fleet.usage == nil {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "factory usage is not available"})
+			return
+		}
+		q := r.URL.Query()
+		limit, err := factoryUsageLimit(q.Get("limit"))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		since, until, err := factoryUsageWindow(q.Get("since"), q.Get("until"), concrete.statusNow())
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		items := api.List()
+		if reader, ok := api.(factoryListAllReader); ok {
+			items = reader.ListAll()
+		}
+		rep, err := concrete.UsageReport(items, q.Get("project"), since, until, q.Get("before"), limit)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, rep)
 	})
 	// One item's derived status (fast statuses spec D1): the same answer the
 	// full statuses read carries for that item, computed by the same function,

@@ -56,6 +56,11 @@ type Config struct {
 	Budgets     BudgetsConfig                         `toml:"budgets"`
 	Credentials CredentialsConfig                     `toml:"credentials"`
 	Images      ImagesConfig                          `toml:"images"`
+	// Verification is the user-global catalog of approved check profiles
+	// (design D1). It is user-global only: a project config can never allow a
+	// command to run on the user's machine, so LoadLayers strips the section
+	// from a project file and reports it.
+	Verification VerificationConfig `toml:"verification"`
 	// SessionRouting is a per-session routing choice supplied by the host
 	// (ACP session/new). It is never read from or written to a config file.
 	SessionRouting SessionRouting `toml:"-"`
@@ -129,6 +134,25 @@ func knownRole(role routing.AgentRole) bool {
 		}
 	}
 	return false
+}
+
+// VerificationConfig is the user-global catalog of approved Factory check
+// profiles. It owns the argv vector, allowed canonical projects, workspace
+// capability, limits and optional immutable image identity; plans and project
+// defaults may only select a profile by name.
+type VerificationConfig struct {
+	Profiles []VerificationProfileConfig `toml:"profiles"`
+}
+
+// VerificationProfileConfig is one catalog entry as TOML declares it.
+type VerificationProfileConfig struct {
+	Name           string   `toml:"name"`
+	Command        []string `toml:"command"`
+	Projects       []string `toml:"projects"`
+	TimeoutSeconds int      `toml:"timeout_seconds,omitempty"`
+	Capability     string   `toml:"capability,omitempty"`
+	Image          string   `toml:"image,omitempty"`
+	Cases          []string `toml:"cases,omitempty"`
 }
 
 // BudgetsConfig holds spend caps. It is user-global only (project configs

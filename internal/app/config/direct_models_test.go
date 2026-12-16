@@ -792,7 +792,6 @@ base_url = "http://localhost:11434/v1"
 		t.Fatalf("models.default = %q, want the active preset ollama/old", got)
 	}
 
-
 }
 
 // TestSaveUserConfigSectionPreservesAuthoredSlots is the other side of the same
@@ -872,4 +871,3 @@ func TestSaveUserConfigPresetsPreservesSlots(t *testing.T) {
 		t.Fatalf("presets = %v, want the section's preset map cleared", file.Models.Presets)
 	}
 }
-

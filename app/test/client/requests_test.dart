@@ -959,6 +959,7 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
     'factoryTimeline',
     () => c.factoryTimeline('item-1', since: DateTime.utc(2026, 12, 12, 4, 2)),
   );
+  await r.call('factoryItemUsage', () => c.factoryItemUsage('item-1'));
   await r.call('factoryCommand', () => c.factoryCommand('item-1', _approve()));
   await r.call('factoryHostSettings', c.factoryHostSettings);
   await r.call(
@@ -1004,6 +1005,7 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
     () => c.startBacklogEntry('entry-1', 'request-1', 1),
   );
   await r.call('factorySettingsVersion', () => c.factorySettingsVersion(root));
+  await r.call('factoryDefaults', () => c.factoryDefaults(root));
   await r.call('projectSettings', () => c.projectSettings(root));
   await r.call(
     'putProjectSettings',

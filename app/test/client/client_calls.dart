@@ -143,6 +143,10 @@ const Map<String, String> clientCalls = {
   'factoryHostSettings':
       'requests only: a host settings read needs a factory host the fixture '
       'does not publish',
+  'factoryDefaults':
+      'requests only: the Studio reads host-advertised verification profiles '
+      'through the handoff and revision models, which the live fixture does '
+      'not open',
   'factoryItem': 'live/factory_test.dart',
   'factoryItems': 'live/factory_test.dart',
   'factoryItemStatus':
@@ -162,6 +166,9 @@ const Map<String, String> clientCalls = {
       'fixture never starts',
   'factoryTimeline':
       'requests only: a timeline needs a journal the fixture does not seed',
+  'factoryItemUsage':
+      'requests only: usage needs a journal and ledger the fixture does not '
+      'seed',
   'factoryWorkerProgress':
       'requests only: progress needs a factory worker the fixture never '
       'starts',

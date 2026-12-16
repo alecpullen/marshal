@@ -28,6 +28,16 @@ coverage.html
 go.work
 go.work.sum
 
+# The Android release key: the keystore, `key.properties` and the keys
+# directory CI writes them into are the app's signing identity, and are secrets
+# (native apps D5, docs/native-apps/android.md). The module's own .gitignore
+# covers them inside app/android/; this is the same rule at the root, so a file
+# written in the wrong place is still never committed.
+app/android/key.properties
+app/android/keys/
+*.jks
+*.keystore
+
 # Editor and OS files
 .DS_Store
 .idea/

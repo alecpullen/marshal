@@ -109,7 +109,13 @@ List<FloorListGroup> floorGroupsOf(
   DateTime now, {
   Map<(String, String), FactoryItemStatus> statuses = const {},
   FloorGrouping grouping = FloorGrouping.waitingOn,
-}) => floorListGroups(model.allOrders, statuses, grouping, now);
+}) => floorListGroups(
+  model.allOrders,
+  statuses,
+  grouping,
+  now,
+  unreadable: model.unreadable,
+);
 
 /// One item's status as the bridge serves it, naming only who has its next
 /// move and since when: every other field is the quietest value there is.

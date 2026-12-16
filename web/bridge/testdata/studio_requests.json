@@ -662,6 +662,15 @@
     ]
   },
   {
+    "method": "factoryDefaults",
+    "http": "GET",
+    "path": "/api/factory/defaults",
+    "query": [
+      "projectRoot"
+    ],
+    "body": []
+  },
+  {
     "method": "factoryDiscard",
     "http": "POST",
     "path": "/api/factory/discard",

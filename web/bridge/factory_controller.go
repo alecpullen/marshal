@@ -5873,7 +5873,15 @@ func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e Facto
 		return nil
 	}
 	dispatched, err := c.internalUpdate(i, "dispatch", func(dst *FactoryItem) error {
-		dst.Effects[len(dst.Effects)-1].Status = "dispatched"
+		last := &dst.Effects[len(dst.Effects)-1]
+		last.Status = "dispatched"
+		// The process generation that sent this effect, so a later boot can
+		// prove a restart, and not the step itself, left it in flight (design
+		// D1). It is recorded once, when the effect is first sent: a
+		// re-dispatch of the same effect is still the same turn's dispatch.
+		if last.BootID == "" {
+			last.BootID = c.bootID()
+		}
 		// A profile pre-publish check records its intent in the same append that
 		// dispatches the push effect, before the check can start, so recovery
 		// always has the request that preceded it. A legacy command writes none.
@@ -6142,6 +6150,11 @@ func (c *FactoryController) dispatchContinuation(ctx context.Context, item Facto
 		next := *last.Delegated
 		next.State = factoryDelegatedDispatched
 		last.Delegated = &next
+		// The boot that sent this continuation, recorded once: the proof that a
+		// restart, not the step, left it in flight reads this (design D1).
+		if last.BootID == "" {
+			last.BootID = c.bootID()
+		}
 		dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "continuation_dispatched", EffectID: e.ID, Message: d.ContinuationID})
 		return nil
 	})
@@ -6965,7 +6978,12 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		if i.State != "draft" {
 			return fmt.Errorf("%w: the item is %s, and only a draft can be approved", ErrFactoryConflict, i.State)
 		}
-		a := FactoryApproval{Revision: uint64(len(i.Approvals) + 1), Plan: i.Draft.Plan, Spec: i.Draft.Spec, PlanFrom: factoryCloneSource(i.Draft.PlanFrom), SpecFrom: factoryCloneSource(i.Draft.SpecFrom), PlanHash: factoryApprovalHash(i.Draft.Plan, i.Draft.Spec, i.Draft.EditSnapshot), Config: factoryCloneConfig(i.Draft.Config), EditSnapshot: factoryCloneSnapshot(i.Draft.EditSnapshot), ApprovedAt: now}
+		if len(i.Draft.AcceptanceCriteria) > 0 && len(c.AcceptanceCriteriaFreeze) == 0 {
+			return fmt.Errorf("%w: acceptance criteria must be resolved against the profile catalog before approval", ErrFactoryConflict)
+		}
+		criteria := factoryCloneResolvedCriteria(c.AcceptanceCriteriaFreeze)
+		criteriaDigest := factoryAcceptanceCriteriaDigest(criteria)
+		a := FactoryApproval{Revision: uint64(len(i.Approvals) + 1), Plan: i.Draft.Plan, Spec: i.Draft.Spec, PlanFrom: factoryCloneSource(i.Draft.PlanFrom), SpecFrom: factoryCloneSource(i.Draft.SpecFrom), PlanHash: factoryApprovalHashWithCriteria(i.Draft.Plan, i.Draft.Spec, i.Draft.EditSnapshot, criteriaDigest), Config: factoryCloneConfig(i.Draft.Config), EditSnapshot: factoryCloneSnapshot(i.Draft.EditSnapshot), AcceptanceCriteria: criteria, AcceptanceCriteriaDigest: criteriaDigest, ApprovedAt: now}
 		if c.ImplementerFreeze != nil && c.ReviewerFreeze != nil {
 			// The resolved pair this revision freezes rides the same append as
 			// the approval, so a later default change cannot reach it.
@@ -7077,7 +7095,12 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 			// omits the snapshot drops the selection, because the caller said
 			// what this draft is now made of. The record of where the text came
 			// from is taken the same way, for the same reason.
-			a := FactoryApproval{Revision: uint64(len(i.Approvals) + 1), Plan: r.Plan, Spec: r.Spec, PlanFrom: factoryCloneSource(r.PlanFrom), SpecFrom: factoryCloneSource(r.SpecFrom), PlanHash: factoryApprovalHash(r.Plan, r.Spec, r.EditSnapshot), Config: factoryCloneConfig(r.Config), EditSnapshot: factoryCloneSnapshot(r.EditSnapshot), ApprovedAt: now}
+			if len(r.AcceptanceCriteria) > 0 && len(c.AcceptanceCriteriaFreeze) == 0 {
+				return fmt.Errorf("%w: acceptance criteria must be resolved against the profile catalog before approval", ErrFactoryConflict)
+			}
+			criteria := factoryCloneResolvedCriteria(c.AcceptanceCriteriaFreeze)
+			criteriaDigest := factoryAcceptanceCriteriaDigest(criteria)
+			a := FactoryApproval{Revision: uint64(len(i.Approvals) + 1), Plan: r.Plan, Spec: r.Spec, PlanFrom: factoryCloneSource(r.PlanFrom), SpecFrom: factoryCloneSource(r.SpecFrom), PlanHash: factoryApprovalHashWithCriteria(r.Plan, r.Spec, r.EditSnapshot, criteriaDigest), Config: factoryCloneConfig(r.Config), EditSnapshot: factoryCloneSnapshot(r.EditSnapshot), AcceptanceCriteria: criteria, AcceptanceCriteriaDigest: criteriaDigest, ApprovedAt: now}
 			if c.ImplementerFreeze != nil && c.ReviewerFreeze != nil {
 				a.ImplementerSubagents, a.ReviewerSubagents = *c.ImplementerFreeze, *c.ReviewerFreeze
 			}
@@ -7314,20 +7337,43 @@ func factoryApplyRevisionPropose(i *FactoryItem, c FactoryCommand, p *factoryPri
 	if p != nil && p.ClientID != "" {
 		createdBy = p.ClientID
 	}
+	// The criteria this proposal would freeze: an explicit list is resolved
+	// and frozen by the caller outside the journal's lock, while an omitted
+	// list inherits the active approval's criteria unchanged. A proposal can
+	// therefore never lower or change approved criteria without naming them,
+	// and a criteria-only change still needs explicit authorization.
+	var criteria []FactoryResolvedAcceptanceCriterion
+	if r.AcceptanceCriteria != nil {
+		if err := factoryNormalizeAcceptanceCriteria(r.AcceptanceCriteria); err != nil {
+			return err
+		}
+		if len(c.AcceptanceCriteriaFreeze) == 0 {
+			return fmt.Errorf("%w: acceptance criteria must be resolved against the profile catalog before proposing", ErrFactoryConflict)
+		}
+		criteria = factoryCloneResolvedCriteria(c.AcceptanceCriteriaFreeze)
+	} else {
+		criteria = factoryCloneResolvedCriteria(active.AcceptanceCriteria)
+	}
+	criteriaDigest := factoryAcceptanceCriteriaDigest(criteria)
+	if r.AcceptanceCriteriaDigest != "" && r.AcceptanceCriteriaDigest != criteriaDigest {
+		return fmt.Errorf("%w: acceptanceCriteriaDigest does not bind the proposed criteria", ErrFactoryConflict)
+	}
 	proposal := FactoryRevisionProposal{
-		ID:              factoryRevisionProposalID(i.ID, c.RequestID),
-		Version:         1,
-		BaseRevision:    active.Revision,
-		BaseHash:        active.PlanHash,
-		Plan:            r.Plan,
-		Spec:            r.Spec,
-		CandidateHash:   r.CandidateHash,
-		CreatedBy:       createdBy,
-		AutoAssess:      autoAssess,
-		Status:          "proposed",
-		AssessmentState: "not_requested",
-		CreatedAt:       now,
-		UpdatedAt:       now,
+		ID:                       factoryRevisionProposalID(i.ID, c.RequestID),
+		Version:                  1,
+		BaseRevision:             active.Revision,
+		BaseHash:                 active.PlanHash,
+		Plan:                     r.Plan,
+		Spec:                     r.Spec,
+		CandidateHash:            r.CandidateHash,
+		AcceptanceCriteria:       criteria,
+		AcceptanceCriteriaDigest: criteriaDigest,
+		CreatedBy:                createdBy,
+		AutoAssess:               autoAssess,
+		Status:                   "proposed",
+		AssessmentState:          "not_requested",
+		CreatedAt:                now,
+		UpdatedAt:                now,
 	}
 	if autoAssess {
 		// The intent is journalled with the proposal, in the same append: a

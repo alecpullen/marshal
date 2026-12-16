@@ -500,6 +500,14 @@ String? activitySentence(FactoryItem item, FactoryEvent event) {
           'reviewer was parked';
     case 'operator_attestation':
       return 'You said the worker had stopped';
+    // The factory recovered a step itself, without asking: a daemon restart
+    // took the worker mid-turn, and the journal says so under its own kind so
+    // the entry says who decided (design D1). The bridge's message names the
+    // boot it happened in, and stays beside the sentence as its detail.
+    case 'factory_attestation':
+      return 'Recovered after a restart: the factory resumed the worker';
+    case 'factory_restart_recovered':
+      return 'Recovered after a restart';
     case 'answer_by_policy':
       // The factory took the worker's own in-scope recommendation instead of
       // waiting (factory reliability finding 9). The bridge's message is the
@@ -2668,9 +2676,19 @@ class WorkItemView {
     this.planFrom,
     this.specFrom,
     this.leftForPerson = const [],
+    this.projectRoot = '',
+    this.acceptanceCriteria = const [],
     this.priority = const PriorityInfo.normal(),
     this.canSetPriority = false,
   });
+
+  /// The project root the item belongs to: where its host-advertised
+  /// verification profiles are read when a revision is proposed.
+  final String projectRoot;
+
+  /// The acceptance criteria the active approval froze (design D4). Empty for
+  /// a prose-only plan or an item approved before criteria existed.
+  final List<FactoryResolvedAcceptanceCriterion> acceptanceCriteria;
 
   /// The item's own priority and the effective tier the bridge derived for it
   /// (factory queue priority D2), never re-derived here.
@@ -2730,6 +2748,10 @@ class WorkItemView {
     return WorkItemView(
       host: host,
       id: item.id,
+      projectRoot: item.projectRoot,
+      acceptanceCriteria:
+          approval?.acceptanceCriteria ??
+          const <FactoryResolvedAcceptanceCriterion>[],
       retryNeedsRounds: status?.retryNeedsRounds ?? true,
       discarded: _discardedOf(item),
       // An approved item reads its approval's record; a draft reads its own.

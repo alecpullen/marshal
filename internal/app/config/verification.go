@@ -18,6 +18,7 @@ func (v VerificationConfig) Catalog() verification.Catalog {
 			TimeoutSeconds: p.TimeoutSeconds,
 			Capability:     p.Capability,
 			Image:          p.Image,
+			Cases:          append([]string(nil), p.Cases...),
 		})
 	}
 	return out

@@ -187,6 +187,38 @@ is the table the hosted run is compared against.
 - The command is bounded by a timeout. A timeout is reported, never treated
   as a pass.
 
+### C5. Flutter tests in shards — implemented, measurement pending
+
+Measured on 16 December 2026, on pull request #545: the app job took 14
+minutes, and `flutter test` alone took 9 m 28 s of it, against 4 m 47 s on 12
+December. The suite grows with every Studio screen the factory adds, and most
+factory pull requests touch the Studio, so the app job became the longest
+required check.
+
+- **The tests run in shards**, beside the build rather than before it: three
+  jobs carry `flutter test`'s files, `flutter analyze` and everything after it
+  runs in a job of its own, and `App tests and Studio build` is the gate over
+  both. The count comes from measured per-file times, which are in
+  `docs/testing-ci-audit.md` with the two things the measurement settled: the
+  suite is 42% compile time, and `flutter test --total-shards` splits the tests
+  *within* each file, so it recompiles everything in every shard. The shards
+  therefore split the files (`scripts/ci/app_test_shard.sh`), which divides the
+  compile work too.
+- **"App tests and Studio build" still reports once**, as the gate over the
+  shards and the build: it passes only when every shard and the build passed,
+  or when the change has no app work and both were skipped. Its name, and so
+  the factory's expected checks and the branch protection, do not change.
+- **Nothing is skipped by path inside the app.** Every Dart test still runs
+  whenever the app job runs; C1 already decides when that is.
+- **`test/overflow_test.dart` is the floor on the slowest shard** — it is 17% of
+  the suite's work on its own, so no file shard holding it can finish sooner.
+  Splitting that file is a separate change.
+
+The runner's own per-file times are recorded by each shard's job summary; the
+app check's wall time and total runner-minutes before and after go in
+`docs/testing-ci-audit.md` from the first real factory pull requests that touch
+the app after this merges.
+
 ## Non-goals
 
 - **More runners.** A self-hosted runner, or moving development to a forge

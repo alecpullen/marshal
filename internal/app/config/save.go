@@ -723,6 +723,7 @@ func writeGlobalSections(file *configFile, cfg Config, writeModelSlots bool, bas
 				TimeoutSeconds: p.TimeoutSeconds,
 				Capability:     p.Capability,
 				Image:          p.Image,
+				Cases:          append([]string(nil), p.Cases...),
 			})
 		}
 		file.Verification = v

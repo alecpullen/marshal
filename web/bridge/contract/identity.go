@@ -49,4 +49,10 @@ type CallerIdentity struct {
 	Trusted bool `json:"trusted"`
 	// Reason says why not, when a header is configured and not trusted.
 	Reason string `json:"reason,omitempty"`
+	// Header names the request header the operator named as the identity
+	// header, when one is configured (who-did-what D1, D9). It is a setting's
+	// name, never a secret and never a person: the Studio's Access section
+	// reads it to suggest Tailscale's setup where this listener cannot trust
+	// a Tailscale header.
+	Header string `json:"header,omitempty"`
 }

@@ -601,6 +601,48 @@ func (r *routedProviderResolver) Resolve(class string) (routing.Route, provider.
 	return route, p, nil
 }
 
+// ResolveTurnModel resolves one canonical "<provider>/<model>" reference and
+// effort for a role, in place of the session's route slots: a Factory worker
+// turn admitted on one route of an approved provider pool runs on that route
+// while the session keeps its own (factory provider pools design).
+func (r *routedProviderResolver) ResolveTurnModel(model, thinking string, role routing.AgentRole) (routing.Route, provider.Provider, error) {
+	turn := r.withTurnModel(model, thinking)
+	route, err := turn.router.ResolveExplicitModel(model, role)
+	if err != nil {
+		return routing.Route{}, nil, err
+	}
+	p, err := turn.providerFor(route)
+	if err != nil {
+		return routing.Route{}, nil, err
+	}
+	return route, p, nil
+}
+
+// withTurnModel returns a copy of the resolver whose routes start their
+// thinking at the given effort, sharing the provider cache with the original
+// resolver. It is WithSessionModelRouting's rule for one turn rather than for
+// the session's life.
+func (r *routedProviderResolver) withTurnModel(model, thinking string) *routedProviderResolver {
+	rc := r.cfg.RoutingConfig()
+	rc.DefaultModel = model
+	rc.SessionThinking = thinking
+	router := routing.NewStaticRouter(rc)
+	// A turn's route changes which model is used, never whether images may
+	// reach the wire: keep the session's learned vision facts.
+	router.Vision = r.router.Vision
+	return &routedProviderResolver{
+		router:    router,
+		cfg:       r.cfg,
+		dataDir:   r.dataDir,
+		providers: r.providers, // shared cache
+		mu:        r.mu,        // shared mutex (pointer)
+		sessionID: r.sessionID,
+		auth:      r.auth,
+		vision:    r.vision,
+		budgets:   r.budgets,
+	}
+}
+
 // ResolveRole is Resolve for an explicit swarm role instead of a task class.
 func (r *routedProviderResolver) ResolveRole(role routing.AgentRole) (routing.Route, provider.Provider, error) {
 	route, err := r.router.ResolveRole(role)

@@ -49,6 +49,22 @@ func factoryUsageDriver(item FactoryItem, effect FactoryEffect, phase string) *U
 
 func newFactoryWorkers(fleet *Fleet) *factoryWorkers { return &factoryWorkers{fleet: fleet} }
 
+// factoryWorkerTurnRoute is the route this worker turn runs on: the route its
+// approval's provider pool admitted the turn on, as the ACP turn routing
+// parameter, or nil for a turn outside a pool. The turn runs on that route
+// while its session keeps the route it recorded (factory provider pools
+// design).
+func factoryWorkerTurnRoute(effect FactoryEffect) json.RawMessage {
+	if effect.PoolRoute == nil || strings.TrimSpace(effect.PoolRoute.Model) == "" {
+		return nil
+	}
+	raw, err := json.Marshal(map[string]string{"model": effect.PoolRoute.Model, "thinking": effect.PoolRoute.Thinking})
+	if err != nil {
+		return nil
+	}
+	return raw
+}
+
 // providerBudgets is the host's provider budgets, or nil when no controller
 // stands behind this adapter: a test double names no profile, so nothing is
 // classified by a configured capacity code.
@@ -648,7 +664,7 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	oldFinal, _, _ := factoryFinal(before)
 	dispatched = true
 	driver := factoryUsageDriver(item, effect, factoryRolePhase(worker.Role))
-	h, err := rt.reg.StartPromptAttributed(ctx, worker.SessionID, prompt, driver)
+	h, err := rt.reg.StartPromptRouted(ctx, worker.SessionID, prompt, driver, factoryWorkerTurnRoute(effect))
 	if err != nil {
 		return result, err
 	}
@@ -1392,7 +1408,7 @@ func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect 
 	// phase and attribution; a replacement worker is dispatched through the
 	// same path with the same effect identity.
 	driver := factoryUsageDriver(item, effect, factoryRolePhase(worker.Role))
-	h, err := rt.reg.StartPromptAttributed(ctx, worker.SessionID, prompt, driver)
+	h, err := rt.reg.StartPromptRouted(ctx, worker.SessionID, prompt, driver, factoryWorkerTurnRoute(effect))
 	if err != nil {
 		return result, err
 	}

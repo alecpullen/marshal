@@ -1175,6 +1175,40 @@ func (rt *Runtime) SetSessionEffort(level string) (string, error) {
 	return applies, nil
 }
 
+// SetSessionTurnRoute routes the turn about to run on one canonical
+// "<provider>/<model>" reference and effort, and returns the release that
+// puts the session's own route back. It is what lets a Factory worker turn
+// run on the route its approved provider pool admitted it on while the
+// session keeps its own route and identity (factory provider pools design).
+//
+// Context and the model's own reasoning controls are resolved at the route
+// boundary: the model must name a configured provider, and a named effort
+// must be one the model advertises.
+func (rt *Runtime) SetSessionTurnRoute(model, thinking string) (func(), error) {
+	if rt.State == nil {
+		return nil, errors.New("no session state available to route this turn")
+	}
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return nil, fmt.Errorf("%w: no model reference", ErrInvalidSessionRouting)
+	}
+	if err := rt.Config.ValidateSessionRouting(config.SessionRouting{Model: model, Thinking: thinking}); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidSessionRouting, err)
+	}
+	if thinking != "" {
+		if providerName, modelID, ok := routing.ParseModelRef(model); ok {
+			ov := modelOverrideField(rt.Config, model)
+			opts := provider.ThinkingOptionsFor(rt.DataDir, providerName, rt.Config.Providers[providerName], modelID, ov.ThinkingOptions)
+			if !provider.ValidEffortLevel(opts, thinking) {
+				return nil, fmt.Errorf("%w: effort %q is not supported by %s (valid: %s)", ErrInvalidSessionRouting, thinking, model, strings.Join(opts.Levels, ", "))
+			}
+		}
+	}
+	prev := rt.State.TurnRouteOverride()
+	rt.State.SetTurnRouteOverride(session.TurnRouteOverride{Model: model, Thinking: thinking})
+	return func() { rt.State.SetTurnRouteOverride(prev) }, nil
+}
+
 // modelThinkingOptions resolves the thinking controls advertised for the
 // active route's model from the sparse [models.overrides] entry.
 func (rt *Runtime) modelThinkingOptions(cfg config.Config, active session.RouteInfo, modelKey string) *schema.ThinkingOptions {

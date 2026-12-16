@@ -114,6 +114,22 @@ func thresholdSource(window, configured int, derivedCollapsed bool) string {
 	}
 }
 
+// resolveTurnRoute resolves the route the turn runs on: the route a provider
+// pool admitted the turn on when the daemon set one for it, else the session's
+// own route for the task's class. Context and the model's own reasoning
+// controls are resolved at that route boundary, so a turn that changed route
+// runs on the model the new route names.
+func (r *Runner) resolveTurnRoute(task *Task) (routing.Route, provider.Provider, error) {
+	if r.State != nil {
+		if o := r.State.TurnRouteOverride(); o.Model != "" {
+			if resolver, ok := r.RouteResolver.(TurnRouteResolver); ok {
+				return resolver.ResolveTurnModel(o.Model, o.Thinking, routing.RoleImplementer)
+			}
+		}
+	}
+	return r.RouteResolver.Resolve(string(task.Class))
+}
+
 func (r *Runner) resolveRoute(ctx context.Context, task *Task) (provider.Provider, string, routing.Route) {
 	turnProvider := r.Provider
 	turnModel := r.Model
@@ -121,7 +137,7 @@ func (r *Runner) resolveRoute(ctx context.Context, task *Task) (provider.Provide
 		return turnProvider, turnModel, routing.Route{}
 	}
 
-	route, resolvedProvider, err := r.RouteResolver.Resolve(string(task.Class))
+	route, resolvedProvider, err := r.resolveTurnRoute(task)
 	if err != nil {
 		r.State.SetNotice(session.Notice{
 			Category: session.NoticeProvider,

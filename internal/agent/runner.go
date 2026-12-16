@@ -130,6 +130,14 @@ type RouteResolver interface {
 	Resolve(class string) (routing.Route, provider.Provider, error)
 }
 
+// TurnRouteResolver is a RouteResolver that can route one turn on an explicit
+// canonical model reference and effort: a Factory worker turn admitted on one
+// route of an approved provider pool runs on that route while the session
+// keeps its own (factory provider pools design).
+type TurnRouteResolver interface {
+	ResolveTurnModel(model, thinking string, role routing.AgentRole) (routing.Route, provider.Provider, error)
+}
+
 // Snapshotter tracks and restores shadow-git snapshots of the working tree.
 // Aliased to session.Snapshotter so the TUI/commands and the runner share
 // one definition without either package importing internal/snapshot.

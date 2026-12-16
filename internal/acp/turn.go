@@ -38,6 +38,12 @@ type PromptTurnParams struct {
 	// connection (the bridge or an owning marshal client) may carry on
 	// session/prompt. A viewer's input carrying metadata is refused.
 	Driver *acpwire.UsageDriver `json:"driver,omitempty"`
+	// TurnRoute is the route this one turn runs on, carried by a supervising
+	// connection for a Factory turn admitted on one route of an approved
+	// provider pool: it replaces the session's own route for this turn only,
+	// so the session keeps its identity (factory provider pools design). A
+	// viewer's prompt carrying one is refused.
+	TurnRoute *acpwire.TurnRouting `json:"turnRoute,omitempty"`
 }
 
 // PromptTurnResult is the JSON-RPC result for session/prompt.
@@ -100,6 +106,11 @@ type TurnRuntime struct {
 	// level clears it) and reports when it takes effect. Nil means the
 	// runtime does not support effort changes.
 	SetEffort func(level string) (string, error)
+	// ApplyTurnRoute routes the turn about to run on one canonical model
+	// reference and effort, and returns the release that puts the session's
+	// own route back. Nil means the runtime cannot route a turn on its own
+	// route, so a turn that names one fails closed.
+	ApplyTurnRoute func(route acpwire.TurnRouting) (func(), error)
 	// AccessRequest returns the typed capability request waiting for a
 	// decision, if any. Nil means the runtime cannot present one.
 	AccessRequest func() (session.AccessRequest, bool)
@@ -701,6 +712,24 @@ func (m *TurnManager) PromptTurn(ctx context.Context, params json.RawMessage) (a
 	rt, ok := m.lookup(p.SessionID)
 	if !ok {
 		return nil, fmt.Errorf("acp: unknown session: %s", p.SessionID)
+	}
+
+	// A turn a provider pool admitted on its own route runs on that route
+	// while the session keeps its own: the route is applied for this turn
+	// only, resolved at the boundary, and cleared when the turn settles
+	// (factory provider pools design). A viewer cannot name one.
+	if p.TurnRoute != nil && p.TurnRoute.Model != "" {
+		if m.viewer {
+			return nil, invalidParamsError("turn routing is not accepted from a viewer")
+		}
+		if rt.ApplyTurnRoute == nil {
+			return nil, invalidParamsError("this session cannot run a turn on its own route")
+		}
+		release, err := rt.ApplyTurnRoute(*p.TurnRoute)
+		if err != nil {
+			return nil, invalidParamsError("%v", err)
+		}
+		defer release()
 	}
 
 	return m.runTurn(ctx, p.SessionID, rt, rt.Run, prompt, resultOrError)

@@ -463,6 +463,7 @@ class _SidebarState extends State<Sidebar> {
     SettingsSectionKind.notifications => Glyphs.bell,
     SettingsSectionKind.access => Glyphs.shield,
     SettingsSectionKind.factory => Glyphs.hammer,
+    SettingsSectionKind.audit => Glyphs.time,
     SettingsSectionKind.general => Glyphs.slider_horizontal_3,
   };
 

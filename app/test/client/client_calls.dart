@@ -31,6 +31,7 @@ const Map<String, String> clientCalls = {
   'approveIntake':
       'requests only: intake needs a pending submission from a forge poll',
   'audit': 'live/settings_test.dart',
+  'auditLog': 'live/settings_test.dart',
   'backlog':
       'requests only: the backlog store is per-project state the fixture '
       'does not seed',

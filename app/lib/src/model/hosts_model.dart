@@ -17,6 +17,7 @@ export '../client/url_hosts.dart' show UrlHostAnswer;
 export '../client/contract.g.dart'
     show
         DaemonRestart,
+        DaemonRolling,
         DrainBlocker,
         DrainPair,
         DrainPhase,
@@ -74,6 +75,8 @@ class HostDrain {
     this.reachable = false,
     this.reading = false,
     this.yieldAsked = false,
+    this.version,
+    this.rolling = const [],
   });
 
   /// The host this is about: the name the Studio's switcher uses.
@@ -124,6 +127,16 @@ class HostDrain {
   /// yield in the host's status (fast restart, R5). The row says "Pausing N
   /// turns" for as long as it holds.
   final bool yieldAsked;
+
+  /// The build this daemon serves, which the agents still on an older one roll
+  /// onto (fast restart, R4), or null on a daemon that named none.
+  final String? version;
+
+  /// The agents still running a build older than this daemon's, each with what
+  /// holds its roll back (fast restart, R4 decision 5). Empty is what the host
+  /// reported — nothing is rolling — never that every agent is current, which a
+  /// daemon older than the field cannot say.
+  final List<contract.DaemonRolling> rolling;
 
   /// The work owners the host last named as holding activation. Empty is what
   /// the host reported, never a claim that nothing holds it.
@@ -176,6 +189,12 @@ class _DrainState {
   bool reachable = false;
   bool reading = false;
 
+  /// The build this daemon serves, and the agents still on an older one: read
+  /// from the same answer as the status, so a host that reports neither
+  /// carries none (fast restart, R4 decision 5).
+  String? version;
+  List<contract.DaemonRolling> rolling = const [];
+
   /// Whether a start or a withdraw is in flight: one action at a time, so a
   /// second click is not a second request.
   bool sending = false;
@@ -226,6 +245,8 @@ class _DrainState {
     reachable: reachable,
     reading: reading,
     yieldAsked: yieldAsked,
+    version: version,
+    rolling: rolling,
   );
 }
 
@@ -840,12 +861,21 @@ class HostsModel extends SectionModel<HostView> {
         ..targetId = null
         ..conflict = null
         ..yieldAskedFor = null
+        ..version = null
+        ..rolling = const []
         ..action = HostDrainAction.none;
     }
     state
       ..instanceId = instance.isEmpty ? null : instance
       ..reachable = true
       ..error = null;
+    // The build the daemon serves and the agents still on an older one, from
+    // this same answer: absent on a daemon older than the field, which rolling
+    // nothing rather than "every agent is current" (contract.DaemonInfo).
+    final version = info.version.trim();
+    state
+      ..version = version.isEmpty ? null : version
+      ..rolling = info.rolling ?? const [];
     final advertised = info.capabilities ?? const <String>[];
     state.control = advertised.contains(studioDrainControlCapability)
         ? HostDrainControl.permitted

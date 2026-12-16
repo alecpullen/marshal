@@ -930,6 +930,43 @@ void main() {
     expect(find.text('Held longest'), findsOneWidget);
     expect(find.textContaining('worker child, for 4m'), findsOneWidget);
   });
+
+  // Fast restart R4 decision 5: host detail lists the agents still on an older
+  // build, each with what holds its roll back, and names the build they move
+  // to.
+  testWidgets('rolling list names each agent\'s wait', (tester) async {
+    final box = _Bridge(
+      _document(
+        version: '1.9.0',
+        drain: _drain(kind: 'handover', phase: 'active', staged: null),
+        rolling: const [
+          {
+            'agentId': 'agent-7',
+            'projectRoot': '/home/u/projects/alpha',
+            'build': '1.8.2',
+            'waiting': 'a viewer is typing',
+          },
+          {
+            'agentId': 'agent-9',
+            'projectRoot': '/home/u/projects/beta',
+            'build': '1.8.2',
+            'waiting': '',
+          },
+        ],
+      ),
+    );
+    final model = _model({'box': box});
+    await model.observeDrain('box');
+
+    await pump(tester, model);
+    await open(tester, 'box');
+    // The section label is the kit's, which is uppercase (design-system §5).
+    expect(find.text('2 AGENTS MOVING TO 1.9.0'), findsOneWidget);
+    expect(find.text('agent-7'), findsOneWidget);
+    expect(find.textContaining('a viewer is typing'), findsOneWidget);
+    expect(find.text('agent-9'), findsOneWidget);
+    expect(find.textContaining('next quiet moment'), findsOneWidget);
+  });
 }
 
 /// One host's bridge, as a test scripts it: the document GET /api/daemon
@@ -1031,6 +1068,7 @@ Map<String, dynamic> _document({
   ],
   Map<String, dynamic>? drain,
   Map<String, dynamic>? restart,
+  List<Map<String, dynamic>>? rolling,
 }) => {
   'version': version,
   'profile': 'local',
@@ -1044,6 +1082,7 @@ Map<String, dynamic> _document({
   'children': <Object?>[],
   'drain': ?drain,
   'restart': ?restart,
+  'rolling': ?rolling,
 };
 
 /// One drain status, as a host reports it (contract.DrainStatus).

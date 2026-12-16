@@ -955,7 +955,42 @@ class _DaemonUpdate extends StatelessWidget {
         Rows([for (final blocker in drain.blockers) _blocker(blocker)]),
         const SizedBox(height: Space.s12),
       ],
+      // The agents still on an older build, each with what holds its roll
+      // back (fast restart, R4 decision 5). The roll holds no drain and no
+      // admission: it is how an operator watches the agents move onto the new
+      // build after a hand-over, so the list stands on its own and offers
+      // nothing to press.
+      if (drain.rolling.isNotEmpty) ...[
+        Label(_rollingLabel(drain)),
+        const SizedBox(height: Space.s8),
+        Rows([for (final agent in drain.rolling) _rollingAgent(agent)]),
+        const SizedBox(height: Space.s12),
+      ],
     ];
+  }
+
+  /// The heading over the agents still on an older build: how many are moving
+  /// to the build this daemon serves (fast restart, R4 decision 5).
+  String _rollingLabel(HostDrain drain) {
+    final n = drain.rolling.length;
+    final version = drain.version?.trim() ?? '';
+    final to = version.isEmpty ? 'the new build' : version;
+    return '${n == 1 ? '1 agent' : '$n agents'} moving to $to';
+  }
+
+  /// One agent still on an older build: which agent it is, the build it runs,
+  /// and why it has not rolled yet. A roll nothing holds says it moves at its
+  /// next quiet moment, which is what the host reported by naming no wait.
+  RowItem _rollingAgent(DaemonRolling agent) {
+    final build = agent.build?.trim() ?? '';
+    final waiting = agent.waiting?.trim() ?? '';
+    return RowItem(
+      name: agent.agentID,
+      description: [
+        if (waiting.isEmpty) 'moving at its next quiet moment' else waiting,
+        if (build.isNotEmpty) 'on $build',
+      ].join(' · '),
+    );
   }
 
   /// How long this operation has waited and what it cost: when it was asked

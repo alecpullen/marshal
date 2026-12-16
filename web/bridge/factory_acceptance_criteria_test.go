@@ -370,3 +370,24 @@ func TestFactoryAcceptanceCriteriaDraft(t *testing.T) {
 		}
 	})
 }
+
+// TestAcceptanceCriteriaWorkingDraftCarries proves a kept working draft's
+// criteria reach the factory request conversion builds, so a Studio handoff
+// that selected criteria does not silently lose them on the way to the item.
+func TestAcceptanceCriteriaWorkingDraftCarries(t *testing.T) {
+	criteria := []FactoryAcceptanceCriterion{
+		testCriterion("build", "marshal-prepush", "prepublish-case", "observe"),
+	}
+	content := WorkingDraftContent{
+		Title: "Work item", Plan: "implement it", Spec: "the spec",
+		RepoID: "repo-1", TargetBranchOverride: "main", Native: true,
+		AcceptanceCriteria: criteria,
+	}
+	draft, err := workingDraftFactoryRequest(WorkingDraft{ProjectRoot: "/repo", Content: content}, "req-1")
+	if err != nil {
+		t.Fatalf("working draft request: %v", err)
+	}
+	if !factoryCriteriaInputEqual(draft.AcceptanceCriteria, criteria) {
+		t.Fatalf("working draft request criteria = %+v, want %+v", draft.AcceptanceCriteria, criteria)
+	}
+}

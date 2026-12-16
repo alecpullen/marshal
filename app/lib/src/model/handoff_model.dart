@@ -748,6 +748,9 @@ class HandoffModel extends ChangeNotifier {
     nativeChosen: true,
     implementerAuto: true,
     noRequiredCIAcknowledged: _noRequiredCIAcknowledged,
+    acceptanceCriteria: _acceptanceCriteria.isEmpty
+        ? null
+        : List.unmodifiable(_acceptanceCriteria),
   );
 
   /// The repository the draft stores: the person's own when they chose one, and
@@ -944,7 +947,33 @@ class HandoffModel extends ChangeNotifier {
         acknowledge(acknowledged: false, text: null);
         choose(HandoffField.checks, null);
     }
+    final storedCriteria =
+        content.acceptanceCriteria ?? const <FactoryAcceptanceCriterion>[];
+    if (!_sameAcceptanceCriteria(_acceptanceCriteria, storedCriteria)) {
+      _acceptanceCriteria
+        ..clear()
+        ..addAll(storedCriteria);
+      changed = true;
+    }
     return changed;
+  }
+
+  /// Whether two criteria lists name the same criteria in the same order.
+  static bool _sameAcceptanceCriteria(
+    List<FactoryAcceptanceCriterion> a,
+    List<FactoryAcceptanceCriterion> b,
+  ) {
+    if (a.length != b.length) return false;
+    for (var n = 0; n < a.length; n++) {
+      if (a[n].id != b[n].id ||
+          a[n].assertion != b[n].assertion ||
+          a[n].profile != b[n].profile ||
+          a[n].caseID != b[n].caseID ||
+          a[n].mode != b[n].mode) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /// What stops approval, in plain words. Empty means the action may be

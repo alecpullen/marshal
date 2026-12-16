@@ -429,19 +429,19 @@ func TestWorkingDraftEndToEnd(t *testing.T) {
 	first := created.Content
 	first.Plan = "context A: implement the reviewed plan"
 	saved := a.save(created.ID, 1, first)
-	if saved.status != http.StatusOK || saved.draft.Version != 2 || saved.draft.Content != first {
+	if saved.status != http.StatusOK || saved.draft.Version != 2 || !sameWorkingDraftContent(saved.draft.Content, first) {
 		t.Fatalf("first save = %d %+v: %s", saved.status, saved.draft, saved.raw)
 	}
 	second := first
 	second.Spec = "context A: notes for the reviewer"
 	saved = a.save(created.ID, 2, second)
-	if saved.status != http.StatusOK || saved.draft.Version != 3 || saved.draft.Content != second {
+	if saved.status != http.StatusOK || saved.draft.Version != 3 || !sameWorkingDraftContent(saved.draft.Content, second) {
 		t.Fatalf("second save = %d %+v: %s", saved.status, saved.draft, saved.raw)
 	}
 
 	// Context B lists the project and finds the draft at version 3.
 	drafts := b.list()
-	if len(drafts) != 1 || drafts[0].ID != created.ID || drafts[0].Version != 3 || drafts[0].Content != second {
+	if len(drafts) != 1 || drafts[0].ID != created.ID || drafts[0].Version != 3 || !sameWorkingDraftContent(drafts[0].Content, second) {
 		t.Fatalf("project list = %+v, want only %s at version 3", drafts, created.ID)
 	}
 
@@ -451,10 +451,10 @@ func TestWorkingDraftEndToEnd(t *testing.T) {
 	if stale.status != http.StatusConflict || stale.code != "conflict" {
 		t.Fatalf("stale save = %d %q: %s", stale.status, stale.code, stale.raw)
 	}
-	if stale.draft.ID != created.ID || stale.draft.Version != 3 || stale.draft.Content != second {
+	if stale.draft.ID != created.ID || stale.draft.Version != 3 || !sameWorkingDraftContent(stale.draft.Content, second) {
 		t.Fatalf("conflict carried %+v, want the current draft at version 3", stale.draft)
 	}
-	if got := b.reload(created.ID); got.Version != 3 || got.Content != second {
+	if got := b.reload(created.ID); got.Version != 3 || !sameWorkingDraftContent(got.Content, second) {
 		t.Fatalf("a conflicted save mutated the draft: %+v", got)
 	}
 
@@ -468,7 +468,7 @@ func TestWorkingDraftEndToEnd(t *testing.T) {
 	if saved.status != http.StatusOK || saved.draft.Version != 4 {
 		t.Fatalf("merged save = %d %+v: %s", saved.status, saved.draft, saved.raw)
 	}
-	if saved.draft.Content != merged {
+	if !sameWorkingDraftContent(saved.draft.Content, merged) {
 		t.Fatalf("merged draft = %+v, want %+v", saved.draft.Content, merged)
 	}
 
@@ -522,7 +522,7 @@ func TestWorkingDraftEndToEnd(t *testing.T) {
 	if reloaded.State != workingDraftConverted || reloaded.FactoryItemID != item.ID {
 		t.Fatalf("reloaded draft = %+v", reloaded)
 	}
-	if reloaded.Version != conversion.draft.Version || reloaded.Content != merged {
+	if reloaded.Version != conversion.draft.Version || !sameWorkingDraftContent(reloaded.Content, merged) {
 		t.Fatalf("reloaded draft = %+v, want version %d with the merged content", reloaded, conversion.draft.Version)
 	}
 
@@ -546,7 +546,7 @@ func TestWorkingDraftEndToEnd(t *testing.T) {
 	if restarted.State != workingDraftConverted || restarted.FactoryItemID != item.ID || restarted.Version != reloaded.Version {
 		t.Fatalf("draft after a restart = %+v", restarted)
 	}
-	if restarted.Content != merged {
+	if !sameWorkingDraftContent(restarted.Content, merged) {
 		t.Fatalf("draft lost its merged content across a restart: %+v", restarted.Content)
 	}
 	if n := svc.factory.itemCount(); n != 1 {

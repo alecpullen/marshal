@@ -130,6 +130,22 @@ void main() {
       model.addCriterion();
       expect(model.acceptanceCriteria, isEmpty);
     });
+
+    test('a kept working draft preserves criteria through conversion', () {
+      final model = _handoff();
+      addTearDown(model.dispose);
+      model.addCriterion();
+      final content = model.draftContent;
+      expect(content.acceptanceCriteria, hasLength(1));
+      expect(content.acceptanceCriteria!.first.caseID, 'prepublish-case');
+
+      final reopened = _handoff();
+      addTearDown(reopened.dispose);
+      reopened.restore(content);
+      expect(reopened.acceptanceCriteria, hasLength(1));
+      expect(reopened.acceptanceCriteria.first.caseID, 'prepublish-case');
+      expect(reopened.draft.acceptanceCriteria, hasLength(1));
+    });
   });
 
   group('revision acceptance criteria', () {

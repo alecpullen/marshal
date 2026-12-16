@@ -7244,6 +7244,7 @@ class WorkingDraftContent {
     required this.implementerAuto,
     required this.noRequiredCIAcknowledged,
     this.backlogEntryID,
+    this.acceptanceCriteria,
   });
 
   final String title;
@@ -7275,6 +7276,10 @@ class WorkingDraftContent {
   /// client that does not know the backlog has none, and converts as it
   /// always did.
   final String? backlogEntryID;
+  /// AcceptanceCriteria are the draft's structured acceptance criteria (design
+  /// D4), kept while the handoff is edited so conversion stores them. It is
+  /// optional, so a draft saved before criteria existed keeps its bytes.
+  final List<FactoryAcceptanceCriterion>? acceptanceCriteria;
 
   factory WorkingDraftContent.fromJson(Map<String, dynamic> json) {
     return WorkingDraftContent(
@@ -7299,6 +7304,10 @@ class WorkingDraftContent {
       implementerAuto: json['implementerAuto'] as bool,
       noRequiredCIAcknowledged: json['noRequiredCiAcknowledged'] as bool,
       backlogEntryID: json['backlogEntryId'] as String?,
+      acceptanceCriteria: _listOrNull(
+        json['acceptanceCriteria'],
+        (value) => _object(value, FactoryAcceptanceCriterion.fromJson),
+      ),
     );
   }
 
@@ -7330,6 +7339,11 @@ class WorkingDraftContent {
     json['noRequiredCiAcknowledged'] = noRequiredCIAcknowledged;
     if (backlogEntryID != null) {
       json['backlogEntryId'] = backlogEntryID;
+    }
+    if (acceptanceCriteria != null) {
+      json['acceptanceCriteria'] = [
+        for (final value in acceptanceCriteria!) value.toJson(),
+      ];
     }
     return json;
   }

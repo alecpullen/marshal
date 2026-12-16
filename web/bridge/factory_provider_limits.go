@@ -217,8 +217,17 @@ func factoryProviderBackoff(strikes int) time.Duration {
 // already paused — a turn that was running when the first one failed — does not
 // lengthen the backoff; only a limit after a pause lifted counts as another
 // strike. A strike long after the last pause lifted starts the backoff over.
+//
+// A pause that starts while the provider's plan says which window is full and
+// when it resets ends a minute after that reset, not at the guessed backoff
+// (subscription usage design U6, plan 4 decision 1): the provider has already
+// said when it will answer again, and asking it sooner only spends a turn on
+// the same refusal.
 func (c *FactoryController) pauseProvider(itemID string, limited *FactoryProviderLimitedError) time.Time {
 	now := c.now()
+	// The reading is consulted before the observation lock: the holder is the
+	// fleet's and is never asked for while obsMu is held.
+	resetWait, haveReset := c.providerResetWait(limited.Provider, now)
 	c.obsMu.Lock()
 	defer c.obsMu.Unlock()
 	if c.obs.providers == nil {
@@ -245,6 +254,13 @@ func (c *FactoryController) pauseProvider(itemID string, limited *FactoryProvide
 		return p.until
 	}
 	p.strikes++
+	if haveReset {
+		// The plan's own reset outlasts both the guessed backoff and the wait
+		// the provider named: it is the time the window comes back, and the
+		// provider named it.
+		p.until = resetWait
+		return p.until
+	}
 	if wait == 0 {
 		wait = factoryProviderBackoff(p.strikes)
 	}

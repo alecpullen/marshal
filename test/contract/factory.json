@@ -401,11 +401,24 @@
     "lastError": "tick: item item-1 could not be advanced",
     "lastErrorAt": "2026-11-17T09:56:00Z",
     "forgePausedUntil": "2026-11-17T10:15:00Z",
+    "providerHolds": [
+      {
+        "provider": "ollama-cloud",
+        "reason": "its week window is 96% used",
+        "until": "2026-11-17T10:40:00Z"
+      }
+    ],
     "failingItems": 1,
+    "idleItems": 0,
     "restart": {
       "reasons": ["new build"],
       "waitingFor": "a running turn"
     }
+  },
+  "FactoryProviderHold": {
+    "provider": "ollama-cloud",
+    "reason": "its week window is 96% used",
+    "until": "2026-11-17T10:40:00Z"
   },
   "FactoryItemClosed": {
     "id": "item-8",

@@ -386,6 +386,7 @@ var fixtureTypes = map[string]reflect.Type{
 	"FactoryStatuses":     reflect.TypeOf(FactoryStatuses{}),
 	// factory_status.go — how the factory's own machinery is doing.
 	"FactoryHealth":             reflect.TypeOf(FactoryHealth{}),
+	"FactoryProviderHold":       reflect.TypeOf(FactoryProviderHold{}),
 	"FactoryCompletionRecord":   reflect.TypeOf(FactoryCompletionRecord{}),
 	"FactoryAssessment":         reflect.TypeOf(FactoryAssessment{}),
 	"FactoryPRLink":             reflect.TypeOf(FactoryPRLink{}),

@@ -1411,7 +1411,7 @@ func runWithFactoryRecovery(ctx context.Context, args []string, stdout, stderr i
 	// web listeners are bound before reconciliation; the preview listener has
 	// its own guard below. All three close from one failure path.
 	var socketSrv, webSrv, previewSrv *http.Server
-	var webLn net.Listener
+	var socketLn, webLn, previewLn net.Listener
 	var webListen, webErr string
 	// webNetwork is the web listener's network once it is bound: "unix" trusts
 	// the proxy's identity header outright, and a loopback listener trusts it
@@ -1419,18 +1419,27 @@ func runWithFactoryRecovery(ctx context.Context, args []string, stdout, stderr i
 	// the daemon serves no web listener.
 	var webNetwork string
 	serveErr := make(chan error, 2)
+	closeBoundListeners := func() {
+		// A bound listener belongs to startup until Serve registers it. Close
+		// it directly as well, so cleanup also unlinks sockets if Serve has
+		// not registered them by the time the server shuts down.
+		for _, ln := range []net.Listener{socketLn, webLn, previewLn} {
+			if ln != nil {
+				_ = ln.Close()
+			}
+		}
+	}
 	closeListeners := func() {
 		if previewSrv != nil {
 			_ = previewSrv.Close()
 		}
 		if socketSrv != nil {
-			// Closing the socket server closes the unix listener, which is
-			// what removes the socket file.
 			_ = socketSrv.Close()
 		}
 		if webSrv != nil {
 			_ = webSrv.Close()
 		}
+		closeBoundListeners()
 	}
 	failStart := func(err error) error {
 		stopStreams()
@@ -1526,6 +1535,7 @@ func runWithFactoryRecovery(ctx context.Context, args []string, stdout, stderr i
 		// releases the journal as a listener error after serving.
 		return failStart(lerr)
 	}
+	socketLn = sln
 	// The web listener is bound after the socket's directory exists and
 	// before anything serves, so SetDaemonInfo below can report what the
 	// bind did. "unix" puts web.sock beside the daemon's own socket. A
@@ -1615,6 +1625,7 @@ func runWithFactoryRecovery(ctx context.Context, args []string, stdout, stderr i
 		if perr != nil {
 			slog.Default().Warn("webbridge: previews unavailable", "err", perr)
 		} else {
+			previewLn = pln
 			api.SetPreviewAddr(pln.Addr().(*net.TCPAddr))
 			if cfg.previewURL != "" {
 				if uerr := api.SetPreviewURL(cfg.previewURL); uerr != nil {
@@ -1855,6 +1866,7 @@ func runWithFactoryRecovery(ctx context.Context, args []string, stdout, stderr i
 		for _, srv := range timedOut {
 			_ = srv.Close()
 		}
+		closeBoundListeners()
 		shutdownFactory()
 		fleet.Close()
 	})

@@ -63,3 +63,25 @@ func factoryJournalsRepeatedFailureRetry(i *FactoryItem, now time.Time) {
 	}
 	i.History = append(i.History, ev)
 }
+
+// factoryRoundFreeResumeLimit is how many times one round may be resumed
+// without publishing anything before the factory asks a person instead of
+// resuming again. It is the same three CI speed 4 puts on a pre-push failure,
+// applied to the free work design D2 keeps inside its round: an answered
+// question and an interrupted turn each cost nothing, and three in a row on one
+// round without a head is a situation rather than a wait.
+const factoryRoundFreeResumeLimit = 3
+
+// factoryFreeResumeDecision stops the item on a round that has been resumed
+// without publishing anything three times in a row (design D2). It is the
+// item's existing repeated-failure decision, so the person's retry clears the
+// count the way it clears any other, and the question says what the round kept
+// doing rather than that a step failed.
+func factoryFreeResumeDecision(i *FactoryItem, r FactoryRound, count int, now time.Time) {
+	reason := fmt.Sprintf("round %d has been resumed %d times in a row without publishing anything", r.Number, count)
+	if last := factoryLastFailedOutcome(*i, "implement"); last != "" {
+		reason += ": " + last
+	}
+	factoryDecision(i, factoryDecisionRepeatedFailure, reason, now)
+	i.Decision.Question = fmt.Sprintf("Round %d has been resumed %d times in a row without publishing anything. Retry it, or stop the item?", r.Number, count)
+}

@@ -2335,6 +2335,10 @@ func factoryReviewBlocksAcceptance(r FactoryReport) bool {
 func factoryRoundMovesTo(r *FactoryRound, head string) {
 	if head != "" && head != r.HeadSHA {
 		r.Acceptance = nil
+		// Shadow OCR evidence describes the range it was keyed to. A new head is
+		// a new candidate, so old evidence is never attached to it (D4). A
+		// carried review keeps its own provenance on the report itself.
+		r.OCRRun = nil
 	}
 	r.HeadSHA = head
 }

@@ -1653,6 +1653,9 @@ func validateFactoryItem(i FactoryItem) error {
 				}
 			}
 		}
+		if err := factoryOCRRunValidate(r.OCRRun); err != nil {
+			return fmt.Errorf("invalid ocr run: %w", err)
+		}
 	}
 	unresolved := 0
 	seenProposals := make(map[string]bool, len(i.Proposals))

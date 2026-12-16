@@ -1181,6 +1181,9 @@ func occurrenceFactoryWords(i FactoryItem) string {
 	case "delivery_decision":
 		words = "Choose what happens to the delivery"
 	}
+	if factoryDecisionIsPublish(i) {
+		words = "The Factory couldn’t publish the changes"
+	}
 	if title := strings.TrimSpace(i.Title); title != "" {
 		return title + ": " + words
 	}

@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -253,8 +254,8 @@ func TestProviderUsageFailedPollKeepsTheLastReading(t *testing.T) {
 }
 
 // TestProviderUsageWithoutTheCapabilityIsRefused pins the method's audience: a
-// client that did not declare the marshal capability is refused rather than
-// shown the host owner's plans.
+// client that declared neither the marshal capability nor the daemon one is
+// refused rather than shown the host owner's plans.
 func TestProviderUsageWithoutTheCapabilityIsRefused(t *testing.T) {
 	s := newUsageSession(t, "s1", config.Config{Providers: usageProviders("https://ollama.com")},
 		provider.NewUsageStore(), &provider.UsagePoller{})
@@ -263,12 +264,71 @@ func TestProviderUsageWithoutTheCapabilityIsRefused(t *testing.T) {
 	var res acpwire.ProviderUsageResult
 	err := a.call(acpwire.MethodProviderUsage, acpwire.ProviderUsageParams{SessionID: "s1"}, &res)
 	if err == nil {
-		t.Fatal("config/provider_usage served a client without the marshal capability")
+		t.Fatal("config/provider_usage served a client that declared no capability")
 	}
-	if !strings.Contains(err.Error(), "serves marshal clients only") {
+	if !strings.Contains(err.Error(), "serves the owner's clients only") {
 		t.Fatalf("error = %q, want the refusal's sentence", err)
 	}
 	if len(res.Providers) != 0 {
 		t.Fatalf("answer = %+v, want no readings", res.Providers)
+	}
+}
+
+// TestProviderUsageServesTheDaemon pins the bridge's access (subscription usage
+// plan 2, decision 2): the local daemon declares the daemon capability rather
+// than the marshal one and is answered, because it is one of the host owner's
+// own surfaces just as the embedding's TUI is.
+func TestProviderUsageServesTheDaemon(t *testing.T) {
+	// No provider here polls: what this test is about is the audience, and a
+	// test owns whatever endpoints it uses.
+	providers := map[string]config.ProviderConfig{
+		"codex": {Type: "openai_codex", BaseURL: "https://chatgpt.com/backend-api"},
+		"plain": {Type: "openai_compatible", BaseURL: "https://api.example.test/v1"},
+	}
+	store := provider.NewUsageStore()
+	store.Record(codexUsageReading)
+	s := newUsageSession(t, "s1", config.Config{Providers: providers},
+		store, &provider.UsagePoller{})
+	a := startDaemonSettingsAgent(t, []*settingsSession{s.settingsSession}, otherHandlers())
+
+	var res acpwire.ProviderUsageResult
+	a.mustCall(acpwire.MethodProviderUsage, acpwire.ProviderUsageParams{SessionID: "s1"}, &res)
+	if len(res.Providers) != 1 || res.Providers[0].Provider != "codex" {
+		t.Fatalf("answer = %+v, want the codex reading", res.Providers)
+	}
+}
+
+// TestProviderUsageNoPollAvoidsTheEndpoint pins plan 2's project-child answer:
+// noPoll serves what this host's responses carried and asks no provider's
+// endpoint, so the one agent per host that polls is the daemon's control agent
+// and a provider's limit is spent once rather than once per running child.
+func TestProviderUsageNoPollAvoidsTheEndpoint(t *testing.T) {
+	var asked atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(srv.Close)
+	now := time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC)
+
+	store := provider.NewUsageStore()
+	store.Record(codexUsageReading)
+	// The provider is ollama.com's, so it does poll — through this test's own
+	// server, which counts what reached it.
+	s := newUsageSession(t, "s1", config.Config{Providers: usageProviders("https://ollama.com")},
+		store, pollerOver(srv, &now))
+	a := startDaemonSettingsAgent(t, []*settingsSession{s.settingsSession}, otherHandlers())
+
+	var res acpwire.ProviderUsageResult
+	a.mustCall(acpwire.MethodProviderUsage,
+		acpwire.ProviderUsageParams{SessionID: "s1", NoPoll: true}, &res)
+	if len(res.Providers) != 1 || res.Providers[0].Provider != "codex" {
+		t.Fatalf("answer = %+v, want the codex response reading alone", res.Providers)
+	}
+	if got := res.Providers[0].Source; got != schema.UsageSourceResponse {
+		t.Errorf("source = %q, want response", got)
+	}
+	if n := asked.Load(); n != 0 {
+		t.Errorf("noPoll reached the endpoint %d times, want none", n)
 	}
 }

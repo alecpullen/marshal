@@ -1310,3 +1310,66 @@ func TestGiteaSatisfiesTheFactoryForgeSuite(t *testing.T) {
 		Server: fake,
 	})
 }
+
+// TestGiteaBranchDeleteSettlesARefusedDeleteByReadingTheBranch: Forgejo 13
+// answers the delete of a branch it no longer holds with a 500 whose message
+// says the object does not exist, where Gitea answers 404. A live run of the
+// behaviour suite found it (design F8): the suite's delete behaviour says a
+// branch the server no longer holds is the wanted state, not a failure.
+//
+// So a refused delete is settled by reading the branch back. Absent is done;
+// still there is the instance's error, returned as it came.
+func TestGiteaBranchDeleteSettlesARefusedDeleteByReadingTheBranch(t *testing.T) {
+	const branch = "marshal/factory/item"
+	for _, tc := range []struct {
+		name    string
+		absent  bool
+		wantErr bool
+	}{
+		{"the branch was already gone", true, false},
+		{"the branch survived the refused delete", false, true},
+	} {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method {
+				case http.MethodDelete:
+					// Forgejo's answer to a branch it does not hold.
+					w.WriteHeader(http.StatusInternalServerError)
+					_, _ = w.Write([]byte(`{"message":"object does not exist [id: refs/heads/marshal/factory/item, rel_path: ]"}`))
+				case http.MethodGet:
+					if tc.absent {
+						w.WriteHeader(http.StatusNotFound)
+						_, _ = w.Write([]byte(`{"message":"not found"}`))
+						return
+					}
+					writeFakeJSON(w, map[string]any{"name": branch})
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(srv.Close)
+			repo := bridge.Repo{
+				ID:      "gitea-delete-" + tc.name,
+				Forge:   "gitea",
+				URL:     "https://code.example.com/" + fakeRepoName,
+				APIBase: srv.URL + "/api/v1",
+			}
+			forge, err := bridge.ForgeFor(repo, srv.Client())
+			if err != nil {
+				t.Fatalf("build the forge: %v", err)
+			}
+			deleter, err := bridge.FactoryBranchDeleterFor(forge)
+			if err != nil {
+				t.Fatalf("the forge does not delete branches: %v", err)
+			}
+			err = deleter.DeleteFactoryBranch(context.Background(), repo, branch, bridge.Credential{Kind: "pat"})
+			switch {
+			case tc.wantErr && err == nil:
+				t.Fatal("a delete the instance refused, with the branch still there, was reported as done")
+			case !tc.wantErr && err != nil:
+				t.Fatalf("a branch the instance no longer holds was reported as a failure: %v", err)
+			}
+		})
+	}
+}

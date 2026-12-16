@@ -478,6 +478,18 @@ func factoryRestackConflictReason(base string, paths []string) string {
 	return fmt.Sprintf("rebasing onto %s conflicts in %s", base, strings.Join(paths, ", "))
 }
 
+// factoryRestackOffBaseReason says, for the implementer that merges it, why a
+// restack could not replay the branch: the branch does not stand on the base the
+// journal recorded for it, so it takes the new base by a merge. The paths a merge
+// would conflict in are named as a rebase's conflict names them; with none, the
+// merge is clean and the sentence says the branch is off its base instead.
+func factoryRestackOffBaseReason(newBase, oldBase string, paths []string) string {
+	if len(paths) > 0 {
+		return factoryRestackConflictReason(newBase, paths)
+	}
+	return fmt.Sprintf("the branch does not stand on %s, the base the factory recorded for it, so it cannot be rebased onto %s", factorySeedShortSHA(oldBase), newBase)
+}
+
 // factoryRestackRepairStandsOnBase reports whether the item's newest restack is
 // one whose rebase git could not apply and the item still stands on the base that
 // restack moved it to. The restack is the factory's own act: the journal moved

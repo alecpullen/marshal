@@ -100,24 +100,30 @@ jobs:
           go-version-file: go.mod
       # A push to `main` and the release run everything, as before: they are
       # where the whole tree is proved, and a narrowed run there would let a
-      # break in one package hide behind a change to another.
+      # break in one package hide behind a change to another. `scripts/test.sh`
+      # is the runner, so this step and a local `scripts/test.sh full` are the
+      # same run: the packages go four at a time — what this runner holds — and
+      # the serial group alone after them, with its membership and each entry's
+      # reason in the script's `serial_packages`. The 12 laptop latency budgets
+      # stay excluded by name, because a shared runner cannot honour an
+      # absolute millisecond threshold.
       - name: Go tests, the whole suite (excluding laptop latency budgets)
         if: needs.changes.outputs.all == 'true'
         run: |
-          CGO_ENABLED=1 go test -p=1 ./... -count=1 -timeout 20m \
-            -skip "$LATENCY_SKIP"
+          CGO_ENABLED=1 scripts/test.sh full -skip "$LATENCY_SKIP"
       # A pull request runs the packages its diff can reach and every package
       # that imports one of them: `scripts/test.sh changed` maps the files to
       # the packages that own them (`//go:embed` and `testdata/` included) and
       # closes over `go list -test -deps`. It names what it selected, and when
       # no Go package is affected it says so and exits 0 rather than failing or
-      # silently widening.
+      # silently widening. The selected packages run in the same two phases the
+      # whole suite does, so the serial group runs alone here too.
       - name: Go tests, the packages this change affects (excluding laptop latency budgets)
         if: needs.changes.outputs.all != 'true' && needs.changes.outputs.go == 'true'
         run: |
           CGO_ENABLED=1 scripts/test.sh changed \
             --base "${{ needs.changes.outputs.base }}" \
-            -p=1 -skip "$LATENCY_SKIP"
+            -skip "$LATENCY_SKIP"
       # A required check must always report, so a diff no Go package can see
       # arrives as a pass with its reason rather than as silence.
       - name: Nothing in the Go suite this change can reach
@@ -168,6 +174,306 @@ jobs:
       - uses: actions/checkout@v4
       - name: Every case of the helper's update path
         run: sh scripts/dev-daemon-drain_test.sh
+
+  # The one behaviour suite every factory forge must satisfy, run against real
+  # Gitea and Forgejo releases instead of their recorded fakes (design F8, plan
+  # 4). It is deliberately not a required check: it says what the forges do on
+  # servers that behave like the instances people run, and it is the place an
+  # instance-shaped change shows up before a rollout picks it up.
+  #
+  # It runs on every push to `main`, and on the pull requests that can move a
+  # forge: the bridge's forge code, this suite, this workflow, these docs or the
+  # by-hand script. The ci-speed selection the design mentions exists in this
+  # tree (`scripts/ci/changes.sh`, the `changes` job), and this job does not
+  # join it: its answers (`go`, `app`, `all`) are per whole-suite and per app,
+  # so `go` would boot both container legs on every Go pull request, while a
+  # change to `docs/factory-forges/` or `scripts/forge-conformance.sh` selects
+  # nothing at all. The scope step below is the narrower selector the plan's
+  # "pull requests that change the forge code or the suite" means, and a pull
+  # request can ask for the job by carrying the `forge-conformance` label.
+  forge-conformance:
+    name: Forge conformance (${{ matrix.product }})
+    # Never from the release workflow's `workflow_call`: the release gates on
+    # this file's jobs, and a container or runner flake must not turn a release
+    # red — this is not one of the factory's required checks. `workflow_call`
+    # is the only event this skips, so a push to main, a pull request and a
+    # manual run all still reach the scope step below.
+    if: github.event_name != 'workflow_call'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - product: gitea
+            image: gitea/gitea:latest
+            admin: gitea
+            envprefix: GITEA
+            port: 3000
+            runner: gitea/act_runner:latest
+            # act_runner registers itself from these variables alone and then
+            # daemonises, and Gitea publishes an admin list of its runners to
+            # wait on.
+            runner_env_only: true
+            runner_token_method: POST
+            runner_token_path: /api/v1/admin/actions/runners/registration-token
+            runner_ready_path: /api/v1/admin/actions/runners
+          - product: forgejo
+            # Forgejo publishes no moving `latest` tag, so this names its current
+            # major. It is the one line that moves when Forgejo cuts a new one;
+            # Gitea's `latest` needs nothing. The probe in the job's log says
+            # which version actually ran.
+            image: codeberg.org/forgejo/forgejo:13
+            admin: forgejo
+            envprefix: FORGEJO
+            port: 3100
+            # The runner image gets the same treatment: Forgejo tags it by major
+            # (`13`, `13.3.0`), never `latest`.
+            runner: code.forgejo.org/forgejo/runner:13
+            # forgejo-runner 13 has diverged from act_runner in three ways this
+            # job has to meet, each measured against a 13.3.0 container:
+            # it reads no registration from the environment (it registers once,
+            # then daemonises), its registration token moved off `/actions/` and
+            # answers GET, and its admin API publishes no runner list — so the
+            # runner's own log is the only statement that it registered.
+            runner_env_only: false
+            runner_token_method: GET
+            runner_token_path: /api/v1/admin/runners/registration-token
+            runner_ready_path: ""
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The scope step diffs the branch against its base, so it needs the
+          # history the default shallow clone does not carry.
+          fetch-depth: 0
+      - id: scope
+        name: Does this change touch a forge?
+        # The event name, the labels and the base branch arrive through the
+        # environment, never spliced into the script text: a label and a branch
+        # name come from the pull request, so they are data — an apostrophe in
+        # a label would break the quoting, and a crafted one would be shell.
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ' ') }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "not a pull request: every forge is held to the suite"
+            exit 0
+          fi
+          if printf '%s\n' "$PR_LABELS" \
+            | tr ' ' '\n' | grep -qx 'forge-conformance'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "the pull request asks for it by label"
+            exit 0
+          fi
+          base="origin/$PR_BASE_REF"
+          git fetch --quiet origin "$PR_BASE_REF"
+          changed="$(git diff --name-only "$base...HEAD")"
+          printf '%s\n' "$changed"
+          if printf '%s\n' "$changed" \
+            | grep -Eq '^(web/bridge/|docs/factory-forges/|scripts/forge-conformance\.sh$|\.github/workflows/go-checks\.yml$)'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "neither a forge nor the suite changed: the job stands down"
+          fi
+      - uses: actions/setup-go@v5
+        if: steps.scope.outputs.run == 'true'
+        with:
+          go-version-file: go.mod
+      - id: instance
+        name: Start ${{ matrix.product }} and make an admin and a token
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          set -eu
+          port=${{ matrix.port }}
+          name="forge-conformance-${{ matrix.product }}"
+          net="$name-net"
+          prefix=${{ matrix.envprefix }}
+          # The instance and its runner share a user-defined network so the
+          # runner can address the instance by container name. The bridge
+          # gateway cannot stand in for that: the port below is published on
+          # 127.0.0.1 only, so a sibling container's connection to the gateway
+          # is refused (measured — the name answers, the gateway does not).
+          docker network create "$net"
+          # Install-free: the instance starts installed, with registration off and
+          # Actions on, which is the shape the rollout's instance has.
+          docker run -d --name "$name" --network "$net" -p "127.0.0.1:$port:3000" \
+            -e "${prefix}__database__DB_TYPE=sqlite3" \
+            -e "${prefix}__security__INSTALL_LOCK=true" \
+            -e "${prefix}__service__DISABLE_REGISTRATION=true" \
+            -e "${prefix}__server__ROOT_URL=http://127.0.0.1:$port/" \
+            -e "${prefix}__server__HTTP_PORT=3000" \
+            -e "${prefix}__actions__ENABLED=true" \
+            -e "${prefix}__log__LEVEL=warn" \
+            "${{ matrix.image }}"
+          version=""
+          for _ in $(seq 1 90); do
+            if version="$(curl -fsS --max-time 10 "http://127.0.0.1:$port/api/v1/version")"; then
+              break
+            fi
+            version=""
+            sleep 2
+          done
+          if [ -z "$version" ]; then
+            echo "the instance did not answer on 127.0.0.1:$port within 180s" >&2
+            docker logs "$name" 2>&1 | tail -20 || true
+            exit 1
+          fi
+          echo "instance: $version"
+          # An admin and a token made from inside the container: no web setup,
+          # no sign-up, and the token is never written where it could be read
+          # back after the job.
+          docker exec -u git "$name" ${{ matrix.admin }} admin user create \
+            --username conform --password 'conformance-pw-1' \
+            --email conform@example.invalid --admin --must-change-password=false
+          token="$(docker exec -u git "$name" ${{ matrix.admin }} admin user generate-access-token \
+            --username conform --token-name conformance --scopes all --raw | tail -1)"
+          if [ -z "$token" ]; then
+            echo "the instance made no token: the suite cannot run" >&2
+            exit 1
+          fi
+          # GitHub masks only the values it took from `secrets`, and this one was
+          # made at run time, so a failure that dumps the environment would print
+          # it. Masking keeps the job's promise that the token is never written
+          # where it could be read back.
+          echo "::add-mask::$token"
+          {
+            echo "MARSHAL_FORGE_LIVE_URL=http://127.0.0.1:$port"
+            echo "MARSHAL_FORGE_LIVE_PRODUCT=${{ matrix.product }}"
+            echo "MARSHAL_FORGE_LIVE_OWNER=conform"
+            echo "MARSHAL_FORGE_LIVE_TOKEN=$token"
+          } >> "$GITHUB_ENV"
+      - id: runner
+        name: Register an Actions runner (best effort)
+        # A job log needs a real Actions run, and a run needs a runner
+        # registered with the instance. Registering one is the heavy,
+        # version-sensitive half of this job, so it is best effort: when it does
+        # not come up, the log check reports itself uncovered and the job stays
+        # green, which is the design's fallback (plan 4, decision 3).
+        if: steps.scope.outputs.run == 'true'
+        continue-on-error: true
+        run: |
+          set -eu
+          port=${{ matrix.port }}
+          name="forge-conformance-${{ matrix.product }}"
+          net="$name-net"
+          runner="$name-runner"
+          labels=ubuntu-latest:docker://node:20-bookworm
+          # The route and the method are the product's, not GitHub's: Gitea
+          # answers a POST on an admin `actions` path, Forgejo moved the token to
+          # `/admin/runners` and answers a GET.
+          token="$(curl -fsS -X ${{ matrix.runner_token_method }} \
+            -H "Authorization: token $MARSHAL_FORGE_LIVE_TOKEN" \
+            "http://127.0.0.1:$port${{ matrix.runner_token_path }}" \
+            | python3 -c 'import sys,json; print(json.load(sys.stdin)["token"])')"
+          if [ -z "$token" ]; then
+            echo "the instance made no registration token: no runner, no job log" >&2
+            exit 1
+          fi
+          # This one is handed to the runner container on its command line, so an
+          # error that echoes the command would print it. Masked for the same
+          # reason as the instance's token.
+          echo "::add-mask::$token"
+          # The runner reaches the instance by container name on the shared
+          # network. Its published port binds 127.0.0.1, so the bridge gateway
+          # is not reachable from a sibling container.
+          instance_url="http://$name:3000"
+          if [ "${{ matrix.runner_env_only }}" = "true" ]; then
+            # act_runner registers from these variables alone and daemonises.
+            docker run -d --name "$runner" --network "$net" \
+              -v /var/run/docker.sock:/var/run/docker.sock \
+              -e GITEA_INSTANCE_URL="$instance_url" \
+              -e GITEA_RUNNER_REGISTRATION_TOKEN="$token" \
+              -e GITEA_RUNNER_NAME="$runner" \
+              -e GITEA_RUNNER_LABELS="$labels" \
+              "${{ matrix.runner }}"
+          else
+            # forgejo-runner 13 reads no registration from the environment: it
+            # registers once, keeps what it learned, then daemonises.
+            docker run -d --name "$runner" --network "$net" \
+              -v /var/run/docker.sock:/var/run/docker.sock \
+              -e INSTANCE="$instance_url" \
+              -e REGISTRATION_TOKEN="$token" \
+              -e RUNNER_NAME="$runner" \
+              -e RUNNER_LABELS="$labels" \
+              --entrypoint /bin/sh "${{ matrix.runner }}" -c \
+              'forgejo-runner register --no-interactive \
+                 --instance "$INSTANCE" --token "$REGISTRATION_TOKEN" \
+                 --name "$RUNNER_NAME" --labels "$RUNNER_LABELS" \
+               && exec forgejo-runner daemon'
+          fi
+          for _ in $(seq 1 30); do
+            if [ -n "${{ matrix.runner_ready_path }}" ]; then
+              # Gitea publishes the runners it has; that is the whole answer.
+              ready="$(curl -fsS --max-time 10 -H "Authorization: token $MARSHAL_FORGE_LIVE_TOKEN" \
+                "http://127.0.0.1:$port${{ matrix.runner_ready_path }}" || true)"
+              case "$ready" in
+                *'"id"'*) echo "MARSHAL_FORGE_LIVE_WORKFLOW=1" >> "$GITHUB_ENV"
+                          echo "a runner registered: the job-log behaviour runs"
+                          exit 0 ;;
+              esac
+            else
+              # Forgejo 13 publishes no such list, so the runner's own log is the
+              # statement that it registered, and its daemon line the statement
+              # that it is up. A daemon that starts and then dies — no Docker
+              # socket inside the runner, say — leaves the container exited, so
+              # liveness is checked too: promising the suite a runner that is
+              # gone would turn a skipped behaviour into a red job.
+              if docker logs "$runner" 2>&1 | grep -q 'Starting runner daemon' \
+                && [ "$(docker inspect -f '{{.State.Running}}' "$runner" 2>/dev/null)" = "true" ]; then
+                echo "MARSHAL_FORGE_LIVE_WORKFLOW=1" >> "$GITHUB_ENV"
+                echo "a runner registered: the job-log behaviour runs"
+                exit 0
+              fi
+            fi
+            sleep 5
+          done
+          docker logs "$runner" 2>&1 | tail -20 || true
+          echo "no runner answered within 150s: the job-log behaviour will record itself uncovered" >&2
+          exit 1
+      - name: The behaviour suite against ${{ matrix.product }}
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          go test -tags forgelive ./web/bridge \
+            -run TestLiveForgeConformance -v -count=1 -timeout 15m
+      - name: Actions job logs, and record whether they were covered
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          set -u
+          out="$(go test -tags forgelive ./web/bridge \
+            -run TestLiveForgeJobLogs -v -count=1 -timeout 10m 2>&1)" && status=0 || status=$?
+          printf '%s\n' "$out"
+          if printf '%s\n' "$out" | grep -q -- '--- SKIP: TestLiveForgeJobLogs'; then
+            why="$(printf '%s\n' "$out" \
+              | sed -n -e 's/^ *[a-z_]*\.go:[0-9]*: no Actions runner was promised: //p' \
+                       -e 's/^ *[a-z_]*\.go:[0-9]*: no Actions job log: //p' \
+              | head -1)"
+            {
+              echo "### Actions job logs: not covered"
+              echo
+              echo "The job-log behaviour was not exercised here: no runner registered,"
+              echo "or the instance's API description carries no job-log read."
+              echo "Against an instance with a runner: \`scripts/forge-conformance.sh --workflow\`."
+              echo
+              echo "> ${why:-no reason given}"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ "$status" -ne 0 ]; then
+            echo "### Actions job logs: FAILED" >> "$GITHUB_STEP_SUMMARY"
+            exit "$status"
+          fi
+          echo "### Actions job logs: covered" >> "$GITHUB_STEP_SUMMARY"
+          echo "The failed check carried the Actions job's own log." >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove the containers
+        if: always()
+        run: |
+          name="forge-conformance-${{ matrix.product }}"
+          docker rm -f "$name" "$name-runner" 2>/dev/null || true
+          docker network rm "$name-net" 2>/dev/null || true
 
   usability:
     name: Scripted usability
@@ -291,7 +597,7 @@ jobs:
       - name: Build the Studio for /
         if: needs.changes.outputs.app == 'true'
         run: |
-          flutter build web --wasm --base-href / --no-web-resources-cdn --output ../share/marshal/studio
+          flutter build web --wasm --web-content-hash --base-href / --no-web-resources-cdn --output ../share/marshal/studio
           sh ../scripts/compress-studio.sh ../share/marshal/studio
       # What this asks, and why it is not a hostname grep. A correct
       # `--no-web-resources-cdn` build still spells gstatic out in three
@@ -315,19 +621,21 @@ jobs:
         working-directory: .
         run: |
           studio=share/marshal/studio
-          # Flutter selects the engine at runtime. Both paths must ship.
-          for asset in main.dart.wasm main.dart.mjs canvaskit/skwasm.wasm main.dart.js; do
-            test -s "$studio/$asset" || { echo "Missing Studio asset $asset" >&2; exit 1; }
+          # Flutter selects the engine at runtime. Both entrypoints must ship with content hashes.
+          for ext in wasm mjs js; do
+            set -- "$studio"/main.dart.????????."$ext"
+            test "$#" -eq 1 && test -s "$1" || { echo "Expected one hashed Studio .$ext entrypoint" >&2; exit 1; }
           done
+          test -s "$studio/canvaskit/skwasm.wasm"
           engine="$studio/canvaskit/canvaskit.wasm"
           if [ ! -f "$engine" ]; then
             echo "the Studio build ships no local CanvasKit engine: $engine is not a regular file, so the Studio fetches its engine from a CDN at run time. Build it with:" >&2
-            echo "  cd app && flutter build web --wasm --base-href / --no-web-resources-cdn --output ../share/marshal/studio" >&2
+            echo "  cd app && flutter build web --wasm --web-content-hash --base-href / --no-web-resources-cdn --output ../share/marshal/studio" >&2
             exit 1
           fi
           if ! grep -q '"useLocalCanvasKit":true' "$studio/flutter_bootstrap.js"; then
             echo "the Studio build does not name its own CanvasKit engine: $studio/flutter_bootstrap.js carries no \"useLocalCanvasKit\":true, so it fetches the engine from a CDN at run time. Build it with:" >&2
-            echo "  cd app && flutter build web --wasm --base-href / --no-web-resources-cdn --output ../share/marshal/studio" >&2
+            echo "  cd app && flutter build web --wasm --web-content-hash --base-href / --no-web-resources-cdn --output ../share/marshal/studio" >&2
             exit 1
           fi
       # For inspecting what this job built. The release builds its own Studio,

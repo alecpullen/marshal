@@ -200,17 +200,17 @@ func (m *SettingsManager) ProviderUsage(ctx context.Context, params json.RawMess
 	}
 	usageCtx, cancel := cancellable(ctx)
 	defer cancel()
-	return host.ProviderUsage(usageCtx, p.Provider)
+	return host.ProviderUsage(usageCtx, p.Provider, !p.NoPoll)
 }
 
-// providerUsageForMarshalClients refuses config/provider_usage for a client
-// without the marshal capability. A provider's plan usage is the host owner's
-// business, and a marshal client is the owner's own surface: every other ACP
-// client gets the refusal rather than the answer.
-func providerUsageForMarshalClients(context.Context, json.RawMessage) (any, error) {
+// providerUsageForOthers refuses config/provider_usage for a client that is
+// neither the owner's marshal client nor the local daemon. A provider's plan
+// usage is the host owner's business: every other ACP client gets the refusal
+// rather than the answer, and so does one that declared nothing at all.
+func providerUsageForOthers(context.Context, json.RawMessage) (any, error) {
 	return nil, &jsonRPCError{
 		Code:    invalidRequest,
-		Message: "config/provider_usage serves marshal clients only",
+		Message: "config/provider_usage serves the owner's clients only",
 	}
 }
 
@@ -970,8 +970,13 @@ func registerSettings(srv *Server, settings *SettingsManager, others map[string]
 	// The plan usage each provider reports. It is deliberately absent from
 	// contract.ContainerViewerMethods: it spends the host's provider keys, and
 	// a containerized agent holds none of the user's.
+	//
+	// Its audience is the owner's own clients — a marshal client, or the local
+	// daemon's bridge, which relays the reading to the Studio (subscription
+	// usage plan 2). The bridge declares the daemon capability rather than the
+	// marshal one, because it is a plain ACP client for every other method.
 	srv.Handle(acpwire.MethodProviderUsage,
-		settingsFailureOf(marshalOr(srv.marshalClient, settings.ProviderUsage, providerUsageForMarshalClients)))
+		settingsFailureOf(marshalOr(srv.ownerClient, settings.ProviderUsage, providerUsageForOthers)))
 	srv.Handle(acpwire.MethodSetProviderKey,
 		settingsFailureOf(marshalOr(srv.marshalClient, settings.SetProviderKey, others[acpwire.MethodSetProviderKey])))
 }

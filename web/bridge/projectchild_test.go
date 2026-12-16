@@ -163,8 +163,16 @@ func TestAProjectChildStartsOnFirstUse(t *testing.T) {
 	if err := json.Unmarshal([]byte(inits[0]), &params); err != nil {
 		t.Fatalf("decode initialize params %q: %v", inits[0], err)
 	}
-	if len(params) != 1 || params["protocolVersion"] != float64(1) {
-		t.Fatalf("initialize params = %s, want only protocolVersion 1", inits[0])
+	// The bridge declares the daemon capability on every child it starts, so a
+	// host's agent answers config/provider_usage to it (subscription usage plan
+	// 2, decision 2). It declares nothing else: the marshal capability would
+	// move its prompts, closes and watches.
+	if params["protocolVersion"] != float64(1) {
+		t.Fatalf("initialize params = %s, want protocolVersion 1", inits[0])
+	}
+	caps, ok := params["clientCapabilities"].(map[string]any)
+	if !ok || len(params) != 2 || caps["daemon"] != true {
+		t.Fatalf("initialize params = %s, want the daemon capability declared", inits[0])
 	}
 
 	again, err := f.projectChildFor(ctx, root)

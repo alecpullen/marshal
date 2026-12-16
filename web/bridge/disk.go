@@ -105,14 +105,17 @@ func sumTree(root string) (int64, error) {
 }
 
 // diskUsage returns the cached disk usage for the fleet's state
-// directory, measuring it on first call and after every invalidation.
+// directory, measuring it on first call and after every invalidation. It
+// waits for the walk, so it is for a caller that needs the current figure
+// (the spawn budget, a prune's total); a reader that must answer at once uses
+// diskUsageNow.
 func (f *Fleet) diskUsage() diskUsage {
 	f.diskCacheMu.Lock()
 	defer f.diskCacheMu.Unlock()
 	if f.diskCacheOK {
 		return f.diskCache
 	}
-	d, err := measureDisk(f.stateDir)
+	d, err := f.measureFn()(f.stateDir)
 	if err != nil {
 		// A measurement failure leaves the cache invalid so the next
 		// call retries; return a zero snapshot rather than blocking the
@@ -121,7 +124,55 @@ func (f *Fleet) diskUsage() diskUsage {
 	}
 	f.diskCache = d
 	f.diskCacheOK = true
+	f.diskLast, f.diskHaveLast = d, true
 	return d
+}
+
+func (f *Fleet) measureFn() func(string) (diskUsage, error) {
+	if f.measure != nil {
+		return f.measure
+	}
+	return measureDisk
+}
+
+// diskUsageNow answers at once with the newest measurement there is, and
+// whether a fresher one is being taken. A state directory of a factory host
+// holds hundreds of thousands of files, and the factory retires a checkout
+// (invalidating the cache) many times an hour, so a walk on the request path
+// made every visit to Settings › Usage wait minutes. When the cache is not
+// current, one background walk starts, and the next read sees its result.
+// Before the first walk finishes there is no measurement: the answer is a
+// zero snapshot with a zero MeasuredAt, and measuring is true.
+func (f *Fleet) diskUsageNow() (d diskUsage, measuring bool) {
+	f.diskCacheMu.Lock()
+	defer f.diskCacheMu.Unlock()
+	if f.diskCacheOK {
+		return f.diskCache, false
+	}
+	if !f.diskRefreshing {
+		f.diskRefreshing = true
+		gen := f.diskGen
+		go f.refreshDisk(gen)
+	}
+	return f.diskLast, true
+}
+
+// refreshDisk takes one measurement outside the lock and records it. It is
+// current only if no invalidation happened during the walk; otherwise it is
+// still the newest figure to show, and the next read starts another walk.
+func (f *Fleet) refreshDisk(gen uint64) {
+	d, err := f.measureFn()(f.stateDir)
+	f.diskCacheMu.Lock()
+	defer f.diskCacheMu.Unlock()
+	f.diskRefreshing = false
+	if err != nil {
+		slog.Default().Warn("webbridge: disk measurement failed", "err", err)
+		return
+	}
+	f.diskLast, f.diskHaveLast = d, true
+	if f.diskGen == gen && !f.diskCacheOK {
+		f.diskCache, f.diskCacheOK = d, true
+	}
 }
 
 // invalidateDisk drops the cached disk usage so the next call to
@@ -129,6 +180,7 @@ func (f *Fleet) diskUsage() diskUsage {
 func (f *Fleet) invalidateDisk() {
 	f.diskCacheMu.Lock()
 	f.diskCacheOK = false
+	f.diskGen++
 	f.diskCacheMu.Unlock()
 }
 
@@ -311,7 +363,9 @@ func (f *Fleet) Prune() (reclaimed int64, err error) {
 	// own, via enforceDisk — cannot reclaim what it is still building.
 	// The snapshot is copied under provMu and released before any walk:
 	// provMu is a leaf, so taking it while already holding pruneMu is
-	// the only nesting it ever appears in.
+	// the only nesting it ever appears in. The walk is longer than the
+	// snapshot is current, so each directory is checked against the
+	// in-flight set again as it is deleted.
 	inFlight := f.provisioningSnapshot()
 	live := f.liveMirrors(inFlight)
 	for dir := range f.workspaceMountedMirrors() {
@@ -333,7 +387,7 @@ func (f *Fleet) Prune() (reclaimed int64, err error) {
 				continue
 			}
 			dir := filepath.Join(reposDir, entry.Name())
-			if live[dir] {
+			if live[dir] || f.isProvisioningMirror(dir) {
 				continue
 			}
 			n, err := removeTree(dir)
@@ -359,7 +413,11 @@ func (f *Fleet) Prune() (reclaimed int64, err error) {
 			}
 			dir := filepath.Join(workDir, entry.Name())
 			agentID := entry.Name()
-			if liveAgents[agentID] {
+			// Asked again per entry: the snapshot above is older than this
+			// walk, and a spawn that registered after it has a tree on disk
+			// this very listing can see. Removing that tree is how a prune
+			// turned a spawn's `git clone` into exit 128 under load.
+			if liveAgents[agentID] || f.isProvisioning(agentID) {
 				continue
 			}
 			if unreadableLegacy || legacyTrees[agentID] {

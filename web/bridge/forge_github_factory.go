@@ -415,16 +415,27 @@ func (g *githubForge) ReRunFactoryCheck(ctx context.Context, repo Repo, check Ch
 		if err != nil {
 			return err
 		}
-		return doJSON(ctx, g.client, req, nil)
+		return githubRerunError(doJSON(ctx, g.client, req, nil))
 	}
 	if check.ID > 0 {
 		req, err := g.newRequest(repo, "POST", root+"/check-runs/"+strconv.FormatInt(check.ID, 10)+"/rerequest", nil, cred)
 		if err != nil {
 			return err
 		}
-		return doJSON(ctx, g.client, req, nil)
+		return githubRerunError(doJSON(ctx, g.client, req, nil))
 	}
 	return fmt.Errorf("%w: check %q carries no run to re-run", ErrFactoryCheckReRunUnsupported, check.Name)
+}
+
+// githubRerunError reads GitHub's answer to a re-run request. A 403 that says
+// the workflow is already running is the run still being in progress, which
+// ends by itself: it is ErrFactoryCheckReRunDeferred and not a failure.
+func githubRerunError(err error) error {
+	var fae *forgeAPIError
+	if errors.As(err, &fae) && fae.statusCode == http.StatusForbidden && strings.Contains(strings.ToLower(fae.message), "already running") {
+		return fmt.Errorf("%w: %v", ErrFactoryCheckReRunDeferred, err)
+	}
+	return err
 }
 
 // ReadFactoryCheck reads one check's conclusion on a commit that is not the

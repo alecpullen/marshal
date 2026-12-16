@@ -14,6 +14,11 @@ var errFactoryPublishRemoteMoved = errors.New("remote branch changed")
 var errFactoryPublishHeld = errors.New("factory publication held")
 var errFactoryPublishRetry = errors.New("factory publication can retry")
 
+// errFactoryImplementationHeadDiffers says the checkout stands somewhere other
+// than the head the journal recorded for the finished implementation. The words
+// are the decision's reason, so they stay as a person has read them.
+var errFactoryImplementationHeadDiffers = errors.New("the checkout head or tree differs from the recorded implementation")
+
 const factoryPublishRetryEvent = "publish_retry"
 
 // factoryPublishCandidate accepts the finished implementation named by this
@@ -55,6 +60,7 @@ func factorySamePublishWorker(a, b *FactoryWorker) bool {
 
 type factoryPublishCheckout struct {
 	dir, head, tree, branch, localBranch, remote string
+	dirty                                        bool
 	cred                                         Credential
 	preparation                                  FactoryPublishPreparation
 }
@@ -75,12 +81,13 @@ func (g *factoryGit) inspectPublishRecovery(ctx context.Context, item FactoryIte
 	co.dir = a.Project
 	var dirty bool
 	co.head, co.tree, co.branch, dirty, err = g.state(ctx, co.dir)
+	co.dirty = dirty
 	if err != nil {
 		return co, e.PublishPreparation != nil || candidate != nil, fmt.Errorf("the implementer's checkout could not be read: %w", err)
 	}
 	if e.PublishPreparation == nil && co.branch == item.Branch {
 		if candidate != nil && (co.head != candidate.HeadSHA || co.tree != candidate.TreeSHA) {
-			return co, true, errors.New("the checkout head or tree differs from the recorded implementation")
+			return co, true, errFactoryImplementationHeadDiffers
 		}
 		return co, false, nil
 	}

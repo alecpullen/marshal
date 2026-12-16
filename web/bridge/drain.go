@@ -195,6 +195,16 @@ type drainOwnerAck struct {
 	NeedsPerson int
 	// Detail is what is still holding it, in the operator's terms.
 	Detail string
+	// CarriedOver says everything this owner still holds runs inside its own
+	// socket-served agent, which a hand-over moves rather than ends (fast
+	// restart, R3). A hand-over does not wait for such an owner; a full drain
+	// waits for it exactly as before.
+	//
+	// It is the owner's own report, not the coordinator's inference: only the
+	// fleet knows whether what it holds is the agent's work or the bridge's own —
+	// an open terminal and an unfinished spawn both keep an owner waiting, and
+	// neither is carried.
+	CarriedOver bool
 	// Work names an existing session, approval or item the report belongs to.
 	Work *contract.WorkRef
 }
@@ -243,6 +253,12 @@ type drainReservation struct {
 	// there was none or the operation had already settled. A settled operation
 	// does not own the work admitted after it, so it is not named here.
 	DrainID string
+	// Carried says the work this reservation admits runs inside a socket-served
+	// agent rather than in the bridge — a Factory worker turn is the case (fast
+	// restart, R3). A hand-over does not wait for it: the agent keeps running and
+	// the next daemon picks the turn up. A full drain waits for it exactly as it
+	// waits for any other admitted work.
+	Carried bool
 	At      time.Time
 }
 
@@ -267,6 +283,16 @@ type drainCoordinatorConfig struct {
 	// daemon's coordinator is always built with this set
 	// (InstallDrainCoordinator).
 	VerifyTarget func(target drainstate.Pair) error
+	// Agents reports the agents running right now, for the hand-over decision
+	// (fast restart, R3): each one's name, whether its control channel survives
+	// the daemon, and the control level its build reports.
+	//
+	// It is called with the coordinator's lock held, so it must be a lock-free
+	// read — the fleet publishes a snapshot it rebuilds on its own time, and
+	// this reads it. It is nil for a fixture with no agents, which is read as an
+	// empty set: nothing is running, so there is nothing a hand-over would fail
+	// to carry.
+	Agents func() []drainAgentFact
 	// Now and NewID are injected: a test drives a fixed clock and deterministic
 	// identities, and nothing here reads a global.
 	Now   func() time.Time
@@ -286,6 +312,11 @@ type drainOwner struct {
 	needsPerson int
 	detail      string
 	work        *contract.WorkRef
+	// carriedOver says what this owner still holds runs inside its own
+	// socket-served agent, so a hand-over moves it rather than ending it (fast
+	// restart, R3). It is the owner's report, made by the fleet that knows what
+	// the holds are.
+	carriedOver bool
 }
 
 // drainCoordinator is one daemon instance's admission coordinator.
@@ -305,6 +336,9 @@ type drainCoordinator struct {
 	// verifyTarget re-reads the build a record names from the instance's own
 	// catalog. Nil is a fixture with no catalog, and verifies nothing.
 	verifyTarget func(target drainstate.Pair) error
+	// agents reports the live agents for the hand-over decision. Nil is a
+	// fixture with no agents.
+	agents func() []drainAgentFact
 
 	// rec is the committed record and held says whether the instance has one.
 	// The record is the intent: a phase it does not have is a phase this
@@ -368,6 +402,7 @@ func newDrainCoordinator(cfg drainCoordinatorConfig) (*drainCoordinator, error) 
 		now:          cfg.Now,
 		newID:        cfg.NewID,
 		verifyTarget: cfg.VerifyTarget,
+		agents:       cfg.Agents,
 		owners:       map[string]*drainOwner{},
 		reservations: map[string]*drainReservation{},
 		blockerSince: map[string]blockerHold{},
@@ -426,7 +461,11 @@ func (f *Fleet) InstallDrainCoordinator(bootID string) error {
 		return errors.New("bridge: a drain coordinator needs a fleet")
 	}
 	if d := f.drainOwners(); d != nil {
-		return d.c.adoptRecord()
+		if err := d.c.adoptRecord(); err != nil {
+			return err
+		}
+		f.noteHandoverActivation()
+		return nil
 	}
 	id, err := loadOrCreateInstanceID(f.stateDir)
 	if err != nil {
@@ -440,11 +479,19 @@ func (f *Fleet) InstallDrainCoordinator(bootID string) error {
 		InstanceID:   id,
 		BootID:       bootID,
 		VerifyTarget: func(target drainstate.Pair) error { return verifyStagedTarget(f.stateDir, target) },
+		// The hand-over decision reads this snapshot, never the fleet: the
+		// coordinator decides under its own lock, and a call back into the fleet
+		// from there is the lock order that deadlocks (fast restart, R3).
+		Agents: f.drainAgentFacts,
 	})
 	if err != nil {
 		return err
 	}
 	f.SetDrainCoordinator(c)
+	// Publish what is running before anything decides a kind: an install is the
+	// first moment a restored operation can be asked about.
+	f.refreshDrainAgents()
+	f.noteHandoverActivation()
 	// A build can be replaced under an operation that is already waiting, with
 	// nobody asking for an activation in between. The sweep re-reads the staged
 	// pair so that change becomes a recorded phase of its own rather than a
@@ -688,6 +735,12 @@ func (c *drainCoordinator) applyWithdrawnLocked(drainstate.Record) {
 // It is also where the operation's timing is kept current: the blockers are
 // measured as this transition sees them, the longest hold so far travels with the
 // record, and the activating commit is the moment the wait ended (R8).
+//
+// And it is where the operation's kind is recomputed, on every transition (R3).
+// A waiting drain is decided over the work that is running now, not the work
+// that was running when it was asked for: an agent started on the pipe fallback
+// while the drain waits turns a hand-over into a full drain, and the record says
+// so from the next transition on.
 func (c *drainCoordinator) nextRecordLocked(phase string) drainstate.Record {
 	now := c.now().UTC()
 	c.trackBlockersLocked(now)
@@ -696,10 +749,26 @@ func (c *drainCoordinator) nextRecordLocked(phase string) drainstate.Record {
 	next.SourceBootID = c.bootID
 	next.UpdatedAt = now
 	next.LongestBlocker = c.longest
+	plan := c.planLocked(next.Target)
+	next.Kind, next.FullReason = plan.Kind, plan.FullReason
 	if phase == drainstate.PhaseActivating && next.ActivatedAt.IsZero() {
 		next.ActivatedAt = now
 	}
 	return next
+}
+
+// planLocked is how the operation recorded for target would end right now: a
+// hand-over when the pair can drive every live agent, a full drain otherwise.
+//
+// It reads the fleet's published agent facts and nothing else, so it is safe
+// under the coordinator's lock, and it leaves the record alone: reporting the
+// kind is a read, and the next transition is what writes it.
+func (c *drainCoordinator) planLocked(target drainstate.Pair) drainPlan {
+	var agents []drainAgentFact
+	if c.agents != nil {
+		agents = c.agents()
+	}
+	return c.planFor(target, agents)
 }
 
 // currentBlockerHoldsLocked is the set of blockers holding admission right now,
@@ -724,6 +793,93 @@ func (c *drainCoordinator) currentBlockerHoldsLocked() map[string]blockerHold {
 		out[r.ID] = blockerHold{kind: r.Kind, name: "admission reservation"}
 	}
 	return out
+}
+
+// drainAgentFact is one live agent process as the hand-over decision sees it
+// (fast restart, R3): whether its control channel survives the daemon, and the
+// control level its build reports.
+//
+// It is a fact about a process, not about an owner: a project child and a fleet
+// agent both appear here, and an agent that is not socket-served appears with
+// SocketServed false rather than being left out. Leaving it out would be the one
+// reading a hand-over must never take — silence as compatibility.
+type drainAgentFact struct {
+	// Name is how the agent is shown, never a path.
+	Name string
+	// SocketServed says the agent's control channel is a socket a re-executed
+	// daemon reattaches to, rather than a pipe that dies with the daemon.
+	SocketServed bool
+	// ControlLevel is the daemon–agent control level its build reports, or zero
+	// when it reports none.
+	ControlLevel int
+}
+
+// drainPlan is how one operation will end, and why.
+type drainPlan struct {
+	Kind       string
+	FullReason string
+}
+
+// handoverPlan is what a pair that can drive the agents already running is: a
+// hand-over, and no reason a full drain would need.
+var handoverPlan = drainPlan{Kind: drainstate.KindHandover}
+
+// fullPlan is a full drain with the reason it cannot hand over.
+func fullPlan(format string, args ...any) drainPlan {
+	return drainPlan{Kind: drainstate.KindFull, FullReason: fmt.Sprintf(format, args...)}
+}
+
+// planFor is Decision 2 of fast restart R3: whether this daemon can hand the
+// agents it is running to target.
+//
+// Two things decide it, and both have to hold:
+//
+//   - every live agent is socket-served, so the next process can reconnect to
+//     the process rather than to a pipe a re-exec closes; and
+//   - the target's bridge accepts the control level every live agent's build
+//     reports, so the daemon that comes up can actually drive them.
+//
+// Anything else is a full drain, and it says why. A pair that names no level is
+// not compatible: a record staged before the levels existed carries zeros, and
+// comparing a zero would silently accept an agent of any level.
+//
+// It is a pure function of the target and the facts, which is what lets the
+// coordinator call it under its own lock: the facts are a lock-free snapshot the
+// fleet publishes, never a call back into it.
+func (c *drainCoordinator) planFor(target drainstate.Pair, agents []drainAgentFact) drainPlan {
+	if target.AcceptsControlLevel <= 0 {
+		// Nothing to compare against. A pair staged before the levels existed,
+		// or one whose bridge named none, cannot be shown to drive anything.
+		return fullPlan("the staged pair names no daemon–agent control level, so it cannot be shown to drive the agents already running")
+	}
+	var notSocket, unreadable, tooOld, tooNew []string
+	for _, a := range agents {
+		switch {
+		case !a.SocketServed:
+			notSocket = append(notSocket, a.Name)
+		case a.ControlLevel <= 0:
+			unreadable = append(unreadable, a.Name)
+		case a.ControlLevel < target.AcceptsControlLevel:
+			tooOld = append(tooOld, a.Name)
+		case a.ControlLevel > target.ControlLevel:
+			tooNew = append(tooNew, a.Name)
+		}
+	}
+	switch {
+	case len(notSocket) > 0:
+		return fullPlan("these agents are not socket-served, so a new daemon could not reattach to them: %s",
+			strings.Join(notSocket, ", "))
+	case len(unreadable) > 0:
+		return fullPlan("these agents report no daemon–agent control level, so the staged pair cannot be shown to drive them: %s",
+			strings.Join(unreadable, ", "))
+	case len(tooOld) > 0:
+		return fullPlan("the staged pair drives agents from control level %d, and these agents are older: %s",
+			target.AcceptsControlLevel, strings.Join(tooOld, ", "))
+	case len(tooNew) > 0:
+		return fullPlan("the staged pair speaks control level %d, and these agents are newer: %s",
+			target.ControlLevel, strings.Join(tooNew, ", "))
+	}
+	return handoverPlan
 }
 
 // drainBlockerOwner is the kind the timing records for a registered work owner.
@@ -799,6 +955,12 @@ func (c *drainCoordinator) statusLocked() contract.DrainStatus {
 			st.ActivatedAt = c.rec.ActivatedAt.UTC().UnixMilli()
 		}
 		st.SupersededFrom = c.rec.SupersededFrom
+		// The kind is reported as the operation would end right now, not as the
+		// last transition wrote it: a pipe-served agent started during the wait
+		// turns a hand-over into a full drain, and an operator watching a host
+		// has to see that before the next transition happens (R3).
+		plan := c.planLocked(c.rec.Target)
+		st.Kind, st.FullReason = plan.Kind, plan.FullReason
 		st.Yield = c.rec.Yield
 	}
 	if c.longest != nil {
@@ -852,9 +1014,14 @@ func (c *drainCoordinator) blockersLocked() []contract.DrainBlocker {
 		// admissions are left — and each one is reported on its own line,
 		// whether or not its owner is registered: the owner line it would
 		// otherwise be counted on is not drawn at all.
-		return c.reservationBlockersLocked(false)
+		return c.reservationBlockersLocked(false, false)
 	}
 	out := make([]contract.DrainBlocker, 0, len(c.owners)+len(c.reservations))
+	// A hand-over shows the work it is leaving running, marked as carried over,
+	// rather than hiding it: an operator watching a restart has to see the turn
+	// that keeps going, and the same blocker is not one activation waits for
+	// (fast restart, R3).
+	handover := c.planLocked(c.rec.Target).Kind == drainstate.KindHandover
 	for _, o := range c.owners {
 		switch o.gate {
 		case drainGateSealed, drainGateExited, drainGateThawed:
@@ -873,6 +1040,7 @@ func (c *drainCoordinator) blockersLocked() []contract.DrainBlocker {
 			Waiting:     o.waiting,
 			NeedsPerson: o.needsPerson,
 			Installing:  o.gate == drainGateInstalling,
+			CarriedOver: handover && o.gate == drainGateWaiting && o.carriedOver,
 			Detail:      o.detail,
 			Work:        o.work,
 		})
@@ -880,7 +1048,7 @@ func (c *drainCoordinator) blockersLocked() []contract.DrainBlocker {
 	// A reservation is visible as its owner's count once that owner is
 	// registered; before then it is its own blocker, because a child being
 	// created is exactly the work that would otherwise be invisible.
-	out = append(out, c.reservationBlockersLocked(true)...)
+	out = append(out, c.reservationBlockersLocked(true, handover)...)
 	sort.Slice(out, func(i, j int) bool { return out[i].Owner < out[j].Owner })
 	return out
 }
@@ -893,7 +1061,7 @@ func (c *drainCoordinator) blockersLocked() []contract.DrainBlocker {
 // the work in its own counts, and listing the reservation again would double it.
 // When the owner lines are not drawn — a settled phase — nothing else would show
 // the admission, so it is always reported on its own line.
-func (c *drainCoordinator) reservationBlockersLocked(countedOnOwner bool) []contract.DrainBlocker {
+func (c *drainCoordinator) reservationBlockersLocked(countedOnOwner bool, handover bool) []contract.DrainBlocker {
 	out := make([]contract.DrainBlocker, 0, len(c.reservations))
 	for _, r := range c.reservations {
 		if countedOnOwner {
@@ -902,11 +1070,12 @@ func (c *drainCoordinator) reservationBlockersLocked(countedOnOwner bool) []cont
 			}
 		}
 		out = append(out, contract.DrainBlocker{
-			Owner:      r.ID,
-			Name:       "admission reservation",
-			Generation: r.Generation,
-			Waiting:    1,
-			Detail:     reservationDetail(*r),
+			Owner:       r.ID,
+			Name:        "admission reservation",
+			Generation:  r.Generation,
+			Waiting:     1,
+			CarriedOver: handover && r.Carried,
+			Detail:      reservationDetail(*r),
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Owner < out[j].Owner })
@@ -1013,6 +1182,10 @@ func (c *drainCoordinator) StartWithYield(instanceID string, target, previous dr
 		return c.statusLocked(), errors.New("bridge: a drain operation could not be given an identity")
 	}
 	now := c.now().UTC()
+	// The kind is part of the request: a hand-over or a full drain is what the
+	// operation was asked for, given the agents running now, and an operator
+	// reads it before anything waits (fast restart, R3).
+	plan := c.planLocked(target)
 	next := drainstate.Record{
 		RequestID:    requestID,
 		Phase:        drainstate.PhaseInstalling,
@@ -1021,6 +1194,8 @@ func (c *drainCoordinator) StartWithYield(instanceID string, target, previous dr
 		Previous:     previous,
 		RequestedAt:  now,
 		UpdatedAt:    now,
+		Kind:         plan.Kind,
+		FullReason:   plan.FullReason,
 		Yield:        yield,
 	}
 	if c.held {
@@ -1363,6 +1538,7 @@ func (c *drainCoordinator) AcknowledgeOwner(instanceID string, ack drainOwnerAck
 	o.running, o.waiting = nonNegative(ack.Running), nonNegative(ack.Waiting)
 	o.needsPerson = min(nonNegative(ack.NeedsPerson), o.waiting)
 	o.detail, o.work = ack.Detail, ack.Work
+	o.carriedOver = ack.CarriedOver
 
 	switch c.rec.Phase {
 	case drainstate.PhaseInstalling:
@@ -1441,7 +1617,21 @@ func (c *drainCoordinator) SealOwners(instanceID string) (contract.DrainStatus, 
 // the owner has it. Completing it (CompleteReservation) or withdrawing the
 // operation releases it; nothing else does.
 func (c *drainCoordinator) ReserveRoot(instanceID, owner string) (drainReservation, contract.DrainStatus, error) {
-	return c.reserve(instanceID, drainReserveRoot, "", owner)
+	return c.reserve(instanceID, drainReserveRoot, "", owner, false)
+}
+
+// ReserveCarriedRoot is ReserveRoot for work that runs inside a socket-served
+// agent rather than in the bridge: a Factory worker's turn (fast restart, R3,
+// Decision 3).
+//
+// The reservation is taken exactly as any other — it is the bridge's proof that
+// the work was admitted, and it is released only once its outcome is recorded —
+// but a hand-over does not wait for it, because the agent it runs in keeps
+// running across the re-exec and the next daemon picks the turn up. A full drain
+// waits for it as before: a daemon that is stopping should not leave a turn
+// running in a process it is about to end with nobody to collect it.
+func (c *drainCoordinator) ReserveCarriedRoot(instanceID, owner string) (drainReservation, contract.DrainStatus, error) {
+	return c.reserve(instanceID, drainReserveRoot, "", owner, true)
 }
 
 // ReserveTransfer admits a continuation crossing owners: the live parent holds
@@ -1454,7 +1644,7 @@ func (c *drainCoordinator) ReserveRoot(instanceID, owner string) (drainReservati
 // destination that had sealed its gate is waiting again, so a stale empty
 // acknowledgement cannot permit activation while the continuation is in flight.
 func (c *drainCoordinator) ReserveTransfer(instanceID, parent, owner string) (drainReservation, contract.DrainStatus, error) {
-	return c.reserve(instanceID, drainReserveTransfer, parent, owner)
+	return c.reserve(instanceID, drainReserveTransfer, parent, owner, false)
 }
 
 // ReserveBridge admits one bridge-run factory effect — a seed, a publish, a pull
@@ -1489,7 +1679,7 @@ func (c *drainCoordinator) ReserveBridge(instanceID, owner string) (drainReserva
 	if !c.bridgeEffectAdmittedLocked() {
 		return drainReservation{}, c.statusLocked(), fmt.Errorf("%w: %s", ErrDrainGateClosed, owner)
 	}
-	return c.reserveLocked(drainReserveBridge, "", owner)
+	return c.reserveLocked(drainReserveBridge, "", owner, false)
 }
 
 // bridgeEffectAdmittedLocked is the R6 decision itself: whether one more
@@ -1527,40 +1717,53 @@ func (c *drainCoordinator) longerHoldLocked() bool {
 	if !c.ownersComplete {
 		return true
 	}
+	// Under a hand-over, an owner whose work is carried no longer holds
+	// activation, so it is not a longer hold either: otherwise a stream of short
+	// bridge effects would keep being admitted against work that is not going to
+	// be waited for, and each one would postpone the swap by its own seconds
+	// (fast restart, R3, Decision 3).
+	handover := c.planLocked(c.rec.Target).Kind == drainstate.KindHandover
 	for _, o := range c.owners {
 		switch o.gate {
 		case drainGateSealed, drainGateExited, drainGateThawed:
 		default:
+			if handover && o.gate == drainGateWaiting && o.carriedOver {
+				continue
+			}
 			return true
 		}
 	}
 	for _, r := range c.reservations {
-		if r.Kind != drainReserveBridge {
-			return true
+		if r.Kind == drainReserveBridge {
+			continue
 		}
+		if handover && r.Carried {
+			continue
+		}
+		return true
 	}
 	return false
 }
 
 // reserve takes one reservation under the lock, and is the only path that adds
 // one.
-func (c *drainCoordinator) reserve(instanceID, kind, parent, owner string) (drainReservation, contract.DrainStatus, error) {
+func (c *drainCoordinator) reserve(instanceID, kind, parent, owner string, carried bool) (drainReservation, contract.DrainStatus, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := c.checkInstance(instanceID); err != nil {
 		return drainReservation{}, c.statusLocked(), err
 	}
-	return c.reserveLocked(kind, parent, owner)
+	return c.reserveLocked(kind, parent, owner, carried)
 }
 
 // reserveLocked takes one reservation, for callers that already hold the lock
 // and have checked the instance.
-func (c *drainCoordinator) reserveLocked(kind, parent, owner string) (drainReservation, contract.DrainStatus, error) {
+func (c *drainCoordinator) reserveLocked(kind, parent, owner string, carried bool) (drainReservation, contract.DrainStatus, error) {
 	id := c.newID()
 	if id == "" {
 		return drainReservation{}, c.statusLocked(), errors.New("bridge: a reservation could not be given an identity")
 	}
-	r := drainReservation{ID: id, Kind: kind, Owner: owner, Parent: parent, At: c.now().UTC()}
+	r := drainReservation{ID: id, Kind: kind, Owner: owner, Parent: parent, Carried: carried, At: c.now().UTC()}
 	if o, ok := c.owners[owner]; ok {
 		r.Generation = o.generation
 	}
@@ -1598,6 +1801,27 @@ func (c *drainCoordinator) reserveLocked(kind, parent, owner string) (drainReser
 // client that lost the answer can safely repeat it. An ambiguous transfer is
 // not completed at all — it stays a blocker until somebody can say where the
 // work went.
+// CarryReservation marks one admission's reservation as work a hand-over moves
+// rather than waits for (fast restart, R3, Decision 3).
+//
+// The reservation itself stays, and the work it accounts for is still owned
+// until its outcome is recorded: only what a *hand-over* decides changes. A full
+// drain waits for it exactly as before, which is why this is a mark and never a
+// release. It is taken when the work it admits has begun running inside an agent
+// that outlives the daemon — before that it is a process being created, which a
+// re-exec ends.
+func (c *drainCoordinator) CarryReservation(instanceID, reservationID string) (contract.DrainStatus, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.checkInstance(instanceID); err != nil {
+		return c.statusLocked(), err
+	}
+	if r, ok := c.reservations[reservationID]; ok {
+		r.Carried = true
+	}
+	return c.statusLocked(), nil
+}
+
 func (c *drainCoordinator) CompleteReservation(instanceID, reservationID string) (contract.DrainStatus, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1716,13 +1940,39 @@ func (c *drainCoordinator) TryActivate(instanceID, drainID, targetID string) (co
 	if !c.ownersComplete {
 		return c.statusLocked(), fmt.Errorf("%w: no owner set has been sealed: owner discovery has not finished", ErrDrainNotReady)
 	}
+	// What a hand-over waits for is narrowed, and only a hand-over narrows it
+	// (fast restart, R3, Decision 3): work that runs inside a socket-served agent
+	// moves rather than ends, so it is carried over instead of waited for. The
+	// agent still had to acknowledge its gate — an owner that never answered is
+	// an owner nobody fenced — and everything the bridge itself is running still
+	// holds, because a re-exec ends it.
+	//
+	// A full drain takes none of this: it waits for every owner and every
+	// reservation exactly as the first version did.
+	handover := c.planLocked(c.rec.Target).Kind == drainstate.KindHandover
 	for _, o := range c.owners {
-		if o.gate != drainGateSealed && o.gate != drainGateExited {
-			return c.statusLocked(), fmt.Errorf("%w: %q has not sealed its gate", ErrDrainNotReady, o.id)
+		switch o.gate {
+		case drainGateSealed, drainGateExited:
+			continue
+		case drainGateWaiting:
+			if handover && o.carriedOver {
+				continue
+			}
 		}
+		return c.statusLocked(), fmt.Errorf("%w: %q has not sealed its gate", ErrDrainNotReady, o.id)
 	}
-	if len(c.reservations) > 0 {
-		return c.statusLocked(), fmt.Errorf("%w: %d admission reservation(s) are outstanding", ErrDrainNotReady, len(c.reservations))
+	outstanding := 0
+	for _, r := range c.reservations {
+		if handover && r.Carried {
+			// A Factory worker turn, or any other admitted work that runs inside a
+			// socket-served agent: the next daemon picks it up, so it is shown and
+			// not waited for.
+			continue
+		}
+		outstanding++
+	}
+	if outstanding > 0 {
+		return c.statusLocked(), fmt.Errorf("%w: %d admission reservation(s) are outstanding", ErrDrainNotReady, outstanding)
 	}
 	if err := c.commitLocked(c.rec.Revision, c.nextRecordLocked(drainstate.PhaseActivating), nil); err != nil {
 		return c.statusLocked(), err

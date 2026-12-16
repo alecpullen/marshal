@@ -481,8 +481,8 @@ func TestRunFallsBackToOriginalProviderAndModelAfterResolverError(t *testing.T) 
 	resolverErr := errors.New("resolver unavailable")
 	resolver := &scriptedRouteResolver{
 		routes: []routing.Route{{
-			Role:    routing.RoleRepoScout,
-			Preset:  routing.ModelSpec{Provider: "ollama", Model: "fast-model", LocalOnly: true},
+			Role:   routing.RoleRepoScout,
+			Preset: routing.ModelSpec{Provider: "ollama", Model: "fast-model", LocalOnly: true},
 		}},
 		providers: []provider.Provider{routedProvider},
 		errs:      []error{nil, resolverErr},
@@ -633,8 +633,8 @@ func TestResolveRouteRaisesBudgetFromKnownWindow(t *testing.T) {
 	// window — no limits table or catalog lookup is involved any more.
 	runner.RouteResolver = &staticResolver{
 		route: routing.Route{
-			Role:    routing.RoleImplementer,
-			Preset:  routing.ModelSpec{Provider: "ollama", Model: "qwen2.5-coder:14b", LocalOnly: true, ContextWindow: 32768},
+			Role:   routing.RoleImplementer,
+			Preset: routing.ModelSpec{Provider: "ollama", Model: "qwen2.5-coder:14b", LocalOnly: true, ContextWindow: 32768},
 		},
 		provider: p,
 	}
@@ -706,8 +706,8 @@ func TestRunPropagatesResolvedLimitsToRequests(t *testing.T) {
 	runner := NewRunner(p, reg, pol, state, "test-model")
 	runner.RouteResolver = &staticResolver{
 		route: routing.Route{
-			Role:    routing.RoleImplementer,
-			Preset:  routing.ModelSpec{Provider: "ollama", Model: "qwen2.5-coder:7b", ContextWindow: 32768, MaxOutputTokens: 2048},
+			Role:   routing.RoleImplementer,
+			Preset: routing.ModelSpec{Provider: "ollama", Model: "qwen2.5-coder:7b", ContextWindow: 32768, MaxOutputTokens: 2048},
 		},
 		provider: p,
 	}
@@ -738,8 +738,8 @@ func TestRunFallsBackToLocalDefaultsWhenUnknown(t *testing.T) {
 	runner := NewRunner(p, reg, pol, state, "test-model")
 	runner.RouteResolver = &staticResolver{
 		route: routing.Route{
-			Role:    routing.RoleImplementer,
-			Preset:  routing.ModelSpec{Provider: "ollama", Model: "totally-made-up-xyz", LocalOnly: true},
+			Role:   routing.RoleImplementer,
+			Preset: routing.ModelSpec{Provider: "ollama", Model: "totally-made-up-xyz", LocalOnly: true},
 		},
 		provider: p,
 	}

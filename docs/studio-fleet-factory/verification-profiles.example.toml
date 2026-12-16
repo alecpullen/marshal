@@ -1,0 +1,35 @@
+# Approved verification profiles for Factory pre-publish checks (design D1, D2).
+#
+# This section is user-global only: it belongs in
+# ~/.config/marshal/config.toml, never in a project's .marshal/config.toml. A
+# project or a plan may only select one of these profiles by name; it can never
+# supply a command, path, flag, script or environment override.
+#
+# Replace the example paths and project roots with your own. Keep this file
+# redacted: it names commands the host may run, never credentials.
+
+[[verification.profiles]]
+# The name a Factory approval's prePublishProfile (or a project default) selects.
+name = "marshal-prepush"
+
+# An argv vector, never a shell string. command[0] must be an absolute program
+# path or a program found on the host's PATH; a relative executable is refused,
+# so a checkout can neither supply nor replace the program. The host records the
+# executable's SHA-256 at resolution time and rechecks it before each run.
+command = ["bash", "scripts/ci/prepush.sh"]
+
+# The canonical project roots this profile is explicitly allowed on. A profile
+# is allowed nowhere until a root is listed here.
+projects = ["/home/developer/src/marshal"]
+
+# Hard deadline for one run, at most 120 seconds (the pre-publish ceiling).
+timeout_seconds = 120
+
+# The workspace capability the run requires. "isolated-checkout" creates a
+# disposable checkout of the exact committed candidate in a private temporary
+# directory with process cancellation and no ambient credentials. A host whose
+# workspace type cannot meet it reports the profile unavailable.
+capability = "isolated-checkout"
+
+# Optional immutable image identity, when a profile runs in a container.
+# image = "registry.example.invalid/marshal-check@sha256:<digest>"

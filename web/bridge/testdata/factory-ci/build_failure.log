@@ -1,0 +1,4 @@
+# github.com/acme/proj/pkg
+./x.go:4:2: undefined: missing
+FAIL	github.com/acme/proj/pkg [build failed]
+FAIL

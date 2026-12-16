@@ -1,0 +1,176 @@
+// The Studio's shared priority controls (factory queue priority D8): one chip
+// that words an effective tier and one picker that sets an item's own tier.
+//
+// Ember's colour means status (§1.3), and priority is not a status: the tiers
+// are carried by words and icons in the ordinary neutral chip, never by `err`,
+// `warn`, `ok` or `active`. `normal` is quiet until it matters (§1.4), so a row
+// that is not raised draws no chip at all.
+
+import '../../model/factory_priority.dart';
+import '../kit/kit.dart';
+
+/// The glyph that names [tier] in the priority chip and picker: a double-up
+/// arrow for urgent, a chevron up for high, a dash for normal and a chevron
+/// down for low. All are neutral shapes; the word beside each one is what says
+/// which tier it is (Ember §1.3).
+IconData priorityIcon(FactoryPriority tier) => switch (tier) {
+  FactoryPriority.urgent => Glyphs.arrow_up,
+  FactoryPriority.high => Glyphs.chevron_up,
+  FactoryPriority.normal => Glyphs.minus,
+  FactoryPriority.low => Glyphs.chevron_down,
+};
+
+/// The label a priority chip carries: the effective tier, marked as inherited
+/// when another item's need raised it (factory queue priority D2, D8).
+String priorityLabel(PriorityInfo info) => info.inherited
+    ? '${info.effective.label} · inherited'
+    : info.effective.label;
+
+/// One item's priority as a quiet chip: `normal` (when nothing raised it)
+/// draws nothing, while a notable or inherited tier draws the kit's neutral
+/// `Pill.icon` with the tier's word, its glyph and the sentence explaining it
+/// (`PriorityInfo.tooltip`).
+///
+/// The chip is not pressable and carries the tip on its own.
+class PriorityPill extends StatelessWidget {
+  const PriorityPill(this.info, {super.key});
+
+  final PriorityInfo info;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!info.isNotable) return const SizedBox.shrink();
+    final label = priorityLabel(info);
+    // A pill's icon needs naming (Ember §9): the tip is the tier's own
+    // explanation, or the donor sentence when the tier was inherited. That
+    // tip opens on tap as well as hover, because the chip itself takes no
+    // tap.
+    return Tip(
+      message: info.tooltip(),
+      onTapOwned: false,
+      child: Pill.icon(
+        label,
+        icon: priorityIcon(info.effective),
+        tooltip: info.tooltip(),
+      ),
+    );
+  }
+}
+
+/// The control that sets one item's own priority (factory queue priority D5,
+/// D8): a menu of the four tiers, each with its one-line explanation, anchored
+/// on a button that shows the tier in force.
+///
+/// When [onSelect] is null — a terminal item, or a surface that only reads —
+/// it draws a read-only fact instead of a menu, so a control that could only
+/// be refused is never offered.
+class PriorityPickerMenu extends StatelessWidget {
+  const PriorityPickerMenu({
+    super.key,
+    required this.info,
+    required this.onSelect,
+    this.compact = false,
+    this.extraChoices = const [],
+  });
+
+  final PriorityInfo info;
+
+  /// Called with the chosen tier. Null renders the read-only fact, unless
+  /// [extraChoices] offer something else to choose.
+  final ValueChanged<FactoryPriority>? onSelect;
+
+  /// Compact draws only the effective tier's word, for a list row whose tier
+  /// header already says where it sits; the inherited note stays in the tip.
+  final bool compact;
+
+  /// More choices in the same menu, after the four tiers: the queue row's Move
+  /// to top and Move to bottom (factory queue page D2). Empty for a surface
+  /// that only sets priority.
+  final List<MenuChoice> extraChoices;
+
+  @override
+  Widget build(BuildContext context) {
+    final select = onSelect;
+    if (select == null && extraChoices.isEmpty) {
+      if (info.isNotable) return PriorityPill(info);
+      final e = Ember.of(context);
+      return Text(
+        info.effective.label,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: e.body.tint(e.muted),
+      );
+    }
+    return Menu(
+      choices: [
+        if (select != null)
+          for (final tier in FactoryPriority.values)
+            MenuChoice(
+              tier.label,
+              tier.explanation,
+              onSelect: () => select(tier),
+            ),
+        ...extraChoices,
+      ],
+      anchor: (context, toggle) => _anchor(context, toggle),
+    );
+  }
+
+  Widget _anchor(BuildContext context, VoidCallback toggle) {
+    final narrow = MediaQuery.sizeOf(context).width < Layout.narrow;
+    final label = compact ? info.effective.label : priorityLabel(info);
+    final button = Btn(
+      label,
+      icon: priorityIcon(info.effective),
+      onTap: toggle,
+    );
+    final tipped = Tip(message: info.tooltip(), child: button);
+    if (!narrow) return tipped;
+    // Below `Layout.narrow`, a touch target is 44 (Ember §4).
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: Sizes.touch),
+      child: Align(alignment: Alignment.centerLeft, child: tipped),
+    );
+  }
+}
+
+/// The donor line under a Priority row: `"Inherited from "` and a tappable
+/// link naming the item whose own tier raised this one's effective tier
+/// (factory queue priority D2, D8). When no item raised it (or the host gave no
+/// way to open the donor) nothing is drawn.
+class PriorityInheritedLine extends StatelessWidget {
+  const PriorityInheritedLine({
+    super.key,
+    required this.info,
+    this.onOpenDonor,
+  });
+
+  final PriorityInfo info;
+
+  /// Opens the donor item, told its id. Null draws the donor as a fact, never
+  /// an inert control.
+  final ValueChanged<String>? onOpenDonor;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    final donor = info.inheritedFrom;
+    if (!info.inherited || donor == null || donor.trim().isEmpty) {
+      return const SizedBox.shrink();
+    }
+    final title = (info.inheritedFromTitle ?? '').trim();
+    final words = title.isEmpty ? donor.trim() : title;
+    return Wrap(
+      spacing: Space.s6,
+      runSpacing: Space.s4,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Text('Inherited from', style: e.small.tint(e.muted)),
+        if (onOpenDonor != null)
+          Btn(words, onTap: () => onOpenDonor!(donor))
+        else
+          Text(words, style: e.small.tint(e.muted)),
+      ],
+    );
+  }
+}

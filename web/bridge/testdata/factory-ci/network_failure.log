@@ -1,0 +1,5 @@
+--- FAIL: TestFetch (0.03s)
+    x_test.go:5: Get "https://example.com": dial tcp: lookup example.com: no such host
+FAIL
+FAIL	github.com/acme/proj/pkg	0.050s
+FAIL

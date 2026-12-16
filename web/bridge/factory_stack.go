@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"marshal/web/bridge/contract"
 )
@@ -556,6 +557,55 @@ func factoryPRBaseSeen(i FactoryItem, r FactoryRound, observed string) bool {
 // that base as its own history rather than as a revision somebody else made.
 func factoryReadyBaseSeen(i FactoryItem, observed, expected string) bool {
 	return observed == expected || factoryStackExplainsBase(i, observed)
+}
+
+// factoryForgeRetarget reports whether the forge moved the item's delivery pull
+// request onto the item's own target branch. A forge does that itself when the
+// branch a pull request was opened on is deleted, which is what a need's merge
+// does to the branch a stacked item was built on.
+//
+// The move is the retarget the controller's own pass makes (retargetDependent,
+// which journals pr_retargeted), so it is accepted rather than raised as a change
+// outside factory ownership — but only when the plan the item's needs now name is
+// that same branch. A retarget anywhere else is still somebody else's, and the
+// ownership check stops the item for it (design D2).
+func factoryForgeRetarget(view factoryItemView, i FactoryItem, observed FactoryPR) bool {
+	if i.Stack == nil || view == nil || len(i.PRs) == 0 || observed.State != "open" {
+		return false
+	}
+	target := factoryTargetBranch(i)
+	if target == "" || i.Stack.BaseBranch == "" || i.Stack.BaseBranch == target || observed.BaseRef != target {
+		return false
+	}
+	saved := i.PRs[len(i.PRs)-1]
+	if observed.Number != saved.Number || factoryForgeID(observed) != factoryForgeID(saved) || observed.HeadRef != i.Branch || saved.HeadRef != i.Branch || saved.BaseRef != i.Stack.BaseBranch {
+		return false
+	}
+	plan, _, err := factoryStackPlan(view, i)
+	return err == nil && plan.BaseBranch == target
+}
+
+// factoryAcceptRetarget records the retarget the forge made, where the
+// controller's own retarget records it: the stack stands on the branch the pull
+// request now merges into, and the restack onto that branch's head follows at the
+// item's next boundary (design D2, spec §4.5). A journal write is what makes the
+// move real, so a pass that cannot read the plan leaves the record alone.
+func factoryAcceptRetarget(i *FactoryItem, view factoryItemView, observed FactoryPR, now time.Time) {
+	if i.Stack == nil {
+		return
+	}
+	plan, _, err := factoryStackPlan(view, *i)
+	if err != nil {
+		return
+	}
+	previous := i.Stack.BaseBranch
+	plan.State = factoryStackRestacking
+	i.Stack = &plan
+	i.PRs[len(i.PRs)-1].BaseRef = observed.BaseRef
+	if strings.TrimSpace(observed.BaseSHA) != "" {
+		i.PRs[len(i.PRs)-1].BaseSHA = observed.BaseSHA
+	}
+	i.History = append(i.History, FactoryEvent{At: now, Kind: "pr_retargeted", Message: fmt.Sprintf("pull request #%d moved from %s to %s", observed.Number, previous, observed.BaseRef)})
 }
 
 // stackQueued journals and dispatches the `stack` effect that fixes a queued

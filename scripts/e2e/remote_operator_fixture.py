@@ -233,9 +233,15 @@ def _install(drain_id: str) -> dict:
 def _thaw(drain_id: str) -> dict:
     global _drain, _epoch, _thawed
     with _lock:
-        thawed = bool(drain_id) and drain_id == _drain
-        if thawed:
+        if drain_id and drain_id == _drain:
             _drain, _epoch, _thawed = "", _epoch + 1, drain_id
+            thawed = True
+        else:
+            # A retry for the drain this gate already withdrew answers as the
+            # first one did (internal/acp/drain.go, drainGate.thaw): a hand-over
+            # opens the gate twice, once on reattach and once as the recorded
+            # operation.
+            thawed = bool(drain_id) and not _drain and _thawed == drain_id
         state = _gate_locked()
     state["gate"] = "open" if not _drain else state["gate"]
     _log({"method": "drain_thaw", "drainId": drain_id, "thawed": thawed, "state": state})

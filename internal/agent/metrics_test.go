@@ -7,6 +7,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"marshal/internal/acpwire"
 	"marshal/internal/agent/agenttest"
 	"marshal/internal/app/config"
 	"marshal/internal/llm/pricing"
@@ -396,4 +397,138 @@ func TestTurnMetricsRecordsAllUsageFields(t *testing.T) {
 	if got.EstimatedCostCents <= 0 {
 		t.Errorf("EstimatedCostCents = %d, want > 0 for a priced model", got.EstimatedCostCents)
 	}
+}
+
+// TestFactoryUsageAttribution pins how a turn's usage is attributed and how
+// coverage is reported at the metrics seam: trusted dispatch metadata reaches
+// the emitted metrics, a manual turn stays unattributed, observed provider
+// requests are counted (retries included), missing usage reports show as gaps,
+// and synthesis measures its own requests and usage.
+func TestFactoryUsageAttribution(t *testing.T) {
+	driver := acpwire.UsageDriver{
+		ItemID:           "item-1",
+		ApprovalRevision: 2,
+		EffectID:         "effect-1",
+		Phase:            acpwire.UsagePhaseImplement,
+	}
+	t.Run("dispatched turn carries trusted metadata and measured requests", func(t *testing.T) {
+		reg := registry.New()
+		registerFakeRead(t, reg, false)
+		usage := &schema.TokenUsage{PromptTokens: 100, CompletionTokens: 20}
+		p := &agenttest.ScriptedProvider{
+			Responses: []string{
+				`{"rationale":"r","action":{"type":"tool_call","tool":"file.read","args":{"path":"a.go"}}}`,
+				`{"rationale":"done","action":{"type":"final","content":"Answer."}}`,
+			},
+			Usages: []*schema.TokenUsage{usage, usage},
+		}
+		state := newTestState(t)
+		r := NewRunner(p, reg, policy.NewEngine(&config.Config{}, nil), state, "gpt-4o")
+		r.SetForceClass(string(ClassQuestion))
+		r.Pricing = pricing.Lookup("openai", "gpt-4o", nil, nil)
+		r.PricingKnown = true
+		m := captureMetrics(r)
+		ctx := acpwire.WithUsageDriver(context.Background(), driver)
+		if _, err := r.RunTask(ctx, "do the work"); err != nil {
+			t.Fatalf("RunTask: %v", err)
+		}
+		if m.Driver != driver {
+			t.Fatalf("Driver = %+v, want %+v", m.Driver, driver)
+		}
+		if m.Requests != 2 || !m.RequestsKnown || m.UsageGaps != 0 {
+			t.Fatalf("coverage = requests %d known %v gaps %d, want 2 true 0", m.Requests, m.RequestsKnown, m.UsageGaps)
+		}
+		if !m.Priced || m.EstimatedCostMicroUSD <= 0 {
+			t.Fatalf("pricing = priced %v micro %d, want a priced non-zero estimate", m.Priced, m.EstimatedCostMicroUSD)
+		}
+	})
+
+	t.Run("manual turn is unattributed with a known request count", func(t *testing.T) {
+		p := &agenttest.ScriptedProvider{Responses: []string{
+			`{"rationale":"done","action":{"type":"final","content":"Answer."}}`,
+		}}
+		state := newTestState(t)
+		r := NewRunner(p, registry.New(), policy.NewEngine(&config.Config{}, nil), state, "test-model")
+		r.SetForceClass(string(ClassQuestion))
+		m := captureMetrics(r)
+		if _, err := r.RunTask(context.Background(), "manual question"); err != nil {
+			t.Fatalf("RunTask: %v", err)
+		}
+		if !m.Driver.IsZero() {
+			t.Fatalf("manual turn Driver = %+v, want zero", m.Driver)
+		}
+		if m.Requests != 1 || !m.RequestsKnown || m.UsageGaps != 1 {
+			t.Fatalf("coverage = requests %d known %v gaps %d, want 1 true 1 (no usage reported)", m.Requests, m.RequestsKnown, m.UsageGaps)
+		}
+		if m.Priced {
+			t.Fatal("unpriced model reported as priced")
+		}
+	})
+
+	t.Run("failed and cancelled attempts keep attribution and record gaps", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			err  error
+		}{
+			{"failed", errors.New("provider down")},
+			{"cancelled", context.Canceled},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				p := &agenttest.ScriptedProvider{Errs: []error{tc.err}}
+				state := newTestState(t)
+				r := NewRunner(p, registry.New(), policy.NewEngine(&config.Config{}, nil), state, "test-model")
+				r.SetForceClass(string(ClassQuestion))
+				r.MaxRetries = 0
+				m := captureMetrics(r)
+				ctx := acpwire.WithUsageDriver(context.Background(), driver)
+				if _, err := r.RunTask(ctx, "work"); err == nil {
+					t.Fatal("RunTask succeeded, want error")
+				}
+				if m.Driver != driver {
+					t.Fatalf("Driver = %+v, want %+v", m.Driver, driver)
+				}
+				if m.Requests != 1 || !m.RequestsKnown || m.UsageGaps != 1 {
+					t.Fatalf("coverage = requests %d known %v gaps %d, want 1 true 1", m.Requests, m.RequestsKnown, m.UsageGaps)
+				}
+			})
+		}
+	})
+
+	t.Run("synthesis measures requests, usage and gaps", func(t *testing.T) {
+		const complete = `{"outcome":"complete","summary":"done","question":"","reason":"","choices":[],"personOnly":false,"remaining":[],"leftForPerson":[],"narration":{"issue":"i","approach":"a","existingBehaviour":"","alternatives":"","tradeoffs":"","choice":"","verification":"","limitations":"","excerpts":[]}}`
+		p := &agenttest.ScriptedProvider{
+			Responses: []string{complete},
+			Usages:    []*schema.TokenUsage{{PromptTokens: 30, CompletionTokens: 10, ReasoningTokens: 2}},
+		}
+		res, err := SynthesizeFactoryReport(context.Background(), p, "test-model", acpwire.SynthesizeReportParams{
+			Role:         acpwire.SynthesizeRoleImplementer,
+			FinalMessage: "Done.",
+		})
+		if err != nil {
+			t.Fatalf("SynthesizeFactoryReport: %v", err)
+		}
+		if res.Usage == nil {
+			t.Fatal("synthesis result carries no usage")
+		}
+		if res.Usage.Requests != 1 || !res.Usage.RequestsKnown || res.Usage.UsageGaps != 0 {
+			t.Fatalf("synthesis coverage = requests %d known %v gaps %d, want 1 true 0", res.Usage.Requests, res.Usage.RequestsKnown, res.Usage.UsageGaps)
+		}
+		if res.Usage.PromptTokens != 30 || res.Usage.CompletionTokens != 10 || res.Usage.ReasoningTokens != 2 {
+			t.Fatalf("synthesis usage = %+v", res.Usage)
+		}
+
+		// An uninstrumented provider reports no usage: the request is still
+		// observed and the missing usage is a gap, never a zero.
+		p2 := &agenttest.ScriptedProvider{Responses: []string{complete}}
+		res2, err := SynthesizeFactoryReport(context.Background(), p2, "test-model", acpwire.SynthesizeReportParams{
+			Role:         acpwire.SynthesizeRoleImplementer,
+			FinalMessage: "Done.",
+		})
+		if err != nil {
+			t.Fatalf("SynthesizeFactoryReport (no usage): %v", err)
+		}
+		if res2.Usage == nil || res2.Usage.Requests != 1 || res2.Usage.UsageGaps != 1 {
+			t.Fatalf("synthesis gap usage = %+v, want 1 request and 1 gap", res2.Usage)
+		}
+	})
 }

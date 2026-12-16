@@ -16,6 +16,9 @@ type PromptParams struct {
 	// turn that cannot start puts Text back on the queue, and a resume turn
 	// has no text of its own to requeue.
 	WatchResume *WatchResume `json:"watchResume,omitempty"`
+	// Driver is the trusted Factory dispatch attribution for a dispatched turn.
+	// A manual turn carries none.
+	Driver *UsageDriver `json:"driver,omitempty"`
 }
 
 // PromptResult is how a turn ended.

@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"marshal/internal/acpwire"
 	"marshal/internal/app/session"
 	"marshal/internal/contextpack"
 	"marshal/internal/db"
@@ -326,6 +327,10 @@ type Runner struct {
 	// app.go from the resolved route preset via pricing.Lookup. Zero value
 	// means local/unpriced (cost = 0).
 	Pricing pricing.ModelPricing
+	// PricingKnown reports whether the configured model has a stated price
+	// (pricing.Known), so an all-zero Pricing is reported as unpriced rather
+	// than as free. Set beside Pricing.
+	PricingKnown bool
 
 	// SuppressParseRepairFeedback silences the note that tells the model its
 	// envelope was repaired. Repairs still happen and are still counted —
@@ -993,6 +998,7 @@ func (r *Runner) copyReloadable(other *Runner) {
 	r.SnapshotRecorder = other.SnapshotRecorder
 	r.DigestModel = other.DigestModel
 	r.Pricing = other.Pricing
+	r.PricingKnown = other.PricingKnown
 	r.SystemPromptAddendum = other.SystemPromptAddendum
 	r.VerificationGate = other.VerificationGate
 
@@ -1456,11 +1462,19 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 	// on TurnMetrics and, past the warn threshold, logged.
 	phases := newPhaseClock(r.Now, startedAt)
 	task := NewTask(goal, startedAt)
+	// Trusted dispatch attribution carried on the turn's context: the item,
+	// approval revision, effect and phase a Factory dispatch names. A manual
+	// turn has none, so it stays unattributed.
+	driver, _ := acpwire.UsageDriverFromContext(ctx)
 	r.statsMu.Lock()
 	r.stats = &turnStats{m: TurnMetrics{
 		StartedAt: startedAt,
 		Goal:      strutil.Truncate(goal, 200, false),
 		Role:      string(r.role()),
+		Driver:    driver,
+		// This runner observes every provider send at the chat boundary, so a
+		// turn that makes no request is a known zero rather than unknown.
+		RequestsKnown: true,
 	}}
 	r.statsMu.Unlock()
 	defer func() { r.emitMetrics(task) }()

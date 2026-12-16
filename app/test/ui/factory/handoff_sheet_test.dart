@@ -3,6 +3,7 @@ import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/drafts_model.dart';
 import 'package:marshal_app/src/model/expected_checks.dart';
+import 'package:marshal_app/src/model/factory_priority.dart';
 import 'package:marshal_app/src/model/handoff_choices.dart';
 import 'package:marshal_app/src/model/handoff_model.dart';
 import 'package:marshal_app/src/model/plan_snapshot.dart';
@@ -347,6 +348,34 @@ void main() {
 
     expect(posts, hasLength(1));
     expect(model.created?.id, 'item-9');
+  });
+
+  testWidgets('the priority picker sets the tier the draft is authored at', (
+    tester,
+  ) async {
+    final posts = <FactoryCreate>[];
+    final model = _handoff(
+      defaults: const ProjectDefaults(maxRounds: 3, expectedChecks: _checks),
+      posts: posts,
+    );
+    addTearDown(model.dispose);
+    await tester.pumpWidget(_sheet(model));
+    await tester.pump();
+
+    // The row names the Priority field and its picker starts at Normal.
+    expect(find.text('Priority'), findsOneWidget);
+    expect(find.text('Normal'), findsOneWidget);
+
+    await _choose(tester, 'Priority', 'High');
+    expect(model.priority, FactoryPriority.high);
+    expect(model.draft.priority, 'high');
+
+    // Approving posts the tier on the create.
+    await _choose(tester, HandoffField.repository, 'repo-1');
+    await tester.tap(_action);
+    await tester.pump();
+    await tester.pump();
+    expect(posts.single.priority, 'high');
   });
 
   testWidgets('the repositories offered are the host\u2019s', (tester) async {

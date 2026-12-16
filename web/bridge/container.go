@@ -524,13 +524,21 @@ func (w writeHalf) Close() error {
 // containerTransport.Wait can treat a lost connection as a generation
 // boundary without racing this reader for the conn's bytes.
 type readHalf struct {
-	c    net.Conn
+	c net.Conn
+	// src, when set, is what frames are read from instead of c: a reattach
+	// handshake's buffered reader, whose read-ahead may already hold a frame
+	// the agent sent (fast restart, R2 decision 1).
+	src  io.Reader
 	lost chan struct{}
 	once sync.Once
 }
 
 func (r *readHalf) Read(p []byte) (int, error) {
-	n, err := r.c.Read(p)
+	src := r.src
+	if src == nil {
+		src = r.c
+	}
+	n, err := src.Read(p)
 	if err != nil {
 		r.once.Do(func() { close(r.lost) })
 	}

@@ -66,6 +66,47 @@ func factoryRevisionUnresolved(status string) bool {
 	return false
 }
 
+// factoryRevisionAwaitingPerson finds the plan change waiting for the person:
+// the proposal the journal holds as proposed or awaiting_authorization whose
+// assessment has settled, so what is being asked is known.
+//
+// An assessment that is still pending or running is not the person's yet: it
+// is the planner's judgement that says what the change touches, so offering it
+// first would ask the person to answer half a question (plan change review
+// plan, task 1). A proposal the person already answered — authorized,
+// activated, rejected, superseded, or a follow-up that is pending or linked —
+// is not their move either, so it is skipped rather than reported.
+func factoryRevisionAwaitingPerson(i FactoryItem) (FactoryRevisionProposal, bool) {
+	for n := len(i.Proposals) - 1; n >= 0; n-- {
+		p := i.Proposals[n]
+		if p.Status != "proposed" && p.Status != "awaiting_authorization" {
+			continue
+		}
+		switch p.AssessmentState {
+		case "pending", "assessing":
+			continue
+		}
+		return p, true
+	}
+	return FactoryRevisionProposal{}, false
+}
+
+// factoryPendingPlanChange is the status view of the one plan change waiting
+// for the person, or nil when none is.
+func factoryPendingPlanChange(i FactoryItem) *FactoryPendingPlanChange {
+	p, ok := factoryRevisionAwaitingPerson(i)
+	if !ok {
+		return nil
+	}
+	return &FactoryPendingPlanChange{
+		ID: p.ID, Version: p.Version,
+		BaseRevision: p.BaseRevision, BaseHash: p.BaseHash,
+		CandidateHash: p.CandidateHash,
+		CreatedBy:     p.CreatedBy, CreatedAt: p.CreatedAt,
+		Status: p.Status, AssessmentState: p.AssessmentState,
+	}
+}
+
 // factoryRevisionProposalID is the identity a proposal is journalled under. It
 // is derived from the item and the request that created it, so a replayed
 // request names the same proposal and a different request names a new one.

@@ -14,6 +14,14 @@ var ErrFactoryWorkerFailed = errors.New("factory worker turn failed")
 var ErrFactoryRefused = errors.New("factory effect refused before dispatch")
 var ErrFactoryUncertain = errors.New("factory effect outcome uncertain")
 
+// factoryStopOwnershipChanged is the stop reason a set_ready carries when the pull
+// request it was about to mark ready is no longer the one the round stands on: its
+// identity, branch, base or head moved outside factory ownership. It is the one
+// refusal of that step that is a conflict, which is what keeps `conflict` meaning
+// ownership and nothing else (design D2): every other refusal the step can make
+// names its own cause.
+const factoryStopOwnershipChanged = "ownership_changed"
+
 // ErrFactoryYielded is a worker turn the operator asked to pause: the turn ended
 // with `cancelled` because the drain's yield was recorded on it, not because it
 // failed (fast restart 5, R5). The step is neither completed nor failed — its
@@ -55,11 +63,15 @@ type factoryEffects struct {
 	// previewSource reads the preview-environment report a description
 	// renders. It is a seam so a test can state the report without a forge.
 	previewSource func(context.Context, Repo, PreviewFilter) (*PreviewReport, error)
+	// prePublish runs one approved verification profile before a push. Nil uses
+	// session/verification_run on the worker's own session; a test states the
+	// typed evidence through this seam.
+	prePublish factoryPrePublishExecutor
 }
 
 func NewFactoryEffects(fleet *Fleet) FactoryEffects {
 	fx := &factoryEffects{fleet: fleet, workers: newFactoryWorkers(fleet), git: newFactoryGit(fleet)}
-	fx.hosts = map[string]factoryHost{factoryHostLocal: newFactoryLocalHost(fleet, fx.workers, fx.git)}
+	fx.hosts = map[string]factoryHost{factoryHostLocal: fx.localHost()}
 	return fx
 }
 
@@ -68,7 +80,9 @@ func NewFactoryEffects(fleet *Fleet) FactoryEffects {
 // still read through the local host, which is the one implementation plan 2
 // ships (design H2, decision 3).
 func (f *factoryEffects) localHost() factoryHost {
-	return newFactoryLocalHost(f.fleet, f.workers, f.git)
+	h := newFactoryLocalHost(f.fleet, f.workers, f.git)
+	h.runPrePush = f.factoryRunPrePushForPush
+	return h
 }
 
 // factoryHosts answers the host map the controller holds beside its effects.
@@ -280,6 +294,13 @@ func (f *factoryEffects) admitDispatch(item FactoryItem, e FactoryEffect) (*drai
 	if factoryBridgeEffects[e.Kind] {
 		return fleet.admitShortEffect(key, e.Kind)
 	}
+	// A worker's turn runs inside its agent, which a hand-over keeps running, so
+	// its reservation is carried over rather than waited for (fast restart, R3,
+	// Decision 3). A spawn is not: it is the bridge creating a process, and it
+	// still holds.
+	if factoryTurnEffectKinds[e.Kind] && e.Kind != "spawn" {
+		return fleet.admitCarriedEffect(key)
+	}
 	return fleet.admitEffect(key)
 }
 
@@ -445,6 +466,7 @@ func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (Factory
 				}
 			}
 			o.BaseAdvance, o.BaseUnproven = f.baseAdvance(ctx, item, p, o.RemoteHead)
+			o.HeadAdvance = f.headAdvance(ctx, item, p, o.RemoteHead)
 		}
 	} else if item.Branch != "" {
 		p, e := forge.FindFactoryPR(ctx, repo, item.Branch, factoryPRBase(item), cred)
@@ -528,6 +550,34 @@ func (f *factoryEffects) baseAdvance(ctx context.Context, item FactoryItem, p Fa
 		return nil, true
 	}
 	return nil, false
+}
+
+// headAdvance asks the bridge's git whether the head the forge reports for the
+// item's delivery PR descends from the head the journal recorded for it, when
+// that is the one way the pull request differs from the record
+// (factoryHeadAdvanceCandidate). It is the base's question asked of the head
+// (design D2): a head that descends from the recorded one is a push on top of
+// the factory's own work, which the factory adopts; a head that does not descend
+// from it is the person's, and so is one git could not settle, so only a proof
+// is answered here and the two noes fall to the ownership check as they always
+// did. The question costs a refresh of the mirror, so it is asked only where the
+// answer can be used: on an item that is stopped on nothing and has no step in
+// flight.
+func (f *factoryEffects) headAdvance(ctx context.Context, item FactoryItem, p FactoryPR, remoteHead string) *FactoryBaseAdvance {
+	if f.git == nil || item.Decision != nil {
+		return nil
+	}
+	if n := len(item.Effects); n > 0 && item.Effects[n-1].Status != "completed" {
+		return nil
+	}
+	from, ok := factoryHeadAdvanceCandidate(item, p, remoteHead)
+	if !ok {
+		return nil
+	}
+	if f.git.HeadDescent(ctx, item, from, p.HeadSHA) != factoryBaseDescends {
+		return nil
+	}
+	return &FactoryBaseAdvance{From: from, To: p.HeadSHA}
 }
 
 // targetHead reads the head of the item's approved target branch from the
@@ -838,11 +888,27 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		if len(failed) == 0 {
 			return out, fmt.Errorf("%w: re-run without a failed check", ErrFactoryRefused)
 		}
+		// A run-level re-run starts every failed job of the run, so one request
+		// serves all the failed checks of a run; asking again for the same run
+		// is refused while the first is running. A run the forge deferred is
+		// not asked about again by this effect either.
+		requested := map[string]FactoryCheckRerun{}
+		deferred := map[string]bool{}
 		for _, c := range failed {
 			if _, ok := factoryRoundRerun(r, c.Key); ok {
 				continue
 			}
 			rec := FactoryCheckRerun{Key: c.Key, FailedID: c.ID, FailedURL: c.URL}
+			run := factoryCheckRunKey(c.URL)
+			if run != "" {
+				if deferred[run] {
+					continue
+				}
+				if _, ok := requested[run]; ok {
+					out.Reruns = append(out.Reruns, rec)
+					continue
+				}
+			}
 			check := CheckInfo{Name: c.Key.Name, Conclusion: c.Conclusion, URL: c.URL, Ref: c.SHA}
 			if id, perr := strconv.ParseInt(c.ID, 10, 64); perr == nil {
 				check.ID = id
@@ -853,7 +919,20 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 					out.Reruns = append(out.Reruns, rec)
 					continue
 				}
+				if errors.Is(err, ErrFactoryCheckReRunDeferred) {
+					// The run is still running, so nothing was requested and
+					// nothing is recorded: the round has no re-run for the
+					// check, and a later pass asks again once the run has
+					// finished (factoryRoundConfirmFailedCI).
+					if run != "" {
+						deferred[run] = true
+					}
+					continue
+				}
 				return out, fmt.Errorf("%w: re-run %s: %v", ErrFactoryUncertain, c.Key.Name, err)
+			}
+			if run != "" {
+				requested[run] = rec
 			}
 			out.Reruns = append(out.Reruns, rec)
 		}
@@ -936,9 +1015,14 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		}
 		stored := item.PRs[len(item.PRs)-1]
 		if before.Number != stored.Number || factoryForgeID(before) != factoryForgeID(stored) || before.State != "open" {
+			// The pull request the journal opened is not the one the forge reports:
+			// that is ownership, so the decision it raises is a conflict (design D2).
+			out.StopReason = factoryStopOwnershipChanged
 			return out, fmt.Errorf("%w: PR identity or state changed", ErrFactoryRefused)
 		}
 		if e.Kind == "set_ready" && (!factoryPRMatches(item, before) || before.HeadSHA != e.ExpectedHead || !before.Draft || !factoryReadyBaseSeen(item, before.BaseSHA, e.ExpectedBase)) {
+			// The same pull request on another branch, base or head: ownership too.
+			out.StopReason = factoryStopOwnershipChanged
 			return out, fmt.Errorf("%w: PR revision changed", ErrFactoryRefused)
 		}
 		// The description is written for the revision the pre-check confirmed
@@ -960,21 +1044,20 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 				// round the journal opened and no implementer filled, or a repair
 				// that ended in a decision before it ran. The head still carries
 				// the work the newest round that did implement wrote, so the
-				// description borrows that narration rather than refusing — the
-				// refusal is permanent, because nothing rewrites the round and a
-				// retry resumes into this same step.
-				narrated, ok := factoryNarratedRound(item)
-				if !ok {
-					return out, fmt.Errorf("%w: no round carries narration", ErrFactoryRefused)
-				}
-				if round.Implementation == nil {
-					round.Implementation = narrated.Implementation
-				} else {
-					// The round's own record is not touched: only the copy the
-					// body is composed from borrows the narration.
-					copied := *round.Implementation
-					copied.Narration = narrated.Implementation.Narration
-					round.Implementation = &copied
+				// description borrows that narration when there is one; a round with
+				// none to borrow is described from its own report (design D2), which
+				// is the composer's to write. Neither is a refusal: a description
+				// nobody wrote is not a question for a person.
+				if narrated, ok := factoryNarratedRound(item); ok {
+					if round.Implementation == nil {
+						round.Implementation = narrated.Implementation
+					} else {
+						// The round's own record is not touched: only the copy the
+						// body is composed from borrows the narration.
+						copied := *round.Implementation
+						copied.Narration = narrated.Implementation.Narration
+						round.Implementation = &copied
+					}
 				}
 			}
 			// The fetch is best effort (spec D11): it runs under a
@@ -1124,9 +1207,14 @@ func (f *factoryEffects) executePublish(ctx context.Context, item FactoryItem, e
 		// The project's own quick check runs here: after the round's commit and
 		// before anything is pushed, so a failure the host can find costs this
 		// round minutes instead of a CI round (design C4). It runs on the host,
-		// where the checkout is, whether the worker is containerized or not.
-		run, err := host.PrePush(ctx, item, *e.Worker, factoryRoundBase(item))
+		// where the checkout is, whether the worker is containerized or not. The
+		// host reads the exact committed candidate once, so a profile check and
+		// the push that follows it are bound to the same head and tree.
+		run, err := host.PrePush(ctx, item, e, *e.Worker, factoryRoundBase(item), "", "")
 		if err != nil {
+			if errors.Is(err, ErrFactoryUncertain) {
+				return out, err
+			}
 			return out, fmt.Errorf("%w: %v", ErrFactoryRefused, err)
 		}
 		if run.Check != nil {
@@ -1183,7 +1271,7 @@ func (f *factoryEffects) executeRecoveredPublish(ctx context.Context, item Facto
 		return out, fmt.Errorf("%w: %w", errFactoryPublishHeld, err)
 	}
 	if co.remote != p.Target {
-		if factoryRunPrePushForPush(ctx, item, co.dir, factoryRoundBase(item), &out) {
+		if f.factoryRunPrePushForPush(ctx, item, e, *e.Worker, co.dir, factoryRoundBase(item), p.Target, p.TargetTree, &out) {
 			return out, nil
 		}
 		co, _, err = f.git.inspectPublishRecovery(ctx, item, e)

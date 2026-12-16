@@ -93,6 +93,17 @@ type Pair struct {
 	Digest string `json:"digest,omitempty"`
 	// HostDigest is the paired host marshal executable's content digest.
 	HostDigest string `json:"hostDigest,omitempty"`
+	// ControlLevel is the daemon–agent control level the pair's bridge reports,
+	// and AcceptsControlLevel the oldest agent level it drives (fast restart,
+	// R3). Both are zero for a pair staged before the levels existed, which is
+	// read as "cannot hand over" rather than as compatible: a hand-over needs a
+	// level it can compare, and silence is not one.
+	//
+	// They live on the pair rather than only on its artifacts because the
+	// recorded target is what a waiting drain is decided against, including by
+	// a process that restored the record and has no staging of its own to read.
+	ControlLevel        int `json:"controlLevel,omitempty"`
+	AcceptsControlLevel int `json:"acceptsControlLevel,omitempty"`
 }
 
 // Record is one daemon instance's drain operation.
@@ -156,6 +167,15 @@ type Record struct {
 	// this behind, so the one restart that installed three fixes can say what it
 	// replaced (R7).
 	SupersededFrom []string `json:"supersededFrom,omitempty"`
+	// Kind is how this operation can end (fast restart, R3). KindHandover waits
+	// only for work in the bridge process and leaves the agents running for the
+	// next process to reattach to; KindFull waits for everything, as the first
+	// version did. It is recomputed on every transition, so a pipe-served agent
+	// starting during the wait turns a hand-over into a full drain.
+	Kind string `json:"kind,omitempty"`
+	// FullReason is why a full drain cannot hand over, in the operator's terms.
+	// It is empty for a hand-over.
+	FullReason string `json:"fullReason,omitempty"`
 	// Yield is the operator's request that running Factory worker turns stop at
 	// a safe point instead of being waited for (R5). It is set only by an
 	// explicit request and never by a drain on its own, and it cannot be unset:
@@ -163,6 +183,25 @@ type Record struct {
 	// therefore keeps reporting it — the request was made — while the phase says
 	// whether anything is still waiting on it.
 	Yield bool `json:"yield,omitempty"`
+}
+
+// The two kinds of drain (fast restart, R3), as the record and the status name
+// them.
+const (
+	// KindHandover waits only for work that runs in the bridge process: its own
+	// factory effects, management actions and terminals. An agent's turn, watch
+	// or command does not hold it, because the next daemon reattaches to that
+	// agent and the turn keeps running there.
+	KindHandover = "handover"
+	// KindFull waits for every owner, as the first version of the drain did.
+	KindFull = "full"
+)
+
+// knownKind reports whether kind is one this build understands. An empty kind is
+// a record written before the kinds existed, which reads as a full drain: the
+// conservative reading, and the one that waits rather than activating over work.
+func knownKind(kind string) bool {
+	return kind == "" || kind == KindHandover || kind == KindFull
 }
 
 // HeldBlocker is the work that held one operation longest: what kind of hold it
@@ -282,6 +321,9 @@ func (s *Store) load() (Record, error) {
 	if !knownPhase(rec.Phase) {
 		return Record{}, fmt.Errorf("%w: %s records phase %q, which this build does not know", ErrRecovery, s.recordPath(), rec.Phase)
 	}
+	if !knownKind(rec.Kind) {
+		return Record{}, fmt.Errorf("%w: %s records drain kind %q, which this build does not know", ErrRecovery, s.recordPath(), rec.Kind)
+	}
 	return rec, nil
 }
 
@@ -307,6 +349,9 @@ func (s *Store) CompareAndSave(previous uint64, next Record) error {
 	}
 	if !knownPhase(next.Phase) {
 		return fmt.Errorf("drainstate: %q is not a drain phase", next.Phase)
+	}
+	if !knownKind(next.Kind) {
+		return fmt.Errorf("drainstate: %q is not a drain kind", next.Kind)
 	}
 
 	release, err := s.acquire()

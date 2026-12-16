@@ -751,8 +751,8 @@ func TestRunResolvesQuestionRouteAndUpdatesModel(t *testing.T) {
 	state := newTestState(t)
 	resolver := &scriptedRouteResolver{
 		routes: []routing.Route{{
-			Role:    routing.RoleRepoScout,
-			Preset:  routing.ModelSpec{Provider: "ollama", Model: "fast-model", LocalOnly: true},
+			Role:   routing.RoleRepoScout,
+			Preset: routing.ModelSpec{Provider: "ollama", Model: "fast-model", LocalOnly: true},
 		}},
 		providers: []provider.Provider{p},
 	}

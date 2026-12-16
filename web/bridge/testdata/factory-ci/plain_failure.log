@@ -1,0 +1,6 @@
+=== RUN   TestSomething
+--- FAIL: TestSomething (0.00s)
+    x_test.go:10: boom
+FAIL
+FAIL	github.com/acme/proj/pkg	0.012s
+FAIL

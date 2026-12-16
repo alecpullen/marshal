@@ -357,7 +357,29 @@
     "mergeable": "conflicting",
     "observedAt": "2026-11-17T09:45:00Z",
     "waitingOn": "person",
-    "waitingSince": "2026-11-17T09:45:00Z"
+    "waitingSince": "2026-11-17T09:45:00Z",
+    "pendingRevision": {
+      "id": "rev-4f2a",
+      "version": 3,
+      "baseRevision": 1,
+      "baseHash": "9c1f0ab",
+      "candidateHash": "5e8d2b1",
+      "createdBy": "studio",
+      "createdAt": "2026-11-17T09:40:00Z",
+      "status": "awaiting_authorization",
+      "assessmentState": "unavailable"
+    }
+  },
+  "FactoryPendingPlanChange": {
+    "id": "rev-4f2a",
+    "version": 3,
+    "baseRevision": 1,
+    "baseHash": "9c1f0ab",
+    "candidateHash": "5e8d2b1",
+    "createdBy": "studio",
+    "createdAt": "2026-11-17T09:40:00Z",
+    "status": "awaiting_authorization",
+    "assessmentState": "unavailable"
   },
   "FactoryStatuses": {
     "statuses": {

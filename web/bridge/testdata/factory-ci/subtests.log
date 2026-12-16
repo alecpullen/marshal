@@ -1,0 +1,7 @@
+--- FAIL: TestParseConfig (0.00s)
+    --- FAIL: TestParseConfig/nested (0.00s)
+        --- FAIL: TestParseConfig/nested/deep (0.00s)
+            config_test.go:20: boom
+FAIL
+FAIL	github.com/acme/proj/internal/config	0.021s
+FAIL

@@ -41,7 +41,7 @@ func TestInteractionCustomAgentSaveRetainsAbsentAndFalse(t *testing.T) {
 		Name:  "narrow",
 		Model: "ollama/narrow",
 		Mode:  interactionModePtr(interaction.ModeAct),
-		Auto:   interactionBoolPtr(false),
+		Auto:  interactionBoolPtr(false),
 	}
 	if err := SaveProjectConfig(path, cfg, Layers{}); err != nil {
 		t.Fatalf("SaveProjectConfig: %v", err)

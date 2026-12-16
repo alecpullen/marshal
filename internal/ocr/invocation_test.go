@@ -18,6 +18,9 @@ func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "review" {
 		os.Exit(runOCRTestHelper(os.Args))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "lease-helper" {
+		os.Exit(runLeaseHelper(os.Args[2:]))
+	}
 	os.Exit(testenv.Run(m))
 }
 

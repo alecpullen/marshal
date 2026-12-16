@@ -103,6 +103,13 @@ type runConfig struct {
 	// prompt, and holds an ask across connections; a stdio agent's connection
 	// is its life and does neither (fast restart, R2).
 	listening bool
+
+	// ocr, when non-nil, overrides the OCR review seam's dependencies at the
+	// host composition seam: the user-global config loader, the host
+	// environment secret lookup and the OCR runner. A test injects fakes here
+	// so no installed OCR binary, developer environment or provider is
+	// touched; nil selects the production ones.
+	ocr *ocrDeps
 }
 
 // runWithConfig constructs the agentHost, serves a single connection, then

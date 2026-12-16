@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/model/factory_priority.dart';
 import 'package:marshal_app/src/model/floor_list_model.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/work_item_model.dart';
@@ -16,6 +17,8 @@ Widget floorItemFor(
   FloorOrderSummary order, {
   required DateTime now,
   List<FactoryItem> items = const [],
+  FactoryItemStatus? status,
+  ValueChanged<FactoryPriority>? onSetPriority,
   bool twoColumns = false,
   bool pinned = false,
   String? conflict,
@@ -35,10 +38,12 @@ Widget floorItemFor(
     order.item,
     items: items,
     held: order.held,
+    status: status,
   ),
   conflict: conflict,
   outcome: outcome,
   onOpenItem: onOpenItem,
+  onSetPriority: onSetPriority,
   onTogglePin: onTogglePin,
   onClose: onClose,
   onComplete: onComplete,
@@ -52,6 +57,8 @@ Widget floorItemFor(
 FloorItemWidgetBuilder floorItemBuilder({
   required DateTime now,
   List<FactoryItem> items = const [],
+  FactoryItemStatus? Function(FloorOrderSummary order)? statusFor,
+  ValueChanged<FactoryPriority>? onSetPriority,
   String? conflict,
   String? outcome,
   Future<void> Function()? onComplete,
@@ -79,10 +86,12 @@ FloorItemWidgetBuilder floorItemBuilder({
         order.item,
         items: items,
         held: order.held,
+        status: statusFor?.call(order),
       ),
       conflict: conflict,
       outcome: outcome,
       onOpenItem: onOpenItem,
+      onSetPriority: onSetPriority,
       onTogglePin: onTogglePin,
       onClose: onClose,
       onComplete: onComplete,
@@ -100,14 +109,26 @@ List<FloorListGroup> floorGroupsOf(
   DateTime now, {
   Map<(String, String), FactoryItemStatus> statuses = const {},
   FloorGrouping grouping = FloorGrouping.waitingOn,
-}) => floorListGroups(model.allOrders, statuses, grouping, now);
+}) => floorListGroups(
+  model.allOrders,
+  statuses,
+  grouping,
+  now,
+  unreadable: model.unreadable,
+);
 
 /// One item's status as the bridge serves it, naming only who has its next
 /// move and since when: every other field is the quietest value there is.
+///
+/// [priority], [effectivePriority] and [inheritedFrom] carry the bridge's
+/// derived priority fields (factory queue priority D2) when a test needs them.
 FactoryItemStatus factoryStatusOf(
   String id, {
   String? waitingOn,
   DateTime? since,
+  String? priority,
+  String? effectivePriority,
+  String? inheritedFrom,
 }) => FactoryItemStatus(
   itemID: id,
   retryNeedsRounds: false,
@@ -117,4 +138,7 @@ FactoryItemStatus factoryStatusOf(
   waitingOn: waitingOn,
   // Go's zero time is "not known", which the model reads as no age at all.
   waitingSince: (since ?? DateTime.utc(1)).toIso8601String(),
+  priority: priority,
+  effectivePriority: effectivePriority,
+  inheritedFrom: inheritedFrom,
 );

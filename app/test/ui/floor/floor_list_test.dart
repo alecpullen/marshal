@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart' show Container;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
@@ -94,6 +95,7 @@ void main() {
     int lanes = 0,
     int held = 0,
     String queueHost = 'strix',
+    Map<(String, String), FactoryItemStatus> statuses = const {},
   }) => buildFloorModel(
     items: [for (final item in items) (host: 'strix', item: item)],
     independentAgents: const [],
@@ -111,6 +113,7 @@ void main() {
     lanes: lanes,
     held: held,
     queueHost: queueHost,
+    statuses: statuses,
     // The pinned clock: today's merges are measured against it.
     now: now,
   );
@@ -139,6 +142,7 @@ void main() {
     FloorModel model, {
     Map<(String, String), FactoryItemStatus> statuses = const {},
     FloorGrouping grouping = FloorGrouping.waitingOn,
+    List<FloorUnreadableRow> unreadable = const [],
     Map<String, bool>? foldOverrides,
     FloorHealthLine health = const FloorHealthLine(
       scheduler: 'running',
@@ -156,7 +160,13 @@ void main() {
   }) => FloorScreen(
     model: model,
     now: now,
-    groups: floorListGroups(model.allOrders, statuses, grouping, now),
+    groups: floorListGroups(
+      model.allOrders,
+      statuses,
+      grouping,
+      now,
+      unreadable: unreadable,
+    ),
     grouping: grouping,
     foldOverrides: foldOverrides,
     health: health,
@@ -312,6 +322,90 @@ void main() {
       ),
       findsNothing,
     );
+  });
+
+  testWidgets('an unreadable item is one row that copies its error', (
+    tester,
+  ) async {
+    String? clipboard;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+          if (call.method == 'Clipboard.setData') {
+            clipboard = (call.arguments as Map)['text'] as String?;
+          }
+          return null;
+        });
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, null);
+    });
+
+    final model = floor([
+      factoryItem(
+        id: 'wo-working',
+        title: 'A running item',
+        state: 'implementing',
+        project: '/home/u/marshal',
+      ),
+    ]);
+    const unreadable = [
+      FloorUnreadableRow(
+        host: 'strix',
+        id: 'wo-bad',
+        title: 'Legacy approval',
+        error: "type 'Null' is not a subtype of type 'String'",
+      ),
+    ];
+
+    await pumpKit(
+      tester,
+      screen(
+        model,
+        statuses: {
+          ('strix', 'wo-working'): factoryStatusOf(
+            'wo-working',
+            waitingOn: 'worker',
+          ),
+        },
+        unreadable: unreadable,
+      ),
+      width: 1440,
+      height: 900,
+    );
+
+    // The bad item is one row in Waiting on you, not the whole Floor lost.
+    expect(find.text('Waiting on you'), findsOneWidget);
+    final list = find.byType(FloorList);
+    expect(
+      find.descendant(
+        of: list,
+        matching: find.text("This item can't be read by this Studio"),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: list, matching: find.text('wo-bad')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: list, matching: find.text('Legacy approval')),
+      findsOneWidget,
+    );
+
+    // It is not counted as an item that needs a decision.
+    expect(
+      tester.widget<TelemetryBar>(find.byType(TelemetryBar)).subtitle,
+      '1 running',
+    );
+
+    final copy = find.descendant(
+      of: list,
+      matching: find.widgetWithText(Btn, 'Copy details'),
+    );
+    expect(copy, findsOneWidget);
+    await tester.tap(copy);
+    await tester.pump();
+    expect(clipboard, "type 'Null' is not a subtype of type 'String'");
   });
 
   testWidgets('a folded group shows its count and no rows', (tester) async {
@@ -702,6 +796,94 @@ void main() {
         matching: find.text('Restack the capture branch'),
       ),
       findsOneWidget,
+    );
+  });
+
+  testWidgets('notable priorities draw a quiet pill and normal stays silent', (
+    tester,
+  ) async {
+    final plain = factoryItem(
+      id: 'wo-plain',
+      title: 'Normal work',
+      state: 'queued',
+      project: '/home/u/marshal',
+    );
+    final urgent = factoryItem(
+      id: 'wo-urgent',
+      title: 'Urgent work',
+      state: 'queued',
+      project: '/home/u/marshal',
+    );
+    final inherited = factoryItem(
+      id: 'wo-inherited',
+      title: 'Inherited work',
+      state: 'queued',
+      project: '/home/u/marshal',
+    );
+    final low = factoryItem(
+      id: 'wo-low',
+      title: 'Low work',
+      state: 'queued',
+      project: '/home/u/marshal',
+    );
+    final statuses = {
+      ('strix', 'wo-plain'): factoryStatusOf(
+        'wo-plain',
+        waitingOn: 'need',
+        since: DateTime.utc(2026, 12, 12, 5),
+        priority: 'normal',
+        effectivePriority: 'normal',
+      ),
+      ('strix', 'wo-urgent'): factoryStatusOf(
+        'wo-urgent',
+        waitingOn: 'need',
+        since: DateTime.utc(2026, 12, 12, 5),
+        priority: 'urgent',
+        effectivePriority: 'urgent',
+      ),
+      ('strix', 'wo-inherited'): factoryStatusOf(
+        'wo-inherited',
+        waitingOn: 'need',
+        since: DateTime.utc(2026, 12, 12, 5),
+        priority: 'normal',
+        effectivePriority: 'high',
+        inheritedFrom: 'wo-urgent',
+      ),
+      ('strix', 'wo-low'): factoryStatusOf(
+        'wo-low',
+        waitingOn: 'need',
+        since: DateTime.utc(2026, 12, 12, 5),
+        priority: 'low',
+        effectivePriority: 'low',
+      ),
+    };
+    final model = floor([plain, urgent, inherited, low], statuses: statuses);
+
+    await pumpKit(
+      tester,
+      screen(model, statuses: statuses, foldOverrides: const {'queued': false}),
+      width: 1440,
+      height: 900,
+    );
+
+    // The quiet chip appears beside the title of notable rows only.
+    final list = find.byType(FloorList);
+    expect(
+      find.descendant(of: list, matching: find.text('Urgent')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: list, matching: find.text('High · inherited')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: list, matching: find.text('Low')),
+      findsOneWidget,
+    );
+    // Normal stays silent: no chip carries the word "Normal" in the list.
+    expect(
+      find.descendant(of: list, matching: find.text('Normal')),
+      findsNothing,
     );
   });
 }

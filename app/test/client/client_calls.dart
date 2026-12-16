@@ -162,6 +162,9 @@ const Map<String, String> clientCalls = {
       'fixture never starts',
   'factoryTimeline':
       'requests only: a timeline needs a journal the fixture does not seed',
+  'factoryItemUsage':
+      'requests only: usage needs a journal and ledger the fixture does not '
+      'seed',
   'factoryWorkerProgress':
       'requests only: progress needs a factory worker the fixture never '
       'starts',

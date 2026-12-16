@@ -139,6 +139,10 @@ fi
 rm -rf "$dir"
 
 # --- an app change on a host with no flutter: skipped, and said so -----------
+#
+# Two modes: a legacy configured-command check (no MARSHAL_VERIFY_TYPED) keeps
+# the original skip-and-pass behavior, while the isolated verification runner
+# sets MARSHAL_VERIFY_TYPED=1 and gets the typed unavailable result.
 
 dir=$(mktemp -d)
 fixture "$dir"
@@ -152,19 +156,38 @@ PATH="$shim" TEST_SH_LOG="$test_log" FLUTTER_LOG="$dir/flutter.log" \
 	MARSHAL_CHECK_BASE="$base" "$dir/scripts/ci/prepush.sh" 2>"$dir/err"
 status=$?
 if [ "$status" -ne 0 ]; then
-	fail "a host without flutter failed the check: $(cat "$dir/err")"
+	fail "a legacy check without flutter exited $status, want 0 (skipped, passed): $(cat "$dir/err")"
 else
-	ok "a host without flutter does not fail the check"
+	ok "a legacy check without flutter passes with the app checks skipped"
 fi
-if ! grep -q "flutter is not on PATH" "$dir/err"; then
-	fail "the missing toolchain was not reported: $(cat "$dir/err")"
+if ! grep -q "skipping flutter analyze and flutter test" "$dir/err"; then
+	fail "the legacy skip was not reported: $(cat "$dir/err")"
 else
-	ok "the missing toolchain is reported"
+	ok "the legacy skip is reported"
 fi
 if ! grep -qx "changed --base $base" "$test_log"; then
 	fail "the Go check did not run beside the missing toolchain: $(cat "$test_log")"
 else
 	ok "the Go check still runs"
+fi
+: >"$test_log"
+PATH="$shim" TEST_SH_LOG="$test_log" FLUTTER_LOG="$dir/flutter.log" MARSHAL_VERIFY_TYPED=1 \
+	MARSHAL_CHECK_BASE="$base" "$dir/scripts/ci/prepush.sh" 2>"$dir/err"
+status=$?
+if [ "$status" -ne 3 ]; then
+	fail "a typed check without flutter exited $status, want 3 (unavailable): $(cat "$dir/err")"
+else
+	ok "a typed check without flutter reports the check unavailable"
+fi
+if ! grep -q "result=unavailable" "$dir/err"; then
+	fail "the unavailable result was not typed: $(cat "$dir/err")"
+else
+	ok "the unavailable result is typed"
+fi
+if ! grep -qx "changed --base $base" "$test_log"; then
+	fail "the Go check did not run beside the missing toolchain: $(cat "$test_log")"
+else
+	ok "the Go check still runs beside the missing toolchain"
 fi
 rm -rf "$dir" "$shim"
 
@@ -176,17 +199,22 @@ base=$(commit_change "$dir" internal/thing/thing.go 'package thing')
 test_log=$dir/test.log
 : >"$test_log"
 PATH="$dir/bin:$PATH" TEST_SH_LOG="$test_log" TEST_SH_EXIT=1 FLUTTER_LOG="$dir/flutter.log" \
-	MARSHAL_CHECK_BASE="$base" "$dir/scripts/ci/prepush.sh" 2>"$dir/err"
+	MARSHAL_VERIFY_TYPED=1 MARSHAL_CHECK_BASE="$base" "$dir/scripts/ci/prepush.sh" 2>"$dir/err"
 status=$?
-if [ "$status" -eq 0 ]; then
-	fail "a failing Go check was reported as a pass"
+if [ "$status" -ne 1 ]; then
+	fail "a failing Go check exited $status, want 1 (test failure)"
 else
-	ok "a failing Go check fails the script"
+	ok "a failing Go check fails the script with test_failed"
 fi
 if ! grep -q "failed: scripts/test.sh changed" "$dir/err"; then
 	fail "the script did not name the failing check: $(cat "$dir/err")"
 else
 	ok "the script names the failing check"
+fi
+if ! grep -q "result=test_failed" "$dir/err"; then
+	fail "the test failure was not typed: $(cat "$dir/err")"
+else
+	ok "the test failure is typed"
 fi
 rm -rf "$dir"
 
@@ -195,17 +223,46 @@ rm -rf "$dir"
 dir=$(mktemp -d)
 fixture "$dir"
 PATH="$dir/bin:$PATH" TEST_SH_LOG="$dir/test.log" FLUTTER_LOG="$dir/flutter.log" \
-	"$dir/scripts/ci/prepush.sh" 2>"$dir/err"
+	MARSHAL_VERIFY_TYPED=1 "$dir/scripts/ci/prepush.sh" 2>"$dir/err"
 status=$?
-if [ "$status" -eq 0 ]; then
-	fail "the check ran with no MARSHAL_CHECK_BASE"
+if [ "$status" -ne 2 ]; then
+	fail "the check with no MARSHAL_CHECK_BASE exited $status, want 2 (setup failure)"
 else
-	ok "the check refuses to run with no base"
+	ok "the check refuses to run with no base as a setup failure"
 fi
 if ! grep -q "MARSHAL_CHECK_BASE is not set" "$dir/err"; then
 	fail "the missing base was not explained: $(cat "$dir/err")"
 else
 	ok "the missing base is explained"
+fi
+rm -rf "$dir"
+
+# --- a missing test script: typed setup failure, legacy test failure ---------
+
+dir=$(mktemp -d)
+fixture "$dir"
+base=$(commit_change "$dir" internal/thing/thing.go 'package thing')
+rm -f "$dir/scripts/test.sh"
+PATH="$dir/bin:$PATH" FLUTTER_LOG="$dir/flutter.log" MARSHAL_CHECK_BASE="$base" \
+	"$dir/scripts/ci/prepush.sh" 2>"$dir/err"
+status=$?
+if [ "$status" -ne 1 ]; then
+	fail "a legacy check with a missing test script exited $status, want 1 (test failure): $(cat "$dir/err")"
+else
+	ok "a legacy check with a missing test script keeps its test failure"
+fi
+PATH="$dir/bin:$PATH" FLUTTER_LOG="$dir/flutter.log" MARSHAL_VERIFY_TYPED=1 MARSHAL_CHECK_BASE="$base" \
+	"$dir/scripts/ci/prepush.sh" 2>"$dir/err"
+status=$?
+if [ "$status" -ne 2 ]; then
+	fail "a typed check with a missing test script exited $status, want 2 (setup failure)"
+else
+	ok "a typed check with a missing test script is a setup failure"
+fi
+if ! grep -q "result=setup_failed" "$dir/err"; then
+	fail "the setup failure was not typed: $(cat "$dir/err")"
+else
+	ok "the setup failure carries its typed result"
 fi
 rm -rf "$dir"
 

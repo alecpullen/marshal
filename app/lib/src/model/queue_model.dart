@@ -151,6 +151,7 @@ class QueueModel extends ChangeNotifier {
   final DateTime Function() _now;
 
   FactoryQueueStatus? _queue;
+  bool _nextKnown = false;
   List<QueueRow> _rows = const [];
   String? _readFailure;
   bool _readUnavailable = false;
@@ -193,6 +194,19 @@ class QueueModel extends ChangeNotifier {
 
   /// How many lanes an item holds now.
   int get held => _queue?.held ?? 0;
+
+  /// How many lanes are free right now, as the bridge counted them.
+  int get free => _queue?.free ?? 0;
+
+  /// The bridge's claim order: the items that would take the next freed lanes,
+  /// in the order the scheduler hands them out (factory queue page D1). Empty
+  /// when [nextKnown] is false.
+  List<FactoryQueueNext> get next =>
+      List.unmodifiable(_queue?.next ?? const <FactoryQueueNext>[]);
+
+  /// Whether the bridge served the claim order at all. An older daemon omits
+  /// it, and the queue page leaves Up next out rather than guessing it (D1).
+  bool get nextKnown => _nextKnown;
 
   /// Every owned item, in the rank order the queue is read in.
   List<QueueRow> get rows => _rows;
@@ -311,6 +325,51 @@ class QueueModel extends ChangeNotifier {
       notAlongside: [...notAlongside],
     ),
   );
+
+  /// Moves [itemID] to the top of its effective priority tier with the `rank`
+  /// command, naming the first item of that tier as its neighbour (factory
+  /// queue page D2).
+  ///
+  /// An item already first in its tier has nowhere to go: no command is sent.
+  Future<void> moveToTop(String itemID) async {
+    final neighbour = _tierEdge(itemID, top: true);
+    if (neighbour == null) return;
+    await move(itemID, before: neighbour);
+  }
+
+  /// Moves [itemID] to the bottom of its effective priority tier with the
+  /// `rank` command, naming the last item of that tier as its neighbour
+  /// (factory queue page D2).
+  ///
+  /// An item already last in its tier has nowhere to go: no command is sent.
+  Future<void> moveToBottom(String itemID) async {
+    final neighbour = _tierEdge(itemID, top: false);
+    if (neighbour == null) return;
+    await move(itemID, after: neighbour);
+  }
+
+  /// The first or last item of [itemID]'s effective tier that [itemID] can be
+  /// placed beside, or null when it is already there or the queue does not
+  /// list it.
+  String? _tierEdge(String itemID, {required bool top}) {
+    QueueRow? moving;
+    for (final row in _rows) {
+      if (row.itemID == itemID) {
+        moving = row;
+        break;
+      }
+    }
+    if (moving == null) return null;
+    final tier = moving.priority.effective;
+    final peers = [
+      for (final row in _rows)
+        if (row.priority.effective == tier) row,
+    ];
+    if (peers.isEmpty) return null;
+    final edge = top ? peers.first : peers.last;
+    if (edge.itemID == itemID) return null;
+    return edge.itemID;
+  }
 
   /// Moves [itemID] into [priority] with the `set_priority` command (factory
   /// queue priority D5). The bridge re-ranks the item at the bottom of the
@@ -603,9 +662,10 @@ class QueueModel extends ChangeNotifier {
       return;
     }
     try {
-      final status = await owner.client.factoryQueue();
+      final read = await owner.client.factoryQueue();
       if (_disposed) return;
-      _queue = status;
+      _queue = read.status;
+      _nextKnown = read.nextKnown;
       _loaded = true;
       _readFailure = null;
       _readUnavailable = false;

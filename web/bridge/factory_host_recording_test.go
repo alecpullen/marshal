@@ -135,7 +135,7 @@ func (h *recordingFactoryHost) CheckoutState(context.Context, FactoryItem, Facto
 	return factoryCheckoutState{Head: "head", Tree: "tree", Branch: "branch"}, nil
 }
 
-func (h *recordingFactoryHost) PrePush(context.Context, FactoryItem, FactoryWorker, string) (factoryPrePushRun, error) {
+func (h *recordingFactoryHost) PrePush(context.Context, FactoryItem, FactoryEffect, FactoryWorker, string, string, string) (factoryPrePushRun, error) {
 	h.record("PrePush")
 	return factoryPrePushRun{}, nil
 }

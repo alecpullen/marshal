@@ -25,6 +25,9 @@ type ControlManagerConfig struct {
 	// Marshal reports whether the connection's client declared the marshal
 	// capability. Nil means it did not.
 	Marshal func() bool
+	// Viewer marks a viewer connection: metadata a viewer sends with a prompt
+	// is refused, because only the supervising driver may attribute usage.
+	Viewer bool
 }
 
 // ControlManager serves a session's turns, controls and work over its service
@@ -34,6 +37,7 @@ type ControlManager struct {
 	lookup  func(sessionID string) (*service.Session, bool)
 	notify  NotifyFunc
 	marshal func() bool
+	viewer  bool
 
 	mu         sync.Mutex
 	forwarders map[string]*controlForwarder
@@ -58,6 +62,7 @@ func NewControlManager(cfg ControlManagerConfig) *ControlManager {
 		lookup:     cfg.Lookup,
 		notify:     cfg.Notify,
 		marshal:    cfg.Marshal,
+		viewer:     cfg.Viewer,
 		forwarders: map[string]*controlForwarder{},
 	}
 }
@@ -75,6 +80,12 @@ func (m *ControlManager) Prompt(ctx context.Context, params json.RawMessage) (an
 	if err != nil {
 		return nil, err
 	}
+	// Only the supervising driver may attribute a turn to Factory work. A
+	// viewer's prompt carrying driver metadata is refused rather than silently
+	// charged to an effect.
+	if m.viewer && p.Driver != nil && !p.Driver.IsZero() {
+		return nil, invalidParamsError("driver metadata is not accepted from a viewer")
+	}
 	texts := make([]string, 0, len(p.Prompt))
 	for _, block := range p.Prompt {
 		texts = append(texts, block.Text)
@@ -88,6 +99,7 @@ func (m *ControlManager) Prompt(ctx context.Context, params json.RawMessage) (an
 		Queued:      p.Queued,
 		Images:      p.Images,
 		WatchResume: p.WatchResume,
+		Driver:      p.Driver,
 	})
 }
 

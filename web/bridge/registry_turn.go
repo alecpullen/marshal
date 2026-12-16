@@ -254,7 +254,14 @@ type promptOutcome struct {
 // turn to end. Wait consumes its result. It is PromptResult split in two so a
 // caller can observe the turn's identity while it runs.
 func (r *Registry) StartPrompt(ctx context.Context, id, text string) (*promptHandle, error) {
-	return r.StartPromptBlocks(ctx, id, []map[string]any{{"type": "text", "text": text}})
+	return r.StartPromptAttributed(ctx, id, text, nil)
+}
+
+// StartPromptAttributed is StartPrompt carrying the trusted Factory dispatch
+// attribution for this turn. A nil driver sends the unchanged prompt a manual
+// turn has always sent.
+func (r *Registry) StartPromptAttributed(ctx context.Context, id, text string, driver *UsageDriver) (*promptHandle, error) {
+	return r.startPromptBlocks(ctx, id, []map[string]any{{"type": "text", "text": text}}, driver)
 }
 
 // StartPromptBlocks is StartPrompt for a prompt already built as ACP content
@@ -262,12 +269,19 @@ func (r *Registry) StartPrompt(ctx context.Context, id, text string) (*promptHan
 // non-blocking path. The registry still owns admission, the busy mark and the
 // turn's end.
 func (r *Registry) StartPromptBlocks(ctx context.Context, id string, blocks []map[string]any) (*promptHandle, error) {
+	return r.startPromptBlocks(ctx, id, blocks, nil)
+}
+
+func (r *Registry) startPromptBlocks(ctx context.Context, id string, blocks []map[string]any, driver *UsageDriver) (*promptHandle, error) {
 	if _, ok := r.lookup(id); !ok {
 		return nil, ErrUnknownSession
 	}
 	params := map[string]any{
 		"sessionId": id,
 		"prompt":    blocks,
+	}
+	if driver != nil {
+		params["driver"] = driver
 	}
 	if r.OnPrompt != nil {
 		r.OnPrompt(id)

@@ -168,6 +168,42 @@ class _Sessions:
         self.minted = 0
         # the session this child opened, so a stack read names it back.
         self.session = _SESSION
+        # whether the parked approval has been offered again since it was
+        # parked: a hand-over closes the connection and the next one is told
+        # the ask again, once.
+        self.reoffered = False
+
+    def reoffer(self) -> None:
+        """Ask the connection that just attached for the approval this child is parked on.
+
+        A listening agent keeps an outbound ask pending across a hang-up and asks
+        the next connection again, under a new request id with the same tool call
+        (fast restart, R2 decision 1). The bridge sends initialize on every
+        connection it attaches, so that is when this child asks again.
+        """
+        if self.reoffered or not self.parked:
+            return
+        self.reoffered = True
+        for old_id, (session_id, tool_call) in list(self.parked.items()):
+            self.issued += 1
+            request_id = f"req-{self.issued}"
+            self.parked[request_id] = (session_id, tool_call)
+            del self.parked[old_id]
+            _write(
+                {
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "method": "session/request_permission",
+                    "params": {
+                        "sessionId": session_id,
+                        "toolCallId": tool_call,
+                        "toolName": "shell.run",
+                        "command": "printf 'e2e fixture\\n'",
+                        "risk": "low",
+                        "reason": "the fixture's one parked approval",
+                    },
+                }
+            )
 
     def serve(self, stream) -> None:
         """Answer frames until the connection closes."""
@@ -213,6 +249,7 @@ class _Sessions:
                     },
                 },
             )
+            self.reoffer()
             return
 
         if method == "agent/identity":
@@ -271,6 +308,7 @@ class _Sessions:
             tool_call = f"{PARKED_TOOL_CALL_PREFIX}-{self.issued}"
             self.parked[request_id] = (session_id, tool_call)
             self.prompts[session_id] = frame_id
+            self.reoffered = False
             if self.parked_path:
                 _append(self.parked_path, tool_call)
             # The bridge answers this out of band on the same connection; the

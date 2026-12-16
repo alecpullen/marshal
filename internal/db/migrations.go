@@ -136,7 +136,15 @@ CREATE TABLE IF NOT EXISTS turn_metrics (
     completion_tokens INTEGER NOT NULL,
     quota_used_percent INTEGER NOT NULL DEFAULT 0,
     quota_reset_after_secs INTEGER NOT NULL DEFAULT 0,
-    quota_plan_type TEXT NOT NULL DEFAULT ''
+    quota_plan_type TEXT NOT NULL DEFAULT '',
+    driver_item_id TEXT NOT NULL DEFAULT '',
+    driver_approval_revision INTEGER NOT NULL DEFAULT 0,
+    driver_effect_id TEXT NOT NULL DEFAULT '',
+    driver_phase TEXT NOT NULL DEFAULT '',
+    requests INTEGER NOT NULL DEFAULT 0,
+    requests_known INTEGER NOT NULL DEFAULT 0,
+    usage_gaps INTEGER NOT NULL DEFAULT 0,
+    priced INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_turn_metrics_project ON turn_metrics(project_id, id);
 

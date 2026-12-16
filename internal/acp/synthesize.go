@@ -12,8 +12,10 @@ import (
 	"marshal/internal/acpwire"
 	"marshal/internal/agent"
 	"marshal/internal/app/config"
+	"marshal/internal/llm/pricing"
 	"marshal/internal/llm/provider"
 	"marshal/internal/llm/routing"
+	"marshal/internal/llm/schema"
 )
 
 // hostSynthesizeTimeout bounds one host/synthesize_report call, the engine's
@@ -100,6 +102,22 @@ func (r *SynthesizeReporter) SynthesizeReport(ctx context.Context, params json.R
 		return nil, serverErrorf("report synthesis: %v", err)
 	}
 	res.Model = name + "/" + modelID
+	// Price the measured synthesis usage with the same estimate the turn
+	// metrics use, and give the call a durable usage identity so the bridge's
+	// ledger counts it once. An unpriced model is reported as unpriced, never
+	// as free.
+	if res.Usage != nil {
+		rate := pricing.Lookup(name, modelID, nil, nil)
+		res.Usage.CostMicroUSD = pricing.EstimateCostMicroUSD(schema.TokenUsage{
+			PromptTokens:     res.Usage.PromptTokens,
+			CompletionTokens: res.Usage.CompletionTokens,
+			ReasoningTokens:  res.Usage.ReasoningTokens,
+			CacheReadTokens:  res.Usage.CacheReadTokens,
+			CacheWriteTokens: res.Usage.CacheWriteTokens,
+		}, rate)
+		res.Usage.Priced = pricing.Known(name, modelID, nil)
+		res.Usage.UsageID = "synth-" + rand.Text()
+	}
 	return res, nil
 }
 

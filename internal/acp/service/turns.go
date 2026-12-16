@@ -96,7 +96,14 @@ func (s *Session) Prompt(ctx context.Context, params acpwire.PromptParams) (acpw
 	if params.WatchResume != nil {
 		text = watch.ResumeGoal(params.WatchResume.Name, s.lastAssistantText(), params.WatchResume.Repeat)
 	}
-	work := func(ctx context.Context) error { return runner.Run(ctx, text) }
+	work := func(ctx context.Context) error {
+		// The trusted dispatch metadata travels on the turn's context so the
+		// runner's metrics row carries the item, approval, effect and phase.
+		if params.Driver != nil {
+			ctx = acpwire.WithUsageDriver(ctx, *params.Driver)
+		}
+		return runner.Run(ctx, text)
+	}
 	if len(images) > 0 {
 		// The runner must be able to carry them: a run that cannot would drop
 		// the images and answer about text the user did not send alone.
@@ -104,7 +111,12 @@ func (s *Session) Prompt(ctx context.Context, params acpwire.PromptParams) (acpw
 		if !ok {
 			return acpwire.PromptResult{}, errImageRunner
 		}
-		work = func(ctx context.Context) error { return ir.RunWithImages(ctx, text, images) }
+		work = func(ctx context.Context) error {
+			if params.Driver != nil {
+				ctx = acpwire.WithUsageDriver(ctx, *params.Driver)
+			}
+			return ir.RunWithImages(ctx, text, images)
+		}
 	}
 	stopped, _, err := s.runTurn(ctx, runSpec{
 		kind:   acpwire.RunTurn,

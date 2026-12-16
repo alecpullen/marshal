@@ -441,26 +441,46 @@ func TestFactoryEffectReadyDescriptionFailureLeavesDraft(t *testing.T) {
 	}
 }
 
-func TestFactoryEffectReadyRefusesItemWithoutNarration(t *testing.T) {
+// The one description the factory cannot write is one with no round behind it: there
+// is nothing to describe the pull request with, and the person is told so.
+func TestFactoryEffectReadyRefusesItemWithoutARound(t *testing.T) {
+	i := narratedItem()
+	i.Rounds = nil
+	forge := newRacingFactoryForge(i.PRs[0])
+	effects := &factoryEffects{openForge: openForgeWith(forge, forge)}
+	_, err := effects.Execute(context.Background(), i, FactoryEffect{ID: "ready", Kind: "set_ready", ExpectedHead: "old", ExpectedBase: "base"})
+	if !errors.Is(err, ErrFactoryRefused) || !strings.Contains(err.Error(), "narration") {
+		t.Fatalf("reason does not name the missing narration: %v", err)
+	}
+	if len(forge.bodies) != 0 || len(forge.mutations) != 0 {
+		t.Fatalf("nothing may be written without a round to describe: bodies=%q mutations=%v", forge.bodies, forge.mutations)
+	}
+}
+
+// A round that recorded no narration, or no implementation report at all, is
+// described from its own report rather than refused (design D2): a description nobody
+// wrote must not stop the item, and the body says where its words came from.
+func TestFactoryEffectReadyDescribesARoundThatNarratedNothing(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		rounds []FactoryRound
 	}{
-		{"no round", nil},
 		{"round without an implementation report", []FactoryRound{{Number: 1, HeadSHA: "old"}}},
-		{"report without a narration", []FactoryRound{{Number: 1, HeadSHA: "old", Implementation: &FactoryReport{OperationID: "op", Outcome: "complete"}}}},
+		{"report without a narration", []FactoryRound{{Number: 1, HeadSHA: "old", Implementation: &FactoryReport{OperationID: "op", Outcome: "complete", Summary: "did the work"}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			i := narratedItem()
 			i.Rounds = tc.rounds
 			forge := newRacingFactoryForge(i.PRs[0])
 			effects := &factoryEffects{openForge: openForgeWith(forge, forge)}
-			_, err := effects.Execute(context.Background(), i, FactoryEffect{ID: "ready", Kind: "set_ready", ExpectedHead: "old", ExpectedBase: "base"})
-			if !errors.Is(err, ErrFactoryRefused) || !strings.Contains(err.Error(), "narration") {
-				t.Fatalf("reason does not name the missing narration: %v", err)
+			if _, err := effects.Execute(context.Background(), i, FactoryEffect{ID: "ready", Kind: "set_ready", ExpectedHead: "old", ExpectedBase: "base"}); err != nil {
+				t.Fatalf("a round with nothing written about it was refused: %v", err)
 			}
-			if len(forge.bodies) != 0 || len(forge.mutations) != 0 {
-				t.Fatalf("nothing may be written without a narration: bodies=%q mutations=%v", forge.bodies, forge.mutations)
+			if len(forge.bodies) != 1 || len(forge.mutations) != 1 {
+				t.Fatalf("the ready step did not write the description and clear the draft: bodies=%q mutations=%v", forge.bodies, forge.mutations)
+			}
+			if body := forge.bodies[0]; !strings.Contains(body, "written from the round's report") {
+				t.Fatalf("the body does not say where its words came from:\n%s", body)
 			}
 		})
 	}

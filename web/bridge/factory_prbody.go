@@ -21,7 +21,11 @@ func composeFactoryPRBody(round FactoryRound, preview *PreviewReport, head strin
 		narration = round.Implementation.Narration
 	}
 	if narration == nil {
-		return "", fmt.Errorf("factory: round %d carries no narration", round.Number)
+		// A round that recorded no narration is described from its own report rather
+		// than refusing (design D2): a description nobody wrote must not stop the item,
+		// and the body says where its words came from so a reader is never misled about
+		// what the implementer did and did not say.
+		narration = factoryNarrationFromReport(round)
 	}
 	var b strings.Builder
 	b.WriteString("## CI\n\n")
@@ -72,6 +76,31 @@ func composeFactoryPRBody(round FactoryRound, preview *PreviewReport, head strin
 		}
 	}
 	return b.String(), nil
+}
+
+// factoryNarrationFromReport writes the account of a round that recorded none, from
+// what the round did report: its summary, the range it stands on, and the checks the
+// forge answered for that head (design D2). A missing narration is not a question for
+// a person — nothing the person could say would change the work — so the factory
+// writes it and the step goes on, saying plainly which parts are its own words.
+func factoryNarrationFromReport(round FactoryRound) *FactoryNarration {
+	summary := ""
+	if round.Implementation != nil {
+		summary = strings.TrimSpace(factoryDisplayText(round.Implementation.Summary))
+	}
+	if summary == "" {
+		summary = fmt.Sprintf("Round %d of the factory's run on this item reported no summary.", round.Number)
+	}
+	verification := fmt.Sprintf("The round stands on %s, at head %s.", factorySeedShortSHA(round.BaseSHA), factorySeedShortSHA(round.HeadSHA))
+	if round.CI != nil {
+		verification += " The forge answered for that head's required checks."
+	}
+	return &FactoryNarration{
+		Issue:        summary,
+		Approach:     fmt.Sprintf("Round %d of the item's plan: %s", round.Number, summary),
+		Verification: verification,
+		Limitations:  "This description was written from the round's report: the implementer recorded no narration for it, so what is not said here was not said by the turn.",
+	}
 }
 
 // factoryLeftForPersonBody renders the steps the item's workers left for a

@@ -567,6 +567,22 @@ func (r *Registry) touch(id string) {
 	}
 }
 
+// lastActivity is the moment of the newest activity across the sessions this
+// registry tracks, or the zero time when it tracks none. It is when the agent
+// last did anything the bridge saw, which is what the roll's longest-idle
+// order compares (fast restart, R4 decision 4).
+func (r *Registry) lastActivity() time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var newest time.Time
+	for _, info := range r.sessions {
+		if info.lastActive.After(newest) {
+			newest = info.lastActive
+		}
+	}
+	return newest
+}
+
 // quietSince reports whether no session has a viewer, or none was active
 // after cutoff (decision 3). It is the per-child quiet rule a restart waits
 // for: a session nobody watches, however recently it ran, is not a reason to

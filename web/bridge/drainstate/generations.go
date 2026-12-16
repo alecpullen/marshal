@@ -28,6 +28,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -71,6 +72,17 @@ const (
 	// a bad build. It fits inside versionTimeout.
 	versionBusyGrace = 2 * time.Second
 	versionBusyPoll  = 10 * time.Millisecond
+	// controlLineWord is the first word of the --version line that names the
+	// daemon–agent control level a build speaks (fast restart, R3), and
+	// controlAcceptsWord the word a daemon puts before the oldest agent level it
+	// drives: `acp-control 1 (accepts 1)`.
+	//
+	// They are literals rather than shared constants because everything under
+	// web/ is standard-library only and may not import internal/acpwire, which
+	// declares the agent side; TestControlLevelsMatchAcrossTheBoundary, outside
+	// web/, holds the two declarations and this line's shape together.
+	controlLineWord    = "acp-control"
+	controlAcceptsWord = "accepts"
 )
 
 // ErrTargetChanged means the bytes at a path are no longer the ones an
@@ -97,6 +109,14 @@ type Artifact struct {
 	// Version is the version word the copy reported from --version. It is
 	// carried for display: identity is the digest.
 	Version string `json:"version"`
+	// ControlLevel is the daemon–agent control protocol level the copy reported
+	// on its --version `acp-control` line (fast restart, R3), and
+	// AcceptsControlLevel the oldest agent level it said it drives. Both are
+	// zero for a build that names no level, which is how a pair staged before
+	// the levels existed reads — and it is read as "cannot hand over", never as
+	// compatible.
+	ControlLevel        int `json:"controlLevel,omitempty"`
+	AcceptsControlLevel int `json:"acceptsControlLevel,omitempty"`
 	// Size is the copy's size in bytes.
 	Size int64 `json:"size"`
 }
@@ -190,6 +210,13 @@ func StagePair(dir, source string) (Target, error) {
 			Version:    pairVersion(marshal.Version, bridge.Version),
 			Digest:     bridge.Digest,
 			HostDigest: marshal.Digest,
+			// The hand-over decision is about the bridge that comes next and the
+			// agents it may have to drive, so the pair carries the bridge's two
+			// levels: what it speaks, and the oldest agent level it accepts
+			// (fast restart, R3). The marshal artifact's own level travels with
+			// the artifact and with each agent's record; it is not the pair's.
+			ControlLevel:        bridge.ControlLevel,
+			AcceptsControlLevel: bridge.AcceptsControlLevel,
 		},
 		Dir:     filepath.Join(gens, pairID(marshal.Digest, bridge.Digest)),
 		Source:  src,
@@ -396,11 +423,13 @@ func stageArtifact(scratch, src, name string) (Artifact, error) {
 	if err != nil {
 		return Artifact{}, err
 	}
-	version, err := probeVersion(artifact.Path)
+	probe, err := probeVersion(artifact.Path)
 	if err != nil {
 		return Artifact{}, fmt.Errorf("drainstate: stage %s: %w", name, err)
 	}
-	artifact.Version = version
+	artifact.Version = probe.Version
+	artifact.ControlLevel = probe.ControlLevel
+	artifact.AcceptsControlLevel = probe.AcceptsControlLevel
 	return artifact, nil
 }
 
@@ -453,10 +482,23 @@ func copyArtifact(dir, src, name string) (Artifact, error) {
 	}, nil
 }
 
+// versionProbe is what one staged copy reported from its bounded --version: the
+// version word every reader already knew, and the daemon–agent control levels
+// the build named on its acp-control line (fast restart, R3).
+//
+// A build that names no level — one staged before the line existed — reports
+// zero for both, and zero is never read as "compatible": a hand-over needs a
+// level it can compare, so a pair that names none takes the full drain.
+type versionProbe struct {
+	Version             string
+	ControlLevel        int
+	AcceptsControlLevel int
+}
+
 // probeVersion runs one staged copy with a bounded --version: a copy that cannot
 // run at all — the wrong architecture, a truncated build — and one that hangs are
 // both refused here rather than by a service manager start later.
-func probeVersion(path string) (string, error) {
+func probeVersion(path string) (versionProbe, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), versionTimeout)
 	defer cancel()
 	// A copy can be reported busy while another staging in this process forks
@@ -476,7 +518,7 @@ func probeVersion(path string) (string, error) {
 }
 
 // runVersion is one bounded --version run of a staged copy.
-func runVersion(ctx context.Context, path string) (string, error) {
+func runVersion(ctx context.Context, path string) (versionProbe, error) {
 	var stdout, stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, path, "--version")
 	// Separate streams and no stdin: a probe must not wait for input, and a
@@ -484,19 +526,58 @@ func runVersion(ctx context.Context, path string) (string, error) {
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
 	if ctx.Err() != nil {
-		return "", fmt.Errorf("%s did not answer --version within %s", path, versionTimeout)
+		return versionProbe{}, fmt.Errorf("%s did not answer --version within %s", path, versionTimeout)
 	}
 	if err != nil {
 		if line := firstLine(stderr.String()); line != "" {
-			return "", fmt.Errorf("%s --version: %w: %s", path, err, line)
+			return versionProbe{}, fmt.Errorf("%s --version: %w: %s", path, err, line)
 		}
-		return "", fmt.Errorf("%s --version: %w", path, err)
+		return versionProbe{}, fmt.Errorf("%s --version: %w", path, err)
 	}
 	version := versionWord(stdout.String())
 	if version == "" {
-		return "", fmt.Errorf("%s --version printed nothing", path)
+		return versionProbe{}, fmt.Errorf("%s --version printed nothing", path)
 	}
-	return version, nil
+	level, accepts := controlLevels(stdout.String())
+	return versionProbe{Version: version, ControlLevel: level, AcceptsControlLevel: accepts}, nil
+}
+
+// controlLevels reads the daemon–agent control levels a --version banner names,
+// and reports zero for each one it does not name.
+//
+// The line is `acp-control <level> (accepts <lowest>)` from a daemon, which
+// speaks a level and drives agents back to another; and `acp-control <level>`
+// from an agent, which only speaks one. A line this build cannot parse is read
+// as no level at all rather than as level zero on one side: an unreadable claim
+// is not a compatible one, and the caller's fallback — the full drain — is the
+// safe reading of silence.
+func controlLevels(stdout string) (level, accepts int) {
+	for _, line := range strings.Split(stdout, "\n") {
+		fields := strings.Fields(strings.TrimSpace(line))
+		if len(fields) < 2 || fields[0] != controlLineWord {
+			continue
+		}
+		n, err := strconv.Atoi(fields[1])
+		if err != nil || n < 0 {
+			return 0, 0
+		}
+		level = n
+		// The daemon's line continues `(accepts <lowest>)`: the parenthesis
+		// travels with the word, and the closing one with the number.
+		if len(fields) >= 3 {
+			if len(fields) != 4 || fields[2] != "("+controlAcceptsWord {
+				return 0, 0
+			}
+			lowest := strings.TrimSuffix(fields[3], ")")
+			m, merr := strconv.Atoi(lowest)
+			if merr != nil || m < 0 {
+				return 0, 0
+			}
+			accepts = m
+		}
+		return level, accepts
+	}
+	return 0, 0
 }
 
 // versionWord is the version a banner names: the second word of its first line,

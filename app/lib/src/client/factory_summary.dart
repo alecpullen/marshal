@@ -1,16 +1,43 @@
 import 'contract.g.dart';
 
+/// One item a list carried that this Studio could not decode.
+///
+/// It keeps the raw id and title when the JSON carried them, and the decoding
+/// error, so one unreadable item is one row on the Floor rather than an empty
+/// list.
+class UnreadableFactoryItem {
+  const UnreadableFactoryItem({
+    required this.id,
+    this.title = '',
+    required this.error,
+  });
+
+  /// The id the raw JSON named, or "" when it carried none.
+  final String id;
+
+  /// The title the raw JSON named, or "" when it carried none.
+  final String title;
+
+  /// Why the item could not be decoded.
+  final String error;
+}
+
 /// The answer to a read of the summary list.
 class FactoryItemList {
   const FactoryItemList({
     required this.items,
     required this.etag,
     this.closedWorkerIDs = const {},
+    this.unreadable = const [],
     this.unchanged = false,
   });
 
   /// The items, each read from its summary. Empty when [unchanged].
   final List<FactoryItem> items;
+
+  /// The items in the answer that this Studio could not decode, beside the
+  /// readable ones.
+  final List<UnreadableFactoryItem> unreadable;
 
   /// The list's validator, to name back on the next read. Empty when the
   /// bridge sent none.
@@ -29,11 +56,15 @@ class FactoryItemList {
 class FactoryItemPageRead {
   const FactoryItemPageRead({
     required this.items,
+    required this.unreadable,
     required this.nextBefore,
     required this.total,
   });
 
   final List<FactoryItem> items;
+
+  /// The items on this page that this Studio could not decode.
+  final List<UnreadableFactoryItem> unreadable;
 
   /// The cursor for the next page, empty on the last.
   final String nextBefore;

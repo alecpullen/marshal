@@ -324,7 +324,7 @@ func validateBinary(root string, p Profile) error {
 	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0o111 == 0 {
 		return errorWith(CodeBinaryUntrusted)
 	}
-	if within(root, resolved) {
+	if root != "" && within(root, resolved) {
 		return errorWith(CodeBinaryUntrusted)
 	}
 	if !isSHA256Hex(p.BinarySHA256) {
@@ -368,7 +368,7 @@ func resolveRule(p Profile, root string) (approvedPath string, generated *ruleFi
 	if err != nil || !st.Mode().IsRegular() {
 		return "", nil, errorWith(CodeRuleUntrusted)
 	}
-	if within(root, resolved) {
+	if root != "" && within(root, resolved) {
 		return "", nil, errorWith(CodeRuleUntrusted)
 	}
 	if !isSHA256Hex(p.RuleSHA256) {

@@ -1,8 +1,10 @@
 import 'dart:async';
 
+import '../../model/factory_priority.dart';
 import '../../model/fleet_store.dart' show describeFailure;
 import '../../model/queue_model.dart' show ProgrammeStep, ProgrammeStepState;
 import '../kit/kit.dart';
+import 'priority_control.dart';
 import 'reason_sheet.dart';
 
 /// The approve-together sheet's discard action: a submission's drafts can be
@@ -52,6 +54,7 @@ class ApproveDraft {
     this.needs = const [],
     this.notAlongside = const [],
     this.submission,
+    this.priority,
   });
 
   final String id;
@@ -65,6 +68,10 @@ class ApproveDraft {
 
   /// The submission it was submitted in, or null for a draft made alone.
   final ApproveSubmission? submission;
+
+  /// The draft's derived priority, when the caller has it (factory queue
+  /// priority D8). Null is drawn as normal: no chip.
+  final PriorityInfo? priority;
 }
 
 /// Runs an "approve together" programme (spec §5.3) and answers one step per
@@ -112,6 +119,7 @@ class ApproveTogetherSheet extends StatefulWidget {
     required this.approve,
     this.onEditEdges,
     this.onDiscard,
+    this.onSetSubmissionPriority,
     this.initialSubmission,
     this.state,
     this.stateDetail,
@@ -133,6 +141,16 @@ class ApproveTogetherSheet extends StatefulWidget {
   /// all-or-nothing request the item's own page sends, over a whole submission
   /// (factory-authoring 1 §4.3). Null leaves the action off.
   final Future<void> Function(List<String> ids, String reason)? onDiscard;
+
+  /// Moves a whole submission's unapproved drafts into a priority tier in one
+  /// batch request (factory queue priority D5, D8). Answers the bridge's
+  /// refusal in its own words, or null when every item moved. Null leaves the
+  /// **Set priority** action off.
+  final Future<String?> Function(
+    List<String> itemIDs,
+    FactoryPriority priority,
+  )?
+  onSetSubmissionPriority;
 
   /// The submission the sheet opens on: the group an ask names. Its drafts
   /// start selected.
@@ -172,6 +190,11 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
 
   bool _running = false;
   String? _error;
+
+  /// Each submission's priority refusal, by submission id, shown under its
+  /// group in the bridge's own words (factory queue priority D8).
+  final Map<String, String> _priorityErrors = {};
+  final Set<String> _settingPriority = {};
 
   @override
   void initState() {
@@ -301,6 +324,38 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
       // drafts stay where they are so the person can act again.
       if (mounted) setState(() => _error = describeFailure(error));
     }
+  }
+
+  /// Moves a submission's unapproved drafts into [priority] in one batch
+  /// request, keeping any refusal beside the group it was asked for.
+  Future<void> _setPriority(
+    String submissionID,
+    List<String> ids,
+    FactoryPriority priority,
+  ) async {
+    final set = widget.onSetSubmissionPriority;
+    if (set == null || ids.isEmpty || _settingPriority.contains(submissionID)) {
+      return;
+    }
+    setState(() {
+      _settingPriority.add(submissionID);
+      _priorityErrors.remove(submissionID);
+    });
+    String? failure;
+    try {
+      failure = await set(ids, priority);
+    } catch (error) {
+      failure = describeFailure(error);
+    }
+    if (!mounted) return;
+    setState(() {
+      _settingPriority.remove(submissionID);
+      if (failure == null || failure.trim().isEmpty) {
+        _priorityErrors.remove(submissionID);
+      } else {
+        _priorityErrors[submissionID] = failure;
+      }
+    });
   }
 
   /// Runs the programme: one step per order as the bridge decides it.
@@ -641,17 +696,57 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
             ],
           ),
         ),
-        if (submission != null && multiGroup) ...[
+        if (submission != null) ...[
           const SizedBox(height: Space.s8),
-          Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: Btn(
-              'Approve group',
-              onTap: _running || groupUnapproved.isEmpty
-                  ? null
-                  : () => _run(groupUnapproved),
-            ),
+          Wrap(
+            spacing: Space.s8,
+            runSpacing: Space.s8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              if (widget.onSetSubmissionPriority != null)
+                Tip(
+                  message: 'Set the priority of this submission’s drafts',
+                  child: Menu(
+                    choices: [
+                      for (final tier in FactoryPriority.values)
+                        MenuChoice(
+                          tier.label,
+                          tier.explanation,
+                          onSelect: () => _setPriority(
+                            submission.id,
+                            groupUnapproved,
+                            tier,
+                          ),
+                        ),
+                    ],
+                    anchor: (context, toggle) => Btn(
+                      'Set priority',
+                      icon: Glyphs.chevron_down,
+                      onTap:
+                          _running ||
+                              groupUnapproved.isEmpty ||
+                              _settingPriority.contains(submission.id)
+                          ? null
+                          : toggle,
+                    ),
+                  ),
+                ),
+              if (multiGroup)
+                Btn(
+                  'Approve group',
+                  onTap: _running || groupUnapproved.isEmpty
+                      ? null
+                      : () => _run(groupUnapproved),
+                ),
+            ],
           ),
+          if (_priorityErrors[submission.id] case final failure?) ...[
+            const SizedBox(height: Space.s8),
+            Box(
+              tone: BoxTone.failing,
+              child: Text(failure, style: e.small.tint(e.err)),
+            ),
+          ],
         ],
       ],
     );
@@ -706,6 +801,11 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
                       overflow: TextOverflow.ellipsis,
                       style: e.bodyStrong,
                     ),
+                    if (draft.priority case final priority?
+                        when priority.isNotable) ...[
+                      const SizedBox(height: Space.s4),
+                      PriorityPill(priority),
+                    ],
                     const SizedBox(height: Space.s2),
                     Text(edges, style: e.small.tint(e.muted)),
                   ],

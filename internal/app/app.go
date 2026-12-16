@@ -682,6 +682,14 @@ func metricsRecorder(database *db.DB, projectID int64, sessionID string, logger 
 			QuotaUsedPercent:        quotaUsedPercent(m.Quota),
 			QuotaResetAfterSecs:     quotaResetAfterSecs(m.Quota),
 			QuotaPlanType:           quotaPlanType(m.Quota),
+			DriverItemID:            m.Driver.ItemID,
+			DriverApprovalRevision:  m.Driver.ApprovalRevision,
+			DriverEffectID:          m.Driver.EffectID,
+			DriverPhase:             m.Driver.Phase,
+			Requests:                m.Requests,
+			RequestsKnown:           m.RequestsKnown,
+			UsageGaps:               m.UsageGaps,
+			Priced:                  m.Priced,
 		})
 		if err != nil && logger != nil {
 			logger.Warn("failed to persist turn metrics", "error", err)
@@ -1507,6 +1515,7 @@ func buildAgentRunnerWithLock(ctx context.Context, cfg config.Config, state *ses
 	recorder := metricsRecorder(database, projectID, state.SessionID(), state.Logger())
 	runner.MetricsObserver = recorder
 	runner.Pricing = parentPricing
+	runner.PricingKnown = parentPricingKnown
 
 	// HashProvider on both sides: the runner's write must match the router's
 	// read, or a learned rejection would never expire with a repointed
@@ -2101,6 +2110,7 @@ func (s roleRunnerSpec) newRunner(role agent.AgentRole, scope swarm.RegistryScop
 	r.NarrationPrompt = s.cfg.Agent.NarrationPrompt
 	r.IntentNudge = s.cfg.Agent.IntentNudge
 	r.Pricing = pricing.Lookup(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing, s.state.Logger()) // closes role-runner pricing gap
+	r.PricingKnown = pricing.Known(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing)
 	// AI-03: per-runner rollover for pipeline (child-session) runners only.
 	// Each child gets a minted session ID with its own agent_sessions row
 	// (session_generations has a real FK — migrations.go:179-188), so the
@@ -2408,6 +2418,7 @@ func buildPlanAuthorFactory(cfg config.Config, state *session.State, reg *regist
 			childRunner.MaxToolIterations = cap
 		}
 		childRunner.Pricing = pricing.Lookup(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing, state.Logger())
+		childRunner.PricingKnown = pricing.Known(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing)
 		childRunner.SystemPromptAddendum = repoInstructionsForPlanAuthor
 		author := sddauthor.NewRunner(childRunner)
 		author.Auto = func() bool { return state.InteractionState().Auto }
@@ -2856,6 +2867,7 @@ func buildSubagentFactoryWithLock(cfg config.Config, parentState *session.State,
 		childProvider := parentProvider
 		var addendum string
 		var pricingRates pricing.ModelPricing
+		pricingRatesKnown := parentPricingKnown
 		iters := subtaskIters
 		// Ad-hoc sampling overrides from the agent.run call win over the
 		// named agent's own config (explicit override > preset > role default).
@@ -2881,6 +2893,7 @@ func buildSubagentFactoryWithLock(cfg config.Config, parentState *session.State,
 			}
 			model = eroute.Preset.Model
 			pricingRates = pricing.Lookup(eroute.Preset.Provider, eroute.Preset.Model, eroute.Preset.Pricing, parentState.Logger())
+			pricingRatesKnown = pricing.Known(eroute.Preset.Provider, eroute.Preset.Model, eroute.Preset.Pricing)
 			targetRoute = eroute
 		}
 		// Role pinning: applies only when no explicit model/agent was requested,
@@ -2890,6 +2903,7 @@ func buildSubagentFactoryWithLock(cfg config.Config, parentState *session.State,
 			if route, ok := router.ResolveRoleIfBound(routing.AgentRole(req.Role)); ok {
 				model = route.Preset.Model
 				pricingRates = pricing.Lookup(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing, parentState.Logger())
+				pricingRatesKnown = pricing.Known(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing)
 				targetRoute = route
 			}
 		}
@@ -2901,6 +2915,7 @@ func buildSubagentFactoryWithLock(cfg config.Config, parentState *session.State,
 				if req.Model == "" {
 					model = route.Preset.Model
 					pricingRates = pricing.Lookup(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing, parentState.Logger())
+					pricingRatesKnown = pricing.Known(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing)
 					targetRoute = route
 				}
 				if route.CustomAgent != nil {
@@ -2931,6 +2946,7 @@ func buildSubagentFactoryWithLock(cfg config.Config, parentState *session.State,
 					if roleRoute, bound := router.ResolveRoleIfBound(roleName); bound {
 						model = roleRoute.Preset.Model
 						pricingRates = pricing.Lookup(roleRoute.Preset.Provider, roleRoute.Preset.Model, roleRoute.Preset.Pricing, parentState.Logger())
+						pricingRatesKnown = pricing.Known(roleRoute.Preset.Provider, roleRoute.Preset.Model, roleRoute.Preset.Pricing)
 						targetRoute = roleRoute
 					}
 				}
@@ -3013,6 +3029,7 @@ func buildSubagentFactoryWithLock(cfg config.Config, parentState *session.State,
 		}
 		child.SystemPromptAddendum = composeAddendum(repoInstructionsForSubagent, addendum)
 		child.Pricing = pricingRates
+		child.PricingKnown = pricingRatesKnown
 		child.MetricsObserver = metricsObserver
 		child.WriteGate = writeLock
 		// Wire the watch manager onto the child runner so its completion

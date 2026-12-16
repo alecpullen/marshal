@@ -597,3 +597,106 @@ func TestRecentTurnMetricsForSessionReadsMicroUSD(t *testing.T) {
 		t.Fatalf("rows = %+v, err = %v", rows, err)
 	}
 }
+
+// TestFactoryUsageAttribution pins the stored row's attribution and coverage
+// across both readers: a dispatched turn round-trips its item, approval,
+// effect, phase, measured requests, gap count and priced flag; an older row
+// (all zero values) reads back as unknown coverage, never as a known zero; and
+// parent and child rows with the same attribution are each counted once, never
+// folded together.
+func TestFactoryUsageAttribution(t *testing.T) {
+	database, projectID := openMetricsTestDB(t)
+	if err := database.CreateSession("sess_attr", projectID, "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	parent := sampleRow(projectID, "sess_attr")
+	parent.StartedAt = time.Date(2026, 7, 7, 12, 0, 0, 0, time.UTC)
+	parent.DriverItemID = "item-1"
+	parent.DriverApprovalRevision = 3
+	parent.DriverEffectID = "effect-1"
+	parent.DriverPhase = "implement"
+	parent.Requests = 4
+	parent.RequestsKnown = true
+	parent.UsageGaps = 1
+	parent.Priced = true
+	parent.PromptTokens = 100
+	parent.CompletionTokens = 40
+	parent.EstimatedCostMicroUSD = 1200
+	parent.EstimatedCostCents = 0
+	parentID, err := database.InsertTurnMetrics(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A child launch inherits the parent's driver; its row is its own, so the
+	// pair is deduplicated by durable row identity, not by attribution fields.
+	child := parent
+	child.PromptTokens = 50
+	child.CompletionTokens = 10
+	child.Requests = 1
+	child.UsageGaps = 0
+	parentChildID, err := database.InsertTurnMetrics(child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parentID == parentChildID {
+		t.Fatal("parent and child rows share an id")
+	}
+
+	// A legacy row written before attribution and coverage existed: zero
+	// driver fields, requests_known 0, priced 0.
+	legacy := sampleRow(projectID, "sess_attr")
+	legacy.StartedAt = time.Date(2026, 7, 7, 11, 0, 0, 0, time.UTC)
+	legacy.DriverItemID, legacy.DriverEffectID, legacy.DriverPhase = "", "", ""
+	legacy.DriverApprovalRevision = 0
+	legacy.Requests, legacy.RequestsKnown, legacy.UsageGaps, legacy.Priced = 0, false, 0, false
+	legacy.StartedAt = time.Date(2026, 7, 7, 11, 0, 0, 0, time.UTC)
+	legacyID, err := database.InsertTurnMetrics(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rows, err := database.RecentTurnMetrics(projectID, 10)
+	if err != nil {
+		t.Fatalf("RecentTurnMetrics: %v", err)
+	}
+	byID := map[int64]TurnMetricsRow{}
+	for _, r := range rows {
+		byID[r.ID] = r
+	}
+	got := byID[parentID]
+	if got.DriverItemID != "item-1" || got.DriverApprovalRevision != 3 || got.DriverEffectID != "effect-1" || got.DriverPhase != "implement" {
+		t.Fatalf("attribution round-trip = %+v", got)
+	}
+	if got.Requests != 4 || !got.RequestsKnown || got.UsageGaps != 1 || !got.Priced {
+		t.Fatalf("coverage round-trip = %+v", got)
+	}
+	if gotChild := byID[parentChildID]; gotChild.DriverItemID != "item-1" || !gotChild.RequestsKnown || gotChild.Priced != true {
+		t.Fatalf("child attribution = %+v", gotChild)
+	}
+	if legacyGot := byID[legacyID]; legacyGot.DriverItemID != "" || legacyGot.RequestsKnown || legacyGot.Priced {
+		t.Fatalf("legacy row reported as known coverage: %+v", legacyGot)
+	}
+	sessRows, err := database.RecentTurnMetricsForSession(projectID, "sess_attr", 10)
+	if err != nil {
+		t.Fatalf("RecentTurnMetricsForSession: %v", err)
+	}
+	for _, r := range sessRows {
+		if r.ID == parentID && (r.DriverItemID != "item-1" || !r.RequestsKnown || !r.Priced) {
+			t.Fatalf("session reader lost attribution: %+v", r)
+		}
+	}
+
+	// Aggregation counts each row once: parent + child are two turns, and the
+	// tokens are the sum of the two rows, not double the parent's.
+	totals, _, err := database.AggregateTurnMetrics(projectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if totals.Turns != 3 {
+		t.Fatalf("turns = %d, want 3", totals.Turns)
+	}
+	if totals.PromptTokens != 100+50+17 {
+		t.Fatalf("prompt tokens = %d, want %d (parent+child+legacy, each once)", totals.PromptTokens, 100+50+17)
+	}
+}

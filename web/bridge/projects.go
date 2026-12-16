@@ -207,6 +207,10 @@ func (f *Fleet) validateProjectSettings(root string, ps ProjectSettings) (Projec
 	if err := f.registeredProject(root); err != nil {
 		return ProjectSettings{}, Repo{}, err
 	}
+	// OCR profile choices are served on a settings read and never stored: a
+	// client echoing them back on a write must not persist host state as
+	// project configuration.
+	ps.OCRProfiles = nil
 	if ps.Workspace != "" {
 		if _, err := ParseWSRef(ps.Workspace); err != nil {
 			return ProjectSettings{}, Repo{}, fmt.Errorf("%w: workspace: %v", errInvalidProjectSettings, err)
@@ -448,9 +452,18 @@ func (s *Server) getProjectSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The tag and the body come from one read, so a client that PUTs with
-	// this If-Match is comparing against exactly what it was shown.
+	// this If-Match is comparing against exactly what it was shown. Safe OCR
+	// profile choices ride the read (factory OCR D2) and are never stored, so
+	// the ETag names the stored settings alone.
 	ps := s.fleet.ws.ProjectSettingsFor(root)
-	writeSettings(w, http.StatusOK, ps)
+	tag, err := projectSettingsETag(ps)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	ps.OCRProfiles = s.fleet.factoryOCRProfileChoices(r.Context())
+	w.Header().Set("ETag", tag)
+	writeJSON(w, http.StatusOK, ps)
 }
 
 // settingsIfMatch reads the ETag a conditional settings write names. A missing

@@ -971,6 +971,29 @@ if [ "$mode" = staged ]; then
 	# a separate, explicit action. The status below is read-only and its exit
 	# code is not this run's, because an activation may already be underway.
 	echo "note: the drain is recorded; leaving this shell does not withdraw it"
+	# A drain has a kind (fast-restart R3). Say which one was asked for, so an
+	# operator knows whether to expect a few seconds or the longest turn: a
+	# hand-over waits only for the bridge's own work and leaves every agent
+	# running, and a full drain waits for the turns too. `daemon status` names the
+	# live kind and, for a full drain, the reason it cannot hand over.
+	drain_kind=""
+	full_reason=""
+	if live_status=$("$client" daemon status --json 2>/dev/null); then
+		drain_kind=$(printf '%s' "$live_status" | sed -n 's/.*"kind"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+		full_reason=$(printf '%s' "$live_status" | sed -n 's/.*"fullReason"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+	fi
+	case $drain_kind in
+	handover)
+		echo "note: this is a hand-over: the agents keep running, and activation waits only for the bridge's own work"
+		;;
+	full)
+		if [ -n "$full_reason" ]; then
+			echo "note: this is a full drain, so it waits for running turns: $full_reason"
+		else
+			echo "note: this is a full drain, so it waits for running turns (agents that are not socket-served, or a pair that cannot drive them)"
+		fi
+		;;
+	esac
 	./marshal daemon status || true
 	exit 0
 fi

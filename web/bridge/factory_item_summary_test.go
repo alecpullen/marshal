@@ -145,6 +145,42 @@ func TestSummarySizeDoesNotGrowWithRounds(t *testing.T) {
 // summaryReview is the latest round's review summary.
 func summaryReview(s FactoryItemSummary) string { return s.Rounds[0].Review.Summary }
 
+// The Floor's rows, the work item's asks and the approve-together sheet read an
+// item's own priority tier beside the status the bridge derives, because a list
+// read can arrive before any status has (factory queue priority D2, D8): the
+// summary carries it, so an urgent or high item is never drawn as normal.
+func TestSummaryCarriesTheItemsOwnPriorityTier(t *testing.T) {
+	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	item := summaryTestItem("a", "implementing", 2, at)
+	item.Priority = contract.FactoryPriorityUrgent
+
+	sum := factorySummarize(item)
+	if sum.Priority != contract.FactoryPriorityUrgent {
+		t.Fatalf("the summary's priority is %q, want %q", sum.Priority, contract.FactoryPriorityUrgent)
+	}
+	body, err := json.Marshal(sum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), `"priority":"urgent"`) {
+		t.Fatalf("the summary carries no priority on the wire: %s", body)
+	}
+
+	// The route's own answer carries it, not only the reduced struct.
+	srv := summaryRoute(t, &listAPI{items: []FactoryItem{item}})
+	page := getSummaries(t, srv, "?view=summary")
+	if len(page.Items) != 1 || page.Items[0].Priority != contract.FactoryPriorityUrgent {
+		t.Fatalf("the list holds %+v, want one urgent item", page.Items)
+	}
+
+	// An item authored before priorities existed stores "", which is normal,
+	// and its summary says so rather than inventing a tier.
+	item.Priority = ""
+	if got := factorySummarize(item).Priority; got != "" {
+		t.Fatalf("a summary of an unprioritized item says %q", got)
+	}
+}
+
 func TestSummaryListLeavesOutClosedAndDiscardedByDefault(t *testing.T) {
 	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 	live := summaryTestItem("live", "implementing", 2, at)

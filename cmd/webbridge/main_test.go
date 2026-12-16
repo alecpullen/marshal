@@ -18,6 +18,7 @@ import (
 	"marshal/internal/buildinfo"
 	"marshal/internal/testenv"
 	"marshal/web/bridge"
+	"marshal/web/bridge/contract"
 )
 
 // TestMain lets this test binary stand in for webbridge: the restart test
@@ -426,6 +427,24 @@ func TestWebbridgeReportsItsVersion(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "webbridge") {
 		t.Fatalf("--version output does not contain 'webbridge': %q", out.String())
+	}
+}
+
+// TestVersionReportsTheControlLevel pins fast restart R3's half of the banner:
+// the daemon's --version names the control level it speaks and the oldest agent
+// level it drives, on a line of its own, so a staging records both and the
+// hand-over decision has something to compare. The version word stays the
+// banner's second word, where every existing reader finds it.
+func TestVersionReportsTheControlLevel(t *testing.T) {
+	lines := strings.Split(versionString(), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("versionString() = %q, want two lines: the banner and the control levels", versionString())
+	}
+	if want := "webbridge "; !strings.HasPrefix(lines[0], want) {
+		t.Fatalf("first line = %q, want it to start %q: the version word must not move", lines[0], want)
+	}
+	if got, want := lines[1], contract.ControlVersionLine(); got != want {
+		t.Fatalf("control line = %q, want %q", got, want)
 	}
 }
 

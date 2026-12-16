@@ -409,6 +409,7 @@
       }
     ],
     "failingItems": 1,
+    "idleItems": 0,
     "restart": {
       "reasons": ["new build"],
       "waitingFor": "a running turn"

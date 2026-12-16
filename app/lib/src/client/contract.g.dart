@@ -10475,6 +10475,7 @@ class FactoryRound {
     this.carriedReviewFrom,
     this.acceptance,
     this.prePush,
+    this.causes,
   });
 
   final int number;
@@ -10507,6 +10508,12 @@ class FactoryRound {
   /// when no check ran, so a round journalled before it existed replays
   /// unchanged and the item's timeline can say what the check cost (C4).
   final FactoryPrePush? prePush;
+  /// Causes names every reason this round exists, from the closed vocabulary
+  /// above, and it is appended last for the same reason: a round journalled
+  /// before causes existed carries none and replays unchanged. A round with no
+  /// causes is one nobody derived, so it spends the allowance as rounds always
+  /// did (design D1).
+  final List<String>? causes;
 
   factory FactoryRound.fromJson(Map<String, dynamic> json) {
     return FactoryRound(
@@ -10539,6 +10546,10 @@ class FactoryRound {
         json['prePush'],
         FactoryPrePush.fromJson,
       ),
+      causes: _listOrNull(
+        json['causes'],
+        (value) => value as String,
+      ),
     );
   }
 
@@ -10563,6 +10574,9 @@ class FactoryRound {
     }
     if (prePush != null) {
       json['prePush'] = prePush!.toJson();
+    }
+    if (causes != null) {
+      json['causes'] = causes!;
     }
     return json;
   }
@@ -10624,6 +10638,44 @@ class FactoryDelegatedTurn {
   }
 }
 
+/// FactoryPublishPreparation is the immutable Git evidence recorded before
+/// recovering a detached publish changes the checkout or the remote.
+class FactoryPublishPreparation {
+  const FactoryPublishPreparation({
+    required this.candidate,
+    required this.candidateTree,
+    required this.expectedRemote,
+    required this.target,
+    required this.targetTree,
+  });
+
+  final String candidate;
+  final String candidateTree;
+  final String expectedRemote;
+  final String target;
+  final String targetTree;
+
+  factory FactoryPublishPreparation.fromJson(Map<String, dynamic> json) {
+    return FactoryPublishPreparation(
+      candidate: json['candidate'] as String,
+      candidateTree: json['candidateTree'] as String,
+      expectedRemote: json['expectedRemote'] as String,
+      target: json['target'] as String,
+      targetTree: json['targetTree'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['candidate'] = candidate;
+    json['candidateTree'] = candidateTree;
+    json['expectedRemote'] = expectedRemote;
+    json['target'] = target;
+    json['targetTree'] = targetTree;
+    return json;
+  }
+}
+
 class FactoryEffect {
   const FactoryEffect({
     this.outcome,
@@ -10638,6 +10690,7 @@ class FactoryEffect {
     required this.expectedBase,
     required this.createdAt,
     this.turnID,
+    this.publishPreparation,
     this.preTurn,
     this.delegated,
     this.resumeTo,
@@ -10664,6 +10717,7 @@ class FactoryEffect {
   /// decision 5 and 6). It is empty for an effect that started no turn, and
   /// omitted then, so a record journalled before it existed keeps its bytes.
   final String? turnID;
+  final FactoryPublishPreparation? publishPreparation;
   /// PreTurn is what the dispatcher read from the stack before the prompt: the
   /// last assistant message's identity and the stack's length then. Collecting
   /// a finished turn resolves its report from the same "new final message since
@@ -10706,6 +10760,10 @@ class FactoryEffect {
       expectedBase: json['expectedBase'] as String,
       createdAt: json['createdAt'] as String,
       turnID: json['turnId'] as String?,
+      publishPreparation: _objectOrNull(
+        json['publishPreparation'],
+        FactoryPublishPreparation.fromJson,
+      ),
       preTurn: _objectOrNull(
         json['preTurn'],
         FactoryPreTurn.fromJson,
@@ -10734,6 +10792,9 @@ class FactoryEffect {
     json['createdAt'] = createdAt;
     if (turnID != null) {
       json['turnId'] = turnID;
+    }
+    if (publishPreparation != null) {
+      json['publishPreparation'] = publishPreparation!.toJson();
     }
     if (preTurn != null) {
       json['preTurn'] = preTurn!.toJson();
@@ -10931,8 +10992,11 @@ class FactoryOutcome {
 ///   - repeated_failure: the step the factory was about to send failed the same
 ///     way three times in a row, so a person either sends it again or stops the
 ///     item (journal-size design J3);
-///   - delivery_decision: a continued run's delivery pull request merged and a
-///     person decides what the run does next.
+///   - delivery_decision: a run that was still going when its delivery pull
+///     request merged, where the factory's own Complete and merge did not make
+///     the merge, and a person decides what the run does next. A merge the
+///     person's Complete and merge made finishes the run instead, and raises
+///     nothing.
 ///
 /// An acceptance answers the kinds that raise known findings — no_progress and
 /// not_converging — and is recorded on the round it answers
@@ -13146,22 +13210,42 @@ class FactoryHostSettingsState {
 }
 
 /// FactoryQueueStatus is the host's factory queue: how many lanes it runs, how
-/// many of them an item holds now, and one entry per item the controller owns.
+/// many of them an item holds now, how many are free, the order the next freed
+/// lanes would be handed out in, and one entry per item the controller owns.
+///
+/// Free is the lanes less the lanes an item holds now, never below zero.
+///
+/// Next is the claim order: the items that would take the next freed lanes, in
+/// the order the scheduler hands them out, each with the step it would run
+/// there. It is computed with the scheduler's own comparator over the items the
+/// lane gate considers, so a client shows the order the lanes will go in and
+/// never derives it (factory queue page design D1).
 class FactoryQueueStatus {
   const FactoryQueueStatus({
     required this.lanes,
     required this.held,
+    required this.free,
+    required this.next,
     required this.items,
   });
 
   final int lanes;
   final int held;
+  /// Free is how many lanes are free right now: Lanes less Held, never
+  /// below zero.
+  final int free;
+  final List<FactoryQueueNext> next;
   final List<FactoryQueueEntry> items;
 
   factory FactoryQueueStatus.fromJson(Map<String, dynamic> json) {
     return FactoryQueueStatus(
       lanes: (json['lanes'] as num).toInt(),
       held: (json['held'] as num).toInt(),
+      free: (json['free'] as num).toInt(),
+      next: _list(
+        json['next'],
+        (value) => _object(value, FactoryQueueNext.fromJson),
+      ),
       items: _list(
         json['items'],
         (value) => _object(value, FactoryQueueEntry.fromJson),
@@ -13173,9 +13257,57 @@ class FactoryQueueStatus {
     final json = <String, dynamic>{};
     json['lanes'] = lanes;
     json['held'] = held;
+    json['free'] = free;
+    json['next'] = [
+      for (final value in next) value.toJson(),
+    ];
     json['items'] = [
       for (final value in items) value.toJson(),
     ];
+    return json;
+  }
+}
+
+/// FactoryQueueNext is one item in the queue's claim order: the item that would
+/// take the next freed lane, and the step it would run there.
+///
+/// Step names the step in words a client maps: the effect kind and the worker
+/// role it runs on. The two effect kinds that need a lane are spawn and resume,
+/// and a worker is an implementer or a reviewer, so a step is one of
+/// spawn_implementer, spawn_reviewer, resume_implementer or resume_reviewer.
+///
+/// Started reports whether the item has already started — it has a worker, a
+/// round or a pull request of its own, or it is past the queued state. A
+/// queued item with none of those starts fresh. EffectivePriority is the tier
+/// the scheduler uses, the same value a FactoryQueueEntry carries.
+class FactoryQueueNext {
+  const FactoryQueueNext({
+    required this.itemID,
+    required this.step,
+    required this.started,
+    required this.effectivePriority,
+  });
+
+  final String itemID;
+  final String step;
+  final bool started;
+  final String effectivePriority;
+
+  factory FactoryQueueNext.fromJson(Map<String, dynamic> json) {
+    return FactoryQueueNext(
+      itemID: json['itemId'] as String,
+      step: json['step'] as String,
+      started: json['started'] as bool,
+      effectivePriority: json['effectivePriority'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['itemId'] = itemID;
+    json['step'] = step;
+    json['started'] = started;
+    json['effectivePriority'] = effectivePriority;
     return json;
   }
 }
@@ -14347,6 +14479,7 @@ class FactoryItemStatus {
     this.held,
     this.waitingOn,
     required this.waitingSince,
+    this.waitingReason,
     this.asks,
     this.actions,
     this.priority,
@@ -14402,6 +14535,14 @@ class FactoryItemStatus {
   /// WaitingSince is when the item began waiting on WaitingOn, or zero when
   /// it is not known.
   final String waitingSince;
+  /// WaitingReason says, in words, what the item is about to do when the
+  /// scheduler has its next move and the queue names no gate: an item in
+  /// checking whose checks have finished on the head it pushed and whose
+  /// derivation makes no step yet is reported as waiting on the worker, and
+  /// this names the step it is about to derive, so the item never looks like
+  /// it is waiting on checks that have already answered. It is empty for every
+  /// other wait, whose reason is the WaitingOn vocabulary itself.
+  final String? waitingReason;
   /// Asks are the requests the item's worker agents are parked on when
   /// WaitingOn is person and the item holds no decision of its own, else
   /// empty: what each asks, which worker asks it, and the session and id an
@@ -14454,6 +14595,7 @@ class FactoryItemStatus {
       ),
       waitingOn: json['waitingOn'] as String?,
       waitingSince: json['waitingSince'] as String,
+      waitingReason: json['waitingReason'] as String?,
       asks: _listOrNull(
         json['asks'],
         (value) => _objectOrNull(value, FactoryWorkerAsk.fromJson),
@@ -14503,6 +14645,9 @@ class FactoryItemStatus {
       json['waitingOn'] = waitingOn;
     }
     json['waitingSince'] = waitingSince;
+    if (waitingReason != null) {
+      json['waitingReason'] = waitingReason;
+    }
     if (asks != null) {
       json['asks'] = [
         for (final value in asks!) value?.toJson(),
@@ -14722,6 +14867,7 @@ class FactoryHealth {
     this.providerPauses,
     this.providerHolds,
     required this.failingItems,
+    required this.idleItems,
     this.restart,
   });
 
@@ -14766,6 +14912,13 @@ class FactoryHealth {
   /// FailingItems is how many items are in a run of consecutive failed
   /// observations: items the factory cannot read right now but keeps trying.
   final int failingItems;
+  /// IdleItems is how many items should be moving: an item in checking whose
+  /// checks have finished on the head it pushed and whose derivation makes no
+  /// step, waiting longer than its ready poll interval. The checks have
+  /// answered and nothing else is running, so the scheduler owes the item its
+  /// next step; the Floor reports them as waiting on the worker, never on
+  /// checks (design D6).
+  final int idleItems;
   /// Restart is the daemon's own pending restart — a new build waiting to
   /// load — or nil when none waits.
   final DaemonRestart? restart;
@@ -14788,6 +14941,7 @@ class FactoryHealth {
         (value) => _object(value, FactoryProviderHold.fromJson),
       ),
       failingItems: (json['failingItems'] as num).toInt(),
+      idleItems: (json['idleItems'] as num).toInt(),
       restart: _objectOrNull(
         json['restart'],
         DaemonRestart.fromJson,
@@ -14819,6 +14973,7 @@ class FactoryHealth {
       ];
     }
     json['failingItems'] = failingItems;
+    json['idleItems'] = idleItems;
     if (restart != null) {
       json['restart'] = restart!.toJson();
     }
@@ -26741,6 +26896,7 @@ class DiskStatus {
     required this.floor,
     required this.free,
     required this.freeKnown,
+    this.measuring,
   });
 
   final int repos;
@@ -26759,6 +26915,10 @@ class DiskStatus {
   final int floor;
   final int free;
   final bool freeKnown;
+  /// Measuring is true while a fresher measurement is being taken: the
+  /// figures are the newest there are, from MeasuredAt, and a zero MeasuredAt
+  /// means none has finished yet.
+  final bool? measuring;
 
   factory DiskStatus.fromJson(Map<String, dynamic> json) {
     return DiskStatus(
@@ -26772,6 +26932,7 @@ class DiskStatus {
       floor: (json['floor'] as num).toInt(),
       free: (json['free'] as num).toInt(),
       freeKnown: json['freeKnown'] as bool,
+      measuring: json['measuring'] as bool?,
     );
   }
 
@@ -26787,6 +26948,9 @@ class DiskStatus {
     json['floor'] = floor;
     json['free'] = free;
     json['freeKnown'] = freeKnown;
+    if (measuring != null) {
+      json['measuring'] = measuring;
+    }
     return json;
   }
 }

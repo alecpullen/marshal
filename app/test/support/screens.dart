@@ -446,8 +446,15 @@ NavModel shellNavFor(Place place) => NavModel(
   ],
 );
 
+/// Settings at its General section, which the navigation fixtures open on.
+const _settingsAt = Place(PlaceKind.settings, section: 'general');
+
 /// The shell with its fixture data, in [state] when one is given.
-Widget _shell({StateKind? state, Place place = const Place.floor()}) {
+Widget _shell({
+  StateKind? state,
+  Place place = const Place.floor(),
+  bool expanded = false,
+}) {
   final nav = shellNavFor(place);
   return Shell(
     nav: nav,
@@ -455,8 +462,12 @@ Widget _shell({StateKind? state, Place place = const Place.floor()}) {
     place: place,
     state: state,
     now: shellNow,
+    initiallyExpanded: expanded,
     onRetry: () {},
     onSelect: (_) {},
+    onLeaveSettings: () {},
+    onAddProject: () {},
+    onNew: () {},
     content: (_) => place.kind == PlaceKind.floor
         ? _floorScreen(state: state)
         : plannedPlace(place, nav),
@@ -3430,6 +3441,34 @@ final screens = <ScreenCase>[
     ready: () => _shell(),
     states: {
       for (final kind in requiredStates) kind: () => _shell(state: kind),
+    },
+  ),
+  // The one navigation panel in each of its states (design-system.md
+  // §Navigation): expanded, and slim, over the app's places and over
+  // Settings' sections. Below `Layout.narrow` the expanded panel is the
+  // drawer beneath the app bar.
+  ScreenCase(
+    name: 'shell · navigation expanded',
+    ready: () => _shell(expanded: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _shell(state: kind, expanded: true),
+    },
+  ),
+  ScreenCase(
+    name: 'shell · settings expanded',
+    ready: () => _shell(place: _settingsAt, expanded: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _shell(state: kind, place: _settingsAt, expanded: true),
+    },
+  ),
+  ScreenCase(
+    name: 'shell · settings collapsed',
+    ready: () => _shell(place: _settingsAt),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _shell(state: kind, place: _settingsAt),
     },
   ),
   ScreenCase(
@@ -7562,6 +7601,7 @@ Widget _floorPassStuck({StateKind? state}) => FloorScreen(
         lastErrorAt: '',
         forgePausedTil: '',
         failingItems: 0,
+        idleItems: 0,
       ),
       shellNow,
     ),

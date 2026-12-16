@@ -848,6 +848,7 @@ void main() {
       lastErrorAt: lastErrorAt,
       forgePausedTil: forgePausedTil,
       failingItems: failingItems,
+      idleItems: 0,
       restart: waitingFor.isEmpty && refused.isEmpty
           ? null
           : DaemonRestart(

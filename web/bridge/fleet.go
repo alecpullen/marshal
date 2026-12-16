@@ -454,6 +454,19 @@ type Fleet struct {
 	diskCache   diskUsage
 	diskCacheMu sync.Mutex
 	diskCacheOK bool
+	// diskLast is the newest measurement ever taken, kept across
+	// invalidations so a reader that must not wait (GET /api/disk) can show
+	// it while diskRefreshing re-measures in the background. diskHaveLast
+	// says whether there is one yet; diskGen counts invalidations, so a
+	// background walk that an invalidation overtook does not mark its result
+	// current. All are guarded by diskCacheMu.
+	diskLast       diskUsage
+	diskHaveLast   bool
+	diskRefreshing bool
+	diskGen        uint64
+	// measure is the walk diskUsage runs; nil means measureDisk. Tests set it
+	// on their own fleet to hold a walk open.
+	measure func(stateDir string) (diskUsage, error)
 
 	// provMu guards provisioning. It is a leaf lock by design: Prune
 	// copies the map under it and lets go before walking, and the
@@ -1940,6 +1953,7 @@ func (f *Fleet) lockSpawnClaim(scope, requestID string) func() {
 type factorySpawnTag struct {
 	itemID, role, effectID string
 	native                 bool
+	branch                 string
 }
 
 // agentTitleOrName names the agent a stored spawn runs on. A resumed spawn
@@ -2129,6 +2143,12 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 			workDir, err = f.git.PrepareTree(f.stateDir, a.ID, mirror, src.url, src.gitRef)
 			if err != nil {
 				return "", err
+			}
+			if tag != nil && tag.branch != "" {
+				if err := f.git.attachFactoryBranch(ctx, workDir, tag.branch, src.gitRef); err != nil {
+					_ = f.git.RemoveTree(f.stateDir, a.ID)
+					return "", err
+				}
 			}
 		}
 	} else {

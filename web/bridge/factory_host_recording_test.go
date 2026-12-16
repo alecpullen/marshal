@@ -495,4 +495,26 @@ func TestFactoryHostControlsGoThroughTheSeam(t *testing.T) {
 		}
 		assertHostCalls(t, host, "LiveWorkerRuntimes", "Stop")
 	})
+
+	t.Run("delegated continuation seam", func(t *testing.T) {
+		host := &recordingFactoryHost{}
+		fx := newEffects(host)
+		worker := FactoryWorker{AgentID: "worker-1", SessionID: "session-1", Role: "implementer", SpawnEffectID: "spawn-1", Host: factoryHostLocal}
+		it := FactoryItem{ID: "item-1", Workers: []FactoryWorker{worker}}
+		delegated := FactoryDelegatedTurn{EffectID: "implement-1", WorkerID: worker.AgentID, SessionID: worker.SessionID}
+		effect := FactoryEffect{ID: "implement-1", Kind: "implement", WorkerRole: "implementer", Worker: &worker, Delegated: &delegated}
+		if _, err := fx.Continue(context.Background(), it, effect); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fx.ObserveChildren(context.Background(), it, delegated); err != nil {
+			t.Fatal(err)
+		}
+		if err := fx.CancelChildren(context.Background(), it); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fx.ContinuationEvidence(context.Background(), it, effect); err != nil {
+			t.Fatal(err)
+		}
+		assertHostCalls(t, host, "ContinueTurn", "ObserveChildren", "CancelChildren", "ContinuationEvidence")
+	})
 }

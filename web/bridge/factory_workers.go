@@ -1142,37 +1142,59 @@ func factoryReportContinuationID(message string) string {
 // prompt asks for a fresh report for the original operation and candidate, and
 // the result is bound to the continuation identity that asked for it.
 func (f *factoryEffects) Continue(ctx context.Context, item FactoryItem, effect FactoryEffect) (FactoryOutcome, error) {
-	if f == nil || f.workers == nil {
+	if f == nil {
 		return FactoryOutcome{EffectID: effect.ID}, fmt.Errorf("%w: fleet unavailable", ErrFactoryRefused)
 	}
-	return f.workers.Continue(ctx, item, effect)
+	host, err := f.hostForWorker(item, effect.Worker)
+	if err != nil {
+		return FactoryOutcome{EffectID: effect.ID}, err
+	}
+	return host.ContinueTurn(ctx, item, effect)
 }
 
 // ObserveChildren reads one delegated turn's session projection. It costs one
 // session/status call and no checkout work: a tick that asks only whether the
 // children settled does not need the rest of an observation.
 func (f *factoryEffects) ObserveChildren(ctx context.Context, item FactoryItem, delegated FactoryDelegatedTurn) (FactoryChildSession, error) {
-	if f == nil || f.workers == nil {
+	if f == nil {
 		return FactoryChildSession{SessionID: delegated.SessionID}, fmt.Errorf("%w: fleet unavailable", ErrFactoryRefused)
 	}
-	return f.workers.observeChildren(ctx, item, delegated)
+	var host factoryHost
+	var err error
+	if worker, ok := factoryItemWorker(item, delegated.WorkerID); ok {
+		host, err = f.hostForWorker(item, &worker)
+	} else {
+		host, err = f.hostForItem(item)
+	}
+	if err != nil {
+		return FactoryChildSession{SessionID: delegated.SessionID}, err
+	}
+	return host.ObserveChildren(ctx, item, delegated)
 }
 
 // CancelChildren stops the children one delegated turn owns.
 func (f *factoryEffects) CancelChildren(ctx context.Context, item FactoryItem) error {
-	if f == nil || f.workers == nil {
+	if f == nil {
 		return fmt.Errorf("%w: fleet unavailable", ErrFactoryRefused)
 	}
-	return f.workers.cancelChildren(ctx, item)
+	host, err := f.hostForItem(item)
+	if err != nil {
+		return err
+	}
+	return host.CancelChildren(ctx, item)
 }
 
 // ContinuationEvidence reads what the worker session's own transcript proves
 // about a delegated continuation.
 func (f *factoryEffects) ContinuationEvidence(ctx context.Context, item FactoryItem, effect FactoryEffect) (factoryContinuationEvidence, error) {
-	if f == nil || f.workers == nil {
+	if f == nil {
 		return factoryContinuationEvidence{}, fmt.Errorf("%w: fleet unavailable", ErrFactoryRefused)
 	}
-	return f.workers.continuationEvidence(ctx, item, effect)
+	host, err := f.hostForWorker(item, effect.Worker)
+	if err != nil {
+		return factoryContinuationEvidence{}, err
+	}
+	return host.ContinuationEvidence(ctx, item, effect)
 }
 
 // Continue is the worker-turn half of a continuation. Nothing is sent until the

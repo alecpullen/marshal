@@ -606,6 +606,12 @@ func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, qu
 	}
 	if a.controller != nil {
 		st.WaitingOn, st.WaitingSince = queue.waitingOn(item, now)
+		if next == "" && st.WaitingOn == contract.FactoryWaitingWorker && queue.checksAnswered(item, st.WaitingSince, now) {
+			// The scheduler owes the item its next step: its checks answered and
+			// the derivation made no step. The status says what it is about to
+			// do rather than leaving the person to guess (design D6).
+			st.WaitingReason = checksAnsweredReason(item)
+		}
 		// The request the worker is parked on travels with the status the
 		// item page already reads, so a person answers it there and the
 		// card leaves on the next read that no longer reports it. An item

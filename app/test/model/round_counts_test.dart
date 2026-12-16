@@ -94,7 +94,9 @@ void main() {
       expect(roundLineOf(resumeOnly), 'Repair 1 of 5 · 1 resume');
 
       final repairsOnly = _item(
-        rounds: [factoryRound(number: 1, causes: ['first'])],
+        rounds: [
+          factoryRound(number: 1, causes: ['first']),
+        ],
       );
       expect(roundLineOf(repairsOnly), 'Repair 1 of 5');
     });
@@ -109,24 +111,27 @@ void main() {
       expect(roundLineOf(item), 'Repair 2 of 5 · 1 merge');
     });
 
-    test('the allowance counts the grants, and the config when it has none', () {
-      final granted = _item(
-        rounds: [
-          factoryRound(number: 1, causes: ['first']),
-          factoryRound(number: 2, causes: ['first']),
-        ],
-        grants: [
-          {'id': 'initial', 'reason': '', 'additionalRounds': 5, 'at': ''},
-          {
-            'id': 'extra',
-            'reason': 'more rounds',
-            'additionalRounds': 2,
-            'at': '',
-          },
-        ],
-      );
-      expect(roundLineOf(granted), 'Repair 2 of 7');
-    });
+    test(
+      'the allowance counts the grants, and the config when it has none',
+      () {
+        final granted = _item(
+          rounds: [
+            factoryRound(number: 1, causes: ['first']),
+            factoryRound(number: 2, causes: ['first']),
+          ],
+          grants: [
+            {'id': 'initial', 'reason': '', 'additionalRounds': 5, 'at': ''},
+            {
+              'id': 'extra',
+              'reason': 'more rounds',
+              'additionalRounds': 2,
+              'at': '',
+            },
+          ],
+        );
+        expect(roundLineOf(granted), 'Repair 2 of 7');
+      },
+    );
 
     test('an older daemon reads as it always did', () {
       final item = _item(
@@ -137,9 +142,10 @@ void main() {
       final order = _order(item);
       expect(order.progressLabel, 'Round 2');
       expect(
-        WorkItemView.of('local', item).settings
-            .firstWhere((setting) => setting.name == 'Rounds')
-            .value,
+        WorkItemView.of(
+          'local',
+          item,
+        ).settings.firstWhere((setting) => setting.name == 'Rounds').value,
         '5',
       );
     });
@@ -171,11 +177,7 @@ void main() {
         ...json,
         'roundCount': 3,
         'rounds': [latest],
-        'roundCauses': {
-          'repairs': 2,
-          'merges': 1,
-          'questions': 1,
-        },
+        'roundCauses': {'repairs': 2, 'merges': 1, 'questions': 1},
       };
       final item = FactoryItem.fromJson(hydrateFactorySummary(summary));
 
@@ -185,7 +187,10 @@ void main() {
         'Repair 2 of 5 · 1 merge · 1 question',
         reason: 'the counts stand in for the rounds the summary leaves out',
       );
-      expect(_order(item).progressLabel, 'Repair 2 of 5 · 1 merge · 1 question');
+      expect(
+        _order(item).progressLabel,
+        'Repair 2 of 5 · 1 merge · 1 question',
+      );
     });
 
     test('a summary without counts counts its own rounds', () {
@@ -249,6 +254,30 @@ void main() {
       expect(view.rounds.single.causesWords, noRoundCauseWords);
       expect(view.rounds.single.causesWords, 'No cause recorded');
     });
+
+    test('a summary lists no placeholder rounds', () {
+      final full = _item(
+        rounds: [
+          factoryRound(number: 1, causes: ['first']),
+          factoryRound(number: 2, causes: ['ci']),
+          factoryRound(number: 3, causes: ['question']),
+        ],
+      );
+      final json = full.toJson();
+      final latest = (json['rounds'] as List<dynamic>).last;
+      final summary = <String, dynamic>{
+        ...json,
+        'roundCount': 3,
+        'rounds': [latest],
+        'roundCauses': {'repairs': 2, 'questions': 1},
+      };
+      final item = FactoryItem.fromJson(hydrateFactorySummary(summary));
+
+      final view = WorkItemView.of('local', item, whole: false);
+      expect(view.roundCount, 3);
+      expect(view.rounds, isEmpty);
+      expect(view.roundLine, 'Repair 2 of 5 · 1 question');
+    });
   });
 
   group('the stop for rounds', () {
@@ -259,7 +288,9 @@ void main() {
 
       final item = _item(
         state: 'needs_input',
-        rounds: [factoryRound(number: 1, causes: ['first'])],
+        rounds: [
+          factoryRound(number: 1, causes: ['first']),
+        ],
       );
       final view = WorkItemView.of(
         'local',
@@ -280,11 +311,7 @@ void main() {
     });
 
     test('the merge-cap card says how many merges main has cost', () {
-      final copy = stopCopyOf(
-        'merge_cap',
-        '',
-        mergeCap: (used: 6, allowed: 6),
-      );
+      final copy = stopCopyOf('merge_cap', '', mergeCap: (used: 6, allowed: 6));
       expect(copy.title, mergeCapHeadline);
       expect(
         copy.explanation,
@@ -314,11 +341,10 @@ void main() {
           factoryRound(number: 6, causes: ['conflict']),
         ],
       );
-      expect(
-        mergeCostOf(item),
-        (used: 5, allowed: defaultMergeCap),
-        reason: 'the approval sets no cap, so the default six applies',
-      );
+      expect(mergeCostOf(item), (
+        used: 5,
+        allowed: defaultMergeCap,
+      ), reason: 'the approval sets no cap, so the default six applies');
 
       final older = _item(
         state: 'needs_input',

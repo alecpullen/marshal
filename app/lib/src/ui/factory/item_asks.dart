@@ -257,6 +257,7 @@ class _ItemAsksState extends State<ItemAsks> {
     if (old.item.version != widget.item.version) {
       _acceptError = null;
       _adoptError = null;
+      _retryError = null;
       _deliveryError = null;
       _changing = false;
     }
@@ -420,9 +421,7 @@ class _ItemAsksState extends State<ItemAsks> {
               onTap: () => _act(
                 context,
                 ask,
-                ask.actions.firstWhere(
-                  (action) => action.label == retryLabel,
-                ),
+                ask.actions.firstWhere((action) => action.label == retryLabel),
               ),
             ),
           ),
@@ -1048,7 +1047,9 @@ class _ItemAsksState extends State<ItemAsks> {
               try {
                 await widget.onRetryWork?.call(choice);
               } catch (error) {
-                if (mounted) setState(() => _retryError = describeFailure(error));
+                if (mounted) {
+                  setState(() => _retryError = describeFailure(error));
+                }
               }
             });
           // The person asked for the rounds and profile form, or the merges

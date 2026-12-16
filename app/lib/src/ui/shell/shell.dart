@@ -6004,6 +6004,7 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
           item,
           held: factory?.isHeld(widget.host, item.id) ?? false,
           hold: factory?.holdOf(widget.host, item.id),
+          whole: factory?.isFull(widget.host, item.id) ?? false,
         ),
     ];
     // A factory worker is not an independent agent (F6 decision 13).
@@ -6457,6 +6458,9 @@ class _FloorItemHostState extends State<_FloorItemHost> {
       // The bridge's derived status is what a stop card explains itself from
       // (factory-legibility D1, D3).
       status: store?.statusOf(host, item.id),
+      // The Floor lists summaries: the round list is built once the whole
+      // record has loaded, and the line above it reads before then.
+      whole: store?.isFull(host, item.id) ?? false,
     );
     final inbox = widget.inbox;
     final workerAsk = order.workerAsk;

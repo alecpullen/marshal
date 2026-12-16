@@ -2895,6 +2895,7 @@ class WorkItemView {
     required this.hasRound,
     this.roundLine,
     this.rounds = const [],
+    this.roundCount = 0,
     required this.findings,
     required this.activity,
     required this.now,
@@ -2972,6 +2973,11 @@ class WorkItemView {
   /// cause of its stop, the step it continues into, and whether a retry must
   /// grant rounds. Without one the card is built from the item alone, which
   /// keeps today's form.
+  ///
+  /// [whole] says whether [item] is its whole record rather than a list's
+  /// summary: a summary carries the latest round alone, its earlier rounds
+  /// placeholders with no content, so the round list is built for a whole
+  /// item alone. The line above it reads for both.
   factory WorkItemView.of(
     String host,
     FactoryItem item, {
@@ -2980,6 +2986,7 @@ class WorkItemView {
     FactoryHold? hold,
     FactoryItemStatus? status,
     DateTime? now,
+    bool whole = true,
   }) {
     final byID = {for (final each in items) each.id: each};
     final stack = item.stack;
@@ -3033,15 +3040,17 @@ class WorkItemView {
       ],
       hasRound: round != null,
       roundLine: roundLineOf(item),
+      roundCount: item.rounds.length,
       rounds: [
-        for (final each in item.rounds)
-          WorkItemRound(
-            number: each.number,
-            causes: [
-              for (final cause in each.causes ?? const <String>[])
-                roundCauseWords(cause),
-            ],
-          ),
+        if (whole)
+          for (final each in item.rounds)
+            WorkItemRound(
+              number: each.number,
+              causes: [
+                for (final cause in each.causes ?? const <String>[])
+                  roundCauseWords(cause),
+              ],
+            ),
       ],
       findings: [
         for (final finding in review?.findings ?? const <ReviewFinding>[])
@@ -3207,8 +3216,13 @@ class WorkItemView {
   final String? roundLine;
 
   /// The item's rounds, oldest first, each naming what it was for (design D7):
-  /// the item panel's round list.
+  /// the item panel's round list. Empty for a summary, whose earlier rounds
+  /// are placeholders with no content; only a whole item lists them.
   final List<WorkItemRound> rounds;
+
+  /// How many rounds the item has run: a whole item's rounds, or the count a
+  /// summary carries, which its placeholder rounds stand for (design D7).
+  final int roundCount;
 
   final List<WorkItemFinding> findings;
   final List<ActivityEntry> activity;

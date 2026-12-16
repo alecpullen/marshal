@@ -434,23 +434,29 @@ class _FloorItemViewState extends State<FloorItemView> {
   /// spent on, and one row per round naming its causes, oldest first.
   List<Widget> _rounds(BuildContext context) {
     final view = widget.itemView;
-    if (view == null || view.rounds.isEmpty) return const [];
-    final e = Ember.of(context);
+    if (view == null) return const [];
     final line = view.roundLine;
+    // A summary carries the counts of the rounds it leaves out, and its
+    // placeholder rounds say nothing about them: the line alone stands for it
+    // until its whole record has loaded (design D7).
+    if (view.rounds.isEmpty && line == null) return const [];
+    final e = Ember.of(context);
     return [
-      Label(roundsLabel, count: view.rounds.length),
+      Label(roundsLabel, count: view.roundCount),
       if (line != null) ...[
         const SizedBox(height: Space.s4),
         Text(line, style: e.small.tint(e.muted)),
       ],
-      const SizedBox(height: Space.s4),
-      Rows([
-        for (final round in view.rounds)
-          RowItem(
-            name: roundNumberWords(round.number),
-            description: round.causesWords,
-          ),
-      ]),
+      if (view.rounds.isNotEmpty) ...[
+        const SizedBox(height: Space.s4),
+        Rows([
+          for (final round in view.rounds)
+            RowItem(
+              name: roundNumberWords(round.number),
+              description: round.causesWords,
+            ),
+        ]),
+      ],
       const SizedBox(height: Space.s16),
     ];
   }

@@ -586,7 +586,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
               ),
           ]),
         ],
-        if (item.rounds.isNotEmpty) ...[
+        if (item.roundCount > 0 || item.roundLine != null) ...[
           const SizedBox(height: Space.s16),
           ..._rounds(context, item),
         ],
@@ -642,19 +642,21 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     final e = Ember.of(context);
     final line = item.roundLine;
     return [
-      Label(roundsLabel, count: item.rounds.length),
+      Label(roundsLabel, count: item.roundCount),
       if (line != null) ...[
         const SizedBox(height: Space.s4),
         Text(line, style: e.small.tint(e.muted)),
       ],
-      const SizedBox(height: Space.s4),
-      Rows([
-        for (final round in item.rounds)
-          RowItem(
-            name: roundNumberWords(round.number),
-            description: round.causesWords,
-          ),
-      ]),
+      if (item.rounds.isNotEmpty) ...[
+        const SizedBox(height: Space.s4),
+        Rows([
+          for (final round in item.rounds)
+            RowItem(
+              name: roundNumberWords(round.number),
+              description: round.causesWords,
+            ),
+        ]),
+      ],
     ];
   }
 

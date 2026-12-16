@@ -1435,7 +1435,8 @@ String _summaryLabel(
     final config = item.approvals.isEmpty
         ? item.draft.config
         : item.approvals.last.config;
-    return roundLineOf(item) ?? 'Repair ${item.rounds.length}/${config.maxRounds}';
+    return roundLineOf(item) ??
+        'Repair ${item.rounds.length}/${config.maxRounds}';
   }
   return switch (stage) {
     Stage.plan => item.state == 'draft' ? 'Draft' : 'Planning',

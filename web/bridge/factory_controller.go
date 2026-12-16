@@ -5975,7 +5975,15 @@ func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e Facto
 		return nil
 	}
 	dispatched, err := c.internalUpdate(i, "dispatch", func(dst *FactoryItem) error {
-		dst.Effects[len(dst.Effects)-1].Status = "dispatched"
+		last := &dst.Effects[len(dst.Effects)-1]
+		last.Status = "dispatched"
+		// The process generation that sent this effect, so a later boot can
+		// prove a restart, and not the step itself, left it in flight (design
+		// D1). It is recorded once, when the effect is first sent: a
+		// re-dispatch of the same effect is still the same turn's dispatch.
+		if last.BootID == "" {
+			last.BootID = c.bootID()
+		}
 		// A profile pre-publish check records its intent in the same append that
 		// dispatches the push effect, before the check can start, so recovery
 		// always has the request that preceded it. A legacy command writes none.
@@ -6244,6 +6252,11 @@ func (c *FactoryController) dispatchContinuation(ctx context.Context, item Facto
 		next := *last.Delegated
 		next.State = factoryDelegatedDispatched
 		last.Delegated = &next
+		// The boot that sent this continuation, recorded once: the proof that a
+		// restart, not the step, left it in flight reads this (design D1).
+		if last.BootID == "" {
+			last.BootID = c.bootID()
+		}
 		dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "continuation_dispatched", EffectID: e.ID, Message: d.ContinuationID})
 		return nil
 	})

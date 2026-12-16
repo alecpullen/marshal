@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -94,6 +95,7 @@ var factoryBridgeEffects = map[string]bool{
 	"stack":     true,
 	"restack":   true,
 	"update":    true,
+	"rerun":     true,
 }
 
 // admitDispatch reserves one Factory effect before the journal turns it from
@@ -239,10 +241,13 @@ func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (Factory
 			}
 		}
 	}
-	repo, _, forge, cred, err := f.forge(ctx, item)
+	repo, baseForge, forge, cred, err := f.forge(ctx, item)
 	if err != nil {
 		o.setError(err)
 		return o, err
+	}
+	if _, rerr := FactoryCheckRerunnerFor(baseForge); rerr == nil {
+		o.CheckReRunnable = true
 	}
 	if item.Branch != "" && o.RemoteHead == "" && f.fleet.git != nil {
 		gitRepo, ok := f.fleet.ws.Repo(item.RepoID)
@@ -307,6 +312,35 @@ func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (Factory
 			return o, e
 		} else {
 			o.CI = &ci
+		}
+	}
+	// A round whose checks failed may be failing on the target branch's head
+	// too: read the same check there so the item waits on the target rather
+	// than starting a round (design D6). An answer that cannot be read — no
+	// target head, no reader, a failed read — leaves TargetFailed empty, and the
+	// item goes back as today.
+	if o.CI != nil && len(item.Rounds) > 0 && len(item.Approvals) > 0 && f.fleet.git != nil {
+		r := item.Rounds[len(item.Rounds)-1]
+		if r.HeadSHA != "" && o.CI.HeadSHA == r.HeadSHA {
+			conf := item.Approvals[len(item.Approvals)-1].Config
+			state, _ := EvaluateFactoryCI(*o.CI, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged)
+			if state == "failed" || r.TargetWait != nil {
+				o.TargetChecked = true
+				if head, e := f.targetHead(ctx, item, repo, cred); e == nil && head != "" {
+					o.TargetCheckHead = head
+					if reader, rerr := FactoryCheckReaderFor(baseForge); rerr == nil {
+						for _, c := range factoryRoundFailedChecks(FactoryRound{HeadSHA: r.HeadSHA, CI: o.CI}) {
+							conclusion, found, rerr := reader.ReadFactoryCheck(ctx, repo, head, c.Key, cred)
+							if rerr != nil || !found {
+								continue
+							}
+							if conclusion == "failure" || conclusion == "error" {
+								o.TargetFailed = append(o.TargetFailed, c.Key)
+							}
+						}
+					}
+				}
+			}
 		}
 	}
 	return o, nil
@@ -492,33 +526,7 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		out.HeadSHA = head
 		out.TreeSHA = tree
 	case "publish":
-		if e.Worker == nil {
-			return out, fmt.Errorf("%w: publish worker missing", ErrFactoryRefused)
-		}
-		var dir string
-		if len(item.Rounds) > 0 {
-			a, rt, err := f.git.checkout(item, *e.Worker)
-			if err != nil {
-				return out, fmt.Errorf("%w: %v", ErrFactoryRefused, err)
-			}
-			dir = a.Project
-			if _, err = f.fleet.commitSession(ctx, rt, "Implement factory work for "+item.ID); err != nil {
-				return out, fmt.Errorf("%w: commit: %v", ErrFactoryUncertain, err)
-			}
-		}
-		// The project's own quick check runs here: after the round's commit and
-		// before anything is pushed, so a failure the host can find costs this
-		// round minutes instead of a CI round (design C4). It runs on the host,
-		// where the checkout is, whether the worker is containerized or not.
-		if factoryRunPrePushForPush(ctx, item, dir, factoryRoundBase(item), &out) {
-			return out, nil
-		}
-		head, tree, err := f.git.Publish(ctx, item, *e.Worker, factoryPublishExpected(item))
-		if err != nil {
-			return out, fmt.Errorf("%w: publish: %v", ErrFactoryUncertain, err)
-		}
-		out.HeadSHA = head
-		out.TreeSHA = tree
+		return f.executePublish(ctx, item, e, nil)
 	case "create_pr":
 		repo, base, forge, cred, err := f.forge(ctx, item)
 		if err != nil {
@@ -635,6 +643,44 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 				out.Report = &FactoryReport{OperationID: e.ID, Outcome: "complete", BaseSHA: oldBase, HeadSHA: oldHead, InputsAccessible: true, Summary: "the restack replayed the reviewed patches"}
 			}
 		}
+	case "rerun":
+		repo, baseForge, _, cred, err := f.forge(ctx, item)
+		if err != nil {
+			return out, fmt.Errorf("%w: %v", ErrFactoryRefused, err)
+		}
+		runner, err := FactoryCheckRerunnerFor(baseForge)
+		if err != nil {
+			return out, fmt.Errorf("%w: %v", ErrFactoryRefused, err)
+		}
+		if len(item.Rounds) == 0 {
+			return out, fmt.Errorf("%w: re-run without a round", ErrFactoryRefused)
+		}
+		r := item.Rounds[len(item.Rounds)-1]
+		failed := factoryRoundFailedChecks(r)
+		if len(failed) == 0 {
+			return out, fmt.Errorf("%w: re-run without a failed check", ErrFactoryRefused)
+		}
+		for _, c := range failed {
+			if _, ok := factoryRoundRerun(r, c.Key); ok {
+				continue
+			}
+			rec := FactoryCheckRerun{Key: c.Key, FailedID: c.ID, FailedURL: c.URL}
+			check := CheckInfo{Name: c.Key.Name, Conclusion: c.Conclusion, URL: c.URL, Ref: c.SHA}
+			if id, perr := strconv.ParseInt(c.ID, 10, 64); perr == nil {
+				check.ID = id
+			}
+			if err := runner.ReRunFactoryCheck(ctx, repo, check, cred); err != nil {
+				if errors.Is(err, ErrFactoryCheckReRunUnsupported) {
+					rec.Skipped = true
+					out.Reruns = append(out.Reruns, rec)
+					continue
+				}
+				return out, fmt.Errorf("%w: re-run %s: %v", ErrFactoryUncertain, c.Key.Name, err)
+			}
+			out.Reruns = append(out.Reruns, rec)
+		}
+		out.Confirmed = true
+		return out, nil
 	case "update":
 		return f.update(ctx, item, e)
 	case "implement", "review":
@@ -860,4 +906,92 @@ func (o *FactoryObservation) setError(err error) {
 	}
 	o.Error = err.Error()
 	o.ErrorCause = err
+}
+
+// executePublish keeps the pre-push check on the exact checkout to publish.
+// Only the controller supplies a journal writer, because it owns the
+// dispatched effect and its admission reservation.
+func (f *factoryEffects) executePublish(ctx context.Context, item FactoryItem, e FactoryEffect, record func(FactoryPublishPreparation) error) (FactoryOutcome, error) {
+	out := FactoryOutcome{EffectID: e.ID, Confirmed: true}
+	if e.Worker == nil {
+		return out, fmt.Errorf("%w: publish worker missing", ErrFactoryRefused)
+	}
+	co, recover, err := f.git.inspectPublishRecovery(ctx, item, e)
+	if recover {
+		return f.executeRecoveredPublish(ctx, item, e, co, err, record)
+	}
+	var dir string
+	if len(item.Rounds) > 0 {
+		a, rt, err := f.git.checkout(item, *e.Worker)
+		if err != nil {
+			return out, fmt.Errorf("%w: %v", ErrFactoryRefused, err)
+		}
+		dir = a.Project
+		if _, err = f.fleet.commitSession(ctx, rt, "Implement factory work for "+item.ID); err != nil {
+			return out, fmt.Errorf("%w: commit: %v", ErrFactoryUncertain, err)
+		}
+	}
+	if factoryRunPrePushForPush(ctx, item, dir, factoryRoundBase(item), &out) {
+		return out, nil
+	}
+	head, tree, err := f.git.Publish(ctx, item, *e.Worker, factoryPublishExpected(item))
+	if err != nil {
+		return out, fmt.Errorf("%w: publish: %v", ErrFactoryUncertain, err)
+	}
+	out.HeadSHA, out.TreeSHA = head, tree
+	return out, nil
+}
+
+func (f *factoryEffects) executeRecoveredPublish(ctx context.Context, item FactoryItem, e FactoryEffect, co factoryPublishCheckout, inspectErr error, record func(FactoryPublishPreparation) error) (FactoryOutcome, error) {
+	out := FactoryOutcome{EffectID: e.ID, Confirmed: true}
+	if inspectErr != nil {
+		return out, fmt.Errorf("%w: %w", errFactoryPublishHeld, inspectErr)
+	}
+	p, err := f.git.preparePublishTarget(ctx, item, e, co)
+	if err != nil {
+		return out, fmt.Errorf("%w: %w", errFactoryPublishHeld, err)
+	}
+	if e.PublishPreparation == nil {
+		if record == nil {
+			return out, fmt.Errorf("%w: the recovered target could not be journalled", errFactoryPublishHeld)
+		}
+		if err := record(p); err != nil {
+			return out, err
+		}
+		e.PublishPreparation = &p
+		co, _, err = f.git.inspectPublishRecovery(ctx, item, e)
+		if err != nil {
+			return out, fmt.Errorf("%w: %w", errFactoryPublishHeld, err)
+		}
+	}
+	if co.remote == p.Target && co.branch == item.Branch {
+		out.HeadSHA, out.TreeSHA = p.Target, p.TargetTree
+		return out, nil
+	}
+	if err := f.git.attachPublishTarget(ctx, item, co); err != nil {
+		return out, fmt.Errorf("%w: %w", errFactoryPublishHeld, err)
+	}
+	co, _, err = f.git.inspectPublishRecovery(ctx, item, e)
+	if err != nil {
+		return out, fmt.Errorf("%w: %w", errFactoryPublishHeld, err)
+	}
+	if co.remote != p.Target {
+		if factoryRunPrePushForPush(ctx, item, co.dir, factoryRoundBase(item), &out) {
+			return out, nil
+		}
+		co, _, err = f.git.inspectPublishRecovery(ctx, item, e)
+		if err != nil {
+			return out, fmt.Errorf("%w: %w", errFactoryPublishHeld, err)
+		}
+		if co.remote != p.Target {
+			if err := f.git.pushPublishTarget(ctx, item, co); err != nil {
+				if errors.Is(err, errFactoryPublishRetry) {
+					return out, err
+				}
+				return out, fmt.Errorf("%w: %w", errFactoryPublishHeld, err)
+			}
+		}
+	}
+	out.HeadSHA, out.TreeSHA = p.Target, p.TargetTree
+	return out, nil
 }

@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/model/factory_priority.dart';
 import 'package:marshal_app/src/model/floor_list_model.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
@@ -25,6 +26,9 @@ void main() {
     String waitingSince = '',
     String cause = '',
     String next = '',
+    String? priority,
+    String? effectivePriority,
+    String? inheritedFrom,
   }) => FactoryItemStatus(
     itemID: id,
     cause: cause,
@@ -36,6 +40,9 @@ void main() {
     observedAt: now.toIso8601String(),
     waitingOn: waitingOn,
     waitingSince: waitingSince,
+    priority: priority,
+    effectivePriority: effectivePriority,
+    inheritedFrom: inheritedFrom,
   );
 
   /// The Floor's orders over [items], exactly as the shell builds them.
@@ -65,6 +72,7 @@ void main() {
     FactoryCompletion? completion,
     DateTime? updatedAt,
     FactoryStack? stack,
+    String? priority,
   }) => (
     host: 'strix',
     item: factoryItem(
@@ -80,6 +88,7 @@ void main() {
       completion: completion,
       updatedAt: updatedAt,
       stack: stack,
+      priority: priority,
     ),
   );
 
@@ -1192,6 +1201,63 @@ void main() {
       ).allOrders;
 
       expect(orders.single.workerAsk, isNull);
+    });
+  });
+
+  group('priority', () {
+    test('a row reads the bridge\u2019s priority and names its donor', () {
+      final orders = ordersOf([
+        itemWaiting(
+          'item-1',
+          waitingOn: 'worker',
+          title: 'Fix the sign-in redirect',
+        ),
+        itemWaiting('item-2', waitingOn: 'worker'),
+      ]);
+      final statuses = {
+        ('strix', 'item-1'): statusOf(id: 'item-1', waitingOn: 'worker'),
+        ('strix', 'item-2'): statusOf(
+          id: 'item-2',
+          waitingOn: 'worker',
+          priority: 'normal',
+          effectivePriority: 'urgent',
+          inheritedFrom: 'item-1',
+        ),
+      };
+
+      final rows = floorListGroups(
+        orders,
+        statuses,
+        FloorGrouping.waitingOn,
+        now,
+      ).expand((group) => group.rows).toList();
+      final dependent = rows.firstWhere((row) => row.order.item.id == 'item-2');
+      expect(dependent.priority.own, FactoryPriority.normal);
+      expect(dependent.priority.effective, FactoryPriority.urgent);
+      expect(dependent.priority.inherited, isTrue);
+      expect(dependent.priority.inheritedFromTitle, 'Fix the sign-in redirect');
+      expect(dependent.priority.isNotable, isTrue);
+
+      final donor = rows.firstWhere((row) => row.order.item.id == 'item-1');
+      expect(donor.priority.own, FactoryPriority.normal);
+      expect(donor.priority.inherited, isFalse);
+      expect(donor.priority.isNotable, isFalse);
+    });
+
+    test('an item without a status reads its own stored tier', () {
+      final orders = ordersOf([
+        itemWaiting('item-1', waitingOn: 'worker', priority: 'high'),
+      ]);
+
+      final row = floorListGroups(
+        orders,
+        const <(String, String), FactoryItemStatus>{},
+        FloorGrouping.waitingOn,
+        now,
+      ).expand((group) => group.rows).single;
+      expect(row.priority.own, FactoryPriority.high);
+      expect(row.priority.effective, FactoryPriority.high);
+      expect(row.priority.inherited, isFalse);
     });
   });
 }

@@ -10,6 +10,7 @@
 import 'package:flutter/foundation.dart';
 
 import '../client/contract.g.dart';
+import 'factory_priority.dart';
 import 'floor_model.dart'
     show FloorOrderSummary, FloorUnreadableRow, workerAskReason;
 import 'merge_order.dart' show shortItemID;
@@ -45,10 +46,16 @@ class FloorListRow {
     required this.programmeLine,
     this.action,
     this.since,
+    this.priority = const PriorityInfo.normal(),
   });
 
   final FloorOrderSummary order;
   final FloorWaitGroup group;
+
+  /// The item's priority as the bridge derived it (factory queue priority D2),
+  /// read from the item's status or its own stored tier — never re-derived
+  /// from `needs` here.
+  final PriorityInfo priority;
 
   /// How long the item has waited on [group], e.g. "8h 23m", or a merge time.
   /// Empty when the bridge served no time: an age is never guessed.
@@ -358,6 +365,7 @@ List<FloorListRow> _rows(
     // is left out: the list says who has the next move, and it does not know.
     if (group == null) continue;
     final since = group == FloorWaitGroup.merged ? mergedAt : _sinceOf(status);
+    final donor = (status?.inheritedFrom ?? '').trim();
     rows.add(
       FloorListRow(
         order: order,
@@ -371,6 +379,12 @@ List<FloorListRow> _rows(
           _ => null,
         },
         since: since,
+        priority: PriorityInfo.fromWire(
+          priority: status?.priority ?? order.item.priority,
+          effectivePriority: status?.effectivePriority,
+          inheritedFrom: status?.inheritedFrom,
+          inheritedFromTitle: donor.isEmpty ? null : (titles[donor] ?? donor),
+        ),
       ),
     );
   }

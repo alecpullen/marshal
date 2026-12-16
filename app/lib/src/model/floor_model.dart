@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import '../client/contract.g.dart';
 import 'age.dart';
 import 'dag_model.dart';
+import 'factory_priority.dart';
 import 'nav_model.dart' show projectName;
 import 'overview_model.dart' show HostCapacity, SpendSummary;
 import 'plan_progress.dart' show PlanTaskProgress;
@@ -31,6 +32,7 @@ class FloorOrderSummary {
     this.held = false,
     this.hold,
     this.workerAsk,
+    this.priority = const PriorityInfo.normal(),
   });
 
   final String host;
@@ -43,6 +45,11 @@ class FloorOrderSummary {
   final int totalSteps;
   final String progressLabel;
   final String summaryLabel;
+
+  /// The item's priority as the bridge derived it (factory queue priority D2):
+  /// its own tier, the effective tier, and the donor that raised it when one
+  /// did. A bridge that served no status leaves the item's own tier alone.
+  final PriorityInfo priority;
 
   /// The status the summary is tinted with: the order's own, except that an
   /// order waiting on checks one of which has failed reads as failed.
@@ -134,6 +141,8 @@ class FloorQueueRow {
     required this.rank,
     required this.reason,
     required this.status,
+    this.priority = const PriorityInfo.normal(),
+    this.showTierGroup = false,
   });
 
   final String itemID;
@@ -151,6 +160,14 @@ class FloorQueueRow {
   final String reason;
 
   final ThreadStatus status;
+
+  /// The item's priority as the bridge derived it (factory queue priority D2),
+  /// never re-derived in Dart.
+  final PriorityInfo priority;
+
+  /// Whether the waiting list draws tier headers: true when any waiting row
+  /// is above `normal`, so an unprioritized queue is calm and unchanged.
+  final bool showTierGroup;
 }
 
 /// One node of the queue's order graph: an order queued or running now.
@@ -567,6 +584,7 @@ FloorModel buildFloorModel({
   Set<(String, String)> heldItems = const {},
   Map<(String, String), FactoryHold> holds = const {},
   List<FloorUnreadableRow> unreadable = const [],
+  Map<(String, String), FactoryItemStatus> statuses = const {},
   DateTime? now,
 }) {
   final activeItems = [
@@ -669,6 +687,7 @@ FloorModel buildFloorModel({
         wait: queueHost == null || entry.host != queueHost
             ? null
             : waitOf[entry.item.id],
+        itemStatus: statuses[(entry.host, entry.item.id)],
         title: orderTitle,
       );
 
@@ -796,6 +815,9 @@ _QueueProjection _projectQueue(
     for (final row in rows)
       if ((row.waiting ?? '').trim().isNotEmpty) row,
   ];
+  final showTierGroup = waitingRows.any(
+    (row) => row.priority.effective != FactoryPriority.normal,
+  );
   final waiting = <FloorQueueRow>[
     for (final (index, row) in waitingRows.indexed)
       FloorQueueRow(
@@ -805,6 +827,8 @@ _QueueProjection _projectQueue(
         rank: index + 1,
         reason: _queueReason(row, title),
         status: _queueStatus(row),
+        priority: row.priority,
+        showTierGroup: showTierGroup,
       ),
   ];
 
@@ -972,13 +996,15 @@ Map<String, int> _queueLayers(List<QueueRow> rows, Set<String> inGraph) {
 /// One order's card. [wait] is the queue's row for it when the queue says it
 /// waits on the scheduler: nothing runs for it then, so it is idle however its
 /// state reads, and its summary says what it waits for in words. [title] names
-/// another order for those words.
+/// another order for those words. [itemStatus] is what the bridge derived about
+/// the item, the source of its priority when it served one.
 FloorOrderSummary _summarize(
   String host,
   FactoryItem item, {
   required bool held,
   FactoryHold? hold,
   QueueRow? wait,
+  FactoryItemStatus? itemStatus,
   required String Function(String) title,
 }) {
   final stage = stageOf(item);
@@ -1022,6 +1048,30 @@ FloorOrderSummary _summarize(
     held: held,
     hold: hold,
     workerAsk: waitsOnPerson(waiting) ? wait?.ask : null,
+    priority: _priorityOf(
+      own: itemStatus?.priority ?? item.priority,
+      effective: itemStatus?.effectivePriority,
+      inheritedFrom: itemStatus?.inheritedFrom,
+      title: title,
+    ),
+  );
+}
+
+/// One item's priority from the bridge's own fields: its status when the
+/// bridge served one, else its own stored tier. The effective tier and donor
+/// come from the bridge alone — nothing here walks `needs` a second time.
+PriorityInfo _priorityOf({
+  required String? own,
+  String? effective,
+  String? inheritedFrom,
+  required String Function(String) title,
+}) {
+  final donor = (inheritedFrom ?? '').trim();
+  return PriorityInfo.fromWire(
+    priority: own,
+    effectivePriority: effective,
+    inheritedFrom: inheritedFrom,
+    inheritedFromTitle: donor.isEmpty ? null : title(donor),
   );
 }
 

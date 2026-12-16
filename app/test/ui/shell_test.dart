@@ -647,10 +647,11 @@ void main() {
       EmberApp(brightness: Brightness.light, home: shell),
     );
 
-    // Settings' sidebar is its twelve sections in the design's order (F7
-    // decision 7), under the row that leaves the place. Agents is external
-    // agents plan 2's section, beside Models; Factory is the queue's own
-    // (queue spec §8) and sits last, after the design's sections.
+    // Settings' sidebar is its sections in the design's order (F7 decision
+    // 7), under the row that leaves the place. Agents is external agents plan
+    // 2's section, beside Models; Factory is the queue's own (queue spec §8);
+    // Audit is who-did-what plan 3's. The sections added after the design's
+    // ten sit last, so the design's keep their order and their addresses.
     final labels = [
       for (final row in tester.widgetList<NavRow>(
         find.descendant(
@@ -674,6 +675,7 @@ void main() {
       'Access',
       'General',
       'Factory',
+      'Audit',
     ]);
   });
 

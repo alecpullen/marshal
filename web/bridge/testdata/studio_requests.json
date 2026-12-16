@@ -589,7 +589,6 @@
     "http": "GET",
     "path": "/api/factory/items",
     "query": [
-      "before",
       "limit",
       "state",
       "view"
@@ -601,6 +600,7 @@
     "http": "GET",
     "path": "/api/factory/items",
     "query": [
+      "before",
       "limit",
       "state",
       "view"
@@ -676,6 +676,13 @@
     "query": [
       "view"
     ],
+    "body": []
+  },
+  {
+    "method": "factoryItemUsage",
+    "http": "GET",
+    "path": "/api/factory/items/item-1/usage",
+    "query": [],
     "body": []
   },
   {

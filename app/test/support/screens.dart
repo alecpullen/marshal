@@ -2955,6 +2955,18 @@ final screens = <ScreenCase>[
       for (final kind in requiredStates) kind: () => _floorUnwell(state: kind),
     },
   ),
+  // A restart on its way (fast restart, R8): the Floor's health block says
+  // what build it is moving to, how it ends and what it waits on, and offers
+  // to pause the turns a full drain is waiting for.
+  for (final drain in _floorDrainStates)
+    ScreenCase(
+      name: 'floor · restarting (${drain.name})',
+      ready: () => _floorRestarting(drain),
+      states: {
+        for (final kind in requiredStates)
+          kind: () => _floorRestarting(drain, state: kind),
+      },
+    ),
   // One scheduling pass has not returned (factory reliability finding 2): the
   // scheduler is inside it, so no work is being started, and the Floor says so
   // past the threshold the bridge warns at.
@@ -7983,6 +7995,113 @@ Widget _floorUnwell({StateKind? state}) => FloorScreen(
   onAttachTui: (_) {},
   onOpenTranscript: (_, _) {},
 );
+
+/// One drain state the Floor can draw a restart row for (fast restart, R8):
+/// its name for the gallery, and the drain the row is built from.
+class _FloorDrainCase {
+  const _FloorDrainCase(this.name, this.drain);
+  final String name;
+  final HostDrain drain;
+}
+
+/// The drain states the Floor's restart row is drawn for: installing, a
+/// hand-over draining, a full drain waiting on turns, one asked to yield,
+/// activating, and an older daemon reporting no kind.
+final _floorDrainStates = <_FloorDrainCase>[
+  _FloorDrainCase('installing', _floorDrain(kind: 'handover', phase: 'installing')),
+  _FloorDrainCase('handover draining', _floorDrain(kind: 'handover')),
+  _FloorDrainCase(
+    'full draining',
+    _floorDrain(
+      kind: 'full',
+      fullReason: 'these agents are not socket-served',
+      blockers: [
+        contract.DrainBlocker(owner: 'worker-a', name: 'worker-a', running: 2),
+      ],
+    ),
+  ),
+  _FloorDrainCase(
+    'yield requested',
+    _floorDrain(
+      kind: 'full',
+      blockers: [
+        contract.DrainBlocker(owner: 'worker-a', name: 'worker-a', running: 2),
+      ],
+      yieldAsked: true,
+    ),
+  ),
+  _FloorDrainCase('activating', _floorDrain(kind: 'handover', phase: 'activating')),
+  _FloorDrainCase('older daemon', _floorDrain(kind: '')),
+];
+
+/// One host's daemon update as the Floor reads it, four minutes into a
+/// restart. The timing is [shellNow]'s, so the row's trailing value is "4m".
+HostDrain _floorDrain({
+  required String kind,
+  String phase = 'draining',
+  String? fullReason,
+  List<contract.DrainBlocker> blockers = const [],
+  bool yieldAsked = false,
+  HostDrainControl control = HostDrainControl.permitted,
+}) => HostDrain(
+  host: 'studio-box',
+  instanceId: 'instance-1',
+  control: control,
+  yieldAsked: yieldAsked,
+  confirmedAt: shellNow,
+  reachable: true,
+  status: contract.DrainStatus(
+    instanceID: 'instance-1',
+    operationID: kind.isEmpty ? null : 'op-1',
+    revision: 4,
+    phase: contract.DrainPhase.fromWire(phase),
+    running: const contract.DrainPair(id: 'pair-0', version: '1.0.0'),
+    target: const contract.DrainPair(id: 'pair-1', version: '1.1.0'),
+    observedAt: shellNow.millisecondsSinceEpoch,
+    requestedAt: shellNow
+        .subtract(const Duration(minutes: 4))
+        .millisecondsSinceEpoch,
+    kind: kind,
+    fullReason: fullReason,
+    yield: false,
+    blockers: blockers.isEmpty ? null : blockers,
+  ),
+);
+
+/// The Floor while a host's daemon restarts (fast restart, R8): the health
+/// block draws the restart row from a real [HostDrain] through
+/// [factoryHealthRows], so the row cannot drift from what the Floor draws.
+Widget _floorRestarting(_FloorDrainCase drain, {StateKind? state}) =>
+    FloorScreen(
+      model: _floorModel(
+        health: factoryHealthRows(
+          'studio-box',
+          contract.FactoryHealth(
+            scheduler: 'running',
+            lastPassAt: shellNow.toIso8601String(),
+            failures: 0,
+            lastErrorAt: '',
+            forgePausedTil: '',
+            failingItems: 0,
+            idleItems: 0,
+          ),
+          shellNow,
+          drain: drain.drain,
+        ),
+      ),
+      now: shellNow,
+      state: state,
+      staleAge: state == StateKind.stale ? '4m' : null,
+      onRetry: () {},
+      onOpenHostUpdate: (_) {},
+      onPauseRunningWork: (_) async {},
+      onNewWorkOrder: () {},
+      onSelectOrder: (_, _) {},
+      onSelectProject: (_) {},
+      onSelectHost: (_) {},
+      onAttachTui: (_) {},
+      onOpenTranscript: (_, _) {},
+    );
 
 /// The Floor while one scheduling pass has run far past the time a pass takes
 /// (factory reliability finding 2): the scheduler is inside that pass, so no

@@ -3668,12 +3668,13 @@ type FactoryController struct {
 	closing     bool
 	active      sync.WaitGroup
 	execCancels map[string]context.CancelFunc
-	// collectCancels holds the lifetime of each collection a recovery pass
-	// handed to a background goroutine (fast restart, R2 decision 6). Quiesce
-	// cancels it with execCancels: a collected turn still running must not hold
-	// a graceful shutdown open for its length. The effect stays dispatched, so
-	// the next boot collects it again.
-	collectCancels map[string]context.CancelFunc
+	// collectCancels holds each collection a recovery pass handed to a
+	// background goroutine, keyed by effect (fast restart, R2 decision 6). One
+	// collector runs per effect: a pass that finds the effect already being
+	// collected leaves it alone. Quiesce cancels it with execCancels: a collected
+	// turn still running must not hold a graceful shutdown open for its length.
+	// The effect stays dispatched, so the next boot collects it again.
+	collectCancels map[string]*factoryCollector
 	// Tests may pause after durable dispatch and before execution admission.
 	beforeExecute func()
 	// Tests may pause an admitted goroutine before its adapter call.
@@ -3778,7 +3779,7 @@ func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func(
 			hosts[factoryHostLocal] = newFactoryLocalHost(nil, nil, nil)
 		}
 	}
-	return &FactoryController{store: store, effects: effects, hosts: hosts, now: now, execCancels: map[string]context.CancelFunc{}, collectCancels: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, passWatchAfter: time.After, diskSpace: defaultDiskSpace()}
+	return &FactoryController{store: store, effects: effects, hosts: hosts, now: now, execCancels: map[string]context.CancelFunc{}, collectCancels: map[string]*factoryCollector{}, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, passWatchAfter: time.After, diskSpace: defaultDiskSpace()}
 }
 
 // hostFor resolves one host by id, defaulting an item from before placement to
@@ -4187,8 +4188,8 @@ func (c *FactoryController) Quiesce() error {
 	// closes the wait rather than making the shutdown wait out the turn; the
 	// effect stays dispatched, so the next boot collects it again (fast
 	// restart, R2 decision 6).
-	for _, cancel := range c.collectCancels {
-		cancel()
+	for _, collector := range c.collectCancels {
+		collector.cancel()
 	}
 	c.mu.Unlock()
 	c.active.Wait()

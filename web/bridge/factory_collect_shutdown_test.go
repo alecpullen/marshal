@@ -69,6 +69,31 @@ func dispatchedCollectItem(t *testing.T, store *FactoryStore, now time.Time) Fac
 	return item
 }
 
+// TestFactoryCollectorCleanUpLeavesANewerCollectorsCancel proves a collector's
+// clean-up removes only its own entry: a newer collector for the same effect
+// keeps its cancel and its context is not cancelled by the older one's end.
+func TestFactoryCollectorCleanUpLeavesANewerCollectorsCancel(t *testing.T) {
+	c := &FactoryController{collectCancels: map[string]*factoryCollector{}}
+	olderCtx, olderCancel := context.WithCancel(context.Background())
+	newerCtx, newerCancel := context.WithCancel(context.Background())
+	defer newerCancel()
+	older := &factoryCollector{itemID: "item-1", cancel: olderCancel}
+	newer := &factoryCollector{itemID: "item-1", cancel: newerCancel}
+	c.collectCancels["op1"] = newer
+
+	c.finishCollector("op1", older)
+
+	if c.collectCancels["op1"] != newer {
+		t.Fatal("the older collector's clean-up forgot the newer collector's cancel")
+	}
+	if newerCtx.Err() != nil {
+		t.Fatal("the older collector's clean-up cancelled the newer collector's context")
+	}
+	if olderCtx.Err() == nil {
+		t.Fatal("the older collector's clean-up did not cancel its own context")
+	}
+}
+
 // TestFactoryQuiesceReturnsWhileACollectedTurnRuns proves a restart's shutdown
 // finishes when a turn it is collecting outlives it: a recovery pass leaves a
 // collection that is already running for the effect alone, and Quiesce's

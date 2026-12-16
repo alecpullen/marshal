@@ -17925,6 +17925,7 @@ class CallerIdentity {
     required this.configured,
     required this.trusted,
     this.reason,
+    this.header,
   });
 
   final Actor actor;
@@ -17934,6 +17935,12 @@ class CallerIdentity {
   final bool trusted;
   /// Reason says why not, when a header is configured and not trusted.
   final String? reason;
+  /// Header names the request header the operator named as the identity
+  /// header, when one is configured (who-did-what D1, D9). It is a setting's
+  /// name, never a secret and never a person: the Studio's Access section
+  /// reads it to suggest Tailscale's setup where this listener cannot trust
+  /// a Tailscale header.
+  final String? header;
 
   factory CallerIdentity.fromJson(Map<String, dynamic> json) {
     return CallerIdentity(
@@ -17944,6 +17951,7 @@ class CallerIdentity {
       configured: json['configured'] as bool,
       trusted: json['trusted'] as bool,
       reason: json['reason'] as String?,
+      header: json['header'] as String?,
     );
   }
 
@@ -17954,6 +17962,9 @@ class CallerIdentity {
     json['trusted'] = trusted;
     if (reason != null) {
       json['reason'] = reason;
+    }
+    if (header != null) {
+      json['header'] = header;
     }
     return json;
   }
@@ -23113,6 +23124,7 @@ enum TrustState {
 /// ProjectStatus is one project as GET /api/projects reports it.
 class ProjectStatus {
   const ProjectStatus({
+    this.id,
     required this.root,
     required this.available,
     this.error,
@@ -23124,6 +23136,12 @@ class ProjectStatus {
     this.rawEnums = const {},
   });
 
+  /// ID is the daemon's opaque project id: the key every project-scoped
+  /// route that cannot take a path uses, `PUT /api/marshal/access/default`
+  /// among them. It is empty for a root the daemon has not minted one for,
+  /// which is what lets a client tell "no id yet" from an id it did not
+  /// expect.
+  final String? id;
   final String root;
   final bool available;
   final String? error;
@@ -23160,6 +23178,7 @@ class ProjectStatus {
       rawEnums['trust'] = trustWire;
     }
     return ProjectStatus(
+      id: json['id'] as String?,
       root: json['root'] as String,
       available: json['available'] as bool,
       error: json['error'] as String?,
@@ -23177,6 +23196,9 @@ class ProjectStatus {
 
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
+    if (id != null) {
+      json['id'] = id;
+    }
     json['root'] = root;
     json['available'] = available;
     if (error != null) {

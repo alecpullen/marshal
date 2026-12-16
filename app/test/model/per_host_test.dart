@@ -105,16 +105,26 @@ void main() {
 
     expect(forProject.of('/home/u/alpha'), 'value for /home/u/alpha');
     expect(
-      forProject.of('/home/u/beta'),
+      forProject.of('/home/u/alpha'),
       'value for /home/u/alpha',
-      reason: 'a new first project must not drop an open edit',
+      reason: 'the first project keeps its value',
     );
-    expect(forProject.of(''), 'value for /home/u/alpha');
     expect(built, ['/home/u/alpha']);
+
+    // A second project has its own value, not the first one's: a menu that
+    // showed the first project's model under another project's name would
+    // read and write the wrong project.
+    expect(forProject.of('/home/u/beta'), 'value for /home/u/beta');
+    expect(
+      forProject.of('/home/u/alpha'),
+      'value for /home/u/alpha',
+      reason: 'choosing another project keeps the one an edit is open on',
+    );
+    expect(built, ['/home/u/alpha', '/home/u/beta']);
 
     forProject.dispose();
     forProject.dispose();
-    expect(disposed, ['value for /home/u/alpha']);
+    expect(disposed, ['value for /home/u/alpha', 'value for /home/u/beta']);
   });
 
   test('a project value never built is not disposed', () {

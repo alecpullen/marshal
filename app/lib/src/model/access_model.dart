@@ -20,6 +20,14 @@ enum AccessRowKind {
   newLink,
 }
 
+/// Whether [header] is one Tailscale's `tailscale serve` fills for a tailnet
+/// user: `Tailscale-User-Login` or `Tailscale-User-Name` (who-did-what D9).
+/// HTTP header names ignore case.
+bool _tailscaleHeader(String? header) {
+  final name = (header ?? '').trim().toLowerCase();
+  return name == 'tailscale-user-login' || name == 'tailscale-user-name';
+}
+
 /// A failure of the person's own making: a link with no agent, or a lifetime
 /// outside the bridge's bounds.
 @immutable
@@ -145,9 +153,18 @@ class AccessModel extends SectionModel<AccessRow> {
     }
     if (!id.trusted) {
       final reason = (id.reason ?? '').trim();
-      return reason.isEmpty
+      final why = reason.isEmpty
           ? 'This daemon cannot see who you are'
           : 'This daemon cannot see who you are: $reason';
+      if (!_tailscaleHeader(id.header)) return why;
+      // tailscale serve adds Tailscale-User-Login and Tailscale-User-Name and
+      // can proxy to a unix web listener, which the listener trusts
+      // (who-did-what D9): suggest that setup where it cannot trust them.
+      return '$why. For a tailnet, set [daemon] web_listen = "unix", '
+          'web_url = the address tailscale serve publishes, '
+          'web_identity_header = "Tailscale-User-Login" and '
+          'web_identity_name_header = "Tailscale-User-Name", then run '
+          'marshal daemon install and tailscale serve unix:<web.sock>';
     }
     final name = (id.actor.name ?? '').trim();
     if (name.isEmpty) {

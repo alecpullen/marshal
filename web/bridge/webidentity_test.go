@@ -1,8 +1,10 @@
 package bridge
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -211,6 +213,71 @@ func TestMCPNeverReadsTheProxyIdentityHeader(t *testing.T) {
 	if sawHeader != "alice" {
 		t.Errorf("/mcp saw %s = %q, want it untouched", header, sawHeader)
 	}
+}
+
+// TestTheIdentityRouteNamesTheConfiguredHeader: the Studio's Access section can
+// suggest Tailscale's setup only if it sees which header the operator named
+// (who-did-what D9). The route answers the header's name, never the secret.
+func TestTheIdentityRouteNamesTheConfiguredHeader(t *testing.T) {
+	const (
+		header = "Tailscale-User-Login"
+		secret = "proxy-secret-value"
+	)
+	s := &Server{}
+	s.SetWebIdentity(WebIdentity{
+		Network: "tcp",
+		Header:  header,
+		Secret:  secret,
+	})
+	rec := httptest.NewRecorder()
+	s.identity(rec, httptest.NewRequest(http.MethodGet, "/api/identity", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (%s)", rec.Code, rec.Body)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode the identity: %v", err)
+	}
+	if got := body["header"]; got != header {
+		t.Errorf("header = %v, want %q", got, header)
+	}
+	if strings.Contains(rec.Body.String(), secret) {
+		t.Errorf("the identity route reported the proxy secret: %s", rec.Body)
+	}
+}
+
+// TestTheTailscaleHeaderFollowsTheTrustRule: tailscale serve adds
+// Tailscale-User-Login and Tailscale-User-Name, and the same trust rule
+// decides where that header is believed (who-did-what D9). A loopback listener
+// with no operator secret records the request as unidentified; a unix listener,
+// which only the socket's mode and group admit, records the named person.
+func TestTheTailscaleHeaderFollowsTheTrustRule(t *testing.T) {
+	const (
+		header = "Tailscale-User-Login"
+		name   = "Tailscale-User-Name"
+		person = "alecpullen2@gmail.com"
+	)
+	request := func() *http.Request {
+		r := httptest.NewRequest(http.MethodGet, "/api/daemon", nil)
+		r.Header.Set(header, person)
+		r.Header.Set(name, "Alec Pullen")
+		return r
+	}
+	t.Run("a loopback listener with no secret records the request as unidentified", func(t *testing.T) {
+		id := WebIdentity{Network: "tcp", Header: header, NameHeader: name}
+		if got, want := id.actor(request()), (Actor{Kind: ActorUnidentified}); got != want {
+			t.Errorf("actor = %+v, want %+v", got, want)
+		}
+	})
+	if trusted, reason := (WebIdentity{Network: "unix", Header: header, NameHeader: name}).Trusted(); !trusted {
+		t.Fatalf("a unix listener does not trust the header: %s", reason)
+	}
+	t.Run("a unix listener with the same header records the named person", func(t *testing.T) {
+		id := WebIdentity{Network: "unix", Header: header, NameHeader: name}
+		if got, want := id.actor(request()), (Actor{Kind: ActorPerson, Name: person}); got != want {
+			t.Errorf("actor = %+v, want %+v", got, want)
+		}
+	})
 }
 
 // identityRequest builds a request carrying header=value, and the proxy secret

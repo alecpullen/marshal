@@ -213,9 +213,7 @@ void main() {
 
   test('a record with a summary is worded by it', () async {
     page([
-      record(
-        summary: "changed the factory's host settings",
-      ),
+      record(summary: "changed the factory's host settings"),
       record(ts: '2026-12-14T02:00:00Z'),
     ]);
     final model = modelOf(

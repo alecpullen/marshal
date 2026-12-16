@@ -1883,6 +1883,34 @@ final _auditRecords = <contract.AuditRecord>[
     project: '/srv/widgets',
     status: 201,
   ),
+  // A settings write whose changed fields are on the allowlist: each carries
+  // its new value (D8).
+  const contract.AuditRecord(
+    ts: '2026-11-17T03:05:00Z',
+    actor: contract.Actor(kind: 'person', name: 'alice'),
+    surface: 'web',
+    method: 'PUT',
+    route: 'PUT /api/factory/host-settings',
+    changes: [
+      contract.AuditChange(field: 'lanes', value: '16'),
+      contract.AuditChange(field: 'checkoutGrace', value: '5m'),
+    ],
+    status: 200,
+  ),
+  // A settings write whose changed fields are not on the allowlist: the field's
+  // name alone is recorded (D8).
+  const contract.AuditRecord(
+    ts: '2026-11-17T03:04:00Z',
+    actor: contract.Actor(kind: 'person', name: 'bob'),
+    surface: 'web',
+    method: 'PUT',
+    route: 'PUT /api/factory/host-settings',
+    changes: [
+      contract.AuditChange(field: 'maxRounds'),
+      contract.AuditChange(field: 'attempts'),
+    ],
+    status: 200,
+  ),
 ];
 
 /// A log whose newest record is a refusal the transport answered 200: a

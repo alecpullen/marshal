@@ -329,6 +329,7 @@ class AuditRow {
     this.subject = AuditSubject.none,
     this.subjectId = '',
     this.project = '',
+    this.changes = const [],
   });
 
   /// A row's identity in the list: the record's moment and route, which no two
@@ -373,6 +374,35 @@ class AuditRow {
 
   /// The project the record names or concerns; empty when it names none.
   final String project;
+
+  /// The fields a settings write changed (D8): each with its name and, only
+  /// when the field is on the allowlist, its new value. Empty on a record of
+  /// anything but a settings write, and on one written before changes were
+  /// recorded.
+  final List<AuditFieldChange> changes;
+}
+
+/// One field a settings write changed, as the sheet and the row read it (D8).
+@immutable
+class AuditFieldChange {
+  const AuditFieldChange(this.field, {this.value});
+
+  /// The setting's name, as the settings document names it.
+  final String field;
+
+  /// The field's new value, or null when the field is not on the allowlist.
+  final String? value;
+
+  /// One line: "lanes → 16" where a value was recorded, and the field's name
+  /// alone where it was not.
+  String get line => value == null ? field : '$field → $value';
+}
+
+/// A record's changes as one short line for its row: each field's line, cut
+/// with an ellipsis so the row keeps one line.
+String auditChangesShort(List<AuditFieldChange> changes) {
+  final line = [for (final change in changes) change.line].join(' · ');
+  return line.length <= 60 ? line : '${line.substring(0, 59)}…';
 }
 
 /// Settings' Audit section (who-did-what D5): what changed on this host, newest
@@ -652,6 +682,10 @@ class AuditLogModel extends SectionModel<AuditRow> {
       subject: subject,
       subjectId: subjectId,
       project: record.project ?? '',
+      changes: [
+        for (final change in record.changes ?? const <AuditChange>[])
+          AuditFieldChange(change.field, value: change.value),
+      ],
     );
   }
 

@@ -10,6 +10,7 @@ import (
 	"marshal/internal/acpwire"
 	"marshal/internal/llm/provider"
 	"marshal/internal/llm/schema"
+	"marshal/web/bridge"
 )
 
 // synthStep is one scripted answer: what the fake provider streams for one
@@ -1042,8 +1043,11 @@ func TestOCRAttribution(t *testing.T) {
 		for _, d := range res.OCRDispositions {
 			byID[d.EvidenceID] = d
 		}
-		if byID["f1"].Status != "confirmed" || byID["f1"].Finding != 3 || byID["f2"].Finding != 2 {
-			t.Fatalf("dispositions = %+v, want positional references kept for repeated titles", res.OCRDispositions)
+		if byID["f1"].Status != "confirmed" || byID["f1"].Finding != 2 || byID["f2"].Finding != 1 {
+			t.Fatalf("dispositions = %+v, want retained positional references for repeated titles", res.OCRDispositions)
+		}
+		if res.Findings[byID["f1"].Finding-1].Path != "b.go" || res.Findings[byID["f2"].Finding-1].Path != "a.go" {
+			t.Fatalf("dispositions resolved to %+v, want b.go and a.go", res.Findings)
 		}
 	})
 
@@ -1146,4 +1150,70 @@ func TestOCRAttribution(t *testing.T) {
 			t.Fatalf("prompt lost the earlier round's required answer: %s", prompt)
 		}
 	})
+}
+
+// TestOCRAttributionAcrossHostAndBridge runs the host's synthesis
+// normalization (synthesizeParse) and then the bridge's resolution over the
+// same wire answer, so a dropped nameless nit cannot shift a disposition's
+// finding reference at the boundary (factory OCR D5).
+func TestOCRAttributionAcrossHostAndBridge(t *testing.T) {
+	ocrCtx := &acpwire.SynthesizeOCRContext{RunID: "run-1", EvidenceIDs: []string{"f1", "f2", "f3"}}
+	raw := ocrAttributionPayload(t,
+		[]map[string]any{
+			{"severity": "nit", "title": "", "path": "a.go", "line": 0, "body": "", "outsideRepair": false},
+			ocrAttributionFinding("should-fix", "Same title", "b.go"),
+			ocrAttributionFinding("should-fix", "Same title", "c.go"),
+		},
+		[]map[string]any{
+			ocrAttributionDisposition("run-1", "f1", "confirmed", "verified in source", 3),
+			ocrAttributionDisposition("run-1", "f2", "duplicate", "same as the other", 2),
+			ocrAttributionDisposition("run-1", "f3", "confirmed", "points at a dropped nit", 1),
+		})
+	res, err := synthesizeParse(raw, acpwire.SynthesizeRoleReviewer, ocrCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := bridge.ResolveSynthesizedReportOCR(wire,
+		bridge.FactoryEffect{ID: "review-1", ExpectedBase: "base", ExpectedHead: "head"},
+		acpwire.SynthesizeRoleReviewer, "run-1", []string{"f1", "f2", "f3"})
+	if err != nil {
+		t.Fatalf("bridge resolution: %v", err)
+	}
+	if len(report.Findings) != 2 {
+		t.Fatalf("findings = %+v, want the nameless nit dropped once", report.Findings)
+	}
+	if report.Findings[0].Path != "b.go" || report.Findings[1].Path != "c.go" {
+		t.Fatalf("findings = %+v, want b.go then c.go", report.Findings)
+	}
+	for _, f := range report.Findings {
+		if f.Title != "Same title" || f.Severity != "should-fix" {
+			t.Fatalf("finding = %+v, want repeated titles and the reviewer's severity", f)
+		}
+	}
+	byID := map[string]bridge.FactoryOCRDisposition{}
+	for _, d := range report.OCRDispositions {
+		byID[d.EvidenceID] = d
+	}
+	if len(byID) != 3 {
+		t.Fatalf("dispositions = %+v, want all three supplied ids", report.OCRDispositions)
+	}
+	if d := byID["f1"]; d.Status != "confirmed" || d.Finding != 2 || d.Reason != "verified in source" {
+		t.Fatalf("f1 disposition = %+v, want finding 2 (c.go)", d)
+	}
+	if d := byID["f1"]; report.Findings[d.Finding-1].Path != "c.go" {
+		t.Fatalf("f1 resolved to %+v, want c.go", report.Findings[d.Finding-1])
+	}
+	if d := byID["f2"]; d.Status != "duplicate" || d.Finding != 1 || d.Reason != "same as the other" {
+		t.Fatalf("f2 disposition = %+v, want finding 1 (b.go)", d)
+	}
+	if d := byID["f2"]; report.Findings[d.Finding-1].Path != "b.go" {
+		t.Fatalf("f2 resolved to %+v, want b.go", report.Findings[d.Finding-1])
+	}
+	if d := byID["f3"]; d.Status != "unverified" || d.Finding != 0 {
+		t.Fatalf("f3 disposition = %+v, want unverified for the dropped nit", d)
+	}
 }

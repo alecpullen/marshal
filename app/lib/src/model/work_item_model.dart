@@ -2546,7 +2546,7 @@ WorkItemOcr? ocrOfRound(FactoryRound? round, {String mode = ''}) {
   // The reviewer's dispositions live on the round's review report, resolved by
   // the bridge against the retained findings. A finding reference outside the
   // retained review findings is unverified, never pointed at another round.
-  final retained = round.review?.findings?.length ?? 0;
+  final retained = round.review?.findings.length ?? 0;
   final dispositions = <WorkItemOcrDisposition>[
     for (final disposition
         in round.review?.ocrDispositions ?? const <FactoryOCRDisposition>[])

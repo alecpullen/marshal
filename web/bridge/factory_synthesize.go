@@ -378,11 +378,35 @@ func (f *Fleet) synthesizeFactoryReport(ctx context.Context, req factorySynthReq
 	if err != nil {
 		return factorySynthResponse{}, err
 	}
+	return decodeFactorySynthResponse(raw)
+}
+
+// decodeFactorySynthResponse decodes one host/synthesize_report answer as the
+// control call returned it.
+func decodeFactorySynthResponse(raw []byte) (factorySynthResponse, error) {
 	var res factorySynthResponse
 	if err := json.Unmarshal(raw, &res); err != nil {
 		return factorySynthResponse{}, fmt.Errorf("decode host/synthesize_report result: %w", err)
 	}
 	return res, nil
+}
+
+// ResolveSynthesizedReportOCR decodes one host/synthesize_report answer (raw
+// JSON, as the control call returned it) and resolves the reviewer's OCR
+// adjudications against the report's retained findings (factory OCR D5). It is
+// the bridge's half of the attribution boundary, exported so the host's
+// synthesis normalization and the bridge's resolution can be exercised as one
+// path across the boundary, not only each half.
+func ResolveSynthesizedReportOCR(raw json.RawMessage, effect FactoryEffect, role, runID string, evidenceIDs []string, requiredAnswers ...string) (FactoryReport, error) {
+	res, err := decodeFactorySynthResponse(raw)
+	if err != nil {
+		return FactoryReport{}, err
+	}
+	var ocr *factorySynthOCRContext
+	if len(evidenceIDs) > 0 {
+		ocr = &factorySynthOCRContext{RunID: runID, EvidenceIDs: evidenceIDs}
+	}
+	return factoryReportFromSynthesisOCR(res, effect, role, ocr, requiredAnswers...)
 }
 
 // factorySynthParams renders a request as the params object controlCall sends.

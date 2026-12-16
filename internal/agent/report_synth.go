@@ -774,7 +774,13 @@ func synthesizeNormalizeReview(res *acpwire.SynthesizeReportResult, outcome stri
 		return nil
 	}
 	kept := make([]acpwire.SynthesizeFinding, 0, len(res.Findings))
-	for _, finding := range res.Findings {
+	// retained maps each 1-based position in the reviewer's original findings
+	// to its 1-based position among the retained findings, or 0 when it was
+	// dropped (a nameless nit). A disposition's finding reference names the
+	// original list, so it must be remapped here, before the answer leaves the
+	// host, or it would resolve against the wrong finding in the bridge.
+	retained := make(map[int]int, len(res.Findings))
+	for n, finding := range res.Findings {
 		finding.Severity = strings.TrimSpace(finding.Severity)
 		finding.Title = strings.TrimSpace(finding.Title)
 		finding.Path = strings.TrimSpace(finding.Path)
@@ -783,6 +789,7 @@ func synthesizeNormalizeReview(res *acpwire.SynthesizeReportResult, outcome stri
 		}
 		if finding.Title == "" {
 			if finding.Severity == acpwire.FindingNit {
+				retained[n+1] = 0
 				continue
 			}
 			return fmt.Errorf("a %q finding needs a title, or a body to take one from", finding.Severity)
@@ -793,6 +800,7 @@ func synthesizeNormalizeReview(res *acpwire.SynthesizeReportResult, outcome stri
 			return fmt.Errorf("finding severity %q is not one of %q, %q or %q", finding.Severity, acpwire.FindingBlocking, acpwire.FindingShouldFix, acpwire.FindingNit)
 		}
 		kept = append(kept, finding)
+		retained[n+1] = len(kept)
 	}
 	// A completed review genuinely found nothing: the empty slice says so, and a
 	// consumer can tell it from "there was no review".
@@ -809,17 +817,19 @@ func synthesizeNormalizeReview(res *acpwire.SynthesizeReportResult, outcome stri
 		answers = nil
 	}
 	res.FindingAnswers = answers
-	synthesizeNormalizeOCRDispositions(res, ocr)
+	synthesizeNormalizeOCRDispositions(res, ocr, retained)
 	return nil
 }
 
 // synthesizeNormalizeOCRDispositions normalizes a reviewer's OCR adjudications
 // against the supplied evidence ids (factory OCR D5). Only a supplied id is
 // kept; a malformed or conflicting entry becomes visibly unverified; a
-// confirmed or duplicate entry without a finding reference is unverified; and a
-// supplied id with no adjudication is recorded as unverified rather than
-// silently dropped. No OCR severity is copied onto a finding.
-func synthesizeNormalizeOCRDispositions(res *acpwire.SynthesizeReportResult, ocr *acpwire.SynthesizeOCRContext) {
+// confirmed or duplicate entry without a retained finding reference is
+// unverified; and a supplied id with no adjudication is recorded as unverified
+// rather than silently dropped. retained maps the reviewer's original 1-based
+// finding positions to the retained findings' positions, so a dropped nameless
+// nit never shifts a reference. No OCR severity is copied onto a finding.
+func synthesizeNormalizeOCRDispositions(res *acpwire.SynthesizeReportResult, ocr *acpwire.SynthesizeOCRContext, retained map[int]int) {
 	if ocr == nil {
 		res.OCRDispositions = nil
 		return
@@ -871,11 +881,14 @@ func synthesizeNormalizeOCRDispositions(res *acpwire.SynthesizeReportResult, ocr
 		}
 		if d.Status == "dismissed" || d.Status == "unverified" {
 			d.Finding = 0
-		} else if d.Finding <= 0 {
-			// A confirmed or duplicate adjudication must reference a final
-			// finding; without one it is visibly unverified.
+		} else if retainedIndex, ok := retained[d.Finding]; d.Finding <= 0 || !ok || retainedIndex <= 0 {
+			// A confirmed or duplicate adjudication must reference a retained
+			// finding; a dropped nit or an out-of-range reference is visibly
+			// unverified.
 			d.Status = "unverified"
 			d.Finding = 0
+		} else {
+			d.Finding = retainedIndex
 		}
 		existing, ok := byID[d.EvidenceID]
 		if !ok {

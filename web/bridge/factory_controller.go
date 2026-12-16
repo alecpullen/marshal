@@ -2825,6 +2825,7 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 type FactoryController struct {
 	store       *FactoryStore
 	effects     FactoryEffects
+	hosts       map[string]factoryHost
 	now         func() time.Time
 	mu          sync.Mutex
 	ready       bool
@@ -2928,7 +2929,38 @@ func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func(
 	// that waits, a retarget, a resume after waiting) take theirs from here.
 	clock := now
 	now = func() time.Time { return clock().UTC() }
-	return &FactoryController{store: store, effects: effects, now: now, execCancels: map[string]context.CancelFunc{}, collectCancels: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, passWatchAfter: time.After, diskSpace: defaultDiskSpace()}
+	hosts := map[string]factoryHost{}
+	if provider, ok := effects.(interface{ factoryHosts() map[string]factoryHost }); ok {
+		for id, h := range provider.factoryHosts() {
+			hosts[id] = h
+		}
+	}
+	if hosts[factoryHostLocal] == nil {
+		if fx, ok := effects.(*factoryEffects); ok {
+			hosts[factoryHostLocal] = fx.localHost()
+		} else {
+			hosts[factoryHostLocal] = newFactoryLocalHost(nil, nil, nil)
+		}
+	}
+	return &FactoryController{store: store, effects: effects, hosts: hosts, now: now, execCancels: map[string]context.CancelFunc{}, collectCancels: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, passWatchAfter: time.After, diskSpace: defaultDiskSpace()}
+}
+
+// hostFor resolves one host by id, defaulting an item from before placement to
+// the local host.
+func (c *FactoryController) hostFor(hostID string) (factoryHost, error) {
+	if hostID == "" {
+		hostID = factoryHostLocal
+	}
+	if h := c.hosts[hostID]; h != nil {
+		return h, nil
+	}
+	if hostID == factoryHostLocal {
+		if fx, ok := c.effects.(*factoryEffects); ok {
+			return fx.localHost(), nil
+		}
+		return newFactoryLocalHost(nil, nil, nil), nil
+	}
+	return nil, fmt.Errorf("%w: unknown factory host %q", ErrFactoryRefused, hostID)
 }
 
 // SetPullRecorder installs the recorder the controller calls when it first

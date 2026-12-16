@@ -1,0 +1,405 @@
+package bridge
+
+import (
+	"context"
+	"errors"
+	"fmt"
+)
+
+// factoryHostLocal is the host id of the daemon that holds the factory's
+// journal: the home itself. Every existing item and worker reads as this host
+// until a placement names another (design H1, H2).
+const factoryHostLocal = "local"
+
+// factoryCheckoutState is what the factory reads of a worker's checkout: the
+// commit and tree it stands on, the branch it has checked out and whether it
+// is dirty or in the middle of a rebase or merge. It is plain data; no path
+// crosses the host seam.
+type factoryCheckoutState struct {
+	Head       string
+	Tree       string
+	Branch     string
+	Dirty      bool
+	InProgress bool
+}
+
+// factoryHostResult is what a host produces for the home to publish: the head
+// and tree of a worker's result, and in plan 3 a bundle of the commits the
+// home lacks.
+type factoryHostResult struct {
+	HeadSHA string
+	TreeSHA string
+}
+
+// factoryPrePushRun is the result of running the item's configured pre-push
+// check on the host that holds the checkout. StopReason and the fields beside
+// it are set exactly when the check stops the publish, as
+// factoryPrePushCheckResult does for the home.
+type factoryPrePushRun struct {
+	Check      *FactoryPrePush
+	StopReason string
+	Error      string
+	Output     string
+	Confirmed  bool
+}
+
+// factoryHost names every operation the factory performs on a worker or its
+// checkout (design H2, decision 1). Each operation is named, bounded and
+// checked on the host; none takes a path, a command or arbitrary git
+// arguments. Operations that work on the forge, the home's mirror, pull
+// requests, integration bases and conflict confirmation stay on the home and
+// are not part of this interface.
+type factoryHost interface {
+	// Spawn starts one worker for an item's role.
+	Spawn(ctx context.Context, item FactoryItem, role, effectID string) (FactoryWorker, error)
+	// Observe reads the item's workers from the host alone: which run, and
+	// whether their turns and active work are idle, including the workers a
+	// dispatched spawn created before the journal copied them.
+	Observe(ctx context.Context, item FactoryItem) (FactoryObservation, error)
+	// ObserveWorkers is Observe without the spawn recovery scan, for the
+	// scheduler's read that must not touch the forge.
+	ObserveWorkers(ctx context.Context, item FactoryItem) (FactoryObservation, error)
+	// ExecuteTurn runs one implement or review turn.
+	ExecuteTurn(ctx context.Context, item FactoryItem, effect FactoryEffect) (FactoryOutcome, error)
+	// ContinueTurn runs a dependent continuation prompt on a worker session.
+	ContinueTurn(ctx context.Context, item FactoryItem, effect FactoryEffect) (FactoryOutcome, error)
+	// CollectTurn completes a dispatched turn from the turn it was journalled
+	// with, as fast-restart 2 defines its outcome.
+	CollectTurn(ctx context.Context, item FactoryItem, effect FactoryEffect) (FactoryOutcome, error)
+	// ObserveChildren reads a worker session's child projection.
+	ObserveChildren(ctx context.Context, item FactoryItem, delegated FactoryDelegatedTurn) (FactoryChildSession, error)
+	// CancelChildren stops the children a delegated turn owns.
+	CancelChildren(ctx context.Context, item FactoryItem) error
+	// ContinuationEvidence reads a session's transcript proof for one
+	// delegated continuation.
+	ContinuationEvidence(ctx context.Context, item FactoryItem, effect FactoryEffect) (factoryContinuationEvidence, error)
+	// Park stops an idle worker's runtime and records it parked, keeping its
+	// checkout and saved session.
+	Park(ctx context.Context, item FactoryItem, worker FactoryWorker) error
+	// Resume restarts a parked worker on its retained checkout and session.
+	Resume(ctx context.Context, item FactoryItem, worker FactoryWorker) error
+	// ResumeFresh starts a new runtime and session for a worker from the
+	// published head, retaining the checkout.
+	ResumeFresh(ctx context.Context, item FactoryItem, worker FactoryWorker) (FactoryWorker, error)
+	// Stop ends every live worker runtime of the item.
+	Stop(ctx context.Context, item FactoryItem) ([]string, error)
+	// LiveWorkerRuntimes names the item's workers that have a live runtime and
+	// refuses when stopping them would be unsafe.
+	LiveWorkerRuntimes(ctx context.Context, item FactoryItem) ([]string, error)
+	// Cancel sends the ACP turn cancellation to an item's live workers.
+	Cancel(ctx context.Context, item FactoryItem) error
+	// SettleLost settles a worker whose runtime a restart or lost host took.
+	SettleLost(ctx context.Context, item FactoryItem, worker FactoryWorker) error
+	// Reattach brings a persisted worker's runtime back after a restart.
+	Reattach(ctx context.Context, item FactoryItem, worker FactoryWorker) error
+	// WorkerLive reports whether the host holds a live runtime for a worker.
+	WorkerLive(ctx context.Context, item FactoryItem, worker FactoryWorker) bool
+	// Seed creates the item's owned branch and commits the approved inputs.
+	Seed(ctx context.Context, item FactoryItem, worker FactoryWorker) (head, tree string, err error)
+	// CommitSession commits the worker's session in its checkout.
+	CommitSession(ctx context.Context, item FactoryItem, worker FactoryWorker, message string) error
+	// CheckoutState reads the worker's checkout state.
+	CheckoutState(ctx context.Context, item FactoryItem, worker FactoryWorker) (factoryCheckoutState, error)
+	// PrePush runs the item's configured pre-push check in the worker's
+	// checkout.
+	PrePush(ctx context.Context, item FactoryItem, worker FactoryWorker, base string) (factoryPrePushRun, error)
+	// Restack replays the worker's branch onto a new base.
+	Restack(ctx context.Context, item FactoryItem, worker FactoryWorker, oldBase, newBase string) (head, tree string, conflicts []string, err error)
+	// ReviewCarried reports whether a restack replayed the same patches.
+	ReviewCarried(ctx context.Context, item FactoryItem, worker FactoryWorker, oldBase, oldHead, newBase, newHead string) (bool, error)
+	// MergeTarget merges the target head into the worker's published head.
+	MergeTarget(ctx context.Context, item FactoryItem, worker FactoryWorker, head, target string) (newHead, tree string, conflicts []string, err error)
+	// UndoTargetMerge puts the checkout back after a merge the factory will not
+	// push.
+	UndoTargetMerge(ctx context.Context, item FactoryItem, worker FactoryWorker, head string) error
+	// ProduceResult reads the worker's result for the home to push.
+	ProduceResult(ctx context.Context, item FactoryItem, worker FactoryWorker) (factoryHostResult, error)
+	// Release removes a finished item's worker and its checkout.
+	Release(ctx context.Context, item FactoryItem, worker FactoryWorker) error
+}
+
+// factoryLocalHost is today's code behind the host seam: the fleet of the home
+// daemon itself and the git and worker code that drives its checkouts and
+// agents. It is the only implementation in plan 2.
+type factoryLocalHost struct {
+	fleet   *Fleet
+	workers *factoryWorkers
+	git     *factoryGit
+}
+
+func newFactoryLocalHost(fleet *Fleet, workers *factoryWorkers, git *factoryGit) *factoryLocalHost {
+	if workers == nil {
+		workers = newFactoryWorkers(fleet)
+	}
+	if git == nil {
+		git = newFactoryGit(fleet)
+	}
+	return &factoryLocalHost{fleet: fleet, workers: workers, git: git}
+}
+
+func (h *factoryLocalHost) Spawn(ctx context.Context, item FactoryItem, role, effectID string) (FactoryWorker, error) {
+	if h.fleet == nil {
+		return FactoryWorker{}, fmt.Errorf("%w: fleet unavailable", ErrFactoryRefused)
+	}
+	return h.fleet.SpawnFactoryWorker(ctx, item, role, effectID)
+}
+
+func (h *factoryLocalHost) Observe(ctx context.Context, item FactoryItem) (FactoryObservation, error) {
+	if h.fleet == nil || h.workers == nil {
+		return FactoryObservation{}, fmt.Errorf("%w: fleet unavailable", ErrFactoryRefused)
+	}
+	o, err := h.workers.Observe(ctx, item)
+	if err != nil {
+		return o, err
+	}
+	// A spawn response can be lost before the worker is copied into the
+	// item. The persisted agent tag is the only acceptable recovery match.
+	for _, e := range item.Effects {
+		if e.Kind != "spawn" || (e.Status != "dispatched" && e.Status != "uncertain") {
+			continue
+		}
+		for _, a := range h.fleet.ws.Agents() {
+			if a.FactoryItemID == item.ID && a.FactorySpawnEffectID == e.ID && a.FactoryRole == e.WorkerRole {
+				o.Workers = append(o.Workers, FactoryWorker{AgentID: a.ID, SessionID: a.SessionID, Role: a.FactoryRole, SpawnEffectID: e.ID, Parked: a.FactoryParked})
+			}
+		}
+	}
+	return o, nil
+}
+
+func (h *factoryLocalHost) ObserveWorkers(ctx context.Context, item FactoryItem) (FactoryObservation, error) {
+	if h.fleet == nil || h.workers == nil {
+		return FactoryObservation{}, fmt.Errorf("%w: fleet unavailable", ErrFactoryRefused)
+	}
+	return h.workers.Observe(ctx, item)
+}
+
+func (h *factoryLocalHost) ExecuteTurn(ctx context.Context, item FactoryItem, effect FactoryEffect) (FactoryOutcome, error) {
+	return h.workers.Execute(ctx, item, effect)
+}
+
+func (h *factoryLocalHost) ContinueTurn(ctx context.Context, item FactoryItem, effect FactoryEffect) (FactoryOutcome, error) {
+	return h.workers.Continue(ctx, item, effect)
+}
+
+func (h *factoryLocalHost) CollectTurn(ctx context.Context, item FactoryItem, effect FactoryEffect) (FactoryOutcome, error) {
+	return h.workers.Collect(ctx, item, effect)
+}
+
+func (h *factoryLocalHost) ObserveChildren(ctx context.Context, item FactoryItem, delegated FactoryDelegatedTurn) (FactoryChildSession, error) {
+	return h.workers.observeChildren(ctx, item, delegated)
+}
+
+func (h *factoryLocalHost) CancelChildren(ctx context.Context, item FactoryItem) error {
+	return h.workers.cancelChildren(ctx, item)
+}
+
+func (h *factoryLocalHost) ContinuationEvidence(ctx context.Context, item FactoryItem, effect FactoryEffect) (factoryContinuationEvidence, error) {
+	return h.workers.continuationEvidence(ctx, item, effect)
+}
+
+func (h *factoryLocalHost) Park(ctx context.Context, item FactoryItem, worker FactoryWorker) error {
+	if h.fleet == nil {
+		return fmt.Errorf("%w: fleet unavailable", ErrFactoryRefused)
+	}
+	return h.fleet.ParkFactoryWorker(ctx, worker)
+}
+
+func (h *factoryLocalHost) Resume(ctx context.Context, item FactoryItem, worker FactoryWorker) error {
+	if h.fleet == nil {
+		return fmt.Errorf("%w: fleet unavailable", ErrFactoryRefused)
+	}
+	return h.fleet.ResumeFactoryWorker(ctx, worker.AgentID)
+}
+
+func (h *factoryLocalHost) ResumeFresh(ctx context.Context, item FactoryItem, worker FactoryWorker) (FactoryWorker, error) {
+	if h.fleet == nil {
+		return FactoryWorker{}, fmt.Errorf("%w: fleet unavailable", ErrFactoryRefused)
+	}
+	return h.fleet.ResumeFactoryWorkerFresh(ctx, item, worker)
+}
+
+func (h *factoryLocalHost) Stop(ctx context.Context, item FactoryItem) ([]string, error) {
+	if h.fleet == nil {
+		return nil, fmt.Errorf("%w: fleet unavailable", ErrFactoryRefused)
+	}
+	return h.fleet.StopFactoryWorkerRuntimes(ctx, item)
+}
+
+func (h *factoryLocalHost) LiveWorkerRuntimes(ctx context.Context, item FactoryItem) ([]string, error) {
+	if h.fleet == nil {
+		return nil, fmt.Errorf("%w: fleet unavailable", ErrFactoryRefused)
+	}
+	return h.fleet.FactoryLiveWorkerRuntimes(ctx, item)
+}
+
+func (h *factoryLocalHost) Cancel(ctx context.Context, item FactoryItem) error {
+	if h.fleet == nil {
+		return fmt.Errorf("%w: fleet unavailable", ErrFactoryRefused)
+	}
+	for _, w := range item.Workers {
+		if w.Parked {
+			continue
+		}
+		a, ok := h.fleet.ws.Agent(w.AgentID)
+		if !ok || a.FactoryItemID != item.ID || a.FactoryRole != w.Role || a.SessionID != w.SessionID {
+			return fmt.Errorf("%w: worker ownership unconfirmed", ErrFactoryUncertain)
+		}
+		rt, err := h.fleet.runtimeForAgent(w.AgentID)
+		if err != nil {
+			return fmt.Errorf("%w: runtime unavailable: %v", ErrFactoryUncertain, err)
+		}
+		if err = rt.reg.Cancel(ctx, w.SessionID); err != nil {
+			return fmt.Errorf("%w: ACP cancel: %v", ErrFactoryUncertain, err)
+		}
+	}
+	return nil
+}
+
+func (h *factoryLocalHost) SettleLost(ctx context.Context, item FactoryItem, worker FactoryWorker) error {
+	if h.fleet == nil {
+		return fmt.Errorf("%w: fleet unavailable", ErrFactoryRefused)
+	}
+	a, ok := h.fleet.ws.Agent(worker.AgentID)
+	if !ok || a.FactoryItemID != item.ID || a.FactoryRole != worker.Role || a.FactorySpawnEffectID != worker.SpawnEffectID {
+		return fmt.Errorf("factory: worker ownership mismatch")
+	}
+	if a.FactoryParked {
+		return nil
+	}
+	if _, err := h.fleet.runtimeForAgent(worker.AgentID); err != nil {
+		if errors.Is(err, ErrUnknownAgent) && a.Interrupted && a.SessionID != "" {
+			return h.fleet.parkAbsentFactoryWorker(a)
+		}
+		return err
+	}
+	return h.fleet.ParkFactoryWorker(ctx, worker)
+}
+
+func (h *factoryLocalHost) Reattach(ctx context.Context, item FactoryItem, worker FactoryWorker) error {
+	if h.fleet == nil {
+		return nil
+	}
+	return h.fleet.reattachFactoryWorker(ctx, item, worker)
+}
+
+func (h *factoryLocalHost) WorkerLive(_ context.Context, _ FactoryItem, worker FactoryWorker) bool {
+	if h.fleet == nil {
+		return false
+	}
+	_, err := h.fleet.runtimeForAgent(worker.AgentID)
+	return err == nil
+}
+
+func (h *factoryLocalHost) Seed(ctx context.Context, item FactoryItem, worker FactoryWorker) (head, tree string, err error) {
+	if h.git == nil {
+		return "", "", fmt.Errorf("factory: git unavailable")
+	}
+	return h.git.Seed(ctx, item, worker)
+}
+
+func (h *factoryLocalHost) CommitSession(ctx context.Context, item FactoryItem, worker FactoryWorker, message string) error {
+	if h.git == nil || h.fleet == nil {
+		return fmt.Errorf("factory: git unavailable")
+	}
+	_, rt, err := h.git.checkout(item, worker)
+	if err != nil {
+		return err
+	}
+	_, err = h.fleet.commitSession(ctx, rt, message)
+	return err
+}
+
+func (h *factoryLocalHost) CheckoutState(ctx context.Context, item FactoryItem, worker FactoryWorker) (factoryCheckoutState, error) {
+	if h.git == nil {
+		return factoryCheckoutState{}, fmt.Errorf("factory: git unavailable")
+	}
+	a, _, err := h.git.checkout(item, worker)
+	if err != nil {
+		return factoryCheckoutState{}, err
+	}
+	head, tree, branch, dirty, err := h.git.state(ctx, a.Project)
+	if err != nil {
+		return factoryCheckoutState{}, err
+	}
+	return factoryCheckoutState{
+		Head:       head,
+		Tree:       tree,
+		Branch:     branch,
+		Dirty:      dirty,
+		InProgress: h.workers.checkoutMidOperation(ctx, a.Project),
+	}, nil
+}
+
+func (h *factoryLocalHost) PrePush(ctx context.Context, item FactoryItem, worker FactoryWorker, base string) (factoryPrePushRun, error) {
+	if h.git == nil {
+		return factoryPrePushRun{}, fmt.Errorf("factory: git unavailable")
+	}
+	a, _, err := h.git.checkout(item, worker)
+	if err != nil {
+		return factoryPrePushRun{}, err
+	}
+	out := FactoryOutcome{}
+	stopped := factoryRunPrePushForPush(ctx, item, a.Project, base, &out)
+	run := factoryPrePushRun{Check: out.PrePush}
+	if stopped {
+		run.StopReason, run.Error, run.Output, run.Confirmed = out.StopReason, out.Error, out.Output, out.Confirmed
+	}
+	return run, nil
+}
+
+func (h *factoryLocalHost) Restack(ctx context.Context, item FactoryItem, worker FactoryWorker, oldBase, newBase string) (head, tree string, conflicts []string, err error) {
+	if h.git == nil {
+		return "", "", nil, fmt.Errorf("factory: git unavailable")
+	}
+	return h.git.Restack(ctx, item, worker, oldBase, newBase)
+}
+
+func (h *factoryLocalHost) ReviewCarried(ctx context.Context, item FactoryItem, worker FactoryWorker, oldBase, oldHead, newBase, newHead string) (bool, error) {
+	if h.git == nil {
+		return false, fmt.Errorf("factory: git unavailable")
+	}
+	return h.git.ReviewCarried(ctx, item, worker, oldBase, oldHead, newBase, newHead)
+}
+
+func (h *factoryLocalHost) MergeTarget(ctx context.Context, item FactoryItem, worker FactoryWorker, head, target string) (newHead, tree string, conflicts []string, err error) {
+	if h.git == nil {
+		return "", "", nil, fmt.Errorf("factory: git unavailable")
+	}
+	return h.git.MergeTarget(ctx, item, worker, head, target)
+}
+
+func (h *factoryLocalHost) UndoTargetMerge(ctx context.Context, item FactoryItem, worker FactoryWorker, head string) error {
+	if h.git == nil {
+		return fmt.Errorf("factory: git unavailable")
+	}
+	return h.git.UndoTargetMerge(ctx, item, worker, head)
+}
+
+func (h *factoryLocalHost) ProduceResult(ctx context.Context, item FactoryItem, worker FactoryWorker) (factoryHostResult, error) {
+	if h.git == nil {
+		return factoryHostResult{}, fmt.Errorf("factory: git unavailable")
+	}
+	a, _, err := h.git.checkout(item, worker)
+	if err != nil {
+		return factoryHostResult{}, err
+	}
+	if worker.Role != "implementer" {
+		return factoryHostResult{}, fmt.Errorf("factory: only implementer can publish")
+	}
+	head, tree, branch, dirty, err := h.git.state(ctx, a.Project)
+	if err != nil {
+		return factoryHostResult{}, err
+	}
+	if branch != item.Branch || dirty {
+		return factoryHostResult{}, fmt.Errorf("factory: publication requires clean owned branch")
+	}
+	return factoryHostResult{HeadSHA: head, TreeSHA: tree}, nil
+}
+
+func (h *factoryLocalHost) Release(ctx context.Context, item FactoryItem, worker FactoryWorker) error {
+	if h.fleet == nil {
+		return fmt.Errorf("%w: fleet unavailable", ErrFactoryRefused)
+	}
+	return h.fleet.RetireFactoryWorker(ctx, item, worker)
+}

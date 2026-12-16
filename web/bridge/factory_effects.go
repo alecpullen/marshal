@@ -46,6 +46,7 @@ type factoryEffects struct {
 	fleet     *Fleet
 	workers   *factoryWorkers
 	git       *factoryGit
+	hosts     map[string]factoryHost
 	openForge func(context.Context, FactoryItem) (Repo, Forge, FactoryForge, Credential, error)
 	// previewSource reads the preview-environment report a description
 	// renders. It is a seam so a test can state the report without a forge.
@@ -53,7 +54,47 @@ type factoryEffects struct {
 }
 
 func NewFactoryEffects(fleet *Fleet) FactoryEffects {
-	return &factoryEffects{fleet: fleet, workers: newFactoryWorkers(fleet), git: newFactoryGit(fleet)}
+	fx := &factoryEffects{fleet: fleet, workers: newFactoryWorkers(fleet), git: newFactoryGit(fleet)}
+	fx.hosts = map[string]factoryHost{factoryHostLocal: newFactoryLocalHost(fleet, fx.workers, fx.git)}
+	return fx
+}
+
+// localHost builds the local implementation around whatever the adapter holds.
+// Effects adapters constructed as literals in tests have no hosts map; they
+// still read through the local host, which is the one implementation plan 2
+// ships (design H2, decision 3).
+func (f *factoryEffects) localHost() factoryHost {
+	return newFactoryLocalHost(f.fleet, f.workers, f.git)
+}
+
+// factoryHosts answers the host map the controller holds beside its effects.
+func (f *factoryEffects) factoryHosts() map[string]factoryHost {
+	if f == nil {
+		return nil
+	}
+	if f.hosts != nil {
+		return f.hosts
+	}
+	return map[string]factoryHost{factoryHostLocal: f.localHost()}
+}
+
+// hostFor resolves one host by id, defaulting an item from before placement to
+// the local host.
+func (f *factoryEffects) hostFor(hostID string) (factoryHost, error) {
+	if hostID == "" {
+		hostID = factoryHostLocal
+	}
+	if h := f.hosts[hostID]; h != nil {
+		return h, nil
+	}
+	if hostID == factoryHostLocal {
+		return f.localHost(), nil
+	}
+	return nil, fmt.Errorf("%w: unknown factory host %q", ErrFactoryRefused, hostID)
+}
+
+func (f *factoryEffects) hostForItem(item FactoryItem) (factoryHost, error) {
+	return f.hostFor(item.HostID)
 }
 
 // drainAccount is the fleet whose drain account this adapter's launches reserve

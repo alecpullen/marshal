@@ -149,4 +149,73 @@ void main() {
           'fixture makes',
     );
   });
+
+  test('a shadow setting submits its profile alias and no descriptor', () {
+    final model = HandoffModel(
+      defaults: const ProjectDefaults(
+        repoID: 'alpha',
+        targetBranch: 'main',
+        implementerRouting: {'profile': 'single'},
+        reviewerRouting: {'profile': 'single'},
+        maxRounds: 5,
+        ocrMode: 'shadow',
+        ocrProfile: 'local',
+        ocrProfiles: [
+          OcrProfile(
+            alias: 'local',
+            digest: 'a1',
+            origin: 'http://127.0.0.1:11434',
+            model: 'qwen3-coder',
+            version: '0.1.0',
+            available: true,
+          ),
+        ],
+      ),
+      projectRoot: _root,
+      title: 'Add the alpha endpoint',
+      plan: '## Task 1\nAdd the endpoint.\n',
+      spec: 'The alpha service answers GET /health.',
+      choices: _choices,
+      create: (_) async =>
+          throw UnimplementedError('the fixture is never posted'),
+    );
+    addTearDown(model.dispose);
+    model.setNoRequiredCIAcknowledged(true);
+
+    final wire = jsonDecode(jsonEncode(model.draft.toJson()))
+        as Map<String, dynamic>;
+    final config = wire['config'] as Map<String, dynamic>;
+    // A project names a profile; the host resolves the descriptor, so the
+    // request carries the alias alone (factory OCR D2, D3).
+    expect(config['ocr'], {'mode': 'shadow', 'profile': 'local'});
+  });
+
+  test('a project that keeps OCR off sends no ocr setting', () {
+    final model = HandoffModel(
+      defaults: const ProjectDefaults(
+        repoID: 'alpha',
+        targetBranch: 'main',
+        implementerRouting: {'profile': 'single'},
+        reviewerRouting: {'profile': 'single'},
+        maxRounds: 5,
+      ),
+      projectRoot: _root,
+      title: 'Add the alpha endpoint',
+      plan: '## Task 1\nAdd the endpoint.\n',
+      spec: 'The alpha service answers GET /health.',
+      choices: _choices,
+      create: (_) async =>
+          throw UnimplementedError('the fixture is never posted'),
+    );
+    addTearDown(model.dispose);
+    model.setNoRequiredCIAcknowledged(true);
+
+    final config =
+        (jsonDecode(jsonEncode(model.draft.toJson()))
+                as Map<String, dynamic>)['config']
+            as Map<String, dynamic>;
+    // The field is omitted rather than sent as off, so a project that never
+    // chose OCR keeps the bytes it always sent.
+    expect(config.containsKey('ocr'), isFalse);
+  });
 }

@@ -18,6 +18,8 @@ ProjectSettings stored({
   String agentProfile = 'balanced',
   String? agent,
   List<Map<String, Object>> expectedChecks = const [],
+  Map<String, Object?>? ocr,
+  List<Map<String, Object?>> ocrProfiles = const [],
 }) => ProjectSettings.fromJson({
   'routing': {'profile': agentProfile, 'model': 'kept'},
   'mode': 'act',
@@ -34,8 +36,29 @@ ProjectSettings stored({
     'ciPollSeconds': 30,
     'ciWaitSeconds': 900,
     if (expectedChecks.isNotEmpty) 'expectedChecks': expectedChecks,
+    if (ocr != null) 'ocr': ocr,
   },
+  if (ocrProfiles.isNotEmpty) 'ocrProfiles': ocrProfiles,
 });
+
+/// One safe Open Code Review profile descriptor, as the host offers it on a
+/// settings read: the alias a project may name and the destination it sends a
+/// shadow run's change to.
+Map<String, Object?> ocrProfile(
+  String alias, {
+  String digest = 'a1',
+  String origin = 'http://127.0.0.1:11434',
+  String model = 'qwen3-coder',
+  String version = '0.1.0',
+  bool available = true,
+}) => {
+  'alias': alias,
+  'digest': digest,
+  'origin': origin,
+  'model': model,
+  'version': version,
+  'available': available,
+};
 
 /// A model over [settings], whose reads and writes a test scripts.
 class Scripted {
@@ -865,5 +888,222 @@ void main() {
     // A watch belongs to the project its agent belongs to, not to whoever
     // asked for the list.
     expect([for (final watch in model.automationWatches) watch.id], ['w-1']);
+  });
+
+  group('Open Code Review', () {
+    test('a project that states no OCR writes no ocr member', () async {
+      final fixture = Scripted();
+      final model = fixture.model();
+      addTearDown(model.dispose);
+      await model.load();
+
+      expect(model.draft!.ocrMode, '');
+      expect(model.ocrProblem, isNull);
+      expect(model.ocrProfiles, isEmpty);
+
+      model.setRounds('5');
+      await model.save();
+
+      final factory =
+          fixture.writes.single.settings.toJson()['factoryDefaults']
+              as Map<String, dynamic>;
+      expect(factory.containsKey('ocr'), isFalse);
+    });
+
+    test('choosing shadow stores the profile alias and never a descriptor',
+        () async {
+      final fixture = Scripted(
+        settings: stored(ocrProfiles: [ocrProfile('local')]),
+      );
+      final model = fixture.model();
+      addTearDown(model.dispose);
+      await model.load();
+
+      expect(model.ocrProfiles.single.alias, 'local');
+      expect(model.ocrProfiles.single.origin, 'http://127.0.0.1:11434');
+      expect(model.ocrProfiles.single.model, 'qwen3-coder');
+
+      model.setOcrShadow('local');
+      expect(model.draft!.ocrMode, 'shadow');
+      expect(model.draft!.ocrProfile, 'local');
+      expect(model.draft!.ocrDigest, 'a1');
+      expect(model.ocrProblem, isNull);
+      expect(model.ocrDestination, 'http://127.0.0.1:11434 with qwen3-coder');
+      expect(
+        model.ocrDisclosure,
+        contains('http://127.0.0.1:11434'),
+      );
+
+      await model.save();
+
+      final json = fixture.writes.single.settings.toJson();
+      final factory = json['factoryDefaults'] as Map<String, dynamic>;
+      // A project default names a mode and a profile; the descriptor is the
+      // host's and is never stored as one (factory OCR D2).
+      expect(factory['ocr'], {'mode': 'shadow', 'profile': 'local'});
+      // The host's profile choices ride a read and are never echoed back.
+      expect(json.containsKey('ocrProfiles'), isFalse);
+    });
+
+    test('a host that offers no profile keeps OCR off and blocks shadow',
+        () async {
+      final fixture = Scripted();
+      final model = fixture.model();
+      addTearDown(model.dispose);
+      await model.load();
+
+      expect(model.ocrProfiles, isEmpty);
+      model.setOcrShadow('local');
+      expect(
+        model.ocrProblem,
+        contains('does not offer'),
+        reason: 'a profile the host offers no descriptor for cannot run',
+      );
+
+      await model.save();
+      expect(fixture.writes, isEmpty);
+      expect(model.saveError, contains('does not offer'));
+
+      // Turning it off is always saveable, which is what keeps an old host
+      // usable with OCR off.
+      model.setOcrOff();
+      expect(model.ocrProblem, isNull);
+      await model.save();
+      expect(fixture.writes, hasLength(1));
+    });
+
+    test('a stored profile the host no longer offers stays visible', () async {
+      // The project chose `gone`, and the host now offers something else: the
+      // saved name stays shown, and the profile is not silently switched to
+      // the one the host still offers (factory OCR D2).
+      final fixture = Scripted(
+        settings: stored(
+          ocr: {'mode': 'shadow', 'profile': 'gone'},
+          ocrProfiles: [ocrProfile('local')],
+        ),
+      );
+      final model = fixture.model();
+      addTearDown(model.dispose);
+      await model.load();
+
+      expect(model.draft!.ocrMode, 'shadow');
+      expect(model.draft!.ocrProfile, 'gone');
+      expect(model.ocrOffered, isNull);
+      expect(model.ocrDestination, isNull);
+      expect(model.ocrProblem, contains('gone'));
+
+      await model.save();
+      expect(fixture.writes, isEmpty);
+    });
+
+    test('a profile whose digest changed asks to be chosen again', () async {
+      final fixture = Scripted(
+        settings: stored(
+          ocrProfiles: [ocrProfile('local', digest: 'd1')],
+        ),
+      );
+      final model = fixture.model();
+      addTearDown(model.dispose);
+      await model.load();
+
+      model.setOcrShadow('local');
+      expect(model.ocrProblem, isNull);
+
+      // The host now describes `local` with a different digest, another
+      // destination and another model, and the page reads it again while
+      // keeping the person's edit.
+      fixture.current = stored(
+        ocr: {'mode': 'shadow', 'profile': 'local'},
+        ocrProfiles: [
+          ocrProfile(
+            'local',
+            digest: 'd2',
+            origin: 'https://ocr.example.com',
+            model: 'other-coder',
+          ),
+        ],
+      );
+      await model.reloadAfterStale();
+
+      expect(model.draft!.ocrProfile, 'local');
+      expect(model.ocrProblem, contains('changed since it was chosen'));
+      expect(model.ocrProblem, contains('https://ocr.example.com'));
+      await model.save();
+      expect(fixture.writes, isEmpty);
+
+      // Choosing it again accepts the destination the host offers now.
+      model.setOcrShadow('local');
+      expect(model.draft!.ocrDigest, 'd2');
+      expect(model.ocrProblem, isNull);
+      await model.save();
+      expect(fixture.writes, hasLength(1));
+    });
+
+    test('turning it off keeps the profile named and writes mode off',
+        () async {
+      final fixture = Scripted(
+        settings: stored(
+          ocr: {'mode': 'shadow', 'profile': 'local'},
+          ocrProfiles: [ocrProfile('local')],
+        ),
+      );
+      final model = fixture.model();
+      addTearDown(model.dispose);
+      await model.load();
+
+      model.setOcrOff();
+      expect(model.draft!.ocrMode, 'off');
+      expect(model.draft!.ocrProfile, 'local');
+      expect(model.ocrProblem, isNull);
+      expect(model.ocrDestination, isNull);
+      expect(model.ocrDisclosure, isEmpty);
+
+      await model.save();
+      final factory =
+          fixture.writes.single.settings.toJson()['factoryDefaults']
+              as Map<String, dynamic>;
+      expect(factory['ocr'], {'mode': 'off', 'profile': 'local'});
+    });
+
+    test('resetting OCR puts the stored setting back', () async {
+      final fixture = Scripted(
+        settings: stored(
+          ocr: {'mode': 'shadow', 'profile': 'local'},
+          ocrProfiles: [ocrProfile('local')],
+        ),
+      );
+      final model = fixture.model();
+      addTearDown(model.dispose);
+      await model.load();
+
+      model.setOcrShadow('other');
+      expect(model.sourceOf(ProjectField.ocr), FieldSource.overridden);
+
+      model.reset(ProjectField.ocr);
+      expect(model.draft!.ocrMode, 'shadow');
+      expect(model.draft!.ocrProfile, 'local');
+      expect(model.sourceOf(ProjectField.ocr), FieldSource.inherited);
+    });
+
+    test('an unrelated edit keeps the stored OCR setting', () async {
+      final fixture = Scripted(
+        settings: stored(
+          ocr: {'mode': 'shadow', 'profile': 'local'},
+          ocrProfiles: [ocrProfile('local')],
+        ),
+      );
+      final model = fixture.model();
+      addTearDown(model.dispose);
+      await model.load();
+
+      model.setRounds('5');
+      await model.save();
+
+      final factory =
+          fixture.writes.single.settings.toJson()['factoryDefaults']
+              as Map<String, dynamic>;
+      expect(factory['ocr'], {'mode': 'shadow', 'profile': 'local'});
+      expect(factory['maxRounds'], 5);
+    });
   });
 }

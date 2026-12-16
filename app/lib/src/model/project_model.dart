@@ -5,7 +5,7 @@ import '../client/contract.g.dart';
 import '../client/transport.dart' show BridgeFailure;
 import 'expected_checks.dart';
 import 'fleet_store.dart' show describeFailure;
-import 'handoff_model.dart' show FieldSource;
+import 'handoff_model.dart' show FieldSource, OcrProfile, ocrDisclosureOf;
 import 'model_choices.dart';
 import 'section_model.dart' show SaveState, UnsavedEditsSource;
 import 'thread_ref.dart' show ThreadStatus;
@@ -65,6 +65,7 @@ enum ProjectField {
   reviewerInstructions,
   plannerDelegation,
   answerRecommendation,
+  ocr,
 }
 
 /// One project's settings as a person is editing them.
@@ -95,11 +96,22 @@ class ProjectDraft {
     this.plannerDelegation = false,
     this.designatedClient = '',
     this.answerRecommendation = true,
+    this.ocrMode = '',
+    this.ocrProfile = '',
+    this.ocrDigest = '',
   });
 
   /// Reads [settings] as the tab draws it. An absent value stays empty, which
   /// is what "inherit" looks like.
-  factory ProjectDraft.of(ProjectSettings settings) {
+  ///
+  /// [ocrProfiles] is the offered list the model read, when the document being
+  /// read did not carry one: a write's answer names the stored settings alone,
+  /// so the profile choices the page is showing come from the read that
+  /// offered them.
+  factory ProjectDraft.of(
+    ProjectSettings settings, {
+    List<FactoryOCRProfile>? ocrProfiles,
+  }) {
     final factory = settings.factoryDefaults;
     final expectedChecks = [
       for (final check in factory?.expectedChecks ?? const <FactoryCheckKey>[])
@@ -135,7 +147,36 @@ class ProjectDraft {
       plannerDelegation: settings.plannerDelegationEnabled ?? false,
       designatedClient: settings.designatedMCPClientID ?? '',
       answerRecommendation: factory?.autoAnswerRecommendation ?? true,
+      ocrMode: _ocrMode(factory?.ocr?.mode),
+      ocrProfile: (factory?.ocr?.profile ?? '').trim(),
+      ocrDigest: _ocrDigestOf(
+        ocrProfiles ?? settings.ocrProfiles,
+        factory?.ocr?.profile,
+      ),
     );
+  }
+
+  /// The bridge's own spelling of a stated mode: `off`, `shadow`, or empty
+  /// when the project states none — an absent setting stays absent, so a
+  /// project that never chose OCR carries no `ocr` member at all.
+  static String _ocrMode(String? mode) {
+    final word = (mode ?? '').trim().toLowerCase();
+    return word == 'shadow' || word == 'off' ? word : '';
+  }
+
+  /// The digest the host offered for [alias] when the draft was read: what the
+  /// person's choice was made against. Empty when the host offers no such
+  /// profile, which is a choice that has to be made again anyway.
+  static String _ocrDigestOf(
+    List<FactoryOCRProfile>? offered,
+    String? alias,
+  ) {
+    final name = (alias ?? '').trim();
+    if (name.isEmpty) return '';
+    for (final profile in offered ?? const <FactoryOCRProfile>[]) {
+      if (profile.alias.trim() == name) return profile.digest.trim();
+    }
+    return '';
   }
 
   /// The `{model, thinking}` new agents of the project run as.
@@ -192,6 +233,21 @@ class ProjectDraft {
   /// default, so a project that says nothing gets the behaviour.
   final bool answerRecommendation;
 
+  /// The project's Open Code Review mode: `off` unless it states `shadow`
+  /// (factory OCR D1-D4).
+  final String ocrMode;
+
+  /// The profile alias the shadow setting names, or empty for none. A project
+  /// default names a profile, never a destination: the host resolves it.
+  final String ocrProfile;
+
+  /// The digest the host offered for [ocrProfile] when this draft was read —
+  /// what the person's choice was made against. A profile whose offered digest
+  /// has changed since is a different destination, so the choice has to be
+  /// made again (factory OCR D2). It is never written: a default carries no
+  /// descriptor.
+  final String ocrDigest;
+
   /// This draft with the named fields replaced.
   ///
   /// The checks members take a sentinel rather than `??`, so an empty list,
@@ -216,6 +272,9 @@ class ProjectDraft {
     bool? plannerDelegation,
     String? designatedClient,
     bool? answerRecommendation,
+    String? ocrMode,
+    String? ocrProfile,
+    String? ocrDigest,
   }) => ProjectDraft(
     agentRoute: agentRoute ?? this.agentRoute,
     implementerRoute: implementerRoute ?? this.implementerRoute,
@@ -242,6 +301,9 @@ class ProjectDraft {
     plannerDelegation: plannerDelegation ?? this.plannerDelegation,
     designatedClient: designatedClient ?? this.designatedClient,
     answerRecommendation: answerRecommendation ?? this.answerRecommendation,
+    ocrMode: ocrMode ?? this.ocrMode,
+    ocrProfile: ocrProfile ?? this.ocrProfile,
+    ocrDigest: ocrDigest ?? this.ocrDigest,
   );
 
   /// What the implementer pass runs on right now: its own route, or the
@@ -258,6 +320,11 @@ class ProjectDraft {
   /// absent, never a fallback.
   Map<String, dynamic> toJson(ProjectSettings stored) {
     final json = stored.toJson();
+    // The host's safe OCR profile choices ride a settings read and are never
+    // stored: a document this build writes does not carry them, so saving an
+    // unrelated field never echoes host state back as project configuration
+    // (factory OCR D2).
+    json.remove('ocrProfiles');
     _putRoute(json, 'routing', stored.routing, agentRoute);
     _putOrRemove(json, 'mode', mode.trim());
     _putOrRemove(json, 'agent', agent.trim());
@@ -311,6 +378,32 @@ class ProjectDraft {
       factory.remove('autoAnswerRecommendation');
     } else {
       factory['autoAnswerRecommendation'] = false;
+    }
+    // Open Code Review: a default states a mode and a profile alias, never a
+    // descriptor — the host resolves it for each handoff (factory OCR D2). A
+    // project that states nothing carries no `ocr` member at all, so a
+    // document written before OCR existed keeps its bytes.
+    final ocrModeWord = ocrMode.trim().toLowerCase();
+    final profile = ocrProfile.trim();
+    if (ocrModeWord.isEmpty && profile.isEmpty) {
+      factory.remove('ocr');
+    } else {
+      final ocr = <String, dynamic>{
+        ...?stored.factoryDefaults?.ocr?.toJson(),
+      };
+      // A resolved descriptor is never stored as a default, even one a stored
+      // record somehow carried: only the mode and the alias are the project's.
+      ocr.remove('digest');
+      ocr.remove('origin');
+      ocr.remove('model');
+      ocr.remove('version');
+      ocr['mode'] = ocrModeWord == 'shadow' ? 'shadow' : 'off';
+      if (profile.isEmpty) {
+        ocr.remove('profile');
+      } else {
+        ocr['profile'] = profile;
+      }
+      factory['ocr'] = ocr;
     }
     if (factory.isEmpty) {
       json.remove('factoryDefaults');
@@ -824,6 +917,13 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
   List<ProjectAgent> _agents = const [];
   List<ModelChoice> _models = const [];
 
+  /// The Open Code Review profiles the host offered on the last settings read.
+  ///
+  /// They ride a read and are never stored, so a write's answer carries none
+  /// of its own: keeping them here is what lets a save and its answer leave
+  /// the destination the person is looking at intact (factory OCR D2).
+  List<FactoryOCRProfile> _ocrProfiles = const [];
+
   /// Whether this model has been disposed: a read that answers after its page
   /// closed has no listener left to tell.
   bool _disposed = false;
@@ -1014,7 +1114,7 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
     final draft = _draft;
     final stored = _stored;
     if (draft == null || stored == null) return FieldSource.inherited;
-    final base = ProjectDraft.of(stored);
+    final base = ProjectDraft.of(stored, ocrProfiles: _ocrProfiles);
     final overridden = switch (field) {
       ProjectField.agentModel => draft.agentRoute != base.agentRoute,
       ProjectField.implementerRoute => !draft.implementerRoute.isEmpty,
@@ -1037,6 +1137,8 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
         draft.plannerDelegation != base.plannerDelegation,
       ProjectField.answerRecommendation =>
         draft.answerRecommendation != base.answerRecommendation,
+      ProjectField.ocr =>
+        draft.ocrMode != base.ocrMode || draft.ocrProfile != base.ocrProfile,
     };
     return overridden ? FieldSource.overridden : FieldSource.inherited;
   }
@@ -1054,7 +1156,15 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
       final version = await _read();
       _stored = version.settings;
       _etag = version.etag;
-      _draft = ProjectDraft.of(version.settings);
+      _ocrProfiles = [
+        for (final profile
+            in version.settings.ocrProfiles ?? const <FactoryOCRProfile>[])
+          profile,
+      ];
+      _draft = ProjectDraft.of(
+        version.settings,
+        ocrProfiles: _ocrProfiles,
+      );
       _saveState = SaveState.clean;
       _saveError = null;
       _lastRead = _now();
@@ -1289,6 +1399,95 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
   void setAnswerRecommendation(bool enabled) =>
       _edit((draft) => draft.copyWith(answerRecommendation: enabled));
 
+  /// Turns Open Code Review on in shadow with [alias], one of the profiles the
+  /// host offers. The digest the host offered for it is kept with the choice,
+  /// so a profile that changes before the save asks to be chosen again
+  /// (factory OCR D2).
+  void setOcrShadow(String alias) {
+    final name = alias.trim();
+    final offered = ocrProfiles.where((p) => p.alias == name).firstOrNull;
+    _edit(
+      (draft) => draft.copyWith(
+        ocrMode: 'shadow',
+        ocrProfile: name,
+        ocrDigest: offered?.digest ?? '',
+      ),
+    );
+  }
+
+  /// Turns Open Code Review off. The profile the project named stays named, so
+  /// switching it back on is one choice, and the bridge freezes no descriptor
+  /// for an off setting.
+  void setOcrOff() => _edit((draft) => draft.copyWith(ocrMode: 'off'));
+
+  /// The Open Code Review profiles the host offered on the settings read, as
+  /// safe descriptors: alias, digest, destination origin, model and whether it
+  /// can run here. Empty on a host that offers none — an old host stays usable
+  /// with OCR off.
+  List<OcrProfile> get ocrProfiles => [
+    for (final profile in _ocrProfiles) OcrProfile.of(profile),
+  ];
+
+  /// The offered profile the draft names, or null when the host offers none
+  /// under that alias.
+  OcrProfile? get ocrOffered {
+    final name = (_draft?.ocrProfile ?? '').trim();
+    if (name.isEmpty) return null;
+    return ocrProfiles.where((p) => p.alias == name).firstOrNull;
+  }
+
+  /// Why the draft's OCR choice cannot be saved as it stands, in plain words,
+  /// or null when it can.
+  ///
+  /// A profile the host no longer offers, one it cannot run now, and one whose
+  /// digest changed since it was chosen all have to be chosen again: saving
+  /// either would point the project at a destination nobody read (factory OCR
+  /// D2).
+  String? get ocrProblem {
+    final draft = _draft;
+    if (draft == null || draft.ocrMode != 'shadow') return null;
+    final alias = draft.ocrProfile.trim();
+    if (alias.isEmpty) {
+      return 'Choose the Open Code Review profile the shadow run uses, or turn '
+          'Open Code Review off.';
+    }
+    final offered = ocrOffered;
+    if (offered == null) {
+      return 'This host does not offer the Open Code Review profile "$alias". '
+          'Choose another profile, or turn Open Code Review off.';
+    }
+    if (!offered.available) {
+      return 'The Open Code Review profile "$alias" is not available on this '
+          'host now. Choose it again once it is, or turn it off.';
+    }
+    if (!offered.usable) {
+      return 'The Open Code Review profile "$alias" names no destination, so a '
+          'shadow run cannot send the change anywhere.';
+    }
+    if (draft.ocrDigest.isNotEmpty && draft.ocrDigest != offered.digest) {
+      return 'The Open Code Review profile "$alias" changed since it was '
+          'chosen: it now sends the change to ${offered.origin} with '
+          '${offered.model}. Choose it again to accept the new destination.';
+    }
+    return null;
+  }
+
+  /// The Open Code Review destination the draft's choice would send the change
+  /// to, as words, or null while it is off or names no usable profile.
+  String? get ocrDestination {
+    final offered = ocrOffered;
+    if (_draft?.ocrMode != 'shadow' || offered == null || !offered.usable) {
+      return null;
+    }
+    return '${offered.origin} with ${offered.model}';
+  }
+
+  /// What the person is told leaves the machine for the destination the draft
+  /// names (factory OCR D3, D4). Empty while it is off or names no usable
+  /// profile.
+  String get ocrDisclosure =>
+      _draft?.ocrMode == 'shadow' ? ocrDisclosureOf(ocrOffered) : '';
+
   /// Puts one pass back on the project's agent default: its own route is
   /// removed, so it follows the project again.
   void resetImplementerRoute() => setImplementerRoute(const RouteSpec());
@@ -1300,7 +1499,7 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
   void reset(ProjectField field) {
     final stored = _stored;
     if (stored == null) return;
-    final base = ProjectDraft.of(stored);
+    final base = ProjectDraft.of(stored, ocrProfiles: _ocrProfiles);
     _edit(
       (draft) => switch (field) {
         ProjectField.agentModel => draft.copyWith(agentRoute: base.agentRoute),
@@ -1336,6 +1535,11 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
         ProjectField.answerRecommendation => draft.copyWith(
           answerRecommendation: base.answerRecommendation,
         ),
+        ProjectField.ocr => draft.copyWith(
+          ocrMode: base.ocrMode,
+          ocrProfile: base.ocrProfile,
+          ocrDigest: base.ocrDigest,
+        ),
       },
     );
   }
@@ -1361,6 +1565,15 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
         return;
       }
     }
+    // An OCR profile the host does not offer, cannot run or describes
+    // differently than when it was chosen is chosen again before the save:
+    // storing it would point the project at a destination nobody read
+    // (factory OCR D2).
+    final ocrProblem = this.ocrProblem;
+    if (ocrProblem != null) {
+      _refuse(null, ocrProblem);
+      return;
+    }
     _saveState = SaveState.saving;
     _saveError = null;
     notifyListeners();
@@ -1375,7 +1588,10 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
       final version = await _write(next, _etag);
       _stored = version.settings;
       _etag = version.etag;
-      _draft = ProjectDraft.of(version.settings);
+      _draft = ProjectDraft.of(
+        version.settings,
+        ocrProfiles: _ocrProfiles,
+      );
       _saveState = SaveState.clean;
       _saveError = null;
       _lastRead = _now();
@@ -1411,7 +1627,7 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
   void discardEdits() {
     final stored = _stored;
     if (stored == null) return;
-    _draft = ProjectDraft.of(stored);
+    _draft = ProjectDraft.of(stored, ocrProfiles: _ocrProfiles);
     _saveState = SaveState.clean;
     _saveError = null;
     notifyListeners();

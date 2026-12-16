@@ -311,6 +311,12 @@ class DefaultsTab extends StatelessWidget {
             onTap: () =>
                 model.setAnswerRecommendation(!draft.answerRecommendation),
           ),
+          RowItem(
+            name: 'Open Code Review',
+            description: _ocrDescription(draft),
+            value: _ocrWords(draft),
+            onTap: () => _ocr(context),
+          ),
         ]),
         const SizedBox(height: Space.s20),
         Label('Planning'),
@@ -732,6 +738,115 @@ class DefaultsTab extends StatelessWidget {
     final count = draft.expectedChecks.length;
     if (count == 0) return 'None stated';
     return '$count ${count == 1 ? 'check' : 'checks'}';
+  }
+
+  /// What the Open Code Review row says the draft holds: off, or shadow with
+  /// the profile it names — kept visible even where the host no longer offers
+  /// it, so a saved choice is never silently switched to another endpoint
+  /// (factory OCR D2).
+  String _ocrWords(ProjectDraft draft) {
+    if (draft.ocrMode != 'shadow') return 'Off';
+    final alias = draft.ocrProfile.trim();
+    return alias.isEmpty ? 'Shadow' : 'Shadow \u00b7 $alias';
+  }
+
+  /// What the Open Code Review row says beneath it: the destination the choice
+  /// would send the change to, or the profile itself while the host cannot
+  /// offer it.
+  String _ocrDescription(ProjectDraft draft) {
+    final problem = model.ocrProblem;
+    if (problem != null) return problem;
+    if (draft.ocrMode != 'shadow') {
+      return 'A second reviewer in shadow; off sends nothing off this machine';
+    }
+    final destination = model.ocrDestination;
+    return destination == null
+        ? 'No destination is named for this profile'
+        : 'Sends the change to $destination';
+  }
+
+  /// The Open Code Review sheet: Off, or shadow with one of the profiles the
+  /// host offers, each showing the destination it would send the change to.
+  /// A profile the host offers nothing for is stated rather than offered, and
+  /// a choice the host can no longer resolve is shown as it is stored so the
+  /// person chooses again instead of the page switching endpoints for them.
+  Future<void> _ocr(BuildContext context) async {
+    final e = Ember.of(context);
+    final draft = model.draft;
+    final offered = model.ocrProfiles;
+    if (draft == null) return;
+    final answer = await Sheet.show<Object>(
+      context,
+      Sheet(
+        title: 'Open Code Review',
+        actions: [
+          Btn('Cancel', onTap: () => Navigator.maybePop(context)),
+          Btn('Reset', onTap: () => Navigator.maybePop(context, reset)),
+        ],
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Rows([
+              RowItem(
+                name: 'Off',
+                description: 'The reviewer reads the change alone',
+                value: draft.ocrMode == 'shadow' ? null : 'Current',
+                onTap: () => Navigator.maybePop(context, ''),
+              ),
+              for (final profile in offered)
+                RowItem(
+                  name: 'Shadow \u00b7 ${profile.alias}',
+                  description: profile.usable
+                      ? 'Sends the change to ${profile.origin} with '
+                            '${profile.model}'
+                      : (profile.available
+                            ? 'Names no destination to send the change to'
+                            : 'Not available on this host now'),
+                  value:
+                      draft.ocrMode == 'shadow' &&
+                          draft.ocrProfile == profile.alias
+                      ? 'Current'
+                      : null,
+                  onTap: () => Navigator.maybePop(context, profile.alias),
+                ),
+              // A stored choice the host no longer offers stays visible as it
+              // is: choosing it again is the person's, never this page's.
+              if (draft.ocrMode == 'shadow' &&
+                  draft.ocrProfile.isNotEmpty &&
+                  model.ocrOffered == null)
+                RowItem(
+                  name: 'Shadow \u00b7 ${draft.ocrProfile}',
+                  description: 'Not offered by this host',
+                  value: 'Current',
+                  onTap: () =>
+                      Navigator.maybePop(context, draft.ocrProfile.trim()),
+                ),
+            ]),
+            if (offered.isEmpty) ...[
+              const SizedBox(height: Space.s8),
+              Text(
+                'This host offers no Open Code Review profile, so it can only '
+                'stay off.',
+                style: e.small.tint(e.muted),
+              ),
+            ],
+            if (model.ocrDisclosure.isNotEmpty) ...[
+              const SizedBox(height: Space.s8),
+              Text(model.ocrDisclosure, style: e.small.tint(e.muted)),
+            ],
+          ],
+        ),
+      ),
+    );
+    if (answer == reset) {
+      model.reset(ProjectField.ocr);
+    } else if (answer is String) {
+      if (answer.trim().isEmpty) {
+        model.setOcrOff();
+      } else {
+        model.setOcrShadow(answer);
+      }
+    }
   }
 
   void _load() => unawaited(model.load());

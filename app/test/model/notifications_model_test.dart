@@ -667,7 +667,11 @@ void main() {
           body: jsonEncode(pushDevice('d1', 'phone')),
         ),
       });
-      final model = NotificationsModel(BridgeClient(transport), push: push);
+      final model = NotificationsModel(
+        BridgeClient(transport),
+        push: push,
+        host: 'strix',
+      );
       addTearDown(model.dispose);
       await model.load();
       expect(model.deviceState, DeviceNotificationsState.ready);
@@ -689,7 +693,7 @@ void main() {
       // The keys travel to the daemon in the body and nowhere else.
       expect(subscription['keys']['auth'], 'auth-secret');
       expect(push.lastKey, 'application-key');
-      expect(push.deviceId(), 'd1');
+      expect(push.deviceId('strix'), 'd1');
       expect(model.deviceState, DeviceNotificationsState.enabled);
     });
 
@@ -747,14 +751,71 @@ void main() {
       expect(model.pushUnavailableReason, contains('no Web Push sender'));
     });
 
+    test('a phone with no distributor says so, and cannot enable', () async {
+      final push = FakePush(
+        support: PushSupport.needsDistributor,
+        platform: PushPlatform.phone,
+      );
+      final transport = Scripted({
+        'GET /api/notifications': configReply([]),
+        'GET /api/push': pushConfigReply(devices: [pushDevice('d1', 'phone')]),
+      });
+      final model = NotificationsModel(BridgeClient(transport), push: push);
+      addTearDown(model.dispose);
+      await model.load();
+      expect(model.deviceState, DeviceNotificationsState.needsDistributor);
+
+      await model.enableThisDevice('phone');
+
+      expect(push.permissionRequests, 0);
+      expect(
+        transport.requests.where((request) => request.method == 'POST'),
+        isEmpty,
+      );
+      expect(model.pushFailure, contains('distributor'));
+    });
+
+    test('a phone subscribes without the application server key', () async {
+      final push = FakePush(platform: PushPlatform.phone);
+      final transport = Scripted({
+        'GET /api/notifications': configReply([]),
+        'GET /api/push': pushConfigReply(
+          key: null,
+          devices: [pushDevice('d1', 'phone')],
+        ),
+        'POST /api/push/subscriptions': Response(
+          status: 200,
+          body: jsonEncode(pushDevice('d1', 'phone')),
+        ),
+      });
+      final model = NotificationsModel(
+        BridgeClient(transport),
+        push: push,
+        host: 'strix',
+      );
+      addTearDown(model.dispose);
+      await model.load();
+      expect(model.deviceState, DeviceNotificationsState.ready);
+
+      await model.enableThisDevice('phone');
+
+      expect(model.pushFailure, isNull);
+      expect(push.lastKey, '');
+      expect(model.deviceState, DeviceNotificationsState.enabled);
+    });
+
     test('disabling this device drops the browser subscription too', () async {
-      final push = FakePush()..rememberDeviceId('d1');
+      final push = FakePush()..rememberDeviceId('strix', 'd1');
       final transport = Scripted({
         'GET /api/notifications': configReply([]),
         'GET /api/push': pushConfigReply(devices: [pushDevice('d1', 'phone')]),
         'DELETE /api/push/subscriptions/d1': const Response(status: 204),
       });
-      final model = NotificationsModel(BridgeClient(transport), push: push);
+      final model = NotificationsModel(
+        BridgeClient(transport),
+        push: push,
+        host: 'strix',
+      );
       addTearDown(model.dispose);
       await model.load();
       expect(model.deviceState, DeviceNotificationsState.enabled);
@@ -763,11 +824,36 @@ void main() {
 
       expect(model.pushFailure, isNull);
       expect(push.unsubscribed, isTrue);
-      expect(push.deviceId(), isNull);
+      expect(push.deviceId('strix'), isNull);
+    });
+
+    test('disabling one host keeps another host\'s subscription', () async {
+      final push = FakePush()
+        ..rememberDeviceId('strix', 'd1')
+        ..rememberDeviceId('box', 'd2');
+      final transport = Scripted({
+        'GET /api/notifications': configReply([]),
+        'GET /api/push': pushConfigReply(devices: [pushDevice('d1', 'phone')]),
+        'DELETE /api/push/subscriptions/d1': const Response(status: 204),
+      });
+      final model = NotificationsModel(
+        BridgeClient(transport),
+        push: push,
+        host: 'strix',
+        peers: () => ['strix', 'box'],
+      );
+      addTearDown(model.dispose);
+      await model.load();
+
+      await model.disableDevice('d1');
+
+      expect(push.deviceId('strix'), isNull);
+      expect(push.unsubscribed, isFalse);
+      expect(push.deviceId('box'), 'd2');
     });
 
     test('rotating the key marks the devices for renewal', () async {
-      final push = FakePush()..rememberDeviceId('d1');
+      final push = FakePush()..rememberDeviceId('strix', 'd1');
       final transport = Scripted({
         'GET /api/notifications': configReply([]),
         'GET /api/push': pushConfigReply(devices: [pushDevice('d1', 'phone')]),
@@ -775,7 +861,11 @@ void main() {
           devices: [pushDevice('d1', 'phone', needsRenewal: true)],
         ),
       });
-      final model = NotificationsModel(BridgeClient(transport), push: push);
+      final model = NotificationsModel(
+        BridgeClient(transport),
+        push: push,
+        host: 'strix',
+      );
       addTearDown(model.dispose);
       await model.load();
 

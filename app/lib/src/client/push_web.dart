@@ -33,8 +33,10 @@ PushAdapter openPushAdapter() => const PushWebAdapter();
 class PushWebAdapter implements PushAdapter {
   const PushWebAdapter();
 
-  /// Where this browser remembers the daemon's opaque destination ID.
-  static const _deviceKey = 'marshal:studio:push-device';
+  /// Where this browser remembers the daemon's opaque destination ID for one
+  /// host. It is per host because every daemon holds its own row for this
+  /// device, and a renewal updates the row on the host it was enabled on.
+  static const _devicePrefix = 'marshal:studio:push-device:';
 
   /// Where the worker sits, relative to the page: beside index.html, so a
   /// Studio served under a base href keeps to it.
@@ -44,6 +46,9 @@ class PushWebAdapter implements PushAdapter {
   /// whole app would take the Studio's pages from whatever else registered one
   /// and would have to answer their fetches, and this one never does.
   static const _workerScope = 'push/';
+
+  @override
+  PushPlatform get platform => PushPlatform.browser;
 
   @override
   PushSupport get support {
@@ -110,27 +115,52 @@ class PushWebAdapter implements PushAdapter {
   }
 
   @override
-  String? deviceId() {
+  String? deviceId(String host) {
     try {
-      return web.window.localStorage.getItem(_deviceKey);
+      return web.window.localStorage.getItem('$_devicePrefix$host');
     } catch (_) {
       return null;
     }
   }
 
   @override
-  void rememberDeviceId(String? id) {
+  void rememberDeviceId(String host, String? id) {
     try {
       if (id == null) {
-        web.window.localStorage.removeItem(_deviceKey);
+        web.window.localStorage.removeItem('$_devicePrefix$host');
       } else {
-        web.window.localStorage.setItem(_deviceKey, id);
+        web.window.localStorage.setItem('$_devicePrefix$host', id);
       }
     } catch (_) {
       // Storage this page may not write keeps nothing: the device still works
       // for this visit, and a later renewal will register a second row.
     }
   }
+
+  @override
+  Future<void> check() async {
+    // The page's capability is read synchronously by `support`; there is
+    // nothing to ask the browser again.
+  }
+
+  @override
+  void listen({
+    required Future<void> Function(PushSubscriptionData subscription)
+    onEndpoint,
+    required void Function(List<int> content, bool decrypted) onMessage,
+    required void Function(String payload) onTap,
+  }) {
+    // The service worker shows notifications and opens the page on a tap; the
+    // page itself hears nothing from the browser.
+  }
+
+  @override
+  Future<void> show(PushDelivery delivery, {required String channel}) async {
+    // The service worker shows the notification, in the browser's own channel.
+  }
+
+  @override
+  Future<String?> launchPayload() async => null;
 
   /// Answers the worker's registration, registering it when the page has none.
   Future<web.ServiceWorkerRegistration> _registration() async {

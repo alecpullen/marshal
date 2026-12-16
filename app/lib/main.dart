@@ -13,6 +13,7 @@ import 'src/client/host_discovery_stub.dart'
     if (dart.library.io) 'src/client/host_discovery_io.dart';
 import 'src/client/platform.dart' show isPhone, runsLocalDaemon;
 import 'src/client/preference_store.dart';
+import 'src/client/push.dart';
 import 'src/client/transport.dart';
 import 'src/client/url_hosts.dart';
 import 'src/menu/desktop_stub.dart'
@@ -28,6 +29,7 @@ import 'src/model/bots_model.dart';
 import 'src/model/child_thread_model.dart';
 import 'src/model/clients_model.dart';
 import 'src/model/connections_model.dart';
+import 'src/model/device_push.dart';
 import 'src/model/environment_model.dart';
 import 'src/model/environments_model.dart';
 import 'src/model/factory_store.dart';
@@ -119,8 +121,18 @@ import 'src/ui/thread/thread_screen.dart' show threadKeys;
 /// of a desktop, and the bridge that served the page in a browser. On a
 /// desktop the window starts hidden and the menu-bar item opens it; in a
 /// browser the page is the window, and [startTray] is the stub.
-Future<void> main() async {
+/// The entry point, with the arguments the UnifiedPush connector passes.
+///
+/// On Android the connector starts this engine in the background for a
+/// message or an endpoint change while the app is closed, passing
+/// `--unifiedpush-bg` (native apps 4, task 2). Only the phone's push runs
+/// then; the Studio is not built and no daemon is run.
+Future<void> main([List<String> args = const []]) async {
   WidgetsFlutterBinding.ensureInitialized();
+  if (args.contains('--unifiedpush-bg')) {
+    await runPushBackground();
+    return;
+  }
   // This device's own preferences: a build with a store keeps them (browser
   // storage on the web, `studio.json` on a desktop) and a test build keeps
   // none. It is opened before the hosts because the addresses the person
@@ -242,6 +254,10 @@ Future<void> main() async {
   // which the model keeps as that host's failure rather than taking the
   // window down.
   final planUsage = PlanUsageModel((name) => _maybeClientFor(hosts, name));
+  // The phone's push adapter, made once: a UnifiedPush distributor reaches
+  // the daemon the way a browser's worker does (native apps D4, plan 4 task
+  // 2). A desktop Studio has none, so this is null there.
+  final push = openPushAdapter(preferences: preferenceStore);
   final sections = _Sections(
     hosts: hosts,
     store: store,
@@ -252,6 +268,7 @@ Future<void> main() async {
     signals: signals,
     plans: planUsage,
     urlHosts: urlHosts,
+    push: push,
     // The mode row — and the question behind it — is a build that runs
     // Marshal here or can choose not to: a browser was served by the daemon it
     // reaches, and a phone has no daemon to run or stop, so neither is
@@ -262,6 +279,18 @@ Future<void> main() async {
         ? () => preferenceStore?.read(trayUnavailablePreference)
         : null,
   );
+  // The phone's push across the hosts it reaches (native apps 4, tasks
+  // 2-3): a new endpoint replaces every host's subscription, a message is
+  // shown in the channel of its event kind, and a tap opens the place its
+  // link names. A desktop has no adapter, so nothing is started there.
+  if (push case final adapter?) {
+    final devicePush = DevicePush(
+      push: adapter,
+      hosts: () => pushHosts(preferenceStore),
+      open: sections.openFromNotification,
+    );
+    unawaited(devicePush.install());
+  }
   // The appearance and density General sets are the window's, so the root is
   // what listens: every screen is drawn under the theme the person chose, not
   // only the one they chose it on.
@@ -1131,6 +1160,35 @@ DraftsModel draftsOn(BridgeClient client, String project) => DraftsModel(
 /// The fleet's own host list comes from the store, so the Hosts section is
 /// the one section that is not a bridge read — and it reads the same store
 /// under every host, as General reads this window's preferences.
+/// The hosts this phone can reach, as the push needs them: the addresses the
+/// person added, kept in the Studio's preferences (native apps D1), each with
+/// the HTTPS client that reaches it. A phone runs no local daemon (D6), so the
+/// daemons found through SSH tunnels on a desktop are never here.
+Iterable<DevicePushHost> pushHosts(PreferenceStore? preferences) sync* {
+  for (final host in UrlHosts(preferences).read()) {
+    yield DevicePushHost(
+      name: host.name,
+      url: host.url,
+      client: urlBridgeClient(host.url),
+    );
+  }
+}
+
+/// The background entry the UnifiedPush connector starts for a message or an
+/// endpoint change while the app is closed (native apps 4, task 2): only the
+/// push runs, and a message is shown as a notification. A tap on that
+/// notification launches the app itself, which reads its link then.
+Future<void> runPushBackground() async {
+  final preferenceStore = await openPreferenceStore();
+  final push = openPushAdapter(preferences: preferenceStore);
+  if (push == null) return;
+  await DevicePush(
+    push: push,
+    hosts: () => pushHosts(preferenceStore),
+    open: (_) {},
+  ).install(openOnTap: false);
+}
+
 class _Sections {
   _Sections({
     required this.hosts,
@@ -1143,6 +1201,7 @@ class _Sections {
     required this.mode,
     required this.stopDaemon,
     required this.trayUnavailable,
+    required this.push,
   }) {
     _automations = PerHost<_Automations>(
       (host) => _Automations(
@@ -1172,6 +1231,7 @@ class _Sections {
         mode: mode,
         stopDaemon: stopDaemon,
         trayUnavailable: trayUnavailable,
+        push: push,
       ),
       dispose: (models) => models.dispose(),
     );
@@ -1233,7 +1293,37 @@ class _Sections {
   void Function(Place place)? _open;
 
   /// Offers the window's one way of opening a place.
-  void attachNavigation(void Function(Place place) go) => _open = go;
+  ///
+  /// A notification tap that launched the app arrives before the shell mounts
+  /// and offers its navigation, so the place it names is queued here and
+  /// opened as soon as the shell offers one (native apps 4, task 3).
+  void attachNavigation(void Function(Place place) go) {
+    _open = go;
+    final pending = _pendingNotification;
+    if (pending != null) {
+      _pendingNotification = null;
+      go(pending);
+    }
+  }
+
+  /// Opens a place a notification tap names. A tap can arrive before the
+  /// shell has offered its navigation, so it waits here for that.
+  void openFromNotification(Place place) {
+    final open = _open;
+    if (open != null) {
+      open(place);
+      return;
+    }
+    _pendingNotification = place;
+  }
+
+  /// The place a notification tap named before the shell mounted.
+  Place? _pendingNotification;
+
+  /// The phone's push adapter, or null in a build that has none (the desktop
+  /// Studio). Settings' Notifications section reads the device's own state
+  /// through it (native apps 4, task 2).
+  final PushAdapter? push;
 
   /// Opens Settings' Audit section filtered to one work item: what an item's
   /// page asks when a person wants to know what changed about it
@@ -1639,6 +1729,7 @@ class _Settings {
     required AppModeStore? mode,
     required Future<void> Function()? stopDaemon,
     required this.trayUnavailable,
+    required PushAdapter? push,
   }) : hosts = studioHostsModel(
          store: store,
          registry: registry,
@@ -1651,7 +1742,15 @@ class _Settings {
        secrets = SecretsModel(client),
        network = NetworkModel(client),
        usage = UsageModel(client),
-       notifications = NotificationsModel(client),
+       notifications = NotificationsModel(
+         client,
+         push: push,
+         host: host,
+         // Every host the app reaches: turning notifications off for one
+         // host drops the distributor registration only when no other host
+         // still holds this device's row (native apps 4, task 2).
+         peers: () => [for (final known in registry.hosts) known.name],
+       ),
        access = AccessModel(
          client,
          // A phone reaches its daemon through the web listener its proxy

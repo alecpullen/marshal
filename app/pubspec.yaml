@@ -30,6 +30,24 @@ dependencies:
   # Studio's preferences (`studio.json`, and the hosts added by address in it)
   # are kept in the app's own support directory there (native apps D6).
   path_provider: ^2.1.5
+  # The UnifiedPush connector the Flutter ecosystem provides: the phone's
+  # notifications reach a daemon the way a browser's do, through a distributor
+  # the person installs such as ntfy (native apps D4, plan 4 task 2). The
+  # connector makes and keeps the Web Push key pair on the phone and decrypts
+  # each message before handing it to this app, so the private key never leaves
+  # the device.
+  unifiedpush: ^6.2.1
+  # The phone's own notification channels, one per event kind, and the
+  # notifications it shows in them (native apps plan 4 task 3).
+  flutter_local_notifications: ^23.2.0
+
+# unifiedpush's Linux implementation pulls window_manager 0.6, whose
+# nativeapi build hook needs the GTK 3, X11 and Xi development packages on
+# whatever machine runs `flutter test`; this one has no Dart build hook. The
+# only call the connector makes is `WindowManager.instance.hide()`, which 0.5.2
+# has, and the Linux implementation is not built for a web or phone test.
+dependency_overrides:
+  window_manager: 0.5.2
 
 dev_dependencies:
   flutter_test:

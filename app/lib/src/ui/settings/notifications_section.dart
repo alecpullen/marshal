@@ -215,6 +215,9 @@ class _ThisDeviceState extends State<_ThisDevice> {
         state == DeviceNotificationsState.permissionDenied ||
         (state == DeviceNotificationsState.enabled &&
             model.thisDeviceNeedsRenewal);
+    // The distributor test: a phone's no-distributor state names one that can
+    // be installed and offers nothing that cannot work (native apps 4, task 2).
+    final phone = model.pushPlatform == PushPlatform.phone;
     return Padding(
       padding: const EdgeInsets.only(bottom: Space.s20),
       child: Column(
@@ -301,8 +304,12 @@ class _ThisDeviceState extends State<_ThisDevice> {
           if (device != null) ...[
             const SizedBox(height: Space.s8),
             Text(
-              'This browser is subscribed as ${device.name}. Its endpoint and '
-              'keys are kept by the daemon and never shown.',
+              phone
+                  ? 'This phone is subscribed as ${device.name}. Its endpoint '
+                        'and keys are kept by the daemon and never shown.'
+                  : 'This browser is subscribed as ${device.name}. Its '
+                        'endpoint and keys are kept by the daemon and never '
+                        'shown.',
               style: e.small.tint(e.muted),
             ),
           ],
@@ -315,35 +322,47 @@ class _ThisDeviceState extends State<_ThisDevice> {
   static String _stateNote(
     NotificationsModel model,
     DeviceNotificationsState state,
-  ) => switch (state) {
-    DeviceNotificationsState.unavailable =>
-      'This window cannot show notifications: open the Studio in a browser, '
-          'from the daemon\'s own address.',
-    DeviceNotificationsState.daemonUnavailable =>
-      model.pushUnavailableReason ??
-          'This daemon cannot deliver notifications to a device.',
-    DeviceNotificationsState.insecureContext =>
-      'The Studio is not served over HTTPS, so this browser cannot register '
-          'the worker notifications need.',
-    DeviceNotificationsState.unsupported =>
-      'This browser has no Web Push support, so it cannot receive '
-          'notifications.',
-    DeviceNotificationsState.needsInstall =>
-      'On iPhone and iPad, notifications work only when Marshal is added to '
-          'the Home Screen: open it in Safari, choose Share, then Add to Home '
-          'Screen, and open it from there.',
-    DeviceNotificationsState.permissionDenied =>
-      'The browser refused notifications for this site. Allow them in its site '
-          'settings, then try again.',
-    DeviceNotificationsState.ready =>
-      'Notifications are off on this device. Enabling asks the browser for '
-          'permission and registers this browser with the daemon.',
-    DeviceNotificationsState.enabled =>
-      model.thisDeviceNeedsRenewal
-          ? 'The application key changed, so this device has to enable '
-                'notifications again before anything is delivered to it.'
-          : 'Notifications are on for this device.',
-  };
+  ) {
+    final phone = model.pushPlatform == PushPlatform.phone;
+    return switch (state) {
+      DeviceNotificationsState.unavailable =>
+        'This window cannot show notifications: open the Studio in a browser, '
+            'from the daemon\'s own address.',
+      DeviceNotificationsState.daemonUnavailable =>
+        model.pushUnavailableReason ??
+            'This daemon cannot deliver notifications to a device.',
+      DeviceNotificationsState.insecureContext =>
+        'The Studio is not served over HTTPS, so this browser cannot register '
+            'the worker notifications need.',
+      DeviceNotificationsState.unsupported =>
+        'This browser has no Web Push support, so it cannot receive '
+            'notifications.',
+      DeviceNotificationsState.needsInstall =>
+        'On iPhone and iPad, notifications work only when Marshal is added to '
+            'the Home Screen: open it in Safari, choose Share, then Add to Home '
+            'Screen, and open it from there.',
+      DeviceNotificationsState.needsDistributor =>
+        'No UnifiedPush distributor is installed on this phone, so notifications '
+            'cannot be turned on. Install one, such as ntfy, and come back '
+            'here.',
+      DeviceNotificationsState.permissionDenied => phone
+          ? 'Notifications are off for this app. Allow them in the system '
+                'settings, then try again.'
+          : 'The browser refused notifications for this site. Allow them in its '
+                'site settings, then try again.',
+      DeviceNotificationsState.ready => phone
+          ? 'Notifications are off on this device. Enabling asks for '
+                'notification permission and registers this phone with the '
+                'daemon.'
+          : 'Notifications are off on this device. Enabling asks the browser '
+                'for permission and registers this browser with the daemon.',
+      DeviceNotificationsState.enabled =>
+        model.thisDeviceNeedsRenewal
+            ? 'The application key changed, so this device has to enable '
+                  'notifications again before anything is delivered to it.'
+            : 'Notifications are on for this device.',
+    };
+  }
 
   /// One held device's row note: what it hears, and whether it must be enabled
   /// again.

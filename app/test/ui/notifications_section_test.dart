@@ -346,7 +346,11 @@ void main() {
           }),
         ),
       });
-      final model = NotificationsModel(BridgeClient(transport), push: push);
+      final model = NotificationsModel(
+        BridgeClient(transport),
+        push: push,
+        host: 'strix',
+      );
       addTearDown(model.dispose);
       await model.load();
 
@@ -372,7 +376,7 @@ void main() {
               as PushRegistration;
       expect(written.name, 'phone');
       expect(written.subscription.endpoint, isNotEmpty);
-      expect(push.deviceId(), 'd1');
+      expect(push.deviceId('strix'), 'd1');
     });
 
     testWidgets('an iOS tab is told to add the app to the Home Screen', (
@@ -395,6 +399,69 @@ void main() {
         find.textContaining('Enable notifications on this device'),
         findsNothing,
       );
+    });
+
+    testWidgets('a phone with no distributor names ntfy and offers nothing', (
+      tester,
+    ) async {
+      final push = FakePush(
+        support: PushSupport.needsDistributor,
+        platform: PushPlatform.phone,
+      );
+      final transport = Scripted({
+        'GET /api/notifications': configReply([]),
+        'GET /api/secrets': const Response(status: 200, body: '{"refs":[]}'),
+        'GET /api/push': pushConfigReply(),
+      });
+      final model = NotificationsModel(
+        BridgeClient(transport),
+        push: push,
+        host: 'strix',
+      );
+      addTearDown(model.dispose);
+      await model.load();
+
+      await pump(tester, NotificationsSection(model: model));
+      expect(
+        find.textContaining('No UnifiedPush distributor is installed'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('ntfy'), findsWidgets);
+      // No enable action: nothing can work until a distributor is installed.
+      expect(
+        find.textContaining('Enable notifications on this device'),
+        findsNothing,
+      );
+    });
+
+    testWidgets('a phone names this phone as subscribed, not a browser', (
+      tester,
+    ) async {
+      final push = FakePush(platform: PushPlatform.phone)
+        ..rememberDeviceId('strix', 'd1');
+      final transport = Scripted({
+        'GET /api/notifications': configReply([]),
+        'GET /api/secrets': const Response(status: 200, body: '{"refs":[]}'),
+        'GET /api/push': pushConfigReply(
+          devices: [
+            {
+              'id': 'd1',
+              'name': 'phone',
+              'events': ['needs_you'],
+            },
+          ],
+        ),
+      });
+      final model = NotificationsModel(
+        BridgeClient(transport),
+        push: push,
+        host: 'strix',
+      );
+      addTearDown(model.dispose);
+      await model.load();
+
+      await pump(tester, NotificationsSection(model: model));
+      expect(find.textContaining('This phone is subscribed as phone'), findsOneWidget);
     });
 
     testWidgets('a refused permission says so and offers another try', (

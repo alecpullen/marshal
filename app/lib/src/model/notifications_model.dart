@@ -1,3 +1,7 @@
+// The one field assigned from a parameter that has no private named formal:
+// Dart has no private named parameter.
+// ignore_for_file: prefer_initializing_formals
+
 import 'package:flutter/foundation.dart';
 
 import '../client/bridge_client.dart';
@@ -12,7 +16,8 @@ import 'section_model.dart';
 // (test/boundary_test.dart).
 export '../client/contract.g.dart'
     show NotifyEvent, NotifyTestState, NotifyTestTarget, PushConfig, PushDevice;
-export '../client/push.dart' show PushPermission, PushSupport;
+export '../client/push.dart'
+    show PushPermission, PushPlatform, PushSupport;
 
 /// One event filter a destination can subscribe to, and the words the screen
 /// uses for it. The list comes from the contract's `NotifyEvent`, so the
@@ -108,6 +113,11 @@ enum DeviceNotificationsState {
   /// iOS or iPadOS in a browser tab: WebKit offers Web Push only to an app
   /// added to the Home Screen.
   needsInstall,
+
+  /// No UnifiedPush distributor is installed on this phone (native apps 4,
+  /// task 2). Nothing can be enabled until one such as ntfy is installed, so
+  /// the screen names one and offers no enable action.
+  needsDistributor,
 
   /// The browser refused notifications for this site. Nothing was registered,
   /// and the way back is the browser's own site settings.
@@ -217,8 +227,13 @@ class NotifyRow {
 /// this model read, so a list someone else changed is a conflict the screen
 /// reloads from rather than a silent overwrite.
 class NotificationsModel extends SectionModel<NotifyRow> {
-  NotificationsModel(this._client, {PushAdapter? push})
-    : _push = push ?? openPushAdapter();
+  NotificationsModel(
+    this._client, {
+    PushAdapter? push,
+    this.host = '',
+    Iterable<String> Function()? peers,
+  }) : _peers = peers,
+       _push = push ?? openPushAdapter();
 
   /// A model already holding its rows, for a test or the gallery.
   NotificationsModel.fixture({
@@ -227,7 +242,9 @@ class NotificationsModel extends SectionModel<NotifyRow> {
     NotifyTestResult? test,
     PushConfig? pushConfig,
     this._push,
-  }) : _client = null {
+    this.host = '',
+  }) : _client = null,
+       _peers = null {
     _webhooks = webhooks;
     _secretRefs = secretRefs;
     _test = test;
@@ -237,9 +254,18 @@ class NotificationsModel extends SectionModel<NotifyRow> {
 
   final BridgeClient? _client;
 
-  /// What this browser can do about Web Push, or null where it has no adapter
+  /// What this device can do about Web Push, or null where it has no adapter
   /// (the desktop Studio, and every test that does not inject a fake).
   final PushAdapter? _push;
+
+  /// The host this model is for: the daemon whose push row this device's
+  /// enable action registers. `''` when a test names no host.
+  final String host;
+
+  /// Every host the app reaches, or null when this model cannot know them: a
+  /// subscription is only dropped when no other host still holds this device's
+  /// row (native apps 4, task 2).
+  final Iterable<String> Function()? _peers;
 
   /// Whether this daemon can deliver Web Push, the key a browser subscribes
   /// with, and the devices it holds. Null until the first read, and when the
@@ -298,7 +324,20 @@ class NotificationsModel extends SectionModel<NotifyRow> {
       _secretRefs = null;
     }
     await _loadPush(client);
+    await _checkPush();
     return _rows();
+  }
+
+  /// Asks the platform what this device can do again: a phone's distributor
+  /// is a platform call, so the Notifications screen has to ask before it
+  /// words what can be offered (native apps 4, task 2).
+  Future<void> _checkPush() async {
+    try {
+      await _push?.check();
+    } catch (_) {
+      // A platform that cannot answer leaves the capability it last reported,
+      // rather than hiding the section.
+    }
   }
 
   /// Reads the device list and whether this daemon can deliver Web Push. A
@@ -333,10 +372,15 @@ class NotificationsModel extends SectionModel<NotifyRow> {
   /// A device action is in flight, so a second is not offered.
   bool get pushBusy => _pushBusy;
 
-  /// The device row this browser remembers, when it has one. The ID is opaque
-  /// and is all this page keeps: the endpoint and its keys are the daemon's.
+  /// Which platform this device's push adapter speaks for, so the section can
+  /// word its states for a browser or for a phone.
+  PushPlatform get pushPlatform => _push?.platform ?? PushPlatform.browser;
+
+  /// The device row this device remembers for [host], when it has one. The ID
+  /// is opaque and is all this device keeps: the endpoint and its keys are
+  /// the daemon's.
   PushDevice? get thisDevice {
-    final id = _push?.deviceId();
+    final id = _push?.deviceId(host);
     if (id == null) return null;
     for (final device in pushDevices) {
       if (device.id == id) return device;
@@ -354,6 +398,11 @@ class NotificationsModel extends SectionModel<NotifyRow> {
   DeviceNotificationsState get deviceState {
     final push = _push;
     if (push == null) return DeviceNotificationsState.unavailable;
+    // A phone with no distributor is told so ahead of the daemon's own reason:
+    // nothing can be enabled until one such as ntfy is installed.
+    if (push.support == PushSupport.needsDistributor) {
+      return DeviceNotificationsState.needsDistributor;
+    }
     if (_pushConfig == null || !_pushConfig!.available) {
       return DeviceNotificationsState.daemonUnavailable;
     }
@@ -364,6 +413,8 @@ class NotificationsModel extends SectionModel<NotifyRow> {
         return DeviceNotificationsState.unsupported;
       case PushSupport.needsInstall:
         return DeviceNotificationsState.needsInstall;
+      case PushSupport.needsDistributor:
+        return DeviceNotificationsState.needsDistributor;
       case PushSupport.available:
         break;
     }
@@ -394,19 +445,33 @@ class NotificationsModel extends SectionModel<NotifyRow> {
     // (an iOS tab, no Push API, no secure context) is never asked for a
     // permission it could not use.
     if (push.support != PushSupport.available) {
-      _pushFailure = 'This browser cannot register for notifications.';
+      _pushFailure = switch (push.support) {
+        PushSupport.needsDistributor =>
+          'No UnifiedPush distributor is installed, so notifications cannot '
+              'be turned on. Install one such as ntfy and try again.',
+        _ =>
+          push.platform == PushPlatform.phone
+              ? 'This phone cannot register for notifications.'
+              : 'This browser cannot register for notifications.',
+      };
       notifyListeners();
       return;
     }
     if (push.permission == PushPermission.denied) {
-      _pushFailure =
-          'The browser refused notifications for this site, so nothing was '
-          'registered. Allow notifications in its site settings and try again.';
+      _pushFailure = push.platform == PushPlatform.phone
+          ? 'Notifications are off for this app, so nothing was registered. '
+                'Allow them in the system settings and try again.'
+          : 'The browser refused notifications for this site, so nothing was '
+                'registered. Allow notifications in its site settings and try '
+                'again.';
       notifyListeners();
       return;
     }
     final key = config.applicationServerKey ?? '';
-    if (key.isEmpty) {
+    // The phone makes its own Web Push key pair through the distributor
+    // (native apps D4), so the daemon's key is only a browser's to subscribe
+    // with.
+    if (key.isEmpty && push.platform != PushPlatform.phone) {
       _pushFailure = 'The daemon offered no application server key.';
       notifyListeners();
       return;
@@ -416,25 +481,35 @@ class NotificationsModel extends SectionModel<NotifyRow> {
       if (permission != PushPermission.granted) {
         throw StateError(
           permission == PushPermission.denied
-              ? 'The browser refused notifications for this site, so nothing '
-                    'was registered. Allow notifications in its site settings '
-                    'and try again.'
+              ? push.platform == PushPlatform.phone
+                    ? 'Notifications are off for this app, so nothing was '
+                          'registered. Allow them in the system settings and '
+                          'try again.'
+                    : 'The browser refused notifications for this site, so '
+                          'nothing was registered. Allow notifications in its '
+                          'site settings and try again.'
               : 'Notifications were not allowed, so nothing was registered.',
         );
       }
       final data = await push.subscribe(key);
+      // A renewal keeps the events the device already heard, so subscribing
+      // again after a key rotation does not reset the person's filters.
+      final held = thisDevice;
+      final events = held == null || held.events.isEmpty
+          ? [for (final choice in notifyEventChoices) choice.wire]
+          : held.events;
       final device = await client.subscribePush(
         PushRegistration(
-          id: push.deviceId(),
+          id: push.deviceId(host),
           subscription: PushSubscription(
             endpoint: data.endpoint,
             keys: PushKey(p256DH: data.p256dh, auth: data.auth),
           ),
           name: name,
-          events: [for (final choice in notifyEventChoices) choice.wire],
+          events: events,
         ),
       );
-      push.rememberDeviceId(device.id);
+      push.rememberDeviceId(host, device.id);
       _pushConfig = await client.pushConfig();
     });
   }
@@ -452,12 +527,29 @@ class NotificationsModel extends SectionModel<NotifyRow> {
     final push = _push;
     await _deviceAction(() async {
       await client.removePushDevice(id);
-      if (push?.deviceId() == id) {
-        await push?.unsubscribe();
-        push?.rememberDeviceId(null);
+      if (push?.deviceId(host) == id) {
+        push?.rememberDeviceId(host, null);
+        // The distributor registration is dropped only when no other host
+        // still holds a row for this device (native apps 4, task 2): turning
+        // notifications off for one host leaves the others reaching it.
+        if (push != null && !_anotherHostHolds(push)) {
+          await push.unsubscribe();
+        }
       }
       _pushConfig = await client.pushConfig();
     });
+  }
+
+  /// Whether another host still remembers this device's row, so the
+  /// distributor registration has to stay.
+  bool _anotherHostHolds(PushAdapter push) {
+    final peers = _peers;
+    if (peers == null) return false;
+    for (final peer in peers()) {
+      if (peer == host) continue;
+      if (push.deviceId(peer) != null) return true;
+    }
+    return false;
   }
 
   /// Sends a test to one device and reads the run back once, so a target that

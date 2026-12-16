@@ -573,7 +573,36 @@ class _HandoffFormState extends State<HandoffForm> {
     ),
     HandoffField.checks: _checksField(context),
     HandoffField.rounds: _field(HandoffField.rounds, hint: '3'),
+    HandoffField.ocr: _ocrField(context),
   };
+
+  /// The Open Code Review destination this handoff would send the change to
+  /// (factory OCR D1-D4): the project's choice, shown with what leaves the
+  /// machine before the person approves. The sheet states it rather than
+  /// choosing it: a project names a profile, the host resolves the
+  /// destination, and a working draft carries no OCR setting of its own.
+  Widget _ocrField(BuildContext context) {
+    final e = Ember.of(context);
+    final model = widget.model;
+    final profile = model.ocrProfile;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(model.words(HandoffField.ocr), style: e.body),
+        if (profile != null && profile.usable) ...[
+          const SizedBox(height: Space.s4),
+          Text(
+            'Sends the change to ${profile.origin} with ${profile.model}',
+            style: e.small.tint(e.muted),
+          ),
+        ],
+        if (model.ocrDisclosure.isNotEmpty) ...[
+          const SizedBox(height: Space.s4),
+          Text(model.ocrDisclosure, style: e.small.tint(e.muted)),
+        ],
+      ],
+    );
+  }
 
   /// The structured acceptance criteria (design D4): each row shows the
   /// criterion's assertion and the host-advertised profile, stable case and

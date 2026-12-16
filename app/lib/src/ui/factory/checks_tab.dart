@@ -11,10 +11,25 @@ import '../kit/kit.dart';
 /// last round's, each with the file it names, and each can be sent to the
 /// project's backlog (queue spec §6.4): tapping one opens the finding and the
 /// one action that takes it there, which says where it went.
+///
+/// Open Code Review's shadow evidence is a separate section below the verdict
+/// (factory OCR D4): its coverage, exclusions, engine, model, cost and findings
+/// are shown beside the reviewer's, and nothing in it is offered to the backlog
+/// or reads as the review's result.
 class ChecksTab extends StatefulWidget {
-  const ChecksTab({super.key, required this.item, this.onAddToBacklog});
+  const ChecksTab({
+    super.key,
+    required this.item,
+    this.state,
+    this.onAddToBacklog,
+    this.onOpenOcrLocation,
+  });
 
   final WorkItemView item;
+
+  /// The data state a fixture pumps this tab in (§7). Null is the tab a person
+  /// opened, which says what the round says.
+  final StateKind? state;
 
   /// Sends one finding to the project's backlog, and answers where it went in
   /// words. Null leaves the findings as facts: a host that wires no backlog
@@ -24,6 +39,11 @@ class ChecksTab extends StatefulWidget {
     int index,
   )?
   onAddToBacklog;
+
+  /// Opens the location a shadow finding names, when the evidence covers the
+  /// range on screen and the finding names a real place. Null leaves every
+  /// shadow finding as a fact, which is what a host with no diff view gets.
+  final void Function(WorkItemOcrFinding finding)? onOpenOcrLocation;
 
   @override
   State<ChecksTab> createState() => _ChecksTabState();
@@ -36,6 +56,8 @@ class _ChecksTabState extends State<ChecksTab> {
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
+    final state = widget.state;
+    if (state != null) return _stateOnly(state);
     final item = widget.item;
     if (!item.hasRound) {
       return StateMessage.empty(
@@ -133,9 +155,139 @@ class _ChecksTabState extends State<ChecksTab> {
           ]),
         if (_open case final index?)
           _finding(context, index, item.findings[index]),
+        if (item.ocr case final ocr?) _ocr(context, ocr),
       ],
     );
   }
+
+  /// The round's Open Code Review shadow evidence, beside the verdict and never
+  /// part of it (factory OCR D3, D4): its state and coverage, what it excluded,
+  /// the engine and destination that produced it, its cost, and its findings
+  /// with the severities the engine stated.
+  ///
+  /// A skipped, failed, unavailable or stale run says so in words and never
+  /// reads as a clean result; nothing here offers the backlog, because shadow
+  /// evidence stays outside the backlog, the pull request and the repair loop.
+  Widget _ocr(BuildContext context, WorkItemOcr ocr) {
+    final e = Ember.of(context);
+    final open = widget.onOpenOcrLocation;
+    final facts = <({String name, String value})>[
+      if (ocr.engineVersion.isNotEmpty)
+        (name: 'Engine', value: ocr.engineVersion),
+      if (ocr.destinationWords.isNotEmpty)
+        (name: 'Model', value: ocr.destinationWords),
+      if (ocr.coverageWords.isNotEmpty)
+        (name: 'Coverage', value: ocr.coverageWords),
+      if (ocr.excluded > 0) (name: 'Excluded', value: '${ocr.excluded}'),
+      if (ocr.reused > 0) (name: 'Reused', value: '${ocr.reused}'),
+      if (ocr.totalTokens case final tokens?)
+        (
+          name: 'Tokens',
+          value: ocr.budgetExceeded ? '$tokens (budget reached)' : '$tokens',
+        ),
+      if (ocr.elapsedWords.isNotEmpty)
+        (name: 'Elapsed', value: ocr.elapsedWords),
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SizedBox(height: Space.s20),
+        Row(
+          children: [
+            Expanded(
+              child: Label('Open Code Review', count: ocr.findings.length),
+            ),
+            const SizedBox(width: Space.s8),
+            const Pill('Shadow'),
+          ],
+        ),
+        const SizedBox(height: Space.s6),
+        Text(ocr.summaryWords, style: e.small.tint(ocr.clean ? e.muted : e.fg)),
+        if (facts.isNotEmpty) ...[
+          const SizedBox(height: Space.s8),
+          Rows([
+            for (final fact in facts)
+              RowItem(
+                name: fact.name,
+                description: fact.name == 'Coverage'
+                    ? 'Eligible files the shadow run read'
+                    : '',
+                value: fact.value,
+              ),
+          ]),
+        ],
+        if (ocr.excludedPaths.isNotEmpty) ...[
+          const SizedBox(height: Space.s8),
+          Text('Excluded paths', style: e.bodyStrong),
+          const SizedBox(height: Space.s4),
+          Rows([
+            for (final path in ocr.excludedPaths)
+              RowItem(
+                name: path,
+                description: 'Not eligible for review',
+                mono: true,
+              ),
+          ]),
+        ],
+        if (ocr.failures.isNotEmpty) ...[
+          const SizedBox(height: Space.s8),
+          Text('Why files were left out', style: e.bodyStrong),
+          const SizedBox(height: Space.s4),
+          Rows([
+            for (final failure in ocr.failures)
+              RowItem(name: failure.words, description: ''),
+          ]),
+        ],
+        if (ocr.findings.isNotEmpty) ...[
+          const SizedBox(height: Space.s8),
+          Rows([
+            for (final finding in ocr.findings)
+              RowItem(
+                name: finding.category.isEmpty
+                    ? finding.severity
+                    : '${finding.severity} · ${finding.category}',
+                description: [
+                  if (finding.locationWords.isNotEmpty) finding.locationWords,
+                  if (finding.explanation.isNotEmpty) finding.explanation,
+                ].join(' — '),
+                mono: finding.locationWords.isNotEmpty,
+                onTap: open == null || !ocr.navigable(finding)
+                    ? null
+                    : () => open(finding),
+              ),
+          ]),
+        ],
+      ],
+    );
+  }
+
+  /// One §7 state, shown where the checks and the verdict would be: a fixture
+  /// pumps a tab in a state a host can refuse to read its checks in.
+  Widget _stateOnly(StateKind state) => switch (state) {
+    StateKind.loading => const StateMessage.loading(lines: 6),
+    StateKind.empty => StateMessage.empty(
+      message: 'No check yet: they are observed once the first round runs.',
+      action: StateAction('Nothing to do', onTap: () {}),
+    ),
+    StateKind.stale => const StateMessage.stale(
+      age: '4m',
+      detail: 'The checks may be behind',
+    ),
+    StateKind.error => StateMessage.error(
+      message: 'The checks could not be read.',
+      retry: StateAction('Try again', onTap: () {}),
+    ),
+    StateKind.unauthorized => const StateMessage.unauthorized(),
+    StateKind.unavailable => StateMessage.unavailable(
+      host: 'The bridge',
+      lastSeen: '4m',
+      action: StateAction('Try again', onTap: () {}),
+    ),
+    StateKind.planned => const StateMessage.planned(
+      name: 'A history of checks',
+      note: 'This phase reads the current head only',
+    ),
+  };
 
   /// One finding's sheet, drawn where the finding is: what it says and the one
   /// action that sends it to the backlog, with where it went after that.

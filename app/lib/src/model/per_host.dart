@@ -70,20 +70,25 @@ class ForProject<T extends Object> {
   /// Releases the value; absent when there is nothing to release.
   final void Function(T value)? _release;
 
-  T? _value;
+  final _values = <String, T>{};
 
-  /// The value, built for [project] the first time it names one, and null
-  /// until then: an empty [project] is a host that lists none yet.
+  /// The value for [project], built the first time that project is asked for
+  /// and kept after, and null until [project] names one: an empty [project]
+  /// is a host that lists none yet.
+  ///
+  /// Each project keeps its own value, so choosing another project shows that
+  /// project's model rather than the first one built.
   T? of(String project) {
-    final built = _value;
-    if (built != null) return built;
-    return project.isEmpty ? null : _value = _build(project);
+    if (project.isEmpty) return null;
+    return _values.putIfAbsent(project, () => _build(project));
   }
 
-  /// Disposes the value when one was built. A second call does nothing.
+  /// Disposes every value that was built. A second call does nothing.
   void dispose() {
-    final built = _value;
-    _value = null;
-    if (built != null) _release?.call(built);
+    final values = _values.values.toList(growable: false);
+    _values.clear();
+    for (final value in values) {
+      _release?.call(value);
+    }
   }
 }

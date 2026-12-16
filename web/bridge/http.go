@@ -1199,6 +1199,7 @@ func (s *Server) projectsWithFactoryIDs() []contract.ProjectStatus {
 	statuses := s.fleet.ProjectStatus()
 	for i := range statuses {
 		if id, ok := s.fleet.ws.ProjectID(statuses[i].Root); ok {
+			statuses[i].ID = id
 			statuses[i].MCPProjectID = id
 		}
 		statuses[i].RepoID = s.fleet.projectRepoID(statuses[i].Root)

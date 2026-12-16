@@ -89,6 +89,21 @@ class FleetStore extends ChangeNotifier {
     for (final name in _names(host)) ..._state(name).projects,
   ]);
 
+  /// The daemon's opaque id for one project on [host], or null when no listed
+  /// project has that root or the host has not minted one yet.
+  ///
+  /// It is what the project-scoped routes that cannot take a path are keyed
+  /// by — `GET /api/marshal/access` and `PUT /api/marshal/access/default`
+  /// among them — so the Studio reads it here rather than parsing a root.
+  String? projectId(String host, String root) {
+    for (final project in _state(host).projects) {
+      if (project.root != root) continue;
+      final id = project.id;
+      return id == null || id.isEmpty ? null : id;
+    }
+    return null;
+  }
+
   /// The needs-you queue, oldest first, across every host or on one.
   ///
   /// It is the bridge's own order: the queue is what the bridge sorts, and a

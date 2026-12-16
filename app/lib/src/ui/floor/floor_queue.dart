@@ -35,6 +35,8 @@ class FloorQueue extends StatelessWidget {
     this.onShowBays,
     this.orderGraphFolded = false,
     this.onToggleOrderGraph,
+    this.chainItem,
+    this.onSelectChainItem,
   });
 
   final FloorModel model;
@@ -83,6 +85,14 @@ class FloorQueue extends StatelessWidget {
 
   /// Folds or unfolds the Order graph section.
   final VoidCallback? onToggleOrderGraph;
+
+  /// The item whose chain the order graph highlights (wide) or draws (narrow),
+  /// or null for none (factory queue page D3). The Floor keeps the choice, so
+  /// a pick on a phone survives the screen's rebuilds.
+  final String? chainItem;
+
+  /// Picks an item for the order graph's chain, or clears it with null.
+  final ValueChanged<String?>? onSelectChainItem;
 
   @override
   Widget build(BuildContext context) {
@@ -147,7 +157,10 @@ class FloorQueue extends StatelessWidget {
     } else {
       section(_allQueued(context, waiting));
     }
-    if (nodes.isNotEmpty) section(_orderGraph(context, nodes, edges));
+    final isolated = model.queueIsolated;
+    if (nodes.isNotEmpty || isolated.isNotEmpty) {
+      section(_orderGraph(context, nodes, edges, isolated));
+    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -264,9 +277,7 @@ class FloorQueue extends StatelessWidget {
 
   Widget _nextRow(BuildContext context, FloorQueueNextRow row, String host) {
     final e = Ember.of(context);
-    final open = onOpenOrder == null
-        ? null
-        : () => onOpenOrder!(host, row.itemID);
+    final open = _rowTap(context, host, row.itemID);
     return _row(
       context,
       onTap: open,
@@ -343,9 +354,7 @@ class FloorQueue extends StatelessWidget {
 
   Widget _blockedRow(BuildContext context, FloorQueueBlocked row, String host) {
     final e = Ember.of(context);
-    final open = onOpenOrder == null
-        ? null
-        : () => onOpenOrder!(host, row.itemID);
+    final open = _rowTap(context, host, row.itemID);
     return _row(
       context,
       onTap: open,
@@ -447,9 +456,7 @@ class FloorQueue extends StatelessWidget {
                     : (row.priority.isNotable
                           ? PriorityPill(row.priority)
                           : null),
-                onTap: onOpenOrder != null
-                    ? () => onOpenOrder!(model.queueHost ?? '', row.itemID)
-                    : null,
+                onTap: _rowTap(context, model.queueHost ?? '', row.itemID),
               ),
           ],
           onMove: onMove == null ? null : _moved,
@@ -460,14 +467,31 @@ class FloorQueue extends StatelessWidget {
     );
   }
 
-  /// The order graph in a collapsible section, last on the page.
+  /// What tapping a queue row does: on a phone it picks the item for the
+  /// order graph's chain (factory queue page D3) — opening an item linked to
+  /// nothing, which is a chip and never a node, since a pick would show no
+  /// chain; on a wider screen it opens the item.
+  VoidCallback? _rowTap(BuildContext context, String host, String itemID) {
+    final narrow = MediaQuery.sizeOf(context).width < Layout.narrow;
+    final select = onSelectChainItem;
+    final isolated = model.queueIsolated.any((chip) => chip.itemID == itemID);
+    if (narrow && select != null && !isolated) return () => select(itemID);
+    final open = onOpenOrder;
+    return open == null ? null : () => open(host, itemID);
+  }
+
+  /// The order graph in a collapsible section, last on the page: the orders
+  /// linked to nothing as a compact strip of chips above it, then the graph
+  /// itself (factory queue page D3).
   Widget _orderGraph(
     BuildContext context,
     List<FloorQueueNode> nodes,
     List<FloorQueueEdge> edges,
+    List<FloorQueueIsolated> isolated,
   ) {
     final e = Ember.of(context);
     final folded = orderGraphFolded;
+    final host = model.queueHost ?? '';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
@@ -504,38 +528,65 @@ class FloorQueue extends StatelessWidget {
         ),
         if (!folded) ...[
           const SizedBox(height: Space.s8),
-          DagCanvas(
-            // Needs are the order's real dependencies, so they are drawn
-            // solid in `ok`; the kit's conduit dashes only a running edge
-            // and has no dashed status of its own, so a not-alongside pair
-            // takes `border` — the faintest line there is (§10, decision
-            // 25).
-            nodes: [
-              for (final node in nodes)
-                DagNodeData(
-                  id: node.itemID,
-                  badge: node.code,
-                  title: node.title,
-                  status: _status(node.status),
-                  layer: node.layer,
-                  index: node.index,
-                  workerLabel: node.workerLabel,
-                  metricLabel: node.metricLabel,
-                  onTap: onOpenOrder != null
-                      ? () => onOpenOrder!(model.queueHost ?? '', node.itemID)
-                      : null,
-                ),
-            ],
-            edges: [
-              for (final edge in edges)
-                DagEdgeData(
-                  from: edge.from,
-                  to: edge.to,
-                  status: edge.notAlongside ? Status.idle : Status.ready,
-                ),
-            ],
-            empty: 'Nothing is queued',
-          ),
+          if (isolated.isNotEmpty) ...[
+            Label('Not linked to anything', count: isolated.length),
+            const SizedBox(height: Space.s8),
+            Wrap(
+              spacing: Space.s6,
+              runSpacing: Space.s4,
+              children: [
+                for (final chip in isolated)
+                  Btn(
+                    chip.title,
+                    onTap: onOpenOrder == null
+                        ? null
+                        : () => onOpenOrder!(host, chip.itemID),
+                  ),
+              ],
+            ),
+            if (nodes.isNotEmpty) const SizedBox(height: Space.s16),
+          ],
+          if (nodes.isNotEmpty)
+            DagCanvas(
+              // Needs are the order's real dependencies, so they are drawn
+              // solid in `ok`; the kit's conduit dashes only a running edge
+              // and has no dashed status of its own, so a not-alongside pair
+              // takes `border` — the faintest line there is (§10, decision
+              // 25).
+              nodes: [
+                for (final node in nodes)
+                  DagNodeData(
+                    id: node.itemID,
+                    badge: node.code,
+                    title: node.title,
+                    status: _status(node.status),
+                    layer: node.layer,
+                    index: node.index,
+                    workerLabel: node.workerLabel,
+                    metricLabel: node.metricLabel,
+                    statusWord: node.statusWord.isEmpty
+                        ? null
+                        : node.statusWord,
+                    chain: node.chain,
+                    onOpen: onOpenOrder != null
+                        ? () => onOpenOrder!(host, node.itemID)
+                        : null,
+                  ),
+              ],
+              edges: [
+                for (final edge in edges)
+                  DagEdgeData(
+                    from: edge.from,
+                    to: edge.to,
+                    status: edge.notAlongside ? Status.idle : Status.ready,
+                    tracks: edge.tracks,
+                  ),
+              ],
+              gaps: model.queueGaps,
+              selected: chainItem,
+              onSelected: onSelectChainItem,
+              empty: 'Nothing is queued',
+            ),
         ],
       ],
     );

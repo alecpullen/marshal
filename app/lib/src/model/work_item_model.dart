@@ -2166,6 +2166,389 @@ class WorkItemFinding {
   final int round;
 }
 
+/// The state one Open Code Review shadow run ended in (factory OCR D3).
+///
+/// Only [complete] covered every eligible file. A skipped, failed,
+/// unavailable, partial or still-running run is never drawn as a clean
+/// result, however few comments it carries.
+enum OcrRunState { running, complete, partial, skipped, failed, unavailable }
+
+/// Where one Open Code Review finding points, as the Checks tab draws it.
+///
+/// The severity is the engine's own, the four levels it states plus an
+/// explicit `unknown`, and it is never mapped onto Marshal's blocking,
+/// should-fix and nit vocabulary (factory OCR D3, D5).
+class WorkItemOcrFinding {
+  const WorkItemOcrFinding({
+    required this.severity,
+    this.category = '',
+    this.path = '',
+    this.startLine = 0,
+    this.endLine = 0,
+    this.explanation = '',
+  });
+
+  /// The severity Open Code Review stated, `unknown` kept explicit.
+  final String severity;
+
+  /// The kind of problem it named, when it named one.
+  final String category;
+
+  /// The repository-relative path the finding names, or "" when it names none.
+  final String path;
+  final int startLine;
+
+  /// The last line of the range, or [startLine] for a single line, or 0 when
+  /// the finding names no line.
+  final int endLine;
+
+  /// What it said about the location, as untrusted prose drawn in the text
+  /// roles: never parsed, never run.
+  final String explanation;
+
+  /// Whether the finding names a location a diff can be opened at: a
+  /// repository-relative path and a line inside the file. A finding without
+  /// one is a fact, not a link.
+  bool get hasLocation =>
+      _relativeOcrPath(path) &&
+      startLine >= 1 &&
+      (endLine == 0 || endLine >= startLine);
+
+  /// The location in one line: `path:12`, `path:12-18` or the path alone.
+  String get locationWords {
+    if (path.trim().isEmpty) return '';
+    if (startLine < 1) return path.trim();
+    if (endLine > startLine) return '${path.trim()}:$startLine-$endLine';
+    return '${path.trim()}:$startLine';
+  }
+}
+
+/// Whether [path] is one a screen may draw as a location: repository-relative,
+/// with no parent step and no Windows separator. The bridge validates its own
+/// copy of every path; this keeps a hand-written or truncated record from
+/// drawing a path off the host.
+bool _relativeOcrPath(String path) {
+  final trimmed = path.trim();
+  if (trimmed.isEmpty || trimmed.startsWith('/') || trimmed.contains('\\')) {
+    return false;
+  }
+  for (final part in trimmed.split('/')) {
+    if (part == '..' || part == '.') return false;
+  }
+  return true;
+}
+
+/// One bounded exclusion, with the reason it was left out, in words.
+class WorkItemOcrExclusion {
+  const WorkItemOcrExclusion({this.reason = '', this.classification = ''});
+
+  final String reason;
+  final String classification;
+
+  /// The reason it was excluded, in one line.
+  String get words {
+    final kind = classification.trim();
+    final why = reason.trim();
+    if (kind.isEmpty && why.isEmpty) return 'Excluded';
+    if (why.isEmpty) return kind;
+    if (kind.isEmpty) return why;
+    return '$kind: $why';
+  }
+}
+
+/// One round's Open Code Review shadow evidence, projected for the Checks tab
+/// (factory OCR D3, D4): coverage, exclusions, reasons, engine, model, tokens,
+/// elapsed time and findings.
+///
+/// It is evidence beside the verdict and never the verdict: it reaches no
+/// repair, no pull-request text and no backlog entry, and an OCR failure
+/// cannot fail CI or consume a round.
+class WorkItemOcr {
+  const WorkItemOcr({
+    required this.state,
+    this.reason = '',
+    this.engineVersion = '',
+    this.provider = '',
+    this.model = '',
+    this.elapsedMs = 0,
+    this.inputTokens,
+    this.outputTokens,
+    this.totalTokens,
+    this.budgetExceeded = false,
+    this.truncated = false,
+    this.eligible = 0,
+    this.reviewed = 0,
+    this.reused = 0,
+    this.failed = 0,
+    this.waived = 0,
+    this.excluded = 0,
+    this.excludedPaths = const [],
+    this.failures = const [],
+    this.findings = const [],
+    this.stale = false,
+    this.carriedFrom = '',
+  });
+
+  final OcrRunState state;
+
+  /// The bridge's fixed reason code for the state, and its words beneath.
+  final String reason;
+
+  /// The Open Code Review engine version the run reported.
+  final String engineVersion;
+
+  final String provider;
+  final String model;
+
+  final int elapsedMs;
+  final int? inputTokens;
+  final int? outputTokens;
+  final int? totalTokens;
+
+  /// Whether the run reported reaching its soft token budget: the CLI's limit
+  /// is soft, so the run can go past it.
+  final bool budgetExceeded;
+
+  /// Whether the bridged evidence was cut to its bound: a truncated run can
+  /// never read complete.
+  final bool truncated;
+
+  /// The eligible files the run selected, the ones it reviewed itself, the
+  /// ones it reused from a compatible earlier session, and those it failed,
+  /// waived or left out.
+  final int eligible;
+  final int reviewed;
+  final int reused;
+  final int failed;
+  final int waived;
+  final int excluded;
+
+  final List<String> excludedPaths;
+
+  /// The exclusions that carried a reason, beside the paths it left out.
+  final List<WorkItemOcrExclusion> failures;
+
+  final List<WorkItemOcrFinding> findings;
+
+  /// Whether the evidence was keyed to a range other than the one on screen —
+  /// another head, base or approval revision. Such evidence says nothing
+  /// about what is displayed, and is never drawn as its result.
+  final bool stale;
+
+  /// The head the evidence belongs to when the review on this round was
+  /// carried from it: a carried review keeps its original provenance.
+  final String carriedFrom;
+
+  /// The state in one word.
+  String get stateWord => switch (state) {
+    OcrRunState.running => 'Running',
+    OcrRunState.complete => 'Complete',
+    OcrRunState.partial => 'Partial',
+    OcrRunState.skipped => 'Skipped',
+    OcrRunState.failed => 'Failed',
+    OcrRunState.unavailable => 'Unavailable',
+  };
+
+  /// What the run covered, in words: "reviewed 3 of 4 eligible files". Empty
+  /// until the run reported coverage.
+  String get coverageWords {
+    if (eligible <= 0 && reviewed <= 0 && reused <= 0) return '';
+    final covered = reviewed + reused;
+    final noun = eligible == 1 ? 'file' : 'files';
+    return 'reviewed $covered of $eligible eligible $noun';
+  }
+
+  /// The destination the run sent the change to, in one line.
+  String get destinationWords {
+    if (provider.isEmpty) return model;
+    if (model.isEmpty) return provider;
+    return '$provider/$model';
+  }
+
+  /// The elapsed wall time in the design system's short words: "0s", "48s",
+  /// "1m 12s". Empty when the run reported none.
+  String get elapsedWords {
+    if (elapsedMs <= 0) return '';
+    final seconds = (elapsedMs / 1000).round();
+    if (seconds < 60) return '${seconds}s';
+    final minutes = seconds ~/ 60;
+    final rest = seconds % 60;
+    return rest == 0 ? '${minutes}m' : '${minutes}m ${rest}s';
+  }
+
+  /// Why the run is not complete, in plain words, or "" when it carried no
+  /// reason code.
+  String get reasonWords => _ocrReasonWords(reason);
+
+  /// Whether the run may read as a clean result: only a complete, current,
+  /// untruncated run with coverage of every eligible file and no comments
+  /// may. A skipped, failed, unavailable, partial, running or stale run is
+  /// never clean, however many comments it has.
+  bool get clean =>
+      state == OcrRunState.complete &&
+      !stale &&
+      !truncated &&
+      failed == 0 &&
+      waived == 0 &&
+      eligible > 0 &&
+      reviewed + reused >= eligible &&
+      findings.isEmpty;
+
+  /// What the section says first: the state, and enough words that a skipped,
+  /// failed, unavailable or stale run is never mistaken for a clean one.
+  String get summaryWords {
+    if (stale) {
+      final head = carriedFrom.trim();
+      if (head.isNotEmpty) {
+        final short = head.length <= 8 ? head : head.substring(0, 8);
+        return 'Carried from $short: this evidence described that head, not '
+            'the one on screen.';
+      }
+      return 'Stale: this evidence was keyed to another range than the one on '
+          'screen.';
+    }
+    final comments = findings.length;
+    final many = comments == 1 ? 'comment' : 'comments';
+    final why = reasonWords;
+    return switch (state) {
+      OcrRunState.running => 'Still running: no evidence yet.',
+      OcrRunState.complete =>
+        comments > 0
+            ? '$comments $many beside the verdict.'
+            : eligible <= 0
+            ? 'Completed, but no eligible file was reported to review.'
+            : 'Reviewed every eligible file and commented on nothing.',
+      OcrRunState.partial =>
+        'Partial: $comments $many${why.isEmpty ? '' : ' — $why'}.',
+      OcrRunState.skipped =>
+        'Skipped: nothing was reviewed${why.isEmpty ? '' : ' — $why'}.',
+      OcrRunState.failed =>
+        'Failed: nothing was reviewed${why.isEmpty ? '' : ' — $why'}.',
+      OcrRunState.unavailable =>
+        'Unavailable: nothing was reviewed${why.isEmpty ? '' : ' — $why'}.',
+    };
+  }
+
+  /// Whether [finding]'s location may be opened: only when the evidence
+  /// covers the range on screen (so the line numbers are the ones the diff
+  /// shows) and the finding names a real place.
+  bool navigable(WorkItemOcrFinding finding) => !stale && finding.hasLocation;
+}
+
+/// The reason code the bridge recorded, in plain words. A code this build
+/// does not know is stated as it is rather than dropped.
+String _ocrReasonWords(String code) {
+  final trimmed = code.trim();
+  if (trimmed.isEmpty) return '';
+  switch (trimmed) {
+    case 'cancelled':
+      return 'the work was cancelled';
+    case 'deadline':
+      return 'it reached its wall deadline';
+    case 'busy':
+      return 'another run was already going on this host';
+    case 'checkout_drift':
+      return 'the checkout moved while it ran';
+    case 'profile_changed':
+      return 'the profile changed since it was approved';
+    case 'profile_mismatch':
+      return 'the run answered for a different profile';
+    case 'profile_denied':
+      return 'the host would not run that profile';
+    case 'unsupported':
+      return 'this host cannot run it';
+    case 'unavailable':
+      return 'the host could not run it';
+    case 'interrupted':
+      return 'the bridge stopped before it finished';
+    case 'truncated':
+      return 'the evidence was truncated';
+    case 'incomplete_coverage':
+      return 'not every eligible file was reviewed';
+    case 'missing_coverage':
+      return 'the run reported no coverage';
+    case 'invalid_coverage':
+    case 'invalid_state':
+    case 'invalid_result':
+      return 'the result could not be read';
+    case 'payload_too_large':
+      return 'the result was too large to keep';
+    default:
+      return trimmed;
+  }
+}
+
+/// [round]'s shadow OCR evidence, projected for the screen, or null when the
+/// round recorded none — the legacy record, and every project with OCR off.
+WorkItemOcr? ocrOfRound(FactoryRound? round) {
+  final run = round?.ocrRun;
+  if (round == null || run == null) return null;
+  final coverage = run.coverage;
+  final usage = run.usage;
+  final carriedFrom = (round.carriedReviewFrom ?? '').trim();
+  final matches =
+      run.baseSHA == round.baseSHA &&
+      run.headSHA == round.headSHA &&
+      run.approvalRevision == round.approvalRevision;
+  final carried =
+      !matches && carriedFrom.isNotEmpty && run.headSHA == carriedFrom;
+  final findings = <WorkItemOcrFinding>[
+    for (final finding in run.findings ?? const <FactoryOCRFinding>[])
+      WorkItemOcrFinding(
+        severity: finding.severity.trim().isEmpty
+            ? 'unknown'
+            : finding.severity.trim(),
+        category: (finding.category ?? '').trim(),
+        path: (finding.path ?? '').trim(),
+        startLine: finding.startLine ?? 0,
+        endLine: finding.endLine ?? 0,
+        explanation: (finding.explanation ?? '').trim(),
+      ),
+  ];
+  final failures = <WorkItemOcrExclusion>[
+    for (final item in coverage?.failedItems ?? const <FactoryOCRFailedItem>[])
+      WorkItemOcrExclusion(
+        reason: (item.reason ?? '').trim(),
+        classification: (item.classification ?? '').trim(),
+      ),
+  ];
+  return WorkItemOcr(
+    state: switch (run.state.trim().toLowerCase()) {
+      'running' => OcrRunState.running,
+      'complete' => OcrRunState.complete,
+      'partial' => OcrRunState.partial,
+      'skipped' => OcrRunState.skipped,
+      'failed' => OcrRunState.failed,
+      // A state this build cannot read is never clean.
+      _ => OcrRunState.unavailable,
+    },
+    reason: (run.reasonCode ?? '').trim(),
+    engineVersion: (run.engineVersion ?? '').trim(),
+    provider: (run.provider ?? '').trim(),
+    model: (run.model ?? '').trim(),
+    elapsedMs: run.elapsedMS ?? 0,
+    inputTokens: usage?.inputTokens,
+    outputTokens: usage?.outputTokens,
+    totalTokens: usage?.totalTokens,
+    budgetExceeded: usage?.budgetExceeded ?? false,
+    truncated: run.truncated ?? false,
+    eligible: coverage?.selected ?? 0,
+    reviewed: coverage?.completed ?? 0,
+    reused: coverage?.reused ?? 0,
+    failed: coverage?.failed ?? 0,
+    waived: coverage?.waived ?? 0,
+    excluded: coverage?.excluded ?? 0,
+    excludedPaths: [
+      for (final path in coverage?.excludedPaths ?? const <String>[])
+        path.trim(),
+    ],
+    failures: failures,
+    findings: findings,
+    stale: !matches,
+    carriedFrom: carried ? carriedFrom : '',
+  );
+}
+
 /// One finding of the review a stopped item's card lists (design C5): its
 /// title, the file it names, its severity, and the severity the reviewer stated
 /// when the bridge recorded a different one.
@@ -2743,7 +3126,14 @@ class WorkItemView {
     this.acceptanceCriteria = const [],
     this.priority = const PriorityInfo.normal(),
     this.canSetPriority = false,
+    this.ocr,
   });
+
+  /// The newest round's Open Code Review shadow evidence, or null when the
+  /// round recorded none — the legacy record, and every project with OCR off.
+  /// Shadow evidence is drawn beside the verdict and never as it (factory OCR
+  /// D4): it reaches no repair, no pull request and no backlog entry.
+  final WorkItemOcr? ocr;
 
   /// The project root the item belongs to: where its host-advertised
   /// verification profiles are read when a revision is proposed.
@@ -2854,6 +3244,10 @@ class WorkItemView {
           _check(check),
       ],
       hasRound: round != null,
+      // Shadow Open Code Review evidence for the round on screen: null on the
+      // legacy record and on every project with OCR off, which draws exactly
+      // what it drew before (factory OCR D4).
+      ocr: ocrOfRound(round),
       findings: [
         for (final finding in review?.findings ?? const <ReviewFinding>[])
           WorkItemFinding(

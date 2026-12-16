@@ -7644,6 +7644,7 @@ Widget _floorPassStuck({StateKind? state}) => FloorScreen(
         lastErrorAt: '',
         forgePausedTil: '',
         failingItems: 0,
+        idleItems: 0,
       ),
       shellNow,
     ),

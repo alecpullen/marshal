@@ -1606,7 +1606,9 @@ void main() {
       const FakeReply(
         200,
         body:
-            '{"lanes":2,"held":1,"items":['
+            '{"lanes":2,"held":1,"free":1,"next":['
+            '{"itemId":"item-1","step":"resume_reviewer","started":true,'
+            '"effectivePriority":"high"}],"items":['
             '{"itemId":"item-1","rank":"a0","lane":true},'
             '{"itemId":"item-2","rank":"a1","lane":false,"waiting":"need",'
             '"on":["item-1"]}]}',
@@ -1617,6 +1619,12 @@ void main() {
 
     expect(queue.lanes, 2);
     expect(queue.held, 1);
+    expect(queue.free, 1);
+    expect(queue.next, hasLength(1));
+    expect(queue.next.first.itemID, 'item-1');
+    expect(queue.next.first.step, 'resume_reviewer');
+    expect(queue.next.first.started, isTrue);
+    expect(queue.next.first.effectivePriority, 'high');
     expect(queue.items, hasLength(2));
     final running = queue.items.first;
     expect(running.itemID, 'item-1');

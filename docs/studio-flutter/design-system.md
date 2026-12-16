@@ -618,7 +618,9 @@ A series whose length the caller does not bound (one bar per project or work
 item) passes a `limit`: the first `limit - 1` bars are drawn and the rest fold
 into one last bar, "N more", carrying their total. The list beside the chart
 still has every entry. A series bounded by its own nature (the days of a
-window) may draw every bar.
+window) may draw every bar. A bar's slot is never wider than `Chart.maxSlot`:
+a chart with few bars keeps them that wide from the start of the row, so one
+bar is never a block across the page.
 
 Its colour: a single series is `fg`. A bar whose value *is* a status takes that
 status's colour, and never more than `ok`, `warn` and `err` — never `accent`,

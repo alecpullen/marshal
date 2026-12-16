@@ -74,6 +74,10 @@ type DiskStatus struct {
 	Floor     int64 `json:"floor"`
 	Free      int64 `json:"free"`
 	FreeKnown bool  `json:"freeKnown"`
+	// Measuring is true while a fresher measurement is being taken: the
+	// figures are the newest there are, from MeasuredAt, and a zero MeasuredAt
+	// means none has finished yet.
+	Measuring bool `json:"measuring,omitempty"`
 }
 
 // PruneResult is POST /api/prune's answer. A partial prune answers the bytes

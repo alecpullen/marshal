@@ -305,7 +305,7 @@ func TestFactoryLaneWantClearsWhenItStopsBeingTrue(t *testing.T) {
 		if r.c.obs.laneWants == nil {
 			r.c.obs.laneWants = map[string]factoryLaneWant{}
 		}
-		r.c.obs.laneWants[s.ID] = factoryLaneWant{state: r.get(s.ID).State, at: r.clock.at}
+		r.c.obs.laneWants[s.ID] = factoryLaneWant{state: r.get(s.ID).State, at: r.clock.at, kind: "spawn", role: "reviewer"}
 		r.c.obsMu.Unlock()
 		r.f.observation = FactoryObservation{BaseSHA: "base", CI: &FactoryCI{HeadSHA: "head", Complete: true, ObservedAt: r.clock.at, Checks: []FactoryCheck{{Key: FactoryCheckKey{Name: "ci"}, SHA: "head", Status: "in_progress"}}}}
 		r.tick()

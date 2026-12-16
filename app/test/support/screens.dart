@@ -957,22 +957,19 @@ Widget _library({StateKind? state, int tab = 0}) {
   unawaited(memory.load());
   final memories = <String, MemoryModel>{'/home/u/marshal': memory};
   MemoryModel memoryFor(String root) => memories.putIfAbsent(root, () {
-    final model = MemoryModel.fixture(
-      const [
-        MemoryEntry(
-          id: 8,
-          kind: 'fact',
-          content: 'The studio builds on Flutter 3.50',
-          confidence: 'confirmed',
-          createdAt: '2026-11-17T03:00:00Z',
-          updatedAt: '2026-11-17T03:05:00Z',
-          scope: 'project',
-          learnedAgent: 'a-1',
-          learnedProjectRoot: '/home/u/other',
-        ),
-      ],
-      project: root,
-    );
+    final model = MemoryModel.fixture(const [
+      MemoryEntry(
+        id: 8,
+        kind: 'fact',
+        content: 'The studio builds on Flutter 3.50',
+        confidence: 'confirmed',
+        createdAt: '2026-11-17T03:00:00Z',
+        updatedAt: '2026-11-17T03:05:00Z',
+        scope: 'project',
+        learnedAgent: 'a-1',
+        learnedProjectRoot: '/home/u/other',
+      ),
+    ], project: root);
     unawaited(model.load());
     return model;
   });

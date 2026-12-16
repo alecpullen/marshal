@@ -1,13 +1,35 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/library_model.dart';
 import 'package:marshal_app/src/model/per_host.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/library/memory_tab.dart';
 
 import '../support/screens.dart' show screens;
+
+/// A transport whose promotion waits until the test answers it, so a
+/// promotion can be in flight while the tab is switched to another project.
+class _Deferred implements Transport {
+  _Deferred(this._replies);
+
+  final Map<String, Response> _replies;
+  final posted = Completer<Response>();
+
+  @override
+  Future<Response> send(Request request) async {
+    if (request.method == 'POST') return posted.future;
+    return _replies['${request.method} ${request.path}'] ??
+        Response(status: 404, body: jsonEncode({'error': 'no canned route'}));
+  }
+
+  @override
+  Stream<String> lines(Request request) => const Stream.empty();
+}
 
 /// Library's Memory tab names the project whose memory it lists, opens on the
 /// one the person was last in, and can show another (access finding 6).
@@ -31,10 +53,14 @@ void main() {
 
   /// The models the Library place keeps: one per project, built and loaded
   /// when a project is asked for, as `_Library` does at `main.dart`.
-  ForProject<MemoryModel> store() => ForProject<MemoryModel>((root) {
-    final model = MemoryModel.fixture([
-      entry('what $root learned'),
-    ], project: root);
+  ForProject<MemoryModel> store({
+    List<MemorySuggestion> suggestions = const [],
+  }) => ForProject<MemoryModel>((root) {
+    final model = MemoryModel.fixture(
+      [entry('what $root learned')],
+      project: root,
+      suggestions: suggestions,
+    );
     unawaited(model.load());
     return model;
   }, dispose: (model) => model.dispose());
@@ -51,6 +77,12 @@ void main() {
       projects: projects.isEmpty ? [first] : projects,
       modelFor: models.of,
     ),
+  );
+
+  MemorySuggestion suggestion() => const MemorySuggestion(
+    memoryID: 7,
+    matchProjectRoot: '/home/u/other',
+    suggestedScope: 'global',
   );
 
   test('memory opens on the project last opened on that host', () {
@@ -191,5 +223,119 @@ void main() {
     expect(find.text('other'), findsOneWidget);
     expect(find.text('The studio builds on Flutter 3.50'), findsOneWidget);
     expect(find.text('The gate runs on Go 1.24'), findsNothing);
+  });
+
+  testWidgets('a project switch clears an open promotion confirmation', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      show(
+        store(suggestions: [suggestion()]),
+        '/home/u/alpha',
+        projects: ['/home/u/alpha', '/home/u/beta'],
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Promote'));
+    await tester.pumpAndSettle();
+    expect(find.text('Promote this memory to global?'), findsOneWidget);
+
+    // Choosing another project from the menu drops the confirmation that
+    // belonged to the previous one: nothing of alpha's is still offered.
+    await tester.tap(find.text('alpha'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('beta'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Promote this memory to global?'), findsNothing);
+    expect(find.text('what /home/u/beta learned'), findsOneWidget);
+  });
+
+  testWidgets('a promotion in flight is dropped when the project changes', (
+    tester,
+  ) async {
+    final transport = _Deferred({
+      'GET /api/library/memory/suggestions': Response(
+        status: 200,
+        body: jsonEncode({
+          'suggestions': [
+            {
+              'memoryId': 7,
+              'matchProjectRoot': '/home/u/other',
+              'suggestedScope': 'global',
+            },
+          ],
+        }),
+      ),
+      'GET /api/library/memory': Response(
+        status: 200,
+        body: jsonEncode({
+          'entries': [
+            {
+              'id': 7,
+              'kind': 'fact',
+              'content': 'The gate runs on Go 1.24',
+              'confidence': 'confirmed',
+              'createdAt': '2026-11-17T03:00:00Z',
+              'updatedAt': '2026-11-17T03:05:00Z',
+              'scope': 'project',
+            },
+          ],
+        }),
+      ),
+    });
+    final alpha = MemoryModel(
+      BridgeClient(transport),
+      project: '/home/u/alpha',
+    );
+    addTearDown(alpha.dispose);
+    await alpha.load();
+    final beta = MemoryModel.fixture(
+      [entry('what /home/u/beta learned')],
+      project: '/home/u/beta',
+      suggestions: [suggestion()],
+    );
+    addTearDown(beta.dispose);
+    unawaited(beta.load());
+    final models = ForProject<MemoryModel>(
+      (root) => root == '/home/u/alpha' ? alpha : beta,
+      dispose: (model) {},
+    );
+
+    await tester.pumpWidget(
+      show(
+        models,
+        '/home/u/alpha',
+        projects: ['/home/u/alpha', '/home/u/beta'],
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Promote'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Promote it'));
+    await tester.pump();
+
+    // alpha's promotion is now in flight; the person switches to beta.
+    await tester.tap(find.text('alpha'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('beta'));
+    await tester.pumpAndSettle();
+
+    // beta starts idle: its own promotion row is not held disabled by
+    // alpha's request.
+    await tester.tap(find.text('Promote'));
+    await tester.pumpAndSettle();
+    expect(find.text('Promote this memory to global?'), findsOneWidget);
+
+    // alpha's promotion then fails. Its failure belongs to alpha: it is not
+    // drawn in beta's header, and beta's confirmation stays open.
+    transport.posted.complete(
+      const Response(status: 500, body: '{"error":"the agent refused"}'),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('the agent refused'), findsNothing);
+    expect(find.text('Promote this memory to global?'), findsOneWidget);
   });
 }

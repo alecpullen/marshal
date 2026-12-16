@@ -72,27 +72,35 @@ class _MemoryTabState extends State<MemoryTab> {
       _model = widget.model;
       _promoting = null;
       _error = null;
+      _busy = false;
     } else if (widget.model != oldWidget.model && _project == widget.project) {
       _model = widget.model;
+      _promoting = null;
+      _error = null;
+      _busy = false;
     }
   }
 
   Future<void> _promote(MemorySuggestion suggestion) async {
+    // A promotion in flight belongs to the model it started on: once the tab
+    // shows another project, its answer is dropped rather than written into
+    // the new project's header.
+    final model = _model;
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
-      await _model.promote(suggestion);
+      await model.promote(suggestion);
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || _model != model) return;
       setState(() {
         _busy = false;
         _error = describeFailure(error);
       });
       return;
     }
-    if (!mounted) return;
+    if (!mounted || _model != model) return;
     setState(() {
       _busy = false;
       _promoting = null;
@@ -217,6 +225,9 @@ class _MemoryTabState extends State<MemoryTab> {
     setState(() {
       _project = chosen;
       _model = model;
+      _promoting = null;
+      _error = null;
+      _busy = false;
     });
   }
 

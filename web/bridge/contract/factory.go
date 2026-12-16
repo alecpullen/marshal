@@ -240,6 +240,12 @@ type FactoryConfig struct {
 	// It is omitted when unset, so a configuration written before it existed
 	// keeps its bytes and publishes exactly as it did.
 	OCR *FactoryOCRConfig `json:"ocr,omitempty"`
+	// ImplementerPool names the host provider pool an implementer's turns draw
+	// their route from. It is opt-in: an empty pool leaves the pinned
+	// ImplementerRouting exactly as it was, and selecting both a pool and a
+	// pinned implementer routing is refused as ambiguous. It is omitted when
+	// empty, so a configuration written before pools existed keeps its bytes.
+	ImplementerPool string `json:"implementerPool,omitempty"`
 }
 
 // FactorySourceRef is one file at one ref, as a create or an update names it:
@@ -360,6 +366,13 @@ type FactoryApproval struct {
 	// that selected no profile — including every approval journalled before
 	// profiles existed — carries none and keeps its bytes.
 	PrePublish *FactoryPrePublishProfile `json:"prePublish,omitempty"`
+	// ImplementerPoolRoutes is the ordered route list the approval's implementer
+	// pool selection resolved to when this revision was approved. It is frozen
+	// here so a host settings edit cannot change an approved item's route order
+	// or add a provider to it. It is optional and omitted when the approval
+	// selected no pool, so a record journalled before pools existed keeps its
+	// bytes.
+	ImplementerPoolRoutes []FactoryProviderPoolRoute `json:"implementerPoolRoutes,omitempty"`
 }
 
 // legacyFactoryApproval is the approval object a journal written before
@@ -388,7 +401,7 @@ type legacyFactoryApproval struct {
 // it is a new approval, with no older bytes to preserve.
 func (a FactoryApproval) MarshalJSON() ([]byte, error) {
 	if a.ImplementerSubagents == (FactorySubagentSettings{}) && a.ReviewerSubagents == (FactorySubagentSettings{}) &&
-		a.PlanFrom == nil && a.SpecFrom == nil && a.PrePublish == nil {
+		a.PlanFrom == nil && a.SpecFrom == nil && a.PrePublish == nil && len(a.ImplementerPoolRoutes) == 0 {
 		return json.Marshal(legacyFactoryApproval{
 			Revision:     a.Revision,
 			Plan:         a.Plan,
@@ -1416,6 +1429,12 @@ type FactoryCommand struct {
 	// same append as the approval it belongs to, exactly as the subagent freezes
 	// do. Nil means the revision selects no profile.
 	PrePublishFreeze *FactoryPrePublishProfile `json:"-"`
+	// ImplementerPoolFreeze carries the ordered route list an approval's
+	// implementer pool selection resolved to, computed outside the journal's
+	// lock against the host's current pool and the model catalog and never
+	// serialised: it rides the same append as the approval it belongs to,
+	// exactly as the other freezes do. Nil means the revision selected no pool.
+	ImplementerPoolFreeze []FactoryProviderPoolRoute `json:"-"`
 }
 
 // FactoryDeliveryChoice is the structured payload of the `delivery_choice`
@@ -1751,6 +1770,50 @@ type FactoryHostSettings struct {
 	// to 100 never reads a plan before a turn (subscription usage design U6,
 	// plan 4 decision 3).
 	ProviderLimitPercent int `json:"providerLimitPercent,omitempty"`
+	// ProviderPools are the named, ordered inference routes an implementer may
+	// draw from (factory provider pools design). A draft selects one by name
+	// through its configuration's ImplementerPool; the approval freezes the
+	// ordered routes it resolved, so a host edit here cannot change an approved
+	// item. They are omitted when empty, so a host that never wrote a pool keeps
+	// the bytes it had.
+	ProviderPools []FactoryProviderPool `json:"providerPools,omitempty"`
+	// ProviderBudgets are the host-scoped turn and request caps, keyed by the
+	// provider profile's name. They are shared across projects and worker
+	// processes, and omitted when empty, so a host without budgets keeps the
+	// bytes it had.
+	ProviderBudgets map[string]FactoryProviderBudget `json:"providerBudgets,omitempty"`
+}
+
+// FactoryProviderPoolRoute is one route in a host provider pool: a canonical
+// "<provider>/<model>" reference and the thinking level the turn starts at. An
+// empty thinking level states none, exactly as a configuration route's does.
+type FactoryProviderPoolRoute struct {
+	Model    string `json:"model"`
+	Thinking string `json:"thinking,omitempty"`
+}
+
+// FactoryProviderPool is one named, ordered list of inference routes a host
+// offers an implementer: the routes are tried in order, and the pool chooses
+// the first available one at each newly admitted turn. A host defines pools in
+// its factory settings and a draft selects one by name; the approval freezes
+// the ordered routes it resolved, so a later host edit cannot change what an
+// approved item runs on or add a provider to it.
+type FactoryProviderPool struct {
+	Name   string                     `json:"name"`
+	Routes []FactoryProviderPoolRoute `json:"routes"`
+}
+
+// FactoryProviderBudget caps one provider profile's factory work. Turns is the
+// number of implementer turns the profile may reserve at once and Requests the
+// number of inference requests that may be in flight at once; a zero limit is
+// absent, and a stored negative value is refused. CapacityErrorCodes names the
+// exact machine-readable HTTP 429 codes the profile's provider returns for
+// temporary concurrency saturation; an empty list keeps the ordinary
+// rate-limit policy for every 429.
+type FactoryProviderBudget struct {
+	Turns              int      `json:"turns,omitempty"`
+	Requests           int      `json:"requests,omitempty"`
+	CapacityErrorCodes []string `json:"capacityErrorCodes,omitempty"`
 }
 
 // FactoryHostSettingsState is GET /api/factory/host-settings's answer: the

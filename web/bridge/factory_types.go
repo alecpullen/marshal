@@ -143,6 +143,15 @@ type (
 	FactoryCommand = contract.FactoryCommand
 	// FactoryHostSettings is contract.FactoryHostSettings.
 	FactoryHostSettings = contract.FactoryHostSettings
+	// FactoryProviderPool is contract.FactoryProviderPool: one named, ordered
+	// list of inference routes a host offers an implementer.
+	FactoryProviderPool = contract.FactoryProviderPool
+	// FactoryProviderPoolRoute is contract.FactoryProviderPoolRoute: one route
+	// of a pool, a canonical model ref and an optional thinking level.
+	FactoryProviderPoolRoute = contract.FactoryProviderPoolRoute
+	// FactoryProviderBudget is contract.FactoryProviderBudget: the host-scoped
+	// turn and request caps of one provider profile.
+	FactoryProviderBudget = contract.FactoryProviderBudget
 	// FactoryHostSettingsState is contract.FactoryHostSettingsState.
 	FactoryHostSettingsState = contract.FactoryHostSettingsState
 	// FactoryQueueStatus is contract.FactoryQueueStatus.

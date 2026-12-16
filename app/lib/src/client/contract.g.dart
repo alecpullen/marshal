@@ -9758,6 +9758,7 @@ class FactoryConfig {
     this.prePushCheck,
     this.prePublishProfile,
     this.ocr,
+    this.implementerPool,
   });
 
   final String repoID;
@@ -9805,6 +9806,12 @@ class FactoryConfig {
   /// It is omitted when unset, so a configuration written before it existed
   /// keeps its bytes and publishes exactly as it did.
   final FactoryOCRConfig? ocr;
+  /// ImplementerPool names the host provider pool an implementer's turns draw
+  /// their route from. It is opt-in: an empty pool leaves the pinned
+  /// ImplementerRouting exactly as it was, and selecting both a pool and a
+  /// pinned implementer routing is refused as ambiguous. It is omitted when
+  /// empty, so a configuration written before pools existed keeps its bytes.
+  final String? implementerPool;
 
   factory FactoryConfig.fromJson(Map<String, dynamic> json) {
     return FactoryConfig(
@@ -9844,6 +9851,7 @@ class FactoryConfig {
         json['ocr'],
         FactoryOCRConfig.fromJson,
       ),
+      implementerPool: json['implementerPool'] as String?,
     );
   }
 
@@ -9883,6 +9891,9 @@ class FactoryConfig {
     }
     if (ocr != null) {
       json['ocr'] = ocr!.toJson();
+    }
+    if (implementerPool != null) {
+      json['implementerPool'] = implementerPool;
     }
     return json;
   }
@@ -10154,6 +10165,7 @@ class FactoryApproval {
     required this.approvedAt,
     this.routeOnly,
     this.prePublish,
+    this.implementerPoolRoutes,
   });
 
   final int revision;
@@ -10195,6 +10207,13 @@ class FactoryApproval {
   /// that selected no profile — including every approval journalled before
   /// profiles existed — carries none and keeps its bytes.
   final FactoryPrePublishProfile? prePublish;
+  /// ImplementerPoolRoutes is the ordered route list the approval's implementer
+  /// pool selection resolved to when this revision was approved. It is frozen
+  /// here so a host settings edit cannot change an approved item's route order
+  /// or add a provider to it. It is optional and omitted when the approval
+  /// selected no pool, so a record journalled before pools existed keeps its
+  /// bytes.
+  final List<FactoryProviderPoolRoute>? implementerPoolRoutes;
 
   factory FactoryApproval.fromJson(Map<String, dynamic> json) {
     return FactoryApproval(
@@ -10232,6 +10251,10 @@ class FactoryApproval {
         json['prePublish'],
         FactoryPrePublishProfile.fromJson,
       ),
+      implementerPoolRoutes: _listOrNull(
+        json['implementerPoolRoutes'],
+        (value) => _object(value, FactoryProviderPoolRoute.fromJson),
+      ),
     );
   }
 
@@ -10263,6 +10286,11 @@ class FactoryApproval {
     }
     if (prePublish != null) {
       json['prePublish'] = prePublish!.toJson();
+    }
+    if (implementerPoolRoutes != null) {
+      json['implementerPoolRoutes'] = [
+        for (final value in implementerPoolRoutes!) value.toJson(),
+      ];
     }
     return json;
   }
@@ -14260,6 +14288,8 @@ class FactoryHostSettings {
     this.checkoutGrace,
     this.diskFloor,
     this.providerLimitPercent,
+    this.providerPools,
+    this.providerBudgets,
   });
 
   final int lanes;
@@ -14282,6 +14312,18 @@ class FactoryHostSettings {
   /// to 100 never reads a plan before a turn (subscription usage design U6,
   /// plan 4 decision 3).
   final int? providerLimitPercent;
+  /// ProviderPools are the named, ordered inference routes an implementer may
+  /// draw from (factory provider pools design). A draft selects one by name
+  /// through its configuration's ImplementerPool; the approval freezes the
+  /// ordered routes it resolved, so a host edit here cannot change an approved
+  /// item. They are omitted when empty, so a host that never wrote a pool keeps
+  /// the bytes it had.
+  final List<FactoryProviderPool>? providerPools;
+  /// ProviderBudgets are the host-scoped turn and request caps, keyed by the
+  /// provider profile's name. They are shared across projects and worker
+  /// processes, and omitted when empty, so a host without budgets keeps the
+  /// bytes it had.
+  final Map<String, FactoryProviderBudget>? providerBudgets;
 
   factory FactoryHostSettings.fromJson(Map<String, dynamic> json) {
     return FactoryHostSettings(
@@ -14289,6 +14331,14 @@ class FactoryHostSettings {
       checkoutGrace: (json['checkoutGrace'] as num?)?.toInt(),
       diskFloor: json['diskFloor'] as String?,
       providerLimitPercent: (json['providerLimitPercent'] as num?)?.toInt(),
+      providerPools: _listOrNull(
+        json['providerPools'],
+        (value) => _object(value, FactoryProviderPool.fromJson),
+      ),
+      providerBudgets: _mapOrNull(
+        json['providerBudgets'],
+        (value) => _object(value, FactoryProviderBudget.fromJson),
+      ),
     );
   }
 
@@ -14303,6 +14353,122 @@ class FactoryHostSettings {
     }
     if (providerLimitPercent != null) {
       json['providerLimitPercent'] = providerLimitPercent;
+    }
+    if (providerPools != null) {
+      json['providerPools'] = [
+        for (final value in providerPools!) value.toJson(),
+      ];
+    }
+    if (providerBudgets != null) {
+      json['providerBudgets'] = {for (final entry in providerBudgets!.entries) entry.key: entry.value.toJson()};
+    }
+    return json;
+  }
+}
+
+/// FactoryProviderPoolRoute is one route in a host provider pool: a canonical
+/// "&lt;provider&gt;/&lt;model&gt;" reference and the thinking level the turn starts at. An
+/// empty thinking level states none, exactly as a configuration route's does.
+class FactoryProviderPoolRoute {
+  const FactoryProviderPoolRoute({
+    required this.model,
+    this.thinking,
+  });
+
+  final String model;
+  final String? thinking;
+
+  factory FactoryProviderPoolRoute.fromJson(Map<String, dynamic> json) {
+    return FactoryProviderPoolRoute(
+      model: json['model'] as String,
+      thinking: json['thinking'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['model'] = model;
+    if (thinking != null) {
+      json['thinking'] = thinking;
+    }
+    return json;
+  }
+}
+
+/// FactoryProviderPool is one named, ordered list of inference routes a host
+/// offers an implementer: the routes are tried in order, and the pool chooses
+/// the first available one at each newly admitted turn. A host defines pools in
+/// its factory settings and a draft selects one by name; the approval freezes
+/// the ordered routes it resolved, so a later host edit cannot change what an
+/// approved item runs on or add a provider to it.
+class FactoryProviderPool {
+  const FactoryProviderPool({
+    required this.name,
+    required this.routes,
+  });
+
+  final String name;
+  final List<FactoryProviderPoolRoute> routes;
+
+  factory FactoryProviderPool.fromJson(Map<String, dynamic> json) {
+    return FactoryProviderPool(
+      name: json['name'] as String,
+      routes: _list(
+        json['routes'],
+        (value) => _object(value, FactoryProviderPoolRoute.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['name'] = name;
+    json['routes'] = [
+      for (final value in routes) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// FactoryProviderBudget caps one provider profile's factory work. Turns is the
+/// number of implementer turns the profile may reserve at once and Requests the
+/// number of inference requests that may be in flight at once; a zero limit is
+/// absent, and a stored negative value is refused. CapacityErrorCodes names the
+/// exact machine-readable HTTP 429 codes the profile's provider returns for
+/// temporary concurrency saturation; an empty list keeps the ordinary
+/// rate-limit policy for every 429.
+class FactoryProviderBudget {
+  const FactoryProviderBudget({
+    this.turns,
+    this.requests,
+    this.capacityErrorCodes,
+  });
+
+  final int? turns;
+  final int? requests;
+  final List<String>? capacityErrorCodes;
+
+  factory FactoryProviderBudget.fromJson(Map<String, dynamic> json) {
+    return FactoryProviderBudget(
+      turns: (json['turns'] as num?)?.toInt(),
+      requests: (json['requests'] as num?)?.toInt(),
+      capacityErrorCodes: _listOrNull(
+        json['capacityErrorCodes'],
+        (value) => value as String,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (turns != null) {
+      json['turns'] = turns;
+    }
+    if (requests != null) {
+      json['requests'] = requests;
+    }
+    if (capacityErrorCodes != null) {
+      json['capacityErrorCodes'] = capacityErrorCodes!;
     }
     return json;
   }

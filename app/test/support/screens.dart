@@ -21,6 +21,9 @@ import 'package:marshal_app/src/client/contract.g.dart'
         EnvSetup,
         EnvWorkspace,
         FactoryItem,
+        FactoryProviderBudget,
+        FactoryProviderPool,
+        FactoryProviderPoolRoute,
         FileEntry,
         GateResult,
         ModelOverride,
@@ -2073,8 +2076,33 @@ Widget _settings({
     daemon: _daemonInfo,
     now: () => shellNow,
   );
-  // The lanes this host runs, against the eight agent slots it has.
-  final factoryLanes = FactorySettingsModel.fixture(lanes: 3, slotLimit: 8);
+  // The lanes this host runs, against the eight agent slots it has, and the
+  // provider pool and caps the pilot host configures (factory provider pools
+  // design).
+  final factoryLanes = FactorySettingsModel.fixture(
+    lanes: 3,
+    slotLimit: 8,
+    providerPools: const [
+      FactoryProviderPool(
+        name: 'pilot',
+        routes: [
+          FactoryProviderPoolRoute(
+            model: 'openscale/deepseek/deepseek-v4.1-flash',
+            thinking: 'high',
+          ),
+          FactoryProviderPoolRoute(model: 'ollama-cloud/deepseek-v4.1-flash:1214'),
+        ],
+      ),
+    ],
+    providerBudgets: const {
+      'openscale': FactoryProviderBudget(
+        turns: 8,
+        requests: 8,
+        capacityErrorCodes: ['plan_slots_busy'],
+      ),
+      'ollama-cloud': FactoryProviderBudget(turns: 4),
+    },
+  );
   final connections = ConnectionsModel.fixture(
     repos: const [
       Repo(

@@ -27,6 +27,8 @@ class FactorySettingsModel extends ChangeNotifier {
     int slotLimit = 8,
     int? ceiling,
     String? reason,
+    List<FactoryProviderPool> providerPools = const [],
+    Map<String, FactoryProviderBudget> providerBudgets = const {},
   }) : _client = null,
        _eTag = 'v1',
        _loaded = true {
@@ -34,6 +36,8 @@ class FactorySettingsModel extends ChangeNotifier {
     _slotLimit = slotLimit;
     _ceiling = ceiling ?? slotLimit;
     _effectiveReason = reason;
+    _providerPools = providerPools;
+    _providerBudgets = providerBudgets;
     _chosen = _clamp(lanes);
     _opened = _chosen;
   }
@@ -52,6 +56,8 @@ class FactorySettingsModel extends ChangeNotifier {
   String? _saveError;
   String? _note;
   int _chosen = 1;
+  List<FactoryProviderPool> _providerPools = const [];
+  Map<String, FactoryProviderBudget> _providerBudgets = const {};
 
   /// Whether this model has been disposed: a read or save that answers after
   /// its section closed has no listener left to tell.
@@ -98,6 +104,48 @@ class FactorySettingsModel extends ChangeNotifier {
   /// The count the section is showing: the host's, or one changed and not yet
   /// saved.
   int get chosen => _chosen;
+
+  /// The host's provider pools: named, ordered inference routes an implementer
+  /// turn may draw from (factory provider pools design). Empty when the host
+  /// defines none, and when its bridge omits pool support.
+  List<FactoryProviderPool> get providerPools => _providerPools;
+
+  /// The host's per-profile turn and request caps, keyed by provider profile
+  /// name. Empty when the host caps no profile.
+  Map<String, FactoryProviderBudget> get providerBudgets => _providerBudgets;
+
+  /// Whether the host has any pool or cap to show: a bridge that omits pool
+  /// support carries neither, and the section then shows the lanes alone.
+  bool get hasPools =>
+      _loaded && (_providerPools.isNotEmpty || _providerBudgets.isNotEmpty);
+
+  /// Each capped profile in words, in profile order: how many implementer
+  /// turns may reserve it, how many requests may be in flight, and the
+  /// capacity error codes that mean its provider is saturated.
+  List<String> get providerBudgetLines {
+    final profiles = _providerBudgets.keys.toList()..sort();
+    return [
+      for (final profile in profiles)
+        _budgetWords(profile, _providerBudgets[profile]!),
+    ];
+  }
+
+  /// One profile's cap in words. The section renders these lines, so it names
+  /// no wire type of its own.
+  static String _budgetWords(String profile, FactoryProviderBudget budget) {
+    final parts = <String>[];
+    final turns = budget.turns ?? 0;
+    if (turns > 0) parts.add('$turns ${turns == 1 ? 'turn' : 'turns'}');
+    final requests = budget.requests ?? 0;
+    if (requests > 0) {
+      parts.add('$requests ${requests == 1 ? 'request' : 'requests'} in flight');
+    }
+    final codes = budget.capacityErrorCodes ?? const <String>[];
+    final cap = parts.isEmpty ? 'no cap' : parts.join(' and ');
+    return codes.isEmpty
+        ? '$profile: $cap'
+        : '$profile: $cap · ${codes.join(', ')}';
+  }
 
   /// Whether the settings have been read at least once.
   bool get loaded => _loaded;
@@ -172,7 +220,14 @@ class FactorySettingsModel extends ChangeNotifier {
       } else {
         _apply(
           await client.putFactoryHostSettings(
-            FactoryHostSettings(lanes: chosen),
+            FactoryHostSettings(
+              lanes: chosen,
+              // The section edits the lanes alone: the host's pools and caps
+              // are sent back as they were read, so saving the lanes never
+              // clears a pool or a cap.
+              providerPools: _providerPools.isEmpty ? null : _providerPools,
+              providerBudgets: _providerBudgets.isEmpty ? null : _providerBudgets,
+            ),
             _eTag,
           ),
         );
@@ -213,6 +268,8 @@ class FactorySettingsModel extends ChangeNotifier {
   /// The settings the bridge answered.
   void _apply(FactoryHostSettingsState state) {
     _lanes = state.settings.lanes;
+    _providerPools = state.settings.providerPools ?? const [];
+    _providerBudgets = state.settings.providerBudgets ?? const {};
     _slotLimit = state.slotLimit;
     // A bridge that reports no ceiling sends 0 — the zero value, omitted on the
     // wire — and then the slots are the limit, which is the rule the section

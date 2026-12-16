@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/bridge_client.dart';
+import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/factory_settings_model.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
@@ -43,10 +44,16 @@ String _settings({
   int slotLimit = 8,
   int? ceiling,
   String? reason,
+  List<Map<String, Object?>>? pools,
+  Map<String, Object?>? budgets,
 }) {
   final laneCeiling = ceiling ?? slotLimit;
   return jsonEncode({
-    'settings': {'lanes': lanes},
+    'settings': {
+      'lanes': lanes,
+      'providerPools': ?pools,
+      'providerBudgets': ?budgets,
+    },
     'slotLimit': slotLimit,
     'effective': lanes.clamp(1, laneCeiling),
     'laneCeiling': laneCeiling,
@@ -229,5 +236,161 @@ void main() {
     model.choose(12);
     await tester.pump();
     expect(model.chosen, 8);
+  });
+
+  testWidgets('shows the configured provider pools and caps', (tester) async {
+    final model = FactorySettingsModel(
+      BridgeClient(
+        _Scripted({
+          'GET /api/factory/host-settings': [
+            Response(
+              status: 200,
+              body: _settings(
+                lanes: 12,
+                etag: 'v1',
+                pools: [
+                  {
+                    'name': 'pilot',
+                    'routes': [
+                      {
+                        'model': 'openscale/deepseek/deepseek-v4.1-flash',
+                        'thinking': 'high',
+                      },
+                      {'model': 'ollama-cloud/deepseek-v4.1-flash:1214'},
+                    ],
+                  },
+                ],
+                budgets: {
+                  'openscale': {
+                    'turns': 8,
+                    'requests': 8,
+                    'capacityErrorCodes': ['plan_slots_busy'],
+                  },
+                  'ollama-cloud': {'turns': 4},
+                },
+              ),
+            ),
+          ],
+        }),
+      ),
+    );
+    addTearDown(model.dispose);
+    await model.load();
+
+    await pump(tester, FactorySection(model: model));
+
+    expect(model.hasPools, isTrue);
+    expect(find.text('Implementer pools. A turn takes the first route whose '
+        'provider has room: the primary first, then the overflow.'),
+        findsOneWidget);
+    // Each pool's name and ordered routes, with the effort it starts at.
+    expect(find.text('pilot'), findsOneWidget);
+    expect(
+      find.text('openscale/deepseek/deepseek-v4.1-flash · high'),
+      findsOneWidget,
+    );
+    expect(
+      find.text('ollama-cloud/deepseek-v4.1-flash:1214'),
+      findsOneWidget,
+    );
+    // Each capped profile: its turns and requests, and its capacity code.
+    expect(
+      find.text(
+        'openscale: 8 turns and 8 requests in flight · plan_slots_busy',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('ollama-cloud: 4 turns'), findsOneWidget);
+  });
+
+  testWidgets('saving the lanes keeps the host pools and caps', (
+    tester,
+  ) async {
+    final transport = _Scripted({
+      'GET /api/factory/host-settings': [
+        Response(
+          status: 200,
+          body: _settings(
+            lanes: 4,
+            etag: 'v1',
+            pools: [
+              {
+                'name': 'pilot',
+                'routes': [
+                  {'model': 'openscale/deepseek/deepseek-v4.1-flash'},
+                ],
+              },
+            ],
+            budgets: {
+              'openscale': {'turns': 8, 'requests': 8},
+            },
+          ),
+        ),
+      ],
+      'PUT /api/factory/host-settings': [
+        Response(
+          status: 200,
+          body: _settings(
+            lanes: 5,
+            etag: 'v2',
+            pools: [
+              {
+                'name': 'pilot',
+                'routes': [
+                  {'model': 'openscale/deepseek/deepseek-v4.1-flash'},
+                ],
+              },
+            ],
+            budgets: {
+              'openscale': {'turns': 8, 'requests': 8},
+            },
+          ),
+        ),
+      ],
+    });
+    final model = FactorySettingsModel(BridgeClient(transport));
+    addTearDown(model.dispose);
+    await model.load();
+    model.choose(5);
+    await model.save();
+
+    // The save wrote the lanes over the version it read, with the host's
+    // pools and caps sent back as they were: the section edits the lanes.
+    final written = transport.requests.where((r) => r.method == 'PUT').toList();
+    expect(written, hasLength(1));
+    expect(written.first.headers['If-Match'], 'v1');
+    final body = written.first.body as FactoryHostSettings;
+    expect(body.lanes, 5);
+    expect(body.providerPools, hasLength(1));
+    expect(body.providerPools!.single.name, 'pilot');
+    expect(
+      body.providerPools!.single.routes.single.model,
+      'openscale/deepseek/deepseek-v4.1-flash',
+    );
+    expect(body.providerBudgets?['openscale']?.turns, 8);
+    expect(body.providerBudgets?['openscale']?.requests, 8);
+    expect(body.providerBudgets?.keys, ['openscale']);
+    expect(model.providerPools, hasLength(1));
+    expect(model.providerBudgets.keys, ['openscale']);
+  });
+
+  testWidgets('a bridge that omits pool support shows the lanes alone', (
+    tester,
+  ) async {
+    final transport = _Scripted({
+      'GET /api/factory/host-settings': [
+        Response(status: 200, body: _settings(lanes: 3, etag: 'v1')),
+      ],
+    });
+    final model = FactorySettingsModel(BridgeClient(transport));
+    addTearDown(model.dispose);
+    await model.load();
+
+    await pump(tester, FactorySection(model: model));
+
+    expect(model.hasPools, isFalse);
+    expect(find.text('3'), findsOneWidget);
+    expect(find.textContaining('Implementer pools'), findsNothing);
+    expect(find.text('Provider caps'), findsNothing);
   });
 }

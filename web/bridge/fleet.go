@@ -1750,6 +1750,10 @@ type SpawnOptions struct {
 	// nothing, so a spawn that resolved no snapshot keeps the runtime's own
 	// defaults and its frame stays byte-for-byte what it always was.
 	Subagents *FactorySubagentSettings
+	// OCRWorker is the trusted control metadata a factory reviewer session
+	// binds for the driver-only session/ocr_review call (factory OCR D2). Nil
+	// sends nothing, so an ordinary spawn keeps the frame it always sent.
+	OCRWorker *factoryOCRWorkerBinding
 	// Workspace is a workspace reference (see ParseWSRef). Empty falls back
 	// to the project's default, then to the profile and devcontainer.
 	Workspace string
@@ -2351,6 +2355,12 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 	// an absent key is what every spawn sent before this field existed.
 	if opts.Subagents != nil {
 		params["subagentSettings"] = pinFactorySessionSubagents(*opts.Subagents)
+	}
+	if opts.OCRWorker != nil {
+		params["ocrWorker"] = map[string]any{
+			"project": opts.OCRWorker.Project,
+			"worker":  opts.OCRWorker.Worker,
+		}
 	}
 	// One combined starting policy goes to session/new. The requested tuple
 	// (which the caller already merged over the project's defaults) wins over

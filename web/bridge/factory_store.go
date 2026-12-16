@@ -1569,6 +1569,9 @@ func factoryNormalize(r *FactoryCreate) error {
 	if err := factoryValidatePrePushCheck(c.PrePushCheck); err != nil {
 		return err
 	}
+	if err := factoryNormalizeOCRConfig(c.OCR); err != nil {
+		return factoryInputRefusal("config.ocr", err.Error())
+	}
 	// The edges are normalized here, where a draft is made, so a sorted and
 	// de-duplicated list is what the journal stores. Whether an edge may exist
 	// at all is a question about the journal's other items, which only the
@@ -1671,6 +1674,9 @@ func validateFactoryItem(i FactoryItem) error {
 					return fmt.Errorf("check log exceeds limit")
 				}
 			}
+		}
+		if err := factoryOCRRunValidate(r.OCRRun); err != nil {
+			return fmt.Errorf("invalid ocr run: %w", err)
 		}
 	}
 	unresolved := 0

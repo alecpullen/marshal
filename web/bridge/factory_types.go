@@ -21,6 +21,21 @@ type (
 	FactorySubagentSettings = contract.FactorySubagentSettings
 	// FactoryConfig is contract.FactoryConfig.
 	FactoryConfig = contract.FactoryConfig
+	// FactoryOCRConfig is contract.FactoryOCRConfig.
+	FactoryOCRConfig = contract.FactoryOCRConfig
+	// FactoryOCRProfile is contract.FactoryOCRProfile: one safe OCR profile
+	// choice a project settings read offers.
+	FactoryOCRProfile = contract.FactoryOCRProfile
+	// FactoryOCRCoverage is contract.FactoryOCRCoverage.
+	FactoryOCRCoverage = contract.FactoryOCRCoverage
+	// FactoryOCRFailedItem is contract.FactoryOCRFailedItem.
+	FactoryOCRFailedItem = contract.FactoryOCRFailedItem
+	// FactoryOCRUsage is contract.FactoryOCRUsage.
+	FactoryOCRUsage = contract.FactoryOCRUsage
+	// FactoryOCRFinding is contract.FactoryOCRFinding.
+	FactoryOCRFinding = contract.FactoryOCRFinding
+	// FactoryOCRRun is contract.FactoryOCRRun.
+	FactoryOCRRun = contract.FactoryOCRRun
 	// FactoryPrePushCheck is contract.FactoryPrePushCheck.
 	FactoryPrePushCheck = contract.FactoryPrePushCheck
 	// FactoryPrePush is contract.FactoryPrePush.

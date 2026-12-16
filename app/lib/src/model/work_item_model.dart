@@ -10,6 +10,7 @@ import 'merge_order.dart';
 import 'merge_target.dart';
 import 'model_choices.dart';
 import 'provider_words.dart';
+import 'revision_model.dart' show PlanChangeView;
 import 'thread_ref.dart';
 
 /// The five stages a work item is drawn on (F6 decision 2), in order. Checks
@@ -2629,6 +2630,7 @@ class WorkItemView {
     required this.asks,
     this.workerAsks = const [],
     required this.proposals,
+    this.planChange,
     this.convergence,
     this.merge,
     this.mergeOrder = const MergeOrder.none(baseRef: '', targetBranch: ''),
@@ -2818,6 +2820,7 @@ class WorkItemView {
           'Revision ${proposal.baseRevision + 1} · '
               '${proposal.status.replaceAll('_', ' ')}',
       ],
+      planChange: PlanChangeView.of(item),
     );
   }
 
@@ -2962,6 +2965,12 @@ class WorkItemView {
 
   /// Its proposed plan revisions, in words.
   final List<String> proposals;
+
+  /// The plan change waiting for the person — the approved plan against the
+  /// proposed one, how the assessment ended, and who proposed it and when —
+  /// or null when the item carries none in play (plan change review plan,
+  /// task 2).
+  final PlanChangeView? planChange;
 
   /// What the card shows when it stopped on known findings (design C5): the
   /// review's open findings, the trend of the rounds, and whether the bridge

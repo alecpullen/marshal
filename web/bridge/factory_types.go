@@ -92,6 +92,9 @@ type (
 	FactoryItemStatus = contract.FactoryItemStatus
 	// FactoryWorkerStatus is contract.FactoryWorkerStatus.
 	FactoryWorkerStatus = contract.FactoryWorkerStatus
+	// FactoryPendingPlanChange is contract.FactoryPendingPlanChange: the plan
+	// change waiting for the person, named on the item's status.
+	FactoryPendingPlanChange = contract.FactoryPendingPlanChange
 	// FactoryStatuses is contract.FactoryStatuses.
 	FactoryStatuses = contract.FactoryStatuses
 	// FactoryHealth is contract.FactoryHealth: how the factory's own machinery

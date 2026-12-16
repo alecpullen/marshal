@@ -14744,6 +14744,7 @@ class FactoryItemStatus {
     required this.waitingSince,
     this.waitingReason,
     this.asks,
+    this.pendingRevision,
     this.actions,
     this.priority,
     this.effectivePriority,
@@ -14815,6 +14816,13 @@ class FactoryItemStatus {
   /// card answers where the agent's own request is answered and leaves when
   /// the next status read no longer carries it.
   final List<FactoryWorkerAsk?>? asks;
+  /// PendingRevision names the plan change waiting for the person to
+  /// authorize, reject or withdraw it, or is nil when none is: a proposal the
+  /// journal holds as proposed or awaiting_authorization whose assessment has
+  /// settled. It is what lets a client open the one thing being asked without
+  /// reading the item's whole proposal history, and it names the proposal and
+  /// the version an authorization sends (plan revisions spec D6).
+  final FactoryPendingPlanChange? pendingRevision;
   /// Actions is the command kinds this item admits now, in a fixed order
   /// (factory-manager design D4). It is derived by probing each kind against
   /// the same rules the controller refuses by, so an action offered here is
@@ -14862,6 +14870,10 @@ class FactoryItemStatus {
       asks: _listOrNull(
         json['asks'],
         (value) => _objectOrNull(value, FactoryWorkerAsk.fromJson),
+      ),
+      pendingRevision: _objectOrNull(
+        json['pendingRevision'],
+        FactoryPendingPlanChange.fromJson,
       ),
       actions: _listOrNull(
         json['actions'],
@@ -14915,6 +14927,9 @@ class FactoryItemStatus {
       json['asks'] = [
         for (final value in asks!) value?.toJson(),
       ];
+    }
+    if (pendingRevision != null) {
+      json['pendingRevision'] = pendingRevision!.toJson();
     }
     if (actions != null) {
       json['actions'] = actions!;
@@ -14978,6 +14993,82 @@ class FactoryHold {
       json['provider'] = provider;
     }
     json['until'] = until;
+    return json;
+  }
+}
+
+/// FactoryPendingPlanChange names the plan change waiting for the person: the
+/// proposal whose authorization, rejection or withdrawal is the item's next
+/// move, and the version a command against it must name.
+///
+/// It is a pointer on the status because most items have none, and it is
+/// derived on request like the rest of the status, never journalled.
+class FactoryPendingPlanChange {
+  const FactoryPendingPlanChange({
+    required this.id,
+    required this.version,
+    required this.baseRevision,
+    required this.baseHash,
+    required this.candidateHash,
+    this.createdBy,
+    required this.createdAt,
+    required this.status,
+    this.assessmentState,
+  });
+
+  /// ID is the proposal's id, which every revision command names.
+  final String id;
+  /// Version is the version the proposal had when the status was derived: a
+  /// command written from a stale read is refused rather than applied to a
+  /// proposal that has moved.
+  final int version;
+  /// BaseRevision and BaseHash name the approved revision the candidate was
+  /// written against, so a client can send an authorization without reading
+  /// the item's approvals.
+  final int baseRevision;
+  final String baseHash;
+  /// CandidateHash binds the exact candidate bytes the authorization names.
+  final String candidateHash;
+  /// CreatedBy says who proposed it, and CreatedAt when.
+  final String? createdBy;
+  final String createdAt;
+  /// Status is the proposal's own word for where it is: proposed or
+  /// awaiting_authorization.
+  final String status;
+  /// AssessmentState is how the planner's judgement ended, or not_requested
+  /// when nothing assessed it. The shipped daemon has no planner, so it is
+  /// unavailable and the person chooses the routing and the strategy.
+  final String? assessmentState;
+
+  factory FactoryPendingPlanChange.fromJson(Map<String, dynamic> json) {
+    return FactoryPendingPlanChange(
+      id: json['id'] as String,
+      version: (json['version'] as num).toInt(),
+      baseRevision: (json['baseRevision'] as num).toInt(),
+      baseHash: json['baseHash'] as String,
+      candidateHash: json['candidateHash'] as String,
+      createdBy: json['createdBy'] as String?,
+      createdAt: json['createdAt'] as String,
+      status: json['status'] as String,
+      assessmentState: json['assessmentState'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['version'] = version;
+    json['baseRevision'] = baseRevision;
+    json['baseHash'] = baseHash;
+    json['candidateHash'] = candidateHash;
+    if (createdBy != null) {
+      json['createdBy'] = createdBy;
+    }
+    json['createdAt'] = createdAt;
+    json['status'] = status;
+    if (assessmentState != null) {
+      json['assessmentState'] = assessmentState;
+    }
     return json;
   }
 }

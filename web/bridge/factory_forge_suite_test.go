@@ -60,6 +60,7 @@ type githubFakeServer struct {
 	branches  map[string]bool
 	cycle     bool
 	merge     map[int]fakeMerge
+	reruns    map[string]int
 	next      int
 	nextID    int64
 	srv       *httptest.Server
@@ -79,6 +80,7 @@ func newGitHubFakeServer(t *testing.T) *githubFakeServer {
 		truncated: map[string]bool{},
 		branches:  map[string]bool{},
 		merge:     map[int]fakeMerge{},
+		reruns:    map[string]int{},
 		next:      100,
 		nextID:    1,
 	}
@@ -97,6 +99,7 @@ func (g *githubFakeServer) Reset() {
 	g.truncated = map[string]bool{}
 	g.branches = map[string]bool{}
 	g.merge = map[int]fakeMerge{}
+	g.reruns = map[string]int{}
 	g.cycle = false
 	g.next = 100
 }
@@ -203,6 +206,14 @@ func (g *githubFakeServer) Merged(number int) bool {
 	return ok && pr.merged
 }
 
+// ReRuns reports how many re-run requests the fake received for one head since
+// Reset.
+func (g *githubFakeServer) ReRuns(head string) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.reruns[head]
+}
+
 // serve routes one fake GitHub request.
 func (g *githubFakeServer) serve(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
@@ -215,6 +226,10 @@ func (g *githubFakeServer) serve(w http.ResponseWriter, r *http.Request) {
 		g.serveStatuses(w, path)
 	case strings.HasSuffix(path, "/check-runs"):
 		g.serveCheckRuns(w, r, path)
+	case strings.HasSuffix(path, "/rerequest"):
+		g.serveCheckRerequest(w, r, path)
+	case strings.HasSuffix(path, "/rerun-failed-jobs"):
+		g.serveRunRerun(w, r, path)
 	case strings.Contains(path, "/check-runs/"):
 		g.serveCheckLog(w, path)
 	case strings.HasSuffix(path, "/merge"):
@@ -228,6 +243,47 @@ func (g *githubFakeServer) serve(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+// serveCheckRerequest records GitHub's check-run re-request, the way a check
+// without an Actions run link is re-run.
+func (g *githubFakeServer) serveCheckRerequest(w http.ResponseWriter, r *http.Request, path string) {
+	if r.Method != http.MethodPost {
+		http.NotFound(w, r)
+		return
+	}
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	if len(parts) < 2 {
+		http.NotFound(w, r)
+		return
+	}
+	id, err := strconv.ParseInt(parts[len(parts)-2], 10, 64)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	for head, list := range g.checks {
+		for _, c := range list {
+			if c.id == id {
+				g.reruns[head]++
+				writeFakeJSON(w, map[string]any{})
+				return
+			}
+		}
+	}
+	w.WriteHeader(http.StatusNotFound)
+}
+
+// serveRunRerun records GitHub's Actions re-run of a workflow run's failed jobs.
+func (g *githubFakeServer) serveRunRerun(w http.ResponseWriter, r *http.Request, path string) {
+	if r.Method != http.MethodPost {
+		http.NotFound(w, r)
+		return
+	}
+	for head := range g.checks {
+		g.reruns[head]++
+	}
+	writeFakeJSON(w, map[string]any{})
 }
 
 // prJSON is one pull request as the API reports it. withMergeable carries what

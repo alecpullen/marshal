@@ -13,8 +13,10 @@ import (
 	"encoding/json"
 	"sync"
 	"testing"
+	"time"
 
 	"marshal/web/bridge/contract"
+	"marshal/web/bridge/drainstate"
 )
 
 // realGateFake is a process's drain gate with the ID semantics of drainGate in
@@ -230,5 +232,128 @@ func TestAStaleThawNeverOpensALiveDrain(t *testing.T) {
 	x.f.ThawDrainGates(ctx)
 	if got := g.holds(); got != "" {
 		t.Fatalf("the withdrawal left the child gated under %q", got)
+	}
+}
+
+// activatingCoordinator is a coordinator restored over a retained `activating`
+// record, with the journal the test advances to `active` the way the readiness
+// report does.
+func activatingCoordinator(t *testing.T) (*drainCoordinator, *drainTestJournal) {
+	t.Helper()
+	j := newDrainTestJournal(drainOwnerInstance)
+	if err := j.CompareAndSave(0, drainstate.Record{
+		RequestID:    "drain-settled",
+		Phase:        string(contract.DrainPhaseActivating),
+		SourceBootID: drainOwnerBootID,
+		Target:       drainTestPair("pair-active"),
+	}); err != nil {
+		t.Fatalf("record the activating operation: %v", err)
+	}
+	c, err := newDrainCoordinator(drainCoordinatorConfig{
+		Journal:    j,
+		InstanceID: drainOwnerInstance,
+		BootID:     drainOwnerBootID,
+		Now:        func() time.Time { return time.Unix(1700000000, 0).UTC() },
+		NewID:      drainTestIDs(),
+	})
+	if err != nil {
+		t.Fatalf("newDrainCoordinator: %v", err)
+	}
+	return c, j
+}
+
+// commitActive is the readiness report's own write of `active`, adopted by the
+// coordinator (cmd/webbridge: commitActiveBy, then InstallDrainCoordinator).
+func commitActive(t *testing.T, c *drainCoordinator, j *drainTestJournal) {
+	t.Helper()
+	rec, err := j.Load()
+	if err != nil {
+		t.Fatalf("load the journal: %v", err)
+	}
+	next := rec
+	next.Phase = string(contract.DrainPhaseActive)
+	if err := j.CompareAndSave(rec.Revision, next); err != nil {
+		t.Fatalf("commit active: %v", err)
+	}
+	if err := c.adoptRecord(); err != nil {
+		t.Fatalf("adopt the active record: %v", err)
+	}
+}
+
+// TestASurvivorFoundDuringActivationOpensOnceTheDrainIsActive is the live
+// failure after #529: a child that outlived the hand-over is found while the
+// retained activation is still `activating` (the Factory's recovery reattaches
+// workers before the readiness report), so it is given the live drain in place
+// of the older one it held. The report then commits `active` and no child
+// reconnects, so nothing ever withdrew that drain and the child refused every
+// prompt for the life of the process.
+func TestASurvivorFoundDuringActivationOpensOnceTheDrainIsActive(t *testing.T) {
+	x, gates := staleGateFixture(t, "drain-B")
+	c, j := activatingCoordinator(t)
+	x.f.SetDrainCoordinator(c)
+	ctx := ctlContext(t)
+	agent := Agent{ID: "worker-survivor", Project: t.TempDir(), SourceKind: "git"}
+	if _, err := x.f.startRuntime(ctx, agent); err != nil {
+		t.Fatalf("adopt the surviving worker: %v", err)
+	}
+	g := gates[agent.ID]
+	if got := g.holds(); got != "drain-settled" {
+		t.Fatalf("the survivor holds %q during the activation, want the live drain", got)
+	}
+	if err := prompt(t, x, agent.ID); err == nil {
+		t.Fatal("a prompt was admitted by a survivor under a live activation")
+	}
+
+	// A pass while the activation is live changes nothing.
+	if asked := x.f.ReopenSettledDrainGates(ctx); len(asked) != 0 {
+		t.Fatalf("a live activation reopened %v", asked)
+	}
+	if got := g.holds(); got != "drain-settled" {
+		t.Fatalf("a live activation let %q go", got)
+	}
+
+	commitActive(t, c, j)
+	x.f.ReopenSettledDrainGates(ctx)
+	if got := g.holds(); got != "" {
+		t.Fatalf("the survivor is still gated under %q after the drain became active", got)
+	}
+	if err := prompt(t, x, agent.ID); err != nil {
+		t.Fatalf("a prompt to the reopened survivor was refused: %v", err)
+	}
+	if got := x.f.drainOwners().recordedGate(drainOwnerAgent(agent.ID)); got != drainGateThawed {
+		t.Fatalf("the fleet records gate %q for the reopened survivor, want %q", got, drainGateThawed)
+	}
+
+	// Idempotent: a second pass over an open gate is not an error and keeps it open.
+	x.f.ReopenSettledDrainGates(ctx)
+	if err := prompt(t, x, agent.ID); err != nil {
+		t.Fatalf("a prompt after a repeated reopen was refused: %v", err)
+	}
+}
+
+// TestASurvivorHoldingAnOlderDrainOpensOnceTheDrainIsActive is the same
+// reconcile for a child that was never given the live drain (it was adopted
+// without an install) and holds one from an earlier generation.
+func TestASurvivorHoldingAnOlderDrainOpensOnceTheDrainIsActive(t *testing.T) {
+	x, gates := staleGateFixture(t, "")
+	c, j := activatingCoordinator(t)
+	x.f.SetDrainCoordinator(c)
+	ctx := ctlContext(t)
+	agent := Agent{ID: "worker-older", Project: t.TempDir(), SourceKind: "git"}
+	if _, err := x.f.startRuntime(ctx, agent); err != nil {
+		t.Fatalf("adopt the surviving worker: %v", err)
+	}
+	g := gates[agent.ID]
+	g.mu.Lock()
+	g.id = "drain-B"
+	g.mu.Unlock()
+
+	commitActive(t, c, j)
+	x.f.ReopenSettledDrainGates(ctx)
+	if got := g.holds(); got != "" {
+		t.Fatalf("the survivor is still gated under %q after the drain became active", got)
+	}
+	if err := prompt(t, x, agent.ID); err != nil {
+		t.Fatalf("a prompt to the reopened survivor was refused: %v", err)
 	}
 }

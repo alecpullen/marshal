@@ -9,6 +9,7 @@ import 'package:marshal_app/src/client/event_stream.dart';
 import 'package:marshal_app/src/client/relayed_transport.dart';
 import 'package:marshal_app/src/client/transport.dart';
 
+import '../model/support.dart' show factoryItem;
 import '../support/fake_bridge.dart';
 import '../support/sockets.dart';
 
@@ -1638,6 +1639,83 @@ void main() {
     expect(waiting.on, ['item-1']);
     expect(fake.requests.single.method, 'GET');
     expect(fake.requests.single.uri, '/api/factory/queue');
+  });
+
+  test(
+    'factorySetPriority posts the request and reads the moved items',
+    () async {
+      fake.reply(
+        'POST',
+        '/api/factory/priority',
+        FakeReply(
+          200,
+          body: jsonEncode({
+            'items': [
+              factoryItem(
+                id: 'item-1',
+                title: 'Fix the sign-in redirect',
+                state: 'queued',
+              ).toJson(),
+            ],
+          }),
+        ),
+      );
+
+      final result = await client.factorySetPriority(
+        const FactorySetPriorityRequest(
+          requestID: 'priority-1',
+          priority: 'high',
+          reason: 'drop everything else',
+          items: [FactorySetPriorityItem(id: 'item-1', expectedVersion: 3)],
+        ),
+      );
+
+      expect(result.items, hasLength(1));
+      expect(result.items.single.id, 'item-1');
+      final request = fake.requests.single;
+      expect(request.method, 'POST');
+      expect(request.uri, '/api/factory/priority');
+      expect(jsonDecode(request.body), {
+        'requestId': 'priority-1',
+        'priority': 'high',
+        'reason': 'drop everything else',
+        'items': [
+          {'id': 'item-1', 'expectedVersion': 3},
+        ],
+      });
+    },
+  );
+
+  test('factorySetPriority keeps a refusal\u2019s status and words', () async {
+    fake.reply(
+      'POST',
+      '/api/factory/priority',
+      const FakeReply(
+        409,
+        body:
+            '{"error":"factory conflict","reason":"item item-2 inherits urgent '
+            'priority from item-1"}',
+      ),
+    );
+
+    await expectLater(
+      client.factorySetPriority(
+        const FactorySetPriorityRequest(
+          requestID: 'priority-2',
+          priority: 'low',
+          items: [FactorySetPriorityItem(id: 'item-2', expectedVersion: 3)],
+        ),
+      ),
+      throwsA(
+        isA<BridgeFailure>()
+            .having((failure) => failure.status, 'status', 409)
+            .having(
+              (failure) => failure.message,
+              'words',
+              contains('inherits urgent priority'),
+            ),
+      ),
+    );
   });
 
   test('backlog reads one project\u2019s entries', () async {

@@ -586,6 +586,10 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
               ),
           ]),
         ],
+        if (item.rounds.isNotEmpty) ...[
+          const SizedBox(height: Space.s16),
+          ..._rounds(context, item),
+        ],
         if (widget.usage case final usage?) ...[
           const SizedBox(height: Space.s16),
           _usageSection(context, usage),
@@ -629,6 +633,29 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
         _tabContent(context),
       ],
     );
+  }
+
+  /// The item's rounds (design D7): the line summing what the rounds were
+  /// spent on — "Repair 2 of 5 · 3 merges · 1 question" — and one row per
+  /// round naming its causes, oldest first.
+  List<Widget> _rounds(BuildContext context, WorkItemView item) {
+    final e = Ember.of(context);
+    final line = item.roundLine;
+    return [
+      Label(roundsLabel, count: item.rounds.length),
+      if (line != null) ...[
+        const SizedBox(height: Space.s4),
+        Text(line, style: e.small.tint(e.muted)),
+      ],
+      const SizedBox(height: Space.s4),
+      Rows([
+        for (final round in item.rounds)
+          RowItem(
+            name: roundNumberWords(round.number),
+            description: round.causesWords,
+          ),
+      ]),
+    ];
   }
 
   /// The item's measured cost and time, by phase and journal fact (§7 states,

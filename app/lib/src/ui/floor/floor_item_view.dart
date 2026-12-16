@@ -302,6 +302,7 @@ class _FloorItemViewState extends State<FloorItemView> {
       ..._actions(context),
       ..._timelineBlock(context),
       ..._edges(context),
+      ..._rounds(context),
       ..._priority(context),
       // One column is D10's order, which puts the latest activity last (item
       // 7) so the ask is on the first screen: below the header it would be an
@@ -423,6 +424,31 @@ class _FloorItemViewState extends State<FloorItemView> {
             name: row.name,
             description: row.description,
             value: row.value,
+          ),
+      ]),
+      const SizedBox(height: Space.s16),
+    ];
+  }
+
+  /// The item's rounds (design D7): the line summing what the rounds were
+  /// spent on, and one row per round naming its causes, oldest first.
+  List<Widget> _rounds(BuildContext context) {
+    final view = widget.itemView;
+    if (view == null || view.rounds.isEmpty) return const [];
+    final e = Ember.of(context);
+    final line = view.roundLine;
+    return [
+      Label(roundsLabel, count: view.rounds.length),
+      if (line != null) ...[
+        const SizedBox(height: Space.s4),
+        Text(line, style: e.small.tint(e.muted)),
+      ],
+      const SizedBox(height: Space.s4),
+      Rows([
+        for (final round in view.rounds)
+          RowItem(
+            name: roundNumberWords(round.number),
+            description: round.causesWords,
           ),
       ]),
       const SizedBox(height: Space.s16),

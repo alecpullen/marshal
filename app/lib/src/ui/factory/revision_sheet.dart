@@ -97,6 +97,8 @@ class _RevisionSheetState extends State<RevisionSheet> {
           hint: 'What should change, in the plan’s own words',
           onChanged: model.change,
         ),
+        const SizedBox(height: Space.s12),
+        _criteria(context),
         if (error != null && error.isNotEmpty) ...[
           const SizedBox(height: Space.s8),
           Text(error, style: e.small.tint(e.err)),
@@ -115,6 +117,148 @@ class _RevisionSheetState extends State<RevisionSheet> {
       ],
     );
   }
+
+  /// The acceptance criteria the proposal would approve, shown against the
+  /// active approval's list: each criterion's assertion, mode and selected
+  /// case, with a changed mode or case called out. A proposal that moves a
+  /// required criterion to observe, or swaps its case, is therefore visible
+  /// before it is sent and needs the existing authorization.
+  Widget _criteria(BuildContext context) {
+    final e = Ember.of(context);
+    final model = widget.model;
+    if (model.activeCriteria.isEmpty && model.proposedCriteria.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Label('Acceptance criteria'),
+        const SizedBox(height: Space.s6),
+        Text(
+          'Observe records evidence only; required must pass before the work '
+          'is ready.',
+          style: e.small.tint(e.muted),
+        ),
+        const SizedBox(height: Space.s6),
+        for (final criterion in model.proposedCriteria) ...[
+          _criterionRow(context, criterion),
+          const SizedBox(height: Space.s8),
+        ],
+      ],
+    );
+  }
+
+  Widget _criterionRow(
+    BuildContext context,
+    FactoryAcceptanceCriterion criterion,
+  ) {
+    final e = Ember.of(context);
+    final model = widget.model;
+    final active = model.activeCriterion(criterion.id);
+    final profile = model.profileNamed(criterion.profile);
+    final cases = profile?.cases ?? const <String>[];
+    final modeChanged = active != null && active.mode != criterion.mode;
+    final caseChanged = active != null && active.caseID != criterion.caseID;
+    final anyChanged =
+        active == null ||
+        modeChanged ||
+        caseChanged ||
+        active.assertion != criterion.assertion ||
+        active.profile != criterion.profile;
+    return Box.flush(
+      child: Padding(
+        padding: const EdgeInsets.all(Space.s12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(criterion.assertion, style: e.bodyStrong),
+            const SizedBox(height: Space.s4),
+            Text(
+              'Mode: ${_modeWord(criterion.mode)} · Case: ${criterion.caseID} '
+              '· Profile: ${criterion.profile}',
+              style: e.small,
+            ),
+            if (active != null && anyChanged) ...[
+              const SizedBox(height: Space.s4),
+              Text(
+                'Changed from Mode: ${_modeWord(active.mode)} · '
+                'Case: ${active.caseID}',
+                style: e.small.tint(e.warn),
+              ),
+            ],
+            if (active != null) ...[
+              const SizedBox(height: Space.s8),
+              Wrap(
+                spacing: Space.s8,
+                runSpacing: Space.s8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  _criterionMenu(
+                    context,
+                    'Mode: ${_modeWord(criterion.mode)}',
+                    [
+                      MenuChoice(
+                        'Observe',
+                        criterion.mode == 'observe'
+                            ? 'The mode in force'
+                            : 'Record evidence only; never blocks readiness',
+                        onSelect: () =>
+                            model.setCriterionMode(criterion.id, 'observe'),
+                      ),
+                      if (model.canUseRequiredMode(criterion.profile))
+                        MenuChoice(
+                          'Required',
+                          criterion.mode == 'required'
+                              ? 'The mode in force'
+                              : 'Must pass before the work is ready',
+                          onSelect: () =>
+                              model.setCriterionMode(criterion.id, 'required'),
+                        ),
+                    ],
+                  ),
+                  _criterionMenu(
+                    context,
+                    'Case: ${criterion.caseID}',
+                    [
+                      for (final caseID in cases)
+                        MenuChoice(
+                          caseID,
+                          caseID == criterion.caseID
+                              ? 'The case in force'
+                              : 'Select $caseID',
+                          onSelect: () =>
+                              model.setCriterionCase(criterion.id, caseID),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _criterionMenu(
+    BuildContext context,
+    String label,
+    List<MenuChoice> choices,
+  ) {
+    if (choices.isEmpty) {
+      return Text(label, style: Ember.of(context).body);
+    }
+    return Menu(
+      choices: choices,
+      anchor: (context, toggle) => Btn(
+        label,
+        icon: choices.length > 1 ? Glyphs.chevron_down : null,
+        onTap: choices.length < 2 || widget.model.sending ? null : toggle,
+      ),
+    );
+  }
+
+  static String _modeWord(String mode) => mode == 'required' ? 'Required' : 'Observe';
 
   /// Asks, in this sheet rather than a second one, before the proposal is
   /// lost. It names what discarding costs and offers the way back first.

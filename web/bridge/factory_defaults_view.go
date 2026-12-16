@@ -65,6 +65,22 @@ func (a *factoryAPI) Defaults(ctx context.Context, root string, repos func(strin
 	}
 	models, unavailable := a.factoryDefaultsModels(ctx)
 	view.Models, view.ModelsUnavailable = models, unavailable
+	// The host's catalog is offered to a draft so a person can select a profile
+	// and case. A host without the method leaves the list absent, keeping the
+	// defaults answer an older daemon gave; no executable, path or argv leaves
+	// the bridge here.
+	if profiles, err := a.factoryVerificationProfiles(ctx, root); err == nil {
+		for _, p := range profiles.Profiles {
+			view.VerificationProfiles = append(view.VerificationProfiles, FactoryVerificationProfileView{
+				Name:                p.Name,
+				Cases:               append([]string(nil), p.Cases...),
+				WorkspaceCapability: p.WorkspaceCapability,
+				TimeoutSeconds:      p.TimeoutSeconds,
+				Digest:              p.Digest,
+				Available:           p.Available && profiles.Capability.Available,
+			})
+		}
+	}
 	version, err := a.factorySettingsVersion(ctx, root)
 	if err != nil {
 		return FactoryDefaultsView{}, err

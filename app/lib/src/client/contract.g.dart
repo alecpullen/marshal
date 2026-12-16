@@ -13384,6 +13384,7 @@ class FactoryDefaultsView {
     required this.repositories,
     this.models,
     this.modelsUnavailable,
+    this.verificationProfiles,
     required this.settingsVersion,
   });
 
@@ -13395,6 +13396,12 @@ class FactoryDefaultsView {
   /// read the fields and send its own routes.
   final List<FactoryDefaultsModel>? models;
   final String? modelsUnavailable;
+  /// VerificationProfiles are the host's approved verification profiles a
+  /// draft may select a criterion from (design D4): each name, its stable case
+  /// IDs and whether the host can run it. They carry no executable, path or
+  /// argv, and are absent when the host serves no catalog, so a legacy host
+  /// keeps the defaults answer it always gave.
+  final List<FactoryVerificationProfileView>? verificationProfiles;
   final String settingsVersion;
 
   factory FactoryDefaultsView.fromJson(Map<String, dynamic> json) {
@@ -13416,6 +13423,10 @@ class FactoryDefaultsView {
         (value) => _object(value, FactoryDefaultsModel.fromJson),
       ),
       modelsUnavailable: json['modelsUnavailable'] as String?,
+      verificationProfiles: _listOrNull(
+        json['verificationProfiles'],
+        (value) => _object(value, FactoryVerificationProfileView.fromJson),
+      ),
       settingsVersion: json['settingsVersion'] as String,
     );
   }
@@ -13437,7 +13448,73 @@ class FactoryDefaultsView {
     if (modelsUnavailable != null) {
       json['modelsUnavailable'] = modelsUnavailable;
     }
+    if (verificationProfiles != null) {
+      json['verificationProfiles'] = [
+        for (final value in verificationProfiles!) value.toJson(),
+      ];
+    }
     json['settingsVersion'] = settingsVersion;
+    return json;
+  }
+}
+
+/// FactoryVerificationProfileView is one host-advertised verification profile a
+/// draft or a revision may select: its name, the stable case IDs it defines, and
+/// whether the host can run it. It deliberately carries no command, executable
+/// or project path.
+class FactoryVerificationProfileView {
+  const FactoryVerificationProfileView({
+    required this.name,
+    this.cases,
+    this.workspaceCapability,
+    this.timeoutSeconds,
+    this.digest,
+    required this.available,
+    this.reason,
+  });
+
+  final String name;
+  final List<String>? cases;
+  final String? workspaceCapability;
+  final int? timeoutSeconds;
+  final String? digest;
+  final bool available;
+  final String? reason;
+
+  factory FactoryVerificationProfileView.fromJson(Map<String, dynamic> json) {
+    return FactoryVerificationProfileView(
+      name: json['name'] as String,
+      cases: _listOrNull(
+        json['cases'],
+        (value) => value as String,
+      ),
+      workspaceCapability: json['workspaceCapability'] as String?,
+      timeoutSeconds: (json['timeoutSeconds'] as num?)?.toInt(),
+      digest: json['digest'] as String?,
+      available: json['available'] as bool,
+      reason: json['reason'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['name'] = name;
+    if (cases != null) {
+      json['cases'] = cases!;
+    }
+    if (workspaceCapability != null) {
+      json['workspaceCapability'] = workspaceCapability;
+    }
+    if (timeoutSeconds != null) {
+      json['timeoutSeconds'] = timeoutSeconds;
+    }
+    if (digest != null) {
+      json['digest'] = digest;
+    }
+    json['available'] = available;
+    if (reason != null) {
+      json['reason'] = reason;
+    }
     return json;
   }
 }

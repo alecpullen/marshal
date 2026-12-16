@@ -2604,7 +2604,17 @@ class WorkItemView {
     this.planFrom,
     this.specFrom,
     this.leftForPerson = const [],
+    this.projectRoot = '',
+    this.acceptanceCriteria = const [],
   });
+
+  /// The project root the item belongs to: where its host-advertised
+  /// verification profiles are read when a revision is proposed.
+  final String projectRoot;
+
+  /// The acceptance criteria the active approval froze (design D4). Empty for
+  /// a prose-only plan or an item approved before criteria existed.
+  final List<FactoryResolvedAcceptanceCriterion> acceptanceCriteria;
 
   /// The conflict with the base the factory found and has not finished
   /// answering, or null: repairing when the factory is resolving it itself.
@@ -2656,6 +2666,10 @@ class WorkItemView {
     return WorkItemView(
       host: host,
       id: item.id,
+      projectRoot: item.projectRoot,
+      acceptanceCriteria:
+          approval?.acceptanceCriteria ??
+          const <FactoryResolvedAcceptanceCriterion>[],
       retryNeedsRounds: status?.retryNeedsRounds ?? true,
       discarded: _discardedOf(item),
       // An approved item reads its approval's record; a draft reads its own.

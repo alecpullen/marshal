@@ -66,6 +66,7 @@ class HandoffChoices {
     this.defaultModel = '',
     this.reviewerModel = '',
     this.configuredProviders = const {},
+    this.verificationProfiles = const [],
     this.failure,
   });
 
@@ -81,6 +82,7 @@ class HandoffChoices {
     required List<Repo> repos,
     required List<Credential> credentials,
     required ModelsConfig models,
+    List<FactoryVerificationProfileView> verificationProfiles = const [],
   }) {
     final credentialsByID = {
       for (final credential in credentials) credential.id: credential,
@@ -102,6 +104,7 @@ class HandoffChoices {
       defaultModel: defaultModel,
       reviewerModel: reviewer.isNotEmpty ? reviewer : defaultModel,
       configuredProviders: Set.unmodifiable(models.providers.keys),
+      verificationProfiles: List.unmodifiable(verificationProfiles),
     );
   }
 
@@ -121,6 +124,10 @@ class HandoffChoices {
   /// provider could never resolve, so the sheet refuses it before sending.
   final Set<String> configuredProviders;
 
+  /// The host-advertised verification profiles a draft's acceptance criterion
+  /// may select: each name, its stable case IDs and whether it can run here.
+  final List<FactoryVerificationProfileView> verificationProfiles;
+
   /// Why the host's choices could not be read, or null.
   final String? failure;
 
@@ -128,6 +135,15 @@ class HandoffChoices {
   HandoffRepository? repository(String id) {
     for (final repo in repositories) {
       if (repo.id == id) return repo;
+    }
+    return null;
+  }
+
+  /// The host-advertised verification profile named [name], or null when the
+  /// host serves none by that name.
+  FactoryVerificationProfileView? verificationProfile(String name) {
+    for (final profile in verificationProfiles) {
+      if (profile.name == name) return profile;
     }
     return null;
   }

@@ -153,6 +153,17 @@ func factoryApplyRevisionAuthorize(i *FactoryItem, c FactoryCommand, p *factoryP
 	if (r.Plan != "" || r.Spec != "") && (r.Plan != proposal.Plan || r.Spec != proposal.Spec) {
 		return fmt.Errorf("%w: the authorization names candidate bytes this proposal does not carry", ErrFactoryConflict)
 	}
+	// The authorization binds the exact criteria the proposal carries: a
+	// command naming another digest, or another criteria list, would approve a
+	// change nobody reviewed.
+	if r.AcceptanceCriteriaDigest != "" && r.AcceptanceCriteriaDigest != proposal.AcceptanceCriteriaDigest {
+		return fmt.Errorf("%w: the authorization names acceptance criteria this proposal does not carry", ErrFactoryConflict)
+	}
+	if r.AcceptanceCriteria != nil {
+		if !factoryCriteriaInputEqual(factoryResolvedCriteriaInput(proposal.AcceptanceCriteria), r.AcceptanceCriteria) {
+			return fmt.Errorf("%w: the authorization names acceptance criteria this proposal does not carry", ErrFactoryConflict)
+		}
+	}
 	if len(i.Approvals) == 0 {
 		return fmt.Errorf("%w: the item has no approved revision", ErrFactoryConflict)
 	}
@@ -466,22 +477,30 @@ func (c *FactoryController) activateRevision(item FactoryItem, n int) (FactoryIt
 		if len(dst.Effects) > 0 && dst.Effects[len(dst.Effects)-1].Status != "completed" {
 			return ErrFactoryConflict
 		}
-		// The amendment changes the approved text and nothing else the work
-		// was approved under, so the subagent settings the active revision
-		// froze ride along, as a route change carries them. Dropped, the
-		// approval would be journalled in the legacy shape and bind nothing
-		// for the workers started under it.
+		// The amendment changes the approved text and the criteria it named,
+		// and nothing else the work was approved under: the subagent settings
+		// the active revision froze ride along, as a route change carries them.
+		// Dropped, the approval would be journalled in the legacy shape and bind
+		// nothing for the workers started under it. A proposal that names no
+		// criteria keeps the active approval's rather than lowering them.
+		criteria := factoryCloneResolvedCriteria(p.AcceptanceCriteria)
+		if len(criteria) == 0 {
+			criteria = factoryCloneResolvedCriteria(active.AcceptanceCriteria)
+		}
+		criteriaDigest := factoryAcceptanceCriteriaDigest(criteria)
 		approval := FactoryApproval{
-			Revision:             active.Revision + 1,
-			Plan:                 p.Plan,
-			Spec:                 p.Spec,
-			PlanHash:             factoryApprovalHash(p.Plan, p.Spec, active.EditSnapshot),
-			Config:               active.Config,
-			EditSnapshot:         factoryCloneSnapshot(active.EditSnapshot),
-			ImplementerSubagents: active.ImplementerSubagents,
-			ReviewerSubagents:    active.ReviewerSubagents,
-			PrePublish:           factoryClonePrePublish(active.PrePublish),
-			ApprovedAt:           now,
+			Revision:                 active.Revision + 1,
+			Plan:                     p.Plan,
+			Spec:                     p.Spec,
+			PlanHash:                 factoryApprovalHashWithCriteria(p.Plan, p.Spec, active.EditSnapshot, criteriaDigest),
+			Config:                   active.Config,
+			EditSnapshot:             factoryCloneSnapshot(active.EditSnapshot),
+			ImplementerSubagents:     active.ImplementerSubagents,
+			ReviewerSubagents:        active.ReviewerSubagents,
+			PrePublish:               factoryClonePrePublish(active.PrePublish),
+			AcceptanceCriteria:       criteria,
+			AcceptanceCriteriaDigest: criteriaDigest,
+			ApprovedAt:               now,
 		}
 
 		dst.Approvals = append(dst.Approvals, approval)

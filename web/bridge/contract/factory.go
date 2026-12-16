@@ -1556,7 +1556,27 @@ type FactoryDefaultsView struct {
 	// read the fields and send its own routes.
 	Models            []FactoryDefaultsModel `json:"models,omitempty"`
 	ModelsUnavailable string                 `json:"modelsUnavailable,omitempty"`
-	SettingsVersion   string                 `json:"settingsVersion"`
+	// VerificationProfiles are the host's approved verification profiles a
+	// draft may select a criterion from (design D4): each name, its stable case
+	// IDs and whether the host can run it. They carry no executable, path or
+	// argv, and are absent when the host serves no catalog, so a legacy host
+	// keeps the defaults answer it always gave.
+	VerificationProfiles []FactoryVerificationProfileView `json:"verificationProfiles,omitempty"`
+	SettingsVersion      string                            `json:"settingsVersion"`
+}
+
+// FactoryVerificationProfileView is one host-advertised verification profile a
+// draft or a revision may select: its name, the stable case IDs it defines, and
+// whether the host can run it. It deliberately carries no command, executable
+// or project path.
+type FactoryVerificationProfileView struct {
+	Name                string   `json:"name"`
+	Cases               []string `json:"cases,omitempty"`
+	WorkspaceCapability string   `json:"workspaceCapability,omitempty"`
+	TimeoutSeconds      int      `json:"timeoutSeconds,omitempty"`
+	Digest              string   `json:"digest,omitempty"`
+	Available           bool     `json:"available"`
+	Reason              string   `json:"reason,omitempty"`
 }
 
 // FactoryEffectiveRoute is one route in the canonical {model, thinking} shape,

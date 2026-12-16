@@ -1,6 +1,8 @@
 package bridge
 
 import (
+	"encoding/json"
+
 	"marshal/web/bridge/contract"
 )
 
@@ -78,4 +80,34 @@ func factoryRevisionProposalID(itemID, requestID string) string {
 // intent, so a client retrying sees the same intent rather than a second one.
 func factoryRevisionAssessmentAttemptID(proposalID string) string {
 	return proposalID + ":assessment:1"
+}
+
+// factoryCriteriaInputEqual reports whether two input criteria lists are the
+// same list in the same order. It is what an authorization and a revision
+// comparison check so a criteria change is never mistaken for the same one.
+func factoryCriteriaInputEqual(a, b []FactoryAcceptanceCriterion) bool {
+	if len(a) == 0 && len(b) == 0 {
+		return true
+	}
+	rawA, _ := json.Marshal(a)
+	rawB, _ := json.Marshal(b)
+	return string(rawA) == string(rawB)
+}
+
+// factoryCriteriaResolvedEqual reports whether two resolved criteria lists are
+// the same list, including each profile descriptor digest.
+func factoryCriteriaResolvedEqual(a, b []FactoryResolvedAcceptanceCriterion) bool {
+	if len(a) == 0 && len(b) == 0 {
+		return true
+	}
+	rawA, _ := json.Marshal(a)
+	rawB, _ := json.Marshal(b)
+	return string(rawA) == string(rawB)
+}
+
+// factoryCriteriaChanged reports whether a proposal and the approval it would
+// replace differ in their acceptance criteria: the comparison a revision
+// surface shows and the authority a criteria change needs.
+func factoryCriteriaChanged(active []FactoryResolvedAcceptanceCriterion, proposal []FactoryResolvedAcceptanceCriterion) bool {
+	return !factoryCriteriaResolvedEqual(active, proposal)
 }

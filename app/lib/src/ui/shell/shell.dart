@@ -5426,11 +5426,18 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
     String host,
     WorkItemView view,
   ) async {
+    final profiles = await widget.factory.verificationProfiles(
+      host,
+      view.projectRoot,
+    );
+    if (!context.mounted) return;
     final model = RevisionModel(
       approved: view.plan,
       spec: view.spec,
       baseRevision: view.revision,
       baseHash: view.baseHash,
+      activeCriteria: view.acceptanceCriteria,
+      profiles: profiles,
       submit: (plan) async {
         await widget.factory.proposeRevision(
           host,
@@ -5439,6 +5446,17 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
           spec: view.spec,
           baseRevision: view.revision,
           baseHash: view.baseHash,
+        );
+      },
+      submitWithCriteria: (plan, criteria) async {
+        await widget.factory.proposeRevision(
+          host,
+          view.id,
+          plan: plan,
+          spec: view.spec,
+          baseRevision: view.revision,
+          baseHash: view.baseHash,
+          acceptanceCriteria: criteria,
         );
       },
     );
@@ -6064,11 +6082,15 @@ class _FloorItemHostState extends State<_FloorItemHost> {
   ) async {
     final store = widget.factory;
     if (store == null) return;
+    final profiles = await store.verificationProfiles(host, view.projectRoot);
+    if (!context.mounted) return;
     final model = RevisionModel(
       approved: view.plan,
       spec: view.spec,
       baseRevision: view.revision,
       baseHash: view.baseHash,
+      activeCriteria: view.acceptanceCriteria,
+      profiles: profiles,
       submit: (plan) async {
         await store.proposeRevision(
           host,
@@ -6077,6 +6099,17 @@ class _FloorItemHostState extends State<_FloorItemHost> {
           spec: view.spec,
           baseRevision: view.revision,
           baseHash: view.baseHash,
+        );
+      },
+      submitWithCriteria: (plan, criteria) async {
+        await store.proposeRevision(
+          host,
+          view.id,
+          plan: plan,
+          spec: view.spec,
+          baseRevision: view.revision,
+          baseHash: view.baseHash,
+          acceptanceCriteria: criteria,
         );
       },
     );

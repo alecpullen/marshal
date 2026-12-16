@@ -6578,20 +6578,43 @@ func factoryApplyRevisionPropose(i *FactoryItem, c FactoryCommand, p *factoryPri
 	if p != nil && p.ClientID != "" {
 		createdBy = p.ClientID
 	}
+	// The criteria this proposal would freeze: an explicit list is resolved
+	// and frozen by the caller outside the journal's lock, while an omitted
+	// list inherits the active approval's criteria unchanged. A proposal can
+	// therefore never lower or change approved criteria without naming them,
+	// and a criteria-only change still needs explicit authorization.
+	var criteria []FactoryResolvedAcceptanceCriterion
+	if r.AcceptanceCriteria != nil {
+		if err := factoryNormalizeAcceptanceCriteria(r.AcceptanceCriteria); err != nil {
+			return err
+		}
+		if len(c.AcceptanceCriteriaFreeze) == 0 {
+			return fmt.Errorf("%w: acceptance criteria must be resolved against the profile catalog before proposing", ErrFactoryConflict)
+		}
+		criteria = factoryCloneResolvedCriteria(c.AcceptanceCriteriaFreeze)
+	} else {
+		criteria = factoryCloneResolvedCriteria(active.AcceptanceCriteria)
+	}
+	criteriaDigest := factoryAcceptanceCriteriaDigest(criteria)
+	if r.AcceptanceCriteriaDigest != "" && r.AcceptanceCriteriaDigest != criteriaDigest {
+		return fmt.Errorf("%w: acceptanceCriteriaDigest does not bind the proposed criteria", ErrFactoryConflict)
+	}
 	proposal := FactoryRevisionProposal{
-		ID:              factoryRevisionProposalID(i.ID, c.RequestID),
-		Version:         1,
-		BaseRevision:    active.Revision,
-		BaseHash:        active.PlanHash,
-		Plan:            r.Plan,
-		Spec:            r.Spec,
-		CandidateHash:   r.CandidateHash,
-		CreatedBy:       createdBy,
-		AutoAssess:      autoAssess,
-		Status:          "proposed",
-		AssessmentState: "not_requested",
-		CreatedAt:       now,
-		UpdatedAt:       now,
+		ID:                       factoryRevisionProposalID(i.ID, c.RequestID),
+		Version:                  1,
+		BaseRevision:             active.Revision,
+		BaseHash:                 active.PlanHash,
+		Plan:                     r.Plan,
+		Spec:                     r.Spec,
+		CandidateHash:            r.CandidateHash,
+		AcceptanceCriteria:       criteria,
+		AcceptanceCriteriaDigest: criteriaDigest,
+		CreatedBy:                createdBy,
+		AutoAssess:               autoAssess,
+		Status:                   "proposed",
+		AssessmentState:          "not_requested",
+		CreatedAt:                now,
+		UpdatedAt:                now,
 	}
 	if autoAssess {
 		// The intent is journalled with the proposal, in the same append: a

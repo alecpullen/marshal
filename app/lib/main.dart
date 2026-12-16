@@ -605,10 +605,23 @@ Future<void> main() async {
                           client.credentials(),
                           client.models(),
                         ]);
+                        var profiles =
+                            const <FactoryVerificationProfileView>[];
+                        try {
+                          final defaultsView = await client.factoryDefaults(
+                            project,
+                          );
+                          profiles =
+                              defaultsView.verificationProfiles ?? const [];
+                        } catch (_) {
+                          // A host that serves no catalog (or could not be read)
+                          // still opens the sheet; it simply offers no profile.
+                        }
                         choices = HandoffChoices.of(
                           repos: answers[0] as List<Repo>,
                           credentials: answers[1] as List<Credential>,
                           models: answers[2] as ModelsConfig,
+                          verificationProfiles: profiles,
                         );
                       } catch (error) {
                         choices = HandoffChoices(

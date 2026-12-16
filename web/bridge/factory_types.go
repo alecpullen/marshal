@@ -48,6 +48,10 @@ type (
 	// contract.FactoryDryRunAcceptanceCriterion: resolved dry-run evidence for
 	// one criterion.
 	FactoryDryRunAcceptanceCriterion = contract.FactoryDryRunAcceptanceCriterion
+	// FactoryVerificationProfileView is
+	// contract.FactoryVerificationProfileView: one host-advertised profile a
+	// draft or revision may select, without its command or path.
+	FactoryVerificationProfileView = contract.FactoryVerificationProfileView
 	// FactoryCreate is contract.FactoryCreate.
 	FactoryCreate = contract.FactoryCreate
 	// FactoryApproval is contract.FactoryApproval.

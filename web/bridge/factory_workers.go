@@ -1592,6 +1592,7 @@ func (w *factoryWorkers) Observe(ctx context.Context, item FactoryItem) (Factory
 			obs.LiveRuntimes = append(obs.LiveRuntimes, worker.AgentID)
 		}
 	}
+	gitRole := ""
 	for _, worker := range item.Workers {
 		a, ok := w.fleet.ws.Agent(worker.AgentID)
 		if !ok || a.FactoryItemID != item.ID || a.FactoryRole != worker.Role || a.FactorySpawnEffectID != worker.SpawnEffectID {
@@ -1605,7 +1606,17 @@ func (w *factoryWorkers) Observe(ctx context.Context, item FactoryItem) (Factory
 		}
 		// Git evidence comes from the retained checkout, not the runtime, so it
 		// stays available while a worker is interrupted or reattaching.
-		if w.fleet.git != nil {
+		//
+		// The observation carries one checkout's evidence, and more than one
+		// worker can be live at once: a reviewer is only parked after its
+		// review's round has finished, so a repair's implementer resumes beside
+		// it. The implementer's checkout is the one the factory records and
+		// publishes, so it is the one read when both run; the last worker read
+		// used to win, which recorded the reviewer's reviewed head as the head
+		// of the repair the implementer had just committed.
+		if w.fleet.git != nil && (worker.Role == "implementer" || gitRole != "implementer") {
+			gitRole = worker.Role
+			obs.HeadSHA, obs.TreeSHA, obs.Dirty, obs.Branch, obs.InProgress, obs.RemoteHead = "", "", false, "", false, ""
 			out, err := w.fleet.git.runCtx(ctx, a.Project, Credential{}, "rev-parse", "HEAD")
 			if err == nil {
 				obs.HeadSHA = strings.TrimSpace(string(out))

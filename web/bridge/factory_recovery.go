@@ -1314,6 +1314,11 @@ func (c *FactoryController) reconcileDetachedPublish(ctx context.Context, item F
 		return item, true, ctx.Err()
 	}
 	if err != nil {
+		if errors.Is(err, errFactoryImplementationHeadDiffers) {
+			if next, adopted, aerr := c.adoptImplementationHead(ctx, f, item, e, co); adopted {
+				return next, true, aerr
+			}
+		}
 		next, err := c.holdPublish(item, e, err)
 		return next, true, err
 	}
@@ -1339,4 +1344,64 @@ func (c *FactoryController) reconcileDetachedPublish(ctx context.Context, item F
 	}
 	next, err := c.requeuePublish(item, e, "Resumed the verified detached publication from the journal")
 	return next, true, err
+}
+
+// adoptImplementationHead settles a publish held because the checkout stands
+// past the head the journal recorded for the finished implementation. The
+// implementer's own commits — a merge of the target it resolved, the repair on
+// top of it — make exactly this difference when the outcome was recorded from a
+// checkout other than the implementer's, and a hold on it can never lift: the
+// record is what stays stale.
+//
+// It adopts the checkout's head only when every one of these holds, each read
+// from git: the checkout is the owned delivery branch and clean, its head
+// descends from the recorded head (so nothing recorded was lost), and the
+// publish has not been prepared. The implementation effect and the round then
+// name the real head, the publish is requeued with it, and the ordinary publish
+// path — pre-push checks, lease, read-back — runs on it unchanged. It reports
+// false when any condition fails, and the hold stands as it was.
+func (c *FactoryController) adoptImplementationHead(ctx context.Context, f *factoryEffects, item FactoryItem, e FactoryEffect, co factoryPublishCheckout) (FactoryItem, bool, error) {
+	if e.PublishPreparation != nil || co.dirty || co.branch == "" || co.branch != item.Branch || item.State == "stopping" ||
+		!factoryCommitPattern.MatchString(co.head) || !factoryCommitPattern.MatchString(co.tree) {
+		return item, false, nil
+	}
+	candidate := factoryPublishCandidate(item, e)
+	if candidate == nil || candidate.HeadSHA == co.head {
+		return item, false, nil
+	}
+	if _, err := f.git.git(ctx, co.dir, "merge-base", "--is-ancestor", candidate.HeadSHA, co.head); err != nil {
+		return item, false, nil
+	}
+	recorded := candidate.HeadSHA
+	saved, err := c.internalUpdate(item, "implementation_head_adopted", func(dst *FactoryItem) error {
+		last := &dst.Effects[len(dst.Effects)-1]
+		if last.ID != e.ID || last.Status != "uncertain" || dst.State == "stopping" || len(dst.Rounds) == 0 {
+			return ErrFactoryConflict
+		}
+		r := &dst.Rounds[len(dst.Rounds)-1]
+		var implement *FactoryEffect
+		for n := len(dst.Effects) - 1; n >= 0; n-- {
+			if dst.Effects[n].Kind == "implement" {
+				implement = &dst.Effects[n]
+				break
+			}
+		}
+		if implement == nil || implement.Outcome == nil || implement.Outcome.HeadSHA != recorded || r.HeadSHA != recorded {
+			return ErrFactoryConflict
+		}
+		implement.Outcome.HeadSHA, implement.Outcome.TreeSHA = co.head, co.tree
+		factoryRoundMovesTo(r, co.head)
+		r.TreeSHA = co.tree
+		last.ExpectedHead = co.head
+		last.Status = "prepared"
+		dst.Decision = nil
+		dst.State = "repairing"
+		dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "implementation_head_adopted", EffectID: e.ID,
+			Message: fmt.Sprintf("the implementer's checkout is at %s, a clean descendant of the %s recorded for its implementation; recorded as the implementation's head", factorySeedShortSHA(co.head), factorySeedShortSHA(recorded))})
+		return nil
+	})
+	if errors.Is(err, ErrFactoryConflict) {
+		return item, false, nil
+	}
+	return saved, true, err
 }

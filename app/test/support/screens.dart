@@ -209,6 +209,7 @@ import '../model/support.dart'
         agent,
         factoryCheck,
         factoryCI,
+        factoryEffect,
         factoryItem,
         factoryRound,
         factoryWorker;
@@ -7607,6 +7608,7 @@ Widget _floorCollecting({StateKind? state}) {
     state: 'implementing',
     project: '/home/u/marshal',
     repo: 'acme/marshal',
+    effects: [factoryEffect('implement')],
   );
   final statuses = {
     ('strix', 'wo-collecting'): factoryStatusOf(

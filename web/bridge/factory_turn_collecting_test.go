@@ -145,6 +145,53 @@ func TestFactoryCollectionFailureReturnsToRecovery(t *testing.T) {
 	}
 }
 
+// TestFactoryFailedCollectionIsNotCollectedAgain proves a collection that
+// failed is not collected again on the next recovery pass: the item keeps its
+// recovery decision and the failed reason, the effect stays uncertain, and no
+// second turn_collecting history event is journalled.
+func TestFactoryFailedCollectionIsNotCollectedAgain(t *testing.T) {
+	fx, c := restartingTurnFixture(t, "collect-failed-again",
+		json.RawMessage(`{"last":{"turnId":"turn-0","stopReason":"end_turn"}}`),
+		turnStack(t, "turn-0", ""))
+
+	if err := c.Recover(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got := waitForItemDecision(t, fx.store, fx.item.ID)
+	if got.Decision == nil || got.Decision.Kind != "recovery" {
+		t.Fatalf("decision = %+v, want a recovery decision", got.Decision)
+	}
+	turnCollecting := func(i FactoryItem) int {
+		n := 0
+		for _, h := range i.History {
+			if h.Kind == "turn_collecting" {
+				n++
+			}
+		}
+		return n
+	}
+	if n := turnCollecting(got); n != 1 {
+		t.Fatalf("turn_collecting events = %d, want 1", n)
+	}
+
+	if err := c.Recover(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	after, err := fx.store.Get(fx.item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := turnCollecting(after); n != 1 {
+		t.Fatalf("turn_collecting events after a second pass = %d, want 1: %+v", n, after.History)
+	}
+	if after.Decision == nil || after.Decision.Kind != "recovery" || !strings.Contains(after.Decision.Reason, "the recorded turn is no longer the session's") {
+		t.Fatalf("decision after a second pass = %+v, want the collection's failure kept", after.Decision)
+	}
+	if last := after.Effects[len(after.Effects)-1]; last.Status != "uncertain" {
+		t.Fatalf("effect after a second pass = %+v, want uncertain", last)
+	}
+}
+
 // TestFactoryCollectionWithNoRuntimeReturnsToRecovery proves a turn whose
 // worker's runtime is gone is not collected at all: the item keeps its recovery
 // decision and asks the person, as it did before the collection existed.

@@ -685,6 +685,20 @@ func (c *FactoryController) collectTurn(item FactoryItem, e FactoryEffect) (Fact
 	})
 }
 
+// factoryCollectFailed reports whether the recovery pass already collected
+// effect e's turn and the collection failed: the journal records a
+// turn_collecting_failed event for it. The item holds the recovery decision
+// the failure raised, and a later pass does not collect the same turn again
+// (fast restart, R2 decision 2).
+func factoryCollectFailed(item FactoryItem, e FactoryEffect) bool {
+	for n := len(item.History) - 1; n >= 0; n-- {
+		if h := item.History[n]; h.Kind == "turn_collecting_failed" && h.EffectID == e.ID {
+			return true
+		}
+	}
+	return false
+}
+
 // collectWorkerEffect completes a dispatched worker effect from the turn the
 // journal named, when that worker's runtime is live again (fast restart, R2
 // decision 6). It reports whether it took the effect over; false leaves it to
@@ -727,6 +741,12 @@ func (c *FactoryController) collectWorkerEffect(item FactoryItem, e FactoryEffec
 	}
 	c.mu.Unlock()
 	if factoryCollectingTurn(item) == "" {
+		if factoryCollectFailed(item, e) {
+			// A collection of this turn was tried and failed: the item holds
+			// the recovery decision it raised, and another pass does not
+			// collect the same turn again (fast restart, R2 decision 2).
+			return item, true
+		}
 		next, err := c.collectTurn(item, e)
 		if err != nil {
 			// The item moved under the collection, so what it asks is not this
@@ -780,13 +800,15 @@ func (c *FactoryController) applyCollected(item FactoryItem, e FactoryEffect, ou
 	if err != nil {
 		// Nothing proved what this turn did, so the step stays uncertain and the
 		// person's recovery decision stands, exactly as an unreadable dispatch
-		// did before a turn could be named.
+		// did before a turn could be named. The failed attempt is journalled so
+		// a later pass does not collect the same turn again.
 		_, _ = c.internalUpdate(latest, "collected_uncertain", func(dst *FactoryItem) error {
 			last := &dst.Effects[len(dst.Effects)-1]
 			if last.ID != e.ID || last.Status != "dispatched" {
 				return ErrFactoryConflict
 			}
 			last.Status = "uncertain"
+			dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "turn_collecting_failed", EffectID: e.ID, Message: err.Error()})
 			factoryDecision(dst, "recovery", err.Error(), c.now())
 			return nil
 		})

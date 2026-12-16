@@ -610,10 +610,17 @@ String _nowLine(
       // The bridge's own reason comes first: while the recovery pass is
       // collecting a live worker's turn that kept running through a restart,
       // the row says so rather than drawing the worker's last activity as if it
-      // were running now. Only an item waiting on its worker carries one: a
-      // reason beside any other party is a newer bridge's and is not shown.
+      // were running now. The bridge words a checks-answered reason beside
+      // the same worker wait (design D6) too, and that one keeps the worker's
+      // last activity: only the collecting reason's newest step is in flight
+      // again. A reason beside any other party is a newer bridge's and is not
+      // shown.
       final reason = _firstLine(status?.waitingReason ?? '');
-      if (reason.isNotEmpty && _waitsOnWorker(status)) return reason;
+      if (reason.isNotEmpty &&
+          _waitsOnWorker(status) &&
+          _stepInFlight(order)) {
+        return reason;
+      }
       // The worker's last activity, as the card already words it.
       final summary = _firstLine(order.summaryLabel);
       return summary.isEmpty ? 'A worker is running' : summary;
@@ -679,11 +686,22 @@ String _queuedNowLine(
   return 'Waits for its turn';
 }
 
-/// Whether the item waits on its worker, which is the one party a reason beside
-/// the running row's words belongs to: the bridge serves a reason only while it
-/// is collecting a live worker's turn (fast restart, R2 decision 6).
+/// Whether the item waits on its worker, the one party a reason beside the
+/// running row's words belongs to: the bridge words its collecting reason
+/// (fast restart, R2 decision 6) and its checks-answered reason (design D6)
+/// under that wait.
 bool _waitsOnWorker(FactoryItemStatus? status) =>
     (status?.waitingOn ?? '').trim() == 'worker';
+
+/// Whether the item's newest step is in flight again, which is what the
+/// collecting reason beside the worker wait names: the effect a restart left
+/// is dispatched until its outcome is journalled (fast restart, R2 decision
+/// 6). The checks-answered reason (design D6) has every step completed, so
+/// the row keeps the worker's last activity for it.
+bool _stepInFlight(FloorOrderSummary order) {
+  final effects = order.item.effects;
+  return effects.isNotEmpty && effects.last.status == 'dispatched';
+}
 
 /// Whether the factory cannot read the forge, so its row says so rather than
 /// claiming the checks are pending.

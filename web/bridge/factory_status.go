@@ -191,24 +191,6 @@ func factoryRetryNeedsRounds(i FactoryItem, next string) bool {
 	return factoryRepairRounds(i)+1 > factoryAllowance(i)
 }
 
-// factoryWorkerFacts reports the item's newest worker as the fleet holds it, and
-// what the retained checkout of its newest implementer contains (legibility spec
-// D1).
-//
-// It reads local state only: the fleet's in-memory runtimes, the agent record and
-// git in the checkout that record names. It never starts a runtime — a status
-// read must not bring an agent up, and must not depend on the guard that path has
-// for factory workers — and it never fetches, so a Studio poll costs no network
-// and no forge quota.
-//
-// A checkout that cannot be read says so and nothing more. When the head cannot
-// be read, head and known stay at their zero values: "the checkout could not be
-// read" is a fact a client can show, and it is never spelled as a head of ""
-// with zero unpushed commits that looks settled. When the head was read and only
-// the count against the pull request's head could not be taken, the head is
-// served with known false: the contract promises HEAD "or empty when it cannot
-// be read", so a head that was read is kept rather than thrown away with the
-// count it is still missing.
 // factoryStepWorker is the worker the item's current step runs on: the worker
 // of the newest dispatched or uncertain effect that names one. It is nil when no
 // such step is in flight, and then the item's last listed worker is what a
@@ -228,6 +210,24 @@ func factoryStepWorker(i FactoryItem) *FactoryWorker {
 	return nil
 }
 
+// factoryWorkerFacts reports the item's newest worker as the fleet holds it, and
+// what the retained checkout of its newest implementer contains (legibility spec
+// D1).
+//
+// It reads local state only: the fleet's in-memory runtimes, the agent record and
+// git in the checkout that record names. It never starts a runtime — a status
+// read must not bring an agent up, and must not depend on the guard that path has
+// for factory workers — and it never fetches, so a Studio poll costs no network
+// and no forge quota.
+//
+// A checkout that cannot be read says so and nothing more. When the head cannot
+// be read, head and known stay at their zero values: "the checkout could not be
+// read" is a fact a client can show, and it is never spelled as a head of ""
+// with zero unpushed commits that looks settled. When the head was read and only
+// the count against the pull request's head could not be taken, the head is
+// served with known false: the contract promises HEAD "or empty when it cannot
+// be read", so a head that was read is kept rather than thrown away with the
+// count it is still missing.
 func (f *Fleet) factoryWorkerFacts(ctx context.Context, i FactoryItem) (worker *FactoryWorkerStatus, head string, unpushed int, known bool) {
 	if f == nil || len(i.Workers) == 0 {
 		return nil, "", 0, false

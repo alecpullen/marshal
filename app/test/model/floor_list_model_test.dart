@@ -294,7 +294,11 @@ void main() {
     test('a collected live turn draws its reason under Running', () {
       const reason = 'the turn kept running through a restart; collecting it';
       final orders = ordersOf([
-        itemWaiting('item-collecting', waitingOn: 'worker'),
+        itemWaiting(
+          'item-collecting',
+          waitingOn: 'worker',
+          effects: [factoryEffect('implement')],
+        ),
       ]);
       final statuses = {
         ('strix', 'item-collecting'): statusOf(
@@ -328,6 +332,45 @@ void main() {
         statusOfItem(orders.single.item, waiting: 'worker'),
         ThreadStatus.running,
       );
+    });
+
+    // The bridge's checks-answered reason beside the same worker wait (design
+    // D6) is a different wait: the item is in checking with every effect
+    // completed, so the row keeps the worker's last activity and never draws
+    // that reason under Running.
+    test('a checks-answered reason is not drawn under Running', () {
+      const reason =
+          "the scheduler is about to derive this item's next step: its checks finished on head-1 and nothing else is running";
+      final orders = ordersOf([
+        itemWaiting(
+          'item-answered',
+          waitingOn: 'worker',
+          state: 'checking',
+          effects: [factoryEffect('implement', status: 'completed')],
+        ),
+      ]);
+      final statuses = {
+        ('strix', 'item-answered'): statusOf(
+          id: 'item-answered',
+          waitingOn: 'worker',
+          waitingReason: reason,
+          waitingSince: now
+              .subtract(const Duration(minutes: 2))
+              .toIso8601String(),
+        ),
+      };
+
+      final groups = floorListGroups(
+        orders,
+        statuses,
+        FloorGrouping.waitingOn,
+        now,
+      );
+
+      expect(groups.map((group) => group.title), ['Agents working']);
+      final row = groups.single.rows.single;
+      expect(row.group, FloorWaitGroup.working);
+      expect(row.nowLine, isNot(reason));
     });
 
     // A reason beside a party that is not the worker is a newer bridge's and is

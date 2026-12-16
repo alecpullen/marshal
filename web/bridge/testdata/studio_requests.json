@@ -589,7 +589,6 @@
     "http": "GET",
     "path": "/api/factory/items",
     "query": [
-      "before",
       "limit",
       "state",
       "view"
@@ -601,6 +600,7 @@
     "http": "GET",
     "path": "/api/factory/items",
     "query": [
+      "before",
       "limit",
       "state",
       "view"
@@ -699,6 +699,17 @@
     "query": [],
     "body": [
       "expectedVersion",
+      "requestId"
+    ]
+  },
+  {
+    "method": "factorySetPriority",
+    "http": "POST",
+    "path": "/api/factory/priority",
+    "query": [],
+    "body": [
+      "items",
+      "priority",
       "requestId"
     ]
   },

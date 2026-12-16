@@ -614,6 +614,12 @@ func (f *Fleet) SetFactoryController(c *FactoryController) {
 		},
 		refresh: f.RefreshPlanUsage,
 	})
+	// The requests now in flight on a capped profile are read from the shared
+	// slot lease state, so a health read reports them rather than inferring
+	// them from turns (factory provider pools design).
+	c.SetProviderSlotProbe(func(profile string, slots int) (int, bool) {
+		return f.providerProfileInFlight(profile, slots)
+	})
 	// A worker parked on a request only a person answers is a wait on the
 	// person, which the queue reads from the fleet (factory_worker_ask.go).
 	c.SetWorkerAsk(f.factoryWorkerAsk)

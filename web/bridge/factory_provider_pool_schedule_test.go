@@ -350,6 +350,73 @@ func TestFactoryProviderPoolFillsPrimaryThenOverflow(t *testing.T) {
 	}
 }
 
+// TestFactoryProviderPoolStatusReportsUse pins the reports a Studio screen
+// reads: the item's status names the route its implementer turn was admitted
+// on, and the health report lists each capped or pooled profile with its caps,
+// the implementer turns reserved, the requests in flight read from the slot
+// lease state, and when a capacity wait on its route lifts.
+func TestFactoryProviderPoolStatusReportsUse(t *testing.T) {
+	s, err := OpenFactoryStore(filepath.Join(t.TempDir(), "factory"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, _, err := s.PutHostSettings(schedulePoolSettings(), ""); err != nil {
+		t.Fatalf("seed host settings: %v", err)
+	}
+	clock := &safeClock{at: time.Date(2026, 12, 13, 2, 0, 0, 0, time.UTC)}
+	fx := newPoolBlockEffects()
+	c := NewFactoryController(s, fx, clock.now)
+	defer c.Quiesce()
+	c.SetProviderSlotProbe(func(profile string, slots int) (int, bool) {
+		if profile == "alpha" {
+			return 3, true
+		}
+		return 0, false
+	})
+
+	items := make([]FactoryItem, 0, 9)
+	for n := 0; n < 9; n++ {
+		item := schedulePoolItem(t, s, fmt.Sprintf("turn-%02d", n), schedulePoolRoutes(), clock.now())
+		dispatchPoolTurn(t, c, s, fx, item.ID)
+		items = append(items, item)
+	}
+	// The item's status names the route its turn was admitted on.
+	item := getItem(t, s, items[8].ID)
+	if route := factoryItemPoolRoute(item); route == nil || route.Model != "beta/model" {
+		t.Fatalf("the item's route is %+v, want the overflow beta/model", route)
+	}
+	primary := getItem(t, s, items[0].ID)
+	if route := factoryItemPoolRoute(primary); route == nil || route.Model != "alpha/model" || route.Thinking != "high" {
+		t.Fatalf("the primary item's route is %+v, want alpha/model at high", route)
+	}
+	// A turn outside a pool names no route.
+	plain := schedulePoolPinnedItem(t, s, "turn-pinned", "beta/model", clock.now())
+	if route := factoryItemPoolRoute(plain); route != nil {
+		t.Fatalf("a pinned turn's route is %+v, want none", route)
+	}
+
+	pools := c.Health().ProviderPools
+	if len(pools) != 2 {
+		t.Fatalf("health reports %d provider pools, want alpha and beta", len(pools))
+	}
+	byName := map[string]FactoryProviderPoolStatus{}
+	for _, p := range pools {
+		byName[p.Provider] = p
+	}
+	alpha := byName["alpha"]
+	if alpha.Turns != 8 || alpha.Reserved != 8 || alpha.Requests != 8 || !alpha.InFlightKnown || alpha.InFlight != 3 {
+		t.Fatalf("alpha's status is %+v, want 8 turns and requests reserved 8 with 3 in flight", alpha)
+	}
+	beta := byName["beta"]
+	if beta.Turns != 4 || beta.Reserved != 1 || beta.Requests != 0 || beta.InFlightKnown {
+		t.Fatalf("beta's status is %+v, want 4 turns with 1 reserved and no readable request count", beta)
+	}
+	if !beta.RetryAt.IsZero() {
+		t.Fatalf("beta's retry time is %v, want none while its route is available", beta.RetryAt)
+	}
+}
+
 // TestFactoryProviderPoolReservations pins the reservation accounting: a live
 // or unresolved implement turn with a selected route holds one, including its
 // delegated children and continuation, and a confirmed completed turn holds none.

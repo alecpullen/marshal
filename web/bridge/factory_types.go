@@ -133,6 +133,10 @@ type (
 	// FactoryProviderHold is contract.FactoryProviderHold: one model provider a
 	// plan reading holds the factory off before any turn fails.
 	FactoryProviderHold = contract.FactoryProviderHold
+	// FactoryProviderPoolStatus is contract.FactoryProviderPoolStatus: one
+	// provider profile's caps, reservations, requests in flight and capacity
+	// wait as the health report serves them.
+	FactoryProviderPoolStatus = contract.FactoryProviderPoolStatus
 	// FactoryProvenance is contract.FactoryProvenance.
 	FactoryProvenance = contract.FactoryProvenance
 	// FactoryEvent is contract.FactoryEvent.

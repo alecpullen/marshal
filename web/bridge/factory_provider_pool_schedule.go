@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -39,6 +40,91 @@ func factoryApprovedPoolRoutes(i FactoryItem) []FactoryProviderPoolRoute {
 		return nil
 	}
 	return i.Approvals[len(i.Approvals)-1].ImplementerPoolRoutes
+}
+
+// factoryItemPoolRoute is the route the item's implementer turn runs on: the
+// newest implement effect's selected route, or nil when the item has none
+// (factory provider pools design). It is what the item's status reports so a
+// Studio screen says which model the turn runs on instead of inferring it.
+func factoryItemPoolRoute(item FactoryItem) *FactoryProviderPoolRoute {
+	for n := len(item.Effects) - 1; n >= 0; n-- {
+		e := item.Effects[n]
+		if e.Kind != "implement" || e.PoolRoute == nil {
+			continue
+		}
+		route := *e.PoolRoute
+		return &route
+	}
+	return nil
+}
+
+// SetProviderSlotProbe installs the seam that reads one provider profile's
+// requests now in flight from the shared request-slot lease state: the fleet's
+// lease directories, so a health read reports them rather than inferring them
+// from turns (factory provider pools design). A controller built without it
+// serves no count, so an unreadable count is never shown as zero.
+func (c *FactoryController) SetProviderSlotProbe(fn func(provider string, slots int) (int, bool)) {
+	c.obsMu.Lock()
+	c.providerSlotProbe = fn
+	c.obsMu.Unlock()
+}
+
+// providerPoolStatus is the host's provider profiles as the factory is using
+// them: each profile that is capped, pooled, has implementer turns reserved
+// or requests in flight, with its caps, the turns reserved, the requests now
+// in flight, and when a temporary capacity wait on its route lifts. A profile
+// that is none of these is omitted; none at all is nil.
+func (c *FactoryController) providerPoolStatus() []FactoryProviderPoolStatus {
+	if c == nil || c.store == nil {
+		return nil
+	}
+	settings, _, err := c.store.HostSettings()
+	if err != nil {
+		return nil
+	}
+	reserved := factoryPoolReservedTurns(c.store.List())
+	profiles := make([]string, 0, len(settings.ProviderBudgets))
+	seen := map[string]bool{}
+	add := func(name string) {
+		if name == "" || seen[name] {
+			return
+		}
+		seen[name] = true
+		profiles = append(profiles, name)
+	}
+	for name := range settings.ProviderBudgets {
+		add(name)
+	}
+	for _, pool := range settings.ProviderPools {
+		for _, route := range pool.Routes {
+			add(factoryPoolRouteProfile(route))
+		}
+	}
+	if len(profiles) == 0 {
+		return nil
+	}
+	sort.Strings(profiles)
+	c.obsMu.Lock()
+	probe := c.providerSlotProbe
+	c.obsMu.Unlock()
+	out := make([]FactoryProviderPoolStatus, 0, len(profiles))
+	for _, profile := range profiles {
+		budget := settings.ProviderBudgets[profile]
+		status := FactoryProviderPoolStatus{
+			Provider: profile,
+			Turns:    budget.Turns,
+			Reserved: reserved[profile],
+			Requests: budget.Requests,
+		}
+		if probe != nil {
+			status.InFlight, status.InFlightKnown = probe(profile, budget.Requests)
+		}
+		if until, ok := c.providerRouteUnavailable(profile); ok {
+			status.RetryAt = until
+		}
+		out = append(out, status)
+	}
+	return out
 }
 
 // factoryPoolRouteProfile returns the provider profile one pool route names,

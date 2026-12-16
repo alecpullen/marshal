@@ -66,8 +66,14 @@ type FactoryItemStatus struct {
 	// it is waiting on checks that have already answered. It is empty for every
 	// other wait, whose reason is the WaitingOn vocabulary itself.
 	WaitingReason string `json:"waitingReason,omitempty"`
+	// Route is the route the item's implementer turn runs on when its
+	// approved implementer pool admitted the turn on one: the canonical model
+	// reference and optional effort the effect selected (factory provider
+	// pools design). It is absent for a turn outside a pool, a pinned route,
+	// and an older effect that selected none, so a Studio screen says which
+	// model the turn runs on instead of inferring it.
+	Route *FactoryProviderPoolRoute `json:"route,omitempty"`
 	// Asks are the requests the item's worker agents are parked on when
-	// WaitingOn is person and the item holds no decision of its own, else
 	// empty: what each asks, which worker asks it, and the session and id an
 	// answer names. More than one is possible — an implementer and a reviewer
 	// can both be live on an item — so the page draws a card for each. They are
@@ -236,6 +242,35 @@ type FactoryProviderHold struct {
 	Until time.Time `json:"until"`
 }
 
+// FactoryProviderPoolStatus is one provider profile's factory budget and use:
+// the caps the operator set, the implementer turns it has reserved, the
+// inference requests now in flight, and when a temporary capacity wait on its
+// route lifts (factory provider pools design). It lists each profile the host
+// caps, pools, or has work reserved on or in flight; none at all is omitted.
+type FactoryProviderPoolStatus struct {
+	// Provider is the provider profile's name, as the host settings key it.
+	Provider string `json:"provider"`
+	// Turns is the implementer-turn cap the operator set, or 0 when the
+	// profile is not turn-capped.
+	Turns int `json:"turns,omitempty"`
+	// Reserved is the implementer turns now holding a reservation of it,
+	// derived from the journal's unresolved implement effects.
+	Reserved int `json:"reserved"`
+	// Requests is the in-flight request cap the operator set, or 0 when the
+	// profile is not request-capped.
+	Requests int `json:"requests,omitempty"`
+	// InFlight is the inference requests now holding one of its slots, read
+	// from the shared request-slot lease state rather than inferred from
+	// turns.
+	InFlight int `json:"inFlight"`
+	// InFlightKnown is false when the lease state cannot be read here, so
+	// InFlight is not a count of nothing.
+	InFlightKnown bool `json:"inFlightKnown"`
+	// RetryAt is when a temporary capacity wait on its route lifts, or zero
+	// when the route is available now.
+	RetryAt time.Time `json:"retryAt,omitempty"`
+}
+
 // FactoryHealth is GET /api/factory/health: how the factory's own machinery
 // is doing, as opposed to any one item.
 //
@@ -280,6 +315,12 @@ type FactoryHealth struct {
 	// resets. It lists only providers that report usage, and a stale reading
 	// holds nothing. None at all is omitted.
 	ProviderHolds []FactoryProviderHold `json:"providerHolds,omitempty"`
+	// ProviderPools are the host's provider profiles that are capped, pooled,
+	// have implementer turns reserved, or have inference requests in flight:
+	// the caps the operator set, the turns reserved, the requests in flight
+	// read from the shared slot lease state, and when a temporary capacity
+	// wait lifts. None at all is omitted.
+	ProviderPools []FactoryProviderPoolStatus `json:"providerPools,omitempty"`
 	// FailingItems is how many items are in a run of consecutive failed
 	// observations: items the factory cannot read right now but keeps trying.
 	FailingItems int `json:"failingItems"`

@@ -43,6 +43,31 @@ type providerSlotBudget struct {
 	Slots int    `json:"slots"`
 }
 
+// providerProfileInFlight reports how many inference requests one capped
+// provider profile holds now, read from the shared request-slot lease state
+// rather than inferred from turns: each slot is probed with the same
+// non-blocking advisory lease the provider transport takes, so a slot another
+// holder has is counted and the probe leaves no reservation of its own. The
+// second result is false when the lease state cannot be read here, so an
+// unknown count is never reported as zero.
+func (f *Fleet) providerProfileInFlight(profile string, slots int) (int, bool) {
+	if f == nil || f.stateDir == "" || slots <= 0 || !providerSlotLockingSupported() {
+		return 0, false
+	}
+	dir := filepath.Join(f.stateDir, providerSlotsSubpath, providerSlotDirName(profile))
+	held := 0
+	for n := 0; n < slots; n++ {
+		taken, err := probeProviderSlot(filepath.Join(dir, fmt.Sprintf("slot-%d.lock", n)))
+		if err != nil {
+			return 0, false
+		}
+		if taken {
+			held++
+		}
+	}
+	return held, true
+}
+
 // hostProviderBudgets reads the host's provider budgets from the factory
 // settings the daemon holds. No controller, no store, or unreadable settings
 // name no budgets.

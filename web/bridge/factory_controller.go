@@ -3753,6 +3753,11 @@ type FactoryController struct {
 	// guarded by obsMu. Nil answers nothing.
 	workerRequest func(agentID string) (FactoryWorkerRequest, bool)
 	workerRefuse  func(sessionID, requestID string) error
+	// providerSlotProbe reads how many requests a capped provider profile
+	// holds now from the shared slot lease state, and false when it cannot be
+	// read here (factory_provider_pool_schedule.go). It is guarded by obsMu.
+	// Nil serves no count rather than zero.
+	providerSlotProbe func(provider string, slots int) (int, bool)
 }
 
 func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func() time.Time) *FactoryController {

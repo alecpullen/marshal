@@ -1,8 +1,10 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/overview/overview.dart';
 
+import '../model/support.dart';
 import '../support/screens.dart';
 
 /// The Overview with more than one host in scope: a line says which host it
@@ -144,5 +146,60 @@ void main() {
 
     expect(find.text('Agent spawn'), findsOneWidget);
     expect(find.text('local · Agent spawn'), findsNothing);
+  });
+
+  Map<String, dynamic> daemonInfo(String identity) => DaemonInfo(
+    version: 'dev',
+    profile: '',
+    pid: 42,
+    startedAt: 0,
+    socket: '',
+    instanceID: identity,
+    projects: const [],
+    pinned: const [],
+    children: const [],
+    hosts: const [],
+  ).toJson();
+
+  test('a single host reads only that host', () async {
+    final fixture = await ModelFixture.start([
+      const FixtureHost(name: 'local'),
+      const FixtureHost(name: 'studio'),
+    ], now: now);
+    fixture.serve('local', '/api/daemon', daemonInfo('instance-1'));
+    fixture.serve('local', '/api/audit/events', <Object>[]);
+    fixture.serve('local', '/api/usage', {
+      'range': '7d',
+      'totals': {
+        'costUsd': 0,
+        'promptTokens': 0,
+        'completionTokens': 0,
+        'agentHours': 0,
+        'prsShipped': 0,
+      },
+      'series': <Object>[],
+    });
+    const selected = {'local'};
+
+    final audit = await readFleetAudit(fixture.registry, selected);
+    final usage = await readFleetUsage(
+      fixture.registry,
+      selected,
+      by: 'project',
+    );
+
+    // Only the host in scope is read; the other is never asked for its audit
+    // tail or its usage.
+    expect([for (final reading in audit.readings) reading.host], ['local']);
+    expect([for (final reading in usage.readings) reading.host], ['local']);
+    expect(
+      [
+        for (final request in fixture.requests('studio'))
+          if (request.uri == '/api/audit/events' || request.uri == '/api/usage')
+            request.uri,
+      ],
+      isEmpty,
+      reason: 'a host out of scope is not read at all',
+    );
   });
 }

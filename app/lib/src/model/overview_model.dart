@@ -161,14 +161,25 @@ class FleetUsage {
   }
 
   /// The series every answered source contributed, added up per key.
+  ///
+  /// A project key is `<host> · <project>` when several hosts answered: two
+  /// daemons can list the same root, and a bare root would add their figures
+  /// into one line (access decision 5). The day and role groupings are the
+  /// fleet's own, so their keys stay unprefixed.
   List<UsagePoint> get series {
+    final answered = [
+      for (final reading in sources)
+        if (reading.value != null) reading,
+    ];
+    final severalHosts =
+        by == 'project' && {for (final r in answered) r.host}.length > 1;
     final costs = <String, ({double cost, int tokens})>{};
-    for (final reading in sources) {
-      final report = reading.value;
-      if (report == null) continue;
+    for (final reading in answered) {
+      final report = reading.value!;
       for (final point in report.series) {
-        final held = costs[point.key];
-        costs[point.key] = (
+        final key = severalHosts ? '${reading.host} · ${point.key}' : point.key;
+        final held = costs[key];
+        costs[key] = (
           cost: (held?.cost ?? 0) + point.costUSD,
           tokens: (held?.tokens ?? 0) + point.tokens,
         );

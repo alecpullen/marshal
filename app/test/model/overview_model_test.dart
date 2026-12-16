@@ -793,12 +793,13 @@ void main() {
       expect([for (final row in rows) row.host], ['local', 'studio']);
       expect([for (final row in rows) row.spendUSD], [1.50, 4.25]);
 
-      // Two aliases of one daemon count once in the summed series.
+      // Each host keeps its own project key: `<host> · <project>` when several
+      // hosts answered, so one daemon's spend never lands under another's.
       expect(
-        byProject.series.single.costUSD,
-        closeTo(5.75, 1e-9),
-        reason: 'the studio alias reaches the same daemon and adds nothing',
+        {for (final point in byProject.series) point.key: point.costUSD},
+        {'local · /srv/alpha': 1.50, 'studio · /srv/alpha': 4.25},
       );
+      // Two aliases of one daemon count once in the series.
       expect(byProject.sources, hasLength(3));
 
       // One host could not answer, so the fleet total is partial and names it

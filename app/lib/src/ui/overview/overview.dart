@@ -437,7 +437,12 @@ class Overview extends StatelessWidget {
         Rows([
           for (final project in projects)
             RowItem(
-              name: project.name,
+              // With more than one host in scope the row says which host the
+              // project is on: two daemons can list the same root, and a bare
+              // name would read as one project (access decision 5).
+              name: manyHosts && project.host != null
+                  ? '${project.host} · ${project.name}'
+                  : project.name,
               description: _projectDetail(project),
               value: _projectWorth(project),
               onTap: onSelect == null

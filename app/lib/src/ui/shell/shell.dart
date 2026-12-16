@@ -3357,11 +3357,26 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       for (final entry in allItems)
         if (hostFilter == null || entry.host == hostFilter) entry,
     ];
+    // The items the Studio could not decode, one row each beside the readable
+    // orders (self-resolving stops 8).
+    final unreadable = [
+      if (widget.factory != null)
+        for (final host in store.hosts)
+          if (hostFilter == null || host.name == hostFilter)
+            for (final item in widget.factory!.unreadable(host.name))
+              FloorUnreadableRow(
+                host: host.name,
+                id: item.id,
+                title: item.title,
+                error: item.error,
+              ),
+    ];
     // Whether the link that opened the Floor named an item its host does not
     // hold, asked of everything the store has rather than of the filtered view
     // (floor-attention D10).
     final missing = _missingFloorItem([
       for (final entry in allItems) (entry.host, entry.item.id),
+      for (final entry in unreadable) (entry.host, entry.id),
     ]);
     final workerIds = widget.factory?.workerAgentIds ?? const <String>{};
     final independentAgents = [
@@ -3444,15 +3459,20 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         lanes: queue?.lanes ?? 0,
         held: queue?.held ?? 0,
         queueHost: queueHost,
+        queueNext: queue != null && queue.nextKnown ? queue.next : null,
+        queueFree: queue?.free ?? 0,
         health: health,
+        now: store.now,
         heldItems: widget.factory?.heldItems ?? const {},
         holds: widget.factory?.holds ?? const {},
+        unreadable: unreadable,
         statuses: statuses,
       );
       final (state, detail) = _floorState(
         store,
         hostFilter: hostFilter,
-        hasOrders: floorModel.allOrders.isNotEmpty,
+        hasOrders:
+            floorModel.allOrders.isNotEmpty || floorModel.unreadable.isNotEmpty,
       );
       // The Timeline view's rows (D8) and the health line's lost time (D9),
       // both read from the timelines the store already holds. Nothing is
@@ -3484,6 +3504,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           statuses,
           _floorGrouping,
           store.now,
+          unreadable: floorModel.unreadable,
         ),
         grouping: _floorGrouping,
         foldOverrides: _floorFoldOverrides,
@@ -3545,6 +3566,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             ? null
             : (itemID, priority) =>
                   unawaited(queue.setPriority(itemID, priority)),
+        onMoveQueueRowTop: queue == null
+            ? null
+            : (itemID) => unawaited(queue.moveToTop(itemID)),
+        onMoveQueueRowBottom: queue == null
+            ? null
+            : (itemID) => unawaited(queue.moveToBottom(itemID)),
         queueMoveFailure: queue?.moveFailure,
         onRetryQueue: queue == null ? null : () => unawaited(queue.refresh()),
         onApproveTogether: queue == null || widget.factory == null

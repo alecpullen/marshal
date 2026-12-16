@@ -302,7 +302,17 @@ func (h *deliveryHarness) spawn(e FactoryEffect) FactoryWorker {
 				if h.reviews == 1 && !h.noFindings {
 					findings = `[{"title":"repair feature","severity":"blocking"}]`
 				}
-				report = fmt.Sprintf(`{"operationId":%q,"outcome":"complete","summary":"reviewed","inputsAccessible":true,"baseSha":%q,"headSha":%q,"findings":%s}`, fx.ID, fx.ExpectedBase, fx.ExpectedHead, findings)
+				answers := ""
+				if required := factoryReviewRequiredAnswerIDs(i, fx); len(required) > 0 {
+					list := make([]FindingAnswer, 0, len(required))
+					for _, id := range required {
+						list = append(list, FindingAnswer{ID: id, Fixed: true})
+					}
+					if raw, err := json.Marshal(list); err == nil {
+						answers = `,"findingAnswers":` + string(raw)
+					}
+				}
+				report = fmt.Sprintf(`{"operationId":%q,"outcome":"complete","summary":"reviewed","inputsAccessible":true,"baseSha":%q,"headSha":%q,"findings":%s%s}`, fx.ID, fx.ExpectedBase, fx.ExpectedHead, findings, answers)
 			}
 			raw, _ := json.Marshal(map[string]any{"nodes": []any{map[string]any{"id": fx.ID, "kind": "final", "message": map[string]any{"content": "```json\n" + report + "\n```"}}}})
 			tr.stackResult = raw

@@ -54,6 +54,9 @@ type (
 	FactoryCI = contract.FactoryCI
 	// FactoryReport is contract.FactoryReport.
 	FactoryReport = contract.FactoryReport
+	// FindingAnswer is contract.FindingAnswer: a repeat review's answer about
+	// one earlier finding.
+	FindingAnswer = contract.FindingAnswer
 	// FactoryNarration is contract.FactoryNarration.
 	FactoryNarration = contract.FactoryNarration
 	// FactoryExcerpt is contract.FactoryExcerpt.

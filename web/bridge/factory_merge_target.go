@@ -143,7 +143,7 @@ func (f *factoryEffects) update(ctx context.Context, item FactoryItem, e Factory
 	if n := len(item.Rounds); n > 0 {
 		oldBase = item.Rounds[n-1].BaseSHA
 	}
-	head, _, conflicts, err := host.MergeTarget(ctx, item, *e.Worker, oldHead, target)
+	head, mergedTree, conflicts, err := host.MergeTarget(ctx, item, *e.Worker, oldHead, target)
 	if err != nil {
 		return out, fmt.Errorf("%w: update: %v", ErrFactoryUncertain, err)
 	}
@@ -160,8 +160,11 @@ func (f *factoryEffects) update(ctx context.Context, item FactoryItem, e Factory
 	// MARSHAL_CHECK_BASE. A merge that changed nothing has nothing new to check:
 	// the head it would push is the one already checked when it was published.
 	if head != oldHead {
-		run, err := host.PrePush(ctx, item, *e.Worker, target)
+		run, err := host.PrePush(ctx, item, e, *e.Worker, target, head, mergedTree)
 		if err != nil {
+			if errors.Is(err, ErrFactoryUncertain) {
+				return out, err
+			}
 			return out, fmt.Errorf("%w: %v", ErrFactoryRefused, err)
 		}
 		if run.Check != nil {

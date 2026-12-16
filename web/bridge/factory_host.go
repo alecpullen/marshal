@@ -110,8 +110,10 @@ type factoryHost interface {
 	// CheckoutState reads the worker's checkout state.
 	CheckoutState(ctx context.Context, item FactoryItem, worker FactoryWorker) (factoryCheckoutState, error)
 	// PrePush runs the item's configured pre-push check in the worker's
-	// checkout.
-	PrePush(ctx context.Context, item FactoryItem, worker FactoryWorker, base string) (factoryPrePushRun, error)
+	// checkout, whichever the approval in force selected — an approved
+	// verification profile or the project's legacy command — against the exact
+	// candidate at head and tree.
+	PrePush(ctx context.Context, item FactoryItem, effect FactoryEffect, worker FactoryWorker, base, head, tree string) (factoryPrePushRun, error)
 	// Restack replays the worker's branch onto a new base.
 	Restack(ctx context.Context, item FactoryItem, worker FactoryWorker, oldBase, newBase string) (head, tree string, conflicts []string, err error)
 	// ReviewCarried reports whether a restack replayed the same patches.
@@ -134,6 +136,12 @@ type factoryLocalHost struct {
 	fleet   *Fleet
 	workers *factoryWorkers
 	git     *factoryGit
+	// runPrePush runs whichever pre-push check the item's approval in force
+	// selected — an approved verification profile when one is named, otherwise
+	// the project's legacy command. It is the effects adapter's own runner,
+	// bound when the host belongs to one; a bare host (no adapter behind it)
+	// runs the legacy command check alone.
+	runPrePush func(ctx context.Context, item FactoryItem, effect FactoryEffect, worker FactoryWorker, dir, base, head, tree string, out *FactoryOutcome) bool
 }
 
 func newFactoryLocalHost(fleet *Fleet, workers *factoryWorkers, git *factoryGit) *factoryLocalHost {
@@ -340,7 +348,7 @@ func (h *factoryLocalHost) CheckoutState(ctx context.Context, item FactoryItem, 
 	}, nil
 }
 
-func (h *factoryLocalHost) PrePush(ctx context.Context, item FactoryItem, worker FactoryWorker, base string) (factoryPrePushRun, error) {
+func (h *factoryLocalHost) PrePush(ctx context.Context, item FactoryItem, effect FactoryEffect, worker FactoryWorker, base, head, tree string) (factoryPrePushRun, error) {
 	if h.git == nil {
 		return factoryPrePushRun{}, fmt.Errorf("factory: git unavailable")
 	}
@@ -348,8 +356,24 @@ func (h *factoryLocalHost) PrePush(ctx context.Context, item FactoryItem, worker
 	if err != nil {
 		return factoryPrePushRun{}, err
 	}
+	// The candidate is the checkout the check runs in. A caller that already
+	// read it (an update's merge) passes it; otherwise the host reads the exact
+	// committed head and tree once here, so a profile check and the push that
+	// follows it are bound to the same candidate.
+	if head == "" || tree == "" {
+		checkedHead, checkedTree, _, _, stateErr := h.git.state(ctx, a.Project)
+		if stateErr != nil {
+			return factoryPrePushRun{}, fmt.Errorf("%w: publish state: %v", ErrFactoryUncertain, stateErr)
+		}
+		head, tree = checkedHead, checkedTree
+	}
 	out := FactoryOutcome{}
-	stopped := factoryRunPrePushForPush(ctx, item, a.Project, base, &out)
+	var stopped bool
+	if h.runPrePush != nil {
+		stopped = h.runPrePush(ctx, item, effect, worker, a.Project, base, head, tree, &out)
+	} else {
+		stopped = factoryRunPrePushForPush(ctx, item, a.Project, base, &out)
+	}
 	run := factoryPrePushRun{Check: out.PrePush}
 	if stopped {
 		run.StopReason, run.Error, run.Output, run.Confirmed = out.StopReason, out.Error, out.Output, out.Confirmed

@@ -21,6 +21,32 @@ type factoryWorkers struct {
 	synthesize func(ctx context.Context, req factorySynthRequest) (factorySynthResponse, error)
 }
 
+// factoryRolePhase maps a worker role to the lifecycle phase its turn's usage
+// is attributed to.
+func factoryRolePhase(role string) string {
+	if role == "reviewer" {
+		return UsagePhaseReview
+	}
+	return UsagePhaseImplement
+}
+
+// factoryUsageDriver is the trusted dispatch attribution for one Factory
+// effect's turn: the item, the approval revision it ran under, the effect and
+// the phase. A continuation keeps its effect's phase. It answers nil when the
+// identity names nothing, so a test fixture with no item/effect sends no
+// metadata.
+func factoryUsageDriver(item FactoryItem, effect FactoryEffect, phase string) *UsageDriver {
+	rev := effect.ApprovalRevision
+	if rev == 0 && len(item.Approvals) > 0 {
+		rev = item.Approvals[len(item.Approvals)-1].Revision
+	}
+	d := &UsageDriver{ItemID: item.ID, ApprovalRevision: rev, EffectID: effect.ID, Phase: phase}
+	if d.ItemID == "" && d.EffectID == "" {
+		return nil
+	}
+	return d
+}
+
 func newFactoryWorkers(fleet *Fleet) *factoryWorkers { return &factoryWorkers{fleet: fleet} }
 
 // ErrFactoryUnsupported reports the one thing that makes an approved snapshot
@@ -156,6 +182,12 @@ func (f *Fleet) SpawnFactoryWorker(ctx context.Context, item FactoryItem, role, 
 		return FactoryWorker{}, err
 	}
 	opts := SpawnOptions{Name: "Factory " + role + " " + item.ID, Mode: mode, Auto: &auto, Verify: verify, RepoID: conf.RepoID, Ref: ref, Routing: factoryWorkerRoute(routing, role), Subagents: snapshot, Workspace: conf.Workspace, NoSlotWait: true}
+	if role == "reviewer" && conf.OCR != nil && conf.OCR.Mode == factoryOCRModeShadow {
+		opts.OCRWorker = &factoryOCRWorkerBinding{
+			Project: conf.ProjectRoot,
+			Worker:  role + ":" + effectID,
+		}
+	}
 	id, err := f.spawn(ctx, conf.ProjectRoot, opts, &factorySpawnTag{itemID: item.ID, role: role, effectID: effectID, native: conf.Native, branch: branch})
 	if err != nil {
 		return FactoryWorker{}, err
@@ -527,6 +559,15 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	if worker.SessionID == "" || worker.SessionID != w.fleet.sessionIDFor(rt) {
 		return result, fmt.Errorf("factory: worker session mismatch")
 	}
+	if effect.Kind == "implement" && effect.DirectCIRepair != nil {
+		// A direct CI repair is dispatched only onto the checkout the failure
+		// was observed on, clean and at the source head. Drift is an uncertain
+		// completion, which the existing recovery flow reconciles before any
+		// repair prompt is sent (direct CI repair D2).
+		if err := w.verifyDirectCIRepairCheckout(ctx, item, effect, worker); err != nil {
+			return result, err
+		}
+	}
 	// A reviewer of a stacked item is told what its candidate is built on. The
 	// needs are read through the controller's store rather than from the item
 	// alone: the stack names which needs made the base, and the journal holds
@@ -550,6 +591,15 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 		}
 		unintegrated = w.factoryRepairChildren(ctx, checkout, w.sessionChildren(ctx, rt, worker.SessionID))
 	}
+	// The shadow OCR pass runs after the worker's live-session checks and
+	// before the review prompt is built (factory OCR D4). It is evidence only:
+	// its absence, failure, busy answer or deadline never changes the review
+	// prompt, the report or the decision.
+	if effect.Kind == "review" {
+		if err := w.factoryOCRShadowPass(ctx, item, effect, worker, rt); err != nil {
+			return result, err
+		}
+	}
 	prompt, err := buildFactoryPrompt(item, effect, unintegrated, builtOn, factoryResumedFromYield(item, effect))
 	if err != nil {
 		return result, err
@@ -560,7 +610,8 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	}
 	oldFinal, _, _ := factoryFinal(before)
 	dispatched = true
-	h, err := rt.reg.StartPrompt(ctx, worker.SessionID, prompt)
+	driver := factoryUsageDriver(item, effect, factoryRolePhase(worker.Role))
+	h, err := rt.reg.StartPromptAttributed(ctx, worker.SessionID, prompt, driver)
 	if err != nil {
 		return result, err
 	}
@@ -599,6 +650,44 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 		return result, fmt.Errorf("factory: read post-turn stack: %w", err)
 	}
 	return w.completeWorkerTurn(ctx, result, item, effect, worker, rt, factoryStackChildren(before), after, oldFinal)
+}
+
+// verifyDirectCIRepairCheckout refuses a direct CI repair prompt unless the
+// worker's checkout stands at the head the CI failure was observed on and is
+// clean (direct CI repair D2). It reads the checkout through the same git
+// observation seam the seed and restack use; anything it cannot prove — a
+// missing checkout, a git error, a moved head or uncommitted changes — is an
+// uncertain completion, which the existing recovery flow reconciles.
+func (w *factoryWorkers) verifyDirectCIRepairCheckout(ctx context.Context, item FactoryItem, effect FactoryEffect, worker FactoryWorker) error {
+	p := effect.DirectCIRepair
+	if p == nil || p.SourceHead == "" {
+		return fmt.Errorf("%w: direct CI repair evidence missing", ErrFactoryUncertain)
+	}
+	if w == nil || w.fleet == nil || w.fleet.git == nil {
+		return fmt.Errorf("%w: worker checkout unavailable", ErrFactoryUncertain)
+	}
+	a, ok := w.fleet.ws.Agent(worker.AgentID)
+	if !ok || a.Project == "" {
+		return fmt.Errorf("%w: worker checkout unavailable", ErrFactoryUncertain)
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, factoryProgressTimeout)
+	defer cancel()
+	out, err := w.fleet.git.runCtx(checkCtx, a.Project, Credential{}, "rev-parse", "HEAD")
+	if err != nil {
+		return fmt.Errorf("%w: worker checkout state: %v", ErrFactoryUncertain, err)
+	}
+	head := strings.TrimSpace(string(out))
+	if head != p.SourceHead {
+		return fmt.Errorf("%w: worker checkout head changed: the direct CI repair was observed on %s, the checkout stands at %s", ErrFactoryUncertain, p.SourceHead, head)
+	}
+	statusOut, err := w.fleet.git.runCtx(checkCtx, a.Project, Credential{}, "status", "--porcelain", "--untracked-files=all")
+	if err != nil {
+		return fmt.Errorf("%w: worker checkout status: %v", ErrFactoryUncertain, err)
+	}
+	if strings.TrimSpace(string(statusOut)) != "" {
+		return fmt.Errorf("%w: worker checkout is not clean before the direct CI repair", ErrFactoryUncertain)
+	}
+	return nil
 }
 
 // factoryPreviousReviewHead is the head the item's most recent complete review
@@ -1253,7 +1342,11 @@ func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect 
 	}
 	oldFinal, _, _ := factoryFinal(before)
 	dispatched = true
-	h, err := rt.reg.StartPrompt(ctx, worker.SessionID, prompt)
+	// A continuation is the same effect's next turn, so it keeps the effect's
+	// phase and attribution; a replacement worker is dispatched through the
+	// same path with the same effect identity.
+	driver := factoryUsageDriver(item, effect, factoryRolePhase(worker.Role))
+	h, err := rt.reg.StartPromptAttributed(ctx, worker.SessionID, prompt, driver)
 	if err != nil {
 		return result, err
 	}
@@ -1572,6 +1665,14 @@ func (w *factoryWorkers) Observe(ctx context.Context, item FactoryItem) (Factory
 			continue
 		}
 		obs.RuntimeKnown = true
+		// A worker whose agent runs an older marshal than the daemon's moves to
+		// the current build at its next step boundary (fast restart, R4
+		// decision 2): the controller reads this beside the idle flags it
+		// already has. The runtime is the one resolved above, so the record is
+		// read once per worker per tick.
+		if w.fleet.agentStaleAt(rt) {
+			obs.StaleWorkers = append(obs.StaleWorkers, worker.AgentID)
+		}
 		if info, ok := rt.reg.lookup(worker.SessionID); ok {
 			obs.TurnIdle = !info.Busy && rt.reg.Pending(worker.SessionID) == ""
 		}

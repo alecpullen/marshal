@@ -55,11 +55,15 @@ type factoryEffects struct {
 	// previewSource reads the preview-environment report a description
 	// renders. It is a seam so a test can state the report without a forge.
 	previewSource func(context.Context, Repo, PreviewFilter) (*PreviewReport, error)
+	// prePublish runs one approved verification profile before a push. Nil uses
+	// session/verification_run on the worker's own session; a test states the
+	// typed evidence through this seam.
+	prePublish factoryPrePublishExecutor
 }
 
 func NewFactoryEffects(fleet *Fleet) FactoryEffects {
 	fx := &factoryEffects{fleet: fleet, workers: newFactoryWorkers(fleet), git: newFactoryGit(fleet)}
-	fx.hosts = map[string]factoryHost{factoryHostLocal: newFactoryLocalHost(fleet, fx.workers, fx.git)}
+	fx.hosts = map[string]factoryHost{factoryHostLocal: fx.localHost()}
 	return fx
 }
 
@@ -68,7 +72,9 @@ func NewFactoryEffects(fleet *Fleet) FactoryEffects {
 // still read through the local host, which is the one implementation plan 2
 // ships (design H2, decision 3).
 func (f *factoryEffects) localHost() factoryHost {
-	return newFactoryLocalHost(f.fleet, f.workers, f.git)
+	h := newFactoryLocalHost(f.fleet, f.workers, f.git)
+	h.runPrePush = f.factoryRunPrePushForPush
+	return h
 }
 
 // factoryHosts answers the host map the controller holds beside its effects.
@@ -184,6 +190,13 @@ func (f *factoryEffects) admitDispatch(item FactoryItem, e FactoryEffect) (*drai
 	key := intakeKey{Surface: intakeSurfaceFactory, ID: item.ID + "/" + e.ID}
 	if factoryBridgeEffects[e.Kind] {
 		return fleet.admitShortEffect(key, e.Kind)
+	}
+	// A worker's turn runs inside its agent, which a hand-over keeps running, so
+	// its reservation is carried over rather than waited for (fast restart, R3,
+	// Decision 3). A spawn is not: it is the bridge creating a process, and it
+	// still holds.
+	if factoryTurnEffectKinds[e.Kind] && e.Kind != "spawn" {
+		return fleet.admitCarriedEffect(key)
 	}
 	return fleet.admitEffect(key)
 }
@@ -1011,9 +1024,14 @@ func (f *factoryEffects) executePublish(ctx context.Context, item FactoryItem, e
 		// The project's own quick check runs here: after the round's commit and
 		// before anything is pushed, so a failure the host can find costs this
 		// round minutes instead of a CI round (design C4). It runs on the host,
-		// where the checkout is, whether the worker is containerized or not.
-		run, err := host.PrePush(ctx, item, *e.Worker, factoryRoundBase(item))
+		// where the checkout is, whether the worker is containerized or not. The
+		// host reads the exact committed candidate once, so a profile check and
+		// the push that follows it are bound to the same head and tree.
+		run, err := host.PrePush(ctx, item, e, *e.Worker, factoryRoundBase(item), "", "")
 		if err != nil {
+			if errors.Is(err, ErrFactoryUncertain) {
+				return out, err
+			}
 			return out, fmt.Errorf("%w: %v", ErrFactoryRefused, err)
 		}
 		if run.Check != nil {
@@ -1070,7 +1088,7 @@ func (f *factoryEffects) executeRecoveredPublish(ctx context.Context, item Facto
 		return out, fmt.Errorf("%w: %w", errFactoryPublishHeld, err)
 	}
 	if co.remote != p.Target {
-		if factoryRunPrePushForPush(ctx, item, co.dir, factoryRoundBase(item), &out) {
+		if f.factoryRunPrePushForPush(ctx, item, e, *e.Worker, co.dir, factoryRoundBase(item), p.Target, p.TargetTree, &out) {
 			return out, nil
 		}
 		co, _, err = f.git.inspectPublishRecovery(ctx, item, e)

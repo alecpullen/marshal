@@ -118,7 +118,7 @@ func TestFactoryAttestationReleasesAParkedWorkerWhoseResumeFailed(t *testing.T) 
 	if !factoryLastAttested(got) {
 		t.Fatalf("attestation ignored: effect=%+v decision=%+v", got.Effects[len(got.Effects)-1], got.Decision)
 	}
-	if got.Decision == nil || got.Decision.Kind != "worker_failed" || got.Decision.Reason != "Previous worker stopped; retry requires additional allowance" || got.State != "needs_input" {
+	if got.Decision == nil || got.Decision.Kind != "worker_failed" || got.Decision.Reason != factoryWorkerStoppedReason || got.State != "needs_input" {
 		t.Fatalf("attested item: state=%s decision=%+v", got.State, got.Decision)
 	}
 

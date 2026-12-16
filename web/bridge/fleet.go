@@ -300,6 +300,9 @@ type Fleet struct {
 
 	// ctl is the lazily started control agent (see control.go).
 	ctl *controlRuntime
+	// planUsage keeps the newest subscription-plan reading per provider that
+	// this host's agents have reported (see planusage.go).
+	planUsage planUsageHolder
 	// usage is the monthly spend ledger; budgets enforce caps over it.
 	usage   *UsageLog
 	budgets *budgetState
@@ -451,6 +454,19 @@ type Fleet struct {
 	diskCache   diskUsage
 	diskCacheMu sync.Mutex
 	diskCacheOK bool
+	// diskLast is the newest measurement ever taken, kept across
+	// invalidations so a reader that must not wait (GET /api/disk) can show
+	// it while diskRefreshing re-measures in the background. diskHaveLast
+	// says whether there is one yet; diskGen counts invalidations, so a
+	// background walk that an invalidation overtook does not mark its result
+	// current. All are guarded by diskCacheMu.
+	diskLast       diskUsage
+	diskHaveLast   bool
+	diskRefreshing bool
+	diskGen        uint64
+	// measure is the walk diskUsage runs; nil means measureDisk. Tests set it
+	// on their own fleet to hold a walk open.
+	measure func(stateDir string) (diskUsage, error)
 
 	// provMu guards provisioning. It is a leaf lock by design: Prune
 	// copies the map under it and lets go before walking, and the
@@ -569,6 +585,16 @@ func (f *Fleet) SetFactoryController(c *FactoryController) {
 	// completes, closes or stops corrects the entry that began it
 	// (backlog_reconcile.go).
 	c.SetItemObserver(f.observeFactoryItem)
+	// The factory plans around its providers' subscription plans: the holder is
+	// this fleet's, so it is wired here, and the controller only ever asks it
+	// (factory_provider_usage.go, subscription usage plan 4).
+	c.SetPlanUsage(factoryPlanUsage{
+		reading: f.PlanUsageReading,
+		list: func() contract.ProviderUsageList {
+			return f.planUsage.list(f.now())
+		},
+		refresh: f.RefreshPlanUsage,
+	})
 	// A worker parked on a request only a person answers is a wait on the
 	// person, which the queue reads from the fleet (factory_worker_ask.go).
 	c.SetWorkerAsk(f.factoryWorkerAsk)
@@ -1931,6 +1957,7 @@ func (f *Fleet) lockSpawnClaim(scope, requestID string) func() {
 type factorySpawnTag struct {
 	itemID, role, effectID string
 	native                 bool
+	branch                 string
 }
 
 // agentTitleOrName names the agent a stored spawn runs on. A resumed spawn
@@ -2120,6 +2147,12 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 			workDir, err = f.git.PrepareTree(f.stateDir, a.ID, mirror, src.url, src.gitRef)
 			if err != nil {
 				return "", err
+			}
+			if tag != nil && tag.branch != "" {
+				if err := f.git.attachFactoryBranch(ctx, workDir, tag.branch, src.gitRef); err != nil {
+					_ = f.git.RemoveTree(f.stateDir, a.ID)
+					return "", err
+				}
 			}
 		}
 	} else {
@@ -3653,6 +3686,10 @@ const drainInstallMethod = "daemon/drain_install"
 // process was asked to enter (acpwire.MethodDrainThaw).
 const drainThawMethod = "daemon/drain_thaw"
 
+// drainStateMethod is the owner-control method that reads a process's gate, and
+// the drain ID it holds.
+const drainStateMethod = "daemon/drain_state"
+
 // drainInstallTimeout bounds one gate request to an owner. It is short on
 // purpose: an owner that cannot answer must show up as a blocker rather than
 // stall the fleet's start path.
@@ -4300,16 +4337,8 @@ func (d *fleetDrain) reopen(ctx context.Context, owner string, child *Child) {
 	if id == "" {
 		return
 	}
-	sctx, cancel := context.WithTimeout(ctx, drainInstallTimeout)
-	defer cancel()
-	raw, err := child.Request(sctx, drainThawMethod, map[string]any{"drainId": id})
-	if err != nil {
-		return
-	}
-	var st struct {
-		Gate string `json:"gate"`
-	}
-	if json.Unmarshal(raw, &st) != nil || (st.Gate != "" && st.Gate != "open") {
+	open, err := d.withdrawChildGate(ctx, child, id)
+	if err != nil || !open {
 		return
 	}
 	d.mu.Lock()
@@ -4317,6 +4346,97 @@ func (d *fleetDrain) reopen(ctx context.Context, owner string, child *Child) {
 	// The owner's gate is open: recording that is what stops the fleet from
 	// reporting a process it just opened as sealed or still installing.
 	d.recordOpenGateLocked(owner)
+}
+
+// childGateView is what a process answers about its gate, in either shape the
+// drain methods use: daemon/drain_state and daemon/drain_install answer the
+// state itself, and daemon/drain_thaw answers {state, thawed} around it.
+type childGateView struct {
+	DrainID string `json:"drainId"`
+	Gate    string `json:"gate"`
+	State   *struct {
+		DrainID string `json:"drainId"`
+		Gate    string `json:"gate"`
+	} `json:"state"`
+}
+
+// parseChildGate reads a gate answer. ok is false for an answer that is not a
+// JSON object this build can read at all.
+func parseChildGate(raw json.RawMessage) (drainID, gate string, ok bool) {
+	var v childGateView
+	if json.Unmarshal(raw, &v) != nil {
+		return "", "", false
+	}
+	if v.State != nil {
+		return v.State.DrainID, v.State.Gate, true
+	}
+	return v.DrainID, v.Gate, true
+}
+
+// withdrawChildGate opens one process's gate and reports whether it is open.
+//
+// It first names the operation the coordinator holds, which is the gate this
+// daemon (or the one it replaced) closed on the process and what answers in
+// every ordinary case. The process opens a gate only for the ID it holds
+// (internal/acp/drain.go), so that answer can be "still closed, under another
+// ID": a child that outlived several hand-overs keeps the ID of the drain that
+// last installed on it, and by the time the operation settles the coordinator
+// names a newer one. Nothing else would ever open that gate — the child would
+// refuse every prompt with "the process is draining" for the life of the
+// process — so the ID it actually holds is read (daemon/drain_state) and
+// withdrawn by name.
+//
+// That is safe because the ID check is not what is relaxed: a thaw still names
+// exactly the drain the process holds, so a race with a drain that installs
+// meanwhile finds a different ID and changes nothing. What is guarded here is
+// the decision to withdraw a drain this instance is not running: it is made only
+// when no operation is live (an installing, draining, target_changed or
+// activating one, or a fleet that is closing), where every gate is meant to be
+// shut. When one is live and the process does not hold its ID, the live
+// operation is installed instead, which replaces the stale ID and is the
+// answer install would have given.
+func (d *fleetDrain) withdrawChildGate(ctx context.Context, child *Child, id string) (bool, error) {
+	sctx, cancel := context.WithTimeout(ctx, drainInstallTimeout)
+	defer cancel()
+	raw, err := child.Request(sctx, drainThawMethod, map[string]any{"drainId": id})
+	if err != nil {
+		return false, err
+	}
+	if _, gate, ok := parseChildGate(raw); ok && (gate == "open" || gate == "") {
+		return true, nil
+	} else if !ok {
+		return false, nil
+	}
+	// The named drain did not open it. Ask what it does hold.
+	raw, err = child.Request(sctx, drainStateMethod, struct{}{})
+	if err != nil {
+		return false, err
+	}
+	held, gate, ok := parseChildGate(raw)
+	if !ok {
+		return false, nil
+	}
+	if gate == "open" || gate == "" {
+		return true, nil
+	}
+	if held == "" || held == id {
+		// Closed under the ID that was just named and not opened by it (or
+		// under none this build can name): nothing more to try by ID.
+		return false, nil
+	}
+	if d.closing.Load() || gatedDrainPhase(d.c.Status().Phase) {
+		// A live operation is not the one the process holds: it enters that one.
+		if _, err = child.Request(sctx, drainInstallMethod, map[string]any{"drainId": id}); err != nil {
+			return false, err
+		}
+		return false, nil
+	}
+	raw, err = child.Request(sctx, drainThawMethod, map[string]any{"drainId": held})
+	if err != nil {
+		return false, err
+	}
+	_, gate, ok = parseChildGate(raw)
+	return ok && (gate == "open" || gate == ""), nil
 }
 
 // record stores one owner's answer about its gate. The counts it reports are
@@ -4897,9 +5017,7 @@ func (d *fleetDrain) thaw(ctx context.Context, owner string, child *Child) {
 	if id == "" {
 		return
 	}
-	sctx, cancel := context.WithTimeout(ctx, drainInstallTimeout)
-	defer cancel()
-	raw, err := child.Request(sctx, drainThawMethod, map[string]any{"drainId": id})
+	thawed, err := d.withdrawChildGate(ctx, child, id)
 	if err != nil {
 		d.mu.Lock()
 		if o := d.owners[owner]; o != nil {
@@ -4911,11 +5029,6 @@ func (d *fleetDrain) thaw(ctx context.Context, owner string, child *Child) {
 		d.mu.Unlock()
 		return
 	}
-	var st struct {
-		Gate   string `json:"gate"`
-		Detail string `json:"detail"`
-	}
-	thawed := json.Unmarshal(raw, &st) == nil && (st.Gate == "open" || st.Gate == "")
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	o := d.owners[owner]

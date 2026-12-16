@@ -97,6 +97,7 @@ issues, and so does a route the client issues that has no row.
 | GET | `/api/factory/items/X` | factoryItem |  |
 | POST | `/api/factory/items/X/commands` | factoryCommand |  |
 | POST | `/api/factory/discard` | factoryDiscard | several drafts ended in one all-or-nothing request |
+| POST | `/api/factory/priority` | factorySetPriority | several work items moved into one priority tier in one all-or-nothing request |
 | POST | `/api/factory/items/X/sources/refresh` | factoryRefreshSources | a draft's recorded sources re-read at the refs it recorded; the Studio's Plan tab is the only caller |
 | GET | `/api/factory/items/X/progress` | factoryWorkerProgress | which plan tasks the implementer's commits name; read-only git |
 | GET | `/api/factory/workers/X/transcript` | factoryWorkerTranscript | a worker with no running agent: its stored transcript, read without a runtime |
@@ -149,6 +150,7 @@ issues, and so does a route the client issues that has no row.
 | PUT | `/api/models/providers/X/key` | setProviderKey |  |
 | PUT | `/api/models/routing` | setRouting |  |
 | GET | `/api/models/templates` | providerTemplates | the agent's provider catalog, read on the control session; a method-not-found answers an empty list |
+| GET | `/api/models/usage` | providerUsage |  |
 | GET | `/api/network` | networkHosts |  |
 | POST | `/api/network/decisions` | networkDecision |  |
 | GET | `/api/network/pending` | networkPending |  |

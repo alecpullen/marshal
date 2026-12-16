@@ -488,6 +488,16 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   );
 
   await r.call('factoryClosedItems', () => c.factoryClosedItems(limit: 5));
+  await r.call(
+    'factorySetPriority',
+    () => c.factorySetPriority(
+      const FactorySetPriorityRequest(
+        requestID: 'request-1',
+        priority: 'high',
+        items: [FactorySetPriorityItem(id: id, expectedVersion: 1)],
+      ),
+    ),
+  );
 
   // Schedules, recipes and watches.
   await r.call('schedules', c.schedules);
@@ -660,6 +670,7 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   await r.call('deleteCredential', () => c.deleteCredential('cred-1'));
   await r.call('models', c.models);
   await r.call('providerTemplates', c.providerTemplates);
+  await r.call('providerUsage', c.providerUsage);
   await r.call(
     'setProviders',
     () => c.setProviders(const ProvidersUpdate(providers: {})),

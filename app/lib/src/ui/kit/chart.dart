@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
@@ -30,6 +32,7 @@ class Chart extends StatelessWidget {
     required this.bars,
     this.unit = '',
     this.emptyMessage = 'Nothing to show yet.',
+    this.limit,
   });
 
   final List<ChartBar> bars;
@@ -40,12 +43,40 @@ class Chart extends StatelessWidget {
   /// What the chart says when it has no bars.
   final String emptyMessage;
 
+  /// The most bars the chart draws. Past it, the first `limit - 1` bars are
+  /// drawn and the rest fold into one last bar, labelled with how many it
+  /// holds and carrying their total, so every bar keeps room for its label.
+  /// Null draws every bar: a series whose length the caller bounds, such as
+  /// the days of a window.
+  final int? limit;
+
+  /// The bars as drawn: [bars], with the tail past [limit] folded into one.
+  List<ChartBar> get shown {
+    final cap = limit;
+    if (cap == null || cap < 2 || bars.length <= cap) return bars;
+    final rest = bars.sublist(cap - 1);
+    var total = 0.0;
+    for (final bar in rest) {
+      total += bar.value;
+    }
+    return [
+      ...bars.sublist(0, cap - 1),
+      ChartBar(label: '${rest.length} more', value: total),
+    ];
+  }
+
   /// How tall the bars stand; the labels are outside it.
   static const double height = Space.s32 * 4;
+
+  /// The widest a bar's slot (the bar, its label and the gap after it) is
+  /// drawn. A chart with few bars keeps them this wide from the start of the
+  /// row rather than stretching one bar across the page.
+  static const double maxSlot = Space.s32 * 4;
 
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
+    final bars = shown;
     if (bars.isEmpty) {
       return Text(emptyMessage, style: e.body.tint(e.muted));
     }
@@ -53,6 +84,20 @@ class Chart extends StatelessWidget {
     for (final bar in bars) {
       if (bar.value > max) max = bar.value;
     }
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth.isFinite
+            ? math.min(constraints.maxWidth, bars.length * maxSlot)
+            : bars.length * maxSlot;
+        return Align(
+          alignment: Alignment.centerLeft,
+          child: SizedBox(width: width, child: _bars(e, bars, max)),
+        );
+      },
+    );
+  }
+
+  Widget _bars(Ember e, List<ChartBar> bars, double max) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -101,8 +146,18 @@ class Chart extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(bar.label, style: e.small, maxLines: 2),
-                    Text(_value(bar), style: e.small.tint(e.muted)),
+                    Text(
+                      bar.label,
+                      style: e.small,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    Text(
+                      _value(bar),
+                      style: e.small.tint(e.muted),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ],
                 ),
               ),

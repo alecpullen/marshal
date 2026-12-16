@@ -98,9 +98,19 @@ func (f *Fleet) SpawnFactoryWorker(ctx context.Context, item FactoryItem, role, 
 	if conf.RepoID == "" || item.BaseSHA == "" {
 		return FactoryWorker{}, fmt.Errorf("factory: repository and base SHA required")
 	}
-	ref := item.BaseSHA
-	if role == "implementer" && len(item.PRs) > 0 && len(item.Rounds) > 0 && item.Rounds[len(item.Rounds)-1].HeadSHA != "" {
-		ref = item.Rounds[len(item.Rounds)-1].HeadSHA
+	ref, branch := item.BaseSHA, ""
+	if role == "implementer" && factoryPROnBranch(item) {
+		branch = item.Branch
+		if !factoryGitBranchOwned(item) {
+			return FactoryWorker{}, fmt.Errorf("factory: unsafe delivery branch")
+		}
+		ref = factoryPublishExpected(item)
+		if len(item.Rounds) > 0 && item.Rounds[len(item.Rounds)-1].HeadSHA != "" {
+			ref = item.Rounds[len(item.Rounds)-1].HeadSHA
+		}
+		if !factoryCommitPattern.MatchString(ref) {
+			return FactoryWorker{}, fmt.Errorf("factory: missing recorded delivery commit")
+		}
 	}
 	mode := "act"
 	auto := conf.ImplementerAuto
@@ -152,7 +162,7 @@ func (f *Fleet) SpawnFactoryWorker(ctx context.Context, item FactoryItem, role, 
 			Worker:  role + ":" + effectID,
 		}
 	}
-	id, err := f.spawn(ctx, conf.ProjectRoot, opts, &factorySpawnTag{itemID: item.ID, role: role, effectID: effectID, native: conf.Native})
+	id, err := f.spawn(ctx, conf.ProjectRoot, opts, &factorySpawnTag{itemID: item.ID, role: role, effectID: effectID, native: conf.Native, branch: branch})
 	if err != nil {
 		return FactoryWorker{}, err
 	}

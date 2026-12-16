@@ -1072,6 +1072,12 @@ class BridgeClient {
     body: ProbeRequest(name: name),
   );
 
+  /// GET /api/models/usage: the newest subscription-plan reading each provider
+  /// on this host reported, with its age and the last error. A provider with no
+  /// reading is absent, never present with an empty meter.
+  Future<ProviderUsageList> providerUsage() =>
+      _objectOf('/api/models/usage', ProviderUsageList.fromJson);
+
   /// PUT /api/budgets: writes the caps to the user's global config and
   /// answers the report the engine stored, which may clamp what was sent.
   Future<BudgetReport> saveBudgets(Budgets budgets) => _objectOf(
@@ -2150,6 +2156,26 @@ class BridgeClient {
       body: request,
     );
     return FactoryDiscardResult.fromJson(body).items;
+  }
+
+  /// POST /api/factory/priority: moves a set of work items into one priority
+  /// tier in one all-or-nothing request (factory queue priority D5). The answer
+  /// carries the items in the state the move left them, in the request's
+  /// order.
+  ///
+  /// A refusal answers 409 naming the item that blocked it — a stale version,
+  /// a terminal state, or a tier below an inherited floor — so a surface can
+  /// say what to fix instead.
+  Future<FactorySetPriorityResult> factorySetPriority(
+    FactorySetPriorityRequest request,
+  ) async {
+    final body = await _objectOf<Map<String, dynamic>>(
+      '/api/factory/priority',
+      (json) => json,
+      method: 'POST',
+      body: request,
+    );
+    return FactorySetPriorityResult.fromJson(body);
   }
 
   /// POST /api/factory/items/{id}/sources/refresh: re-reads the files the draft

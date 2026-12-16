@@ -316,7 +316,7 @@ go vet ./...                           # vet
 The Studio is the Flutter app in `app/`. The bridge binary serves it from
 `share/marshal/studio`, found beside or above `webbridge`, or from
 `--studio-dir`; it is a directory of files, not an embed, so rebuilding the
-Studio needs no relink. A checkout builds it there with `flutter build web
+Studio needs no relink. A checkout builds it there with `flutter build web --wasm --web-content-hash
 --base-href / --no-web-resources-cdn --output ../share/marshal/studio` from
 `app/`, and `scripts/dev-daemon.sh --studio` does exactly that before its Go
 build. Releases, Homebrew, `install.sh` and the app bundles ship those files; a

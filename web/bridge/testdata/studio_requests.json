@@ -703,6 +703,17 @@
     ]
   },
   {
+    "method": "factorySetPriority",
+    "http": "POST",
+    "path": "/api/factory/priority",
+    "query": [],
+    "body": [
+      "items",
+      "priority",
+      "requestId"
+    ]
+  },
+  {
     "method": "factorySettingsVersion",
     "http": "GET",
     "path": "/api/factory/settings-version",
@@ -1189,6 +1200,13 @@
     "method": "providerTemplates",
     "http": "GET",
     "path": "/api/models/templates",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "providerUsage",
+    "http": "GET",
+    "path": "/api/models/usage",
     "query": [],
     "body": []
   },

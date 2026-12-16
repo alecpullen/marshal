@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import '../client/contract.g.dart';
 import 'age.dart';
 import 'dag_model.dart';
+import 'factory_priority.dart';
 import 'nav_model.dart' show projectName;
 import 'overview_model.dart' show HostCapacity, SpendSummary;
 import 'plan_progress.dart' show PlanTaskProgress;
@@ -29,7 +30,9 @@ class FloorOrderSummary {
     required this.summaryStatus,
     required this.dag,
     this.held = false,
+    this.hold,
     this.workerAsk,
+    this.priority = const PriorityInfo.normal(),
   });
 
   final String host;
@@ -43,14 +46,24 @@ class FloorOrderSummary {
   final String progressLabel;
   final String summaryLabel;
 
+  /// The item's priority as the bridge derived it (factory queue priority D2):
+  /// its own tier, the effective tier, and the donor that raised it when one
+  /// did. A bridge that served no status leaves the item's own tier alone.
+  final PriorityInfo priority;
+
   /// The status the summary is tinted with: the order's own, except that an
   /// order waiting on checks one of which has failed reads as failed.
   final ThreadStatus summaryStatus;
   final FloorDag dag;
 
-  /// Whether a daemon update holds the order's next step: it is waiting for
-  /// the update, and nothing is running for it.
+  /// Whether a hold keeps the order's next step from starting: it is waiting,
+  /// and nothing is running for it.
   final bool held;
+
+  /// What holds it, when something does: a daemon update, or a model provider's
+  /// plan window with the provider and the time it resets (subscription usage
+  /// plan 4 decision 7).
+  final FactoryHold? hold;
 
   /// The request the order's worker agent is parked on when the queue says the
   /// order waits on a person and the order holds no decision: a tool approval
@@ -105,6 +118,8 @@ class FloorQueueRow {
     required this.rank,
     required this.reason,
     required this.status,
+    this.priority = const PriorityInfo.normal(),
+    this.showTierGroup = false,
   });
 
   final String itemID;
@@ -122,6 +137,14 @@ class FloorQueueRow {
   final String reason;
 
   final ThreadStatus status;
+
+  /// The item's priority as the bridge derived it (factory queue priority D2),
+  /// never re-derived in Dart.
+  final PriorityInfo priority;
+
+  /// Whether the waiting list draws tier headers: true when any waiting row
+  /// is above `normal`, so an unprioritized queue is calm and unchanged.
+  final bool showTierGroup;
 }
 
 /// One node of the queue's order graph: an order queued or running now.
@@ -531,6 +554,8 @@ FloorModel buildFloorModel({
   Map<(String, String), PlanTaskProgress> planProgress = const {},
   List<HealthRow> health = const [],
   Set<(String, String)> heldItems = const {},
+  Map<(String, String), FactoryHold> holds = const {},
+  Map<(String, String), FactoryItemStatus> statuses = const {},
   DateTime? now,
 }) {
   final activeItems = [
@@ -625,6 +650,7 @@ FloorModel buildFloorModel({
         entry.host,
         entry.item,
         held: heldItems.contains((entry.host, entry.item.id)),
+        hold: holds[(entry.host, entry.item.id)],
         // A wait reason is the queue's own rule for an id, read from the host
         // that served the queue: an item on another host, or a Floor with no
         // queue at all, gets no wait words rather than another host's. With no
@@ -632,6 +658,7 @@ FloorModel buildFloorModel({
         wait: queueHost == null || entry.host != queueHost
             ? null
             : waitOf[entry.item.id],
+        itemStatus: statuses[(entry.host, entry.item.id)],
         title: orderTitle,
       );
 
@@ -758,6 +785,9 @@ _QueueProjection _projectQueue(
     for (final row in rows)
       if ((row.waiting ?? '').trim().isNotEmpty) row,
   ];
+  final showTierGroup = waitingRows.any(
+    (row) => row.priority.effective != FactoryPriority.normal,
+  );
   final waiting = <FloorQueueRow>[
     for (final (index, row) in waitingRows.indexed)
       FloorQueueRow(
@@ -767,6 +797,8 @@ _QueueProjection _projectQueue(
         rank: index + 1,
         reason: _queueReason(row, title),
         status: _queueStatus(row),
+        priority: row.priority,
+        showTierGroup: showTierGroup,
       ),
   ];
 
@@ -934,12 +966,15 @@ Map<String, int> _queueLayers(List<QueueRow> rows, Set<String> inGraph) {
 /// One order's card. [wait] is the queue's row for it when the queue says it
 /// waits on the scheduler: nothing runs for it then, so it is idle however its
 /// state reads, and its summary says what it waits for in words. [title] names
-/// another order for those words.
+/// another order for those words. [itemStatus] is what the bridge derived about
+/// the item, the source of its priority when it served one.
 FloorOrderSummary _summarize(
   String host,
   FactoryItem item, {
   required bool held,
+  FactoryHold? hold,
   QueueRow? wait,
+  FactoryItemStatus? itemStatus,
   required String Function(String) title,
 }) {
   final stage = stageOf(item);
@@ -971,6 +1006,7 @@ FloorOrderSummary _summarize(
       status,
       held,
       wait == null ? null : _queueReason(wait, title),
+      hold,
     ),
     summaryStatus:
         stage == Stage.checks &&
@@ -980,7 +1016,32 @@ FloorOrderSummary _summarize(
         : status,
     dag: dag,
     held: held,
+    hold: hold,
     workerAsk: waitsOnPerson(waiting) ? wait?.ask : null,
+    priority: _priorityOf(
+      own: itemStatus?.priority ?? item.priority,
+      effective: itemStatus?.effectivePriority,
+      inheritedFrom: itemStatus?.inheritedFrom,
+      title: title,
+    ),
+  );
+}
+
+/// One item's priority from the bridge's own fields: its status when the
+/// bridge served one, else its own stored tier. The effective tier and donor
+/// come from the bridge alone — nothing here walks `needs` a second time.
+PriorityInfo _priorityOf({
+  required String? own,
+  String? effective,
+  String? inheritedFrom,
+  required String Function(String) title,
+}) {
+  final donor = (inheritedFrom ?? '').trim();
+  return PriorityInfo.fromWire(
+    priority: own,
+    effectivePriority: effective,
+    inheritedFrom: inheritedFrom,
+    inheritedFromTitle: donor.isEmpty ? null : title(donor),
   );
 }
 
@@ -995,8 +1056,9 @@ String _summaryLabel(
   Stage stage,
   ThreadStatus status,
   bool held,
-  String? waitWords,
-) {
+  String? waitWords, [
+  FactoryHold? hold,
+]) {
   final decision = item.decision;
   if (decision != null) {
     final question = decision.question.trim();
@@ -1021,8 +1083,11 @@ String _summaryLabel(
     final receipt = completionReceiptOf(item);
     if (receipt != null) return receipt.merged ? 'Merged' : 'Complete';
   }
-  if (held && endStateWord(item, held: true) == heldForUpdateWords) {
-    return heldForUpdateWords;
+  if (held) {
+    final words = heldWords(hold);
+    if (endStateWord(item, held: true, hold: hold) == words) {
+      return words;
+    }
   }
   // An order the scheduler holds back says why, not the stage it is at:
   // "Reviewing" on an order whose reviewer has finished and whose implementer

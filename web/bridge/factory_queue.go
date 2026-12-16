@@ -129,6 +129,50 @@ func factoryLastRank(items factoryItems) string {
 	return last
 }
 
+// factoryLastRankInTier is the rank the queue's tier ends at: the greatest rank
+// any item whose effective priority is tier holds, or "" when the tier holds
+// none.
+//
+// Ranks are ordered within a tier and never across one (design D4), so a new
+// item is placed after the last rank of its own tier rather than after the last
+// rank in the journal — an urgent item approved now must not land below a low
+// item's rank, where the tier ordering would still show it first but the next
+// move's neighbours would be read from the wrong tier.
+func factoryLastRankInTier(items []FactoryItem, eff map[string]factoryEffectivePriority, tier string) string {
+	last := ""
+	for _, item := range items {
+		if factoryPriorityTier(eff[item.ID].Effective) != tier {
+			continue
+		}
+		if item.Rank > last {
+			last = item.Rank
+		}
+	}
+	return last
+}
+
+// factoryRankBetweenUnique answers a rank strictly between lo and hi that no
+// item in items holds.
+//
+// A rank is only unique within a tier in principle: an item entering a tier it
+// did not start in — through its own priority move, or through inheritance —
+// can meet a rank string another item of that tier already holds. The generated
+// candidate is therefore bisected toward lo until it is unused, which the dense
+// alphabet makes terminate in a few steps.
+func factoryRankBetweenUnique(lo, hi string, items []FactoryItem) string {
+	held := make(map[string]bool, len(items))
+	for _, item := range items {
+		if item.Rank != "" {
+			held[item.Rank] = true
+		}
+	}
+	candidate := factoryRankBetween(lo, hi)
+	for n := 0; held[candidate] && n < len(factoryRankDigits)*4; n++ {
+		candidate = factoryRankBetween(lo, candidate)
+	}
+	return candidate
+}
+
 // factoryItemsOf answers the items an update handed a mutation, or none.
 func factoryItemsOf(items factoryItems) []FactoryItem {
 	if items == nil {
@@ -149,11 +193,13 @@ func factoryItemByID(items factoryItems, id string) (FactoryItem, bool) {
 	return FactoryItem{}, false
 }
 
-// factoryQueueOrder is every other item, in the order the queue is read in. A
+// factoryQueueOrder is every other item, in the order the queue is read in: the
+// item's effective priority tier first, then its rank within that tier. A
 // discarded item is never in it: it was thrown away before it was approved, so
 // it holds no rank that places it anywhere.
 func factoryQueueOrder(items factoryItems, self string) []FactoryItem {
 	all := factoryItemsOf(items)
+	eff := factoryEffectivePriorities(all)
 	order := make([]FactoryItem, 0, len(all))
 	for _, item := range all {
 		if item.ID == self || item.State == "discarded" {
@@ -161,8 +207,20 @@ func factoryQueueOrder(items factoryItems, self string) []FactoryItem {
 		}
 		order = append(order, item)
 	}
-	sort.SliceStable(order, func(a, b int) bool { return factoryRankLess(order[a], order[b]) })
+	sort.SliceStable(order, func(a, b int) bool {
+		return factoryQueueBefore(order[a], order[b], eff)
+	})
 	return order
+}
+
+// factoryQueueBefore orders two items as the queue is read: the better
+// effective priority first, then factoryRankLess — the rank a person set and,
+// for items carrying none, approval time and id.
+func factoryQueueBefore(a, b FactoryItem, eff map[string]factoryEffectivePriority) bool {
+	if wa, wb := eff[a.ID].weight(), eff[b.ID].weight(); wa != wb {
+		return wa < wb
+	}
+	return factoryRankLess(a, b)
 }
 
 // factoryRankedBefore is the nearest ranked item above position pos, or "" for
@@ -505,13 +563,20 @@ func factoryApplyDropNeed(i *FactoryItem, c FactoryCommand, now time.Time) error
 // factoryApplyRank moves one item in the queue. The named neighbour must exist
 // and must not be closed, and naming both a Before and an After is refused:
 // a placement sits beside one of them. Neither name puts the item at the bottom
-// of the queue, as approval does.
+// of its own priority tier, as approval does.
+//
+// The queue is read in tier order, so the neighbour names the tier the item
+// joins: a move beside an item of another tier adopts that tier, unless the
+// item is held up by something that needs it (factoryInheritedFloor), and a
+// move within a tier leaves its own priority alone. The rank is computed
+// between the neighbours of the target tier only, because rank strings are
+// independent across tiers.
 //
 // A closed item is refused, because it is not in the queue any more. An item
 // with no rank cannot be the neighbour something is placed after — every rank
 // sorts before it — so that placement is refused rather than silently put
 // somewhere else.
-func factoryApplyRank(i *FactoryItem, c FactoryCommand, items factoryItems) error {
+func factoryApplyRank(i *FactoryItem, c FactoryCommand, items factoryItems, p *factoryPrincipal, now time.Time) error {
 	q := c.Queue
 	if q == nil {
 		return fmt.Errorf("%w: queue payload required", errFactoryInput)
@@ -526,12 +591,19 @@ func factoryApplyRank(i *FactoryItem, c FactoryCommand, items factoryItems) erro
 	if i.State == "discarded" {
 		return fmt.Errorf("%w: item %s was discarded and is not in the queue", ErrFactoryConflict, i.ID)
 	}
+	all := factoryItemsOf(items)
+	eff := factoryEffectivePriorities(all)
+	ownTier := factoryPriorityTier(i.Priority)
 	neighbour := before
 	if neighbour == "" {
 		neighbour = after
 	}
 	if neighbour == "" {
-		i.Rank = factoryRankBetween(factoryLastRank(items), "")
+		// Neither name puts the item at the bottom of its own effective tier,
+		// never at the bottom of the journal: a move must never demote an
+		// urgent or a normal item to low on its way past.
+		tier := eff[i.ID].tier()
+		i.Rank = factoryRankBetweenUnique(factoryLastRankInTier(all, eff, tier), "", all)
 		return nil
 	}
 	if neighbour == i.ID {
@@ -556,13 +628,104 @@ func factoryApplyRank(i *FactoryItem, c FactoryCommand, items factoryItems) erro
 	if order[pos].State == "closed" {
 		return fmt.Errorf("%w: item %s is closed and is not in the queue", ErrFactoryConflict, neighbour)
 	}
+	targetTier := eff[order[pos].ID].tier()
+	if targetTier != ownTier {
+		// A cross-tier move adopts the neighbour's tier, unless a live dependent
+		// is holding the item up: an inherited floor is not something a drag
+		// overrides, because the drag would store a tier the scheduler immediately
+		// overrides again — a silent no-op read as a successful move.
+		if floorTier, donor, ok := factoryInheritedFloor(all, i.ID); ok && factoryPriorityWeight(floorTier) < factoryPriorityWeight(targetTier) {
+			return fmt.Errorf("%w: %s", ErrFactoryConflict, factoryPriorityBelowFloorReason(*i, floorTier, donor))
+		}
+	}
+
+	// The neighbours the rank is computed between are read from the target tier
+	// only: a rank from an adjacent tier is an independent string and would
+	// place the item somewhere it is not.
+	inTier := func(n int) bool {
+		return n >= 0 && n < len(order) && factoryPriorityTier(eff[order[n].ID].Effective) == targetTier
+	}
+	lo, hi := "", ""
 	if before != "" {
-		i.Rank = factoryRankBetween(factoryRankedBefore(order, pos), order[pos].Rank)
+		hi = order[pos].Rank
+		for n := pos - 1; n >= 0; n-- {
+			if !inTier(n) {
+				continue
+			}
+			if r := order[n].Rank; r != "" && (hi == "" || r < hi) {
+				lo = r
+				break
+			}
+		}
+		if hi == "" {
+			// An unranked neighbour has nothing to sit before, so the nearest
+			// ranked item of its tier below it is the bound instead — which is
+			// what the open high end means.
+			for n := pos + 1; n < len(order); n++ {
+				if inTier(n) {
+					if r := order[n].Rank; r != "" {
+						hi = r
+						break
+					}
+				}
+			}
+		}
+	} else {
+		lo = order[pos].Rank
+		if lo == "" {
+			return fmt.Errorf("%w: item %s has no rank yet, so nothing can be ranked after it", ErrFactoryConflict, neighbour)
+		}
+		for n := pos + 1; n < len(order); n++ {
+			if !inTier(n) {
+				continue
+			}
+			if r := order[n].Rank; r != "" && r > lo {
+				hi = r
+				break
+			}
+		}
+	}
+	// A hand-edited journal can hold two items of one tier with the same rank,
+	// so the bounds are widened outward until lo sorts before hi: a rank is only
+	// ever asked for between two that do.
+	if lo != "" && hi != "" && lo >= hi {
+		if before != "" {
+			lo = ""
+			for n := pos - 1; n >= 0; n-- {
+				if !inTier(n) {
+					continue
+				}
+				if r := order[n].Rank; r != "" && r < hi {
+					lo = r
+					break
+				}
+			}
+		} else {
+			hi = ""
+			for n := pos + 1; n < len(order); n++ {
+				if !inTier(n) {
+					continue
+				}
+				if r := order[n].Rank; r != "" && r > lo {
+					hi = r
+					break
+				}
+			}
+		}
+	}
+	i.Rank = factoryRankBetweenUnique(lo, hi, all)
+	if targetTier == ownTier {
 		return nil
 	}
-	if order[pos].Rank == "" {
-		return fmt.Errorf("%w: item %s has no rank yet, so nothing can be ranked after it", ErrFactoryConflict, neighbour)
+	stored, _, err := factoryNormalizePriority(targetTier)
+	if err != nil {
+		return err
 	}
-	i.Rank = factoryRankBetween(order[pos].Rank, factoryRankedAfter(order, pos))
+	i.Priority = stored
+	if i.State == "draft" {
+		// The draft and the item are one tier reported twice.
+		i.Draft.Priority = stored
+	}
+	i.History = append(i.History, p.event("priority_changed", ownTier+" -> "+targetTier, "", now))
 	return nil
 }

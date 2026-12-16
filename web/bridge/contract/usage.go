@@ -12,9 +12,13 @@ type UsageTotals struct {
 	PRsShipped       int     `json:"prsShipped"`
 }
 
-// UsagePoint is one series entry: a day, a project, a role or a model.
+// UsagePoint is one series entry: a day, a project, a work item, a role or a
+// model.
 type UsagePoint struct {
-	Key     string  `json:"key"`
+	Key string `json:"key"`
+	// Label is the key as a person reads it: a project's folder name, a work
+	// item's title. Absent when the key reads well already.
+	Label   string  `json:"label,omitempty"`
 	CostUSD float64 `json:"costUsd"`
 	Tokens  int     `json:"tokens"`
 }
@@ -70,6 +74,10 @@ type DiskStatus struct {
 	Floor     int64 `json:"floor"`
 	Free      int64 `json:"free"`
 	FreeKnown bool  `json:"freeKnown"`
+	// Measuring is true while a fresher measurement is being taken: the
+	// figures are the newest there are, from MeasuredAt, and a zero MeasuredAt
+	// means none has finished yet.
+	Measuring bool `json:"measuring,omitempty"`
 }
 
 // PruneResult is POST /api/prune's answer. A partial prune answers the bytes

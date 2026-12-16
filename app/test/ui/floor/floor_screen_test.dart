@@ -1490,7 +1490,11 @@ void main() {
               unpushedKnown: false,
               observedAt: '2026-11-17T09:45:00Z',
               waitingSince: '2026-11-17T09:45:00Z',
-              held: const FactoryHold(reason: 'daemon_update', step: 'review'),
+              held: const FactoryHold(
+                reason: 'daemon_update',
+                step: 'review',
+                until: '0001-01-01T00:00:00Z',
+              ),
             ),
           },
         ),

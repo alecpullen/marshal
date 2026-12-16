@@ -10,6 +10,7 @@ import '../client/host.dart';
 import '../client/transport.dart';
 import 'expected_checks.dart';
 import 'factory_change.dart';
+import 'factory_priority.dart';
 import 'fleet_store.dart' show describeFailure;
 import 'merge_target.dart';
 import 'model_choices.dart';
@@ -514,18 +515,31 @@ class FactoryStore extends ChangeNotifier {
   /// "nothing to report", never "healthy", so the Floor draws no block for it.
   FactoryHealth? healthOf(String host) => _health[host];
 
-  /// Whether a daemon update holds [id]'s next step on [host]: the bridge has
-  /// recorded the step and its drain admits no new one until the daemon is
-  /// replaced. Such an item is waiting, not running. False when the bridge said
-  /// nothing, which an older one never does.
-  bool isHeld(String host, String id) =>
-      statusOf(host, id)?.held?.reason == 'daemon_update';
+  /// The hold on [id]'s next step on [host], or null when nothing holds it:
+  /// a daemon update draining toward a restart, or a model provider's plan
+  /// window at or above the host's threshold (subscription usage plan 4). Such
+  /// an item is waiting, not running. Null when the bridge said nothing, which
+  /// an older one never does.
+  FactoryHold? holdOf(String host, String id) => statusOf(host, id)?.held;
+
+  /// Whether a hold keeps [id]'s next step from starting on [host]. It is any
+  /// reason, not only the daemon update's: a provider whose plan is full holds
+  /// an item exactly as a drain does, and neither runs anything.
+  bool isHeld(String host, String id) => holdOf(host, id) != null;
 
   /// Every item [host]s hold, as the (host, id) pairs the models read.
   Set<(String, String)> get heldItems => {
     for (final host in hosts)
       for (final entry in (_statuses[host] ?? const {}).entries)
         if (isHeld(host, entry.key)) (host, entry.key),
+  };
+
+  /// Every item [host]s hold, with what holds it, so a screen can say which
+  /// provider's window a turn waits for and when it resets.
+  Map<(String, String), FactoryHold> get holds => {
+    for (final host in hosts)
+      for (final entry in (_statuses[host] ?? const {}).entries)
+        if (entry.value.held != null) (host, entry.key): entry.value.held!,
   };
 
   /// Every check this project's recorded work has observed, newest first and
@@ -2107,6 +2121,68 @@ class FactoryStore extends ChangeNotifier {
       notifyListeners();
     }
     return items;
+  }
+
+  /// Sets [id]'s priority with the `set_priority` command (factory queue
+  /// priority D5).
+  ///
+  /// The command names the version on screen, so the bridge refuses a change
+  /// decided against an item that moved. A refusal — a terminal state, a stale
+  /// version, or a tier below the item's inherited floor — is worded by
+  /// [command] on the way up, and the item is read again so the screen shows
+  /// where it stands.
+  Future<FactoryItem> setPriority(
+    String host,
+    String id,
+    FactoryPriority priority, {
+    String reason = '',
+  }) => command(
+    host,
+    id,
+    _command({
+      'kind': 'set_priority',
+      'reason': reason,
+      'queue': {'priority': priority.wire},
+    }),
+  );
+
+  /// Sets several items' priorities in one all-or-nothing request (D5): how a
+  /// submission or a selection is moved to a tier together, keeping the items
+  /// in their current queue order.
+  ///
+  /// Every item's version as the store read it travels with the request, so a
+  /// stale item refuses the whole batch. The answer carries the items as the
+  /// move left them, and they replace the store's copies.
+  Future<List<FactoryItem>> setPriorityBatch(
+    String host,
+    List<String> ids,
+    FactoryPriority priority, {
+    String reason = '',
+  }) async {
+    final owner = _ownerOf(host);
+    if (owner == null) throw StateError('no host named $host');
+    final generation = _nextCommandGeneration(owner);
+    final trimmed = reason.trim();
+    final request = FactorySetPriorityRequest(
+      requestID: _requestID(),
+      priority: priority.wire,
+      reason: trimmed.isEmpty ? null : trimmed,
+      items: [
+        for (final id in ids)
+          FactorySetPriorityItem(
+            id: id,
+            expectedVersion: byId(host, id)?.version ?? 0,
+          ),
+      ],
+    );
+    final result = await owner.client.factorySetPriority(request);
+    if (_isCurrentWrite(owner, generation)) {
+      for (final item in result.items) {
+        _apply(host, item, owner: owner, generation: generation);
+      }
+      notifyListeners();
+    }
+    return result.items;
   }
 
   /// Re-reads the files a draft records, at the refs it recorded, and replaces

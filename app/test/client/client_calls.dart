@@ -153,6 +153,8 @@ const Map<String, String> clientCalls = {
   'factoryRefreshSources':
       'requests only: the Studio\'s create sheet sends no source reference, '
       'so the fixture\'s draft records no file for a refresh to re-read',
+  'factorySetPriority':
+      'requests only: no screen sets priority until the Studio surfaces land',
   'factorySettingsVersion': 'live/hosts_projects_test.dart',
   'factoryStatuses':
       'requests only: statuses need a worker or a retained checkout the '
@@ -262,6 +264,9 @@ const Map<String, String> clientCalls = {
   'promoteMemory': 'live/library_test.dart',
   'prompt': 'live/fleet_test.dart',
   'providerTemplates': 'live/settings_test.dart',
+  'providerUsage':
+      'requests only: no screen reads it yet, and a reading needs a provider '
+      'with a usage reader the fixture does not configure',
   'prune':
       'requests only: pruning reclaims mirrors and work directories a '
       'fixture does not create',

@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"marshal/web/bridge/contract"
 )
 
 var conflictCheck = FactoryCheckKey{Kind: "check_run", Name: "build", AppID: 1}
@@ -200,10 +202,10 @@ func TestFactoryUnconflictedDeliveryPRStartsTheReviewer(t *testing.T) {
 	}
 }
 
-// TestFactoryConflictRepairRespectsTheRoundAllowance proves the repair is a
-// round like any other: with the allowance spent it raises exhausted instead of
-// starting one, and a granted round starts it, still based on the target.
-func TestFactoryConflictRepairRespectsTheRoundAllowance(t *testing.T) {
+// TestFactoryConflictRepairDoesNotSpendTheRoundAllowance proves a merge of the
+// target is free work (design D1): with the allowance already spent, the round
+// that resolves the conflict still starts, and it stands on the target head.
+func TestFactoryConflictRepairDoesNotSpendTheRoundAllowance(t *testing.T) {
 	i, published := parkedDeliveryItem(60)
 	i.Grants = []FactoryGrant{{ID: "initial", AdditionalRounds: 1, At: published}}
 	now := published.Add(time.Hour)
@@ -215,16 +217,18 @@ func TestFactoryConflictRepairRespectsTheRoundAllowance(t *testing.T) {
 	}
 	got = completeEffect(t, got, e, now)
 	got, e, err = AdvanceFactory(got, obs, now)
-	if err != nil || e != nil || got.Decision == nil || got.Decision.Kind != "exhausted" || len(got.Rounds) != 1 {
+	if err != nil || e == nil || e.Kind != "implement" || got.Decision != nil {
 		t.Fatalf("spent allowance: effect=%+v decision=%+v rounds=%d err=%v", e, got.Decision, len(got.Rounds), err)
 	}
-
-	if err := factoryApplyCommand(&got, FactoryCommand{RequestID: "more", Kind: "retry", DecisionID: got.Decision.ID, AdditionalRounds: 1, Reason: "one more"}, now); err != nil {
-		t.Fatal(err)
+	r := got.Rounds[len(got.Rounds)-1]
+	if r.Number != 2 || r.BaseSHA != "target" {
+		t.Fatalf("the conflict round = %+v, want round 2 on the target head", r)
 	}
-	got, e, err = AdvanceFactory(got, obs, now)
-	if err != nil || e == nil || e.Kind != "implement" || e.Round != 2 || got.Rounds[1].BaseSHA != "target" {
-		t.Fatalf("granted round: effect=%+v rounds=%+v err=%v", e, got.Rounds, err)
+	if len(r.Causes) != 1 || r.Causes[0] != contract.FactoryRoundCauseConflict {
+		t.Fatalf("the conflict round's causes = %v, want exactly %q", r.Causes, contract.FactoryRoundCauseConflict)
+	}
+	if got := factoryRepairRounds(got); got != 1 {
+		t.Fatalf("repair rounds = %d, want the one the allowance paid for", got)
 	}
 }
 

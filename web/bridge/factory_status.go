@@ -139,10 +139,15 @@ func factoryNoRoundGrantSince(i FactoryItem, t time.Time) bool {
 }
 
 // factoryNextRound is the round number a `next` of `implement` would run, and 0
-// for any other step: only an implementation step has a round.
+// for any other step: only an implementation step has a round. Rounds still
+// number every round, for history; a turn that continues the round the item is
+// already in runs that round's number rather than the next one (design D2).
 func factoryNextRound(i FactoryItem, next string) int {
 	if next != "implement" {
 		return 0
+	}
+	if n, continues := factoryRoundContinues(i, ""); continues {
+		return n
 	}
 	return len(i.Rounds) + 1
 }
@@ -152,15 +157,23 @@ func factoryNextRound(i FactoryItem, next string) int {
 //
 // It is true when the item stopped because its allowance is spent — an
 // `exhausted` or `no_progress` decision — because a retry then has nothing left
-// to run. It is also true when the step the item continues into is an
-// implementation round beyond the allowance, which is the same fact reached
-// from the schedule rather than from the decision. Every other stop is a
-// one-click retry: the work it continues into is already allowed.
+// to run. It is also true when the step the item continues into would open an
+// implementation round that repairs beyond the allowance, which is the same fact
+// reached from the schedule rather than from the decision. Every other stop is a
+// one-click retry: the work it continues into is already allowed — a turn that
+// stays in its round, a merge and an answer all spend nothing (design D1, D2).
 func factoryRetryNeedsRounds(i FactoryItem, next string) bool {
 	if i.Decision != nil && (i.Decision.Kind == "exhausted" || i.Decision.Kind == "no_progress") {
 		return true
 	}
-	return next == "implement" && factoryNextRound(i, next) > factoryAllowance(i)
+	if next != "implement" {
+		return false
+	}
+	round := factoryNextRound(i, next)
+	if !factoryRoundOpensRepair(i, round, len(i.Effects)) {
+		return false
+	}
+	return factoryRepairRounds(i)+1 > factoryAllowance(i)
 }
 
 // factoryWorkerFacts reports the item's newest worker as the fleet holds it, and
@@ -606,6 +619,12 @@ func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, qu
 	}
 	if a.controller != nil {
 		st.WaitingOn, st.WaitingSince = queue.waitingOn(item, now)
+		if next == "" && st.WaitingOn == contract.FactoryWaitingWorker && queue.checksAnswered(item, st.WaitingSince, now) {
+			// The scheduler owes the item its next step: its checks answered and
+			// the derivation made no step. The status says what it is about to
+			// do rather than leaving the person to guess (design D6).
+			st.WaitingReason = checksAnsweredReason(item)
+		}
 		// The request the worker is parked on travels with the status the
 		// item page already reads, so a person answers it there and the
 		// card leaves on the next read that no longer reports it. An item
@@ -637,7 +656,21 @@ func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, qu
 //
 // An item that waits for a person (a decision) is held by that, not by the
 // deploy, and an item that has ended has no next step.
+//
+// An item whose next worker turn a provider's plan holds back is held by that
+// reading instead: nothing is journalled for it, so its state alone reads as
+// work in progress, and the hold is what says it is waiting for a window to
+// reset (subscription usage design U6, plan 4 decision 2).
 func (f *Fleet) factoryHold(item FactoryItem) *contract.FactoryHold {
+	if held := f.drainHold(item); held != nil {
+		return held
+	}
+	return f.providerHold(item)
+}
+
+// drainHold is the hold a daemon's restart drain puts on the item's next step,
+// or nil when no drain holds admission.
+func (f *Fleet) drainHold(item FactoryItem) *contract.FactoryHold {
 	d := f.drainOwners()
 	if d == nil || !d.busy() || !factoryOwnsState(item.State) || item.State == "stopping" || item.Decision != nil {
 		return nil
@@ -660,5 +693,24 @@ func (f *Fleet) factoryHold(item FactoryItem) *contract.FactoryHold {
 		Reason:  contract.FactoryHoldDaemonUpdate,
 		Step:    step,
 		DrainID: d.c.Status().OperationID,
+	}
+}
+
+// providerHold is the hold a fresh plan reading puts on the item's next worker
+// turn, naming the provider and when the window that is full resets, or nil
+// when no reading holds it (plan 4 decisions 2 and 7).
+func (f *Fleet) providerHold(item FactoryItem) *contract.FactoryHold {
+	if f == nil || f.factory == nil {
+		return nil
+	}
+	hold, ok := f.factory.providerLimitWait(item)
+	if !ok {
+		return nil
+	}
+	return &contract.FactoryHold{
+		Reason:   contract.FactoryHoldProviderLimit,
+		Step:     hold.step,
+		Provider: hold.provider,
+		Until:    hold.until,
 	}
 }

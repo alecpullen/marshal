@@ -597,7 +597,7 @@ jobs:
       - name: Build the Studio for /
         if: needs.changes.outputs.app == 'true'
         run: |
-          flutter build web --wasm --base-href / --no-web-resources-cdn --output ../share/marshal/studio
+          flutter build web --wasm --web-content-hash --base-href / --no-web-resources-cdn --output ../share/marshal/studio
           sh ../scripts/compress-studio.sh ../share/marshal/studio
       # What this asks, and why it is not a hostname grep. A correct
       # `--no-web-resources-cdn` build still spells gstatic out in three
@@ -621,19 +621,21 @@ jobs:
         working-directory: .
         run: |
           studio=share/marshal/studio
-          # Flutter selects the engine at runtime. Both paths must ship.
-          for asset in main.dart.wasm main.dart.mjs canvaskit/skwasm.wasm main.dart.js; do
-            test -s "$studio/$asset" || { echo "Missing Studio asset $asset" >&2; exit 1; }
+          # Flutter selects the engine at runtime. Both entrypoints must ship with content hashes.
+          for ext in wasm mjs js; do
+            set -- "$studio"/main.dart.????????."$ext"
+            test "$#" -eq 1 && test -s "$1" || { echo "Expected one hashed Studio .$ext entrypoint" >&2; exit 1; }
           done
+          test -s "$studio/canvaskit/skwasm.wasm"
           engine="$studio/canvaskit/canvaskit.wasm"
           if [ ! -f "$engine" ]; then
             echo "the Studio build ships no local CanvasKit engine: $engine is not a regular file, so the Studio fetches its engine from a CDN at run time. Build it with:" >&2
-            echo "  cd app && flutter build web --wasm --base-href / --no-web-resources-cdn --output ../share/marshal/studio" >&2
+            echo "  cd app && flutter build web --wasm --web-content-hash --base-href / --no-web-resources-cdn --output ../share/marshal/studio" >&2
             exit 1
           fi
           if ! grep -q '"useLocalCanvasKit":true' "$studio/flutter_bootstrap.js"; then
             echo "the Studio build does not name its own CanvasKit engine: $studio/flutter_bootstrap.js carries no \"useLocalCanvasKit\":true, so it fetches the engine from a CDN at run time. Build it with:" >&2
-            echo "  cd app && flutter build web --wasm --base-href / --no-web-resources-cdn --output ../share/marshal/studio" >&2
+            echo "  cd app && flutter build web --wasm --web-content-hash --base-href / --no-web-resources-cdn --output ../share/marshal/studio" >&2
             exit 1
           fi
       # For inspecting what this job built. The release builds its own Studio,

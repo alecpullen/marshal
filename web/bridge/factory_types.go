@@ -90,6 +90,9 @@ type (
 	// FactoryProviderPause is contract.FactoryProviderPause: one model
 	// provider the factory has paused for a limit.
 	FactoryProviderPause = contract.FactoryProviderPause
+	// FactoryProviderHold is contract.FactoryProviderHold: one model provider a
+	// plan reading holds the factory off before any turn fails.
+	FactoryProviderHold = contract.FactoryProviderHold
 	// FactoryProvenance is contract.FactoryProvenance.
 	FactoryProvenance = contract.FactoryProvenance
 	// FactoryEvent is contract.FactoryEvent.
@@ -106,6 +109,8 @@ type (
 	FactoryQueueStatus = contract.FactoryQueueStatus
 	// FactoryQueueEntry is contract.FactoryQueueEntry.
 	FactoryQueueEntry = contract.FactoryQueueEntry
+	// FactoryQueueNext is contract.FactoryQueueNext.
+	FactoryQueueNext = contract.FactoryQueueNext
 	// FactoryWorkerAsk is contract.FactoryWorkerAsk.
 	FactoryWorkerAsk = contract.FactoryWorkerAsk
 	// FactoryWorkerAskQuestion is contract.FactoryWorkerAskQuestion.

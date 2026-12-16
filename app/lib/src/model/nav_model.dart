@@ -295,7 +295,12 @@ NavModel buildNavModel(
     final name = host.name;
     final items = [
       for (final item in factory?.items(host: name) ?? const <FactoryItem>[])
-        threadOfItem(name, item, held: factory?.isHeld(name, item.id) ?? false),
+        threadOfItem(
+          name,
+          item,
+          held: factory?.isHeld(name, item.id) ?? false,
+          hold: factory?.holdOf(name, item.id),
+        ),
     ];
     final sessions = [
       for (final hosted in store.sessions(host: name))

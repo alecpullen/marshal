@@ -532,6 +532,28 @@ type FactoryAcceptance struct {
 	Provenance *FactoryProvenance `json:"provenance,omitempty"`
 }
 
+// The causes a factory round records, in the closed vocabulary design D1 names.
+// A round may carry several. Only the repairs — first, ci, review and
+// continuation — spend the approval's round allowance; a round whose causes are
+// only a merge, a question or a resume is free, so the person's five rounds pay
+// for five repairs rather than for main moving.
+const (
+	// FactoryRoundCauseFirst is the first implementation: the work itself.
+	FactoryRoundCauseFirst = "first"
+	// FactoryRoundCauseCI is a failed check the round answers.
+	FactoryRoundCauseCI = "ci"
+	// FactoryRoundCauseReview is review findings the round answers.
+	FactoryRoundCauseReview = "review"
+	// FactoryRoundCauseContinuation is a hand-back the round continues.
+	FactoryRoundCauseContinuation = "continuation"
+	// FactoryRoundCauseConflict is a merge of the target branch, or of a need's.
+	FactoryRoundCauseConflict = "conflict"
+	// FactoryRoundCauseQuestion is a worker's question the person answered.
+	FactoryRoundCauseQuestion = "question"
+	// FactoryRoundCauseResume is a resume after a stop, a restart or a recovery.
+	FactoryRoundCauseResume = "resume"
+)
+
 type FactoryRound struct {
 	Number            int            `json:"number"`
 	ApprovalRevision  uint64         `json:"approvalRevision"`
@@ -563,6 +585,12 @@ type FactoryRound struct {
 	// when no check ran, so a round journalled before it existed replays
 	// unchanged and the item's timeline can say what the check cost (C4).
 	PrePush *FactoryPrePush `json:"prePush,omitempty"`
+	// Causes names every reason this round exists, from the closed vocabulary
+	// above, and it is appended last for the same reason: a round journalled
+	// before causes existed carries none and replays unchanged. A round with no
+	// causes is one nobody derived, so it spends the allowance as rounds always
+	// did (design D1).
+	Causes []string `json:"causes,omitempty"`
 }
 
 // FactoryDelegatedTurn is one worker turn's delegated child work: the children
@@ -715,8 +743,11 @@ type FactoryOutcome struct {
 //   - repeated_failure: the step the factory was about to send failed the same
 //     way three times in a row, so a person either sends it again or stops the
 //     item (journal-size design J3);
-//   - delivery_decision: a continued run's delivery pull request merged and a
-//     person decides what the run does next.
+//   - delivery_decision: a run that was still going when its delivery pull
+//     request merged, where the factory's own Complete and merge did not make
+//     the merge, and a person decides what the run does next. A merge the
+//     person's Complete and merge made finishes the run instead, and raises
+//     nothing.
 //
 // An acceptance answers the kinds that raise known findings — no_progress and
 // not_converging — and is recorded on the round it answers
@@ -1433,6 +1464,13 @@ type FactoryHostSettings struct {
 	// 5 GiB. It is a string because the setting has two forms and a client
 	// shows whichever the host holds.
 	DiskFloor string `json:"diskFloor,omitempty"`
+	// ProviderLimitPercent is the used percentage of a model provider's plan
+	// window at or above which the factory starts no worker turn on that
+	// provider: 50 to 100, where 100 turns the hold off. Absent (0) is the
+	// default of 95. A host that sets it lower waits sooner; one that sets it
+	// to 100 never reads a plan before a turn (subscription usage design U6,
+	// plan 4 decision 3).
+	ProviderLimitPercent int `json:"providerLimitPercent,omitempty"`
 }
 
 // FactoryHostSettingsState is GET /api/factory/host-settings's answer: the
@@ -1456,11 +1494,43 @@ type FactoryHostSettingsState struct {
 }
 
 // FactoryQueueStatus is the host's factory queue: how many lanes it runs, how
-// many of them an item holds now, and one entry per item the controller owns.
+// many of them an item holds now, how many are free, the order the next freed
+// lanes would be handed out in, and one entry per item the controller owns.
+//
+// Free is the lanes less the lanes an item holds now, never below zero.
+//
+// Next is the claim order: the items that would take the next freed lanes, in
+// the order the scheduler hands them out, each with the step it would run
+// there. It is computed with the scheduler's own comparator over the items the
+// lane gate considers, so a client shows the order the lanes will go in and
+// never derives it (factory queue page design D1).
 type FactoryQueueStatus struct {
-	Lanes int                 `json:"lanes"`
-	Held  int                 `json:"held"`
+	Lanes int `json:"lanes"`
+	Held  int `json:"held"`
+	// Free is how many lanes are free right now: Lanes less Held, never
+	// below zero.
+	Free  int                 `json:"free"`
+	Next  []FactoryQueueNext  `json:"next"`
 	Items []FactoryQueueEntry `json:"items"`
+}
+
+// FactoryQueueNext is one item in the queue's claim order: the item that would
+// take the next freed lane, and the step it would run there.
+//
+// Step names the step in words a client maps: the effect kind and the worker
+// role it runs on. The two effect kinds that need a lane are spawn and resume,
+// and a worker is an implementer or a reviewer, so a step is one of
+// spawn_implementer, spawn_reviewer, resume_implementer or resume_reviewer.
+//
+// Started reports whether the item has already started — it has a worker, a
+// round or a pull request of its own, or it is past the queued state. A
+// queued item with none of those starts fresh. EffectivePriority is the tier
+// the scheduler uses, the same value a FactoryQueueEntry carries.
+type FactoryQueueNext struct {
+	ItemID            string `json:"itemId"`
+	Step              string `json:"step"`
+	Started           bool   `json:"started"`
+	EffectivePriority string `json:"effectivePriority"`
 }
 
 // FactoryQueueEntry is one item's place in the queue: the rank it is ordered

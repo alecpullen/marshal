@@ -14,15 +14,28 @@ import (
 // getDisk fetches /api/disk and decodes it into a map, so the test
 // asserts on the exact wire keys rather than on a struct that could
 // drift from the contract.
+//
+// The route never waits for a walk: the first answer says measuring while a
+// background walk runs. getDisk asks again until one answer is not measuring,
+// so these tests assert on a finished measurement.
 func getDisk(t *testing.T, s *Server) map[string]json.RawMessage {
 	t.Helper()
-	rec := doReq(t, s, http.MethodGet, "/api/disk", nil, nil)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /api/disk = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		rec := doReq(t, s, http.MethodGet, "/api/disk", nil, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/disk = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+		}
+		var body map[string]json.RawMessage
+		decodeBody(t, rec, &body)
+		if _, measuring := body["measuring"]; !measuring {
+			return body
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("GET /api/disk still measuring after 10s: %s", rec.Body.String())
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
-	var body map[string]json.RawMessage
-	decodeBody(t, rec, &body)
-	return body
 }
 
 func jsonInt64(t *testing.T, raw json.RawMessage) int64 {
@@ -383,5 +396,83 @@ func TestPostPruneSerializesConcurrentRequests(t *testing.T) {
 	}
 	if sum != seeded {
 		t.Fatalf("reclaimed across both prunes = %d, want %d (each byte reclaimed exactly once)", sum, seeded)
+	}
+}
+
+// A factory host's state directory holds hundreds of thousands of files, and
+// the factory invalidates the measurement every time it retires a checkout.
+// The route must answer at once with the newest figures it has, say that a
+// fresher measurement is being taken, and run one walk at a time.
+func TestGetDiskNeverWaitsForAWalk(t *testing.T) {
+	f := testFleetWithState(t)
+	var mu sync.Mutex
+	walks := 0
+	release := make(chan struct{})
+	var total int64 = 100
+	f.measure = func(string) (diskUsage, error) {
+		mu.Lock()
+		walks++
+		n := total
+		mu.Unlock()
+		<-release
+		return diskUsage{Work: n, Total: n, MeasuredAt: time.Now()}, nil
+	}
+	s := NewServer(f)
+	get := func() map[string]json.RawMessage {
+		t.Helper()
+		done := make(chan map[string]json.RawMessage, 1)
+		go func() {
+			rec := doReq(t, s, http.MethodGet, "/api/disk", nil, nil)
+			var body map[string]json.RawMessage
+			_ = json.Unmarshal(rec.Body.Bytes(), &body)
+			done <- body
+		}()
+		select {
+		case body := <-done:
+			return body
+		case <-time.After(2 * time.Second):
+			t.Fatal("GET /api/disk waited for the walk")
+			return nil
+		}
+	}
+	waitFor := func(want int64) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			body := get()
+			if _, measuring := body["measuring"]; !measuring && jsonInt64(t, body["total"]) == want {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatalf("GET /api/disk never settled on total %d", want)
+	}
+
+	// Nothing measured yet: zeros, measuring, and the walk still held open.
+	first := get()
+	if _, measuring := first["measuring"]; !measuring || jsonInt64(t, first["total"]) != 0 {
+		t.Fatalf("first answer = %v, want zeros while measuring", first)
+	}
+	get() // a second read while the walk runs starts no second walk
+	close(release)
+	waitFor(100)
+
+	// Invalidated: the old figure is shown, measuring, until the new walk ends.
+	release = make(chan struct{})
+	mu.Lock()
+	total = 200
+	mu.Unlock()
+	f.invalidateDisk()
+	stale := get()
+	if _, measuring := stale["measuring"]; !measuring || jsonInt64(t, stale["total"]) != 100 {
+		t.Fatalf("after invalidation = %v, want the old total 100 while measuring", stale)
+	}
+	close(release)
+	waitFor(200)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if walks != 2 {
+		t.Fatalf("walks = %d, want one per invalidation", walks)
 	}
 }

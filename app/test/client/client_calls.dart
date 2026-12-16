@@ -143,6 +143,10 @@ const Map<String, String> clientCalls = {
   'factoryHostSettings':
       'requests only: a host settings read needs a factory host the fixture '
       'does not publish',
+  'factoryDefaults':
+      'requests only: the Studio reads host-advertised verification profiles '
+      'through the handoff and revision models, which the live fixture does '
+      'not open',
   'factoryItem': 'live/factory_test.dart',
   'factoryItems': 'live/factory_test.dart',
   'factoryItemStatus':

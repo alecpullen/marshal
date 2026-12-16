@@ -1,4 +1,7 @@
 import '../../model/age.dart';
+import '../../model/fleet_store.dart' show describeFailure;
+import '../../model/marshal_access_model.dart'
+    show marshalAccessFields, marshalAuthorityField;
 import '../../model/marshal_model.dart';
 import '../../model/place.dart';
 import '../../model/thread_view_state.dart';
@@ -121,6 +124,14 @@ class MarshalPlace extends StatelessWidget {
         // The projects this task is over, host-qualified: what a person picked
         // before the first send, and what the daemon recorded afterwards. It is
         // drawn only where it says something a host-local task does not.
+        // What this task's session may do in the factory, and where each part
+        // of that comes from (access finding 1, decision 2). Overrides are
+        // shown, never edited here.
+        if (model.task != null && model.canReadAccess)
+          _FactoryAccess(
+            key: ValueKey('${model.task!.host}/${model.task!.id}'),
+            model: model,
+          ),
         if (_offersScope) _ScopeBand(model: model, host: host, onOpen: onOpen),
         // The work that runs on another daemon, with the owner of each row: the
         // handoff band below cannot carry a host, and a coordinated task's rows
@@ -744,6 +755,192 @@ class _Bar extends StatelessWidget {
     final draft = model.newDraft();
     onOpen?.call(Place.marshalDraft(draft));
   }
+}
+
+/// What the open task's own session may do in the factory: a collapsed row
+/// that reads the effective access when it is opened, names each field's value
+/// and whether it comes from the project or from the session, and says a read
+/// that failed without disturbing the rest of the task.
+///
+/// Nothing here writes: a session override is set from the session, and this
+/// is a report of what is in force (access decision 2).
+class _FactoryAccess extends StatefulWidget {
+  const _FactoryAccess({super.key, required this.model});
+
+  final MarshalModel model;
+
+  @override
+  State<_FactoryAccess> createState() => _FactoryAccessState();
+}
+
+class _FactoryAccessState extends State<_FactoryAccess> {
+  bool _open = false;
+  bool _reading = false;
+  String? _failure;
+  MarshalAccessView? _view;
+
+  Future<void> _toggle() async {
+    if (_open) {
+      setState(() => _open = false);
+      return;
+    }
+    setState(() => _open = true);
+    if (_view != null || _reading) return;
+    setState(() {
+      _reading = true;
+      _failure = null;
+    });
+    try {
+      final view = await widget.model.readAccess();
+      if (!mounted) return;
+      setState(() {
+        _view = view;
+        _reading = false;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _failure = describeFailure(error);
+        _reading = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    final view = _view;
+    final failure = _failure;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        Layout.pageSide,
+        Space.s8,
+        Layout.pageSide,
+        0,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Rows([
+            RowItem(
+              name: 'Factory access',
+              description: _open
+                  ? 'What this task’s session may do, and where it comes from'
+                  : 'What this task may do in the factory',
+              value: _open ? 'Hide' : 'Show',
+              onTap: _toggle,
+            ),
+          ]),
+          if (_open) ...[
+            const SizedBox(height: Space.s8),
+            if (_reading)
+              const StateMessage.loading(lines: 2)
+            else if (failure != null)
+              // The failure lives in this row alone: the task's own bands are
+              // drawn as they were.
+              Text(failure, style: e.small.tint(e.err))
+            else if (view != null && view.state != 'connected')
+              // The bridge answers 200 in every state, and a view that is not
+              // connected carries an unresolved effective layer (a host-local
+              // task with no candidates, an ambiguous enrollment, a project
+              // the session is not associated with). Drawing those as denials
+              // would be a report the bridge never made.
+              Text(_stateWords(view.state), style: e.small.tint(e.muted))
+            else if (view != null) ...[
+              Rows([
+                for (final (field, label) in marshalAccessFields)
+                  RowItem(
+                    name: label,
+                    description: _sourceWords(field, view),
+                    value: _fieldWords(field, view),
+                  ),
+                RowItem(
+                  name: 'Approve on its own authority',
+                  description: _sourceWords(marshalAuthorityField, view),
+                  value: _fieldWords(marshalAuthorityField, view),
+                ),
+              ]),
+              if (view.override != null) ...[
+                const SizedBox(height: Space.s8),
+                Text(
+                  'This session has its own access. It is set from the '
+                  'session, not here.',
+                  style: e.small.tint(e.muted),
+                ),
+              ],
+            ],
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// Where one field's value comes from: the session's own layer when it
+  /// carries the field, and the project's otherwise.
+  static String _sourceWords(String field, MarshalAccessView view) {
+    final override = view.override;
+    final fromSession =
+        override != null && _set(override.access, field) != _unset;
+    return fromSession ? 'From this session' : 'From the project';
+  }
+
+  /// Why a view that is not connected reports no access: the bridge's own
+  /// state in a person's words, and never a denial it did not compute.
+  static String _stateWords(String state) => switch (state) {
+    'unavailable' =>
+      'This session has no project the daemon tracks yet, so what it may do '
+          'in the factory is not known.',
+    'ambiguous' =>
+      'This session could be on more than one project, so what it may do in '
+          'the factory is not resolved.',
+    'unauthorized' =>
+      'This session is not associated with the project it named, so what it '
+          'may do in the factory is not known.',
+    'unsupported' =>
+      'This daemon has no Studio connection, so what this session may do in '
+          'the factory is not reported.',
+    _ =>
+      'This session is not connected, so what it may do in the factory is '
+          'not known.',
+  };
+
+  /// A field's effective value in words. The bridge resolves `effective`, so
+  /// the row reports it rather than recomputing another surface's policy.
+  static String _fieldWords(String field, MarshalAccessView view) {
+    if (field == marshalAuthorityField) {
+      return switch (view.effective.approvalAuthority) {
+        'standing' => 'Standing',
+        'user_directed' => 'When you direct it',
+        _ => 'None',
+      };
+    }
+    return _bool(view.effective, field) == true ? 'Allowed' : 'Not allowed';
+  }
+
+  /// Whether a layer states this field at all, as a sentinel distinct from
+  /// false: an explicit false is a denial, and an unset field inherits.
+  static int get _unset => 2;
+
+  static int _set(MarshalFactoryAccess access, String field) {
+    if (field == marshalAuthorityField) {
+      return access.approvalAuthority == null ? _unset : 1;
+    }
+    final value = _bool(access, field);
+    if (value == null) return _unset;
+    return value ? 1 : 0;
+  }
+
+  static bool? _bool(MarshalFactoryAccess access, String field) =>
+      switch (field) {
+        'read' => access.read,
+        'createDraft' => access.createDraft,
+        'editDraft' => access.editDraft,
+        'answerQuestion' => access.answerQuestion,
+        'approveAndQueue' => access.approveAndQueue,
+        'operate' => access.operate,
+        'merge' => access.merge,
+        _ => null,
+      };
 }
 
 /// The read-only attention result: every entry with its kind, text, age and

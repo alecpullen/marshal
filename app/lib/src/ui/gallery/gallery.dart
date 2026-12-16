@@ -1582,6 +1582,64 @@ class _GalleryState extends State<Gallery> {
     ],
   );
 
+  /// The gallery DAG's three nodes: each carries its status in words and its
+  /// chain, so a focus can show one chain and fade the rest.
+  List<DagNodeData> _dagNodes() => [
+    DagNodeData(
+      id: 'ff-1',
+      badge: 'PR #101',
+      title: 'Tokens and rules',
+      status: Status.ready,
+      layer: 0,
+      index: 0,
+      workerLabel: 'impl · studio-box',
+      metricLabel: '4m',
+      statusWord: 'Ready',
+      chain: const {'ff-1', 'ff-2', 'ff-3'},
+      onOpen: _noop,
+    ),
+    DagNodeData(
+      id: 'ff-2',
+      badge: 'PR #102',
+      title: 'Floor kit primitives',
+      status: Status.running,
+      layer: 1,
+      index: 0,
+      workerLabel: 'impl · studio-box',
+      metricLabel: '2m',
+      statusWord: 'Running',
+      chain: const {'ff-1', 'ff-2', 'ff-3'},
+      selected: true,
+      onOpen: _noop,
+    ),
+    DagNodeData(
+      id: 'ff-3',
+      badge: 'PR #103',
+      title: 'Verify & ship',
+      status: Status.idle,
+      layer: 2,
+      index: 0,
+      workerLabel: 'waiting',
+      metricLabel: '—',
+      statusWord: 'Waiting for a lane',
+      chain: const {'ff-1', 'ff-2', 'ff-3'},
+      onOpen: _noop,
+    ),
+  ];
+
+  /// The gallery DAG's edges, each on its own track in the gap it crosses.
+  List<DagEdgeData> _dagEdges() => const [
+    DagEdgeData(from: 'ff-1', to: 'ff-2', status: Status.ready, tracks: [0]),
+    DagEdgeData(from: 'ff-2', to: 'ff-3', status: Status.running, tracks: [0]),
+  ];
+
+  /// One edge per gap: `Space.s24` plus one track, and no trailing gap.
+  List<double> get _dagGaps => const [
+    Space.s24 + Space.s8,
+    Space.s24 + Space.s8,
+    0,
+  ];
+
   /// Factory Floor primitives: Surface, TelemetryBar, DagCanvas,
   /// WorkerRack, and TuiAttachBtn.
   List<Widget> _factoryFloor(Ember e) => [
@@ -1627,46 +1685,27 @@ class _GalleryState extends State<Gallery> {
       filter: const Pill('All'),
       primaryAction: Btn.primary('New order', onTap: _noop),
     ),
-    DagCanvas(
-      nodes: [
-        DagNodeData(
-          id: 'ff-1',
-          badge: 'PR #101',
-          title: 'Tokens and rules',
-          status: Status.ready,
-          layer: 0,
-          index: 0,
-          workerLabel: 'impl · studio-box',
-          metricLabel: '4m',
-          onTap: _noop,
+    DagCanvas(nodes: _dagNodes(), edges: _dagEdges(), gaps: _dagGaps),
+    // The narrow graph: one item's chain — its needs above, the item, and
+    // its dependents below (factory queue page D3). The canvas decides narrow
+    // from the window's width, as the rest of the Studio does; the gallery has
+    // no route to size it, so it tells the canvas that width through
+    // `MediaQuery`, as the full-height sheet specimen does. `_narrow` holds
+    // the frame to the phone's width the specimen is meant to show.
+    _narrow(
+      Layout.phone - Space.s32 * 2,
+      Builder(
+        builder: (context) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(size: const Size(Layout.phone, Layout.narrow)),
+          child: DagCanvas(
+            nodes: _dagNodes(),
+            edges: _dagEdges(),
+            gaps: _dagGaps,
+            selected: 'ff-2',
+          ),
         ),
-        DagNodeData(
-          id: 'ff-2',
-          badge: 'PR #102',
-          title: 'Floor kit primitives',
-          status: Status.running,
-          layer: 1,
-          index: 0,
-          workerLabel: 'impl · studio-box',
-          metricLabel: '2m',
-          selected: true,
-          onTap: _noop,
-        ),
-        const DagNodeData(
-          id: 'ff-3',
-          badge: 'PR #103',
-          title: 'Verify & ship',
-          status: Status.idle,
-          layer: 2,
-          index: 0,
-          workerLabel: 'queued',
-          metricLabel: '—',
-        ),
-      ],
-      edges: const [
-        DagEdgeData(from: 'ff-1', to: 'ff-2', status: Status.ready),
-        DagEdgeData(from: 'ff-2', to: 'ff-3', status: Status.running),
-      ],
+      ),
     ),
     // The rack closed: one line, which is what it is until it is opened.
     const WorkerRack(

@@ -43,6 +43,11 @@ const (
 	MaxArgv               = 32
 	MaxArgBytes           = 4096
 	MaxProjects           = 32
+	// MaxCases bounds the stable case IDs one profile may declare, and
+	// MaxCaseIDLength bounds one case ID. A Factory acceptance criterion names
+	// one of these cases (design D4).
+	MaxCases        = 32
+	MaxCaseIDLength = 128
 )
 
 // The verdicts one run can reach (design D1). Pending and running are
@@ -88,6 +93,12 @@ type Profile struct {
 	Capability string
 	// Image optionally names an immutable image identity the check requires.
 	Image string
+	// Cases are the stable test case IDs this profile defines. A Factory
+	// acceptance criterion names one of them; a case the profile does not
+	// declare is refused rather than frozen. Empty keeps an existing profile's
+	// digest unchanged, so a catalog authored before cases existed keeps the
+	// same settings digest.
+	Cases []string
 }
 
 // Catalog is the user-global set of profiles, in declaration order.
@@ -140,7 +151,49 @@ func (p Profile) Validate() error {
 			return fmt.Errorf("verification profile %q: every allowed project must be an absolute path", p.Name)
 		}
 	}
+	if len(p.Cases) > MaxCases {
+		return fmt.Errorf("verification profile %q: at most %d cases may be declared", p.Name, MaxCases)
+	}
+	seenCase := make(map[string]bool, len(p.Cases))
+	for _, id := range p.Cases {
+		if !ValidCaseID(id) {
+			return fmt.Errorf("verification profile %q: case %q is not a stable case identifier", p.Name, id)
+		}
+		if seenCase[id] {
+			return fmt.Errorf("verification profile %q: case %q is declared more than once", p.Name, id)
+		}
+		seenCase[id] = true
+	}
 	return nil
+}
+
+// ValidCaseID reports whether id is a stable test case identifier a profile may
+// declare and a Factory acceptance criterion may name: bounded, and made of
+// letters, digits and the punctuation test names use, never whitespace or a
+// path separator.
+func ValidCaseID(id string) bool {
+	if id == "" || len(id) > MaxCaseIDLength {
+		return false
+	}
+	for _, r := range id {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '.', r == '_', r == '-', r == ':':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// HasCase reports whether the profile declares the given stable case ID.
+func (p Profile) HasCase(id string) bool {
+	for _, declared := range p.Cases {
+		if declared == id {
+			return true
+		}
+	}
+	return false
 }
 
 // EffectiveTimeout is the bound the profile runs under.
@@ -211,12 +264,15 @@ type Descriptor struct {
 	// (for example its executable is missing); Reason says why. Neither is part
 	// of the digest, so availability changing never masquerades as a changed
 	// profile.
-	Available bool   `json:"available"`
-	Reason    string `json:"reason,omitempty"`
+	Available bool     `json:"available"`
+	Reason    string   `json:"reason,omitempty"`
+	Cases     []string `json:"cases,omitempty"`
 }
 
 // digestInput is the exact material the settings digest binds. Adding a field
-// here is an explicit decision: it changes every profile's Digest.
+// here is an explicit decision: it changes every profile's Digest, except that
+// Cases is omitted when empty so a profile authored before cases existed keeps
+// the digest it already had.
 type digestInput struct {
 	Name             string   `json:"name"`
 	Argv             []string `json:"argv"`
@@ -225,6 +281,7 @@ type digestInput struct {
 	Timeout          int      `json:"timeoutSeconds"`
 	ExecutableDigest string   `json:"executableDigest"`
 	Image            string   `json:"image"`
+	Cases            []string `json:"cases,omitempty"`
 }
 
 // SettingsDigest computes the digest the frozen descriptor carries.
@@ -245,6 +302,7 @@ func SettingsDigest(d Descriptor) string {
 		Timeout:          d.Timeout,
 		ExecutableDigest: d.ExecutableDigest,
 		Image:            d.Image,
+		Cases:            d.Cases,
 	})
 	sum := sha256.Sum256(raw)
 	return "sha256:" + hex.EncodeToString(sum[:])
@@ -310,6 +368,7 @@ func Describe(p Profile, lookup Lookup) (Descriptor, error) {
 		Capability: p.EffectiveCapability(),
 		Timeout:    p.EffectiveTimeout(),
 		Image:      p.Image,
+		Cases:      append([]string(nil), p.Cases...),
 	}
 	for _, root := range p.Projects {
 		if canonical, err := CanonicalRoot(root); err == nil {

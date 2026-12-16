@@ -1006,6 +1006,7 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
     () => c.startBacklogEntry('entry-1', 'request-1', 1),
   );
   await r.call('factorySettingsVersion', () => c.factorySettingsVersion(root));
+  await r.call('factoryDefaults', () => c.factoryDefaults(root));
   await r.call('projectSettings', () => c.projectSettings(root));
   await r.call(
     'putProjectSettings',

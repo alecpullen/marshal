@@ -9,6 +9,7 @@ import 'nav_model.dart' show projectName;
 import 'overview_model.dart' show HostCapacity, SpendSummary;
 import 'plan_progress.dart' show PlanTaskProgress;
 import 'provider_words.dart';
+import 'queue_graph_layout.dart';
 import 'queue_model.dart' show QueueRow;
 import 'rack_model.dart';
 import 'thread_ref.dart';
@@ -281,16 +282,30 @@ class FloorQueueNode {
     required this.index,
     required this.workerLabel,
     required this.metricLabel,
+    this.statusWord = '',
+    this.chain = const {},
   });
 
   final String itemID;
   final String code;
   final String title;
   final ThreadStatus status;
+
+  /// The column it sits in and its row there, ordered to cross fewer lines
+  /// (factory queue page D3).
   final int layer;
   final int index;
   final String workerLabel;
   final String metricLabel;
+
+  /// Its status in the queue's words: "Running", "Waiting for a lane",
+  /// "Waiting for you", "Blocked", "Ready" or "Needs you" (factory queue
+  /// page D3).
+  final String statusWord;
+
+  /// The ids of its chain: itself, its transitive needs and its transitive
+  /// dependents (factory queue page D3).
+  final Set<String> chain;
 }
 
 /// One edge between two orders (queue spec §5.1): a need, or two orders that
@@ -301,11 +316,33 @@ class FloorQueueEdge {
     required this.from,
     required this.to,
     required this.notAlongside,
+    this.tracks = const [],
   });
 
   final String from;
   final String to;
   final bool notAlongside;
+
+  /// The track the edge takes in each gap it crosses, from the gap after
+  /// [from]'s column (factory queue page D3).
+  final List<int> tracks;
+}
+
+/// One order with no edge in the queue's order graph: drawn as a chip above
+/// the graph rather than as a node (factory queue page D3).
+@immutable
+class FloorQueueIsolated {
+  const FloorQueueIsolated({
+    required this.itemID,
+    required this.code,
+    required this.title,
+    required this.status,
+  });
+
+  final String itemID;
+  final String code;
+  final String title;
+  final ThreadStatus status;
 }
 
 /// One line of the Floor's Factory health block (legibility spec D8): a part of
@@ -730,6 +767,8 @@ class FloorModel {
     required this.queueEdges,
     this.queueNext,
     this.queueBlocked = const [],
+    this.queueIsolated = const [],
+    this.queueGaps = const [],
     required this.hosts,
     required this.projects,
     required this.projectFilter,
@@ -794,6 +833,14 @@ class FloorModel {
 
   /// The edges between those orders.
   final List<FloorQueueEdge> queueEdges;
+
+  /// The queued orders with no edge in the graph: chips above it, never
+  /// nodes (factory queue page D3).
+  final List<FloorQueueIsolated> queueIsolated;
+
+  /// The gap to the right of each column of the order graph, in logical
+  /// pixels (factory queue page D3).
+  final List<double> queueGaps;
 
   final List<HostCapacity> hosts;
   final List<String> projects;
@@ -1076,6 +1123,8 @@ FloorModel buildFloorModel({
     queueBlocked: queueProjection.blocked,
     queueNodes: queueProjection.nodes,
     queueEdges: queueProjection.edges,
+    queueIsolated: queueProjection.isolated,
+    queueGaps: queueProjection.gaps,
     hosts: List<HostCapacity>.unmodifiable(hosts),
     projects: List<String>.unmodifiable(projects),
     projectFilter: activeFilter,
@@ -1102,6 +1151,8 @@ typedef _QueueProjection = ({
   List<FloorQueueBlocked> blocked,
   List<FloorQueueNode> nodes,
   List<FloorQueueEdge> edges,
+  List<FloorQueueIsolated> isolated,
+  List<double> gaps,
 });
 
 _QueueProjection _projectQueue(
@@ -1214,65 +1265,73 @@ _QueueProjection _projectQueue(
   ];
 
   // The nodes are the orders the scheduler is working on now: the ones
-  // holding a lane and the ones waiting for one.
+  // holding a lane and the ones waiting for one. The layout orders each
+  // column to cross fewer lines, sizes the gaps by their lines and gives
+  // every edge its track; an order with no edge at all leaves the graph for
+  // the chips above it (factory queue page D3).
   final shown = [
     for (final row in rows)
       if (row.lane || (row.waiting ?? '').trim().isNotEmpty) row,
   ];
   final inGraph = {for (final row in shown) row.itemID};
-  final layers = _queueLayers(shown, inGraph);
-  final layerCounts = <int, int>{};
-  final nodes = <FloorQueueNode>[];
+  final rowOf = {for (final row in shown) row.itemID: row};
+  final layout = layoutQueueGraph([
+    for (final row in shown)
+      QueueGraphItem(
+        id: row.itemID,
+        needs: [
+          for (final need in row.needs)
+            if (inGraph.contains(need)) need,
+        ],
+        notAlongside: [
+          for (final other in row.notAlongside)
+            if (inGraph.contains(other)) other,
+        ],
+      ),
+  ]);
   final laneOf = <String, int>{
     for (final (index, row) in holding.indexed) row.itemID: index + 1,
   };
-  for (final row in shown) {
-    final layer = layers[row.itemID] ?? 0;
-    final index = layerCounts[layer] ?? 0;
-    layerCounts[layer] = index + 1;
-    nodes.add(
-      FloorQueueNode(
-        itemID: row.itemID,
-        code: _orderCode(row.itemID),
-        title: row.title,
-        status: _queueStatus(row),
-        layer: layer,
-        index: index,
-        workerLabel: row.lane ? 'lane ${laneOf[row.itemID]}' : 'waiting',
-        metricLabel: '',
+  final nodes = <FloorQueueNode>[];
+  for (var layer = 0; layer < layout.columns.length; layer++) {
+    for (final (index, id) in layout.columns[layer].indexed) {
+      final row = rowOf[id];
+      if (row == null) continue;
+      nodes.add(
+        FloorQueueNode(
+          itemID: id,
+          code: _orderCode(id),
+          title: row.title,
+          status: _queueNodeStatus(row),
+          layer: layer,
+          index: index,
+          workerLabel: row.lane ? 'lane ${laneOf[id]}' : 'waiting',
+          metricLabel: '',
+          statusWord: _queueNodeStatusWord(row),
+          chain: layout.chainOf(id).all,
+        ),
+      );
+    }
+  }
+  final isolated = <FloorQueueIsolated>[
+    for (final id in layout.isolated)
+      if (rowOf[id] case final row?)
+        FloorQueueIsolated(
+          itemID: id,
+          code: _orderCode(id),
+          title: row.title,
+          status: _queueStatus(row),
+        ),
+  ];
+  final edges = <FloorQueueEdge>[
+    for (final route in layout.routes)
+      FloorQueueEdge(
+        from: route.from,
+        to: route.to,
+        notAlongside: route.notAlongside,
+        tracks: route.tracks,
       ),
-    );
-  }
-
-  final edges = <FloorQueueEdge>[];
-  final seen = <String>{};
-  for (final row in shown) {
-    for (final need in row.needs) {
-      if (!inGraph.contains(need)) continue;
-      // The order it needs comes first, so the conduit runs need -> order.
-      if (seen.add('need:$need>${row.itemID}')) {
-        edges.add(
-          FloorQueueEdge(from: need, to: row.itemID, notAlongside: false),
-        );
-      }
-    }
-  }
-  for (final row in shown) {
-    for (final other in row.notAlongside) {
-      if (!inGraph.contains(other)) continue;
-      // A not-alongside pair has no direction: draw it once, from the earlier
-      // of the two in queue order, so it is one conduit and not two.
-      final (
-        from,
-        to,
-      ) = _queueOrderOf(shown, row.itemID) <= _queueOrderOf(shown, other)
-          ? (row.itemID, other)
-          : (other, row.itemID);
-      if (seen.add('alongside:$from>$to')) {
-        edges.add(FloorQueueEdge(from: from, to: to, notAlongside: true));
-      }
-    }
-  }
+  ];
 
   return (
     lanes: List<FloorLaneSlot>.unmodifiable(laneSlots),
@@ -1283,7 +1342,36 @@ _QueueProjection _projectQueue(
     blocked: List<FloorQueueBlocked>.unmodifiable(blocked),
     nodes: List<FloorQueueNode>.unmodifiable(nodes),
     edges: List<FloorQueueEdge>.unmodifiable(edges),
+    isolated: List<FloorQueueIsolated>.unmodifiable(isolated),
+    gaps: List<double>.unmodifiable(layout.gaps),
   );
+}
+
+/// What a node's dot shows (factory queue page D3): running while it holds a
+/// lane, needs-you while its worker agent is parked on a request, blocked
+/// (`err`, Ember's colour for a blocked thing) while it waits on anything but
+/// a lane or a person, and idle while it waits for a lane.
+ThreadStatus _queueNodeStatus(QueueRow row) {
+  final status = _queueStatus(row);
+  if (status != ThreadStatus.idle) return status;
+  final waiting = (row.waiting ?? '').trim();
+  if (waiting.isEmpty || waiting == 'lane' || waiting == 'person') {
+    return ThreadStatus.idle;
+  }
+  return ThreadStatus.failed;
+}
+
+/// A node's status in the queue's words (factory queue page D3): running,
+/// waiting for a lane, blocked, ready, needs you.
+String _queueNodeStatusWord(QueueRow row) {
+  if (row.lane) return 'Running';
+  if (waitsOnPerson(row.waiting) && row.ask != null) return 'Needs you';
+  return switch ((row.waiting ?? '').trim()) {
+    '' => 'Ready',
+    'lane' => 'Waiting for a lane',
+    'person' => 'Waiting for you',
+    _ => 'Blocked',
+  };
 }
 
 /// One lane's slot, with the holder's step in words and how long it has held
@@ -1424,13 +1512,6 @@ DateTime? _queueTimeOf(String? raw) {
   return at;
 }
 
-int _queueOrderOf(List<QueueRow> rows, String itemID) {
-  for (final (index, row) in rows.indexed) {
-    if (row.itemID == itemID) return index;
-  }
-  return rows.length;
-}
-
 /// Why a waiting order waits, in words: "Waiting for a lane", "Waiting for
 /// *title*", "Waiting for *title* to finish (not run alongside)", "Waiting for
 /// disk", "Waiting for an agent slot", "Waiting for CI", "Waiting for you".
@@ -1483,37 +1564,6 @@ String _providerReason(FactoryQueueEntry entry) {
 String workerAskReason(FactoryWorkerAsk? ask) {
   final text = (ask?.text ?? '').trim();
   return text.isEmpty ? 'Waiting for you' : 'Waiting for you: $text';
-}
-
-/// The dependency layer of each order: one past the deepest thing it needs.
-///
-/// It walks the needs of the orders that are in the graph and nothing else, so
-/// a need outside it does not move anything. A cycle — which the bridge
-/// refuses — cannot spin here: an order already being walked counts as layer
-/// zero for that walk.
-Map<String, int> _queueLayers(List<QueueRow> rows, Set<String> inGraph) {
-  final byID = {for (final row in rows) row.itemID: row};
-  final memo = <String, int>{};
-  int layerOf(String id, Set<String> visiting) {
-    final known = memo[id];
-    if (known != null) return known;
-    final row = byID[id];
-    if (row == null || !visiting.add(id)) return 0;
-    var deepest = 0;
-    for (final need in row.needs) {
-      if (!inGraph.contains(need)) continue;
-      final needLayer = layerOf(need, visiting) + 1;
-      if (needLayer > deepest) deepest = needLayer;
-    }
-    visiting.remove(id);
-    memo[id] = deepest;
-    return deepest;
-  }
-
-  for (final row in rows) {
-    layerOf(row.itemID, <String>{});
-  }
-  return memo;
 }
 
 /// One order's card. [wait] is the queue's row for it when the queue says it

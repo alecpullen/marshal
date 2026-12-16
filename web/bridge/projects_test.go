@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"marshal/web/bridge/contract"
 )
 
 // projectEnv is a fleet with one registered project and a server.
@@ -1012,5 +1014,33 @@ func TestProjectsListNamesTheProjectRepo(t *testing.T) {
 	}
 	if got, ok := entry(root)["repoId"]; ok {
 		t.Fatalf("a removed repo was still reported as %v", got)
+	}
+}
+
+// TestProjectsListTheirID checks that `GET /api/projects` names each project's
+// opaque daemon id. It is what a client keys a project-scoped route by —
+// `PUT /api/marshal/access/default` takes an id and never a path — so a list
+// that omitted it would leave the project's access unsettable from the Studio.
+func TestProjectsListTheirID(t *testing.T) {
+	e, s, root := projectEnv(t)
+	want, ok := e.f.ws.ProjectID(root)
+	if !ok {
+		t.Fatalf("the registered project %s has no id", root)
+	}
+
+	var list []contract.ProjectStatus
+	decodeBody(t, doReq(t, s, http.MethodGet, "/api/projects", nil, nil), &list)
+	var found bool
+	for _, project := range list {
+		if project.Root != root {
+			continue
+		}
+		found = true
+		if project.ID != want {
+			t.Fatalf("project id = %q, want %q", project.ID, want)
+		}
+	}
+	if !found {
+		t.Fatalf("GET /api/projects has no entry for %s: %v", root, list)
 	}
 }

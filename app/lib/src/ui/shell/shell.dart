@@ -18,6 +18,7 @@ import '../../model/floor_model.dart';
 import '../../model/floor_timeline_model.dart';
 import '../../model/handoff_model.dart';
 import '../../model/hosts_model.dart' show HostDrain;
+import '../../model/marshal_access_model.dart';
 import '../../model/marshal_model.dart';
 import '../../model/model_choices.dart';
 import '../../model/new_project_model.dart';
@@ -1020,6 +1021,7 @@ class Studio extends StatefulWidget {
     this.rosterFor,
     this.ownerFor,
     this.projectFor,
+    this.marshalAccessFor,
     this.backlogFor,
     this.automationsFor,
     this.libraryFor,
@@ -1234,6 +1236,12 @@ class Studio extends StatefulWidget {
   /// Null leaves the project place planned, so a host that wires no settings
   /// never draws an editor that cannot save.
   final ProjectModel Function(String host, String root)? projectFor;
+
+  /// Builds what Marshal's own session may do in one project's factory, for
+  /// the Defaults tab's section of that name. Null leaves the section out, so
+  /// a host that wires no access never draws controls whose read could only
+  /// fail.
+  final MarshalAccessModel Function(String host, String root)? marshalAccessFor;
 
   /// Builds a project's backlog for one host and root (queue spec §8). Null
   /// leaves the Backlog tab saying the bridge holds none, so a host that wires
@@ -2704,6 +2712,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         root: root,
         host: host,
         build: build,
+        marshalAccess: widget.marshalAccessFor,
         backlog: widget.backlogFor,
         factory: widget.factory,
         store: widget.store,
@@ -5841,11 +5850,18 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
     WorkItemView view, {
     String? proposed,
   }) async {
+    final profiles = await widget.factory.verificationProfiles(
+      host,
+      view.projectRoot,
+    );
+    if (!context.mounted) return;
     final model = RevisionModel(
       approved: view.plan,
       spec: view.spec,
       baseRevision: view.revision,
       baseHash: view.baseHash,
+      activeCriteria: view.acceptanceCriteria,
+      profiles: profiles,
       submit: (plan) async {
         await widget.factory.proposeRevision(
           host,
@@ -5854,6 +5870,17 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
           spec: view.spec,
           baseRevision: view.revision,
           baseHash: view.baseHash,
+        );
+      },
+      submitWithCriteria: (plan, criteria) async {
+        await widget.factory.proposeRevision(
+          host,
+          view.id,
+          plan: plan,
+          spec: view.spec,
+          baseRevision: view.revision,
+          baseHash: view.baseHash,
+          acceptanceCriteria: criteria,
         );
       },
     );
@@ -5979,6 +6006,7 @@ class _ProjectPlace extends StatefulWidget {
     required this.host,
     required this.build,
     required this.store,
+    this.marshalAccess,
     this.backlog,
     this.factory,
     this.guard,
@@ -5995,6 +6023,10 @@ class _ProjectPlace extends StatefulWidget {
   final String root;
   final String host;
   final ProjectModel Function(String host, String root) build;
+
+  /// Builds what Marshal's own session may do in this project's factory. Null
+  /// leaves the Defaults tab's section of that name out.
+  final MarshalAccessModel Function(String host, String root)? marshalAccess;
 
   /// Builds the project's backlog (queue spec §8). Null leaves the Backlog tab
   /// saying the bridge holds none.
@@ -6032,6 +6064,15 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
     widget.root,
   );
 
+  /// What Marshal may do in this project's factory, built with the page and
+  /// rebuilt when the id its host reports for the project changes.
+  ///
+  /// The route is keyed by that id, and a host can answer the projects list
+  /// after the page is built (or mint the id later), so a model built with
+  /// none would say "no id yet" for the page's whole life.
+  MarshalAccessModel? _access;
+  String _accessId = '';
+
   /// The repository the evidence beside the editor was last read for.
   String _repo = '';
 
@@ -6043,6 +6084,7 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
     // The project's own settings are where its intake repository is, and that
     // is what the evidence offered beside the editor is filtered by.
     _model.addListener(_repositoryChanged);
+    _syncAccess();
   }
 
   @override
@@ -6051,8 +6093,22 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
     widget.factory?.removeListener(_changed);
     _model.removeListener(_repositoryChanged);
     _backlog?.dispose();
+    _access?.dispose();
     _model.dispose();
     super.dispose();
+  }
+
+  /// Builds the access model with the project's id as the store holds it now,
+  /// and rebuilds it when that id changes.
+  void _syncAccess() {
+    final build = widget.marshalAccess;
+    if (build == null) return;
+    final id = widget.store.projectId(widget.host, widget.root) ?? '';
+    if (_access != null && id == _accessId) return;
+    final held = _access;
+    _access = build(widget.host, widget.root);
+    _accessId = id;
+    held?.dispose();
   }
 
   /// Rebuilds when the project names another repository.
@@ -6069,7 +6125,9 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
   }
 
   void _changed() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    _syncAccess();
+    setState(() {});
   }
 
   @override
@@ -6113,6 +6171,7 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
       ),
       onNewWork: widget.onNewWork,
       backlog: _backlog,
+      access: _access,
       onOpenDraft: widget.onOpenDraft,
       observedChecks:
           factory?.observedChecks(
@@ -6485,11 +6544,15 @@ class _FloorItemHostState extends State<_FloorItemHost> {
   ) async {
     final store = widget.factory;
     if (store == null) return;
+    final profiles = await store.verificationProfiles(host, view.projectRoot);
+    if (!context.mounted) return;
     final model = RevisionModel(
       approved: view.plan,
       spec: view.spec,
       baseRevision: view.revision,
       baseHash: view.baseHash,
+      activeCriteria: view.acceptanceCriteria,
+      profiles: profiles,
       submit: (plan) async {
         await store.proposeRevision(
           host,
@@ -6498,6 +6561,17 @@ class _FloorItemHostState extends State<_FloorItemHost> {
           spec: view.spec,
           baseRevision: view.revision,
           baseHash: view.baseHash,
+        );
+      },
+      submitWithCriteria: (plan, criteria) async {
+        await store.proposeRevision(
+          host,
+          view.id,
+          plan: plan,
+          spec: view.spec,
+          baseRevision: view.revision,
+          baseHash: view.baseHash,
+          acceptanceCriteria: criteria,
         );
       },
     );

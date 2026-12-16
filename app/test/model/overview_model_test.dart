@@ -501,14 +501,16 @@ void main() {
     addTearDown(inbox.dispose);
 
     // The bridge answers oldest first (/api/audit/events is the audit tail,
-    // which reads oldest first), so event 0 is the oldest and event 9 the
-    // newest.
-    // The card is the newest six of them, drawn newest first: the last event
-    // the bridge sent leads, and the window's oldest six are dropped.
+    // which reads oldest first), so event 0 is the oldest and the last event
+    // the newest.
+    // The card is the newest [overviewActivity] of them, drawn newest first:
+    // the last event the bridge sent leads, and the oldest are dropped.
     final audit = [
-      for (var i = 0; i < 10; i++)
+      for (var i = 0; i < overviewActivity + 5; i++)
         AuditEvent(
-          ts: now.subtract(Duration(minutes: 9 - i)).toIso8601String(),
+          ts: now
+              .subtract(Duration(minutes: overviewActivity + 4 - i))
+              .toIso8601String(),
           event: 'agent.spawn',
           detail: 'event $i',
         ),
@@ -523,17 +525,138 @@ void main() {
 
     expect(overview.activity, hasLength(overviewActivity));
     expect(
+      overview.activity.first.detail,
+      audit.last.detail,
+      reason: 'the newest event sent is the first row',
+    );
+    expect(
       [for (final event in overview.activity) event.detail],
-      ['event 9', 'event 8', 'event 7', 'event 6', 'event 5', 'event 4'],
+      [
+        for (
+          var i = audit.length - 1;
+          i >= audit.length - overviewActivity;
+          i--
+        )
+          'event $i',
+      ],
     );
     // Pinned as order, not just length: the last event sent is the first row,
     // and the rows run newest to oldest.
-    expect(overview.activity.first.detail, audit.last.detail);
     expect(
       overview.activity.last.detail,
       audit[audit.length - overviewActivity].detail,
     );
   });
+
+  test('a merged activity feed keeps the host behind each line', () async {
+    final fixture = await ModelFixture.start([
+      const FixtureHost(name: 'local'),
+    ], now: now);
+    await fixture.refresh();
+    final inbox = InboxModel(fixture.store, client: fixture.clientFor);
+    addTearDown(inbox.dispose);
+
+    final overview = buildOverview(
+      fixture.store,
+      inbox,
+      audit: FleetAudit(
+        readings: [
+          HostReading(
+            host: 'local',
+            at: now,
+            value: [
+              AuditEvent(
+                ts: now.subtract(const Duration(minutes: 5)).toIso8601String(),
+                event: 'agent.spawn',
+              ),
+            ],
+          ),
+          HostReading(
+            host: 'studio',
+            at: now,
+            value: [
+              AuditEvent(
+                ts: now.subtract(const Duration(minutes: 1)).toIso8601String(),
+                event: 'agent.stop',
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+
+    // Newest first across the sources, and every line still knows its host:
+    // a merged feed drawn without one would read as a single history.
+    expect(
+      [for (final sourced in overview.sourcedActivity) sourced.host],
+      ['studio', 'local'],
+    );
+    expect(
+      [for (final sourced in overview.sourcedActivity) sourced.event.event],
+      ['agent.stop', 'agent.spawn'],
+    );
+  });
+
+  test(
+    'a host that did not answer the spend is named, the rest still add',
+    () async {
+      final fixture = await ModelFixture.start([
+        const FixtureHost(name: 'local'),
+      ], now: now);
+      await fixture.refresh();
+      final inbox = InboxModel(fixture.store, client: fixture.clientFor);
+      addTearDown(inbox.dispose);
+
+      const totals = UsageTotals(
+        costUSD: 2,
+        promptTokens: 10,
+        completionTokens: 5,
+        agentHours: 0.1,
+        pRsShipped: 0,
+      );
+      final mixed = FleetUsage(
+        by: 'project',
+        readings: [
+          HostReading(
+            host: 'local',
+            at: now,
+            value: const UsageReport(
+              range: fleetUsageWindow,
+              totals: totals,
+              series: [UsagePoint(key: '/srv/alpha', costUSD: 2, tokens: 15)],
+            ),
+          ),
+          HostReading(
+            host: 'build-box',
+            at: now,
+            failure: 'connection refused',
+          ),
+        ],
+      );
+
+      expect(
+        [for (final failure in mixed.failures) failure.host],
+        ['build-box'],
+      );
+      expect(mixed.failures.single.failure, 'connection refused');
+      expect(
+        mixed.totals?.costUSD,
+        2,
+        reason: 'the host that answered still adds',
+      );
+
+      // The Overview draws the same list beneath its spend card.
+      final overview = buildOverview(
+        fixture.store,
+        inbox,
+        usageByProject: mixed,
+      );
+      expect(
+        [for (final failure in overview.spendFailures) failure.host],
+        ['build-box'],
+      );
+    },
+  );
 
   test('a project\'s pulls are counted by state', () async {
     final fixture = await ModelFixture.start([
@@ -670,12 +793,13 @@ void main() {
       expect([for (final row in rows) row.host], ['local', 'studio']);
       expect([for (final row in rows) row.spendUSD], [1.50, 4.25]);
 
-      // Two aliases of one daemon count once in the summed series.
+      // Each host keeps its own project key: `<host> · <project>` when several
+      // hosts answered, so one daemon's spend never lands under another's.
       expect(
-        byProject.series.single.costUSD,
-        closeTo(5.75, 1e-9),
-        reason: 'the studio alias reaches the same daemon and adds nothing',
+        {for (final point in byProject.series) point.key: point.costUSD},
+        {'local · /srv/alpha': 1.50, 'studio · /srv/alpha': 4.25},
       );
+      // Two aliases of one daemon count once in the series.
       expect(byProject.sources, hasLength(3));
 
       // One host could not answer, so the fleet total is partial and names it

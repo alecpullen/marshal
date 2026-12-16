@@ -140,8 +140,8 @@ issues, and so does a route the client issues that has no row.
 | POST | `/api/library/skills/confirm` | confirmSkill |  |
 | POST | `/api/library/skills/discard` | discardSkill |  |
 | POST | `/api/library/skills/preview` | previewSkill |  |
-| GET | `/api/marshal/access?host=…` | marshalAccess |  |
-| PUT | `/api/marshal/access/default` | putMarshalAccessDefault |  |
+| GET | `/api/marshal/access?host=…` | marshalAccess | the project page's section and a task's access row |
+| PUT | `/api/marshal/access/default` | putMarshalAccessDefault | the project page sets what Marshal may do |
 | PUT | `/api/marshal/access/override` | putMarshalAccessOverride |  |
 | PUT | `/api/marshal/access/selection` | putMarshalSelection |  |
 | GET | `/api/models` | models |  |

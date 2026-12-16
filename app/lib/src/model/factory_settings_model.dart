@@ -138,7 +138,9 @@ class FactorySettingsModel extends ChangeNotifier {
     if (turns > 0) parts.add('$turns ${turns == 1 ? 'turn' : 'turns'}');
     final requests = budget.requests ?? 0;
     if (requests > 0) {
-      parts.add('$requests ${requests == 1 ? 'request' : 'requests'} in flight');
+      parts.add(
+        '$requests ${requests == 1 ? 'request' : 'requests'} in flight',
+      );
     }
     final codes = budget.capacityErrorCodes ?? const <String>[];
     final cap = parts.isEmpty ? 'no cap' : parts.join(' and ');
@@ -226,7 +228,9 @@ class FactorySettingsModel extends ChangeNotifier {
               // are sent back as they were read, so saving the lanes never
               // clears a pool or a cap.
               providerPools: _providerPools.isEmpty ? null : _providerPools,
-              providerBudgets: _providerBudgets.isEmpty ? null : _providerBudgets,
+              providerBudgets: _providerBudgets.isEmpty
+                  ? null
+                  : _providerBudgets,
             ),
             _eTag,
           ),

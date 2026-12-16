@@ -110,7 +110,9 @@ HandoffChoices _pooledChoices() => HandoffChoices(
           model: 'openscale/deepseek/deepseek-v4.1-flash',
           thinking: 'high',
         ),
-        FactoryProviderPoolRoute(model: 'ollama-cloud/deepseek-v4.1-flash:1214'),
+        FactoryProviderPoolRoute(
+          model: 'ollama-cloud/deepseek-v4.1-flash:1214',
+        ),
       ],
     ),
   ],
@@ -1881,9 +1883,7 @@ void main() {
 
       expect(model.canApprove, isTrue);
       expect(model.draft.config.implementerPool, isNull);
-      expect(model.draft.config.implementerRouting, {
-        'model': 'local/single',
-      });
+      expect(model.draft.config.implementerRouting, {'model': 'local/single'});
 
       model.set(HandoffField.implementerPool, 'pilot');
 
@@ -1894,11 +1894,9 @@ void main() {
         isNull,
         reason: 'the bridge refuses a pool and a pinned route together',
       );
-      expect(
-        config.reviewerRouting,
-        {'model': 'local/single'},
-        reason: 'a pool covers the implementer alone',
-      );
+      expect(config.reviewerRouting, {
+        'model': 'local/single',
+      }, reason: 'a pool covers the implementer alone');
       expect(model.words(HandoffField.implementerPool), 'pilot');
       expect(model.canApprove, isTrue);
     });
@@ -1922,9 +1920,7 @@ void main() {
       model.reset(HandoffField.implementerPool);
       expect(model.isOverridden(HandoffField.implementerPool), isFalse);
       expect(model.draft.config.implementerPool, isNull);
-      expect(model.draft.config.implementerRouting, {
-        'model': 'local/single',
-      });
+      expect(model.draft.config.implementerRouting, {'model': 'local/single'});
       expect(model.canApprove, isTrue);
     });
 
@@ -1945,13 +1941,12 @@ void main() {
       addTearDown(model.dispose);
 
       expect(model.choices.providerPools, isEmpty);
-      expect(model.words(HandoffField.implementerPool),
-          'No pool — choose a model');
-      expect(model.canApprove, isFalse);
       expect(
-        model.blockers,
-        contains('Choose a model for the implementer.'),
+        model.words(HandoffField.implementerPool),
+        'No pool — choose a model',
       );
+      expect(model.canApprove, isFalse);
+      expect(model.blockers, contains('Choose a model for the implementer.'));
     });
 
     // A kept draft converts from what the bridge stored, so the pool is kept
@@ -1983,8 +1978,10 @@ void main() {
       addTearDown(model.dispose);
 
       expect(model.draftContent.implementerPoolOverride, isNull);
-      expect(model.draftContent.toJson().containsKey('implementerPoolOverride'),
-          isFalse);
+      expect(
+        model.draftContent.toJson().containsKey('implementerPoolOverride'),
+        isFalse,
+      );
     });
 
     // Reopening a draft that selected a pool shows the pool and the model
@@ -2001,10 +1998,7 @@ void main() {
         create: (_) async => throw UnimplementedError('never posted'),
       );
       addTearDown(stored.dispose);
-      stored.set(
-        HandoffField.implementerPool,
-        'pilot',
-      );
+      stored.set(HandoffField.implementerPool, 'pilot');
       final content = stored.draftContent;
 
       // A draft written before the pool choice held a model override beside

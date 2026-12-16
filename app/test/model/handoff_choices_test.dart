@@ -271,7 +271,9 @@ void main() {
           model: 'openscale/deepseek/deepseek-v4.1-flash',
           thinking: 'high',
         ),
-        FactoryProviderPoolRoute(model: 'ollama-cloud/deepseek-v4.1-flash:1214'),
+        FactoryProviderPoolRoute(
+          model: 'ollama-cloud/deepseek-v4.1-flash:1214',
+        ),
       ],
     );
     final choices = HandoffChoices.of(

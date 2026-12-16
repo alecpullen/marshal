@@ -1356,6 +1356,8 @@ class AuditRecord {
     required this.status,
     this.reason,
     this.requestID,
+    this.summary,
+    this.changes,
   });
 
   /// TS is when the request was answered, RFC 3339 with nanoseconds, UTC.
@@ -1397,6 +1399,17 @@ class AuditRecord {
   /// RequestID is the caller's own request id, when it sent one: a retry is
   /// then readable as a retry.
   final String? requestID;
+  /// Summary is the record's one fragment: its verb and what it acts on, as
+  /// a sentence that follows the actor ("changed the factory's host
+  /// settings"). The daemon writes it from its own table when it records
+  /// (D7). It is empty on a record written before summaries existed, and
+  /// a reader must accept that.
+  final String? summary;
+  /// Changes are the fields a settings write changed, each with its name
+  /// and, only when the field is on the allowlist, its new value (D8). It
+  /// is empty on a record of anything but a settings write, and on a
+  /// record written before changes were recorded.
+  final List<AuditChange>? changes;
 
   factory AuditRecord.fromJson(Map<String, dynamic> json) {
     return AuditRecord(
@@ -1420,6 +1433,11 @@ class AuditRecord {
       status: (json['status'] as num).toInt(),
       reason: json['reason'] as String?,
       requestID: json['requestId'] as String?,
+      summary: json['summary'] as String?,
+      changes: _listOrNull(
+        json['changes'],
+        (value) => _object(value, AuditChange.fromJson),
+      ),
     );
   }
 
@@ -1458,6 +1476,46 @@ class AuditRecord {
     }
     if (requestID != null) {
       json['requestId'] = requestID;
+    }
+    if (summary != null) {
+      json['summary'] = summary;
+    }
+    if (changes != null) {
+      json['changes'] = [
+        for (final value in changes!) value.toJson(),
+      ];
+    }
+    return json;
+  }
+}
+
+/// AuditChange is one field a settings write changed (D8): the field's name and,
+/// only when the field is on the allowlist, its new value as one short line of
+/// plain text. A field not on the allowlist has no value at all.
+class AuditChange {
+  const AuditChange({
+    required this.field,
+    this.value,
+  });
+
+  /// Field is the setting's name, as the settings document names it.
+  final String field;
+  /// Value is the field's new value, cut to one short line, and set only
+  /// when the field is on the allowlist.
+  final String? value;
+
+  factory AuditChange.fromJson(Map<String, dynamic> json) {
+    return AuditChange(
+      field: json['field'] as String,
+      value: json['value'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['field'] = field;
+    if (value != null) {
+      json['value'] = value;
     }
     return json;
   }
@@ -23415,6 +23473,7 @@ enum TrustState {
 /// ProjectStatus is one project as GET /api/projects reports it.
 class ProjectStatus {
   const ProjectStatus({
+    this.id,
     required this.root,
     required this.available,
     this.error,
@@ -23426,6 +23485,12 @@ class ProjectStatus {
     this.rawEnums = const {},
   });
 
+  /// ID is the daemon's opaque project id: the key every project-scoped
+  /// route that cannot take a path uses, `PUT /api/marshal/access/default`
+  /// among them. It is empty for a root the daemon has not minted one for,
+  /// which is what lets a client tell "no id yet" from an id it did not
+  /// expect.
+  final String? id;
   final String root;
   final bool available;
   final String? error;
@@ -23462,6 +23527,7 @@ class ProjectStatus {
       rawEnums['trust'] = trustWire;
     }
     return ProjectStatus(
+      id: json['id'] as String?,
       root: json['root'] as String,
       available: json['available'] as bool,
       error: json['error'] as String?,
@@ -23479,6 +23545,9 @@ class ProjectStatus {
 
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
+    if (id != null) {
+      json['id'] = id;
+    }
     json['root'] = root;
     json['available'] = available;
     if (error != null) {

@@ -280,19 +280,20 @@ void main() {
     await pump(tester, FactorySection(model: model));
 
     expect(model.hasPools, isTrue);
-    expect(find.text('Implementer pools. A turn takes the first route whose '
-        'provider has room: the primary first, then the overflow.'),
-        findsOneWidget);
+    expect(
+      find.text(
+        'Implementer pools. A turn takes the first route whose '
+        'provider has room: the primary first, then the overflow.',
+      ),
+      findsOneWidget,
+    );
     // Each pool's name and ordered routes, with the effort it starts at.
     expect(find.text('pilot'), findsOneWidget);
     expect(
       find.text('openscale/deepseek/deepseek-v4.1-flash · high'),
       findsOneWidget,
     );
-    expect(
-      find.text('ollama-cloud/deepseek-v4.1-flash:1214'),
-      findsOneWidget,
-    );
+    expect(find.text('ollama-cloud/deepseek-v4.1-flash:1214'), findsOneWidget);
     // Each capped profile: its turns and requests, and its capacity code.
     expect(
       find.text(
@@ -303,9 +304,7 @@ void main() {
     expect(find.text('ollama-cloud: 4 turns'), findsOneWidget);
   });
 
-  testWidgets('saving the lanes keeps the host pools and caps', (
-    tester,
-  ) async {
+  testWidgets('saving the lanes keeps the host pools and caps', (tester) async {
     final transport = _Scripted({
       'GET /api/factory/host-settings': [
         Response(

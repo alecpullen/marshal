@@ -15,9 +15,8 @@ String poolRouteWords(FactoryProviderPoolRoute route) {
 
 /// A pool's ordered routes in one line, the primary first and the overflow
 /// after it, so a person reads what the pool will try in order.
-String poolRoutesWords(List<FactoryProviderPoolRoute> routes) => [
-  for (final route in routes) poolRouteWords(route),
-].join(', ');
+String poolRoutesWords(List<FactoryProviderPoolRoute> routes) =>
+    [for (final route in routes) poolRouteWords(route)].join(', ');
 
 /// One registered repository, as a handoff may choose it.
 @immutable

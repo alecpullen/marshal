@@ -115,7 +115,11 @@ settled here, the deviations from its letter, and what is not done.
   `revision_follow_up_confirm` are not surfaced.
 - **The Changes tab is a slot**: `WorkItemScreen` accepts F4's tab for the
   item's branch and says the change is not being read when the host passes
-  none. The shell does not yet build one for a work item.
+  none. The shell does not yet build one for a work item, and nothing in the
+  Studio opens a candidate location yet. A shadow Open Code Review finding is
+  therefore a plain fact: `ChecksTab` opens a finding's location only when
+  its host supplies `onOpenOcrLocation`, and the link waits until the shell
+  supplies both the Changes tab and a way to open a file and line in it.
 
 ## Environment notes
 

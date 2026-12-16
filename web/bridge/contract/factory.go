@@ -178,7 +178,7 @@ type FactoryAcceptanceCriterion struct {
 const (
 	FactoryAcceptanceModeObserve  = "observe"
 	FactoryAcceptanceModeRequired = "required"
-	FactoryAcceptanceMaxCriteria = 8
+	FactoryAcceptanceMaxCriteria  = 8
 )
 
 // FactoryResolvedAcceptanceCriterion is one criterion with the profile
@@ -599,6 +599,20 @@ type FindingAnswer struct {
 	Fixed bool   `json:"fixed"`
 }
 
+// FactoryOCRDisposition is the reviewer's validated adjudication of one OCR
+// evidence finding in assisted mode (factory OCR D5): the run and evidence id,
+// the status (confirmed, duplicate, dismissed or unverified), the reviewer's
+// reason, and for a confirmed or duplicate evidence id the 1-based index of
+// the retained report finding it maps to. OCR severity stays separate and is
+// never copied onto the finding.
+type FactoryOCRDisposition struct {
+	RunID      string `json:"runId,omitempty"`
+	EvidenceID string `json:"evidenceId"`
+	Status     string `json:"status"`
+	Reason     string `json:"reason,omitempty"`
+	Finding    int    `json:"finding,omitempty"`
+}
+
 type FactoryReport struct {
 	OperationID      string            `json:"operationId"`
 	Outcome          string            `json:"outcome"`
@@ -647,6 +661,11 @@ type FactoryReport struct {
 	// review, and appended last so a report journalled before it existed keeps
 	// its bytes.
 	FindingAnswers []FindingAnswer `json:"findingAnswers,omitempty"`
+	// OCRDispositions is the reviewer's validated adjudication of the OCR
+	// evidence supplied in assisted mode (factory OCR D5), resolved against
+	// this report's retained findings. It is omitted when empty and appended
+	// last, so a report journalled before it existed keeps its bytes.
+	OCRDispositions []FactoryOCRDisposition `json:"ocrDispositions,omitempty"`
 }
 
 // FactoryNarration is the engineer's account of the change: the issue and the
@@ -1801,7 +1820,7 @@ type FactoryDefaultsView struct {
 	// argv, and are absent when the host serves no catalog, so a legacy host
 	// keeps the defaults answer it always gave.
 	VerificationProfiles []FactoryVerificationProfileView `json:"verificationProfiles,omitempty"`
-	SettingsVersion      string                            `json:"settingsVersion"`
+	SettingsVersion      string                           `json:"settingsVersion"`
 }
 
 // FactoryVerificationProfileView is one host-advertised verification profile a

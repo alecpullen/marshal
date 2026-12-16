@@ -21,6 +21,7 @@ const (
 	FactoryAcceptanceModeRequired = contract.FactoryAcceptanceModeRequired
 	FactoryAcceptanceMaxCriteria  = contract.FactoryAcceptanceMaxCriteria
 )
+
 type (
 	// FactorySubagentOverrides is contract.FactorySubagentOverrides.
 	FactorySubagentOverrides = contract.FactorySubagentOverrides
@@ -43,6 +44,8 @@ type (
 	FactoryOCRFinding = contract.FactoryOCRFinding
 	// FactoryOCRRun is contract.FactoryOCRRun.
 	FactoryOCRRun = contract.FactoryOCRRun
+	// FactoryOCRDisposition is contract.FactoryOCRDisposition.
+	FactoryOCRDisposition = contract.FactoryOCRDisposition
 	// FactoryPrePushCheck is contract.FactoryPrePushCheck.
 	FactoryPrePushCheck = contract.FactoryPrePushCheck
 	// FactoryPrePush is contract.FactoryPrePush.

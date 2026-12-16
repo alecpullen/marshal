@@ -10843,6 +10843,54 @@ class FindingAnswer {
   }
 }
 
+/// FactoryOCRDisposition is the reviewer's validated adjudication of one OCR
+/// evidence finding in assisted mode (factory OCR D5): the run and evidence id,
+/// the status (confirmed, duplicate, dismissed or unverified), the reviewer's
+/// reason, and for a confirmed or duplicate evidence id the 1-based index of
+/// the retained report finding it maps to. OCR severity stays separate and is
+/// never copied onto the finding.
+class FactoryOCRDisposition {
+  const FactoryOCRDisposition({
+    this.runID,
+    required this.evidenceID,
+    required this.status,
+    this.reason,
+    this.finding,
+  });
+
+  final String? runID;
+  final String evidenceID;
+  final String status;
+  final String? reason;
+  final int? finding;
+
+  factory FactoryOCRDisposition.fromJson(Map<String, dynamic> json) {
+    return FactoryOCRDisposition(
+      runID: json['runId'] as String?,
+      evidenceID: json['evidenceId'] as String,
+      status: json['status'] as String,
+      reason: json['reason'] as String?,
+      finding: (json['finding'] as num?)?.toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (runID != null) {
+      json['runId'] = runID;
+    }
+    json['evidenceId'] = evidenceID;
+    json['status'] = status;
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    if (finding != null) {
+      json['finding'] = finding;
+    }
+    return json;
+  }
+}
+
 class FactoryReport {
   const FactoryReport({
     required this.operationID,
@@ -10860,6 +10908,7 @@ class FactoryReport {
     this.remaining,
     this.leftForPerson,
     this.findingAnswers,
+    this.ocrDispositions,
   });
 
   final String operationID;
@@ -10909,6 +10958,11 @@ class FactoryReport {
   /// review, and appended last so a report journalled before it existed keeps
   /// its bytes.
   final List<FindingAnswer>? findingAnswers;
+  /// OCRDispositions is the reviewer's validated adjudication of the OCR
+  /// evidence supplied in assisted mode (factory OCR D5), resolved against
+  /// this report's retained findings. It is omitted when empty and appended
+  /// last, so a report journalled before it existed keeps its bytes.
+  final List<FactoryOCRDisposition>? ocrDispositions;
 
   factory FactoryReport.fromJson(Map<String, dynamic> json) {
     return FactoryReport(
@@ -10944,6 +10998,10 @@ class FactoryReport {
       findingAnswers: _listOrNull(
         json['findingAnswers'],
         (value) => _object(value, FindingAnswer.fromJson),
+      ),
+      ocrDispositions: _listOrNull(
+        json['ocrDispositions'],
+        (value) => _object(value, FactoryOCRDisposition.fromJson),
       ),
     );
   }
@@ -10981,6 +11039,11 @@ class FactoryReport {
     if (findingAnswers != null) {
       json['findingAnswers'] = [
         for (final value in findingAnswers!) value.toJson(),
+      ];
+    }
+    if (ocrDispositions != null) {
+      json['ocrDispositions'] = [
+        for (final value in ocrDispositions!) value.toJson(),
       ];
     }
     return json;

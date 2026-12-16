@@ -600,16 +600,16 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 			return result, err
 		}
 	}
-	promptItem := item
 	if factoryOCRPromptAssisted(item, effect) && w.fleet.factory != nil && w.fleet.factory.store != nil {
 		// The assisted pass has just persisted matching evidence on the round;
-		// the reviewer prompt renders it from the latest journal record (D5).
-		// Shadow never renders evidence, so its prompt stays exactly as it was.
+		// the reviewer prompt and the synthesis both read the latest journal
+		// record so they carry the same quoted evidence ids (D5). Shadow never
+		// renders or adjudicates evidence, so its item stays exactly as it was.
 		if latest, getErr := w.fleet.factory.store.Get(item.ID); getErr == nil {
-			promptItem = latest
+			item = latest
 		}
 	}
-	prompt, err := buildFactoryPrompt(promptItem, effect, unintegrated, builtOn, factoryResumedFromYield(item, effect))
+	prompt, err := buildFactoryPrompt(item, effect, unintegrated, builtOn, factoryResumedFromYield(item, effect))
 	if err != nil {
 		return result, err
 	}

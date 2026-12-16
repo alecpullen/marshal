@@ -947,3 +947,203 @@ func synthRepeatRunes(r rune, n int) []rune {
 	}
 	return out
 }
+
+func ocrAttributionFinding(severity, title, path string) map[string]any {
+	return map[string]any{
+		"severity": severity, "title": title, "path": path,
+		"line": 0, "body": "", "outsideRepair": false,
+	}
+}
+
+func ocrAttributionDisposition(runID, evidenceID, status, reason string, finding int) map[string]any {
+	return map[string]any{
+		"runId": runID, "evidenceId": evidenceID, "status": status,
+		"reason": reason, "finding": finding,
+	}
+}
+
+func ocrAttributionPayload(t *testing.T, findings, dispositions []map[string]any) []byte {
+	t.Helper()
+	payload := map[string]any{
+		"outcome": "complete", "summary": "Reviewed.", "question": "", "reason": "",
+		"inputsAccessible": true, "findings": findings,
+	}
+	if dispositions != nil {
+		payload["ocrDispositions"] = dispositions
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+// TestOCRAttribution covers the synthesis engine's OCR adjudications (factory
+// OCR D5): supplied ids only, duplicate and malformed entries unverified,
+// missing dispositions visibly unverified, repeated titles and dropped empty
+// nits independent of attribution, Marshal severity kept separate, old replies
+// without dispositions, and earlier round answers preserved beside them.
+func TestOCRAttribution(t *testing.T) {
+	ocrCtx := &acpwire.SynthesizeOCRContext{RunID: "run-1", EvidenceIDs: []string{"f1", "f2", "f3"}}
+
+	t.Run("constrains to supplied ids and conflicts stay unverified", func(t *testing.T) {
+		raw := ocrAttributionPayload(t,
+			[]map[string]any{ocrAttributionFinding("blocking", "loop never ends", "a.go")},
+			[]map[string]any{
+				ocrAttributionDisposition("run-1", "f1", "confirmed", "verified in source", 1),
+				ocrAttributionDisposition("run-1", "f1", "dismissed", "changed my mind", 0),
+				ocrAttributionDisposition("run-1", "f3", "confirmed", "no finding reference", 0),
+				ocrAttributionDisposition("run-1", "zz", "confirmed", "invented id", 1),
+			})
+		res, err := synthesizeParse(raw, acpwire.SynthesizeRoleReviewer, ocrCtx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.OCRDispositions) != 3 {
+			t.Fatalf("dispositions = %+v, want the three supplied ids in order", res.OCRDispositions)
+		}
+		for _, d := range res.OCRDispositions {
+			if d.Status != "unverified" || d.Finding != 0 {
+				t.Fatalf("disposition %+v, want visibly unverified with no finding", d)
+			}
+		}
+		if res.OCRDispositions[1].EvidenceID != "f2" || res.OCRDispositions[1].Reason != "no disposition recorded" {
+			t.Fatalf("missing disposition = %+v", res.OCRDispositions[1])
+		}
+		for _, d := range res.OCRDispositions {
+			if d.EvidenceID == "zz" {
+				t.Fatal("an unsupplied evidence id was kept")
+			}
+		}
+	})
+
+	t.Run("repeated titles and dropped empty nits stay independent", func(t *testing.T) {
+		raw := ocrAttributionPayload(t,
+			[]map[string]any{
+				{"severity": "nit", "title": "", "path": "a.go", "line": 0, "body": "", "outsideRepair": false},
+				ocrAttributionFinding("should-fix", "Same title", "a.go"),
+				ocrAttributionFinding("should-fix", "Same title", "b.go"),
+			},
+			[]map[string]any{
+				ocrAttributionDisposition("run-1", "f1", "confirmed", "verified", 3),
+				ocrAttributionDisposition("run-1", "f2", "duplicate", "same as the other", 2),
+			})
+		res, err := synthesizeParse(raw, acpwire.SynthesizeRoleReviewer, ocrCtx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Findings) != 2 {
+			t.Fatalf("findings = %+v, want the nameless nit dropped", res.Findings)
+		}
+		if res.Findings[0].Title != "Same title" || res.Findings[1].Title != "Same title" {
+			t.Fatalf("repeated titles were changed: %+v", res.Findings)
+		}
+		byID := map[string]acpwire.SynthesizeOCRDisposition{}
+		for _, d := range res.OCRDispositions {
+			byID[d.EvidenceID] = d
+		}
+		if byID["f1"].Status != "confirmed" || byID["f1"].Finding != 3 || byID["f2"].Finding != 2 {
+			t.Fatalf("dispositions = %+v, want positional references kept for repeated titles", res.OCRDispositions)
+		}
+	})
+
+	t.Run("capped severity stays Marshal's and invalid severity rejects", func(t *testing.T) {
+		raw := ocrAttributionPayload(t,
+			[]map[string]any{ocrAttributionFinding("should-fix", "bug", "a.go")},
+			[]map[string]any{ocrAttributionDisposition("run-1", "f1", "confirmed", "verified", 1)})
+		res, err := synthesizeParse(raw, acpwire.SynthesizeRoleReviewer, ocrCtx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Findings[0].Severity != "should-fix" {
+			t.Fatalf("finding severity = %q, want the reviewer's should-fix", res.Findings[0].Severity)
+		}
+		// An unknown severity still rejects the report even when a disposition
+		// confirms an OCR finding; OCR severity is never mapped onto it.
+		bad := ocrAttributionPayload(t,
+			[]map[string]any{ocrAttributionFinding("critical", "bug", "a.go")},
+			[]map[string]any{ocrAttributionDisposition("run-1", "f1", "confirmed", "verified", 1)})
+		if _, err := synthesizeParse(bad, acpwire.SynthesizeRoleReviewer, ocrCtx); err == nil {
+			t.Fatal("an invalid finding severity was accepted because a disposition confirmed it")
+		}
+		for _, d := range res.OCRDispositions {
+			if d.Status == "confirmed" && d.Reason != "verified" {
+				t.Fatalf("disposition reason = %q", d.Reason)
+			}
+		}
+	})
+
+	t.Run("old replies without dispositions and unrelated fields drop", func(t *testing.T) {
+		old := ocrAttributionPayload(t,
+			[]map[string]any{ocrAttributionFinding("blocking", "bug", "a.go")}, nil)
+		res, err := synthesizeParse(old, acpwire.SynthesizeRoleReviewer, ocrCtx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.OCRDispositions) != 3 {
+			t.Fatalf("old reply dispositions = %+v, want every supplied id unverified", res.OCRDispositions)
+		}
+		for _, d := range res.OCRDispositions {
+			if d.Status != "unverified" {
+				t.Fatalf("old reply disposition = %+v, want unverified", d)
+			}
+		}
+		// Old replies keep their bytes: an empty dispositions list is omitted.
+		encoded := string(mustMarshal(t, acpwire.SynthesizeReportResult{
+			Outcome: "complete", Summary: "Reviewed.", Findings: []acpwire.SynthesizeFinding{},
+		}))
+		if strings.Contains(encoded, "ocrDispositions") {
+			t.Fatalf("an old reply gained an ocrDispositions key: %s", encoded)
+		}
+		// Without an OCR context, dispositions are never stored.
+		withDisps := ocrAttributionPayload(t,
+			[]map[string]any{ocrAttributionFinding("blocking", "bug", "a.go")},
+			[]map[string]any{ocrAttributionDisposition("run-1", "f1", "confirmed", "verified", 1)})
+		plain, err := synthesizeParse(withDisps, acpwire.SynthesizeRoleReviewer, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if plain.OCRDispositions != nil {
+			t.Fatalf("dispositions survived without an OCR context: %+v", plain.OCRDispositions)
+		}
+		// An implementer never carries dispositions either.
+		impl := `{"outcome":"complete","summary":"done","question":"","reason":"","choices":[],"personOnly":false,"remaining":[],"leftForPerson":[],"narration":{"issue":"i","approach":"a","existingBehaviour":"","alternatives":"","tradeoffs":"","choice":"","verification":"","limitations":"","excerpts":[]},"ocrDispositions":[]}`
+		implRes, err := synthesizeParse([]byte(impl), acpwire.SynthesizeRoleImplementer, ocrCtx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if implRes.OCRDispositions != nil {
+			t.Fatalf("an implementer carried OCR dispositions: %+v", implRes.OCRDispositions)
+		}
+	})
+
+	t.Run("earlier round answers stay beside dispositions", func(t *testing.T) {
+		raw := ocrAttributionPayload(t,
+			[]map[string]any{ocrAttributionFinding("blocking", "bug", "a.go")},
+			[]map[string]any{ocrAttributionDisposition("run-1", "f1", "dismissed", "not a defect", 0)})
+		params := acpwire.SynthesizeReportParams{
+			Role: "reviewer", FinalMessage: "reviewed", OCRContext: ocrCtx,
+			ReviewContext: &acpwire.SynthesizeReviewContext{
+				RequiredAnswers: []string{"1/0"},
+				EarlierFindings: []string{"round 1 [should-fix] earlier (a.go) [id 1/0]"},
+			},
+		}
+		res, err := synthesizeParse(raw, acpwire.SynthesizeRoleReviewer, params.OCRContext)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.OCRDispositions) != 3 || res.OCRDispositions[0].Status != "dismissed" {
+			t.Fatalf("dispositions = %+v", res.OCRDispositions)
+		}
+		prompt := synthesizeUserPrompt(params)
+		if !strings.Contains(prompt, "- f1") || !strings.Contains(prompt, "never invent an evidence id") {
+			t.Fatalf("prompt does not constrain synthesis to the supplied ids: %s", prompt)
+		}
+		if !strings.Contains(prompt, "never map an OCR severity") {
+			t.Fatal("prompt does not keep OCR severity separate")
+		}
+		if !strings.Contains(prompt, "- 1/0") {
+			t.Fatalf("prompt lost the earlier round's required answer: %s", prompt)
+		}
+	})
+}

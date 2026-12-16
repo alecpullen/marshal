@@ -72,6 +72,33 @@ type SynthesizeReportParams struct {
 	// Driver is the trusted Factory dispatch attribution for this synthesis
 	// call: the item, approval, effect and the synthesis phase.
 	Driver *UsageDriver `json:"driver,omitempty"`
+	// OCRContext supplies the OCR evidence ids an assisted review may
+	// adjudicate (factory OCR D5): the run id and the evidence ids the
+	// reviewer prompt quoted. The synthesizer may name only these ids, and the
+	// field is absent on every other review.
+	OCRContext *SynthesizeOCRContext `json:"ocrContext,omitempty"`
+}
+
+// SynthesizeOCRContext is what an assisted reviewer synthesis is told about
+// the supplied OCR evidence: the run it came from and the evidence ids it may
+// adjudicate. The synthesizer may name only these ids.
+type SynthesizeOCRContext struct {
+	RunID       string   `json:"runId"`
+	EvidenceIDs []string `json:"evidenceIds,omitempty"`
+}
+
+// SynthesizeOCRDisposition is the reviewer's adjudication of one supplied OCR
+// evidence id (factory OCR D5): the run and evidence id, the status
+// (confirmed, duplicate, dismissed or unverified), the reviewer's reason, and
+// for a confirmed or duplicate id the optional 1-based reference to the final
+// report finding it maps to. OCR severity stays separate and is never copied
+// onto the finding.
+type SynthesizeOCRDisposition struct {
+	RunID      string `json:"runId,omitempty"`
+	EvidenceID string `json:"evidenceId"`
+	Status     string `json:"status"`
+	Reason     string `json:"reason,omitempty"`
+	Finding    int    `json:"finding,omitempty"`
 }
 
 // SynthesizeGitContext is the round's committed changes, between the round's
@@ -149,6 +176,10 @@ type SynthesizeReportResult struct {
 	// should-fix finding of the review before: whether the repair fixed it
 	// (design D5). Empty on a first review.
 	FindingAnswers []SynthesizeFindingAnswer `json:"findingAnswers,omitempty"`
+	// OCRDispositions is a reviewer's adjudication of the OCR evidence
+	// supplied in assisted mode (factory OCR D5). It is empty on every other
+	// review, and omitted when empty.
+	OCRDispositions []SynthesizeOCRDisposition `json:"ocrDispositions,omitempty"`
 	// Narration is a completed implementer's account of the change.
 	Narration *SynthesizeNarration `json:"narration,omitempty"`
 	// Model and Attempts are diagnostics: which model answered, and how many

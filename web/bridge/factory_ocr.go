@@ -645,6 +645,79 @@ func factoryOCRRunValidate(run *FactoryOCRRun) error {
 	return nil
 }
 
+// factoryOCREvidenceFindings sanitizes a run's persisted findings for the
+// reviewer prompt and the synthesis context alike: invalid paths are dropped,
+// evidence is bounded to 64 KiB, findings to 40, and an omitted id gets a
+// stable local id. The second answer says whether anything was truncated or
+// dropped.
+func factoryOCREvidenceFindings(run *FactoryOCRRun) ([]FactoryOCRFinding, bool) {
+	if run == nil {
+		return nil, false
+	}
+	budget := factoryOCRMaxEvidenceBytes
+	truncated := run.Truncated
+	findings := make([]FactoryOCRFinding, 0, len(run.Findings))
+	usedIDs := map[string]bool{}
+	for n, f := range run.Findings {
+		if len(findings) >= factoryOCRMaxFindings {
+			truncated = true
+			break
+		}
+		path, cut := factoryOCRClipString(strings.TrimSpace(f.Path), factoryOCRMaxPathBytes)
+		truncated = truncated || cut
+		path = strings.TrimSpace(path)
+		if path == "" || factorySnapshotPathProblem(path) != "" {
+			continue
+		}
+		if budget <= 0 {
+			truncated = true
+			break
+		}
+		explanation, cut := factoryOCRClipString(f.Explanation, budget)
+		truncated = truncated || cut
+		budget -= len(explanation)
+		id, cut := factoryOCRClipString(strings.TrimSpace(f.ID), factoryOCRMaxIDBytes)
+		truncated = truncated || cut
+		if id == "" {
+			// An omitted id still gets a stable local id the reviewer cites.
+			id = fmt.Sprintf("f%d", n+1)
+		}
+		unique := id
+		for suffix := 2; usedIDs[unique]; suffix++ {
+			unique = fmt.Sprintf("%s-%d", id, suffix)
+		}
+		usedIDs[unique] = true
+		category, cut := factoryOCRClipString(strings.TrimSpace(f.Category), factoryOCRMaxCategoryBytes)
+		truncated = truncated || cut
+		start, end := f.StartLine, f.EndLine
+		if start < 0 {
+			start = 0
+		}
+		if end < 0 {
+			end = 0
+		}
+		if start > 0 && end == 0 {
+			end = start
+		}
+		if end > 0 && start == 0 {
+			start = end
+		}
+		if start > 0 && end > 0 && end < start {
+			start, end = end, start
+		}
+		findings = append(findings, FactoryOCRFinding{
+			ID:          unique,
+			Severity:    factoryOCRSeverity(f.Severity),
+			Category:    category,
+			Path:        path,
+			StartLine:   start,
+			EndLine:     end,
+			Explanation: explanation,
+		})
+	}
+	return findings, truncated
+}
+
 // factoryOCRReviewWire is the wire shape session/ocr_review answers with,
 // decoded here because web/ is standard-library-only.
 type factoryOCRReviewWire struct {

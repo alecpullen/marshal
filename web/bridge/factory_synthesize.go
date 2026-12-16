@@ -57,6 +57,18 @@ type factorySynthRequest struct {
 	// Driver is the trusted Factory dispatch attribution for this synthesis
 	// call: the item, approval, effect and the synthesis phase.
 	Driver *UsageDriver `json:"driver,omitempty"`
+	// OCRContext supplies the OCR evidence ids an assisted review may
+	// adjudicate (factory OCR D5): the run id and the evidence ids the
+	// reviewer prompt quoted. It is nil for every other review.
+	OCRContext *factorySynthOCRContext `json:"ocrContext,omitempty"`
+}
+
+// factorySynthOCRContext is what an assisted reviewer synthesis is told about
+// the supplied OCR evidence: the run id and the evidence ids the prompt
+// quoted. The synthesis may adjudicate only these ids.
+type factorySynthOCRContext struct {
+	RunID       string   `json:"runId"`
+	EvidenceIDs []string `json:"evidenceIds,omitempty"`
 }
 
 // factorySynthUsage mirrors acpwire.SynthesizeUsage: what one synthesis call
@@ -118,13 +130,17 @@ type factorySynthResponse struct {
 	// LeftForPerson is what the round could not do and left for a person, one
 	// entry per step with what it needs, transcribed from the worker's own
 	// report (design D4). It is cleaned exactly as a parsed report's is.
-	LeftForPerson    []string               `json:"leftForPerson"`
-	InputsAccessible *bool                  `json:"inputsAccessible"`
-	Findings         []factorySynthFinding  `json:"findings"`
-	FindingAnswers   []FindingAnswer        `json:"findingAnswers"`
-	Narration        *factorySynthNarration `json:"narration"`
-	Model            string                 `json:"model"`
-	Attempts         int                    `json:"attempts"`
+	LeftForPerson    []string              `json:"leftForPerson"`
+	InputsAccessible *bool                 `json:"inputsAccessible"`
+	Findings         []factorySynthFinding `json:"findings"`
+	FindingAnswers   []FindingAnswer       `json:"findingAnswers"`
+	// OCRDispositions is a reviewer's adjudication of the supplied OCR
+	// evidence in assisted mode (factory OCR D5). It is empty on every other
+	// review.
+	OCRDispositions []FactoryOCRDisposition `json:"ocrDispositions"`
+	Narration       *factorySynthNarration  `json:"narration"`
+	Model           string                  `json:"model"`
+	Attempts        int                     `json:"attempts"`
 	// Usage is what the synthesis call spent; absent from an older host, which
 	// is reported as a gap rather than a zero cost.
 	Usage *factorySynthUsage `json:"usage,omitempty"`
@@ -326,7 +342,8 @@ func (w *factoryWorkers) synthesizeReport(ctx context.Context, item FactoryItem,
 	if call == nil {
 		call = w.fleet.synthesizeFactoryReport
 	}
-	res, err := call(ctx, w.factorySynthRequest(ctx, item, effect, worker, turn))
+	req := w.factorySynthRequest(ctx, item, effect, worker, turn)
+	res, err := call(ctx, req)
 	if err != nil {
 		return FactoryReport{}, err
 	}
@@ -336,7 +353,7 @@ func (w *factoryWorkers) synthesizeReport(ctx context.Context, item FactoryItem,
 	if w.fleet != nil {
 		w.fleet.recordSynthesisUsage(item, effect, worker, res)
 	}
-	return factoryReportFromSynthesis(res, effect, worker.Role, factoryReviewRequiredAnswerIDs(item, effect)...)
+	return factoryReportFromSynthesisOCR(res, effect, worker.Role, req.OCRContext, factoryReviewRequiredAnswerIDs(item, effect)...)
 }
 
 // synthesizeFactoryReport is the production synthesizer: one stateless request
@@ -400,10 +417,71 @@ func (w *factoryWorkers) factorySynthRequest(ctx context.Context, item FactoryIt
 	}
 	if worker.Role == "reviewer" {
 		req.ReviewContext = factorySynthReviewContextOf(item, effect)
+		req.OCRContext = factorySynthOCRContextOf(item, effect)
 	} else {
 		req.GitContext = w.factorySynthGitContext(ctx, item, effect, worker)
 	}
 	return req
+}
+
+// factorySynthOCRContextOf answers the supplied OCR evidence an assisted
+// review synthesis may adjudicate: the run id and the evidence ids the
+// reviewer prompt quoted. Only a matching sanitized run from an assisted
+// approval supplies ids; every other mode, role or unavailable run supplies
+// none, so the synthesis invents no attribution.
+func factorySynthOCRContextOf(item FactoryItem, effect FactoryEffect) *factorySynthOCRContext {
+	if effect.Kind != "review" || !factoryOCRPromptAssisted(item, effect) {
+		return nil
+	}
+	approval, ok := factoryOCRApprovalForEffect(item, effect)
+	if !ok || approval.Config.OCR == nil {
+		return nil
+	}
+	ocr := approval.Config.OCR
+	round := factoryOCRRoundForEffect(item, effect)
+	if round == nil || round.OCRRun == nil {
+		return nil
+	}
+	base, head := effect.ExpectedBase, effect.ExpectedHead
+	if base == "" {
+		base = round.BaseSHA
+	}
+	if head == "" {
+		head = round.HeadSHA
+	}
+	want := FactoryOCRRun{
+		EffectID:         effect.ID,
+		ApprovalRevision: approval.Revision,
+		BaseSHA:          base,
+		HeadSHA:          head,
+		Profile:          ocr.Profile,
+		Digest:           ocr.Digest,
+	}
+	run := round.OCRRun
+	if !factoryOCRRunSameKey(*run, want) {
+		return nil
+	}
+	if run.State != factoryOCRStateComplete && run.State != factoryOCRStatePartial {
+		return nil
+	}
+	findings, _ := factoryOCREvidenceFindings(run)
+	if len(findings) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(findings))
+	for _, f := range findings {
+		if id := strings.TrimSpace(f.ID); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	runID := strings.TrimSpace(run.RunID)
+	if runID == "" {
+		runID = "ocr-" + effect.ID
+	}
+	return &factorySynthOCRContext{RunID: runID, EvidenceIDs: ids}
 }
 
 // factorySynthApprovalOf is the approval the turn ran under: the revision the
@@ -633,6 +711,165 @@ func factoryReportFromSynthesis(res factorySynthResponse, effect FactoryEffect, 
 	// they never make a finished round a question (design D4).
 	report.LeftForPerson = factoryCleanLeftForPerson(res.LeftForPerson)
 	return report, nil
+}
+
+// factoryReportFromSynthesisOCR is factoryReportFromSynthesis for a review
+// whose synthesis was told which OCR evidence ids it may adjudicate (factory
+// OCR D5). The dispositions are resolved only after the report's findings
+// have been validated and retained, so a dropped empty nit never shifts a
+// finding's index, and every finding keeps its own Marshal severity.
+func factoryReportFromSynthesisOCR(res factorySynthResponse, effect FactoryEffect, role string, ocr *factorySynthOCRContext, requiredAnswers ...string) (FactoryReport, error) {
+	report, err := factoryReportFromSynthesis(res, effect, role, requiredAnswers...)
+	if err != nil {
+		return FactoryReport{}, err
+	}
+	if role == "reviewer" && report.Outcome == "complete" && ocr != nil {
+		mapping := factorySynthFindingMapping(res.Findings)
+		report.OCRDispositions = factoryResolveOCRDispositions(res.OCRDispositions, ocr, report.Findings, mapping)
+	}
+	return report, nil
+}
+
+// factorySynthFindingMapping maps each 1-based position of the synthesized
+// findings to its 1-based position among the retained report findings after
+// validation, or 0 when validation dropped it (a nameless nit). It mirrors
+// factorySynthFindings exactly and reads the same retained list the report
+// keeps, so a disposition's finding reference resolves to the retained
+// finding and never to a dropped nit or an earlier round's finding.
+func factorySynthFindingMapping(findings []factorySynthFinding) map[int]int {
+	mapping := make(map[int]int, len(findings))
+	kept := 0
+	for n, finding := range findings {
+		title := finding.Title
+		if strings.TrimSpace(title) == "" {
+			title = factoryFindingTitleFromBody(finding.Body)
+		}
+		if title == "" {
+			if finding.Severity == "nit" {
+				mapping[n+1] = 0
+				continue
+			}
+			return nil
+		}
+		switch finding.Severity {
+		case "blocking", "should-fix", "nit":
+		default:
+			return nil
+		}
+		kept++
+		mapping[n+1] = kept
+	}
+	return mapping
+}
+
+// factoryResolveOCRDispositions resolves a synthesizer's OCR adjudications
+// against the retained report findings (factory OCR D5). Only a supplied
+// evidence id is kept; confirmed and duplicate adjudications must reference a
+// retained finding, and an unknown, malformed or conflicting link becomes
+// visibly unverified. A supplied id with no adjudication is recorded as
+// unverified rather than silently dropped, so every supplied evidence id stays
+// visible. Findings and their grades are never changed, and OCR severity is
+// never copied onto a finding.
+func factoryResolveOCRDispositions(dispositions []FactoryOCRDisposition, ocr *factorySynthOCRContext, retained []ReviewFinding, mapping map[int]int) []FactoryOCRDisposition {
+	if ocr == nil || len(ocr.EvidenceIDs) == 0 {
+		return nil
+	}
+	runID := strings.TrimSpace(ocr.RunID)
+	var order []string
+	seen := map[string]bool{}
+	for _, id := range ocr.EvidenceIDs {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			continue
+		}
+		if len(order) >= factoryOCRMaxFindings {
+			break
+		}
+		seen[id] = true
+		order = append(order, id)
+	}
+	if len(order) == 0 {
+		return nil
+	}
+	allowed := map[string]bool{}
+	for _, id := range order {
+		allowed[id] = true
+	}
+	type resolvedEntry struct {
+		disposition FactoryOCRDisposition
+		conflict    bool
+	}
+	byID := map[string]*resolvedEntry{}
+	for _, raw := range dispositions {
+		d := FactoryOCRDisposition{
+			RunID:      strings.TrimSpace(raw.RunID),
+			EvidenceID: strings.TrimSpace(raw.EvidenceID),
+			Status:     strings.ToLower(strings.TrimSpace(raw.Status)),
+			Reason:     strings.TrimSpace(raw.Reason),
+			Finding:    raw.Finding,
+		}
+		if d.EvidenceID == "" || !allowed[d.EvidenceID] {
+			// The synthesis may adjudicate only a supplied evidence id.
+			continue
+		}
+		d.Reason, _ = factoryOCRClipString(d.Reason, factoryOCRMaxReasonBytes)
+		if d.RunID == "" {
+			d.RunID = runID
+		}
+		if runID != "" && d.RunID != runID {
+			d.Status = "unverified"
+			d.Finding = 0
+		}
+		switch d.Status {
+		case "confirmed", "duplicate", "dismissed", "unverified":
+		default:
+			d.Status = "unverified"
+			d.Finding = 0
+		}
+		if d.Status == "dismissed" || d.Status == "unverified" {
+			d.Finding = 0
+		} else {
+			retainedIndex, ok := mapping[d.Finding]
+			if d.Finding <= 0 || !ok || retainedIndex <= 0 || retainedIndex > len(retained) {
+				// A confirmed or duplicate adjudication must reference a
+				// retained finding of this report.
+				d.Status = "unverified"
+				d.Finding = 0
+			} else {
+				d.Finding = retainedIndex
+			}
+		}
+		existing, ok := byID[d.EvidenceID]
+		if !ok {
+			byID[d.EvidenceID] = &resolvedEntry{disposition: d}
+			continue
+		}
+		if existing.disposition.RunID == d.RunID && existing.disposition.Status == d.Status &&
+			existing.disposition.Reason == d.Reason && existing.disposition.Finding == d.Finding {
+			continue
+		}
+		// Two different adjudications of one evidence id conflict: the id is
+		// visibly unverified rather than attributed either way.
+		existing.conflict = true
+		existing.disposition.Status = "unverified"
+		existing.disposition.Finding = 0
+	}
+	out := make([]FactoryOCRDisposition, 0, len(order))
+	for _, id := range order {
+		if entry, ok := byID[id]; ok {
+			d := entry.disposition
+			if entry.conflict {
+				d.Status = "unverified"
+				d.Finding = 0
+			}
+			out = append(out, d)
+			continue
+		}
+		out = append(out, FactoryOCRDisposition{
+			RunID: runID, EvidenceID: id, Status: "unverified", Reason: "no disposition recorded",
+		})
+	}
+	return out
 }
 
 // factorySynthRemaining normalizes a hand-back's remaining list: each entry is

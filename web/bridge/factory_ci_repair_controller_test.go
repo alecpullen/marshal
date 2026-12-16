@@ -429,9 +429,26 @@ func TestFactoryDirectCIRepairRoute(t *testing.T) {
 		if err := c.tick(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		kinds := eff.seenKinds()
+		// The implement turn runs in its own goroutine, so wait for it to be
+		// dispatched and settled before reading what it did.
+		deadline := time.Now().Add(5 * time.Second)
+		var kinds []string
+		for {
+			kinds = eff.seenKinds()
+			if len(kinds) > 0 || time.Now().After(deadline) {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
 		if len(kinds) != 1 || kinds[0] != "implement" {
 			t.Fatalf("after restart dispatched %v, want one implement", kinds)
+		}
+		for time.Now().Before(deadline) {
+			got, err := s.Get(saved.ID)
+			if err == nil && len(got.Effects) > 0 && got.Effects[len(got.Effects)-1].Status != "dispatched" {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
 		}
 	})
 
@@ -616,17 +633,17 @@ func TestFactoryDirectCIRepairReplay(t *testing.T) {
 			t.Fatalf("valid payload refused: %v", err)
 		}
 		cases := map[string]func(p *FactoryDirectCIRepair){
-			"no round":       func(p *FactoryDirectCIRepair) { p.SourceRound = 0 },
-			"no approval":    func(p *FactoryDirectCIRepair) { p.ApprovalRevision = 0 },
-			"no head":        func(p *FactoryDirectCIRepair) { p.SourceHead = "" },
-			"no checks":      func(p *FactoryDirectCIRepair) { p.Checks = nil },
-			"bad key kind":   func(p *FactoryDirectCIRepair) { p.Checks[0].Key.Kind = "commit_status" },
-			"bad app id":     func(p *FactoryDirectCIRepair) { p.Checks[0].Key.AppID = 0 },
-			"no run id":      func(p *FactoryDirectCIRepair) { p.Checks[0].RunID = "" },
-			"long url":       func(p *FactoryDirectCIRepair) { p.Checks[0].URL = "https://" + strings.Repeat("a", 600) },
-			"no pairs":       func(p *FactoryDirectCIRepair) { p.Checks[0].Pairs = nil },
-			"bad test":       func(p *FactoryDirectCIRepair) { p.Checks[0].Pairs[0].Test = "TestSomething; rm -rf /" },
-			"bad package":    func(p *FactoryDirectCIRepair) { p.Checks[0].Pairs[0].Package = "" },
+			"no round":     func(p *FactoryDirectCIRepair) { p.SourceRound = 0 },
+			"no approval":  func(p *FactoryDirectCIRepair) { p.ApprovalRevision = 0 },
+			"no head":      func(p *FactoryDirectCIRepair) { p.SourceHead = "" },
+			"no checks":    func(p *FactoryDirectCIRepair) { p.Checks = nil },
+			"bad key kind": func(p *FactoryDirectCIRepair) { p.Checks[0].Key.Kind = "commit_status" },
+			"bad app id":   func(p *FactoryDirectCIRepair) { p.Checks[0].Key.AppID = 0 },
+			"no run id":    func(p *FactoryDirectCIRepair) { p.Checks[0].RunID = "" },
+			"long url":     func(p *FactoryDirectCIRepair) { p.Checks[0].URL = "https://" + strings.Repeat("a", 600) },
+			"no pairs":     func(p *FactoryDirectCIRepair) { p.Checks[0].Pairs = nil },
+			"bad test":     func(p *FactoryDirectCIRepair) { p.Checks[0].Pairs[0].Test = "TestSomething; rm -rf /" },
+			"bad package":  func(p *FactoryDirectCIRepair) { p.Checks[0].Pairs[0].Package = "" },
 			"too many pairs": func(p *FactoryDirectCIRepair) {
 				for n := 0; n < factoryCIRepairMaxPairsPerCheck+1; n++ {
 					p.Checks[0].Pairs = append(p.Checks[0].Pairs, FactoryDirectCIRepairPair{Package: "github.com/acme/proj/pkg", Test: "TestSomething"})
@@ -639,6 +656,153 @@ func TestFactoryDirectCIRepairReplay(t *testing.T) {
 			if err := validateFactoryDirectCIRepair(p); err == nil {
 				t.Fatalf("%s payload was accepted", name)
 			}
+		}
+	})
+}
+
+// TestFactoryDirectCIRepairThenReview drives the scripted sequence D2 and D3
+// describe: a published candidate whose clear Go test failure goes straight to
+// the implementer, one repair, a republish, passing CI and the normal review on
+// the successor. The reviewer is invoked zero times on the broken head and once
+// on the passing head, and readiness needs the completed review.
+func TestFactoryDirectCIRepairThenReview(t *testing.T) {
+	i, published := directCIRepairItem(t)
+	now := published.Add(time.Minute)
+	at := func(seconds int) time.Time { return now.Add(time.Duration(seconds) * time.Second) }
+	obsFor := func(head, runID, conclusion, log string) FactoryObservation {
+		obs := waitingObservation(i, "clean", "")
+		pr := *obs.PR
+		pr.HeadSHA, pr.BaseSHA = head, "base"
+		obs.PR = &pr
+		obs.HeadSHA, obs.RemoteHead, obs.BaseSHA = head, head, "base"
+		obs.CI = &FactoryCI{HeadSHA: head, Complete: true, Checks: []FactoryCheck{{
+			Key: conflictCheck, ID: runID, SHA: head, Status: "completed", Conclusion: conclusion, LogTail: log,
+		}}}
+		return obs
+	}
+	broken := obsFor("head", "run-1", "failure", factoryCIFixture(t, "plain_failure.log"))
+	passing := obsFor("head2", "run-2", "success", "")
+
+	reviewerSpawns, reviewCalls, setReady := 0, 0, 0
+	derive := func(item FactoryItem, obs FactoryObservation, when time.Time) (FactoryItem, *FactoryEffect) {
+		t.Helper()
+		got, e, err := AdvanceFactory(item, obs, when)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e != nil {
+			switch {
+			case e.Kind == "spawn" && e.WorkerRole == "reviewer":
+				reviewerSpawns++
+			case e.Kind == "review":
+				reviewCalls++
+			case e.Kind == "set_ready":
+				setReady++
+			}
+		}
+		return got, e
+	}
+	complete := func(item FactoryItem, e *FactoryEffect, out FactoryOutcome, when time.Time) FactoryItem {
+		t.Helper()
+		out.EffectID = e.ID
+		out.Confirmed = true
+		next, err := CompleteFactoryEffect(item, e.ID, out, when)
+		if err != nil {
+			t.Fatalf("complete %s/%s: %v", e.Kind, e.ID, err)
+		}
+		return next
+	}
+
+	// The broken head routes straight to the parked implementer, with no review.
+	step1, e1 := derive(i, broken, at(1))
+	if e1 == nil || e1.Kind != "resume" || e1.DirectCIRepair == nil {
+		t.Fatalf("broken head derived %+v, want the direct repair resume", e1)
+	}
+	if reviewerSpawns != 0 || reviewCalls != 0 {
+		t.Fatalf("the broken head called a reviewer: spawns=%d reviews=%d", reviewerSpawns, reviewCalls)
+	}
+	step2, e2 := derive(complete(step1, e1, FactoryOutcome{}, at(2)), broken, at(3))
+	if e2 == nil || e2.Kind != "implement" || e2.Round != 2 || e2.DirectCIRepair == nil {
+		t.Fatalf("direct repair implement = %+v", e2)
+	}
+	if reviewerSpawns != 0 || reviewCalls != 0 {
+		t.Fatalf("the repair call used a reviewer: spawns=%d reviews=%d", reviewerSpawns, reviewCalls)
+	}
+	step3 := complete(step2, e2, FactoryOutcome{
+		HeadSHA: "head2", TreeSHA: "tree",
+		Report: &FactoryReport{OperationID: e2.ID, Outcome: "complete", BaseSHA: "base", HeadSHA: "head2", InputsAccessible: true, Findings: []ReviewFinding{}},
+	}, at(4))
+	step4, e3 := derive(step3, broken, at(5))
+	if e3 == nil || e3.Kind != "publish" {
+		t.Fatalf("repair publish = %+v", e3)
+	}
+	step5 := complete(step4, e3, FactoryOutcome{HeadSHA: "head2", TreeSHA: "tree"}, at(6))
+	step6, e4 := derive(step5, passing, at(7))
+	if e4 == nil || e4.Kind != "park" || e4.WorkerRole != "implementer" {
+		t.Fatalf("post-repair park = %+v", e4)
+	}
+	step7 := complete(step6, e4, FactoryOutcome{}, at(8))
+	if setReady != 0 {
+		t.Fatalf("the item derived readiness before any review")
+	}
+
+	// The passing head is reviewed: exactly one reviewer spawn and one review.
+	step8, e5 := derive(step7, passing, at(9))
+	if e5 == nil || e5.Kind != "spawn" || e5.WorkerRole != "reviewer" || e5.DirectCIRepair != nil {
+		t.Fatalf("passing head derived %+v, want the reviewer spawn", e5)
+	}
+	if reviewerSpawns != 1 || reviewCalls != 0 {
+		t.Fatalf("passing head reviewer counts: spawns=%d reviews=%d, want 1/0", reviewerSpawns, reviewCalls)
+	}
+	reviewer := FactoryWorker{AgentID: "reviewer-1", SessionID: "rsession", Role: "reviewer", SpawnEffectID: e5.ID}
+	step9 := complete(step8, e5, FactoryOutcome{Worker: &reviewer}, at(10))
+	step10, e6 := derive(step9, passing, at(11))
+	if e6 == nil || e6.Kind != "review" || e6.WorkerRole != "reviewer" || e6.DirectCIRepair != nil {
+		t.Fatalf("review step = %+v", e6)
+	}
+	if reviewerSpawns != 1 || reviewCalls != 1 {
+		t.Fatalf("passing head reviewer counts: spawns=%d reviews=%d, want 1/1", reviewerSpawns, reviewCalls)
+	}
+	if setReady != 0 || step10.State == "ready" {
+		t.Fatalf("readiness was derived before the review completed: step=%+v state=%s", e6, step10.State)
+	}
+	step11 := complete(step10, e6, FactoryOutcome{
+		Report: &FactoryReport{OperationID: e6.ID, Outcome: "complete", InputsAccessible: true, BaseSHA: "base", HeadSHA: "head2", Findings: []ReviewFinding{}},
+	}, at(12))
+	step12, e7 := derive(step11, passing, at(13))
+	if e7 == nil || e7.Kind != "park" || e7.WorkerRole != "reviewer" {
+		t.Fatalf("review park = %+v", e7)
+	}
+	step13 := complete(step12, e7, FactoryOutcome{}, at(14))
+	step14, e8 := derive(step13, passing, at(15))
+	if e8 == nil || e8.Kind != "set_ready" {
+		t.Fatalf("after the completed review and passed CI derived %+v, want readiness", e8)
+	}
+	pr := step14.PRs[len(step14.PRs)-1]
+	pr.Draft = false
+	final := complete(step14, e8, FactoryOutcome{PR: &pr}, at(16))
+	if final.State != "ready" {
+		t.Fatalf("state after readiness = %q, want ready", final.State)
+	}
+	if reviewerSpawns != 1 || reviewCalls != 1 {
+		t.Fatalf("the sequence called the reviewer more than once: spawns=%d reviews=%d", reviewerSpawns, reviewCalls)
+	}
+
+	t.Run("unsupported failure keeps the existing failed-CI review branch", func(t *testing.T) {
+		item, pub := parkedDeliveryItem(60)
+		check := factoryCICheck(conflictCheck, "run-1", "head", "completed", "failure", factoryCIFixture(t, "build_failure.log"))
+		item.Rounds[0].CI = &FactoryCI{HeadSHA: "head", Complete: true, Checks: []FactoryCheck{check}}
+		obs := waitingObservation(item, "clean", "")
+		obs.CI = &FactoryCI{HeadSHA: "head", Complete: true, Checks: []FactoryCheck{check}}
+		got, e, err := AdvanceFactory(item, obs, pub.Add(time.Minute))
+		if err != nil || e == nil {
+			t.Fatalf("unsupported failure: e=%+v err=%v", e, err)
+		}
+		if e.Kind != "spawn" || e.WorkerRole != "reviewer" || e.DirectCIRepair != nil {
+			t.Fatalf("unsupported failure derived %+v, want the existing reviewer path", e)
+		}
+		if got.Decision != nil {
+			t.Fatalf("unsupported failure raised a decision: %+v", got.Decision)
 		}
 	})
 }

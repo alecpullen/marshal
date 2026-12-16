@@ -633,10 +633,10 @@ type FactoryEffect struct {
 // D1, D2). It is the only record of the failure that reaches the repair prompt;
 // the raw log tail never does.
 type FactoryDirectCIRepair struct {
-	SourceRound      int                            `json:"sourceRound"`
-	ApprovalRevision uint64                         `json:"approvalRevision"`
-	SourceHead       string                         `json:"sourceHead"`
-	Checks           []FactoryDirectCIRepairCheck  `json:"checks"`
+	SourceRound      int                          `json:"sourceRound"`
+	ApprovalRevision uint64                       `json:"approvalRevision"`
+	SourceHead       string                       `json:"sourceHead"`
+	Checks           []FactoryDirectCIRepairCheck `json:"checks"`
 	// Truncated says the retained log carried more pairs than the bounded
 	// payload keeps, so a rendered summary can mark the cut.
 	Truncated bool `json:"truncated,omitempty"`
@@ -646,9 +646,9 @@ type FactoryDirectCIRepair struct {
 // answers: its exact approved key, the forge's run ID, the check's safe link
 // when it has one, and the bounded package/test pairs parsed from its log.
 type FactoryDirectCIRepairCheck struct {
-	Key   FactoryCheckKey            `json:"key"`
-	RunID string                     `json:"runId"`
-	URL   string                     `json:"url,omitempty"`
+	Key   FactoryCheckKey             `json:"key"`
+	RunID string                      `json:"runId"`
+	URL   string                      `json:"url,omitempty"`
 	Pairs []FactoryDirectCIRepairPair `json:"pairs"`
 }
 

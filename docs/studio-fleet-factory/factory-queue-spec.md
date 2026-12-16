@@ -210,6 +210,10 @@ An item with needs can be marked ready only while every need is met. If a need
 leaves ready, a ready dependent returns its PR to draft through `set_draft` and
 waits; one still working keeps working.
 
+Readiness still requires every approved required check and a completed review
+of the round's head; a review that was skipped for a direct CI repair counts as
+no review (see §4.7).
+
 ### 4.5 Merges
 
 When a need merges, the controller retargets each dependent whose PR base is
@@ -230,6 +234,79 @@ item's once it has been retargeted.
 section: for each need, its title, its PR number and URL, and its last
 implementation narration's `issue` and `approach`, each cut to 1,000 runes.
 The reviewer is told to review only the diff from the review base.
+
+### 4.7 Direct repair of clear CI failures
+
+When a published candidate's required check fails with a clear, locally
+reproducible Go test failure, the factory routes the failure straight to the
+approved implementer instead of commissioning a review of a broken head. The
+reviewer is then spawned on the repaired successor head in the ordinary way.
+The CI evaluator and readiness rules are unchanged.
+
+**Supported evidence.** At the implementer's post-publish park boundary, a
+direct repair needs all of:
+
+- The CI observation is complete for the recorded head; the open draft pull
+  request is the item's own at that head and its expected base, and the round
+  belongs to the current approval and has no attached review (a carried review
+  included).
+- Every approved required check row is present and terminal exactly once, for
+  that head; the existing evaluator reports the CI state `failed`; and every
+  non-success optional row is absent (optional failures and generic commit
+  statuses stay on the existing path).
+- Each failed row is an exact approved check key with kind `check_run`, a
+  positive app ID, a nonempty run ID, status `completed` and conclusion
+  `failure`. Queued, error, cancelled and pending rows fall back.
+- Each failed row's retained log tail carries a complete Go test failure block:
+  a `--- FAIL: TestName` (or subtest) line followed by an unambiguous package
+  `FAIL\t<package>\t<duration>` footer. Plain and GitHub timestamp-prefixed
+  logs are accepted. Build or setup failures, compiler output, panics, stack
+  traces, timeouts, cancellation, runner errors, dependency or network
+  failures, truncated blocks, quoted examples, generic `FAIL` lines and
+  ambiguous package association all fall back.
+
+The log is untrusted input: only bounded Go package and test identifiers are
+extracted, and raw log prose never reaches the repair prompt. The original log
+and check link stay available through the existing Checks display.
+
+**One attempt per approval.** A direct repair is allowed once per approval
+revision. The prepared implementation effect carrying the `directCiRepair`
+payload counts as the attempt, while a dedicated repair resume (opened only
+when the implementer is parked) reserves nothing, so restarts, worker
+replacements, repeated polls and retries cannot mint another shortcut. The
+evidence is bound to the source round, approval revision and head and is
+revalidated when the resume continues and again at dispatch: a CI rerun that
+changed the run IDs or parsed identifiers withdraws the prepared effect and
+returns to the park boundary for a fresh routing decision; a stale approval
+uses the existing revision flow; a moved head or pull request uses the existing
+conflict or recovery flow. The repair prompt is sent only when the worker's
+checkout stands at the source head and is clean; drift is an uncertain
+completion reconciled by the existing recovery flow.
+
+**Fallback.** Anything the classifier or the predicates cannot prove keeps the
+existing failed-CI path: the reviewer is spawned on the head as before. The
+shortcut adds no effect kind, no synthetic review verdict, no reviewer bypass
+and no extra allowance.
+
+**Prompt.** The direct repair prompt carries the failed check names, their safe
+links where available (a malformed or forged link is omitted), and the parsed
+package/test pairs, bounded to eight pairs and 2 KiB with any truncation
+marked. Raw log tails are omitted for this route. Ordinary plan, spec, report
+instructions and earlier review findings still apply where they already did,
+and the implementer is asked to reproduce locally, repair within the approved
+scope, run the relevant tests and use the existing `needs_input` outcome with
+`not_reproducible` or `infrastructure_suspected` when the failure cannot be
+reproduced or looks like infrastructure. Legacy repair rounds keep rendering
+their existing round evidence.
+
+**Reading the decision in the journal.** The effect that prepares the repair
+carries the optional `directCiRepair` field with the source round, approval
+revision, source head and the bounded failed checks (`key`, `runId`, `url`,
+`pairs`, and `truncated` when the classifier cut pairs). Implementation
+preparation appends one `direct_ci_repair` history entry naming the source
+round, the failed check names and that the reviewer was skipped; a prepared
+repair withdrawn at dispatch appends `direct_ci_repair_withdrawn`. The Checks
+view still reports the real CI and review evidence.
 
 ## 5. Edges, ranks and programmes
 

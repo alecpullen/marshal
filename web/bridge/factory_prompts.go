@@ -940,9 +940,22 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 				b.WriteString(factoryRoundCausesSection(item, causes))
 			} else {
 				fmt.Fprintf(&b, "Repair round %d from reviewed head %s. Diagnose and address the combined evidence below.\n", effect.Round, prev.HeadSHA)
-				b.WriteString(factoryRoundCausesSection(item, causes))
-				b.WriteString(factoryUnintegratedSection(unintegrated))
-				b.WriteString("For failed checks, reproduce or investigate before changing code. If not reproducible or infrastructure is suspected, return needs_input with reason not_reproducible or infrastructure_suspected. Do not disable checks to claim success.\n")
+				if effect.DirectCIRepair != nil {
+					// A direct CI repair is told the compact evidence the route
+					// was prepared on, never the raw log tails the round's checks
+					// carry (direct CI repair D3). Everything else the round also
+					// owes — a conflict, earlier findings, an answered question —
+					// is still rendered beside it.
+					b.WriteString(factoryDirectCIRepairSection(*effect.DirectCIRepair))
+					causes.Checks = nil
+					b.WriteString(factoryRoundCausesSection(item, causes))
+					b.WriteString(factoryUnintegratedSection(unintegrated))
+					b.WriteString("Reproduce the failing tests locally before changing code, repair the candidate within the approved scope, and run the relevant tests. If the failure is not reproducible or looks like infrastructure, return needs_input with reason not_reproducible or infrastructure_suspected. Do not disable checks to claim success.\n")
+				} else {
+					b.WriteString(factoryRoundCausesSection(item, causes))
+					b.WriteString(factoryUnintegratedSection(unintegrated))
+					b.WriteString("For failed checks, reproduce or investigate before changing code. If not reproducible or infrastructure is suspected, return needs_input with reason not_reproducible or infrastructure_suspected. Do not disable checks to claim success.\n")
+				}
 			}
 		}
 	}
@@ -1494,4 +1507,93 @@ func factoryRoundCausesSection(item FactoryItem, c factoryRoundCauses) string {
 // nothing about it depends on the step beside the implement.
 func factoryRestackConflict(i FactoryItem, at int) *FactoryEffect {
 	return factoryRestackRepairBefore(i, at)
+}
+
+const (
+	// factoryCIRepairMaxPairs bounds the parsed package/test pairs a direct CI
+	// repair prompt shows (design D3).
+	factoryCIRepairMaxPairs = 8
+	// factoryDirectCIRepairMaxBytes bounds the whole direct CI repair summary,
+	// its truncation note included (design D3: 2 KiB total).
+	factoryDirectCIRepairMaxBytes = 2048
+	// factoryDirectCIRepairTruncationNote is what an over-budget summary says.
+	factoryDirectCIRepairTruncationNote = "(summary truncated: only the first eight package/test pairs and 2 KiB are shown)\n"
+)
+
+// factoryDirectCIRepairSection renders the short diagnostic a direct CI repair
+// is given (design D3) from the immutable effect payload: the failed check
+// names, their safe links where available, and the parsed package/test pairs.
+// It omits raw log tails entirely, bounds the pairs to eight and the whole
+// summary to 2 KiB, and marks any truncation.
+func factoryDirectCIRepairSection(p FactoryDirectCIRepair) string {
+	var b strings.Builder
+	truncated := p.Truncated
+	content := factoryDirectCIRepairMaxBytes - len(factoryDirectCIRepairTruncationNote)
+	pairs := factoryCIRepairMaxPairs
+	for _, check := range p.Checks {
+		line := "- failed check: " + factoryDirectCIRepairCheckName(check)
+		if link := factorySafeCheckURL(check.URL); link != "" {
+			line += " (" + link + ")"
+		}
+		line += "\n"
+		if b.Len()+len(line) > content {
+			truncated = true
+			break
+		}
+		b.WriteString(line)
+		for _, pair := range check.Pairs {
+			if !factoryValidGoPackage(pair.Package) || !factoryValidGoTestName(pair.Test) {
+				continue
+			}
+			if pairs == 0 {
+				truncated = true
+				continue
+			}
+			pl := "  - " + pair.Package + " " + pair.Test + "\n"
+			if b.Len()+len(pl) > content {
+				truncated = true
+				pairs = 0
+				break
+			}
+			b.WriteString(pl)
+			pairs--
+		}
+	}
+	if b.Len() == 0 {
+		// A payload with no renderable check still names what failed, so the
+		// prompt never shows an empty summary; it is marked truncated because
+		// the details could not be shown.
+		b.WriteString("- failed check: required check\n")
+		truncated = true
+	}
+	if truncated {
+		b.WriteString(factoryDirectCIRepairTruncationNote)
+	}
+	if b.Len() > factoryDirectCIRepairMaxBytes {
+		// The note fits the reserved budget, so this can only be reached by a
+		// payload that bypassed the bounds; truncate defensively.
+		return b.String()[:factoryDirectCIRepairMaxBytes]
+	}
+	return b.String()
+}
+
+// factoryDirectCIRepairCheckName is a check's name as the prompt shows it: one
+// bounded line, with control characters flattened so a stored value can never
+// direct the prompt's structure.
+func factoryDirectCIRepairCheckName(c FactoryDirectCIRepairCheck) string {
+	name := strings.ToValidUTF8(c.Key.Name, "?")
+	name = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, name)
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "required check"
+	}
+	if runes := []rune(name); len(runes) > 80 {
+		name = string(runes[:80]) + "…"
+	}
+	return name
 }

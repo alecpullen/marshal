@@ -607,10 +607,10 @@ void main() {
     expect(find.widgetWithText(PageBody, 'Needs you'), findsOneWidget);
     expect(
       tester
-          .widget<Rail>(find.byType(Rail))
+          .widget<NavPanel>(find.byType(NavPanel))
           .items
           .where((item) => item.active)
-          .map((item) => item.tooltip),
+          .map((item) => item.label),
       ['Needs you'],
     );
     // No row and no title still says the old word.

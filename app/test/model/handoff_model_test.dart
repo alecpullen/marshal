@@ -3,6 +3,7 @@ import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/drafts_model.dart';
 import 'package:marshal_app/src/model/expected_checks.dart';
+import 'package:marshal_app/src/model/factory_priority.dart';
 import 'package:marshal_app/src/model/handoff_choices.dart';
 import 'package:marshal_app/src/model/handoff_model.dart';
 import 'package:marshal_app/src/model/model_choices.dart';
@@ -679,6 +680,26 @@ void main() {
     addTearDown(model.dispose);
 
     expect(model.draft.config.hostID, 'local');
+  });
+
+  test('a handoff authors at normal unless the person picks a tier', () {
+    final model = _handoff();
+    addTearDown(model.dispose);
+
+    // Normal sends no priority at all: the canonical shape a draft authored at
+    // normal stores, so an unprioritized handoff keeps the bytes it always had.
+    expect(model.priority, FactoryPriority.normal);
+    expect(model.draft.priority, isNull);
+    expect(model.draft.toJson().containsKey('priority'), isFalse);
+
+    model.setPriority(FactoryPriority.high);
+    expect(model.priority, FactoryPriority.high);
+    expect(model.draft.priority, 'high');
+    expect(model.draft.toJson()['priority'], 'high');
+
+    // Choosing normal again returns to the omitted shape.
+    model.setPriority(FactoryPriority.normal);
+    expect(model.draft.priority, isNull);
   });
 
   test('a stored route travels as stored until the profile is overridden', () {

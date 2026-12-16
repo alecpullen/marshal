@@ -171,10 +171,13 @@ one cache miss, because tools head every provider's prefix. Design:
 - The Studio is the Flutter app in `app/`: `ui/` renders, `client/` is the only
   code that opens a socket, and `model/` holds the stores. `webbridge` serves
   its files from `share/marshal/studio`, found beside or above its binary, or
-  from `--studio-dir`; the build is written there by `flutter build web
+  from `--studio-dir`; the build is written there by `flutter build web --wasm --web-content-hash
   --base-href / --no-web-resources-cdn --output ../share/marshal/studio` from
-  `app/`. The directory is read on each request, so a rebuilt Studio needs no
-  restart. Releases, Homebrew, `install.sh` and the app bundles ship it.
+  `app/`. Flutter's compiled entrypoints, fonts and other content-hashed assets
+  are cacheable for a year. The bootstrap and local engine files revalidate on
+  use, so browsers discover rebuilt files on the next visit. The directory is
+  read on each request, so a rebuilt Studio needs no restart. Releases,
+  Homebrew, `install.sh` and the app bundles ship it.
 - There is no Svelte, TypeScript or Node in the repository: F8's cutover removed
   `web/ui/`, `tsgen` and the second client, and CI fails on a tracked
   `*.svelte` file or a Node project under `web/`.

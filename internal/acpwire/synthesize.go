@@ -84,11 +84,13 @@ type SynthesizeGitContext struct {
 }
 
 // SynthesizeReviewContext is the round under review plus the findings earlier
-// rounds reported, so a re-reported finding keeps its title.
+// rounds reported, so a re-reported finding keeps its title. RequiredAnswers
+// names the earlier findings the repeat review must answer, by id (design D5).
 type SynthesizeReviewContext struct {
 	BaseSHA         string   `json:"baseSha,omitempty"`
 	HeadSHA         string   `json:"headSha,omitempty"`
 	EarlierFindings []string `json:"earlierFindings,omitempty"`
+	RequiredAnswers []string `json:"requiredAnswers,omitempty"`
 }
 
 // SynthesizeRouting is the caller's model preference: the work item's
@@ -143,6 +145,10 @@ type SynthesizeReportResult struct {
 	// leaves it nil, which encodes as null — the shape a caller already reads
 	// as "no findings reported".
 	Findings []SynthesizeFinding `json:"findings"`
+	// FindingAnswers is a repeat review's answer about each blocking or
+	// should-fix finding of the review before: whether the repair fixed it
+	// (design D5). Empty on a first review.
+	FindingAnswers []SynthesizeFindingAnswer `json:"findingAnswers,omitempty"`
 	// Narration is a completed implementer's account of the change.
 	Narration *SynthesizeNarration `json:"narration,omitempty"`
 	// Model and Attempts are diagnostics: which model answered, and how many
@@ -189,11 +195,20 @@ type SynthesizeChoice struct {
 // SynthesizeFinding is one reviewer finding, preserving the severity the
 // reviewer reported.
 type SynthesizeFinding struct {
-	Severity string `json:"severity"`
-	Title    string `json:"title,omitempty"`
-	Path     string `json:"path,omitempty"`
-	Line     int    `json:"line,omitempty"`
-	Body     string `json:"body,omitempty"`
+	Severity      string `json:"severity"`
+	Title         string `json:"title,omitempty"`
+	Path          string `json:"path,omitempty"`
+	Line          int    `json:"line,omitempty"`
+	Body          string `json:"body,omitempty"`
+	OutsideRepair bool   `json:"outsideRepair,omitempty"`
+}
+
+// SynthesizeFindingAnswer is a repeat review's answer about one earlier
+// finding: the id the repair review prompt gave it, and whether the repair
+// fixed it (design D5).
+type SynthesizeFindingAnswer struct {
+	ID    string `json:"id"`
+	Fixed bool   `json:"fixed"`
 }
 
 // SynthesizeNarration is a completed implementer's structured account of the

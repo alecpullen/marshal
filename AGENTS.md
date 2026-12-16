@@ -57,7 +57,7 @@ worker's transcript), `calibrate-tokens`. Top-level flags are `--trust`,
 ### Web control plane
 
 ```bash
-cd app && flutter build web --wasm --base-href / --no-web-resources-cdn --output ../share/marshal/studio
+cd app && flutter build web --wasm --web-content-hash --base-href / --no-web-resources-cdn --output ../share/marshal/studio
 go build ./cmd/webbridge
 ```
 

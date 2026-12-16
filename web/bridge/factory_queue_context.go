@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"sort"
 	"time"
 
 	"marshal/web/bridge/contract"
@@ -47,6 +48,9 @@ type factoryQueueContext struct {
 
 	effTaken bool
 	eff      map[string]factoryEffectivePriority
+
+	claimTaken bool
+	claimants  []factoryLaneClaimant
 }
 
 // newQueueContext builds the context for a read of the journal as it stands now.
@@ -254,45 +258,156 @@ func (q *factoryQueueContext) priorities() map[string]factoryEffectivePriority {
 	return q.eff
 }
 
-// laneWaitersAhead counts the items that hold no lane, are known to be waiting
-// for one, and have priority over self — by the same comparator the scheduler
-// visits items in, so a lane gate and a visit order can never disagree about who
-// is next.
+// factoryLaneClaimant is one item that would take a freed lane and the step it
+// would run there: the item and the step's name, kind and worker role.
+type factoryLaneClaimant struct {
+	item FactoryItem
+	// step is the step's name in the words a client maps: the effect kind and
+	// the worker role, e.g. spawn_implementer or resume_reviewer.
+	step string
+	// kind and role are the effect kind and the worker role the step runs on.
+	kind string
+	role string
+}
+
+// laneClaimants answers the items that would take the next freed lanes, in the
+// order the lane gate hands one out: the items the scheduler's step gate
+// considers for a lane, with every gate it applies before a lane already
+// answered.
 //
-// An item whose not-alongside partner holds a lane could not use a free lane, so
-// it does not hold one back. So does a fresh queued item that gained an unmet
-// need after it recorded its want: it will be refused by the needs gate on its
-// next pass, and it must not hold a lane back until its want expires.
-func (q *factoryQueueContext) laneWaitersAhead(self FactoryItem) int {
-	q.snapshotObs()
-	if len(q.laneWants) == 0 {
-		return 0
+// An item is a claimant when it is owned, holds no lane, is not waiting on the
+// person and has a lane step to run — a started item's remembered want for one,
+// or the spawn a fresh queued item starts with. The gates the step gate applies
+// before a lane are applied here too: a queued item's needs must be met, no
+// not-alongside partner may hold a lane, no paused provider may hold its step,
+// and a spawn needs room on the host's disk. A resume reloads a checkout that
+// already exists and ignores the disk floor.
+//
+// It is the one definition of who is next: the lane gate counts the claimants
+// ahead of the item asking (laneWaitersAhead), and the queue route reports them
+// as Next, so what a person reads as next and what the scheduler starts cannot
+// disagree (factory queue page design D1).
+func (q *factoryQueueContext) laneClaimants() []factoryLaneClaimant {
+	if q == nil {
+		return nil
 	}
+	if q.claimTaken {
+		return q.claimants
+	}
+	q.claimTaken = true
 	eff := q.priorities()
-	ahead := 0
-	for _, other := range q.items {
-		w, ok := q.laneWants[other.ID]
-		if !ok || other.ID == self.ID || !q.c.factoryLaneWantStands(w, other, q.now, q.pauseUntil) ||
-			!factoryLaneBefore(other, self, eff) {
-			continue
-		}
-		if other.State == "queued" && len(other.Needs) > 0 {
-			if met, _, _ := factoryNeedsMet(q.needView(), other); !met {
-				continue
-			}
-		}
-		blocked := false
-		for _, partner := range q.items {
-			if partner.ID != other.ID && factoryNotAlongsidePartner(other, partner) && q.lanesH[partner.ID] {
-				blocked = true
-				break
-			}
-		}
-		if !blocked {
-			ahead++
+	for _, i := range q.items {
+		if claim, ok := q.laneClaimant(i); ok {
+			q.claimants = append(q.claimants, claim)
 		}
 	}
-	return ahead
+	sort.SliceStable(q.claimants, func(a, b int) bool {
+		return factoryLaneBefore(q.claimants[a].item, q.claimants[b].item, eff)
+	})
+	return q.claimants
+}
+
+// laneClaimant answers whether the item is one a freed lane would go to now,
+// and names the step it would run there. It applies the gates the scheduler's
+// step gate applies before a lane, in the order it applies them; the lane count
+// itself is left to the caller.
+func (q *factoryQueueContext) laneClaimant(i FactoryItem) (factoryLaneClaimant, bool) {
+	if !factoryOwnsState(i.State) || factoryRevisionWorkPaused(i) || q.lanesH[i.ID] || factoryEffectInFlight(i) {
+		return factoryLaneClaimant{}, false
+	}
+	// A decision, and a worker parked on a request only a person answers, are
+	// the person's move and never a lane's.
+	if i.Decision != nil || (q.c != nil && q.c.factoryWorkerAsking(i) != nil) {
+		return factoryLaneClaimant{}, false
+	}
+	kind, role, ok := q.laneStep(i)
+	if !ok {
+		return factoryLaneClaimant{}, false
+	}
+	// A queued item starts only when every need is met (spec §4.1).
+	if i.State == "queued" && len(i.Needs) > 0 {
+		if met, _, _ := factoryNeedsMet(q.needView(), i); !met {
+			return factoryLaneClaimant{}, false
+		}
+	}
+	// Not-alongside items never hold lanes together (spec §4.2): a partner
+	// holding one is why this item could not use a freed lane.
+	if q.notAlongsideLaneHeld(i.ID) != "" {
+		return factoryLaneClaimant{}, false
+	}
+	// A step a provider holds back is refused before the lane is taken: a
+	// paused provider's worker would only wait (factory_provider_limits.go),
+	// and a plan window at or above the host's threshold stops the turn from
+	// starting at all (factory_provider_usage.go, plan 4 decision 2). Both are
+	// the checks the scheduler makes before it derives a lane step.
+	if q.c != nil {
+		if _, _, held := q.c.factoryProviderHold(i); held {
+			return factoryLaneClaimant{}, false
+		}
+		if _, held := q.c.providerHeld(i, kind); held {
+			return factoryLaneClaimant{}, false
+		}
+	}
+	// The host's disk floor refuses a spawn, which makes a checkout, and never
+	// a resume, which reloads one that already exists (design H8).
+	if kind == "spawn" && !q.diskAllowsSpawn() {
+		return factoryLaneClaimant{}, false
+	}
+	return factoryLaneClaimant{item: i, step: factoryLaneStep(kind, role), kind: kind, role: role}, true
+}
+
+// laneStep names the lane step the item would run: the kind and worker role of
+// a prepared lane effect, of the step a standing want remembers, or the spawn a
+// fresh queued item starts with.
+func (q *factoryQueueContext) laneStep(i FactoryItem) (kind, role string, ok bool) {
+	if e := factoryLastEffect(i); e != nil && e.Status == "prepared" && factoryLaneEffects[e.Kind] {
+		return e.Kind, e.WorkerRole, true
+	}
+	if w, found := q.standingLaneWant(i); found {
+		if w.kind == "" {
+			if factoryLaneStarted(i) {
+				// A started item's want always names the step it waits for; an
+				// empty kind here names no step a lane could run, so it is not
+				// a claimant rather than a claimant with an empty step.
+				return "", "", false
+			}
+			// A fresh item's want names no step: it starts by spawning an
+			// implementer.
+			return "spawn", "implementer", true
+		}
+		return w.kind, w.role, true
+	}
+	if !factoryLaneStarted(i) {
+		return "spawn", "implementer", true
+	}
+	return "", "", false
+}
+
+// standingLaneWant answers the item's remembered wait for a lane when one
+// stands, and false when none does or the want is a disk or slot wait.
+func (q *factoryQueueContext) standingLaneWant(i FactoryItem) (factoryLaneWant, bool) {
+	if q.wantReason(i) != factoryWaitLane {
+		return factoryLaneWant{}, false
+	}
+	q.snapshotObs()
+	return q.laneWants[i.ID], true
+}
+
+// laneWaitersAhead counts the items that hold no lane, are waiting for one, and
+// have priority over self — by the same comparator the scheduler visits items
+// in, so a lane gate and a visit order can never disagree about who is next.
+//
+// A waiter is a lane claimant (laneClaimants): an item whose not-alongside
+// partner holds a lane could not use a free lane, so it does not hold one back.
+// So does a fresh queued item that gained an unmet need after it recorded its
+// want, or an item a paused provider or the disk floor holds: they will be
+// refused by their own gate, and must not hold a lane back from anyone.
+func (q *factoryQueueContext) laneWaitersAhead(self FactoryItem) int {
+	eff := q.priorities()
+	claimants := q.laneClaimants()
+	return sort.Search(len(claimants), func(k int) bool {
+		return !factoryLaneBefore(claimants[k].item, self, eff)
+	})
 }
 
 // notAlongsideLaneHeld is the item joined to itemID by a not-alongside edge that
@@ -429,6 +544,12 @@ func (q *factoryQueueContext) waiting(i FactoryItem) (string, []string) {
 	if on := q.notAlongsideBlocked(i); len(on) > 0 {
 		return "not_alongside", on
 	}
+	// An item whose failed check also fails on the target branch's current head
+	// waits on the target, as it waits on a need, and starts no round (design
+	// D6).
+	if _, waiting := factoryRoundTargetWait(i); waiting {
+		return "target", nil
+	}
 	// An item the scheduler holds back for a paused model provider is waiting
 	// for the pause to lift, which nobody has to do. It gives its lane back, so
 	// it is neither waiting for a lane nor running (factory_provider_limits.go).
@@ -499,13 +620,7 @@ func (q *factoryQueueContext) waitingOn(i FactoryItem, now time.Time) (string, t
 			return contract.FactoryWaitingForge, failing.since
 		}
 	}
-	since := i.ApprovedAt
-	for n := len(i.History) - 1; n >= 0; n-- {
-		if i.History[n].Kind == "effect_completed" {
-			since = i.History[n].At
-			break
-		}
-	}
+	since := factoryWaitingSince(i)
 	// A step the scheduler holds for a paused provider is not the worker's to
 	// run even while its prepared effect still holds the lane: nothing is sent
 	// until the pause lifts.
@@ -516,7 +631,7 @@ func (q *factoryQueueContext) waitingOn(i FactoryItem, now time.Time) (string, t
 	}
 	// The queue's own reason, read once so this answer and the list's cannot
 	// disagree: it applies the scheduler's gates in the order they are read
-	// (need, not-alongside, provider, disk, slot, ci, lane).
+	// (need, not-alongside, target, provider, disk, slot, ci, lane).
 	waiting := ""
 	if c != nil {
 		waiting, _ = q.waiting(i)
@@ -531,6 +646,11 @@ func (q *factoryQueueContext) waitingOn(i FactoryItem, now time.Time) (string, t
 	switch waiting {
 	case "need", "not_alongside":
 		return contract.FactoryWaitingNeed, since
+	case "target":
+		if w, ok := factoryRoundTargetWait(i); ok && !w.Since.IsZero() {
+			return contract.FactoryWaitingTarget, w.Since
+		}
+		return contract.FactoryWaitingTarget, since
 	case "provider":
 		// A hold is answered above, before the queue is asked, so this case is
 		// here to keep the mapping whole rather than because it is reached: it
@@ -579,13 +699,78 @@ func (q *factoryQueueContext) waitingOn(i FactoryItem, now time.Time) (string, t
 	// Checks are read after the worker answer, not with the gates above: an item
 	// whose effect is running is the worker's, and only one with nothing running
 	// waits on its checks.
-	if waiting == "ci" {
-		return contract.FactoryWaitingChecks, since
-	}
-	// The queue names no reason: the item is either waiting for its checks to
-	// settle, or the scheduler is about to dispatch a step it has derived.
-	if i.State == "checking" {
+	//
+	// A checking item whose checks have finished on the head it pushed and
+	// whose derivation makes no step is not waiting on checks: they have
+	// answered, and nothing else names a reason, so the scheduler is about to
+	// derive the item's next step and the item is the worker's (design D6).
+	if waiting == "ci" || i.State == "checking" {
+		if q.checksAnswered(i, since, now) {
+			return contract.FactoryWaitingWorker, since
+		}
 		return contract.FactoryWaitingChecks, since
 	}
 	return contract.FactoryWaitingWorker, since
+}
+
+// factoryWaitingSince is when an item began waiting for the scheduler's next
+// move: the moment its newest effect completed, or its approval when none has.
+func factoryWaitingSince(i FactoryItem) time.Time {
+	for n := len(i.History) - 1; n >= 0; n-- {
+		if i.History[n].Kind == "effect_completed" {
+			return i.History[n].At
+		}
+	}
+	return i.ApprovedAt
+}
+
+// checksAnswered reports whether an item in checking has nothing left to wait
+// for on its checks: they finished on the head it pushed, it has waited longer
+// than the ready poll interval, and its derivation makes no step. It is the
+// scheduler's move then, and never a wait on checks that have already answered.
+func (q *factoryQueueContext) checksAnswered(i FactoryItem, since, now time.Time) bool {
+	if q == nil || q.c == nil || i.State != "checking" || len(i.Rounds) == 0 {
+		return false
+	}
+	// Nothing is in flight or prepared: the derivation returns no step while an
+	// effect is not completed, which is not the scheduler owing the item its
+	// next step — a running review or a provider-held continuation is the
+	// worker's move or a gate's, and never checks that have answered.
+	for _, e := range i.Effects {
+		if e.Status != "completed" {
+			return false
+		}
+	}
+	r := i.Rounds[len(i.Rounds)-1]
+	head := r.HeadSHA
+	if head == "" {
+		return false
+	}
+	obs, _, ok := q.c.LastObservation(i.ID)
+	if !ok {
+		obs = FactoryObservation{}
+	}
+	ci := r.CI
+	if obs.CI != nil && obs.CI.HeadSHA == head {
+		ci = obs.CI
+	}
+	if ci == nil || !ci.Complete || ci.HeadSHA != head {
+		return false
+	}
+	if now.Sub(since) <= q.c.readyPollInterval(i) {
+		return false
+	}
+	_, e, err := advanceFactory(q.needView(), i, obs, now)
+	return err == nil && e == nil
+}
+
+// checksAnsweredReason says, in words, what the scheduler is about to do for an
+// item whose checks have finished on the head it pushed and whose derivation
+// makes no step.
+func checksAnsweredReason(i FactoryItem) string {
+	head := ""
+	if len(i.Rounds) > 0 {
+		head = i.Rounds[len(i.Rounds)-1].HeadSHA
+	}
+	return "the scheduler is about to derive this item's next step: its checks finished on " + factorySeedShortSHA(head) + " and nothing else is running"
 }

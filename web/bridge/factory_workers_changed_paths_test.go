@@ -103,9 +103,19 @@ func newReviewPathsFixture(t *testing.T) *reviewPathsFixture {
 // report naming the head it read.
 func (f *reviewPathsFixture) execute(t *testing.T) FactoryOutcome {
 	t.Helper()
+	answers := ""
+	if required := factoryReviewRequiredAnswerIDs(f.item, f.effect); len(required) > 0 {
+		list := make([]FindingAnswer, 0, len(required))
+		for _, id := range required {
+			list = append(list, FindingAnswer{ID: id, Fixed: true})
+		}
+		if raw, err := json.Marshal(list); err == nil {
+			answers = `,"findingAnswers":` + string(raw)
+		}
+	}
 	report := "```json\n{\"operationId\":\"review-1\",\"outcome\":\"complete\",\"summary\":\"reviewed\"," +
 		"\"baseSha\":\"" + f.effect.ExpectedBase + "\",\"headSha\":\"" + f.effect.ExpectedHead + "\"," +
-		"\"inputsAccessible\":true,\"findings\":[]}\n```"
+		"\"inputsAccessible\":true,\"findings\":[]" + answers + "}\n```"
 	f.transport.stackResult = delegatedTurnStack(t, "turn:1", nil, "")
 	f.transport.results = map[string]json.RawMessage{
 		"session/prompt":   json.RawMessage(`{"stopReason":"end_turn"}`),

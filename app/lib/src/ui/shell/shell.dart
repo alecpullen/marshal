@@ -221,6 +221,7 @@ class Shell extends StatefulWidget {
     this.onAttachTui,
     this.onDismissNotice,
     this.searchFocus,
+    this.initiallyExpanded = false,
     this.onHostScope,
     this.onNavigation,
     this.subagentStore,
@@ -305,7 +306,7 @@ class Shell extends StatefulWidget {
   final VoidCallback? onLeaveSettings;
 
   /// Copies a `marshal attach` / `marshal fleet` TUI command and shows notice
-  /// feedback. When null, the rail's TUI shortcut copies directly to the
+  /// feedback. When null, the panel's TUI shortcut copies directly to the
   /// system clipboard.
   final void Function(String command)? onAttachTui;
 
@@ -316,6 +317,9 @@ class Shell extends StatefulWidget {
   /// put the keyboard there from anywhere on a wide window. Null leaves the
   /// field its own node.
   final FocusNode? searchFocus;
+
+  /// Starts with the navigation panel expanded rather than slim.
+  final bool initiallyExpanded;
 
   /// Called when the host scope changes: the screen that reads the fleet's
   /// audit and usage reads them again for the newly selected hosts, so a scope
@@ -352,10 +356,42 @@ class _ShellState extends State<Shell> {
   /// The host the tree shows, or null for every host.
   String? _host;
 
-  /// The shared navigation panel is open.
-  bool _panel = false;
+  /// The navigation panel is expanded on the wide layout, or open on the narrow
+  /// one, where it is a drawer beneath the app bar.
+  late bool _panel = widget.initiallyExpanded;
 
   DateTime get _now => widget.now ?? DateTime.now();
+
+  /// Whether the window is wide enough for the panel to stand beside the page
+  /// rather than be a drawer over it.
+  bool get _wide => MediaQuery.sizeOf(context).width >= Layout.narrow;
+
+  /// Whether the first place's panel has been settled; see
+  /// [didChangeDependencies].
+  bool _panelSettled = false;
+
+  /// Settings opens with its sections named: entering it expands the panel
+  /// on a wide window, whichever way it was left. The person may still
+  /// collapse it there. A narrow window keeps its drawer closed until asked.
+  void _expandForSettings() {
+    if (widget.place.kind == PlaceKind.settings && _wide) _panel = true;
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // The window's width is first readable here, so a Studio opened straight
+    // into Settings expands here rather than in initState.
+    if (_panelSettled) return;
+    _panelSettled = true;
+    _expandForSettings();
+  }
+
+  @override
+  void didUpdateWidget(Shell old) {
+    super.didUpdateWidget(old);
+    if (old.place.kind != PlaceKind.settings) _expandForSettings();
+  }
 
   @override
   void initState() {
@@ -386,7 +422,11 @@ class _ShellState extends State<Shell> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               _appBar(),
-              Expanded(child: _panel ? _sidebar(inPanel: true) : _content()),
+              Expanded(
+                child: _panel
+                    ? _sidebar(expanded: true, docked: false)
+                    : _content(),
+              ),
             ],
           )
         : _desktop();
@@ -408,28 +448,21 @@ class _ShellState extends State<Shell> {
     );
   }
 
+  /// The wide layout: the one navigation panel, slim or expanded, beside the
+  /// page. The toggle changes the panel in place; there is no second column.
   Widget _desktop() {
-    final settings = widget.place.kind == PlaceKind.settings;
-    final expanded = _panel && !settings;
     return Row(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (!settings) _rail(),
-        if (settings || expanded) ...[
-          SizedBox(
-            width: Layout.sidebar,
-            child: _sidebar(inPanel: expanded),
-          ),
-          const Hairline.vertical(),
-        ],
+        _sidebar(expanded: _panel, docked: true, onToggle: _togglePanel),
         Expanded(
           child: LayoutBuilder(
             builder: (context, constraints) {
               final media = MediaQuery.of(context);
-              // Docking the panel can make the page narrow enough to need
-              // compact controls and a sheet inspector.
+              // Docking the expanded panel can make the page narrow enough to
+              // need compact controls and a sheet inspector.
               return MediaQuery(
-                data: expanded
+                data: _panel
                     ? media.copyWith(
                         size: Size(constraints.maxWidth, media.size.height),
                       )
@@ -442,70 +475,6 @@ class _ShellState extends State<Shell> {
       ],
     );
   }
-
-  int? _navCount(PlaceKind kind) {
-    for (final entry in widget.nav.fixed) {
-      if (entry.kind == kind) return entry.count;
-    }
-    return null;
-  }
-
-  Widget _rail() => Rail(
-    items: [
-      RailItem(
-        icon: _panel ? Glyphs.xmark : Glyphs.sidebar_left,
-        tooltip: _panelTooltip,
-        onTap: _togglePanel,
-      ),
-      RailItem(
-        icon: Glyphs.square_grid_2x2,
-        tooltip: 'Factory floor',
-        active: widget.place.kind == PlaceKind.floor,
-        onTap: () => _leave(() => _select(const Place.floor())),
-      ),
-      RailItem(
-        icon: Glyphs.tray,
-        tooltip: 'Needs you',
-        count: _navCount(PlaceKind.inbox),
-        countTone: Status.needsYou,
-        active: widget.place.kind == PlaceKind.inbox,
-        onTap: () => _leave(() => _select(const Place(PlaceKind.inbox))),
-      ),
-      RailItem(
-        icon: Glyphs.arrow_branch,
-        tooltip: 'Pull requests',
-        count: _navCount(PlaceKind.pulls),
-        countTone: Status.ready,
-        active: widget.place.kind == PlaceKind.pulls,
-        onTap: () => _leave(() => _select(const Place(PlaceKind.pulls))),
-      ),
-      RailItem(
-        icon: Glyphs.bolt,
-        tooltip: 'Automations',
-        active: widget.place.kind == PlaceKind.automations,
-        onTap: () => _leave(() => _select(const Place(PlaceKind.automations))),
-      ),
-      RailItem(
-        icon: Glyphs.book,
-        tooltip: 'Library',
-        active: widget.place.kind == PlaceKind.library,
-        onTap: () => _leave(() => _select(const Place(PlaceKind.library))),
-      ),
-      RailItem(
-        icon: Glyphs.gear,
-        tooltip: 'Settings',
-        active: widget.place.kind == PlaceKind.settings,
-        onTap: () => _leave(() => _select(const Place(PlaceKind.settings))),
-      ),
-    ],
-    footer: [
-      RailItem(
-        icon: Glyphs.chevron_right_square,
-        tooltip: 'Open Fleet in TUI',
-        onTap: _openFleetInTui,
-      ),
-    ],
-  );
 
   String get _panelTooltip =>
       _panel ? 'Close the navigation' : 'Projects and threads';
@@ -529,7 +498,11 @@ class _ShellState extends State<Shell> {
     }
   }
 
-  Widget _sidebar({required bool inPanel}) => Sidebar(
+  Widget _sidebar({
+    required bool expanded,
+    required bool docked,
+    VoidCallback? onToggle,
+  }) => Sidebar(
     nav: widget.nav,
     hosts: widget.hosts,
     place: widget.place,
@@ -545,7 +518,9 @@ class _ShellState extends State<Shell> {
         ? null
         : () => _leave(widget.onLeaveSettings!),
     now: widget.now,
-    inPanel: inPanel,
+    expanded: expanded,
+    docked: docked,
+    onToggle: onToggle,
     searchFocus: widget.searchFocus,
   );
 
@@ -1043,6 +1018,7 @@ class Studio extends StatefulWidget {
     this.libraryFor,
     this.settingsFor,
     this.onNavigation,
+    this.onOpenAuditFor,
     this.signals,
     this.plans,
     this.density = Density.comfortable,
@@ -1251,6 +1227,13 @@ class Studio extends StatefulWidget {
   /// leaves every such link drawn as a fact rather than as one that goes
   /// nowhere.
   final void Function(void Function(Place place) go)? onNavigation;
+
+  /// Opens Settings' Audit section filtered to one work item: an item's page
+  /// asks what changed about it (who-did-what D5, plan 3 task 3). It sets the
+  /// filter before it navigates, so the section opens on the item's records
+  /// rather than on the whole log. Null leaves the item page's action off a
+  /// build whose root wires no audit section.
+  final void Function(String host, String itemID)? onOpenAuditFor;
 
   /// Every host's tripped watches, blocked requests and held drafts (spec D4).
   /// Null leaves the Overview's Automations card with nothing to list, so a
@@ -2563,6 +2546,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           onSetEdges: widget.queueFor == null
               ? null
               : () => unawaited(_editEdges(thread.host, thread.id)),
+          // What changed about this item, read from the audit log rather than
+          // guessed (who-did-what D5, plan 3 task 3). Null leaves the action
+          // off a build whose root wires no audit section.
+          onOpenAudit: widget.onOpenAuditFor == null
+              ? null
+              : () => widget.onOpenAuditFor!(thread.host, thread.id),
           backlog: widget.backlogFor,
           // The item is in no list once it is discarded, so the page gives way
           // to the Floor and says how many drafts went with it.
@@ -3374,6 +3363,17 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     // rows, its lanes and how much it holds are the scheduler's, so a read, a
     // move or an approval changes what the view draws.
     Widget floor() {
+      // Who has each item's next move, as the bridge derived it (floor-attention
+      // D2): the list never infers a party, or a time, from history prose. The
+      // same map gives the Floor's order summaries their priority (factory
+      // queue priority D2), so the model reads it before the list is built.
+      final statuses = {
+        for (final entry in items)
+          (entry.host, entry.item.id): ?widget.factory?.statusOf(
+            entry.host,
+            entry.item.id,
+          ),
+      };
       final floorModel = buildFloorModel(
         items: items,
         independentAgents: independentAgents,
@@ -3393,21 +3393,13 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         health: health,
         heldItems: widget.factory?.heldItems ?? const {},
         holds: widget.factory?.holds ?? const {},
+        statuses: statuses,
       );
       final (state, detail) = _floorState(
         store,
         hostFilter: hostFilter,
         hasOrders: floorModel.allOrders.isNotEmpty,
       );
-      // Who has each item's next move, as the bridge derived it (floor-attention
-      // D2): the list never infers a party, or a time, from history prose.
-      final statuses = {
-        for (final entry in items)
-          (entry.host, entry.item.id): ?widget.factory?.statusOf(
-            entry.host,
-            entry.item.id,
-          ),
-      };
       // The Timeline view's rows (D8) and the health line's lost time (D9),
       // both read from the timelines the store already holds. Nothing is
       // fetched here: the view's own opening is what asks for them.
@@ -5071,6 +5063,7 @@ class _WorkItemPlace extends StatefulWidget {
     this.onOpenItem,
     this.readModels,
     this.onSetEdges,
+    this.onOpenAudit,
     this.backlog,
     this.onDiscarded,
     this.inbox,
@@ -5080,6 +5073,11 @@ class _WorkItemPlace extends StatefulWidget {
   final model.ThreadRef thread;
   final FactoryStore factory;
   final PullsModel? pulls;
+
+  /// Opens Settings' Audit section filtered to this item: what changed about
+  /// it, read from the log rather than guessed (who-did-what D5, plan 3 task
+  /// 3). Null leaves the action off a build that wires no log.
+  final VoidCallback? onOpenAudit;
 
   /// Opens another work item's thread, on this host: what a need and a merge
   /// that waits for one do (factory-queue decision 6).
@@ -5336,6 +5334,7 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
       onBack: () => setState(() => _worker = null),
       onOpenWorker: (opened) => setState(() => _worker = opened),
       onSetEdges: widget.onSetEdges,
+      onOpenAudit: widget.onOpenAudit,
       onProposeChange: build == null
           ? null
           : () => unawaited(_propose(context, host, view)),

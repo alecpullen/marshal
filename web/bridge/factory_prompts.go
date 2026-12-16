@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
+
+	"marshal/web/bridge/contract"
 )
 
 // The narration bounds are fixed, so an oversized report fails at parse time
@@ -178,6 +180,14 @@ func factoryControlEscape(ch byte) string {
 // ParseFactoryReport accepts only the final structured block for this effect.
 // The caller is responsible for proving that the message came from this turn.
 func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (FactoryReport, error) {
+	return parseFactoryReport(text, operationID, role, baseSHA, headSHA, nil)
+}
+
+// parseFactoryReport is ParseFactoryReport for a repeat review: requiredAnswers
+// names the earlier findings its report must answer (design D5). A complete
+// review report that leaves one unanswered is incomplete evidence, exactly as
+// one missing its range is today.
+func parseFactoryReport(text, operationID, role, baseSHA, headSHA string, requiredAnswers []string) (FactoryReport, error) {
 	block, ok := factoryReportBlock(text)
 	if !ok {
 		return FactoryReport{}, fmt.Errorf("factory: missing final JSON report")
@@ -197,6 +207,7 @@ func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (Facto
 		HeadSHA          string            `json:"-"`
 		InputsAccessible *bool             `json:"-"`
 		Findings         *[]ReviewFinding  `json:"-"`
+		FindingAnswers   []FindingAnswer   `json:"-"`
 	}
 	if err := json.Unmarshal([]byte(block), &wire); err != nil {
 		return FactoryReport{}, fmt.Errorf("factory: malformed report: %w", err)
@@ -210,6 +221,7 @@ func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (Facto
 			HeadSHA          string          `json:"headSha"`
 			InputsAccessible *bool           `json:"inputsAccessible"`
 			Findings         json.RawMessage `json:"findings"`
+			FindingAnswers   json.RawMessage `json:"findingAnswers"`
 		}
 		if err := json.Unmarshal([]byte(block), &evidence); err != nil {
 			return FactoryReport{}, fmt.Errorf("factory: malformed report: %w", err)
@@ -221,6 +233,22 @@ func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (Facto
 				return FactoryReport{}, fmt.Errorf("factory: malformed report: findings must be an array of objects with severity and title: %w", err)
 			}
 			wire.Findings = &findings
+		}
+		if len(evidence.FindingAnswers) > 0 && string(evidence.FindingAnswers) != "null" {
+			var answers []struct {
+				ID    string `json:"id"`
+				Fixed *bool  `json:"fixed"`
+			}
+			if err := json.Unmarshal(evidence.FindingAnswers, &answers); err != nil {
+				return FactoryReport{}, fmt.Errorf("factory: malformed report: findingAnswers must be an array of objects with id and fixed: %w", err)
+			}
+			for _, answer := range answers {
+				id := strings.TrimSpace(answer.ID)
+				if id == "" || answer.Fixed == nil {
+					return FactoryReport{}, fmt.Errorf("factory: malformed report: findingAnswers must be an array of objects with id and fixed")
+				}
+				wire.FindingAnswers = append(wire.FindingAnswers, FindingAnswer{ID: id, Fixed: *answer.Fixed})
+			}
 		}
 	}
 	if operationID == "" || wire.OperationID != operationID {
@@ -274,6 +302,9 @@ func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (Facto
 	}
 	if role == "reviewer" && wire.Outcome == "complete" {
 		if wire.InputsAccessible == nil || !*wire.InputsAccessible || wire.Findings == nil || wire.BaseSHA != baseSHA || wire.HeadSHA != headSHA || baseSHA == "" || headSHA == "" {
+			return FactoryReport{}, fmt.Errorf("factory: review evidence incomplete or mismatched")
+		}
+		if !factoryFindingAnswersComplete(wire.FindingAnswers, requiredAnswers) {
 			return FactoryReport{}, fmt.Errorf("factory: review evidence incomplete or mismatched")
 		}
 		// A finding with no title takes one from its body, so a finished
@@ -337,7 +368,26 @@ func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (Facto
 			return nil
 		}
 		return *wire.Findings
-	}(), Narration: wire.Narration, Remaining: wire.Remaining, LeftForPerson: factoryCleanLeftForPerson(wire.LeftForPerson), Choices: choices, PersonOnly: personOnly}, nil
+	}(), Narration: wire.Narration, Remaining: wire.Remaining, LeftForPerson: factoryCleanLeftForPerson(wire.LeftForPerson), Choices: choices, PersonOnly: personOnly, FindingAnswers: wire.FindingAnswers}, nil
+}
+
+// factoryFindingAnswersComplete reports whether a repeat review answered every
+// earlier finding requiredAnswers names. An answer of false is still an answer:
+// the report said the earlier finding is not fixed, which sends the item back.
+func factoryFindingAnswersComplete(answers []FindingAnswer, required []string) bool {
+	if len(required) == 0 {
+		return true
+	}
+	answered := make(map[string]bool, len(answers))
+	for _, answer := range answers {
+		answered[answer.ID] = true
+	}
+	for _, id := range required {
+		if !answered[id] {
+			return false
+		}
+	}
+	return true
 }
 
 // factoryFindingTitleMaxRunes bounds a title derived from a finding's body,
@@ -752,19 +802,47 @@ const factoryRepairFindingsMax = 40
 
 // factoryEarlierFinding is one finding of an earlier completed review under the
 // approval revision a repair review runs under, with the round that reported
-// it.
+// it and the id a repeat review's answer names it by.
 type factoryEarlierFinding struct {
 	Round   int
+	Index   int
+	ID      string
 	Finding ReviewFinding
+}
+
+// factoryEarlierFindingID is the id a repeat review's prompt gives one earlier
+// finding and the answer about it names: the round that reported it and its
+// index in that round's review (design D5).
+func factoryEarlierFindingID(round, index int) string {
+	return fmt.Sprintf("%d/%d", round, index)
+}
+
+// factoryFindingSendsBack reports whether a finding of a review sends the item
+// back for repair (design D5): any blocking finding, any severity the factory
+// cannot classify, and on an approval's first review every should-fix finding.
+// On a repeat review a should-fix finding outside the repair goes to the
+// backlog instead of sending the item back, and a nit never sends it back.
+func factoryFindingSendsBack(f ReviewFinding, repeat bool) bool {
+	switch f.Severity {
+	case "nit":
+		return false
+	case "should-fix":
+		return !repeat || !f.OutsideRepair
+	default:
+		return true
+	}
 }
 
 // factoryRepairEvidence is what a repair review is told about the reviews
 // before it: the head the most recent of them saw, and every finding every one
-// of them reported, oldest round first.
+// of them reported, oldest round first. PreviousRound names the review before
+// this one (the review a repeat review checks the repair of), and
+// LastReviewRepeat reports whether that review was itself a repeat review.
 type factoryRepairEvidence struct {
-	PreviousHead    string
-	Findings        []factoryEarlierFinding
-	LastReviewClean bool
+	PreviousHead     string
+	PreviousRound    int
+	LastReviewRepeat bool
+	Findings         []factoryEarlierFinding
 }
 
 // factoryRepairEvidenceOf collects the earlier reviews of the approval the
@@ -789,8 +867,9 @@ func factoryRepairEvidenceOf(item FactoryItem, effect FactoryEffect) (factoryRep
 		if r.Review == nil || r.Review.Outcome != "complete" {
 			continue
 		}
+		out.LastReviewRepeat = found
 		found = true
-		out.LastReviewClean = !factoryReviewBlocks(*r.Review)
+		out.PreviousRound = r.Number
 		// The last earlier round is the review the repair answers, and the head
 		// it saw is where the repair's own range starts. A report always names
 		// the head it reviewed; the round's own head is the fallback for an
@@ -799,11 +878,66 @@ func factoryRepairEvidenceOf(item FactoryItem, effect FactoryEffect) (factoryRep
 		if out.PreviousHead == "" {
 			out.PreviousHead = r.HeadSHA
 		}
-		for _, finding := range r.Review.Findings {
-			out.Findings = append(out.Findings, factoryEarlierFinding{Round: r.Number, Finding: finding})
+		for index, finding := range r.Review.Findings {
+			out.Findings = append(out.Findings, factoryEarlierFinding{
+				Round: r.Number, Index: index, ID: factoryEarlierFindingID(r.Number, index), Finding: finding,
+			})
 		}
 	}
 	return out, found
+}
+
+// factoryRepairRequiredAnswers lists the earlier findings a repeat review must
+// answer: the blocking and should-fix findings of the review before it that
+// sent the change back, in the order the prompt lists them (newest findings
+// kept under factoryRepairFindingsMax). A finding already outside the repair is
+// not one the repair was asked to fix, so it is not one the review must answer.
+func factoryRepairRequiredAnswers(evidence factoryRepairEvidence) []factoryEarlierFinding {
+	findings := evidence.Findings
+	if len(findings) > factoryRepairFindingsMax {
+		findings = findings[len(findings)-factoryRepairFindingsMax:]
+	}
+	var out []factoryEarlierFinding
+	for _, earlier := range findings {
+		if earlier.Round != evidence.PreviousRound {
+			continue
+		}
+		if !factoryFindingSendsBack(earlier.Finding, evidence.LastReviewRepeat) {
+			continue
+		}
+		out = append(out, earlier)
+	}
+	return out
+}
+
+// factoryReviewRequiredAnswerIDs is the answer ids a review effect's report
+// must carry (design D5): the ids factoryRepairRequiredAnswers names for the
+// review before it. A first review requires none.
+func factoryReviewRequiredAnswerIDs(item FactoryItem, effect FactoryEffect) []string {
+	evidence, ok := factoryRepairEvidenceOf(item, effect)
+	if !ok {
+		return nil
+	}
+	required := factoryRepairRequiredAnswers(evidence)
+	if len(required) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(required))
+	for _, earlier := range required {
+		ids = append(ids, earlier.ID)
+	}
+	return ids
+}
+
+// factoryRoundRequiredAnswers is factoryRepairRequiredAnswers for a round's
+// recorded review, so the controller's readiness and convergence rules read
+// the same earlier findings the prompt asked the reviewer to answer.
+func factoryRoundRequiredAnswers(i FactoryItem, r FactoryRound) []factoryEarlierFinding {
+	evidence, ok := factoryRepairEvidenceOf(i, FactoryEffect{Round: r.Number, ApprovalRevision: r.ApprovalRevision})
+	if !ok {
+		return nil
+	}
+	return factoryRepairRequiredAnswers(evidence)
 }
 
 // factoryRepairReviewSection renders what a repair round's reviewer is told: the
@@ -825,11 +959,13 @@ func factoryRepairReviewSection(item FactoryItem, effect FactoryEffect) string {
 	}
 	var b strings.Builder
 	b.WriteString("Repair review:\n")
-	if evidence.LastReviewClean {
-		fmt.Fprintf(&b, "This is not the first review of this approval. The prior review of %s passed with no blocking or should-fix findings; this review was triggered by a CI or merge-conflict repair. Focus strictly on the delta %s..%s for regressions or defects introduced by that repair rather than re-auditing unchanged code (the full range from the review base to %s remains available for context only if needed to understand the delta).\n", previous, previous, head, head)
-	} else {
-		fmt.Fprintf(&b, "This is not the first review of this approval. The previous review saw head %s, and the candidate head is %s. Review the repair's own range %s..%s first; the full range from the review base to %s remains available for context.\n", previous, head, previous, head, head)
-	}
+	fmt.Fprintf(&b, "This is not the first review of this approval. The previous review saw head %s, and the candidate head is %s. Review the repair's own range %s..%s for new defects rather than re-auditing unchanged code; the full range from the review base to %s remains available for context only if needed to understand the delta.\n", previous, head, previous, head, head)
+	b.WriteString("A finding in code the repair did not touch is outside the repair: report it with outsideRepair. A should-fix finding outside the repair goes to the project backlog and does not send the change back; a blocking finding always sends it back.\n")
+	b.WriteString("Rules for this review:\n")
+	b.WriteString("- For each blocking or should-fix finding of the review before, listed below with its id, say whether the repair fixed it: fixed true when it did, false when it did not.\n")
+	b.WriteString("- Re-report an earlier blocking or should-fix finding that is still unresolved, using the title it was first reported with.\n")
+	b.WriteString("- A new finding in the repair's own changes takes its real severity.\n")
+	b.WriteString("- Do not raise a finding that undoes an earlier finding's fix, unless the fix is itself a blocking defect; when you raise one anyway, say so in the finding's body.\n")
 	b.WriteString("Earlier rounds of this approval reported:\n")
 	findings := evidence.Findings
 	if len(findings) > factoryRepairFindingsMax {
@@ -845,13 +981,8 @@ func factoryRepairReviewSection(item FactoryItem, effect FactoryEffect) string {
 		if earlier.Finding.Path != "" {
 			fmt.Fprintf(&b, " (%s)", earlier.Finding.Path)
 		}
-		b.WriteString("\n")
+		fmt.Fprintf(&b, " [id %s]\n", earlier.ID)
 	}
-	b.WriteString("Rules for this review:\n")
-	b.WriteString("- Re-report an earlier blocking or should-fix finding that is still unresolved, using the title it was first reported with.\n")
-	b.WriteString("- A new finding in the repair's own changes takes its real severity.\n")
-	b.WriteString("- A new finding outside the repair's own changes is at most a nit, unless it is blocking.\n")
-	b.WriteString("- Do not raise a finding that undoes an earlier finding's fix, unless the fix is itself a blocking defect; when you raise one anyway, say so in the finding's body.\n")
 	return b.String()
 }
 
@@ -917,7 +1048,16 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 		b.WriteString("Write a clear plain-markdown engineering report for the pull request description. Cover the issue and the proposed solution (the issue and approach are required), the existing behaviour the change alters, the alternatives and trade-offs you considered, the implementation choice you made, how you verified it (the commands and tests you ran and their outcomes), and the change's limitations — naming every subagent you discarded, if you delegated. Short code excerpts are welcome, each under its repository-relative file path.\n")
 		b.WriteString(factoryImplementerDelegationSection(a.ImplementerSubagents))
 		b.WriteString(factoryPrePushSection(item, effect))
-		if effect.Round > 1 {
+		at := factoryEffectAt(item, effect.ID)
+		causes := factoryRoundCausesOf(item, effect.Round, at)
+		if _, continues := factoryRoundContinuesAt(item, effect.Round, at); continues {
+			// The turn continues the round the item is already in rather than
+			// opening the next one (design D2): it is that round's own work, so
+			// it is told what the round still owes — the answered question, the
+			// interruption — and never the evidence the round before it was
+			// opened on, which it is already repairing.
+			b.WriteString(factoryRoundCausesSection(item, causes))
+		} else if effect.Round > 1 {
 			var prev FactoryRound
 			found := false
 			for _, r := range item.Rounds {
@@ -930,7 +1070,6 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 			if !found {
 				return "", fmt.Errorf("factory: missing previous round evidence")
 			}
-			causes := factoryRoundCausesOf(item, effect.Round, factoryEffectAt(item, effect.ID))
 			if causes.HandBack != nil {
 				// Nothing was rejected: the earlier round handed its work back
 				// on purpose, so this turn continues it from what it left
@@ -1402,6 +1541,22 @@ func (c factoryRoundCauses) any() bool {
 // cause to state and the prompt is the plain one it always was.
 func factoryRoundCausesOf(i FactoryItem, round, at int) factoryRoundCauses {
 	var c factoryRoundCauses
+	if r, continues := factoryRoundContinuesAt(i, round, at); continues {
+		// The turn continues the round the journal already holds rather than
+		// opening the next one (design D2). What it answers is that round's own
+		// turn — the question the person answered, and the interruption that
+		// settled it — and never the evidence the round before it was opened on,
+		// which this round is already repairing.
+		if target, ok := factoryConflictRepairTarget(i); ok {
+			c.Conflict = target
+		}
+		c.Restack = factoryRestackConflict(i, at)
+		c.Question = factoryAnsweredQuestionAt(i, at)
+		if e, ok := factoryRoundTurn(i, r, factoryEffectIDAt(i, at)); ok && e.Outcome != nil && e.Outcome.Report == nil {
+			c.Interrupted = strings.TrimSpace(e.Outcome.Error)
+		}
+		return c
+	}
 	if round <= 1 {
 		return c
 	}
@@ -1437,6 +1592,231 @@ func factoryRoundCausesOf(i FactoryItem, round, at int) factoryRoundCauses {
 		c.Interrupted = why
 	}
 	return c
+}
+
+// factoryRoundCauseNames is every cause name the round numbered round records,
+// derived from the journal by the same derivation the prompt renders (design
+// D1, D4), in the order the contract lists them. A round may carry several: a
+// conflict found while a hand-back was in flight is both.
+//
+// A first round is the work itself, so its cause is first — and it is also the
+// round an item asks its first question in, and the round a restart or a
+// confirmed stop interrupts, so first is named beside whatever that round's own
+// turns go on to make it. Every other round with no cause at all is one the
+// derivation cannot state; the controller raises a decision rather than sending
+// it (factoryRoundRepairsNothing), so it is a round no cause explains and it
+// counts as rounds always did.
+func factoryRoundCauseNames(i FactoryItem, round, at int) []string {
+	c := factoryRoundCausesOf(i, round, at)
+	var names []string
+	if round <= 1 {
+		names = append(names, contract.FactoryRoundCauseFirst)
+	}
+	if len(c.Checks) > 0 {
+		names = append(names, contract.FactoryRoundCauseCI)
+	}
+	if c.Findings != nil {
+		names = append(names, contract.FactoryRoundCauseReview)
+	}
+	if c.HandBack != nil {
+		names = append(names, contract.FactoryRoundCauseContinuation)
+	}
+	// A restack whose rebase git could not apply is a merge of the item's needs,
+	// which is the same cause as a merge of the target branch: main moving.
+	if c.Conflict != "" || c.Restack != nil {
+		names = append(names, contract.FactoryRoundCauseConflict)
+	}
+	if c.Question != "" {
+		names = append(names, contract.FactoryRoundCauseQuestion)
+	}
+	if c.Interrupted != "" {
+		names = append(names, contract.FactoryRoundCauseResume)
+	}
+	return names
+}
+
+// factoryRestampRoundCauses re-derives the causes of the round at position
+// roundAt and merges them into what the round already recorded, for a turn that
+// continues that round rather than opening one (design D1, D2). A continuing turn
+// is exactly the question the person answered and the implement a restart, a
+// recovery or a confirmed stop interrupted, and neither appends a round, so
+// without this the journal never records either cause — while what the round was
+// opened for stays true and is kept.
+func factoryRestampRoundCauses(i *FactoryItem, roundAt, at int) {
+	if i == nil || roundAt < 0 || roundAt >= len(i.Rounds) {
+		return
+	}
+	r := &i.Rounds[roundAt]
+	if _, continues := factoryRoundContinuesAt(*i, r.Number, at); !continues {
+		// Only a turn that continues the round re-opens what the round is for.
+		// A round that published keeps the reason it recorded: a pre-push repair
+		// or a retried turn answers evidence that round already holds, and
+		// re-deriving it would charge the round for the round before it.
+		return
+	}
+	merged := append([]string(nil), r.Causes...)
+	for _, name := range factoryRoundCauseNames(*i, r.Number, at) {
+		if factoryCauseNamed(merged, name) {
+			continue
+		}
+		merged = append(merged, name)
+	}
+	r.Causes = factoryCausesInOrder(merged)
+}
+
+// factoryCauseNamed reports whether a round's recorded causes name cause.
+func factoryCauseNamed(causes []string, cause string) bool {
+	for _, c := range causes {
+		if c == cause {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryCausesInOrder sorts a round's causes into the order the contract lists
+// them, so the journal's record does not depend on the order the causes were
+// discovered in. A name not in the vocabulary is kept, after the known ones, so
+// a cause from a newer journal survives an older binary's rewrite.
+func factoryCausesInOrder(causes []string) []string {
+	if len(causes) < 2 {
+		return causes
+	}
+	order := map[string]int{
+		contract.FactoryRoundCauseFirst:        0,
+		contract.FactoryRoundCauseCI:           1,
+		contract.FactoryRoundCauseReview:       2,
+		contract.FactoryRoundCauseContinuation: 3,
+		contract.FactoryRoundCauseConflict:     4,
+		contract.FactoryRoundCauseQuestion:     5,
+		contract.FactoryRoundCauseResume:       6,
+	}
+	rank := func(name string) int {
+		if n, ok := order[name]; ok {
+			return n
+		}
+		return len(order)
+	}
+	out := append([]string(nil), causes...)
+	for n := 1; n < len(out); n++ {
+		for m := n; m > 0 && rank(out[m]) < rank(out[m-1]); m-- {
+			out[m], out[m-1] = out[m-1], out[m]
+		}
+	}
+	return out
+}
+
+// factoryRoundTurn is the newest implement turn journalled in round r other than
+// the effect named by ignore, and whether the round has one: the turn the round
+// is in now. A round resumed after a question or an interruption holds more than
+// the one it opened with, and the newest is the one that says what the next turn
+// continues (design D2).
+func factoryRoundTurn(i FactoryItem, r FactoryRound, ignore string) (FactoryEffect, bool) {
+	for n := len(i.Effects) - 1; n >= 0; n-- {
+		e := i.Effects[n]
+		if e.ID == ignore || e.Kind != "implement" || e.Round != r.Number {
+			continue
+		}
+		return e, true
+	}
+	if r.ImplementEffectID == "" || r.ImplementEffectID == ignore {
+		return FactoryEffect{}, false
+	}
+	for _, e := range i.Effects {
+		if e.ID == r.ImplementEffectID {
+			return e, true
+		}
+	}
+	return FactoryEffect{}, false
+}
+
+// factoryRoundContinues is the round an implement turn derived now continues
+// instead of opening a new one, and whether it continues one at all (design
+// D2): the round published nothing, and the turn it is in ended either by
+// asking the person a question the answer now unblocks, or with no report at
+// all — a restart, a recovery or a confirmed stop settled it. Both are work
+// that round already has, so the turn is that round's and spends nothing.
+//
+// ignore names the effect the question is asked for, when it is already
+// journalled: the prompt is built for a turn the round holds, and it is that
+// turn's predecessor that says what it continues.
+func factoryRoundContinues(i FactoryItem, ignore string) (int, bool) {
+	if len(i.Rounds) == 0 {
+		return 0, false
+	}
+	r := i.Rounds[len(i.Rounds)-1]
+	if r.HeadSHA != "" || r.ImplementEffectID == "" {
+		return 0, false
+	}
+	e, ok := factoryRoundTurn(i, r, ignore)
+	if !ok || e.Status != "completed" || e.Outcome == nil {
+		return 0, false
+	}
+	return r.Number, factoryTurnContinuesRound(e)
+}
+
+// factoryTurnContinuesRound reports whether an implement turn ended in work the
+// round it ran in goes on with rather than a published round: it asked the
+// person a question, or ended with no report at all (design D2).
+func factoryTurnContinuesRound(e FactoryEffect) bool {
+	if e.Kind != "implement" || e.Status != "completed" || e.Outcome == nil {
+		return false
+	}
+	if e.Outcome.Report != nil {
+		return e.Outcome.Report.Outcome == "needs_input"
+	}
+	return strings.TrimSpace(e.Outcome.Error) != ""
+}
+
+// factoryRoundFreeResumes counts the times round r has been resumed without
+// publishing anything, since the person's last retry of a repeated failure
+// (journal-size J3): every implement turn it holds after the one that opened it
+// and that ended with a question or with no report at all. The free work is
+// bounded by this count the way a pre-push failure is bounded by its own
+// (design D2). The turn that opened the round is not a resume, and a person's
+// retry starts the count again from the step it sends.
+func factoryRoundFreeResumes(i FactoryItem, r FactoryRound) int {
+	floor := factoryRepeatedFailureFloor(i)
+	opener := -1
+	for at, e := range i.Effects {
+		if e.ID == r.ImplementEffectID {
+			opener = at
+			break
+		}
+	}
+	turns, countedOpener := 0, false
+	for at, e := range i.Effects {
+		if at < floor || e.Round != r.Number || !factoryTurnContinuesRound(e) {
+			continue
+		}
+		turns++
+		if at == opener {
+			countedOpener = true
+		}
+	}
+	if countedOpener && turns > 0 {
+		turns--
+	}
+	return turns
+}
+
+// factoryRoundContinuesAt reports whether the round a derivation at position at
+// continues the round the journal already holds, and which round that is: the
+// round published nothing, and its newest implement turn other than the effect
+// at that position ended in a question the person has answered or with no report
+// at all (design D2). It is factoryRoundContinues for a named round rather than
+// for the newest one, so the derivation of a round's causes can ask about the
+// turn it is rendering.
+func factoryRoundContinuesAt(i FactoryItem, round, at int) (FactoryRound, bool) {
+	r, ok := factoryRoundNumbered(i, round)
+	if !ok || r.HeadSHA != "" || r.ImplementEffectID == "" {
+		return FactoryRound{}, false
+	}
+	e, ok := factoryRoundTurn(i, r, factoryEffectIDAt(i, at))
+	if !ok {
+		return FactoryRound{}, false
+	}
+	return r, factoryTurnContinuesRound(e)
 }
 
 // factoryInterruptedRound is why the round before this one ended with no report,

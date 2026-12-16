@@ -87,11 +87,13 @@ type factorySynthGitContext struct {
 
 // factorySynthReviewContext is the round under review plus the findings earlier
 // rounds of the same approval reported, so a re-reported finding keeps the
-// title it was first given.
+// title it was first given. RequiredAnswers names the earlier findings the
+// repeat review must answer, by id (design D5).
 type factorySynthReviewContext struct {
 	BaseSHA         string   `json:"baseSha,omitempty"`
 	HeadSHA         string   `json:"headSha,omitempty"`
 	EarlierFindings []string `json:"earlierFindings,omitempty"`
+	RequiredAnswers []string `json:"requiredAnswers,omitempty"`
 }
 
 // factorySynthResponse is host/synthesize_report's result: the canonical report
@@ -119,6 +121,7 @@ type factorySynthResponse struct {
 	LeftForPerson    []string               `json:"leftForPerson"`
 	InputsAccessible *bool                  `json:"inputsAccessible"`
 	Findings         []factorySynthFinding  `json:"findings"`
+	FindingAnswers   []FindingAnswer        `json:"findingAnswers"`
 	Narration        *factorySynthNarration `json:"narration"`
 	Model            string                 `json:"model"`
 	Attempts         int                    `json:"attempts"`
@@ -129,11 +132,12 @@ type factorySynthResponse struct {
 
 // factorySynthFinding is one reviewer finding as the synthesizer reported it.
 type factorySynthFinding struct {
-	Severity string `json:"severity"`
-	Title    string `json:"title"`
-	Path     string `json:"path"`
-	Line     int    `json:"line"`
-	Body     string `json:"body"`
+	Severity      string `json:"severity"`
+	Title         string `json:"title"`
+	Path          string `json:"path"`
+	Line          int    `json:"line"`
+	Body          string `json:"body"`
+	OutsideRepair bool   `json:"outsideRepair"`
 }
 
 // factorySynthNarration is a completed implementer's account of the change.
@@ -332,7 +336,7 @@ func (w *factoryWorkers) synthesizeReport(ctx context.Context, item FactoryItem,
 	if w.fleet != nil {
 		w.fleet.recordSynthesisUsage(item, effect, worker, res)
 	}
-	return factoryReportFromSynthesis(res, effect, worker.Role)
+	return factoryReportFromSynthesis(res, effect, worker.Role, factoryReviewRequiredAnswerIDs(item, effect)...)
 }
 
 // synthesizeFactoryReport is the production synthesizer: one stateless request
@@ -422,7 +426,8 @@ func factorySynthApprovalOf(item FactoryItem, effect FactoryEffect) (FactoryAppr
 
 // factorySynthReviewContextOf states the range under review and the findings
 // earlier reviews of this approval reported, in the same "round N [severity]
-// title (path)" shape the repair prompt renders them.
+// title (path) [id R/I]" shape the repair prompt renders them, plus the ids
+// the repeat review must answer about (design D5).
 func factorySynthReviewContextOf(item FactoryItem, effect FactoryEffect) *factorySynthReviewContext {
 	out := &factorySynthReviewContext{BaseSHA: effect.ExpectedBase, HeadSHA: effect.ExpectedHead}
 	evidence, ok := factoryRepairEvidenceOf(item, effect)
@@ -438,7 +443,11 @@ func factorySynthReviewContextOf(item FactoryItem, effect FactoryEffect) *factor
 		if earlier.Finding.Path != "" {
 			line += " (" + earlier.Finding.Path + ")"
 		}
+		line += " [id " + earlier.ID + "]"
 		out.EarlierFindings = append(out.EarlierFindings, line)
+	}
+	for _, earlier := range factoryRepairRequiredAnswers(evidence) {
+		out.RequiredAnswers = append(out.RequiredAnswers, earlier.ID)
 	}
 	return out
 }
@@ -496,7 +505,7 @@ const factoryReviewInputsQuestion = "The reviewer could not read an input it nee
 // invariants, and validates the fields a downstream reader depends on. An
 // incomplete answer is never coerced into a finished one, and a hand-back is
 // never coerced into either.
-func factoryReportFromSynthesis(res factorySynthResponse, effect FactoryEffect, role string) (FactoryReport, error) {
+func factoryReportFromSynthesis(res factorySynthResponse, effect FactoryEffect, role string, requiredAnswers ...string) (FactoryReport, error) {
 	report := FactoryReport{OperationID: effect.ID, Summary: res.Summary, Question: res.Question, Reason: res.Reason}
 	switch res.Outcome {
 	case "incomplete":
@@ -571,6 +580,10 @@ func factoryReportFromSynthesis(res factorySynthResponse, effect FactoryEffect, 
 				return FactoryReport{}, err
 			}
 			report.Findings = kept
+			if !factoryFindingAnswersComplete(res.FindingAnswers, requiredAnswers) {
+				return FactoryReport{}, fmt.Errorf("factory: review evidence incomplete or mismatched")
+			}
+			report.FindingAnswers = factorySynthFindingAnswers(res.FindingAnswers)
 		}
 	case "implementer":
 		if report.Outcome == "complete" {
@@ -667,7 +680,7 @@ func factoryCleanLeftForPerson(left []string) []string {
 func factorySynthFindings(findings []factorySynthFinding) ([]ReviewFinding, error) {
 	kept := make([]ReviewFinding, 0, len(findings))
 	for _, finding := range findings {
-		out := ReviewFinding{Severity: finding.Severity, Title: finding.Title, Path: finding.Path, Line: finding.Line, Body: finding.Body}
+		out := ReviewFinding{Severity: finding.Severity, Title: finding.Title, Path: finding.Path, Line: finding.Line, Body: finding.Body, OutsideRepair: finding.OutsideRepair}
 		if strings.TrimSpace(out.Title) == "" {
 			out.Title = factoryFindingTitleFromBody(out.Body)
 		}
@@ -685,6 +698,21 @@ func factorySynthFindings(findings []factorySynthFinding) ([]ReviewFinding, erro
 		kept = append(kept, out)
 	}
 	return kept, nil
+}
+
+// factorySynthFindingAnswers normalizes a synthesized repeat review's answers
+// about earlier findings: the id is trimmed and an answer with no id is
+// dropped, because it names nothing a check can match.
+func factorySynthFindingAnswers(answers []FindingAnswer) []FindingAnswer {
+	var kept []FindingAnswer
+	for _, answer := range answers {
+		id := strings.TrimSpace(answer.ID)
+		if id == "" {
+			continue
+		}
+		kept = append(kept, FindingAnswer{ID: id, Fixed: answer.Fixed})
+	}
+	return kept
 }
 
 // factorySynthNarrationOf converts a synthesized narration to the narration the
@@ -736,7 +764,7 @@ func (w *factoryWorkers) resolveTurnReport(ctx context.Context, item FactoryItem
 	if !errors.As(err, &unsupported) {
 		return factoryResolvedReport{}, fmt.Errorf("%w: %v", ErrFactoryInvalidResult, err)
 	}
-	parsed, perr := ParseFactoryReport(turn.FinalMessage, effect.ID, worker.Role, effect.ExpectedBase, effect.ExpectedHead)
+	parsed, perr := parseFactoryReport(turn.FinalMessage, effect.ID, worker.Role, effect.ExpectedBase, effect.ExpectedHead, factoryReviewRequiredAnswerIDs(item, effect))
 	if perr != nil {
 		return factoryResolvedReport{}, fmt.Errorf("%w: %v", ErrFactoryInvalidResult, perr)
 	}

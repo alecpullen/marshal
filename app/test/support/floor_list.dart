@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/model/factory_priority.dart';
 import 'package:marshal_app/src/model/floor_list_model.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/work_item_model.dart';
@@ -16,6 +17,8 @@ Widget floorItemFor(
   FloorOrderSummary order, {
   required DateTime now,
   List<FactoryItem> items = const [],
+  FactoryItemStatus? status,
+  ValueChanged<FactoryPriority>? onSetPriority,
   bool twoColumns = false,
   bool pinned = false,
   String? conflict,
@@ -35,10 +38,12 @@ Widget floorItemFor(
     order.item,
     items: items,
     held: order.held,
+    status: status,
   ),
   conflict: conflict,
   outcome: outcome,
   onOpenItem: onOpenItem,
+  onSetPriority: onSetPriority,
   onTogglePin: onTogglePin,
   onClose: onClose,
   onComplete: onComplete,
@@ -52,6 +57,8 @@ Widget floorItemFor(
 FloorItemWidgetBuilder floorItemBuilder({
   required DateTime now,
   List<FactoryItem> items = const [],
+  FactoryItemStatus? Function(FloorOrderSummary order)? statusFor,
+  ValueChanged<FactoryPriority>? onSetPriority,
   String? conflict,
   String? outcome,
   Future<void> Function()? onComplete,
@@ -79,10 +86,12 @@ FloorItemWidgetBuilder floorItemBuilder({
         order.item,
         items: items,
         held: order.held,
+        status: statusFor?.call(order),
       ),
       conflict: conflict,
       outcome: outcome,
       onOpenItem: onOpenItem,
+      onSetPriority: onSetPriority,
       onTogglePin: onTogglePin,
       onClose: onClose,
       onComplete: onComplete,

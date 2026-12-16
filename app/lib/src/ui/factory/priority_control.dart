@@ -160,7 +160,7 @@ class PriorityInheritedLine extends StatelessWidget {
         if (onOpenDonor != null)
           Btn(words, onTap: () => onOpenDonor!(donor))
         else
-          Flexible(child: Text(words, style: e.small.tint(e.muted))),
+          Text(words, style: e.small.tint(e.muted)),
       ],
     );
   }

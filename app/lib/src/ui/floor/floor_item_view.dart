@@ -297,12 +297,12 @@ class _FloorItemViewState extends State<FloorItemView> {
     final main = <Widget>[
       ..._asks(context),
       ..._stage(context),
-      ..._priority(context),
       ..._now(context),
       ..._worker(context),
       ..._actions(context),
       ..._timelineBlock(context),
       ..._edges(context),
+      ..._priority(context),
       // One column is D10's order, which puts the latest activity last (item
       // 7) so the ask is on the first screen: below the header it would be an
       // unasked-for preamble to the reason the item was opened.

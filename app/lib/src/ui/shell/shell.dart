@@ -9,6 +9,7 @@ import '../../model/backlog_model.dart';
 import '../../model/child_thread_model.dart';
 import '../../model/composer_model.dart';
 import '../../model/drafts_model.dart';
+import '../../model/factory_priority.dart';
 import '../../model/factory_store.dart';
 import '../../model/floor_list_model.dart';
 import '../../model/floor_model.dart';
@@ -1521,6 +1522,14 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                       position: item.submission!.position,
                       size: item.submission!.size,
                     ),
+              // The draft's derived priority, read from the bridge's status when
+              // it served one, else its own stored tier (factory queue priority
+              // D2, D8). A draft's effective tier can still be inherited.
+              priority: _priorityInfoOf(
+                host,
+                id: item.id,
+                ownPriority: item.priority,
+              ),
             ),
       ];
     }
@@ -1561,11 +1570,50 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                 for (final other in saved.notAlongside) titleOf(other),
               ],
               submission: draft.submission,
+              priority: draft.priority,
             );
           }
           return null;
         },
+        // A whole submission's unapproved drafts are moved to one tier in the
+        // batch request (factory queue priority D5, D8). The factory store keeps
+        // the answer and notifies the sheet; the queue is read again so a Floor
+        // behind it shows the move.
+        onSetSubmissionPriority: (ids, priority) async {
+          try {
+            await factory.setPriorityBatch(host, ids, priority);
+            final latest = _queueFor(host);
+            if (latest != null) unawaited(latest.refresh());
+            return null;
+          } catch (error) {
+            return describeFailure(error);
+          }
+        },
       ),
+    );
+  }
+
+  /// One item's derived priority from the bridge's status when it served one,
+  /// else its own stored tier (factory queue priority D2). The donor title is
+  /// resolved from the same list the sheet draws its rows from.
+  PriorityInfo _priorityInfoOf(
+    String host, {
+    required String id,
+    String? ownPriority,
+  }) {
+    final status = widget.factory?.statusOf(host, id);
+    final donor = (status?.inheritedFrom ?? '').trim();
+    String? donorTitle;
+    if (donor.isNotEmpty) {
+      final other = widget.factory?.byId(host, donor);
+      final name = other?.title.trim() ?? '';
+      donorTitle = name.isEmpty ? donor : name;
+    }
+    return PriorityInfo.fromWire(
+      priority: status?.priority ?? ownPriority,
+      effectivePriority: status?.effectivePriority,
+      inheritedFrom: status?.inheritedFrom,
+      inheritedFromTitle: donorTitle,
     );
   }
 
@@ -5371,6 +5419,7 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
       onSetPriority: (priority) => _command(() async {
         await store.setPriority(host, item.id, priority);
         widget.onPriorityChanged?.call();
+        return null;
       }),
       onDropNeed: (needID) =>
           _command(() => store.dropNeed(host, item.id, needID)),
@@ -6199,6 +6248,7 @@ class _FloorItemHostState extends State<_FloorItemHost> {
           : (priority) => _command(() async {
               await store.setPriority(host, item.id, priority);
               widget.onPriorityChanged?.call();
+              return null;
             }),
       onTogglePin: widget.onTogglePin,
       onClose: widget.onClose,

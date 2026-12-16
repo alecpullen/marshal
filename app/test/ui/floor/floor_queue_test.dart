@@ -47,9 +47,9 @@ QueueRow row(
     'lane': lane,
     'waiting': waiting,
     'on': on,
-    if (priority != null) 'priority': priority,
-    if (effectivePriority != null) 'effectivePriority': effectivePriority,
-    if (inheritedFrom != null) 'inheritedFrom': inheritedFrom,
+    'priority': ?priority,
+    'effectivePriority': ?effectivePriority,
+    'inheritedFrom': ?inheritedFrom,
   };
   return QueueRow(
     entry: FactoryQueueEntry.fromJson(entry),

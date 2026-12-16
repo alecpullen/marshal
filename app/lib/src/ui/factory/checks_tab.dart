@@ -44,6 +44,7 @@ class _ChecksTabState extends State<ChecksTab> {
       );
     }
     final checks = [for (final check in item.checks) _check(check)];
+    final criteria = item.criteria;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -65,6 +66,54 @@ class _ChecksTabState extends State<ChecksTab> {
                 value: check.state == CheckState.failed ? 'Failed' : null,
               ),
           ]),
+        ],
+        const SizedBox(height: Space.s12),
+        Label('Acceptance', count: criteria.length),
+        const SizedBox(height: Space.s6),
+        if (criteria.isEmpty)
+          Text(
+            'No acceptance criterion has run on this candidate.',
+            style: e.body.tint(e.muted),
+          )
+        else ...[
+          Rows([
+            for (final criterion in criteria)
+              RowItem(
+                name: criterion.assertion,
+                description:
+                    '${criterion.modeWord} · ${criterion.stateWord}'
+                    '${criterion.stale ? ' · stale result' : ''}',
+              ),
+          ]),
+          for (final criterion in criteria)
+            if (criterion.reason.isNotEmpty || criterion.artifacts.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: Space.s8),
+                child: Box(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(criterion.assertion, style: e.bodyStrong),
+                      if (criterion.reason.isNotEmpty) ...[
+                        const SizedBox(height: Space.s4),
+                        Text(criterion.reason, style: e.small.tint(e.muted)),
+                      ],
+                      if (criterion.artifacts.isNotEmpty) ...[
+                        const SizedBox(height: Space.s4),
+                        Text(
+                          'Artifacts: ${criterion.artifacts.join(', ')}',
+                          style: e.small.tint(e.muted),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+        ],
+        if (item.decisionKind == 'verification_failed' &&
+            item.decisionReason.isNotEmpty) ...[
+          const SizedBox(height: Space.s8),
+          Notice(text: item.decisionReason),
         ],
         const SizedBox(height: Space.s12),
         Label('Review', count: item.findings.length),

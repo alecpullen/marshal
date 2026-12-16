@@ -134,6 +134,7 @@ FactoryItem factoryItem({
   FactoryStack? stack,
   List<String> leftForPerson = const [],
   List<FactoryRevisionProposal> proposals = const [],
+  List<Map<String, dynamic>> verification = const [],
   String? priority,
 }) => FactoryItem.fromJson({
   'id': id,
@@ -191,6 +192,7 @@ FactoryItem factoryItem({
   if (leftForPerson.isNotEmpty) 'leftForPerson': leftForPerson,
   if (proposals.isNotEmpty)
     'proposals': [for (final proposal in proposals) proposal.toJson()],
+  if (verification.isNotEmpty) 'verification': verification,
   'priority': ?priority,
   'createdAt': '2026-11-17T09:00:00Z',
   'approvedAt': '2026-11-17T09:05:00Z',
@@ -392,11 +394,15 @@ FactoryApproval factoryApproval({
   int revision = 1,
   List<FactoryCheckKey> expectedChecks = const [],
   bool noRequiredCIAcknowledged = true,
+  List<Map<String, dynamic>> acceptanceCriteria = const [],
 }) => FactoryApproval.fromJson({
   'revision': revision,
   'plan': '## Task 1\nRead the item.\n## Task 2\nApprove it.\n',
   'spec': 'Ship the work item thread.',
   'planHash': 'hash-$revision',
+  if (acceptanceCriteria.isNotEmpty) 'acceptanceCriteria': acceptanceCriteria,
+  if (acceptanceCriteria.isNotEmpty)
+    'acceptanceCriteriaDigest': 'sha256:criteria-test',
   'config': {
     'repoId': 'repo-1',
     'projectRoot': '/home/u/alpha',

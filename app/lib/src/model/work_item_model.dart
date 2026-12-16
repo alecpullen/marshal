@@ -2090,6 +2090,67 @@ class WorkItemCheck {
   final WorkItemCheckState state;
 }
 
+/// Where one acceptance criterion's evidence stands (design D4).
+enum WorkItemCriterionState {
+  passed,
+  failed,
+  unavailable,
+  timedOut,
+  interrupted,
+}
+
+/// One approved acceptance criterion's evidence, as the Checks tab draws it.
+class WorkItemCriterion {
+  const WorkItemCriterion({
+    required this.id,
+    required this.assertion,
+    required this.mode,
+    required this.state,
+    required this.stale,
+    required this.reason,
+    required this.artifacts,
+  });
+
+  final String id;
+  final String assertion;
+
+  /// "required" or "observe": observe criteria provide evidence only and
+  /// never block readiness.
+  final String mode;
+  final WorkItemCriterionState state;
+
+  /// Whether the result is historical: a pass for another head, approval
+  /// revision, profile digest or case, one without a recorded verifier
+  /// identity, or one before an explicit retry, is stale and never counts as
+  /// the current candidate's pass.
+  final bool stale;
+
+  /// What happened, in words: the exit reason and bounded diagnostic, empty
+  /// when the criterion passed.
+  final String reason;
+
+  /// Safe artifact references only.
+  final List<String> artifacts;
+
+  String get modeWord => mode == 'required' ? 'Required' : 'Observe';
+
+  String get stateWord => switch (state) {
+    WorkItemCriterionState.passed => 'Passed',
+    WorkItemCriterionState.failed => 'Failed',
+    WorkItemCriterionState.unavailable => 'Unavailable',
+    WorkItemCriterionState.timedOut => 'Timed out',
+    WorkItemCriterionState.interrupted => 'Interrupted',
+  };
+}
+
+WorkItemCriterionState criterionStateOf(String? verdict) => switch (verdict) {
+  'passed' => WorkItemCriterionState.passed,
+  'failed' => WorkItemCriterionState.failed,
+  'timed_out' => WorkItemCriterionState.timedOut,
+  'interrupted' => WorkItemCriterionState.interrupted,
+  _ => WorkItemCriterionState.unavailable,
+};
+
 /// One review finding as a work item's screen draws it.
 class WorkItemFinding {
   const WorkItemFinding(this.title, this.detail, {this.round = 0});
@@ -2643,7 +2704,9 @@ class WorkItemView {
     required this.version,
     required this.decisionID,
     required this.decisionKind,
+    this.decisionReason = '',
     this.questionChoices = const [],
+    this.criteria = const [],
     required this.workerID,
     required this.revision,
     required this.baseHash,
@@ -2767,6 +2830,8 @@ class WorkItemView {
       version: item.version,
       decisionID: item.decision?.id ?? '',
       decisionKind: item.decision?.kind ?? '',
+      decisionReason: item.decision?.reason ?? '',
+      criteria: _criteriaOf(item, approval, round),
       questionChoices: questionChoicesOf(item),
       workerID: workerIDOf(item),
       revision: approval?.revision ?? 0,
@@ -2867,6 +2932,83 @@ class WorkItemView {
     );
   }
 
+  /// One acceptance criterion's evidence, bound to the approved criterion and
+  /// the exact candidate: a pass for another head, approval revision, profile
+  /// digest or case, or one without a recorded verifier identity, is stale
+  /// history and never counts as the current candidate's pass.
+  static List<WorkItemCriterion> _criteriaOf(
+    FactoryItem item,
+    FactoryApproval? approval,
+    FactoryRound? round,
+  ) {
+    final evidence = item.verification ?? const <FactoryCriterionEvidence>[];
+    if (evidence.isEmpty) return const [];
+    final revision = approval?.revision ?? 0;
+    final head = round?.headSHA ?? '';
+    final tree = round?.treeSHA ?? '';
+    final criteria = {
+      for (final criterion
+          in approval?.acceptanceCriteria ??
+              const <FactoryResolvedAcceptanceCriterion>[])
+        criterion.id: criterion,
+    };
+    var retryAfter = DateTime.utc(1970);
+    for (final event in item.history) {
+      if (event.kind != 'verification_retry') continue;
+      final at = DateTime.tryParse(event.at)?.toUtc();
+      if (at != null && at.isAfter(retryAfter)) retryAfter = at;
+    }
+    final out = <WorkItemCriterion>[];
+    for (final ev in evidence) {
+      final criterion = criteria[ev.id];
+      final observed = DateTime.tryParse(ev.observedAt ?? '')?.toUtc();
+      final exact =
+          criterion != null &&
+          ev.approvalRevision == revision &&
+          ev.headSHA == head &&
+          ev.treeSHA == tree &&
+          ev.profileDigest == criterion.profileDigest &&
+          ev.caseID == criterion.caseID &&
+          (ev.environment ?? '').trim().isNotEmpty &&
+          observed != null &&
+          !observed.isBefore(retryAfter);
+      final parts = <String>[];
+      if ((ev.exitReason ?? '').isNotEmpty) parts.add(ev.exitReason!);
+      if ((ev.diagnostic ?? '').isNotEmpty) parts.add(ev.diagnostic!);
+      out.add(
+        WorkItemCriterion(
+          id: ev.id,
+          assertion: (ev.assertion ?? '').isNotEmpty ? ev.assertion! : ev.id,
+          mode: criterion?.mode ?? ev.mode ?? 'required',
+          state: criterionStateOf(ev.verdict),
+          stale: !exact,
+          reason: parts.join(' · '),
+          artifacts: _safeArtifacts(ev.artifacts ?? const []),
+        ),
+      );
+    }
+    return out;
+  }
+
+  /// Safe artifact references only: bounded relative references with no path
+  /// escape, no whitespace and no scheme, so shown links never point outside.
+  static List<String> _safeArtifacts(List<String> refs) {
+    final out = <String>[];
+    for (final raw in refs) {
+      final ref = raw.trim();
+      if (out.length >= 8 || ref.isEmpty || ref.length > 256) continue;
+      if (ref.startsWith('/') ||
+          ref.contains('..') ||
+          ref.contains('://') ||
+          ref.contains(r'\') ||
+          RegExp(r'\s').hasMatch(ref)) {
+        continue;
+      }
+      out.add(ref);
+    }
+    return out;
+  }
+
   /// One need, its state read from the item it names: the item's own copy of
   /// the stack records only that it merged, which is why [merged] is folded in
   /// beside the state the item is in now.
@@ -2912,6 +3054,17 @@ class WorkItemView {
   /// The decision's kind, or "" when there is no decision: which of the two
   /// commands the item waits for (factory decision 7).
   final String decisionKind;
+
+  /// The decision's reason, or "": what the person reads for a stop whose
+  /// cause is known, as `verification_failed` names expected behaviour,
+  /// actual outcome and next actions (design D4).
+  final String decisionReason;
+
+  /// The approved acceptance criteria's evidence as the Checks tab draws it
+  /// (design D4): stale and current results, each criterion's mode, the
+  /// reason when it did not pass, and safe artifact references. It is kept
+  /// distinct from the forge's CI verdicts and the review's findings.
+  final List<WorkItemCriterion> criteria;
 
   /// The labels of the choices a question offered, in the worker's order, and
   /// empty for a question that offered none or for a decision of another kind

@@ -719,7 +719,9 @@ func factoryCriterionEvidenceFor(i FactoryItem, c FactoryResolvedAcceptanceCrite
 			ev.ProfileDigest != c.ProfileDigest || ev.CaseID != c.CaseID || strings.TrimSpace(ev.Environment) == "" {
 			continue
 		}
-		if !retryAfter.IsZero() && !ev.ObservedAt.IsZero() && ev.ObservedAt.Before(retryAfter) {
+		if !retryAfter.IsZero() && !ev.ObservedAt.After(retryAfter) {
+			// Evidence observed at or before the person's explicit retry is
+			// stale for the gate, while remaining historical.
 			continue
 		}
 		cp := ev

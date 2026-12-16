@@ -921,7 +921,7 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		if e.Kind == "set_ready" {
 			if reason := factoryCriteriaBlockReason(item); reason != "" {
 				out.Confirmed = true
-				out.Error = "the item cannot be marked ready: " + reason
+				out.Error = "the item is not verified: " + reason
 				return out, nil
 			}
 		}

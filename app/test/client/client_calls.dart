@@ -436,4 +436,7 @@ const Map<String, String> clientCalls = {
       'requests only: withdrawing needs a drain the daemon recorded',
   'workingDraft': 'live/factory_test.dart',
   'workingDrafts': 'live/factory_test.dart',
+  'yieldDrain':
+      'requests only: yielding needs a drain the daemon recorded '
+      '(fast restart, R5)',
 };

@@ -361,6 +361,7 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   await r.call('daemon', c.daemon);
   await r.call('startDrain', () => c.startDrain('inst-1', 'target-1', 1));
   await r.call('withdrawDrain', () => c.withdrawDrain('inst-1', 'drain-1'));
+  await r.call('yieldDrain', () => c.yieldDrain('inst-1', 'drain-1'));
   await r.call('hosts', c.hosts);
   await r.call(
     'addHost',

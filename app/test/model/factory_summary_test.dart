@@ -148,6 +148,79 @@ void main() {
         '/api/factory/items?view=summary&state=closed&limit=2&before=9%3Ac-3',
       );
     });
+
+    test('one item that cannot be read is carried beside the others', () async {
+      final fixture = await ModelFixture.start([
+        FixtureHost(name: 'local', factoryItems: [longRunning('item-1')]),
+      ]);
+      fixture.serve('local', '/api/factory/items', {
+        'items': [
+          factorySummaryJson(longRunning('item-1')),
+          // Missing the item fields FactoryItem.fromJson casts: one bad
+          // record once made the whole list undecodable and emptied the Floor.
+          {'id': 'item-2', 'title': 'Legacy approval', 'state': 'implementing'},
+        ],
+      });
+      final client = fixture.registry.hosts.single.client;
+
+      final read = await client.factoryItemSummaries();
+
+      expect(read.items.map((item) => item.id), ['item-1']);
+      expect(read.unreadable, hasLength(1));
+      final bad = read.unreadable.single;
+      expect(bad.id, 'item-2');
+      expect(bad.title, 'Legacy approval');
+      expect(bad.error, isNotEmpty);
+    });
+
+    test('a list without a bad item has no unreadable entry', () async {
+      final fixture = await ModelFixture.start([
+        FixtureHost(name: 'local', factoryItems: [longRunning('item-1')]),
+      ]);
+      final client = fixture.registry.hosts.single.client;
+
+      final read = await client.factoryItemSummaries();
+
+      expect(read.items.map((item) => item.id), ['item-1']);
+      expect(read.unreadable, isEmpty);
+    });
+
+    test('a closed page carries its unreadable item too', () async {
+      final fixture = await ModelFixture.start([FixtureHost(name: 'local')]);
+      final client = fixture.registry.hosts.single.client;
+      fixture.serve('local', '/api/factory/items', {
+        'items': [
+          factorySummaryJson(longRunning('c-1', state: 'closed')),
+          {'id': 'c-2', 'title': 'Old item'},
+        ],
+        'nextBefore': '',
+        'total': 2,
+      });
+
+      final page = await client.factoryClosedItems();
+
+      expect(page.items.map((item) => item.id), ['c-1']);
+      expect(page.unreadable.single.id, 'c-2');
+      expect(page.unreadable.single.title, 'Old item');
+      expect(page.unreadable.single.error, isNotEmpty);
+    });
+
+    test('the whole list decodes each item on its own', () async {
+      final fixture = await ModelFixture.start([
+        FixtureHost(name: 'local', factoryItems: [longRunning('item-1')]),
+      ]);
+      fixture.serve('local', '/api/factory/items', {
+        'items': [
+          longRunning('item-1').toJson(),
+          {'id': 'item-2', 'title': 'Not readable'},
+        ],
+      });
+      final client = fixture.registry.hosts.single.client;
+
+      final listed = await client.factoryItems();
+
+      expect(listed.map((item) => item.id), ['item-1']);
+    });
   });
 
   group('the store', () {
@@ -190,6 +263,29 @@ void main() {
       final orders = {for (final o in floor.allOrders) o.item.id: o};
       expect(orders.keys, {'item-1', 'item-2'});
       expect(orders['item-2']!.progressLabel, 'Round 9');
+    });
+
+    test('an unreadable item is carried beside the readable ones', () async {
+      final fixture = await ModelFixture.start([
+        FixtureHost(name: 'local', factoryItems: [longRunning('item-1')]),
+      ]);
+      fixture.serve('local', '/api/factory/items', {
+        'items': [
+          factorySummaryJson(longRunning('item-1')),
+          {'id': 'item-2', 'title': 'Legacy approval'},
+        ],
+      });
+      final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+      addTearDown(factory.dispose);
+
+      await factory.refresh('local');
+
+      expect(factory.items(host: 'local').map((item) => item.id), ['item-1']);
+      expect(factory.failure('local'), isNull);
+      final bad = factory.unreadable('local').single;
+      expect(bad.id, 'item-2');
+      expect(bad.title, 'Legacy approval');
+      expect(bad.error, isNotEmpty);
     });
 
     test('opening an item fetches exactly that item', () async {

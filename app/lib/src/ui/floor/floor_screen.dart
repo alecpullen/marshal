@@ -423,7 +423,9 @@ class _FloorScreenState extends State<FloorScreen> {
           final isWide = width >= Layout.medium;
           final isEmpty =
               state == StateKind.empty ||
-              (state == null && model.allOrders.isEmpty);
+              (state == null &&
+                  model.allOrders.isEmpty &&
+                  model.unreadable.isEmpty);
 
           // A read that gave no orders to count has no attention line to
           // give: "Nothing on the floor" would claim the floor was read and
@@ -485,6 +487,7 @@ class _FloorScreenState extends State<FloorScreen> {
                   const {},
                   widget.grouping,
                   widget.now,
+                  unreadable: model.unreadable,
                 );
           final folded = resolvedFloorFolded(
             groups,

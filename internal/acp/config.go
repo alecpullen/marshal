@@ -3,11 +3,14 @@ package acp
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"sort"
 	"sync"
 	"time"
 
+	"marshal/internal/acpwire"
 	"marshal/internal/app/config"
 	"marshal/internal/llm/provider"
 	"marshal/internal/llm/provider/modelcache"
@@ -101,11 +104,21 @@ type providerWire struct {
 	TemperatureLocked bool   `json:"temperatureLocked,omitempty"`
 }
 
-// providerView is providerWire plus the read-only credential facts.
+// providerWrite is one provider as config/set_providers takes it: the same
+// record plus the static request headers. Header values are write-only and
+// never part of a view.
+type providerWrite struct {
+	providerWire
+	Headers map[string]string `json:"headers,omitempty"`
+}
+
+// providerView is providerWire plus the read-only facts. Header names are
+// safe to expose; header values are write-only and never part of a view.
 type providerView struct {
 	providerWire
-	HasKey    bool   `json:"hasKey"`
-	KeySource string `json:"keySource"` // "config", "env" or "none"
+	HeaderNames []string `json:"headerNames,omitempty"`
+	HasKey      bool     `json:"hasKey"`
+	KeySource   string   `json:"keySource"` // "config", "env" or "none"
 }
 
 func providerToWire(pc config.ProviderConfig) providerWire {
@@ -117,6 +130,68 @@ func providerToWire(pc config.ProviderConfig) providerWire {
 		StructuredOutput:  pc.StructuredOutput,
 		TemperatureLocked: pc.TemperatureLocked,
 	}
+}
+
+func providerToWrite(pc config.ProviderConfig) providerWrite {
+	return providerWrite{providerWire: providerToWire(pc), Headers: pc.Headers}
+}
+
+// headerNamesOf lists a provider's configured header names, sorted. The
+// values are deliberately absent: they are write-only.
+func headerNamesOf(headers map[string]string) []string {
+	if len(headers) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(headers))
+	for name := range headers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+func providerToView(pc config.ProviderConfig) providerView {
+	src := keySourceOf(pc)
+	return providerView{
+		providerWire: providerToWire(pc),
+		HeaderNames:  headerNamesOf(pc.Headers),
+		HasKey:       src != "none",
+		KeySource:    src,
+	}
+}
+
+// UnmarshalJSON overlays one set_providers entry onto w: every field the
+// entry names overwrites w's, and an explicit headers object replaces the
+// stored map (an empty one clears it) while an omitted headers keeps w's
+// map. Go's plain map unmarshal reuses the existing map, which would
+// silently keep headers a client asked to clear.
+func (w *providerWrite) UnmarshalJSON(data []byte) error {
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(data, &keys); err != nil {
+		return err
+	}
+	type wireAlias providerWrite
+	alias := wireAlias(*w)
+	if _, present := keys["headers"]; present {
+		// Detach the stored map before decoding: the explicit object is
+		// the whole map, and decoding into the stored one would merge.
+		alias.Headers = nil
+	}
+	if err := json.Unmarshal(data, &alias); err != nil {
+		return err
+	}
+	*w = providerWrite(alias)
+	return nil
+}
+
+// providerWrite.applyTo overlays the write onto pc, keeping pc's credentials,
+// its headers when the wire omits them, and any field the wire does not model.
+func (w providerWrite) applyTo(pc config.ProviderConfig) config.ProviderConfig {
+	pc = w.providerWire.applyTo(pc)
+	if w.Headers != nil {
+		pc.Headers = w.Headers
+	}
+	return pc
 }
 
 // applyTo overlays w onto pc, keeping pc's credentials and any field the
@@ -277,8 +352,7 @@ func (m *ConfigManager) snapshot(cfg config.Config) ConfigGetResult {
 		Budgets:      budgetsToWire(cfg.Budgets),
 	}
 	for name, pc := range cfg.Providers {
-		src := keySourceOf(pc)
-		res.Providers[name] = providerView{providerToWire(pc), src != "none", src}
+		res.Providers[name] = providerToView(pc)
 	}
 	for ref, o := range cfg.Models.Overrides {
 		res.Overrides[ref] = overrideToWire(o)
@@ -348,11 +422,11 @@ func (m *ConfigManager) SetProviders(ctx context.Context, params json.RawMessage
 		return nil, serverErrorf("load config: %v", err)
 	}
 	updated, deleted, err := mergeEntries(p.Providers,
-		func(name string) (providerWire, bool) {
+		func(name string) (providerWrite, bool) {
 			pc, ok := cfg.Providers[name]
-			return providerToWire(pc), ok
+			return providerToWrite(pc), ok
 		},
-		func() providerWire { return providerWire{} },
+		func() providerWrite { return providerWrite{} },
 		"apiKey", "api_key")
 	if err != nil {
 		return nil, err
@@ -372,6 +446,58 @@ func (m *ConfigManager) SetProviders(ctx context.Context, params json.RawMessage
 	}
 	m.reportWrite()
 	return map[string]any{}, nil
+}
+
+// providerExistsError is the ACP refusal of a create-only write for a name
+// that already exists. The message and code travel in the error's data, which
+// the bridge branches on; the code is acpwire.CodeProviderExists.
+func providerExistsError(name string) error {
+	message := fmt.Sprintf("provider %q already exists", name)
+	data, err := json.Marshal(acpwire.Error{Code: acpwire.CodeProviderExists, Message: message})
+	if err != nil {
+		return invalidParamsError("%s", message)
+	}
+	return &jsonRPCError{Code: invalidParams, Message: message, Data: data}
+}
+
+// CreateProvider handles config/create_provider: one create-only write of a
+// complete provider profile, credentials and static headers included. A name
+// that already exists is a conflict and leaves the existing provider on disk
+// as it was. The answer is the sanitized view, which carries no key and no
+// header values.
+func (m *ConfigManager) CreateProvider(ctx context.Context, params json.RawMessage) (any, error) {
+	var p acpwire.CreateProviderParams
+	if err := decodeParams(params, &p, acpwire.MethodCreateProvider); err != nil {
+		return nil, invalidParamsError("%v", err)
+	}
+	if p.Name == "" {
+		return nil, invalidParamsError("config/create_provider requires name")
+	}
+	pc := config.ProviderConfig{
+		Type: p.Type, BaseURL: p.BaseURL, APIKey: p.APIKey, APIKeyEnv: p.APIKeyEnv,
+		Headers: p.Headers, ToolCalling: p.ToolCalling, Template: p.Template,
+		Auth: p.Auth, KeepAlive: p.KeepAlive, ThinkingBudget: p.ThinkingBudget,
+		ReasoningSummary: p.ReasoningSummary, ReasoningField: p.ReasoningField,
+		StructuredOutput: p.StructuredOutput, TemperatureLocked: p.TemperatureLocked,
+	}
+	// The global provider rules are checked before the write so a bad
+	// provider is an invalid-params answer; the create save checks them
+	// again inside the lock, which keeps a standalone caller safe too.
+	if err := config.ValidateProviderForCreate(p.Name, pc); err != nil {
+		return nil, invalidParamsError("%v", err)
+	}
+	if err := config.ValidateProviderHeaders(pc.Headers); err != nil {
+		return nil, invalidParamsError("provider %q: %v", p.Name, err)
+	}
+	if err := config.SaveUserConfigCreateProvider(m.path(), p.Name, pc); err != nil {
+		var exists *config.ProviderExistsError
+		if errors.As(err, &exists) {
+			return nil, providerExistsError(p.Name)
+		}
+		return nil, serverErrorf("save provider: %v", err)
+	}
+	m.reportWrite()
+	return map[string]any{"name": p.Name, "provider": providerToView(pc)}, nil
 }
 
 // SetProviderKey handles config/set_provider_key.
@@ -587,7 +713,8 @@ func (m *ConfigManager) ProbeProvider(ctx context.Context, params json.RawMessag
 		Name   string `json:"name"`
 		Config *struct {
 			providerWire
-			APIKey string `json:"apiKey"`
+			APIKey  string            `json:"apiKey"`
+			Headers map[string]string `json:"headers,omitempty"`
 		} `json:"config"`
 	}
 	if err := decodeParams(params, &p, "config/probe_provider"); err != nil {
@@ -599,6 +726,10 @@ func (m *ConfigManager) ProbeProvider(ctx context.Context, params json.RawMessag
 	case p.Config != nil:
 		pc = p.Config.applyTo(config.ProviderConfig{})
 		pc.APIKey = p.Config.APIKey
+		pc.Headers = p.Config.Headers
+		if err := config.ValidateProviderHeaders(pc.Headers); err != nil {
+			return nil, invalidParamsError("provider config: %v", err)
+		}
 		if name == "" {
 			name = "probe"
 		}

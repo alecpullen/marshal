@@ -14,6 +14,7 @@ const (
 	MethodLoginProvider      = "config/login_provider"
 	MethodSetValue           = "config/set_value"
 	MethodSaveProviders      = "config/save_providers"
+	MethodCreateProvider     = "config/create_provider"
 	MethodSetProviderKey     = "config/set_provider_key"
 	MethodSaveModelOverrides = "config/save_model_overrides"
 	MethodSaveModels         = "config/save_models"
@@ -250,6 +251,29 @@ type SaveProvidersParams struct {
 	Providers json.RawMessage   `json:"providers"`
 	Baseline  json.RawMessage   `json:"baseline,omitempty"`
 	Renamed   map[string]string `json:"renamed,omitempty"`
+}
+
+// CreateProviderParams is config/create_provider's params: one provider a
+// client creates in a single user-config write, credentials and static headers
+// included. Name is the unique provider key. APIKey is a secret (P3 R8) and
+// Headers values never leave the write.
+type CreateProviderParams struct {
+	SessionID         string            `json:"sessionId,omitempty"`
+	Name              string            `json:"name"`
+	Type              string            `json:"type,omitempty"`
+	BaseURL           string            `json:"baseUrl,omitempty"`
+	APIKey            string            `json:"apiKey,omitempty"`
+	APIKeyEnv         string            `json:"apiKeyEnv,omitempty"`
+	Headers           map[string]string `json:"headers,omitempty"`
+	ToolCalling       bool              `json:"toolCalling,omitempty"`
+	Template          string            `json:"template,omitempty"`
+	Auth              string            `json:"auth,omitempty"`
+	KeepAlive         string            `json:"keepAlive,omitempty"`
+	ThinkingBudget    int               `json:"thinkingBudget,omitempty"`
+	ReasoningSummary  bool              `json:"reasoningSummary,omitempty"`
+	ReasoningField    string            `json:"reasoningField,omitempty"`
+	StructuredOutput  bool              `json:"structuredOutput,omitempty"`
+	TemperatureLocked bool              `json:"temperatureLocked,omitempty"`
 }
 
 // ProviderKeyParams is config/set_provider_key's params from a marshal

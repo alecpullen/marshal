@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 
 	"github.com/pelletier/go-toml/v2"
 
@@ -970,6 +971,11 @@ func SaveUserConfigProviderAPIKey(path, providerName string, pc ProviderConfig) 
 		merged.ThinkingBudget = in.ThinkingBudget
 		merged.ReasoningSummary = in.ReasoningSummary
 		merged.ReasoningField = in.ReasoningField
+		// A full definition that omits headers keeps the stored map: an
+		// older client does not model them. An explicit empty map clears.
+		if in.Headers != nil {
+			merged.Headers = in.Headers
+		}
 	} else {
 		// Credential-only update of an existing entry: preserve its
 		// non-credential metadata.
@@ -1030,6 +1036,9 @@ func SaveUserConfigProviders(path string, providers map[string]ProviderConfig, b
 	}
 	for name, p := range providers {
 		if err := validateProviderBaseURL(p.BaseURL); err != nil {
+			return fmt.Errorf("provider %q: %w", name, err)
+		}
+		if err := ValidateProviderHeaders(p.Headers); err != nil {
 			return fmt.Errorf("provider %q: %w", name, err)
 		}
 	}
@@ -1257,7 +1266,167 @@ func validateProviderBaseURL(raw string) error {
 	if u.Host == "" {
 		return fmt.Errorf("provider base_url %q: empty host", raw)
 	}
+	if u.User != nil {
+		return fmt.Errorf("provider base_url %q: must not contain credentials", raw)
+	}
 	return nil
+}
+
+// ProviderExistsError is the refusal of a create-only provider write when a
+// provider of that name already exists. The existing endpoint and credentials
+// are left untouched.
+type ProviderExistsError struct{ Name string }
+
+func (e *ProviderExistsError) Error() string {
+	return fmt.Sprintf("provider %q already exists", e.Name)
+}
+
+// staticHeaderRefused names the headers a static provider header may not
+// set: authentication, framing, hop-by-hop and connection-management
+// headers. Keys are lower case.
+var staticHeaderRefused = map[string]bool{
+	"authorization":       true,
+	"proxy-authorization": true,
+	"www-authenticate":    true,
+	"proxy-authenticate":  true,
+	"x-api-key":           true,
+	"api-key":             true,
+	"cookie":              true,
+	"set-cookie":          true,
+	"connection":          true,
+	"keep-alive":          true,
+	"proxy-connection":    true,
+	"te":                  true,
+	"trailer":             true,
+	"transfer-encoding":   true,
+	"upgrade":             true,
+	"content-length":      true,
+	"host":                true,
+	"expect":              true,
+}
+
+// ValidateProviderHeaders returns an error if a static provider request
+// header is not acceptable: an invalid name, a duplicate ignoring case, a
+// refused authentication or connection-management name, or a value carrying a
+// newline or other control character.
+func ValidateProviderHeaders(headers map[string]string) error {
+	seen := make(map[string]string, len(headers))
+	for name, value := range headers {
+		if !validHeaderName(name) {
+			return fmt.Errorf("header %q: invalid name", name)
+		}
+		lower := strings.ToLower(name)
+		if prev, dup := seen[lower]; dup {
+			return fmt.Errorf("header %q: duplicates %q ignoring case", name, prev)
+		}
+		seen[lower] = name
+		if staticHeaderRefused[lower] {
+			return fmt.Errorf("header %q: not an allowed static header", name)
+		}
+		if err := validateHeaderValue(value); err != nil {
+			return fmt.Errorf("header %q: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// validHeaderName reports whether name is an RFC 7230 header-field name:
+// one or more token characters.
+func validHeaderName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		switch {
+		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9':
+		case strings.IndexByte("!#$%&'*+-.^_`|~", c) >= 0:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// validateHeaderValue rejects a value with a newline, NUL or other control
+// character: it could split the header out of the request.
+func validateHeaderValue(value string) error {
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if c == '\t' {
+			continue
+		}
+		if c < 0x20 || c == 0x7f {
+			return fmt.Errorf("invalid control character in value")
+		}
+	}
+	return nil
+}
+
+// ValidateProviderForCreate applies the current global provider rules to one
+// provider a client is about to create: a supported type, the Anthropic key
+// requirement and the OAuth combination rules.
+func ValidateProviderForCreate(name string, pc ProviderConfig) error {
+	switch pc.Type {
+	case "", "openai_compatible", "ollama", "anthropic", "openai_codex":
+	default:
+		return fmt.Errorf("provider %q: unsupported type %q", name, pc.Type)
+	}
+	if pc.Auth != "" && pc.Auth != "oauth" {
+		return fmt.Errorf("provider %q: unknown auth %q", name, pc.Auth)
+	}
+	if pc.Auth == "oauth" {
+		if pc.Type != "openai_codex" {
+			return fmt.Errorf("provider %q: auth \"oauth\" needs the openai_codex type", name)
+		}
+		if pc.APIKey != "" || pc.APIKeyEnv != "" {
+			return fmt.Errorf("provider %q: auth \"oauth\" and api_key/api_key_env are mutually exclusive", name)
+		}
+	}
+	if pc.Type == "anthropic" && pc.Auth != "oauth" && pc.APIKey == "" && pc.APIKeyEnv == "" {
+		return fmt.Errorf("provider %q: anthropic providers require api_key or api_key_env", name)
+	}
+	return nil
+}
+
+// SaveUserConfigCreateProvider adds the provider called name to the
+// user-global config in one create-only write. A provider that already
+// exists — including one created concurrently — is a ProviderExistsError
+// and leaves the existing endpoint and credentials untouched. The existence
+// check and the write are one read-modify-write under the config writers'
+// lock.
+func SaveUserConfigCreateProvider(path, name string, pc ProviderConfig) error {
+	if name == "" {
+		return fmt.Errorf("provider name is required")
+	}
+	if err := validateProviderBaseURL(pc.BaseURL); err != nil {
+		return fmt.Errorf("provider %q: %w", name, err)
+	}
+	if err := ValidateProviderHeaders(pc.Headers); err != nil {
+		return fmt.Errorf("provider %q: %w", name, err)
+	}
+	if err := ValidateProviderForCreate(name, pc); err != nil {
+		return err
+	}
+	saveUserConfigValueMu.Lock()
+	defer saveUserConfigValueMu.Unlock()
+	unlock, err := lockUserConfigFile(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	file, err := loadFile(path)
+	if err != nil {
+		return fmt.Errorf("load user config: %w", err)
+	}
+	if _, exists := file.Providers[name]; exists {
+		return &ProviderExistsError{Name: name}
+	}
+	if file.Providers == nil {
+		file.Providers = map[string]ProviderConfig{}
+	}
+	file.Providers[name] = pc
+	return writeUserConfig(path, &file)
 }
 
 func SaveUserConfigRule(path string, rule PermissionRule) error {

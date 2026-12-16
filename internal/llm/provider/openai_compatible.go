@@ -50,6 +50,65 @@ type Options struct {
 	// efficient routing and prompt caching. Empty means no session
 	// identity; only opencode-detected providers send the header.
 	SessionID string
+	// Headers are optional static request headers sent to this provider's
+	// base URL origin only (e.g. X-Wait-For-Slot). A header the adapter
+	// or net/http already set is not overridden, and a cross-origin
+	// redirect does not carry them.
+	Headers map[string]string
+}
+
+// staticHeadersTransport adds a provider's static request headers to every
+// request whose origin is the provider's base URL. A redirect to another origin
+// is not the intended endpoint, so the headers are not added there; a
+// same-origin redirect still gets them. A header the adapter or net/http
+// already set is left alone, so a configured header never overrides
+// authentication or framing.
+type staticHeadersTransport struct {
+	base    http.RoundTripper
+	origin  string
+	headers map[string]string
+}
+
+// staticHeadersOrigin is the lower-cased scheme://host origin of a base URL,
+// or "" when it has none.
+func staticHeadersOrigin(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
+}
+
+// withStaticHeaders wraps client so its headers reach only the provider's
+// origin. A nil client, no headers or a base URL without an origin returns
+// client unchanged.
+func withStaticHeaders(client *http.Client, baseURL string, headers map[string]string) *http.Client {
+	if client == nil || len(headers) == 0 {
+		return client
+	}
+	origin := staticHeadersOrigin(baseURL)
+	if origin == "" {
+		return client
+	}
+	base := client.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	clone := *client
+	clone.Transport = &staticHeadersTransport{base: base, origin: origin, headers: headers}
+	return &clone
+}
+
+func (t *staticHeadersTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL != nil && staticHeadersOrigin(req.URL.String()) == t.origin {
+		req = req.Clone(req.Context())
+		for name, value := range t.headers {
+			if req.Header.Get(name) == "" {
+				req.Header.Set(name, value)
+			}
+		}
+	}
+	return t.base.RoundTrip(req)
 }
 
 type OpenAICompatible struct {
@@ -76,6 +135,7 @@ func NewOpenAICompatible(opts Options) (*OpenAICompatible, error) {
 	if client == nil {
 		client = defaultHTTPClient()
 	}
+	client = withStaticHeaders(client, opts.BaseURL, opts.Headers)
 	caps := DefaultCapabilities()
 	if opts.Capabilities != nil {
 		caps = *opts.Capabilities

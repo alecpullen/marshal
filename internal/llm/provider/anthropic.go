@@ -51,6 +51,7 @@ func NewAnthropic(opts Options) (*Anthropic, error) {
 	if client == nil {
 		client = defaultHTTPClient()
 	}
+	client = withStaticHeaders(client, opts.BaseURL, opts.Headers)
 	caps := schema.ProviderCapabilities{ToolCalling: true, JSONMode: false, StructuredOutput: false, Reasoning: true}
 	if opts.Capabilities != nil {
 		caps = *opts.Capabilities

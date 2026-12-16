@@ -45,6 +45,7 @@ func NewOllamaNative(opts Options) (*OllamaNative, error) {
 	if client == nil {
 		client = defaultHTTPClient()
 	}
+	client = withStaticHeaders(client, opts.BaseURL, opts.Headers)
 	caps := DefaultCapabilities()
 	// Native Ollama encodes effort through its model-specific think field.
 	caps.Reasoning = true

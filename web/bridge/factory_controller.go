@@ -3625,6 +3625,10 @@ func (c *FactoryController) RequestRepair(itemID, requestID, reason string) (Fac
 		return FactoryItem{}, false, ErrFactoryUnavailable
 	}
 	granted := false
+	// One clock reading stamps both the grant and the event that marks it as a
+	// repair request: factoryGrantIsRepairRequest pairs them by instant and
+	// reason, so two readings would make a repair read as a retry.
+	now := c.now()
 	saved, err := c.internalUpdate(item, "requested_repair", func(dst *FactoryItem) error {
 		switch dst.State {
 		case "draft", "closed", "stopped", "discarded":
@@ -3632,13 +3636,13 @@ func (c *FactoryController) RequestRepair(itemID, requestID, reason string) (Fac
 		}
 		if factoryRepairRounds(*dst) >= factoryAllowance(*dst) {
 			dst.Grants = append(dst.Grants, FactoryGrant{
-				ID: requestID, Reason: reason, AdditionalRounds: 1, At: c.now(),
+				ID: requestID, Reason: reason, AdditionalRounds: 1, At: now,
 			})
 			granted = true
 		}
 		dst.Decision = nil
 		dst.State = "repairing"
-		dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "requested_repair", Message: reason})
+		dst.History = append(dst.History, FactoryEvent{At: now, Kind: "requested_repair", Message: reason})
 		return nil
 	})
 	if err != nil {

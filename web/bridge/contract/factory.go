@@ -123,6 +123,20 @@ type FactoryPrePush struct {
 	Failures       int      `json:"failures,omitempty"`
 }
 
+// FactoryOCRConfig is the optional Open Code Review setting on a factory
+// handoff (factory OCR design D1-D4). Mode is "off" or "shadow"; Profile
+// names a user-global OCR profile. Digest, Origin, Model and Version are the
+// resolved descriptor the bridge freezes from host/ocr_profiles, never a
+// caller-supplied descriptor.
+type FactoryOCRConfig struct {
+	Mode    string `json:"mode,omitempty"`
+	Profile string `json:"profile,omitempty"`
+	Digest  string `json:"digest,omitempty"`
+	Origin  string `json:"origin,omitempty"`
+	Model   string `json:"model,omitempty"`
+	Version string `json:"version,omitempty"`
+}
+
 type FactoryConfig struct {
 	RepoID               string            `json:"repoId"`
 	ProjectRoot          string            `json:"projectRoot"`
@@ -158,6 +172,10 @@ type FactoryConfig struct {
 	// project names none, so a configuration written before it existed keeps
 	// its bytes and publishes exactly as it did.
 	PrePushCheck *FactoryPrePushCheck `json:"prePushCheck,omitempty"`
+	// OCR is the optional Open Code Review configuration (factory OCR D1-D4).
+	// It is omitted when unset, so a configuration written before it existed
+	// keeps its bytes and publishes exactly as it did.
+	OCR *FactoryOCRConfig `json:"ocr,omitempty"`
 }
 
 // FactorySourceRef is one file at one ref, as a create or an update names it:
@@ -555,6 +573,80 @@ type FactoryRound struct {
 	// when no check ran, so a round journalled before it existed replays
 	// unchanged and the item's timeline can say what the check cost (C4).
 	PrePush *FactoryPrePush `json:"prePush,omitempty"`
+	// OCRRun is this round's bounded shadow OCR evidence (factory OCR D3, D4).
+	// It is omitted when no run was attempted, so a round journalled before it
+	// existed replays unchanged.
+	OCRRun *FactoryOCRRun `json:"ocrRun,omitempty"`
+}
+
+// FactoryOCRCoverage is the bounded coverage of one OCR run: counts and
+// bounded path/item samples, with excluded paths kept separate.
+type FactoryOCRCoverage struct {
+	Selected       int                    `json:"selected"`
+	Completed      int                    `json:"completed,omitempty"`
+	Reused         int                    `json:"reused,omitempty"`
+	Failed         int                    `json:"failed,omitempty"`
+	Waived         int                    `json:"waived,omitempty"`
+	Excluded       int                    `json:"excluded,omitempty"`
+	CompletedPaths []string               `json:"completedPaths,omitempty"`
+	FailedItems    []FactoryOCRFailedItem `json:"failedItems,omitempty"`
+	ExcludedPaths  []string               `json:"excludedPaths,omitempty"`
+}
+
+// FactoryOCRFailedItem is one bounded sample of a failed coverage item.
+type FactoryOCRFailedItem struct {
+	Path           string `json:"path,omitempty"`
+	Classification string `json:"classification,omitempty"`
+	Reason         string `json:"reason,omitempty"`
+}
+
+// FactoryOCRUsage is the actual token usage one OCR run reported.
+type FactoryOCRUsage struct {
+	InputTokens      int64 `json:"inputTokens,omitempty"`
+	OutputTokens     int64 `json:"outputTokens,omitempty"`
+	TotalTokens      int64 `json:"totalTokens,omitempty"`
+	CacheReadTokens  int64 `json:"cacheReadTokens,omitempty"`
+	CacheWriteTokens int64 `json:"cacheWriteTokens,omitempty"`
+	BudgetExceeded   bool  `json:"budgetExceeded,omitempty"`
+}
+
+// FactoryOCRFinding is one bounded, sanitized OCR finding (factory OCR D3): a
+// run-local id, the original severity (unknown kept explicit), category, a
+// relative path, an optional line range and its explanation.
+type FactoryOCRFinding struct {
+	ID          string `json:"id,omitempty"`
+	Severity    string `json:"severity"`
+	Category    string `json:"category,omitempty"`
+	Path        string `json:"path,omitempty"`
+	StartLine   int    `json:"startLine,omitempty"`
+	EndLine     int    `json:"endLine,omitempty"`
+	Explanation string `json:"explanation,omitempty"`
+}
+
+// FactoryOCRRun is one round's bounded shadow OCR evidence (factory OCR D3,
+// D4). It is keyed by the review effect that requested it, the approval
+// revision, the approved base and head, and the frozen profile digest. State
+// "running" is transient: a run interrupted before its terminal result is
+// recovered as "unavailable" and never fabricated as clean.
+type FactoryOCRRun struct {
+	EffectID         string               `json:"effectId"`
+	ApprovalRevision uint64               `json:"approvalRevision"`
+	BaseSHA          string               `json:"baseSha"`
+	HeadSHA          string               `json:"headSha"`
+	Profile          string               `json:"profile,omitempty"`
+	Digest           string               `json:"digest,omitempty"`
+	State            string               `json:"state"`
+	ReasonCode       string               `json:"reasonCode,omitempty"`
+	RunID            string               `json:"runId,omitempty"`
+	EngineVersion    string               `json:"engineVersion,omitempty"`
+	Provider         string               `json:"provider,omitempty"`
+	Model            string               `json:"model,omitempty"`
+	SessionID        string               `json:"ocrSessionId,omitempty"`
+	Coverage         *FactoryOCRCoverage  `json:"coverage,omitempty"`
+	ElapsedMS        int64                `json:"elapsedMs,omitempty"`
+	Usage            *FactoryOCRUsage    `json:"usage,omitempty"`
+	Findings         []FactoryOCRFinding  `json:"findings,omitempty"`
+	Truncated        bool                 `json:"truncated,omitempty"`
 }
 
 // FactoryDelegatedTurn is one worker turn's delegated child work: the children

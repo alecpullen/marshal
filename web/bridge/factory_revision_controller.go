@@ -469,7 +469,7 @@ func (c *FactoryController) activateRevision(item FactoryItem, n int) (FactoryIt
 		approval := FactoryApproval{Revision: active.Revision + 1, Plan: p.Plan, Spec: p.Spec, PlanHash: factoryApprovalHash(
 
 			p.Plan,
-			p.Spec, active.EditSnapshot), Config: active.Config, EditSnapshot: factoryCloneSnapshot(active.EditSnapshot), ApprovedAt: now}
+			p.Spec, active.EditSnapshot), Config: factoryCloneConfig(active.Config), EditSnapshot: factoryCloneSnapshot(active.EditSnapshot), ApprovedAt: now}
 
 		dst.Approvals = append(dst.Approvals, approval)
 		p.Status = "activated"

@@ -1,5 +1,7 @@
+import '../../model/factory_priority.dart';
 import '../../model/floor_model.dart';
 import '../../model/thread_ref.dart';
+import '../factory/priority_control.dart';
 import '../kit/kit.dart';
 
 /// The Floor's queue view (queue spec §8): the queued and running orders and
@@ -19,6 +21,7 @@ class FloorQueue extends StatelessWidget {
     this.staleAge,
     this.onRetry,
     this.onMove,
+    this.onSetPriority,
     this.moveFailure,
     this.onOpenOrder,
     this.onShowBays,
@@ -41,6 +44,11 @@ class FloorQueue extends StatelessWidget {
 
   /// Moves an order beside [before] or [after] — the `rank` command.
   final void Function(String itemID, {String? before, String? after})? onMove;
+
+  /// Moves an order into a priority tier — the `set_priority` command
+  /// (factory queue priority D5, D8). Null leaves each row's priority as a
+  /// quiet fact instead of a menu.
+  final void Function(String itemID, FactoryPriority priority)? onSetPriority;
 
   /// Why the last move was refused, in the bridge's words. The rows stay where
   /// the scheduler has them, so without it a refused drag looks like one that
@@ -177,6 +185,21 @@ class FloorQueue extends StatelessWidget {
                   rank: row.rank,
                   title: row.title,
                   reason: row.reason,
+                  // Tier headers appear only when some row is above normal,
+                  // keeping an unprioritized queue exactly as it was (D8).
+                  group: row.showTierGroup
+                      ? row.priority.effective.label
+                      : null,
+                  trailing: onSetPriority != null
+                      ? PriorityPickerMenu(
+                          info: row.priority,
+                          compact: true,
+                          onSelect: (priority) =>
+                              onSetPriority!(row.itemID, priority),
+                        )
+                      : (row.priority.isNotable
+                            ? PriorityPill(row.priority)
+                            : null),
                   onTap: onOpenOrder != null
                       ? () => onOpenOrder!(model.queueHost ?? '', row.itemID)
                       : null,

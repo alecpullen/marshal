@@ -151,6 +151,11 @@ type agentHost struct {
 	// compares itself with it to decide whether its end needs announcing
 	// (fast restart, R2).
 	conn atomic.Pointer[Server]
+
+	// ocr is the driver-only OCR review seam: profile inspection and one
+	// review bound to a live reviewer session. It lives on the host, so a
+	// session's spawn binding survives reconnects.
+	ocr *ocrHost
 }
 
 // newAgentHost constructs the session manager and turn manager in
@@ -179,6 +184,10 @@ func newAgentHost(cfg runConfig) (*agentHost, error) {
 		Notify:         sink.Notify,
 		ConfigWritten:  recordWrote(cfg.record),
 		PendingRestart: recordPending(cfg.record),
+		// A host that serves successive connections owns its sessions: a load
+		// for one it is already serving adopts the live runtime rather than
+		// replacing it (fast restart, R2).
+		Listening: cfg.listening,
 	}, WithSessionManagerLogger(log))
 
 	h := &agentHost{
@@ -215,6 +224,10 @@ func newAgentHost(cfg runConfig) (*agentHost, error) {
 	if cfg.hold != nil {
 		h.holds = &projectHolds{hold: cfg.hold, held: map[string]func(){}}
 	}
+	// The OCR review seam is built here, at the host composition seam, so its
+	// injected dependencies and the session spawn bindings outlive a
+	// connection.
+	h.ocr = newOCRHost(cfg, manager)
 	// Register the manager's canceller exactly once: it fans out to
 	// every live connection's TurnManager (see addTurnCanceller).
 	manager.SetTurnCanceller(h.chainedCancel)
@@ -272,6 +285,13 @@ func newTurnManagerFor(manager *SessionManager, log *slog.Logger, notify NotifyF
 	tm = NewTurnManager(TurnManagerConfig{
 		Viewer: viewer,
 		Drain:  drain,
+		// turns is the host's ledger, not this connection's. It is what makes
+		// session/turn answer for a turn the agent kept running after the
+		// connection that sent its prompt closed, and what lets a cancel on a
+		// later connection reach that turn (fast restart, R2). Leaving it out
+		// gives every connection a ledger of its own, so the connection that
+		// reattaches reads a record nothing ever wrote to.
+		Turns: turns,
 		Lookup: func(sessionID string) (*TurnRuntime, bool) {
 			rt, ok := manager.Get(sessionID)
 			if !ok || rt == nil {
@@ -717,11 +737,24 @@ func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify Not
 		srv.Handle(acpwire.MethodDrainInstall, refuse)
 		srv.Handle(acpwire.MethodDrainState, refuse)
 		srv.Handle(acpwire.MethodDrainThaw, refuse)
+		// The OCR surface is the bridge's alone: a viewer may neither inspect
+		// the user's profiles nor invoke the isolated runner (D2).
+		srv.Handle(acpwire.MethodHostOCRProfiles, refuse)
+		srv.Handle(acpwire.MethodSessionOCRReview, refuse)
 	} else {
-		srv.Handle("session/new", manager.Create)
-		srv.Handle("session/load", manager.Load)
-		srv.Handle("session/resume", manager.Resume)
+		// The session lifecycle wrappers record the trusted project and
+		// worker a reviewer session is bound to at spawn, from the control
+		// metadata the bridge attaches (D2); an ordinary session carries
+		// none.
+		srv.Handle("session/new", h.createSession)
+		srv.Handle("session/load", h.loadSession)
+		srv.Handle("session/resume", h.resumeSession)
 		srv.Handle("session/delete", manager.Delete)
+		// The driver-only OCR calls: safe profile descriptors and the one
+		// review bound to a live reviewer session. Neither is a viewer method
+		// (contract.ContainerViewerMethods does not carry them).
+		srv.Handle(acpwire.MethodHostOCRProfiles, h.ocr.Profiles)
+		srv.Handle(acpwire.MethodSessionOCRReview, h.ocr.Review)
 		// Only a --viewers child serves the hold methods, on the bridge's own
 		// connection (P4 D9 decision 8).
 		if h.holds != nil {

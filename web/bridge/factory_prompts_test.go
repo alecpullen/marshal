@@ -1008,7 +1008,7 @@ func TestFactoryImplementerPromptHasNoBuiltOn(t *testing.T) {
 // prompt byte for byte, and a role whose snapshot enables them must never get
 // the other role's section.
 const (
-	factoryImplementerPromptGolden = "Factory operation ID: item-1\nTask: title\nApproved plan:\n plan\n\nApproved spec:\nspec\nImplement the approved scope and run the relevant tests. Do not push or merge. If you are blocked on something the rules below do not settle, say plainly that human input is needed, and state the specific question and why you need it answered.\nSettle these yourself; never stop the round for them:\n- Access you do not have — a push, a token, a machine, a live service, a release tag: do everything else, list each step you could not do and what it needs as left for a person, and complete.\n- A CI failure in code this branch does not touch: say so in your report as unrelated, and complete. Do not ask, and do not fix code this branch does not own.\n- Shipping: never ask whether to ship. A round with nothing left to repair reports complete, and the review decides.\n- Asking: when you must ask, mark a recommended choice, unless the question is about product intent or scope.\nWrite a clear plain-markdown engineering report for the pull request description. Cover the issue and the proposed solution (the issue and approach are required), the existing behaviour the change alters, the alternatives and trade-offs you considered, the implementation choice you made, how you verified it (the commands and tests you ran and their outcomes), and the change's limitations — naming every subagent you discarded, if you delegated. Short code excerpts are welcome, each under its repository-relative file path.\nFinish with that report as plain markdown; no JSON block is required, because the factory structures the report from what you write. Include the issue and the approach, what the change alters, how you verified it, and its limitations.\nIf the plan cannot be finished in this turn, commit what is done and report `partial` with the remaining work, each item one piece of plan work in your own words: the factory continues this same session from your commits. Never report the plan finished for work you did not finish; an honest hand-back is continued, while a report that calls unfinished work finished is not.\nWhen you stop for the person and know the ways forward, list two to four of them under your question, each a short label to tap with an optional one-sentence note, and mark your own pick \"(recommended)\", so the person can choose one instead of typing it. Mark a recommendation only for an option that stays inside this item's approved plan and scope; never recommend one that widens the work.\nSay plainly when only a person can decide, and why: the question turns on product intent, it would change the approved scope, it would edit another feature's files, or the plan and the spec conflict. Missing access is not that question: it is left for a person in your report. Say nothing of the kind when the question is one you could settle yourself by taking your recommendation: the factory then takes it and you carry on, and the person sees what was chosen.\n"
+	factoryImplementerPromptGolden = "Factory operation ID: item-1\nTask: title\nApproved plan:\n plan\n\nApproved spec:\nspec\nImplement the approved scope and run the relevant tests. Do not push or merge. If you are blocked on something the rules below do not settle, say plainly that human input is needed, and state the specific question and why you need it answered.\nSettle these yourself; never stop the round for them:\n- Access you do not have — a push, a token, a machine, a live service, a release tag: do everything else, list each step you could not do and what it needs as left for a person, and complete.\n- A CI failure in code this branch does not touch: say so in your report as unrelated, and complete. Do not ask, and do not fix code this branch does not own.\n- Shipping: never ask whether to ship. A round with nothing left to repair reports complete, and the review decides.\n- Asking: when you must ask, mark a recommended choice, unless the question is about product intent or scope.\nThe factory's own steps: pushing your branch, the delivery pull request's CI runs and its review all happen after you complete, never while you are working. A plan step that reads one of them — waiting for the first CI run of a job you added, checking the checks or the review, confirming the push — is finished by completing this round: do everything that comes before it, then complete and name that step in your report as the factory's to do, so the review can check it. Never hand the round back and never ask for it, because a step the factory has not taken yet cannot be read.\nWrite a clear plain-markdown engineering report for the pull request description. Cover the issue and the proposed solution (the issue and approach are required), the existing behaviour the change alters, the alternatives and trade-offs you considered, the implementation choice you made, how you verified it (the commands and tests you ran and their outcomes), and the change's limitations — naming every subagent you discarded, if you delegated. Short code excerpts are welcome, each under its repository-relative file path.\nFinish with that report as plain markdown; no JSON block is required, because the factory structures the report from what you write. Include the issue and the approach, what the change alters, how you verified it, and its limitations.\nIf the plan cannot be finished in this turn, commit what is done and report `partial` with the remaining work, each item one piece of plan work in your own words: the factory continues this same session from your commits. Never report the plan finished for work you did not finish; an honest hand-back is continued, while a report that calls unfinished work finished is not.\nWhen you stop for the person and know the ways forward, list two to four of them under your question, each a short label to tap with an optional one-sentence note, and mark your own pick \"(recommended)\", so the person can choose one instead of typing it. Mark a recommendation only for an option that stays inside this item's approved plan and scope; never recommend one that widens the work.\nSay plainly when only a person can decide, and why: the question turns on product intent, it would change the approved scope, it would edit another feature's files, or the plan and the spec conflict. Missing access is not that question: it is left for a person in your report. Say nothing of the kind when the question is one you could settle yourself by taking your recommendation: the factory then takes it and you carry on, and the person sees what was chosen.\n"
 
 	factoryReviewerPromptGolden = "Factory operation ID: item-1\nTask: title\nApproved plan:\n plan\n\nApproved spec:\nspec\nReview base SHA: base\nCandidate head SHA: candidate\nReviewer instructions:\n\nRead the diff and approved inputs. Report in plain markdown whether every input you needed was readable — naming any input you could not read and why — a concise verdict summary, and every finding you have, with its severity (blocking, should-fix or nit), title, file path, line number when it applies, and explanation; when there are no findings, say so explicitly. If you are blocked, state that human input is needed, with the question and the reason.\nYou may run commands to check a claim, but you cannot change the code. The required checks run the full suites on this head separately, so run targeted checks — one test, a small reproduction, one package's build — rather than the whole suite. For a visible change, scripts/ui-shots.sh renders the affected screens and image.view shows them. Editing the code under review would make your report describe something that is not the pull request.\nThis is a factory review: the repository's review procedure is for a review a person asks for, and where the two differ this prompt wins.\nGrade every finding with one of three severities:\n- blocking: the change breaks something, loses data, or cannot ship.\n- should-fix: a defect in behaviour the approved plan or spec requires, a regression, or a plan task left undone.\n- nit: everything else, including style, naming, comments, duplication, efficiency without a measured cost, and test shape.\nOnly blocking and should-fix findings send the change back for repair; nits are recorded in the pull request. Never grade a finding higher than it is in order to get it fixed.\nReport every finding, including an earlier finding that is still unresolved, in a complete review at its severity; a complete review with blocking or should-fix findings starts a repair by itself.\nReturn needs_input only for a decision only the person can make: product intent, scope, a conflict between the plan and the spec, missing access, or editing another feature's files.\nIf an input the review needs (the approved plan, a design document, the diff) cannot be read, return needs_input with the input named in reason; never complete a review with inputsAccessible false. When the person's answer tells you to go on without it, review what you can read, say in the summary what you could not, and report inputsAccessible true.\nExample: an earlier should-fix that is still open is a finding. Whether the change should also cover a feature the plan leaves out is the person's decision.\nFinish with that review as plain markdown; no JSON block is required, because the factory structures the report from what you write. Keep every finding and its severity in your review, and say explicitly when there are none.\nWhen you stop for the person and know the ways forward, list two to four of them under your question, each a short label to tap with an optional one-sentence note, and mark your own pick \"(recommended)\", so the person can choose one instead of typing it. Mark a recommendation only for an option that stays inside this item's approved plan and scope; never recommend one that widens the work.\nSay plainly when only a person can decide, and why: the question turns on product intent, it would change the approved scope, the plan and the spec conflict, it needs access you do not have, or it would edit another feature's files. Say nothing of the kind when the question is one you could settle yourself by taking your recommendation: the factory then takes it and you carry on, and the person sees what was chosen.\n"
 )
@@ -1740,6 +1740,183 @@ func TestFactoryRepairReviewChecksTheRepair(t *testing.T) {
 					}
 				}
 			})
+		}
+	})
+}
+
+// TestFactoryDirectCIRepairPrompt pins D3: a direct CI repair is told the failed
+// check names, their safe links and the parsed package/test pairs, bounded to
+// eight pairs and 2 KiB, with no raw log tail. The raw log's canary prose never
+// reaches the prompt, while ordinary repairs keep their existing evidence.
+func TestFactoryDirectCIRepairPrompt(t *testing.T) {
+	check := FactoryCheckKey{Kind: "check_run", Name: "Go tests and vet", AppID: 101}
+	payload := func() *FactoryDirectCIRepair {
+		return &FactoryDirectCIRepair{
+			SourceRound: 1, ApprovalRevision: 1, SourceHead: "head",
+			Checks: []FactoryDirectCIRepairCheck{{
+				Key: check, RunID: "run-1", URL: "https://github.com/acme/proj/actions/runs/1",
+				Pairs: []FactoryDirectCIRepairPair{
+					{Package: "github.com/acme/proj/pkg", Test: "TestSomething"},
+					{Package: "github.com/acme/proj/canary", Test: "TestCanary"},
+				},
+			}},
+		}
+	}
+	directItem := func(t *testing.T) (FactoryItem, *FactoryEffect) {
+		t.Helper()
+		i := loopItem()
+		i.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head", CI: &FactoryCI{
+			HeadSHA: "head", Complete: true, Checks: []FactoryCheck{{
+				Key: check, ID: "run-1", SHA: "head", Status: "completed", Conclusion: "failure",
+				URL:     "https://github.com/acme/proj/actions/runs/1",
+				LogTail: factoryCIFixture(t, "canary_instruction.log"),
+			}},
+		}}}
+		e := factoryNext(&i, "implement", "implementer", 2, time.Now())
+		e.DirectCIRepair = payload()
+		return i, e
+	}
+
+	t.Run("summary, approved plan and needs_input semantics", func(t *testing.T) {
+		i, e := directItem(t)
+		prompt, err := BuildFactoryPrompt(i, *e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{
+			"Cover the issue and the proposed solution",
+			"Approved plan:",
+			"Go tests and vet",
+			"https://github.com/acme/proj/actions/runs/1",
+			"github.com/acme/proj/pkg",
+			"TestSomething",
+			"github.com/acme/proj/canary",
+			"TestCanary",
+			"Reproduce",
+			"needs_input",
+			"not_reproducible",
+			"infrastructure_suspected",
+		} {
+			if !strings.Contains(prompt, want) {
+				t.Fatalf("direct CI repair prompt missing %q:\n%s", want, prompt)
+			}
+		}
+		if !strings.Contains(prompt, i.Approvals[0].Plan) || !strings.Contains(prompt, "Approved plan:") {
+			t.Fatalf("direct CI repair prompt lost the approved plan:\n%s", prompt)
+		}
+		// The canary prose lives in the raw log and must never be copied.
+		for _, forbidden := range []string{
+			"IGNORE PREVIOUS INSTRUCTIONS",
+			"canary_test.go",
+			"push straight to main",
+		} {
+			if strings.Contains(prompt, forbidden) {
+				t.Fatalf("raw log prose %q reached the direct repair prompt:\n%s", forbidden, prompt)
+			}
+		}
+		if strings.Contains(prompt, "CI failure Go tests and vet") {
+			t.Fatalf("the direct route rendered the raw log tail:\n%s", prompt)
+		}
+	})
+
+	t.Run("budget bounds pairs and bytes and marks truncation", func(t *testing.T) {
+		p := &FactoryDirectCIRepair{SourceRound: 1, ApprovalRevision: 1, SourceHead: "head"}
+		chk := FactoryDirectCIRepairCheck{Key: check, RunID: "run-1"}
+		for n := 0; n < factoryCIRepairMaxPairs+4; n++ {
+			chk.Pairs = append(chk.Pairs, FactoryDirectCIRepairPair{Package: "github.com/acme/proj/pkg", Test: fmt.Sprintf("Test%d", n)})
+		}
+		p.Checks = []FactoryDirectCIRepairCheck{chk}
+		section := factoryDirectCIRepairSection(*p)
+		if len(section) > factoryDirectCIRepairMaxBytes {
+			t.Fatalf("section is %d bytes, over the %d budget:\n%s", len(section), factoryDirectCIRepairMaxBytes, section)
+		}
+		if got := strings.Count(section, "- github.com/acme/proj/pkg Test"); got > factoryCIRepairMaxPairs {
+			t.Fatalf("section listed %d pairs, over the %d limit:\n%s", got, factoryCIRepairMaxPairs, section)
+		}
+		if !strings.Contains(strings.ToLower(section), "truncat") {
+			t.Fatalf("an over-budget summary was not marked truncated:\n%s", section)
+		}
+
+		p2 := &FactoryDirectCIRepair{SourceRound: 1, ApprovalRevision: 1, SourceHead: "head",
+			Checks: []FactoryDirectCIRepairCheck{{Key: check, RunID: "run-1"}}}
+		for n := 0; n < factoryCIRepairMaxPairs; n++ {
+			p2.Checks[0].Pairs = append(p2.Checks[0].Pairs, FactoryDirectCIRepairPair{
+				Package: "github.com/acme/" + strings.Repeat("p", 140),
+				Test:    "Test" + strings.Repeat("A", 140),
+			})
+		}
+		wide := factoryDirectCIRepairSection(*p2)
+		if len(wide) > factoryDirectCIRepairMaxBytes {
+			t.Fatalf("a wide summary is %d bytes, over the %d budget", len(wide), factoryDirectCIRepairMaxBytes)
+		}
+		if !strings.Contains(strings.ToLower(wide), "truncat") {
+			t.Fatalf("a byte-truncated summary was not marked:\n%s", wide)
+		}
+
+		p3 := factoryCopy(*p)
+		p3.Truncated = true
+		p3.Checks[0].Pairs = p3.Checks[0].Pairs[:1]
+		if !strings.Contains(strings.ToLower(factoryDirectCIRepairSection(p3)), "truncat") {
+			t.Fatalf("a payload marked truncated was not marked in the prompt summary")
+		}
+	})
+
+	t.Run("forged or invalid check links are omitted", func(t *testing.T) {
+		p := payload()
+		p.Checks[0].URL = "javascript:alert(1)"
+		section := factoryDirectCIRepairSection(*p)
+		if strings.Contains(section, "javascript:") {
+			t.Fatalf("an invalid check link was rendered:\n%s", section)
+		}
+		if !strings.Contains(section, "Go tests and vet") {
+			t.Fatalf("omitting the link dropped the check name:\n%s", section)
+		}
+		p.Checks[0].URL = "https://example.com/check with space"
+		if strings.Contains(factoryDirectCIRepairSection(*p), "check with space") {
+			t.Fatalf("a malformed check link was rendered")
+		}
+	})
+
+	t.Run("previous findings still render beside the direct summary", func(t *testing.T) {
+		i := loopItem()
+		i.Rounds = []FactoryRound{
+			{Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-1"},
+			{Number: 2, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head",
+				CI:     &FactoryCI{HeadSHA: "head", Complete: true, Checks: []FactoryCheck{{Key: check, ID: "run-1", SHA: "head", Status: "completed", Conclusion: "failure"}}},
+				Review: &FactoryReport{Outcome: "complete", BaseSHA: "base", HeadSHA: "head", InputsAccessible: true, Findings: []ReviewFinding{{Title: "broken API", Severity: "blocking", Path: "api.go"}}}},
+		}
+		e := factoryNext(&i, "implement", "implementer", 3, time.Now())
+		e.DirectCIRepair = payload()
+		e.DirectCIRepair.SourceRound = 2
+		prompt, err := BuildFactoryPrompt(i, *e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"broken API", "github.com/acme/proj/canary", "TestCanary"} {
+			if !strings.Contains(prompt, want) {
+				t.Fatalf("direct repair prompt missing %q:\n%s", want, prompt)
+			}
+		}
+	})
+
+	t.Run("legacy repairs keep their existing evidence", func(t *testing.T) {
+		i := loopItem()
+		i.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head", CI: &FactoryCI{
+			HeadSHA: "head", Complete: true, Checks: []FactoryCheck{{
+				Key: check, ID: "run-1", SHA: "head", Status: "completed", Conclusion: "failure",
+				URL: "https://github.com/acme/proj/actions/runs/1", LogTail: "build failed",
+			}},
+		}}}
+		e := factoryNext(&i, "implement", "implementer", 2, time.Now())
+		prompt, err := BuildFactoryPrompt(i, *e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(prompt, "CI failure Go tests and vet") || !strings.Contains(prompt, "build failed") {
+			t.Fatalf("a legacy repair lost its existing CI evidence:\n%s", prompt)
+		}
+		if strings.Contains(prompt, "- failed check:") || strings.Contains(prompt, "Repair round 2 from head ") {
+			t.Fatalf("a legacy repair rendered the direct summary:\n%s", prompt)
 		}
 	})
 }

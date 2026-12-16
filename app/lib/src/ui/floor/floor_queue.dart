@@ -468,12 +468,14 @@ class FloorQueue extends StatelessWidget {
   }
 
   /// What tapping a queue row does: on a phone it picks the item for the
-  /// order graph's chain (factory queue page D3); on a wider screen it opens
-  /// the item.
+  /// order graph's chain (factory queue page D3) — opening an item linked to
+  /// nothing, which is a chip and never a node, since a pick would show no
+  /// chain; on a wider screen it opens the item.
   VoidCallback? _rowTap(BuildContext context, String host, String itemID) {
     final narrow = MediaQuery.sizeOf(context).width < Layout.narrow;
     final select = onSelectChainItem;
-    if (narrow && select != null) return () => select(itemID);
+    final isolated = model.queueIsolated.any((chip) => chip.itemID == itemID);
+    if (narrow && select != null && !isolated) return () => select(itemID);
     final open = onOpenOrder;
     return open == null ? null : () => open(host, itemID);
   }

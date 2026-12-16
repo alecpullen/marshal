@@ -741,7 +741,11 @@ void main() {
       lanes: 25,
       held: 0,
       rows: [
-        row(order('wo-0', title: 'Order 0'), rank: 'a0', waiting: 'lane'),
+        row(
+          order('wo-0', title: 'Order 0'),
+          rank: 'a0',
+          waiting: 'lane',
+        ),
         for (var i = 1; i < 21; i++)
           row(
             order('wo-$i', title: 'Order $i', needs: ['wo-0']),
@@ -795,10 +799,7 @@ void main() {
     expect(find.text('NOT LINKED TO ANYTHING'), findsOneWidget);
     final canvas = tester.widget<DagCanvas>(find.byType(DagCanvas));
     expect(canvas.nodes.map((node) => node.id), [needed.id, dependent.id]);
-    expect(canvas.nodes.map((node) => node.statusWord), [
-      'Running',
-      'Blocked',
-    ]);
+    expect(canvas.nodes.map((node) => node.statusWord), ['Running', 'Blocked']);
 
     await tester.tap(find.widgetWithText(Btn, 'Standalone order'));
     await tester.pump();
@@ -852,5 +853,96 @@ void main() {
     await tester.tap(find.text('Stacked order').first);
     await tester.pump();
     expect(opened, [('studio-box', stacked.id)]);
+
+    // In the band just above Layout.narrow the row opens its item and the
+    // canvas is wide, so the two never disagree about which one is narrow.
+    await tester.pumpWidget(const SizedBox.shrink());
+    await pumpKit(
+      tester,
+      screen(model, onOpenOrder: (host, id) => opened.add((host, id))),
+      width: 780,
+      height: 1200,
+    );
+    expect(find.text('Pick an item to see its chain'), findsNothing);
+    await tester.tap(find.text('Stacked order').first);
+    await tester.pump();
+    expect(opened, [('studio-box', stacked.id), ('studio-box', stacked.id)]);
+  });
+
+  testWidgets('a phone pick unfolds a large folded Order graph', (
+    tester,
+  ) async {
+    final opened = <(String, String)>[];
+    final model = floor(
+      lanes: 25,
+      held: 0,
+      rows: [
+        row(
+          order('wo-0', title: 'Order 0'),
+          rank: 'a0',
+          waiting: 'lane',
+        ),
+        for (var i = 1; i < 21; i++)
+          row(
+            order('wo-$i', title: 'Order $i', needs: ['wo-0']),
+            rank: 'a$i',
+            waiting: 'need',
+            on: ['wo-0'],
+          ),
+      ],
+      queueNext: const [],
+      queueFree: 25,
+    );
+
+    await pumpKit(
+      tester,
+      screen(model, onOpenOrder: (host, id) => opened.add((host, id))),
+      width: Layout.phone,
+      height: 900,
+    );
+    // Twenty-one nodes: the graph is folded by default.
+    expect(find.byType(DagCanvas), findsNothing);
+
+    // Picking a row on a phone selects it for the chain and unfolds the
+    // graph, so the pick shows its chain rather than changing nothing.
+    await tester.scrollUntilVisible(
+      find.text('Order 20').first,
+      400,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.text('Order 20').first);
+    await tester.pump();
+    expect(opened, isEmpty);
+    expect(find.byType(DagCanvas), findsOneWidget);
+    final canvas = tester.widget<DagCanvas>(find.byType(DagCanvas));
+    expect(canvas.selected, 'wo-20');
+  });
+
+  testWidgets('a phone tap on an item linked to nothing opens it', (
+    tester,
+  ) async {
+    final opened = <(String, String)>[];
+    final base = order('wo-1', title: 'Base order', state: 'ready');
+    final stacked = order('wo-2', title: 'Stacked order', needs: [base.id]);
+    final lonely = order('wo-3', title: 'Standalone order');
+    final model = floor(
+      rows: [
+        row(base, rank: 'a0', lane: true),
+        row(stacked, rank: 'a1', waiting: 'need', on: [base.id]),
+        row(lonely, rank: 'a2', waiting: 'lane'),
+      ],
+    );
+
+    await pumpKit(
+      tester,
+      screen(model, onOpenOrder: (host, id) => opened.add((host, id))),
+      width: Layout.phone,
+      height: 2400,
+    );
+    // The isolated item has no node to draw a chain from, so its row opens
+    // it, as its chip does.
+    await tester.tap(find.text('Standalone order').first);
+    await tester.pump();
+    expect(opened, [('studio-box', lonely.id)]);
   });
 }

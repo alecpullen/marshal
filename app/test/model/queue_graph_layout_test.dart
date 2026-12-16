@@ -18,18 +18,21 @@ void main() {
     expect(layout.layers.containsKey('lonely'), isFalse);
   });
 
-  test('an item needed by another stays a node, and so does apart-only one', () {
-    final layout = layoutQueueGraph(const [
-      QueueGraphItem(id: 'base'),
-      QueueGraphItem(id: 'stacked', needs: ['base']),
-      QueueGraphItem(id: 'one', notAlongside: ['two']),
-      QueueGraphItem(id: 'two'),
-    ]);
+  test(
+    'an item needed by another stays a node, and so does apart-only one',
+    () {
+      final layout = layoutQueueGraph(const [
+        QueueGraphItem(id: 'base'),
+        QueueGraphItem(id: 'stacked', needs: ['base']),
+        QueueGraphItem(id: 'one', notAlongside: ['two']),
+        QueueGraphItem(id: 'two'),
+      ]);
 
-    expect(layout.isolated, isEmpty);
-    final nodes = layout.columns.expand((column) => column).toList();
-    expect(nodes, containsAll(['base', 'stacked', 'one', 'two']));
-  });
+      expect(layout.isolated, isEmpty);
+      final nodes = layout.columns.expand((column) => column).toList();
+      expect(nodes, containsAll(['base', 'stacked', 'one', 'two']));
+    },
+  );
 
   test('a graph with no edges is all isolated, no columns, no gaps', () {
     final layout = layoutQueueGraph(const [
@@ -126,8 +129,7 @@ void main() {
     final capped = layoutQueueGraph(
       [
         const QueueGraphItem(id: 'root'),
-        for (var i = 0; i < 12; i++)
-          QueueGraphItem(id: 'd$i', needs: ['root']),
+        for (var i = 0; i < 12; i++) QueueGraphItem(id: 'd$i', needs: ['root']),
       ],
       baseGap: 20,
       trackWidth: 6,
@@ -151,9 +153,7 @@ void main() {
     for (final route in layout.routes) {
       final from = layout.layers[route.from]!;
       final to = layout.layers[route.to]!;
-      final gaps = from == to
-          ? [from]
-          : [for (var g = from; g < to; g++) g];
+      final gaps = from == to ? [from] : [for (var g = from; g < to; g++) g];
       expect(route.tracks, hasLength(gaps.length));
       for (var i = 0; i < gaps.length; i++) {
         final gap = gaps[i];

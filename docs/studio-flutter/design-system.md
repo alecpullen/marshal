@@ -578,17 +578,21 @@ What it is: the same layered DAG, drawn to be read when the queue is large
 - **Gaps.** The gap to the right of a column is the base gap (`Space.s24`)
   plus `Space.s8` for every edge crossing it, capped at 128, and each edge
   runs on its own track in every gap it crosses, so lines run beside each
-  other instead of on top of one another. A route is orthogonal with rounded
-  corners: out of the source, along its track, into the target. The layout
-  that gives the canvas its order, gaps and tracks is
+  other instead of on top of one another. An edge that spans more than two
+  columns also takes its own level across each intermediate column it passes
+  through, so two long edges never share a line there either. A route is
+  orthogonal with rounded corners: out of the source, along its track, into
+  the target. The layout that gives the canvas its order, gaps and tracks is
   `app/lib/src/model/queue_graph_layout.dart`.
 - **Panning.** A column never narrows below `Layout.dagNodeMinWidth`. When
   the columns do not fit at that width the canvas pans horizontally inside
   its own frame rather than squeezing, and a chevron at the frame's edge says
   there is more. This is the one sideways scroll in the Studio (§4).
-- **Narrow.** Below `Layout.narrow` the canvas draws one item's chain — its
-  needs above, the item, and its dependents below — and says to pick an item
-  when nothing is selected. The whole queue is not stacked into a column.
+- **Narrow.** Below `Layout.narrow` (the window's own width, the same measure
+  the Floor's queue rows use to pick a chain) the canvas draws one item's
+  chain — its needs above, the item, and its dependents below — and says to
+  pick an item when nothing is selected. The whole queue is not stacked into a
+  column.
 
 When to use it: the queue's order graph, and any graph whose columns are
 worth reading one line at a time.

@@ -211,7 +211,10 @@ class _DagCanvasState extends State<DagCanvas> {
           padding: const EdgeInsets.all(Space.s16),
           child: LayoutBuilder(
             builder: (context, constraints) {
-              if (constraints.maxWidth < Layout.narrow - Space.s32) {
+              // The window's own width, the same measure the Floor's rows use
+              // to decide whether tapping a row opens it or picks its chain,
+              // so the narrow chain and the row's pick never disagree.
+              if (MediaQuery.sizeOf(context).width < Layout.narrow) {
                 return _NarrowChain(
                   nodes: widget.nodes,
                   edges: widget.edges,
@@ -275,13 +278,14 @@ class _NarrowChain extends StatelessWidget {
     }
 
     final chain = {chosen.id, ...chosen.chain};
-    final shown = [
-      for (final node in nodes)
-        if (chain.contains(node.id)) node,
-    ]..sort((a, b) {
-        final byLayer = a.layer.compareTo(b.layer);
-        return byLayer != 0 ? byLayer : a.index.compareTo(b.index);
-      });
+    final shown =
+        [
+          for (final node in nodes)
+            if (chain.contains(node.id)) node,
+        ]..sort((a, b) {
+          final byLayer = a.layer.compareTo(b.layer);
+          return byLayer != 0 ? byLayer : a.index.compareTo(b.index);
+        });
     final statusOf = <String, Status>{};
     for (final edge in edges) {
       statusOf['${edge.from}>${edge.to}'] = edge.status;
@@ -317,6 +321,7 @@ class _NarrowChain extends StatelessWidget {
             child: _DagNodeCard(
               shown[i],
               focused: shown[i].id == chosen.id,
+              selected: shown[i].id == chosen.id,
               onTap: () => onSelect(shown[i].id),
             ),
           ),
@@ -407,7 +412,8 @@ class _LayeredDagState extends State<_LayeredDag>
   /// A chevron at the frame's edge while there is more of the graph that way.
   Widget _panEdge(BuildContext context, {required bool right}) {
     final position = _pan.hasClients ? _pan.position : null;
-    final laid = position != null &&
+    final laid =
+        position != null &&
         position.hasContentDimensions &&
         position.hasViewportDimension;
     // Before the frame's first layout the right edge is where the rest of the
@@ -441,6 +447,7 @@ class _LayeredDagState extends State<_LayeredDag>
     final card = _DagNodeCard(
       node,
       focused: focusId == node.id,
+      selected: widget.selected == node.id,
       onTap: () => widget.onToggle(node.id),
       onHover: (hovered) => widget.onHover(node.id, hovered),
     );
@@ -450,7 +457,12 @@ class _LayeredDagState extends State<_LayeredDag>
       width: width,
       height: height,
       child: chain != null && !chain.contains(node.id)
-          ? Opacity(opacity: 0.3, child: card)
+          ? Opacity(
+              // A node outside the focused chain fades to 30%: a plain
+              // opacity, not a spacing measure, so it stays out of §4's scales.
+              opacity: 0.3,
+              child: card,
+            )
           : card,
     );
   }
@@ -462,9 +474,8 @@ class _LayeredDagState extends State<_LayeredDag>
     final places = {for (final node in widget.nodes) node.id: node};
     final columns = widget.nodes.map((n) => n.layer).reduce(math.max) + 1;
     final rows = widget.nodes.map((n) => n.index).reduce(math.max) + 1;
-    final nodeHeight = MediaQuery.textScalerOf(
-      context,
-    ).scale(Layout.dagNodeHeight);
+    final nodeHeight = MediaQuery.textScalerOf(context)
+        .scale(Layout.dagNodeHeight);
 
     // The gaps each edge uses, and the edges using each gap: an edge within
     // one column uses the gap after that column, and one between columns uses
@@ -537,7 +548,37 @@ class _LayeredDagState extends State<_LayeredDag>
           gaps[gap] * (track + 1) / (count + 1);
     }
 
+    // An edge spanning more than two columns crosses the columns between.
+    // Give each such edge its own level across every intermediate column, so
+    // two long edges never coincide there either.
+    final throughIn = <int, List<int>>{};
+    for (final MapEntry(key: i, value: _) in edgeGaps.entries) {
+      final a = srcOf[i]!.layer, b = dstOf[i]!.layer;
+      for (var c = a + 1; c < b; c++) {
+        throughIn.putIfAbsent(c, () => []).add(i);
+      }
+    }
     double rowTop(int row) => row * (nodeHeight + Space.s16);
+    final throughTrack = <int, Map<int, int>>{};
+    for (final MapEntry(key: c, value: edges) in throughIn.entries) {
+      edges.sort((i, j) {
+        final p = srcOf[i]!, q = srcOf[j]!;
+        final byFromRow = p.index.compareTo(q.index);
+        if (byFromRow != 0) return byFromRow;
+        final byToRow = dstOf[i]!.index.compareTo(dstOf[j]!.index);
+        if (byToRow != 0) return byToRow;
+        final byFrom = widget.edges[i].from.compareTo(widget.edges[j].from);
+        if (byFrom != 0) return byFrom;
+        final byTo = widget.edges[i].to.compareTo(widget.edges[j].to);
+        if (byTo != 0) return byTo;
+        return i.compareTo(j);
+      });
+      throughTrack[c] = {for (final (track, i) in edges.indexed) i: track};
+    }
+    double throughY(int column, int edge) {
+      final tracks = throughTrack[column]!;
+      return totalHeight * (tracks[edge]! + 1) / (tracks.length + 1);
+    }
 
     // Where an edge meets its node: across the card's edge on its track's own
     // band, so two edges never share a port.
@@ -578,13 +619,19 @@ class _LayeredDagState extends State<_LayeredDag>
         final count = gapList.length;
         final y0 = portY(src, gapList.first, tracks.first);
         final y1 = portY(dst, gapList.last, tracks.last);
-        double yAt(int k) => y0 + (y1 - y0) * k / count;
         points.add(Offset(columnLeft[a] + columnWidth, y0));
         for (var k = 0; k < count; k++) {
           final gap = gapList[k];
           final tx = trackX(gap, tracks[k]);
-          points.add(Offset(tx, yAt(k)));
-          points.add(Offset(tx, yAt(k + 1)));
+          // Enter this gap's track at the source port, or at the level the
+          // edge took across the column before it; leave it at the level it
+          // will take across the next column, or at the target port on the
+          // last gap. A long edge therefore stays on its own track in every
+          // gap and its own level across every intermediate column.
+          final enter = k == 0 ? y0 : throughY(a + k, i);
+          final leave = k == count - 1 ? y1 : throughY(a + k + 1, i);
+          points.add(Offset(tx, enter));
+          points.add(Offset(tx, leave));
         }
         points.add(Offset(columnLeft[b], y1));
         end = Offset(columnLeft[b], y1);
@@ -615,7 +662,9 @@ class _LayeredDagState extends State<_LayeredDag>
                 builder: (context, _) => CustomPaint(
                   painter: _ConduitPainter(
                     edges: geometries,
-                    colors: {for (final s in Status.values) s: _edgeColor(e, s)},
+                    colors: {
+                      for (final s in Status.values) s: _edgeColor(e, s),
+                    },
                     faintColor: e.faint,
                     activeBorderColor: e.activeBorder,
                     phase: still ? 0 : _flow.value,
@@ -682,11 +731,17 @@ class _DagNodeCard extends StatelessWidget {
     this.node, {
     required this.focused,
     required this.onTap,
+    this.selected = false,
     this.onHover,
   });
 
   final DagNodeData node;
   final bool focused;
+
+  /// Whether this node is the one the chain is focused on, as distinct from
+  /// merely hovered: the tooltip says what a tap will do, so it keys off the
+  /// selection rather than the hover highlight.
+  final bool selected;
   final VoidCallback? onTap;
   final void Function(bool hovered)? onHover;
 
@@ -782,7 +837,7 @@ class _DagNodeCard extends StatelessWidget {
       ),
     );
     final tip = Tip(
-      message: focused ? 'Clear this chain' : 'Highlight its chain',
+      message: selected ? 'Clear this chain' : 'Highlight its chain',
       child: card,
     );
     final hover = onHover;

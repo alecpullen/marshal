@@ -438,9 +438,9 @@ QueueGraphLayout layoutQueueGraph(
   ];
 
   return QueueGraphLayout(
-    columns: List<List<String>>.unmodifiable(
-      [for (final column in columns) List<String>.unmodifiable(column)],
-    ),
+    columns: List<List<String>>.unmodifiable([
+      for (final column in columns) List<String>.unmodifiable(column),
+    ]),
     isolated: List<String>.unmodifiable(isolated),
     layers: Map<String, int>.unmodifiable(layers),
     rows: Map<String, int>.unmodifiable(rows),

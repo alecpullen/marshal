@@ -108,17 +108,9 @@ List<QueueFixtureOrder> strixQueueFixture() => const [
   QueueFixtureOrder('wo-34', 'Chain highlight fade', needs: ['wo-05', 'wo-04']),
   QueueFixtureOrder('wo-35', 'Phone graph chain', needs: ['wo-03']),
   QueueFixtureOrder('wo-36', 'Graph pan indicator', needs: ['wo-02']),
-  QueueFixtureOrder(
-    'wo-37',
-    'Isolated item chips',
-    needs: ['wo-01', 'wo-14'],
-  ),
+  QueueFixtureOrder('wo-37', 'Isolated item chips', needs: ['wo-01', 'wo-14']),
   QueueFixtureOrder('wo-38', 'Order card open control', needs: ['wo-37']),
-  QueueFixtureOrder(
-    'wo-39',
-    'Lane slot step words',
-    needs: ['wo-36', 'wo-01'],
-  ),
+  QueueFixtureOrder('wo-39', 'Lane slot step words', needs: ['wo-36', 'wo-01']),
   QueueFixtureOrder(
     'wo-40',
     'Held since tip',
@@ -128,10 +120,6 @@ List<QueueFixtureOrder> strixQueueFixture() => const [
   QueueFixtureOrder('wo-41', 'Stale queue banner', needs: ['wo-33']),
   QueueFixtureOrder('wo-42', 'Move failure wording', needs: ['wo-30', 'wo-12']),
   QueueFixtureOrder('wo-43', 'Tier header grouping', needs: ['wo-40']),
-  QueueFixtureOrder(
-    'wo-44',
-    'Move to top command',
-    needs: ['wo-39', 'wo-35'],
-  ),
+  QueueFixtureOrder('wo-44', 'Move to top command', needs: ['wo-39', 'wo-35']),
   QueueFixtureOrder('wo-45', 'Backlog priority picker', needs: ['wo-38']),
 ];

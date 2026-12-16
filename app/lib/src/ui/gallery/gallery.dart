@@ -1687,14 +1687,24 @@ class _GalleryState extends State<Gallery> {
     ),
     DagCanvas(nodes: _dagNodes(), edges: _dagEdges(), gaps: _dagGaps),
     // The narrow graph: one item's chain — its needs above, the item, and
-    // its dependents below (factory queue page D3).
-    SizedBox(
-      width: Layout.phone - Space.s32 * 2,
-      child: DagCanvas(
-        nodes: _dagNodes(),
-        edges: _dagEdges(),
-        gaps: _dagGaps,
-        selected: 'ff-2',
+    // its dependents below (factory queue page D3). The canvas decides narrow
+    // from the window's width, as the rest of the Studio does; the gallery has
+    // no route to size it, so it tells the canvas that width through
+    // `MediaQuery`, as the full-height sheet specimen does. `_narrow` holds
+    // the frame to the phone's width the specimen is meant to show.
+    _narrow(
+      Layout.phone - Space.s32 * 2,
+      Builder(
+        builder: (context) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(size: const Size(Layout.phone, Layout.narrow)),
+          child: DagCanvas(
+            nodes: _dagNodes(),
+            edges: _dagEdges(),
+            gaps: _dagGaps,
+            selected: 'ff-2',
+          ),
+        ),
       ),
     ),
     // The rack closed: one line, which is what it is until it is opened.

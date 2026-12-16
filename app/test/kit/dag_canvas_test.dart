@@ -219,9 +219,9 @@ void main() {
       SizedBox(
         width: 900,
         child: DagCanvas(
-          nodes: [
-            ...sampleNodes(),
-          ].map((n) => n.id == 'n1' ? _selected(n) : n).toList(),
+          nodes: [...sampleNodes()]
+              .map((n) => n.id == 'n1' ? _selected(n) : n)
+              .toList(),
           edges: sampleEdges,
         ),
       ),
@@ -335,7 +335,10 @@ void main() {
     // and sit 256 apart.
     final a = tester.getTopLeft(find.text('Base'));
     final b = tester.getTopLeft(find.text('First'));
-    expect(b.dx - a.dx, closeTo(Layout.dagNodeWidth + Space.s24 + Space.s8 * 2, 0.01));
+    expect(
+      b.dx - a.dx,
+      closeTo(Layout.dagNodeWidth + Space.s24 + Space.s8 * 2, 0.01),
+    );
   });
 
   testWidgets('columns that do not fit at their least width pan in the frame', (
@@ -399,6 +402,39 @@ void main() {
       width: 864,
     );
     expect(find.byType(Scrollable), findsNothing);
+  });
+
+  testWidgets('the narrow chain follows Layout.narrow, not the inner width', (
+    tester,
+  ) async {
+    // At a window 780 wide the canvas's inner width is under 760 after its
+    // padding, but the window is not narrow: it draws the layered graph, the
+    // same answer the Floor's rows give when a tap opens an item.
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 700,
+        child: DagCanvas(nodes: sampleNodes(), edges: sampleEdges),
+      ),
+      width: 780,
+      height: 900,
+    );
+    expect(find.text('Pick an item to see its chain'), findsNothing);
+    expect(find.text('Token elevations'), findsOneWidget);
+
+    // At a window 740 wide it is narrow, and draws one item's chain or says
+    // to pick one.
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 660,
+        child: DagCanvas(nodes: sampleNodes(), edges: sampleEdges),
+      ),
+      width: 740,
+      height: 900,
+    );
+    expect(find.text('Pick an item to see its chain'), findsOneWidget);
+    expect(find.text('Token elevations'), findsNothing);
   });
 
   testWidgets('below narrow, the canvas draws one chain or says to pick one', (
@@ -515,6 +551,27 @@ void main() {
       width: 1000,
     );
     expect(tester.hasRunningAnimations, isFalse);
+  });
+
+  testWidgets('hovering an unselected node still offers to select its chain', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 900,
+        child: DagCanvas(nodes: sampleNodes(), edges: sampleEdges),
+      ),
+      width: 1000,
+    );
+
+    // A hover highlights the chain, but the tooltip words what a tap does:
+    // the node is not selected, so a tap will select its chain.
+    await hover(tester, find.text('Floor kit primitives'));
+    expect(
+      hasTip(tester, find.text('Floor kit primitives'), 'Highlight its chain'),
+      isTrue,
+    );
   });
 }
 

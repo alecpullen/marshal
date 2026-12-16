@@ -8057,33 +8057,31 @@ Widget _queuePage(
   bool? graphFolded,
   String? chainItem,
 }) => FloorScreen(
-      model: model,
-      now: shellNow,
-      showQueue: true,
-      foldOverrides: graphFolded == null
-          ? null
-          : {floorQueueGraphKey: graphFolded},
-      queueChainItem: chainItem,
-      queueState: state,
-      queueDetail: switch (state) {
-        StateKind.error => 'The queue could not be read.',
-        StateKind.empty => 'Nothing is queued',
-        _ => null,
-      },
-      queueStaleAge: state == StateKind.stale ? '2m' : null,
-      onRetry: () {},
-      onRetryQueue: () {},
-      onNewWorkOrder: () {},
-      onSelectOrder: (_, _) {},
-      onSelectProject: (_) {},
-      onSelectHost: (_) {},
-      onAttachTui: (_) {},
-      onOpenTranscript: (_, _) {},
-      onMoveQueueRow: (_, {before, after}) {},
-      onSetQueuePriority: (_, _) {},
-      onMoveQueueRowTop: (_) {},
-      onMoveQueueRowBottom: (_) {},
-    );
+  model: model,
+  now: shellNow,
+  showQueue: true,
+  foldOverrides: graphFolded == null ? null : {floorQueueGraphKey: graphFolded},
+  queueChainItem: chainItem,
+  queueState: state,
+  queueDetail: switch (state) {
+    StateKind.error => 'The queue could not be read.',
+    StateKind.empty => 'Nothing is queued',
+    _ => null,
+  },
+  queueStaleAge: state == StateKind.stale ? '2m' : null,
+  onRetry: () {},
+  onRetryQueue: () {},
+  onNewWorkOrder: () {},
+  onSelectOrder: (_, _) {},
+  onSelectProject: (_) {},
+  onSelectHost: (_) {},
+  onAttachTui: (_) {},
+  onOpenTranscript: (_, _) {},
+  onMoveQueueRow: (_, {before, after}) {},
+  onSetQueuePriority: (_, _) {},
+  onMoveQueueRowTop: (_) {},
+  onMoveQueueRowBottom: (_) {},
+);
 
 /// One queue entry for the section fixtures.
 QueueRow _queueRow(
@@ -8513,9 +8511,7 @@ Widget _floorQueueLarge({StateKind? state, String? chainItem}) {
       if (!order.lane && order.waiting == 'lane') order,
   ];
   final model = _queuePageModel(
-    items: [
-      for (final item in items) (host: 'studio-box', item: item),
-    ],
+    items: [for (final item in items) (host: 'studio-box', item: item)],
     rows: rows,
     lanes: 2,
     held: 2,

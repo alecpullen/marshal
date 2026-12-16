@@ -280,6 +280,24 @@ class _FloorScreenState extends State<FloorScreen> {
     widget.onFolded?.call(next);
   }
 
+  /// Picks the item whose chain the queue page's order graph shows (factory
+  /// queue page D3). Picking one also unfolds the graph, so a pick from a queue
+  /// row on a phone shows its chain: the graph is folded by default when the
+  /// queue is large, and a pick that left it folded would change nothing on
+  /// screen.
+  void _selectChainItem(String? id) {
+    if (id == null) {
+      setState(() => _queueChainItem = null);
+      return;
+    }
+    final next = {..._foldOverrides, floorQueueGraphKey: false};
+    setState(() {
+      _queueChainItem = id;
+      _foldOverrides = next;
+    });
+    widget.onFolded?.call(next);
+  }
+
   static String _openKey(String host, String agentId) => '$host/$agentId';
 
   /// Which parts of the worker rack are folded: closed until a person opens
@@ -1208,7 +1226,7 @@ class _FloorScreenState extends State<FloorScreen> {
       onShowBays: () => _showView(0),
       orderGraphFolded: graphFolded,
       chainItem: _queueChainItem,
-      onSelectChainItem: (id) => setState(() => _queueChainItem = id),
+      onSelectChainItem: _selectChainItem,
       onToggleOrderGraph: () => _toggleGroup(floorQueueGraphKey, {
         if (graphFolded) floorQueueGraphKey,
       }),

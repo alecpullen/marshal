@@ -270,7 +270,8 @@ class FloorQueueNode {
   final String metricLabel;
 
   /// Its status in the queue's words: "Running", "Waiting for a lane",
-  /// "Blocked", "Ready" or "Needs you" (factory queue page D3).
+  /// "Waiting for you", "Blocked", "Ready" or "Needs you" (factory queue
+  /// page D3).
   final String statusWord;
 
   /// The ids of its chain: itself, its transitive needs and its transitive

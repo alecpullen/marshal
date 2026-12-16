@@ -87,8 +87,15 @@ type (
 	// FactoryDelegatedTurn is contract.FactoryDelegatedTurn.
 	FactoryDelegatedTurn = contract.FactoryDelegatedTurn
 	// FactoryEffect is contract.FactoryEffect.
-	FactoryEffect             = contract.FactoryEffect
+	FactoryEffect = contract.FactoryEffect
+	// FactoryPublishPreparation is contract.FactoryPublishPreparation.
 	FactoryPublishPreparation = contract.FactoryPublishPreparation
+	// FactoryDirectCIRepair is contract.FactoryDirectCIRepair.
+	FactoryDirectCIRepair = contract.FactoryDirectCIRepair
+	// FactoryDirectCIRepairCheck is contract.FactoryDirectCIRepairCheck.
+	FactoryDirectCIRepairCheck = contract.FactoryDirectCIRepairCheck
+	// FactoryDirectCIRepairPair is contract.FactoryDirectCIRepairPair.
+	FactoryDirectCIRepairPair = contract.FactoryDirectCIRepairPair
 	// FactoryPreTurn is contract.FactoryPreTurn.
 	FactoryPreTurn = contract.FactoryPreTurn
 	// FactoryOutcome is contract.FactoryOutcome.

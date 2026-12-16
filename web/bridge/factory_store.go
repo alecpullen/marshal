@@ -1639,6 +1639,14 @@ func validateFactoryItem(i FactoryItem) error {
 		default:
 			return fmt.Errorf("invalid effect status")
 		}
+		// A stored direct CI repair payload is bounded wherever stored effects
+		// are validated: its identifiers are the only log-derived data a repair
+		// prompt is given (direct CI repair D2).
+		if e.DirectCIRepair != nil {
+			if err := validateFactoryDirectCIRepair(*e.DirectCIRepair); err != nil {
+				return err
+			}
+		}
 	}
 	if unsettled > 1 {
 		return fmt.Errorf("multiple unsettled effects")

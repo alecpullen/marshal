@@ -10,6 +10,7 @@ import '../client/host.dart';
 import '../client/transport.dart';
 import 'expected_checks.dart';
 import 'factory_change.dart';
+import 'factory_priority.dart';
 import 'fleet_store.dart' show describeFailure;
 import 'merge_target.dart';
 import 'model_choices.dart';
@@ -2206,6 +2207,68 @@ class FactoryStore extends ChangeNotifier {
       notifyListeners();
     }
     return items;
+  }
+
+  /// Sets [id]'s priority with the `set_priority` command (factory queue
+  /// priority D5).
+  ///
+  /// The command names the version on screen, so the bridge refuses a change
+  /// decided against an item that moved. A refusal — a terminal state, a stale
+  /// version, or a tier below the item's inherited floor — is worded by
+  /// [command] on the way up, and the item is read again so the screen shows
+  /// where it stands.
+  Future<FactoryItem> setPriority(
+    String host,
+    String id,
+    FactoryPriority priority, {
+    String reason = '',
+  }) => command(
+    host,
+    id,
+    _command({
+      'kind': 'set_priority',
+      'reason': reason,
+      'queue': {'priority': priority.wire},
+    }),
+  );
+
+  /// Sets several items' priorities in one all-or-nothing request (D5): how a
+  /// submission or a selection is moved to a tier together, keeping the items
+  /// in their current queue order.
+  ///
+  /// Every item's version as the store read it travels with the request, so a
+  /// stale item refuses the whole batch. The answer carries the items as the
+  /// move left them, and they replace the store's copies.
+  Future<List<FactoryItem>> setPriorityBatch(
+    String host,
+    List<String> ids,
+    FactoryPriority priority, {
+    String reason = '',
+  }) async {
+    final owner = _ownerOf(host);
+    if (owner == null) throw StateError('no host named $host');
+    final generation = _nextCommandGeneration(owner);
+    final trimmed = reason.trim();
+    final request = FactorySetPriorityRequest(
+      requestID: _requestID(),
+      priority: priority.wire,
+      reason: trimmed.isEmpty ? null : trimmed,
+      items: [
+        for (final id in ids)
+          FactorySetPriorityItem(
+            id: id,
+            expectedVersion: byId(host, id)?.version ?? 0,
+          ),
+      ],
+    );
+    final result = await owner.client.factorySetPriority(request);
+    if (_isCurrentWrite(owner, generation)) {
+      for (final item in result.items) {
+        _apply(host, item, owner: owner, generation: generation);
+      }
+      notifyListeners();
+    }
+    return result.items;
   }
 
   /// Re-reads the files a draft records, at the refs it recorded, and replaces

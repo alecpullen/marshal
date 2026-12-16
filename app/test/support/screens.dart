@@ -115,6 +115,7 @@ import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_ref.dart' as model;
 import 'package:marshal_app/src/model/thread_view_state.dart';
 import 'package:marshal_app/src/model/usage_model.dart';
+import 'package:marshal_app/src/model/audit_log_model.dart';
 import 'package:marshal_app/src/model/plan_usage_model.dart';
 import 'package:marshal_app/src/model/notifications_model.dart';
 import 'package:marshal_app/src/model/access_model.dart';
@@ -152,6 +153,7 @@ import 'package:marshal_app/src/ui/settings/secrets_section.dart';
 import 'package:marshal_app/src/ui/settings/usage_section.dart';
 import 'package:marshal_app/src/ui/settings/notifications_section.dart';
 import 'package:marshal_app/src/ui/settings/access_section.dart';
+import 'package:marshal_app/src/ui/settings/audit_section.dart';
 import 'package:marshal_app/src/ui/settings/agents_section.dart';
 import 'package:marshal_app/src/ui/settings/agent_registry_sheet.dart';
 import 'package:marshal_app/src/ui/settings/settings_place.dart';
@@ -1769,6 +1771,100 @@ RegistryInstall _installIn(String state) => switch (state) {
   ),
 };
 
+/// What the Settings fixture says the Studio holds for the audit fixture's
+/// ids, so a record is worded with a title rather than an id.
+class _FixtureAuditTitles implements AuditTitles {
+  const _FixtureAuditTitles();
+
+  @override
+  String? item(String id) => switch (id) {
+    'w-1' => 'Factory reliability 2',
+    'w-2' => 'Nightly mirror sweep',
+    _ => null,
+  };
+
+  @override
+  String? session(String id) => null;
+
+  @override
+  String? project(String root) => root == '/srv/widgets' ? 'widgets' : null;
+}
+
+/// What the audit fixture says changed on this host, newest first, with a
+/// record from every surface the daemon records (who-did-what plan 3, task 2):
+/// a person approving work over the web listener, the owner adding a host over
+/// the socket, an MCP client calling a tool, a project added, and one refusal
+/// that says why.
+final _auditRecords = <contract.AuditRecord>[
+  const contract.AuditRecord(
+    ts: '2026-11-17T04:10:00Z',
+    actor: contract.Actor(kind: 'person', name: 'alice'),
+    surface: 'web',
+    method: 'POST',
+    route: 'POST /api/factory/items/{id}/commands',
+    iDs: {'id': 'w-1'},
+    item: 'w-1',
+    kind: 'approve',
+    status: 200,
+  ),
+  const contract.AuditRecord(
+    ts: '2026-11-17T04:02:00Z',
+    actor: contract.Actor(kind: 'owner'),
+    surface: 'socket',
+    method: 'POST',
+    route: 'POST /api/hosts',
+    iDs: {'name': 'neararc'},
+    status: 200,
+  ),
+  const contract.AuditRecord(
+    ts: '2026-11-17T03:55:00Z',
+    actor: contract.Actor(kind: 'client', name: 'neararc-cli'),
+    surface: 'mcp',
+    method: 'POST',
+    route: 'POST /mcp',
+    tool: 'marshal_work_item',
+    status: 200,
+  ),
+  const contract.AuditRecord(
+    ts: '2026-11-17T03:40:00Z',
+    actor: contract.Actor(kind: 'person', name: 'bob'),
+    surface: 'web',
+    method: 'POST',
+    route: 'POST /api/factory/items/{id}/commands',
+    iDs: {'id': 'w-2'},
+    item: 'w-2',
+    kind: 'merge_pr',
+    status: 409,
+    reason: 'the item is not ready to merge',
+  ),
+  const contract.AuditRecord(
+    ts: '2026-11-17T03:20:00Z',
+    actor: contract.Actor(kind: 'person', name: 'alice'),
+    surface: 'web',
+    method: 'POST',
+    route: 'POST /api/projects',
+    project: '/srv/widgets',
+    status: 201,
+  ),
+];
+
+/// A log whose newest record is a refusal the transport answered 200: a
+/// JSON-RPC tool call on `/mcp` that carried an error. It renders with the
+/// refusal marker and its reason, which a status threshold alone would miss.
+final _auditRefusedRecords = <contract.AuditRecord>[
+  const contract.AuditRecord(
+    ts: '2026-11-17T04:20:00Z',
+    actor: contract.Actor(kind: 'client', name: 'neararc-cli'),
+    surface: 'mcp',
+    method: 'POST',
+    route: 'POST /mcp',
+    tool: 'marshal_merge',
+    status: 200,
+    reason: 'the item is not a draft',
+  ),
+  ..._auditRecords,
+];
+
 /// The subscription-plan readings the Connections, Usage and Overview fixtures
 /// draw (subscription usage design U5).
 ///
@@ -1941,6 +2037,7 @@ Widget _settings({
   StateKind? state,
   PlanUsageModel? plans,
   contract.CallerIdentity? identity = _signedInAsAlice,
+  AuditLogModel? auditLog,
 }) {
   final preferences = GeneralPreferences();
   final hosts = HostsModel.fixture(
@@ -2114,6 +2211,17 @@ Widget _settings({
     ),
     now: () => shellNow,
   );
+  // What changed on this host, from every surface (who-did-what plan 3, task
+  // 2): a person approving work over the web listener, the owner adding a host
+  // over the socket, an MCP client calling a tool, a project added, and one
+  // refusal that says why.
+  final audit =
+      auditLog ??
+      AuditLogModel.fixture(
+        records: _auditRecords,
+        titles: const _FixtureAuditTitles(),
+        now: () => shellNow,
+      );
   final notifications = NotificationsModel.fixture(
     webhooks: const [
       NotifyWebhook(
@@ -2341,6 +2449,8 @@ Widget _settings({
           AccessSection(model: access, state: state),
       SettingsSectionKind.factory: (state) =>
           FactorySection(model: factoryLanes, state: state),
+      SettingsSectionKind.audit: (state) =>
+          AuditSection(model: audit, state: state),
       SettingsSectionKind.general: (state) =>
           GeneralSection(model: general, state: state),
     },
@@ -3937,6 +4047,83 @@ final screens = <ScreenCase>[
         kind: () => _settings(section: 11, state: kind),
     },
   ),
+  // What changed on this host (who-did-what plan 3, task 2). The ready case is
+  // a list with a record from every surface the daemon records.
+  ScreenCase(
+    name: 'settings · audit',
+    ready: () => _settings(section: 12),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 12, state: kind),
+    },
+  ),
+  // The same log narrowed to one person: the filter in force is on the menu.
+  ScreenCase(
+    name: 'settings · audit · filtered',
+    ready: () => _settings(
+      section: 12,
+      auditLog: AuditLogModel.fixture(
+        records: _auditRecords,
+        person: 'bob',
+        now: () => shellNow,
+      ),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(
+          section: 12,
+          state: kind,
+          auditLog: AuditLogModel.fixture(
+            records: _auditRecords,
+            person: 'bob',
+            now: () => shellNow,
+          ),
+        ),
+    },
+  ),
+  // A refusal, which says why it was refused: the newest record is an MCP tool
+  // call the bridge turned down on a 200, so its reason is read from the
+  // record rather than from a status threshold.
+  ScreenCase(
+    name: 'settings · audit · refused',
+    ready: () => _settings(
+      section: 12,
+      auditLog: AuditLogModel.fixture(
+        records: _auditRefusedRecords,
+        titles: const _FixtureAuditTitles(),
+        now: () => shellNow,
+      ),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(
+          section: 12,
+          state: kind,
+          auditLog: AuditLogModel.fixture(
+            records: _auditRefusedRecords,
+            titles: const _FixtureAuditTitles(),
+            now: () => shellNow,
+          ),
+        ),
+    },
+  ),
+  // A host that keeps no audit log at all: an older daemon, which says so in
+  // words rather than reporting a failed read.
+  ScreenCase(
+    name: 'settings · audit · no log',
+    ready: () => _settings(
+      section: 12,
+      auditLog: AuditLogModel.fixture(noLog: true, now: () => shellNow),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(
+          section: 12,
+          state: kind,
+          auditLog: AuditLogModel.fixture(noLog: true, now: () => shellNow),
+        ),
+    },
+  ),
   ScreenCase(
     name: 'automations · bots',
     ready: () => _automations(tab: 0),
@@ -5355,6 +5542,9 @@ Widget _workItemScreen({
   // The host's navigation: a card whose finish waits on another merge opens
   // that item, and a host that cannot navigate draws no such action.
   onOpenItem: openItem ? (_) {} : null,
+  // What changed about this item, read from the audit log (who-did-what D5,
+  // plan 3 task 3).
+  onOpenAudit: () {},
   onRefreshSources: specFrom == null && planFrom == null
       ? null
       : () async => const <wmodel.WorkItemSourceRefresh>[],

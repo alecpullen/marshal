@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import '../client/contract.g.dart';
 import '../client/host.dart';
 import '../client/transport.dart';
+import 'factory_priority.dart';
 import 'factory_store.dart';
 import 'fleet_store.dart' show describeFailure;
 
@@ -17,7 +18,12 @@ import 'fleet_store.dart' show describeFailure;
 /// way that could disagree.
 @immutable
 class QueueRow {
-  const QueueRow({required this.entry, required this.item, required this.on});
+  const QueueRow({
+    required this.entry,
+    required this.item,
+    required this.on,
+    this.inheritedFromTitle,
+  });
 
   /// The place in the queue the bridge reported, in rank order.
   final FactoryQueueEntry entry;
@@ -28,6 +34,20 @@ class QueueRow {
   /// The items a `need` or a `not_alongside` wait names, by id. Every other
   /// waiting reason names none.
   final List<String> on;
+
+  /// The title of the item whose priority raised this one's, resolved by the
+  /// model when it built the row, or null when nothing raised it.
+  final String? inheritedFromTitle;
+
+  /// The item's own priority and the effective tier the scheduler uses, as
+  /// the bridge derived them (factory queue priority D2). Never re-derived
+  /// here: a row reads the bridge's answer or shows `normal`.
+  PriorityInfo get priority => PriorityInfo.fromWire(
+    priority: entry.priority,
+    effectivePriority: entry.effectivePriority,
+    inheritedFrom: entry.inheritedFrom,
+    inheritedFromTitle: inheritedFromTitle,
+  );
 
   /// The item this row is about.
   String get itemID => entry.itemID;
@@ -292,6 +312,83 @@ class QueueModel extends ChangeNotifier {
     ),
   );
 
+  /// Moves [itemID] into [priority] with the `set_priority` command (factory
+  /// queue priority D5). The bridge re-ranks the item at the bottom of the
+  /// tier and records a `priority_changed` event when it moved.
+  ///
+  /// A refusal — a terminal state, a stale version, or a tier below the
+  /// item's inherited floor — is kept in [failureOf] and surfaced in
+  /// [moveFailure], as a refused move is.
+  Future<void> setPriority(
+    String itemID,
+    FactoryPriority priority, {
+    String? reason,
+  }) async {
+    _moveFailure = null;
+    await _send(
+      itemID,
+      'set_priority',
+      queue: FactoryQueueCommand(priority: priority.wire),
+      reason: reason,
+    );
+    if (_disposed) return;
+    final refused = failureOf(itemID);
+    if (refused != null) {
+      _moveFailure = refused;
+      notifyListeners();
+    }
+  }
+
+  /// Moves [itemIDs] into [priority] in one all-or-nothing request (D5), for a
+  /// submission or a selection whose items a screen without a per-row picker
+  /// sets together.
+  ///
+  /// Every item's version is sent as the one on hand, so a stale item refuses
+  /// the whole batch rather than moving work somebody else touched. The items
+  /// the bridge answered are kept as receipts; the queue is read again after
+  /// them. It returns the failure in the bridge's words on error, or null when
+  /// every item moved.
+  Future<String?> setPriorityBatch(
+    List<String> itemIDs,
+    FactoryPriority priority, {
+    String? reason,
+  }) async {
+    final owner = _ownerOf(host);
+    if (owner == null) return _noHostWords;
+    final trimmed = (reason ?? '').trim();
+    final request = FactorySetPriorityRequest(
+      requestID: _requestID(),
+      priority: priority.wire,
+      reason: trimmed.isEmpty ? null : trimmed,
+      items: [
+        for (final id in itemIDs)
+          FactorySetPriorityItem(
+            id: id,
+            expectedVersion: _itemOf(id)?.version ?? 0,
+          ),
+      ],
+    );
+    _moveFailure = null;
+    try {
+      final result = await owner.client.factorySetPriority(request);
+      for (final item in result.items) {
+        _answered[item.id] = item;
+        _writeFailures.remove(item.id);
+      }
+      notifyListeners();
+    } on BridgeFailure catch (failure) {
+      _moveFailure = describeFailure(failure);
+      notifyListeners();
+      return _moveFailure;
+    } catch (error) {
+      _moveFailure = describeFailure(error);
+      notifyListeners();
+      return _moveFailure;
+    }
+    await refresh();
+    return null;
+  }
+
   /// Approves [ids] together: one `approve` command per item, needs first
   /// (spec §5.3).
   ///
@@ -432,12 +529,13 @@ class QueueModel extends ChangeNotifier {
     required String kind,
     required int expectedVersion,
     FactoryQueueCommand? queue,
+    String? reason,
   }) => FactoryCommand.fromJson({
     'requestId': requestID,
     'kind': kind,
     'decisionId': '',
     'answer': '',
-    'reason': '',
+    'reason': reason ?? '',
     'expectedVersion': expectedVersion,
     'additionalRounds': 0,
     'replacement': null,
@@ -453,6 +551,7 @@ class QueueModel extends ChangeNotifier {
     String itemID,
     String kind, {
     FactoryQueueCommand? queue,
+    String? reason,
   }) async {
     final owner = _ownerOf(host);
     if (owner == null) throw StateError(_noHostWords);
@@ -461,6 +560,7 @@ class QueueModel extends ChangeNotifier {
       kind: kind,
       expectedVersion: _itemOf(itemID)?.version ?? 0,
       queue: queue,
+      reason: reason,
     );
     _writeFailures.remove(itemID);
     try {
@@ -534,12 +634,24 @@ class QueueModel extends ChangeNotifier {
     final items = {
       for (final item in _factory.items(host: host)) item.id: item,
     };
+    // The donor's title, when the entry says another item raised it: the
+    // store's copy when it holds one, else the id itself. The queue entry
+    // names no title, and a row that cannot name the donor shows its id rather
+    // than inventing one.
+    String? donorTitle(String? id) {
+      final donor = (id ?? '').trim();
+      if (donor.isEmpty) return null;
+      final name = items[donor]?.title.trim() ?? '';
+      return name.isEmpty ? donor : name;
+    }
+
     _rows = List.unmodifiable([
       for (final entry in status.items)
         QueueRow(
           entry: entry,
           item: items[entry.itemID],
           on: List.unmodifiable(entry.on ?? const <String>[]),
+          inheritedFromTitle: donorTitle(entry.inheritedFrom),
         ),
     ]);
   }

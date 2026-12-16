@@ -121,4 +121,134 @@ void main() {
     expect(find.byIcon(Glyphs.line_horizontal_3), findsNothing);
     expect(find.byType(IconBtn), findsNothing);
   });
+
+  testWidgets(
+    'a group draws a quiet header where it changes, and nowhere else',
+    (tester) async {
+      const grouped = [
+        RankedItem(id: 'a', rank: 1, title: 'Urgent one', group: 'Urgent'),
+        RankedItem(id: 'b', rank: 2, title: 'Urgent two', group: 'Urgent'),
+        RankedItem(id: 'c', rank: 3, title: 'Low one', group: 'Low'),
+      ];
+      await pumpKit(tester, list(grouped, onMove: (from, to) {}));
+
+      // One header per group change: Urgent (opening the list) and Low, never a
+      // second Urgent above the row after it.
+      expect(find.byType(Label), findsNWidgets(2));
+      expect(find.text('URGENT'), findsOneWidget);
+      expect(find.text('LOW'), findsOneWidget);
+
+      // The rows still sit in one list, separated by hairlines.
+      expect(find.byType(Hairline), findsNWidgets(2));
+      expect(find.text('Urgent one'), findsOneWidget);
+      expect(find.text('Low one'), findsOneWidget);
+    },
+  );
+
+  testWidgets('no group draws no header at all', (tester) async {
+    await pumpKit(tester, list(items, onMove: (from, to) {}));
+    expect(find.byType(Label), findsNothing);
+  });
+
+  testWidgets('groups share one index space for arrows and drags', (
+    tester,
+  ) async {
+    const grouped = [
+      RankedItem(id: 'a', rank: 1, title: 'Urgent one', group: 'Urgent'),
+      RankedItem(id: 'b', rank: 2, title: 'Normal one', group: 'Normal'),
+      RankedItem(id: 'c', rank: 3, title: 'Low one', group: 'Low'),
+    ];
+    final moves = <(int, int)>[];
+    await pumpKit(
+      tester,
+      list(grouped, onMove: (from, to) => moves.add((from, to))),
+    );
+
+    // The middle row's Move up crosses the group boundary to the row above.
+    final arrows = find.byType(IconBtn);
+    await tester.tap(arrows.at(2));
+    expect(moves, [(1, 0)]);
+
+    // Dragging the last row onto the first still reports their indices in the
+    // one list, not an index within a group.
+    final grip = find.byIcon(Glyphs.line_horizontal_3).first;
+    final target = find.text('Low one');
+    final gesture = await tester.startGesture(tester.getCenter(grip));
+    await tester.pump();
+    await gesture.moveTo(tester.getCenter(target));
+    await tester.pump();
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(moves, [(1, 0), (0, 2)]);
+  });
+
+  testWidgets('a trailing control sits beside the arrows on a wide row', (
+    tester,
+  ) async {
+    final trailing = const Key('trailing');
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 800,
+        child: RankedList(
+          items: [
+            RankedItem(
+              id: 'a',
+              rank: 1,
+              title: 'Prioritize intake queue labels',
+              trailing: SizedBox(key: trailing, width: 24, height: 24),
+            ),
+          ],
+          onMove: (from, to) {},
+        ),
+      ),
+      width: 800,
+    );
+
+    final trailingBox = tester.getRect(find.byKey(trailing));
+    final arrow = find.byType(IconBtn).first;
+    final arrowRect = tester.getRect(arrow);
+    // The trailing control is between the title column and the arrows.
+    expect(trailingBox.right, lessThanOrEqualTo(arrowRect.left));
+    expect(trailingBox.top, lessThan(arrowRect.bottom));
+  });
+
+  testWidgets('a trailing control wraps under the title at 390 and text ×2', (
+    tester,
+  ) async {
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final trailing = const Key('trailing');
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 390,
+        child: RankedList(
+          items: [
+            RankedItem(
+              id: 'a',
+              rank: 1,
+              title: 'Prioritize intake queue labels',
+              reason: 'Waiting for a lane',
+              trailing: SizedBox(key: trailing, width: 44, height: 44),
+            ),
+          ],
+          onMove: (from, to) {},
+        ),
+      ),
+      width: 390,
+      height: 900,
+    );
+
+    // Nothing overflows at twice the text size on a phone.
+    expect(tester.takeException(), isNull);
+
+    final titleBox = tester.getRect(
+      find.text('Prioritize intake queue labels'),
+    );
+    final trailingBox = tester.getRect(find.byKey(trailing));
+    // Wrapped underneath the title and reason, not beside the arrows.
+    expect(trailingBox.top, greaterThanOrEqualTo(titleBox.bottom));
+    expect(find.byType(IconBtn), findsNWidgets(2));
+  });
 }

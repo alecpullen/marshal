@@ -1569,6 +1569,14 @@ func factoryNormalize(r *FactoryCreate) error {
 	if err := factoryValidatePrePushCheck(c.PrePushCheck); err != nil {
 		return err
 	}
+	if c.PrePublishProfile != "" {
+		if c.PrePushCheck != nil {
+			return factoryInputRefusal("config.prePublishProfile", "select either prePushCheck or prePublishProfile, not both")
+		}
+		if err := factoryValidatePrePublishProfileName(c.PrePublishProfile); err != nil {
+			return factoryInputRefusal("config.prePublishProfile", err.Error())
+		}
+	}
 	// The edges are normalized here, where a draft is made, so a sorted and
 	// de-duplicated list is what the journal stores. Whether an edge may exist
 	// at all is a question about the journal's other items, which only the
@@ -1662,6 +1670,18 @@ func validateFactoryItem(i FactoryItem) error {
 			if role.Concurrency != 0 && !factorySubagentConcurrencySupported(role.Concurrency) {
 				return fmt.Errorf("invalid approval subagent concurrency")
 			}
+		}
+		// An approval that selects a verification profile must carry the
+		// descriptor that was frozen for it, and the descriptor must name the
+		// profile the configuration selected with a digest. An approval that
+		// selects none carries none, so a journal written before profiles
+		// existed keeps replaying unchanged.
+		if a.Config.PrePublishProfile != "" {
+			if a.PrePublish == nil || a.PrePublish.Name != a.Config.PrePublishProfile || a.PrePublish.Digest == "" {
+				return fmt.Errorf("invalid approval verification profile")
+			}
+		} else if a.PrePublish != nil {
+			return fmt.Errorf("invalid approval verification profile")
 		}
 	}
 	for _, r := range i.Rounds {

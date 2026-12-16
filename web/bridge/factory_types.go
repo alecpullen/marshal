@@ -25,6 +25,11 @@ type (
 	FactoryPrePushCheck = contract.FactoryPrePushCheck
 	// FactoryPrePush is contract.FactoryPrePush.
 	FactoryPrePush = contract.FactoryPrePush
+	// FactoryPrePublishProfile is contract.FactoryPrePublishProfile: the frozen
+	// descriptor of one approved verification profile.
+	FactoryPrePublishProfile = contract.FactoryPrePublishProfile
+	// FactoryVerificationEvidence is contract.FactoryVerificationEvidence.
+	FactoryVerificationEvidence = contract.FactoryVerificationEvidence
 	// FactoryCreate is contract.FactoryCreate.
 	FactoryCreate = contract.FactoryCreate
 	// FactoryApproval is contract.FactoryApproval.

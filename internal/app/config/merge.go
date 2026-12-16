@@ -191,6 +191,20 @@ func merge(cfg *Config, file configFile) error {
 			cfg.ExternalAgents[name] = a
 		}
 	}
+	if file.Verification != nil {
+		profiles := make([]VerificationProfileConfig, 0, len(file.Verification.Profiles))
+		for _, p := range file.Verification.Profiles {
+			profiles = append(profiles, VerificationProfileConfig{
+				Name:           p.Name,
+				Command:        append([]string(nil), p.Command...),
+				Projects:       append([]string(nil), p.Projects...),
+				TimeoutSeconds: p.TimeoutSeconds,
+				Capability:     p.Capability,
+				Image:          p.Image,
+			})
+		}
+		cfg.Verification.Profiles = profiles
+	}
 	if file.Agents != nil {
 		if cfg.Agents == nil {
 			cfg.Agents = map[routing.AgentRole]AgentRoleConfig{}

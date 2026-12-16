@@ -43,6 +43,12 @@ type FactoryDefaults struct {
 	// way. Nil means the default, which is on, so a project that says nothing
 	// gets the behaviour and can still turn it off.
 	AutoAnswerRecommendation *bool `json:"autoAnswerRecommendation,omitempty"`
+	// PrePublishProfile names one profile from the user-global verification
+	// catalog as this project's default pre-publish check. It is optional and
+	// omitted when unset, so an existing settings record keeps its bytes; a
+	// draft may still override it, and selecting a profile beside a legacy
+	// pre-push command is refused.
+	PrePublishProfile string `json:"prePublishProfile,omitempty"`
 }
 
 // ProjectSettings is one project's settings document. The ETag that names a

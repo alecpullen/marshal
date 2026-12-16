@@ -463,10 +463,27 @@ type configFile struct {
 	// Credentials mirrors config.CredentialsConfig. User-global only, like
 	// [budgets]: LoadLayers strips it from a project file before the merge.
 	Credentials *fileCredentials `toml:"credentials"`
+	// Verification mirrors config.VerificationConfig. User-global only, like
+	// [external_agents]: LoadLayers strips it from a project file before the
+	// merge so a repository cannot approve a command on the user's machine.
+	Verification *fileVerification `toml:"verification"`
 }
 
 type fileCredentials struct {
 	AgentKeys *string `toml:"agent_keys"`
+}
+
+type fileVerification struct {
+	Profiles []fileVerificationProfile `toml:"profiles"`
+}
+
+type fileVerificationProfile struct {
+	Name           string   `toml:"name"`
+	Command        []string `toml:"command"`
+	Projects       []string `toml:"projects"`
+	TimeoutSeconds int      `toml:"timeout_seconds,omitempty"`
+	Capability     string   `toml:"capability,omitempty"`
+	Image          string   `toml:"image,omitempty"`
 }
 
 type fileBudgets struct {

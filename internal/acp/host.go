@@ -932,6 +932,20 @@ func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify Not
 		srv.Handle(acpwire.MethodHostSynthesizeReport, synth.SynthesizeReport)
 	}
 
+	// host/verification_profiles serves the safe descriptors of the
+	// user-global verification catalog and what this host can enforce (design
+	// D1). Like synthesis it is a driver-only method: a viewer is refused it,
+	// and it is absent from contract.ContainerViewerMethods so a containerized
+	// agent's viewer socket cannot carry it either.
+	verifyProfiles := NewVerificationProfilesReporter(cfgMgr)
+	if viewer {
+		srv.Handle(acpwire.MethodHostVerificationProfiles, func(context.Context, json.RawMessage) (any, error) {
+			return nil, viewerLifecycleRefusal()
+		})
+	} else {
+		srv.Handle(acpwire.MethodHostVerificationProfiles, verifyProfiles.Profiles)
+	}
+
 	// A marshal client's config/probe_provider and config/set_provider_key
 	// reach the session's service; every other client keeps ConfigManager's
 	// handlers unchanged (P3 R9).

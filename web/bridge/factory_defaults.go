@@ -162,6 +162,7 @@ var factoryInheritableFields = []struct {
 	{"maxRounds", func(c FactoryConfig) bool { return c.MaxRounds != 0 }},
 	{"ciPollSeconds", func(c FactoryConfig) bool { return c.CIPollSeconds != 0 }},
 	{"ciWaitSeconds", func(c FactoryConfig) bool { return c.CIWaitSeconds != 0 }},
+	{"prePublishProfile", func(c FactoryConfig) bool { return c.PrePublishProfile != "" }},
 }
 
 // factoryRequestSources answers, for every inheritable field, whether the
@@ -349,6 +350,9 @@ func factoryMergeDefaults(c FactoryConfig, d *FactoryDefaults) FactoryConfig {
 	if c.CIWaitSeconds == 0 {
 		c.CIWaitSeconds = d.CIWaitSeconds
 	}
+	if c.PrePublishProfile == "" {
+		c.PrePublishProfile = d.PrePublishProfile
+	}
 	// The subagent overrides are resolved per role and per field, not copied:
 	// the handoff keeps only the overrides it stated, and the project's
 	// overrides stay on the defaults where resolution reads them. Copying
@@ -524,6 +528,11 @@ func factoryValidateDefaults(d *FactoryDefaults) error {
 	for n, route := range []json.RawMessage{d.ImplementerRouting, d.ReviewerRouting, d.FollowUpReviewerRouting} {
 		if err := factoryValidateDefaultRoute(route); err != nil {
 			return fmt.Errorf("factory defaults: routing[%d] %v", n, err)
+		}
+	}
+	if d.PrePublishProfile != "" {
+		if err := factoryValidatePrePublishProfileName(d.PrePublishProfile); err != nil {
+			return fmt.Errorf("factory defaults: %v", err)
 		}
 	}
 	for n, k := range d.ExpectedChecks {

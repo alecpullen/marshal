@@ -355,7 +355,7 @@ func (a *factoryAPI) factorySessionSubagents(ctx context.Context) *factorySubage
 // stays the project's ETag alone and a review of a project without a Marshal
 // snapshot behaves exactly as it always did.
 func (a *factoryAPI) factorySettingsVersion(ctx context.Context, root string) (string, error) {
-	return a.factorySettingsVersionOf(root, a.factorySessionSubagents(ctx))
+	return a.factorySettingsVersionOf(ctx, root, a.factorySessionSubagents(ctx))
 }
 
 // factorySettingsRecheckTimeout bounds the version recheck a conversion makes
@@ -398,7 +398,7 @@ func (a *factoryAPI) FactoryIntakeRepo(root string) string {
 // factorySettingsVersionOf composes the version from an already-read runtime
 // report, so an approval that needs the report for resolution as well reads
 // the control session once.
-func (a *factoryAPI) factorySettingsVersionOf(root string, rt *factorySubagentRuntime) (string, error) {
+func (a *factoryAPI) factorySettingsVersionOf(ctx context.Context, root string, rt *factorySubagentRuntime) (string, error) {
 	if a == nil || a.fleet == nil || a.fleet.ws == nil {
 		return "", fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable)
 	}
@@ -406,10 +406,19 @@ func (a *factoryAPI) factorySettingsVersionOf(root string, rt *factorySubagentRu
 	if err != nil {
 		return "", fmt.Errorf("%w: project settings version: %v", ErrFactoryUnavailable, err)
 	}
+	version := etag
 	if rt != nil && rt.Digest != "" {
-		return etag + ":" + rt.Digest, nil
+		version += ":" + rt.Digest
 	}
-	return etag, nil
+	// The verification catalog's own digest joins the version when the host
+	// serves one: a profile changed between a review (or dry run) and an
+	// approval is then refused as settings changed instead of freezing a
+	// different descriptor under the same name. A host without the method adds
+	// nothing, so an older daemon keeps the exact version it had.
+	if digest := a.factoryVerificationCatalogDigest(ctx); digest != "" {
+		version += ":verify=" + digest
+	}
+	return version, nil
 }
 
 // factoryFreezeSubagents resolves the subagent settings an approval revision
@@ -427,7 +436,7 @@ func (a *factoryAPI) factorySettingsVersionOf(root string, rt *factorySubagentRu
 // concurrency outside the enforceable range is refused too, never clamped.
 func (a *factoryAPI) factoryFreezeSubagents(ctx context.Context, root string, c FactoryConfig, displayed string) (*factorySubagentFreeze, error) {
 	runtime := a.factorySessionSubagents(ctx)
-	current, err := a.factorySettingsVersionOf(root, runtime)
+	current, err := a.factorySettingsVersionOf(ctx, root, runtime)
 	if err != nil {
 		return nil, err
 	}
@@ -672,6 +681,30 @@ func (a *factoryAPI) CommandAuthorized(ctx context.Context, id string, cmd Facto
 	if strings.TrimSpace(cmd.RequestID) == "" || cmd.ExpectedVersion == 0 {
 		return FactoryItem{}, fmt.Errorf("%w: requestId and expectedVersion required", errFactoryInput)
 	}
+	// An authorized approval or replacement freezes its verification profile
+	// descriptor here, outside the journal's lock, exactly as the Studio path
+	// does: the command carries only the name, and the host resolves it.
+	if !a.priorRequest(cmd.RequestID) && (cmd.Kind == "approve" || (cmd.Kind == "retry" && cmd.Replacement != nil)) {
+		item, err := a.store.Get(id)
+		if err != nil {
+			return FactoryItem{}, err
+		}
+		conf := item.Draft.Config
+		if cmd.Kind == "retry" {
+			if err := factoryNormalize(cmd.Replacement); err != nil {
+				return FactoryItem{}, factoryInputError(err)
+			}
+			conf = cmd.Replacement.Config
+		}
+		if err := a.factoryValidatePrePublish(ctx, conf); err != nil {
+			return FactoryItem{}, err
+		}
+		profile, err := a.factoryResolvePrePublish(ctx, conf.ProjectRoot, conf.PrePublishProfile)
+		if err != nil {
+			return FactoryItem{}, err
+		}
+		cmd.PrePublishFreeze = profile
+	}
 	return a.controller.CommandAuthorized(ctx, id, cmd, p)
 }
 
@@ -768,6 +801,11 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 			return FactoryItem{}, err
 		}
 		cmd.ImplementerFreeze, cmd.ReviewerFreeze = &frozen.implementer, &frozen.reviewer
+		profile, err := a.factoryResolvePrePublish(ctx, item.Draft.Config.ProjectRoot, item.Draft.Config.PrePublishProfile)
+		if err != nil {
+			return FactoryItem{}, err
+		}
+		cmd.PrePublishFreeze = profile
 	}
 	if cmd.Kind == "retry" {
 		if cmd.Replacement != nil {
@@ -814,6 +852,11 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 				return FactoryItem{}, err
 			}
 			cmd.ImplementerFreeze, cmd.ReviewerFreeze = &frozen.implementer, &frozen.reviewer
+			profile, err := a.factoryResolvePrePublish(ctx, cmd.Replacement.Config.ProjectRoot, cmd.Replacement.Config.PrePublishProfile)
+			if err != nil {
+				return FactoryItem{}, err
+			}
+			cmd.PrePublishFreeze = profile
 		}
 	}
 	if cmd.Kind == "set_route" {
@@ -927,6 +970,9 @@ func (a *factoryAPI) preflight(ctx context.Context, c FactoryConfig, requestID s
 		}
 	}
 	if err := a.factoryValidateRoutes(ctx, c); err != nil {
+		return err
+	}
+	if err := a.factoryValidatePrePublish(ctx, c); err != nil {
 		return err
 	}
 	// The forge decides, not its name: a repository is accepted when the forge

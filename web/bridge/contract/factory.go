@@ -708,8 +708,11 @@ type FactoryOutcome struct {
 //   - repeated_failure: the step the factory was about to send failed the same
 //     way three times in a row, so a person either sends it again or stops the
 //     item (journal-size design J3);
-//   - delivery_decision: a continued run's delivery pull request merged and a
-//     person decides what the run does next.
+//   - delivery_decision: a run that was still going when its delivery pull
+//     request merged, where the factory's own Complete and merge did not make
+//     the merge, and a person decides what the run does next. A merge the
+//     person's Complete and merge made finishes the run instead, and raises
+//     nothing.
 //
 // An acceptance answers the kinds that raise known findings — no_progress and
 // not_converging — and is recorded on the round it answers

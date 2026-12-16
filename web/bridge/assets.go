@@ -18,7 +18,7 @@ import (
 // The Studio is a directory of files beside the binaries, which `/` serves
 // since F8's cutover retired the Svelte Studio. FindStudioDir is where those
 // files are looked for, and the build writes them with
-// `flutter build web --base-href / --no-web-resources-cdn` into app/'s output
+// `flutter build web --wasm --web-content-hash --base-href / --no-web-resources-cdn` into app/'s output
 // directory, whose asset URLs are rooted at `/`.
 //
 // `--no-web-resources-cdn` is not optional: without it the build fetches the
@@ -148,7 +148,7 @@ func writeNoStudio(w http.ResponseWriter, looked []string) {
 		b.WriteString("</ul>\n")
 	}
 	b.WriteString("<p>Build them with ")
-	b.WriteString("<code>cd app &amp;&amp; flutter build web --base-href / --no-web-resources-cdn " +
+	b.WriteString("<code>cd app &amp;&amp; flutter build web --wasm --web-content-hash --base-href / --no-web-resources-cdn " +
 		"--output ../share/marshal/studio</code>, or reinstall Marshal.</p>\n")
 	b.WriteString("</body>\n</html>\n")
 	_, _ = io.WriteString(w, b.String())
@@ -203,7 +203,7 @@ func serveFile(w http.ResponseWriter, r *http.Request, root fs.FS, name string, 
 	switch {
 	case name == "index.html":
 		w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
-	case looksHashed(name):
+	case hasFlutterContentHash(name) || looksHashed(name):
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		w.Header().Set("Expires", time.Now().Add(365*24*time.Hour).Format(http.TimeFormat))
 	default:
@@ -317,6 +317,25 @@ func studioEncodingQuality(values []string) (gzipQuality, identityQuality float6
 		}
 	}
 	return gzipQuality, identityQuality
+}
+
+// Flutter appends eight lowercase hexadecimal characters to the stem, or
+// to the whole name for an extensionless asset such as assets/NOTICES.
+func hasFlutterContentHash(name string) bool {
+	if !strings.HasPrefix(name, "assets/") && !strings.HasPrefix(name, "main.dart.") {
+		return false
+	}
+	base := strings.TrimSuffix(path.Base(name), ".map")
+	stem := strings.TrimSuffix(base, path.Ext(base))
+	for _, candidate := range []string{stem, base} {
+		if dot := strings.LastIndexByte(candidate, '.'); dot >= 0 {
+			suffix := candidate[dot+1:]
+			if len(suffix) == 8 && strings.Trim(suffix, "0123456789abcdef") == "" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // looksHashed reports whether a filename appears to contain a content hash

@@ -192,6 +192,40 @@ func TestAnUnhashedStudioFileIsRevalidated(t *testing.T) {
 	}
 }
 
+func TestFlutterContentHashedAssetsAreImmutable(t *testing.T) {
+	dir, srv := writeStudio(t)
+	for _, asset := range []struct {
+		name      string
+		immutable bool
+	}{
+		{"main.dart.abcdefab.js", true},
+		{"main.dart.01234567.wasm", true},
+		{"main.dart.abcdefab.mjs", true},
+		{"assets/FontManifest.abcdefab.json", true},
+		{"assets/fonts/Geist.abcdefab.ttf", true},
+		{"assets/NOTICES.abcdefab", true},
+		{"canvaskit/skwasm.wasm", false},
+		{"assets/FontManifest.json", false},
+		{"push-service-worker.js", false},
+	} {
+		file := filepath.Join(dir, filepath.FromSlash(asset.name))
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte("asset"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		want := "no-cache"
+		if asset.immutable {
+			want = "public, max-age=31536000, immutable"
+		}
+		rec := serve(srv, "/"+asset.name)
+		if cc := rec.Header().Get("Cache-Control"); rec.Code != http.StatusOK || cc != want {
+			t.Errorf("GET /%s: status = %d, Cache-Control = %q, want 200 and %q", asset.name, rec.Code, cc, want)
+		}
+	}
+}
+
 // TestADirectoryInTheStudioIsAMiss pins that a directory opens but is not an
 // asset. Without the regular-file check, the opened *os.File satisfies
 // io.ReadSeeker, so http.ServeContent set a Content-Length from Seek(End) and
@@ -499,7 +533,7 @@ func TestTheStudioWithoutFilesNamesWhereItLooked(t *testing.T) {
 	if strings.Contains(body, looked[2]) {
 		t.Errorf("a looked-in path was not HTML-escaped: %q", body)
 	}
-	if !strings.Contains(body, "flutter build web --base-href / --no-web-resources-cdn") {
+	if !strings.Contains(body, "flutter build web --wasm --web-content-hash --base-href / --no-web-resources-cdn") {
 		t.Errorf("body does not say how to build the Studio; got %q", body)
 	}
 	if !strings.Contains(body, "reinstall Marshal") {
@@ -518,7 +552,7 @@ func TestTheStudioWithoutFilesNamesWhereItLooked(t *testing.T) {
 	if strings.Contains(body, "They were looked for in:") {
 		t.Errorf("the no-files page claims a search with no candidates; got %q", body)
 	}
-	if !strings.Contains(body, "flutter build web --base-href / --no-web-resources-cdn") {
+	if !strings.Contains(body, "flutter build web --wasm --web-content-hash --base-href / --no-web-resources-cdn") {
 		t.Errorf("the page does not say how to build the Studio; got %q", body)
 	}
 	if !strings.Contains(body, "Marshal's Studio files are not installed") {

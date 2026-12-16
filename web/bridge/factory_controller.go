@@ -751,12 +751,18 @@ func factoryPRMatches(i FactoryItem, p FactoryPR) bool {
 	return p.Number == saved.Number && factoryForgeID(p) == factoryForgeID(saved) && p.HeadRef == i.Branch && p.BaseRef == base && saved.HeadRef == i.Branch && saved.BaseRef == base
 }
 
-// factoryDeliveryMergeContinued reports whether the run was explicitly
-// continued and p is the delivery pull request the completion's merge batch
-// merged. Only a batch that merged this pull request itself and was authorized
-// to carry on keeps the run: a pull request closed outside the factory, or one
-// the batch never merged, is an ordinary external closure.
-func factoryDeliveryMergeContinued(i FactoryItem, p FactoryPR) bool {
+// factoryDeliveryMergeFinishes reports whether p is the delivery pull request
+// the completion's own merge batch merged, under the Complete and merge the
+// person pressed. That is the merge the person already decided: a run still
+// going is finished where the merge left it, and no delivery decision is raised
+// (design D3).
+//
+// Only a batch that merged this pull request itself, authorized to complete the
+// item and told to keep the run, finishes it. A pull request closed outside the
+// factory, one the batch never merged, and a completion that asked for the run
+// to stop are something else: the merge the person decided about is not that
+// one, so the closure takes the path the item's state earns.
+func factoryDeliveryMergeFinishes(i FactoryItem, p FactoryPR) bool {
 	if i.Completion == nil || i.Completion.Batch == nil {
 		return false
 	}
@@ -772,22 +778,88 @@ func factoryDeliveryMergeContinued(i FactoryItem, p FactoryPR) bool {
 	return false
 }
 
+// factoryRunGoing reports whether the item is a run that is still going: the
+// factory owns its state, so it is neither closed nor stopping, and the
+// completion the person called has not been recorded.
+//
+// It is read from the journal alone, which is what makes it stable across the
+// passes a merge takes: a merge first seen while an effect was in flight is
+// judged the same way on the later pass that asks, and a merge first seen after
+// the work stopped is an ordinary closure on every pass.
+func factoryRunGoing(i FactoryItem) bool {
+	return factoryOwnsState(i.State) && i.State != "stopping" && factoryCompletionStatus(i) != "complete"
+}
+
+// factoryClosureMode is what a delivery pull request's closure does to the
+// item's run.
+type factoryClosureMode int
+
+const (
+	// factoryClosureCloses ends the item as an ordinary external closure: the
+	// pull request was closed without merging, or nothing about the run is left
+	// for the person to decide.
+	factoryClosureCloses factoryClosureMode = iota
+	// factoryClosureAsks keeps the run — its checkout, its workers and their
+	// outputs — and stops the item on the delivery question: what does the run do
+	// next (factoryApplyDeliveryChoice).
+	factoryClosureAsks
+	// factoryClosureFinishes ends the run where the merge left it, exactly as the
+	// finish choice does, because the person's Complete and merge made the merge.
+	factoryClosureFinishes
+)
+
+// factoryClosureModeOf answers what the merge or closure p does to the item's
+// run.
+//
+// A run that is still going when its delivery pull request merges asks the
+// person what it does next. That is what keeps a merge nobody decided about —
+// someone merging on the forge, or a completion that was asked to merge only —
+// from silently cancelling work in flight and dropping a checkout the person
+// may still want. The person's own Complete and merge is the answer already
+// given: the factory made the merge itself, so the run is finished and nothing
+// is asked (design D3).
+func factoryClosureModeOf(i FactoryItem, p FactoryPR) factoryClosureMode {
+	if p.State != "merged" {
+		// A pull request closed without merging lands no work, so there is
+		// nothing for a run to continue and the item closes as it always did.
+		return factoryClosureCloses
+	}
+	if factoryDeliveryMergeFinishes(i, p) {
+		return factoryClosureFinishes
+	}
+	if factoryRunGoing(i) {
+		return factoryClosureAsks
+	}
+	return factoryClosureCloses
+}
+
 // Record external closure before cleanup; stopping retains worker and branch
 // ownership across cancellation, uncertain observations, and process restart.
 //
-// continued is the user's own run choice after a completion merged the delivery
-// pull request: the run keeps its checkout and its outputs, an effect in flight
-// is allowed to settle, and the item is asked what the continued run does next
-// instead of being closed. Nothing is published or dispatched against a merged
-// pull request meanwhile, because a decision blocks dispatch exactly as
-// needs_input always has.
-func factoryBeginClosure(i *FactoryItem, p FactoryPR, now time.Time, continued bool) {
+// The merge or closure is journalled first, and factoryClosureModeOf decides
+// what it does to the run: the person's own Complete and merge finishes the run
+// in this same update, with no question and with the closing steps a finish
+// takes (factorySettleClosedRun); a run that is still going keeps its checkout
+// and its outputs, an effect in flight is allowed to settle, and the item is
+// asked what the run does next instead of being closed; anything else closes
+// the item as an ordinary external closure. Nothing is published or dispatched
+// against a merged pull request meanwhile, because a decision blocks dispatch
+// exactly as needs_input always has.
+func factoryBeginClosure(i *FactoryItem, p FactoryPR, now time.Time) {
 	last := len(i.PRs) - 1
 	recorded := i.PRs[last].State
 	i.PRs[last].State = p.State
-	if continued {
+	switch factoryClosureModeOf(*i, p) {
+	case factoryClosureFinishes:
+		// The completion's record shows Complete and merge, and its own batch
+		// made this merge: the person has already said what the run does, so the
+		// finish choice is applied here, in the update that records the merge,
+		// and the history says which decision of theirs ended it.
+		factorySettleClosedRun(i, "the person's Complete and merge finished the run")
+		i.History = append(i.History, FactoryEvent{At: now, Kind: "delivery_finished", Message: fmt.Sprintf("the person's Complete and merge merged delivery pull request #%d; the run ends here", p.Number)})
+	case factoryClosureAsks:
 		if recorded != p.State {
-			i.History = append(i.History, FactoryEvent{At: now, Kind: "delivery_merge_continued", Message: fmt.Sprintf("delivery pull request #%d merged by the completion; the run continues and keeps its checkout", p.Number)})
+			i.History = append(i.History, FactoryEvent{At: now, Kind: "delivery_merge_continued", Message: fmt.Sprintf("delivery pull request #%d merged while the run was going; the run keeps its checkout and is asked what it does next", p.Number)})
 		}
 		for _, e := range i.Effects {
 			if e.Status == "dispatched" || e.Status == "uncertain" {
@@ -808,12 +880,12 @@ func factoryBeginClosure(i *FactoryItem, p FactoryPR, now time.Time, continued b
 		// on a later pass when an effect in flight made this one record the merge
 		// and wait.
 		if i.Decision == nil && (i.Delivery == nil || i.Delivery.Branch != "" && p.HeadRef == i.Delivery.Branch) {
-			factoryDecision(i, "delivery_decision", fmt.Sprintf("the completion merged delivery pull request #%d; decide what the continued run does next", p.Number), now)
+			factoryDecision(i, "delivery_decision", fmt.Sprintf("delivery pull request #%d merged while the run was going; decide what the run does next", p.Number), now)
 		}
-		return
+	default:
+		factorySettleClosedRun(i, "PR closed before dispatch")
+		i.History = append(i.History, FactoryEvent{At: now, Kind: "pr_closed", Message: "external PR " + p.State + "; cleaning up owned workers"})
 	}
-	factorySettleClosedRun(i, "PR closed before dispatch")
-	i.History = append(i.History, FactoryEvent{At: now, Kind: "pr_closed", Message: "external PR " + p.State + "; cleaning up owned workers"})
 }
 
 // factoryClosureRecorded reports whether the journal already holds this
@@ -926,7 +998,7 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 		observed.PR = nil
 	}
 	if len(i.PRs) > 0 && observed.PR != nil && (observed.PR.State == "closed" || observed.PR.State == "merged") && i.State != "closed" && i.State != "stopping" {
-		factoryBeginClosure(&i, *observed.PR, now, factoryDeliveryMergeContinued(i, *observed.PR))
+		factoryBeginClosure(&i, *observed.PR, now)
 		return i, nil, nil
 	}
 	if i.Decision != nil || i.State == "draft" || i.State == "stopped" || i.State == "stopping" || i.State == "recovering" || i.State == "closed" || i.State == "discarded" {
@@ -3950,7 +4022,7 @@ func (c *FactoryController) tick(ctx context.Context) error {
 			// The closure observation is the last fresh look at the delivery
 			// PR, so the link it confirms is journaled in the same append.
 			factoryAssociateDelivery(dst, o, c.now())
-			factoryBeginClosure(dst, *o.PR, c.now(), factoryDeliveryMergeContinued(*dst, *o.PR))
+			factoryBeginClosure(dst, *o.PR, c.now())
 			return nil
 		})
 		if errors.Is(err, ErrFactoryConflict) {

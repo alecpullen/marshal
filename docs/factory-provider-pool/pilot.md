@@ -34,6 +34,11 @@ change swaps the providers, their order, their caps or the code.
 - `providerBudgets.<profile>.turns` — the implementer turns that may reserve the
   profile at once. `requests` is the in-flight inference request cap the provider
   transport enforces across every worker process that holds the profile's budget.
+- `providerBudgets.<profile>.namespace` — optional: profiles that name one
+  namespace are aliases of one provider account and share one slot directory and
+  its `requests` cap, so their in-flight requests count against the same slots.
+  Profiles sharing a namespace must declare the same `requests`; a profile that
+  names no namespace keeps its own.
 - `capacityErrorCodes` are exact HTTP 429 error codes that mean capacity
   saturation: `plan_slots_busy` for OpenScale. An omitted or empty list keeps the
   existing rate-limit policy, so a 429 without a listed code pauses the provider

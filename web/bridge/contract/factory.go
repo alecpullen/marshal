@@ -1849,10 +1849,17 @@ type FactoryProviderPool struct {
 // exact machine-readable HTTP 429 codes the profile's provider returns for
 // temporary concurrency saturation; an empty list keeps the ordinary
 // rate-limit policy for every 429.
+//
+// Namespace is an optional shared request-slot namespace. Profiles that name
+// the same namespace are aliases of one provider account: they share one lease
+// directory and one Requests cap, so their requests count against the same
+// slots. An empty namespace means the profile's own name; profiles sharing a
+// namespace must declare the same request limit.
 type FactoryProviderBudget struct {
 	Turns              int      `json:"turns,omitempty"`
 	Requests           int      `json:"requests,omitempty"`
 	CapacityErrorCodes []string `json:"capacityErrorCodes,omitempty"`
+	Namespace          string   `json:"namespace,omitempty"`
 }
 
 // FactoryHostSettingsState is GET /api/factory/host-settings's answer: the

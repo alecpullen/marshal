@@ -14510,16 +14510,24 @@ class FactoryProviderPool {
 /// exact machine-readable HTTP 429 codes the profile's provider returns for
 /// temporary concurrency saturation; an empty list keeps the ordinary
 /// rate-limit policy for every 429.
+///
+/// Namespace is an optional shared request-slot namespace. Profiles that name
+/// the same namespace are aliases of one provider account: they share one lease
+/// directory and one Requests cap, so their requests count against the same
+/// slots. An empty namespace means the profile's own name; profiles sharing a
+/// namespace must declare the same request limit.
 class FactoryProviderBudget {
   const FactoryProviderBudget({
     this.turns,
     this.requests,
     this.capacityErrorCodes,
+    this.namespace,
   });
 
   final int? turns;
   final int? requests;
   final List<String>? capacityErrorCodes;
+  final String? namespace;
 
   factory FactoryProviderBudget.fromJson(Map<String, dynamic> json) {
     return FactoryProviderBudget(
@@ -14529,6 +14537,7 @@ class FactoryProviderBudget {
         json['capacityErrorCodes'],
         (value) => value as String,
       ),
+      namespace: json['namespace'] as String?,
     );
   }
 
@@ -14542,6 +14551,9 @@ class FactoryProviderBudget {
     }
     if (capacityErrorCodes != null) {
       json['capacityErrorCodes'] = capacityErrorCodes!;
+    }
+    if (namespace != null) {
+      json['namespace'] = namespace;
     }
     return json;
   }

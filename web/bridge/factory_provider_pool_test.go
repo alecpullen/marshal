@@ -190,6 +190,36 @@ func TestFactoryHostSettingsRefusesInvalidProviderPools(t *testing.T) {
 			}},
 			"capacity error code",
 		},
+		{
+			"namespace with surrounding whitespace",
+			FactoryHostSettings{Lanes: 1, ProviderBudgets: map[string]FactoryProviderBudget{
+				"alpha": {Requests: 1, Namespace: " shared"},
+			}},
+			"namespace has surrounding whitespace",
+		},
+		{
+			"namespace without a request limit",
+			FactoryHostSettings{Lanes: 1, ProviderBudgets: map[string]FactoryProviderBudget{
+				"alpha": {Namespace: "shared"},
+			}},
+			"names a namespace with no request limit",
+		},
+		{
+			"aliases naming one namespace with different request limits",
+			FactoryHostSettings{Lanes: 1, ProviderBudgets: map[string]FactoryProviderBudget{
+				"alpha": {Requests: 8, Namespace: "shared"},
+				"beta":  {Requests: 4, Namespace: "shared"},
+			}},
+			"share namespace",
+		},
+		{
+			"an alias naming another profile's own namespace",
+			FactoryHostSettings{Lanes: 1, ProviderBudgets: map[string]FactoryProviderBudget{
+				"alpha":   {Requests: 8},
+				"alpha-2": {Requests: 4, Namespace: "alpha"},
+			}},
+			"share namespace",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, err := OpenFactoryStore(t.TempDir())

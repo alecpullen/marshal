@@ -247,3 +247,58 @@ func TestFleetContainerConfigCarriesProviderSlots(t *testing.T) {
 		t.Fatalf("container mounts = %v, want a read-only lease root mount %q", cfg.ExtraMounts, wantMount)
 	}
 }
+
+// TestFleetProviderSlotMappingSharedNamespace pins the alias namespace: two
+// provider profiles that name one namespace share one lease directory and one
+// request cap, so their requests count against the same slots; a profile that
+// names no namespace keeps its own directory.
+func TestFleetProviderSlotMappingSharedNamespace(t *testing.T) {
+	f, stateDir := providerSlotFleet(t, FactoryHostSettings{
+		Lanes: 4,
+		ProviderBudgets: map[string]FactoryProviderBudget{
+			"alpha":     {Turns: 8, Requests: 3, Namespace: "shared"},
+			"alpha-alt": {Turns: 4, Requests: 3, Namespace: "shared"},
+			"beta":      {Turns: 2, Requests: 2},
+		},
+	})
+	mapping, err := f.providerSlotMapping(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantDir := filepath.Join(stateDir, providerSlotsSubpath, "shared")
+	for _, profile := range []string{"alpha", "alpha-alt"} {
+		if mapping[profile].Dir != wantDir || mapping[profile].Slots != 3 {
+			t.Fatalf("%s = %+v, want %q at 3 slots", profile, mapping[profile], wantDir)
+		}
+	}
+	if got := mapping["beta"].Dir; got != filepath.Join(stateDir, providerSlotsSubpath, "beta") {
+		t.Fatalf("beta dir = %q, want its own directory", got)
+	}
+	// One directory with one lock file per slot: the aliases share them.
+	entries, err := os.ReadDir(wantDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 3 {
+		t.Fatalf("the shared directory holds %d entries, want 3 slot files", len(entries))
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, providerSlotsSubpath, "alpha")); !os.IsNotExist(err) {
+		t.Fatalf("the alias profile got a directory of its own: %v", err)
+	}
+	// A workspace container sees the shared directory at the read-only mount.
+	containerMapping, err := f.providerSlotMapping(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContainerDir := filepath.Join(containerProviderSlotsDir, "shared")
+	for _, profile := range []string{"alpha", "alpha-alt"} {
+		if containerMapping[profile].Dir != wantContainerDir {
+			t.Fatalf("%s container dir = %q, want %q", profile, containerMapping[profile].Dir, wantContainerDir)
+		}
+	}
+	// Both profiles read the same slot leases: one holder is one request in
+	// flight for each alias.
+	if held, ok := f.providerProfileInFlight("alpha", 3); !ok || held != 0 {
+		t.Fatalf("held = %d (%v), want none held", held, ok)
+	}
+}

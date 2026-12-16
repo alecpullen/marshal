@@ -61,9 +61,13 @@ func factoryValidateProviderPools(pools []FactoryProviderPool) error {
 
 // factoryValidateProviderBudgets refuses budgets the scheduler could not honour:
 // a budget keyed by no profile, a budget whose key has surrounding whitespace, a
-// negative turn or request limit, or a capacity error code that is empty or
-// carries whitespace (it is an exact machine-readable HTTP code, not a phrase).
+// negative turn or request limit, a capacity error code that is empty or
+// carries whitespace (it is an exact machine-readable HTTP code, not a phrase),
+// a namespace with whitespace or without a request limit, or profiles sharing a
+// namespace with different request limits (they share one slot directory, so
+// its cap must be one number).
 func factoryValidateProviderBudgets(budgets map[string]FactoryProviderBudget) error {
+	seenNamespace := map[string]string{} // effective namespace -> profile that named it first
 	for profile, budget := range budgets {
 		name := strings.TrimSpace(profile)
 		if name == "" {
@@ -78,11 +82,33 @@ func factoryValidateProviderBudgets(budgets map[string]FactoryProviderBudget) er
 		if budget.Requests < 0 {
 			return fmt.Errorf("host settings provider budget %q request limit %d, want a positive limit or absent", name, budget.Requests)
 		}
+		if budget.Namespace != "" {
+			if strings.TrimSpace(budget.Namespace) != budget.Namespace {
+				return fmt.Errorf("host settings provider budget %q namespace has surrounding whitespace", name)
+			}
+			if budget.Requests == 0 {
+				return fmt.Errorf("host settings provider budget %q names a namespace with no request limit", name)
+			}
+		}
 		for _, code := range budget.CapacityErrorCodes {
 			if code == "" || strings.TrimSpace(code) != code || strings.ContainsAny(code, " \t\r\n\v\f") {
 				return fmt.Errorf("host settings provider budget %q has invalid capacity error code %q", name, code)
 			}
 		}
+		if budget.Requests == 0 {
+			continue
+		}
+		// Profiles that resolve to one slot directory are aliases: they
+		// share its slots, so its request cap must be the same number.
+		ns := providerSlotNamespace(name, budget.Namespace)
+		if first, ok := seenNamespace[ns]; ok {
+			if first != "" && budgets[first].Requests != budget.Requests {
+				return fmt.Errorf("host settings provider budgets %q and %q share namespace %q with request limits %d and %d",
+					first, name, ns, budgets[first].Requests, budget.Requests)
+			}
+			continue
+		}
+		seenNamespace[ns] = name
 	}
 	return nil
 }

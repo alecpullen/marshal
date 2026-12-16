@@ -54,7 +54,11 @@ func (f *Fleet) providerProfileInFlight(profile string, slots int) (int, bool) {
 	if f == nil || f.stateDir == "" || slots <= 0 || !providerSlotLockingSupported() {
 		return 0, false
 	}
-	dir := filepath.Join(f.stateDir, providerSlotsSubpath, providerSlotDirName(profile))
+	namespace := ""
+	if budgets := f.hostProviderBudgets(); budgets != nil {
+		namespace = budgets[profile].Namespace
+	}
+	dir := filepath.Join(f.stateDir, providerSlotsSubpath, providerSlotDirName(providerSlotNamespace(profile, namespace)))
 	held := 0
 	for n := 0; n < slots; n++ {
 		taken, err := probeProviderSlot(filepath.Join(dir, fmt.Sprintf("slot-%d.lock", n)))
@@ -103,7 +107,7 @@ func (f *Fleet) providerSlotMapping(containerized bool) (map[string]providerSlot
 		if budget.Requests <= 0 {
 			continue
 		}
-		name := providerSlotDirName(profile)
+		name := providerSlotDirName(providerSlotNamespace(profile, budget.Namespace))
 		dir := filepath.Join(root, name)
 		if err := ensureProviderSlotDir(dir, budget.Requests); err != nil {
 			return nil, err
@@ -176,6 +180,19 @@ func ensureProviderSlotDir(dir string, slots int) error {
 		}
 	}
 	return nil
+}
+
+// providerSlotNamespace is the request-slot namespace a profile's budget
+// resolves to: the namespace it names, or the profile's own name when it names
+// none. Profiles that resolve to one namespace are aliases of one provider
+// account: they share one lease directory and its request cap (validation
+// requires the same request limit), so their in-flight requests count against
+// the same slots.
+func providerSlotNamespace(profile, namespace string) string {
+	if namespace != "" {
+		return namespace
+	}
+	return profile
 }
 
 // providerSlotDirName names a profile's lease directory within the lease root.

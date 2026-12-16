@@ -4,11 +4,13 @@ import '../client/bridge_client.dart';
 import '../client/contract.g.dart';
 import 'age.dart';
 import 'attention.dart';
+import 'factory_priority.dart';
 import 'inbox_model.dart';
 import 'merge_order.dart';
 import 'merge_target.dart';
 import 'model_choices.dart';
 import 'provider_words.dart';
+import 'revision_model.dart' show PlanChangeView;
 import 'thread_ref.dart';
 
 /// The five stages a work item is drawn on (F6 decision 2), in order. Checks
@@ -519,6 +521,8 @@ String? activitySentence(FactoryItem item, FactoryEvent event) {
                 'again'
           : '${providerDisplayName(settled.group(1)!)} had refused the '
                 '${settled.group(2)} turn with a limit; it is sent again';
+    case 'priority_changed':
+      return _priorityChangedSentence(event.message);
   }
   // A decision's kind reads as the title its card gives it (D3). One the table
   // does not name has no words of its own and keeps the bridge's.
@@ -531,6 +535,44 @@ String? activitySentence(FactoryItem item, FactoryEvent event) {
 final _providerLimitFacts = RegExp(
   r'provider "([^"]+)"[^"]*?(?:limited|refused) the (\w+) turn',
 );
+
+/// The tiers and reason a `priority_changed` message names: `"<old> -> <new>"`
+/// and an optional `": <reason>"` (factory queue priority D5).
+final _priorityChangedFacts = RegExp(r'^(\S+)\s*->\s*(\S+?)(?::\s*(.*))?$');
+
+/// A priority change in a sentence: `"Priority set to high (was normal)"`,
+/// with the person's reason when the bridge journalled one.
+String _priorityChangedSentence(String message) {
+  final match = _priorityChangedFacts.firstMatch(message.trim());
+  if (match == null) return 'Priority changed';
+  final from = match.group(1)!;
+  final to = match.group(2)!;
+  final reason = (match.group(3) ?? '').trim();
+  final sentence = 'Priority set to $to (was $from)';
+  return reason.isEmpty ? sentence : '$sentence: $reason';
+}
+
+/// The item's priority from the bridge's own fields: its status when the
+/// bridge served one, else its own stored tier. The effective tier and donor
+/// come from the bridge alone — nothing here walks `needs` a second time.
+PriorityInfo _priorityOfItem(
+  FactoryItem item,
+  FactoryItemStatus? status,
+  Map<String, FactoryItem> byID,
+) {
+  final donor = (status?.inheritedFrom ?? '').trim();
+  String? donorTitle;
+  if (donor.isNotEmpty) {
+    final name = byID[donor]?.title.trim() ?? '';
+    donorTitle = name.isEmpty ? donor : name;
+  }
+  return PriorityInfo.fromWire(
+    priority: status?.priority ?? item.priority,
+    effectivePriority: status?.effectivePriority,
+    inheritedFrom: status?.inheritedFrom,
+    inheritedFromTitle: donorTitle,
+  );
+}
 
 /// A turn a model provider's limit ended, in a sentence: which provider, which
 /// step, and until when the factory holds it. The bridge's own message stays
@@ -1097,6 +1139,8 @@ class StopCopy {
 /// after "The".
 String stepWords(String kind) => switch (kind) {
   'publish' => 'publishing the work',
+  'push' => 'pushing the work',
+  'merge' => 'merging the work',
   'implement' => 'the implementation',
   'resume' => 'reopening the implementer',
   'spawn' => 'starting a worker',
@@ -1111,6 +1155,15 @@ String stepWords(String kind) => switch (kind) {
   'stack' => 'making the base',
   _ => kind,
 };
+
+/// The words a recovery stop names an uncertain step with: the step's own
+/// words when this build knows its kind, else "a step", never "the worker".
+String _recoveryStepWords(String kind) {
+  final trimmed = kind.trim();
+  if (trimmed.isEmpty) return 'a step';
+  final words = stepWords(trimmed);
+  return words == trimmed ? 'a step' : words;
+}
 
 /// The words for a stop, from its decision kind and the bridge's cause
 /// (factory-legibility D2, D3).
@@ -1194,11 +1247,21 @@ StopCopy stopCopyOf(
       // times it failed and the error itself, so nothing is re-worded here.
       return const StopCopy('Failing repeatedly', '');
     case 'recovery':
+      // Only a worker's turn can leave a worker running; a bridge step leaves
+      // its outcome uncertain and is retried when the person asks.
+      final uncertain = step.trim();
+      if (uncertain == 'implement' || uncertain == 'review') {
+        return StopCopy(
+          'The factory lost track of the worker',
+          "It can't tell whether ${agent.trim().isEmpty ? 'the worker' : agent.trim()} "
+              "is still running. Say it has stopped only if you know it isn't "
+              'running.',
+        );
+      }
+      final words = _recoveryStepWords(uncertain);
       return StopCopy(
-        'The factory lost track of the worker',
-        "It can't tell whether ${agent.trim().isEmpty ? 'the worker' : agent.trim()} "
-            "is still running. Say it has stopped only if you know it isn't "
-            'running.',
+        "The factory can't tell whether $words finished",
+        'No worker is involved, and retrying runs the step again.',
       );
   }
   return const StopCopy(failedAskTitle, '');
@@ -2588,6 +2651,7 @@ class WorkItemView {
     required this.asks,
     this.workerAsks = const [],
     required this.proposals,
+    this.planChange,
     this.convergence,
     this.merge,
     this.mergeOrder = const MergeOrder.none(baseRef: '', targetBranch: ''),
@@ -2606,6 +2670,8 @@ class WorkItemView {
     this.leftForPerson = const [],
     this.projectRoot = '',
     this.acceptanceCriteria = const [],
+    this.priority = const PriorityInfo.normal(),
+    this.canSetPriority = false,
   });
 
   /// The project root the item belongs to: where its host-advertised
@@ -2615,6 +2681,14 @@ class WorkItemView {
   /// The acceptance criteria the active approval froze (design D4). Empty for
   /// a prose-only plan or an item approved before criteria existed.
   final List<FactoryResolvedAcceptanceCriterion> acceptanceCriteria;
+
+  /// The item's own priority and the effective tier the bridge derived for it
+  /// (factory queue priority D2), never re-derived here.
+  final PriorityInfo priority;
+
+  /// Whether the item admits a `set_priority` command (D5): false for an item
+  /// that is stopping, stopped, closed or discarded.
+  final bool canSetPriority;
 
   /// The conflict with the base the factory found and has not finished
   /// answering, or null: repairing when the factory is resolving it itself.
@@ -2722,6 +2796,13 @@ class WorkItemView {
       activity: activityOf(item),
       now: nowOf(item, status, now ?? DateTime.now()),
       leftForPerson: item.leftForPerson ?? const [],
+      priority: _priorityOfItem(item, status, byID),
+      canSetPriority: !const {
+        'stopping',
+        'stopped',
+        'closed',
+        'discarded',
+      }.contains(item.state),
       conflict: conflictOfItem(item),
       asks: asksOf(host, item, items: items, held: held, status: status),
       // The requests this item's workers are parked on, as the bridge's
@@ -2774,6 +2855,7 @@ class WorkItemView {
           'Revision ${proposal.baseRevision + 1} · '
               '${proposal.status.replaceAll('_', ' ')}',
       ],
+      planChange: PlanChangeView.of(item),
     );
   }
 
@@ -2918,6 +3000,12 @@ class WorkItemView {
 
   /// Its proposed plan revisions, in words.
   final List<String> proposals;
+
+  /// The plan change waiting for the person — the approved plan against the
+  /// proposed one, how the assessment ended, and who proposed it and when —
+  /// or null when the item carries none in play (plan change review plan,
+  /// task 2).
+  final PlanChangeView? planChange;
 
   /// What the card shows when it stopped on known findings (design C5): the
   /// review's open findings, the trend of the rounds, and whether the bridge

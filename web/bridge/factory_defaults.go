@@ -163,6 +163,7 @@ var factoryInheritableFields = []struct {
 	{"ciPollSeconds", func(c FactoryConfig) bool { return c.CIPollSeconds != 0 }},
 	{"ciWaitSeconds", func(c FactoryConfig) bool { return c.CIWaitSeconds != 0 }},
 	{"prePublishProfile", func(c FactoryConfig) bool { return c.PrePublishProfile != "" }},
+	{"ocr", func(c FactoryConfig) bool { return c.OCR != nil }},
 }
 
 // factoryRequestSources answers, for every inheritable field, whether the
@@ -353,6 +354,13 @@ func factoryMergeDefaults(c FactoryConfig, d *FactoryDefaults) FactoryConfig {
 	if c.PrePublishProfile == "" {
 		c.PrePublishProfile = d.PrePublishProfile
 	}
+	if c.OCR == nil && d.OCR != nil {
+		// A default states a mode and a profile only; a descriptor is resolved
+		// from the host for the handoff, never inherited as authority.
+		inherited := *d.OCR
+		inherited.Digest, inherited.Origin, inherited.Model, inherited.Version = "", "", "", ""
+		c.OCR = &inherited
+	}
 	// The subagent overrides are resolved per role and per field, not copied:
 	// the handoff keeps only the overrides it stated, and the project's
 	// overrides stay on the defaults where resolution reads them. Copying
@@ -541,6 +549,9 @@ func factoryValidateDefaults(d *FactoryDefaults) error {
 		if k.Name == "" || (k.Kind != "check_run" && k.Kind != "commit_status") || (k.Kind == "check_run" && k.AppID <= 0) || (k.Kind == "commit_status" && k.AppID != 0) {
 			return fmt.Errorf("factory defaults: expectedChecks[%d] has an invalid check identity", n)
 		}
+	}
+	if err := factoryValidateOCRDefault(d.OCR); err != nil {
+		return fmt.Errorf("factory defaults: ocr %v", err)
 	}
 	return nil
 }

@@ -91,6 +91,23 @@ func (c *FactoryController) Recover(ctx context.Context) error {
 		return ErrFactoryUnavailable
 	}
 	for _, item := range c.store.List() {
+		// An OCR run still marked running at recovery has no process left to
+		// finish it. It becomes unavailable once and is never repeated, so the
+		// journal cannot present an interrupted run as clean (factory OCR D4).
+		if factoryOCRHasRunning(item) {
+			saved, err := c.internalUpdate(item, "ocr_interrupted", func(dst *FactoryItem) error {
+				if !factoryOCRMarkInterrupted(dst) {
+					return ErrFactoryConflict
+				}
+				return nil
+			})
+			if err != nil && !errors.Is(err, ErrFactoryConflict) {
+				return err
+			}
+			if err == nil {
+				item = saved
+			}
+		}
 		if item.State == "draft" || item.State == "closed" || item.State == "stopped" || item.State == "discarded" {
 			continue
 		}
@@ -445,7 +462,7 @@ func (c *FactoryController) recoveryContinuationOutcome(ctx context.Context, ite
 	// plain markdown is synthesized through the same seam a live turn uses, and
 	// a synthesis that fails or is unavailable leaves the effect uncertain
 	// rather than guessing: recovery never fabricates a result.
-	report, err := ParseFactoryReport(proof.Report, e.ID, worker.Role, e.ExpectedBase, e.ExpectedHead)
+	report, err := parseFactoryReport(proof.Report, e.ID, worker.Role, e.ExpectedBase, e.ExpectedHead, factoryReviewRequiredAnswerIDs(item, e))
 	if err != nil {
 		synthesizer, ok := c.effects.(factoryReportSynthesizer)
 		if !ok {

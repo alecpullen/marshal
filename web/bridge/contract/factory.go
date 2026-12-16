@@ -94,6 +94,12 @@ type ReviewFinding struct {
 	// journalled before it existed replays unchanged and a reader that meets
 	// none knows the severity is the reviewer's own.
 	ReportedSeverity string `json:"reportedSeverity,omitempty"`
+	// OutsideRepair marks a finding in code the repair did not touch, on a
+	// review after the first (design D5). A should-fix finding outside the
+	// repair does not send the item back: it goes to the project's backlog. It
+	// is appended last, so a finding journalled before it existed replays
+	// unchanged.
+	OutsideRepair bool `json:"outsideRepair,omitempty"`
 }
 
 // FactoryPrePushCheck is a project's own quick check: the command the factory
@@ -230,6 +236,20 @@ type FactoryVerificationEvidence struct {
 	FinishedAt       time.Time `json:"finishedAt,omitempty"`
 }
 
+// FactoryOCRConfig is the optional Open Code Review setting on a factory
+// handoff (factory OCR design D1-D4). Mode is "off" or "shadow"; Profile
+// names a user-global OCR profile. Digest, Origin, Model and Version are the
+// resolved descriptor the bridge freezes from host/ocr_profiles, never a
+// caller-supplied descriptor.
+type FactoryOCRConfig struct {
+	Mode    string `json:"mode,omitempty"`
+	Profile string `json:"profile,omitempty"`
+	Digest  string `json:"digest,omitempty"`
+	Origin  string `json:"origin,omitempty"`
+	Model   string `json:"model,omitempty"`
+	Version string `json:"version,omitempty"`
+}
+
 type FactoryConfig struct {
 	RepoID               string            `json:"repoId"`
 	ProjectRoot          string            `json:"projectRoot"`
@@ -272,6 +292,10 @@ type FactoryConfig struct {
 	// profile is selected, so records journalled before profiles existed keep
 	// their bytes.
 	PrePublishProfile string `json:"prePublishProfile,omitempty"`
+	// OCR is the optional Open Code Review configuration (factory OCR D1-D4).
+	// It is omitted when unset, so a configuration written before it existed
+	// keeps its bytes and publishes exactly as it did.
+	OCR *FactoryOCRConfig `json:"ocr,omitempty"`
 }
 
 // FactorySourceRef is one file at one ref, as a create or an update names it:
@@ -538,6 +562,12 @@ type FactoryCheck struct {
 	URL        string          `json:"url"`
 	LogTail    string          `json:"logTail"`
 	ObservedAt time.Time       `json:"observedAt"`
+	// CompletedAt is when the forge says the check finished, when it reports
+	// one. A forge that re-runs a check in place keeps its id and moves this;
+	// it is what tells a re-run's own failure apart from the report it
+	// replaced (design D6). It is omitted when the forge does not say, so a
+	// record journalled before it existed replays unchanged.
+	CompletedAt *time.Time `json:"completedAt,omitempty"`
 }
 
 type FactoryCI struct {
@@ -554,6 +584,14 @@ type FactoryChoice struct {
 	Label       string `json:"label"`
 	Detail      string `json:"detail,omitempty"`
 	Recommended bool   `json:"recommended,omitempty"`
+}
+
+// FindingAnswer is a repeat review's answer about one blocking or should-fix
+// finding of the review before it: whether the repair fixed it (design D5). ID
+// is the id the repair review prompt gave that finding.
+type FindingAnswer struct {
+	ID    string `json:"id"`
+	Fixed bool   `json:"fixed"`
 }
 
 type FactoryReport struct {
@@ -598,6 +636,12 @@ type FactoryReport struct {
 	// list does not make the report a question. It is omitted when empty and
 	// appended last, so a report journalled before it existed keeps its bytes.
 	LeftForPerson []string `json:"leftForPerson,omitempty"`
+	// FindingAnswers answers, for each blocking or should-fix finding of the
+	// review before, whether the repair fixed it (design D5). It is present only
+	// on a repeat review's complete report, omitted when there is no earlier
+	// review, and appended last so a report journalled before it existed keeps
+	// its bytes.
+	FindingAnswers []FindingAnswer `json:"findingAnswers,omitempty"`
 }
 
 // FactoryNarration is the engineer's account of the change: the issue and the
@@ -685,6 +729,41 @@ const (
 	FactoryRoundCauseResume = "resume"
 )
 
+// FactoryFlakyCheck is one check on a round's head whose failure a single
+// re-run cleared: the check and the link to the failed run it replaced (design
+// D6).
+type FactoryFlakyCheck struct {
+	Key       FactoryCheckKey `json:"key"`
+	FailedURL string          `json:"failedUrl,omitempty"`
+}
+
+// FactoryCheckRerun records one failed check the factory re-ran once on a
+// round's head before sending the item back. FailedID and FailedURL name the
+// failed run it replaced, so a failure that was itself the re-run's result is
+// sent back rather than re-run again; Skipped says the forge could not re-run
+// the check, and the item goes back as it would have without a re-run (design
+// D6). RequestedAt is when the re-run was asked for, so a same-id forge's
+// completed failure that finished after it is read as the second failure, and
+// the wait is bounded past the checks-wait budget.
+type FactoryCheckRerun struct {
+	Key         FactoryCheckKey `json:"key"`
+	FailedID    string          `json:"failedId,omitempty"`
+	FailedURL   string          `json:"failedUrl,omitempty"`
+	Skipped     bool            `json:"skipped,omitempty"`
+	RequestedAt *time.Time      `json:"requestedAt,omitempty"`
+}
+
+// FactoryTargetWait records a failed check on a round's head that the target
+// branch's current head also fails: the item waits on the target, as it waits
+// on a need, and starts no round (design D6). Checks names the shared failed
+// checks, TargetHead the target commit they were seen on, and Since when the
+// wait began.
+type FactoryTargetWait struct {
+	Checks     []FactoryCheckKey `json:"checks,omitempty"`
+	TargetHead string            `json:"targetHead,omitempty"`
+	Since      time.Time         `json:"since"`
+}
+
 type FactoryRound struct {
 	Number            int            `json:"number"`
 	ApprovalRevision  uint64         `json:"approvalRevision"`
@@ -722,6 +801,92 @@ type FactoryRound struct {
 	// causes is one nobody derived, so it spends the allowance as rounds always
 	// did (design D1).
 	Causes []string `json:"causes,omitempty"`
+	// Flaky records the checks whose failure a re-run cleared, with the failed
+	// run's link, and Reruns records the failed checks already re-run once on
+	// this head so a second failure is sent back rather than re-run again. Both
+	// are appended last and omitted when empty, so a round journalled before
+	// them replays unchanged (design D6).
+	Flaky  []FactoryFlakyCheck `json:"flaky,omitempty"`
+	Reruns []FactoryCheckRerun `json:"reruns,omitempty"`
+	// TargetWait records that this round's failed check is also failing on the
+	// target branch's current head: the item waits on the target rather than
+	// starting a round (design D6). It is omitted when there is no wait, so a
+	// round journalled before the wait existed replays unchanged.
+	TargetWait *FactoryTargetWait `json:"targetWait,omitempty"`
+	// OCRRun is this round's bounded shadow OCR evidence (factory OCR D3, D4).
+	// It is omitted when no run was attempted, so a round journalled before it
+	// existed replays unchanged.
+	OCRRun *FactoryOCRRun `json:"ocrRun,omitempty"`
+}
+
+// FactoryOCRCoverage is the bounded coverage of one OCR run: counts and
+// bounded path/item samples, with excluded paths kept separate.
+type FactoryOCRCoverage struct {
+	Selected       int                    `json:"selected"`
+	Completed      int                    `json:"completed,omitempty"`
+	Reused         int                    `json:"reused,omitempty"`
+	Failed         int                    `json:"failed,omitempty"`
+	Waived         int                    `json:"waived,omitempty"`
+	Excluded       int                    `json:"excluded,omitempty"`
+	CompletedPaths []string               `json:"completedPaths,omitempty"`
+	FailedItems    []FactoryOCRFailedItem `json:"failedItems,omitempty"`
+	ExcludedPaths  []string               `json:"excludedPaths,omitempty"`
+}
+
+// FactoryOCRFailedItem is one bounded sample of a failed coverage item.
+type FactoryOCRFailedItem struct {
+	Path           string `json:"path,omitempty"`
+	Classification string `json:"classification,omitempty"`
+	Reason         string `json:"reason,omitempty"`
+}
+
+// FactoryOCRUsage is the actual token usage one OCR run reported.
+type FactoryOCRUsage struct {
+	InputTokens      int64 `json:"inputTokens,omitempty"`
+	OutputTokens     int64 `json:"outputTokens,omitempty"`
+	TotalTokens      int64 `json:"totalTokens,omitempty"`
+	CacheReadTokens  int64 `json:"cacheReadTokens,omitempty"`
+	CacheWriteTokens int64 `json:"cacheWriteTokens,omitempty"`
+	BudgetExceeded   bool  `json:"budgetExceeded,omitempty"`
+}
+
+// FactoryOCRFinding is one bounded, sanitized OCR finding (factory OCR D3): a
+// run-local id, the original severity (unknown kept explicit), category, a
+// relative path, an optional line range and its explanation.
+type FactoryOCRFinding struct {
+	ID          string `json:"id,omitempty"`
+	Severity    string `json:"severity"`
+	Category    string `json:"category,omitempty"`
+	Path        string `json:"path,omitempty"`
+	StartLine   int    `json:"startLine,omitempty"`
+	EndLine     int    `json:"endLine,omitempty"`
+	Explanation string `json:"explanation,omitempty"`
+}
+
+// FactoryOCRRun is one round's bounded shadow OCR evidence (factory OCR D3,
+// D4). It is keyed by the review effect that requested it, the approval
+// revision, the approved base and head, and the frozen profile digest. State
+// "running" is transient: a run interrupted before its terminal result is
+// recovered as "unavailable" and never fabricated as clean.
+type FactoryOCRRun struct {
+	EffectID         string              `json:"effectId"`
+	ApprovalRevision uint64              `json:"approvalRevision"`
+	BaseSHA          string              `json:"baseSha"`
+	HeadSHA          string              `json:"headSha"`
+	Profile          string              `json:"profile,omitempty"`
+	Digest           string              `json:"digest,omitempty"`
+	State            string              `json:"state"`
+	ReasonCode       string              `json:"reasonCode,omitempty"`
+	RunID            string              `json:"runId,omitempty"`
+	EngineVersion    string              `json:"engineVersion,omitempty"`
+	Provider         string              `json:"provider,omitempty"`
+	Model            string              `json:"model,omitempty"`
+	SessionID        string              `json:"ocrSessionId,omitempty"`
+	Coverage         *FactoryOCRCoverage `json:"coverage,omitempty"`
+	ElapsedMS        int64               `json:"elapsedMs,omitempty"`
+	Usage            *FactoryOCRUsage    `json:"usage,omitempty"`
+	Findings         []FactoryOCRFinding `json:"findings,omitempty"`
+	Truncated        bool                `json:"truncated,omitempty"`
 }
 
 // FactoryDelegatedTurn is one worker turn's delegated child work: the children
@@ -793,6 +958,44 @@ type FactoryEffect struct {
 	// implement or review turn while a drain asked for a yield, and it is what
 	// turns that turn's `cancelled` ending into `yielded` instead of a failure.
 	YieldRequested bool `json:"yieldRequested,omitempty"`
+	// DirectCIRepair is the evidence a direct CI repair was routed on: a
+	// required check run failed with a clear Go test failure on the source
+	// head, so the implementer repairs it before a reviewer is spawned (direct
+	// CI repair D2). It is set on the dedicated repair resume and on the
+	// implementation effect that consumes the shortcut, and omitted otherwise,
+	// so a record journalled before it existed keeps its bytes.
+	DirectCIRepair *FactoryDirectCIRepair `json:"directCiRepair,omitempty"`
+}
+
+// FactoryDirectCIRepair is the compact evidence a direct CI repair carries: the
+// round, approval revision and head the failure was observed on, and the bounded
+// failed checks with their parsed Go package/test identifiers (direct CI repair
+// D1, D2). It is the only record of the failure that reaches the repair prompt;
+// the raw log tail never does.
+type FactoryDirectCIRepair struct {
+	SourceRound      int                          `json:"sourceRound"`
+	ApprovalRevision uint64                       `json:"approvalRevision"`
+	SourceHead       string                       `json:"sourceHead"`
+	Checks           []FactoryDirectCIRepairCheck `json:"checks"`
+	// Truncated says the retained log carried more pairs than the bounded
+	// payload keeps, so a rendered summary can mark the cut.
+	Truncated bool `json:"truncated,omitempty"`
+}
+
+// FactoryDirectCIRepairCheck is one failed required check a direct CI repair
+// answers: its exact approved key, the forge's run ID, the check's safe link
+// when it has one, and the bounded package/test pairs parsed from its log.
+type FactoryDirectCIRepairCheck struct {
+	Key   FactoryCheckKey             `json:"key"`
+	RunID string                      `json:"runId"`
+	URL   string                      `json:"url,omitempty"`
+	Pairs []FactoryDirectCIRepairPair `json:"pairs"`
+}
+
+// FactoryDirectCIRepairPair is one parsed Go package/test failure identifier.
+type FactoryDirectCIRepairPair struct {
+	Package string `json:"package"`
+	Test    string `json:"test"`
 }
 
 // FactoryPreTurn is the pre-turn state a worker effect recorded before its
@@ -855,6 +1058,11 @@ type FactoryOutcome struct {
 	// the wire: the controller journals the event from it, and the line the
 	// review's summary carries is already inside the report.
 	ReviewerDirtyPaths []string `json:"-"`
+	// Reruns is what a re-run effect did for each failed check it answered: the
+	// failed check's identity and link, and whether the forge could re-run it. A
+	// bridge-internal carrier, never on the wire: the controller copies it onto
+	// the round (design D6).
+	Reruns []FactoryCheckRerun `json:"-"`
 }
 
 // FactoryDecision is the question a work item stops on: its kind, the words a
@@ -1705,9 +1913,9 @@ type FactoryQueueNext struct {
 // FactoryQueueEntry is one item's place in the queue: the rank it is ordered
 // by, whether it holds a lane, and why it is waiting when it is not running.
 //
-// Waiting is one of lane, disk, need, not_alongside, provider, slot, ci or
-// person, and empty when the item is not waiting. On names the items a need or
-// a not_alongside wait refers to; every other reason names none.
+// Waiting is one of lane, disk, need, not_alongside, target, provider, slot, ci
+// or person, and empty when the item is not waiting. On names the items a need
+// or a not_alongside wait refers to; every other reason names none.
 //
 // A slot wait is a step that needs an agent slot and found none: its lane is
 // free behind the question, and a slot comes back when a worker elsewhere
@@ -1726,7 +1934,7 @@ type FactoryQueueEntry struct {
 	ItemID   string            `json:"itemId"`
 	Rank     string            `json:"rank,omitempty"`
 	Lane     bool              `json:"lane"`
-	Waiting  string            `json:"waiting,omitempty"`  // lane | disk | need | not_alongside | provider | slot | ci | person
+	Waiting  string            `json:"waiting,omitempty"`  // lane | disk | need | not_alongside | target | provider | slot | ci | person
 	On       []string          `json:"on,omitempty"`       // the items a need or not_alongside wait names
 	Provider string            `json:"provider,omitempty"` // the paused provider a provider wait names
 	Until    *time.Time        `json:"until,omitempty"`    // when that provider's pause lifts

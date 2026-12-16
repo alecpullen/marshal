@@ -500,7 +500,7 @@ func factoryRouteOnlyApproval(i FactoryItem, c FactoryCommand, now time.Time) (F
 		Plan:                     last.Plan,
 		Spec:                     last.Spec,
 		PlanHash:                 last.PlanHash,
-		Config:                   candidate,
+		Config:                   factoryCloneConfig(candidate),
 		AcceptanceCriteria:       factoryCloneResolvedCriteria(last.AcceptanceCriteria),
 		AcceptanceCriteriaDigest: last.AcceptanceCriteriaDigest,
 		ApprovedAt:               now,

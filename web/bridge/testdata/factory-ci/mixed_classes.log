@@ -1,0 +1,8 @@
+--- FAIL: TestGood (0.00s)
+    x_test.go:1: boom
+FAIL
+FAIL	github.com/acme/proj/a	0.010s
+# github.com/acme/proj/b
+./y.go:1:1: syntax error
+FAIL	github.com/acme/proj/b [build failed]
+FAIL

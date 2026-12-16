@@ -2,11 +2,13 @@ import 'dart:async';
 
 import '../../model/drafts_model.dart';
 import '../../model/expected_checks.dart';
+import '../../model/factory_priority.dart';
 import '../../model/handoff_model.dart';
 import '../../model/model_choices.dart';
 import '../automations/confirm_action.dart';
 import '../kit/kit.dart';
 import 'draft_conflict.dart';
+import 'priority_control.dart';
 
 /// What a review answered when its sheet closed.
 sealed class HandoffAnswer {
@@ -359,6 +361,7 @@ class _HandoffFormState extends State<HandoffForm> {
             children: [
               for (final (index, field) in _fields(context).entries.indexed)
                 _row(context, field.key, field.value, first: index == 0),
+              _priorityRow(context),
             ],
           ),
         ),
@@ -966,6 +969,35 @@ class _HandoffFormState extends State<HandoffForm> {
                 const SizedBox(height: Space.s4),
                 Text(refusal, style: e.small.tint(e.err)),
               ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// The priority row (factory queue priority D8): the tier the draft is
+  /// authored at, defaulting to Normal, bound to the model's own
+  /// [HandoffModel.setPriority] so changing it records the override and travels
+  /// with the create.
+  Widget _priorityRow(BuildContext context) {
+    final e = Ember.of(context);
+    final tier = widget.model.priority;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Hairline(),
+        Padding(
+          padding: const EdgeInsets.all(Space.s12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Priority', style: e.bodyStrong),
+              const SizedBox(height: Space.s6),
+              PriorityPickerMenu(
+                info: PriorityInfo(own: tier, effective: tier),
+                onSelect: _locked ? null : widget.model.setPriority,
+              ),
             ],
           ),
         ),

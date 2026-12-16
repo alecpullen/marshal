@@ -455,11 +455,14 @@ type configFile struct {
 	// the same reason Providers does: nil already distinguishes absent from
 	// present. User-global only, so LoadLayers strips it from a project file
 	// before the merge.
-	ExternalAgents map[string]ExternalAgentConfig       `toml:"external_agents"`
-	Agents         map[routing.AgentRole]fileAgentEntry `toml:"agents"`
-	LSP            *fileLSP                             `toml:"lsp"`
-	Scratchpad     *fileScratchpad                      `toml:"scratchpad"`
-	Budgets        *fileBudgets                         `toml:"budgets"`
+	ExternalAgents map[string]ExternalAgentConfig `toml:"external_agents"`
+	// OCR mirrors config.OCR. User-global only, so LoadLayers strips it from
+	// a project file before the merge.
+	OCR        *fileOCR                             `toml:"ocr"`
+	Agents     map[routing.AgentRole]fileAgentEntry `toml:"agents"`
+	LSP        *fileLSP                             `toml:"lsp"`
+	Scratchpad *fileScratchpad                      `toml:"scratchpad"`
+	Budgets    *fileBudgets                         `toml:"budgets"`
 	// Credentials mirrors config.CredentialsConfig. User-global only, like
 	// [budgets]: LoadLayers strips it from a project file before the merge.
 	Credentials *fileCredentials `toml:"credentials"`
@@ -471,6 +474,11 @@ type configFile struct {
 
 type fileCredentials struct {
 	AgentKeys *string `toml:"agent_keys"`
+}
+
+// fileOCR is the TOML-mirror form of OCRConfig.
+type fileOCR struct {
+	Profiles map[string]OCRProfileConfig `toml:"profiles"`
 }
 
 type fileVerification struct {

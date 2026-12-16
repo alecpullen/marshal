@@ -214,6 +214,43 @@ class BridgeClient {
     query: {'limit': '$limit'},
   );
 
+  /// GET /api/audit?…: the audit log — what changed on this host, newest first,
+  /// filtered and paged (who-did-what D5).
+  ///
+  /// A daemon older than the log does not serve the route at all and answers
+  /// 404. That is a host that keeps no audit log yet, which is a thing to say
+  /// rather than a read that failed, so the answer says which it was
+  /// ([AuditLogPage.routeMissing]).
+  Future<AuditLogPage> auditLog({
+    String cursor = '',
+    String actor = '',
+    String surface = '',
+    String project = '',
+    String item = '',
+    int limit = 50,
+  }) async {
+    final query = <String, String>{
+      'limit': '$limit',
+      if (cursor.isNotEmpty) 'cursor': cursor,
+      if (actor.isNotEmpty) 'actor': actor,
+      if (surface.isNotEmpty) 'surface': surface,
+      if (project.isNotEmpty) 'project': project,
+      if (item.isNotEmpty) 'item': item,
+    };
+    late final Response response;
+    try {
+      response = await _transport.send(
+        Request(path: '/api/audit', query: query),
+      );
+    } on BridgeFailure catch (failure) {
+      if (failure.status != 404) rethrow;
+      return const AuditLogPage(routeMissing: true);
+    }
+    if (response.status == 404) return const AuditLogPage(routeMissing: true);
+    if (!response.ok) throw bridgeFailure(response.status, response.body);
+    return AuditLogPage(page: AuditPage.fromJson(_object(response)));
+  }
+
   /// GET /api/disk: the bytes each part of the state directory takes.
   Future<DiskStatus> disk() => _objectOf('/api/disk', DiskStatus.fromJson);
 
@@ -1926,8 +1963,10 @@ class BridgeClient {
     }
     if (!response.ok) throw bridgeFailure(response.status, response.body);
     final body = _object(response);
+    final decoded = _summaries(body);
     return FactoryItemList(
-      items: _summaries(body),
+      items: decoded.items,
+      unreadable: decoded.unreadable,
       etag: response.headers['etag'] ?? '',
       closedWorkerIDs: {
         for (final id
@@ -1954,19 +1993,62 @@ class BridgeClient {
         'before': ?before,
       },
     );
+    final decoded = _summaries(body);
     return FactoryItemPageRead(
-      items: _summaries(body),
+      items: decoded.items,
+      unreadable: decoded.unreadable,
       nextBefore: (body['nextBefore'] as String?) ?? '',
       total: (body['total'] as num?)?.toInt() ?? 0,
     );
   }
 
-  List<FactoryItem> _summaries(Map<String, dynamic> body) => List.unmodifiable([
-    for (final value in (body['items'] as List<dynamic>? ?? const []))
-      FactoryItem.fromJson(
-        hydrateFactorySummary(value as Map<String, dynamic>),
-      ),
-  ]);
+  /// Decodes each item of a summary list on its own, carrying the ones this
+  /// Studio cannot read beside the readable ones.
+  ({List<FactoryItem> items, List<UnreadableFactoryItem> unreadable})
+  _summaries(Map<String, dynamic> body) => _decodeFactoryItems(
+    body['items'] as List<dynamic>? ?? const [],
+    summary: true,
+  );
+
+  /// Decodes each item in [values] separately: one record this build cannot
+  /// read is one [UnreadableFactoryItem], never a failed list.
+  ({List<FactoryItem> items, List<UnreadableFactoryItem> unreadable})
+  _decodeFactoryItems(List<dynamic> values, {required bool summary}) {
+    final items = <FactoryItem>[];
+    final unreadable = <UnreadableFactoryItem>[];
+    for (final value in values) {
+      if (value is! Map<String, dynamic>) {
+        unreadable.add(
+          const UnreadableFactoryItem(
+            id: '',
+            error: 'the item is not a JSON object',
+          ),
+        );
+        continue;
+      }
+      try {
+        final decoded = summary ? hydrateFactorySummary(value) : value;
+        items.add(FactoryItem.fromJson(decoded));
+      } catch (error) {
+        unreadable.add(
+          UnreadableFactoryItem(
+            id: _rawString(value, 'id'),
+            title: _rawString(value, 'title'),
+            error: error.toString(),
+          ),
+        );
+      }
+    }
+    return (
+      items: List.unmodifiable(items),
+      unreadable: List.unmodifiable(unreadable),
+    );
+  }
+
+  static String _rawString(Map<String, dynamic> json, String key) {
+    final value = json[key];
+    return value is String ? value : '';
+  }
 
   /// GET /api/factory/items: every work item the bridge holds, whole, in the
   /// order it keeps them. The route answers `{"items": [...]}`. The Studio
@@ -1977,10 +2059,10 @@ class BridgeClient {
       '/api/factory/items',
       (json) => json,
     );
-    return List.unmodifiable([
-      for (final value in (body['items'] as List<dynamic>? ?? const []))
-        FactoryItem.fromJson(value as Map<String, dynamic>),
-    ]);
+    return _decodeFactoryItems(
+      body['items'] as List<dynamic>? ?? const [],
+      summary: false,
+    ).items;
   }
 
   /// GET /api/factory/statuses: what the bridge derives about each item —
@@ -2158,6 +2240,26 @@ class BridgeClient {
     return FactoryDiscardResult.fromJson(body).items;
   }
 
+  /// POST /api/factory/priority: moves a set of work items into one priority
+  /// tier in one all-or-nothing request (factory queue priority D5). The answer
+  /// carries the items in the state the move left them, in the request's
+  /// order.
+  ///
+  /// A refusal answers 409 naming the item that blocked it — a stale version,
+  /// a terminal state, or a tier below an inherited floor — so a surface can
+  /// say what to fix instead.
+  Future<FactorySetPriorityResult> factorySetPriority(
+    FactorySetPriorityRequest request,
+  ) async {
+    final body = await _objectOf<Map<String, dynamic>>(
+      '/api/factory/priority',
+      (json) => json,
+      method: 'POST',
+      body: request,
+    );
+    return FactorySetPriorityResult.fromJson(body);
+  }
+
   /// POST /api/factory/items/{id}/sources/refresh: re-reads the files the draft
   /// records, at the refs they recorded, and replaces the text where one moved
   /// (factory-authoring 4 D2). Nothing but the request id and the version is
@@ -2207,11 +2309,33 @@ class BridgeClient {
   }
 
   /// GET /api/factory/queue: the host's queue as the scheduler derives it —
-  /// how many lanes it runs, how many an item holds now, and one entry per item
-  /// the controller owns, in rank order, saying whether it holds a lane and why
-  /// it is waiting (queue spec §7.1).
-  Future<FactoryQueueStatus> factoryQueue() =>
-      _objectOf('/api/factory/queue', FactoryQueueStatus.fromJson);
+  /// how many lanes it runs, how many an item holds now, the claim order, and
+  /// one entry per item the controller owns, in rank order, saying whether it
+  /// holds a lane and why it is waiting (queue spec §7.1).
+  ///
+  /// The claim order is a newer answer than the rest: an older daemon omits
+  /// `next` (and `free`), so the read keeps whether the bridge served it rather
+  /// than mistaking the absence for an empty order (factory queue page D1).
+  Future<FactoryQueueRead> factoryQueue() async {
+    final body = await _objectOf<Map<String, dynamic>>(
+      '/api/factory/queue',
+      (json) => json,
+    );
+    final next = body['next'];
+    final nextKnown = next is List;
+    final normalized = Map<String, dynamic>.from(body);
+    if (!nextKnown) normalized['next'] = const <Object?>[];
+    if (body['free'] is! num) {
+      final lanes = (body['lanes'] as num?)?.toInt() ?? 0;
+      final held = (body['held'] as num?)?.toInt() ?? 0;
+      final free = lanes - held;
+      normalized['free'] = free < 0 ? 0 : free;
+    }
+    return FactoryQueueRead(
+      status: FactoryQueueStatus.fromJson(normalized),
+      nextKnown: nextKnown,
+    );
+  }
 
   /// GET /api/factory/items/{id}/progress: which plan tasks the item's
   /// implementer has committed, read from its retained checkout. The bridge
@@ -2828,6 +2952,19 @@ class BridgeClient {
   }
 }
 
+/// What GET /api/factory/queue answered, and whether the bridge served the
+/// claim order beside the entries.
+///
+/// An older daemon omits `next`; [nextKnown] is false then, so a screen leaves
+/// Up next out rather than guessing an order the scheduler never sent (factory
+/// queue page D1).
+class FactoryQueueRead {
+  const FactoryQueueRead({required this.status, required this.nextKnown});
+
+  final FactoryQueueStatus status;
+  final bool nextKnown;
+}
+
 /// What GET /api/factory/items/{id}/status answered (fast statuses spec D2):
 /// one item's derived status, an item that has none, or a bridge that does not
 /// serve the route at all.
@@ -2845,6 +2982,23 @@ class FactoryItemStatusRead {
 
   /// The bridge does not serve the one-item route: an older daemon, whose
   /// statuses can only be read all at once.
+  final bool routeMissing;
+}
+
+/// What GET /api/audit answered: one page of the log, or a daemon that does not
+/// serve the route at all.
+///
+/// The second is an older bridge, and it means "this host keeps no audit log
+/// yet" rather than "the read failed" — so it is told apart here, once, rather
+/// than in every caller (who-did-what D5).
+class AuditLogPage {
+  const AuditLogPage({this.page, this.routeMissing = false});
+
+  /// The page the bridge answered, or null when it serves no such route.
+  final AuditPage? page;
+
+  /// The bridge does not serve GET /api/audit: an older daemon, which keeps no
+  /// audit log yet.
   final bool routeMissing;
 }
 

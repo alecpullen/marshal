@@ -398,6 +398,20 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   await r.call('hold', () => c.hold('agent-1', on: true));
   await r.call('usage', c.usage);
   await r.call('audit', c.audit);
+  // The whole audit log: the first page, and a page filtered by every
+  // dimension the section offers, which is what makes the filter keys part of
+  // the record the bridge replays.
+  await r.call('auditLog', c.auditLog);
+  await r.call(
+    'auditLog',
+    () => c.auditLog(
+      cursor: 'c-1',
+      actor: 'alice',
+      surface: 'web',
+      project: root,
+      item: id,
+    ),
+  );
   await r.call('disk', c.disk);
   await r.call('prune', c.prune);
 
@@ -488,6 +502,16 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   );
 
   await r.call('factoryClosedItems', () => c.factoryClosedItems(limit: 5));
+  await r.call(
+    'factorySetPriority',
+    () => c.factorySetPriority(
+      const FactorySetPriorityRequest(
+        requestID: 'request-1',
+        priority: 'high',
+        items: [FactorySetPriorityItem(id: id, expectedVersion: 1)],
+      ),
+    ),
+  );
 
   // Schedules, recipes and watches.
   await r.call('schedules', c.schedules);

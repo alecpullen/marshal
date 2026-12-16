@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -98,6 +99,7 @@ var factoryBridgeEffects = map[string]bool{
 	"stack":     true,
 	"restack":   true,
 	"update":    true,
+	"rerun":     true,
 }
 
 // admitDispatch reserves one Factory effect before the journal turns it from
@@ -120,6 +122,13 @@ func (f *factoryEffects) admitDispatch(item FactoryItem, e FactoryEffect) (*drai
 	key := intakeKey{Surface: intakeSurfaceFactory, ID: item.ID + "/" + e.ID}
 	if factoryBridgeEffects[e.Kind] {
 		return fleet.admitShortEffect(key, e.Kind)
+	}
+	// A worker's turn runs inside its agent, which a hand-over keeps running, so
+	// its reservation is carried over rather than waited for (fast restart, R3,
+	// Decision 3). A spawn is not: it is the bridge creating a process, and it
+	// still holds.
+	if factoryTurnEffectKinds[e.Kind] && e.Kind != "spawn" {
+		return fleet.admitCarriedEffect(key)
 	}
 	return fleet.admitEffect(key)
 }
@@ -243,10 +252,13 @@ func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (Factory
 			}
 		}
 	}
-	repo, _, forge, cred, err := f.forge(ctx, item)
+	repo, baseForge, forge, cred, err := f.forge(ctx, item)
 	if err != nil {
 		o.setError(err)
 		return o, err
+	}
+	if _, rerr := FactoryCheckRerunnerFor(baseForge); rerr == nil {
+		o.CheckReRunnable = true
 	}
 	if item.Branch != "" && o.RemoteHead == "" && f.fleet.git != nil {
 		gitRepo, ok := f.fleet.ws.Repo(item.RepoID)
@@ -311,6 +323,35 @@ func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (Factory
 			return o, e
 		} else {
 			o.CI = &ci
+		}
+	}
+	// A round whose checks failed may be failing on the target branch's head
+	// too: read the same check there so the item waits on the target rather
+	// than starting a round (design D6). An answer that cannot be read — no
+	// target head, no reader, a failed read — leaves TargetFailed empty, and the
+	// item goes back as today.
+	if o.CI != nil && len(item.Rounds) > 0 && len(item.Approvals) > 0 && f.fleet.git != nil {
+		r := item.Rounds[len(item.Rounds)-1]
+		if r.HeadSHA != "" && o.CI.HeadSHA == r.HeadSHA {
+			conf := item.Approvals[len(item.Approvals)-1].Config
+			state, _ := EvaluateFactoryCI(*o.CI, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged)
+			if state == "failed" || r.TargetWait != nil {
+				o.TargetChecked = true
+				if head, e := f.targetHead(ctx, item, repo, cred); e == nil && head != "" {
+					o.TargetCheckHead = head
+					if reader, rerr := FactoryCheckReaderFor(baseForge); rerr == nil {
+						for _, c := range factoryRoundFailedChecks(FactoryRound{HeadSHA: r.HeadSHA, CI: o.CI}) {
+							conclusion, found, rerr := reader.ReadFactoryCheck(ctx, repo, head, c.Key, cred)
+							if rerr != nil || !found {
+								continue
+							}
+							if conclusion == "failure" || conclusion == "error" {
+								o.TargetFailed = append(o.TargetFailed, c.Key)
+							}
+						}
+					}
+				}
+			}
 		}
 	}
 	return o, nil
@@ -613,6 +654,44 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 				out.Report = &FactoryReport{OperationID: e.ID, Outcome: "complete", BaseSHA: oldBase, HeadSHA: oldHead, InputsAccessible: true, Summary: "the restack replayed the reviewed patches"}
 			}
 		}
+	case "rerun":
+		repo, baseForge, _, cred, err := f.forge(ctx, item)
+		if err != nil {
+			return out, fmt.Errorf("%w: %v", ErrFactoryRefused, err)
+		}
+		runner, err := FactoryCheckRerunnerFor(baseForge)
+		if err != nil {
+			return out, fmt.Errorf("%w: %v", ErrFactoryRefused, err)
+		}
+		if len(item.Rounds) == 0 {
+			return out, fmt.Errorf("%w: re-run without a round", ErrFactoryRefused)
+		}
+		r := item.Rounds[len(item.Rounds)-1]
+		failed := factoryRoundFailedChecks(r)
+		if len(failed) == 0 {
+			return out, fmt.Errorf("%w: re-run without a failed check", ErrFactoryRefused)
+		}
+		for _, c := range failed {
+			if _, ok := factoryRoundRerun(r, c.Key); ok {
+				continue
+			}
+			rec := FactoryCheckRerun{Key: c.Key, FailedID: c.ID, FailedURL: c.URL}
+			check := CheckInfo{Name: c.Key.Name, Conclusion: c.Conclusion, URL: c.URL, Ref: c.SHA}
+			if id, perr := strconv.ParseInt(c.ID, 10, 64); perr == nil {
+				check.ID = id
+			}
+			if err := runner.ReRunFactoryCheck(ctx, repo, check, cred); err != nil {
+				if errors.Is(err, ErrFactoryCheckReRunUnsupported) {
+					rec.Skipped = true
+					out.Reruns = append(out.Reruns, rec)
+					continue
+				}
+				return out, fmt.Errorf("%w: re-run %s: %v", ErrFactoryUncertain, c.Key.Name, err)
+			}
+			out.Reruns = append(out.Reruns, rec)
+		}
+		out.Confirmed = true
+		return out, nil
 	case "update":
 		return f.update(ctx, item, e)
 	case "implement", "review":

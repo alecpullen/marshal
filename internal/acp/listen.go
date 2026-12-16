@@ -76,8 +76,14 @@ func ListenAndServeWithOptions(ctx context.Context, network, addr string, opts L
 	// connection's sessions and closed after all of them (see Run).
 	hosts := app.NewHosts()
 	err = listenAndServeWithConfig(ctx, ln, runConfig{
-		startRuntime: func(ctx context.Context, opts ...app.Option) (*app.Runtime, error) {
+		startRuntime: func(_ context.Context, opts ...app.Option) (*app.Runtime, error) {
 			opts = append(opts, app.WithTrustResolver(trust.NewHeadlessResolver(trustStore, log)), app.WithHosts(hosts))
+			// The runtime is rooted in the host, not in the connection that
+			// asked for the session: this listener serves successive
+			// connections, and a session's turn must keep running when the one
+			// that sent its prompt closes (fast restart, R2). Rooting it in the
+			// request context would cancel the runtime's work context the
+			// moment that connection ended, ending every turn on it.
 			return app.StartRuntime(ctx, opts...)
 		},
 		lister:      newPerCwdLister(),
@@ -275,8 +281,10 @@ func ListenAndServeWithViewersOptions(ctx context.Context, network, addr, viewer
 	// connection's sessions and closed after all of them (see Run).
 	hosts := app.NewHosts()
 	cfg := runConfig{
-		startRuntime: func(ctx context.Context, opts ...app.Option) (*app.Runtime, error) {
+		startRuntime: func(_ context.Context, opts ...app.Option) (*app.Runtime, error) {
 			opts = append(opts, app.WithTrustResolver(trust.NewHeadlessResolver(trustStore, log)), app.WithHosts(hosts))
+			// Rooted in the host, not in the connection that asked for the
+			// session, for listenAndServeWithConfig's reason (fast restart, R2).
 			return app.StartRuntime(ctx, opts...)
 		},
 		lister:      newPerCwdLister(),

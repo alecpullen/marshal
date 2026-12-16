@@ -36,6 +36,9 @@ String plannedSettingsNote(SettingsSectionKind kind) => switch (kind) {
     'Appearance, transcript density, the keyboard map and the local daemon',
   SettingsSectionKind.factory =>
     'How many work items this host runs at once, and how the rest queue',
+  SettingsSectionKind.audit =>
+    'What changed on this host, newest first, filtered by person, surface, '
+        'project and item',
 };
 
 /// One Settings section this step does not build: the §7 planned state, in

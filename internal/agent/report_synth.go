@@ -126,7 +126,7 @@ const synthesizeImplementerSchema = `{
 const synthesizeReviewerSchema = `{
   "type": "object",
   "additionalProperties": false,
-  "required": ["outcome", "summary", "question", "reason", "choices", "personOnly", "inputsAccessible", "findings"],
+  "required": ["outcome", "summary", "question", "reason", "choices", "personOnly", "inputsAccessible", "findings", "findingAnswers"],
   "properties": {
     "outcome": {"type": "string", "enum": ["complete", "needs_input", "incomplete"]},
     "summary": {"type": "string"},
@@ -152,13 +152,26 @@ const synthesizeReviewerSchema = `{
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["severity", "title", "path", "line", "body"],
+        "required": ["severity", "title", "path", "line", "body", "outsideRepair"],
         "properties": {
           "severity": {"type": "string", "enum": ["blocking", "should-fix", "nit"]},
           "title": {"type": "string"},
           "path": {"type": "string"},
           "line": {"type": "integer"},
-          "body": {"type": "string"}
+          "body": {"type": "string"},
+          "outsideRepair": {"type": "boolean"}
+        }
+      }
+    },
+    "findingAnswers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "fixed"],
+        "properties": {
+          "id": {"type": "string"},
+          "fixed": {"type": "boolean"}
         }
       }
     }
@@ -616,6 +629,7 @@ func synthesizeNormalizeChoices(res *acpwire.SynthesizeReportResult, outcome str
 func synthesizeDropForeignFields(res *acpwire.SynthesizeReportResult, role, outcome string) {
 	if role != acpwire.SynthesizeRoleReviewer {
 		res.Findings = nil
+		res.FindingAnswers = nil
 		res.InputsAccessible = nil
 	}
 	if outcome != acpwire.SynthesizeOutcomePartial {
@@ -694,6 +708,18 @@ func synthesizeNormalizeReview(res *acpwire.SynthesizeReportResult, outcome stri
 	// A completed review genuinely found nothing: the empty slice says so, and a
 	// consumer can tell it from "there was no review".
 	res.Findings = kept
+	answers := make([]acpwire.SynthesizeFindingAnswer, 0, len(res.FindingAnswers))
+	for _, answer := range res.FindingAnswers {
+		answer.ID = strings.TrimSpace(answer.ID)
+		if answer.ID == "" {
+			continue
+		}
+		answers = append(answers, answer)
+	}
+	if len(answers) == 0 {
+		answers = nil
+	}
+	res.FindingAnswers = answers
 	return nil
 }
 
@@ -896,6 +922,8 @@ Rules:
 - Use outcome "complete" only when the review actually finished. It needs a summary, an inputsAccessible flag, and the reviewer's findings.
 - Report every finding the reviewer reported, with the severity the reviewer gave it: "blocking", "should-fix" or "nit". Never drop a finding, never merge two into one, and never downgrade or upgrade a severity — a "blocking" finding stays "blocking".
 - Quote the reviewer's own title, or use its first line; keep its path, line and body. Do not invent a finding, a file or a line number.
+- A finding the reviewer reports in code the repair did not touch is marked outsideRepair true; leave outsideRepair false for a finding inside the repair's changes or on a first review.
+- When the review context lists required finding answers — each with its id — transcribe the reviewer's answer for every one into findingAnswers: {"id": the id, "fixed": true if the reviewer says the repair fixed it, false if it did not}. Every listed id must appear once. Leave findingAnswers empty when no ids are listed.
 - When the review says it could not read something it needed (a missing file, an unreadable diff, a truncated plan), set inputsAccessible to false and put a reason naming that input. Never report a review of a change the reviewer could not see.
 - findings is an empty array only when the reviewer completed the review and found nothing.
 - Use "needs_input" with a non-empty question and reason when the turn ended by asking the person something; use "incomplete" with a reason when the review was cut off or never reached a verdict. Never report "incomplete" work as "complete".
@@ -975,6 +1003,14 @@ func synthesizeUserPrompt(params acpwire.SynthesizeReportParams) string {
 			for _, finding := range r.EarlierFindings {
 				if finding = strings.TrimSpace(finding); finding != "" {
 					fmt.Fprintf(&b, "- %s\n", finding)
+				}
+			}
+		}
+		if len(r.RequiredAnswers) > 0 {
+			b.WriteString("\nThis repeat review must answer, for each finding id below, whether the repair fixed it. Transcribe each answer into findingAnswers:\n")
+			for _, id := range r.RequiredAnswers {
+				if id = strings.TrimSpace(id); id != "" {
+					fmt.Fprintf(&b, "- %s\n", id)
 				}
 			}
 		}

@@ -482,7 +482,9 @@ func (c *FactoryController) activateRevision(item FactoryItem, n int) (FactoryIt
 		// the active revision froze ride along, as a route change carries them.
 		// Dropped, the approval would be journalled in the legacy shape and bind
 		// nothing for the workers started under it. A proposal that names no
-		// criteria keeps the active approval's rather than lowering them.
+		// criteria keeps the active approval's rather than lowering them. The
+		// config is a copy of its own so a later edit to this approval never
+		// reaches the one it came from.
 		criteria := factoryCloneResolvedCriteria(p.AcceptanceCriteria)
 		if len(criteria) == 0 {
 			criteria = factoryCloneResolvedCriteria(active.AcceptanceCriteria)
@@ -493,7 +495,7 @@ func (c *FactoryController) activateRevision(item FactoryItem, n int) (FactoryIt
 			Plan:                     p.Plan,
 			Spec:                     p.Spec,
 			PlanHash:                 factoryApprovalHashWithCriteria(p.Plan, p.Spec, active.EditSnapshot, criteriaDigest),
-			Config:                   active.Config,
+			Config:                   factoryCloneConfig(active.Config),
 			EditSnapshot:             factoryCloneSnapshot(active.EditSnapshot),
 			ImplementerSubagents:     active.ImplementerSubagents,
 			ReviewerSubagents:        active.ReviewerSubagents,

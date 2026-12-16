@@ -4,6 +4,7 @@ import '../client/contract.g.dart';
 import '../client/transport.dart' show BridgeFailure;
 import 'drafts_model.dart';
 import 'expected_checks.dart';
+import 'factory_priority.dart';
 import 'fleet_store.dart' show describeFailure;
 import 'handoff_choices.dart';
 import 'model_choices.dart';
@@ -403,6 +404,19 @@ class HandoffModel extends ChangeNotifier {
   String? _failure;
   String? _failureField;
   FactoryItem? _created;
+
+  /// The tier the item is authored at (factory queue priority D5). Normal is
+  /// the default, and a handoff left at normal sends no priority at all.
+  FactoryPriority get priority => _priority;
+  FactoryPriority _priority = FactoryPriority.normal;
+
+  /// Sets the tier the draft is authored at.
+  void setPriority(FactoryPriority value) {
+    if (_priority == value) return;
+    _priority = value;
+    _autosave();
+    notifyListeners();
+  }
 
   /// Whether this review has been disposed: a create, save or conversion that
   /// answers after its sheet closed has no listener left to tell.
@@ -1138,6 +1152,9 @@ class HandoffModel extends ChangeNotifier {
         ? null
         : List.unmodifiable(_acceptanceCriteria),
     editSnapshot: editSnapshot,
+    // Normal is the shape a draft authored at normal stores: the field is
+    // omitted so an unprioritized handoff keeps the bytes it always had.
+    priority: _priority == FactoryPriority.normal ? null : _priority.wire,
   );
 
   /// This review's request id, made once and kept: two approvals in one review

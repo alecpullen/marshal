@@ -28,6 +28,21 @@ type (
 	FactorySubagentSettings = contract.FactorySubagentSettings
 	// FactoryConfig is contract.FactoryConfig.
 	FactoryConfig = contract.FactoryConfig
+	// FactoryOCRConfig is contract.FactoryOCRConfig.
+	FactoryOCRConfig = contract.FactoryOCRConfig
+	// FactoryOCRProfile is contract.FactoryOCRProfile: one safe OCR profile
+	// choice a project settings read offers.
+	FactoryOCRProfile = contract.FactoryOCRProfile
+	// FactoryOCRCoverage is contract.FactoryOCRCoverage.
+	FactoryOCRCoverage = contract.FactoryOCRCoverage
+	// FactoryOCRFailedItem is contract.FactoryOCRFailedItem.
+	FactoryOCRFailedItem = contract.FactoryOCRFailedItem
+	// FactoryOCRUsage is contract.FactoryOCRUsage.
+	FactoryOCRUsage = contract.FactoryOCRUsage
+	// FactoryOCRFinding is contract.FactoryOCRFinding.
+	FactoryOCRFinding = contract.FactoryOCRFinding
+	// FactoryOCRRun is contract.FactoryOCRRun.
+	FactoryOCRRun = contract.FactoryOCRRun
 	// FactoryPrePushCheck is contract.FactoryPrePushCheck.
 	FactoryPrePushCheck = contract.FactoryPrePushCheck
 	// FactoryPrePush is contract.FactoryPrePush.
@@ -81,17 +96,33 @@ type (
 	FactoryCI = contract.FactoryCI
 	// FactoryReport is contract.FactoryReport.
 	FactoryReport = contract.FactoryReport
+	// FindingAnswer is contract.FindingAnswer: a repeat review's answer about
+	// one earlier finding.
+	FindingAnswer = contract.FindingAnswer
 	// FactoryNarration is contract.FactoryNarration.
 	FactoryNarration = contract.FactoryNarration
 	// FactoryExcerpt is contract.FactoryExcerpt.
 	FactoryExcerpt = contract.FactoryExcerpt
 	// FactoryRound is contract.FactoryRound.
 	FactoryRound = contract.FactoryRound
+	// FactoryFlakyCheck is contract.FactoryFlakyCheck.
+	FactoryFlakyCheck = contract.FactoryFlakyCheck
+	// FactoryCheckRerun is contract.FactoryCheckRerun.
+	FactoryCheckRerun = contract.FactoryCheckRerun
+	// FactoryTargetWait is contract.FactoryTargetWait.
+	FactoryTargetWait = contract.FactoryTargetWait
 	// FactoryDelegatedTurn is contract.FactoryDelegatedTurn.
 	FactoryDelegatedTurn = contract.FactoryDelegatedTurn
 	// FactoryEffect is contract.FactoryEffect.
-	FactoryEffect             = contract.FactoryEffect
+	FactoryEffect = contract.FactoryEffect
+	// FactoryPublishPreparation is contract.FactoryPublishPreparation.
 	FactoryPublishPreparation = contract.FactoryPublishPreparation
+	// FactoryDirectCIRepair is contract.FactoryDirectCIRepair.
+	FactoryDirectCIRepair = contract.FactoryDirectCIRepair
+	// FactoryDirectCIRepairCheck is contract.FactoryDirectCIRepairCheck.
+	FactoryDirectCIRepairCheck = contract.FactoryDirectCIRepairCheck
+	// FactoryDirectCIRepairPair is contract.FactoryDirectCIRepairPair.
+	FactoryDirectCIRepairPair = contract.FactoryDirectCIRepairPair
 	// FactoryPreTurn is contract.FactoryPreTurn.
 	FactoryPreTurn = contract.FactoryPreTurn
 	// FactoryOutcome is contract.FactoryOutcome.
@@ -110,6 +141,9 @@ type (
 	FactoryItemStatus = contract.FactoryItemStatus
 	// FactoryWorkerStatus is contract.FactoryWorkerStatus.
 	FactoryWorkerStatus = contract.FactoryWorkerStatus
+	// FactoryPendingPlanChange is contract.FactoryPendingPlanChange: the plan
+	// change waiting for the person, named on the item's status.
+	FactoryPendingPlanChange = contract.FactoryPendingPlanChange
 	// FactoryStatuses is contract.FactoryStatuses.
 	FactoryStatuses = contract.FactoryStatuses
 	// FactoryHealth is contract.FactoryHealth: how the factory's own machinery
@@ -367,6 +401,26 @@ type FactoryObservation struct {
 	// Both are bridge-internal and never serialized.
 	Branch     string `json:"-"`
 	InProgress bool   `json:"-"`
+	// CheckReRunnable says the item's forge offers a failed check's failed
+	// jobs re-run, read from the forge's optional interface, so the controller
+	// confirms a failed check before sending the item back (design D6). It is
+	// bridge-internal and never serialized.
+	CheckReRunnable bool `json:"-"`
+	// TargetFailed names the failed checks of the newest round that the target
+	// branch's current head also fails, read when the forge can say. The item
+	// waits on the target rather than starting a round (design D6). It is
+	// bridge-internal and never serialized.
+	TargetFailed []FactoryCheckKey `json:"-"`
+	// TargetChecked says this observation asked the target branch's head about
+	// the round's failed checks. It is true even when the target head or the
+	// check could not be read, so an empty TargetFailed with TargetChecked true
+	// is an answer that the target does not share the failure (design D6). It
+	// is bridge-internal and never serialized.
+	TargetChecked bool `json:"-"`
+	// TargetCheckHead is the target branch's head read for that check, kept
+	// apart from TargetHead, which is read only for a conflict or an update.
+	// It is bridge-internal and never serialized.
+	TargetCheckHead string `json:"-"`
 }
 
 // Approval authority origin values, recorded in provenance so an entry says

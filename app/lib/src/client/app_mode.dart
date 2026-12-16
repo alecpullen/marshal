@@ -45,6 +45,31 @@ AppStart startOf({required AppMode? saved, required bool localDaemonAnswers}) {
 bool asksFirst(AppStart start, AppMode? saved) =>
     start == AppStart.ask && saved == null;
 
+/// Whether this start asks this machine whether a daemon answers here.
+///
+/// The probe spawns `marshal daemon status --json`, so it is a build that has
+/// the binary and could act on the answer (native apps D3, D6): a phone's
+/// spawn cannot succeed and its two answers are ones it cannot take, and a
+/// browser never chose. A saved choice is never re-examined either — that is
+/// the whole point of keeping it.
+bool probesDaemon({required AppMode? saved, required bool runsLocally}) =>
+    saved == null && runsLocally;
+
+/// Whether this start draws the question, as the composition root decides it:
+/// [start]'s rule, and the platform's (native apps D3, D6).
+///
+/// A phone and a browser answer no, whatever [start] says — a phone because it
+/// runs no daemon to choose between and has no binary to probe with, so its
+/// first start is the add-a-host form instead, and a browser because it was
+/// served by the daemon it reaches. It is named here, beside the rule it gates,
+/// because the home switch in `main()` is otherwise unreachable from a test.
+bool asksFirstHere({
+  required AppStart start,
+  required AppMode? saved,
+  required bool supported,
+  required bool runsLocally,
+}) => supported && runsLocally && asksFirst(start, saved);
+
 /// The mode this device chose, kept in its own preferences beside the
 /// appearance and the hosts it reaches by address (native apps D1).
 ///

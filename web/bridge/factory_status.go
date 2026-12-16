@@ -22,6 +22,7 @@ import (
 // and never parses the bridge's prose.
 const (
 	factoryCauseWorkerStopped    = "worker_stopped"
+	factoryCausePublishFailed    = "publish_failed"
 	factoryCauseReportRejected   = "report_rejected"
 	factoryCauseStepFailed       = "step_failed"
 	factoryCauseChecksBlocked    = "checks_blocked"
@@ -54,6 +55,9 @@ const factoryChecksBlockedReason = "CI evidence unavailable or blocked"
 func factoryStopCause(i FactoryItem) string {
 	if i.Decision == nil {
 		return ""
+	}
+	if factoryDecisionIsPublish(i) {
+		return factoryCausePublishFailed
 	}
 	switch i.Decision.Kind {
 	case "worker_failed":
@@ -90,6 +94,17 @@ func factoryStopCause(i FactoryItem) string {
 		}
 	}
 	return i.Decision.Kind
+}
+
+// A recovery decision from a legacy journal may lack a bound effect ID.
+// The newest unresolved publish still identifies the step without parsing
+// the old daemon's reason.
+func factoryDecisionIsPublish(i FactoryItem) bool {
+	if i.Decision == nil || i.Decision.Kind != "recovery" {
+		return false
+	}
+	last := factoryLastNonParkEffect(i)
+	return last != nil && last.Kind == "publish" && (last.Status == "uncertain" || last.Status == "dispatched")
 }
 
 // factoryLastNonParkEffect returns the newest effect before any trailing park

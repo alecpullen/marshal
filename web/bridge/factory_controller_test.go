@@ -196,7 +196,11 @@ func TestFactoryLoopHappyAndRepair(t *testing.T) {
 			if len(i.Rounds) == 1 {
 				findings = []ReviewFinding{{Title: "bug", Severity: "blocking"}}
 			}
-			outcome.Report = &FactoryReport{OperationID: e.ID, Outcome: "complete", Summary: "findings", InputsAccessible: true, BaseSHA: "base", HeadSHA: "head", Findings: findings}
+			var answers []FindingAnswer
+			if len(i.Rounds) > 1 {
+				answers = []FindingAnswer{{ID: "1/0", Fixed: true}}
+			}
+			outcome.Report = &FactoryReport{OperationID: e.ID, Outcome: "complete", Summary: "findings", InputsAccessible: true, BaseSHA: "base", HeadSHA: "head", Findings: findings, FindingAnswers: answers}
 		}
 		if kind == "set_ready" {
 			p := i.PRs[len(i.PRs)-1]
@@ -541,7 +545,10 @@ func TestFactoryLoopFIFOAndIdleRelease(t *testing.T) {
 		t.Fatalf("an item with an effect in flight was visited: %+v", order)
 	}
 }
-func TestFactoryLoopNeedsInputAnswerUsesNextRound(t *testing.T) {
+// TestFactoryLoopNeedsInputAnswerStaysInItsRound proves design D2: the answer to
+// a worker's question is part of the round's own work, so the implementer it
+// resumes is that round's turn and no new round is opened for it.
+func TestFactoryLoopNeedsInputAnswerStaysInItsRound(t *testing.T) {
 	now := time.Now().UTC()
 	i := loopItem()
 	i.State = "needs_input"
@@ -554,9 +561,12 @@ func TestFactoryLoopNeedsInputAnswerUsesNextRound(t *testing.T) {
 	if err := factoryApplyCommand(&i, FactoryCommand{Kind: "answer", DecisionID: "q", Answer: "yes"}, now); err != nil {
 		t.Fatal(err)
 	}
-	_, e, err := AdvanceFactory(i, FactoryObservation{}, now)
-	if err != nil || e == nil || e.Kind != "implement" || e.Round != 2 {
-		t.Fatalf("answer did not use next round: %+v %v", e, err)
+	next, e, err := AdvanceFactory(i, FactoryObservation{}, now)
+	if err != nil || e == nil || e.Kind != "implement" || e.Round != 1 {
+		t.Fatalf("answer did not resume its own round: %+v %v", e, err)
+	}
+	if len(next.Rounds) != 1 {
+		t.Fatalf("the answer opened a round of its own: %+v", next.Rounds)
 	}
 }
 func TestFactoryLoopStopDuringDispatchPreservesCommand(t *testing.T) {
@@ -722,20 +732,30 @@ func TestFactoryLoopCommandReplayAndConflict(t *testing.T) {
 		t.Fatalf("stale browser version: %v", err)
 	}
 }
-func TestFactoryLoopExhaustedAnswerWaitsForGrant(t *testing.T) {
+// TestFactoryLoopAnsweredQuestionSpendsNothing proves design D1 and D2 together:
+// the answer to a worker's question resumes the round it was asked in, and a
+// round whose only cause is that question is free, so a spent allowance does not
+// stop it.
+func TestFactoryLoopAnsweredQuestionSpendsNothing(t *testing.T) {
 	now := time.Now().UTC()
 	i := loopItem()
 	i.State = "needs_input"
-	i.Rounds = []FactoryRound{{Number: 1, Implementation: &FactoryReport{Outcome: "needs_input"}}}
-	i.Effects = []FactoryEffect{{ID: "first", Kind: "implement", Status: "completed", Outcome: &FactoryOutcome{EffectID: "first", Confirmed: true, Report: &FactoryReport{Outcome: "needs_input"}}}}
+	i.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, ImplementEffectID: "first", BaseSHA: "base"}}
+	i.Effects = []FactoryEffect{{ID: "first", Kind: "implement", Status: "completed", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1, Outcome: &FactoryOutcome{EffectID: "first", Confirmed: true, Report: &FactoryReport{Outcome: "needs_input", Question: "which?", Reason: "ambiguous"}}}}
 	i.Grants = []FactoryGrant{{ID: "initial", AdditionalRounds: 1}}
 	i.Decision = &FactoryDecision{ID: "q", Kind: "question", EffectID: "first"}
 	if err := factoryApplyCommand(&i, FactoryCommand{Kind: "answer", DecisionID: "q", Answer: "use A"}, now); err != nil {
 		t.Fatal(err)
 	}
 	next, e, err := AdvanceFactory(i, FactoryObservation{}, now)
-	if err != nil || e != nil || next.Decision == nil || next.Decision.Kind != "exhausted" {
-		t.Fatalf("exhausted answer dispatched: %+v %+v %v", next.Decision, e, err)
+	if err != nil || e == nil || e.Kind != "implement" || e.Round != 1 {
+		t.Fatalf("the answer derived %+v (decision %+v) err=%v, want the implement of round 1", e, next.Decision, err)
+	}
+	if next.Decision != nil {
+		t.Fatalf("an answered question was stopped for the allowance: %+v", next.Decision)
+	}
+	if len(next.Rounds) != 1 {
+		t.Fatalf("the answer opened a round of its own: %+v", next.Rounds)
 	}
 }
 func TestFactoryLoopRetryRequiresIdle(t *testing.T) {
@@ -932,99 +952,152 @@ func reviewerParkReady(t *testing.T, i FactoryItem) (FactoryItem, *FactoryEffect
 	return n, ready
 }
 
-// TestFactoryRepairReviewCapsAShouldFixOutsideTheRepair pins decision C2 at the
-// controller: a repair is reviewed as a repair, so a should-fix finding in code
-// the repair did not touch is recorded as a nit that keeps the severity the
-// reviewer stated, and the item goes ready because nothing blocks it.
-func TestFactoryRepairReviewCapsAShouldFixOutsideTheRepair(t *testing.T) {
-	now := time.Now().UTC()
-	i := completeFactoryReview(t, repairReviewItem(nil),
-		[]ReviewFinding{{Severity: "should-fix", Path: "web/other.go", Title: "narrow the API"}},
-		[]string{"web/repair.go"})
-	f := i.Rounds[1].Review.Findings[0]
-	if f.Severity != "nit" || f.ReportedSeverity != "should-fix" {
-		t.Fatalf("the cap recorded %+v", f)
+// completeFactoryReviewWithAnswers records the newest effect's review onto the
+// item's newest round with the answers about the earlier review's findings.
+func completeFactoryReviewWithAnswers(t *testing.T, i FactoryItem, findings []ReviewFinding, answers []FindingAnswer) FactoryItem {
+	t.Helper()
+	e := i.Effects[len(i.Effects)-1]
+	r := i.Rounds[len(i.Rounds)-1]
+	out, err := CompleteFactoryEffect(i, e.ID, FactoryOutcome{
+		EffectID:  e.ID,
+		Confirmed: true,
+		HeadSHA:   r.HeadSHA,
+		TreeSHA:   r.TreeSHA,
+		Report: &FactoryReport{
+			OperationID: e.ID, Outcome: "complete", InputsAccessible: true,
+			BaseSHA: r.BaseSHA, HeadSHA: r.HeadSHA,
+			Findings: findings, FindingAnswers: answers,
+		},
+	}, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
 	}
-	if f.Path != "web/other.go" || f.Title != "narrow the API" {
-		t.Fatalf("the cap lost the finding: %+v", f)
+	return out
+}
+
+// TestFactoryRepairReviewOutsideTheRepairClearsWhenEarlierFixed pins design D5
+// at readiness: a repeat review whose only findings are should-fix findings
+// outside the repair, with every earlier finding answered fixed and no blocking
+// finding, clears the round and lets the item go ready. The finding keeps its
+// severity and its outsideRepair label: it is not rewritten to a nit.
+func TestFactoryRepairReviewOutsideTheRepairClearsWhenEarlierFixed(t *testing.T) {
+	now := time.Now().UTC()
+	i := completeFactoryReviewWithAnswers(t, repairReviewItem([]ReviewFinding{
+		{Severity: "should-fix", Path: "web/repair.go", Title: "earlier defect"},
+	}),
+		[]ReviewFinding{{Severity: "should-fix", Path: "web/other.go", Title: "narrow the API", OutsideRepair: true}},
+		[]FindingAnswer{{ID: "1/0", Fixed: true}})
+	f := i.Rounds[1].Review.Findings[0]
+	if f.Severity != "should-fix" || !f.OutsideRepair || f.ReportedSeverity != "" {
+		t.Fatalf("the review recorded the outside-repair finding as %+v", f)
+	}
+	if !factoryRoundReviewClears(i, i.Rounds[1]) {
+		t.Fatal("a repeat review with only should-fix findings outside the repair, every earlier finding fixed, did not clear")
 	}
 	n, ready := reviewerParkReady(t, i)
 	if ready == nil || ready.Kind != "set_ready" {
-		t.Fatalf("the capped review did not let the item go ready: %+v", ready)
+		t.Fatalf("the clearing review derived %+v, want set_ready", ready)
 	}
 	pr := n.PRs[len(n.PRs)-1]
 	pr.Draft = false
 	n, err := CompleteFactoryEffect(n, ready.ID, FactoryOutcome{EffectID: ready.ID, Confirmed: true, PR: &pr}, now)
 	if err != nil || n.State != "ready" {
-		t.Fatalf("the capped review did not take the item to ready: %s %v", n.State, err)
+		t.Fatalf("the clearing review did not take the item to ready: %s %v", n.State, err)
 	}
 }
 
-// TestFactoryRepairReviewKeepsSeverityTheCapDoesNotCover pins the rest of
-// decision C2: only a should-fix finding in a file the repair did not touch is
-// capped. A finding the repair did touch, a blocking one, a finding with no
-// path, and a review whose repair range the bridge could not compute all keep
-// their severities as reported.
-func TestFactoryRepairReviewKeepsSeverityTheCapDoesNotCover(t *testing.T) {
+// TestFactoryRepeatReviewSendsBack pins what sends a repeat review back (design
+// D5): an unfixed earlier finding (including one left without an answer), a
+// should-fix finding inside the repair's diff, and any blocking finding. A nit
+// outside the repair does not.
+func TestFactoryRepeatReviewSendsBack(t *testing.T) {
+	earlier := []ReviewFinding{{Severity: "should-fix", Path: "web/repair.go", Title: "earlier defect"}}
 	cases := []struct {
-		name string
-		// earlier is what round 1's review reported. findings is round 2's, and
-		// changed the paths its repair touched. wantSeverity and wantReported
-		// are the severity the finding is recorded with and the severity it
-		// keeps, empty when the cap did not fire.
-		earlier      []ReviewFinding
-		findings     []ReviewFinding
-		changed      []string
-		wantSeverity string
-		wantReported string
+		name     string
+		earlier  []ReviewFinding
+		findings []ReviewFinding
+		answers  []FindingAnswer
+		clears   bool
 	}{
-		{"touched path", nil,
-			[]ReviewFinding{{Severity: "should-fix", Path: "web/repair.go", Title: "narrow the API"}},
-			[]string{"web/repair.go"}, "should-fix", ""},
+		{"earlier finding unfixed", earlier, nil,
+			[]FindingAnswer{{ID: "1/0", Fixed: false}}, false},
+		{"earlier finding unanswered", earlier, nil, nil, false},
+		{"should-fix inside the repair", nil,
+			[]ReviewFinding{{Severity: "should-fix", Path: "web/repair.go", Title: "still broken"}}, nil, false},
 		{"blocking outside the repair", nil,
-			[]ReviewFinding{{Severity: "blocking", Path: "web/other.go", Title: "broken"}},
-			[]string{"web/repair.go"}, "blocking", ""},
-		{"no path", nil,
-			[]ReviewFinding{{Severity: "should-fix", Title: "narrow the API"}},
-			[]string{"web/repair.go"}, "should-fix", ""},
-		{"no repair range", nil,
-			[]ReviewFinding{{Severity: "should-fix", Path: "web/other.go", Title: "narrow the API"}},
-			nil, "should-fix", ""},
-		// A re-reported unresolved finding keeps its severity, whatever the
-		// repair touched: its title is the same, trimmed and case-folded.
-		{"re-reported", []ReviewFinding{{Severity: "should-fix", Path: "web/other.go", Title: "Narrow the API"}},
-			[]ReviewFinding{{Severity: "should-fix", Path: "web/other.go", Title: "  narrow the api "}},
-			[]string{"web/repair.go"}, "should-fix", ""},
+			[]ReviewFinding{{Severity: "blocking", Path: "web/other.go", Title: "broken", OutsideRepair: true}}, nil, false},
+		{"nit outside the repair", nil,
+			[]ReviewFinding{{Severity: "nit", Path: "web/other.go", Title: "tidy", OutsideRepair: true}}, nil, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			i := completeFactoryReview(t, repairReviewItem(tc.earlier), tc.findings, tc.changed)
-			got := i.Rounds[len(i.Rounds)-1].Review.Findings
-			if len(got) != 1 || got[0].Severity != tc.wantSeverity || got[0].ReportedSeverity != tc.wantReported {
-				t.Fatalf("recorded %+v, want severity %q keeping %q", got, tc.wantSeverity, tc.wantReported)
+			i := completeFactoryReviewWithAnswers(t, repairReviewItem(tc.earlier), tc.findings, tc.answers)
+			if got := factoryRoundReviewClears(i, i.Rounds[1]); got != tc.clears {
+				t.Fatalf("factoryRoundReviewClears = %v, want %v (review %+v)", got, tc.clears, i.Rounds[1].Review)
 			}
-			if got[0].Title != tc.findings[0].Title || got[0].Path != tc.findings[0].Path {
-				t.Fatalf("the finding lost its subject: %+v", got[0])
+			if !tc.clears && !factoryRoundCalledForRepair(i, i.Rounds[1]) {
+				t.Fatal("a review that sends the item back was not called for repair")
 			}
 		})
 	}
 }
 
-// TestFactoryFirstReviewIsNeverCapped proves the cap is about a repair: the
-// first review of an approval has no repair to be outside of, so a changed-paths
-// list — which the worker layer only sends for a repair — caps nothing, and the
-// review keeps the severities the reviewer graded it with.
-func TestFactoryFirstReviewIsNeverCapped(t *testing.T) {
+// TestFactoryFirstReviewIsUnchanged pins the boundary of design D5: the first
+// review of an approval reads the whole branch, so an outsideRepair label is not
+// honoured there and a should-fix finding still sends the change back.
+func TestFactoryFirstReviewIsUnchanged(t *testing.T) {
 	i := loopItem()
 	i.State = "reviewing"
 	i.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head", TreeSHA: "tree"}}
 	i.Effects = []FactoryEffect{{ID: "review-1", Kind: "review", WorkerRole: "reviewer", Status: "dispatched", Round: 1, ApprovalRevision: 1}}
-	i = completeFactoryReview(t, i,
-		[]ReviewFinding{{Severity: "should-fix", Path: "web/other.go", Title: "narrow the API"}},
-		[]string{"web/repair.go"})
+	i = completeFactoryReviewWithAnswers(t, i,
+		[]ReviewFinding{{Severity: "should-fix", Path: "web/other.go", Title: "narrow the API", OutsideRepair: true}}, nil)
 	f := i.Rounds[0].Review.Findings[0]
 	if f.Severity != "should-fix" || f.ReportedSeverity != "" {
-		t.Fatalf("the approval's first review was capped: %+v", f)
+		t.Fatalf("the approval's first review was changed: %+v", f)
+	}
+	if factoryRoundReviewClears(i, i.Rounds[0]) {
+		t.Fatal("a first review with a should-fix finding cleared")
+	}
+}
+
+// TestFactoryNotConvergingCountsOnlyFindingsThatSendBack pins design D5 at the
+// convergence rule: three reviews whose findings are all should-fix findings
+// outside the repair have counts of zero, so they neither trip not_converging
+// nor spend a round; the review clears and the item goes ready.
+func TestFactoryNotConvergingCountsOnlyFindingsThatSendBack(t *testing.T) {
+	rounds := []FactoryRound{
+		convergenceRound(1, 0, factoryConvergenceNow.Add(time.Minute)),
+		convergenceRound(2, 0, factoryConvergenceNow.Add(2*time.Minute)),
+		convergenceRound(3, 0, factoryConvergenceNow.Add(3*time.Minute)),
+	}
+	for _, n := range []int{1, 2} {
+		rounds[n].Review.Findings = []ReviewFinding{{
+			Severity: "should-fix", Title: fmt.Sprintf("tidy the other file %d", n+1),
+			Path: "web/other.go", OutsideRepair: true,
+		}}
+		rounds[n].CI = &FactoryCI{HeadSHA: rounds[n].HeadSHA, Complete: true}
+	}
+	rounds[0].CI = &FactoryCI{HeadSHA: rounds[0].HeadSHA, Complete: true}
+	i := convergenceItem(rounds...)
+	i.PRs = []FactoryPR{{Number: 1, HeadRef: i.Branch, BaseRef: "main", State: "open", Draft: true, HeadSHA: "head-3", BaseSHA: "base"}}
+
+	reviews := factoryApprovalReviews(i)
+	if len(reviews) != 3 {
+		t.Fatalf("reviews = %d, want 3", len(reviews))
+	}
+	for n, r := range reviews {
+		if r.Count != 0 {
+			t.Fatalf("review %d count = %d, want 0: an outside-repair should-fix does not send back", n, r.Count)
+		}
+	}
+	if factoryReviewsNotConverging(reviews) {
+		t.Fatal("three reviews of outside-repair should-fix findings stopped as not_converging")
+	}
+	pr := i.PRs[0]
+	got, e, err := AdvanceFactory(i, FactoryObservation{PR: &pr, CI: i.Rounds[2].CI}, factoryConvergenceNow.Add(4*time.Minute))
+	if err != nil || got.Decision != nil || e == nil || e.Kind != "set_ready" {
+		t.Fatalf("effect=%+v decision=%+v err=%v, want set_ready", e, got.Decision, err)
 	}
 }
 
@@ -1038,7 +1111,7 @@ func TestFactoryNoProgressOnlyAfterABlockingReview(t *testing.T) {
 	rounds := func(findings []ReviewFinding) []FactoryRound {
 		return []FactoryRound{
 			{Number: 1, ApprovalRevision: 1, TreeSHA: "same", Review: &FactoryReport{Outcome: "complete", Findings: []ReviewFinding{{Title: "prior", Severity: "should-fix"}}}},
-			{Number: 2, ApprovalRevision: 1, TreeSHA: "same", Review: &FactoryReport{Outcome: "complete", Findings: findings}},
+			{Number: 2, ApprovalRevision: 1, TreeSHA: "same", Review: &FactoryReport{Outcome: "complete", Findings: findings, FindingAnswers: []FindingAnswer{{ID: "1/0", Fixed: true}}}},
 		}
 	}
 	i := loopItem()
@@ -3100,8 +3173,8 @@ func TestFactoryQuestionParksAndResumesIntoImplement(t *testing.T) {
 		t.Fatal(err)
 	}
 	last = resumed.Effects[len(resumed.Effects)-1]
-	if last.Kind != "implement" || last.Round != 2 {
-		t.Fatalf("the resumed step = %s round %d, want the implement of round 2", last.Kind, last.Round)
+	if last.Kind != "implement" || last.Round != 1 {
+		t.Fatalf("the resumed step = %s round %d, want the implement of round 1: the answer is that round's own work (design D2)", last.Kind, last.Round)
 	}
 }
 
@@ -3863,7 +3936,8 @@ func TestFactoryAcceptanceDroppedByNewHead(t *testing.T) {
 
 // TestAdvanceFactoryRetriesFailedImplementInsteadOfPublishing covers a turn that
 // failed: it published nothing, so the next step is that round again and never a
-// publish of a branch nothing wrote.
+// publish of a branch nothing wrote. The turn ended with no outcome, so it is the
+// round's own work and design D2 keeps it in that round rather than opening one.
 func TestAdvanceFactoryRetriesFailedImplementInsteadOfPublishing(t *testing.T) {
 	i := loopItem()
 	i.State = "implementing"
@@ -3881,8 +3955,8 @@ func TestAdvanceFactoryRetriesFailedImplementInsteadOfPublishing(t *testing.T) {
 	if e == nil || e.Kind != "implement" {
 		t.Fatalf("derived %+v, want the round the failed turn never published", e)
 	}
-	if e.Round != 2 || e.WorkerRole != "implementer" {
-		t.Fatalf("round %d role %q, want round 2 on the implementer", e.Round, e.WorkerRole)
+	if e.Round != 1 || e.WorkerRole != "implementer" {
+		t.Fatalf("round %d role %q, want round 1 on the implementer: an interrupted implement resumes in its own round", e.Round, e.WorkerRole)
 	}
 }
 

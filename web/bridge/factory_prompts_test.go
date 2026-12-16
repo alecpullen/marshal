@@ -835,10 +835,10 @@ func TestFactoryFirstReviewPromptIsUnchanged(t *testing.T) {
 	}
 }
 
-// TestFactoryRepairReviewNamesEarlierFindings pins the second half of decision
-// C2: the reviewer of a repair knows the range the repair added and what every
-// earlier review of this approval found, with the round each finding came from,
-// and it is told how to grade a repair review.
+// TestFactoryRepairReviewNamesEarlierFindings pins design D5 at the prompt: the
+// reviewer of a repair knows the range the repair added and what every earlier
+// review of this approval found, with the round and id each finding came from,
+// and it is asked whether the repair fixed each earlier finding.
 func TestFactoryRepairReviewNamesEarlierFindings(t *testing.T) {
 	i := loopItem()
 	i.Rounds = []FactoryRound{
@@ -864,14 +864,17 @@ func TestFactoryRepairReviewNamesEarlierFindings(t *testing.T) {
 		"The previous review saw head head-2, and the candidate head is head-3.",
 		"head-2..head-3",
 		"the full range from the review base to head-3 remains available for context",
-		// Every earlier finding, with its round, severity, title and path.
-		"- round 1 [blocking] the gate lets a should-fix through (web/bridge/factory_gate.go)",
-		"- round 1 [nit] rename the helper (web/bridge/factory_gate.go)",
-		"- round 2 [should-fix] the round ignores the plan's second step (web/bridge/factory_controller.go)",
-		// The rules a repair review is graded by.
+		// Every earlier finding, with its round, severity, title, path and id.
+		"- round 1 [blocking] the gate lets a should-fix through (web/bridge/factory_gate.go) [id 1/0]",
+		"- round 1 [nit] rename the helper (web/bridge/factory_gate.go) [id 1/1]",
+		"- round 2 [should-fix] the round ignores the plan's second step (web/bridge/factory_controller.go) [id 2/0]",
+		// The rules a repair review is graded by, including D5's outsideRepair
+		// label and the fixed answer about each earlier finding.
+		"For each blocking or should-fix finding of the review before, listed below with its id, say whether the repair fixed it",
+		"report it with outsideRepair",
+		"A should-fix finding outside the repair goes to the project backlog and does not send the change back; a blocking finding always sends it back.",
 		"Re-report an earlier blocking or should-fix finding that is still unresolved, using the title it was first reported with.",
 		"A new finding in the repair's own changes takes its real severity.",
-		"A new finding outside the repair's own changes is at most a nit, unless it is blocking.",
 		"Do not raise a finding that undoes an earlier finding's fix, unless the fix is itself a blocking defect",
 	} {
 		if !strings.Contains(prompt, want) {
@@ -892,6 +895,11 @@ func TestFactoryRepairReviewNamesEarlierFindings(t *testing.T) {
 	}
 	if rangeAt, findingsAt := strings.Index(prompt, "head-2..head-3"), strings.Index(prompt, "Earlier rounds of this approval reported:"); rangeAt > findingsAt {
 		t.Fatalf("the repair range is not stated before the findings: %s", prompt)
+	}
+	// The instructions come before the earlier findings, which are evidence
+	// placed after them (design D5).
+	if rulesAt, findingsAt := strings.Index(prompt, "Rules for this review:"), strings.Index(prompt, "Earlier rounds of this approval reported:"); rulesAt < 0 || findingsAt < rulesAt {
+		t.Fatalf("the earlier findings are not evidence after the instructions: %s", prompt)
 	}
 	// The repair review still grades its own findings by the three severities,
 	// so the definitions stay in front of the rules that use them.
@@ -1000,7 +1008,7 @@ func TestFactoryImplementerPromptHasNoBuiltOn(t *testing.T) {
 // prompt byte for byte, and a role whose snapshot enables them must never get
 // the other role's section.
 const (
-	factoryImplementerPromptGolden = "Factory operation ID: item-1\nTask: title\nApproved plan:\n plan\n\nApproved spec:\nspec\nImplement the approved scope and run the relevant tests. Do not push or merge. If you are blocked on something the rules below do not settle, say plainly that human input is needed, and state the specific question and why you need it answered.\nSettle these yourself; never stop the round for them:\n- Access you do not have — a push, a token, a machine, a live service, a release tag: do everything else, list each step you could not do and what it needs as left for a person, and complete.\n- A CI failure in code this branch does not touch: say so in your report as unrelated, and complete. Do not ask, and do not fix code this branch does not own.\n- Shipping: never ask whether to ship. A round with nothing left to repair reports complete, and the review decides.\n- Asking: when you must ask, mark a recommended choice, unless the question is about product intent or scope.\nWrite a clear plain-markdown engineering report for the pull request description. Cover the issue and the proposed solution (the issue and approach are required), the existing behaviour the change alters, the alternatives and trade-offs you considered, the implementation choice you made, how you verified it (the commands and tests you ran and their outcomes), and the change's limitations — naming every subagent you discarded, if you delegated. Short code excerpts are welcome, each under its repository-relative file path.\nFinish with that report as plain markdown; no JSON block is required, because the factory structures the report from what you write. Include the issue and the approach, what the change alters, how you verified it, and its limitations.\nIf the plan cannot be finished in this turn, commit what is done and report `partial` with the remaining work, each item one piece of plan work in your own words: the factory continues this same session from your commits. Never report the plan finished for work you did not finish; an honest hand-back is continued, while a report that calls unfinished work finished is not.\nWhen you stop for the person and know the ways forward, list two to four of them under your question, each a short label to tap with an optional one-sentence note, and mark your own pick \"(recommended)\", so the person can choose one instead of typing it. Mark a recommendation only for an option that stays inside this item's approved plan and scope; never recommend one that widens the work.\nSay plainly when only a person can decide, and why: the question turns on product intent, it would change the approved scope, it would edit another feature's files, or the plan and the spec conflict. Missing access is not that question: it is left for a person in your report. Say nothing of the kind when the question is one you could settle yourself by taking your recommendation: the factory then takes it and you carry on, and the person sees what was chosen.\n"
+	factoryImplementerPromptGolden = "Factory operation ID: item-1\nTask: title\nApproved plan:\n plan\n\nApproved spec:\nspec\nImplement the approved scope and run the relevant tests. Do not push or merge. If you are blocked on something the rules below do not settle, say plainly that human input is needed, and state the specific question and why you need it answered.\nSettle these yourself; never stop the round for them:\n- Access you do not have — a push, a token, a machine, a live service, a release tag: do everything else, list each step you could not do and what it needs as left for a person, and complete.\n- A CI failure in code this branch does not touch: say so in your report as unrelated, and complete. Do not ask, and do not fix code this branch does not own.\n- Shipping: never ask whether to ship. A round with nothing left to repair reports complete, and the review decides.\n- Asking: when you must ask, mark a recommended choice, unless the question is about product intent or scope.\nThe factory's own steps: pushing your branch, the delivery pull request's CI runs and its review all happen after you complete, never while you are working. A plan step that reads one of them — waiting for the first CI run of a job you added, checking the checks or the review, confirming the push — is finished by completing this round: do everything that comes before it, then complete and name that step in your report as the factory's to do, so the review can check it. Never hand the round back and never ask for it, because a step the factory has not taken yet cannot be read.\nWrite a clear plain-markdown engineering report for the pull request description. Cover the issue and the proposed solution (the issue and approach are required), the existing behaviour the change alters, the alternatives and trade-offs you considered, the implementation choice you made, how you verified it (the commands and tests you ran and their outcomes), and the change's limitations — naming every subagent you discarded, if you delegated. Short code excerpts are welcome, each under its repository-relative file path.\nFinish with that report as plain markdown; no JSON block is required, because the factory structures the report from what you write. Include the issue and the approach, what the change alters, how you verified it, and its limitations.\nIf the plan cannot be finished in this turn, commit what is done and report `partial` with the remaining work, each item one piece of plan work in your own words: the factory continues this same session from your commits. Never report the plan finished for work you did not finish; an honest hand-back is continued, while a report that calls unfinished work finished is not.\nWhen you stop for the person and know the ways forward, list two to four of them under your question, each a short label to tap with an optional one-sentence note, and mark your own pick \"(recommended)\", so the person can choose one instead of typing it. Mark a recommendation only for an option that stays inside this item's approved plan and scope; never recommend one that widens the work.\nSay plainly when only a person can decide, and why: the question turns on product intent, it would change the approved scope, it would edit another feature's files, or the plan and the spec conflict. Missing access is not that question: it is left for a person in your report. Say nothing of the kind when the question is one you could settle yourself by taking your recommendation: the factory then takes it and you carry on, and the person sees what was chosen.\n"
 
 	factoryReviewerPromptGolden = "Factory operation ID: item-1\nTask: title\nApproved plan:\n plan\n\nApproved spec:\nspec\nReview base SHA: base\nCandidate head SHA: candidate\nReviewer instructions:\n\nRead the diff and approved inputs. Report in plain markdown whether every input you needed was readable — naming any input you could not read and why — a concise verdict summary, and every finding you have, with its severity (blocking, should-fix or nit), title, file path, line number when it applies, and explanation; when there are no findings, say so explicitly. If you are blocked, state that human input is needed, with the question and the reason.\nYou may run commands to check a claim, but you cannot change the code. The required checks run the full suites on this head separately, so run targeted checks — one test, a small reproduction, one package's build — rather than the whole suite. For a visible change, scripts/ui-shots.sh renders the affected screens and image.view shows them. Editing the code under review would make your report describe something that is not the pull request.\nThis is a factory review: the repository's review procedure is for a review a person asks for, and where the two differ this prompt wins.\nGrade every finding with one of three severities:\n- blocking: the change breaks something, loses data, or cannot ship.\n- should-fix: a defect in behaviour the approved plan or spec requires, a regression, or a plan task left undone.\n- nit: everything else, including style, naming, comments, duplication, efficiency without a measured cost, and test shape.\nOnly blocking and should-fix findings send the change back for repair; nits are recorded in the pull request. Never grade a finding higher than it is in order to get it fixed.\nReport every finding, including an earlier finding that is still unresolved, in a complete review at its severity; a complete review with blocking or should-fix findings starts a repair by itself.\nReturn needs_input only for a decision only the person can make: product intent, scope, a conflict between the plan and the spec, missing access, or editing another feature's files.\nIf an input the review needs (the approved plan, a design document, the diff) cannot be read, return needs_input with the input named in reason; never complete a review with inputsAccessible false. When the person's answer tells you to go on without it, review what you can read, say in the summary what you could not, and report inputsAccessible true.\nExample: an earlier should-fix that is still open is a finding. Whether the change should also cover a feature the plan leaves out is the person's decision.\nFinish with that review as plain markdown; no JSON block is required, because the factory structures the report from what you write. Keep every finding and its severity in your review, and say explicitly when there are none.\nWhen you stop for the person and know the ways forward, list two to four of them under your question, each a short label to tap with an optional one-sentence note, and mark your own pick \"(recommended)\", so the person can choose one instead of typing it. Mark a recommendation only for an option that stays inside this item's approved plan and scope; never recommend one that widens the work.\nSay plainly when only a person can decide, and why: the question turns on product intent, it would change the approved scope, the plan and the spec conflict, it needs access you do not have, or it would edit another feature's files. Say nothing of the kind when the question is one you could settle yourself by taking your recommendation: the factory then takes it and you carry on, and the person sees what was chosen.\n"
 )
@@ -1568,6 +1576,52 @@ func TestParseFactoryReportAcceptsRawAndBareFencedJSON(t *testing.T) {
 	})
 }
 
+// TestParseFactoryReportReadsFindingAnswersAndOutsideRepair pins design D5 at
+// the parser: a repeat review's report carries the answer about each earlier
+// finding (its id and whether the repair fixed it), and a finding in untouched
+// code is marked outsideRepair.
+func TestParseFactoryReportReadsFindingAnswersAndOutsideRepair(t *testing.T) {
+	text := "```json\n{\"operationId\":\"op-1\",\"outcome\":\"complete\",\"summary\":\"reviewed\",\"baseSha\":\"base\",\"headSha\":\"head\",\"inputsAccessible\":true," +
+		"\"findings\":[{\"severity\":\"should-fix\",\"title\":\"narrow the API\",\"path\":\"web/other.go\",\"outsideRepair\":true},{\"severity\":\"blocking\",\"title\":\"the gate is broken\",\"path\":\"web/repair.go\"}]," +
+		"\"findingAnswers\":[{\"id\":\"1/0\",\"fixed\":true},{\"id\":\"1/1\",\"fixed\":false}]}\n```"
+	report, err := parseFactoryReport(text, "op-1", "reviewer", "base", "head", []string{"1/0", "1/1"})
+	if err != nil {
+		t.Fatalf("a report with answers and an outside-repair finding was refused: %v", err)
+	}
+	if len(report.Findings) != 2 || !report.Findings[0].OutsideRepair || report.Findings[1].OutsideRepair {
+		t.Fatalf("outsideRepair did not survive the parse: %+v", report.Findings)
+	}
+	if len(report.FindingAnswers) != 2 ||
+		report.FindingAnswers[0] != (FindingAnswer{ID: "1/0", Fixed: true}) ||
+		report.FindingAnswers[1] != (FindingAnswer{ID: "1/1", Fixed: false}) {
+		t.Fatalf("finding answers = %+v", report.FindingAnswers)
+	}
+	// A first review requires no answers, and a report that carries none parses
+	// as it always did.
+	if _, err := ParseFactoryReport(text, "op-1", "reviewer", "base", "head"); err != nil {
+		t.Fatalf("the exported parser refused a report with no required answers: %v", err)
+	}
+}
+
+// TestParseFactoryReportMissingEarlierAnswerIsIncomplete pins the other half of
+// design D5: a repeat review that leaves a required earlier finding unanswered
+// is incomplete evidence, the same refusal a review with no range or no evidence
+// block gets today.
+func TestParseFactoryReportMissingEarlierAnswerIsIncomplete(t *testing.T) {
+	text := "```json\n{\"operationId\":\"op-1\",\"outcome\":\"complete\",\"summary\":\"reviewed\",\"baseSha\":\"base\",\"headSha\":\"head\",\"inputsAccessible\":true," +
+		"\"findings\":[],\"findingAnswers\":[{\"id\":\"1/0\",\"fixed\":true}]}\n```"
+	_, err := parseFactoryReport(text, "op-1", "reviewer", "base", "head", []string{"1/0", "1/1"})
+	if err == nil || !strings.Contains(err.Error(), "review evidence incomplete or mismatched") {
+		t.Fatalf("a report missing an answer was accepted: %v", err)
+	}
+	// An answer of false is still an answer: the earlier finding is reported
+	// unresolved, which is a complete report.
+	withFalse := strings.Replace(text, `{"id":"1/0","fixed":true}`, `{"id":"1/0","fixed":true},{"id":"1/1","fixed":false}`, 1)
+	if _, err := parseFactoryReport(withFalse, "op-1", "reviewer", "base", "head", []string{"1/0", "1/1"}); err != nil {
+		t.Fatalf("a complete report with an unfixed answer was refused: %v", err)
+	}
+}
+
 // TestPromptNamesTheSpecSource proves an approval that records where its spec
 // came from says so after the text, so a worker whose checkout does not carry
 // that file knows why it is missing and that the inline text is the one to
@@ -1616,23 +1670,29 @@ func TestPromptWithoutSourcesIsUnchanged(t *testing.T) {
 	}
 }
 
-func TestFactoryRepairReviewPostCleanDeltaGuidance(t *testing.T) {
-	t.Run("prior clean review with no findings gets delta-only guidance", func(t *testing.T) {
-		i := loopItem()
-		i.Rounds = []FactoryRound{
+// TestFactoryRepairReviewChecksTheRepair pins design D5's prompt: every repeat
+// review narrows to the repair's own diff and labels findings outside it with
+// outsideRepair, whether the prior review was clean or had findings.
+func TestFactoryRepairReviewChecksTheRepair(t *testing.T) {
+	roundsFor := func(findings ...ReviewFinding) []FactoryRound {
+		return []FactoryRound{
 			{Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-1", Review: &FactoryReport{
-				Outcome: "complete", BaseSHA: "base", HeadSHA: "head-1", InputsAccessible: true, Findings: nil,
+				Outcome: "complete", BaseSHA: "base", HeadSHA: "head-1", InputsAccessible: true, Findings: findings,
 			}},
 			{Number: 2, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-2"},
 		}
+	}
+	t.Run("prior clean review with no findings gets delta-only guidance", func(t *testing.T) {
+		i := loopItem()
+		i.Rounds = roundsFor()
 		e := factoryNext(&i, "review", "reviewer", 2, time.Now())
 		prompt, err := BuildFactoryPrompt(i, *e)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, want := range []string{
-			"The prior review of head-1 passed with no blocking or should-fix findings",
-			"Focus strictly on the delta head-1..head-2 for regressions or defects introduced by that repair rather than re-auditing unchanged code",
+			"The previous review saw head head-1, and the candidate head is head-2.",
+			"Review the repair's own range head-1..head-2 for new defects rather than re-auditing unchanged code",
 			"No earlier review of this approval reported a finding.",
 		} {
 			if !strings.Contains(prompt, want) {
@@ -1641,24 +1701,17 @@ func TestFactoryRepairReviewPostCleanDeltaGuidance(t *testing.T) {
 		}
 	})
 
-	t.Run("prior review with only nits is still clean and gets delta-only guidance", func(t *testing.T) {
+	t.Run("prior review with only nits is still clean", func(t *testing.T) {
 		i := loopItem()
-		i.Rounds = []FactoryRound{
-			{Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-1", Review: &FactoryReport{
-				Outcome: "complete", BaseSHA: "base", HeadSHA: "head-1", InputsAccessible: true,
-				Findings: []ReviewFinding{{Severity: "nit", Title: "minor naming", Path: "a.go"}},
-			}},
-			{Number: 2, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-2"},
-		}
+		i.Rounds = roundsFor(ReviewFinding{Severity: "nit", Title: "minor naming", Path: "a.go"})
 		e := factoryNext(&i, "review", "reviewer", 2, time.Now())
 		prompt, err := BuildFactoryPrompt(i, *e)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, want := range []string{
-			"The prior review of head-1 passed with no blocking or should-fix findings",
-			"Focus strictly on the delta head-1..head-2",
-			"- round 1 [nit] minor naming (a.go)",
+			"Review the repair's own range head-1..head-2 for new defects",
+			"- round 1 [nit] minor naming (a.go) [id 1/0]",
 		} {
 			if !strings.Contains(prompt, want) {
 				t.Fatalf("post-nit-only review prompt missing %q:\n%s", want, prompt)
@@ -1666,54 +1719,25 @@ func TestFactoryRepairReviewPostCleanDeltaGuidance(t *testing.T) {
 		}
 	})
 
-	t.Run("round 1 blocking then round 2 clean triggers delta-only guidance on round 3", func(t *testing.T) {
-		i := loopItem()
-		i.Rounds = []FactoryRound{
-			{Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-1", Review: &FactoryReport{
-				Outcome: "complete", BaseSHA: "base", HeadSHA: "head-1", InputsAccessible: true,
-				Findings: []ReviewFinding{{Severity: "blocking", Title: "missing check", Path: "a.go"}},
-			}},
-			{Number: 2, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-2", Review: &FactoryReport{
-				Outcome: "complete", BaseSHA: "base", HeadSHA: "head-2", InputsAccessible: true, Findings: nil,
-			}},
-			{Number: 3, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-3"},
-		}
-		e := factoryNext(&i, "review", "reviewer", 3, time.Now())
-		prompt, err := BuildFactoryPrompt(i, *e)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, want := range []string{
-			"The prior review of head-2 passed with no blocking or should-fix findings",
-			"Focus strictly on the delta head-2..head-3",
-		} {
-			if !strings.Contains(prompt, want) {
-				t.Fatalf("round 3 post-clean prompt missing %q:\n%s", want, prompt)
-			}
-		}
-	})
-
-	t.Run("prior review with blocking or should-fix findings keeps normal repair review guidance", func(t *testing.T) {
+	t.Run("prior review with blocking or should-fix findings still narrows to the repair", func(t *testing.T) {
 		for _, sev := range []string{"blocking", "should-fix"} {
 			t.Run(sev, func(t *testing.T) {
 				i := loopItem()
-				i.Rounds = []FactoryRound{
-					{Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-1", Review: &FactoryReport{
-						Outcome: "complete", BaseSHA: "base", HeadSHA: "head-1", InputsAccessible: true,
-						Findings: []ReviewFinding{{Severity: sev, Title: "defect", Path: "a.go"}},
-					}},
-					{Number: 2, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-2"},
-				}
+				i.Rounds = roundsFor(ReviewFinding{Severity: sev, Title: "defect", Path: "a.go"})
 				e := factoryNext(&i, "review", "reviewer", 2, time.Now())
 				prompt, err := BuildFactoryPrompt(i, *e)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if strings.Contains(prompt, "passed with no blocking or should-fix findings") {
-					t.Fatalf("non-clean prior review unexpectedly got post-clean guidance:\n%s", prompt)
-				}
-				if !strings.Contains(prompt, "Review the repair's own range head-1..head-2 first") {
-					t.Fatalf("non-clean prior review missing normal repair guidance:\n%s", prompt)
+				for _, want := range []string{
+					"Review the repair's own range head-1..head-2 for new defects rather than re-auditing unchanged code",
+					"- round 1 [" + sev + "] defect (a.go) [id 1/0]",
+					"say whether the repair fixed it: fixed true when it did, false when it did not.",
+					"report it with outsideRepair",
+				} {
+					if !strings.Contains(prompt, want) {
+						t.Fatalf("%s prior review prompt missing %q:\n%s", sev, want, prompt)
+					}
 				}
 			})
 		}

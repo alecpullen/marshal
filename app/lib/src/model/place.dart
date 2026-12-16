@@ -361,6 +361,7 @@ const settingsSections = [
   'access',
   'general',
   'factory',
+  'audit',
 ];
 
 /// The section names [kind] accepts, or null for a place with no sections.

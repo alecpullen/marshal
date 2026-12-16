@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/host.dart';
 import 'package:marshal_app/src/model/age.dart';
+import 'package:marshal_app/src/model/factory_priority.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
 import 'package:marshal_app/src/model/provider_words.dart';
@@ -365,6 +366,78 @@ void main() {
           held: held,
           queueHost: 'local',
         );
+
+    test(
+      'a waiting row carries its priority, and any notable row groups it',
+      () {
+        final model = project([
+          row(
+            queued('item-1'),
+            rank: 'a0',
+            waiting: 'lane',
+            extra: {'priority': 'urgent', 'effectivePriority': 'urgent'},
+          ),
+          row(queued('item-2'), rank: 'a1', waiting: 'lane'),
+        ]);
+
+        expect(model.queue, hasLength(2));
+        final urgent = model.queue.first;
+        expect(urgent.priority.own, FactoryPriority.urgent);
+        expect(urgent.priority.effective, FactoryPriority.urgent);
+        expect(urgent.priority.isNotable, isTrue);
+        expect(urgent.showTierGroup, isTrue);
+
+        final normal = model.queue.last;
+        expect(normal.priority.effective, FactoryPriority.normal);
+        expect(
+          normal.showTierGroup,
+          isTrue,
+          reason: 'one non-normal row turns tier headers on for the whole list',
+        );
+      },
+    );
+
+    test('a queue of only normal rows draws no tier headers', () {
+      final model = project([
+        row(queued('item-1'), rank: 'a0', waiting: 'lane'),
+      ]);
+
+      expect(model.queue.single.showTierGroup, isFalse);
+      expect(model.queue.single.priority.effective, FactoryPriority.normal);
+    });
+
+    test('an order reads the bridge\u2019s priority and names its donor', () {
+      final donor = queued('item-1', title: 'Fix the sign-in redirect');
+      final dependent = queued('item-2');
+      final model = buildFloorModel(
+        items: [(host: 'local', item: donor), (host: 'local', item: dependent)],
+        independentAgents: const [],
+        hosts: [_host('local')],
+        needsYouCount: 0,
+        readyPullCount: 0,
+        statuses: {
+          ('local', 'item-2'): FactoryItemStatus.fromJson({
+            'itemId': 'item-2',
+            'retryNeedsRounds': false,
+            'unpushed': 0,
+            'unpushedKnown': false,
+            'observedAt': '2026-12-12T12:00:00Z',
+            'waitingSince': '',
+            'priority': 'normal',
+            'effectivePriority': 'urgent',
+            'inheritedFrom': 'item-1',
+          }),
+        },
+      );
+
+      final order = model.allOrders.firstWhere(
+        (each) => each.item.id == 'item-2',
+      );
+      expect(order.priority.own, FactoryPriority.normal);
+      expect(order.priority.effective, FactoryPriority.urgent);
+      expect(order.priority.inherited, isTrue);
+      expect(order.priority.inheritedFromTitle, 'Fix the sign-in redirect');
+    });
 
     test('lanes fill the rack, and the ones nothing holds are empty', () {
       final held = queued('item-1', title: 'Held order');

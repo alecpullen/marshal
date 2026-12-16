@@ -22,6 +22,7 @@ import (
 // and never parses the bridge's prose.
 const (
 	factoryCauseWorkerStopped    = "worker_stopped"
+	factoryCausePublishFailed    = "publish_failed"
 	factoryCauseReportRejected   = "report_rejected"
 	factoryCauseStepFailed       = "step_failed"
 	factoryCauseChecksBlocked    = "checks_blocked"
@@ -54,6 +55,9 @@ const factoryChecksBlockedReason = "CI evidence unavailable or blocked"
 func factoryStopCause(i FactoryItem) string {
 	if i.Decision == nil {
 		return ""
+	}
+	if factoryDecisionIsPublish(i) {
+		return factoryCausePublishFailed
 	}
 	switch i.Decision.Kind {
 	case "worker_failed":
@@ -90,6 +94,17 @@ func factoryStopCause(i FactoryItem) string {
 		}
 	}
 	return i.Decision.Kind
+}
+
+// A recovery decision from a legacy journal may lack a bound effect ID.
+// The newest unresolved publish still identifies the step without parsing
+// the old daemon's reason.
+func factoryDecisionIsPublish(i FactoryItem) bool {
+	if i.Decision == nil || i.Decision.Kind != "recovery" {
+		return false
+	}
+	last := factoryLastNonParkEffect(i)
+	return last != nil && last.Kind == "publish" && (last.Status == "uncertain" || last.Status == "dispatched")
 }
 
 // factoryLastNonParkEffect returns the newest effect before any trailing park
@@ -139,10 +154,15 @@ func factoryNoRoundGrantSince(i FactoryItem, t time.Time) bool {
 }
 
 // factoryNextRound is the round number a `next` of `implement` would run, and 0
-// for any other step: only an implementation step has a round.
+// for any other step: only an implementation step has a round. Rounds still
+// number every round, for history; a turn that continues the round the item is
+// already in runs that round's number rather than the next one (design D2).
 func factoryNextRound(i FactoryItem, next string) int {
 	if next != "implement" {
 		return 0
+	}
+	if n, continues := factoryRoundContinues(i, ""); continues {
+		return n
 	}
 	return len(i.Rounds) + 1
 }
@@ -152,15 +172,23 @@ func factoryNextRound(i FactoryItem, next string) int {
 //
 // It is true when the item stopped because its allowance is spent — an
 // `exhausted` or `no_progress` decision — because a retry then has nothing left
-// to run. It is also true when the step the item continues into is an
-// implementation round beyond the allowance, which is the same fact reached
-// from the schedule rather than from the decision. Every other stop is a
-// one-click retry: the work it continues into is already allowed.
+// to run. It is also true when the step the item continues into would open an
+// implementation round that repairs beyond the allowance, which is the same fact
+// reached from the schedule rather than from the decision. Every other stop is a
+// one-click retry: the work it continues into is already allowed — a turn that
+// stays in its round, a merge and an answer all spend nothing (design D1, D2).
 func factoryRetryNeedsRounds(i FactoryItem, next string) bool {
 	if i.Decision != nil && (i.Decision.Kind == "exhausted" || i.Decision.Kind == "no_progress") {
 		return true
 	}
-	return next == "implement" && factoryNextRound(i, next) > factoryAllowance(i)
+	if next != "implement" {
+		return false
+	}
+	round := factoryNextRound(i, next)
+	if !factoryRoundOpensRepair(i, round, len(i.Effects)) {
+		return false
+	}
+	return factoryRepairRounds(i)+1 > factoryAllowance(i)
 }
 
 // factoryWorkerFacts reports the item's newest worker as the fleet holds it, and

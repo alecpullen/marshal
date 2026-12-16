@@ -875,6 +875,61 @@ void main() {
     expect(find.text('Waiting for work to finish'), findsOneWidget);
     expect(find.text('Withdraw restart'), findsOneWidget);
   });
+  // Fast restart R8: the Daemon update says the kind, marks the blockers a
+  // hand-over leaves running, and shows the timing.
+  testWidgets('a hand-over shows carried-over blockers', (tester) async {
+    final box = _Bridge(
+      _document(
+        drain: _drain(
+          kind: 'handover',
+          blockers: [
+            _blocker(
+              owner: 'agent-worker-a',
+              name: 'worker-a',
+              running: 1,
+              carriedOver: true,
+            ),
+          ],
+        ),
+      ),
+    );
+    final model = _model({'box': box});
+    await model.observeDrain('box');
+
+    await pump(tester, model);
+    await open(tester, 'box');
+    expect(find.textContaining('Hand-over'), findsOneWidget);
+    expect(find.textContaining('carried over'), findsOneWidget);
+  });
+
+  testWidgets('timing is shown after activation', (tester) async {
+    final requested = DateTime.utc(2026, 11, 17, 4, 2).millisecondsSinceEpoch;
+    final activated = DateTime.utc(2026, 11, 17, 4, 6).millisecondsSinceEpoch;
+    final box = _Bridge(
+      _document(
+        drain: _drain(
+          kind: 'full',
+          phase: 'activating',
+          requestedAt: requested,
+          activatedAt: activated,
+          longestBlocker: const {
+            'kind': 'owner',
+            'name': 'worker child',
+            'seconds': 240,
+          },
+        ),
+      ),
+    );
+    final model = _model({'box': box});
+    await model.observeDrain('box');
+
+    await pump(tester, model);
+    await open(tester, 'box');
+    expect(find.text('Requested'), findsOneWidget);
+    expect(find.text('Activated'), findsOneWidget);
+    expect(find.text('Held longest'), findsOneWidget);
+    expect(find.textContaining('worker child, for 4m'), findsOneWidget);
+  });
 }
 
 /// One host's bridge, as a test scripts it: the document GET /api/daemon
@@ -1002,6 +1057,11 @@ Map<String, dynamic> _drain({
   List<Map<String, dynamic>> blockers = const [],
   String? reason,
   String? action,
+  String? kind,
+  String? fullReason,
+  int? requestedAt,
+  int? activatedAt,
+  Map<String, dynamic>? longestBlocker,
 }) => {
   'instanceId': instance,
   'operationId': ?operation,
@@ -1013,6 +1073,11 @@ Map<String, dynamic> _drain({
   'observedAt': 1763300040000,
   'reason': ?reason,
   'action': ?action,
+  if (kind != null) 'kind': kind,
+  if (fullReason != null) 'fullReason': fullReason,
+  'requestedAt': ?requestedAt,
+  'activatedAt': ?activatedAt,
+  if (longestBlocker != null) 'longestBlocker': longestBlocker,
   if (blockers.isNotEmpty) 'blockers': blockers,
 };
 
@@ -1038,6 +1103,7 @@ Map<String, dynamic> _blocker({
   int running = 0,
   int waiting = 0,
   bool installing = false,
+  bool carriedOver = false,
   String? work,
   String instance = 'daemon-box',
 }) => {
@@ -1047,6 +1113,7 @@ Map<String, dynamic> _blocker({
   'running': running,
   'waiting': waiting,
   'installing': installing,
+  if (carriedOver) 'carriedOver': true,
   if (work != null)
     'work': {
       'instanceId': instance,

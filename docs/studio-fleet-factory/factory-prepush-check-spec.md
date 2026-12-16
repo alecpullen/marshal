@@ -104,3 +104,58 @@ command read-only on the item's Settings, beside its other approved settings.
 `scripts/ci/prepush_test.sh` exercises it against throwaway checkouts: a Go-only
 change, an app change, an app change with no flutter, a failing Go check, and a
 run with no base.
+
+## Approved isolated profiles (plan 1, design D1–D2)
+
+An approval may select a fast pre-publish profile instead of `prePushCheck`
+(`FactoryConfig.PrePublishProfile`); selecting both is refused. The user-global
+`[[verification.profiles]]` catalog (example:
+`docs/studio-fleet-factory/verification-profiles.example.toml`) owns the argv
+vector, allowed canonical projects, timeout (at most 120 s), workspace
+capability and optional image identity. A project config cannot define profiles;
+it is ignored and diagnosed. Plans and project defaults may name a profile and
+nothing else — never a command, path, flag, script or environment override. A
+dry run, approval and every later revision resolve the name through the host's
+`host/verification_profiles` operation and freeze the descriptor, including its
+settings digest, on `FactoryApproval.PrePublish`. The profile catalog digest is
+part of the settings version, so a profile changed between review and approval
+is refused as a settings conflict.
+
+`session/verification_run` runs the frozen profile against the exact committed
+candidate in a disposable checkout derived from the worker's owned session:
+base/head/tree and profile digest are machine-owned, the original worktree is
+left untouched (even when dirty), the executable identity is rechecked and may
+not live in the project tree, the environment is an allowlist with a private
+HOME and no provider credentials, and cancellation/timeout kills the process
+group. It returns bounded typed evidence (`FactoryVerificationEvidence`) with
+item and effect identity, approval revision, phase, candidate identity, profile
+digest, environment, duration, verdict, exit reason and a short sanitized
+diagnostic. `scripts/ci/prepush.sh` now gives typed results through its exit
+status: 0 passed, 1 test failure, 2 setup failure, 3 required portion
+unavailable.
+
+Hooks extended by the change:
+
+- **publish** (`web/bridge/factory_effects.go`) and **update**
+  (`web/bridge/factory_merge_target.go`) call `factoryRunPrePushForPush` after
+  the commit or merge and before the push. The profile path runs the frozen
+  descriptor; the legacy `prePushCheck` path is unchanged.
+- **controller dispatch** writes `prepush_started` intent in the same journal
+  append that dispatches a profile push effect, and dispatches profile publish
+  asynchronously so a slow check does not hold the scheduler pass open for
+  other eligible items.
+- **`CompleteFactoryEffect`** records bounded evidence on the round; a failed
+  test reuses the same-round repair path and three-failure cap, while
+  unavailable/timeout raises `prepush_unavailable` for a person. Late or
+  duplicate results are rejected by the existing effect recovery model.
+- **prompts** name the profile, verdict/exit reason and bounded diagnostic for a
+  same-round repair; **timeline** splits the recorded check duration into a
+  `prepublish` span so it is not counted as publish work twice.
+
+An unsupported workspace surfaces as a person's decision, never as an
+implementer repair: `host/verification_profiles` reports `capability.available:
+false` with the reason (for example a passthrough sandbox or a container runtime
+that cannot start), approval refuses the profile on that host, and a run that
+cannot meet the capability returns `unavailable` evidence mapped to
+`prepush_unavailable`'s decision with the host-side reason. Legacy configured
+command checks keep their existing behavior and journal bytes.

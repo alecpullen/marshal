@@ -251,3 +251,57 @@ func factoryClonePrePublish(p *FactoryPrePublishProfile) *FactoryPrePublishProfi
 type factoryVerificationRunWire struct {
 	Evidence contract.FactoryVerificationEvidence `json:"evidence"`
 }
+
+// factoryPrePublishExecutor runs one approved profile against a worker's
+// committed candidate through the worker's own session. It is a seam so a test
+// can state the typed evidence a slow, stale or failed run returns without a
+// live agent process.
+type factoryPrePublishExecutor interface {
+	RunPrePublish(ctx context.Context, item FactoryItem, effect FactoryEffect, worker FactoryWorker, profile *FactoryPrePublishProfile, base, head, tree string) (FactoryVerificationEvidence, error)
+}
+
+// verifyPrePublish is the production adapter's half: one session/verification_run
+// call to the worker's agent, carrying only machine-owned identities and the
+// frozen profile digest. The agent derives the checkout and project from the
+// owned session, so the bridge passes no path or command.
+func (f *factoryEffects) verifyPrePublish(ctx context.Context, item FactoryItem, e FactoryEffect, worker FactoryWorker, profile *FactoryPrePublishProfile, base, head, tree string) (FactoryVerificationEvidence, error) {
+	if f != nil && f.prePublish != nil {
+		return f.prePublish.RunPrePublish(ctx, item, e, worker, profile, base, head, tree)
+	}
+	if f == nil || f.fleet == nil {
+		return FactoryVerificationEvidence{}, fmt.Errorf("%w: fleet unavailable", ErrFactoryRefused)
+	}
+	if profile == nil || profile.Name == "" || profile.Digest == "" {
+		return FactoryVerificationEvidence{}, fmt.Errorf("%w: frozen profile descriptor missing", ErrFactoryRefused)
+	}
+	workerID := strings.TrimSpace(worker.AgentID)
+	if workerID == "" {
+		workerID = strings.TrimSpace(worker.SessionID)
+	}
+	if workerID == "" {
+		return FactoryVerificationEvidence{}, fmt.Errorf("%w: worker session missing", ErrFactoryRefused)
+	}
+	revision := e.ApprovalRevision
+	if len(item.Approvals) > 0 {
+		revision = item.Approvals[len(item.Approvals)-1].Revision
+	}
+	params := map[string]any{
+		"itemId":           item.ID,
+		"effectId":         e.ID,
+		"approvalRevision": revision,
+		"profileDigest":    profile.Digest,
+		"baseSha":          base,
+		"headSha":          head,
+		"treeSha":          tree,
+		"phase":            "prepublish",
+	}
+	raw, err := f.fleet.agentCall(ctx, workerID, factoryVerificationRunMethod, "verification_run", params)
+	if err != nil {
+		return FactoryVerificationEvidence{}, err
+	}
+	var res factoryVerificationRunWire
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return FactoryVerificationEvidence{}, fmt.Errorf("decode verification evidence: %w", err)
+	}
+	return res.Evidence, nil
+}

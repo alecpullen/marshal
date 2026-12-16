@@ -32,6 +32,88 @@ func factoryAllowance(i FactoryItem) int {
 	return n
 }
 
+// factoryRoundSpends reports whether a round with these causes spends the
+// approval's allowance: the repairs do — first, ci, review, continuation — and a
+// round whose only causes are a merge, a question or a resume is free, so main
+// moving costs the person nothing. A round with no causes at all is one
+// journalled before rounds recorded them, and it counts as it always did (design
+// D1).
+func factoryRoundSpends(causes []string) bool {
+	if len(causes) == 0 {
+		return true
+	}
+	for _, c := range causes {
+		switch c {
+		case contract.FactoryRoundCauseFirst, contract.FactoryRoundCauseCI,
+			contract.FactoryRoundCauseReview, contract.FactoryRoundCauseContinuation:
+			return true
+		}
+	}
+	return false
+}
+
+// factoryRepairRounds counts the rounds of the item's journal that spend its
+// allowance: the repairs, and every round journalled before rounds recorded
+// their causes (design D1).
+func factoryRepairRounds(i FactoryItem) int {
+	n := 0
+	for _, r := range i.Rounds {
+		if factoryRoundSpends(r.Causes) {
+			n++
+		}
+	}
+	return n
+}
+
+// factoryRetryRoundsNeeded is how many rounds a retry of the item has to buy for
+// it to derive the step its stop interrupted. A round-stopping decision is only
+// cleared by a grant that extends the allowance after the newest finished round,
+// so the simulated grant is the difference between the repairs spent and the
+// repairs allowed, counting the one the retry runs — never the raw number of
+// rounds the journal holds, which merges, questions and resumes pad without
+// spending anything (design D1).
+func factoryRetryRoundsNeeded(i FactoryItem) int {
+	need := factoryRepairRounds(i) + 1 - factoryAllowance(i)
+	if need < 1 {
+		need = 1
+	}
+	return need
+}
+
+// factoryRoundOpensRepair reports whether the implement round the pass would
+// open is a new repair that spends one more of the approval's rounds. A turn
+// that runs in a round the journal already holds spends nothing more — the
+// round was counted when it opened (design D2) — and nor does a round whose only
+// causes are a merge, a question or a resume (design D1).
+func factoryRoundOpensRepair(i FactoryItem, round, at int) bool {
+	for _, r := range i.Rounds {
+		if r.Number == round {
+			return false
+		}
+	}
+	return factoryRoundSpends(factoryRoundCauseNames(i, round, at))
+}
+
+// factoryRoundNumbered is the round numbered round, and whether the journal
+// holds it.
+func factoryRoundNumbered(i FactoryItem, round int) (FactoryRound, bool) {
+	for _, r := range i.Rounds {
+		if r.Number == round {
+			return r, true
+		}
+	}
+	return FactoryRound{}, false
+}
+
+// factoryEffectIDAt is the id of the effect at position at, or empty when no
+// effect is journalled there yet.
+func factoryEffectIDAt(i FactoryItem, at int) string {
+	if at >= 0 && at < len(i.Effects) {
+		return i.Effects[at].ID
+	}
+	return ""
+}
+
 // factoryRemainingMessage renders a hand-back's remaining list for the journal
 // and for the decision a person reads: one line, each item as the turn worded
 // it, so neither has to parse prose to find the work that is left. An empty
@@ -424,10 +506,7 @@ func factoryResumeTo(i FactoryItem, now time.Time) string {
 				// as the initial approval grant.
 				cleared.Grants = append(cleared.Grants, FactoryGrant{ID: "synthetic-initial"})
 			}
-			need := len(cleared.Rounds) + 1 - factoryAllowance(cleared)
-			if need < 1 {
-				need = 1
-			}
+			need := factoryRetryRoundsNeeded(cleared)
 			cleared.Grants = append(cleared.Grants, FactoryGrant{
 				ID:               "synthetic-retry",
 				AdditionalRounds: need,
@@ -710,7 +789,12 @@ func factoryNextBased(i *FactoryItem, kind, role string, round int, base string,
 		switch {
 		case sameRound:
 			// The round is already in the journal and this turn answers it, so
-			// there is nothing to open and nothing to append.
+			// there is nothing to open and nothing to append. What the round is
+			// for can still change: a turn that continues it after an answered
+			// question or an interruption is exactly the cause the round had not
+			// recorded when it opened, so its causes are re-derived and merged in
+			// (design D1, D2).
+			factoryRestampRoundCauses(i, len(i.Rounds)-1, len(i.Effects)-1)
 		case len(i.Rounds) > 0 && i.Rounds[len(i.Rounds)-1].Number == round && i.Rounds[len(i.Rounds)-1].ImplementEffectID == "":
 			// The round a new_pr choice started (factoryDeliveryRoundAwaited) is
 			// this implement's: it keeps the base and the start the choice
@@ -722,7 +806,7 @@ func factoryNextBased(i *FactoryItem, kind, role string, round int, base string,
 			if roundBase == "" {
 				roundBase = factoryRoundBase(*i)
 			}
-			i.Rounds = append(i.Rounds, FactoryRound{Number: round, ApprovalRevision: e.ApprovalRevision, ImplementEffectID: e.ID, BaseSHA: roundBase, StartedAt: now})
+			i.Rounds = append(i.Rounds, FactoryRound{Number: round, ApprovalRevision: e.ApprovalRevision, ImplementEffectID: e.ID, BaseSHA: roundBase, Causes: factoryRoundCauseNames(*i, round, len(i.Effects)-1), StartedAt: now})
 		}
 	case "review":
 		i.State = "reviewing"
@@ -751,12 +835,18 @@ func factoryPRMatches(i FactoryItem, p FactoryPR) bool {
 	return p.Number == saved.Number && factoryForgeID(p) == factoryForgeID(saved) && p.HeadRef == i.Branch && p.BaseRef == base && saved.HeadRef == i.Branch && saved.BaseRef == base
 }
 
-// factoryDeliveryMergeContinued reports whether the run was explicitly
-// continued and p is the delivery pull request the completion's merge batch
-// merged. Only a batch that merged this pull request itself and was authorized
-// to carry on keeps the run: a pull request closed outside the factory, or one
-// the batch never merged, is an ordinary external closure.
-func factoryDeliveryMergeContinued(i FactoryItem, p FactoryPR) bool {
+// factoryDeliveryMergeFinishes reports whether p is the delivery pull request
+// the completion's own merge batch merged, under the Complete and merge the
+// person pressed. That is the merge the person already decided: a run still
+// going is finished where the merge left it, and no delivery decision is raised
+// (design D3).
+//
+// Only a batch that merged this pull request itself, authorized to complete the
+// item and told to keep the run, finishes it. A pull request closed outside the
+// factory, one the batch never merged, and a completion that asked for the run
+// to stop are something else: the merge the person decided about is not that
+// one, so the closure takes the path the item's state earns.
+func factoryDeliveryMergeFinishes(i FactoryItem, p FactoryPR) bool {
 	if i.Completion == nil || i.Completion.Batch == nil {
 		return false
 	}
@@ -772,22 +862,88 @@ func factoryDeliveryMergeContinued(i FactoryItem, p FactoryPR) bool {
 	return false
 }
 
+// factoryRunGoing reports whether the item is a run that is still going: the
+// factory owns its state, so it is neither closed nor stopping, and the
+// completion the person called has not been recorded.
+//
+// It is read from the journal alone, which is what makes it stable across the
+// passes a merge takes: a merge first seen while an effect was in flight is
+// judged the same way on the later pass that asks, and a merge first seen after
+// the work stopped is an ordinary closure on every pass.
+func factoryRunGoing(i FactoryItem) bool {
+	return factoryOwnsState(i.State) && i.State != "stopping" && factoryCompletionStatus(i) != "complete"
+}
+
+// factoryClosureMode is what a delivery pull request's closure does to the
+// item's run.
+type factoryClosureMode int
+
+const (
+	// factoryClosureCloses ends the item as an ordinary external closure: the
+	// pull request was closed without merging, or nothing about the run is left
+	// for the person to decide.
+	factoryClosureCloses factoryClosureMode = iota
+	// factoryClosureAsks keeps the run — its checkout, its workers and their
+	// outputs — and stops the item on the delivery question: what does the run do
+	// next (factoryApplyDeliveryChoice).
+	factoryClosureAsks
+	// factoryClosureFinishes ends the run where the merge left it, exactly as the
+	// finish choice does, because the person's Complete and merge made the merge.
+	factoryClosureFinishes
+)
+
+// factoryClosureModeOf answers what the merge or closure p does to the item's
+// run.
+//
+// A run that is still going when its delivery pull request merges asks the
+// person what it does next. That is what keeps a merge nobody decided about —
+// someone merging on the forge, or a completion that was asked to merge only —
+// from silently cancelling work in flight and dropping a checkout the person
+// may still want. The person's own Complete and merge is the answer already
+// given: the factory made the merge itself, so the run is finished and nothing
+// is asked (design D3).
+func factoryClosureModeOf(i FactoryItem, p FactoryPR) factoryClosureMode {
+	if p.State != "merged" {
+		// A pull request closed without merging lands no work, so there is
+		// nothing for a run to continue and the item closes as it always did.
+		return factoryClosureCloses
+	}
+	if factoryDeliveryMergeFinishes(i, p) {
+		return factoryClosureFinishes
+	}
+	if factoryRunGoing(i) {
+		return factoryClosureAsks
+	}
+	return factoryClosureCloses
+}
+
 // Record external closure before cleanup; stopping retains worker and branch
 // ownership across cancellation, uncertain observations, and process restart.
 //
-// continued is the user's own run choice after a completion merged the delivery
-// pull request: the run keeps its checkout and its outputs, an effect in flight
-// is allowed to settle, and the item is asked what the continued run does next
-// instead of being closed. Nothing is published or dispatched against a merged
-// pull request meanwhile, because a decision blocks dispatch exactly as
-// needs_input always has.
-func factoryBeginClosure(i *FactoryItem, p FactoryPR, now time.Time, continued bool) {
+// The merge or closure is journalled first, and factoryClosureModeOf decides
+// what it does to the run: the person's own Complete and merge finishes the run
+// in this same update, with no question and with the closing steps a finish
+// takes (factorySettleClosedRun); a run that is still going keeps its checkout
+// and its outputs, an effect in flight is allowed to settle, and the item is
+// asked what the run does next instead of being closed; anything else closes
+// the item as an ordinary external closure. Nothing is published or dispatched
+// against a merged pull request meanwhile, because a decision blocks dispatch
+// exactly as needs_input always has.
+func factoryBeginClosure(i *FactoryItem, p FactoryPR, now time.Time) {
 	last := len(i.PRs) - 1
 	recorded := i.PRs[last].State
 	i.PRs[last].State = p.State
-	if continued {
+	switch factoryClosureModeOf(*i, p) {
+	case factoryClosureFinishes:
+		// The completion's record shows Complete and merge, and its own batch
+		// made this merge: the person has already said what the run does, so the
+		// finish choice is applied here, in the update that records the merge,
+		// and the history says which decision of theirs ended it.
+		factorySettleClosedRun(i, "the person's Complete and merge finished the run")
+		i.History = append(i.History, FactoryEvent{At: now, Kind: "delivery_finished", Message: fmt.Sprintf("the person's Complete and merge merged delivery pull request #%d; the run ends here", p.Number)})
+	case factoryClosureAsks:
 		if recorded != p.State {
-			i.History = append(i.History, FactoryEvent{At: now, Kind: "delivery_merge_continued", Message: fmt.Sprintf("delivery pull request #%d merged by the completion; the run continues and keeps its checkout", p.Number)})
+			i.History = append(i.History, FactoryEvent{At: now, Kind: "delivery_merge_continued", Message: fmt.Sprintf("delivery pull request #%d merged while the run was going; the run keeps its checkout and is asked what it does next", p.Number)})
 		}
 		for _, e := range i.Effects {
 			if e.Status == "dispatched" || e.Status == "uncertain" {
@@ -808,12 +964,12 @@ func factoryBeginClosure(i *FactoryItem, p FactoryPR, now time.Time, continued b
 		// on a later pass when an effect in flight made this one record the merge
 		// and wait.
 		if i.Decision == nil && (i.Delivery == nil || i.Delivery.Branch != "" && p.HeadRef == i.Delivery.Branch) {
-			factoryDecision(i, "delivery_decision", fmt.Sprintf("the completion merged delivery pull request #%d; decide what the continued run does next", p.Number), now)
+			factoryDecision(i, "delivery_decision", fmt.Sprintf("delivery pull request #%d merged while the run was going; decide what the run does next", p.Number), now)
 		}
-		return
+	default:
+		factorySettleClosedRun(i, "PR closed before dispatch")
+		i.History = append(i.History, FactoryEvent{At: now, Kind: "pr_closed", Message: "external PR " + p.State + "; cleaning up owned workers"})
 	}
-	factorySettleClosedRun(i, "PR closed before dispatch")
-	i.History = append(i.History, FactoryEvent{At: now, Kind: "pr_closed", Message: "external PR " + p.State + "; cleaning up owned workers"})
 }
 
 // factoryClosureRecorded reports whether the journal already holds this
@@ -880,7 +1036,7 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 // person with a repeated_failure decision instead, and the derivation is thrown
 // away with it, so a loop of any kind is interrupted here rather than at the
 // path that happened to be retrying.
-func advanceFactoryGated(view factoryItemView, item FactoryItem, observed FactoryObservation, now time.Time, stepGate func(kind string) bool) (FactoryItem, *FactoryEffect, error) {
+func advanceFactoryGated(view factoryItemView, item FactoryItem, observed FactoryObservation, now time.Time, stepGate func(kind, role string) bool) (FactoryItem, *FactoryEffect, error) {
 	next, e, err := deriveFactoryEffect(view, item, observed, now, stepGate)
 	if err != nil || e == nil {
 		return next, e, err
@@ -900,7 +1056,7 @@ func advanceFactoryGated(view factoryItemView, item FactoryItem, observed Factor
 
 // deriveFactoryEffect is the derivation advanceFactoryGated guards: one next
 // effect from the item's durable state and the fresh observation, or none.
-func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed FactoryObservation, now time.Time, stepGate func(kind string) bool) (FactoryItem, *FactoryEffect, error) {
+func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed FactoryObservation, now time.Time, stepGate func(kind, role string) bool) (FactoryItem, *FactoryEffect, error) {
 	i := factoryCopy(item)
 	now = now.UTC()
 	if i.State == "queued" && i.BaseSHA == "" {
@@ -926,7 +1082,7 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 		observed.PR = nil
 	}
 	if len(i.PRs) > 0 && observed.PR != nil && (observed.PR.State == "closed" || observed.PR.State == "merged") && i.State != "closed" && i.State != "stopping" {
-		factoryBeginClosure(&i, *observed.PR, now, factoryDeliveryMergeContinued(i, *observed.PR))
+		factoryBeginClosure(&i, *observed.PR, now)
 		return i, nil, nil
 	}
 	if i.Decision != nil || i.State == "draft" || i.State == "stopped" || i.State == "stopping" || i.State == "recovering" || i.State == "closed" || i.State == "discarded" {
@@ -1691,6 +1847,22 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				role = "implementer"
 			}
 		case "set_draft":
+			if step, ok := factoryDraftForWork(i, last.ID); ok && last.Outcome != nil && last.Outcome.Confirmed && last.Outcome.Error == "" {
+				// The draft was the first step of the step the item owes: the
+				// pull request is a draft now, so that step is derived again,
+				// exactly as it would have been had it been one already.
+				kind = step
+				role = factoryStepRole(step)
+				if kind == "update" {
+					target := strings.TrimSpace(observed.TargetHead)
+					if observed.PR == nil || observed.PR.State != "open" || observed.Error != "" || target == "" {
+						i.State = "checking"
+						return i, nil, nil
+					}
+					base = target
+				}
+				break
+			}
 			if factoryDraftForConflict(i, last.ID) && last.Outcome != nil && last.Outcome.Confirmed && last.Outcome.Error == "" {
 				// The ready pull request is a draft so that the implementer can
 				// merge the target branch into it. The repair needs the target
@@ -1771,12 +1943,29 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 		}
 	}
 	if kind == "implement" {
+		// continuesRound is set when this turn is the newest round's own work
+		// continued rather than a new round opened (design D2). The rules that
+		// govern a new round — readiness, progress, convergence, the allowance —
+		// are about rounds and do not apply to it.
+		continuesRound := false
 		if prePushRepair {
 			// The check failed before anything was pushed, so this turn answers
 			// it in the round it is already in: the round is not spent, and the
 			// rules that govern a new round — readiness, progress, convergence,
 			// the allowance — are about rounds and do not apply (design C4).
 			round = len(i.Rounds)
+		} else if n, continues := factoryRoundContinues(i, ""); continues {
+			// Work that is not a repair stays in its round (design D2): the turn
+			// a question's answer unblocks, and the turn a restart, a recovery or
+			// a confirmed stop interrupted, are the round's own work, so they run
+			// in it and spend nothing. The free work is bounded the way a pre-push
+			// failure is: a round resumed three times without publishing anything
+			// is a person's question rather than another turn.
+			if resumes := factoryRoundFreeResumes(i, i.Rounds[len(i.Rounds)-1]); resumes >= factoryRoundFreeResumeLimit {
+				factoryFreeResumeDecision(&i, i.Rounds[len(i.Rounds)-1], resumes, now)
+				return i, nil, nil
+			}
+			round, continuesRound = n, true
 		} else {
 			if factoryRestackRepairPending(i) != nil {
 				// An attempt of the repair that failed before it published left a
@@ -1792,7 +1981,7 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			// implement takes it rather than opening a round after it.
 			round = i.Rounds[len(i.Rounds)-1].Number
 		}
-		if len(i.Rounds) > 0 && !prePushRepair {
+		if len(i.Rounds) > 0 && !prePushRepair && !continuesRound {
 			prev := i.Rounds[len(i.Rounds)-1]
 			// A conflict repair of a ready item follows a round that was reviewed
 			// and passed: that round is what conflicts now, so it is the reason
@@ -1821,7 +2010,7 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				return i, nil, nil
 			}
 		}
-		if kind == "implement" && !prePushRepair {
+		if kind == "implement" && !prePushRepair && !continuesRound {
 			// The rounds are not converging: the reviews of this approval keep
 			// finding as much as they did, so another round buys the same
 			// repair again. That is said as its own stop, and before the
@@ -1835,7 +2024,7 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				return i, nil, nil
 			}
 		}
-		if kind == "implement" && round > factoryAllowance(i) && !factoryRestackRepair(last) && factoryRestackRepairPending(i) == nil {
+		if kind == "implement" && factoryRoundOpensRepair(i, round, len(i.Effects)) && factoryRepairRounds(i)+1 > factoryAllowance(i) && !factoryRestackRepair(last) && factoryRestackRepairPending(i) == nil {
 			reason := "implementation round allowance exhausted"
 			// A conflict the journal still owes a merge of is what the round
 			// would be for, so the stop says so rather than that the count ran
@@ -1896,11 +2085,29 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			// bridge's git did not prove descends from the recorded one.
 			if observed.PR != nil && len(i.Rounds) > 0 && (!factoryPRMatches(i, *observed.PR) || observed.PR.HeadSHA != i.Rounds[len(i.Rounds)-1].HeadSHA || observed.PR.BaseSHA != factoryRoundPRBase(i, i.Rounds[len(i.Rounds)-1])) {
 				factoryDecision(&i, "conflict", "PR revision changed after review", now)
+			} else if factoryReadyEvidenceDraftOwed(i, observed) && factoryJournalPRNotDraft(i) {
+				// The round is reviewed and green on the factory's own pull
+				// request, at its head over the base the round stands on, and
+				// the draft the ready step reads is the one thing missing: the
+				// item is not left with nothing to do, and the ready step
+				// derives again once the pull request is a draft.
+				return i, factoryDraftForStep(&i, "set_ready", now), nil
 			} else {
 				i.State = "checking"
 			}
 			return i, nil, nil
 		}
+	}
+	// A pull request the journal records as not a draft is a ready one: the
+	// factory marked it ready and the item has since gone back to work. Work —
+	// a restack, an implement, a review, an update — returns it to draft first,
+	// before the step runs and before any parked worker is resumed for it, so
+	// the ready step can fire again when the work is done and green and a
+	// person never reads a pull request as ready while its branch is rewritten.
+	// One rule covers every exit from ready: a refused merge, an answered need
+	// conflict, a retry.
+	if factoryWorkStep(kind) && factoryPRNeedsDraft(i, observed) {
+		return i, factoryDraftForStep(&i, kind, now), nil
 	}
 	// A step that runs in the implementer's checkout or session cannot run on a
 	// parked worker: the resume that reloads its saved session comes first,
@@ -1923,7 +2130,7 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			}
 		}
 	}
-	if stepGate != nil && factoryLaneEffects[kind] && !stepGate(kind) {
+	if stepGate != nil && factoryLaneEffects[kind] && !stepGate(kind, role) {
 		return i, nil, nil
 	}
 	e := factoryNextBased(&i, kind, role, round, base, now)
@@ -2439,14 +2646,35 @@ func factoryDraftForNeeds(i FactoryItem, effectID string) (string, bool) {
 	return "", false
 }
 
+// factoryReadyEvidence reports whether everything the ready step reads holds:
+// the pull request is the item's own, open and a draft, at the round's head on
+// the base the round stands on; the round is reviewed and its checks passed
+// there.
 func factoryReadyEvidence(i FactoryItem, o FactoryObservation) bool {
+	return factoryReadyEvidenceOn(i, o, true)
+}
+
+// factoryReadyEvidenceDraftOwed reports whether the ready step's evidence
+// holds in every part but the draft: the pull request is the item's own, open
+// and not a draft, at the round's head on the base the round stands on; the
+// round is reviewed and its checks passed there. The draft is the one thing
+// the ready step still lacks, and the pull request is the factory's own, so
+// returning it to draft and reading it ready again is safe.
+func factoryReadyEvidenceDraftOwed(i FactoryItem, o FactoryObservation) bool {
+	return factoryReadyEvidenceOn(i, o, false)
+}
+
+// factoryReadyEvidenceOn is the ready step's evidence with the draft flag it
+// reads: true asks for a draft pull request, and false for one that is not a
+// draft.
+func factoryReadyEvidenceOn(i FactoryItem, o FactoryObservation, draft bool) bool {
 	if len(i.Rounds) == 0 || len(i.PRs) == 0 || o.PR == nil || o.CI == nil {
 		return false
 	}
 	r := i.Rounds[len(i.Rounds)-1]
 	p := o.PR
 	conf := i.Approvals[len(i.Approvals)-1].Config
-	if !factoryPRMatches(i, *p) || p.State != "open" || !p.Draft || p.HeadSHA == "" || p.BaseSHA == "" || p.HeadSHA != r.HeadSHA || !factoryPRBaseSeen(i, r, p.BaseSHA) || o.CI.HeadSHA != r.HeadSHA || !factoryRoundReviewed(i, r) {
+	if !factoryPRMatches(i, *p) || p.State != "open" || p.Draft != draft || p.HeadSHA == "" || p.BaseSHA == "" || p.HeadSHA != r.HeadSHA || !factoryPRBaseSeen(i, r, p.BaseSHA) || o.CI.HeadSHA != r.HeadSHA || !factoryRoundReviewed(i, r) {
 		return false
 	}
 	status, _ := EvaluateFactoryCI(*o.CI, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged)
@@ -2870,6 +3098,13 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			factoryChecksStarted(&i, now, "the pull request went back to draft because a need left ready; the item waits on the checks of the head it re-readies")
 			break
 		}
+		if step, ok := factoryDraftForWork(i, effectID); ok {
+			// The ready pull request went back to draft so the step the item
+			// owes runs on a draft: nothing was revoked, and the step the
+			// journal names is the next one derived.
+			factoryChecksStarted(&i, now, factoryDraftForWorkReason(step))
+			break
+		}
 		factoryDecision(&i, "conflict", "PR readiness revoked after revision or CI evidence changed", now)
 	}
 	i.History = append(i.History, FactoryEvent{At: now, Kind: "effect_completed", EffectID: effectID, Message: e.Kind})
@@ -2953,6 +3188,15 @@ type FactoryController struct {
 	// without filling a disk, and so a platform that cannot answer reports
 	// unknown rather than zero. Nil is the platform default.
 	diskSpace func(path string) (free, total int64, ok bool)
+	// planUsageMu guards planUsage, the seam the factory reads a provider's
+	// subscription-plan usage through (factory_provider_usage.go). It is its own
+	// lock because the seam is read from paths that already hold mu.
+	planUsageMu sync.Mutex
+	// planUsage is plan 2's holder, answering a provider's newest reading and
+	// whether it is fresh, every reading this host holds, and an ask for new
+	// ones. A zero value is a host with no reader, and the factory then plans
+	// exactly as it did before this design (plan 4 decision 5).
+	planUsage factoryPlanUsage
 	// workerAsk reads the request a worker's agent is parked on, from the fleet
 	// (factory_worker_ask.go). It is guarded by obsMu. Nil reports none.
 	workerAsk func(agentID string) (FactoryWorkerAsk, bool)
@@ -3199,7 +3443,7 @@ func (c *FactoryController) RequestRepair(itemID, requestID, reason string) (Fac
 		case "draft", "closed", "stopped", "discarded":
 			return fmt.Errorf("%w: item %s is %s", ErrFactoryConflict, dst.ID, dst.State)
 		}
-		if len(dst.Rounds) >= factoryAllowance(*dst) {
+		if factoryRepairRounds(*dst) >= factoryAllowance(*dst) {
 			dst.Grants = append(dst.Grants, FactoryGrant{
 				ID: requestID, Reason: reason, AdditionalRounds: 1, At: c.now(),
 			})
@@ -3661,32 +3905,28 @@ func factoryEffectInFlight(i FactoryItem) bool {
 }
 
 // factoryScheduleOrder is the order one tick visits the journal's items in
-// (spec §3.2): the items that have already started, then the ones that have
-// not, each group in the queue's order. That order is the rank a person set,
-// and — for items carrying none — approval time and then id, exactly as the
-// queue is read, so the scheduler starts work in the order the person sees it.
-// An item with an effect in flight is left out of the order: it is reconciled
-// by the passes before this one, and it must not stop the items behind it from
-// advancing.
+// (spec §3.2, priority design D3): the better effective priority first, then the
+// items that have already started before the ones that have not, then the
+// queue's own order — the rank a person set and, for items carrying none,
+// approval time and id.
+//
+// It is the lane gate's comparator (factoryLaneBefore), so the order a pass
+// visits items in and the order the gate reads them can never disagree. An item
+// with an effect in flight is left out: it is reconciled by the passes before
+// this one, and it must not stop the items behind it from advancing.
 func factoryScheduleOrder(items []FactoryItem) []FactoryItem {
-	started := make([]FactoryItem, 0, len(items))
-	fresh := make([]FactoryItem, 0, len(items))
+	eff := factoryEffectivePriorities(items)
+	order := make([]FactoryItem, 0, len(items))
 	for _, i := range items {
 		if factoryEffectInFlight(i) {
 			continue
 		}
-		if len(i.Effects) > 0 {
-			started = append(started, i)
-			continue
-		}
-		fresh = append(fresh, i)
+		order = append(order, i)
 	}
-	byRank := func(group []FactoryItem) {
-		sort.SliceStable(group, func(a, b int) bool { return factoryRankLess(group[a], group[b]) })
-	}
-	byRank(started)
-	byRank(fresh)
-	return append(started, fresh...)
+	sort.SliceStable(order, func(a, b int) bool {
+		return factoryLaneBefore(order[a], order[b], eff)
+	})
+	return order
 }
 
 // factoryLanesNow is how many lanes this factory may run: the host setting
@@ -3711,7 +3951,7 @@ func (c *FactoryController) factoryLanesNow() int {
 // call, exactly as the scheduler derives it, so the answer can never drift from
 // the work the controller would dispatch next.
 func (c *FactoryController) Queue() FactoryQueueStatus {
-	status := FactoryQueueStatus{Lanes: c.factoryLanesNow(), Items: []FactoryQueueEntry{}}
+	status := FactoryQueueStatus{Lanes: c.factoryLanesNow(), Items: []FactoryQueueEntry{}, Next: []FactoryQueueNext{}}
 	if c == nil || c.store == nil {
 		return status
 	}
@@ -3728,9 +3968,23 @@ func (c *FactoryController) Queue() FactoryQueueStatus {
 		}
 		owned = append(owned, i)
 	}
-	sort.SliceStable(owned, func(a, b int) bool { return factoryRankLess(owned[a], owned[b]) })
+	// The queue is read in effective priority order, then by rank within each
+	// tier, from one derivation over the same snapshot the entries are built
+	// from (priority design D3). The entry carries the tier, the effective tier
+	// and the item that raised it, so a client renders what the scheduler used
+	// rather than re-deriving it.
+	eff := queue.priorities()
+	sort.SliceStable(owned, func(a, b int) bool { return factoryQueueBefore(owned[a], owned[b], eff) })
 	for _, i := range owned {
-		entry := FactoryQueueEntry{ItemID: i.ID, Rank: i.Rank, Lane: factoryHoldsLane(i)}
+		priority := eff[i.ID]
+		entry := FactoryQueueEntry{
+			ItemID:            i.ID,
+			Rank:              i.Rank,
+			Lane:              factoryHoldsLane(i),
+			Priority:          priority.Own,
+			EffectivePriority: priority.Effective,
+			InheritedFrom:     priority.InheritedFrom,
+		}
 		if entry.Lane {
 			status.Held++
 		}
@@ -3748,6 +4002,25 @@ func (c *FactoryController) Queue() FactoryQueueStatus {
 			}
 		}
 		status.Items = append(status.Items, entry)
+	}
+	// How many lanes are free now: what the host runs less what an item holds,
+	// never below zero.
+	status.Free = status.Lanes - status.Held
+	if status.Free < 0 {
+		status.Free = 0
+	}
+	// The claim order: the items that would take the next freed lanes, in the
+	// order the lane gate hands them out, each with the step it would run
+	// there. It is the gate's own candidates and comparator, so the order a
+	// client shows is the order the scheduler starts (factory queue page design
+	// D1).
+	for _, claim := range queue.laneClaimants() {
+		status.Next = append(status.Next, FactoryQueueNext{
+			ItemID:            claim.item.ID,
+			Step:              claim.step,
+			Started:           factoryLaneStarted(claim.item),
+			EffectivePriority: eff[claim.item.ID].Effective,
+		})
 	}
 	return status
 }
@@ -3986,7 +4259,7 @@ func (c *FactoryController) tick(ctx context.Context) error {
 			// The closure observation is the last fresh look at the delivery
 			// PR, so the link it confirms is journaled in the same append.
 			factoryAssociateDelivery(dst, o, c.now())
-			factoryBeginClosure(dst, *o.PR, c.now(), factoryDeliveryMergeContinued(*dst, *o.PR))
+			factoryBeginClosure(dst, *o.PR, c.now())
 			return nil
 		})
 		if errors.Is(err, ErrFactoryConflict) {
@@ -4042,6 +4315,12 @@ func (c *FactoryController) tick(ctx context.Context) error {
 	// scheduler works from a fresh one: a retargeted item is its next step, not
 	// a version conflict the tick has to swallow.
 	items = c.store.List()
+	// A worker turn running on a provider keeps that provider's reading fresh:
+	// the hold that stops the next turn has to see the window climb, not the
+	// reading from before the turn started (subscription usage design U6, plan 4
+	// decision 6). The ask runs beside the tick and is rationed by the holder, so
+	// a host with no subscription provider pays nothing for it.
+	c.askPlanUsage(ctx, items)
 	// A delegated turn whose children settled takes its one continuation. The
 	// journal is written first — prepared, then dispatched — and the prompt is
 	// last, so a crash between the two writes is visible to the recovery path
@@ -4511,18 +4790,36 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 				if !keep {
 					i = updated
 				} else {
-					if (e.Kind == "implement" || e.Kind == "review") && i.Decision == nil {
+					if factoryProviderTurnSteps[e.Kind] && i.Decision == nil {
 						if _, _, waiting := c.providerWait(i); waiting {
+							return nil
+						}
+						if _, held := c.providerHeld(i, e.Kind); held {
 							return nil
 						}
 					}
 					return c.dispatchIfLaneFree(ctx, i, e)
 				}
 			} else {
-				if (e.Kind == "implement" || e.Kind == "review") && i.Decision == nil {
+				// Every step a provider is spent on is checked, not only the two a
+				// worker runs a turn for: a prepared spawn or resume is the step that
+				// takes the lane and starts the worker whose first turn would then
+				// wait, so dispatching it while the provider is paused or full is
+				// exactly the lane the hold exists to keep free (plan 4 decision 2).
+				// The kind set is factoryProviderTurnSteps, the same one the
+				// derivation path and the hold reporting read.
+				if factoryProviderTurnSteps[e.Kind] && i.Decision == nil {
 					if _, _, waiting := c.providerWait(i); waiting {
 						// The provider this item's turn runs on is paused: the turn
 						// is sent when the pause lifts (factory_provider_limits.go).
+						return nil
+					}
+					if _, held := c.providerHeld(i, e.Kind); held {
+						// The provider's plan is too full to start the turn on, so it
+						// waits for the window that is full to reset rather than
+						// spending the turn on a refusal (factory_provider_usage.go,
+						// plan 4 decision 2). A turn already running is never stopped:
+						// only the start of the next one waits.
 						return nil
 					}
 				}
@@ -4537,6 +4834,20 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 			// or a spawn, each of which takes a lane — could run before the
 			// pause lifts. It holds no lane and asks for none, so the lanes go
 			// to work on other providers (factory_lanes.go).
+			c.clearLaneWant(i.ID)
+			c.clearPartnerWait(i.ID)
+			return nil
+		}
+		if hold, held := c.providerLimitWait(i); held {
+			// The plan of the provider the item's next worker turn would run on
+			// is at or above the host's threshold, so the step is not derived:
+			// the item holds no lane and asks for none, and the turns already
+			// running elsewhere keep theirs (plan 4 decisions 2 and 4). It is
+			// reconsidered when the window resets or a newer reading drops below
+			// the threshold, because the reading is asked for again every pass.
+			slog.Default().Info("webbridge: factory holds an item for a provider's plan",
+				"item", i.ID, "provider", hold.provider, "step", hold.step,
+				"until", hold.until.UTC().Format(time.RFC3339), "reason", factoryProviderHoldReason(hold))
 			c.clearLaneWant(i.ID)
 			c.clearPartnerWait(i.ID)
 			return nil
@@ -4696,17 +5007,30 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 	// reaches such a step, and it remembers why it refused: a full lane count,
 	// a partner holding a lane, or the host's disk floor.
 	var gated, countBlocked, partnerBlocked, diskBlocked bool
-	stepGate := func(kind string) bool {
+	// gatedKind and gatedRole name the step the gate refused, so the want the
+	// pass remembers says what the item would run (factory queue page design
+	// D1).
+	var gatedKind, gatedRole string
+	stepGate := func(kind, role string) bool {
 		// The host's disk floor refuses a spawn whatever the lanes say, and
 		// never a resume: the resume reloads a checkout that already exists
 		// rather than making one.
 		diskBlocked = kind == "spawn" && !c.factoryDiskAllowsSpawn()
+		// A step whose provider's plan is too full to start a turn on is refused
+		// before the lane is taken, so the item holds none while it waits
+		// (factory_provider_usage.go, plan 4 decision 2).
+		if _, held := c.providerHeld(i, kind); held {
+			gated = true
+			gatedKind, gatedRole = kind, role
+			return false
+		}
 		free := c.factoryLaneFree(i.ID)
 		partner := c.factoryNotAlongsideLaneHeld(i.ID) != ""
 		if free && !partner && !diskBlocked {
 			return true
 		}
 		gated, countBlocked, partnerBlocked = true, !free, partner
+		gatedKind, gatedRole = kind, role
 		return false
 	}
 	next, e, err := advanceFactoryGated(c.factoryNeedView(), i, obs, c.now(), stepGate)
@@ -4727,10 +5051,13 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 		// base is fixed when it actually starts and not while it waits.
 		switch {
 		case diskBlocked:
-			c.noteStepWant(i, next, factoryWaitDisk)
+			c.noteStepWant(i, next, factoryWaitDisk, gatedKind, gatedRole)
 		case countBlocked:
-			c.noteLaneWant(i, next)
+			c.noteLaneWant(i, next, gatedKind, gatedRole)
 		default:
+			// A step a provider's plan held back is not a lane wait: the item
+			// holds no lane and asks for none, so it must not hold one back from
+			// the items beside it (factory_provider_usage.go, decision 2).
 			c.clearLaneWant(i.ID)
 		}
 		// A partner holding a lane is a reason of its own, and the queue
@@ -4848,7 +5175,7 @@ func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e Facto
 		// and no drain reservation is taken for a step that will not run. The
 		// wait is remembered so the item's queue entry can say why it waits, and
 		// the first pass after a slot frees dispatches the step.
-		c.noteStepWant(i, i, factoryWaitSlot)
+		c.noteStepWant(i, i, factoryWaitSlot, e.Kind, e.WorkerRole)
 		return nil
 	}
 	c.mu.Lock()
@@ -4995,6 +5322,12 @@ func (c *FactoryController) advanceDelegated(ctx context.Context, items []Factor
 			if _, _, waiting := c.providerWait(item); waiting {
 				// The continuation's provider is paused; it is sent when the
 				// pause lifts.
+				continue
+			}
+			if _, held := c.providerHeld(item, e.Kind); held {
+				// The continuation spends a turn on a provider whose plan is too
+				// full to start one; it is sent when the window resets or a
+				// reading drops below the threshold (plan 4 decision 2).
 				continue
 			}
 			started, err := c.startContinuation(ctx, item, e)
@@ -5261,8 +5594,39 @@ func factoryContinuationOutcome(e FactoryEffect, out FactoryOutcome) bool {
 
 func (c *FactoryController) finishDispatch(ctx context.Context, dispatched FactoryItem, e FactoryEffect) error {
 	return c.finishEffect(ctx, dispatched, e, func(ctx context.Context, item FactoryItem, e FactoryEffect) (FactoryOutcome, error) {
+		if f, ok := c.effects.(*factoryEffects); ok && e.Kind == "publish" {
+			return f.executePublish(ctx, item, e, func(p FactoryPublishPreparation) error {
+				return c.recordPublishPreparation(item.ID, e.ID, p)
+			})
+		}
 		return c.effects.Execute(ctx, item, e)
 	})
+}
+
+func (c *FactoryController) recordPublishPreparation(itemID, effectID string, p FactoryPublishPreparation) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closing {
+		return ErrFactoryConflict
+	}
+	item, err := c.store.Get(itemID)
+	if err != nil {
+		return err
+	}
+	last := factoryLastEffect(item)
+	if item.State == "stopping" || last == nil || last.ID != effectID || last.Status != "dispatched" || last.PublishPreparation != nil {
+		return ErrFactoryConflict
+	}
+	_, err = c.internalUpdate(item, "publish_prepared", func(dst *FactoryItem) error {
+		dst.Effects[len(dst.Effects)-1].PublishPreparation = &p
+		message := "Verified the detached implementation and prepared the delivery branch for publication"
+		if p.Candidate != p.Target {
+			message = "Integrated the recorded seed and the detached implementation for publication"
+		}
+		dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "publish_recovery_prepared", EffectID: effectID, Message: message})
+		return nil
+	})
+	return err
 }
 
 // finishContinuation finishes the second turn a delegated effect takes. It runs
@@ -5309,6 +5673,20 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 	// goroutine was started with: a restart may have reconciled it.
 	e.Delegated = latest.Effects[len(latest.Effects)-1].Delegated
 	if runErr != nil {
+		if e.Kind == "publish" && errors.Is(runErr, errFactoryPublishRetry) {
+			if factoryPublishRetryCount(dispatched, e.ID) < factoryRepeatedFailureLimit-1 && dispatched.State != "stopping" {
+				if _, err := c.requeuePublish(dispatched, e, runErr.Error()); err != nil {
+					return err
+				}
+				// Scheduler pass backoff applies while the remote remains at the verified old head.
+				return runErr
+			}
+			runErr = fmt.Errorf("%w: %v", errFactoryPublishHeld, runErr)
+		}
+		if e.Kind == "publish" && errors.Is(runErr, errFactoryPublishHeld) {
+			_, err := c.holdPublish(dispatched, e, runErr)
+			return err
+		}
 		if errors.Is(runErr, ErrFactoryConflict) {
 			// A conflict is the journal moving on, not an outcome nobody can
 			// read: the item moved, or a concurrent writer won the write this
@@ -5612,6 +5990,9 @@ func (c *FactoryController) command(ctx context.Context, itemID string, cmd Fact
 			return FactoryItem{}, err
 		}
 		if cmd.ConfirmPreviousWorkerStopped {
+			if factoryDecisionIsPublish(before) {
+				return FactoryItem{}, fmt.Errorf("%w: check the publication again to verify its outcome", ErrFactoryConflict)
+			}
 			if len(before.Workers) == 0 {
 				return FactoryItem{}, fmt.Errorf("%w: the item has no worker whose stop could be confirmed", ErrFactoryConflict)
 			}
@@ -5900,10 +6281,15 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		i.State = "queued"
 		i.ApprovedAt = now
 		if i.Rank == "" {
-			// A newly approved item joins the bottom of the queue: after the rank
-			// the queue already ends at, and above nothing. An item that carries a
-			// rank was already put there by a person, and keeps it.
-			i.Rank = factoryRankBetween(factoryLastRank(items), "")
+			// A newly approved item joins the bottom of its own priority tier:
+			// after the rank that tier already ends at, and above nothing. An
+			// urgent item approved now must not land below a low item's rank,
+			// where its tier would still show it first but its neighbours would
+			// be read from the wrong tier. An item that carries a rank was
+			// already put there by a person, and keeps it.
+			all := factoryItemsOf(items)
+			eff := factoryEffectivePriorities(all)
+			i.Rank = factoryRankBetweenUnique(factoryLastRankInTier(all, eff, factoryPriorityTier(i.Priority)), "", all)
 		}
 		if p != nil {
 			// An approval's attribution is journalled beside the approval it
@@ -5940,7 +6326,9 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		}
 		i.State = "stopping"
 	case "rank":
-		return factoryApplyRank(i, c, items)
+		return factoryApplyRank(i, c, items, p, now)
+	case "set_priority":
+		return factoryApplySetPriority(i, c, p, items, now)
 	case "set_edges":
 		return factoryApplySetEdges(i, c, view)
 	case "drop_need":

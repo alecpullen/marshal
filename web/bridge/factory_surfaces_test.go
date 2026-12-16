@@ -364,35 +364,52 @@ func TestToolListCapabilitiesCoverEveryTool(t *testing.T) {
 }
 
 // managerToolListTokens is the budget TestManagerToolListSize holds the manager
-// set to: the size at the time of writing plus ten percent (D8).
+// set to: the size at the time of writing plus ten percent (D8), rounded up.
 //
 // It was set at 7545 when the set measured 6859 tokens (27436 bytes). The set
-// now measures 8142 tokens (32567 bytes): 1283 more, all of it from work other
+// then measured 8142 tokens (32567 bytes): 1283 more, all of it from work other
 // than this plan, which adds nothing to the measured set (merge's grant is
 // separate, and factory_merge and factory_complete sit outside it). What grew
 // is factory_act's arguments and their descriptions — the delivery choice's
 // `choice` and `brief` fields and the stop worker's kind. Ten percent over 8142
-// is 8956, so that is the budget.
+// is 8956.2, so that budget was 8957, rounded up.
 //
-// Raised to 8956 on 2026-12-14: four changes that were in review beside this
-// plan extended the tools before it merged — delivery_choice's choice and brief
-// (#416), stop_worker (#421), the workers waiting on a person in status (#429),
-// and plans and specs by reference (#324) — and main measured 8142 tokens
-// (32567 bytes). The budget is that plus ten percent.
+// Raised again on 2026-12-14 for set_route (#433), which landed on the needs
+// branch: the run control added a sentence to factory_act's description and an
+// argument of its own, so the set was 305 tokens (1218 bytes) larger than the
+// 8142 then recorded and measured 8447 tokens (33785 bytes), which made the
+// budget 9292.
 //
-// Raised to 9885 on 2026-12-15 by factory-manager plan 7: it adds one tool,
+// Raised once more when that branch merged main at 8233e6cea. Main had by then
+// taken set_route's tool text itself along with merge's grant and the delivery
+// and stop-worker wording, and the merged set measures 8824 tokens (35294
+// bytes) — 377 more than the set_route figure. Main's own comment still claimed
+// 8142 with a budget of 8956 while main itself measured 8824, so the record had
+// gone stale a second time before this test was ever red. Ten percent over 8824
+// is 9706.4, so the budget is 9707, rounded up.
+//
+// The 8142 figure came from four changes that were in review beside this plan
+// and merged before it — delivery_choice's choice and brief (#416),
+// stop_worker (#421), the workers waiting on a person in status (#429), and
+// plans and specs by reference (#324) — none of which brought this record with
+// them. That growth is not this branch's: the set measures 8142 at c4fa8588f,
+// the commit that landed both the surface table and this test, and again on
+// main, so the first raise recorded a measurement that went stale before the
+// parity test existed. TestEveryCommandKindHasASurface now covers the run
+// controls themselves, so a command cannot land without this table.
+//
+// Raised to 9886 on 2026-12-15 by factory-manager plan 7: it adds one tool,
 // factory_changes, whose description says when a conversation should reach for
 // it (a catch-up from a cursor the task holds) and whose schema carries the
-// project and the opaque cursor. With it the measured set reads 8987 tokens
-// (35948 bytes) — 31 over the previous budget, and 845 over the measurement it
-// was derived from, the rest of that being main's work since. Ten percent over
-// 8987 is 9885, so that is the budget.
+// project and the opaque cursor. On the merged tree the set reads 8987 tokens
+// (35948 bytes), up from the 8824 recorded above. Ten percent over 8987 is
+// 9885.7, so the budget is 9886, rounded up, as every raise here is.
 //
 // Raising it is a deliberate edit, and the commit that raises it says what grew
 // and why. The design's rule is that a local model must be able to hold this
 // list alongside its work; a budget nobody watches is how a tool list quietly
 // becomes the reason a small context cannot manage the factory.
-const managerToolListTokens = 9885
+const managerToolListTokens = 9886
 
 // TestManagerToolListSize measures the whole manager set in tokens, estimated as
 // bytes over four, and fails when it has grown past the recorded budget.

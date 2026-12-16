@@ -231,6 +231,11 @@ type FactoryCreate struct {
 	// option that the journal's identity does not hash: the item's own ref moves,
 	// and an absent field leaves it where it is.
 	SubmissionID string `json:"submissionId,omitempty"`
+	// Priority is the tier the item is authored at: urgent, high, normal or
+	// low. It is optional, so a draft written before priorities existed keeps
+	// its bytes, and "" means normal — the canonical shape a draft authored at
+	// normal stores.
+	Priority string `json:"priority,omitempty"`
 }
 
 type FactoryApproval struct {
@@ -527,6 +532,28 @@ type FactoryAcceptance struct {
 	Provenance *FactoryProvenance `json:"provenance,omitempty"`
 }
 
+// The causes a factory round records, in the closed vocabulary design D1 names.
+// A round may carry several. Only the repairs — first, ci, review and
+// continuation — spend the approval's round allowance; a round whose causes are
+// only a merge, a question or a resume is free, so the person's five rounds pay
+// for five repairs rather than for main moving.
+const (
+	// FactoryRoundCauseFirst is the first implementation: the work itself.
+	FactoryRoundCauseFirst = "first"
+	// FactoryRoundCauseCI is a failed check the round answers.
+	FactoryRoundCauseCI = "ci"
+	// FactoryRoundCauseReview is review findings the round answers.
+	FactoryRoundCauseReview = "review"
+	// FactoryRoundCauseContinuation is a hand-back the round continues.
+	FactoryRoundCauseContinuation = "continuation"
+	// FactoryRoundCauseConflict is a merge of the target branch, or of a need's.
+	FactoryRoundCauseConflict = "conflict"
+	// FactoryRoundCauseQuestion is a worker's question the person answered.
+	FactoryRoundCauseQuestion = "question"
+	// FactoryRoundCauseResume is a resume after a stop, a restart or a recovery.
+	FactoryRoundCauseResume = "resume"
+)
+
 type FactoryRound struct {
 	Number            int            `json:"number"`
 	ApprovalRevision  uint64         `json:"approvalRevision"`
@@ -558,6 +585,12 @@ type FactoryRound struct {
 	// when no check ran, so a round journalled before it existed replays
 	// unchanged and the item's timeline can say what the check cost (C4).
 	PrePush *FactoryPrePush `json:"prePush,omitempty"`
+	// Causes names every reason this round exists, from the closed vocabulary
+	// above, and it is appended last for the same reason: a round journalled
+	// before causes existed carries none and replays unchanged. A round with no
+	// causes is one nobody derived, so it spends the allowance as rounds always
+	// did (design D1).
+	Causes []string `json:"causes,omitempty"`
 }
 
 // FactoryDelegatedTurn is one worker turn's delegated child work: the children
@@ -574,6 +607,16 @@ type FactoryDelegatedTurn struct {
 	ChildIDs       []int64 `json:"childIds"`
 	ContinuationID string  `json:"continuationId,omitempty"`
 	State          string  `json:"state"` // waiting, prepared, dispatched, settled, uncertain
+}
+
+// FactoryPublishPreparation is the immutable Git evidence recorded before
+// recovering a detached publish changes the checkout or the remote.
+type FactoryPublishPreparation struct {
+	Candidate      string `json:"candidate"`
+	CandidateTree  string `json:"candidateTree"`
+	ExpectedRemote string `json:"expectedRemote"`
+	Target         string `json:"target"`
+	TargetTree     string `json:"targetTree"`
 }
 
 type FactoryEffect struct {
@@ -596,7 +639,8 @@ type FactoryEffect struct {
 	// transcript instead of raising the recovery decision (fast restart, R2
 	// decision 5 and 6). It is empty for an effect that started no turn, and
 	// omitted then, so a record journalled before it existed keeps its bytes.
-	TurnID string `json:"turnId,omitempty"`
+	TurnID             string                     `json:"turnId,omitempty"`
+	PublishPreparation *FactoryPublishPreparation `json:"publishPreparation,omitempty"`
 	// PreTurn is what the dispatcher read from the stack before the prompt: the
 	// last assistant message's identity and the stack's length then. Collecting
 	// a finished turn resolves its report from the same "new final message since
@@ -741,8 +785,11 @@ type FactoryOutcome struct {
 //   - repeated_failure: the step the factory was about to send failed the same
 //     way three times in a row, so a person either sends it again or stops the
 //     item (journal-size design J3);
-//   - delivery_decision: a continued run's delivery pull request merged and a
-//     person decides what the run does next.
+//   - delivery_decision: a run that was still going when its delivery pull
+//     request merged, where the factory's own Complete and merge did not make
+//     the merge, and a person decides what the run does next. A merge the
+//     person's Complete and merge made finishes the run instead, and raises
+//     nothing.
 //
 // An acceptance answers the kinds that raise known findings — no_progress and
 // not_converging — and is recorded on the round it answers
@@ -925,14 +972,21 @@ type FactoryItem struct {
 	// stacks existed replays unchanged, and an item with no needs never
 	// carries one.
 	Stack *FactoryStack `json:"stack,omitempty"`
+	// Priority is the tier the item was authored or set at: urgent, high,
+	// normal or low. It is optional, so an item journalled before priorities
+	// existed replays byte-for-byte unchanged, and "" means normal. It is the
+	// item's own priority: the effective one a scheduler uses is derived from
+	// the whole journal on every read (factory queue priority design D2), never
+	// stored here.
+	Priority string `json:"priority,omitempty"`
 	// LeftForPerson is what the item's workers could not do and left for a
 	// person, gathered from their reports so no step is forgotten after the
 	// merge (design D4): a push, a token, a machine, a live service. Each entry
 	// is the step and what it needs, in the worker's own words. A later round
 	// that reports the steps still open replaces the list, so one a worker did
 	// is dropped, and a round that says nothing leaves it as it was. It is
-	// omitted when empty and appended last, so an item journalled before it
-	// existed replays unchanged.
+	// omitted when empty, so an item journalled before it existed replays
+	// unchanged.
 	LeftForPerson []string `json:"leftForPerson,omitempty"`
 }
 
@@ -1161,6 +1215,10 @@ type FactoryQueueCommand struct {
 	Needs        []string `json:"needs,omitempty"`
 	NotAlongside []string `json:"notAlongside,omitempty"`
 	ItemID       string   `json:"itemId,omitempty"`
+	// Priority is the tier the `set_priority` command moves the item to:
+	// urgent, high, normal or low. Every other kind leaves it empty, so a
+	// command those kinds do not carry marshals as it always did.
+	Priority string `json:"priority,omitempty"`
 }
 
 // FactoryDiscardItem names one draft a discard request ends, and the version
@@ -1189,6 +1247,55 @@ type FactoryDiscardRequest struct {
 // FactoryDiscardResult is POST /api/factory/discard's answer: the items it
 // ended, in the request's order, each in the state the discard left it.
 type FactoryDiscardResult struct {
+	Items []FactoryItem `json:"items"`
+}
+
+// The queue's priority tiers, smallest first (factory queue priority design
+// D1). The vocabulary is closed and shared: a client switches on it and never
+// parses the bridge's prose.
+//
+// Priority is a scheduling attribute like Rank, Needs and NotAlongside, and
+// never part of an approval or its hash, so it can move at any time without
+// invalidating an approved plan.
+const (
+	// FactoryPriorityUrgent is drop-in work: it takes the next free lane ahead
+	// of every lower tier.
+	FactoryPriorityUrgent = "urgent"
+	// FactoryPriorityHigh is elevated work: it runs ahead of normal and low.
+	FactoryPriorityHigh = "high"
+	// FactoryPriorityNormal is the default, and the one an item stores as "".
+	FactoryPriorityNormal = "normal"
+	// FactoryPriorityLow is opportunistic work: it runs when no higher-tier
+	// item wants a lane.
+	FactoryPriorityLow = "low"
+)
+
+// FactorySetPriorityItem names one item a priority request moves, and the
+// version the caller read it at. The version is what keeps a move safe against
+// an item that changed between the read and the request: a stale answer
+// refuses the whole request rather than moving work somebody else touched.
+type FactorySetPriorityItem struct {
+	ID              string `json:"id"`
+	ExpectedVersion uint64 `json:"expectedVersion"`
+}
+
+// FactorySetPriorityRequest is POST /api/factory/priority's body: one request
+// id and tier for the whole call, an optional reason, and the items it moves.
+//
+// The request is all or nothing, like a discard. Every item is checked before
+// the first one is journalled, so a refusal leaves the journal exactly as it
+// was. Items are applied in their current queue order, so moving a submission
+// keeps its plans in the order they were submitted.
+type FactorySetPriorityRequest struct {
+	RequestID string                   `json:"requestId"`
+	Priority  string                   `json:"priority"`
+	Reason    string                   `json:"reason,omitempty"`
+	Items     []FactorySetPriorityItem `json:"items"`
+}
+
+// FactorySetPriorityResult is POST /api/factory/priority's answer: the items it
+// moved, in the request's order, each as the move left it.
+type FactorySetPriorityResult struct {
 	Items []FactoryItem `json:"items"`
 }
 
@@ -1265,6 +1372,10 @@ type FactoryDryRunItem struct {
 	Needs        []string             `json:"needs,omitempty"`
 	NotAlongside []string             `json:"notAlongside,omitempty"`
 	Refusal      *FactoryRefusalView  `json:"refusal,omitempty"`
+	// Priority is the tier a real create would store, as the canonical tier
+	// (`urgent | high | normal | low`): a dry run reports the resolved value
+	// rather than the sparse one, so a client can show what the item would be.
+	Priority string `json:"priority,omitempty"`
 }
 
 // FactoryDryRunResult is what a dry run answers: what each item would be
@@ -1395,6 +1506,13 @@ type FactoryHostSettings struct {
 	// 5 GiB. It is a string because the setting has two forms and a client
 	// shows whichever the host holds.
 	DiskFloor string `json:"diskFloor,omitempty"`
+	// ProviderLimitPercent is the used percentage of a model provider's plan
+	// window at or above which the factory starts no worker turn on that
+	// provider: 50 to 100, where 100 turns the hold off. Absent (0) is the
+	// default of 95. A host that sets it lower waits sooner; one that sets it
+	// to 100 never reads a plan before a turn (subscription usage design U6,
+	// plan 4 decision 3).
+	ProviderLimitPercent int `json:"providerLimitPercent,omitempty"`
 }
 
 // FactoryHostSettingsState is GET /api/factory/host-settings's answer: the
@@ -1418,11 +1536,43 @@ type FactoryHostSettingsState struct {
 }
 
 // FactoryQueueStatus is the host's factory queue: how many lanes it runs, how
-// many of them an item holds now, and one entry per item the controller owns.
+// many of them an item holds now, how many are free, the order the next freed
+// lanes would be handed out in, and one entry per item the controller owns.
+//
+// Free is the lanes less the lanes an item holds now, never below zero.
+//
+// Next is the claim order: the items that would take the next freed lanes, in
+// the order the scheduler hands them out, each with the step it would run
+// there. It is computed with the scheduler's own comparator over the items the
+// lane gate considers, so a client shows the order the lanes will go in and
+// never derives it (factory queue page design D1).
 type FactoryQueueStatus struct {
-	Lanes int                 `json:"lanes"`
-	Held  int                 `json:"held"`
+	Lanes int `json:"lanes"`
+	Held  int `json:"held"`
+	// Free is how many lanes are free right now: Lanes less Held, never
+	// below zero.
+	Free  int                 `json:"free"`
+	Next  []FactoryQueueNext  `json:"next"`
 	Items []FactoryQueueEntry `json:"items"`
+}
+
+// FactoryQueueNext is one item in the queue's claim order: the item that would
+// take the next freed lane, and the step it would run there.
+//
+// Step names the step in words a client maps: the effect kind and the worker
+// role it runs on. The two effect kinds that need a lane are spawn and resume,
+// and a worker is an implementer or a reviewer, so a step is one of
+// spawn_implementer, spawn_reviewer, resume_implementer or resume_reviewer.
+//
+// Started reports whether the item has already started — it has a worker, a
+// round or a pull request of its own, or it is past the queued state. A
+// queued item with none of those starts fresh. EffectivePriority is the tier
+// the scheduler uses, the same value a FactoryQueueEntry carries.
+type FactoryQueueNext struct {
+	ItemID            string `json:"itemId"`
+	Step              string `json:"step"`
+	Started           bool   `json:"started"`
+	EffectivePriority string `json:"effectivePriority"`
 }
 
 // FactoryQueueEntry is one item's place in the queue: the rank it is ordered
@@ -1454,6 +1604,15 @@ type FactoryQueueEntry struct {
 	Provider string            `json:"provider,omitempty"` // the paused provider a provider wait names
 	Until    *time.Time        `json:"until,omitempty"`    // when that provider's pause lifts
 	Ask      *FactoryWorkerAsk `json:"ask,omitempty"`      // the worker's pending request a person wait carries
+	// Priority is the item's own tier, EffectivePriority the tier the
+	// scheduler actually uses — the better of its own and every live item that
+	// needs it — and InheritedFrom the item whose priority raised it, or "" when
+	// nothing did (factory queue priority design D2). All three are derived on
+	// read and carry the canonical tier (urgent | high | normal | low), so a
+	// client never re-derives them and never reads "" as a tier.
+	Priority          string `json:"priority,omitempty"`
+	EffectivePriority string `json:"effectivePriority,omitempty"`
+	InheritedFrom     string `json:"inheritedFrom,omitempty"`
 }
 
 // FactoryWorkerAsk is a request a factory worker's agent is parked on and a

@@ -304,7 +304,7 @@ func TestFactoryDirectCIRepairRoute(t *testing.T) {
 		i, published := directCIRepairItem(t)
 		obs := directCIRepairObservation(t, i)
 		now := published.Add(time.Minute)
-		got, e, err := advanceFactoryGated(nil, i, obs, now, func(kind string) bool { return kind != "resume" })
+		got, e, err := advanceFactoryGated(nil, i, obs, now, func(kind, role string) bool { return kind != "resume" })
 		if err != nil {
 			t.Fatal(err)
 		}

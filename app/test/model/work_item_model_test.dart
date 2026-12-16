@@ -1162,6 +1162,71 @@ void main() {
     );
   });
 
+  test('a typed publication hold explains what could not be verified', () {
+    final ask = asksOf(
+      'local',
+      factoryItem(
+        state: 'recovering',
+        decision: decisionSaying(
+          'recovery',
+          'the checkout contains uncommitted changes',
+        ),
+        workers: [factoryWorker(agentId: 'agent-1')],
+      ),
+      status: statusOf(cause: 'publish_failed'),
+    ).single;
+    expect(ask.title, 'The Factory couldn’t publish the changes');
+    expect(ask.body, 'the checkout contains uncommitted changes');
+    expect(ask.actions, [const AskAction(checkAgainLabel, primary: true)]);
+  });
+
+  test(
+    'a legacy publication hold filters worker controls from served actions',
+    () {
+      final item = factoryItem(
+        state: 'recovering',
+        decision: decisionSaying('recovery', 'the remote branch changed'),
+        effects: [
+          factoryEffect('publish', status: 'uncertain'),
+          factoryEffect('park', status: 'completed'),
+        ],
+        workers: [factoryWorker(agentId: 'agent-1')],
+      );
+      for (final status in [
+        null,
+        statusOf(
+          cause: 'recovery',
+          actions: ['reconcile', 'recover', 'stop_worker'],
+        ),
+      ]) {
+        final ask = asksOf('local', item, status: status).single;
+        expect(ask.title, 'The Factory couldn’t publish the changes');
+        expect(ask.body, 'the remote branch changed');
+        expect(ask.actions, [const AskAction(checkAgainLabel, primary: true)]);
+      }
+    },
+  );
+
+  test('automatic publication recovery appears only in activity', () {
+    final item = factoryItem(
+      state: 'checking',
+      effects: [factoryEffect('publish', status: 'completed')],
+      history: [
+        factoryEvent(
+          1,
+          'publish_recovery_prepared',
+          'Integrated the recorded seed and the detached implementation for publication',
+          effectId: 'effect-publish',
+        ),
+      ],
+    );
+    expect(asksOf('local', item), isEmpty);
+    final activity = activityOf(item).single;
+    expect(activity.who, 'The factory');
+    expect(activity.text, 'The Factory prepared publication recovery');
+    expect(activity.detail, contains('Integrated the recorded seed'));
+  });
+
   test('recovery keeps its two actions', () {
     final ask = asksOf(
       'local',
@@ -1777,6 +1842,52 @@ void main() {
       );
       expect(nextStepNote('', 0), isNull);
     });
+  });
+
+  test('a provider hold says which provider and when it resets', () {
+    final item = factoryItem(state: 'queued');
+    final hold = FactoryHold(
+      reason: 'provider_limit',
+      step: 'spawn',
+      provider: 'ollama-cloud',
+      until: '2026-12-13T14:00:00Z',
+    );
+    // The Studio's existing hold display: the words name the provider, and the
+    // reset in the reader's own zone (subscription usage plan 4 decision 7).
+    final words = heldWords(hold);
+    expect(words, startsWith("Waiting for ollama-cloud's limit to reset at "));
+    expect(endStateWord(item, held: true, hold: hold), words);
+    expect(heldWords(hold), isNot(heldForUpdateWords));
+  });
+
+  test('a hold with no reset names the provider and no time', () {
+    final hold = FactoryHold(
+      reason: 'provider_limit',
+      step: 'spawn',
+      provider: 'ollama-cloud',
+      until: '0001-01-01T00:00:00Z',
+    );
+    expect(heldWords(hold), "Waiting for ollama-cloud's limit to reset");
+  });
+
+  test('a daemon update keeps its own words, and no hold says nothing', () {
+    final item = factoryItem(state: 'queued');
+    final update = FactoryHold(
+      reason: 'daemon_update',
+      step: 'publish',
+      until: '0001-01-01T00:00:00Z',
+    );
+    expect(heldWords(update), heldForUpdateWords);
+    expect(endStateWord(item, held: true, hold: update), heldForUpdateWords);
+    // A reason this build does not know still reads as a hold, never as
+    // nothing: the item is waiting either way.
+    final unknown = FactoryHold(
+      reason: 'a_kind_from_a_newer_bridge',
+      step: 'publish',
+      until: '0001-01-01T00:00:00Z',
+    );
+    expect(heldWords(unknown), heldForUpdateWords);
+    expect(endStateWord(item, held: false), isNull);
   });
 
   // A worker parked on a request for the person (factory reliability finding

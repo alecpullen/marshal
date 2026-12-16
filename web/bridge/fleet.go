@@ -300,6 +300,9 @@ type Fleet struct {
 
 	// ctl is the lazily started control agent (see control.go).
 	ctl *controlRuntime
+	// planUsage keeps the newest subscription-plan reading per provider that
+	// this host's agents have reported (see planusage.go).
+	planUsage planUsageHolder
 	// usage is the monthly spend ledger; budgets enforce caps over it.
 	usage   *UsageLog
 	budgets *budgetState
@@ -451,6 +454,19 @@ type Fleet struct {
 	diskCache   diskUsage
 	diskCacheMu sync.Mutex
 	diskCacheOK bool
+	// diskLast is the newest measurement ever taken, kept across
+	// invalidations so a reader that must not wait (GET /api/disk) can show
+	// it while diskRefreshing re-measures in the background. diskHaveLast
+	// says whether there is one yet; diskGen counts invalidations, so a
+	// background walk that an invalidation overtook does not mark its result
+	// current. All are guarded by diskCacheMu.
+	diskLast       diskUsage
+	diskHaveLast   bool
+	diskRefreshing bool
+	diskGen        uint64
+	// measure is the walk diskUsage runs; nil means measureDisk. Tests set it
+	// on their own fleet to hold a walk open.
+	measure func(stateDir string) (diskUsage, error)
 
 	// provMu guards provisioning. It is a leaf lock by design: Prune
 	// copies the map under it and lets go before walking, and the
@@ -569,6 +585,16 @@ func (f *Fleet) SetFactoryController(c *FactoryController) {
 	// completes, closes or stops corrects the entry that began it
 	// (backlog_reconcile.go).
 	c.SetItemObserver(f.observeFactoryItem)
+	// The factory plans around its providers' subscription plans: the holder is
+	// this fleet's, so it is wired here, and the controller only ever asks it
+	// (factory_provider_usage.go, subscription usage plan 4).
+	c.SetPlanUsage(factoryPlanUsage{
+		reading: f.PlanUsageReading,
+		list: func() contract.ProviderUsageList {
+			return f.planUsage.list(f.now())
+		},
+		refresh: f.RefreshPlanUsage,
+	})
 	// A worker parked on a request only a person answers is a wait on the
 	// person, which the queue reads from the fleet (factory_worker_ask.go).
 	c.SetWorkerAsk(f.factoryWorkerAsk)
@@ -1927,6 +1953,7 @@ func (f *Fleet) lockSpawnClaim(scope, requestID string) func() {
 type factorySpawnTag struct {
 	itemID, role, effectID string
 	native                 bool
+	branch                 string
 }
 
 // agentTitleOrName names the agent a stored spawn runs on. A resumed spawn
@@ -2116,6 +2143,12 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 			workDir, err = f.git.PrepareTree(f.stateDir, a.ID, mirror, src.url, src.gitRef)
 			if err != nil {
 				return "", err
+			}
+			if tag != nil && tag.branch != "" {
+				if err := f.git.attachFactoryBranch(ctx, workDir, tag.branch, src.gitRef); err != nil {
+					_ = f.git.RemoveTree(f.stateDir, a.ID)
+					return "", err
+				}
 			}
 		}
 	} else {

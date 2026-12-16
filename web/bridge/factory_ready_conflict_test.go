@@ -137,11 +137,12 @@ func TestCleanReadyItemIsLeftAlone(t *testing.T) {
 	}
 }
 
-// TestReadyConflictWithNoRoundsLeftAsksAPerson proves the repair respects the
-// round allowance: with none left, the item says what is wrong and what the
-// person can do, as a decision they can answer, instead of repairing for free or
-// sitting ready.
-func TestReadyConflictWithNoRoundsLeftAsksAPerson(t *testing.T) {
+// TestReadyConflictDoesNotNeedARound proves a merge of the target is free work
+// (design D1): the allowance pays for repairs, so a ready pull request that
+// conflicts is repaired for the rounds the person granted, not stopped for want
+// of one. The cap a conflict carries of its own is design D3's, not this
+// allowance's.
+func TestReadyConflictDoesNotNeedARound(t *testing.T) {
 	i, published := readyDeliveryItem(1)
 	now := published.Add(3 * time.Hour)
 	got, e, _ := AdvanceFactory(i, readyConflictObservation(i, "conflicting", "target"), now)
@@ -152,21 +153,14 @@ func TestReadyConflictWithNoRoundsLeftAsksAPerson(t *testing.T) {
 	got, e, _ = AdvanceFactory(got, draft, now)
 	got = completeEffect(t, got, e, now)
 	got, e, err := AdvanceFactory(got, draft, now)
-	if err != nil || e != nil || got.Decision == nil || got.Decision.Kind != "exhausted" || len(got.Rounds) != 1 {
-		t.Fatalf("no rounds left: effect=%+v decision=%+v rounds=%d err=%v", e, got.Decision, len(got.Rounds), err)
+	if err != nil || e == nil || e.Kind != "implement" || got.Decision != nil {
+		t.Fatalf("a spent allowance stopped a merge: effect=%+v decision=%+v rounds=%d err=%v", e, got.Decision, len(got.Rounds), err)
 	}
-	for _, want := range []string{"#1", "conflicts with main", "allowance is spent", "grant a round"} {
-		if !strings.Contains(got.Decision.Reason, want) {
-			t.Errorf("the decision's reason lacks %q: %s", want, got.Decision.Reason)
-		}
+	if r := got.Rounds[len(got.Rounds)-1]; r.Number != 2 || r.BaseSHA != "target" {
+		t.Fatalf("the conflict round = %+v, want round 2 on the target head", r)
 	}
-	// Granting a round resumes the repair on the same conflict.
-	if err := factoryApplyCommand(&got, FactoryCommand{RequestID: "more", Kind: "retry", DecisionID: got.Decision.ID, AdditionalRounds: 1, Reason: "repair it"}, now); err != nil {
-		t.Fatal(err)
-	}
-	got, e, err = AdvanceFactory(got, draft, now)
-	if err != nil || e == nil || e.Kind != "implement" || e.Round != 2 {
-		t.Fatalf("after the grant derived %+v (decision %+v) err=%v", e, got.Decision, err)
+	if got := factoryRepairRounds(got); got != 1 {
+		t.Fatalf("repair rounds = %d, want only the one round 1 spent", got)
 	}
 }
 

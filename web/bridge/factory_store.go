@@ -1376,6 +1376,14 @@ func factoryValidateHostSettings(v FactoryHostSettings) error {
 	if _, err := factoryParseDiskFloor(v.DiskFloor); err != nil {
 		return fmt.Errorf("host settings disk floor %q: %w", v.DiskFloor, err)
 	}
+	// Absent (0) is the default threshold. A stored value below 50 would hold
+	// turns on a provider with room to spare, and one above 100 is not a
+	// percentage: both are values the scheduler would have to reinterpret
+	// (subscription usage design U6, plan 4 decision 3).
+	if v.ProviderLimitPercent != 0 &&
+		(v.ProviderLimitPercent < factoryProviderLimitMinPercent || v.ProviderLimitPercent > factoryProviderLimitMaxPercent) {
+		return fmt.Errorf("host settings provider limit percent %d, want %d to %d", v.ProviderLimitPercent, factoryProviderLimitMinPercent, factoryProviderLimitMaxPercent)
+	}
 	return nil
 }
 
@@ -1567,6 +1575,14 @@ func factoryNormalize(r *FactoryCreate) error {
 	// store can answer under its own lock: factoryCheckEdges does that.
 	r.Needs = factoryEdges(r.Needs)
 	r.NotAlongside = factoryEdges(r.NotAlongside)
+	// The priority is stored sparsely, so an item authored at normal keeps the
+	// bytes of one written before priorities existed: "" is normal, and an
+	// unknown tier is refused by name rather than coerced to a neighbour.
+	priority, _, e := factoryNormalizePriority(r.Priority)
+	if e != nil {
+		return factoryInputRefusal("priority", e.Error())
+	}
+	r.Priority = priority
 	return nil
 }
 
@@ -1601,6 +1617,12 @@ func validateFactoryItem(i FactoryItem) error {
 	r := i.Draft
 	if e := factoryNormalize(&r); e != nil {
 		return e
+	}
+	// The item's own priority is validated but never rewritten here: a journal
+	// that holds a tier outside the vocabulary is corrupt, so it is refused
+	// rather than silently read as normal when the queue schedules it.
+	if _, _, e := factoryNormalizePriority(i.Priority); e != nil {
+		return fmt.Errorf("invalid priority")
 	}
 	unsettled := 0
 	for _, e := range i.Effects {
@@ -2103,6 +2125,10 @@ func (s *FactoryStore) appendDraft(req, resolved FactoryCreate, id, hash string,
 	// draft holds is the text they named and the record of where it came from.
 	draft := factoryStoredDraft(resolved)
 	i := FactoryItem{ID: id, Title: resolved.Title, State: "draft", Version: 1, Draft: draft, RepoID: resolved.Config.RepoID, ProjectRoot: resolved.Config.ProjectRoot, HostID: resolved.Config.HostID, Branch: "marshal/factory/" + id, CreatedAt: now, UpdatedAt: now}
+	// The drafted tier is copied onto the item: the draft is what the authoring
+	// surface edits, the item is what the scheduler reads, and the two are one
+	// value reported twice.
+	i.Priority = resolved.Priority
 	// A create that names a submission joins it as its last member: the ref is
 	// taken under this lock, so no other write can slip between the position this
 	// draft is given and the member it follows (spec 4 D5).
@@ -2385,6 +2411,11 @@ func (s *FactoryStore) ReplaceDraft(id, requestID string, expectedVersion uint64
 		i.Draft.Config = draft.Config
 		i.Draft.Needs = factoryEdges(draft.Needs)
 		i.Draft.NotAlongside = factoryEdges(draft.NotAlongside)
+		// The priority is one value reported twice, like the title: a
+		// replacement states the draft's tier, so the item carries it too and a
+		// stale Draft.Priority can never sit beside the item's own.
+		i.Draft.Priority = draft.Priority
+		i.Priority = draft.Priority
 		i.Needs, i.NotAlongside = factoryEdges(draft.Needs), factoryEdges(draft.NotAlongside)
 		i.History = append(i.History, p.event("replace", "draft replaced", "", now))
 		return nil

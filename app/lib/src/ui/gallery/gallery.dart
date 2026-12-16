@@ -104,6 +104,7 @@ class _GalleryState extends State<Gallery> {
         ..._section('Rows', _rows()),
         ..._section('RankedList', _rankedLists()),
         ..._section('NavRow', _navRows()),
+        ..._section('NavPanel', _navPanels()),
         ..._section('AskCard', _asks()),
         ..._section('PrCard', _pulls()),
         ..._section('ThreadRow', _threads()),
@@ -1099,6 +1100,74 @@ class _GalleryState extends State<Gallery> {
     ),
   ];
 
+  /// The one navigation panel in each of its two states, and Settings' sections
+  /// in the same panel: slim and expanded side by side, so the icons can be
+  /// seen not to move.
+  List<Widget> _navPanels() {
+    NavPanelItem item(
+      IconData icon,
+      String label, {
+      bool active = false,
+      int? count,
+      Status tone = Status.needsYou,
+    }) => NavPanelItem(
+      icon: icon,
+      label: label,
+      active: active,
+      count: count,
+      countTone: tone,
+      onTap: () {},
+    );
+    final places = [
+      item(Glyphs.square_grid_2x2, 'Factory floor', active: true),
+      item(Glyphs.tray, 'Needs you', count: 3),
+      item(Glyphs.arrow_merge, 'Pull requests', count: 1, tone: Status.ready),
+      item(Glyphs.bolt, 'Automations'),
+      item(Glyphs.gear, 'Settings'),
+    ];
+    final sections = [
+      item(Glyphs.slider_horizontal_3, 'General', active: true),
+      item(Glyphs.link, 'Connections'),
+      item(Glyphs.desktopcomputer, 'Hosts'),
+    ];
+    final back = item(Glyphs.chevron_left, 'Back');
+    Widget panel(NavPanel panel) => SizedBox(height: 360, child: panel);
+    return [
+      _row([
+        panel(NavPanel(expanded: false, onToggle: () {}, items: places)),
+        panel(
+          NavPanel(
+            onToggle: () {},
+            items: places,
+            header: const Padding(
+              padding: EdgeInsets.symmetric(horizontal: Space.s8),
+              child: Pill('All hosts'),
+            ),
+            body: const [Label('Projects')],
+            footer: [item(Glyphs.chevron_right_square, 'Open Fleet in TUI')],
+          ),
+        ),
+        panel(
+          NavPanel(
+            expanded: false,
+            onToggle: () {},
+            back: back,
+            heading: 'Settings',
+            items: sections,
+          ),
+        ),
+        panel(
+          NavPanel(
+            onToggle: () {},
+            back: back,
+            heading: 'Settings',
+            items: sections,
+          ),
+        ),
+      ]),
+    ];
+  }
+
   Widget _narrow(double width, Widget child) => Align(
     alignment: Alignment.topLeft,
     child: ConstrainedBox(
@@ -1442,7 +1511,7 @@ class _GalleryState extends State<Gallery> {
     ],
   );
 
-  /// Factory Floor primitives: Surface, Rail, TelemetryBar, DagCanvas,
+  /// Factory Floor primitives: Surface, TelemetryBar, DagCanvas,
   /// WorkerRack, and TuiAttachBtn.
   List<Widget> _factoryFloor(Ember e) => [
     _row([
@@ -1486,36 +1555,6 @@ class _GalleryState extends State<Gallery> {
       spendTooltip: 'Daily spend: 42% of cap',
       filter: const Pill('All'),
       primaryAction: Btn.primary('New order', onTap: _noop),
-    ),
-    SizedBox(
-      height: Layout.dagNodeWidth,
-      child: Align(
-        alignment: Alignment.topLeft,
-        child: Rail(
-          items: [
-            RailItem(
-              icon: Glyphs.square_grid_2x2,
-              tooltip: 'Factory floor',
-              active: true,
-              onTap: _noop,
-            ),
-            RailItem(
-              icon: Glyphs.tray,
-              tooltip: 'Needs you',
-              count: 2,
-              countTone: Status.needsYou,
-              onTap: _noop,
-            ),
-          ],
-          footer: [
-            RailItem(
-              icon: Glyphs.chevron_right,
-              tooltip: 'Open in TUI',
-              onTap: _noop,
-            ),
-          ],
-        ),
-      ),
     ),
     DagCanvas(
       nodes: [

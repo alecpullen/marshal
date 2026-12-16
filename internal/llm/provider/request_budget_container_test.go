@@ -47,12 +47,14 @@ func TestProviderSlotFlockInContainer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("host acquire: %v", err)
 	}
-	if out := containerFlockProbe(t, runtime, image, dir, 0); !strings.Contains(out, "busy") {
+	// The probe's output is compared whole: a container that cannot open
+	// the lease file (a permission error) must not read as "busy".
+	if out := containerFlockProbe(t, runtime, image, dir, 0); strings.TrimSpace(out) != "busy" {
 		lease.release()
-		t.Fatalf("the container acquired a slot the host holds: %q", out)
+		t.Fatalf("the container acquired a slot the host holds, or could not open it: %q", out)
 	}
 	lease.release()
-	if out := containerFlockProbe(t, runtime, image, dir, 0); !strings.Contains(out, "locked") {
+	if out := containerFlockProbe(t, runtime, image, dir, 0); strings.TrimSpace(out) != "locked" {
 		t.Fatalf("the container could not lock the slot the host released: %q", out)
 	}
 }
@@ -77,16 +79,33 @@ func ensureSlotFiles(dir string, slots int) error {
 
 // containerFlockProbe runs one container that tries the slot's flock on a
 // read-only mount at the path the workspace worker receives.
+//
+// The bind mount is relabelled for SELinux: on a host that enforces SELinux a
+// container process is denied a host directory that keeps the user's label, so
+// the probe adds the relabel option the machine requires — `:z` for podman's
+// mount, `:z` in docker's -v spelling, which its --mount does not take. The
+// bridge's own mounts are not relabelled (the machine's requirement, not the
+// bridge's); a host without SELinux ignores the option.
 func containerFlockProbe(t *testing.T, runtime, image, dir string, slot int) string {
 	t.Helper()
 	script := fmt.Sprintf(`flock -n %s -c 'echo locked' || echo busy`,
 		containerSlotsPath()+fmt.Sprintf("/slot-%d.lock", slot))
-	cmd := exec.Command(runtime, "run", "--rm",
-		"--mount", "type=bind,source="+dir+",target="+containerSlotsPath()+",readonly",
-		image, "sh", "-c", script)
-	out, err := cmd.CombinedOutput()
+	args := []string{"run", "--rm"}
+	if filepath.Base(runtime) == "docker" {
+		args = append(args, "-v", dir+":"+containerSlotsPath()+":ro,z")
+	} else {
+		args = append(args, "--mount",
+			"type=bind,source="+dir+",target="+containerSlotsPath()+",readonly,relabel=shared")
+	}
+	cmd := exec.Command(runtime, append(args, image, "sh", "-c", script)...)
+	// Only the container command's stdout is read: podman writes an image
+	// pull's progress to stderr, which would otherwise join the flock
+	// command's own "busy" or "locked".
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("container probe: %v: %s", err, out)
+		t.Fatalf("container probe: %v: %s", err, stderr.String())
 	}
 	return string(out)
 }

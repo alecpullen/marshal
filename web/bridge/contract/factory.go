@@ -94,6 +94,12 @@ type ReviewFinding struct {
 	// journalled before it existed replays unchanged and a reader that meets
 	// none knows the severity is the reviewer's own.
 	ReportedSeverity string `json:"reportedSeverity,omitempty"`
+	// OutsideRepair marks a finding in code the repair did not touch, on a
+	// review after the first (design D5). A should-fix finding outside the
+	// repair does not send the item back: it goes to the project's backlog. It
+	// is appended last, so a finding journalled before it existed replays
+	// unchanged.
+	OutsideRepair bool `json:"outsideRepair,omitempty"`
 }
 
 // FactoryPrePushCheck is a project's own quick check: the command the factory
@@ -425,6 +431,14 @@ type FactoryChoice struct {
 	Recommended bool   `json:"recommended,omitempty"`
 }
 
+// FindingAnswer is a repeat review's answer about one blocking or should-fix
+// finding of the review before it: whether the repair fixed it (design D5). ID
+// is the id the repair review prompt gave that finding.
+type FindingAnswer struct {
+	ID    string `json:"id"`
+	Fixed bool   `json:"fixed"`
+}
+
 type FactoryReport struct {
 	OperationID      string            `json:"operationId"`
 	Outcome          string            `json:"outcome"`
@@ -467,6 +481,12 @@ type FactoryReport struct {
 	// list does not make the report a question. It is omitted when empty and
 	// appended last, so a report journalled before it existed keeps its bytes.
 	LeftForPerson []string `json:"leftForPerson,omitempty"`
+	// FindingAnswers answers, for each blocking or should-fix finding of the
+	// review before, whether the repair fixed it (design D5). It is present only
+	// on a repeat review's complete report, omitted when there is no earlier
+	// review, and appended last so a report journalled before it existed keeps
+	// its bytes.
+	FindingAnswers []FindingAnswer `json:"findingAnswers,omitempty"`
 }
 
 // FactoryNarration is the engineer's account of the change: the issue and the

@@ -9205,6 +9205,7 @@ class ReviewFinding {
     this.body,
     this.stepNode,
     this.reportedSeverity,
+    this.outsideRepair,
   });
 
   final String severity;
@@ -9219,6 +9220,12 @@ class ReviewFinding {
   /// journalled before it existed replays unchanged and a reader that meets
   /// none knows the severity is the reviewer's own.
   final String? reportedSeverity;
+  /// OutsideRepair marks a finding in code the repair did not touch, on a
+  /// review after the first (design D5). A should-fix finding outside the
+  /// repair does not send the item back: it goes to the project's backlog. It
+  /// is appended last, so a finding journalled before it existed replays
+  /// unchanged.
+  final bool? outsideRepair;
 
   factory ReviewFinding.fromJson(Map<String, dynamic> json) {
     return ReviewFinding(
@@ -9229,6 +9236,7 @@ class ReviewFinding {
       body: json['body'] as String?,
       stepNode: json['stepNode'] as String?,
       reportedSeverity: json['reportedSeverity'] as String?,
+      outsideRepair: json['outsideRepair'] as bool?,
     );
   }
 
@@ -9250,6 +9258,9 @@ class ReviewFinding {
     }
     if (reportedSeverity != null) {
       json['reportedSeverity'] = reportedSeverity;
+    }
+    if (outsideRepair != null) {
+      json['outsideRepair'] = outsideRepair;
     }
     return json;
   }
@@ -10156,6 +10167,33 @@ class FactoryChoice {
   }
 }
 
+/// FindingAnswer is a repeat review's answer about one blocking or should-fix
+/// finding of the review before it: whether the repair fixed it (design D5). ID
+/// is the id the repair review prompt gave that finding.
+class FindingAnswer {
+  const FindingAnswer({
+    required this.id,
+    required this.fixed,
+  });
+
+  final String id;
+  final bool fixed;
+
+  factory FindingAnswer.fromJson(Map<String, dynamic> json) {
+    return FindingAnswer(
+      id: json['id'] as String,
+      fixed: json['fixed'] as bool,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['fixed'] = fixed;
+    return json;
+  }
+}
+
 class FactoryReport {
   const FactoryReport({
     required this.operationID,
@@ -10172,6 +10210,7 @@ class FactoryReport {
     this.personOnly,
     this.remaining,
     this.leftForPerson,
+    this.findingAnswers,
   });
 
   final String operationID;
@@ -10215,6 +10254,12 @@ class FactoryReport {
   /// list does not make the report a question. It is omitted when empty and
   /// appended last, so a report journalled before it existed keeps its bytes.
   final List<String>? leftForPerson;
+  /// FindingAnswers answers, for each blocking or should-fix finding of the
+  /// review before, whether the repair fixed it (design D5). It is present only
+  /// on a repeat review's complete report, omitted when there is no earlier
+  /// review, and appended last so a report journalled before it existed keeps
+  /// its bytes.
+  final List<FindingAnswer>? findingAnswers;
 
   factory FactoryReport.fromJson(Map<String, dynamic> json) {
     return FactoryReport(
@@ -10246,6 +10291,10 @@ class FactoryReport {
       leftForPerson: _listOrNull(
         json['leftForPerson'],
         (value) => value as String,
+      ),
+      findingAnswers: _listOrNull(
+        json['findingAnswers'],
+        (value) => _object(value, FindingAnswer.fromJson),
       ),
     );
   }
@@ -10279,6 +10328,11 @@ class FactoryReport {
     }
     if (leftForPerson != null) {
       json['leftForPerson'] = leftForPerson!;
+    }
+    if (findingAnswers != null) {
+      json['findingAnswers'] = [
+        for (final value in findingAnswers!) value.toJson(),
+      ];
     }
     return json;
   }

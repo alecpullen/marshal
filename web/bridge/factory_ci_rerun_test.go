@@ -318,6 +318,37 @@ func TestFactoryRerunWaitEndsAfterTheChecksWaitBudget(t *testing.T) {
 	}
 }
 
+// TestFactoryRerunJournalledWithoutRequestedAtEndsWait proves a re-run journalled
+// before RequestedAt existed cannot hold the item in checking forever on a
+// same-id forge: the untimed wait ends and the item is sent back as today.
+func TestFactoryRerunJournalledWithoutRequestedAtEndsWait(t *testing.T) {
+	i, published := parkedDeliveryItem(1800)
+	reviewParked(t, &i, published)
+	obs := rerunObservation(i, "7", "https://ci.example/failed/7")
+
+	got, e, err := AdvanceFactory(i, obs, published.Add(time.Minute))
+	if err != nil || e == nil || e.Kind != "rerun" {
+		t.Fatalf("derived %+v err=%v, want the check re-run", e, err)
+	}
+	next := completeRerun(t, got, e, obs.CI.Checks[0], published.Add(time.Minute))
+	// A record replayed from a journal written before RequestedAt existed.
+	next.Rounds[len(next.Rounds)-1].Reruns[0].RequestedAt = nil
+
+	sent, e, err := AdvanceFactory(next, obs, published.Add(2*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sent.Decision != nil {
+		t.Fatalf("an untimed re-run wait raised a decision: %+v", sent.Decision)
+	}
+	if e == nil || e.Kind != "resume" || e.WorkerRole != "implementer" {
+		t.Fatalf("an untimed re-run wait derived %+v, want the implementer sent back as today", e)
+	}
+	if len(sent.Rounds[len(sent.Rounds)-1].Reruns) != 1 {
+		t.Fatalf("the untimed check was recorded for another re-run: %+v", sent.Rounds[len(sent.Rounds)-1].Reruns)
+	}
+}
+
 // TestFactoryRerunCheckUnsupportedIsNotRetried proves a skipped re-run is not
 // attempted again: the controller sees the recorded skip and sends the item back.
 func TestFactoryRerunCheckUnsupportedIsNotRetried(t *testing.T) {

@@ -160,13 +160,17 @@ func factoryRerunPending(rr FactoryCheckRerun, c FactoryCheck, conf FactoryConfi
 	if rr.Skipped || rr.FailedID != c.ID {
 		return false
 	}
-	if rr.RequestedAt != nil {
-		if c.CompletedAt != nil && c.CompletedAt.After(*rr.RequestedAt) {
-			return false
-		}
-		if conf.CIWaitSeconds > 0 && now.Sub(*rr.RequestedAt) > time.Duration(conf.CIWaitSeconds)*time.Second {
-			return false
-		}
+	if rr.RequestedAt == nil {
+		// A re-run journalled before RequestedAt existed cannot be timed: its
+		// wait ends and the item goes back as today, rather than waiting forever
+		// on a same-id forge.
+		return false
+	}
+	if c.CompletedAt != nil && c.CompletedAt.After(*rr.RequestedAt) {
+		return false
+	}
+	if conf.CIWaitSeconds > 0 && now.Sub(*rr.RequestedAt) > time.Duration(conf.CIWaitSeconds)*time.Second {
+		return false
 	}
 	return true
 }

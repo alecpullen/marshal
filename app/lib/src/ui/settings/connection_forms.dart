@@ -637,8 +637,9 @@ class _ProviderFormState extends State<ProviderForm> with _Submitting {
     });
   }
 
-  void _addHeader() =>
-      setState(() => _headers.add((TextEditingController(), TextEditingController())));
+  void _addHeader() => setState(
+    () => _headers.add((TextEditingController(), TextEditingController())),
+  );
 
   void _removeHeader(int index) {
     final (name, value) = _headers.removeAt(index);
@@ -1066,9 +1067,9 @@ class _ProviderFormState extends State<ProviderForm> with _Submitting {
           alignment: Alignment.centerLeft,
           child: Btn(
             'Close',
-            onTap: () => Navigator.of(
-              context,
-            ).pop(const ProviderSetupResult(created: true)),
+            onTap: () =>
+                Navigator.of(context)
+                    .pop(const ProviderSetupResult(created: true)),
           ),
         ),
       ],

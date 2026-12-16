@@ -686,6 +686,19 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   await r.call('providerTemplates', c.providerTemplates);
   await r.call('providerUsage', c.providerUsage);
   await r.call(
+    'createProvider',
+    () => c.createProvider(
+      const ProviderCreate(
+        name: 'provider-1',
+        type: 'openai_compatible',
+        baseURL: 'https://example.invalid/v1',
+        apiKey: 'sk-secret',
+        toolCalling: true,
+        headers: {'X-Wait-For-Slot': 'slot-1'},
+      ),
+    ),
+  );
+  await r.call(
     'setProviders',
     () => c.setProviders(const ProvidersUpdate(providers: {})),
   );

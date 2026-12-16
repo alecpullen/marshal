@@ -339,6 +339,20 @@
     ]
   },
   {
+    "method": "createProvider",
+    "http": "POST",
+    "path": "/api/models/providers",
+    "query": [],
+    "body": [
+      "apiKey",
+      "baseUrl",
+      "headers",
+      "name",
+      "toolCalling",
+      "type"
+    ]
+  },
+  {
     "method": "createStatusLink",
     "http": "POST",
     "path": "/api/status-links",

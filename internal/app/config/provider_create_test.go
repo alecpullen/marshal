@@ -101,8 +101,12 @@ func TestSaveUserConfigCreateProviderRejectsBadHeaders(t *testing.T) {
 func TestSaveUserConfigCreateProviderRejectsCredentialsInURL(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 	pc := ProviderConfig{Type: "openai_compatible", BaseURL: "https://user:secret@x.example/v1"}
-	if err := SaveUserConfigCreateProvider(path, "opencode", pc); err == nil {
+	err := SaveUserConfigCreateProvider(path, "opencode", pc)
+	if err == nil {
 		t.Fatal("want an error")
+	}
+	if strings.Contains(err.Error(), "secret") {
+		t.Fatalf("the refusal echoed the URL credentials: %v", err)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("a rejected create wrote the file: %v", err)

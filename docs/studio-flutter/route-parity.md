@@ -146,6 +146,7 @@ issues, and so does a route the client issues that has no row.
 | GET | `/api/models` | models |  |
 | PUT | `/api/models/overrides` | setModelOverrides |  |
 | POST | `/api/models/probe` | probeProvider |  |
+| POST | `/api/models/providers` | createProvider |  |
 | PUT | `/api/models/providers` | setProviders |  |
 | PUT | `/api/models/providers/X/key` | setProviderKey |  |
 | PUT | `/api/models/routing` | setRouting |  |

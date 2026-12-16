@@ -4,11 +4,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/contract.g.dart'
-    show
-        ModelOverridesUpdate,
-        ModelsConfig,
-        ProviderKey,
-        RoutingUpdate;
+    show ModelOverridesUpdate, ModelsConfig, ProviderKey, RoutingUpdate;
 import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/connections_model.dart';
 import 'package:marshal_app/src/model/handoff_choices.dart';
@@ -382,10 +378,7 @@ void main() {
     addTearDown(fixture.dispose);
     await pump(
       tester,
-      ModelsSection(
-        model: fixture,
-        onAddProvider: (context) async {},
-      ),
+      ModelsSection(model: fixture, onAddProvider: (context) async {}),
     );
     expect(
       tester.widget<Btn>(find.widgetWithText(Btn, 'Add provider')).onTap,
@@ -539,15 +532,9 @@ class _SetupBridge implements Transport {
             for (final model in probeModels) {...model},
           ];
         }
-        return Response(
-          status: 200,
-          body: jsonEncode({'models': probeModels}),
-        );
+        return Response(status: 200, body: jsonEncode({'models': probeModels}));
     }
-    return Response(
-      status: 404,
-      body: jsonEncode({'error': 'no route $key'}),
-    );
+    return Response(status: 404, body: jsonEncode({'error': 'no route $key'}));
   }
 
   @override

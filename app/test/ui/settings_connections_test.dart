@@ -318,58 +318,59 @@ void main() {
       expect(bridge.sent('POST', '/api/models/providers'), isEmpty);
     });
 
-    testWidgets('a keyless local Ollama profile is created once and discovered', (
-      tester,
-    ) async {
-      final bridge = _Bridge()
-        ..probeModels = [
-          {'id': 'qwen3-coder', 'contextWindow': 131072},
-        ];
-      await openSheet(tester, bridge: bridge);
+    testWidgets(
+      'a keyless local Ollama profile is created once and discovered',
+      (tester) async {
+        final bridge = _Bridge()
+          ..probeModels = [
+            {'id': 'qwen3-coder', 'contextWindow': 131072},
+          ];
+        await openSheet(tester, bridge: bridge);
 
-      await tester.enterText(find.widgetWithText(Field, 'Name'), 'ollama');
-      await choose(tester, 'OpenAI-compatible', 'Ollama');
+        await tester.enterText(find.widgetWithText(Field, 'Name'), 'ollama');
+        await choose(tester, 'OpenAI-compatible', 'Ollama');
 
-      // Ollama's native local URL and no key: the key field is gone.
-      expect(
-        tester
-            .widget<Field>(find.widgetWithText(Field, 'Base URL'))
-            .controller!
-            .text,
-        'http://127.0.0.1:11434',
-      );
-      expect(find.text('No authentication'), findsOneWidget);
-      expect(find.widgetWithText(Field, 'API key'), findsNothing);
+        // Ollama's native local URL and no key: the key field is gone.
+        expect(
+          tester
+              .widget<Field>(find.widgetWithText(Field, 'Base URL'))
+              .controller!
+              .text,
+          'http://127.0.0.1:11434',
+        );
+        expect(find.text('No authentication'), findsOneWidget);
+        expect(find.widgetWithText(Field, 'API key'), findsNothing);
 
-      await tester.tap(find.text('Save and discover models'));
-      await tester.pumpAndSettle();
+        await tester.tap(find.text('Save and discover models'));
+        await tester.pumpAndSettle();
 
-      final create = bridge.sent('POST', '/api/models/providers').single;
-      expect(create['name'], 'ollama');
-      expect(create['type'], 'ollama');
-      expect(create['baseUrl'], 'http://127.0.0.1:11434');
-      expect(create['apiKey'], isNull);
-      expect(create['apiKeyEnv'], isNull);
-      expect(create['headers'], isNull);
-      expect(create['toolCalling'], isTrue);
+        final create = bridge.sent('POST', '/api/models/providers').single;
+        expect(create['name'], 'ollama');
+        expect(create['type'], 'ollama');
+        expect(create['baseUrl'], 'http://127.0.0.1:11434');
+        expect(create['apiKey'], isNull);
+        expect(create['apiKeyEnv'], isNull);
+        expect(create['headers'], isNull);
+        expect(create['toolCalling'], isTrue);
 
-      // The daemon discovered the models on that provider, and the sheet
-      // shows the IDs and closes.
-      expect(bridge.sent('POST', '/api/models/probe').single, {
-        'name': 'ollama',
-      });
-      expect(find.text('ollama is saved'), findsOneWidget);
-      expect(find.text('1 model discovered'), findsOneWidget);
-      expect(find.text('ollama/qwen3-coder'), findsOneWidget);
-      expect(find.text('131072 tokens'), findsOneWidget);
-      // The connection list was read again after the create.
-      expect(bridge.count('GET', '/api/models'), 2);
+        // The daemon discovered the models on that provider, and the sheet
+        // shows the IDs and closes.
+        expect(bridge.sent('POST', '/api/models/probe').single, {
+          'name': 'ollama',
+        });
+        expect(find.text('ollama is saved'), findsOneWidget);
+        expect(find.text('1 model discovered'), findsOneWidget);
+        expect(find.text('ollama/qwen3-coder'), findsOneWidget);
+        expect(find.text('131072 tokens'), findsOneWidget);
+        // The connection list was read again after the create.
+        expect(bridge.count('GET', '/api/models'), 2);
 
-      await tester.tap(find.text('Close'));
-      await tester.pumpAndSettle();
-      expect(find.text('MODEL PROVIDERS'), findsOneWidget);
-      expect(find.text('ollama'), findsOneWidget);
-    });
+        await tester.tap(find.text('Close'));
+        await tester.pumpAndSettle();
+        expect(find.text('MODEL PROVIDERS'), findsOneWidget);
+        expect(find.text('ollama'), findsOneWidget);
+      },
+    );
 
     testWidgets('the key is masked and one create carries key and headers', (
       tester,
@@ -380,10 +381,7 @@ void main() {
         ];
       final (model, _) = await openSheet(tester, bridge: bridge);
 
-      await tester.enterText(
-        find.widgetWithText(Field, 'Name'),
-        'openrouter',
-      );
+      await tester.enterText(find.widgetWithText(Field, 'Name'), 'openrouter');
       await tester.enterText(
         find.widgetWithText(Field, 'Base URL'),
         'https://openrouter.ai/api/v1',
@@ -413,10 +411,7 @@ void main() {
         find.widgetWithText(Field, 'Header name'),
         'X-Wait-For-Slot',
       );
-      await tester.enterText(
-        find.widgetWithText(Field, 'Header value'),
-        '1',
-      );
+      await tester.enterText(find.widgetWithText(Field, 'Header value'), '1');
       await tester.pump();
       await tester.tap(find.text('Save and discover models'));
       await tester.pumpAndSettle();
@@ -645,10 +640,7 @@ void main() {
         ..probeModels = [
           {'id': 'qwen3-coder'},
         ];
-      final localModel = ConnectionsModel(
-        BridgeClient(local),
-        host: 'local',
-      );
+      final localModel = ConnectionsModel(BridgeClient(local), host: 'local');
       final studioModel = ConnectionsModel(
         BridgeClient(studio),
         host: 'studio',
@@ -684,10 +676,7 @@ void main() {
           {'id': 'qwen3-coder'},
         ];
       final studio = _Bridge();
-      final localModel = ConnectionsModel(
-        BridgeClient(local),
-        host: 'local',
-      );
+      final localModel = ConnectionsModel(BridgeClient(local), host: 'local');
       final studioModel = ConnectionsModel(
         BridgeClient(studio),
         host: 'studio',
@@ -1278,8 +1267,7 @@ class _Bridge implements Transport {
 
   final _counts = <String, int>{};
 
-  int _order(String path, String method) =>
-      _counts['$method $path'] ?? 0;
+  int _order(String path, String method) => _counts['$method $path'] ?? 0;
 
   Response _json(Object body, [int status = 200]) =>
       Response(status: status, body: jsonEncode(body));
@@ -1380,13 +1368,10 @@ class _Bridge implements Transport {
         }
         final name = body!['name'] as String;
         if (providers.containsKey(name)) {
-          return _json(
-            {
-              'error': 'provider "$name" already exists',
-              'code': 'provider_exists',
-            },
-            409,
-          );
+          return _json({
+            'error': 'provider "$name" already exists',
+            'code': 'provider_exists',
+          }, 409);
         }
         final written = body['apiKey'];
         final env = body['apiKeyEnv'];
@@ -1403,9 +1388,7 @@ class _Bridge implements Transport {
               : 'none',
           'apiKeyEnv': ?env,
           if (headers is Map)
-            'headerNames': [
-              for (final key in headers.keys) key.toString(),
-            ],
+            'headerNames': [for (final key in headers.keys) key.toString()],
         };
         providers[name] = view;
         return _json({'name': name, 'provider': view}, 201);

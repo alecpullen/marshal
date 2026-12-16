@@ -50,10 +50,8 @@ class ConnectionsSection extends StatelessWidget {
   /// Whether this host can be written now: a model without a bridge is
   /// read-only, and a stale, unauthorized or unavailable host has no
   /// confirmed write. The rows stay visible; the add is disabled.
-  bool get _canAddProvider => providerSetupWritable(
-    canWrite: model.canWrite,
-    state: state,
-  );
+  bool get _canAddProvider =>
+      providerSetupWritable(canWrite: model.canWrite, state: state);
 
   @override
   Widget build(BuildContext context) {

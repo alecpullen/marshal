@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -179,6 +180,12 @@ func SaveVerifyCommands(path, build, test string) error {
 func SaveUserConfigSection(path string, cfg Config, baseline ...Config) error {
 	saveUserConfigValueMu.Lock()
 	defer saveUserConfigValueMu.Unlock()
+
+	unlock, err := lockUserConfigFile(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 
 	file, err := loadFile(path)
 	if err != nil {
@@ -948,6 +955,12 @@ func SaveUserConfigProviderAPIKey(path, providerName string, pc ProviderConfig) 
 	saveUserConfigValueMu.Lock()
 	defer saveUserConfigValueMu.Unlock()
 
+	unlock, err := lockUserConfigFile(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
 	file, err := loadFile(path)
 	if err != nil {
 		return fmt.Errorf("load user config: %w", err)
@@ -1029,6 +1042,12 @@ func SaveUserConfigProviderAPIKey(path, providerName string, pc ProviderConfig) 
 func SaveUserConfigProviders(path string, providers map[string]ProviderConfig, baseline ...map[string]ProviderConfig) error {
 	saveUserConfigValueMu.Lock()
 	defer saveUserConfigValueMu.Unlock()
+
+	unlock, err := lockUserConfigFile(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 
 	file, err := loadFile(path)
 	if err != nil {
@@ -1258,16 +1277,21 @@ func validateProviderBaseURL(raw string) error {
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return fmt.Errorf("provider base_url %q: %w", raw, err)
+		// Never echo the URL: a malformed one may still carry userinfo.
+		var uerr *url.Error
+		if errors.As(err, &uerr) {
+			err = uerr.Err
+		}
+		return fmt.Errorf("provider base_url: %w", err)
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return fmt.Errorf("provider base_url %q: scheme must be http or https", raw)
+		return fmt.Errorf("provider base_url: scheme must be http or https")
 	}
 	if u.Host == "" {
-		return fmt.Errorf("provider base_url %q: empty host", raw)
+		return fmt.Errorf("provider base_url: empty host")
 	}
 	if u.User != nil {
-		return fmt.Errorf("provider base_url %q: must not contain credentials", raw)
+		return fmt.Errorf("provider base_url: must not contain credentials")
 	}
 	return nil
 }

@@ -111,6 +111,9 @@ func TestConfigCreateProviderValidates(t *testing.T) {
 		if strings.Contains(err.Error(), "sk-") {
 			t.Errorf("the refusal leaked a key: %v", err)
 		}
+		if strings.Contains(err.Error(), "user:pass") || strings.Contains(err.Error(), "pass@") {
+			t.Errorf("the refusal leaked the URL credentials: %v", err)
+		}
 	}
 	if len(cfgGet(t, m).Providers) != 0 {
 		t.Fatal("a rejected create persisted a provider")

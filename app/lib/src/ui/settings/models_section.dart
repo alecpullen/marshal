@@ -44,10 +44,8 @@ class ModelsSection extends StatelessWidget {
   /// Whether this host can be written now: a model without a bridge is
   /// read-only, and a stale, unauthorized or unavailable host has no
   /// confirmed write. The rows stay visible; the add is disabled.
-  bool get _canAddProvider => providerSetupWritable(
-    canWrite: model.canWrite,
-    state: state,
-  );
+  bool get _canAddProvider =>
+      providerSetupWritable(canWrite: model.canWrite, state: state);
 
   @override
   Widget build(BuildContext context) {
@@ -69,10 +67,7 @@ class ModelsSection extends StatelessWidget {
       ],
       emptyAction: add == null || !_canAddProvider
           ? null
-          : StateAction(
-              'Add provider',
-              onTap: () => unawaited(add(context)),
-            ),
+          : StateAction('Add provider', onTap: () => unawaited(add(context))),
       header: [
         // The first-run state: the slot rows are drawn even when no provider
         // exists, so the page says why they are empty. Only the state the

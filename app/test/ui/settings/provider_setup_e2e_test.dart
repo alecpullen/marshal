@@ -192,10 +192,7 @@ void main() {
 
     // A hosted OpenAI-compatible endpoint: a custom base URL, a write-only
     // key, and an inert static header beside tool calling.
-    await tester.enterText(
-      find.widgetWithText(Field, 'Name'),
-      'openrouter',
-    );
+    await tester.enterText(find.widgetWithText(Field, 'Name'), 'openrouter');
     await tester.enterText(
       find.widgetWithText(Field, 'Base URL'),
       'https://openrouter.ai/api/v1',
@@ -244,16 +241,19 @@ void main() {
     expect(local.requests, hasLength(localRead));
     expect(local.writes, isEmpty);
     expect(
-      [for (final request in studio.writes) '${request.method} ${request.path}'],
+      [
+        for (final request in studio.writes)
+          '${request.method} ${request.path}',
+      ],
       [
         'POST /api/models/providers',
         'POST /api/models/probe',
         'POST /api/models/probe',
       ],
     );
-    final create =
-        jsonDecode(jsonEncode(studio.writes.first.body))
-            as Map<String, dynamic>;
+    final create = jsonDecode(
+      jsonEncode(studio.writes.first.body),
+    ) as Map<String, dynamic>;
     expect(create['name'], 'openrouter');
     expect(create['apiKey'], 'sk-live-secret');
     expect(create['headers'], {'X-Wait-For-Slot': 'inert-1'});
@@ -356,15 +356,9 @@ class _Host implements Transport {
         discovered[name] = <Map<String, dynamic>>[
           for (final model in probeModels) {...model},
         ];
-        return Response(
-          status: 200,
-          body: jsonEncode({'models': probeModels}),
-        );
+        return Response(status: 200, body: jsonEncode({'models': probeModels}));
     }
-    return Response(
-      status: 404,
-      body: jsonEncode({'error': 'no route $key'}),
-    );
+    return Response(status: 404, body: jsonEncode({'error': 'no route $key'}));
   }
 
   @override

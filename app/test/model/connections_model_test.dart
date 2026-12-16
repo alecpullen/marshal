@@ -266,10 +266,7 @@ void main() {
       expect(body['apiKey'], 'sk-1');
       expect(body['headers'], {'X-Wait-For-Slot': '1'});
       // Nothing sent the key on its own.
-      expect(
-        bridge.requests.where((r) => r.uri.endsWith('/key')),
-        isEmpty,
-      );
+      expect(bridge.requests.where((r) => r.uri.endsWith('/key')), isEmpty);
       // The row says what the host holds now, and carries neither the key
       // nor the header value.
       final row = model.items.firstWhere(
@@ -285,71 +282,76 @@ void main() {
       }
     });
 
-    test('a duplicate name is a conflict that leaves the provider alone', () async {
-      HttpOverrides.global = null;
-      final (model, bridge) = await _model();
-      addTearDown(model.dispose);
-      bridge.reply(
-        'POST',
-        '/api/models/providers',
-        const FakeReply(
-          409,
-          body:
-              '{"error":"provider \\"local\\" already exists",'
-              '"code":"provider_exists"}',
-        ),
-      );
-
-      await expectLater(
-        model.createProvider(
-          const ProviderCreate(
-            name: 'local',
-            type: 'ollama',
-            baseURL: 'https://other.example/v1',
+    test(
+      'a duplicate name is a conflict that leaves the provider alone',
+      () async {
+        HttpOverrides.global = null;
+        final (model, bridge) = await _model();
+        addTearDown(model.dispose);
+        bridge.reply(
+          'POST',
+          '/api/models/providers',
+          const FakeReply(
+            409,
+            body:
+                '{"error":"provider \\"local\\" already exists",'
+                '"code":"provider_exists"}',
           ),
-        ),
-        throwsA(isA<ProviderNameTaken>()),
-      );
-      // The existing provider is untouched: its own endpoint is still what it
-      // holds, and nothing else was written.
-      final row = model.items.single;
-      expect(row.description, contains('http://127.0.0.1:11434'));
-      expect(
-        row.facts,
-        contains(('Base URL', 'http://127.0.0.1:11434')),
-      );
-      expect(
-        bridge.requests.where(
-          (r) => r.method != 'GET' && r.uri == '/api/models/providers',
-        ),
-        hasLength(1),
-      );
-    });
+        );
 
-    test('a create whose answer was lost is reconciled, not rewritten', () async {
-      final transport = _LostCreate();
-      final model = ConnectionsModel(BridgeClient(transport));
-      addTearDown(model.dispose);
-      await model.load();
+        await expectLater(
+          model.createProvider(
+            const ProviderCreate(
+              name: 'local',
+              type: 'ollama',
+              baseURL: 'https://other.example/v1',
+            ),
+          ),
+          throwsA(isA<ProviderNameTaken>()),
+        );
+        // The existing provider is untouched: its own endpoint is still what it
+        // holds, and nothing else was written.
+        final row = model.items.single;
+        expect(row.description, contains('http://127.0.0.1:11434'));
+        expect(row.facts, contains(('Base URL', 'http://127.0.0.1:11434')));
+        expect(
+          bridge.requests.where(
+            (r) => r.method != 'GET' && r.uri == '/api/models/providers',
+          ),
+          hasLength(1),
+        );
+      },
+    );
 
-      await expectLater(
-        model.createProvider(request),
-        throwsA(isA<ProviderNameTaken>()),
-      );
-      // The create was attempted once, and the list was read again: the
-      // host's own list said the name landed, so nothing wrote over it.
-      expect(
-        transport.requests
-            .where((r) => r.method == 'POST' && r.path == '/api/models/providers'),
-        hasLength(1),
-      );
-      expect(
-        transport.requests
-            .where((r) => r.method == 'GET' && r.path == '/api/models'),
-        hasLength(2),
-      );
-      expect(transport.readAgain, isTrue);
-    });
+    test(
+      'a create whose answer was lost is reconciled, not rewritten',
+      () async {
+        final transport = _LostCreate();
+        final model = ConnectionsModel(BridgeClient(transport));
+        addTearDown(model.dispose);
+        await model.load();
+
+        await expectLater(
+          model.createProvider(request),
+          throwsA(isA<ProviderNameTaken>()),
+        );
+        // The create was attempted once, and the list was read again: the
+        // host's own list said the name landed, so nothing wrote over it.
+        expect(
+          transport.requests.where(
+            (r) => r.method == 'POST' && r.path == '/api/models/providers',
+          ),
+          hasLength(1),
+        );
+        expect(
+          transport.requests.where(
+            (r) => r.method == 'GET' && r.path == '/api/models',
+          ),
+          hasLength(2),
+        );
+        expect(transport.readAgain, isTrue);
+      },
+    );
 
     test('a lost answer that did not land keeps the create failure', () async {
       final transport = _LostCreate(landed: false);

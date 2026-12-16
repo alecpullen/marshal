@@ -79,6 +79,9 @@ const Map<String, String> clientCalls = {
   'createProject':
       'requests only: a clone runs git against a remote the fixture does not '
       'serve',
+  'createProvider':
+      'requests only: a create adds a user-global provider the fixture never '
+      'has, and the setup sheet covers the write',
   'createStatusLink': 'live/settings_test.dart',
   'createWatch': 'live/automations_test.dart',
   'createWorkingDraft': 'live/factory_test.dart',

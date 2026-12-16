@@ -664,6 +664,12 @@ func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, qu
 	}
 	if a.controller != nil {
 		st.WaitingOn, st.WaitingSince = queue.waitingOn(item, now)
+		// The plan change the person has to answer travels with the status so
+		// a client opens the one thing being asked without reading the item's
+		// whole proposal history (plan change review plan, task 1). It is
+		// reported whether or not it is what the item waits on: an item can
+		// hold a decision and a plan change at once, and both are the person's.
+		st.PendingRevision = factoryPendingPlanChange(item)
 		if next == "" && st.WaitingOn == contract.FactoryWaitingWorker && queue.checksAnswered(item, st.WaitingSince, now) {
 			// The scheduler owes the item its next step: its checks answered and
 			// the derivation made no step. The status says what it is about to

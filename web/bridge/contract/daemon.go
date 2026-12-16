@@ -56,6 +56,14 @@ type DaemonInfo struct {
 	// restarted with work retained — so a client must not read its absence
 	// as "nothing is recovering".
 	Recovery *DaemonRecovery `json:"recovery,omitempty"`
+	// Rolling lists the agents still running an older marshal build than the
+	// daemon's own, each with the build it runs and what holds its roll back
+	// (fast restart, R4 decision 5). Nothing in the roll holds a drain or
+	// admission: it is how an operator watches the agents move onto a new
+	// build after a hand-over. It is absent when nothing is stale and on a
+	// daemon whose build is older than the field, so a client must not read
+	// its absence as "every agent is current".
+	Rolling []DaemonRolling `json:"rolling,omitempty"`
 	// Checks is this host's server setup report: one entry per check, each a
 	// sanitized fact and the operator's next step (plan 6 task 2). It is
 	// present only where the daemon advertises CapabilityServerChecks, so a
@@ -542,6 +550,24 @@ type DaemonRestart struct {
 	Refused    string   `json:"refused,omitempty"`    // the new build's failure; "" when none
 }
 
+// DaemonRolling is one agent still running an older marshal build, as GET
+// /api/daemon reports it while agents roll onto the daemon's current one after
+// a hand-over (fast restart, R4 decision 5). It names the agent, the project it
+// works in when it has one, the build it runs, and what holds its roll back —
+// a turn that is running, a viewer that is typing, or simply its turn in the
+// one-at-a-time queue.
+type DaemonRolling struct {
+	AgentID     string `json:"agentId"`
+	ProjectRoot string `json:"projectRoot,omitempty"`
+	// Build is the marshal build the agent runs, as its start recorded it. It
+	// is display text: two builds of one version are different builds, and the
+	// digest is what the roll compares.
+	Build string `json:"build,omitempty"`
+	// Waiting says what holds the roll back, or "" when nothing does and the
+	// agent moves at its next quiet moment.
+	Waiting string `json:"waiting,omitempty"`
+}
+
 // DrainPhase is where one drain operation stands, as its durable record says.
 // It is the record's phase, not a verdict about safety: a phase that is not
 // activating with no blockers is not a promise that activation is near.
@@ -582,6 +608,20 @@ const (
 	// DrainPhaseOverridden means a forced restart overrode the drain. The
 	// operation says so rather than claiming the drain ran to completion.
 	DrainPhaseOverridden DrainPhase = "overridden"
+)
+
+// The two kinds a drain operation can have (fast restart, R3), as
+// DrainStatus.Kind reports them.
+const (
+	// DrainKindHandover means the operation waits only for work that runs in the
+	// bridge process: its own factory effects, management actions and terminals.
+	// An agent's turn, watch or command does not hold it, because the next daemon
+	// reattaches to that agent and the turn keeps running there.
+	DrainKindHandover = "handover"
+	// DrainKindFull means the operation waits for every owner, as the first
+	// version of the drain did. DrainStatus.FullReason says why it cannot hand
+	// over.
+	DrainKindFull = "full"
 )
 
 // DrainPair is one build pair's identity: the ID minted for the pair of
@@ -635,6 +675,11 @@ type DrainBlocker struct {
 	Installing bool `json:"installing,omitempty"`
 	// Detail is what is still holding it, in the operator's terms.
 	Detail string `json:"detail,omitempty"`
+	// CarriedOver marks a blocker a hand-over does not wait for: the work runs
+	// inside a socket-served agent, which the next daemon reattaches to rather
+	// than ends (fast restart, R3). It is shown so an operator can see what the
+	// restart is leaving running, and it is never a reason activation waits.
+	CarriedOver bool `json:"carriedOver,omitempty"`
 	// Work names an existing session, approval or Factory item the blocker
 	// belongs to, so a screen can open it.
 	Work *WorkRef `json:"work,omitempty"`
@@ -700,6 +745,15 @@ type DrainStatus struct {
 	// away from, newest last: one restart that installed three fixes can say
 	// what it replaced.
 	SupersededFrom []string `json:"supersededFrom,omitempty"`
+	// Kind is how this operation can end: a hand-over, which waits only for the
+	// bridge's own work and leaves the agents running for the next process to
+	// reattach to, or a full drain, which waits for everything as the first
+	// version did (fast restart, R3). It is empty when there is no operation.
+	Kind string `json:"kind,omitempty"`
+	// FullReason says why a full drain cannot hand over: the pair names no
+	// level it can compare, the staged bridge cannot drive an agent build, or
+	// the agents it names are not socket-served. It is empty for a hand-over.
+	FullReason string `json:"fullReason,omitempty"`
 	// Yield is whether the operator asked this operation to yield running
 	// Factory worker turns at a safe point rather than wait for them (R5). It is
 	// never set on its own, and once set it stays set: withdrawing the operation

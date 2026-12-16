@@ -97,6 +97,25 @@ type TurnMetricsRow struct {
 	// ReasoningTrimmed counts assistant messages whose replayed reasoning
 	// was trimmed for the context budget.
 	ReasoningTrimmed int
+	// DriverItemID, DriverApprovalRevision, DriverEffectID and DriverPhase are
+	// the trusted Factory dispatch attribution: the item, approval revision,
+	// effect and lifecycle phase this turn ran for. All empty/zero on a manual
+	// turn and on rows written before attribution existed.
+	DriverItemID           string
+	DriverApprovalRevision uint64
+	DriverEffectID         string
+	DriverPhase            string
+	// Requests is the number of native provider requests observed at the
+	// send/retry boundary; RequestsKnown distinguishes a known zero from
+	// older rows that recorded no count.
+	Requests      int
+	RequestsKnown bool
+	// UsageGaps counts observed requests with no provider-reported usage, so a
+	// partial token total stays distinguishable from a complete one.
+	UsageGaps int
+	// Priced reports whether the model had a known price when the estimate was
+	// computed.
+	Priced bool
 }
 
 func (db *DB) InsertTurnMetrics(row TurnMetricsRow) (int64, error) {
@@ -114,8 +133,10 @@ func (db *DB) InsertTurnMetrics(row TurnMetricsRow) (int64, error) {
 			parse_fail_kind, parse_fail_sample, parse_repairs,
 			failed_repeat_streak, highest_failed_repeat_tier,
 			quota_used_percent, quota_reset_after_secs, quota_plan_type,
-			intent_nudges, reasoning_replayed_chars, reasoning_trimmed
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			intent_nudges, reasoning_replayed_chars, reasoning_trimmed,
+			driver_item_id, driver_approval_revision, driver_effect_id, driver_phase,
+			requests, requests_known, usage_gaps, priced
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		row.ProjectID,
 		sessionID,
 		row.StartedAt.UTC().Format(time.RFC3339),
@@ -152,6 +173,14 @@ func (db *DB) InsertTurnMetrics(row TurnMetricsRow) (int64, error) {
 		row.IntentNudges,
 		row.ReasoningReplayedChars,
 		row.ReasoningTrimmed,
+		row.DriverItemID,
+		row.DriverApprovalRevision,
+		row.DriverEffectID,
+		row.DriverPhase,
+		row.Requests,
+		boolToInt(row.RequestsKnown),
+		row.UsageGaps,
+		boolToInt(row.Priced),
 	)
 	if err != nil {
 		return 0, fmt.Errorf("insert turn metrics: %w", err)
@@ -193,7 +222,9 @@ func (db *DB) RecentTurnMetrics(projectID int64, limit int) ([]TurnMetricsRow, e
 			salvage_reason, prompt_tokens, completion_tokens,
 			reasoning_tokens, cache_read_tokens, cache_write_tokens, estimated_cost_cents, estimated_cost_micro_usd,
 			parse_fail_kind, parse_fail_sample, parse_repairs,
-			quota_used_percent, quota_reset_after_secs, quota_plan_type
+			quota_used_percent, quota_reset_after_secs, quota_plan_type,
+			driver_item_id, driver_approval_revision, driver_effect_id, driver_phase,
+			requests, requests_known, usage_gaps, priced
 		 FROM turn_metrics
 		 WHERE project_id = ?
 		 ORDER BY id DESC
@@ -219,6 +250,8 @@ func (db *DB) RecentTurnMetrics(projectID int64, limit int) ([]TurnMetricsRow, e
 			&r.ReasoningTokens, &r.CacheReadTokens, &r.CacheWriteTokens, &r.EstimatedCostCents, &r.EstimatedCostMicroUSD,
 			&r.ParseFailKind, &r.ParseFailSample, &r.ParseRepairs,
 			&r.QuotaUsedPercent, &r.QuotaResetAfterSecs, &r.QuotaPlanType,
+			&r.DriverItemID, &r.DriverApprovalRevision, &r.DriverEffectID, &r.DriverPhase,
+			&r.Requests, &r.RequestsKnown, &r.UsageGaps, &r.Priced,
 		); err != nil {
 			return nil, fmt.Errorf("scan turn metrics row: %w", err)
 		}
@@ -256,7 +289,9 @@ func (db *DB) RecentTurnMetricsForSession(projectID int64, sessionID string, lim
 			salvage_reason, prompt_tokens, completion_tokens,
 			reasoning_tokens, cache_read_tokens, cache_write_tokens, estimated_cost_cents, estimated_cost_micro_usd,
 			parse_fail_kind, parse_fail_sample, parse_repairs,
-			quota_used_percent, quota_reset_after_secs, quota_plan_type
+			quota_used_percent, quota_reset_after_secs, quota_plan_type,
+			driver_item_id, driver_approval_revision, driver_effect_id, driver_phase,
+			requests, requests_known, usage_gaps, priced
 		 FROM turn_metrics
 		 WHERE project_id = ? AND session_id = ?
 		 ORDER BY id DESC
@@ -282,6 +317,8 @@ func (db *DB) RecentTurnMetricsForSession(projectID int64, sessionID string, lim
 			&r.ReasoningTokens, &r.CacheReadTokens, &r.CacheWriteTokens, &r.EstimatedCostCents, &r.EstimatedCostMicroUSD,
 			&r.ParseFailKind, &r.ParseFailSample, &r.ParseRepairs,
 			&r.QuotaUsedPercent, &r.QuotaResetAfterSecs, &r.QuotaPlanType,
+			&r.DriverItemID, &r.DriverApprovalRevision, &r.DriverEffectID, &r.DriverPhase,
+			&r.Requests, &r.RequestsKnown, &r.UsageGaps, &r.Priced,
 		); err != nil {
 			return nil, fmt.Errorf("scan turn metrics row: %w", err)
 		}

@@ -62,4 +62,9 @@ const (
 	// FactorySpanQueued is time the item was approved but not yet started: it
 	// holds no lane and nothing is running.
 	FactorySpanQueued = "queued"
+	// FactorySpanPrePublish is time spent in an approved pre-publish check
+	// before the item's push: derived from the effect's recorded check
+	// duration and completion, split out of the publish or update step that
+	// ran it so it is not counted twice.
+	FactorySpanPrePublish = "prepublish"
 )

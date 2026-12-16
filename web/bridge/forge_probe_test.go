@@ -63,15 +63,21 @@ func TestProbeReadsCapabilitiesFromTheDescription(t *testing.T) {
 	operations, result := probeFromDescription(full)
 
 	// The full recorded description offers every operation the factory asks
-	// for, which is what makes it the baseline the reduced ones are read
-	// against.
+	// for except a check re-run, which the Gitea family's API does not have; it
+	// is reported absent with a reason of its own.
 	for _, op := range FactoryForgeOperations {
+		if op == FactoryOperationReRunCheck {
+			if _, absent := result.reasons[op]; !absent {
+				t.Fatalf("the recorded description claims %q, which the Gitea family's API does not offer", op)
+			}
+			continue
+		}
 		if _, absent := result.reasons[op]; absent {
 			t.Fatalf("the recorded description is missing %q: %s", op, result.reasons[op])
 		}
 	}
-	if len(operations) != len(FactoryForgeOperations) {
-		t.Fatalf("the recorded description offers %d operations, the factory asks for %d",
+	if len(operations) != len(FactoryForgeOperations)-1 {
+		t.Fatalf("the recorded description offers %d operations, the factory asks for %d (one without a Gitea-family API)",
 			len(operations), len(FactoryForgeOperations))
 	}
 
@@ -134,9 +140,12 @@ func TestProbeReadsCapabilitiesFromTheDescription(t *testing.T) {
 	if probe.Version != "17.0.0" {
 		t.Fatalf("the probe read version %q, want 17.0.0", probe.Version)
 	}
-	if len(probe.Operations) != len(FactoryForgeOperations) {
+	if len(probe.Operations) != len(FactoryForgeOperations)-1 {
 		t.Fatalf("the recorded probe offers %d operations, want %d: %v",
-			len(probe.Operations), len(FactoryForgeOperations), probe.Operations)
+			len(probe.Operations), len(FactoryForgeOperations)-1, probe.Operations)
+	}
+	if containsOperation(probe.Operations, FactoryOperationReRunCheck) {
+		t.Fatal("a Gitea-family instance offers a check re-run it has no API for")
 	}
 	if probe.Notice != "" {
 		t.Fatalf("a forgejo repository on a Forgejo instance carries the notice %q", probe.Notice)
@@ -182,6 +191,9 @@ func TestProbeWithoutADescriptionTriesReadOnlyEndpoints(t *testing.T) {
 		if !containsOperation(probe.Operations, op) {
 			t.Fatalf("a read-only probe refused %q, which it never observed absent", op)
 		}
+	}
+	if containsOperation(probe.Operations, FactoryOperationReRunCheck) {
+		t.Fatal("a Gitea-family instance offers a check re-run it has no API for")
 	}
 
 	// An instance that serves nothing at all: no description, no version, no

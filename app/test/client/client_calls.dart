@@ -31,6 +31,7 @@ const Map<String, String> clientCalls = {
   'approveIntake':
       'requests only: intake needs a pending submission from a forge poll',
   'audit': 'live/settings_test.dart',
+  'auditLog': 'live/settings_test.dart',
   'backlog':
       'requests only: the backlog store is per-project state the fixture '
       'does not seed',
@@ -153,12 +154,17 @@ const Map<String, String> clientCalls = {
   'factoryRefreshSources':
       'requests only: the Studio\'s create sheet sends no source reference, '
       'so the fixture\'s draft records no file for a refresh to re-read',
+  'factorySetPriority':
+      'requests only: no screen sets priority until the Studio surfaces land',
   'factorySettingsVersion': 'live/hosts_projects_test.dart',
   'factoryStatuses':
       'requests only: statuses need a worker or a retained checkout the '
       'fixture never starts',
   'factoryTimeline':
       'requests only: a timeline needs a journal the fixture does not seed',
+  'factoryItemUsage':
+      'requests only: usage needs a journal and ledger the fixture does not '
+      'seed',
   'factoryWorkerProgress':
       'requests only: progress needs a factory worker the fixture never '
       'starts',

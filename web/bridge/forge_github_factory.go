@@ -73,13 +73,14 @@ func factoryRepoPath(repo Repo) (string, error) {
 }
 
 type factoryRun struct {
-	ID         int64     `json:"id"`
-	Name       string    `json:"name"`
-	SHA        string    `json:"head_sha"`
-	Status     string    `json:"status"`
-	Conclusion string    `json:"conclusion"`
-	URL        string    `json:"details_url"`
-	Started    time.Time `json:"started_at"`
+	ID         int64      `json:"id"`
+	Name       string     `json:"name"`
+	SHA        string     `json:"head_sha"`
+	Status     string     `json:"status"`
+	Conclusion string     `json:"conclusion"`
+	URL        string     `json:"details_url"`
+	Started    time.Time  `json:"started_at"`
+	Completed  *time.Time `json:"completed_at"`
 	App        struct {
 		ID int64 `json:"id"`
 	} `json:"app"`
@@ -133,7 +134,7 @@ func (g *githubForge) ObserveFactoryCI(ctx context.Context, repo Repo, sha strin
 		return ci, fmt.Errorf("truncated check runs: got %d of %d", count, total)
 	}
 	for k, r := range runs {
-		c := FactoryCheck{Key: k, ID: strconv.FormatInt(r.ID, 10), SHA: r.SHA, Status: r.Status, Conclusion: r.Conclusion, URL: r.URL, ObservedAt: ci.ObservedAt}
+		c := FactoryCheck{Key: k, ID: strconv.FormatInt(r.ID, 10), SHA: r.SHA, Status: r.Status, Conclusion: r.Conclusion, URL: r.URL, ObservedAt: ci.ObservedAt, CompletedAt: r.Completed}
 		if r.Status == "completed" && r.Conclusion == "failure" {
 			check := CheckInfo{ID: r.ID, Name: r.Name, Conclusion: r.Conclusion, URL: r.URL, Ref: sha}
 			if m := githubJobRe.FindStringSubmatch(r.URL); len(m) > 1 {
@@ -394,6 +395,151 @@ func (g *githubForge) SetFactoryPRBase(ctx context.Context, repo Repo, number in
 		return fmt.Errorf("GitHub retarget returned mismatched pull request confirmation")
 	}
 	return nil
+}
+
+// ReRunFactoryCheck asks GitHub to re-run a failed check's failed jobs: the
+// Actions rerun-failed-jobs endpoint when the check's link names a workflow
+// run, and the check-run re-request endpoint when all the check carries is its
+// own id. A check that carries neither cannot be re-run, and says so rather
+// than pretending it was (design D6).
+func (g *githubForge) ReRunFactoryCheck(ctx context.Context, repo Repo, check CheckInfo, cred Credential) error {
+	if strings.TrimSpace(check.Name) == "" {
+		return fmt.Errorf("incomplete factory check re-run request")
+	}
+	root, err := factoryRepoPath(repo)
+	if err != nil {
+		return err
+	}
+	if m := githubRunRe.FindStringSubmatch(check.URL); len(m) > 1 {
+		req, err := g.newRequest(repo, "POST", root+"/actions/runs/"+m[1]+"/rerun-failed-jobs", nil, cred)
+		if err != nil {
+			return err
+		}
+		return githubRerunError(doJSON(ctx, g.client, req, nil))
+	}
+	if check.ID > 0 {
+		req, err := g.newRequest(repo, "POST", root+"/check-runs/"+strconv.FormatInt(check.ID, 10)+"/rerequest", nil, cred)
+		if err != nil {
+			return err
+		}
+		return githubRerunError(doJSON(ctx, g.client, req, nil))
+	}
+	return fmt.Errorf("%w: check %q carries no run to re-run", ErrFactoryCheckReRunUnsupported, check.Name)
+}
+
+// githubRerunError reads GitHub's answer to a re-run request. A 403 that says
+// the workflow is already running is the run still being in progress, which
+// ends by itself: it is ErrFactoryCheckReRunDeferred and not a failure.
+func githubRerunError(err error) error {
+	var fae *forgeAPIError
+	if errors.As(err, &fae) && fae.statusCode == http.StatusForbidden && strings.Contains(strings.ToLower(fae.message), "already running") {
+		return fmt.Errorf("%w: %v", ErrFactoryCheckReRunDeferred, err)
+	}
+	return err
+}
+
+// ReadFactoryCheck reads one check's conclusion on a commit that is not the
+// item's head — the target branch's current head — without fetching its log.
+// A check with no report on the commit answers found=false, and a report that
+// has not concluded answers an empty conclusion: only a completed failure is
+// read as the target branch sharing the failure (design D6).
+func (g *githubForge) ReadFactoryCheck(ctx context.Context, repo Repo, sha string, key FactoryCheckKey, cred Credential) (string, bool, error) {
+	if strings.TrimSpace(sha) == "" {
+		return "", false, fmt.Errorf("missing head SHA")
+	}
+	root, err := factoryRepoPath(repo)
+	if err != nil {
+		return "", false, err
+	}
+	if key.Kind == "commit_status" {
+		type status struct {
+			ID      int64     `json:"id"`
+			Context string    `json:"context"`
+			State   string    `json:"state"`
+			Created time.Time `json:"created_at"`
+		}
+		newest, found := status{}, false
+		path := root + "/commits/" + url.PathEscape(sha) + "/statuses?per_page=100"
+		visited := map[string]bool{}
+		for path != "" {
+			if visited[path] {
+				return "", false, fmt.Errorf("pagination cycle")
+			}
+			visited[path] = true
+			var page []status
+			next, e := g.factoryPage(ctx, repo, path, cred, &page)
+			if e != nil {
+				return "", false, e
+			}
+			if page == nil {
+				return "", false, fmt.Errorf("missing commit status evidence")
+			}
+			for _, s := range page {
+				if s.Context != key.Name {
+					continue
+				}
+				if !found || s.Created.After(newest.Created) || (s.Created.Equal(newest.Created) && s.ID > newest.ID) {
+					newest, found = s, true
+				}
+			}
+			path = next
+		}
+		if !found {
+			return "", false, nil
+		}
+		switch newest.State {
+		case "success", "warning":
+			return "success", true, nil
+		case "failure", "error":
+			return "failure", true, nil
+		default:
+			return "", true, nil
+		}
+	}
+	newest, found := factoryRun{}, false
+	count, total := 0, 0
+	path := root + "/commits/" + url.PathEscape(sha) + "/check-runs?per_page=100&filter=all"
+	visited := map[string]bool{}
+	for path != "" {
+		if visited[path] {
+			return "", false, fmt.Errorf("pagination cycle")
+		}
+		visited[path] = true
+		var page struct {
+			Total int          `json:"total_count"`
+			Runs  []factoryRun `json:"check_runs"`
+		}
+		next, e := g.factoryPage(ctx, repo, path, cred, &page)
+		if e != nil {
+			return "", false, e
+		}
+		if page.Runs == nil {
+			return "", false, fmt.Errorf("missing check_runs evidence")
+		}
+		count += len(page.Runs)
+		if page.Total > total {
+			total = page.Total
+		}
+		for _, r := range page.Runs {
+			if r.Name != key.Name || r.App.ID != key.AppID {
+				continue
+			}
+			if !found || r.ID > newest.ID {
+				newest, found = r, true
+			}
+		}
+		path = next
+	}
+	if count < total {
+		return "", false, fmt.Errorf("truncated check runs: got %d of %d", count, total)
+	}
+	if !found {
+		return "", false, nil
+	}
+	if newest.Status != "completed" {
+		return "", true, nil
+	}
+	return newest.Conclusion, true, nil
 }
 
 // DeleteFactoryBranch removes a branch from the repository, which is how the

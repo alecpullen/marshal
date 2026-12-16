@@ -10,8 +10,11 @@
 import 'package:flutter/foundation.dart';
 
 import '../client/contract.g.dart';
-import 'floor_model.dart' show FloorOrderSummary, workerAskReason;
+import 'factory_priority.dart';
+import 'floor_model.dart'
+    show FloorOrderSummary, FloorUnreadableRow, workerAskReason;
 import 'merge_order.dart' show shortItemID;
+import 'revision_model.dart' show PlanChangeView;
 import 'thread_ref.dart';
 import 'work_item_model.dart'
     show
@@ -44,10 +47,16 @@ class FloorListRow {
     required this.programmeLine,
     this.action,
     this.since,
+    this.priority = const PriorityInfo.normal(),
   });
 
   final FloorOrderSummary order;
   final FloorWaitGroup group;
+
+  /// The item's priority as the bridge derived it (factory queue priority D2),
+  /// read from the item's status or its own stored tier — never re-derived
+  /// from `needs` here.
+  final PriorityInfo priority;
 
   /// How long the item has waited on [group], e.g. "8h 23m", or a merge time.
   /// Empty when the bridge served no time: an age is never guessed.
@@ -75,6 +84,7 @@ class FloorListGroup {
     required this.key,
     required this.title,
     required this.rows,
+    this.unreadable = const [],
     this.blockerLine,
     this.progress = const [],
     this.mergedLine,
@@ -85,6 +95,10 @@ class FloorListGroup {
   final String key;
   final String title;
   final List<FloorListRow> rows;
+
+  /// The items the Studio could not decode, one row each, drawn in this group
+  /// beside the readable rows.
+  final List<FloorUnreadableRow> unreadable;
 
   /// For a programme: "Blocked on you: …", when it is.
   final String? blockerLine;
@@ -98,7 +112,7 @@ class FloorListGroup {
   final String? mergedLine;
 
   /// How many items the group holds.
-  int get count => rows.length;
+  int get count => rows.length + unreadable.length;
 }
 
 /// The Floor's one health line (D9): whether the factory is running, how much
@@ -253,6 +267,11 @@ const stageKeyPrefix = 'stage:';
 const floorStageQueuedGroupKey = 'stage:queued';
 const floorStageMergedGroupKey = 'stage:merged';
 
+/// What the Floor's row says for an item whose plan change waits for its
+/// authorization (plan change review plan, task 2): the person's next move is
+/// to decide the change, not to merge what the change would replace.
+const planChangeWaitingLabel = 'Plan change waiting for you';
+
 /// The Floor's orders and statuses as the attention list's groups.
 ///
 /// [statuses] is what each host's bridge derived, keyed by host and item id; an
@@ -269,6 +288,7 @@ List<FloorListGroup> floorListGroups(
   FloorGrouping grouping,
   DateTime now, {
   bool includeEarlierMerges = false,
+  List<FloorUnreadableRow> unreadable = const [],
 }) {
   final rows = _rows(
     orders,
@@ -277,9 +297,9 @@ List<FloorListGroup> floorListGroups(
     includeEarlierMerges: includeEarlierMerges,
   );
   return switch (grouping) {
-    FloorGrouping.waitingOn => _byWaitingOn(rows),
-    FloorGrouping.programme => _byProgramme(rows),
-    FloorGrouping.stage => _byStage(rows),
+    FloorGrouping.waitingOn => _byWaitingOn(rows, unreadable),
+    FloorGrouping.programme => _byProgramme(rows, unreadable),
+    FloorGrouping.stage => _byStage(rows, unreadable),
   };
 }
 
@@ -351,6 +371,7 @@ List<FloorListRow> _rows(
     // is left out: the list says who has the next move, and it does not know.
     if (group == null) continue;
     final since = group == FloorWaitGroup.merged ? mergedAt : _sinceOf(status);
+    final donor = (status?.inheritedFrom ?? '').trim();
     rows.add(
       FloorListRow(
         order: order,
@@ -364,6 +385,12 @@ List<FloorListRow> _rows(
           _ => null,
         },
         since: since,
+        priority: PriorityInfo.fromWire(
+          priority: status?.priority ?? order.item.priority,
+          effectivePriority: status?.effectivePriority,
+          inheritedFrom: status?.inheritedFrom,
+          inheritedFromTitle: donor.isEmpty ? null : (titles[donor] ?? donor),
+        ),
       ),
     );
   }
@@ -435,8 +462,15 @@ FloorWaitGroup? _waitGroupOf(
     // A worker parked on a request is the person's move of another kind: the
     // request is answered before anything is merged, so such an item stays in
     // Waiting on you however its pull request reads.
+    //
+    // A plan change waiting for its authorization is the person's move of a
+    // third kind, and it comes before any merge: the change decides what the
+    // work is, so an item carrying one stays in Waiting on you (plan change
+    // review plan, task 2).
     'person' =>
-      _readyToMerge(order.item) && order.workerAsk == null
+      _readyToMerge(order.item) &&
+              order.workerAsk == null &&
+              _planChangeAwaiting(order.item) == null
           ? FloorWaitGroup.ready
           : FloorWaitGroup.you,
     'worker' => FloorWaitGroup.working,
@@ -449,6 +483,15 @@ FloorWaitGroup? _waitGroupOf(
     _ =>
       merged && finishedRow() ? FloorWaitGroup.merged : FloorWaitGroup.queued,
   };
+}
+
+/// The plan change still waiting for the person on [item], or null: one the
+/// person authorized applies at the item's next step and is not their move any
+/// more, so it does not keep the item in Waiting on you (plan change review
+/// plan, task 2).
+PlanChangeView? _planChangeAwaiting(FactoryItem item) {
+  final change = PlanChangeView.of(item);
+  return change != null && change.awaitingPerson ? change : null;
 }
 
 /// Whether [item] is ready and nothing but the person's merge is left: no
@@ -546,6 +589,11 @@ String _nowLine(
           ? 'Ready to merge after $short'
           : 'Ready to merge after ${_lower(title)} ($short)';
     case FloorWaitGroup.you:
+      // A plan change waiting for its authorization is what the person has to
+      // answer, and the row says so rather than "Waits for you": the change
+      // decides what the work is, so it comes before any merge the item also
+      // waits for (plan change review plan, task 2).
+      if (_planChangeAwaiting(item) != null) return planChangeWaitingLabel;
       final decision = item.decision;
       final question = _firstLine(decision?.question ?? '');
       if (question.isNotEmpty) return question;
@@ -669,6 +717,11 @@ String _programmeLine(FloorOrderSummary order) {
 String _actionOf(FloorOrderSummary order) {
   final item = order.item;
   if (item.state == 'draft') return 'Review plans';
+  // A plan change waiting for its authorization is opened, not answered: the
+  // comparison and the two choices live on the item's page (plan change review
+  // plan, task 2). It comes before a decision's action for the same reason the
+  // row's line does.
+  if (_planChangeAwaiting(item) != null) return 'Open';
   final decision = item.decision;
   if (decision == null) return order.workerAsk == null ? 'Open' : 'Answer';
   if (decision.kind == 'question') return 'Answer';
@@ -685,7 +738,10 @@ bool _retryable(String kind) => switch (kind) {
 };
 
 /// The Waiting on grouping (D3): you, agents working, checks, queued, merged.
-List<FloorListGroup> _byWaitingOn(List<FloorListRow> rows) {
+List<FloorListGroup> _byWaitingOn(
+  List<FloorListRow> rows,
+  List<FloorUnreadableRow> unreadable,
+) {
   const headings = [
     (FloorWaitGroup.ready, floorReadyGroupKey, 'Ready to merge'),
     (FloorWaitGroup.you, floorYouGroupKey, 'Waiting on you'),
@@ -696,7 +752,15 @@ List<FloorListGroup> _byWaitingOn(List<FloorListRow> rows) {
   ];
   return [
     for (final (group, key, title) in headings)
-      ..._groupOf(rows, group, key, title),
+      ..._groupOf(
+        rows,
+        group,
+        key,
+        title,
+        unreadable: group == FloorWaitGroup.you
+            ? unreadable
+            : const <FloorUnreadableRow>[],
+      ),
   ];
 }
 
@@ -705,11 +769,19 @@ List<FloorListGroup> _groupOf(
   List<FloorListRow> rows,
   FloorWaitGroup group,
   String key,
-  String title,
-) {
+  String title, {
+  List<FloorUnreadableRow> unreadable = const [],
+}) {
   final ordered = _ordered(rows.where((row) => row.group == group));
-  if (ordered.isEmpty) return const [];
-  return [FloorListGroup(key: key, title: title, rows: ordered)];
+  if (ordered.isEmpty && unreadable.isEmpty) return const [];
+  return [
+    FloorListGroup(
+      key: key,
+      title: title,
+      rows: ordered,
+      unreadable: unreadable,
+    ),
+  ];
 }
 
 /// The rows of one group, in the order its kind is read in: the oldest wait
@@ -800,7 +872,10 @@ int compareQueueRank(FloorOrderSummary a, FloorOrderSummary b) {
 /// The Programme grouping (D4): one group per submission, named by its title,
 /// in the order the queue ranks each one's first open item; items with no
 /// submission last, in *Other work items*.
-List<FloorListGroup> _byProgramme(List<FloorListRow> rows) {
+List<FloorListGroup> _byProgramme(
+  List<FloorListRow> rows,
+  List<FloorUnreadableRow> unreadable,
+) {
   final bySubmission = <String, List<FloorListRow>>{};
   final other = <FloorListRow>[];
   for (final row in rows) {
@@ -848,18 +923,25 @@ List<FloorListGroup> _byProgramme(List<FloorListRow> rows) {
     return a.group.title.compareTo(b.group.title);
   });
 
-  return [for (final group in groups) group.group, ..._otherWork(other)];
+  return [
+    for (final group in groups) group.group,
+    ..._otherWork(other, unreadable),
+  ];
 }
 
 /// The items with no submission, as the last group of the Programme grouping.
-List<FloorListGroup> _otherWork(List<FloorListRow> rows) {
+List<FloorListGroup> _otherWork(
+  List<FloorListRow> rows,
+  List<FloorUnreadableRow> unreadable,
+) {
   final ordered = _orderedByRank(rows);
-  if (ordered.isEmpty) return const [];
+  if (ordered.isEmpty && unreadable.isEmpty) return const [];
   return [
     FloorListGroup(
       key: otherWorkGroupKey,
       title: 'Other work items',
       rows: ordered,
+      unreadable: unreadable,
     ),
   ];
 }
@@ -896,7 +978,10 @@ String? _blockerLineOf(List<FloorListRow> members) {
 
 /// The Stage grouping (D4): the old assembly line as groups, then the queue
 /// and today's merges.
-List<FloorListGroup> _byStage(List<FloorListRow> rows) {
+List<FloorListGroup> _byStage(
+  List<FloorListRow> rows,
+  List<FloorUnreadableRow> unreadable,
+) {
   const labels = {
     Stage.plan: 'Plan',
     Stage.implement: 'Implement',
@@ -914,12 +999,16 @@ List<FloorListGroup> _byStage(List<FloorListRow> rows) {
             row.order.stage == stage,
       ),
     );
-    if (members.isEmpty) continue;
+    final extra = stage == Stage.plan
+        ? unreadable
+        : const <FloorUnreadableRow>[];
+    if (members.isEmpty && extra.isEmpty) continue;
     groups.add(
       FloorListGroup(
         key: '$stageKeyPrefix${stage.name}',
         title: labels[stage]!,
         rows: members,
+        unreadable: extra,
       ),
     );
   }

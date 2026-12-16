@@ -1164,6 +1164,10 @@ func occurrenceFactoryWords(i FactoryItem) string {
 		words = "The checks are taking a long time"
 	case "conflict":
 		words = "The pull request changed outside the factory"
+	case "ready_refused":
+		words = "The pull request could not be marked ready"
+	case "readiness_revoked":
+		words = "The pull request left ready"
 	case "exhausted":
 		words = "The repair rounds are used up"
 	case "merge_cap":

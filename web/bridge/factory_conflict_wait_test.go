@@ -168,7 +168,12 @@ func TestFactoryConflictWhileReviewRunsCleanGivesMergeOnlyRound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"prior review", "passed with no blocking or should-fix findings", "Focus strictly on the delta"} {
+	for _, want := range []string{
+		"This is not the first review of this approval",
+		"The previous review saw head head, and the candidate head is head.",
+		"Review the repair's own range head..head for new defects rather than re-auditing unchanged code",
+		"No earlier review of this approval reported a finding.",
+	} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("the merge-only round's review prompt lacks %q:\n%s", want, prompt)
 		}

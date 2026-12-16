@@ -43,11 +43,14 @@ type FactoryEffects interface {
 	Observe(context.Context, FactoryItem) (FactoryObservation, error)
 }
 type factoryEffects struct {
-	fleet     *Fleet
-	workers   *factoryWorkers
-	git       *factoryGit
-	hosts     map[string]factoryHost
-	openForge func(context.Context, FactoryItem) (Repo, Forge, FactoryForge, Credential, error)
+	fleet   *Fleet
+	workers *factoryWorkers
+	git     *factoryGit
+	hosts   map[string]factoryHost
+	// publishResult is the home's push of a result a host produced. Nil uses
+	// the home's own git; it is a seam so a test can observe the split.
+	publishResult func(ctx context.Context, item FactoryItem, worker FactoryWorker, head, tree, expectedRemote string, lease bool) (string, string, error)
+	openForge     func(context.Context, FactoryItem) (Repo, Forge, FactoryForge, Credential, error)
 	// previewSource reads the preview-environment report a description
 	// renders. It is a seam so a test can state the report without a forge.
 	previewSource func(context.Context, Repo, PreviewFilter) (*PreviewReport, error)
@@ -95,6 +98,18 @@ func (f *factoryEffects) hostFor(hostID string) (factoryHost, error) {
 
 func (f *factoryEffects) hostForItem(item FactoryItem) (factoryHost, error) {
 	return f.hostFor(item.HostID)
+}
+
+// pushResult is the home's half of a publication: the host produced the
+// result, and the home pushes it (design H2, decision 2).
+func (f *factoryEffects) pushResult(ctx context.Context, item FactoryItem, worker FactoryWorker, head, tree, expectedRemote string, lease bool) (string, string, error) {
+	if f.publishResult != nil {
+		return f.publishResult(ctx, item, worker, head, tree, expectedRemote, lease)
+	}
+	if f.git == nil {
+		return "", "", fmt.Errorf("factory: git unavailable")
+	}
+	return f.git.pushResult(ctx, item, worker, head, tree, expectedRemote, lease)
 }
 
 // drainAccount is the fleet whose drain account this adapter's launches reserve
@@ -567,10 +582,7 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		if err != nil {
 			return out, fmt.Errorf("%w: publish: %v", ErrFactoryUncertain, err)
 		}
-		if f.git == nil {
-			return out, fmt.Errorf("%w: publish: git unavailable", ErrFactoryUncertain)
-		}
-		head, tree, err := f.git.pushResult(ctx, item, *e.Worker, res.HeadSHA, res.TreeSHA, factoryPublishExpected(item), false)
+		head, tree, err := f.pushResult(ctx, item, *e.Worker, res.HeadSHA, res.TreeSHA, factoryPublishExpected(item), false)
 		if err != nil {
 			return out, fmt.Errorf("%w: publish: %v", ErrFactoryUncertain, err)
 		}
@@ -684,10 +696,7 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		if err != nil {
 			return out, fmt.Errorf("%w: restack publish: %v", ErrFactoryUncertain, err)
 		}
-		if f.git == nil {
-			return out, fmt.Errorf("%w: restack publish: git unavailable", ErrFactoryUncertain)
-		}
-		if head, tree, err = f.git.pushResult(ctx, item, *e.Worker, res.HeadSHA, res.TreeSHA, oldHead, true); err != nil {
+		if head, tree, err = f.pushResult(ctx, item, *e.Worker, res.HeadSHA, res.TreeSHA, oldHead, true); err != nil {
 			return out, fmt.Errorf("%w: restack publish: %v", ErrFactoryUncertain, err)
 		}
 		out.HeadSHA, out.TreeSHA, out.BaseSHA = head, tree, newBase

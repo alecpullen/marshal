@@ -131,9 +131,6 @@ func (f *factoryEffects) update(ctx context.Context, item FactoryItem, e Factory
 	if target == "" {
 		return out, fmt.Errorf("%w: update names no target commit", ErrFactoryRefused)
 	}
-	if f.git == nil {
-		return out, fmt.Errorf("%w: git unavailable", ErrFactoryRefused)
-	}
 	host, err := f.hostForItem(item)
 	if err != nil {
 		return out, err
@@ -185,10 +182,7 @@ func (f *factoryEffects) update(ctx context.Context, item FactoryItem, e Factory
 	if err != nil {
 		return out, fmt.Errorf("%w: update publish: %v", ErrFactoryUncertain, err)
 	}
-	if f.git == nil {
-		return out, fmt.Errorf("%w: update publish: git unavailable", ErrFactoryUncertain)
-	}
-	head, tree, err := f.git.pushResult(ctx, item, *e.Worker, res.HeadSHA, res.TreeSHA, oldHead, false)
+	head, tree, err := f.pushResult(ctx, item, *e.Worker, res.HeadSHA, res.TreeSHA, oldHead, false)
 	if err != nil {
 		return out, fmt.Errorf("%w: update publish: %v", ErrFactoryUncertain, err)
 	}

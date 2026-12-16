@@ -62,6 +62,28 @@ type AuditRecord struct {
 	// RequestID is the caller's own request id, when it sent one: a retry is
 	// then readable as a retry.
 	RequestID string `json:"requestId,omitempty"`
+	// Summary is the record's one fragment: its verb and what it acts on, as
+	// a sentence that follows the actor ("changed the factory's host
+	// settings"). The daemon writes it from its own table when it records
+	// (D7). It is empty on a record written before summaries existed, and
+	// a reader must accept that.
+	Summary string `json:"summary,omitempty"`
+	// Changes are the fields a settings write changed, each with its name
+	// and, only when the field is on the allowlist, its new value (D8). It
+	// is empty on a record of anything but a settings write, and on a
+	// record written before changes were recorded.
+	Changes []AuditChange `json:"changes,omitempty"`
+}
+
+// AuditChange is one field a settings write changed (D8): the field's name and,
+// only when the field is on the allowlist, its new value as one short line of
+// plain text. A field not on the allowlist has no value at all.
+type AuditChange struct {
+	// Field is the setting's name, as the settings document names it.
+	Field string `json:"field"`
+	// Value is the field's new value, cut to one short line, and set only
+	// when the field is on the allowlist.
+	Value *string `json:"value,omitempty"`
 }
 
 // AuditPage is GET /api/audit's answer: one page of records, newest first, and

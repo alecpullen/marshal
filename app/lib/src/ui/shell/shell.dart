@@ -15,6 +15,7 @@ import '../../model/floor_list_model.dart';
 import '../../model/floor_model.dart';
 import '../../model/floor_timeline_model.dart';
 import '../../model/handoff_model.dart';
+import '../../model/hosts_model.dart' show HostDrain;
 import '../../model/marshal_model.dart';
 import '../../model/model_choices.dart';
 import '../../model/new_project_model.dart';
@@ -987,6 +988,9 @@ class Studio extends StatefulWidget {
     required this.inbox,
     this.pulls,
     this.factory,
+    this.drainFor,
+    this.observeDrain,
+    this.pauseRunningWork,
     this.queueFor,
     this.read,
     this.readAudit,
@@ -1041,6 +1045,19 @@ class Studio extends StatefulWidget {
   /// 13 and 14). Null leaves a work item's place unbuilt rather than drawing
   /// an empty thread.
   final FactoryStore? factory;
+
+  /// Each host's daemon update as the Studio last read it (fast restart, R8):
+  /// the Floor's restart row says what the host's drain is moving to, how it
+  /// ends and what it waits on. Null leaves the Floor drawing today's rows.
+  final HostDrain Function(String host)? drainFor;
+
+  /// Reads [host]'s daemon update, so the restart row is what the host says
+  /// now rather than what it said last. Null reads nothing.
+  final Future<void> Function(String host)? observeDrain;
+
+  /// Asks [host]'s drain to pause the running Factory worker turns it waits
+  /// for (fast restart, R5). Null leaves the restart row without the offer.
+  final Future<void> Function(String host)? pauseRunningWork;
 
   /// Builds one host's queue: the lanes, the ranked waiting list and the edges
   /// the Floor's Queue view draws and its ranking and approval actions write
@@ -3403,12 +3420,15 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           name,
           widget.factory?.healthOf(name),
           store.now,
+          drain: widget.drainFor?.call(name),
         ))
           healthHosts.length > 1
               ? HealthRow(
                   '$name · ${row.name}',
                   row.description,
                   value: row.value,
+                  host: row.host,
+                  pause: row.pause,
                 )
               : row,
     ];
@@ -3535,6 +3555,13 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           unawaited(_reread());
           if (detail != null) unawaited(widget.factory?.refresh(hostFilter));
         },
+        // The restart row is a link to the host's Daemon update, and the
+        // pause it offers is the host's own route (fast restart, R5/R8).
+        onOpenHostUpdate: (host) =>
+            _go(Place(PlaceKind.settings, section: 'hosts', host: host)),
+        onPauseRunningWork: widget.pauseRunningWork == null
+            ? null
+            : (pause) => widget.pauseRunningWork!(pause.host),
         queueState: _queueStateOf(queue, store, queueHost),
         queueDetail: _queueDetailOf(queue),
         onMoveQueueRow: queue == null

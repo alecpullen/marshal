@@ -825,6 +825,11 @@ type FactoryEvent struct {
 	// from every record journalled before it existed, so those bytes are
 	// unchanged.
 	Provenance *FactoryProvenance `json:"provenance,omitempty"`
+	// TargetSHA is the target branch commit a recorded conflict merges, when a
+	// conflict is journalled while a review or check result is still in flight
+	// and no resume effect carries it yet (design D3, D4). It is omitted when
+	// empty, so every earlier record keeps its bytes.
+	TargetSHA string `json:"targetSha,omitempty"`
 }
 
 // FactorySubmissionRef is the submission a work item came from: the identity a

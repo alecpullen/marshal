@@ -11161,6 +11161,7 @@ class FactoryEvent {
     required this.message,
     required this.effectID,
     this.provenance,
+    this.targetSHA,
   });
 
   final int sequence;
@@ -11172,6 +11173,11 @@ class FactoryEvent {
   /// from every record journalled before it existed, so those bytes are
   /// unchanged.
   final FactoryProvenance? provenance;
+  /// TargetSHA is the target branch commit a recorded conflict merges, when a
+  /// conflict is journalled while a review or check result is still in flight
+  /// and no resume effect carries it yet (design D3, D4). It is omitted when
+  /// empty, so every earlier record keeps its bytes.
+  final String? targetSHA;
 
   factory FactoryEvent.fromJson(Map<String, dynamic> json) {
     return FactoryEvent(
@@ -11184,6 +11190,7 @@ class FactoryEvent {
         json['provenance'],
         FactoryProvenance.fromJson,
       ),
+      targetSHA: json['targetSha'] as String?,
     );
   }
 
@@ -11196,6 +11203,9 @@ class FactoryEvent {
     json['effectId'] = effectID;
     if (provenance != null) {
       json['provenance'] = provenance!.toJson();
+    }
+    if (targetSHA != null) {
+      json['targetSha'] = targetSHA;
     }
     return json;
   }

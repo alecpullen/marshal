@@ -1642,8 +1642,10 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				// workflow run from the forge, so what the factory is waiting
 				// for would never come. That is checked before the wait, and
 				// before the wait's timeout, which is a question for a person
-				// the repair can answer.
-				conflictTarget := factoryConflictTarget(i, observed)
+				// the repair can answer. A conflict seen while a review or a
+				// check result for the current head is in flight is recorded
+				// and waits; the next round carries the merge (design D3).
+				conflictTarget := factoryConflictResumeTarget(i, observed)
 				evidence := r.CI != nil && r.CI.HeadSHA == r.HeadSHA
 				if !evidence && conflictTarget == "" {
 					i.State = "checking"
@@ -1663,6 +1665,19 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 					// that failed on the new base: those are a reviewer's to
 					// read and a repair's to answer, as on any other head.
 					if ciState == "passed" && factoryReviewCarried(i) {
+						if conflictTarget != "" {
+							// The review the restack carried is clean and describes
+							// this head: with nothing in flight, the conflict is the
+							// merge-only round (design D3).
+							if factoryConflictCapSpent(i) {
+								factoryDecision(&i, "merge_cap", factoryConflictCapReason(i), now)
+								return i, nil, nil
+							}
+							kind = "resume"
+							role = "implementer"
+							conflictRepair = conflictTarget
+							break
+						}
 						// The restack replayed the reviewed patches onto the new
 						// base, so the review the item already had describes this
 						// head: nothing is reviewed again (spec §4.3).
@@ -1670,9 +1685,21 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 						role = ""
 						break
 					}
+					if conflictTarget != "" {
+						// The checks have answered and a review is about to run:
+						// the conflict is recorded and waits for it (design D3).
+						factoryRecordPendingConflict(&i, conflictTarget, now)
+					}
 					kind = "spawn"
 					role = "reviewer"
 				case "waiting":
+					if conflictTarget != "" && factoryCIPendingForHead(r.CI, r.HeadSHA) {
+						// A check on this head is still running: hold the conflict
+						// resume for its result, record it, and let the next round
+						// carry it (design D3).
+						factoryRecordPendingConflict(&i, conflictTarget, now)
+						conflictTarget = ""
+					}
 					if conflictTarget != "" {
 						if factoryConflictCapSpent(i) {
 							factoryDecision(&i, "merge_cap", factoryConflictCapReason(i), now)
@@ -1764,8 +1791,18 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				// from the forge, so the checks this join waits for would never
 				// come: the repair that merges the target is derived here, exactly
 				// as it is before the reviewer runs (spec §4.3). It is the one
-				// repair, and it carries the review's findings too.
-				if conflictTarget := factoryConflictTarget(i, observed); conflictTarget != "" {
+				// repair, and it carries the review's findings too. A conflict
+				// seen while a check for the current head is still running waits
+				// for its result; the journal records it so the next round
+				// carries the merge (design D3).
+				conflictTarget := factoryConflictResumeTarget(i, observed)
+				if conflictTarget != "" && ciState == "waiting" && factoryCIPendingForHead(r.CI, r.HeadSHA) {
+					factoryRecordPendingConflict(&i, conflictTarget, now)
+					i.State = "checking"
+					factoryNoteChecksWait(&i, *r, conf, now)
+					return i, nil, nil
+				}
+				if conflictTarget != "" {
 					if factoryConflictCapSpent(i) {
 						factoryDecision(&i, "merge_cap", factoryConflictCapReason(i), now)
 						return i, nil, nil
@@ -2077,6 +2114,13 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			}
 		}
 	}
+	if kind == "review" || (kind == "spawn" && role == "reviewer") || (kind == "park" && role == "reviewer") {
+		// A conflict seen while the review is running is recorded and waits for
+		// the review's result; the next round carries the merge (design D3).
+		if target := factoryConflictTarget(i, observed); target != "" {
+			factoryRecordPendingConflict(&i, target, now)
+		}
+	}
 	if kind == "set_ready" {
 		if !factoryReadyNeedsMet(view, i) {
 			// An item can be marked ready only while every need is met
@@ -2165,7 +2209,11 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 		// repair to stand on, and the event is what marks it a conflict repair.
 		i.Effects[len(i.Effects)-1].ExpectedBase = conflictRepair
 		e.ExpectedBase = conflictRepair
-		i.History = append(i.History, FactoryEvent{At: now, Kind: "pr_conflicting", EffectID: e.ID, Message: fmt.Sprintf("delivery PR #%d conflicts with %s; resuming the implementer to merge %s", observed.PR.Number, factoryTargetBranch(i), conflictRepair)})
+		number := 0
+		if len(i.PRs) > 0 {
+			number = i.PRs[len(i.PRs)-1].Number
+		}
+		i.History = append(i.History, FactoryEvent{At: now, Kind: "pr_conflicting", EffectID: e.ID, TargetSHA: conflictRepair, Message: fmt.Sprintf("delivery PR #%d conflicts with %s; resuming the implementer to merge %s", number, factoryTargetBranch(i), conflictRepair)})
 	}
 	if kind == "resume" && last != nil && last.Kind == "park" && last.ResumeTo != "" {
 		// The resume that follows a park is journalled as such, so the wait's

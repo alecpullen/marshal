@@ -211,6 +211,12 @@ func factoryConflictRepairTarget(i FactoryItem) (string, bool) {
 	if found < 0 {
 		return "", false
 	}
+	if target := strings.TrimSpace(i.History[found].TargetSHA); target != "" {
+		// A conflict recorded while a review or check result was still in flight
+		// names its target on the event itself: no effect carries it yet
+		// (design D3, D4).
+		return target, true
+	}
 	id := i.History[found].EffectID
 	for n := range i.Effects {
 		if i.Effects[n].ID != id {
@@ -229,6 +235,55 @@ func factoryConflictRepairTarget(i FactoryItem) (string, bool) {
 		break
 	}
 	return "", false
+}
+
+// factoryCIPendingForHead reports whether a CI result for head is already in
+// flight: at least one check on that head has not completed. A required check
+// the forge has not started is not a result in flight — GitHub runs no checks
+// on a conflicting pull request — so the conflict merge need not wait for it
+// (design D3).
+func factoryCIPendingForHead(ci *FactoryCI, head string) bool {
+	if ci == nil || head == "" || ci.HeadSHA != head {
+		return false
+	}
+	for _, c := range ci.Checks {
+		if c.SHA == head && c.Status != "completed" {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryRecordPendingConflict journals a conflict seen while a review or a
+// check result is still in flight: it is recorded and waits, so the journal's
+// own record carries the merge into the next round even if the forge's lazy
+// mergeability read changes (design D3, D4).
+func factoryRecordPendingConflict(i *FactoryItem, target string, now time.Time) {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return
+	}
+	if existing, ok := factoryConflictRepairTarget(*i); ok && existing == target {
+		return
+	}
+	number := 0
+	if len(i.PRs) > 0 {
+		number = i.PRs[len(i.PRs)-1].Number
+	}
+	i.History = append(i.History, FactoryEvent{At: now, Kind: "pr_conflicting", TargetSHA: target, Message: fmt.Sprintf("delivery PR #%d conflicts with %s; the merge waits for a result in flight and the next round carries %s", number, factoryTargetBranch(*i), target)})
+}
+
+// factoryConflictResumeTarget is the target commit a conflict repair merges:
+// the commit the forge reports conflicting now, or else the one the journal
+// recorded while a review or check result was in flight.
+func factoryConflictResumeTarget(i FactoryItem, o FactoryObservation) string {
+	if target := factoryConflictTarget(i, o); target != "" {
+		return target
+	}
+	if target, ok := factoryConflictRepairTarget(i); ok {
+		return target
+	}
+	return ""
 }
 
 // factoryPublishPushed reports whether the publish an `effect_completed` event

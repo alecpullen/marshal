@@ -141,28 +141,56 @@ func (g *poolAcceptanceGate) take(ctx context.Context) (func(), error) {
 // the request at the fixture server of the route it was admitted on. It is a
 // fixture: no provider credential and no paid account is used.
 type poolAcceptanceEffects struct {
-	mu       sync.Mutex
-	obs      FactoryObservation
-	servers  map[string]*poolAcceptanceServer // provider → fixture server
-	gates    map[string]*poolAcceptanceGate    // provider → request slots
-	hold     map[string]bool                  // turn ids held open at the server
-	refuse   map[string]string                // turn ids a capacity code refuses
-	progress map[string]bool                  // turn ids whose refusal progressed
+	mu      sync.Mutex
+	obs     FactoryObservation
+	servers map[string]*poolAcceptanceServer // provider → fixture server
+	gates   map[string]*poolAcceptanceGate    // provider → request slots
+	hold    map[string]bool                  // turn ids held open at the server
+	refuse  map[string]string                // turn ids a capacity code refuses
+	tools   map[string]bool                  // turn ids that perform a tool call before the refusal
+	// nodes is each turn's transcript stack depth: a completed tool action
+	// adds a node, which is what the bridge reads to tell a progressed
+	// refusal from a refused first call (factoryProviderTurnProgressed).
+	nodes map[string]int
 }
 
 func newPoolAcceptanceEffects() *poolAcceptanceEffects {
 	return &poolAcceptanceEffects{
-		obs:      FactoryObservation{BaseSHA: "base", RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true},
-		servers:  map[string]*poolAcceptanceServer{},
-		gates:    map[string]*poolAcceptanceGate{},
-		hold:     map[string]bool{},
-		refuse:   map[string]string{},
-		progress: map[string]bool{},
+		obs:     FactoryObservation{BaseSHA: "base", RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true},
+		servers: map[string]*poolAcceptanceServer{},
+		gates:   map[string]*poolAcceptanceGate{},
+		hold:    map[string]bool{},
+		refuse:  map[string]string{},
+		tools:   map[string]bool{},
+		nodes:   map[string]int{},
 	}
 }
 
 func (f *poolAcceptanceEffects) Observe(context.Context, FactoryItem) (FactoryObservation, error) {
 	return f.obs, nil
+}
+
+// toolCall records the tool action a turn performed: a completed tool call is
+// one more node of the turn's transcript stack.
+func (f *poolAcceptanceEffects) toolCall(id string) {
+	f.mu.Lock()
+	f.nodes[id]++
+	f.mu.Unlock()
+}
+
+// stackNodes is the turn's transcript stack depth, read as the worker reads it
+// before the provider is asked again.
+func (f *poolAcceptanceEffects) stackNodes(id string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.nodes[id]
+}
+
+// progressed reports whether the refused turn did tool work before the
+// refusal, by the comparison factoryProviderTurnProgressed makes: the stack
+// after the failure holds more nodes than the pre-turn read.
+func (f *poolAcceptanceEffects) progressed(before int, id string) bool {
+	return f.stackNodes(id) > before
 }
 
 func (f *poolAcceptanceEffects) Execute(ctx context.Context, item FactoryItem, e FactoryEffect) (FactoryOutcome, error) {
@@ -178,8 +206,16 @@ func (f *poolAcceptanceEffects) Execute(ctx context.Context, item FactoryItem, e
 	server, gate := f.servers[profile], f.gates[profile]
 	hold := f.hold[e.ID]
 	code, refusing := f.refuse[e.ID]
-	progressed := f.progress[e.ID]
+	toolWork := f.tools[e.ID]
 	f.mu.Unlock()
+	// The turn's transcript stack before the provider is asked: the worker
+	// reads it to tell a progressed refusal from a refused first call.
+	before := f.stackNodes(e.ID)
+	if refusing && toolWork {
+		// The turn performs a tool call before its provider refuses it: the
+		// completed tool action is one more node of its transcript stack.
+		f.toolCall(e.ID)
+	}
 	// The request slot the provider transport holds while the exchange is in
 	// flight: a slot another request already holds is waited for.
 	release, err := gate.take(ctx)
@@ -198,7 +234,9 @@ func (f *poolAcceptanceEffects) Execute(ctx context.Context, item FactoryItem, e
 	if refusing {
 		// The provider profile refused the turn with its configured capacity
 		// code: the route is temporarily unavailable, not the provider paused.
-		return out, &FactoryProviderCapacityError{Provider: profile, Code: code, Progressed: progressed, Cause: errors.New("HTTP 429")}
+		// Progressed is read from the transcript stack's nodes, never set by
+		// the test.
+		return out, &FactoryProviderCapacityError{Provider: profile, Code: code, Progressed: f.progressed(before, e.ID), Cause: errors.New("HTTP 429")}
 	}
 	if hold && server != nil {
 		// The request is in flight while the test keeps the turn open.
@@ -215,6 +253,30 @@ func (f *poolAcceptanceEffects) Execute(ctx context.Context, item FactoryItem, e
 	out.HeadSHA, out.TreeSHA = head, "tree"
 	out.Report = scheduleCompleteReport(e, head)
 	return out, nil
+}
+
+// childRequest is a delegated child's own inference request while its parent
+// turn holds a route reservation: it leases a request slot of the same profile
+// from the same shared slot lease state the worker processes use, and counts
+// at the profile's fixture server exactly as a parent turn's request does.
+func (f *poolAcceptanceEffects) childRequest(ctx context.Context, profile, id string) error {
+	f.mu.Lock()
+	server, gate := f.servers[profile], f.gates[profile]
+	f.mu.Unlock()
+	release, err := gate.take(ctx)
+	if err != nil {
+		return err
+	}
+	if server != nil {
+		server.begin(id)
+	}
+	defer func() {
+		if server != nil {
+			server.finish(id)
+		}
+		release()
+	}()
+	return nil
 }
 
 func (s *poolAcceptanceServer) channelLocked(id string) chan struct{} {
@@ -332,6 +394,15 @@ func TestFactoryProviderPoolAcceptanceRun(t *testing.T) {
 		}
 	}
 
+	// A delegated child's own inference request shares the profile's eight
+	// request slots: it waits while all eight primary turns hold theirs, and
+	// the first released slot lets it run, so the primary server never served
+	// more than eight requests at once.
+	childCtx, cancelChild := context.WithCancel(context.Background())
+	defer cancelChild()
+	childDone := make(chan error, 1)
+	go func() { childDone <- fx.childRequest(childCtx, "alpha", "child-1") }()
+
 	// A later primary backfill: one primary turn settles, its slot frees, and
 	// a fresh item takes the primary route.
 	first := getItem(t, s, items[0].ID)
@@ -339,6 +410,23 @@ func TestFactoryProviderPoolAcceptanceRun(t *testing.T) {
 	waitFor(t, 5*time.Second, "the primary turn to settle", func() bool {
 		return getItem(t, s, first.ID).Effects[len(first.Effects)-1].Status == "completed"
 	})
+	// The child's request leased the slot that turn released, and the primary
+	// server's maximum simultaneous requests stayed eight: the slot it took was
+	// the freed one, never a ninth.
+	select {
+	case err := <-childDone:
+		if err != nil {
+			t.Fatalf("the child's request: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the delegated child's request never leased the released slot")
+	}
+	if !fx.servers["alpha"].Entered("child-1") {
+		t.Fatal("the child's request never reached the primary server")
+	}
+	if peak := fx.servers["alpha"].Peak(); peak != 8 {
+		t.Fatalf("the primary server's maximum simultaneous requests is %d with the child's request, want 8", peak)
+	}
 	extra := schedulePoolItem(t, s, "turn-extra", schedulePoolRoutes(), clock.now())
 	stored := getItem(t, s, extra.ID)
 	if err := c.dispatch(context.Background(), stored, stored.Effects[len(stored.Effects)-1]); err != nil {
@@ -363,7 +451,11 @@ func TestFactoryProviderPoolAcceptanceRun(t *testing.T) {
 	injected := schedulePoolItem(t, s, "turn-injected", schedulePoolRoutes(), clock.now())
 	ie := injected.Effects[len(injected.Effects)-1]
 	fx.refuse[ie.ID] = "plan_slots_busy"
-	fx.progress[ie.ID] = true
+	// The turn performs a tool call before its provider refuses it: a completed
+	// tool action adds a node to the turn's transcript stack, which is what the
+	// bridge reads to tell a progressed refusal from a refused first call —
+	// so the refusal is parked with its round and the route held.
+	fx.tools[ie.ID] = true
 	stored = getItem(t, s, injected.ID)
 	if err := c.dispatch(context.Background(), stored, stored.Effects[len(stored.Effects)-1]); err != nil {
 		t.Fatalf("dispatch the injected capacity refusal: %v", err)
@@ -371,6 +463,11 @@ func TestFactoryProviderPoolAcceptanceRun(t *testing.T) {
 	waitFor(t, 5*time.Second, "the injected capacity refusal to settle", func() bool {
 		return scheduleHasHistory(getItem(t, s, injected.ID), factoryEventProviderCapacity)
 	})
+	// The turn's tool call is on its transcript stack, which is what made the
+	// refusal a progressed one rather than a refused first call.
+	if got := fx.stackNodes(ie.ID); got != 1 {
+		t.Fatalf("the injected turn's transcript stack holds %d nodes, want 1 tool call", got)
+	}
 	refused := getItem(t, s, injected.ID)
 	if refused.Decision != nil {
 		t.Fatalf("the injected capacity limit raised a Needs You decision: %+v", refused.Decision)

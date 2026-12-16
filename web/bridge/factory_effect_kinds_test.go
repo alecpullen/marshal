@@ -39,14 +39,15 @@ import (
 // park, a resume, a pull-request state flip or a retirement changes an agent's,
 // a forge record's or a checkout's state rather than making progress.
 var heldEffectKinds = map[string]string{
-	"spawn":     "starts an agent, which a full drain must not do",
-	"implement": "a worker turn: exactly the work a full drain waits for",
-	"review":    "a worker turn: exactly the work a full drain waits for",
-	"park":      "changes a worker's state rather than making progress",
-	"resume":    "changes a worker's state rather than making progress",
-	"set_ready": "changes a forge record's state rather than making progress",
-	"set_draft": "changes a forge record's state rather than making progress",
-	"retire":    "reclaims a finished item's checkout: housekeeping nobody waits on",
+	"spawn":           "starts an agent, which a full drain must not do",
+	"implement":       "a worker turn: exactly the work a full drain waits for",
+	"review":          "a worker turn: exactly the work a full drain waits for",
+	"park":            "changes a worker's state rather than making progress",
+	"resume":          "changes a worker's state rather than making progress",
+	"set_ready":       "changes a forge record's state rather than making progress",
+	"set_draft":       "changes a forge record's state rather than making progress",
+	"retire":          "reclaims a finished item's checkout: housekeeping nobody waits on",
+	"verify_criteria": "runs approved checks against the candidate in a worker's session: bounded host work a full drain waits for, never a state flip",
 }
 
 // effectKindSelector reports whether expr is `e.Kind`, the switch Execute

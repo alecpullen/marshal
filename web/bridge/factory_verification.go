@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"marshal/web/bridge/contract"
 )
@@ -422,4 +423,334 @@ func (f *factoryEffects) verifyPrePublish(ctx context.Context, item FactoryItem,
 		return FactoryVerificationEvidence{}, fmt.Errorf("decode verification evidence: %w", err)
 	}
 	return res.Evidence, nil
+}
+
+// The bounds of one acceptance evaluation (design D4): five minutes total wall
+// time for every criterion, a bounded diagnostic and a bounded set of safe
+// artifact references. The evidence a criterion keeps is history, never
+// truncated away silently.
+const (
+	factoryAcceptanceEvalBudget      = 5 * time.Minute
+	factoryCriterionDiagnosticLimit  = 8 << 10
+	factoryCriterionEvidenceHistory  = 24
+	factoryCriterionArtifactsLimit   = 8
+	factoryCriterionArtifactMaxBytes = 256
+)
+
+// factoryAcceptanceExecutor runs one approved criterion against the worker's
+// committed candidate through the worker's own session. It is a seam so a test
+// can state the typed evidence a timeout, a cancellation or a stale answer
+// returns without a live agent process.
+type factoryAcceptanceExecutor interface {
+	RunCriterion(ctx context.Context, item FactoryItem, effect FactoryEffect, worker FactoryWorker, criterion FactoryResolvedAcceptanceCriterion, base, head, tree string) (FactoryVerificationEvidence, error)
+}
+
+// runCriterionVerification is the production path: one session/verification_run
+// call to the worker's agent, carrying only machine-owned identities, the
+// frozen profile digest and the approved case. The agent derives the checkout
+// and project from the owned session, so the bridge passes no path or command.
+func (f *factoryEffects) runCriterionVerification(ctx context.Context, item FactoryItem, effect FactoryEffect, worker FactoryWorker, criterion FactoryResolvedAcceptanceCriterion, base, head, tree string) (FactoryVerificationEvidence, error) {
+	if f != nil && f.acceptance != nil {
+		return f.acceptance.RunCriterion(ctx, item, effect, worker, criterion, base, head, tree)
+	}
+	if f == nil || f.fleet == nil {
+		return FactoryVerificationEvidence{}, fmt.Errorf("%w: fleet unavailable", ErrFactoryRefused)
+	}
+	if strings.TrimSpace(criterion.ProfileDigest) == "" || strings.TrimSpace(criterion.CaseID) == "" {
+		return FactoryVerificationEvidence{}, fmt.Errorf("%w: the criterion has no frozen profile digest or case", ErrFactoryRefused)
+	}
+	workerID := strings.TrimSpace(worker.AgentID)
+	if workerID == "" {
+		workerID = strings.TrimSpace(worker.SessionID)
+	}
+	if workerID == "" {
+		return FactoryVerificationEvidence{}, fmt.Errorf("%w: worker session missing", ErrFactoryRefused)
+	}
+	revision := effect.ApprovalRevision
+	if len(item.Approvals) > 0 {
+		revision = item.Approvals[len(item.Approvals)-1].Revision
+	}
+	params := map[string]any{
+		"itemId":           item.ID,
+		"effectId":         effect.ID,
+		"approvalRevision": revision,
+		"profileDigest":    criterion.ProfileDigest,
+		"caseId":           criterion.CaseID,
+		"baseSha":          base,
+		"headSha":          head,
+		"treeSha":          tree,
+		"phase":            "acceptance",
+	}
+	raw, err := f.fleet.agentCall(ctx, workerID, factoryVerificationRunMethod, "verification_run", params)
+	if err != nil {
+		return FactoryVerificationEvidence{}, err
+	}
+	var res factoryVerificationRunWire
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return FactoryVerificationEvidence{}, fmt.Errorf("decode verification evidence: %w", err)
+	}
+	return res.Evidence, nil
+}
+
+// factoryVerifyCriteria evaluates every approved criterion sequentially against
+// the exact candidate within one five-minute wall deadline (design D4). Intent
+// was journalled before dispatch, and every exit records explicit typed
+// evidence: a verifier verdict separated from candidate output, timed_out when
+// the deadline passed, interrupted when the parent was cancelled, and
+// unavailable when the host or the criterion could not run. Every result is
+// bound to the criterion, candidate, environment, revision and profile, and
+// cleanup belongs to the isolated runner on every exit.
+func (f *factoryEffects) verifyCriteria(ctx context.Context, item FactoryItem, e FactoryEffect) FactoryOutcome {
+	out := FactoryOutcome{EffectID: e.ID, Confirmed: true}
+	approval := factoryCriteriaApproval(item)
+	if approval == nil || len(approval.AcceptanceCriteria) == 0 {
+		out.Error = "the item has no approved acceptance criteria to evaluate"
+		return out
+	}
+	base, head, tree := "", "", ""
+	if len(item.Rounds) > 0 {
+		r := item.Rounds[len(item.Rounds)-1]
+		base, head, tree = r.BaseSHA, r.HeadSHA, r.TreeSHA
+	}
+	if head == "" {
+		head = e.ExpectedHead
+	}
+	if base == "" {
+		base = e.ExpectedBase
+	}
+	worker := FactoryWorker{}
+	if e.Worker != nil {
+		worker = *e.Worker
+	} else if w := factoryWorker(item, "implementer"); w != nil {
+		worker = *w
+	}
+	deadline, cancel := context.WithTimeout(ctx, factoryAcceptanceEvalBudget)
+	defer cancel()
+	for _, criterion := range approval.AcceptanceCriteria {
+		ev := FactoryCriterionEvidence{
+			ID:               criterion.ID,
+			Assertion:        criterion.Assertion,
+			Profile:          criterion.Profile,
+			ProfileDigest:    criterion.ProfileDigest,
+			CaseID:           criterion.CaseID,
+			Mode:             criterion.Mode,
+			ApprovalRevision: approval.Revision,
+			BaseSHA:          base,
+			HeadSHA:          head,
+			TreeSHA:          tree,
+			EffectID:         e.ID,
+		}
+		switch {
+		case ctx.Err() != nil:
+			ev.Verdict, ev.ExitReason = "interrupted", "interrupted"
+			ev.Diagnostic = "acceptance verification was interrupted before the criterion ran"
+		case deadline.Err() != nil:
+			ev.Verdict, ev.ExitReason = "timed_out", "timed_out"
+			ev.Diagnostic = "the acceptance evaluation reached its five-minute deadline before the criterion ran"
+		default:
+			raw, err := f.runCriterionVerification(deadline, item, e, worker, criterion, base, head, tree)
+			switch {
+			case ctx.Err() != nil:
+				ev.Verdict, ev.ExitReason = "interrupted", "interrupted"
+				ev.Diagnostic = factoryCriterionDiagnostic("acceptance verification was interrupted", item.ProjectRoot)
+			case deadline.Err() != nil:
+				ev.Verdict, ev.ExitReason = "timed_out", "timed_out"
+				ev.Diagnostic = factoryCriterionDiagnostic("the criterion did not finish before the evaluation's five-minute deadline", item.ProjectRoot)
+			case err != nil:
+				ev.Verdict, ev.ExitReason = "unavailable", "unavailable"
+				ev.Diagnostic = factoryCriterionDiagnostic(err.Error(), item.ProjectRoot)
+			default:
+				// Bind the evidence to the exact criterion, candidate,
+				// environment, revision and profile: a result that names
+				// another identity is never read as this criterion's result.
+				ev.Verdict = factoryCriterionVerdict(raw.Verdict)
+				ev.ExitReason = strings.TrimSpace(raw.ExitReason)
+				if ev.ExitReason == "" {
+					ev.ExitReason = ev.Verdict
+				}
+				ev.Environment = strings.TrimSpace(raw.Environment)
+				ev.DurationMillis = raw.DurationMillis
+				ev.Diagnostic = factoryCriterionDiagnostic(raw.Diagnostic, item.ProjectRoot)
+				ev.Artifacts = factoryCriterionArtifacts(raw.Artifacts)
+				switch {
+				case raw.ProfileDigest != "" && raw.ProfileDigest != criterion.ProfileDigest:
+					ev.Verdict, ev.ExitReason = "unavailable", "profile_changed"
+					ev.Diagnostic = "the verifier answered for another profile digest than the approved criterion"
+				case raw.CaseID != "" && raw.CaseID != criterion.CaseID:
+					ev.Verdict, ev.ExitReason = "unavailable", "case_mismatch"
+					ev.Diagnostic = "the verifier answered for another case than the approved criterion"
+				case raw.ApprovalRevision != 0 && raw.ApprovalRevision != approval.Revision:
+					ev.Verdict, ev.ExitReason = "unavailable", "revision_changed"
+					ev.Diagnostic = "the verifier answered for another approval revision"
+				case (raw.HeadSHA != "" && raw.HeadSHA != head) || (raw.TreeSHA != "" && raw.TreeSHA != tree):
+					ev.Verdict, ev.ExitReason = "unavailable", "candidate_changed"
+					ev.Diagnostic = "the verifier answered for another candidate than the approved head and tree"
+				}
+			}
+		}
+		ev.ObservedAt = time.Now().UTC()
+		out.Verification = append(out.Verification, ev)
+	}
+	return out
+}
+
+// factoryCriteriaApproval returns the approval in force, or nil.
+func factoryCriteriaApproval(i FactoryItem) *FactoryApproval {
+	if len(i.Approvals) == 0 {
+		return nil
+	}
+	return &i.Approvals[len(i.Approvals)-1]
+}
+
+// factoryCriterionVerdict keeps the closed vocabulary of criterion verdicts:
+// a verdict a verifier did not name as one of them is unavailable, never a
+// pass.
+func factoryCriterionVerdict(v string) string {
+	switch strings.TrimSpace(v) {
+	case "passed", "failed", "unavailable", "timed_out", "interrupted":
+		return strings.TrimSpace(v)
+	}
+	return "unavailable"
+}
+
+// factoryCriterionDiagnostic bounds and sanitizes a criterion diagnostic: the
+// project's absolute path is redacted and the tail is cut to the limit, on a
+// rune boundary, so a path escape or unbounded output is never serialized.
+func factoryCriterionDiagnostic(s, projectRoot string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	if projectRoot != "" {
+		s = strings.ReplaceAll(s, projectRoot, "<project>")
+	}
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\x00", "")
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch {
+		case r == '\n' || r == '\t':
+			b.WriteRune(r)
+		case r < 0x20 || r == 0x7f:
+		default:
+			b.WriteRune(r)
+		}
+	}
+	s = b.String()
+	if len(s) > factoryCriterionDiagnosticLimit {
+		cut := len(s) - factoryCriterionDiagnosticLimit
+		for cut < len(s) && !utf8.RuneStart(s[cut]) {
+			cut++
+		}
+		s = s[cut:]
+	}
+	return strings.TrimSpace(s)
+}
+
+// factoryCriterionArtifacts keeps only safe artifact references: bounded,
+// relative, with no path separator escape, no whitespace and no scheme, so a
+// link shown in the Studio can never point outside the recorded references.
+func factoryCriterionArtifacts(refs []string) []string {
+	var out []string
+	for _, ref := range refs {
+		if len(out) >= factoryCriterionArtifactsLimit {
+			break
+		}
+		ref = strings.TrimSpace(ref)
+		if ref == "" || len(ref) > factoryCriterionArtifactMaxBytes {
+			continue
+		}
+		if strings.ContainsAny(ref, " \t\r\n\x00\\") || strings.HasPrefix(ref, "/") || strings.Contains(ref, "..") || strings.Contains(ref, "://") {
+			continue
+		}
+		out = append(out, ref)
+	}
+	return out
+}
+
+// factoryCriterionIntentEvent is the journal entry recording that the approved
+// criteria are about to be evaluated against the exact candidate. It is written
+// in the same append that turns the effect from prepared to dispatched, so
+// recovery always meets an intent before an outcome.
+func factoryCriterionIntentEvent(i FactoryItem, e FactoryEffect, now time.Time) *FactoryEvent {
+	if e.Kind != "verify_criteria" {
+		return nil
+	}
+	approval := factoryCriteriaApproval(i)
+	if approval == nil || len(approval.AcceptanceCriteria) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(approval.AcceptanceCriteria))
+	for _, c := range approval.AcceptanceCriteria {
+		ids = append(ids, c.ID)
+	}
+	msg := fmt.Sprintf("acceptance criteria %s requested against %s", strings.Join(ids, ", "), factorySeedShortSHA(e.ExpectedHead))
+	return &FactoryEvent{At: now, Kind: "criteria_started", EffectID: e.ID, Message: msg}
+}
+
+// factoryMergeCriterionEvidence retains the evidence a completed verification
+// effect recorded, keeping the older entries as history so a stale or
+// interrupted result remains visible while never counting as the current
+// candidate's pass. The retained list is bounded.
+func factoryMergeCriterionEvidence(i *FactoryItem, evidence []FactoryCriterionEvidence) {
+	for _, ev := range evidence {
+		if strings.TrimSpace(ev.ID) == "" {
+			continue
+		}
+		cp := ev
+		cp.Artifacts = append([]string(nil), ev.Artifacts...)
+		i.Verification = append(i.Verification, cp)
+	}
+	if n := len(i.Verification) - factoryCriterionEvidenceHistory; n > 0 {
+		i.Verification = append([]FactoryCriterionEvidence(nil), i.Verification[n:]...)
+	}
+}
+
+// factoryCriterionEvidenceFor returns the exact current evidence for one
+// approved criterion on the given candidate: matching criterion, approval
+// revision, head, tree, profile digest and case, with a recorded verifier
+// identity, and observed at or after an explicit retry. A pass for another
+// head, revision, profile or case is stale and never returned.
+func factoryCriterionEvidenceFor(i FactoryItem, c FactoryResolvedAcceptanceCriterion, revision uint64, head, tree string, retryAfter time.Time) *FactoryCriterionEvidence {
+	for n := len(i.Verification) - 1; n >= 0; n-- {
+		ev := i.Verification[n]
+		if ev.ID != c.ID || ev.ApprovalRevision != revision || ev.HeadSHA != head || ev.TreeSHA != tree ||
+			ev.ProfileDigest != c.ProfileDigest || ev.CaseID != c.CaseID || strings.TrimSpace(ev.Environment) == "" {
+			continue
+		}
+		if !retryAfter.IsZero() && !ev.ObservedAt.IsZero() && ev.ObservedAt.Before(retryAfter) {
+			continue
+		}
+		cp := ev
+		cp.Artifacts = append([]string(nil), ev.Artifacts...)
+		return &cp
+	}
+	return nil
+}
+
+// factoryCriteriaRetryAfter is when the person last asked to run the
+// acceptance verification again, or the zero time when they never did. Evidence
+// observed before it is stale for the gate, while remaining historical.
+func factoryCriteriaRetryAfter(i FactoryItem) time.Time {
+	var after time.Time
+	for _, ev := range i.History {
+		if ev.Kind == "verification_retry" && ev.At.After(after) {
+			after = ev.At
+		}
+	}
+	return after
+}
+
+// factoryCriteriaAttempted reports whether a verification effect already ran
+// for this approval revision and candidate, so the derivation raises the
+// decision instead of deriving the same effect forever.
+func factoryCriteriaAttempted(i FactoryItem, revision uint64, head string) bool {
+	for n := len(i.Effects) - 1; n >= 0; n-- {
+		e := i.Effects[n]
+		if e.Kind == "verify_criteria" && e.Status == "completed" && e.ApprovalRevision == revision && (head == "" || e.ExpectedHead == head || e.ExpectedHead == "") {
+			return true
+		}
+	}
+	return false
 }

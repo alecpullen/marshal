@@ -67,6 +67,10 @@ type factoryEffects struct {
 	// session/verification_run on the worker's own session; a test states the
 	// typed evidence through this seam.
 	prePublish factoryPrePublishExecutor
+	// acceptance runs one approved acceptance criterion against the committed
+	// candidate. Nil uses session/verification_run on the worker's own session;
+	// a test states the typed evidence through this seam.
+	acceptance factoryAcceptanceExecutor
 }
 
 func NewFactoryEffects(fleet *Fleet) FactoryEffects {
@@ -625,10 +629,15 @@ func (f *factoryEffects) repoCred(ctx context.Context, item FactoryItem) (Repo, 
 
 func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e FactoryEffect) (FactoryOutcome, error) {
 	out := FactoryOutcome{EffectID: e.ID}
-	if f.fleet == nil && f.openForge == nil {
+	// An acceptance evaluation runs through its verifier seam or the worker's
+	// session, so its switch case is reachable without a fleet or forge: a
+	// scripted circle that supplies the verifier needs neither.
+	if f.fleet == nil && f.openForge == nil && e.Kind != "verify_criteria" {
 		return out, fmt.Errorf("%w: fleet unavailable", ErrFactoryRefused)
 	}
 	switch e.Kind {
+	case "verify_criteria":
+		return f.verifyCriteria(ctx, item, e), nil
 	case "spawn":
 		host, err := f.hostForItem(item)
 		if err != nil {
@@ -906,6 +915,16 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 			return out, factoryResumeFailure(err)
 		}
 	case "set_ready", "set_draft":
+		// The central gate is rechecked at the actual effect boundary: a
+		// required criterion without an exact current pass prevents the pull
+		// request from being marked ready, whatever the caller derived.
+		if e.Kind == "set_ready" {
+			if reason := factoryCriteriaBlockReason(item); reason != "" {
+				out.Confirmed = true
+				out.Error = "the item cannot be marked ready: " + reason
+				return out, nil
+			}
+		}
 		repo, baseForge, forge, cred, err := f.forge(ctx, item)
 		if err != nil {
 			return out, fmt.Errorf("%w: %v", ErrFactoryRefused, err)

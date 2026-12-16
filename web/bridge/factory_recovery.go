@@ -805,6 +805,13 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 			if saved, recovered, err := c.reconcileRestartCasualty(ctx, item, e, obs); recovered || err != nil {
 				return saved, err
 			}
+			// An acceptance criterion evaluation in flight when the process
+			// stopped is interrupted: every criterion with no recorded result
+			// for this effect is recorded interrupted explicitly, never left
+			// uncertain (design D4).
+			if e.Kind == "verify_criteria" && !c.executing(e.ID) {
+				return c.settleCriteriaInterrupted(item, e)
+			}
 			// A turn that handed back delegated work is reconciled against the
 			// continuation it journaled, never against the observation alone.
 			if e.Delegated != nil {
@@ -1425,4 +1432,68 @@ func (c *FactoryController) adoptImplementationHead(ctx context.Context, f *fact
 		return item, false, nil
 	}
 	return saved, true, err
+}
+
+// settleCriteriaInterrupted records what recovery knows about an acceptance
+// criterion evaluation that was in flight when its process stopped: every
+// approved criterion with no recorded result for this effect is recorded
+// interrupted explicitly, never left uncertain (design D4). The effect completes
+// confirmed, so the item advances and the interrupted evidence stays visible
+// as history while never counting as the current candidate's pass.
+func (c *FactoryController) settleCriteriaInterrupted(item FactoryItem, e FactoryEffect) (FactoryItem, error) {
+	outcome := FactoryOutcome{EffectID: e.ID, Confirmed: true}
+	approval := factoryCriteriaApproval(item)
+	if approval != nil {
+		base, head, tree := "", "", ""
+		if len(item.Rounds) > 0 {
+			r := item.Rounds[len(item.Rounds)-1]
+			base, head, tree = r.BaseSHA, r.HeadSHA, r.TreeSHA
+		}
+		for _, criterion := range approval.AcceptanceCriteria {
+			recorded := false
+			for _, ev := range item.Verification {
+				if ev.ID == criterion.ID && ev.EffectID == e.ID {
+					recorded = true
+					break
+				}
+			}
+			if recorded {
+				continue
+			}
+			outcome.Verification = append(outcome.Verification, FactoryCriterionEvidence{
+				ID:               criterion.ID,
+				Assertion:        criterion.Assertion,
+				Profile:          criterion.Profile,
+				ProfileDigest:    criterion.ProfileDigest,
+				CaseID:           criterion.CaseID,
+				Mode:             criterion.Mode,
+				ApprovalRevision: approval.Revision,
+				BaseSHA:          base,
+				HeadSHA:          head,
+				TreeSHA:          tree,
+				Verdict:          "interrupted",
+				ExitReason:       "interrupted",
+				Diagnostic:       "the acceptance verification effect was interrupted when the daemon stopped",
+				EffectID:         e.ID,
+				ObservedAt:       c.now(),
+			})
+		}
+	}
+	copy := factoryCopy(item)
+	copy.Effects[len(copy.Effects)-1].Status = "dispatched"
+	next, err := CompleteFactoryEffect(copy, e.ID, outcome, c.now())
+	if err != nil {
+		return item, err
+	}
+	if next.Decision != nil && next.Decision.Kind == "recovery" {
+		next.Decision = nil
+	}
+	if next.State == "needs_input" || next.State == "recovering" {
+		next.State = factoryStateAfterRecovery(next.Effects[len(next.Effects)-1])
+	}
+	return c.internalUpdate(item, "criteria_interrupted", func(dst *FactoryItem) error {
+		*dst = next
+		dst.Version = item.Version
+		return nil
+	})
 }

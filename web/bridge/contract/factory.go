@@ -178,7 +178,7 @@ type FactoryAcceptanceCriterion struct {
 const (
 	FactoryAcceptanceModeObserve  = "observe"
 	FactoryAcceptanceModeRequired = "required"
-	FactoryAcceptanceMaxCriteria = 8
+	FactoryAcceptanceMaxCriteria  = 8
 )
 
 // FactoryResolvedAcceptanceCriterion is one criterion with the profile
@@ -208,6 +208,34 @@ type FactoryDryRunAcceptanceCriterion struct {
 	Mode                string `json:"mode"`
 	Runnable            bool   `json:"runnable"`
 	Reason              string `json:"reason,omitempty"`
+}
+
+// FactoryCriterionEvidence is the bounded typed evidence one acceptance
+// criterion evaluation returned against the exact candidate (design D4). It
+// binds the criterion to the candidate, environment, approval revision and
+// profile digest it ran under, so a pass for another head, another revision or
+// another profile is never read as this criterion's pass. Verdict is one of
+// passed, failed, unavailable, timed_out or interrupted, and Artifacts are
+// bounded safe references the check published, never a host path.
+type FactoryCriterionEvidence struct {
+	ID               string    `json:"id"`
+	Assertion        string    `json:"assertion,omitempty"`
+	Profile          string    `json:"profile,omitempty"`
+	ProfileDigest    string    `json:"profileDigest,omitempty"`
+	CaseID           string    `json:"caseId,omitempty"`
+	Mode             string    `json:"mode,omitempty"`
+	ApprovalRevision uint64    `json:"approvalRevision,omitempty"`
+	BaseSHA          string    `json:"baseSha,omitempty"`
+	HeadSHA          string    `json:"headSha,omitempty"`
+	TreeSHA          string    `json:"treeSha,omitempty"`
+	Environment      string    `json:"environment,omitempty"`
+	Verdict          string    `json:"verdict,omitempty"`
+	ExitReason       string    `json:"exitReason,omitempty"`
+	DurationMillis   int64     `json:"durationMillis,omitempty"`
+	Diagnostic       string    `json:"diagnostic,omitempty"`
+	Artifacts        []string  `json:"artifacts,omitempty"`
+	EffectID         string    `json:"effectId,omitempty"`
+	ObservedAt       time.Time `json:"observedAt,omitempty"`
 }
 
 // FactoryVerificationEvidence is the bounded typed evidence one profile run
@@ -1075,6 +1103,11 @@ type FactoryOutcome struct {
 	// bridge-internal carrier, never on the wire: the controller copies it onto
 	// the round (design D6).
 	Reruns []FactoryCheckRerun `json:"-"`
+	// Verification is what an acceptance verification effect recorded for the
+	// approved criteria (design D4). It is carried from a completed effect onto
+	// the item, appended last and omitted otherwise, so every other outcome
+	// keeps the bytes it always wrote.
+	Verification []FactoryCriterionEvidence `json:"verification,omitempty"`
 }
 
 // FactoryDecision is the question a work item stops on: its kind, the words a
@@ -1301,6 +1334,13 @@ type FactoryItem struct {
 	// omitted when empty, so an item journalled before it existed replays
 	// unchanged.
 	LeftForPerson []string `json:"leftForPerson,omitempty"`
+	// Verification is the acceptance evidence the item holds for its approved
+	// criteria (design D4), one entry per evaluation. A newer evaluation of the
+	// same criterion is appended and the older entries stay as historical
+	// evidence, so a stale or interrupted result remains visible while never
+	// counting as the current candidate's pass. It is appended last and omitted
+	// when empty, so an item journalled before criteria ran keeps its bytes.
+	Verification []FactoryCriterionEvidence `json:"verification,omitempty"`
 }
 
 // FactoryItemSummary is one work item as the list surfaces read it: what
@@ -1801,7 +1841,7 @@ type FactoryDefaultsView struct {
 	// argv, and are absent when the host serves no catalog, so a legacy host
 	// keeps the defaults answer it always gave.
 	VerificationProfiles []FactoryVerificationProfileView `json:"verificationProfiles,omitempty"`
-	SettingsVersion      string                            `json:"settingsVersion"`
+	SettingsVersion      string                           `json:"settingsVersion"`
 }
 
 // FactoryVerificationProfileView is one host-advertised verification profile a

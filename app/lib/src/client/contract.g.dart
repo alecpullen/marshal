@@ -9721,6 +9721,138 @@ class FactoryDryRunAcceptanceCriterion {
   }
 }
 
+/// FactoryCriterionEvidence is the bounded typed evidence one acceptance
+/// criterion evaluation returned against the exact candidate (design D4). It
+/// binds the criterion to the candidate, environment, approval revision and
+/// profile digest it ran under, so a pass for another head, another revision or
+/// another profile is never read as this criterion's pass. Verdict is one of
+/// passed, failed, unavailable, timed_out or interrupted, and Artifacts are
+/// bounded safe references the check published, never a host path.
+class FactoryCriterionEvidence {
+  const FactoryCriterionEvidence({
+    required this.id,
+    this.assertion,
+    this.profile,
+    this.profileDigest,
+    this.caseID,
+    this.mode,
+    this.approvalRevision,
+    this.baseSHA,
+    this.headSHA,
+    this.treeSHA,
+    this.environment,
+    this.verdict,
+    this.exitReason,
+    this.durationMillis,
+    this.diagnostic,
+    this.artifacts,
+    this.effectID,
+    this.observedAt,
+  });
+
+  final String id;
+  final String? assertion;
+  final String? profile;
+  final String? profileDigest;
+  final String? caseID;
+  final String? mode;
+  final int? approvalRevision;
+  final String? baseSHA;
+  final String? headSHA;
+  final String? treeSHA;
+  final String? environment;
+  final String? verdict;
+  final String? exitReason;
+  final int? durationMillis;
+  final String? diagnostic;
+  final List<String>? artifacts;
+  final String? effectID;
+  final String? observedAt;
+
+  factory FactoryCriterionEvidence.fromJson(Map<String, dynamic> json) {
+    return FactoryCriterionEvidence(
+      id: json['id'] as String,
+      assertion: json['assertion'] as String?,
+      profile: json['profile'] as String?,
+      profileDigest: json['profileDigest'] as String?,
+      caseID: json['caseId'] as String?,
+      mode: json['mode'] as String?,
+      approvalRevision: (json['approvalRevision'] as num?)?.toInt(),
+      baseSHA: json['baseSha'] as String?,
+      headSHA: json['headSha'] as String?,
+      treeSHA: json['treeSha'] as String?,
+      environment: json['environment'] as String?,
+      verdict: json['verdict'] as String?,
+      exitReason: json['exitReason'] as String?,
+      durationMillis: (json['durationMillis'] as num?)?.toInt(),
+      diagnostic: json['diagnostic'] as String?,
+      artifacts: _listOrNull(
+        json['artifacts'],
+        (value) => value as String,
+      ),
+      effectID: json['effectId'] as String?,
+      observedAt: json['observedAt'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    if (assertion != null) {
+      json['assertion'] = assertion;
+    }
+    if (profile != null) {
+      json['profile'] = profile;
+    }
+    if (profileDigest != null) {
+      json['profileDigest'] = profileDigest;
+    }
+    if (caseID != null) {
+      json['caseId'] = caseID;
+    }
+    if (mode != null) {
+      json['mode'] = mode;
+    }
+    if (approvalRevision != null) {
+      json['approvalRevision'] = approvalRevision;
+    }
+    if (baseSHA != null) {
+      json['baseSha'] = baseSHA;
+    }
+    if (headSHA != null) {
+      json['headSha'] = headSHA;
+    }
+    if (treeSHA != null) {
+      json['treeSha'] = treeSHA;
+    }
+    if (environment != null) {
+      json['environment'] = environment;
+    }
+    if (verdict != null) {
+      json['verdict'] = verdict;
+    }
+    if (exitReason != null) {
+      json['exitReason'] = exitReason;
+    }
+    if (durationMillis != null) {
+      json['durationMillis'] = durationMillis;
+    }
+    if (diagnostic != null) {
+      json['diagnostic'] = diagnostic;
+    }
+    if (artifacts != null) {
+      json['artifacts'] = artifacts!;
+    }
+    if (effectID != null) {
+      json['effectId'] = effectID;
+    }
+    if (observedAt != null) {
+      json['observedAt'] = observedAt;
+    }
+    return json;
+  }
+}
+
 /// FactoryVerificationEvidence is the bounded typed evidence one profile run
 /// returned (design D1): item and effect identity, approval revision, phase,
 /// the exact input base/head/tree, profile digest, environment identity,
@@ -12260,6 +12392,7 @@ class FactoryOutcome {
     required this.confirmed,
     this.delegated,
     this.changedPaths,
+    this.verification,
   });
 
   final String effectID;
@@ -12294,6 +12427,11 @@ class FactoryOutcome {
   /// not be computed — a head a restack removed, or a git error — because a
   /// missing list means "no cap": the reviewer's severities stand as given.
   final List<String>? changedPaths;
+  /// Verification is what an acceptance verification effect recorded for the
+  /// approved criteria (design D4). It is carried from a completed effect onto
+  /// the item, appended last and omitted otherwise, so every other outcome
+  /// keeps the bytes it always wrote.
+  final List<FactoryCriterionEvidence>? verification;
 
   factory FactoryOutcome.fromJson(Map<String, dynamic> json) {
     return FactoryOutcome(
@@ -12329,6 +12467,10 @@ class FactoryOutcome {
         json['changedPaths'],
         (value) => value as String,
       ),
+      verification: _listOrNull(
+        json['verification'],
+        (value) => _object(value, FactoryCriterionEvidence.fromJson),
+      ),
     );
   }
 
@@ -12355,6 +12497,11 @@ class FactoryOutcome {
     }
     if (changedPaths != null) {
       json['changedPaths'] = changedPaths!;
+    }
+    if (verification != null) {
+      json['verification'] = [
+        for (final value in verification!) value.toJson(),
+      ];
     }
     return json;
   }
@@ -12775,6 +12922,7 @@ class FactoryItem {
     this.stack,
     this.priority,
     this.leftForPerson,
+    this.verification,
   });
 
   final String id;
@@ -12858,6 +13006,13 @@ class FactoryItem {
   /// omitted when empty, so an item journalled before it existed replays
   /// unchanged.
   final List<String>? leftForPerson;
+  /// Verification is the acceptance evidence the item holds for its approved
+  /// criteria (design D4), one entry per evaluation. A newer evaluation of the
+  /// same criterion is appended and the older entries stay as historical
+  /// evidence, so a stale or interrupted result remains visible while never
+  /// counting as the current candidate's pass. It is appended last and omitted
+  /// when empty, so an item journalled before criteria ran keeps its bytes.
+  final List<FactoryCriterionEvidence>? verification;
 
   factory FactoryItem.fromJson(Map<String, dynamic> json) {
     return FactoryItem(
@@ -12945,6 +13100,10 @@ class FactoryItem {
         json['leftForPerson'],
         (value) => value as String,
       ),
+      verification: _listOrNull(
+        json['verification'],
+        (value) => _object(value, FactoryCriterionEvidence.fromJson),
+      ),
     );
   }
 
@@ -13020,6 +13179,11 @@ class FactoryItem {
     }
     if (leftForPerson != null) {
       json['leftForPerson'] = leftForPerson!;
+    }
+    if (verification != null) {
+      json['verification'] = [
+        for (final value in verification!) value.toJson(),
+      ];
     }
     return json;
   }

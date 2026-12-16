@@ -1163,6 +1163,11 @@ func factoryNextBased(i *FactoryItem, kind, role string, round int, base string,
 		i.State = "reviewing"
 	case "set_ready":
 		i.State = "checking"
+	case "verify_criteria":
+		// Acceptance criteria are evaluated against the exact candidate after
+		// CI passes and before the readiness decision (design D4); the item
+		// keeps checking while they run.
+		i.State = "checking"
 	case "spawn", "seed", "create_pr":
 		i.State = "preparing"
 	case "rerun":
@@ -1755,6 +1760,16 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 		role = "implementer"
 	} else {
 		switch last.Kind {
+		case "verify_criteria":
+			if last.Outcome == nil || !last.Outcome.Confirmed {
+				i.State = "checking"
+				return i, nil, nil
+			}
+			// The criteria were evaluated against the candidate: readiness is
+			// derived again and the central gate decides whether it may go
+			// ahead (design D4).
+			kind = "set_ready"
+			role = ""
 		case "stack":
 			if last.Outcome != nil && last.Outcome.Error != "" {
 				// A base that could not be made is a question for the person:
@@ -2546,6 +2561,23 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			}
 		}
 	}
+	// Acceptance criteria (design D4): after CI passes and before the
+	// readiness decision, the approved criteria are evaluated against the
+	// exact candidate. Required criteria without an exact current pass block
+	// readiness; observe criteria only provide evidence and never block.
+	if kind == "set_ready" {
+		if approval := factoryCriteriaApproval(i); approval != nil && len(approval.AcceptanceCriteria) > 0 {
+			next, stop := factoryCriteriaBeforeReady(&i, now)
+			if stop {
+				return i, nil, nil
+			}
+			kind = next
+			role = factoryStepRole(kind)
+			if kind == "verify_criteria" {
+				role = "implementer"
+			}
+		}
+	}
 	if kind == "set_ready" {
 		if !factoryReadyNeedsMet(view, i) {
 			// An item can be marked ready only while every need is met
@@ -3168,6 +3200,11 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 	e.Status = "completed"
 	o := factoryCopy(outcome)
 	e.Outcome = &o
+	if len(o.Verification) > 0 {
+		// The criterion evidence a verification effect recorded is kept on the
+		// item; older entries stay as historical evidence (design D4).
+		factoryMergeCriterionEvidence(&i, o.Verification)
+	}
 	i.Stage = e.Kind
 	now = now.UTC()
 	if e.Kind == factoryRetireKind {
@@ -5888,6 +5925,12 @@ func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e Facto
 		if ev := factoryPrePublishIntentEvent(*dst, e, c.now()); ev != nil {
 			dst.History = append(dst.History, *ev)
 		}
+		// An acceptance criterion evaluation records its intent in the same
+		// append that dispatches the effect, before the verifier can start, so
+		// recovery always meets the request before its outcome (design D4).
+		if ev := factoryCriterionIntentEvent(*dst, e, c.now()); ev != nil {
+			dst.History = append(dst.History, *ev)
+		}
 		return nil
 	})
 	c.mu.Unlock()
@@ -5924,7 +5967,11 @@ func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e Facto
 		done <- c.finishDispatch(execCtx, dispatched, e)
 	}()
 	c.mu.Unlock()
-	if e.Kind == "implement" || e.Kind == "review" {
+	if e.Kind == "implement" || e.Kind == "review" || e.Kind == "verify_criteria" {
+		// An acceptance evaluation is bounded host work (five minutes at
+		// most) and must not hold the scheduler pass open: the effect is
+		// dispatched and durable, so eligible unrelated items keep
+		// progressing while it runs (design D4).
 		return nil
 	}
 	// A profile pre-publish check is slow host work and must not hold the
@@ -7121,8 +7168,15 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		// J3): without the floor the same three failures would stop the item on
 		// the very next derivation and the person's retry would do nothing.
 		repeatedFailureRetry := i.Decision.Kind == factoryDecisionRepeatedFailure
+		retryVerification := i.Decision.Kind == "verification_failed"
 		i.Decision = nil
 		i.State = "repairing"
+		if retryVerification {
+			// The person asked for the acceptance verification again: evidence
+			// observed before this moment is no longer the gate's current
+			// evidence, so the criteria are evaluated afresh (design D4).
+			i.History = append(i.History, FactoryEvent{At: now, Kind: "verification_retry", Message: "the person asked to run the acceptance verification again"})
+		}
 		if repeatedFailureRetry {
 			factoryJournalsRepeatedFailureRetry(i, now)
 		}

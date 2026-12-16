@@ -3577,6 +3577,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           widget.factory?.healthOf(name),
           store.now,
           drain: _drainOf(name),
+          // The Factory's own workers, so the restart row offers to pause only
+          // the turns a yield stops (fast restart, R5).
+          workerAgents: widget.factory?.workerAgentIds ?? const {},
         ))
           healthHosts.length > 1
               ? HealthRow(

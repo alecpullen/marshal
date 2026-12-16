@@ -1277,8 +1277,12 @@ void main() {
       ),
     );
 
+    // A Factory worker's turn holds its agent's own owner, as the bridge names
+    // it (fast restart, R5): the prefix the daemon's `drainOwnerAgentPrefix`
+    // gives, so the row can tell a worker's turn from a fleet agent's.
+    const workers = {'worker-a', 'worker-b'};
     DrainBlocker turn(String owner, {int running = 1}) =>
-        DrainBlocker(owner: owner, name: owner, running: running);
+        DrainBlocker(owner: 'agent:$owner', name: owner, running: running);
 
     test('restart row names the build, kind and time waiting', () {
       final rows = factoryHealthRows(
@@ -1351,10 +1355,53 @@ void main() {
         healthy(),
         now,
         drain: drain(kind: 'full', blockers: [turn('worker-a')]),
+        workerAgents: workers,
       );
       expect(offered.single.pause, isNotNull);
       expect(offered.single.pause!.turns, 1);
       expect(offered.single.pause!.permitted, isTrue);
+
+      // A drain held by a fleet agent, a project child or a bridge
+      // reservation stops no worker turn: yielding stops nothing the sheet
+      // promises, so nothing is offered and the row says what holds it.
+      final fleet = factoryHealthRows(
+        'studio',
+        healthy(),
+        now,
+        drain: drain(
+          kind: 'full',
+          blockers: [
+            DrainBlocker(owner: 'agent:fleet-1', name: 'tidy-up', running: 2),
+            DrainBlocker(owner: 'project:/src/app', name: 'app', running: 1),
+            DrainBlocker(
+              owner: 'res-1',
+              name: 'admission reservation',
+              running: 0,
+            ),
+          ],
+        ),
+        workerAgents: workers,
+      );
+      expect(fleet.single.pause, isNull);
+      expect(fleet.single.description, contains('waiting for 3 running turns'));
+      // A worker's turns beside another owner's are counted as the sheet names
+      // them, and the row still says what the whole drain waits for.
+      final mixed = factoryHealthRows(
+        'studio',
+        healthy(),
+        now,
+        drain: drain(
+          kind: 'full',
+          blockers: [
+            DrainBlocker(owner: 'agent:fleet-1', name: 'tidy-up', running: 1),
+            turn('worker-a', running: 2),
+          ],
+        ),
+        workerAgents: workers,
+      );
+      expect(mixed.single.pause, isNotNull);
+      expect(mixed.single.pause!.turns, 2);
+      expect(mixed.single.description, contains('waiting for 3 running turns'));
 
       // A hand-over keeps the agents running: there is nothing to pause.
       expect(
@@ -1363,6 +1410,7 @@ void main() {
           healthy(),
           now,
           drain: drain(kind: 'handover', blockers: [turn('worker-a')]),
+          workerAgents: workers,
         ).single.pause,
         isNull,
       );
@@ -1373,6 +1421,7 @@ void main() {
           healthy(),
           now,
           drain: drain(kind: 'full'),
+          workerAgents: workers,
         ).single.pause,
         isNull,
       );
@@ -1383,6 +1432,7 @@ void main() {
           healthy(),
           now,
           drain: drain(kind: 'full', blockers: [turn('worker-a')], yielded: true),
+          workerAgents: workers,
         ).single.pause,
         isNull,
       );
@@ -1397,6 +1447,7 @@ void main() {
             blockers: [turn('worker-a')],
             control: HostDrainControl.unavailable,
           ),
+          workerAgents: workers,
         ).single.pause,
         isNull,
       );
@@ -1411,6 +1462,7 @@ void main() {
           blockers: [turn('worker-a')],
           control: HostDrainControl.readOnly,
         ),
+        workerAgents: workers,
       );
       expect(readOnly.single.pause, isNotNull);
       expect(readOnly.single.pause!.permitted, isFalse);
@@ -1427,6 +1479,7 @@ void main() {
           yieldAsked: true,
           yielded: false,
         ),
+        workerAgents: workers,
       );
       expect(asked.single.description, contains('pausing 2 turns'));
       expect(asked.single.pause, isNull);
@@ -1441,6 +1494,7 @@ void main() {
           yieldAsked: true,
           yielded: true,
         ),
+        workerAgents: workers,
       );
       expect(reported.single.description, contains('waiting for 2 running turns'));
       expect(reported.single.pause, isNull);

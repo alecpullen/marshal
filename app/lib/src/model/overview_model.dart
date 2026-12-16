@@ -21,7 +21,7 @@ export '../client/contract.g.dart'
 const overviewAsks = 3;
 
 /// How many audit events the Overview shows.
-const overviewActivity = 6;
+const overviewActivity = 20;
 
 /// The usage window every host is asked over (remote-studio F06): one window
 /// for the whole fleet, so a total adds up the same span on each host rather

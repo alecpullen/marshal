@@ -614,13 +614,7 @@ func (q *factoryQueueContext) waitingOn(i FactoryItem, now time.Time) (string, t
 			return contract.FactoryWaitingForge, failing.since
 		}
 	}
-	since := i.ApprovedAt
-	for n := len(i.History) - 1; n >= 0; n-- {
-		if i.History[n].Kind == "effect_completed" {
-			since = i.History[n].At
-			break
-		}
-	}
+	since := factoryWaitingSince(i)
 	// A step the scheduler holds for a paused provider is not the worker's to
 	// run even while its prepared effect still holds the lane: nothing is sent
 	// until the pause lifts.
@@ -694,13 +688,78 @@ func (q *factoryQueueContext) waitingOn(i FactoryItem, now time.Time) (string, t
 	// Checks are read after the worker answer, not with the gates above: an item
 	// whose effect is running is the worker's, and only one with nothing running
 	// waits on its checks.
-	if waiting == "ci" {
-		return contract.FactoryWaitingChecks, since
-	}
-	// The queue names no reason: the item is either waiting for its checks to
-	// settle, or the scheduler is about to dispatch a step it has derived.
-	if i.State == "checking" {
+	//
+	// A checking item whose checks have finished on the head it pushed and
+	// whose derivation makes no step is not waiting on checks: they have
+	// answered, and nothing else names a reason, so the scheduler is about to
+	// derive the item's next step and the item is the worker's (design D6).
+	if waiting == "ci" || i.State == "checking" {
+		if q.checksAnswered(i, since, now) {
+			return contract.FactoryWaitingWorker, since
+		}
 		return contract.FactoryWaitingChecks, since
 	}
 	return contract.FactoryWaitingWorker, since
+}
+
+// factoryWaitingSince is when an item began waiting for the scheduler's next
+// move: the moment its newest effect completed, or its approval when none has.
+func factoryWaitingSince(i FactoryItem) time.Time {
+	for n := len(i.History) - 1; n >= 0; n-- {
+		if i.History[n].Kind == "effect_completed" {
+			return i.History[n].At
+		}
+	}
+	return i.ApprovedAt
+}
+
+// checksAnswered reports whether an item in checking has nothing left to wait
+// for on its checks: they finished on the head it pushed, it has waited longer
+// than the ready poll interval, and its derivation makes no step. It is the
+// scheduler's move then, and never a wait on checks that have already answered.
+func (q *factoryQueueContext) checksAnswered(i FactoryItem, since, now time.Time) bool {
+	if q == nil || q.c == nil || i.State != "checking" || len(i.Rounds) == 0 {
+		return false
+	}
+	// Nothing is in flight or prepared: the derivation returns no step while an
+	// effect is not completed, which is not the scheduler owing the item its
+	// next step — a running review or a provider-held continuation is the
+	// worker's move or a gate's, and never checks that have answered.
+	for _, e := range i.Effects {
+		if e.Status != "completed" {
+			return false
+		}
+	}
+	r := i.Rounds[len(i.Rounds)-1]
+	head := r.HeadSHA
+	if head == "" {
+		return false
+	}
+	obs, _, ok := q.c.LastObservation(i.ID)
+	if !ok {
+		obs = FactoryObservation{}
+	}
+	ci := r.CI
+	if obs.CI != nil && obs.CI.HeadSHA == head {
+		ci = obs.CI
+	}
+	if ci == nil || !ci.Complete || ci.HeadSHA != head {
+		return false
+	}
+	if now.Sub(since) <= q.c.readyPollInterval(i) {
+		return false
+	}
+	_, e, err := advanceFactory(q.needView(), i, obs, now)
+	return err == nil && e == nil
+}
+
+// checksAnsweredReason says, in words, what the scheduler is about to do for an
+// item whose checks have finished on the head it pushed and whose derivation
+// makes no step.
+func checksAnsweredReason(i FactoryItem) string {
+	head := ""
+	if len(i.Rounds) > 0 {
+		head = i.Rounds[len(i.Rounds)-1].HeadSHA
+	}
+	return "the scheduler is about to derive this item's next step: its checks finished on " + factorySeedShortSHA(head) + " and nothing else is running"
 }

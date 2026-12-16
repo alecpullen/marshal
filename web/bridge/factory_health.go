@@ -4,6 +4,8 @@ import (
 	"log/slog"
 	"sync"
 	"time"
+
+	"marshal/web/bridge/contract"
 )
 
 // factorySchedulerHealth is what the Run loop remembers about its own passes:
@@ -119,6 +121,10 @@ func (c *FactoryController) Health() FactoryHealth {
 		out.ForgePausedTil = pause
 	}
 	out.FailingItems = failing
+	// The items the scheduler owes a step: in checking with their checks
+	// finished on the head they pushed and nothing derived (design D6). The
+	// journal is read here too — local state, never a forge call.
+	out.IdleItems = c.countIdleItems()
 	if pauses := c.providerPauses(); len(pauses) > 0 {
 		out.ProviderPauses = pauses
 	}
@@ -129,6 +135,35 @@ func (c *FactoryController) Health() FactoryHealth {
 		out.ProviderHolds = holds
 	}
 	return out
+}
+
+// countIdleItems counts the items that should be moving (design D6): an item
+// in checking whose checks have finished on the head it pushed and whose
+// derivation makes no step, waited on for longer than its ready poll interval.
+// It reads the journal and the controller's own memory of the last observation
+// only, so a health read makes no forge call.
+func (c *FactoryController) countIdleItems() int {
+	if c == nil || c.store == nil {
+		return 0
+	}
+	items := c.store.List()
+	q := c.queueContextFor(items)
+	now := c.now()
+	n := 0
+	for _, i := range items {
+		// The same reading the item's status takes: the worker is the one who
+		// moves next and its checks have answered. An item the queue names a
+		// reason for (a person's decision, an ask, a provider hold, a lane, a
+		// slot, a disk floor) is not owed a step and is not counted.
+		on, since := q.waitingOn(i, now)
+		if on != contract.FactoryWaitingWorker {
+			continue
+		}
+		if q.checksAnswered(i, since, now) {
+			n++
+		}
+	}
+	return n
 }
 
 // recordGoodPass notes a pass that completed without failing: the run of

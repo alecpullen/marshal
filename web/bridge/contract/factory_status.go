@@ -58,6 +58,14 @@ type FactoryItemStatus struct {
 	// WaitingSince is when the item began waiting on WaitingOn, or zero when
 	// it is not known.
 	WaitingSince time.Time `json:"waitingSince"`
+	// WaitingReason says, in words, what the item is about to do when the
+	// scheduler has its next move and the queue names no gate: an item in
+	// checking whose checks have finished on the head it pushed and whose
+	// derivation makes no step yet is reported as waiting on the worker, and
+	// this names the step it is about to derive, so the item never looks like
+	// it is waiting on checks that have already answered. It is empty for every
+	// other wait, whose reason is the WaitingOn vocabulary itself.
+	WaitingReason string `json:"waitingReason,omitempty"`
 	// Asks are the requests the item's worker agents are parked on when
 	// WaitingOn is person and the item holds no decision of its own, else
 	// empty: what each asks, which worker asks it, and the session and id an
@@ -232,6 +240,13 @@ type FactoryHealth struct {
 	// FailingItems is how many items are in a run of consecutive failed
 	// observations: items the factory cannot read right now but keeps trying.
 	FailingItems int `json:"failingItems"`
+	// IdleItems is how many items should be moving: an item in checking whose
+	// checks have finished on the head it pushed and whose derivation makes no
+	// step, waiting longer than its ready poll interval. The checks have
+	// answered and nothing else is running, so the scheduler owes the item its
+	// next step; the Floor reports them as waiting on the worker, never on
+	// checks (design D6).
+	IdleItems int `json:"idleItems"`
 	// Restart is the daemon's own pending restart — a new build waiting to
 	// load — or nil when none waits.
 	Restart *DaemonRestart `json:"restart,omitempty"`

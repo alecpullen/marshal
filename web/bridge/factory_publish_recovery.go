@@ -90,12 +90,6 @@ func (g *factoryGit) inspectPublishRecovery(ctx context.Context, item FactoryIte
 	if co.branch != "" && co.branch != item.Branch {
 		return co, true, fmt.Errorf("the implementer is on local branch %q; expected the delivery branch", co.branch)
 	}
-	if dirty {
-		return co, true, errors.New("the implementer's checkout contains uncommitted changes")
-	}
-	if newFactoryWorkers(g.fleet).checkoutMidOperation(ctx, co.dir) {
-		return co, true, errors.New("the implementer's checkout has a Git operation in progress")
-	}
 
 	expected := factoryPublishExpected(item)
 	if !factoryCommitPattern.MatchString(expected) {
@@ -152,14 +146,21 @@ func (g *factoryGit) inspectPublishRecovery(ctx context.Context, item FactoryIte
 	if err != nil {
 		return co, true, fmt.Errorf("the remote delivery branch could not be verified: %w", err)
 	}
-	if co.remote != expected && co.remote != co.preparation.Target {
-		return co, true, fmt.Errorf("%w from %s to %s", errFactoryPublishRemoteMoved, factorySeedShortSHA(expected), factorySeedShortSHA(co.remote))
-	}
 	// A journaled target already present on the registered remote requires no
-	// checkout write or worker activity. Accept its proof even if the runtime
-	// failed to reattach after a daemon restart.
+	// checkout write or worker activity. Local edits left by runtime reattachment
+	// cannot invalidate a commit already published to the remote.
 	if e.PublishPreparation != nil && co.remote == co.preparation.Target && co.branch == item.Branch {
 		return co, true, nil
+	}
+	if dirty {
+		return co, true, errors.New("the implementer's checkout contains uncommitted changes")
+	}
+	if newFactoryWorkers(g.fleet).checkoutMidOperation(ctx, co.dir) {
+		return co, true, errors.New("the implementer's checkout has a Git operation in progress")
+	}
+
+	if co.remote != expected && co.remote != co.preparation.Target {
+		return co, true, fmt.Errorf("%w from %s to %s", errFactoryPublishRemoteMoved, factorySeedShortSHA(expected), factorySeedShortSHA(co.remote))
 	}
 	rt, err := g.fleet.runtimeForAgent(e.Worker.AgentID)
 	if err != nil || g.fleet.sessionIDFor(rt) != e.Worker.SessionID {

@@ -639,6 +639,7 @@ func TestFactoryReplaysDetachedPublish(t *testing.T) {
 			}
 			if phase == "remote updated without runtime" {
 				delete(r.fleet.runtimes, r.worker.AgentID)
+				setLine(t, r.depWork, "line 20", "uncommitted after push")
 			}
 			if err := r.store.Close(); err != nil {
 				t.Fatal(err)
@@ -684,6 +685,11 @@ func TestFactoryReplaysDetachedPublish(t *testing.T) {
 			}
 			if last.Outcome.HeadSHA != target || r.pushed(item.Branch) != target || got.PRs[len(got.PRs)-1].HeadSHA != target {
 				t.Fatal("replay lost the prepared target or its read-back")
+			}
+			if phase == "remote updated without runtime" {
+				if got := gitText(t, r.depWork, "diff", "HEAD"); !strings.Contains(got, "uncommitted after push") {
+					t.Fatal("read-back disturbed the uncommitted checkout edits")
+				}
 			}
 			gitText(t, r.depWork, "merge-base", "--is-ancestor", candidate, target)
 			gitText(t, r.depWork, "merge-base", "--is-ancestor", factoryPublishExpected(item), target)

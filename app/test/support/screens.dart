@@ -2925,6 +2925,17 @@ final screens = <ScreenCase>[
         kind: () => _floorAttention(state: kind),
     },
   ),
+  // A worker turn the factory collected after a restart (fast restart, R2
+  // decision 6): the row draws the bridge's reason under Running, the item
+  // carries no decision, and Needs you does not count it.
+  ScreenCase(
+    name: 'floor · collecting a live turn',
+    ready: () => _floorCollecting(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorCollecting(state: kind),
+    },
+  ),
   // The Ready to merge group above Waiting on you, with an item stacked on
   // another that has to merge first, at a desk and at 390.
   ScreenCase(
@@ -7570,6 +7581,67 @@ Widget _floorAttention({StateKind? state, bool withReady = false}) {
     health: const FloorHealthLine(
       scheduler: 'running',
       lostNow: 1,
+      lanesBusy: 1,
+      lanes: 3,
+      lostRecent: Duration.zero,
+    ),
+    onRetry: () {},
+    onNewWorkOrder: () {},
+    onSelectOrder: (_, _) {},
+    onSelectProject: (_) {},
+    onSelectHost: (_) {},
+    onAttachTui: (_) {},
+    onOpenTranscript: (_, _) {},
+  );
+}
+
+/// A worker turn that kept running through a restart (fast restart, R2 decision
+/// 6): the recovery pass is collecting it, so the bridge's status says the item
+/// waits on its worker with a reason, and the row draws that under Running
+/// rather than the worker's last activity. The item carries no decision, so it is
+/// not counted as needing the person.
+Widget _floorCollecting({StateKind? state}) {
+  final item = factoryItem(
+    id: 'wo-collecting',
+    title: 'Collect the live turn',
+    state: 'implementing',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+  );
+  final statuses = {
+    ('strix', 'wo-collecting'): factoryStatusOf(
+      'wo-collecting',
+      waitingOn: 'worker',
+      waitingReason: 'the turn kept running through a restart; collecting it',
+      since: shellNow.subtract(const Duration(minutes: 2)),
+    ),
+  };
+  final model = buildFloorModel(
+    items: [(host: 'strix', item: item)],
+    independentAgents: const [],
+    hosts: const <HostCapacity>[],
+    needsYouCount: 0,
+    readyPullCount: 0,
+    lanes: 3,
+    held: 1,
+    queueHost: 'strix',
+    statuses: statuses,
+    now: shellNow,
+  );
+  return FloorScreen(
+    model: model,
+    now: shellNow,
+    state: state,
+    staleAge: state == StateKind.stale ? '4m' : null,
+    groups: floorListGroups(
+      model.allOrders,
+      statuses,
+      FloorGrouping.waitingOn,
+      shellNow,
+    ),
+    health: const FloorHealthLine(
+      scheduler: 'running',
+      lostNow: 0,
       lanesBusy: 1,
       lanes: 3,
       lostRecent: Duration.zero,

@@ -125,6 +125,7 @@ List<FloorListGroup> floorGroupsOf(
 FactoryItemStatus factoryStatusOf(
   String id, {
   String? waitingOn,
+  String? waitingReason,
   DateTime? since,
   String? priority,
   String? effectivePriority,
@@ -136,6 +137,7 @@ FactoryItemStatus factoryStatusOf(
   unpushedKnown: false,
   observedAt: '',
   waitingOn: waitingOn,
+  waitingReason: waitingReason,
   // Go's zero time is "not known", which the model reads as no age at all.
   waitingSince: (since ?? DateTime.utc(1)).toIso8601String(),
   priority: priority,

@@ -5,8 +5,9 @@ import 'package:marshal_app/src/model/floor_list_model.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
 import 'package:marshal_app/src/model/queue_model.dart';
+import 'package:marshal_app/src/model/thread_ref.dart';
 import 'package:marshal_app/src/model/work_item_model.dart'
-    show Stage, completeLabel;
+    show Stage, completeLabel, statusOfItem;
 
 import 'support.dart';
 
@@ -23,6 +24,7 @@ void main() {
   FactoryItemStatus statusOf({
     String id = 'item-1',
     String? waitingOn,
+    String waitingReason = '',
     String waitingSince = '',
     String cause = '',
     String next = '',
@@ -39,6 +41,7 @@ void main() {
     unpushedKnown: false,
     observedAt: now.toIso8601String(),
     waitingOn: waitingOn,
+    waitingReason: waitingReason.isEmpty ? null : waitingReason,
     waitingSince: waitingSince,
     priority: priority,
     effectivePriority: effectivePriority,
@@ -282,6 +285,79 @@ void main() {
       // The row is a reading failure, not a decision: the attention line
       // still counts only the readable item.
       expect(attentionLine(orders), '1 running');
+    });
+
+    // A turn that kept running through a restart (fast restart, R2 decision 6):
+    // the factory is collecting it, so the item waits on its worker with the
+    // bridge's reason, drawn under Running — never as waiting on the person,
+    // with no action button, and not counted in Needs you.
+    test('a collected live turn draws its reason under Running', () {
+      const reason = 'the turn kept running through a restart; collecting it';
+      final orders = ordersOf([
+        itemWaiting('item-collecting', waitingOn: 'worker'),
+      ]);
+      final statuses = {
+        ('strix', 'item-collecting'): statusOf(
+          id: 'item-collecting',
+          waitingOn: 'worker',
+          waitingReason: reason,
+          waitingSince: now
+              .subtract(const Duration(minutes: 2))
+              .toIso8601String(),
+        ),
+      };
+
+      final groups = floorListGroups(
+        orders,
+        statuses,
+        FloorGrouping.waitingOn,
+        now,
+      );
+
+      expect(groups.map((group) => group.title), ['Agents working']);
+      final row = groups.single.rows.single;
+      expect(row.group, FloorWaitGroup.working);
+      expect(row.nowLine, reason);
+      // Nothing leaves the screen from the row: only a row waiting on the
+      // person or ready to merge carries a primary action.
+      expect(row.action, isNull);
+      // It is not counted as needing the person, and it is not stopped: the
+      // item reads as running.
+      expect(attentionLine(orders), '1 running');
+      expect(
+        statusOfItem(orders.single.item, waiting: 'worker'),
+        ThreadStatus.running,
+      );
+    });
+
+    // A reason beside a party that is not the worker is a newer bridge's and is
+    // never drawn: an item waiting on checks still reads as waiting on checks.
+    test('a reason is drawn only beside a worker wait', () {
+      const reason = 'the turn kept running through a restart; collecting it';
+      final orders = ordersOf([
+        itemWaiting('item-checking', waitingOn: 'checks', state: 'checking'),
+      ]);
+      final statuses = {
+        ('strix', 'item-checking'): statusOf(
+          id: 'item-checking',
+          waitingOn: 'checks',
+          waitingReason: reason,
+          waitingSince: now
+              .subtract(const Duration(hours: 1))
+              .toIso8601String(),
+        ),
+      };
+
+      final groups = floorListGroups(
+        orders,
+        statuses,
+        FloorGrouping.waitingOn,
+        now,
+      );
+
+      expect(groups.single.title, 'Waiting on checks');
+      expect(groups.single.rows.single.nowLine, isNot(reason));
+      expect(groups.single.rows.single.nowLine, 'Waiting for checks to start');
     });
 
     test('a forge-failing item sits in waiting on checks', () {

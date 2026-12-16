@@ -66,6 +66,10 @@ type Layers struct {
 	// before merge so a repository cannot approve a check profile to run on
 	// the user's machine.
 	ProjectVerificationIgnored bool
+	// ProjectOCRIgnored reports that the project file carried an [ocr] table,
+	// which is user-global only. The table is stripped before merge so a
+	// repository cannot grant itself an OCR runner or widen its project list.
+	ProjectOCRIgnored bool
 	// ProjectModelsIgnored reports that the project file carried [models]
 	// slot values (default/fast/reviewer), which are user-global only. The
 	// slots are stripped before merge so a repository cannot choose the
@@ -188,6 +192,7 @@ func LoadLayers(opts LoadOptions) (Layers, error) {
 	projectPreferSharedIgnored := false
 	projectExternalAgentsIgnored := false
 	projectVerificationIgnored := false
+	projectOCRIgnored := false
 	projectModelsIgnored := false
 	if applyProject {
 		var err error
@@ -243,6 +248,15 @@ func LoadLayers(opts LoadOptions) (Layers, error) {
 		if mergeProject.Verification != nil {
 			projectVerificationIgnored = true
 			mergeProject.Verification = nil
+		}
+		// [ocr] is user-global only: which OCR runner and endpoint may see the
+		// user's source, and which projects it is allowed on, is the user's
+		// choice, not the repository's. Like external_agents, only the copy
+		// the merge reads is stripped so a table merely ignored stays on disk
+		// for its diagnostic to point at.
+		if mergeProject.OCR != nil {
+			projectOCRIgnored = true
+			mergeProject.OCR = nil
 		}
 		// [models] slots are user-global only: which model the user's agent
 		// runs is the user's choice, not the repository's. Only the copy the
@@ -327,6 +341,7 @@ func LoadLayers(opts LoadOptions) (Layers, error) {
 		ProjectPreferSharedIgnored:   projectPreferSharedIgnored,
 		ProjectExternalAgentsIgnored: projectExternalAgentsIgnored,
 		ProjectVerificationIgnored:   projectVerificationIgnored,
+		ProjectOCRIgnored:            projectOCRIgnored,
 		ProjectModelsIgnored:         projectModelsIgnored,
 		BudgetFixes:                  budgetFixes,
 		Default:                      def, User: user, Merged: cfg, Migrated: migrated,

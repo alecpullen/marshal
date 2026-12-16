@@ -25,33 +25,37 @@ type Config struct {
 	CustomAgents map[string]routing.CustomAgent `toml:"custom_agents"`
 	// ExternalAgents is user-global only: a project config can never point
 	// the agent at a program of its own choosing.
-	ExternalAgents map[string]ExternalAgentConfig        `toml:"external_agents"`
-	Agents         map[routing.AgentRole]AgentRoleConfig `toml:"agents"`
-	Tools          ToolsConfig                           `toml:"tools"`
-	Web            WebConfig                             `toml:"web"`
-	Desktop        DesktopConfig                         `toml:"desktop"`
-	Capture        CaptureConfig                         `toml:"capture"`
-	Daemon         DaemonConfig                          `toml:"daemon"`
-	Swarm          SwarmConfig                           `toml:"swarm"`
-	SDD            SDDConfig                             `toml:"sdd"`
-	Worktree       WorktreeConfig                        `toml:"worktree"`
-	MCP            MCPConfig                             `toml:"mcp"`
-	Snapshots      SnapshotsConfig                       `toml:"snapshots"`
-	Titling        TitlingConfig                         `toml:"titling"`
-	Watch          WatchConfig                           `toml:"watch"`
-	Postmortem     PostmortemConfig                      `toml:"postmortem"`
-	History        HistoryConfig                         `toml:"history"`
-	TUI            TUIConfig                             `toml:"tui"`
-	Permissions    PermissionsConfig                     `toml:"permissions"`
-	Diagnostics    DiagnosticsConfig                     `toml:"diagnostics"`
-	Hooks          HooksConfig                           `toml:"hooks"`
-	Session        SessionConfig                         `toml:"session"`
-	Skills         SkillsConfig                          `toml:"skills"`
-	LSP            LSPConfig                             `toml:"lsp"`
-	Scratchpad     ScratchpadConfig                      `toml:"scratchpad"`
-	Budgets        BudgetsConfig                         `toml:"budgets"`
-	Credentials    CredentialsConfig                     `toml:"credentials"`
-	Images         ImagesConfig                          `toml:"images"`
+	ExternalAgents map[string]ExternalAgentConfig `toml:"external_agents"`
+	// OCR is user-global only: which external review runner, endpoint and
+	// project grants the user trusts is the user's choice, never a
+	// repository's (factory OCR design D2).
+	OCR         OCRConfig                             `toml:"ocr"`
+	Agents      map[routing.AgentRole]AgentRoleConfig `toml:"agents"`
+	Tools       ToolsConfig                           `toml:"tools"`
+	Web         WebConfig                             `toml:"web"`
+	Desktop     DesktopConfig                         `toml:"desktop"`
+	Capture     CaptureConfig                         `toml:"capture"`
+	Daemon      DaemonConfig                          `toml:"daemon"`
+	Swarm       SwarmConfig                           `toml:"swarm"`
+	SDD         SDDConfig                             `toml:"sdd"`
+	Worktree    WorktreeConfig                        `toml:"worktree"`
+	MCP         MCPConfig                             `toml:"mcp"`
+	Snapshots   SnapshotsConfig                       `toml:"snapshots"`
+	Titling     TitlingConfig                         `toml:"titling"`
+	Watch       WatchConfig                           `toml:"watch"`
+	Postmortem  PostmortemConfig                      `toml:"postmortem"`
+	History     HistoryConfig                         `toml:"history"`
+	TUI         TUIConfig                             `toml:"tui"`
+	Permissions PermissionsConfig                     `toml:"permissions"`
+	Diagnostics DiagnosticsConfig                     `toml:"diagnostics"`
+	Hooks       HooksConfig                           `toml:"hooks"`
+	Session     SessionConfig                         `toml:"session"`
+	Skills      SkillsConfig                          `toml:"skills"`
+	LSP         LSPConfig                             `toml:"lsp"`
+	Scratchpad  ScratchpadConfig                      `toml:"scratchpad"`
+	Budgets     BudgetsConfig                         `toml:"budgets"`
+	Credentials CredentialsConfig                     `toml:"credentials"`
+	Images      ImagesConfig                          `toml:"images"`
 	// Verification is the user-global catalog of approved check profiles
 	// (design D1). It is user-global only: a project config can never allow a
 	// command to run on the user's machine, so LoadLayers strips the section
@@ -1010,6 +1014,58 @@ type ExternalAgentConfig struct {
 
 // externalAgentName is the accepted shape of an [external_agents.<name>] key.
 var externalAgentName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
+
+// OCRConfig is the user-global [ocr] table. OCR is disabled by default: an
+// empty table holds no profiles and grants nothing.
+type OCRConfig struct {
+	Profiles map[string]OCRProfileConfig `toml:"profiles,omitempty" json:"profiles,omitempty"`
+}
+
+// OCRProfileConfig is one [ocr.profiles.<name>] table: one trusted Open Code
+// Review runner (D2). User-global only — a project config can neither add a
+// profile nor widen one's grants.
+type OCRProfileConfig struct {
+	// Binary is the one trusted absolute executable and BinarySHA256 its
+	// pinned digest. Version is the exact OCR version the profile accepts.
+	Binary       string `toml:"binary,omitempty" json:"binary,omitempty"`
+	BinarySHA256 string `toml:"binary_sha256,omitempty" json:"binarySha256,omitempty"`
+	Version      string `toml:"version,omitempty" json:"version,omitempty"`
+	// Provider, Model and Endpoint name one OpenAI-compatible chat endpoint,
+	// including a local one.
+	Provider string `toml:"provider,omitempty" json:"provider,omitempty"`
+	Model    string `toml:"model,omitempty" json:"model,omitempty"`
+	Endpoint string `toml:"endpoint,omitempty" json:"endpoint,omitempty"`
+	// SecretEnv names the host environment variable that supplies the API key
+	// at invocation. Its value is never stored in this file or in the digest.
+	SecretEnv string `toml:"secret_env,omitempty" json:"secretEnv,omitempty"`
+	// Rule is an optional trusted rule file and RuleSHA256 its pinned digest.
+	Rule       string `toml:"rule,omitempty" json:"rule,omitempty"`
+	RuleSHA256 string `toml:"rule_sha256,omitempty" json:"ruleSha256,omitempty"`
+	// Projects are the canonical absolute project roots this profile is
+	// explicitly allowed on.
+	Projects []string `toml:"projects,omitempty" json:"projects,omitempty"`
+}
+
+// ocrProfileName is the accepted shape of an [ocr.profiles.<name>] alias.
+var ocrProfileName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
+
+// OCRProfile is the named user-global profile, when it is configured: the
+// error says what is wrong with its shape. Whether it is allowed for one
+// project, and whether its binary and rule still hash to their digests, is
+// settled at invocation (internal/ocr.ResolveProfile).
+func (c Config) OCRProfile(name string) (OCRProfileConfig, error) {
+	if !ocrProfileName.MatchString(name) {
+		return OCRProfileConfig{}, fmt.Errorf("ocr profile name %q must be lower-case letters, digits and dashes", name)
+	}
+	p, ok := c.OCR.Profiles[name]
+	if !ok {
+		return OCRProfileConfig{}, fmt.Errorf("ocr profile %q is not configured", name)
+	}
+	if p.Binary == "" {
+		return OCRProfileConfig{}, fmt.Errorf("ocr profile %q has no binary", name)
+	}
+	return p, nil
+}
 
 // ExternalAgent is the named agent, when it is configured and usable: the
 // error says what is wrong with it.

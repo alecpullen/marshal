@@ -3,6 +3,7 @@ package bridge
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode"
 
@@ -1045,6 +1046,7 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 		// line earlier (design D4).
 		b.WriteString("Implement the approved scope and run the relevant tests. Do not push or merge. If you are blocked on something the rules below do not settle, say plainly that human input is needed, and state the specific question and why you need it answered.\n")
 		b.WriteString(factoryImplementerStopsPrompt)
+		b.WriteString(factoryImplementerFactoryStepsPrompt)
 		b.WriteString("Write a clear plain-markdown engineering report for the pull request description. Cover the issue and the proposed solution (the issue and approach are required), the existing behaviour the change alters, the alternatives and trade-offs you considered, the implementation choice you made, how you verified it (the commands and tests you ran and their outcomes), and the change's limitations — naming every subagent you discarded, if you delegated. Short code excerpts are welcome, each under its repository-relative file path.\n")
 		b.WriteString(factoryImplementerDelegationSection(a.ImplementerSubagents))
 		b.WriteString(factoryPrePushSection(item, effect))
@@ -1086,6 +1088,7 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 		}
 	}
 	b.WriteString(factoryAnsweredQuestionSection(item, effect))
+	b.WriteString(factoryRetryReasonSection(item, effect))
 	b.WriteString(factoryDeliveryBriefSection(item, effect))
 	b.WriteString(factoryReportFieldsPrompt(effect.Kind))
 	return b.String(), nil
@@ -1188,10 +1191,154 @@ func factoryContinuationSection(prev FactoryRound) string {
 			for _, item := range impl.Remaining {
 				fmt.Fprintf(&b, "- %s\n", item)
 			}
+			if factoryOnlyFactorySteps(impl.Remaining) {
+				// Every item that round left is one the factory takes after
+				// the worker completes, so there is nothing left for the next
+				// round to do: told to finish them, it can only wait on a push,
+				// a CI run or a review that will not happen until it has
+				// completed, and each round hands the same list back (design
+				// D4, self-resolving stops 6).
+				b.WriteString("Every one of those is a step the factory takes after you complete: pushing the branch, the delivery pull request's CI runs and its review. Nothing that only you can do is left, so report complete this round, naming each of them in your report as the factory's to do, so the review can check it.\n")
+				return b.String()
+			}
 		}
 	}
 	b.WriteString("Finish the remaining items, run the relevant tests, and then report as usual: report the plan finished once it is, or hand back again with a fresh list of what is left if it still cannot be finished in one turn.\n")
 	return b.String()
+}
+
+// factoryOnlyFactorySteps reports whether every item a round left is a step
+// only the factory can take: pushing the branch, the delivery pull request's CI
+// runs and its review, which all happen after the worker completes (design D4,
+// self-resolving stops 6). The list is the round's own prose, so the test is
+// the words a worker uses for those steps, and it is deliberately conservative:
+// one item that reads as work of its own keeps the ordinary continuation
+// wording, because telling a round to complete with real work left is worse
+// than one more hand-back.
+func factoryOnlyFactorySteps(remaining []string) bool {
+	if len(remaining) == 0 {
+		return false
+	}
+	for _, item := range remaining {
+		if !factoryFactoryStep(item) {
+			return false
+		}
+	}
+	return true
+}
+
+// factoryFactoryStepPublish is the branch's publication, which is the factory's
+// alone: a worker is told never to push. Each form names the branch, the head or
+// the commits, so "add push notifications" is not it.
+var factoryFactoryStepPublish = regexp.MustCompile(`\b(?:push(?:es|ed|ing)?|publish(?:es|ed|ing)?)\s+(?:it\s+)?(?:the\s+|its\s+|your\s+|this\s+|these\s+|those\s+)?(?:branch|head|commit|commits|work|changes|pull request|pr)\b`)
+
+// factoryFactoryStepSubject is what a step the factory takes after the worker
+// completes acts on: the branch's push, a CI run and what it reports, or the
+// delivery pull request's review. The run itself and the possessive ("the pull
+// request's review") are required rather than the bare word: "review the
+// generated code", "checks the output" and "the pull request description" are a
+// worker's own work, and telling a round to complete with real work left is the
+// error this test must not make. Bare "CI" and an artifact such as "the CI
+// logs" are not a run either: "read the CI logs and fix the flake" is a repair
+// round, while "read the first CI run" waits on a run that cannot exist until
+// the worker completes.
+var factoryFactoryStepSubject = regexp.MustCompile(
+	`\bci\s+(?:run|runs|check|checks|job|jobs|workflow|workflows|pipeline|pipelines|build|builds)\b|` +
+		`\bcheck[- ]?(?:run|suite)s?\b|\bworkflow run\b|` +
+		`\bpush (?:landed|lands|succeeded|succeeds|finished|finishes|completed|completes|went through)\b|` +
+		`\b(?:the|its|their) checks\b|` +
+		`\bchecks? (?:pass|passes|passed|fail|fails|failed|run|runs|ran|finish|finishes|finished|complete|completes|completed|green|red|arrive|arrives)\b|` +
+		`\b(?:pull request|pr)'?s (?:checks?|check runs?|ci|review|approval)\b|` +
+		`\breview (?:of|on) (?:the\s+|its\s+|that\s+)?(?:delivery\s+)?(?:pull request|pr)\b|` +
+		`\b(?:the|its|that) review (?:pass|passes|passed|run|runs|ran|is in|has (?:run|passed|landed)|comes?|arrives?)\b`,
+)
+
+// factoryFactoryStepReading says the item reads or waits on that subject rather
+// than repairing the code around it. Only observation and waiting count: a CI
+// state the worker makes true ("make the checks green") and an artifact it
+// diagnoses ("read the CI logs") are not a wait on a run that cannot exist
+// before publication.
+var factoryFactoryStepReading = regexp.MustCompile(`\b(?:read|reads|reading|check|checks|checking|wait|waits|waiting|watch|watching|confirm|confirms|confirming|verify|verifies|verifying|await|awaiting|see|seeing|look|looking|observe|observes|observing)\b`)
+
+// factoryFactoryStepRepair names work of the worker's own: a step that changes
+// the code, its tests or its docs cannot be only the factory's, even when it
+// also says it will read a CI run or stands beside a publication clause. A
+// hand-back's items are often compound ("fix the flake, then the factory pushes
+// the branch"), and telling such a round to complete leaves the worker's own
+// change undone, which is worse than one more hand-back.
+var factoryFactoryStepRepair = regexp.MustCompile(`\b(?:` +
+	`fix(?:es|ed|ing)?|make|makes|making|turn(?:s|ed|ing)?|` +
+	`repair(?:s|ed|ing)?|debug(?:s|ged|ging)?|` +
+	`resolve|resolves|resolving|address(?:es|ed|ing)?|investigate|investigates|investigating|` +
+	`update|updates|updated|updating|change|changes|changed|changing|` +
+	`add|adds|added|adding|implement|implements|implemented|implementing|` +
+	`write|writes|writing|written|rewrite|rewrites|rewriting|rewritten|` +
+	`revise|revises|revising|revised|correct|corrects|correcting|corrected|` +
+	`document|documents|documenting|documented|reword|rewords|rewording|reworded|` +
+	`edit|edits|editing|edited|adjust|adjusts|adjusting|adjusted|` +
+	`polish|polishes|polishing|polished|amend|amends|amending|amended|` +
+	`modify|modifies|modifying|modified|alter|alters|altering|altered|` +
+	`tidy|tidies|tidying|tidy|clean|cleans|cleaning|cleaned|trim|trims|trimming|trimmed|` +
+	`format|formats|formatting|formatted|simplify|simplifies|simplifying|simplified|` +
+	`rename|renames|renaming|renamed|move|moves|moving|moved|` +
+	`extract|extracts|extracting|extracted|split|splits|splitting|` +
+	`replace|replaces|replacing|replaced|remove|removes|removing|removed|` +
+	`delete|deletes|deleting|deleted|refactor|refactors|refactoring|refactored|` +
+	`port|ports|porting|ported|rebase|rebases|rebasing|rebased|` +
+	`bump|bumps|bumping|bumped|migrate|migrates|migrating|migrated|` +
+	`expand|expands|expanding|expanded|extend|extends|extending|extended|` +
+	`apply|applies|applying|applied|wire|wires|wiring|wired|` +
+	`ensure|ensures|ensuring|shorten|shortens|shortening|tighten|tightens|tightening|` +
+	`harden|hardens|hardening` +
+	`)\b`)
+
+// factoryFactoryStepClauseSplit breaks a remaining item into its clauses. A
+// compound item is the factory's step only when every clause is. The
+// subordinating connectors are splits too: "finish the changelog once the
+// factory publishes the branch" puts the worker's own work and the factory's
+// step in one sentence, and the worker's clause must keep the item the
+// worker's.
+var factoryFactoryStepClauseSplit = regexp.MustCompile(`\s*(?:,|;|\b(?:then|and|once|before|after|when|while|until)\b)\s*`)
+
+// factoryFactoryStepFactoryAct names the factory doing its own step without
+// naming what it acts on: "once the factory publishes 8900614a2" is a clause
+// that waits on the factory, not work of the worker's.
+var factoryFactoryStepFactoryAct = regexp.MustCompile(`\b(?:factory|forge|bridge)\s+(?:publish(?:es|ed|ing)?|push(?:es|ed|ing)?|open(?:s|ed|ing)?|creat(?:es|ed|ing)?|merg(?:es|ed|ing)?)\b`)
+
+// factoryOnlyFactoryStepClause reports whether one clause of a remaining item
+// reads as the factory's step: it publishes the branch, names the factory's own
+// act, or reads or waits on a CI run, the push or the review.
+func factoryOnlyFactoryStepClause(clause string) bool {
+	return factoryFactoryStepPublish.MatchString(clause) ||
+		factoryFactoryStepFactoryAct.MatchString(clause) ||
+		(factoryFactoryStepReading.MatchString(clause) && factoryFactoryStepSubject.MatchString(clause))
+}
+
+// factoryFactoryStep reports whether one remaining item names a step the
+// factory takes after the worker completes.
+func factoryFactoryStep(item string) bool {
+	text := strings.ToLower(strings.Join(strings.Fields(item), " "))
+	// "Push back on the API proposal" is disagreement, not publication.
+	text = strings.ReplaceAll(strings.ReplaceAll(text, "push back", ""), "pushback", "")
+	// Work of the worker's own is checked before the publication branch, so a
+	// publication clause cannot swallow a repair beside it.
+	if factoryFactoryStepRepair.MatchString(text) {
+		return false
+	}
+	examined := false
+	for _, clause := range factoryFactoryStepClauseSplit.Split(text, -1) {
+		clause = strings.TrimSpace(clause)
+		if clause == "" {
+			continue
+		}
+		examined = true
+		if !factoryOnlyFactoryStepClause(clause) {
+			return false
+		}
+	}
+	// An item that normalizes to nothing ("push back", empty) names no factory
+	// step at all: it must not fall through to the completion wording.
+	return examined
 }
 
 // factoryUnintegratedSection renders, for a repair round, the subagents of the
@@ -1359,6 +1506,91 @@ func factoryDeliveryBriefSection(item FactoryItem, effect FactoryEffect) string 
 	return ""
 }
 
+// factoryLatestPersonGrant is the newest grant a person journalled with a
+// reason, and whether the journal holds one: a retry carries one always, and so
+// does the repair a person asked for when the round allowance was spent
+// (RequestRepair). Index 0 is the approval's own initial grant, which is the
+// approval rather than either of them.
+func factoryLatestPersonGrant(i FactoryItem) (FactoryGrant, bool) {
+	for n := len(i.Grants) - 1; n >= 1; n-- {
+		if strings.TrimSpace(i.Grants[n].Reason) != "" {
+			return i.Grants[n], true
+		}
+	}
+	return FactoryGrant{}, false
+}
+
+// factoryGrantIsRepairRequest reports whether a reason-carrying grant is the one
+// RequestRepair journals for a person who asked for a repair, rather than the
+// one the retry command journals. Both carry the person's words and reach the
+// same step; only the heading differs. RequestRepair journals its
+// "requested_repair" event beside the grant, with the same reason at the same
+// instant, which is what identifies it.
+func factoryGrantIsRepairRequest(i FactoryItem, grant FactoryGrant) bool {
+	reason := strings.TrimSpace(grant.Reason)
+	for _, e := range i.History {
+		if e.Kind == "requested_repair" && e.At.Equal(grant.At) && strings.TrimSpace(e.Message) == reason {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryRetryReasonSection tells the step a person's instruction continues into
+// why they asked for it (design D4, self-resolving stops 6). The retry command
+// journals a grant that carries the person's reason, and so does the repair a
+// person asked for when the allowance was spent (RequestRepair); the step
+// dispatched after either is the one the reason is about — a word to the worker,
+// exactly as an answer to a question is (factoryAnsweredQuestionSection).
+//
+// Only the first implement or review effect dispatched after the grant carries
+// it: that is the step the instruction continues into, and the worker keeps the
+// words in its own session from then on. A later round is a different piece of
+// work and is not shown it again. A second dispatch of the same effect (a retry
+// of the retry) is the same step and is shown it again. The section is per-item
+// text at the end of the prompt, after everything the item already carried, so
+// a prompt for an item with no reason is byte for byte what it was.
+func factoryRetryReasonSection(item FactoryItem, effect FactoryEffect) string {
+	grant, ok := factoryLatestPersonGrant(item)
+	if !ok {
+		return ""
+	}
+	// The first implement or review effect the journal put at or after the
+	// grant is the step it continues into. The effect the prompt is for may not
+	// be journalled yet — a prompt is built for the step the derivation just
+	// named — so it is that step when nothing journalled holds the place.
+	journalled := false
+	for _, e := range item.Effects {
+		if e.ID == effect.ID {
+			journalled = true
+			break
+		}
+	}
+	shown := false
+	for _, e := range item.Effects {
+		if e.Kind != "implement" && e.Kind != "review" {
+			continue
+		}
+		if e.CreatedAt.Before(grant.At) {
+			continue
+		}
+		shown = e.ID == effect.ID
+		break
+	}
+	if !shown && journalled {
+		// A journalled step follows the grant and is not this one, so this one
+		// is not the step it continues into.
+		return ""
+	}
+	// Nothing journalled comes at or after the grant, so the step being built
+	// is the one it continues into.
+	heading, why := "The person retried this step", "the retry was for"
+	if factoryGrantIsRepairRequest(item, grant) {
+		heading, why = "The person asked for this repair", "the request was for"
+	}
+	return fmt.Sprintf("%s, and their instruction for this step is:\n%s\nFollow it: it is what %s. Do not ask the same question again.\n", heading, strings.TrimSpace(grant.Reason), why)
+}
+
 // factoryAnsweredQuestionText renders the answer section: the question, the
 // choices the worker offered one per line with the worker's own pick marked,
 // and what was decided. A reply that is one of the offered labels is reported
@@ -1467,6 +1699,20 @@ const factoryImplementerStopsPrompt = "Settle these yourself; never stop the rou
 	"- A CI failure in code this branch does not touch: say so in your report as unrelated, and complete. Do not ask, and do not fix code this branch does not own.\n" +
 	"- Shipping: never ask whether to ship. A round with nothing left to repair reports complete, and the review decides.\n" +
 	"- Asking: when you must ask, mark a recommended choice, unless the question is about product intent or scope.\n"
+
+// factoryImplementerFactoryStepsPrompt is the implementer's rule for the steps
+// only the factory can take (design D4, self-resolving stops 6). Pushing the
+// branch, the delivery pull request's CI runs and its review all happen after
+// the worker completes, so a plan step that reads one of them can never be
+// finished by a worker that waits for it: the factory publishes only once the
+// turn is finished, and the checks and the review only once it has published.
+// A round that reached such a step therefore names it and completes, which is
+// what lets the factory's own CI gate and review read it.
+//
+// It is fixed text, so the prompt prefix stays cache-stable, and it stands
+// beside the stops rule because both settle a step the worker would otherwise
+// stop or hand back for.
+const factoryImplementerFactoryStepsPrompt = "The factory's own steps: pushing your branch, the delivery pull request's CI runs and its review all happen after you complete, never while you are working. A plan step that reads one of them — waiting for the first CI run of a job you added, checking the checks or the review, confirming the push — is finished by completing this round: do everything that comes before it, then complete and name that step in your report as the factory's to do, so the review can check it. Never hand the round back and never ask for it, because a step the factory has not taken yet cannot be read.\n"
 
 // factoryChoicesOfferPrompt is the half of the choices guidance both roles
 // share: the ways forward are written under the question, one line each, and a

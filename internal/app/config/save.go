@@ -802,6 +802,21 @@ func writeGlobalSections(file *configFile, cfg Config, writeModelSlots bool, bas
 			file.ExternalAgents = merged
 		}
 	}
+	// [ocr] is user-global only. Write it when the caller has profiles or
+	// carried a baseline for it (an intentional clear), and drop the table
+	// entirely when nothing is left so a config with OCR off stays empty.
+	if len(cfg.OCR.Profiles) > 0 || (len(baseline) > 0 && len(baseline[0].OCR.Profiles) > 0) {
+		var disk map[string]OCRProfileConfig
+		if file.OCR != nil {
+			disk = file.OCR.Profiles
+		}
+		merged := mergeMap(disk, cfg.OCR.Profiles, baselineOCRProfiles(baseline))
+		if len(merged) == 0 {
+			file.OCR = nil
+		} else {
+			file.OCR = &fileOCR{Profiles: merged}
+		}
+	}
 }
 
 // baselineProviders adapts the Config-form baseline to mergeMap's
@@ -830,6 +845,15 @@ func baselineExternalAgents(baseline []Config) []map[string]ExternalAgentConfig 
 		return nil
 	}
 	return []map[string]ExternalAgentConfig{baseline[0].ExternalAgents}
+}
+
+// baselineOCRProfiles adapts the Config-form baseline to mergeMap's slice form
+// for the user-global [ocr] table, mirroring baselineExternalAgents.
+func baselineOCRProfiles(baseline []Config) []map[string]OCRProfileConfig {
+	if len(baseline) == 0 {
+		return nil
+	}
+	return []map[string]OCRProfileConfig{baseline[0].OCR.Profiles}
 }
 
 // mergeMap reconciles three maps: disk (as just loaded), next (the caller's

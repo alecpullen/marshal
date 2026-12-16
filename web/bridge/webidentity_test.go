@@ -1,8 +1,10 @@
 package bridge
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -210,6 +212,37 @@ func TestMCPNeverReadsTheProxyIdentityHeader(t *testing.T) {
 	}
 	if sawHeader != "alice" {
 		t.Errorf("/mcp saw %s = %q, want it untouched", header, sawHeader)
+	}
+}
+
+// TestTheIdentityRouteNamesTheConfiguredHeader: the Studio's Access section can
+// suggest Tailscale's setup only if it sees which header the operator named
+// (who-did-what D9). The route answers the header's name, never the secret.
+func TestTheIdentityRouteNamesTheConfiguredHeader(t *testing.T) {
+	const (
+		header = "Tailscale-User-Login"
+		secret = "proxy-secret-value"
+	)
+	s := &Server{}
+	s.SetWebIdentity(WebIdentity{
+		Network: "tcp",
+		Header:  header,
+		Secret:  secret,
+	})
+	rec := httptest.NewRecorder()
+	s.identity(rec, httptest.NewRequest(http.MethodGet, "/api/identity", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (%s)", rec.Code, rec.Body)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode the identity: %v", err)
+	}
+	if got := body["header"]; got != header {
+		t.Errorf("header = %v, want %q", got, header)
+	}
+	if strings.Contains(rec.Body.String(), secret) {
+		t.Errorf("the identity route reported the proxy secret: %s", rec.Body)
 	}
 }
 

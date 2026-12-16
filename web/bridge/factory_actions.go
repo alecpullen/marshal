@@ -263,7 +263,7 @@ func factoryActionOutsideApply(kind string, i FactoryItem) bool {
 		// pure list cannot read: the served status drops the kind for an item
 		// whose workers have no runtime (factoryKeepStopWorker), and the
 		// controller refuses it for one that is busy.
-		return i.Decision != nil && i.Decision.Kind == "recovery" && len(i.Workers) > 0
+		return i.Decision != nil && i.Decision.Kind == "recovery" && !factoryDecisionIsPublish(i) && len(i.Workers) > 0
 	case "recover":
 		// The attestation is a person's word that the item's last worker
 		// stopped, and it settles only what the recovery pass asks about: an
@@ -271,7 +271,7 @@ func factoryActionOutsideApply(kind string, i FactoryItem) bool {
 		// states the controller parks as a `recovery` decision, so an item
 		// stopped on a question or a conflict is not offered it — journaling
 		// one there would change nothing.
-		return i.Decision != nil && i.Decision.Kind == "recovery" && len(i.Workers) > 0
+		return i.Decision != nil && i.Decision.Kind == "recovery" && !factoryDecisionIsPublish(i) && len(i.Workers) > 0
 	case "adopt_head":
 		// An adoption answers an ownership conflict with the head the forge
 		// reports, so it needs the conflict, the pull request the factory

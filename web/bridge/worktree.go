@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -135,6 +136,42 @@ func (g *gitRunner) cloneTree(dir, mirror, url, ref string, keepDir bool) (strin
 		return "", fmt.Errorf("exclude .marshal: %w", err)
 	}
 	return dir, nil
+}
+
+// attachFactoryBranch seats a new Factory checkout on its recorded commit
+// before the runtime can see it. A local branch that already exists must name
+// that same commit.
+func (g *gitRunner) attachFactoryBranch(ctx context.Context, dir, branch, head string) error {
+	current, err := g.factoryBranchHead(ctx, dir, branch)
+	if err != nil {
+		return err
+	}
+	if current != "" && current != head {
+		return fmt.Errorf("factory: local delivery branch points to a different commit")
+	}
+	args := []string{"switch", "--no-guess", "--no-overwrite-ignore", branch}
+	if current == "" {
+		args = []string{"switch", "--no-track", "--no-overwrite-ignore", "-c", branch, head}
+	}
+	if _, err := g.runCtx(ctx, dir, Credential{}, args...); err != nil {
+		return fmt.Errorf("factory: attach delivery branch: %w", err)
+	}
+	got, err := g.runCtx(ctx, dir, Credential{}, "rev-parse", "HEAD")
+	if err != nil || strings.TrimSpace(string(got)) != head {
+		return fmt.Errorf("factory: delivery branch changed during checkout")
+	}
+	return nil
+}
+
+func (g *gitRunner) factoryBranchHead(ctx context.Context, dir, branch string) (string, error) {
+	out, err := g.runCtx(ctx, dir, Credential{}, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
+	if isGitExit(err, 1) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("factory: local delivery branch could not be read: %w", err)
+	}
+	return strings.TrimSpace(string(out)), nil
 }
 
 // excludeMarshalDir keeps the .marshal/ a session writes out of the checkout's

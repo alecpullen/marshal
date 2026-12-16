@@ -1162,6 +1162,71 @@ void main() {
     );
   });
 
+  test('a typed publication hold explains what could not be verified', () {
+    final ask = asksOf(
+      'local',
+      factoryItem(
+        state: 'recovering',
+        decision: decisionSaying(
+          'recovery',
+          'the checkout contains uncommitted changes',
+        ),
+        workers: [factoryWorker(agentId: 'agent-1')],
+      ),
+      status: statusOf(cause: 'publish_failed'),
+    ).single;
+    expect(ask.title, 'The Factory couldn’t publish the changes');
+    expect(ask.body, 'the checkout contains uncommitted changes');
+    expect(ask.actions, [const AskAction(checkAgainLabel, primary: true)]);
+  });
+
+  test(
+    'a legacy publication hold filters worker controls from served actions',
+    () {
+      final item = factoryItem(
+        state: 'recovering',
+        decision: decisionSaying('recovery', 'the remote branch changed'),
+        effects: [
+          factoryEffect('publish', status: 'uncertain'),
+          factoryEffect('park', status: 'completed'),
+        ],
+        workers: [factoryWorker(agentId: 'agent-1')],
+      );
+      for (final status in [
+        null,
+        statusOf(
+          cause: 'recovery',
+          actions: ['reconcile', 'recover', 'stop_worker'],
+        ),
+      ]) {
+        final ask = asksOf('local', item, status: status).single;
+        expect(ask.title, 'The Factory couldn’t publish the changes');
+        expect(ask.body, 'the remote branch changed');
+        expect(ask.actions, [const AskAction(checkAgainLabel, primary: true)]);
+      }
+    },
+  );
+
+  test('automatic publication recovery appears only in activity', () {
+    final item = factoryItem(
+      state: 'checking',
+      effects: [factoryEffect('publish', status: 'completed')],
+      history: [
+        factoryEvent(
+          1,
+          'publish_recovery_prepared',
+          'Integrated the recorded seed and the detached implementation for publication',
+          effectId: 'effect-publish',
+        ),
+      ],
+    );
+    expect(asksOf('local', item), isEmpty);
+    final activity = activityOf(item).single;
+    expect(activity.who, 'The factory');
+    expect(activity.text, 'The Factory prepared publication recovery');
+    expect(activity.detail, contains('Integrated the recorded seed'));
+  });
+
   test('recovery keeps its two actions', () {
     final ask = asksOf(
       'local',

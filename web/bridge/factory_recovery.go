@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -740,6 +741,11 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 			}
 		}
 	}
+	if e := factoryLastEffect(item); e != nil && e.Kind == "publish" && (e.Status == "dispatched" || e.Status == "uncertain") {
+		if next, handled, err := c.reconcileDetachedPublish(ctx, item, *e); handled {
+			return next, err
+		}
+	}
 	obs, observeErr := c.effects.Observe(ctx, item)
 	if observeErr != nil {
 		obs.Error = observeErr.Error()
@@ -1209,4 +1215,111 @@ func factoryFreshResume(i FactoryItem, e FactoryEffect) bool {
 	previous := factoryCopy(i)
 	previous.Effects = previous.Effects[:len(previous.Effects)-1]
 	return factoryLastAttested(previous)
+}
+
+func factoryPublishRetryCount(item FactoryItem, effectID string) int {
+	count := 0
+	for _, event := range item.History {
+		if event.Kind == factoryPublishRetryEvent && event.EffectID == effectID {
+			count++
+		}
+	}
+	return count
+}
+
+func (c *FactoryController) requeuePublish(item FactoryItem, e FactoryEffect, message string) (FactoryItem, error) {
+	return c.internalUpdate(item, "publish_retry", func(dst *FactoryItem) error {
+		last := &dst.Effects[len(dst.Effects)-1]
+		if last.ID != e.ID || dst.State == "stopping" {
+			return ErrFactoryConflict
+		}
+		last.Status = "prepared"
+		dst.Decision = nil
+		dst.State = "repairing"
+		dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: factoryPublishRetryEvent, EffectID: e.ID, Message: message})
+		return nil
+	})
+}
+
+func (c *FactoryController) holdPublish(item FactoryItem, e FactoryEffect, cause error) (FactoryItem, error) {
+	reason := cause.Error()
+	reason = strings.TrimPrefix(reason, errFactoryPublishHeld.Error()+": ")
+	if errors.Is(cause, errFactoryPublishRemoteMoved) && item.State != "stopping" {
+		return c.internalUpdate(item, "publish_ownership_changed", func(dst *FactoryItem) error {
+			last := factoryLastEffect(*dst)
+			if last == nil || last.ID != e.ID {
+				return ErrFactoryConflict
+			}
+			last.Status = "completed"
+			last.Outcome = &FactoryOutcome{EffectID: e.ID, Error: reason, Confirmed: true}
+			factoryDecision(dst, "conflict", reason, c.now())
+			dst.Decision.EffectID = e.ID
+			return nil
+		})
+	}
+	if item.Decision != nil && item.Decision.Kind == "recovery" && item.Decision.EffectID == e.ID && item.Decision.Reason == reason {
+		return item, nil
+	}
+	return c.internalUpdate(item, "publish_held", func(dst *FactoryItem) error {
+		last := &dst.Effects[len(dst.Effects)-1]
+		if last.ID != e.ID {
+			return ErrFactoryConflict
+		}
+		last.Status = "uncertain"
+		stopping := dst.State == "stopping"
+		factoryDecision(dst, "recovery", reason, c.now())
+		dst.Decision.EffectID = e.ID
+		dst.History[len(dst.History)-1].Kind = factoryCausePublishFailed
+		dst.History[len(dst.History)-1].EffectID = e.ID
+		dst.State = "recovering"
+		if stopping {
+			dst.State = "stopping"
+		}
+		return nil
+	})
+}
+
+// reconcileDetachedPublish only observes or requeues a proven effect. Its
+// ref writes and pre-push check belong to the ordinary admitted dispatch.
+func (c *FactoryController) reconcileDetachedPublish(ctx context.Context, item FactoryItem, e FactoryEffect) (FactoryItem, bool, error) {
+	f, ok := c.effects.(*factoryEffects)
+	if !ok || item.State == "stopping" {
+		return item, false, nil
+	}
+	if c.executing(e.ID) {
+		return item, true, nil
+	}
+	co, recover, err := f.git.inspectPublishRecovery(ctx, item, e)
+	if !recover {
+		return item, false, nil
+	}
+	if ctx.Err() != nil {
+		return item, true, ctx.Err()
+	}
+	if err != nil {
+		next, err := c.holdPublish(item, e, err)
+		return next, true, err
+	}
+	if e.PublishPreparation != nil && co.remote == e.PublishPreparation.Target && co.branch == item.Branch {
+		p := e.PublishPreparation
+		if _, err := f.git.preparePublishTarget(ctx, item, e, co); err != nil {
+			next, err := c.holdPublish(item, e, err)
+			return next, true, err
+		}
+		copy := factoryCopy(item)
+		copy.Decision = nil
+		copy.Effects[len(copy.Effects)-1].Status = "dispatched"
+		next, err := CompleteFactoryEffect(copy, e.ID, FactoryOutcome{EffectID: e.ID, Confirmed: true, HeadSHA: p.Target, TreeSHA: p.TargetTree}, c.now())
+		if err != nil {
+			return item, true, err
+		}
+		saved, err := c.internalUpdate(item, "publish_reconciled", func(dst *FactoryItem) error { *dst = next; dst.Version = item.Version; return nil })
+		return saved, true, err
+	}
+	if factoryPublishRetryCount(item, e.ID) >= factoryRepeatedFailureLimit-1 {
+		next, err := c.holdPublish(item, e, errors.New("the detached publication reached its retry limit"))
+		return next, true, err
+	}
+	next, err := c.requeuePublish(item, e, "Resumed the verified detached publication from the journal")
+	return next, true, err
 }

@@ -137,6 +137,19 @@ func (g *gitRunner) cloneTree(dir, mirror, url, ref string, keepDir bool) (strin
 	return dir, nil
 }
 
+// AttachBranch puts the checkout in dir on the local branch, created or reset
+// to the commit the checkout is at, so HEAD is a symbolic ref rather than a
+// detached commit. It moves no files: the tree is already at that commit.
+func (g *gitRunner) AttachBranch(dir, branch string) error {
+	if err := validateGitRef(branch); err != nil {
+		return fmt.Errorf("attach branch: %w", err)
+	}
+	if _, err := g.run(dir, Credential{Kind: "none"}, "switch", "-C", branch); err != nil {
+		return fmt.Errorf("attach branch %s: %w", branch, err)
+	}
+	return nil
+}
+
 // excludeMarshalDir keeps the .marshal/ a session writes out of the checkout's
 // status without editing the repository's own tracked .gitignore (Decision 5):
 // the ignore lives in .git/info/exclude, which git never commits.

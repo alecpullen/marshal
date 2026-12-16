@@ -99,8 +99,18 @@ func (f *Fleet) SpawnFactoryWorker(ctx context.Context, item FactoryItem, role, 
 		return FactoryWorker{}, fmt.Errorf("factory: repository and base SHA required")
 	}
 	ref := item.BaseSHA
-	if role == "implementer" && len(item.PRs) > 0 && len(item.Rounds) > 0 && item.Rounds[len(item.Rounds)-1].HeadSHA != "" {
-		ref = item.Rounds[len(item.Rounds)-1].HeadSHA
+	// attach is the branch a worker starts on. A first-run implementer starts
+	// detached at the base and Seed creates the branch; one that replaces an
+	// implementer of an item already seeded and published starts at the branch's
+	// own head, and nothing else would ever put it on the branch, so every
+	// publish, restack and merge step would fail reading HEAD's branch. A
+	// reviewer stays detached by design.
+	attach := ""
+	if role == "implementer" {
+		if head := factoryImplementerStartHead(item); head != "" {
+			ref = head
+			attach = item.Branch
+		}
 	}
 	mode := "act"
 	auto := conf.ImplementerAuto
@@ -145,7 +155,7 @@ func (f *Fleet) SpawnFactoryWorker(ctx context.Context, item FactoryItem, role, 
 	if err := f.factoryFetchBase(ctx, item, ref); err != nil {
 		return FactoryWorker{}, err
 	}
-	opts := SpawnOptions{Name: "Factory " + role + " " + item.ID, Mode: mode, Auto: &auto, Verify: verify, RepoID: conf.RepoID, Ref: ref, Routing: factoryWorkerRoute(routing, role), Subagents: snapshot, Workspace: conf.Workspace, NoSlotWait: true}
+	opts := SpawnOptions{Name: "Factory " + role + " " + item.ID, Mode: mode, Auto: &auto, Verify: verify, RepoID: conf.RepoID, Ref: ref, Routing: factoryWorkerRoute(routing, role), Subagents: snapshot, Workspace: conf.Workspace, NoSlotWait: true, AttachBranch: attach}
 	id, err := f.spawn(ctx, conf.ProjectRoot, opts, &factorySpawnTag{itemID: item.ID, role: role, effectID: effectID, native: conf.Native})
 	if err != nil {
 		return FactoryWorker{}, err
@@ -1901,4 +1911,21 @@ func (w *factoryWorkers) checkoutMidOperation(ctx context.Context, dir string) b
 		}
 	}
 	return false
+}
+
+// factoryImplementerStartHead is the commit a freshly spawned implementer
+// starts on when the item's own branch is already published, and "" when the
+// item is on its first run and the base is the start. It is the latest round's
+// head, or, for a round that has not published yet (a worker lost mid-round),
+// the head of the item's pull request on its branch: either way the branch's
+// current head, which carries the seed commit and every earlier round. Starting
+// at the base instead would leave the worker's commits off the branch.
+func factoryImplementerStartHead(item FactoryItem) string {
+	if !factoryPROnBranch(item) {
+		return ""
+	}
+	if n := len(item.Rounds); n > 0 && item.Rounds[n-1].HeadSHA != "" {
+		return item.Rounds[n-1].HeadSHA
+	}
+	return item.PRs[len(item.PRs)-1].HeadSHA
 }

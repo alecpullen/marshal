@@ -1781,6 +1781,11 @@ type SpawnOptions struct {
 	// workers it started in the same pass are idle until it sends their
 	// prompts. Every other spawn waits as it always has.
 	NoSlotWait bool
+	// AttachBranch, when set, puts a git-sourced checkout on this local branch
+	// at the commit Ref names, instead of leaving it on a detached HEAD. Only
+	// the factory sets it, for an implementer that carries on an item's own
+	// candidate head, whose later steps read the branch from HEAD.
+	AttachBranch string
 }
 
 // gitSource is the resolved remote source for a spawn, or a local path.
@@ -2141,6 +2146,19 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 		} else {
 			workDir, err = f.git.PrepareTree(f.stateDir, a.ID, mirror, src.url, src.gitRef)
 			if err != nil {
+				return "", err
+			}
+		}
+		// A worker that carries on an item's own candidate head starts on the
+		// item's branch, not on the detached HEAD the checkout leaves: every
+		// later factory git step reads the branch from HEAD.
+		if opts.AttachBranch != "" {
+			if err := f.git.AttachBranch(workDir, opts.AttachBranch); err != nil {
+				if pooled != nil {
+					f.pools.discard(*pooled)
+				} else {
+					_ = f.git.RemoveTree(f.stateDir, a.ID)
+				}
 				return "", err
 			}
 		}

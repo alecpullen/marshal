@@ -610,6 +610,9 @@ func (g *factoryGit) publish(ctx context.Context, item FactoryItem, worker Facto
 		return "", "", fmt.Errorf("factory: only implementer can publish")
 	}
 	head, tree, branch, dirty, err := g.state(ctx, a.Project)
+	if err != nil && head != "" && tree != "" && g.attachDetachedHead(ctx, a.Project, item) {
+		head, tree, branch, dirty, err = g.state(ctx, a.Project)
+	}
 	if err != nil {
 		return "", "", err
 	}
@@ -658,6 +661,34 @@ func (g *factoryGit) publish(ctx context.Context, item FactoryItem, worker Facto
 		return "", "", fmt.Errorf("factory: pushed branch but remote verification failed: %w", readErr)
 	}
 	return "", "", fmt.Errorf("factory: remote did not reach expected head")
+}
+
+// attachDetachedHead puts an implementer checkout that sits on a detached HEAD
+// on the item's branch, and reports whether it did. A later-round implementer
+// spawned before a respawn started on the branch was left detached at the
+// item's published head, and its work is commits on that detached HEAD. It is
+// adopted only when HEAD is the item's last recorded published head or built on
+// it, and the branch does not already name some other commit, so a checkout of
+// unknown provenance is still refused. Nothing moves in the working tree.
+func (g *factoryGit) attachDetachedHead(ctx context.Context, dir string, item FactoryItem) bool {
+	candidate := factoryImplementerStartHead(item)
+	if item.Branch == "" || candidate == "" {
+		return false
+	}
+	if _, err := g.git(ctx, dir, "symbolic-ref", "--quiet", "HEAD"); err == nil {
+		return false
+	}
+	if _, err := g.git(ctx, dir, "merge-base", "--is-ancestor", candidate, "HEAD"); err != nil {
+		return false
+	}
+	if tip, err := g.git(ctx, dir, "rev-parse", "--verify", "--quiet", "refs/heads/"+item.Branch); err == nil {
+		head, herr := g.git(ctx, dir, "rev-parse", "HEAD")
+		if herr != nil || tip != head {
+			return false
+		}
+	}
+	_, err := g.git(ctx, dir, "switch", "-C", item.Branch)
+	return err == nil
 }
 
 // descends reports whether head is expectedRemote or built on it, so that

@@ -1,0 +1,3 @@
+Bug report, 17 December 2026 (operator, from the Studio on strix): an item whose implementer was parked and then resumed shows as Implementing on the Floor, but its transcript modal, after a reload, shows the previous round's report under "Parked — not live". The bridge answers the worker's transcript route with `state: live` and journals its current `implement` effect as dispatched, so the record is right and the Studio's reading of it is wrong.
+
+Expected: a resumed worker reads as working everywhere the Studio draws a worker's state, and its transcript modal shows the live session. A parked worker's stored transcript is unchanged.

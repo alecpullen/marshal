@@ -3668,21 +3668,28 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 
 // FactoryController owns scheduling after Task 5 explicitly opens its recovery gate.
 type FactoryController struct {
-	store       *FactoryStore
-	effects     FactoryEffects
-	hosts       map[string]factoryHost
-	now         func() time.Time
-	mu          sync.Mutex
-	ready       bool
-	closing     bool
-	active      sync.WaitGroup
+	store   *FactoryStore
+	effects FactoryEffects
+	hosts   map[string]factoryHost
+	now     func() time.Time
+	mu      sync.Mutex
+	ready   bool
+	closing bool
+	active  sync.WaitGroup
+	// collectors counts the collections a recovery pass handed to a background
+	// goroutine (fast restart, R2 decision 6). Quiesce waits for them for a
+	// bounded time and logs the ones still running by item and effect, so a
+	// collector that ignores its context cannot hold a shutdown open forever.
+	// They are counted apart from active, which holds the dispatch goroutines.
+	collectors  sync.WaitGroup
 	execCancels map[string]context.CancelFunc
-	// collectCancels holds the lifetime of each collection a recovery pass
-	// handed to a background goroutine (fast restart, R2 decision 6). Quiesce
-	// cancels it with execCancels: a collected turn still running must not hold
-	// a graceful shutdown open for its length. The effect stays dispatched, so
-	// the next boot collects it again.
-	collectCancels map[string]context.CancelFunc
+	// collectCancels holds each collection a recovery pass handed to a
+	// background goroutine, keyed by effect (fast restart, R2 decision 6). One
+	// collector runs per effect: a pass that finds the effect already being
+	// collected leaves it alone. Quiesce cancels it with execCancels: a collected
+	// turn still running must not hold a graceful shutdown open for its length.
+	// The effect stays dispatched, so the next boot collects it again.
+	collectCancels map[string]*factoryCollector
 	// Tests may pause after durable dispatch and before execution admission.
 	beforeExecute func()
 	// Tests may pause an admitted goroutine before its adapter call.
@@ -3787,7 +3794,7 @@ func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func(
 			hosts[factoryHostLocal] = newFactoryLocalHost(nil, nil, nil)
 		}
 	}
-	return &FactoryController{store: store, effects: effects, hosts: hosts, now: now, execCancels: map[string]context.CancelFunc{}, collectCancels: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, passWatchAfter: time.After, diskSpace: defaultDiskSpace()}
+	return &FactoryController{store: store, effects: effects, hosts: hosts, now: now, execCancels: map[string]context.CancelFunc{}, collectCancels: map[string]*factoryCollector{}, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, passWatchAfter: time.After, diskSpace: defaultDiskSpace()}
 }
 
 // hostFor resolves one host by id, defaulting an item from before placement to
@@ -4184,6 +4191,38 @@ func (c *FactoryController) isReady() bool {
 	return c.ready && !c.closing
 }
 
+// factoryCollectShutdownWait is how long Quiesce waits for the turn collectors
+// it cancelled before it logs the ones still running by item and effect and lets
+// the shutdown continue. It is a var so a test can shorten the bound instead of
+// waiting it out.
+var factoryCollectShutdownWait = 5 * time.Second
+
+// waitCollectors waits for the collections Quiesce cancelled, up to
+// factoryCollectShutdownWait. A collector still running after that is logged by
+// item and effect, and the shutdown continues: the effect stays dispatched for
+// the next boot to collect, and a collector that ignores its context must not
+// hold the shutdown open forever.
+func (c *FactoryController) waitCollectors() {
+	done := make(chan struct{})
+	go func() {
+		c.collectors.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(factoryCollectShutdownWait):
+		c.mu.Lock()
+		stragglers := make(map[string]*factoryCollector, len(c.collectCancels))
+		for effectID, collector := range c.collectCancels {
+			stragglers[effectID] = collector
+		}
+		c.mu.Unlock()
+		for effectID, collector := range stragglers {
+			slog.Default().Warn("webbridge: factory turn collector still running after shutdown", "item", collector.itemID, "effect", effectID)
+		}
+	}
+}
+
 // Quiesce closes dispatch admission and journals unresolved effect outcomes
 // before the owning process releases the factory store.
 func (c *FactoryController) Quiesce() error {
@@ -4195,11 +4234,13 @@ func (c *FactoryController) Quiesce() error {
 	// A collection waits on a turn the agent is still running. Cancelling it
 	// closes the wait rather than making the shutdown wait out the turn; the
 	// effect stays dispatched, so the next boot collects it again (fast
-	// restart, R2 decision 6).
-	for _, cancel := range c.collectCancels {
-		cancel()
+	// restart, R2 decision 6). The wait is bounded: a collector that ignores
+	// its context is logged and left for the next boot to collect.
+	for _, collector := range c.collectCancels {
+		collector.cancel()
 	}
 	c.mu.Unlock()
+	c.waitCollectors()
 	c.active.Wait()
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -5882,7 +5923,15 @@ func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e Facto
 		return nil
 	}
 	dispatched, err := c.internalUpdate(i, "dispatch", func(dst *FactoryItem) error {
-		dst.Effects[len(dst.Effects)-1].Status = "dispatched"
+		last := &dst.Effects[len(dst.Effects)-1]
+		last.Status = "dispatched"
+		// The process generation that sent this effect, so a later boot can
+		// prove a restart, and not the step itself, left it in flight (design
+		// D1). It is recorded once, when the effect is first sent: a
+		// re-dispatch of the same effect is still the same turn's dispatch.
+		if last.BootID == "" {
+			last.BootID = c.bootID()
+		}
 		// A profile pre-publish check records its intent in the same append that
 		// dispatches the push effect, before the check can start, so recovery
 		// always has the request that preceded it. A legacy command writes none.
@@ -6151,6 +6200,11 @@ func (c *FactoryController) dispatchContinuation(ctx context.Context, item Facto
 		next := *last.Delegated
 		next.State = factoryDelegatedDispatched
 		last.Delegated = &next
+		// The boot that sent this continuation, recorded once: the proof that a
+		// restart, not the step, left it in flight reads this (design D1).
+		if last.BootID == "" {
+			last.BootID = c.bootID()
+		}
 		dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "continuation_dispatched", EffectID: e.ID, Message: d.ContinuationID})
 		return nil
 	})
@@ -6974,7 +7028,12 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		if i.State != "draft" {
 			return fmt.Errorf("%w: the item is %s, and only a draft can be approved", ErrFactoryConflict, i.State)
 		}
-		a := FactoryApproval{Revision: uint64(len(i.Approvals) + 1), Plan: i.Draft.Plan, Spec: i.Draft.Spec, PlanFrom: factoryCloneSource(i.Draft.PlanFrom), SpecFrom: factoryCloneSource(i.Draft.SpecFrom), PlanHash: factoryApprovalHash(i.Draft.Plan, i.Draft.Spec, i.Draft.EditSnapshot), Config: factoryCloneConfig(i.Draft.Config), EditSnapshot: factoryCloneSnapshot(i.Draft.EditSnapshot), ApprovedAt: now}
+		if len(i.Draft.AcceptanceCriteria) > 0 && len(c.AcceptanceCriteriaFreeze) == 0 {
+			return fmt.Errorf("%w: acceptance criteria must be resolved against the profile catalog before approval", ErrFactoryConflict)
+		}
+		criteria := factoryCloneResolvedCriteria(c.AcceptanceCriteriaFreeze)
+		criteriaDigest := factoryAcceptanceCriteriaDigest(criteria)
+		a := FactoryApproval{Revision: uint64(len(i.Approvals) + 1), Plan: i.Draft.Plan, Spec: i.Draft.Spec, PlanFrom: factoryCloneSource(i.Draft.PlanFrom), SpecFrom: factoryCloneSource(i.Draft.SpecFrom), PlanHash: factoryApprovalHashWithCriteria(i.Draft.Plan, i.Draft.Spec, i.Draft.EditSnapshot, criteriaDigest), Config: factoryCloneConfig(i.Draft.Config), EditSnapshot: factoryCloneSnapshot(i.Draft.EditSnapshot), AcceptanceCriteria: criteria, AcceptanceCriteriaDigest: criteriaDigest, ApprovedAt: now}
 		if c.ImplementerFreeze != nil && c.ReviewerFreeze != nil {
 			// The resolved pair this revision freezes rides the same append as
 			// the approval, so a later default change cannot reach it.
@@ -7086,7 +7145,12 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 			// omits the snapshot drops the selection, because the caller said
 			// what this draft is now made of. The record of where the text came
 			// from is taken the same way, for the same reason.
-			a := FactoryApproval{Revision: uint64(len(i.Approvals) + 1), Plan: r.Plan, Spec: r.Spec, PlanFrom: factoryCloneSource(r.PlanFrom), SpecFrom: factoryCloneSource(r.SpecFrom), PlanHash: factoryApprovalHash(r.Plan, r.Spec, r.EditSnapshot), Config: factoryCloneConfig(r.Config), EditSnapshot: factoryCloneSnapshot(r.EditSnapshot), ApprovedAt: now}
+			if len(r.AcceptanceCriteria) > 0 && len(c.AcceptanceCriteriaFreeze) == 0 {
+				return fmt.Errorf("%w: acceptance criteria must be resolved against the profile catalog before approval", ErrFactoryConflict)
+			}
+			criteria := factoryCloneResolvedCriteria(c.AcceptanceCriteriaFreeze)
+			criteriaDigest := factoryAcceptanceCriteriaDigest(criteria)
+			a := FactoryApproval{Revision: uint64(len(i.Approvals) + 1), Plan: r.Plan, Spec: r.Spec, PlanFrom: factoryCloneSource(r.PlanFrom), SpecFrom: factoryCloneSource(r.SpecFrom), PlanHash: factoryApprovalHashWithCriteria(r.Plan, r.Spec, r.EditSnapshot, criteriaDigest), Config: factoryCloneConfig(r.Config), EditSnapshot: factoryCloneSnapshot(r.EditSnapshot), AcceptanceCriteria: criteria, AcceptanceCriteriaDigest: criteriaDigest, ApprovedAt: now}
 			if c.ImplementerFreeze != nil && c.ReviewerFreeze != nil {
 				a.ImplementerSubagents, a.ReviewerSubagents = *c.ImplementerFreeze, *c.ReviewerFreeze
 			}
@@ -7323,20 +7387,43 @@ func factoryApplyRevisionPropose(i *FactoryItem, c FactoryCommand, p *factoryPri
 	if p != nil && p.ClientID != "" {
 		createdBy = p.ClientID
 	}
+	// The criteria this proposal would freeze: an explicit list is resolved
+	// and frozen by the caller outside the journal's lock, while an omitted
+	// list inherits the active approval's criteria unchanged. A proposal can
+	// therefore never lower or change approved criteria without naming them,
+	// and a criteria-only change still needs explicit authorization.
+	var criteria []FactoryResolvedAcceptanceCriterion
+	if r.AcceptanceCriteria != nil {
+		if err := factoryNormalizeAcceptanceCriteria(r.AcceptanceCriteria); err != nil {
+			return err
+		}
+		if len(c.AcceptanceCriteriaFreeze) == 0 {
+			return fmt.Errorf("%w: acceptance criteria must be resolved against the profile catalog before proposing", ErrFactoryConflict)
+		}
+		criteria = factoryCloneResolvedCriteria(c.AcceptanceCriteriaFreeze)
+	} else {
+		criteria = factoryCloneResolvedCriteria(active.AcceptanceCriteria)
+	}
+	criteriaDigest := factoryAcceptanceCriteriaDigest(criteria)
+	if r.AcceptanceCriteriaDigest != "" && r.AcceptanceCriteriaDigest != criteriaDigest {
+		return fmt.Errorf("%w: acceptanceCriteriaDigest does not bind the proposed criteria", ErrFactoryConflict)
+	}
 	proposal := FactoryRevisionProposal{
-		ID:              factoryRevisionProposalID(i.ID, c.RequestID),
-		Version:         1,
-		BaseRevision:    active.Revision,
-		BaseHash:        active.PlanHash,
-		Plan:            r.Plan,
-		Spec:            r.Spec,
-		CandidateHash:   r.CandidateHash,
-		CreatedBy:       createdBy,
-		AutoAssess:      autoAssess,
-		Status:          "proposed",
-		AssessmentState: "not_requested",
-		CreatedAt:       now,
-		UpdatedAt:       now,
+		ID:                       factoryRevisionProposalID(i.ID, c.RequestID),
+		Version:                  1,
+		BaseRevision:             active.Revision,
+		BaseHash:                 active.PlanHash,
+		Plan:                     r.Plan,
+		Spec:                     r.Spec,
+		CandidateHash:            r.CandidateHash,
+		AcceptanceCriteria:       criteria,
+		AcceptanceCriteriaDigest: criteriaDigest,
+		CreatedBy:                createdBy,
+		AutoAssess:               autoAssess,
+		Status:                   "proposed",
+		AssessmentState:          "not_requested",
+		CreatedAt:                now,
+		UpdatedAt:                now,
 	}
 	if autoAssess {
 		// The intent is journalled with the proposal, in the same append: a

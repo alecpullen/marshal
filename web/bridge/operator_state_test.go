@@ -258,7 +258,7 @@ func TestOperatorStoreRemembersRecentDestinations(t *testing.T) {
 	store, clock := newOperatorFixture(t)
 	for _, id := range []string{"a", "b", "c"} {
 		*clock = clock.Add(time.Minute)
-		if _, err := store.rememberDestination(contract.OperatorDestinationSaveRequest{
+		if _, _, _, err := store.rememberDestination(contract.OperatorDestinationSaveRequest{
 			Daemon: "central", Kind: contract.OperatorWorkSession, ID: id, Project: "/home/u/p",
 		}, "dest-"+id); err != nil {
 			t.Fatalf("remember %s: %v", id, err)

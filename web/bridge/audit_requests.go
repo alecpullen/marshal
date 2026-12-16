@@ -42,7 +42,10 @@ type requestRecorder struct {
 	// call is attributed to the client whose token authenticated it, never to
 	// the owner whose socket happened to carry the request (D3).
 	actor Actor
-	done  bool
+	// changes are the fields a settings handler found different, and their
+	// new values when the field is on the allowlist (D8).
+	changes []AuditChange
+	done    bool
 }
 
 // requestRecorderKey is how a handler finds the recorder watching its request,
@@ -191,6 +194,10 @@ func (rec *requestRecorder) commit() {
 		Status:    status,
 		Reason:    rec.reason,
 		RequestID: rec.requestID,
+		// The fragment is looked up here rather than by each handler, so no
+		// handler has to remember it (D7).
+		Summary: auditFragmentFor(route, rec.kind, rec.tool),
+		Changes: rec.changes,
 	})
 	if err != nil {
 		// The request was already answered. A log that cannot be written is
@@ -201,19 +208,37 @@ func (rec *requestRecorder) commit() {
 }
 
 // routeFor answers the route's template and the ids it named on this request
-// (D4). A route the mux does not know is recorded by its path, which is the
-// only name it has — the socket's attach, pin and drain routes are not on the
-// mux, and that is deliberate (one-daemon P4 D3).
+// (D4). It asks the mux each surface dispatches through: the shared mux, the
+// coordinator peer mux (coordinator_peer.go), and the socket's own table
+// (socket_routes.go), so a record carries the template of the route that
+// actually served it. A route none of them knows is recorded by its path, which
+// is the only name it has.
 func (s *Server) routeFor(r *http.Request) (string, map[string]string) {
-	if s.mux == nil {
-		return r.Method + " " + r.URL.Path, nil
+	if route, ids, ok := routeForMux(s.mux, r); ok {
+		return route, ids
 	}
-	_, pattern := s.mux.Handler(r)
+	if s.coordinatorPeers != nil {
+		if route, ids, ok := routeForMux(s.coordinatorPeers.mux, r); ok {
+			return route, ids
+		}
+	}
+	if route, ids, ok := matchSocketRoute(r.URL.Path); ok {
+		return r.Method + " " + route.path, ids
+	}
+	return r.Method + " " + r.URL.Path, nil
+}
+
+// routeForMux resolves r's route template on mux, if mux serves it.
+func routeForMux(mux *http.ServeMux, r *http.Request) (string, map[string]string, bool) {
+	if mux == nil {
+		return "", nil, false
+	}
+	_, pattern := mux.Handler(r)
 	template := routeTemplate(pattern)
 	if template == "" {
-		return r.Method + " " + r.URL.Path, nil
+		return "", nil, false
 	}
-	return r.Method + " " + template, routeIDs(template, r.URL.Path)
+	return r.Method + " " + template, routeIDs(template, r.URL.Path), true
 }
 
 // routeTemplate is a mux pattern's path, without the method it may carry.
@@ -308,6 +333,18 @@ func noteRequestDetail(r *http.Request, kind, requestID string) {
 	if requestID != "" {
 		rec.requestID = auditOneSentence(requestID)
 	}
+}
+
+// noteRequestChanges is how a settings handler passes the fields its write
+// changed (D8), after comparing the stored settings with the requested ones.
+// A field whose value did not change is not passed. A field not on the route's
+// allowlist is named with no value of its own.
+func noteRequestChanges(r *http.Request, changes []AuditChange) {
+	rec, _ := r.Context().Value(requestRecorderKey{}).(*requestRecorder)
+	if rec == nil || len(changes) == 0 {
+		return
+	}
+	rec.changes = changes
 }
 
 // withRequestRecorder puts rec on r's context, so a handler can note what only

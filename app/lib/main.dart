@@ -42,6 +42,7 @@ import 'src/model/hosts_model.dart';
 import 'src/model/inbox_model.dart';
 import 'src/model/inspector_state.dart';
 import 'src/model/library_model.dart';
+import 'src/model/marshal_access_model.dart';
 import 'src/model/marshal_model.dart';
 import 'src/model/models_model.dart';
 import 'src/model/network_model.dart';
@@ -250,6 +251,7 @@ Future<void> main() async {
     factory: factory,
     preferences: preferences,
     signals: signals,
+    memory: memory,
     plans: planUsage,
     urlHosts: urlHosts,
     // The mode row — and the question behind it — is a build that runs
@@ -667,10 +669,24 @@ Future<void> main() async {
                             client.credentials(),
                             client.models(),
                           ]);
+                          var profiles =
+                              const <FactoryVerificationProfileView>[];
+                          try {
+                            final defaultsView = await client.factoryDefaults(
+                              project,
+                            );
+                            profiles =
+                                defaultsView.verificationProfiles ?? const [];
+                          } catch (_) {
+                            // A host that serves no catalog (or could not be
+                            // read) still opens the sheet; it simply offers no
+                            // profile.
+                          }
                           choices = HandoffChoices.of(
                             repos: answers[0] as List<Repo>,
                             credentials: answers[1] as List<Credential>,
                             models: answers[2] as ModelsConfig,
+                            verificationProfiles: profiles,
                           );
                         } catch (error) {
                           choices = HandoffChoices(
@@ -799,6 +815,20 @@ Future<void> main() async {
                   // plan yet, read and written through the same host's client.
                   backlogFor: (host, root) =>
                       BacklogModel(_clientFor(hosts, host), projectRoot: root),
+                  // What Marshal's own session may do in one project's factory
+                  // (access findings 1-4): the project's default layer, keyed by the
+                  // daemon's opaque id rather than by the path. A project whose id the
+                  // host has not reported yet is built with none, so its section says
+                  // so instead of reading a route it cannot name.
+                  marshalAccessFor: (host, root) {
+                    final client = _clientFor(hosts, host);
+                    final id = store.projectId(host, root) ?? '';
+                    return MarshalAccessModel(
+                      projectId: id,
+                      read: () => client.marshalAccess(projectId: id),
+                      write: client.putMarshalAccessDefault,
+                    );
+                  },
                 ),
               ),
       ),
@@ -1138,6 +1168,7 @@ class _Sections {
     required this.factory,
     required this.preferences,
     required this.signals,
+    this.memory,
     required this.plans,
     required this.urlHosts,
     required this.mode,
@@ -1192,6 +1223,11 @@ class _Sections {
   final FactoryStore factory;
 
   final GeneralPreferences preferences;
+
+  /// Where this window remembers the project a person was last in, per host.
+  /// Library's Memory opens on that project rather than on whichever the host
+  /// happens to list first (access finding 6).
+  final ProjectMemory? memory;
 
   /// The hosts this device reaches at an address of their own, kept in its
   /// preferences (native apps D1). One store under every host, as the fleet's
@@ -1361,12 +1397,15 @@ class _Sections {
     return false;
   }
 
-  /// The project a section that is scoped to one starts at: [host]'s first, in
-  /// the order the fleet lists them, and none where it lists none.
-  String _projectFor(String host) {
-    final projects = store.projects(host: host);
-    return projects.isEmpty ? '' : projects.first.root;
-  }
+  /// The project a section that is scoped to one starts at: the one this
+  /// window last opened on [host], when the host still lists it, and [host]'s
+  /// first otherwise — in the order the fleet lists them, and none where it
+  /// lists none.
+  String _projectFor(String host) => projectForHost(
+    store.projects(host: host),
+    host: host,
+    last: memory?.lastProject,
+  );
 
   /// The three places, each built for [host] — the host the Studio's switcher
   /// names, or the first live host under "All hosts" (spec D1).
@@ -1428,7 +1467,8 @@ class _Sections {
     final client = _clientFor(host);
     if (client == null) return null;
     final models = _library.of(host);
-    final memory = models.memory.of(_projectFor(host));
+    final project = _projectFor(host);
+    final memory = models.memory.of(project);
     return LibraryPlace(
       skills: (tabs, state) =>
           SkillsTab(model: models.skills, tabs: tabs, state: state),
@@ -1443,7 +1483,16 @@ class _Sections {
                   'Memory is kept per project, and this fleet lists none yet.',
               tabs: tabs,
             )
-          : MemoryTab(model: memory, tabs: tabs, state: state),
+          : MemoryTab(
+              model: memory,
+              tabs: tabs,
+              state: state,
+              projects: [
+                for (final listed in store.projects(host: host)) listed.root,
+              ],
+              project: project,
+              modelFor: models.memory.of,
+            ),
       sessions: (tabs, state) =>
           SessionsTab(model: models.sessions, tabs: tabs, state: state),
       tab: section,

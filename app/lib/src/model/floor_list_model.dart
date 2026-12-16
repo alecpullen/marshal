@@ -616,9 +616,7 @@ String _nowLine(
       // again. A reason beside any other party is a newer bridge's and is not
       // shown.
       final reason = _firstLine(status?.waitingReason ?? '');
-      if (reason.isNotEmpty &&
-          _waitsOnWorker(status) &&
-          _stepInFlight(order)) {
+      if (reason.isNotEmpty && _waitsOnWorker(status) && _stepInFlight(order)) {
         return reason;
       }
       // The worker's last activity, as the card already words it.

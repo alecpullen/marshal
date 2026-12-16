@@ -699,10 +699,19 @@ func factoryCollectFailed(item FactoryItem, e FactoryEffect) bool {
 	return false
 }
 
+// factoryCollector is one background collection of a dispatched worker effect.
+// It is identified by its pointer, so a collector's clean-up removes its own
+// cancel and never a newer collector's for the same effect.
+type factoryCollector struct {
+	itemID string
+	cancel context.CancelFunc
+}
+
 // collectWorkerEffect completes a dispatched worker effect from the turn the
 // journal named, when that worker's runtime is live again (fast restart, R2
-// decision 6). It reports whether it took the effect over; false leaves it to
-// the recovery decision, as every in-flight step was before this existed.
+// decision 6). It reports whether it handled the effect — either taken it over
+// or already attempted a collection of this turn and seen it fail; false leaves
+// it to the recovery decision, as every in-flight step was before this existed.
 //
 // The collection runs beside the recovery pass: a turn that is still running is
 // waited for, and blocking the daemon's start-up on a half-hour implementer turn
@@ -734,8 +743,9 @@ func (c *FactoryController) collectWorkerEffect(item FactoryItem, e FactoryEffec
 		return item, false
 	}
 	if _, running := c.collectCancels[e.ID]; running {
-		// This turn is already being collected: a second collection would ask
-		// the same turn twice.
+		// One collector per effect: a collection already runs for this effect,
+		// so the recovery pass leaves the effect to it rather than starting
+		// another, and a second collection never asks the same turn twice.
 		c.mu.Unlock()
 		return item, true
 	}
@@ -761,12 +771,13 @@ func (c *FactoryController) collectWorkerEffect(item FactoryItem, e FactoryEffec
 		return item, false
 	}
 	collectCtx, cancel := context.WithCancel(context.Background())
-	c.collectCancels[e.ID] = cancel
-	c.active.Add(1)
+	collector := &factoryCollector{itemID: item.ID, cancel: cancel}
+	c.collectCancels[e.ID] = collector
+	c.collectors.Add(1)
 	c.mu.Unlock()
 	go func() {
-		defer c.active.Done()
-		defer func() { c.mu.Lock(); delete(c.collectCancels, e.ID); c.mu.Unlock(); cancel() }()
+		defer c.collectors.Done()
+		defer c.finishCollector(e.ID, collector)
 		// The turn outlives the recovery pass, so the read runs on a lifetime of
 		// its own rather than the pass's — but not one no shutdown can close:
 		// Quiesce cancels it, Collect reports the cancellation, and the effect
@@ -775,6 +786,17 @@ func (c *FactoryController) collectWorkerEffect(item FactoryItem, e FactoryEffec
 		c.applyCollected(item, e, out, err)
 	}()
 	return item, true
+}
+
+// finishCollector ends one collection: it forgets the collector only if it is
+// still the effect's own, and cancels its context.
+func (c *FactoryController) finishCollector(effectID string, collector *factoryCollector) {
+	c.mu.Lock()
+	if c.collectCancels[effectID] == collector {
+		delete(c.collectCancels, effectID)
+	}
+	c.mu.Unlock()
+	collector.cancel()
 }
 
 // applyCollected journals what a collected turn proved: the step completed, the
@@ -893,6 +915,15 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 			// attestation cannot clear while the worker's runtime is live.
 			if provider, ok := factoryProviderLimitedDispatch(item, e); ok && !c.executing(e.ID) {
 				return c.settleProviderLimitRecovery(item, e, provider)
+			}
+			// A restart the factory can prove took this effect is recovered by
+			// the factory itself, the way its kind allows (design D1). It comes
+			// before everything below that reads the turn's own progress: a
+			// process that died holding the turn cannot have advanced it, so
+			// its continuation state, its "did not run" reading and its
+			// unconfirmed-outcome question are all beside the point.
+			if saved, recovered, err := c.reconcileRestartCasualty(ctx, item, e, obs); recovered || err != nil {
+				return saved, err
 			}
 			// A turn that handed back delegated work is reconciled against the
 			// continuation it journaled, never against the observation alone.
@@ -1326,16 +1357,26 @@ func factoryStateAfterRecovery(e FactoryEffect) string {
 	}
 }
 
+// factoryLastAttested reports whether the item's newest effect is one an
+// attestation settled: a person's, or the factory's own after a restart. Both
+// start the same fresh resume — the worker stopped, so the next step resumes it
+// from its saved session in the checkout it kept — and the difference is only
+// who decided it, which the journal's own entry records.
 func factoryLastAttested(i FactoryItem) bool {
 	if len(i.Effects) == 0 {
 		return false
 	}
 	e := i.Effects[len(i.Effects)-1]
-	if e.Status != "completed" || e.Outcome == nil || e.Outcome.Confirmed || !strings.HasPrefix(e.Outcome.Error, "operator attested previous worker stopped: ") {
+	kind, ok := factoryAttestedEffect(e)
+	if !ok {
 		return false
 	}
+	want := "operator_attestation"
+	if kind == factoryRestartAttestation {
+		want = factoryAttestationKind
+	}
 	for _, h := range i.History {
-		if h.Kind == "operator_attestation" && h.EffectID == e.ID {
+		if h.Kind == want && h.EffectID == e.ID {
 			return true
 		}
 	}

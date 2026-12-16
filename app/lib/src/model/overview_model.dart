@@ -21,7 +21,7 @@ export '../client/contract.g.dart'
 const overviewAsks = 3;
 
 /// How many audit events the Overview shows.
-const overviewActivity = 6;
+const overviewActivity = 20;
 
 /// The usage window every host is asked over (remote-studio F06): one window
 /// for the whole fleet, so a total adds up the same span on each host rather
@@ -76,6 +76,24 @@ class HostReading<T> {
       'HostReading($host${answered ? '' : ', did not answer'})';
 }
 
+/// One host that did not answer a fleet-wide read, and why in its own words:
+/// what a card names beneath itself so a figure drawn over the rest is not
+/// read as the whole fleet's.
+@immutable
+class HostFailure {
+  const HostFailure(this.host, this.failure);
+
+  final String host;
+
+  /// Why it gave no answer, as the store worded it.
+  final String failure;
+
+  /// The host alone: the words are worded for a screen, and a model's debug
+  /// text is not where a person reads them.
+  @override
+  String toString() => 'HostFailure($host)';
+}
+
 /// The fleet's usage for one grouping (`project`, `day` or `role`), read from
 /// every selected host over one window.
 ///
@@ -122,6 +140,15 @@ class FleetUsage {
       if (!reading.answered) reading.host,
   ];
 
+  /// The hosts that could not answer, each with its own words: what a card
+  /// says beneath itself so the figures drawn over the rest are not read as
+  /// every host's.
+  List<HostFailure> get failures => [
+    for (final reading in sources)
+      if (!reading.answered)
+        HostFailure(reading.host, reading.failure ?? 'it did not answer'),
+  ];
+
   /// When the figures were read: the newest answer's time, which is the read
   /// this view was built from.
   DateTime? get readAt {
@@ -134,14 +161,25 @@ class FleetUsage {
   }
 
   /// The series every answered source contributed, added up per key.
+  ///
+  /// A project key is `<host> · <project>` when several hosts answered: two
+  /// daemons can list the same root, and a bare root would add their figures
+  /// into one line (access decision 5). The day and role groupings are the
+  /// fleet's own, so their keys stay unprefixed.
   List<UsagePoint> get series {
+    final answered = [
+      for (final reading in sources)
+        if (reading.value != null) reading,
+    ];
+    final severalHosts =
+        by == 'project' && {for (final r in answered) r.host}.length > 1;
     final costs = <String, ({double cost, int tokens})>{};
-    for (final reading in sources) {
-      final report = reading.value;
-      if (report == null) continue;
+    for (final reading in answered) {
+      final report = reading.value!;
       for (final point in report.series) {
-        final held = costs[point.key];
-        costs[point.key] = (
+        final key = severalHosts ? '${reading.host} · ${point.key}' : point.key;
+        final held = costs[key];
+        costs[key] = (
           cost: (held?.cost ?? 0) + point.costUSD,
           tokens: (held?.tokens ?? 0) + point.tokens,
         );
@@ -239,6 +277,13 @@ class FleetAudit {
   List<String> get missing => [
     for (final reading in sources)
       if (!reading.answered) reading.host,
+  ];
+
+  /// The hosts that could not answer, each with its own words.
+  List<HostFailure> get failures => [
+    for (final reading in sources)
+      if (!reading.answered)
+        HostFailure(reading.host, reading.failure ?? 'it did not answer'),
   ];
 
   /// A bridge answers its audit tail oldest first, so each source's events are
@@ -492,6 +537,7 @@ class OverviewModel {
     required this.capacity,
     required this.spend,
     this.activity = const [],
+    this.sourcedActivity = const [],
     this.spendDays = const [],
     this.spendByRole = const [],
     this.moreInProgress = 0,
@@ -528,6 +574,10 @@ class OverviewModel {
   /// The newest audit events, most recent first, at most [overviewActivity].
   final List<AuditEvent> activity;
 
+  /// The same feed with the host and read time behind every event: what a
+  /// rail names a line's host from when more than one host is in scope.
+  final List<SourcedAuditEvent> sourcedActivity;
+
   /// The day series, oldest first: what the spend spark draws.
   final List<UsagePoint> spendDays;
 
@@ -544,6 +594,20 @@ class OverviewModel {
 
   /// The audit feed, with the host and read time behind every event.
   final FleetAudit audit;
+
+  /// The hosts the activity feed could not read, in the fleet's order.
+  List<HostFailure> get auditFailures => audit.failures;
+
+  /// The hosts the spend figures could not read, once each even when more
+  /// than one grouping was asked: a card names the host, not each read.
+  List<HostFailure> get spendFailures {
+    final seen = <String>{};
+    return List.unmodifiable([
+      for (final read in [usageByProject, usageByDay, usageByRole])
+        for (final failure in read?.failures ?? const <HostFailure>[])
+          if (seen.add(failure.host)) failure,
+    ]);
+  }
 
   /// The usage reports the figures above were summed from, one per grouping,
   /// each carrying its sources and read times.
@@ -738,6 +802,7 @@ OverviewModel buildOverview(
     activity: List.unmodifiable([
       for (final sourced in audit.events.take(overviewActivity)) sourced.event,
     ]),
+    sourcedActivity: List.unmodifiable(audit.events.take(overviewActivity)),
     // The day series reads oldest first, as a spark draws it; the roles are
     // ranked here, largest first, because the split names the biggest.
     spendDays: List.unmodifiable(usageByDay?.series ?? const <UsagePoint>[]),

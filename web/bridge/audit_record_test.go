@@ -33,6 +33,7 @@ func readAuditFile(t *testing.T, stateDir string) []string {
 func TestAuditRecordSurvivesARestart(t *testing.T) {
 	state := t.TempDir()
 	log := NewAuditLog(state)
+	lanes := "16"
 	want := AuditRecord{
 		Actor:     Actor{Kind: ActorPerson, Name: "alice"},
 		Surface:   AuditSurfaceWeb,
@@ -43,6 +44,11 @@ func TestAuditRecordSurvivesARestart(t *testing.T) {
 		Kind:      "approve",
 		Status:    200,
 		RequestID: "req-1",
+		Summary:   "approved",
+		Changes: []AuditChange{
+			{Field: "lanes", Value: &lanes},
+			{Field: "intake"},
+		},
 	}
 	if err := log.AppendRecord(want); err != nil {
 		t.Fatalf("append: %v", err)
@@ -86,8 +92,46 @@ func TestAuditRecordSurvivesARestart(t *testing.T) {
 	if got.IDs["id"] != "w-1" || got.Kind != "approve" || got.Status != 200 || got.RequestID != "req-1" {
 		t.Fatalf("record = %+v, want the ids, kind, status and request id", got)
 	}
+	if got.Summary != want.Summary {
+		t.Fatalf("summary = %q, want %q", got.Summary, want.Summary)
+	}
+	if len(got.Changes) != 2 || got.Changes[0].Field != "lanes" ||
+		got.Changes[0].Value == nil || *got.Changes[0].Value != "16" ||
+		got.Changes[1].Field != "intake" || got.Changes[1].Value != nil {
+		t.Fatalf("changes = %+v, want lanes=16 and intake with no value", got.Changes)
+	}
 	if _, err := time.Parse(time.RFC3339Nano, got.TS); err != nil {
 		t.Fatalf("ts %q is not RFC 3339 with nanoseconds: %v", got.TS, err)
+	}
+}
+
+// TestAuditRecordWithoutSummaryOrChangesStillReads pins D1's compatibility
+// clause: a record written before the summary and the changes existed has
+// neither, and this reader accepts it.
+func TestAuditRecordWithoutSummaryOrChangesStillReads(t *testing.T) {
+	state := t.TempDir()
+	log := NewAuditLog(state)
+	legacy := `{"ts":"2026-12-01T00:00:00Z","actor":{"kind":"owner"},"surface":"socket","method":"POST","route":"POST /api/clients","status":201}` + "\n"
+	if err := os.MkdirAll(auditDir(state), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(auditDir(state), currentAuditName(time.Now())),
+		[]byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	records, _, err := log.Records(AuditQuery{})
+	if err != nil {
+		t.Fatalf("records: %v", err)
+	}
+	if len(records) != 1 {
+		t.Fatalf("read %d records, want 1", len(records))
+	}
+	if records[0].Summary != "" || records[0].Changes != nil {
+		t.Fatalf("legacy record = %+v, want no summary and no changes", records[0])
+	}
+	if records[0].Route != "POST /api/clients" || records[0].Status != 201 {
+		t.Fatalf("legacy record = %+v, want the route and status it carried", records[0])
 	}
 }
 

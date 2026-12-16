@@ -41,6 +41,20 @@ var (
 	ErrFactoryNotFound    = errors.New("factory item not found")
 )
 
+// factoryLockPIDPrefix starts the ownership lock's note, whose first line names
+// the process that took it. On Unix the kernel's flock is the ownership and the
+// note is informational only; on other platforms exclusive creation is the
+// ownership and the note is left for an operator, never consulted.
+const factoryLockPIDPrefix = "pid:"
+
+// factoryLockContent is what the ownership lock records: the writing process and
+// a random token. On Unix the kernel's flock is the ownership and this is only a
+// note; on other platforms the exclusive file is the ownership, and a lock left
+// by a dead process is not reclaimed automatically.
+func factoryLockContent(pid int, token []byte) string {
+	return fmt.Sprintf("%s%d\n%s\n", factoryLockPIDPrefix, pid, hex.EncodeToString(token))
+}
+
 type factoryPayload struct {
 	Format      uint64      `json:"format"`
 	Sequence    uint64      `json:"sequence"`
@@ -313,6 +327,41 @@ func factoryApprovalHash(plan, spec string, snap *EditSnapshot) string {
 	return factoryDigest(canonical)
 }
 
+// factoryAcceptanceCriteriaDigest is the digest over one resolved criteria
+// list, in order: what an approval freezes beside the criteria themselves. An
+// empty list has no digest, so an approval that froze none keeps the digest it
+// always had.
+func factoryAcceptanceCriteriaDigest(criteria []FactoryResolvedAcceptanceCriterion) string {
+	if len(criteria) == 0 {
+		return ""
+	}
+	raw, _ := json.Marshal(criteria)
+	return "sha256:" + factoryDigest(raw)
+}
+
+// factoryApprovalHashWithCriteria is factoryApprovalHash for a revision that
+// froze acceptance criteria: a distinct, explicitly versioned digest that binds
+// the criteria digest beside the plan, spec and selection. A revision can
+// therefore never lower or change approved criteria while keeping the same
+// PlanHash, and an approval without criteria keeps its historical digest.
+func factoryApprovalHashWithCriteria(plan, spec string, snap *EditSnapshot, criteriaDigest string) string {
+	if criteriaDigest == "" {
+		return factoryApprovalHash(plan, spec, snap)
+	}
+	snapshotSHA := ""
+	if snap != nil {
+		snapshotSHA = snap.SHA256
+	}
+	canonical, _ := json.Marshal(struct {
+		Version                  int    `json:"version"`
+		Plan                     string `json:"plan"`
+		Spec                     string `json:"spec"`
+		EditSnapshotSHA256       string `json:"editSnapshotSha256"`
+		AcceptanceCriteriaDigest string `json:"acceptanceCriteriaDigest"`
+	}{Version: 3, Plan: plan, Spec: spec, EditSnapshotSHA256: snapshotSHA, AcceptanceCriteriaDigest: criteriaDigest})
+	return factoryDigest(canonical)
+}
+
 // factoryCloneSnapshot returns a snapshot that shares no backing array with s.
 // A draft, an approval and a request body routinely hold the same snapshot in
 // one process, and none of them may mutate another's selection.
@@ -481,10 +530,7 @@ func openFactoryStore(dir string, opts factoryStoreOptions) (*FactoryStore, erro
 		return nil, e
 	}
 	p := filepath.Join(dir, "owner.lock")
-	l, e := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
-	if os.IsExist(e) {
-		return nil, ErrFactoryLocked
-	}
+	l, e := acquireFactoryLock(p)
 	if e != nil {
 		return nil, e
 	}
@@ -500,7 +546,7 @@ func openFactoryStore(dir string, opts factoryStoreOptions) (*FactoryStore, erro
 	if _, e = rand.Read(token); e != nil {
 		return fail(e)
 	}
-	if _, e = l.Write(token); e != nil {
+	if _, e = io.WriteString(l, factoryLockContent(os.Getpid(), token)); e != nil {
 		return fail(e)
 	}
 	if e = l.Sync(); e != nil {
@@ -1231,14 +1277,7 @@ func (s *FactoryStore) Close() error {
 		e = s.file.Close()
 	}
 	if s.lock != nil {
-		a, ae := s.lock.Stat()
-		b, be := os.Stat(s.lockPath)
-		if ae == nil && be == nil && os.SameFile(a, b) {
-			if x := os.Remove(s.lockPath); e == nil {
-				e = x
-			}
-		}
-		if x := s.lock.Close(); e == nil {
+		if x := releaseFactoryLock(s.lock, s.lockPath); e == nil {
 			e = x
 		}
 	}
@@ -1439,32 +1478,41 @@ func (s *FactoryStore) hostSettings() (FactoryHostSettings, string, error) {
 // sees one complete value or the other and never a half-written file. The
 // returned tag names the bytes just written, never a later read.
 func (s *FactoryStore) PutHostSettings(v FactoryHostSettings, ifMatch string) (FactoryHostSettings, string, error) {
+	_, next, etag, err := s.putHostSettings(v, ifMatch)
+	return next, etag, err
+}
+
+// putHostSettings is PutHostSettings returning the settings the write replaced,
+// read under the same lock that wrote them. A handler compares that value with
+// the written one, so the fields a record names are the write's own and not a
+// prior read another writer could race (who-did-what D8).
+func (s *FactoryStore) putHostSettings(v FactoryHostSettings, ifMatch string) (FactoryHostSettings, FactoryHostSettings, string, error) {
 	if v.Lanes < 1 {
-		return FactoryHostSettings{}, "", fmt.Errorf("%w: host settings need at least one lane", errFactoryInput)
+		return FactoryHostSettings{}, FactoryHostSettings{}, "", fmt.Errorf("%w: host settings need at least one lane", errFactoryInput)
 	}
 	if e := factoryValidateHostSettings(v); e != nil {
-		return FactoryHostSettings{}, "", fmt.Errorf("%w: %v", errFactoryInput, e)
+		return FactoryHostSettings{}, FactoryHostSettings{}, "", fmt.Errorf("%w: %v", errFactoryInput, e)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.refused() {
-		return FactoryHostSettings{}, "", ErrFactoryUnavailable
+		return FactoryHostSettings{}, FactoryHostSettings{}, "", ErrFactoryUnavailable
 	}
-	_, current, e := s.hostSettings()
+	prev, current, e := s.hostSettings()
 	if e != nil {
-		return FactoryHostSettings{}, "", e
+		return FactoryHostSettings{}, FactoryHostSettings{}, "", e
 	}
 	if ifMatch != "" && ifMatch != current {
-		return FactoryHostSettings{}, current, ErrFactoryConflict
+		return FactoryHostSettings{}, FactoryHostSettings{}, current, ErrFactoryConflict
 	}
 	raw, e := json.Marshal(v)
 	if e != nil {
-		return FactoryHostSettings{}, "", e
+		return FactoryHostSettings{}, FactoryHostSettings{}, "", e
 	}
 	if e := factoryWriteFileAtomic(s.factoryHostSettingsPath(), raw); e != nil {
-		return FactoryHostSettings{}, "", e
+		return FactoryHostSettings{}, FactoryHostSettings{}, "", e
 	}
-	return v, factoryDigest(raw), nil
+	return prev, v, factoryDigest(raw), nil
 }
 
 // factoryWriteFileAtomic replaces path with raw by writing a temporary file in
@@ -1594,6 +1642,157 @@ func factoryNormalize(r *FactoryCreate) error {
 		return factoryInputRefusal("priority", e.Error())
 	}
 	r.Priority = priority
+	// The criteria are normalized and bounded here, where a draft is made. An
+	// absent list stays nil, so a prose-only plan keeps the bytes it always
+	// had; a list that is present must name 1 to 8 well-formed criteria.
+	if e := factoryNormalizeAcceptanceCriteria(r.AcceptanceCriteria); e != nil {
+		return e
+	}
+	return nil
+}
+
+// factoryAcceptanceIDPattern is the shape of a criterion's stable ID: one
+// bounded token a client can refer to and a refusal can name.
+var factoryAcceptanceIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+// factoryAcceptanceAssertionLimit bounds one criterion's assertion text: a
+// short observable statement, not a document.
+const factoryAcceptanceAssertionLimit = 240
+
+// factoryNormalizeAcceptanceCriteria validates a draft's criteria list and
+// returns it normalized. A nil or empty list is left nil (a prose-only plan);
+// a present list must hold 1..8 criteria with unique stable IDs, bounded
+// assertions, profile names that can be catalog tokens, stable case IDs and a
+// known mode. Profile, case and capability resolution against the host catalog
+// is preflight's to answer; this is the transport-independent shape every
+// create, replace and journal replay is held to.
+func factoryNormalizeAcceptanceCriteria(criteria []FactoryAcceptanceCriterion) error {
+	if criteria == nil {
+		return nil
+	}
+	if len(criteria) == 0 {
+		return factoryInputRefusal("acceptanceCriteria", "acceptanceCriteria needs between 1 and 8 criteria when present")
+	}
+	if len(criteria) > FactoryAcceptanceMaxCriteria {
+		return factoryInputRefusal("acceptanceCriteria", fmt.Sprintf("acceptanceCriteria holds %d criteria, and at most %d are allowed", len(criteria), FactoryAcceptanceMaxCriteria))
+	}
+	seen := make(map[string]bool, len(criteria))
+	for n := range criteria {
+		c := &criteria[n]
+		prefix := fmt.Sprintf("acceptanceCriteria[%d]", n)
+		if !factoryAcceptanceIDPattern.MatchString(c.ID) {
+			return factoryInputRefusal(prefix+".id", "criterion id must be 1-64 characters of letters, digits, dot, underscore or dash, starting with a letter or digit")
+		}
+		if seen[c.ID] {
+			return factoryInputRefusal(prefix+".id", fmt.Sprintf("criterion id %q is used more than once", c.ID))
+		}
+		seen[c.ID] = true
+		assertion := strings.TrimSpace(c.Assertion)
+		if assertion == "" || len([]rune(assertion)) > factoryAcceptanceAssertionLimit {
+			return factoryInputRefusal(prefix+".assertion", fmt.Sprintf("an assertion is required and must be at most %d characters", factoryAcceptanceAssertionLimit))
+		}
+		if hasControlChars(assertion) {
+			return factoryInputRefusal(prefix+".assertion", "assertion holds a control character")
+		}
+		c.Assertion = assertion
+		if err := factoryValidatePrePublishProfileName(c.Profile); err != nil {
+			return factoryInputRefusal(prefix+".profile", err.Error())
+		}
+		if !validAcceptanceCaseID(c.CaseID) {
+			return factoryInputRefusal(prefix+".caseId", "caseId must be 1-128 characters of letters, digits, dot, underscore, dash or colon")
+		}
+		if c.Mode != FactoryAcceptanceModeObserve && c.Mode != FactoryAcceptanceModeRequired {
+			return factoryInputRefusal(prefix+".mode", "mode must be observe or required")
+		}
+	}
+	return nil
+}
+
+// validAcceptanceCaseID reports whether id is a stable case identifier a
+// profile may define and a criterion may name. It mirrors the agent's
+// verification.ValidCaseID rule without importing it (web/ is stdlib-only).
+func validAcceptanceCaseID(id string) bool {
+	if id == "" || len(id) > 128 {
+		return false
+	}
+	for _, r := range id {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '.', r == '_', r == '-', r == ':':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func hasControlChars(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryCloneAcceptanceCriteria copies a draft's criteria so no two records
+// share a backing array.
+func factoryCloneAcceptanceCriteria(criteria []FactoryAcceptanceCriterion) []FactoryAcceptanceCriterion {
+	if criteria == nil {
+		return nil
+	}
+	out := make([]FactoryAcceptanceCriterion, len(criteria))
+	copy(out, criteria)
+	return out
+}
+
+// factoryCloneResolvedCriteria copies an approval's resolved criteria.
+func factoryCloneResolvedCriteria(criteria []FactoryResolvedAcceptanceCriterion) []FactoryResolvedAcceptanceCriterion {
+	if criteria == nil {
+		return nil
+	}
+	out := make([]FactoryResolvedAcceptanceCriterion, len(criteria))
+	copy(out, criteria)
+	return out
+}
+
+// factoryResolvedCriteriaInput converts frozen criteria back to the input shape
+// a revision or approval names, dropping the resolved digest.
+func factoryResolvedCriteriaInput(criteria []FactoryResolvedAcceptanceCriterion) []FactoryAcceptanceCriterion {
+	if criteria == nil {
+		return nil
+	}
+	out := make([]FactoryAcceptanceCriterion, len(criteria))
+	for n, c := range criteria {
+		out[n] = FactoryAcceptanceCriterion{ID: c.ID, Assertion: c.Assertion, Profile: c.Profile, CaseID: c.CaseID, Mode: c.Mode}
+	}
+	return out
+}
+
+// factoryValidateResolvedAcceptanceCriteria validates an approval's frozen
+// criteria and their digest. An approval without criteria carries neither; an
+// approval with criteria must carry well-formed resolved entries whose digest
+// is the one that binds them, so a silent criteria edit is corrupt rather than
+// approved.
+func factoryValidateResolvedAcceptanceCriteria(a FactoryApproval) error {
+	if len(a.AcceptanceCriteria) == 0 {
+		if a.AcceptanceCriteriaDigest != "" {
+			return fmt.Errorf("invalid approval acceptance criteria")
+		}
+		return nil
+	}
+	if a.AcceptanceCriteriaDigest == "" || a.AcceptanceCriteriaDigest != factoryAcceptanceCriteriaDigest(a.AcceptanceCriteria) {
+		return fmt.Errorf("invalid approval acceptance criteria digest")
+	}
+	input := factoryResolvedCriteriaInput(a.AcceptanceCriteria)
+	if err := factoryNormalizeAcceptanceCriteria(input); err != nil {
+		return fmt.Errorf("invalid approval acceptance criteria")
+	}
+	for _, c := range a.AcceptanceCriteria {
+		if strings.TrimSpace(c.ProfileDigest) == "" {
+			return fmt.Errorf("invalid approval acceptance criteria profile digest")
+		}
+	}
 	return nil
 }
 
@@ -1670,7 +1869,10 @@ func validateFactoryItem(i FactoryItem) error {
 		if len(a.Config.ExpectedChecks) == 0 && !a.Config.NoRequiredCIAcknowledged {
 			return fmt.Errorf("expected checks or explicit no-required-CI acknowledgement required")
 		}
-		if len(a.Plan)+len(a.Spec) > factoryImportLimit || a.PlanHash != factoryApprovalHash(a.Plan, a.Spec, a.EditSnapshot) {
+		if e := factoryValidateResolvedAcceptanceCriteria(a); e != nil {
+			return e
+		}
+		if len(a.Plan)+len(a.Spec) > factoryImportLimit || a.PlanHash != factoryApprovalHashWithCriteria(a.Plan, a.Spec, a.EditSnapshot, a.AcceptanceCriteriaDigest) {
 			return fmt.Errorf("invalid approval")
 		}
 		// A frozen subagent cap is validated, never clamped, so a stored value
@@ -1919,6 +2121,22 @@ func validateFactoryRevisionProposal(p FactoryRevisionProposal) error {
 	if p.PauseState != "" && !factoryRevisionPauseStates[p.PauseState] {
 		return fmt.Errorf("invalid proposal pause state")
 	}
+	if len(p.AcceptanceCriteria) > 0 {
+		if p.AcceptanceCriteriaDigest == "" || p.AcceptanceCriteriaDigest != factoryAcceptanceCriteriaDigest(p.AcceptanceCriteria) {
+			return fmt.Errorf("invalid proposal acceptance criteria digest")
+		}
+		input := factoryResolvedCriteriaInput(p.AcceptanceCriteria)
+		if err := factoryNormalizeAcceptanceCriteria(input); err != nil {
+			return fmt.Errorf("invalid proposal acceptance criteria")
+		}
+		for _, c := range p.AcceptanceCriteria {
+			if strings.TrimSpace(c.ProfileDigest) == "" {
+				return fmt.Errorf("invalid proposal acceptance criteria profile digest")
+			}
+		}
+	} else if p.AcceptanceCriteriaDigest != "" {
+		return fmt.Errorf("invalid proposal acceptance criteria digest")
+	}
 	return nil
 }
 
@@ -1927,7 +2145,8 @@ func validateFactoryRevisionProposal(p FactoryRevisionProposal) error {
 // delivery is journal history, and its version moves at most one step per
 // mutation, so a caller writing from a stale read conflicts.
 func factoryRevisionCarryOver(a, b FactoryRevisionProposal) error {
-	if a.ID != b.ID || a.BaseRevision != b.BaseRevision || a.BaseHash != b.BaseHash || a.Plan != b.Plan || a.Spec != b.Spec || a.CandidateHash != b.CandidateHash || a.CreatedBy != b.CreatedBy || a.AutoAssess != b.AutoAssess || !a.CreatedAt.Equal(b.CreatedAt) {
+	if a.ID != b.ID || a.BaseRevision != b.BaseRevision || a.BaseHash != b.BaseHash || a.Plan != b.Plan || a.Spec != b.Spec || a.CandidateHash != b.CandidateHash || a.CreatedBy != b.CreatedBy || a.AutoAssess != b.AutoAssess || !a.CreatedAt.Equal(b.CreatedAt) ||
+		a.AcceptanceCriteriaDigest != b.AcceptanceCriteriaDigest || !bytes.Equal(mustMarshalCriteria(a.AcceptanceCriteria), mustMarshalCriteria(b.AcceptanceCriteria)) {
 		return fmt.Errorf("immutable proposal content")
 	}
 	if b.Version < a.Version || b.Version > a.Version+1 {
@@ -1942,6 +2161,13 @@ func factoryRevisionCarryOver(a, b FactoryRevisionProposal) error {
 		return fmt.Errorf("proposal state moved without a version step")
 	}
 	return nil
+}
+
+// mustMarshalCriteria renders a criteria list for equality checks inside the
+// store; it is only ever compared, never stored.
+func mustMarshalCriteria(c []FactoryResolvedAcceptanceCriterion) []byte {
+	raw, _ := json.Marshal(c)
+	return raw
 }
 
 // factoryRevisionState projects the fields a mutation may move, so the store
@@ -2434,6 +2660,7 @@ func (s *FactoryStore) ReplaceDraft(id, requestID string, expectedVersion uint64
 		// never sit beside text it does not describe.
 		i.Draft.PlanFrom = draft.PlanFrom
 		i.Draft.SpecFrom = draft.SpecFrom
+		i.Draft.AcceptanceCriteria = factoryCloneAcceptanceCriteria(draft.AcceptanceCriteria)
 		i.Draft.Config = draft.Config
 		i.Draft.Needs = factoryEdges(draft.Needs)
 		i.Draft.NotAlongside = factoryEdges(draft.NotAlongside)

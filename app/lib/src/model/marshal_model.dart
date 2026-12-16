@@ -14,6 +14,9 @@ import 'fleet_store.dart' show describeFailure;
 import 'place.dart';
 import 'thread_view_state.dart';
 
+export '../client/contract.g.dart'
+    show MarshalAccessView, MarshalFactoryAccess, MarshalAccessLayer;
+
 /// Where one coordinated task stands, as the destination draws it.
 ///
 /// `stopping` is a stop the daemon has recorded and not yet confirmed; it is what
@@ -473,6 +476,11 @@ class MarshalModel extends ChangeNotifier {
     retryAssignment,
     Future<CoordinatorStopResult> Function(String taskId)? stopTask,
     Future<List<MarshalTarget>> Function()? targets,
+    Future<MarshalAccessView> Function({
+      required String projectId,
+      String? sessionId,
+    })?
+    access,
     String? Function(String key)? read,
     void Function(String key, String value)? save,
     DateTime Function()? now,
@@ -483,6 +491,7 @@ class MarshalModel extends ChangeNotifier {
        _retryAssignment = retryAssignment,
        _stop = stopTask,
        _targets = targets,
+       _access = access,
        _read = read,
        _save = save,
        _now = now ?? DateTime.now,
@@ -515,6 +524,11 @@ class MarshalModel extends ChangeNotifier {
     retryAssignment: retryAssignment ?? client.retryCoordinatorAssignment,
     stopTask: client.stopCoordinatorTask,
     targets: targets,
+    // What Marshal's own session may do in the factory, read for the task's
+    // project and session: the place's task detail shows it and where each
+    // field comes from (access finding 1, decision 2).
+    access: ({required String projectId, String? sessionId}) =>
+        client.marshalAccess(projectId: projectId, sessionId: sessionId),
     read: read,
     save: save,
     now: now,
@@ -538,6 +552,11 @@ class MarshalModel extends ChangeNotifier {
     DateTime? resultAt,
     DateTime? observedAt,
     bool handoffStale = false,
+    Future<MarshalAccessView> Function({
+      required String projectId,
+      String? sessionId,
+    })?
+    access,
     DateTime Function()? now,
   }) => MarshalModel._seeded(
     host,
@@ -551,6 +570,7 @@ class MarshalModel extends ChangeNotifier {
     resultAt: resultAt,
     observedAt: observedAt,
     handoffStale: handoffStale,
+    access: access,
     now: now,
   );
 
@@ -566,6 +586,11 @@ class MarshalModel extends ChangeNotifier {
     DateTime? resultAt,
     DateTime? observedAt,
     bool handoffStale = false,
+    Future<MarshalAccessView> Function({
+      required String projectId,
+      String? sessionId,
+    })?
+    access,
     DateTime Function()? now,
   }) : _tasks = _noTasks,
        _attention = _noAttention,
@@ -574,6 +599,7 @@ class MarshalModel extends ChangeNotifier {
        _retryAssignment = null,
        _stop = null,
        _targets = null,
+       _access = access,
        _read = null,
        _save = null,
        _now = now ?? DateTime.now,
@@ -634,6 +660,16 @@ class MarshalModel extends ChangeNotifier {
   /// picker out rather than inventing projects: a task then stays host-local,
   /// which is exactly what an empty scope means.
   final Future<List<MarshalTarget>> Function()? _targets;
+
+  /// Reads what Marshal's own session may do in one project's factory, for
+  /// the open task's project and session (access finding 1). Null leaves the
+  /// task's access row out, so a host wired no route draws nothing.
+  final Future<MarshalAccessView> Function({
+    required String projectId,
+    String? sessionId,
+  })?
+  _access;
+
   final String? Function(String key)? _read;
   final void Function(String key, String value)? _save;
   final DateTime Function() _now;
@@ -720,6 +756,31 @@ class MarshalModel extends ChangeNotifier {
   /// The task the destination has open, or null when it is showing the entry
   /// or a draft.
   MarshalTask? get task => _task;
+
+  /// Whether this destination can read a task's factory access at all: a host
+  /// wired no route draws no access row rather than one that could only fail.
+  bool get canReadAccess => _access != null;
+
+  /// Reads what Marshal's own session may do in the open task's factory, from
+  /// the task's own project and session.
+  ///
+  /// The project is the first the task recorded — a host-local task records
+  /// none, and the bridge then resolves it from the session's own enrollment.
+  /// A failure is thrown for the caller to word: the place shows it in the
+  /// access row and leaves the rest of the task as it was.
+  Future<MarshalAccessView> readAccess() {
+    final read = _access;
+    final task = _task;
+    if (read == null || task == null) {
+      return Future.error(
+        StateError('this destination cannot read a task\'s access'),
+      );
+    }
+    return read(
+      projectId: task.scope.isEmpty ? '' : task.scope.first.projectId,
+      sessionId: task.sessionId,
+    );
+  }
 
   /// The draft New opened, or null when no draft is open.
   String? get draftId => _draft;

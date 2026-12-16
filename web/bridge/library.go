@@ -467,19 +467,21 @@ func (s *Server) memoryPromote(w http.ResponseWriter, r *http.Request) {
 	writeRaw(w, raw)
 }
 
+// libraryRoutes registers the library's routes. The two kinds are written
+// out one by one rather than built in a loop, so every pattern is a literal
+// the audit walk can read beside the fragments table (see
+// TestEveryRecordedRouteHasAFragment).
 func (s *Server) libraryRoutes() {
-	for _, k := range []libraryKind{skillsKind, pluginsKind} {
-		base := "/api/library/" + k.name + "s"
-		stage := "/preview"
-		if k.name == "plugin" {
-			stage = "/scan"
-		}
-		s.mux.HandleFunc("GET "+base, s.libraryList(k))
-		s.mux.HandleFunc("POST "+base+stage, s.libraryStage(k))
-		s.mux.HandleFunc("POST "+base+"/confirm", s.libraryConfirm(k))
-		s.mux.HandleFunc("POST "+base+"/discard", s.libraryDiscard(k))
-		s.mux.HandleFunc("DELETE "+base+"/{name}", s.libraryRemove(k))
-	}
+	s.mux.HandleFunc("GET /api/library/skills", s.libraryList(skillsKind))
+	s.mux.HandleFunc("POST /api/library/skills/preview", s.libraryStage(skillsKind))
+	s.mux.HandleFunc("POST /api/library/skills/confirm", s.libraryConfirm(skillsKind))
+	s.mux.HandleFunc("POST /api/library/skills/discard", s.libraryDiscard(skillsKind))
+	s.mux.HandleFunc("DELETE /api/library/skills/{name}", s.libraryRemove(skillsKind))
+	s.mux.HandleFunc("GET /api/library/plugins", s.libraryList(pluginsKind))
+	s.mux.HandleFunc("POST /api/library/plugins/scan", s.libraryStage(pluginsKind))
+	s.mux.HandleFunc("POST /api/library/plugins/confirm", s.libraryConfirm(pluginsKind))
+	s.mux.HandleFunc("POST /api/library/plugins/discard", s.libraryDiscard(pluginsKind))
+	s.mux.HandleFunc("DELETE /api/library/plugins/{name}", s.libraryRemove(pluginsKind))
 	s.mux.HandleFunc("GET /api/library/memory", s.memoryList)
 	s.mux.HandleFunc("GET /api/library/memory/suggestions", s.memorySuggestions)
 	s.mux.HandleFunc("DELETE /api/library/memory/{id}", s.memoryDelete)

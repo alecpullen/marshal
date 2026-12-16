@@ -22,12 +22,13 @@ void main() {
   FactoryEffect effect(
     String id, {
     String status = 'dispatched',
+    String workerRole = 'implementer',
     Map<String, Object?>? outcome,
   }) => FactoryEffect.fromJson({
     'id': id,
     'kind': 'implement',
     'status': status,
-    'workerRole': 'implementer',
+    'workerRole': workerRole,
     'round': 1,
     'approvalRevision': 1,
     'worker': null,
@@ -85,7 +86,7 @@ void main() {
     ],
     effects: [
       effect('effect-implementer'),
-      effect('effect-reviewer', status: 'completed'),
+      effect('effect-reviewer', status: 'completed', workerRole: 'reviewer'),
       effect('effect-failed', status: 'completed', outcome: failedOutcome()),
     ],
     history: history ?? [factoryEvent(1, 'created', 'the draft was created')],

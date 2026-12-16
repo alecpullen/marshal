@@ -14,6 +14,28 @@ export '../client/contract.g.dart'
         SkillEntry,
         SkillPreview;
 
+/// The project a section scoped to one opens on: the project last opened on
+/// [host] when that host still lists it, and the host's first otherwise —
+/// none where it lists none.
+///
+/// Memory is kept per project, so the tab must name a project at all. Opening
+/// on the one the person was last in keeps a Studio that has several projects
+/// from always showing whichever the daemon happens to list first (access
+/// finding 6).
+String projectForHost(
+  List<ProjectStatus> projects, {
+  required String host,
+  ({String host, String project})? last,
+}) {
+  if (projects.isEmpty) return '';
+  if (last != null && last.host == host) {
+    for (final project in projects) {
+      if (project.root == last.project) return project.root;
+    }
+  }
+  return projects.first.root;
+}
+
 /// The Skills tab of Library (F7 decision 5): the installed skills of one
 /// scope, and the preview an install goes through before it is confirmed.
 ///

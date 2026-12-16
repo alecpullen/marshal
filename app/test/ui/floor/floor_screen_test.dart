@@ -1624,8 +1624,10 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(
-      find.textContaining('Each of the 2 worker turns stops after its current '
-          'tool call'),
+      find.textContaining(
+        'Each of the 2 worker turns stops after its current '
+        'tool call',
+      ),
       findsOneWidget,
     );
     expect(asked, 0, reason: 'a sheet asks first; nothing is sent yet');

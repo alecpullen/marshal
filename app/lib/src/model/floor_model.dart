@@ -313,7 +313,13 @@ class FloorQueueEdge {
 /// value.
 @immutable
 class HealthRow {
-  const HealthRow(this.name, this.description, {this.value, this.host, this.pause});
+  const HealthRow(
+    this.name,
+    this.description, {
+    this.value,
+    this.host,
+    this.pause,
+  });
 
   /// Which part of the factory the row is about: "Scheduler", "Forge" or
   /// "Daemon".
@@ -585,8 +591,12 @@ HealthRow? _restartRow(
   final reason = (status.fullReason ?? '').trim();
 
   final String what;
-  if (drain.pausing) {
-    final n = pauseTurns > 0 ? pauseTurns : turns;
+  if (drain.pausing && (pauseTurns > 0 || workerAgents.isEmpty)) {
+    // A yield stops only the Factory's worker turns, so the count names those
+    // when the caller knows its workers: a fleet agent's turn is not said to
+    // be pausing. A caller that knows no worker is shown every running turn
+    // rather than a zero.
+    final n = workerAgents.isEmpty ? turns : pauseTurns;
     what = 'pausing $n turn${n == 1 ? '' : 's'}';
   } else if (handover) {
     what = 'agents keep running';
@@ -618,7 +628,13 @@ HealthRow? _restartRow(
   // and a host that lets this Studio ask.
   final pause = _restartPause(drain, handover: handover, turns: pauseTurns);
 
-  return HealthRow('Daemon', description, value: value, host: host, pause: pause);
+  return HealthRow(
+    'Daemon',
+    description,
+    value: value,
+    host: host,
+    pause: pause,
+  );
 }
 
 /// The one action the restart row offers, or null when it offers none (fast

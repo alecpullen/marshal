@@ -1290,7 +1290,9 @@ void main() {
         healthy(),
         now,
         drain: drain(
-          requestedAt: now.subtract(const Duration(minutes: 4)).millisecondsSinceEpoch,
+          requestedAt: now
+              .subtract(const Duration(minutes: 4))
+              .millisecondsSinceEpoch,
         ),
       );
       expect(rows, hasLength(1));
@@ -1343,7 +1345,10 @@ void main() {
       );
       expect(rows, hasLength(1));
       expect(rows.single.name, 'Daemon');
-      expect(rows.single.description, contains('A new build is waiting to load'));
+      expect(
+        rows.single.description,
+        contains('A new build is waiting to load'),
+      );
       expect(rows.single.pause, isNull);
       expect(rows.single.host, isNull);
     });
@@ -1431,7 +1436,11 @@ void main() {
           'studio',
           healthy(),
           now,
-          drain: drain(kind: 'full', blockers: [turn('worker-a')], yielded: true),
+          drain: drain(
+            kind: 'full',
+            blockers: [turn('worker-a')],
+            yielded: true,
+          ),
           workerAgents: workers,
         ).single.pause,
         isNull,
@@ -1496,7 +1505,10 @@ void main() {
         ),
         workerAgents: workers,
       );
-      expect(reported.single.description, contains('waiting for 2 running turns'));
+      expect(
+        reported.single.description,
+        contains('waiting for 2 running turns'),
+      );
       expect(reported.single.pause, isNull);
     });
   });

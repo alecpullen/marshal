@@ -8688,7 +8688,11 @@ final _floorDrainStates = <_FloorDrainCase>[
       kind: 'full',
       fullReason: 'these agents are not socket-served',
       blockers: [
-        contract.DrainBlocker(owner: 'worker-a', name: 'worker-a', running: 2),
+        contract.DrainBlocker(
+          owner: 'agent:worker-a',
+          name: 'worker-a',
+          running: 2,
+        ),
       ],
     ),
   ),
@@ -8697,7 +8701,11 @@ final _floorDrainStates = <_FloorDrainCase>[
     _floorDrain(
       kind: 'full',
       blockers: [
-        contract.DrainBlocker(owner: 'worker-a', name: 'worker-a', running: 2),
+        contract.DrainBlocker(
+          owner: 'agent:worker-a',
+          name: 'worker-a',
+          running: 2,
+        ),
       ],
       yieldAsked: true,
     ),
@@ -8784,6 +8792,7 @@ Widget _floorRestarting(_FloorDrainCase drain, {StateKind? state}) =>
           ),
           shellNow,
           drain: drain.drain,
+          workerAgents: const {'worker-a'},
         ),
       ),
       now: shellNow,

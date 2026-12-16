@@ -7,7 +7,8 @@ import 'support/screens.dart';
 /// 390, 800 or 1440 wide, or with the text at twice its size. Each
 /// registered screen is pumped in every case at each width and scale; an
 /// overflow is a layout error the test binding catches, and a sideways
-/// scroll is any horizontal scrollable with somewhere to scroll to.
+/// scroll is any horizontal scrollable with somewhere to scroll to — a
+/// `DagCanvas` pans inside its own frame itself, so it carries none either.
 void main() {
   const widths = [390.0, 800.0, 1440.0];
   const scales = [1.0, 2.0];
@@ -34,23 +35,64 @@ void main() {
             final error = tester.takeException();
             expect(error, isNull, reason: '$error');
 
-            // design-system.md §4, §10: a screen never scrolls sideways. The
-            // one sideways scroll allowed is a DagCanvas's own frame, which
-            // pans when its columns do not fit at their least width.
             final sideways = [
               for (final s in tester.stateList<ScrollableState>(
                 find.byType(Scrollable),
               ))
                 if (s.position.axis == Axis.horizontal &&
-                    s.position.maxScrollExtent > 0 &&
-                    s.context.findAncestorWidgetOfExactType<DagCanvas>() ==
-                        null)
+                    s.position.maxScrollExtent > 0)
                   s.widget,
             ];
             expect(sideways, isEmpty, reason: 'scrolls sideways: $sideways');
           });
         }
       }
+
+      // A phone, held upright and turned, with the system font at 100% and
+      // 130%: a phone is not a narrow window, and its landscape shape is
+      // only 360 points tall. The order graph's frame pans there, so its
+      // fixtures are pumped in all four shapes: a phone-only sideways scroll
+      // or overflow would otherwise pass quietly.
+      if (!screen.name.startsWith('factory floor queue')) continue;
+      testWidgets('${screen.name} ($name) fits a phone, both ways', (
+        tester,
+      ) async {
+        const phones = [
+          (size: Size(360, 800), scale: 1.0),
+          (size: Size(360, 800), scale: 1.3),
+          (size: Size(800, 360), scale: 1.0),
+          (size: Size(800, 360), scale: 1.3),
+        ];
+        for (final phone in phones) {
+          final shape = '${phone.size} at text ×${phone.scale}';
+          tester.view.physicalSize = phone.size;
+          tester.view.devicePixelRatio = 1;
+          tester.platformDispatcher.textScaleFactorTestValue = phone.scale;
+          addTearDown(tester.view.reset);
+          addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+
+          await tester.pumpWidget(
+            EmberApp(brightness: Brightness.light, home: build()),
+          );
+
+          final error = tester.takeException();
+          expect(error, isNull, reason: '$shape: $error');
+
+          final sideways = [
+            for (final s in tester.stateList<ScrollableState>(
+              find.byType(Scrollable),
+            ))
+              if (s.position.axis == Axis.horizontal &&
+                  s.position.maxScrollExtent > 0)
+                s.widget,
+          ];
+          expect(sideways, isEmpty, reason: '$shape scrolls sideways');
+
+          // A fresh tree for the next shape: a screen that keeps state must
+          // be asked about each one on its own.
+          await tester.pumpWidget(const SizedBox.shrink());
+        }
+      });
     }
   }
 }

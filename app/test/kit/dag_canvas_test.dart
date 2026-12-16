@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 
@@ -372,12 +373,15 @@ void main() {
       width: 864,
     );
 
-    expect(find.byType(Scrollable), findsOneWidget);
+    // The frame pans the graph itself, so the screen never carries a sideways
+    // scrollable (design-system.md §4).
+    expect(find.byType(Scrollable), findsNothing);
     final tips = tester
         .widgetList<IconBtn>(find.byType(IconBtn))
         .map((button) => button.tooltip)
         .toList();
     expect(tips, contains('Show the columns to the right'));
+    final start = tester.getTopLeft(find.text('Order 0')).dx;
 
     // A chevron pans the frame; then the other side says there is more back.
     await tester.tap(
@@ -391,8 +395,17 @@ void main() {
         .map((button) => button.tooltip)
         .toList();
     expect(after, contains('Show the columns to the left'));
+    expect(find.byType(Scrollable), findsNothing);
 
-    // Three columns fit, so nothing scrolls.
+    // The first column has moved left by the chevron's page — one column at
+    // its least width and one gap — and the graph is clipped at the frame's
+    // edge rather than drawn outside it.
+    expect(
+      tester.getTopLeft(find.text('Order 0')).dx,
+      closeTo(start - (Layout.dagNodeMinWidth + Space.s24), 1),
+    );
+
+    // Three columns fit, so nothing pans.
     await pumpKit(
       tester,
       SizedBox(
@@ -402,6 +415,83 @@ void main() {
       width: 864,
     );
     expect(find.byType(Scrollable), findsNothing);
+    final fitted = tester
+        .widgetList<IconBtn>(find.byType(IconBtn))
+        .map((button) => button.tooltip)
+        .toList();
+    expect(fitted, isNot(contains('Show the columns to the right')));
+    expect(fitted, isNot(contains('Show the columns to the left')));
+  });
+
+  testWidgets('a drag pans the frame, and a wheel pans it too', (tester) async {
+    List<DagNodeData> chain(int columns) => [
+      for (var c = 0; c < columns; c++)
+        DagNodeData(
+          id: 'n$c',
+          badge: 'PR #$c',
+          title: 'Order $c',
+          status: Status.ready,
+          layer: c,
+          index: 0,
+          workerLabel: '',
+          metricLabel: '',
+        ),
+    ];
+    List<DagEdgeData> links(int columns) => [
+      for (var c = 1; c < columns; c++)
+        DagEdgeData(from: 'n${c - 1}', to: 'n$c', status: Status.ready),
+    ];
+
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 800,
+        child: DagCanvas(nodes: chain(5), edges: links(5)),
+      ),
+      width: 864,
+    );
+    final start = tester.getTopLeft(find.text('Order 0'));
+
+    // A drag to the left moves the graph that way inside its frame. The drag
+    // recognizer spends its first step on the drag slop, so the second step is
+    // the one that pans: 100.
+    final drag = await tester.startGesture(
+      tester.getCenter(find.text('Order 1')),
+      kind: PointerDeviceKind.mouse,
+    );
+    await drag.moveBy(const Offset(-20, 0));
+    await drag.moveBy(const Offset(-100, 0));
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(
+      tester.getTopLeft(find.text('Order 0')).dx,
+      closeTo(start.dx - 100, 1),
+    );
+    expect(find.byType(Scrollable), findsNothing);
+
+    // A horizontal wheel does the same, over the frame.
+    final pointer = TestPointer(1, PointerDeviceKind.trackpad);
+    await tester.sendEventToBinding(
+      pointer.hover(tester.getCenter(find.text('Order 1'))),
+    );
+    await tester.sendEventToBinding(pointer.scroll(const Offset(60, 0)));
+    await tester.pumpAndSettle();
+    expect(
+      tester.getTopLeft(find.text('Order 0')).dx,
+      closeTo(start.dx - 160, 1),
+    );
+
+    // The frame never pans past its ends: a drag back past the start leaves
+    // the first column where it started.
+    final back = await tester.startGesture(
+      tester.getCenter(find.text('Order 1')),
+      kind: PointerDeviceKind.mouse,
+    );
+    await back.moveBy(const Offset(20, 0));
+    await back.moveBy(const Offset(4000, 0));
+    await back.up();
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(find.text('Order 0')).dx, closeTo(start.dx, 1));
   });
 
   testWidgets('the narrow chain follows Layout.narrow, not the inner width', (

@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
@@ -364,7 +365,14 @@ class _LayeredDagState extends State<_LayeredDag>
     vsync: this,
     duration: const Duration(milliseconds: 1200),
   );
-  final ScrollController _pan = ScrollController();
+
+  /// How far the frame is panned right, and how far it can pan: the graph's
+  /// width less the frame's. The canvas moves the graph inside its own frame
+  /// itself rather than through a scrollable, so no screen scrolls sideways
+  /// (design-system.md §4): a drag, a horizontal wheel or an edge chevron pans
+  /// the frame, and it is clipped at its edges.
+  double _offset = 0;
+  double _extent = 0;
 
   /// How far a chevron at the frame's edge pans: a column and a gap.
   double _page = Layout.dagNodeWidth + Space.s24;
@@ -395,35 +403,21 @@ class _LayeredDagState extends State<_LayeredDag>
 
   @override
   void dispose() {
-    _pan.dispose();
     _flow.dispose();
     super.dispose();
   }
 
+  /// Pans the graph [delta] to the right inside its frame, as far as it goes.
   void _panTo(double delta) {
-    if (!_pan.hasClients) return;
-    final position = _pan.position;
-    final target = (position.pixels + delta)
-        .clamp(0.0, position.maxScrollExtent)
-        .toDouble();
-    _pan.jumpTo(target);
+    final next = (_offset + delta).clamp(0.0, _extent).toDouble();
+    if (next == _offset) return;
+    setState(() => _offset = next);
   }
 
   /// A chevron at the frame's edge while there is more of the graph that way.
   Widget _panEdge(BuildContext context, {required bool right}) {
-    final position = _pan.hasClients ? _pan.position : null;
-    final laid =
-        position != null &&
-        position.hasContentDimensions &&
-        position.hasViewportDimension;
-    // Before the frame's first layout the right edge is where the rest of the
-    // graph is, and the left is the start.
-    final show = !laid
-        ? right
-        : right
-        ? position.pixels < position.maxScrollExtent - 1
-        : position.pixels > 1;
-    if (!show) return const SizedBox.shrink();
+    final more = right ? _offset < _extent - 1 : _offset > 1;
+    if (!more) return const SizedBox.shrink();
     return Center(
       child: IconBtn(
         right ? Glyphs.chevron_right : Glyphs.chevron_left,
@@ -688,39 +682,52 @@ class _LayeredDagState extends State<_LayeredDag>
     );
 
     if (totalWidth <= widget.maxWidth + 0.5) {
+      _extent = 0;
+      _offset = 0;
       return Align(alignment: Alignment.topLeft, child: content);
     }
+
+    // The columns do not fit at their least width: the graph keeps its width
+    // and the frame pans over it, clipped at its edges. A drag, a horizontal
+    // wheel or an edge chevron moves it.
+    final extent = totalWidth - widget.maxWidth;
+    _extent = extent;
+    _offset = _offset.clamp(0.0, extent).toDouble();
     return SizedBox(
       width: widget.maxWidth,
       height: totalHeight,
-      child: Stack(
-        children: [
-          Positioned.fill(
-            child: SingleChildScrollView(
-              controller: _pan,
-              scrollDirection: Axis.horizontal,
-              child: content,
-            ),
+      child: Listener(
+        onPointerSignal: (event) {
+          if (event is PointerScrollEvent) _panTo(event.scrollDelta.dx);
+        },
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onHorizontalDragUpdate: (details) => _panTo(-details.delta.dx),
+          child: Stack(
+            clipBehavior: Clip.hardEdge,
+            children: [
+              Positioned(
+                left: -_offset,
+                top: 0,
+                width: totalWidth,
+                height: totalHeight,
+                child: content,
+              ),
+              Positioned(
+                left: 0,
+                top: 0,
+                bottom: 0,
+                child: _panEdge(context, right: false),
+              ),
+              Positioned(
+                right: 0,
+                top: 0,
+                bottom: 0,
+                child: _panEdge(context, right: true),
+              ),
+            ],
           ),
-          Positioned(
-            left: 0,
-            top: 0,
-            bottom: 0,
-            child: AnimatedBuilder(
-              animation: _pan,
-              builder: (context, _) => _panEdge(context, right: false),
-            ),
-          ),
-          Positioned(
-            right: 0,
-            top: 0,
-            bottom: 0,
-            child: AnimatedBuilder(
-              animation: _pan,
-              builder: (context, _) => _panEdge(context, right: true),
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }

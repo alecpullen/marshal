@@ -14,6 +14,14 @@ var ErrFactoryWorkerFailed = errors.New("factory worker turn failed")
 var ErrFactoryRefused = errors.New("factory effect refused before dispatch")
 var ErrFactoryUncertain = errors.New("factory effect outcome uncertain")
 
+// factoryStopOwnershipChanged is the stop reason a set_ready carries when the pull
+// request it was about to mark ready is no longer the one the round stands on: its
+// identity, branch, base or head moved outside factory ownership. It is the one
+// refusal of that step that is a conflict, which is what keeps `conflict` meaning
+// ownership and nothing else (design D2): every other refusal the step can make
+// names its own cause.
+const factoryStopOwnershipChanged = "ownership_changed"
+
 // ErrFactoryYielded is a worker turn the operator asked to pause: the turn ended
 // with `cancelled` because the drain's yield was recorded on it, not because it
 // failed (fast restart 5, R5). The step is neither completed nor failed — its
@@ -303,6 +311,7 @@ func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (Factory
 				}
 			}
 			o.BaseAdvance, o.BaseUnproven = f.baseAdvance(ctx, item, p, o.RemoteHead)
+			o.HeadAdvance = f.headAdvance(ctx, item, p, o.RemoteHead)
 		}
 	} else if item.Branch != "" {
 		p, e := forge.FindFactoryPR(ctx, repo, item.Branch, factoryPRBase(item), cred)
@@ -386,6 +395,34 @@ func (f *factoryEffects) baseAdvance(ctx context.Context, item FactoryItem, p Fa
 		return nil, true
 	}
 	return nil, false
+}
+
+// headAdvance asks the bridge's git whether the head the forge reports for the
+// item's delivery PR descends from the head the journal recorded for it, when
+// that is the one way the pull request differs from the record
+// (factoryHeadAdvanceCandidate). It is the base's question asked of the head
+// (design D2): a head that descends from the recorded one is a push on top of
+// the factory's own work, which the factory adopts; a head that does not descend
+// from it is the person's, and so is one git could not settle, so only a proof
+// is answered here and the two noes fall to the ownership check as they always
+// did. The question costs a refresh of the mirror, so it is asked only where the
+// answer can be used: on an item that is stopped on nothing and has no step in
+// flight.
+func (f *factoryEffects) headAdvance(ctx context.Context, item FactoryItem, p FactoryPR, remoteHead string) *FactoryBaseAdvance {
+	if f.git == nil || item.Decision != nil {
+		return nil
+	}
+	if n := len(item.Effects); n > 0 && item.Effects[n-1].Status != "completed" {
+		return nil
+	}
+	from, ok := factoryHeadAdvanceCandidate(item, p, remoteHead)
+	if !ok {
+		return nil
+	}
+	if f.git.HeadDescent(ctx, item, from, p.HeadSHA) != factoryBaseDescends {
+		return nil
+	}
+	return &FactoryBaseAdvance{From: from, To: p.HeadSHA}
 }
 
 // targetHead reads the head of the item's approved target branch from the
@@ -773,9 +810,14 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		}
 		stored := item.PRs[len(item.PRs)-1]
 		if before.Number != stored.Number || factoryForgeID(before) != factoryForgeID(stored) || before.State != "open" {
+			// The pull request the journal opened is not the one the forge reports:
+			// that is ownership, so the decision it raises is a conflict (design D2).
+			out.StopReason = factoryStopOwnershipChanged
 			return out, fmt.Errorf("%w: PR identity or state changed", ErrFactoryRefused)
 		}
 		if e.Kind == "set_ready" && (!factoryPRMatches(item, before) || before.HeadSHA != e.ExpectedHead || !before.Draft || !factoryReadyBaseSeen(item, before.BaseSHA, e.ExpectedBase)) {
+			// The same pull request on another branch, base or head: ownership too.
+			out.StopReason = factoryStopOwnershipChanged
 			return out, fmt.Errorf("%w: PR revision changed", ErrFactoryRefused)
 		}
 		// The description is written for the revision the pre-check confirmed
@@ -797,21 +839,20 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 				// round the journal opened and no implementer filled, or a repair
 				// that ended in a decision before it ran. The head still carries
 				// the work the newest round that did implement wrote, so the
-				// description borrows that narration rather than refusing — the
-				// refusal is permanent, because nothing rewrites the round and a
-				// retry resumes into this same step.
-				narrated, ok := factoryNarratedRound(item)
-				if !ok {
-					return out, fmt.Errorf("%w: no round carries narration", ErrFactoryRefused)
-				}
-				if round.Implementation == nil {
-					round.Implementation = narrated.Implementation
-				} else {
-					// The round's own record is not touched: only the copy the
-					// body is composed from borrows the narration.
-					copied := *round.Implementation
-					copied.Narration = narrated.Implementation.Narration
-					round.Implementation = &copied
+				// description borrows that narration when there is one; a round with
+				// none to borrow is described from its own report (design D2), which
+				// is the composer's to write. Neither is a refusal: a description
+				// nobody wrote is not a question for a person.
+				if narrated, ok := factoryNarratedRound(item); ok {
+					if round.Implementation == nil {
+						round.Implementation = narrated.Implementation
+					} else {
+						// The round's own record is not touched: only the copy the
+						// body is composed from borrows the narration.
+						copied := *round.Implementation
+						copied.Narration = narrated.Implementation.Narration
+						round.Implementation = &copied
+					}
 				}
 			}
 			// The fetch is best effort (spec D11): it runs under a

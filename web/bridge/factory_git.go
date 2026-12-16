@@ -818,6 +818,16 @@ func (g *factoryGit) BaseAdvanced(ctx context.Context, item FactoryItem, oldBase
 	return g.BaseDescent(ctx, item, oldBase, newBase) == factoryBaseDescends
 }
 
+// HeadDescent answers whether newHead descends from oldHead in the repository as
+// the remote has it now: the head the forge reports for the item's delivery PR
+// moved forward from the head the journal recorded, rather than being rewritten.
+// It is the same question BaseDescent asks of a base, and it is asked of the
+// same mirror; only the meaning differs, so it answers in the same three values
+// and a caller reads no proof as "the person's" (design D2).
+func (g *factoryGit) HeadDescent(ctx context.Context, item FactoryItem, oldHead, newHead string) factoryBaseProof {
+	return g.BaseDescent(ctx, item, oldHead, newHead)
+}
+
 // isGitExit reports whether err is git exiting with the given status, as
 // opposed to failing to run, being cancelled or timing out.
 func isGitExit(err error, code int) bool {

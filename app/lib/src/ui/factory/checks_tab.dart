@@ -153,10 +153,7 @@ class _ChecksTabState extends State<ChecksTab> {
           ],
         ),
         const SizedBox(height: Space.s6),
-        Text(
-          ocr.summaryWords,
-          style: e.small.tint(ocr.clean ? e.muted : e.fg),
-        ),
+        Text(ocr.summaryWords, style: e.small.tint(ocr.clean ? e.muted : e.fg)),
         if (facts.isNotEmpty) ...[
           const SizedBox(height: Space.s8),
           Rows([
@@ -176,7 +173,11 @@ class _ChecksTabState extends State<ChecksTab> {
           const SizedBox(height: Space.s4),
           Rows([
             for (final path in ocr.excludedPaths)
-              RowItem(name: path, description: 'Not eligible for review', mono: true),
+              RowItem(
+                name: path,
+                description: 'Not eligible for review',
+                mono: true,
+              ),
           ]),
         ],
         if (ocr.failures.isNotEmpty) ...[

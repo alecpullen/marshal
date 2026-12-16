@@ -4379,8 +4379,7 @@ final screens = <ScreenCase>[
     name: 'work item checks · open code review',
     ready: () => _ocrChecksTab(),
     states: {
-      for (final kind in requiredStates)
-        kind: () => _ocrChecksTab(state: kind),
+      for (final kind in requiredStates) kind: () => _ocrChecksTab(state: kind),
     },
   ),
   ScreenCase(

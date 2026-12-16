@@ -2270,7 +2270,6 @@ class WorkItemOcr {
 
   /// The destination the run sent the change to, in one line.
   String get destinationWords {
-    if (provider.isEmpty && model.isEmpty) return model;
     if (provider.isEmpty) return model;
     if (model.isEmpty) return provider;
     return '$provider/$model';
@@ -2324,9 +2323,11 @@ class WorkItemOcr {
     return switch (state) {
       OcrRunState.running => 'Still running: no evidence yet.',
       OcrRunState.complete =>
-        comments == 0
-            ? 'Reviewed every eligible file and commented on nothing.'
-            : '$comments $many beside the verdict.',
+        comments > 0
+            ? '$comments $many beside the verdict.'
+            : eligible <= 0
+            ? 'Completed, but no eligible file was reported to review.'
+            : 'Reviewed every eligible file and commented on nothing.',
       OcrRunState.partial =>
         'Partial: $comments $many${why.isEmpty ? '' : ' — $why'}.',
       OcrRunState.skipped =>
@@ -2395,10 +2396,12 @@ WorkItemOcr? ocrOfRound(FactoryRound? round) {
   final coverage = run.coverage;
   final usage = run.usage;
   final carriedFrom = (round.carriedReviewFrom ?? '').trim();
-  final matches = run.baseSHA == round.baseSHA &&
+  final matches =
+      run.baseSHA == round.baseSHA &&
       run.headSHA == round.headSHA &&
       run.approvalRevision == round.approvalRevision;
-  final carried = !matches && carriedFrom.isNotEmpty && run.headSHA == carriedFrom;
+  final carried =
+      !matches && carriedFrom.isNotEmpty && run.headSHA == carriedFrom;
   final findings = <WorkItemOcrFinding>[
     for (final finding in run.findings ?? const <FactoryOCRFinding>[])
       WorkItemOcrFinding(

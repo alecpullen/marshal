@@ -611,7 +611,8 @@ class HandoffModel extends ChangeNotifier {
   /// default. A working draft carries no OCR setting of its own, so the
   /// handoff review shows the project's choice rather than making a second
   /// one the conversion would lose.
-  OcrSetting get ocrSetting => (valueOf(HandoffField.ocr) as OcrSetting?) ?? defaults.ocr;
+  OcrSetting get ocrSetting =>
+      (valueOf(HandoffField.ocr) as OcrSetting?) ?? defaults.ocr;
 
   /// The offered profile the OCR setting names, or null when the host offers
   /// none under that alias — a saved profile that is gone must stay visible

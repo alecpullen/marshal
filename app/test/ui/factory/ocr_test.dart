@@ -11,24 +11,22 @@ import '../../model/support.dart';
 /// cost and findings, and — the review focus — a skipped or stale run with no
 /// comments that must not read as a clean result.
 void main() {
-  WorkItemView view({
-    FactoryOCRRun? ocrRun,
-    String? carriedReviewFrom,
-  }) => WorkItemView.of(
-    'local',
-    factoryItem(
-      id: 'item-ocr',
-      state: 'checking',
-      rounds: [
-        factoryRound(
-          number: 1,
-          ci: factoryCI(checks: [factoryCheck(name: 'test')]),
-          carriedReviewFrom: carriedReviewFrom,
-          ocrRun: ocrRun,
+  WorkItemView view({FactoryOCRRun? ocrRun, String? carriedReviewFrom}) =>
+      WorkItemView.of(
+        'local',
+        factoryItem(
+          id: 'item-ocr',
+          state: 'checking',
+          rounds: [
+            factoryRound(
+              number: 1,
+              ci: factoryCI(checks: [factoryCheck(name: 'test')]),
+              carriedReviewFrom: carriedReviewFrom,
+              ocrRun: ocrRun,
+            ),
+          ],
         ),
-      ],
-    ),
-  );
+      );
 
   Widget checks(
     WorkItemView item, {
@@ -59,7 +57,9 @@ void main() {
   testWidgets('a running run says it is still running and shows no coverage', (
     tester,
   ) async {
-    await tester.pumpWidget(checks(view(ocrRun: factoryOcrRun(state: 'running'))));
+    await tester.pumpWidget(
+      checks(view(ocrRun: factoryOcrRun(state: 'running'))),
+    );
     expect(find.text('OPEN CODE REVIEW'), findsOneWidget);
     expect(find.text('Still running: no evidence yet.'), findsOneWidget);
     expect(find.text('Coverage'), findsNothing);
@@ -117,11 +117,11 @@ void main() {
     );
 
     await tester.pumpWidget(checks(item));
+    expect(find.textContaining('Partial: 1 comment'), findsOneWidget);
     expect(
-      find.textContaining('Partial: 1 comment'),
+      find.textContaining('not every eligible file was reviewed'),
       findsOneWidget,
     );
-    expect(find.textContaining('not every eligible file was reviewed'), findsOneWidget);
     expect(find.text('reviewed 2 of 4 eligible files'), findsOneWidget);
     expect(find.text('high · correctness'), findsOneWidget);
     expect(find.textContaining('app/lib/src/a.dart:12-18'), findsOneWidget);
@@ -201,8 +201,10 @@ void main() {
 
     await tester.pumpWidget(checks(item));
     expect(
-      find.text('Stale: this evidence was keyed to another range than the one '
-          'on screen.'),
+      find.text(
+        'Stale: this evidence was keyed to another range than the one '
+        'on screen.',
+      ),
       findsOneWidget,
     );
     expect(
@@ -211,9 +213,7 @@ void main() {
     );
   });
 
-  testWidgets('carried evidence keeps its original provenance', (
-    tester,
-  ) async {
+  testWidgets('carried evidence keeps its original provenance', (tester) async {
     final item = view(
       carriedReviewFrom: 'head-0',
       ocrRun: factoryOcrRun(
@@ -228,8 +228,10 @@ void main() {
 
     await tester.pumpWidget(checks(item));
     expect(
-      find.text('Carried from head-0: this evidence described that head, not '
-          'the one on screen.'),
+      find.text(
+        'Carried from head-0: this evidence described that head, not '
+        'the one on screen.',
+      ),
       findsOneWidget,
     );
   });

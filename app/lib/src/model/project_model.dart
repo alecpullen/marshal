@@ -167,10 +167,7 @@ class ProjectDraft {
   /// The digest the host offered for [alias] when the draft was read: what the
   /// person's choice was made against. Empty when the host offers no such
   /// profile, which is a choice that has to be made again anyway.
-  static String _ocrDigestOf(
-    List<FactoryOCRProfile>? offered,
-    String? alias,
-  ) {
+  static String _ocrDigestOf(List<FactoryOCRProfile>? offered, String? alias) {
     final name = (alias ?? '').trim();
     if (name.isEmpty) return '';
     for (final profile in offered ?? const <FactoryOCRProfile>[]) {
@@ -246,6 +243,11 @@ class ProjectDraft {
   /// has changed since is a different destination, so the choice has to be
   /// made again (factory OCR D2). It is never written: a default carries no
   /// descriptor.
+  ///
+  /// This comparison holds while the page holds the draft. A choice saved
+  /// before the profile changed is refused by the bridge at approval
+  /// (`factoryVerifyOCRConfig`), which compares the stored digest against the
+  /// profile the host offers now.
   final String ocrDigest;
 
   /// This draft with the named fields replaced.
@@ -388,9 +390,7 @@ class ProjectDraft {
     if (ocrModeWord.isEmpty && profile.isEmpty) {
       factory.remove('ocr');
     } else {
-      final ocr = <String, dynamic>{
-        ...?stored.factoryDefaults?.ocr?.toJson(),
-      };
+      final ocr = <String, dynamic>{...?stored.factoryDefaults?.ocr?.toJson()};
       // A resolved descriptor is never stored as a default, even one a stored
       // record somehow carried: only the mode and the alias are the project's.
       ocr.remove('digest');
@@ -1161,10 +1161,7 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
             in version.settings.ocrProfiles ?? const <FactoryOCRProfile>[])
           profile,
       ];
-      _draft = ProjectDraft.of(
-        version.settings,
-        ocrProfiles: _ocrProfiles,
-      );
+      _draft = ProjectDraft.of(version.settings, ocrProfiles: _ocrProfiles);
       _saveState = SaveState.clean;
       _saveError = null;
       _lastRead = _now();
@@ -1588,10 +1585,7 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
       final version = await _write(next, _etag);
       _stored = version.settings;
       _etag = version.etag;
-      _draft = ProjectDraft.of(
-        version.settings,
-        ocrProfiles: _ocrProfiles,
-      );
+      _draft = ProjectDraft.of(version.settings, ocrProfiles: _ocrProfiles);
       _saveState = SaveState.clean;
       _saveError = null;
       _lastRead = _now();

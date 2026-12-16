@@ -1299,14 +1299,8 @@ void main() {
       expect(model.words(HandoffField.ocr), 'Shadow \u00b7 local');
       expect(find.textContaining('http://127.0.0.1:11434'), findsWidgets);
       expect(find.textContaining('qwen3-coder'), findsWidgets);
-      expect(
-        find.textContaining('nothing leaves this machine'),
-        findsNothing,
-      );
-      expect(
-        model.ocrDisclosure,
-        contains('http://127.0.0.1:11434'),
-      );
+      expect(find.textContaining('nothing leaves this machine'), findsNothing);
+      expect(model.ocrDisclosure, contains('http://127.0.0.1:11434'));
       expect(model.ocrBlocker, isNull);
       expect(model.canApprove, isTrue);
       // The draft carries the alias alone: the host resolves the descriptor.

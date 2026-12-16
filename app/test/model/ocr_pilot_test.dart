@@ -23,34 +23,37 @@ void main() {
     rounds: [for (final round in rounds) FactoryRound.fromJson(round)],
   );
 
-  test('the selected round is the latest head, not an earlier complete run', () {
-    final item = itemWith([pilotRoundOneWire(), pilotRoundTwoWire()]);
-    final view = WorkItemView.of('local', item);
-    final ocr = view.ocr!;
+  test(
+    'the selected round is the latest head, not an earlier complete run',
+    () {
+      final item = itemWith([pilotRoundOneWire(), pilotRoundTwoWire()]);
+      final view = WorkItemView.of('local', item);
+      final ocr = view.ocr!;
 
-    // Round 1's complete run is not the selected round's evidence: round 2's
-    // budget-stopped partial run is.
-    expect(ocr.state, OcrRunState.partial);
-    expect(ocr.reason, 'incomplete_coverage');
-    expect(ocr.budgetExceeded, isTrue);
-    expect(ocr.stale, isFalse);
-    expect(ocr.clean, isFalse);
-    expect(ocr.summaryWords, contains('Partial'));
-    expect(ocr.coverageWords, 'reviewed 2 of 4 eligible files');
-    expect(ocr.elapsedWords, '1m 36s');
-    expect(ocr.findings.map((finding) => finding.locationWords), [
-      'lib/orders/refund.dart:9',
-    ]);
-    // Round 1's findings did not leak into the selected round.
-    expect(
-      ocr.findings.any((finding) => finding.path == 'lib/orders/order.dart'),
-      isFalse,
-    );
-    expect(
-      ocr.findings.any((finding) => finding.path == 'lib/orders/idle.dart'),
-      isFalse,
-    );
-  });
+      // Round 1's complete run is not the selected round's evidence: round 2's
+      // budget-stopped partial run is.
+      expect(ocr.state, OcrRunState.partial);
+      expect(ocr.reason, 'incomplete_coverage');
+      expect(ocr.budgetExceeded, isTrue);
+      expect(ocr.stale, isFalse);
+      expect(ocr.clean, isFalse);
+      expect(ocr.summaryWords, contains('Partial'));
+      expect(ocr.coverageWords, 'reviewed 2 of 4 eligible files');
+      expect(ocr.elapsedWords, '1m 36s');
+      expect(ocr.findings.map((finding) => finding.locationWords), [
+        'lib/orders/refund.dart:9',
+      ]);
+      // Round 1's findings did not leak into the selected round.
+      expect(
+        ocr.findings.any((finding) => finding.path == 'lib/orders/order.dart'),
+        isFalse,
+      );
+      expect(
+        ocr.findings.any((finding) => finding.path == 'lib/orders/idle.dart'),
+        isFalse,
+      );
+    },
+  );
 
   test('the final findings are the reviewer\'s, never the shadow evidence', () {
     final item = itemWith([pilotRoundOneWire(), pilotRoundTwoWire()]);
@@ -70,9 +73,11 @@ void main() {
     // The shadow finding stays in its own list, at its own location.
     expect(ocr.findings.single.explanation, contains('currency'));
     expect(
-      view.findings.any((finding) => ocr.findings.any(
-            (shadow) => finding.detail.contains(shadow.locationWords),
-          )),
+      view.findings.any(
+        (finding) => ocr.findings.any(
+          (shadow) => finding.detail.contains(shadow.locationWords),
+        ),
+      ),
       isFalse,
     );
   });
@@ -93,7 +98,9 @@ void main() {
     expect(duplicate.locationWords, 'lib/orders/order.dart:42-44');
     expect(duplicate.severity, 'high');
     expect(
-      view.findings.any((finding) => finding.detail == 'blocking · lib/orders/order.dart:42'),
+      view.findings.any(
+        (finding) => finding.detail == 'blocking · lib/orders/order.dart:42',
+      ),
       isTrue,
       reason: 'the Marshal reviewer reported the same place',
     );
@@ -105,7 +112,9 @@ void main() {
     );
     expect(additional.locationWords, 'lib/orders/idle.dart:12');
     expect(
-      view.findings.any((finding) => finding.detail.contains('lib/orders/idle.dart')),
+      view.findings.any(
+        (finding) => finding.detail.contains('lib/orders/idle.dart'),
+      ),
       isFalse,
     );
 
@@ -118,19 +127,25 @@ void main() {
     );
   });
 
-  test('the budget stop is partial, keeps its findings, and is never clean', () {
-    final item = itemWith([pilotRoundTwoWire()]);
-    final view = WorkItemView.of('local', item);
-    final ocr = view.ocr!;
+  test(
+    'the budget stop is partial, keeps its findings, and is never clean',
+    () {
+      final item = itemWith([pilotRoundTwoWire()]);
+      final view = WorkItemView.of('local', item);
+      final ocr = view.ocr!;
 
-    expect(ocr.state, OcrRunState.partial);
-    expect(ocr.budgetExceeded, isTrue);
-    expect(ocr.totalTokens, 150000);
-    expect(ocr.clean, isFalse);
-    expect(ocr.findings, hasLength(1));
-    expect(ocr.reasonWords, 'not every eligible file was reviewed');
-    expect(ocr.summaryWords, contains('not every eligible file was reviewed'));
-  });
+      expect(ocr.state, OcrRunState.partial);
+      expect(ocr.budgetExceeded, isTrue);
+      expect(ocr.totalTokens, 150000);
+      expect(ocr.clean, isFalse);
+      expect(ocr.findings, hasLength(1));
+      expect(ocr.reasonWords, 'not every eligible file was reviewed');
+      expect(
+        ocr.summaryWords,
+        contains('not every eligible file was reviewed'),
+      );
+    },
+  );
 
   test('a plan omission OCR missed stays a blocking reviewer finding', () {
     final item = itemWith([pilotRoundOneWire(), pilotRoundTwoWire()]);
@@ -140,7 +155,8 @@ void main() {
     // OCR's findings do not mention the missing task at all...
     expect(
       ocr.findings.any(
-        (finding) => finding.explanation.toLowerCase().contains('refund') &&
+        (finding) =>
+            finding.explanation.toLowerCase().contains('refund') &&
             finding.explanation.toLowerCase().contains('task'),
       ),
       isFalse,

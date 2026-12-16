@@ -182,8 +182,8 @@ void main() {
     addTearDown(model.dispose);
     model.setNoRequiredCIAcknowledged(true);
 
-    final wire = jsonDecode(jsonEncode(model.draft.toJson()))
-        as Map<String, dynamic>;
+    final wire =
+        jsonDecode(jsonEncode(model.draft.toJson())) as Map<String, dynamic>;
     final config = wire['config'] as Map<String, dynamic>;
     // A project names a profile; the host resolves the descriptor, so the
     // request carries the alias alone (factory OCR D2, D3).

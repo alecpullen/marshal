@@ -580,10 +580,7 @@ void main() {
       effect(id: 'resume-1', kind: 'resume', status: 'completed'),
     ];
     expect(
-      stateFor([
-        ...resumed,
-        effect(id: 'implement-2', status: 'dispatched'),
-      ]),
+      stateFor([...resumed, effect(id: 'implement-2', status: 'dispatched')]),
       WorkerState.working,
     );
     expect(
@@ -614,71 +611,77 @@ void main() {
     );
   });
 
-  test('another worker\u2019s step does not decide this worker\u2019s state', () {
-    final reviewer = factoryWorker(
-      agentId: 'agent-reviewer',
-      role: 'reviewer',
-      spawnEffectId: 'spawn-reviewer',
-    );
-    final implementer = factoryWorker(
-      agentId: 'agent-impl',
-      role: 'implementer',
-      spawnEffectId: 'spawn-impl',
-    );
-    // The implementer finished its round; the reviewer is working. Each
-    // worker reads its own role's newest step.
-    final item = factoryItem(
-      workers: [implementer, reviewer],
-      effects: [
-        effect(
-          id: 'spawn-impl',
-          kind: 'spawn',
-          status: 'completed',
-          workerRole: 'implementer',
-        ),
-        effect(id: 'impl-1', status: 'completed'),
-        effect(
-          id: 'spawn-reviewer',
-          kind: 'spawn',
-          status: 'completed',
-          workerRole: 'reviewer',
-        ),
-        effect(
-          id: 'review-1',
-          kind: 'review',
-          status: 'dispatched',
-          workerRole: 'reviewer',
-        ),
-      ],
-    );
-    expect(workerStateOf(item, implementer), WorkerState.finished);
-    expect(workerStateOf(item, reviewer), WorkerState.working);
-  });
+  test(
+    'another worker\u2019s step does not decide this worker\u2019s state',
+    () {
+      final reviewer = factoryWorker(
+        agentId: 'agent-reviewer',
+        role: 'reviewer',
+        spawnEffectId: 'spawn-reviewer',
+      );
+      final implementer = factoryWorker(
+        agentId: 'agent-impl',
+        role: 'implementer',
+        spawnEffectId: 'spawn-impl',
+      );
+      // The implementer finished its round; the reviewer is working. Each
+      // worker reads its own role's newest step.
+      final item = factoryItem(
+        workers: [implementer, reviewer],
+        effects: [
+          effect(
+            id: 'spawn-impl',
+            kind: 'spawn',
+            status: 'completed',
+            workerRole: 'implementer',
+          ),
+          effect(id: 'impl-1', status: 'completed'),
+          effect(
+            id: 'spawn-reviewer',
+            kind: 'spawn',
+            status: 'completed',
+            workerRole: 'reviewer',
+          ),
+          effect(
+            id: 'review-1',
+            kind: 'review',
+            status: 'dispatched',
+            workerRole: 'reviewer',
+          ),
+        ],
+      );
+      expect(workerStateOf(item, implementer), WorkerState.finished);
+      expect(workerStateOf(item, reviewer), WorkerState.working);
+    },
+  );
 
-  test('a fresh worker of the same role stops the older worker\u2019s scan', () {
-    final old = factoryWorker(
-      agentId: 'agent-impl-1',
-      role: 'implementer',
-      spawnEffectId: 'spawn-1',
-    );
-    final fresh = factoryWorker(
-      agentId: 'agent-impl-2',
-      role: 'implementer',
-      spawnEffectId: 'spawn-2',
-    );
-    final item = factoryItem(
-      workers: [old, fresh],
-      effects: [
-        effect(id: 'spawn-1', kind: 'spawn', status: 'completed'),
-        effect(id: 'impl-1', status: 'completed'),
-        effect(id: 'spawn-2', kind: 'spawn', status: 'completed'),
-        effect(id: 'impl-2', status: 'dispatched'),
-      ],
-    );
-    // The older worker is done; only the newer one reads the newer step.
-    expect(workerStateOf(item, old), WorkerState.finished);
-    expect(workerStateOf(item, fresh), WorkerState.working);
-  });
+  test(
+    'a fresh worker of the same role stops the older worker\u2019s scan',
+    () {
+      final old = factoryWorker(
+        agentId: 'agent-impl-1',
+        role: 'implementer',
+        spawnEffectId: 'spawn-1',
+      );
+      final fresh = factoryWorker(
+        agentId: 'agent-impl-2',
+        role: 'implementer',
+        spawnEffectId: 'spawn-2',
+      );
+      final item = factoryItem(
+        workers: [old, fresh],
+        effects: [
+          effect(id: 'spawn-1', kind: 'spawn', status: 'completed'),
+          effect(id: 'impl-1', status: 'completed'),
+          effect(id: 'spawn-2', kind: 'spawn', status: 'completed'),
+          effect(id: 'impl-2', status: 'dispatched'),
+        ],
+      );
+      // The older worker is done; only the newer one reads the newer step.
+      expect(workerStateOf(item, old), WorkerState.finished);
+      expect(workerStateOf(item, fresh), WorkerState.working);
+    },
+  );
 
   test('an unreadable time is unknown, not an epoch', () {
     List<ActivityEntry> activity(String at) => activityOf(

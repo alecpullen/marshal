@@ -149,9 +149,9 @@ func (g *gitRunner) attachFactoryBranch(ctx context.Context, dir, branch, head s
 	if current != "" && current != head {
 		return fmt.Errorf("factory: local delivery branch points to a different commit")
 	}
-	args := []string{"switch", "--no-guess", branch}
+	args := []string{"switch", "--no-guess", "--no-overwrite-ignore", branch}
 	if current == "" {
-		args = []string{"switch", "--no-track", "-c", branch, head}
+		args = []string{"switch", "--no-track", "--no-overwrite-ignore", "-c", branch, head}
 	}
 	if _, err := g.runCtx(ctx, dir, Credential{}, args...); err != nil {
 		return fmt.Errorf("factory: attach delivery branch: %w", err)

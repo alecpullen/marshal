@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -415,5 +418,434 @@ func TestFactoryAdvanceRepublishesAFailedPublish(t *testing.T) {
 	}
 	if e == nil || e.Kind != "publish" {
 		t.Fatalf("a failed publish derived %+v, want a publish", e)
+	}
+}
+
+func (r *repairFixture) detachedPublish(divergent bool, overlap bool, status string) (FactoryItem, string) {
+	t := r.t
+	t.Helper()
+	// The publish goes through the real adapter and controller. The simulated
+	// worker is idle after the implementation effect recorded its result.
+	tr := &captureTransport{results: map[string]json.RawMessage{
+		"session/end_work": json.RawMessage(`{}`),
+	}}
+	child := &Child{Transport: tr}
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(child.Stop)
+	rt := r.fleet.runtimes[r.worker.AgentID]
+	rt.child, rt.reg = child, NewRegistry(child)
+	rt.reg.track(r.worker.SessionID, AgentPath(r.depWork))
+	r.ctrl.effects = NewFactoryEffects(r.fleet)
+	base, oldHead := r.depAt, r.depAt
+	var seed, seedTree string
+	if divergent {
+		input := factorySeedFilePath(r.dep.ID, "plan.md")
+		set := func(path, body string) {
+			t.Helper()
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(r.depWork, path)), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(r.depWork, path), []byte(body), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Record the original seed, then replay it onto the common base.
+		gitText(t, r.depWork, "checkout", "--detach", r.needAt)
+		spec := factorySeedFilePath(r.dep.ID, "spec.md")
+		set(input, r.dep.Approvals[0].Plan)
+		set(spec, r.dep.Approvals[0].Spec)
+		gitText(t, r.depWork, "add", "--", input, spec)
+		gitText(t, r.depWork, "commit", "-m", "initial seed")
+		seed = gitText(t, r.depWork, "rev-parse", "HEAD")
+		seedTree = gitText(t, r.depWork, "rev-parse", "HEAD^{tree}")
+		gitText(t, r.depWork, "checkout", r.dep.Branch)
+		gitText(t, r.depWork, "cherry-pick", seed)
+		gitText(t, r.depWork, "push", "origin", r.dep.Branch)
+		oldHead = gitText(t, r.depWork, "rev-parse", "HEAD")
+		gitText(t, r.depWork, "checkout", "--detach", base)
+		if overlap {
+			set(input, "candidate plan\n")
+			gitText(t, r.depWork, "add", "--", input)
+		}
+	} else {
+		gitText(t, r.depWork, "checkout", "--detach", oldHead)
+	}
+	restackTree := gitText(t, r.depWork, "rev-parse", oldHead+"^{tree}")
+	for n := 0; n < 4; n++ {
+		setLine(t, r.depWork, fmt.Sprintf("line %d", n+1), fmt.Sprintf("candidate line %d", n+1))
+		gitText(t, r.depWork, "add", "f.txt")
+		gitText(t, r.depWork, "commit", "-m", "candidate work")
+	}
+	candidate := gitText(t, r.depWork, "rev-parse", "HEAD")
+	tree := gitText(t, r.depWork, "rev-parse", "HEAD^{tree}")
+	item, err := r.store.Update(r.dep.ID, "detached", r.dep.Version, json.RawMessage(`{}`), func(i *FactoryItem) error {
+		i.PRs[len(i.PRs)-1].HeadSHA = oldHead
+		i.BaseSHA = base
+		i.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, BaseSHA: base, HeadSHA: candidate, TreeSHA: tree, ImplementEffectID: "implement-detached"}}
+		if divergent {
+			i.Effects = append(i.Effects,
+				FactoryEffect{ID: "original-seed", Kind: "seed", Status: "completed", ApprovalRevision: 1, Outcome: &FactoryOutcome{EffectID: "original-seed", Confirmed: true, HeadSHA: seed, TreeSHA: seedTree}},
+				FactoryEffect{ID: "restacked-seed", Kind: "restack", Status: "completed", ApprovalRevision: 1, Outcome: &FactoryOutcome{EffectID: "restacked-seed", Confirmed: true, BaseSHA: base, HeadSHA: oldHead, TreeSHA: restackTree}},
+			)
+		}
+		i.Effects = append(i.Effects,
+			FactoryEffect{ID: "implement-detached", Kind: "implement", Status: "completed", WorkerRole: "implementer", Worker: &r.worker, Round: 1, ApprovalRevision: 1, ExpectedBase: base, Outcome: &FactoryOutcome{
+				EffectID: "implement-detached", Confirmed: true, HeadSHA: candidate, TreeSHA: tree,
+				Report: &FactoryReport{OperationID: "implement-detached", Outcome: "complete"},
+			}},
+			FactoryEffect{ID: "publish-detached", Kind: "publish", Status: status, WorkerRole: "implementer", Worker: &r.worker, ApprovalRevision: 1, ExpectedHead: candidate, ExpectedBase: base},
+		)
+		i.State = "repairing"
+		if status == "uncertain" {
+			factoryDecision(i, "recovery", "an arbitrary old daemon error", r.now)
+		}
+		return nil
+	}, r.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return item, candidate
+}
+
+func TestFactoryRecoversDetachedPublish(t *testing.T) {
+	for _, tc := range []struct {
+		name, refusal      string
+		divergent, overlap bool
+		alter              func(*repairFixture, string)
+	}{
+		{name: "direct descendant with an existing branch"},
+		{name: "direct descendant without a branch", alter: func(r *repairFixture, _ string) { gitText(r.t, r.depWork, "branch", "-D", r.dep.Branch) }},
+		{name: "restacked seed", divergent: true},
+		{name: "restacked seed without its original commit", divergent: true, alter: func(r *repairFixture, _ string) {
+			var seed string
+			// The original seed was made on the need's head before restacking.
+			// Its object is loose in this fixture, as it would be absent from
+			// a fresh clone which only fetched the current delivery head.
+			raw := gitText(r.t, r.depWork, "reflog", "--format=%H", "HEAD")
+			for sha := range strings.SplitSeq(raw, "\n") {
+				if gitText(r.t, r.depWork, "show", "-s", "--format=%s", sha) == "initial seed" {
+					seed = sha
+					break
+				}
+			}
+			if seed == "" {
+				r.t.Fatal("original seed not in fixture reflog")
+			}
+			if err := os.Remove(filepath.Join(r.depWork, ".git", "objects", seed[:2], seed[2:])); err != nil {
+				r.t.Fatal(err)
+			}
+		}},
+		{name: "dirty", refusal: "uncommitted", alter: func(r *repairFixture, _ string) { setLine(r.t, r.depWork, "line 20", "dirty") }},
+		{name: "local branch changed", refusal: "local delivery branch", alter: func(r *repairFixture, candidate string) {
+			gitText(r.t, r.depWork, "branch", "-f", r.dep.Branch, candidate+"~1")
+		}},
+		{name: "local branch held by another worktree", refusal: "another working tree", alter: func(r *repairFixture, _ string) {
+			gitText(r.t, r.depWork, "worktree", "add", r.t.TempDir(), r.dep.Branch)
+		}},
+		{name: "overlapping seed", divergent: true, overlap: true, refusal: "seeded path"},
+		{name: "remote moved", refusal: "remote branch changed", alter: func(r *repairFixture, _ string) { r.someoneElsePushes() }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			r := newRepairFixture(t)
+			item, candidate := r.detachedPublish(tc.divergent, tc.overlap, "prepared")
+			oldRemote := factoryPublishExpected(item)
+			if tc.alter != nil {
+				tc.alter(r, candidate)
+			}
+			remoteBefore := r.pushed(item.Branch)
+			if err := r.ctrl.dispatch(ctx, item, *factoryLastEffect(item)); err != nil {
+				t.Fatal(err)
+			}
+			got, err := r.store.Get(item.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.refusal != "" {
+				if got.Decision == nil || !strings.Contains(got.Decision.Reason, tc.refusal) {
+					t.Fatalf("publication stop = %+v, want a reason containing %q", got.Decision, tc.refusal)
+				}
+				if tc.name == "remote moved" {
+					if got.Decision.Kind != "conflict" || factoryEffectInFlight(got) {
+						t.Fatalf("the moved remote did not enter ownership conflict: %+v", got.Decision)
+					}
+				} else if factoryStopCause(got) != "publish_failed" || !strings.HasSuffix(occurrenceFactoryWords(got), "The Factory couldn’t publish the changes") {
+					t.Fatalf("the stop describes the wrong step: %q / %q", factoryStopCause(got), occurrenceFactoryWords(got))
+				}
+				if r.pushed(item.Branch) != remoteBefore || gitText(t, r.depWork, "rev-parse", "HEAD") != candidate || r.push.count() != 0 {
+					t.Fatal("a refused recovery changed a tip")
+				}
+				return
+			}
+			last := factoryLastEffect(got)
+			if got.Decision != nil || last.Status != "completed" || last.Outcome == nil || last.Outcome.HeadSHA != r.pushed(item.Branch) {
+				t.Fatalf("publish did not complete: %+v, decision %+v", last, got.Decision)
+			}
+			if len(got.Effects) != len(item.Effects) || len(got.Rounds) != len(item.Rounds) || r.push.count() != 1 {
+				t.Fatal("recovery spent another effect or round, or sent more than one push")
+			}
+			target := last.Outcome.HeadSHA
+			gitText(t, r.depWork, "merge-base", "--is-ancestor", candidate, target)
+			gitText(t, r.depWork, "merge-base", "--is-ancestor", oldRemote, target)
+			if tc.divergent {
+				seedPath := factorySeedFilePath(item.ID, "plan.md")
+				gitText(t, r.depWork, "diff", "--exit-code", oldRemote, target, "--", seedPath)
+			} else if candidate != target {
+				t.Fatalf("direct recovery published %s, want %s", target, candidate)
+			}
+		})
+	}
+}
+
+func TestFactoryReplaysDetachedPublish(t *testing.T) {
+	for _, phase := range []string{"legacy uncertain", "dispatched", "prepared integration", "attached integration", "remote updated", "remote updated without runtime"} {
+		t.Run(phase, func(t *testing.T) {
+			ctx := context.Background()
+			r := newRepairFixture(t)
+			status := "dispatched"
+			if phase == "legacy uncertain" {
+				status = "uncertain"
+			}
+			item, candidate := r.detachedPublish(true, false, status)
+			intent := *factoryLastEffect(item)
+			var target string
+			landed := strings.HasPrefix(phase, "remote updated")
+			if phase == "prepared integration" || phase == "attached integration" || landed {
+				co, found, err := r.g.inspectPublishRecovery(ctx, item, intent)
+				if err != nil || !found {
+					t.Fatalf("inspect publish = %v, %v", found, err)
+				}
+				p, err := r.g.preparePublishTarget(ctx, item, intent, co)
+				if err != nil {
+					t.Fatal(err)
+				}
+				target = p.Target
+				if err := r.ctrl.recordPublishPreparation(item.ID, intent.ID, p); err != nil {
+					t.Fatal(err)
+				}
+				co.preparation = p
+				if phase != "prepared integration" {
+					if err := r.g.attachPublishTarget(ctx, item, co); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if landed {
+					if err := r.g.pushPublishTarget(ctx, item, co); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if phase == "remote updated without runtime" {
+				delete(r.fleet.runtimes, r.worker.AgentID)
+			}
+			if err := r.store.Close(); err != nil {
+				t.Fatal(err)
+			}
+			reopened, err := OpenFactoryStore(r.store.dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = reopened.Close() })
+			ctrl := NewFactoryController(reopened, r.ctrl.effects, func() time.Time { return r.now })
+			t.Cleanup(func() { _ = ctrl.Quiesce() })
+			if err := ctrl.Recover(ctx); err != nil {
+				t.Fatal(err)
+			}
+			get := func() FactoryItem {
+				t.Helper()
+				item, err := reopened.Get(item.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return item
+			}
+			got := get()
+			last := factoryLastEffect(got)
+			if !landed {
+				if got.Decision != nil || last.Status != "prepared" || r.push.count() != 0 {
+					t.Fatalf("replay should only requeue without a push or decision: %+v, %+v", last, got.Decision)
+				}
+				if err := ctrl.dispatch(ctx, got, *last); err != nil {
+					t.Fatal(err)
+				}
+				got = get()
+				last = factoryLastEffect(got)
+			}
+			if got.Decision != nil || got.State != "checking" || last.Status != "completed" || last.Outcome == nil || last.Outcome.Error != "" {
+				t.Fatalf("replay did not proceed to checks: %+v, decision %+v, state %s", last, got.Decision, got.State)
+			}
+			if last.ID != intent.ID || len(got.Rounds) != len(item.Rounds) || len(got.Effects) != len(item.Effects) || r.push.count() != 1 {
+				t.Fatalf("replay changed the logical effect or spent an extra push or turn: %+v; %d pushes", last, r.push.count())
+			}
+			if target == "" {
+				target = last.Outcome.HeadSHA
+			}
+			if last.Outcome.HeadSHA != target || r.pushed(item.Branch) != target || got.PRs[len(got.PRs)-1].HeadSHA != target {
+				t.Fatal("replay lost the prepared target or its read-back")
+			}
+			gitText(t, r.depWork, "merge-base", "--is-ancestor", candidate, target)
+			gitText(t, r.depWork, "merge-base", "--is-ancestor", factoryPublishExpected(item), target)
+			ledger := occurrenceLedger{s: &Server{fleet: r.fleet, factory: &factoryAPI{store: reopened, controller: ctrl, fleet: r.fleet}}}
+			for _, ask := range ledger.localRead(r.now).Asks {
+				if ask.Ref.Kind == occurrenceKindFactory && ask.Thread == item.ID {
+					t.Fatalf("automatic publish recovery created an occurrence: %+v", ask)
+				}
+			}
+		})
+	}
+}
+
+func TestFactoryRecoversDetachedPublishRefusesRemoteRace(t *testing.T) {
+	for _, remote := range []string{"ancestor", "deleted"} {
+		t.Run(remote, func(t *testing.T) {
+			ctx := context.Background()
+			r := newRepairFixture(t)
+			item, candidate := r.detachedPublish(false, false, "prepared")
+			ref := "refs/heads/" + item.Branch
+			ancestor := gitText(t, r.depWork, "rev-parse", r.depAt+"^")
+			r.fleet.git.exec = func(dir string, env []string, args ...string) ([]byte, error) {
+				if slices.Contains(args, "push") {
+					if remote == "deleted" {
+						gitText(t, r.bare, "update-ref", "-d", ref)
+					} else {
+						gitText(t, r.bare, "update-ref", ref, ancestor, r.depAt)
+					}
+				}
+				return r.push.run(dir, env, args...)
+			}
+			if err := r.ctrl.dispatch(ctx, item, *factoryLastEffect(item)); err != nil {
+				t.Fatal(err)
+			}
+			got, _ := r.store.Get(item.ID)
+			if got.Decision == nil || !strings.Contains(got.Decision.Reason, "remote branch changed") || r.push.count() != 1 {
+				t.Fatalf("race did not hold publication: %+v, %d pushes", got.Decision, r.push.count())
+			}
+			want := ancestor
+			if remote == "deleted" {
+				want = ""
+			}
+			head, err := r.g.remoteHead(ctx, r.depWork, item.Branch, Credential{})
+			if err != nil || head != want {
+				t.Fatalf("racing update was overwritten: %s (%v), expected %s", head, err, want)
+			}
+			gitText(t, r.depWork, "merge-base", "--is-ancestor", candidate, "HEAD")
+		})
+	}
+}
+
+func TestFactoryRecoversDetachedPublishChecksTheIntegratedTree(t *testing.T) {
+	ctx := context.Background()
+	r := newRepairFixture(t)
+	item, candidate := r.detachedPublish(true, false, "prepared")
+	seedPath := factorySeedFilePath(item.ID, "plan.md")
+	gitText(t, r.depWork, "cat-file", "-e", factoryPublishExpected(item)+":"+seedPath)
+	cmd := filepath.Join(t.TempDir(), "check.sh")
+	writeExecutable(t, filepath.Dir(cmd), filepath.Base(cmd), "#!/bin/sh\ntest -f "+seedPath+" && grep -q 'candidate line 1' f.txt\n")
+	item.Approvals[len(item.Approvals)-1].Config.PrePushCheck = &FactoryPrePushCheck{Command: []string{cmd}}
+	intent := *factoryLastEffect(item)
+	var recorded *FactoryPublishPreparation
+	out, err := r.ctrl.effects.(*factoryEffects).executePublish(ctx, item, intent, func(p FactoryPublishPreparation) error {
+		recorded = &p
+		return nil
+	})
+	if err != nil || out.PrePush == nil || !out.PrePush.Passed || r.push.count() != 1 || out.HeadSHA == candidate || recorded == nil || out.HeadSHA != recorded.Target {
+		t.Fatalf("the check did not pass on the integrated tree before publication: %+v, %v, %d pushes", out, err, r.push.count())
+	}
+}
+
+func TestFactoryRecoversDetachedPublishRetriesVerifiedOldHead(t *testing.T) {
+	ctx := context.Background()
+	r := newRepairFixture(t)
+	item, candidate := r.detachedPublish(false, false, "prepared")
+	previous := factoryPublishExpected(item)
+	attempts := 0
+	r.fleet.git.exec = func(dir string, env []string, args ...string) ([]byte, error) {
+		if slices.Contains(args, "push") {
+			attempts++
+			if attempts == 1 {
+				return []byte("remote rejected the first attempt"), errors.New("rejected")
+			}
+		}
+		return r.push.run(dir, env, args...)
+	}
+	intent := *factoryLastEffect(item)
+	if err := r.ctrl.dispatch(ctx, item, intent); !errors.Is(err, errFactoryPublishRetry) {
+		t.Fatalf("first dispatch = %v, want the scheduler to retry", err)
+	}
+	item, _ = r.store.Get(item.ID)
+	prepared := *factoryLastEffect(item)
+	if prepared.Status != "prepared" || prepared.PublishPreparation == nil || prepared.PublishPreparation.Target != candidate ||
+		item.Decision != nil || r.pushed(item.Branch) != previous {
+		t.Fatalf("first attempt did not retain its prepared target: %+v, decision %+v", prepared, item.Decision)
+	}
+	if err := r.ctrl.dispatch(ctx, item, prepared); err != nil {
+		t.Fatal(err)
+	}
+	item, _ = r.store.Get(item.ID)
+	last := factoryLastEffect(item)
+	if item.Decision != nil || last.ID != intent.ID || last.Status != "completed" ||
+		last.Outcome.HeadSHA != candidate || r.pushed(item.Branch) != candidate || attempts != 2 {
+		t.Fatalf("retry did not complete the original publication: %+v, decision %+v, %d attempts", last, item.Decision, attempts)
+	}
+}
+
+func TestFactoryRecoversDetachedPublishRefusesCheckoutRace(t *testing.T) {
+	for _, race := range []string{"head moved after remote check", "head moved during switch", "branch deleted after attachment was prepared"} {
+		t.Run(race, func(t *testing.T) {
+			ctx := context.Background()
+			r := newRepairFixture(t)
+			item, candidate := r.detachedPublish(false, false, "prepared")
+			oldRemote := r.pushed(item.Branch)
+			var switchedFrom string
+			remoteReads := 0
+			r.fleet.git.exec = func(dir string, env []string, args ...string) ([]byte, error) {
+				out, err := r.push.run(dir, env, args...)
+				if race == "head moved after remote check" && slices.Contains(args, "ls-remote") {
+					remoteReads++
+					if remoteReads == 2 {
+						gitText(t, dir, "commit", "--allow-empty", "-m", "newer detached work")
+						switchedFrom = gitText(t, dir, "rev-parse", "HEAD")
+					}
+				}
+				return out, err
+			}
+			if race != "head moved after remote check" {
+				r.fleet.git.exec = func(dir string, env []string, args ...string) ([]byte, error) {
+					if slices.Contains(args, "switch") {
+						if race == "head moved during switch" {
+							gitText(t, dir, "commit", "--allow-empty", "-m", "newer detached work")
+							switchedFrom = gitText(t, dir, "rev-parse", "HEAD")
+						} else {
+							gitText(t, dir, "update-ref", "-d", "refs/heads/"+item.Branch)
+						}
+					}
+					return r.push.run(dir, env, args...)
+				}
+			}
+			if err := r.ctrl.dispatch(ctx, item, *factoryLastEffect(item)); err != nil {
+				t.Fatal(err)
+			}
+			got, _ := r.store.Get(item.ID)
+			if got.Decision == nil || r.push.count() != 0 || r.pushed(item.Branch) != oldRemote {
+				t.Fatalf("checkout race did not hold publication: %+v, %d pushes", got.Decision, r.push.count())
+			}
+			switch race {
+			case "head moved after remote check":
+				if switchedFrom == "" || gitText(t, r.depWork, "rev-parse", "HEAD") != switchedFrom {
+					t.Fatal("the newer detached candidate was displaced")
+				}
+			case "head moved during switch":
+				if switchedFrom == "" || gitText(t, r.depWork, "rev-parse", "HEAD@{1}") != switchedFrom {
+					t.Fatal("the newer detached candidate was lost")
+				}
+			default:
+				branch, err := r.fleet.git.factoryBranchHead(ctx, r.depWork, item.Branch)
+				if err != nil || branch != "" || gitText(t, r.depWork, "rev-parse", "HEAD") != candidate {
+					t.Fatalf("the deleted branch was recreated or HEAD moved: %q, %v", branch, err)
+				}
+			}
+		})
 	}
 }

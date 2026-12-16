@@ -101,7 +101,7 @@ func (f *Fleet) SpawnFactoryWorker(ctx context.Context, item FactoryItem, role, 
 	ref, branch := item.BaseSHA, ""
 	if role == "implementer" && factoryPROnBranch(item) {
 		branch = item.Branch
-		if !factorySafeID.MatchString(item.ID) || branch != "marshal/factory/"+item.ID {
+		if !factoryGitBranchOwned(item) {
 			return FactoryWorker{}, fmt.Errorf("factory: unsafe delivery branch")
 		}
 		ref = factoryPublishExpected(item)

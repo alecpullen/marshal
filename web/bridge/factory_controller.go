@@ -5349,8 +5349,39 @@ func factoryContinuationOutcome(e FactoryEffect, out FactoryOutcome) bool {
 
 func (c *FactoryController) finishDispatch(ctx context.Context, dispatched FactoryItem, e FactoryEffect) error {
 	return c.finishEffect(ctx, dispatched, e, func(ctx context.Context, item FactoryItem, e FactoryEffect) (FactoryOutcome, error) {
+		if f, ok := c.effects.(*factoryEffects); ok && e.Kind == "publish" {
+			return f.executePublish(ctx, item, e, func(p FactoryPublishPreparation) error {
+				return c.recordPublishPreparation(item.ID, e.ID, p)
+			})
+		}
 		return c.effects.Execute(ctx, item, e)
 	})
+}
+
+func (c *FactoryController) recordPublishPreparation(itemID, effectID string, p FactoryPublishPreparation) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closing {
+		return ErrFactoryConflict
+	}
+	item, err := c.store.Get(itemID)
+	if err != nil {
+		return err
+	}
+	last := factoryLastEffect(item)
+	if item.State == "stopping" || last == nil || last.ID != effectID || last.Status != "dispatched" || last.PublishPreparation != nil {
+		return ErrFactoryConflict
+	}
+	_, err = c.internalUpdate(item, "publish_prepared", func(dst *FactoryItem) error {
+		dst.Effects[len(dst.Effects)-1].PublishPreparation = &p
+		message := "Verified the detached implementation and prepared the delivery branch for publication"
+		if p.Candidate != p.Target {
+			message = "Integrated the recorded seed and the detached implementation for publication"
+		}
+		dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "publish_recovery_prepared", EffectID: effectID, Message: message})
+		return nil
+	})
+	return err
 }
 
 // finishContinuation finishes the second turn a delegated effect takes. It runs
@@ -5397,6 +5428,20 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 	// goroutine was started with: a restart may have reconciled it.
 	e.Delegated = latest.Effects[len(latest.Effects)-1].Delegated
 	if runErr != nil {
+		if e.Kind == "publish" && errors.Is(runErr, errFactoryPublishRetry) {
+			if factoryPublishRetryCount(dispatched, e.ID) < factoryRepeatedFailureLimit-1 && dispatched.State != "stopping" {
+				if _, err := c.requeuePublish(dispatched, e, runErr.Error()); err != nil {
+					return err
+				}
+				// Scheduler pass backoff applies while the remote remains at the verified old head.
+				return runErr
+			}
+			runErr = fmt.Errorf("%w: %v", errFactoryPublishHeld, runErr)
+		}
+		if e.Kind == "publish" && errors.Is(runErr, errFactoryPublishHeld) {
+			_, err := c.holdPublish(dispatched, e, runErr)
+			return err
+		}
 		if errors.Is(runErr, ErrFactoryConflict) {
 			// A conflict is the journal moving on, not an outcome nobody can
 			// read: the item moved, or a concurrent writer won the write this
@@ -5700,6 +5745,9 @@ func (c *FactoryController) command(ctx context.Context, itemID string, cmd Fact
 			return FactoryItem{}, err
 		}
 		if cmd.ConfirmPreviousWorkerStopped {
+			if factoryDecisionIsPublish(before) {
+				return FactoryItem{}, fmt.Errorf("%w: check the publication again to verify its outcome", ErrFactoryConflict)
+			}
 			if len(before.Workers) == 0 {
 				return FactoryItem{}, fmt.Errorf("%w: the item has no worker whose stop could be confirmed", ErrFactoryConflict)
 			}

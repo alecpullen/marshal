@@ -581,6 +581,16 @@ type FactoryDelegatedTurn struct {
 	State          string  `json:"state"` // waiting, prepared, dispatched, settled, uncertain
 }
 
+// FactoryPublishPreparation is the immutable Git evidence recorded before
+// recovering a detached publish changes the checkout or the remote.
+type FactoryPublishPreparation struct {
+	Candidate      string `json:"candidate"`
+	CandidateTree  string `json:"candidateTree"`
+	ExpectedRemote string `json:"expectedRemote"`
+	Target         string `json:"target"`
+	TargetTree     string `json:"targetTree"`
+}
+
 type FactoryEffect struct {
 	// Outcome retains accepted stop reasons and confirmed adapter evidence.
 	Outcome          *FactoryOutcome `json:"outcome"`
@@ -601,7 +611,8 @@ type FactoryEffect struct {
 	// transcript instead of raising the recovery decision (fast restart, R2
 	// decision 5 and 6). It is empty for an effect that started no turn, and
 	// omitted then, so a record journalled before it existed keeps its bytes.
-	TurnID string `json:"turnId,omitempty"`
+	TurnID             string                     `json:"turnId,omitempty"`
+	PublishPreparation *FactoryPublishPreparation `json:"publishPreparation,omitempty"`
 	// PreTurn is what the dispatcher read from the stack before the prompt: the
 	// last assistant message's identity and the stack's length then. Collecting
 	// a finished turn resolves its report from the same "new final message since

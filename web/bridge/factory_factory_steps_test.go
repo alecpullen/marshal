@@ -72,6 +72,13 @@ func TestFactoryStepClassifierKeepsTheWorkersOwnWork(t *testing.T) {
 		"make the conformance job green",
 		"read the CI logs and fix the flake",
 		"check the check-run logs and fix the assertion",
+		// Compound items: one clause that names the factory's step does not
+		// swallow the worker's own work beside it.
+		"fix the flake, then the factory pushes the branch",
+		"read the ci logs and fix the flake, then the factory publishes the branch",
+		"rewrite the failing test, then the factory pushes the branch",
+		"once the checks are green, rewrite the readme to document the flag",
+		"read the review of the pull request and revise the design docs to match",
 	} {
 		if factoryFactoryStep(item) {
 			t.Fatalf("a remaining item of the worker's own work reads as the factory's step: %q", item)
@@ -79,6 +86,7 @@ func TestFactoryStepClassifierKeepsTheWorkersOwnWork(t *testing.T) {
 	}
 	for _, item := range []string{
 		"once the factory publishes the branch, read the Forge conformance job's first CI run",
+		"once the factory publishes 8900614a2, read the Forge conformance job's first CI run",
 		"check the delivery pull request's review",
 		"wait for the checks to pass on the delivery pull request's head",
 		"confirm the push landed",

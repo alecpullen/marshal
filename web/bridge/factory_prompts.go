@@ -1097,10 +1097,54 @@ var factoryFactoryStepSubject = regexp.MustCompile(
 var factoryFactoryStepReading = regexp.MustCompile(`\b(?:read|reads|reading|check|checks|checking|wait|waits|waiting|watch|watching|confirm|confirms|confirming|verify|verifies|verifying|await|awaiting|see|seeing|look|looking|observe|observes|observing)\b`)
 
 // factoryFactoryStepRepair names work of the worker's own: a step that changes
-// the code or its checks cannot be only the factory's, even when it also says
-// it will read a CI run. "Read the CI logs and fix the flake" is a repair;
-// "read the Forge conformance job's first CI run" waits on the factory's run.
-var factoryFactoryStepRepair = regexp.MustCompile(`\b(?:fix|fixes|fixing|make|makes|making|turn|turns|turning|update|updates|updating|add|adds|adding|implement|implements|implementing|change|changes|changing|repair|repairs|repairing|debug|debugs|debugging|resolve|resolves|resolving|address|addresses|addressing|investigate|investigates|investigating|ensure|ensures|ensuring|write|writes|writing|refactor|refactors|refactoring|remove|removes|removing|delete|deletes|deleting)\b`)
+// the code, its tests or its docs cannot be only the factory's, even when it
+// also says it will read a CI run or stands beside a publication clause. A
+// hand-back's items are often compound ("fix the flake, then the factory pushes
+// the branch"), and telling such a round to complete leaves the worker's own
+// change undone, which is worse than one more hand-back.
+var factoryFactoryStepRepair = regexp.MustCompile(`\b(?:` +
+	`fix(?:es|ed|ing)?|make|makes|making|turn(?:s|ed|ing)?|` +
+	`repair(?:s|ed|ing)?|debug(?:s|ged|ging)?|` +
+	`resolve|resolves|resolving|address(?:es|ed|ing)?|investigate|investigates|investigating|` +
+	`update|updates|updated|updating|change|changes|changed|changing|` +
+	`add|adds|added|adding|implement|implements|implemented|implementing|` +
+	`write|writes|writing|written|rewrite|rewrites|rewriting|rewritten|` +
+	`revise|revises|revising|revised|correct|corrects|correcting|corrected|` +
+	`document|documents|documenting|documented|reword|rewords|rewording|reworded|` +
+	`edit|edits|editing|edited|adjust|adjusts|adjusting|adjusted|` +
+	`polish|polishes|polishing|polished|amend|amends|amending|amended|` +
+	`modify|modifies|modifying|modified|alter|alters|altering|altered|` +
+	`tidy|tidies|tidying|tidy|clean|cleans|cleaning|cleaned|trim|trims|trimming|trimmed|` +
+	`format|formats|formatting|formatted|simplify|simplifies|simplifying|simplified|` +
+	`rename|renames|renaming|renamed|move|moves|moving|moved|` +
+	`extract|extracts|extracting|extracted|split|splits|splitting|` +
+	`replace|replaces|replacing|replaced|remove|removes|removing|removed|` +
+	`delete|deletes|deleting|deleted|refactor|refactors|refactoring|refactored|` +
+	`port|ports|porting|ported|rebase|rebases|rebasing|rebased|` +
+	`bump|bumps|bumping|bumped|migrate|migrates|migrating|migrated|` +
+	`expand|expands|expanding|expanded|extend|extends|extending|extended|` +
+	`apply|applies|applying|applied|wire|wires|wiring|wired|` +
+	`ensure|ensures|ensuring|shorten|shortens|shortening|tighten|tightens|tightening|` +
+	`harden|hardens|hardening` +
+	`)\b`)
+
+// factoryFactoryStepClauseSplit breaks a remaining item into its clauses. A
+// compound item is the factory's step only when every clause is.
+var factoryFactoryStepClauseSplit = regexp.MustCompile(`\s*(?:,|;|\bthen\b|\band\b)\s*`)
+
+// factoryFactoryStepFactoryAct names the factory doing its own step without
+// naming what it acts on: "once the factory publishes 8900614a2" is a clause
+// that waits on the factory, not work of the worker's.
+var factoryFactoryStepFactoryAct = regexp.MustCompile(`\b(?:factory|forge|bridge)\s+(?:publish(?:es|ed|ing)?|push(?:es|ed|ing)?|open(?:s|ed|ing)?|creat(?:es|ed|ing)?|merg(?:es|ed|ing)?)\b`)
+
+// factoryOnlyFactoryStepClause reports whether one clause of a remaining item
+// reads as the factory's step: it publishes the branch, names the factory's own
+// act, or reads or waits on a CI run, the push or the review.
+func factoryOnlyFactoryStepClause(clause string) bool {
+	return factoryFactoryStepPublish.MatchString(clause) ||
+		factoryFactoryStepFactoryAct.MatchString(clause) ||
+		(factoryFactoryStepReading.MatchString(clause) && factoryFactoryStepSubject.MatchString(clause))
+}
 
 // factoryFactoryStep reports whether one remaining item names a step the
 // factory takes after the worker completes.
@@ -1108,13 +1152,21 @@ func factoryFactoryStep(item string) bool {
 	text := strings.ToLower(strings.Join(strings.Fields(item), " "))
 	// "Push back on the API proposal" is disagreement, not publication.
 	text = strings.ReplaceAll(strings.ReplaceAll(text, "push back", ""), "pushback", "")
-	if factoryFactoryStepPublish.MatchString(text) {
-		return true
-	}
+	// Work of the worker's own is checked before the publication branch, so a
+	// publication clause cannot swallow a repair beside it.
 	if factoryFactoryStepRepair.MatchString(text) {
 		return false
 	}
-	return factoryFactoryStepReading.MatchString(text) && factoryFactoryStepSubject.MatchString(text)
+	for _, clause := range factoryFactoryStepClauseSplit.Split(text, -1) {
+		clause = strings.TrimSpace(clause)
+		if clause == "" {
+			continue
+		}
+		if !factoryOnlyFactoryStepClause(clause) {
+			return false
+		}
+	}
+	return true
 }
 
 // factoryUnintegratedSection renders, for a repair round, the subagents of the

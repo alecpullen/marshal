@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/transport.dart';
+import 'package:marshal_app/src/model/factory_priority.dart';
 import 'package:marshal_app/src/model/queue_model.dart';
 import 'package:marshal_app/src/ui/factory/approve_together_sheet.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
@@ -19,12 +20,14 @@ void main() {
     List<String> needs = const [],
     List<String> notAlongside = const [],
     ApproveSubmission? submission,
+    PriorityInfo? priority,
   }) => ApproveDraft(
     id: id,
     title: title ?? 'Plan $id',
     needs: needs,
     notAlongside: notAlongside,
     submission: submission,
+    priority: priority,
   );
 
   ApproveSubmission submitted(String id, int position, {int size = 4}) =>
@@ -786,5 +789,125 @@ void main() {
       tester.widget<Btn>(find.widgetWithText(Btn, discardTogetherLabel)).onTap,
       isNull,
     );
+  });
+
+  testWidgets('notable priorities draw a pill and normal stays silent', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      ApproveTogetherSheet(
+        drafts: [
+          draft(
+            'wo-1',
+            priority: const PriorityInfo(
+              own: FactoryPriority.urgent,
+              effective: FactoryPriority.urgent,
+            ),
+            submission: submitted('sub-1', 0),
+          ),
+          draft(
+            'wo-2',
+            priority: const PriorityInfo(
+              own: FactoryPriority.normal,
+              effective: FactoryPriority.high,
+              inheritedFrom: 'wo-1',
+              inheritedFromTitle: 'Plan wo-1',
+            ),
+            submission: submitted('sub-1', 1),
+          ),
+          draft(
+            'wo-3',
+            priority: const PriorityInfo(
+              own: FactoryPriority.low,
+              effective: FactoryPriority.low,
+            ),
+          ),
+        ],
+        approve: (ids) => allApproved(ids, []),
+      ),
+      height: 900,
+    );
+
+    expect(find.text('Urgent'), findsOneWidget);
+    expect(find.text('High · inherited'), findsOneWidget);
+    expect(find.text('Low'), findsOneWidget);
+    expect(find.text('Normal'), findsNothing);
+  });
+
+  testWidgets('a submission can be moved to a tier in one batch', (
+    tester,
+  ) async {
+    final calls = <(List<String>, FactoryPriority)>[];
+    await pumpKit(
+      tester,
+      ApproveTogetherSheet(
+        drafts: [
+          draft('wo-1', submission: submitted('sub-1', 0)),
+          draft('wo-2', submission: submitted('sub-1', 1)),
+          draft('wo-3'),
+        ],
+        approve: (ids) => allApproved(ids, []),
+        onSetSubmissionPriority: (ids, priority) async {
+          calls.add((ids, priority));
+          return null;
+        },
+      ),
+      height: 900,
+    );
+
+    await tester.tap(find.widgetWithText(Btn, 'Set priority'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('High'));
+    await tester.pumpAndSettle();
+
+    // Only the submission's drafts travel, in the sheet's position order.
+    expect(calls, hasLength(1));
+    expect(calls.single.$1, ['wo-1', 'wo-2']);
+    expect(calls.single.$2, FactoryPriority.high);
+  });
+
+  testWidgets('a priority refusal is shown under its submission', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      ApproveTogetherSheet(
+        drafts: [
+          draft('wo-1', submission: submitted('sub-1', 0)),
+          draft('wo-2', submission: submitted('sub-1', 1)),
+        ],
+        approve: (ids) => allApproved(ids, []),
+        onSetSubmissionPriority: (ids, priority) async =>
+            'item wo-1 inherits urgent priority from wo-9',
+      ),
+      height: 900,
+    );
+
+    await tester.tap(find.widgetWithText(Btn, 'Set priority'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Low'));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text('item wo-1 inherits urgent priority from wo-9'),
+      findsOneWidget,
+    );
+    final box = tester.widget<Box>(find.byType(Box).last);
+    expect(box.tone, BoxTone.failing);
+  });
+
+  testWidgets('without the callback the Set priority action is absent', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      ApproveTogetherSheet(
+        drafts: [draft('wo-1', submission: submitted('sub-1', 0))],
+        approve: (ids) => allApproved(ids, []),
+      ),
+      height: 900,
+    );
+    expect(find.widgetWithText(Btn, 'Set priority'), findsNothing);
   });
 }

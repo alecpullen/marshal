@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/host.dart';
+import 'package:marshal_app/src/model/factory_priority.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
 import 'package:marshal_app/src/model/queue_model.dart';
@@ -36,6 +37,9 @@ QueueRow row(
   bool lane = false,
   String? waiting,
   List<String> on = const [],
+  String? priority,
+  String? effectivePriority,
+  String? inheritedFrom,
 }) {
   final entry = <String, Object?>{
     'itemId': item.id,
@@ -43,8 +47,16 @@ QueueRow row(
     'lane': lane,
     'waiting': waiting,
     'on': on,
+    'priority': ?priority,
+    'effectivePriority': ?effectivePriority,
+    'inheritedFrom': ?inheritedFrom,
   };
-  return QueueRow(entry: FactoryQueueEntry.fromJson(entry), item: item, on: on);
+  return QueueRow(
+    entry: FactoryQueueEntry.fromJson(entry),
+    item: item,
+    on: on,
+    inheritedFromTitle: inheritedFrom == null ? null : 'The donor title',
+  );
 }
 
 void main() {
@@ -81,6 +93,8 @@ void main() {
     FloorModel model, {
     VoidCallback? onRetryQueue,
     void Function(String, {String? before, String? after})? onMove,
+    void Function(String itemID, FactoryPriority priority)? onSetPriority,
+    String? moveFailure,
   }) => FloorScreen(
     model: model,
     now: now,
@@ -88,6 +102,8 @@ void main() {
     onSelectOrder: (_, _) {},
     onRetryQueue: onRetryQueue,
     onMoveQueueRow: onMove,
+    onSetQueuePriority: onSetPriority,
+    queueMoveFailure: moveFailure,
   );
 
   testWidgets('lanes fill the rack', (tester) async {
@@ -329,5 +345,112 @@ void main() {
 
     expect(find.byType(FloorList), findsOneWidget);
     expect(find.byType(RankedList), findsNothing);
+  });
+
+  testWidgets('an unprioritized queue draws no tier headers', (tester) async {
+    final model = floor(
+      rows: [
+        row(order('wo-1'), rank: 'a0', waiting: 'lane'),
+        row(order('wo-2'), rank: 'a1', waiting: 'lane'),
+      ],
+    );
+
+    await pumpKit(tester, screen(model), width: 1440, height: 900);
+
+    expect(find.text('URGENT'), findsNothing);
+    expect(find.text('HIGH'), findsNothing);
+    expect(find.text('NORMAL'), findsNothing);
+    expect(find.text('LOW'), findsNothing);
+  });
+
+  testWidgets('mixed priorities show tier headers, omitting empty tiers', (
+    tester,
+  ) async {
+    final model = floor(
+      rows: [
+        row(
+          order('wo-1'),
+          rank: 'a0',
+          waiting: 'lane',
+          priority: 'urgent',
+          effectivePriority: 'urgent',
+        ),
+        row(
+          order('wo-2'),
+          rank: 'a1',
+          waiting: 'lane',
+          priority: 'normal',
+          effectivePriority: 'normal',
+        ),
+        row(
+          order('wo-3'),
+          rank: 'a2',
+          waiting: 'lane',
+          priority: 'low',
+          effectivePriority: 'low',
+        ),
+      ],
+    );
+
+    await pumpKit(tester, screen(model), width: 1440, height: 900);
+
+    expect(find.text('URGENT'), findsOneWidget);
+    expect(find.text('HIGH'), findsNothing);
+    expect(find.text('NORMAL'), findsOneWidget);
+    expect(find.text('LOW'), findsOneWidget);
+  });
+
+  testWidgets('choosing a tier in the row menu calls onSetPriority', (
+    tester,
+  ) async {
+    final picked = <(String, FactoryPriority)>[];
+    final model = floor(
+      rows: [row(order('wo-1'), rank: 'a0', waiting: 'lane')],
+    );
+
+    await pumpKit(
+      tester,
+      screen(
+        model,
+        onSetPriority: (id, priority) => picked.add((id, priority)),
+      ),
+      width: 1440,
+      height: 900,
+    );
+
+    // The row's anchor shows the current tier; tap it to open the menu.
+    await tester.tap(find.text('Normal'));
+    await tester.pump();
+    await tester.tap(find.text('Low'));
+    await tester.pump();
+
+    expect(picked, [('wo-1', FactoryPriority.low)]);
+  });
+
+  testWidgets('a refused move says why above the queue', (tester) async {
+    final model = floor(
+      rows: [row(order('wo-1'), rank: 'a0', waiting: 'lane')],
+    );
+
+    await pumpKit(
+      tester,
+      screen(
+        model,
+        moveFailure:
+            'item wo-1 inherits urgent priority from wo-9 (Fix); lower wo-9 '
+            'or drop its need first',
+        onSetPriority: (_, _) {},
+      ),
+      width: 1440,
+      height: 900,
+    );
+
+    expect(
+      find.text(
+        'The work item was not moved: item wo-1 inherits urgent priority from '
+        'wo-9 (Fix); lower wo-9 or drop its need first',
+      ),
+      findsOneWidget,
+    );
   });
 }

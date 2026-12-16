@@ -94,6 +94,7 @@ void main() {
     int lanes = 0,
     int held = 0,
     String queueHost = 'strix',
+    Map<(String, String), FactoryItemStatus> statuses = const {},
   }) => buildFloorModel(
     items: [for (final item in items) (host: 'strix', item: item)],
     independentAgents: const [],
@@ -111,6 +112,7 @@ void main() {
     lanes: lanes,
     held: held,
     queueHost: queueHost,
+    statuses: statuses,
     // The pinned clock: today's merges are measured against it.
     now: now,
   );
@@ -702,6 +704,94 @@ void main() {
         matching: find.text('Restack the capture branch'),
       ),
       findsOneWidget,
+    );
+  });
+
+  testWidgets('notable priorities draw a quiet pill and normal stays silent', (
+    tester,
+  ) async {
+    final plain = factoryItem(
+      id: 'wo-plain',
+      title: 'Normal work',
+      state: 'queued',
+      project: '/home/u/marshal',
+    );
+    final urgent = factoryItem(
+      id: 'wo-urgent',
+      title: 'Urgent work',
+      state: 'queued',
+      project: '/home/u/marshal',
+    );
+    final inherited = factoryItem(
+      id: 'wo-inherited',
+      title: 'Inherited work',
+      state: 'queued',
+      project: '/home/u/marshal',
+    );
+    final low = factoryItem(
+      id: 'wo-low',
+      title: 'Low work',
+      state: 'queued',
+      project: '/home/u/marshal',
+    );
+    final statuses = {
+      ('strix', 'wo-plain'): factoryStatusOf(
+        'wo-plain',
+        waitingOn: 'need',
+        since: DateTime.utc(2026, 12, 12, 5),
+        priority: 'normal',
+        effectivePriority: 'normal',
+      ),
+      ('strix', 'wo-urgent'): factoryStatusOf(
+        'wo-urgent',
+        waitingOn: 'need',
+        since: DateTime.utc(2026, 12, 12, 5),
+        priority: 'urgent',
+        effectivePriority: 'urgent',
+      ),
+      ('strix', 'wo-inherited'): factoryStatusOf(
+        'wo-inherited',
+        waitingOn: 'need',
+        since: DateTime.utc(2026, 12, 12, 5),
+        priority: 'normal',
+        effectivePriority: 'high',
+        inheritedFrom: 'wo-urgent',
+      ),
+      ('strix', 'wo-low'): factoryStatusOf(
+        'wo-low',
+        waitingOn: 'need',
+        since: DateTime.utc(2026, 12, 12, 5),
+        priority: 'low',
+        effectivePriority: 'low',
+      ),
+    };
+    final model = floor([plain, urgent, inherited, low], statuses: statuses);
+
+    await pumpKit(
+      tester,
+      screen(model, statuses: statuses, foldOverrides: const {'queued': false}),
+      width: 1440,
+      height: 900,
+    );
+
+    // The quiet chip appears beside the title of notable rows only.
+    final list = find.byType(FloorList);
+    expect(
+      find.descendant(of: list, matching: find.text('Urgent')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: list, matching: find.text('High · inherited')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: list, matching: find.text('Low')),
+      findsOneWidget,
+    );
+    // Normal stays silent: no chip carries the word "Normal" in the list.
+    expect(
+      find.descendant(of: list, matching: find.text('Normal')),
+      findsNothing,
     );
   });
 }

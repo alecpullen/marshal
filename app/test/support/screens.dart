@@ -78,6 +78,7 @@ import 'package:marshal_app/src/model/fleet_recovery.dart'
         RecoveryState,
         TurnState;
 import 'package:marshal_app/src/model/factory_settings_model.dart';
+import 'package:marshal_app/src/model/factory_priority.dart';
 import 'package:marshal_app/src/model/fleet_store.dart'
     show HostTunnel, HostView;
 import 'package:marshal_app/src/model/floor_list_model.dart';
@@ -5398,8 +5399,25 @@ Widget _workItemScreen({
       leftForPerson: leftForPerson,
       named: named,
     ),
-    items: items,
-    status: status,
+    items: items.isNotEmpty
+        ? items
+        : [
+            factoryItem(
+              id: 'wo-donor',
+              title: 'Urgent fix',
+              state: 'queued',
+              project: '/home/u/alpha',
+              repo: 'repo-1',
+            ),
+          ],
+    status:
+        status ??
+        factoryStatusOf(
+          id,
+          priority: 'normal',
+          effectivePriority: 'urgent',
+          inheritedFrom: 'wo-donor',
+        ),
   ),
   state: state,
   now: shellNow,
@@ -5410,6 +5428,7 @@ Widget _workItemScreen({
   // The host's navigation: a card whose finish waits on another merge opens
   // that item, and a host that cannot navigate draws no such action.
   onOpenItem: openItem ? (_) {} : null,
+  onSetPriority: (_) {},
   // What changed about this item, read from the audit log (who-did-what D5,
   // plan 3 task 3).
   onOpenAudit: () {},
@@ -6257,6 +6276,8 @@ HandoffModel _movedBranchReview() {
   );
   // The bridge needs a check or the acknowledgement before it stores an item.
   review.setNoRequiredCIAcknowledged(true);
+  // The tier the review would author the draft at (factory queue priority D8).
+  review.setPriority(FactoryPriority.urgent);
   // The refusal is what the sheet is showing: approving is how it is asked for.
   unawaited(review.approve());
   return review;
@@ -6879,6 +6900,8 @@ FloorModel _floorModel({
           'itemId': multiPrItem.id,
           'rank': 'a0',
           'lane': true,
+          'priority': 'urgent',
+          'effectivePriority': 'urgent',
         }),
         item: multiPrItem,
         on: const [],
@@ -6889,6 +6912,8 @@ FloorModel _floorModel({
           'rank': 'a1',
           'lane': false,
           'waiting': 'lane',
+          'priority': 'urgent',
+          'effectivePriority': 'urgent',
         }),
         item: planItem,
         on: const [],
@@ -6911,6 +6936,8 @@ FloorModel _floorModel({
           'lane': false,
           'waiting': 'not_alongside',
           'on': [multiPrItem.id],
+          'priority': 'low',
+          'effectivePriority': 'low',
         }),
         item: readyItem,
         on: [multiPrItem.id],
@@ -7078,6 +7105,50 @@ Widget _floorAttention({StateKind? state, bool withReady = false}) {
     ],
   );
 
+  // The bridge's derived statuses, including the priority fields (factory
+  // queue priority D2): wo-chain is urgent, wo-answer inherits it, and wo-lost
+  // is low.
+  final statuses = {
+    ('strix', 'wo-answer'): factoryStatusOf(
+      'wo-answer',
+      waitingOn: 'person',
+      since: shellNow.subtract(const Duration(hours: 6)),
+      priority: 'normal',
+      effectivePriority: 'urgent',
+      inheritedFrom: 'wo-chain',
+    ),
+    ('strix', 'wo-lost'): factoryStatusOf(
+      'wo-lost',
+      waitingOn: 'person',
+      since: shellNow.subtract(const Duration(hours: 5)),
+      priority: 'low',
+      effectivePriority: 'low',
+    ),
+    ('strix', 'wo-chain'): factoryStatusOf(
+      'wo-chain',
+      waitingOn: 'need',
+      since: shellNow.subtract(const Duration(hours: 4)),
+      priority: 'urgent',
+      effectivePriority: 'urgent',
+    ),
+    if (withReady) ...{
+      ('strix', 'wo-top'): factoryStatusOf(
+        'wo-top',
+        waitingOn: 'person',
+        since: shellNow.subtract(const Duration(hours: 3)),
+        priority: 'high',
+        effectivePriority: 'high',
+      ),
+      ('strix', 'wo-base'): factoryStatusOf(
+        'wo-base',
+        waitingOn: 'person',
+        since: shellNow.subtract(const Duration(hours: 1)),
+      ),
+    },
+    ('strix', 'wo-merged-1'): factoryStatusOf('wo-merged-1', waitingOn: 'none'),
+    ('strix', 'wo-merged-2'): factoryStatusOf('wo-merged-2', waitingOn: 'none'),
+  };
+
   final model = buildFloorModel(
     items: [
       (
@@ -7171,40 +7242,9 @@ Widget _floorAttention({StateKind? state, bool withReady = false}) {
     lanes: 3,
     held: 1,
     queueHost: 'strix',
+    statuses: statuses,
     now: shellNow,
   );
-
-  final statuses = {
-    ('strix', 'wo-answer'): factoryStatusOf(
-      'wo-answer',
-      waitingOn: 'person',
-      since: shellNow.subtract(const Duration(hours: 6)),
-    ),
-    ('strix', 'wo-lost'): factoryStatusOf(
-      'wo-lost',
-      waitingOn: 'person',
-      since: shellNow.subtract(const Duration(hours: 5)),
-    ),
-    ('strix', 'wo-chain'): factoryStatusOf(
-      'wo-chain',
-      waitingOn: 'need',
-      since: shellNow.subtract(const Duration(hours: 4)),
-    ),
-    if (withReady) ...{
-      ('strix', 'wo-top'): factoryStatusOf(
-        'wo-top',
-        waitingOn: 'person',
-        since: shellNow.subtract(const Duration(hours: 3)),
-      ),
-      ('strix', 'wo-base'): factoryStatusOf(
-        'wo-base',
-        waitingOn: 'person',
-        since: shellNow.subtract(const Duration(hours: 1)),
-      ),
-    },
-    ('strix', 'wo-merged-1'): factoryStatusOf('wo-merged-1', waitingOn: 'none'),
-    ('strix', 'wo-merged-2'): factoryStatusOf('wo-merged-2', waitingOn: 'none'),
-  };
 
   return FloorScreen(
     model: model,
@@ -7417,7 +7457,8 @@ Widget _floorPinned({StateKind? state}) =>
 /// columns — a phone gets the one-column sheet — so the fixture asks the width
 /// the way `FloorScreen` does rather than pinning the flag on.
 Widget _floorItemModal() {
-  final order = _floorModel().selectedOrder!;
+  final model = _floorModel();
+  final order = model.selectedOrder!;
   return SingleChildScrollView(
     child: Padding(
       padding: const EdgeInsets.all(Space.s16),
@@ -7425,6 +7466,14 @@ Widget _floorItemModal() {
         builder: (context) => floorItemFor(
           order,
           now: shellNow,
+          items: [for (final o in model.allOrders) o.item],
+          status: factoryStatusOf(
+            order.item.id,
+            priority: 'normal',
+            effectivePriority: 'urgent',
+            inheritedFrom: 'wo-15',
+          ),
+          onSetPriority: (_) {},
           twoColumns: MediaQuery.sizeOf(context).width >= Layout.medium,
         ),
       ),
@@ -7435,11 +7484,23 @@ Widget _floorItemModal() {
 /// The item alone, as the phone's sheet draws it (D10): one column, the ask
 /// first.
 Widget _floorItemSheet() {
-  final order = _floorModel().selectedOrder!;
+  final model = _floorModel();
+  final order = model.selectedOrder!;
   return SingleChildScrollView(
     child: Padding(
       padding: const EdgeInsets.all(Space.s16),
-      child: floorItemFor(order, now: shellNow),
+      child: floorItemFor(
+        order,
+        now: shellNow,
+        items: [for (final o in model.allOrders) o.item],
+        status: factoryStatusOf(
+          order.item.id,
+          priority: 'normal',
+          effectivePriority: 'urgent',
+          inheritedFrom: 'wo-15',
+        ),
+        onSetPriority: (_) {},
+      ),
     ),
   );
 }
@@ -7461,7 +7522,21 @@ Widget _floorWith(
   staleAge: state == StateKind.stale ? '4m' : null,
   openChildren: openChildren,
   pinned: pinned,
-  itemBuilder: itemBuilder ? floorItemBuilder(now: shellNow) : null,
+  itemBuilder: itemBuilder
+      ? floorItemBuilder(
+          now: shellNow,
+          items: [for (final o in model.allOrders) o.item],
+          statusFor: (order) => order.item.id == 'wo-12'
+              ? factoryStatusOf(
+                  order.item.id,
+                  priority: 'normal',
+                  effectivePriority: 'urgent',
+                  inheritedFrom: 'wo-15',
+                )
+              : null,
+          onSetPriority: (_) {},
+        )
+      : null,
   onPinned: (_) {},
   onCloseOrder: () {},
   onRetry: () {},
@@ -7737,6 +7812,7 @@ Widget _floorQueue({StateKind? state}) => FloorScreen(
   onAttachTui: (_) {},
   onOpenTranscript: (_, _) {},
   onMoveQueueRow: (_, {before, after}) {},
+  onSetQueuePriority: (_, _) {},
 );
 
 /// The Floor with the factory itself unwell (legibility plan 4): a stopped
@@ -7889,6 +7965,10 @@ Widget _approveTogetherSheet({StateKind? state}) => SingleChildScrollView(
           position: 1,
           size: 3,
         ),
+        priority: PriorityInfo(
+          own: FactoryPriority.urgent,
+          effective: FactoryPriority.urgent,
+        ),
       ),
       ApproveDraft(
         id: 'wo-13',
@@ -7899,11 +7979,21 @@ Widget _approveTogetherSheet({StateKind? state}) => SingleChildScrollView(
           position: 2,
           size: 3,
         ),
+        priority: PriorityInfo(
+          own: FactoryPriority.normal,
+          effective: FactoryPriority.high,
+          inheritedFrom: 'wo-12',
+          inheritedFromTitle: 'Factory floor DAG & conduits',
+        ),
       ),
       ApproveDraft(
         id: 'wo-14',
         title: 'Worker rack TUI attach handoff',
         notAlongside: ['Factory floor DAG & conduits'],
+        priority: PriorityInfo(
+          own: FactoryPriority.low,
+          effective: FactoryPriority.low,
+        ),
       ),
     ],
     approve: (ids) async* {
@@ -7912,6 +8002,7 @@ Widget _approveTogetherSheet({StateKind? state}) => SingleChildScrollView(
       }
     },
     onEditEdges: (id) async => null,
+    onSetSubmissionPriority: (ids, priority) async => null,
     state: state,
     stateDetail: switch (state) {
       StateKind.error => 'The drafts could not be read.',

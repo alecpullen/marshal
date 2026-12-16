@@ -560,105 +560,89 @@ Future<void> main() async {
                 // posted through the snapshot's handoff route, so the bridge's frozen
                 // bytes and verified hashes are what the item is built from. The
                 // new-work dialog passes no capture and keeps the create route.
-                handoffFor:
-                    (
-                      host,
-                      project,
-                      title,
-                      plan,
-                      spec, {
-                      agentID,
-                      snapshot,
-                      draft,
-                    }) async {
-                      final client = _clientFor(hosts, host);
-                      var defaults = const ProjectDefaults();
-                      try {
-                        final settings = await client.projectSettings(project);
-                        defaults = ProjectDefaults.fromSettings(
-                          settings.settings,
-                        );
-                      } catch (_) {
-                        // The sheet opens stating what the project does not; a
-                        // settings read must not leave the plan unhanded.
-                      }
-                      // The version this review is bound to: the combined one the
-                      // bridge composes, so a settings change made while the review
-                      // is open is noticed at approval rather than frozen unread. A
-                      // read that fails leaves the review unbound, never blocked.
-                      String? version;
-                      try {
-                        version = await client.factorySettingsVersion(project);
-                      } catch (_) {
-                        version = null;
-                      }
-                      // What the host offers a handoff: its repositories, the
-                      // credentials they are reached with and the profiles it
-                      // serves, read together because each is a shape the choices
-                      // join the others to. A read that fails still opens the sheet,
-                      // which says what could not be read and blocks approval: a
-                      // review that refuses to open states nothing.
-                      HandoffChoices choices;
-                      try {
-                        final answers = await Future.wait<Object>([
-                          client.repos(),
-                          client.credentials(),
-                          client.models(),
-                        ]);
-                        var profiles =
-                            const <FactoryVerificationProfileView>[];
-                        try {
-                          final defaultsView = await client.factoryDefaults(
-                            project,
-                          );
-                          profiles =
-                              defaultsView.verificationProfiles ?? const [];
-                        } catch (_) {
-                          // A host that serves no catalog (or could not be read)
-                          // still opens the sheet; it simply offers no profile.
-                        }
-                        choices = HandoffChoices.of(
-                          repos: answers[0] as List<Repo>,
-                          credentials: answers[1] as List<Credential>,
-                          models: answers[2] as ModelsConfig,
-                          verificationProfiles: profiles,
-                        );
-                      } catch (error) {
-                        choices = HandoffChoices(
-                          failure: describeFailure(error),
-                        );
-                      }
-                      // A review that is not bound to a capture is kept as a working
-                      // draft: it autosaves into the project's drafts, and approving
-                      // converts that draft rather than posting a second handoff
-                      // beside it. A capture-bound review keeps its own route and
-                      // saves nothing, because its plan and spec are the capture's.
-                      final DraftsModel? drafts = snapshot == null
-                          ? draftsOn(client, project)
-                          : null;
-                      // Reopening a draft from the composer's menu adopts exactly
-                      // the version the bridge holds, so the sheet's edits go back to
-                      // that draft rather than to a new one.
-                      if (drafts != null && draft != null) drafts.adopt(draft);
-                      return HandoffModel(
-                        defaults: defaults,
-                        projectRoot: project,
-                        title: title,
-                        plan: plan,
-                        spec: spec,
-                        choices: choices,
-                        drafts: drafts,
-                        restoring: draft?.content,
-                        settingsVersion: version,
-                        readSettingsVersion: (root) =>
-                            client.factorySettingsVersion(root),
-                        create: (request) => factory.create(host, request),
-                        reviewedSnapshot: snapshot,
-                        agentID: agentID,
-                        handoffSnapshot: (agent, snapshotID, request) =>
-                            factory.handoff(host, agent, snapshotID, request),
+                handoffFor: (host, project, title, plan, spec, {agentID, snapshot, draft}) async {
+                  final client = _clientFor(hosts, host);
+                  var defaults = const ProjectDefaults();
+                  try {
+                    final settings = await client.projectSettings(project);
+                    defaults = ProjectDefaults.fromSettings(settings.settings);
+                  } catch (_) {
+                    // The sheet opens stating what the project does not; a
+                    // settings read must not leave the plan unhanded.
+                  }
+                  // The version this review is bound to: the combined one the
+                  // bridge composes, so a settings change made while the review
+                  // is open is noticed at approval rather than frozen unread. A
+                  // read that fails leaves the review unbound, never blocked.
+                  String? version;
+                  try {
+                    version = await client.factorySettingsVersion(project);
+                  } catch (_) {
+                    version = null;
+                  }
+                  // What the host offers a handoff: its repositories, the
+                  // credentials they are reached with and the profiles it
+                  // serves, read together because each is a shape the choices
+                  // join the others to. A read that fails still opens the sheet,
+                  // which says what could not be read and blocks approval: a
+                  // review that refuses to open states nothing.
+                  HandoffChoices choices;
+                  try {
+                    final answers = await Future.wait<Object>([
+                      client.repos(),
+                      client.credentials(),
+                      client.models(),
+                    ]);
+                    var profiles = const <FactoryVerificationProfileView>[];
+                    try {
+                      final defaultsView = await client.factoryDefaults(
+                        project,
                       );
-                    },
+                      profiles = defaultsView.verificationProfiles ?? const [];
+                    } catch (_) {
+                      // A host that serves no catalog (or could not be read)
+                      // still opens the sheet; it simply offers no profile.
+                    }
+                    choices = HandoffChoices.of(
+                      repos: answers[0] as List<Repo>,
+                      credentials: answers[1] as List<Credential>,
+                      models: answers[2] as ModelsConfig,
+                      verificationProfiles: profiles,
+                    );
+                  } catch (error) {
+                    choices = HandoffChoices(failure: describeFailure(error));
+                  }
+                  // A review that is not bound to a capture is kept as a working
+                  // draft: it autosaves into the project's drafts, and approving
+                  // converts that draft rather than posting a second handoff
+                  // beside it. A capture-bound review keeps its own route and
+                  // saves nothing, because its plan and spec are the capture's.
+                  final DraftsModel? drafts = snapshot == null
+                      ? draftsOn(client, project)
+                      : null;
+                  // Reopening a draft from the composer's menu adopts exactly
+                  // the version the bridge holds, so the sheet's edits go back to
+                  // that draft rather than to a new one.
+                  if (drafts != null && draft != null) drafts.adopt(draft);
+                  return HandoffModel(
+                    defaults: defaults,
+                    projectRoot: project,
+                    title: title,
+                    plan: plan,
+                    spec: spec,
+                    choices: choices,
+                    drafts: drafts,
+                    restoring: draft?.content,
+                    settingsVersion: version,
+                    readSettingsVersion: (root) =>
+                        client.factorySettingsVersion(root),
+                    create: (request) => factory.create(host, request),
+                    reviewedSnapshot: snapshot,
+                    agentID: agentID,
+                    handoffSnapshot: (agent, snapshotID, request) =>
+                        factory.handoff(host, agent, snapshotID, request),
+                  );
+                },
                 // One project's working drafts, for the composer's Drafts menu: the
                 // same store a review opened from that composer autosaves into.
                 draftsFor: (host, project) =>

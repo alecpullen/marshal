@@ -91,11 +91,7 @@ void main() {
 
       // Changing to a profile that does not declare the case picks its first
       // case; a profile that cannot run leaves the mode observe.
-      model.updateCriterion(
-        id,
-        profile: 'marshal-prepush',
-        mode: 'observe',
-      );
+      model.updateCriterion(id, profile: 'marshal-prepush', mode: 'observe');
       expect(model.acceptanceCriteria.first.caseID, 'second-case');
 
       model.removeCriterion(id);

@@ -592,10 +592,7 @@ class _HandoffFormState extends State<HandoffForm> {
               ),
             ),
             if (model.canAddCriterion)
-              Btn(
-                'Add criterion',
-                onTap: _locked ? null : model.addCriterion,
-              ),
+              Btn('Add criterion', onTap: _locked ? null : model.addCriterion),
           ],
         ),
         const SizedBox(height: Space.s4),
@@ -650,41 +647,31 @@ class _HandoffFormState extends State<HandoffForm> {
               runSpacing: Space.s8,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                _criterionMenu(
-                  context,
-                  'Profile: ${criterion.profile}',
-                  [
-                    for (final choice in model.verificationProfiles)
-                      MenuChoice(
-                        choice.name,
-                        choice.available
-                            ? '${(choice.cases ?? const <String>[]).length} '
-                                  '${(choice.cases ?? const <String>[]).length == 1 ? 'case' : 'cases'} declared'
-                            : 'Unavailable on this host',
-                        onSelect: () => model.updateCriterion(
-                          criterion.id,
-                          profile: choice.name,
-                        ),
+                _criterionMenu(context, 'Profile: ${criterion.profile}', [
+                  for (final choice in model.verificationProfiles)
+                    MenuChoice(
+                      choice.name,
+                      choice.available
+                          ? '${(choice.cases ?? const <String>[]).length} '
+                                '${(choice.cases ?? const <String>[]).length == 1 ? 'case' : 'cases'} declared'
+                          : 'Unavailable on this host',
+                      onSelect: () => model.updateCriterion(
+                        criterion.id,
+                        profile: choice.name,
                       ),
-                  ],
-                ),
-                _criterionMenu(
-                  context,
-                  'Case: ${criterion.caseID}',
-                  [
-                    for (final caseID in cases)
-                      MenuChoice(
-                        caseID,
-                        caseID == criterion.caseID
-                            ? 'The case in force'
-                            : 'Select $caseID',
-                        onSelect: () => model.updateCriterion(
-                          criterion.id,
-                          caseID: caseID,
-                        ),
-                      ),
-                  ],
-                ),
+                    ),
+                ]),
+                _criterionMenu(context, 'Case: ${criterion.caseID}', [
+                  for (final caseID in cases)
+                    MenuChoice(
+                      caseID,
+                      caseID == criterion.caseID
+                          ? 'The case in force'
+                          : 'Select $caseID',
+                      onSelect: () =>
+                          model.updateCriterion(criterion.id, caseID: caseID),
+                    ),
+                ]),
                 _criterionMenu(
                   context,
                   'Mode: ${_criterionModeWord(criterion.mode)}',
@@ -694,10 +681,8 @@ class _HandoffFormState extends State<HandoffForm> {
                       criterion.mode == 'observe'
                           ? 'The mode in force'
                           : 'Record evidence only; never blocks readiness',
-                      onSelect: () => model.updateCriterion(
-                        criterion.id,
-                        mode: 'observe',
-                      ),
+                      onSelect: () =>
+                          model.updateCriterion(criterion.id, mode: 'observe'),
                     ),
                     if (model.canUseRequiredMode(criterion.profile))
                       MenuChoice(

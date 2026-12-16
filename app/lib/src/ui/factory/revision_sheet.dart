@@ -216,21 +216,17 @@ class _RevisionSheetState extends State<RevisionSheet> {
                         ),
                     ],
                   ),
-                  _criterionMenu(
-                    context,
-                    'Case: ${criterion.caseID}',
-                    [
-                      for (final caseID in cases)
-                        MenuChoice(
-                          caseID,
-                          caseID == criterion.caseID
-                              ? 'The case in force'
-                              : 'Select $caseID',
-                          onSelect: () =>
-                              model.setCriterionCase(criterion.id, caseID),
-                        ),
-                    ],
-                  ),
+                  _criterionMenu(context, 'Case: ${criterion.caseID}', [
+                    for (final caseID in cases)
+                      MenuChoice(
+                        caseID,
+                        caseID == criterion.caseID
+                            ? 'The case in force'
+                            : 'Select $caseID',
+                        onSelect: () =>
+                            model.setCriterionCase(criterion.id, caseID),
+                      ),
+                  ]),
                 ],
               ),
             ],
@@ -258,7 +254,8 @@ class _RevisionSheetState extends State<RevisionSheet> {
     );
   }
 
-  static String _modeWord(String mode) => mode == 'required' ? 'Required' : 'Observe';
+  static String _modeWord(String mode) =>
+      mode == 'required' ? 'Required' : 'Observe';
 
   /// Asks, in this sheet rather than a second one, before the proposal is
   /// lost. It names what discarding costs and offers the way back first.

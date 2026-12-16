@@ -77,9 +77,7 @@ RevisionModel _revision({bool available = true}) => RevisionModel(
 );
 
 void main() {
-  testWidgets('a draft selects a criterion from host profiles', (
-    tester,
-  ) async {
+  testWidgets('a draft selects a criterion from host profiles', (tester) async {
     final model = _handoff();
     addTearDown(model.dispose);
     await tester.pumpWidget(
@@ -87,8 +85,13 @@ void main() {
     );
     await tester.pump();
 
-    expect(find.text('No structured criteria: this plan stays prose-only. A '
-        'profile the host advertises can add one.'), findsOneWidget);
+    expect(
+      find.text(
+        'No structured criteria: this plan stays prose-only. A '
+        'profile the host advertises can add one.',
+      ),
+      findsOneWidget,
+    );
     final add = find.text('Add criterion');
     await tester.ensureVisible(add);
     await tester.pump();
@@ -121,9 +124,7 @@ void main() {
     expect(model.acceptanceCriteria.first.caseID, 'second-case');
   });
 
-  testWidgets('an unavailable profile offers observation only', (
-    tester,
-  ) async {
+  testWidgets('an unavailable profile offers observation only', (tester) async {
     final model = _handoff(available: false);
     addTearDown(model.dispose);
     await tester.pumpWidget(
@@ -137,7 +138,10 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Mode: Observe'), findsOneWidget);
-    expect(find.textContaining('only observe is accepted in a draft'), findsOneWidget);
+    expect(
+      find.textContaining('only observe is accepted in a draft'),
+      findsOneWidget,
+    );
     // The mode menu is not offered a required choice.
     final mode = find.text('Mode: Observe');
     await tester.ensureVisible(mode);
@@ -153,12 +157,17 @@ void main() {
     final model = _revision();
     addTearDown(model.dispose);
     await tester.pumpWidget(
-      EmberApp(brightness: Brightness.light, home: RevisionSheet(model: model)),
+      EmberApp(
+        brightness: Brightness.light,
+        home: RevisionSheet(model: model),
+      ),
     );
     await tester.pump();
 
     expect(
-      find.text('Mode: Observe · Case: prepublish-case · Profile: marshal-prepush'),
+      find.text(
+        'Mode: Observe · Case: prepublish-case · Profile: marshal-prepush',
+      ),
       findsOneWidget,
     );
     final mode = find.text('Mode: Observe');
@@ -170,7 +179,9 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(
-      find.text('Mode: Required · Case: prepublish-case · Profile: marshal-prepush'),
+      find.text(
+        'Mode: Required · Case: prepublish-case · Profile: marshal-prepush',
+      ),
       findsOneWidget,
     );
     expect(

@@ -603,6 +603,15 @@ func (q *factoryQueueContext) waitingOn(i FactoryItem, now time.Time) (string, t
 	if i.Decision != nil {
 		return contract.FactoryWaitingPerson, i.Decision.CreatedAt
 	}
+	// A plan change waiting for its authorization is the person's move
+	// whatever the item's work is doing: the workers keep the revision they
+	// were started under until it is authorized, so no step of theirs waits on
+	// this and none of them can answer it (plan change review plan, task 1).
+	// The time is when the proposal was saved, because that is when the person
+	// began having something to answer.
+	if p, ok := factoryRevisionAwaitingPerson(i); ok {
+		return contract.FactoryWaitingPerson, p.CreatedAt
+	}
 	// A worker parked on a request a person answers has the next move taken
 	// from the worker: it is the person's, since the worker asked.
 	if c != nil {

@@ -695,11 +695,16 @@ func (f *Fleet) drainRecovery(ctx context.Context) []error {
 	if queued == 0 {
 		return nil
 	}
-	// A restore is a fresh start, so a drain defers the whole pass: every queued
-	// record keeps its place and its slot is never taken. The release that
-	// reopens admission wakes the queue, so nothing waits for the next daemon
-	// start.
-	if f.intakeGateClosed() {
+	// A restore is a fresh start, so a drain that has not settled defers the
+	// whole pass: every queued record keeps its place and its slot is never
+	// taken. The release that reopens admission wakes the queue, so nothing
+	// waits for the next daemon start.
+	//
+	// A hand-over's opening fence is deliberately not that gate. Restoring the
+	// records is what reattaches the agents whose gates it is waiting to open, so
+	// deferring the pass on the fence the pass exists to lift would be a daemon
+	// that never admits anything again (fast restart, R3, Decision 4).
+	if f.recoveryGateClosed() {
 		f.markRecoveryDeferred()
 		return nil
 	}
@@ -801,11 +806,13 @@ func (f *Fleet) recoverOne(ctx context.Context, id string) error {
 		f.setRecoveryReason(id, RecoveryReady, "it was still running, so recovery reattached it")
 		return nil
 	}
-	// Admission before the slot is taken: a drain defers the restore, and the
-	// record keeps its place rather than consuming capacity for work that
-	// cannot start. An in-memory slot waiter is not a durable record of this
-	// work, which is why the gate is here and not at the acquire.
-	if f.intakeGateClosed() {
+	// Admission before the slot is taken: a drain that has not settled defers the
+	// restore, and the record keeps its place rather than consuming capacity for
+	// work that cannot start. An in-memory slot waiter is not a durable record of
+	// this work, which is why the gate is here and not at the acquire. A
+	// hand-over's opening fence does not defer it: this restore is the reattach
+	// that fence is waiting for (fast restart, R3, Decision 4).
+	if f.recoveryGateClosed() {
 		f.markRecoveryDeferred()
 		return errRecoveryDraining
 	}

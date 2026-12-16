@@ -21,6 +21,21 @@ type (
 	FactorySubagentSettings = contract.FactorySubagentSettings
 	// FactoryConfig is contract.FactoryConfig.
 	FactoryConfig = contract.FactoryConfig
+	// FactoryOCRConfig is contract.FactoryOCRConfig.
+	FactoryOCRConfig = contract.FactoryOCRConfig
+	// FactoryOCRProfile is contract.FactoryOCRProfile: one safe OCR profile
+	// choice a project settings read offers.
+	FactoryOCRProfile = contract.FactoryOCRProfile
+	// FactoryOCRCoverage is contract.FactoryOCRCoverage.
+	FactoryOCRCoverage = contract.FactoryOCRCoverage
+	// FactoryOCRFailedItem is contract.FactoryOCRFailedItem.
+	FactoryOCRFailedItem = contract.FactoryOCRFailedItem
+	// FactoryOCRUsage is contract.FactoryOCRUsage.
+	FactoryOCRUsage = contract.FactoryOCRUsage
+	// FactoryOCRFinding is contract.FactoryOCRFinding.
+	FactoryOCRFinding = contract.FactoryOCRFinding
+	// FactoryOCRRun is contract.FactoryOCRRun.
+	FactoryOCRRun = contract.FactoryOCRRun
 	// FactoryPrePushCheck is contract.FactoryPrePushCheck.
 	FactoryPrePushCheck = contract.FactoryPrePushCheck
 	// FactoryPrePush is contract.FactoryPrePush.
@@ -72,8 +87,15 @@ type (
 	// FactoryDelegatedTurn is contract.FactoryDelegatedTurn.
 	FactoryDelegatedTurn = contract.FactoryDelegatedTurn
 	// FactoryEffect is contract.FactoryEffect.
-	FactoryEffect             = contract.FactoryEffect
+	FactoryEffect = contract.FactoryEffect
+	// FactoryPublishPreparation is contract.FactoryPublishPreparation.
 	FactoryPublishPreparation = contract.FactoryPublishPreparation
+	// FactoryDirectCIRepair is contract.FactoryDirectCIRepair.
+	FactoryDirectCIRepair = contract.FactoryDirectCIRepair
+	// FactoryDirectCIRepairCheck is contract.FactoryDirectCIRepairCheck.
+	FactoryDirectCIRepairCheck = contract.FactoryDirectCIRepairCheck
+	// FactoryDirectCIRepairPair is contract.FactoryDirectCIRepairPair.
+	FactoryDirectCIRepairPair = contract.FactoryDirectCIRepairPair
 	// FactoryPreTurn is contract.FactoryPreTurn.
 	FactoryPreTurn = contract.FactoryPreTurn
 	// FactoryOutcome is contract.FactoryOutcome.
@@ -92,6 +114,9 @@ type (
 	FactoryItemStatus = contract.FactoryItemStatus
 	// FactoryWorkerStatus is contract.FactoryWorkerStatus.
 	FactoryWorkerStatus = contract.FactoryWorkerStatus
+	// FactoryPendingPlanChange is contract.FactoryPendingPlanChange: the plan
+	// change waiting for the person, named on the item's status.
+	FactoryPendingPlanChange = contract.FactoryPendingPlanChange
 	// FactoryStatuses is contract.FactoryStatuses.
 	FactoryStatuses = contract.FactoryStatuses
 	// FactoryHealth is contract.FactoryHealth: how the factory's own machinery

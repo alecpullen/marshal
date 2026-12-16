@@ -254,6 +254,10 @@ func (a *factoryAPI) createFrom(p *factoryPrincipal, req FactoryCreate) (Factory
 	if err != nil {
 		return FactoryItem{}, err
 	}
+	resolved.Config, err = a.factoryResolveOCRConfig(context.Background(), resolved.Config)
+	if err != nil {
+		return FactoryItem{}, err
+	}
 	if err = factoryNormalize(&resolved); err != nil {
 		return FactoryItem{}, factoryInputError(err)
 	}
@@ -487,6 +491,10 @@ func (a *factoryAPI) prepareDraftWithSources(req FactoryCreate) (FactoryCreate, 
 		return FactoryCreate{}, nil, err
 	}
 	resolved, sources, err := a.factoryResolveDefaultsWithSources(sourced)
+	if err != nil {
+		return FactoryCreate{}, nil, err
+	}
+	resolved.Config, err = a.factoryResolveOCRConfig(context.Background(), resolved.Config)
 	if err != nil {
 		return FactoryCreate{}, nil, err
 	}
@@ -759,6 +767,12 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 		if err := a.factoryCheckApprovalInputs(ctx, item.Draft); err != nil {
 			return FactoryItem{}, err
 		}
+		// The OCR selection the draft froze must still be the profile the host
+		// offers. A changed digest, destination or model between review and
+		// approval is a conflict rather than a silent re-resolution.
+		if err := a.factoryVerifyOCRConfig(ctx, item.Draft.Config); err != nil {
+			return FactoryItem{}, err
+		}
 		// The settings the approval freezes are resolved here, outside the
 		// journal's lock, and ride the append that writes the revision. The
 		// version the reviewer displayed is checked against the current one,
@@ -773,6 +787,11 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 		if cmd.Replacement != nil {
 			replacement := *cmd.Replacement
 			replacement.RequestID = cmd.RequestID
+			var err error
+			replacement.Config, err = a.factoryApproveOCRConfig(ctx, replacement.Config)
+			if err != nil {
+				return FactoryItem{}, err
+			}
 			if err := factoryNormalize(&replacement); err != nil {
 				return FactoryItem{}, factoryInputError(err)
 			}

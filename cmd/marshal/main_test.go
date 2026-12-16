@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"marshal/internal/acp"
+	"marshal/internal/acpwire"
 	"marshal/internal/app/config"
 	"marshal/internal/buildinfo"
 	"marshal/internal/daemon"
@@ -558,6 +559,28 @@ func TestVersionStringFallsBackToDev(t *testing.T) {
 	got := versionString()
 	if !strings.Contains(got, "dev") {
 		t.Errorf("versionString() = %q, want it to mention %q", got, "dev")
+	}
+}
+
+// TestVersionReportsTheControlLevel pins fast restart R3's half of the banner:
+// an agent's --version names the daemon–agent control level it speaks, on a line
+// of its own, so a staging or a daemon deciding whether it can drive this build
+// can read it — and so the version word stays the banner's second word, where
+// every existing reader finds it.
+func TestVersionReportsTheControlLevel(t *testing.T) {
+	oldVersion, oldCommit, oldDate := version, commit, date
+	defer func() { version, commit, date = oldVersion, oldCommit, oldDate }()
+	version, commit, date = "1.0.0", "abc1234", "2026-12-12T00:00:00Z"
+
+	lines := strings.Split(versionString(), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("versionString() = %q, want two lines: the banner and the control level", versionString())
+	}
+	if want := "marshal 1.0.0"; !strings.HasPrefix(lines[0], want) {
+		t.Fatalf("first line = %q, want it to start %q: the version word must not move", lines[0], want)
+	}
+	if got, want := lines[1], acpwire.ControlVersionLine(); got != want {
+		t.Fatalf("control line = %q, want %q", got, want)
 	}
 }
 

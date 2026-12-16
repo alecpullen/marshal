@@ -1,0 +1,596 @@
+package bridge
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// ocrShadowRepo initializes one checkout with two commits and answers base and
+// head, shared by the OCR-off and OCR-shadow parity fixtures so their prompts
+// name the same candidate.
+func ocrShadowRepo(t *testing.T) (root, base, head string) {
+	t.Helper()
+	if _, err := os.Stat("/usr/bin/git"); err != nil {
+		// git may live elsewhere; gitText reports a skip-worthy failure itself.
+		if _, err := os.Stat("/bin/git"); err != nil {
+			t.Skip("git not installed")
+		}
+	}
+	root = t.TempDir()
+	commit := func(name, message string) string {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, name), []byte(name+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		gitText(t, root, "add", name)
+		gitText(t, root, "commit", "-m", message)
+		return gitText(t, root, "rev-parse", "HEAD")
+	}
+	gitText(t, root, "init", "--initial-branch=main")
+	gitText(t, root, "config", "user.email", "test@example.com")
+	gitText(t, root, "config", "user.name", "Test")
+	base = commit("base.txt", "base")
+	head = commit("head.txt", "head")
+	return root, base, head
+}
+
+func ocrShadowConfig() *FactoryOCRConfig {
+	return &FactoryOCRConfig{
+		Mode:    factoryOCRModeShadow,
+		Profile: "local",
+		Digest:  factoryOCRTestDigest('a'),
+		Origin:  "http://127.0.0.1:11434",
+		Model:   "qwen3-coder",
+		Version: "0.1.0",
+	}
+}
+
+func ocrShadowCompleteResult(base, head string) json.RawMessage {
+	raw, _ := json.Marshal(map[string]any{
+		"state": "complete", "runId": "run-1", "engineVersion": "0.1.0",
+		"provider": "local", "model": "qwen3-coder",
+		"coverage":  map[string]any{"selected": 1, "completed": 1, "completedPaths": []string{"head.txt"}},
+		"elapsedMs": 12,
+		"usage":     map[string]any{"inputTokens": 1, "outputTokens": 1, "totalTokens": 2},
+		"findings":  []any{},
+	})
+	return raw
+}
+
+type factoryOCRShadowFixture struct {
+	fleet      *Fleet
+	store      *FactoryStore
+	controller *FactoryController
+	workers    *factoryWorkers
+	item       FactoryItem
+	effect     FactoryEffect
+	worker     FactoryWorker
+	tr         *captureTransport
+	synth      []factorySynthRequest
+	answer     func(factorySynthRequest) (factorySynthResponse, error)
+	root       string
+	base, head string
+}
+
+func newOCRShadowFixture(t *testing.T, root, base, head string, ocr *FactoryOCRConfig) *factoryOCRShadowFixture {
+	t.Helper()
+	now := time.Date(2026, 12, 16, 11, 0, 0, 0, time.UTC)
+	store, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	req := factoryReq()
+	req.Title = "Review the change"
+	req.Config = FactoryConfig{
+		RepoID:                   "repo",
+		ProjectRoot:              "/p",
+		TargetBranch:             "main",
+		Native:                   true,
+		ImplementerRouting:       json.RawMessage(`{"model":"test/model"}`),
+		ReviewerRouting:          json.RawMessage(`{"model":"test/model"}`),
+		NoRequiredCIAcknowledged: true,
+		OCR:                      ocr,
+	}
+	created, err := store.Create(req, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := NewWorkspace(filepath.Join(t.TempDir(), "fleet.json"))
+	fleet := NewFleet(ws, "", nil, t.TempDir(), Limits{MaxConcurrent: 1}, "")
+	worker := FactoryWorker{AgentID: "agent-s1", SessionID: "s1", Role: "reviewer", SpawnEffectID: "spawn-s1", ApprovalRevision: 1}
+	if err := ws.PutAgent(Agent{
+		ID: worker.AgentID, Project: root, SessionID: worker.SessionID,
+		FactoryItemID: created.ID, FactoryRole: worker.Role, FactorySpawnEffectID: worker.SpawnEffectID,
+		OwnerID: DefaultOwnerID, Origin: OriginUI, SourceKind: "git",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tr := &captureTransport{results: map[string]json.RawMessage{
+		"session/end_work":   json.RawMessage(`{"items":[]}`),
+		"session/prompt":     json.RawMessage(`{"stopReason":"end_turn"}`),
+		"session/ocr_review": ocrShadowCompleteResult(base, head),
+	}}
+	child := &Child{Transport: tr}
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(child.Stop)
+	reg := NewRegistry(child)
+	reg.track(worker.SessionID, AgentPath(root))
+	fleet.runtimes[worker.AgentID] = &agentRuntime{id: worker.AgentID, root: root, sessionID: worker.SessionID, child: child, reg: reg}
+	fleet.sessionAgent[worker.SessionID] = worker.AgentID
+	if err := fleet.slots.acquire(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	controller := NewFactoryController(store, nil, func() time.Time { return now })
+	fleet.factory = controller
+	fx := &factoryOCRShadowFixture{
+		fleet: fleet, store: store, controller: controller, tr: tr,
+		root: root, base: base, head: head, worker: worker,
+	}
+	fx.workers = newFactoryWorkers(fleet)
+	fx.workers.synthesize = func(_ context.Context, sreq factorySynthRequest) (factorySynthResponse, error) {
+		fx.synth = append(fx.synth, sreq)
+		if fx.answer != nil {
+			return fx.answer(sreq)
+		}
+		accessible := true
+		return factorySynthResponse{
+			Outcome: "complete", Summary: "reviewed",
+			InputsAccessible: &accessible, Findings: []factorySynthFinding{},
+		}, nil
+	}
+	item, err := store.Update(created.ID, "seed-review", created.Version, json.RawMessage(`{"seed":"review"}`), func(dst *FactoryItem) error {
+		dst.State = "reviewing"
+		dst.Branch = "marshal/factory/" + dst.ID
+		dst.BaseSHA = base
+		dst.Approvals = []FactoryApproval{{
+			Revision: 1, Plan: req.Plan, Spec: req.Spec,
+			PlanHash: FactoryPlanHash(req.Plan, req.Spec), Config: req.Config, ApprovedAt: now,
+		}}
+		dst.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, BaseSHA: base, HeadSHA: head}}
+		dst.Workers = []FactoryWorker{worker}
+		dst.Effects = []FactoryEffect{{
+			ID: "review-1", Kind: "review", Status: "dispatched", WorkerRole: "reviewer",
+			Round: 1, ApprovalRevision: 1, ExpectedBase: base, ExpectedHead: head, Worker: &worker,
+		}}
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fx.item = item
+	fx.effect = item.Effects[0]
+	return fx
+}
+
+// scriptReview scripts one completed review turn over an optional pre/post
+// stack pair; the OCR answer the transport already holds is kept.
+func (fx *factoryOCRShadowFixture) scriptReview(t *testing.T, before, after, children json.RawMessage) {
+	t.Helper()
+	tr := fx.tr
+	tr.stackResult = before
+	tr.results["session/prompt"] = json.RawMessage(`{"stopReason":"end_turn"}`)
+	tr.results["session/end_work"] = json.RawMessage(`{"items":[]}`)
+	tr.results["session/ocr_review"] = ocrShadowCompleteResult(fx.base, fx.head)
+	if children != nil {
+		tr.results["session/status"] = children
+	}
+	tr.onRequest = func(method string) error {
+		if method == "session/prompt" {
+			tr.stackResult = after
+		}
+		return nil
+	}
+}
+
+func (fx *factoryOCRShadowFixture) defaultReviewScript(t *testing.T) {
+	t.Helper()
+	fx.scriptReview(t,
+		synthTurnStack(t, "turn:1", "", nil, ""),
+		synthTurnStack(t, "turn:2", "", nil, "reviewed"),
+		nil)
+}
+
+func (fx *factoryOCRShadowFixture) run(ctx context.Context) (FactoryOutcome, error) {
+	return fx.workers.Execute(ctx, fx.item, fx.effect)
+}
+
+func (fx *factoryOCRShadowFixture) calls(method string) int {
+	fx.tr.mu.Lock()
+	defer fx.tr.mu.Unlock()
+	n := 0
+	for _, f := range fx.tr.seen {
+		if f.method == method {
+			n++
+		}
+	}
+	return n
+}
+
+func (fx *factoryOCRShadowFixture) latest(t *testing.T) FactoryItem {
+	t.Helper()
+	item, err := fx.store.Get(fx.item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return item
+}
+
+func (fx *factoryOCRShadowFixture) ocrRun(t *testing.T) *FactoryOCRRun {
+	t.Helper()
+	item := fx.latest(t)
+	if len(item.Rounds) == 0 {
+		t.Fatal("item has no round")
+	}
+	return item.Rounds[len(item.Rounds)-1].OCRRun
+}
+
+func (fx *factoryOCRShadowFixture) sentPrompt(t *testing.T) string {
+	t.Helper()
+	fx.tr.mu.Lock()
+	defer fx.tr.mu.Unlock()
+	for i := len(fx.tr.seen) - 1; i >= 0; i-- {
+		if fx.tr.seen[i].method != "session/prompt" {
+			continue
+		}
+		var params struct {
+			Prompt []struct {
+				Text string `json:"text"`
+			} `json:"prompt"`
+		}
+		if err := json.Unmarshal([]byte(fx.tr.seen[i].params), &params); err != nil {
+			t.Fatal(err)
+		}
+		var b strings.Builder
+		for _, part := range params.Prompt {
+			b.WriteString(part.Text)
+		}
+		return b.String()
+	}
+	t.Fatal("the reviewer was never prompted")
+	return ""
+}
+
+// TestFactoryOCRShadow covers the shadow pass: failed CI, resume (evidence
+// reuse), child continuation, needs_input answer, unsupported OCR call,
+// deadline, busy, cancellation, replaced checkout and a successful empty
+// review, plus D4 parity with OCR off and shadow exclusion from prompt/synthesis
+// serialization.
+func TestFactoryOCRShadow(t *testing.T) {
+	root, base, head := ocrShadowRepo(t)
+	shadow := ocrShadowConfig()
+
+	t.Run("successful empty review", func(t *testing.T) {
+		fx := newOCRShadowFixture(t, root, base, head, shadow)
+		fx.defaultReviewScript(t)
+		out, err := fx.run(context.Background())
+		if err != nil {
+			t.Fatalf("review: %v", err)
+		}
+		if !out.Confirmed || out.Report == nil || out.Report.Outcome != "complete" || !out.Report.InputsAccessible {
+			t.Fatalf("review outcome = %+v", out)
+		}
+		if n := fx.calls("session/ocr_review"); n != 1 {
+			t.Fatalf("ocr invocations = %d, want 1", n)
+		}
+		run := fx.ocrRun(t)
+		if run == nil || run.State != factoryOCRStateComplete || len(run.Findings) != 0 || run.Coverage == nil || run.Coverage.Selected != 1 {
+			t.Fatalf("persisted ocr run = %+v", run)
+		}
+	})
+
+	t.Run("busy reports unavailable and never blocks review", func(t *testing.T) {
+		fx := newOCRShadowFixture(t, root, base, head, shadow)
+		fx.defaultReviewScript(t)
+		fx.tr.results["session/ocr_review"] = json.RawMessage(`{"state":"unavailable","reasonCode":"busy","coverage":{"selected":0}}`)
+		out, err := fx.run(context.Background())
+		if err != nil || !out.Confirmed || out.Report == nil || out.Report.Outcome != "complete" {
+			t.Fatalf("review with busy ocr = %+v, %v", out, err)
+		}
+		if n := fx.calls("session/ocr_review"); n != 1 {
+			t.Fatalf("ocr invocations = %d, want 1", n)
+		}
+		run := fx.ocrRun(t)
+		if run == nil || run.State != factoryOCRStateUnavailable || run.ReasonCode != "busy" {
+			t.Fatalf("busy run = %+v", run)
+		}
+	})
+
+	t.Run("unsupported ocr call leaves review unchanged", func(t *testing.T) {
+		fx := newOCRShadowFixture(t, root, base, head, shadow)
+		fx.defaultReviewScript(t)
+		fx.tr.rawErrs = map[string]json.RawMessage{"session/ocr_review": json.RawMessage(`{"code":-32601,"message":"method not found"}`)}
+		out, err := fx.run(context.Background())
+		if err != nil || !out.Confirmed || out.Report == nil || out.Report.Outcome != "complete" {
+			t.Fatalf("review with unsupported ocr = %+v, %v", out, err)
+		}
+		if n := fx.calls("session/ocr_review"); n != 1 {
+			t.Fatalf("ocr invocations = %d, want 1", n)
+		}
+		run := fx.ocrRun(t)
+		if run == nil || run.State != factoryOCRStateUnavailable || run.ReasonCode != "unsupported" {
+			t.Fatalf("unsupported run = %+v", run)
+		}
+	})
+
+	t.Run("deadline bounds the shadow pass and review continues", func(t *testing.T) {
+		old := factoryOCRShadowDeadline
+		factoryOCRShadowDeadline = 20 * time.Millisecond
+		t.Cleanup(func() { factoryOCRShadowDeadline = old })
+		fx := newOCRShadowFixture(t, root, base, head, shadow)
+		fx.defaultReviewScript(t)
+		prev := fx.tr.onRequest
+		fx.tr.onRequest = func(method string) error {
+			if method == "session/ocr_review" {
+				time.Sleep(80 * time.Millisecond)
+			}
+			if prev != nil {
+				return prev(method)
+			}
+			return nil
+		}
+		out, err := fx.run(context.Background())
+		if err != nil || !out.Confirmed || out.Report == nil || out.Report.Outcome != "complete" {
+			t.Fatalf("review with deadline ocr = %+v, %v", out, err)
+		}
+		if n := fx.calls("session/ocr_review"); n != 1 {
+			t.Fatalf("ocr invocations = %d, want 1", n)
+		}
+		run := fx.ocrRun(t)
+		if run == nil || run.State != factoryOCRStateUnavailable || run.ReasonCode != "deadline" {
+			t.Fatalf("deadline run = %+v", run)
+		}
+	})
+
+	t.Run("cancellation stops the pass and the review", func(t *testing.T) {
+		fx := newOCRShadowFixture(t, root, base, head, shadow)
+		fx.defaultReviewScript(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		prev := fx.tr.onRequest
+		fx.tr.onRequest = func(method string) error {
+			if method == "session/ocr_review" {
+				cancel()
+			}
+			if prev != nil {
+				return prev(method)
+			}
+			return nil
+		}
+		_, err := fx.run(ctx)
+		if err == nil {
+			t.Fatal("a cancelled review succeeded")
+		}
+		if n := fx.calls("session/prompt"); n != 0 {
+			t.Fatalf("review was prompted %d times after cancellation", n)
+		}
+		if n := fx.calls("session/ocr_review"); n != 1 {
+			t.Fatalf("ocr invocations = %d, want 1", n)
+		}
+		run := fx.ocrRun(t)
+		if run == nil || run.State != factoryOCRStateUnavailable || run.ReasonCode != "cancelled" {
+			t.Fatalf("cancelled run = %+v", run)
+		}
+	})
+
+	t.Run("replaced checkout follows the integrity path", func(t *testing.T) {
+		fx := newOCRShadowFixture(t, root, base, head, shadow)
+		fx.defaultReviewScript(t)
+		prev := fx.tr.onRequest
+		fx.tr.onRequest = func(method string) error {
+			if method == "session/ocr_review" {
+				a, ok := fx.fleet.ws.Agent(fx.worker.AgentID)
+				if ok {
+					a.Project = t.TempDir()
+					_ = fx.fleet.ws.PutAgent(a)
+				}
+			}
+			if prev != nil {
+				return prev(method)
+			}
+			return nil
+		}
+		_, err := fx.run(context.Background())
+		if err == nil {
+			t.Fatal("a replaced checkout was not rejected")
+		}
+		if n := fx.calls("session/prompt"); n != 0 {
+			t.Fatalf("review was prompted %d times after checkout drift", n)
+		}
+		if n := fx.calls("session/ocr_review"); n != 1 {
+			t.Fatalf("ocr invocations = %d, want 1", n)
+		}
+		run := fx.ocrRun(t)
+		if run == nil || run.State != factoryOCRStateUnavailable || run.ReasonCode != "checkout_drift" {
+			t.Fatalf("drift run = %+v", run)
+		}
+	})
+
+	t.Run("resume reuses matching evidence", func(t *testing.T) {
+		fx := newOCRShadowFixture(t, root, base, head, shadow)
+		fx.defaultReviewScript(t)
+		seeded := factoryOCRTestComplete("review-1")
+		seeded.BaseSHA, seeded.HeadSHA = base, head
+		seeded.Profile, seeded.Digest = shadow.Profile, shadow.Digest
+		current := fx.latest(t)
+		updated, err := fx.store.Update(current.ID, "seed-ocr-evidence", current.Version, json.RawMessage(`{"seed":"ocr-evidence"}`), func(dst *FactoryItem) error {
+			dst.Rounds[len(dst.Rounds)-1].OCRRun = &seeded
+			return nil
+		}, time.Now().UTC())
+		if err != nil {
+			t.Fatal(err)
+		}
+		fx.item = updated
+		fx.effect = updated.Effects[0]
+		out, err := fx.run(context.Background())
+		if err != nil || !out.Confirmed || out.Report == nil {
+			t.Fatalf("review with reused evidence = %+v, %v", out, err)
+		}
+		if n := fx.calls("session/ocr_review"); n != 0 {
+			t.Fatalf("ocr invocations = %d, want 0 for reused evidence", n)
+		}
+		if got := fx.ocrRun(t); got == nil || got.State != factoryOCRStateComplete || got.RunID != seeded.RunID {
+			t.Fatalf("reused evidence changed: %+v", got)
+		}
+	})
+
+	t.Run("child continuation keeps the shadow evidence and review path", func(t *testing.T) {
+		fx := newOCRShadowFixture(t, root, base, head, shadow)
+		fx.scriptReview(t,
+			delegatedTurnStack(t, "turn:1", nil, ""),
+			delegatedTurnStack(t, "turn:2", []int64{7}, delegatedReport("review-1")),
+			delegatedStatus(t, true, delegatedChild(7, "running")))
+		out, err := fx.run(context.Background())
+		if err != nil {
+			t.Fatalf("review with child continuation: %v", err)
+		}
+		if out.Delegated == nil || out.Delegated.State != factoryDelegatedWaiting {
+			t.Fatalf("child continuation did not wait: %+v", out)
+		}
+		if n := fx.calls("session/ocr_review"); n != 1 {
+			t.Fatalf("ocr invocations = %d, want 1", n)
+		}
+		if run := fx.ocrRun(t); run == nil || run.State != factoryOCRStateComplete {
+			t.Fatalf("ocr run = %+v", run)
+		}
+	})
+
+	t.Run("needs_input answer keeps the review path", func(t *testing.T) {
+		fx := newOCRShadowFixture(t, root, base, head, shadow)
+		fx.defaultReviewScript(t)
+		fx.answer = func(factorySynthRequest) (factorySynthResponse, error) {
+			accessible := true
+			return factorySynthResponse{Outcome: "needs_input", Question: "which branch?", Reason: "two branches", InputsAccessible: &accessible}, nil
+		}
+		out, err := fx.run(context.Background())
+		if err != nil || !out.Confirmed || out.Report == nil || out.Report.Outcome != "needs_input" {
+			t.Fatalf("needs_input review = %+v, %v", out, err)
+		}
+		if n := fx.calls("session/ocr_review"); n != 1 {
+			t.Fatalf("ocr invocations = %d, want 1", n)
+		}
+		if run := fx.ocrRun(t); run == nil || run.State != factoryOCRStateComplete {
+			t.Fatalf("ocr run = %+v", run)
+		}
+	})
+
+	t.Run("failed CI does not change the shadow pass", func(t *testing.T) {
+		fx := newOCRShadowFixture(t, root, base, head, shadow)
+		current := fx.latest(t)
+		updated, err := fx.store.Update(current.ID, "seed-ci", current.Version, json.RawMessage(`{"seed":"ci"}`), func(dst *FactoryItem) error {
+			dst.Rounds[0].CI = &FactoryCI{
+				HeadSHA: head, Complete: true,
+				Checks: []FactoryCheck{{Key: FactoryCheckKey{Kind: "check_run", Name: "build", AppID: 1}, SHA: head, Status: "completed", Conclusion: "failure"}},
+			}
+			return nil
+		}, time.Now().UTC())
+		if err != nil {
+			t.Fatal(err)
+		}
+		fx.item = updated
+		fx.effect = updated.Effects[0]
+		fx.defaultReviewScript(t)
+		out, err := fx.run(context.Background())
+		if err != nil || !out.Confirmed || out.Report == nil || out.Report.Outcome != "complete" {
+			t.Fatalf("review beside failed CI = %+v, %v", out, err)
+		}
+		if n := fx.calls("session/ocr_review"); n != 1 {
+			t.Fatalf("ocr invocations = %d, want 1", n)
+		}
+	})
+
+	t.Run("shadow is absent from prompt and synthesis serialization", func(t *testing.T) {
+		fx := newOCRShadowFixture(t, root, base, head, shadow)
+		fx.defaultReviewScript(t)
+		marker := "SHADOW_ONLY_MARKER"
+		raw := []byte(`{"state":"complete","runId":"run-1","engineVersion":"0.1.0","provider":"local","model":"qwen3-coder","coverage":{"selected":1,"completed":1,"completedPaths":["head.txt"]},"findings":[{"id":"f1","severity":"high","category":"bug","path":"head.txt","explanation":"` + marker + `"}]}`)
+		fx.tr.results["session/ocr_review"] = raw
+		if _, err := fx.run(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if prompt := fx.sentPrompt(t); strings.Contains(prompt, marker) {
+			t.Fatalf("shadow finding leaked into the reviewer prompt")
+		}
+		if len(fx.synth) == 0 {
+			t.Fatal("no synthesis request was sent")
+		}
+		synth, _ := json.Marshal(fx.synth[0])
+		if strings.Contains(string(synth), marker) || strings.Contains(string(synth), "ocrRun") {
+			t.Fatalf("shadow evidence leaked into synthesis request: %s", synth)
+		}
+	})
+
+	t.Run("D4 parity with OCR off", func(t *testing.T) {
+		off := newOCRShadowFixture(t, root, base, head, &FactoryOCRConfig{Mode: factoryOCRModeOff})
+		on := newOCRShadowFixture(t, root, base, head, shadow)
+		off.defaultReviewScript(t)
+		on.defaultReviewScript(t)
+		offOut, err := off.run(context.Background())
+		if err != nil {
+			t.Fatalf("off review: %v", err)
+		}
+		onOut, err := on.run(context.Background())
+		if err != nil {
+			t.Fatalf("shadow review: %v", err)
+		}
+		if off.calls("session/ocr_review") != 0 || on.calls("session/ocr_review") != 1 {
+			t.Fatalf("ocr invocations off=%d shadow=%d, want 0 and 1", off.calls("session/ocr_review"), on.calls("session/ocr_review"))
+		}
+		if offPrompt, onPrompt := off.sentPrompt(t), on.sentPrompt(t); offPrompt != onPrompt {
+			t.Fatalf("reviewer prompt changed under shadow:\noff: %s\non: %s", offPrompt, onPrompt)
+		}
+		offReport, _ := json.Marshal(offOut.Report)
+		onReport, _ := json.Marshal(onOut.Report)
+		if string(offReport) != string(onReport) {
+			t.Fatalf("review report changed under shadow:\noff: %s\non: %s", offReport, onReport)
+		}
+		offSynth, _ := json.Marshal(off.synth)
+		onSynth, _ := json.Marshal(on.synth)
+		if string(offSynth) != string(onSynth) {
+			t.Fatalf("synthesis request changed under shadow:\noff: %s\non: %s", offSynth, onSynth)
+		}
+		offDone, err := CompleteFactoryEffect(off.item, "review-1", offOut, time.Now().UTC())
+		if err != nil {
+			t.Fatal(err)
+		}
+		onDone, err := CompleteFactoryEffect(on.item, "review-1", onOut, time.Now().UTC())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if offDone.State != onDone.State || offDone.Stage != onDone.Stage ||
+			(offDone.Decision == nil) != (onDone.Decision == nil) {
+			t.Fatalf("readiness changed under shadow: off=%s/%s on=%s/%s", offDone.State, offDone.Stage, onDone.State, onDone.Stage)
+		}
+		// The review path leaves the backlog link and any backlog store it
+		// shares identical: shadow adds no backlog entry or change.
+		if offDone.BacklogEntryID != onDone.BacklogEntryID {
+			t.Fatalf("backlog link changed under shadow: off=%q on=%q", offDone.BacklogEntryID, onDone.BacklogEntryID)
+		}
+		if (off.fleet.backlogStore() == nil) != (on.fleet.backlogStore() == nil) {
+			t.Fatal("a shadow review touched a backlog store")
+		}
+		// The PR body renders the round and ignores OCRRun.
+		rOff := prBodyRound(fullNarration())
+		rOff.Number = 1
+		rOn := rOff
+		rOn.OCRRun = on.ocrRun(t)
+		bodyOff, err := composeFactoryPRBody([]FactoryRound{rOff}, nil, head)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bodyOn, err := composeFactoryPRBody([]FactoryRound{rOn}, nil, head)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bodyOff != bodyOn {
+			t.Fatalf("PR body changed under shadow:\noff: %s\non: %s", bodyOff, bodyOn)
+		}
+	})
+}

@@ -3,6 +3,7 @@ import 'package:flutter/scheduler.dart';
 import 'dart:async';
 
 import '../../model/age.dart';
+import '../../model/factory_priority.dart';
 import '../../model/floor_list_model.dart';
 import '../../model/floor_model.dart';
 import '../../model/floor_timeline_model.dart';
@@ -64,6 +65,7 @@ class FloorScreen extends StatefulWidget {
     this.queueDetail,
     this.queueStaleAge,
     this.onMoveQueueRow,
+    this.onSetQueuePriority,
     this.queueMoveFailure,
     this.onRetryQueue,
     this.onApproveTogether,
@@ -174,6 +176,11 @@ class FloorScreen extends StatefulWidget {
   /// Ranks an order beside a neighbour — `QueueModel.move`.
   final void Function(String itemID, {String? before, String? after})?
   onMoveQueueRow;
+
+  /// Moves an order into a priority tier — `QueueModel.setPriority` (factory
+  /// queue priority D5, D8). Null leaves the queue's priority pickers off.
+  final void Function(String itemID, FactoryPriority priority)?
+  onSetQueuePriority;
 
   /// Why the last [onMoveQueueRow] was refused, said above the queue.
   final String? queueMoveFailure;
@@ -1171,6 +1178,7 @@ class _FloorScreenState extends State<FloorScreen> {
     staleAge: widget.queueStaleAge ?? widget.staleAge,
     onRetry: widget.onRetryQueue ?? widget.onRetry,
     onMove: widget.onMoveQueueRow,
+    onSetPriority: widget.onSetQueuePriority,
     moveFailure: widget.queueMoveFailure,
     onOpenOrder: widget.onSelectOrder,
     onShowBays: () => _showView(0),

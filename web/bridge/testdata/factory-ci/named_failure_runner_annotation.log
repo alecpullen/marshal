@@ -1,0 +1,11 @@
+2026-11-11T00:00:00.0000000Z ##[group]Run go test ./...
+2026-11-11T00:00:00.0000001Z go test ./...
+2026-11-11T00:00:01.1234567Z ok  	github.com/acme/proj/internal/util	0.010s
+2026-11-11T00:00:02.1234567Z === RUN   TestParseConfig
+2026-11-11T00:00:02.1234567Z --- FAIL: TestParseConfig (0.00s)
+2026-11-11T00:00:02.1234567Z     config_test.go:42: got "bad", want "good"
+2026-11-11T00:00:02.1234567Z FAIL
+2026-11-11T00:00:02.1234567Z FAIL	github.com/acme/proj/internal/config	0.021s
+2026-11-11T00:00:02.1234567Z FAIL
+2026-11-11T00:00:02.1234567Z ##[error]Process completed with exit code 1.
+2026-11-11T00:00:02.1234567Z ##[endgroup]

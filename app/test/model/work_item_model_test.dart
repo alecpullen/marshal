@@ -1819,11 +1819,7 @@ void main() {
           contains('no worker'),
           reason: step,
         );
-        expect(
-          copy.explanation.toLowerCase(),
-          contains('retry'),
-          reason: step,
-        );
+        expect(copy.explanation.toLowerCase(), contains('retry'), reason: step);
         expect(copy.explanation, isNot(contains('agent-2')), reason: step);
       }
     });

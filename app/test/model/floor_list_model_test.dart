@@ -237,9 +237,7 @@ void main() {
     );
 
     test('an unreadable entry has a row in waiting on you, not a decision', () {
-      final orders = ordersOf([
-        itemWaiting('item-1', waitingOn: 'worker'),
-      ]);
+      final orders = ordersOf([itemWaiting('item-1', waitingOn: 'worker')]);
       final statuses = {
         ('strix', 'item-1'): statusOf(
           id: 'item-1',

@@ -148,8 +148,7 @@ class FloorList extends StatelessWidget {
                 narrow
                     ? _narrowRow(context, row)
                     : _wideRow(context, row, wide: wide),
-              for (final row in group.unreadable)
-                _unreadableRow(context, row),
+              for (final row in group.unreadable) _unreadableRow(context, row),
             ],
           ),
       ],

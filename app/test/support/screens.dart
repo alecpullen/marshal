@@ -3061,9 +3061,7 @@ final screens = <ScreenCase>[
   // What a work item waits for, one case per decision kind (factory decision
   // 7): a failure it retries, and an outcome nobody knows that it reconciles.
   // The question it answers is the case above.
-  for (final (name, kind) in const [
-    ('a failure', 'worker_failed'),
-  ])
+  for (final (name, kind) in const [('a failure', 'worker_failed')])
     ScreenCase(
       name: 'work item · $name',
       ready: () => _workItemScreen(decisionKind: kind),
@@ -3075,10 +3073,8 @@ final screens = <ScreenCase>[
   // An unknown outcome after a worker's turn: the stop names the worker.
   ScreenCase(
     name: 'work item · an unknown outcome',
-    ready: () => _workItemScreen(
-      decisionKind: 'recovery',
-      uncertainStep: 'implement',
-    ),
+    ready: () =>
+        _workItemScreen(decisionKind: 'recovery', uncertainStep: 'implement'),
     states: {
       for (final state in requiredStates)
         state: () => _workItemScreen(
@@ -3092,10 +3088,8 @@ final screens = <ScreenCase>[
   // worker is involved.
   ScreenCase(
     name: 'work item · a recovery at a restack',
-    ready: () => _workItemScreen(
-      decisionKind: 'recovery',
-      uncertainStep: 'restack',
-    ),
+    ready: () =>
+        _workItemScreen(decisionKind: 'recovery', uncertainStep: 'restack'),
     states: {
       for (final state in requiredStates)
         state: () => _workItemScreen(

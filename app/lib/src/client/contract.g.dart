@@ -6864,6 +6864,7 @@ class DrainBlocker {
     this.needsPerson,
     this.installing,
     this.detail,
+    this.carriedOver,
     this.work,
   });
 
@@ -6895,6 +6896,11 @@ class DrainBlocker {
   final bool? installing;
   /// Detail is what is still holding it, in the operator's terms.
   final String? detail;
+  /// CarriedOver marks a blocker a hand-over does not wait for: the work runs
+  /// inside a socket-served agent, which the next daemon reattaches to rather
+  /// than ends (fast restart, R3). It is shown so an operator can see what the
+  /// restart is leaving running, and it is never a reason activation waits.
+  final bool? carriedOver;
   /// Work names an existing session, approval or Factory item the blocker
   /// belongs to, so a screen can open it.
   final WorkRef? work;
@@ -6909,6 +6915,7 @@ class DrainBlocker {
       needsPerson: (json['needsPerson'] as num?)?.toInt(),
       installing: json['installing'] as bool?,
       detail: json['detail'] as String?,
+      carriedOver: json['carriedOver'] as bool?,
       work: _objectOrNull(
         json['work'],
         WorkRef.fromJson,
@@ -6937,6 +6944,9 @@ class DrainBlocker {
     }
     if (detail != null) {
       json['detail'] = detail;
+    }
+    if (carriedOver != null) {
+      json['carriedOver'] = carriedOver;
     }
     if (work != null) {
       json['work'] = work!.toJson();
@@ -6973,6 +6983,8 @@ class DrainStatus {
     this.activatedAt,
     this.longestBlocker,
     this.supersededFrom,
+    this.kind,
+    this.fullReason,
     this.yield,
     this.rawEnums = const {},
   });
@@ -7024,6 +7036,15 @@ class DrainStatus {
   /// away from, newest last: one restart that installed three fixes can say
   /// what it replaced.
   final List<String>? supersededFrom;
+  /// Kind is how this operation can end: a hand-over, which waits only for the
+  /// bridge's own work and leaves the agents running for the next process to
+  /// reattach to, or a full drain, which waits for everything as the first
+  /// version did (fast restart, R3). It is empty when there is no operation.
+  final String? kind;
+  /// FullReason says why a full drain cannot hand over: the pair names no
+  /// level it can compare, the staged bridge cannot drive an agent build, or
+  /// the agents it names are not socket-served. It is empty for a hand-over.
+  final String? fullReason;
   /// Yield is whether the operator asked this operation to yield running
   /// Factory worker turns at a safe point rather than wait for them (R5). It is
   /// never set on its own, and once set it stays set: withdrawing the operation
@@ -7074,6 +7095,8 @@ class DrainStatus {
         json['supersededFrom'],
         (value) => value as String,
       ),
+      kind: json['kind'] as String?,
+      fullReason: json['fullReason'] as String?,
       yield: json['yield'] as bool?,
       rawEnums: rawEnums,
     );
@@ -7116,6 +7139,12 @@ class DrainStatus {
     }
     if (supersededFrom != null) {
       json['supersededFrom'] = supersededFrom!;
+    }
+    if (kind != null) {
+      json['kind'] = kind;
+    }
+    if (fullReason != null) {
+      json['fullReason'] = fullReason;
     }
     if (yield != null) {
       json['yield'] = yield;

@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -98,6 +99,13 @@ type agentRecord struct {
 	// binary reported when it was started.
 	Marshal string `json:"marshal"`
 	Version string `json:"version"`
+	// ControlLevel is the daemon–agent control protocol level the process's
+	// build speaks (fast restart, R3): the level the daemon that started it
+	// recorded, refreshed from agent/identity whenever the process is
+	// reattached. Zero is a build that names none — one started before the
+	// levels existed — and the hand-over decision reads zero as "cannot be shown
+	// to be drivable", which is the full drain.
+	ControlLevel int `json:"controlLevel,omitempty"`
 	// StartedAt is when the process was started, for an operator reading the
 	// record and for the daemon's own diagnostics.
 	StartedAt time.Time `json:"started_at"`
@@ -150,6 +158,10 @@ type socketTransport struct {
 	// rather than starting one, so a caller that must not confuse the two can
 	// ask after Open what actually happened.
 	reused bool
+	// controlLevel is the daemon–agent control protocol level the agent's build
+	// speaks (fast restart, R3), recorded with the process at start and refreshed
+	// from the process's own agent/identity answer on every reattach.
+	controlLevel int
 
 	// dialTimeout overrides how long Open waits for a freshly started agent to
 	// bind its socket, and reattachWait overrides the shorter wait for one it
@@ -166,6 +178,7 @@ func newSocketTransport(bin, dir string, args, env []string, opts SocketServeOpt
 	return &socketTransport{
 		bin: bin, dir: dir, args: args, env: env,
 		stateDir: opts.StateDir, key: opts.Key, version: opts.Version,
+		controlLevel: opts.ControlLevel,
 	}
 }
 
@@ -180,6 +193,16 @@ type SocketServeOptions struct {
 	Key string
 	// Version is the build the agent runs.
 	Version string
+	// ControlLevel is the daemon–agent control protocol level the marshal binary
+	// this agent is started from speaks (fast restart, R3). The daemon records it
+	// with the process, so a *later* daemon deciding a hand-over can tell what it
+	// is reattaching to without running that build again; a reattach refreshes it
+	// from the process's own agent/identity answer.
+	//
+	// It is the daemon's own level because a pair's marshal and webbridge are one
+	// build. An agent a daemon did not start here — a container image's — has no
+	// record, and reports none rather than inheriting this.
+	ControlLevel int
 }
 
 // socketPath is the control socket's host-side path.
@@ -214,24 +237,31 @@ func (s *socketTransport) reattachDialWait() time.Duration {
 // Open reconnects to the agent the record names when it is still running and
 // still answers with the recorded token, and otherwise starts a new one.
 func (s *socketTransport) Open() (io.WriteCloser, io.ReadCloser, io.ReadCloser, error) {
-	conn, rec, err := s.reattach()
+	conn, buffered, rec, err := s.reattach()
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	if conn != nil {
-		return s.streams(conn, rec, nil)
+		return s.streams(conn, buffered, rec, nil)
 	}
 	return s.start()
 }
 
 // streams wires one live connection into the three streams Child reads and
-// writes, recording which generation it is.
-func (s *socketTransport) streams(conn net.Conn, rec *agentRecord, cmd *exec.Cmd) (io.WriteCloser, io.ReadCloser, io.ReadCloser, error) {
+// writes, recording which generation it is. buffered, when non-nil, is where
+// frames are read from: a reattach handshake's reader, which yields every frame
+// the handshake read past — including an ask the agent re-sent (fast restart, R2
+// decision 1).
+func (s *socketTransport) streams(conn net.Conn, buffered io.Reader, rec *agentRecord, cmd *exec.Cmd) (io.WriteCloser, io.ReadCloser, io.ReadCloser, error) {
 	lost := make(chan struct{})
 	s.mu.Lock()
 	s.cmd, s.conn, s.lost, s.record, s.reused = cmd, conn, lost, rec, cmd == nil
 	s.mu.Unlock()
-	return writeHalf{conn}, &readHalf{c: conn, lost: lost}, io.NopCloser(emptyReader{}), nil
+	var src io.Reader
+	if buffered != nil {
+		src = buffered
+	}
+	return writeHalf{conn}, &readHalf{c: conn, src: src, lost: lost}, io.NopCloser(emptyReader{}), nil
 }
 
 // reusedProcess reports whether this generation reattached to a recorded
@@ -268,14 +298,14 @@ func signalTarget(rec agentRecord) bool {
 // starting a second one on the same path would give the daemon two. A recorded
 // process that is alive while nothing listens on its path is the other case: the
 // id was reused, so the record is stale like any other.
-func (s *socketTransport) reattach() (net.Conn, *agentRecord, error) {
+func (s *socketTransport) reattach() (net.Conn, io.Reader, *agentRecord, error) {
 	rec, err := readAgentRecord(s.recordPath())
 	if err != nil {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	if !processAlive(rec.PID) {
 		s.removeRecord(rec)
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	conn, err := dialAgentSocket(rec.Socket, s.reattachDialWait())
 	if err != nil && !notListening(err) {
@@ -294,9 +324,9 @@ func (s *socketTransport) reattach() (net.Conn, *agentRecord, error) {
 			// what keeps a killed agent that unlinked nothing from stalling
 			// every later start on that path.
 			s.removeRecord(rec)
-			return nil, nil, nil
+			return nil, nil, nil, nil
 		}
-		return nil, nil, fmt.Errorf("bridge: dial agent socket %s: %w", rec.Socket, err)
+		return nil, nil, nil, fmt.Errorf("bridge: dial agent socket %s: %w", rec.Socket, err)
 	}
 	// The kernel's answer, not the record's: a socket another process bound
 	// after the recorded one died names a different peer.
@@ -304,23 +334,45 @@ func (s *socketTransport) reattach() (net.Conn, *agentRecord, error) {
 	if err != nil || pid != rec.PID {
 		_ = conn.Close()
 		s.removeRecord(rec)
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	// The token is the second half of the same proof: only the process that
-	// was started with it answers with it.
-	token, _, err := askAgentIdentity(conn, rec.PID)
+	// was started with it answers with it. The control level the process reports
+	// is the third thing this handshake is for (fast restart, R3): it is the
+	// running build's own claim, which is what a later hand-over decision has to
+	// compare, and it is written back to the record so the answer survives this
+	// connection.
+	//
+	// buffered is where the connection's frames must be read from: it is the
+	// handshake's own reader, which holds every frame the handshake read past —
+	// including the ask a reattached agent re-sent on this connection (fast
+	// restart, R2 decision 1).
+	token, _, level, buffered, err := askAgentIdentity(conn, rec.PID)
 	if err != nil {
 		// The peer is the recorded process, so the record is not wrong; the
 		// agent did not answer in time. Leave the record where it is.
 		_ = conn.Close()
-		return nil, nil, fmt.Errorf("bridge: agent/identity over %s: %w", rec.Socket, err)
+		return nil, nil, nil, fmt.Errorf("bridge: agent/identity over %s: %w", rec.Socket, err)
 	}
 	if token != rec.Token {
 		_ = conn.Close()
 		s.removeRecord(rec)
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
-	return conn, &rec, nil
+	if level != rec.ControlLevel {
+		// The process is the one recorded and it says it speaks another level:
+		// the record's is stale (a build replaced under it, or one written by a
+		// daemon that could not ask). The process's own answer wins.
+		rec.ControlLevel = level
+		if err := writeAgentRecord(s.recordPath(), rec); err != nil {
+			// An unwritten record is a record that misdescribes a live agent, so
+			// it is refused rather than driven: the next attempt reattaches and
+			// tries again.
+			_ = conn.Close()
+			return nil, nil, nil, fmt.Errorf("bridge: record the agent's control level: %w", err)
+		}
+	}
+	return conn, buffered, &rec, nil
 }
 
 // start launches a fresh agent in its own process group, records it, and dials
@@ -368,13 +420,14 @@ func (s *socketTransport) start() (io.WriteCloser, io.ReadCloser, io.ReadCloser,
 	}
 
 	rec := agentRecord{
-		Key:       s.key,
-		PID:       cmd.Process.Pid,
-		Token:     token,
-		Socket:    socket,
-		Marshal:   s.bin,
-		Version:   s.version,
-		StartedAt: time.Now(),
+		Key:          s.key,
+		PID:          cmd.Process.Pid,
+		Token:        token,
+		Socket:       socket,
+		Marshal:      s.bin,
+		Version:      s.version,
+		ControlLevel: s.controlLevel,
+		StartedAt:    time.Now(),
 	}
 	if err := writeAgentRecord(s.recordPath(), rec); err != nil {
 		// The agent is running and unrecorded; it must not be left behind.
@@ -390,7 +443,7 @@ func (s *socketTransport) start() (io.WriteCloser, io.ReadCloser, io.ReadCloser,
 		s.removeRecord(rec)
 		return nil, nil, nil, err
 	}
-	return s.streams(conn, &rec, cmd)
+	return s.streams(conn, nil, &rec, cmd)
 }
 
 // Wait blocks until this generation's process exits or the agent hangs up on
@@ -550,68 +603,91 @@ const identityCallID = 1
 // check both halves of the proof.
 //
 // Frames the agent emits unprompted — a running turn's session/update
-// notifications — are skipped, so the handshake cannot be derailed by work the
-// agent was already doing when the daemon came back.
+// notifications, or the approval or question it held — are not this call's
+// answer, so it reads past them. They are *kept*, not dropped: a reattached
+// agent re-sends its held ask the moment the connection attaches, which can be
+// before this request is answered, and an ask that is swallowed here is never
+// repeated. They are replayed to the read loop ahead of the rest of the
+// connection, so an ask held across a hand-over is still offered on the new
+// process (fast restart, R2 decision 1 and R3).
 //
-// The reader is deliberately not kept: this connection is closed by the caller
-// unless the answer matches, and a matching answer is followed by the bridge
-// reading from the bare connection. Any notification buffered past the answer
-// is lost, which is what a reattach costs anyway: the bridge rebuilds every
-// view from the agent's stack.
-func askAgentIdentity(conn net.Conn, wantPID int) (token string, pid int, err error) {
+// The reader is returned rather than discarded for the same reason: a scanner
+// throws its read-ahead away with itself.
+func askAgentIdentity(conn net.Conn, wantPID int) (token string, pid int, controlLevel int, rest io.Reader, err error) {
 	if err := conn.SetDeadline(time.Now().Add(reattachDialTimeout)); err != nil {
-		return "", 0, err
+		return "", 0, 0, nil, err
 	}
 	defer func() { _ = conn.SetDeadline(time.Time{}) }()
 
 	request := fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"agent/identity"}`, identityCallID)
 	if _, err := io.WriteString(conn, request+"\n"); err != nil {
-		return "", 0, err
+		return "", 0, 0, nil, err
 	}
-	// The reader is deliberately not kept: this connection is closed by the
-	// caller unless the answer matches, and a matching answer is followed by
-	// the bridge reading from the bare connection. Any notification buffered
-	// here would be replayed by the agent's next stack read, which is what a
-	// reattach does anyway.
-	sc := bufio.NewScanner(conn)
-	sc.Buffer(make([]byte, 0, 4096), maxFrameBytes)
-	for sc.Scan() {
+	br := bufio.NewReaderSize(conn, 64<<10)
+	// kept is every frame read here that was not this call's answer, in the
+	// order it arrived. It is handed back ahead of the connection, so a held
+	// ask the agent re-sent on this connection reaches the read loop that
+	// brokers it instead of being swallowed by the handshake.
+	var kept bytes.Buffer
+	for {
+		line, readErr := br.ReadBytes('\n')
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				return "", 0, 0, nil, errors.New("bridge: the agent hung up before answering agent/identity")
+			}
+			return "", 0, 0, nil, readErr
+		}
 		var frame struct {
 			ID     json.RawMessage `json:"id"`
 			Method string          `json:"method"`
 			Result *struct {
-				Token string `json:"token"`
-				PID   int    `json:"pid"`
+				Token        string `json:"token"`
+				PID          int    `json:"pid"`
+				ControlLevel int    `json:"controlLevel"`
 			} `json:"result"`
 			Error *struct {
 				Message string `json:"message"`
 			} `json:"error"`
 		}
-		if err := json.Unmarshal(sc.Bytes(), &frame); err != nil {
+		if err := json.Unmarshal(line, &frame); err != nil {
+			kept.Write(line)
 			continue
 		}
 		if frame.Method != "" || len(frame.ID) == 0 {
-			// A notification or a child-initiated request: not our answer.
+			// A notification or a child-initiated request: not our answer, but
+			// it belongs to the connection, so it is replayed rather than
+			// dropped. The held question or approval a reattached agent
+			// re-sends arrives exactly here.
+			kept.Write(line)
 			continue
 		}
 		if string(frame.ID) != fmt.Sprintf("%d", identityCallID) {
+			kept.Write(line)
 			continue
 		}
 		if frame.Error != nil {
-			return "", 0, errors.New(frame.Error.Message)
+			return "", 0, 0, nil, errors.New(frame.Error.Message)
 		}
 		if frame.Result == nil {
-			return "", 0, errors.New("bridge: agent/identity answered without a result")
+			return "", 0, 0, nil, errors.New("bridge: agent/identity answered without a result")
 		}
 		if wantPID != 0 && frame.Result.PID != wantPID {
-			return "", frame.Result.PID, fmt.Errorf("bridge: agent/identity names process %d, want %d", frame.Result.PID, wantPID)
+			return "", frame.Result.PID, 0, nil, fmt.Errorf("bridge: agent/identity names process %d, want %d", frame.Result.PID, wantPID)
 		}
-		return frame.Result.Token, frame.Result.PID, nil
+		return frame.Result.Token, frame.Result.PID, frame.Result.ControlLevel, keptThen(br, &kept), nil
 	}
-	if err := sc.Err(); err != nil {
-		return "", 0, err
+}
+
+// keptThen returns a reader that yields the frames the identity handshake read
+// past and kept, then the rest of the connection. Reading the kept frames first
+// preserves arrival order, which is what makes a replayed request answerable:
+// its id is the one the agent is waiting on, and the read loop writes the answer
+// back under it.
+func keptThen(br *bufio.Reader, kept *bytes.Buffer) io.Reader {
+	if kept.Len() == 0 {
+		return br
 	}
-	return "", 0, errors.New("bridge: the agent hung up before answering agent/identity")
+	return io.MultiReader(bytes.NewReader(kept.Bytes()), br)
 }
 
 // dialAgentSocket polls until the agent binds its socket or the timeout

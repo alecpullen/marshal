@@ -1260,6 +1260,12 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				return i, nil, nil
 			}
 		}
+		// An adoption made before it moved the round left the round on a head
+		// the pull request no longer carries: the round follows the head the
+		// adoption named, so the checks and the reviewer read the right commit.
+		if i.State != "ready" && observed.PR.HeadSHA == p.HeadSHA {
+			factoryRealignAdoptedRound(&i, now)
+		}
 	}
 	if i.State == "ready" {
 		if len(i.PRs) == 0 {

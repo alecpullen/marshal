@@ -1,9 +1,14 @@
 package bridge
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"marshal/web/bridge/contract"
 )
 
 // adoptableItem is an item stopped on the ownership conflict: a stacked pull
@@ -216,5 +221,156 @@ func TestAnAdoptionRefusesWithoutAnObservedHead(t *testing.T) {
 	err := factoryApplyAdoptHead(&i, cmd, nil, nil, now)
 	if err == nil || !strings.Contains(err.Error(), "could not be observed") {
 		t.Fatalf("err = %v, want the observation refusal", err)
+	}
+}
+
+// adoptedRoundItem is item 564511's shape: the delivery pull request is a draft
+// on the head the journal recorded, the round stands on the same commit (which
+// the factory never pushed, so the forge reports another), and the item is
+// stopped on the ownership conflict.
+func adoptedRoundItem(t *testing.T) (FactoryItem, time.Time) {
+	t.Helper()
+	i, published := parkedDeliveryItem(60)
+	now := published.Add(time.Hour)
+	i.State = "needs_input"
+	i.Rounds[0].Acceptance = &contract.FactoryAcceptance{HeadSHA: "head"}
+	i.Rounds[0].CI = &FactoryCI{HeadSHA: "head", Complete: true}
+	factoryDecision(&i, "conflict", "PR identity, branch, base, or remote head changed outside factory ownership", now)
+	return i, now
+}
+
+func adoptedRoundEvidence(i FactoryItem, head string) *factoryCompletionEvidence {
+	pr := i.PRs[len(i.PRs)-1]
+	pr.HeadSHA = head
+	return &factoryCompletionEvidence{Link: pr}
+}
+
+// The adopted head is the item's candidate: the round the checks, the reviewer
+// and the ready step read stands on it too, not on the commit the factory
+// recorded and never pushed, and the adoption opens no round of its own.
+func TestAdoptingAHeadMovesTheLatestRoundOntoIt(t *testing.T) {
+	i, now := adoptedRoundItem(t)
+	rounds, repairs := len(i.Rounds), factoryRepairRounds(i)
+	causes := append([]string(nil), i.Rounds[0].Causes...)
+	cmd := adoptCommand(i.Decision.ID, "replayed onto the seed commit by hand")
+	if err := factoryApplyAdoptHead(&i, cmd, nil, adoptedRoundEvidence(i, "adopted-head"), now); err != nil {
+		t.Fatalf("the adoption was refused: %v", err)
+	}
+	r := i.Rounds[len(i.Rounds)-1]
+	if r.HeadSHA != "adopted-head" || i.PRs[0].HeadSHA != "adopted-head" {
+		t.Fatalf("round head %q, pull request head %q, want both on the adopted head", r.HeadSHA, i.PRs[0].HeadSHA)
+	}
+	if r.TreeSHA != "" || r.CI != nil || r.Acceptance != nil {
+		t.Fatalf("round kept evidence of the head it left: tree=%q ci=%+v acceptance=%+v", r.TreeSHA, r.CI, r.Acceptance)
+	}
+	if len(i.Rounds) != rounds || len(r.Causes) != len(causes) {
+		t.Fatalf("the adoption opened or re-caused a round: %d rounds, causes %v", len(i.Rounds), r.Causes)
+	}
+	if got := factoryRepairRounds(i); got != repairs {
+		t.Fatalf("the adoption spent allowance: %d repair rounds, was %d", got, repairs)
+	}
+}
+
+// The live failure: after the adoption the checks pass on the adopted head and
+// the factory must go on to review that head. With the round left on the old
+// head the checks matched nothing and the item waited forever.
+func TestAfterAdoptionTheReviewerIsDerivedOnTheAdoptedHead(t *testing.T) {
+	i, now := adoptedRoundItem(t)
+	cmd := adoptCommand(i.Decision.ID, "replayed by hand")
+	if err := factoryApplyAdoptHead(&i, cmd, nil, adoptedRoundEvidence(i, "adopted-head"), now); err != nil {
+		t.Fatal(err)
+	}
+	obs := readyConflictObservation(i, "clean", "target")
+	got, e, err := AdvanceFactory(i, obs, now)
+	if err != nil || e == nil || e.Kind != "spawn" || e.WorkerRole != "reviewer" {
+		t.Fatalf("derived %+v (decision %+v, state %s) err=%v, want the reviewer's spawn", e, got.Decision, got.State, err)
+	}
+	if got.Rounds[len(got.Rounds)-1].HeadSHA != "adopted-head" {
+		t.Fatalf("round head %q, want the adopted head", got.Rounds[len(got.Rounds)-1].HeadSHA)
+	}
+}
+
+// An item adopted before the adoption moved the round is mended by the next
+// pass: the round follows the head the adoption named, once, with a record.
+func TestAnItemAdoptedBeforeTheFixHasItsRoundRealigned(t *testing.T) {
+	i, now := adoptedRoundItem(t)
+	cmd := adoptCommand(i.Decision.ID, "replayed by hand")
+	if err := factoryApplyAdoptHead(&i, cmd, nil, adoptedRoundEvidence(i, "adopted-head"), now); err != nil {
+		t.Fatal(err)
+	}
+	// Put the round back where the old code left it.
+	i.Rounds[0].HeadSHA = "head"
+	obs := readyConflictObservation(i, "clean", "target")
+	got, e, err := AdvanceFactory(i, obs, now)
+	if err != nil || e == nil || e.Kind != "spawn" || e.WorkerRole != "reviewer" {
+		t.Fatalf("derived %+v (decision %+v, state %s) err=%v, want the reviewer's spawn", e, got.Decision, got.State, err)
+	}
+	if got.Rounds[0].HeadSHA != "adopted-head" || !factoryHistoryHas(got, "round_head_realigned") {
+		t.Fatalf("round head %q, history %+v, want the round realigned and said so", got.Rounds[0].HeadSHA, got.History)
+	}
+	// A round that merely disagrees with the pull request, with no adoption
+	// naming that head, is somebody else's problem and is left alone.
+	j, _ := adoptedRoundItem(t)
+	j.Decision = nil
+	j.State = "checking"
+	j.PRs[0].HeadSHA = "other-head"
+	if factoryRealignAdoptedRound(&j, now) || j.Rounds[0].HeadSHA != "head" {
+		t.Fatalf("a round was realigned with no adoption behind it: %+v", j.Rounds[0])
+	}
+}
+
+// The reviewer of an adopted item starts on the adopted head, the commit the
+// item's branch carries, and not on the round's old head, which the branch
+// never had (item 564511: the work was replayed onto the seed commit and
+// pushed as another commit, which was then adopted).
+func TestAfterAdoptionAReviewerSpawnsOnTheAdoptedHead(t *testing.T) {
+	bare := newBareRepoFixture(t)
+	base := gitText(t, bare, "rev-parse", "main")
+	work := filepath.Join(t.TempDir(), "work")
+	gitText(t, "", "clone", bare, work)
+	gitText(t, work, "config", "user.email", "test@example.com")
+	gitText(t, work, "config", "user.name", "Test")
+	gitText(t, work, "checkout", "-b", "marshal/factory/item-1")
+	if err := os.WriteFile(filepath.Join(work, "adopted.txt"), []byte("adopted\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitText(t, work, "add", "adopted.txt")
+	gitText(t, work, "commit", "-m", "adopted work")
+	adopted := gitText(t, work, "rev-parse", "HEAD")
+	gitText(t, work, "push", "origin", "marshal/factory/item-1")
+	unpushed := strings.Repeat("7", 40)
+
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	item := FactoryItem{
+		ID: "item-1", RepoID: "repo-1", BaseSHA: base, Branch: "marshal/factory/item-1", State: "needs_input", Version: 3,
+		Approvals: []FactoryApproval{{Revision: 1, Plan: "plan", Spec: "spec", PlanHash: FactoryPlanHash("plan", "spec"), Config: FactoryConfig{
+			RepoID: "repo-1", ProjectRoot: t.TempDir(), TargetBranch: "main", Native: true, NoRequiredCIAcknowledged: true, MaxRounds: 5,
+		}}},
+		PRs:    []FactoryPR{{Number: 9, NodeID: "node", HeadRef: "marshal/factory/item-1", BaseRef: "main", State: "open", Draft: true, HeadSHA: unpushed, BaseSHA: base}},
+		Rounds: []FactoryRound{{Number: 1, ApprovalRevision: 1, BaseSHA: base, HeadSHA: unpushed}},
+	}
+	factoryDecision(&item, "conflict", "PR identity, branch, base, or remote head changed outside factory ownership", now)
+	ev := adoptedRoundEvidence(item, adopted)
+	if err := factoryApplyAdoptHead(&item, adoptCommand(item.Decision.ID, "replayed onto the seed commit"), nil, ev, now); err != nil {
+		t.Fatal(err)
+	}
+
+	ws := NewWorkspace(filepath.Join(t.TempDir(), "fleet.json"))
+	if _, err := ws.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.PutRepo(Repo{ID: "repo-1", URL: bare, Branch: "main", OwnerID: DefaultOwnerID}); err != nil {
+		t.Fatal(err)
+	}
+	f := NewFleet(ws, "", nil, t.TempDir(), Limits{}, "")
+	f.newRuntime = func(Agent) (*Child, error) { return &Child{Transport: &captureTransport{}}, nil }
+	t.Cleanup(f.Close)
+	worker, err := f.SpawnFactoryWorker(context.Background(), item, "reviewer", "spawn-1")
+	if err != nil {
+		t.Fatalf("the reviewer of an adopted item did not start: %v", err)
+	}
+	a, ok := ws.Agent(worker.AgentID)
+	if !ok || a.TargetBranch != adopted {
+		t.Fatalf("reviewer agent %+v, want it started on the adopted head %s", a, adopted)
 	}
 }

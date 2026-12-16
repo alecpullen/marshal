@@ -3,6 +3,7 @@ import 'dart:async';
 import '../../model/drafts_model.dart';
 import '../../model/expected_checks.dart';
 import '../../model/factory_priority.dart';
+import '../../model/handoff_choices.dart';
 import '../../model/handoff_model.dart';
 import '../../model/model_choices.dart';
 import '../automations/confirm_action.dart';
@@ -528,23 +529,92 @@ class _HandoffFormState extends State<HandoffForm> {
   /// the rest is a control the person can change — the repository and both
   /// passes' models and thinking levels from what the host offers, the branch
   /// and the allowance typed.
-  Map<String, Widget> _fields(BuildContext context) => {
-    HandoffField.repository: _repositories(),
-    HandoffField.branch: _field(HandoffField.branch, hint: 'main'),
-    HandoffField.environment: _environment(),
-    HandoffField.implementer: _modelField(HandoffField.implementer),
-    HandoffField.implementerThinking: _thinkingField(
-      HandoffField.implementer,
-      HandoffField.implementerThinking,
-    ),
-    HandoffField.reviewer: _modelField(HandoffField.reviewer),
-    HandoffField.reviewerThinking: _thinkingField(
-      HandoffField.reviewer,
-      HandoffField.reviewerThinking,
-    ),
-    HandoffField.checks: _checksField(context),
-    HandoffField.rounds: _field(HandoffField.rounds, hint: '3'),
-  };
+  ///
+  /// A host that defines implementer pools offers one here (factory provider
+  /// pools design): a selected pool chooses the implementer's route at each
+  /// admitted turn, so the model controls are replaced by the routes the pool
+  /// will try in order. A bridge that omits pool support draws neither the
+  /// pool row nor the pool's routes, and the model row stays as it was.
+  Map<String, Widget> _fields(BuildContext context) {
+    final model = widget.model;
+    final pools = model.choices.providerPools;
+    final pooled = model.implementerPool.isNotEmpty;
+    return {
+      HandoffField.repository: _repositories(),
+      HandoffField.branch: _field(HandoffField.branch, hint: 'main'),
+      HandoffField.environment: _environment(),
+      if (pools.isNotEmpty) HandoffField.implementerPool: _poolField(),
+      HandoffField.implementer:
+          pooled ? _poolRoutes(context) : _modelField(HandoffField.implementer),
+      if (!pooled)
+        HandoffField.implementerThinking: _thinkingField(
+          HandoffField.implementer,
+          HandoffField.implementerThinking,
+        ),
+      HandoffField.reviewer: _modelField(HandoffField.reviewer),
+      HandoffField.reviewerThinking: _thinkingField(
+        HandoffField.reviewer,
+        HandoffField.reviewerThinking,
+      ),
+      HandoffField.checks: _checksField(context),
+      HandoffField.rounds: _field(HandoffField.rounds, hint: '3'),
+    };
+  }
+
+  /// The host's implementer pools, as a menu: each offers its name and, under
+  /// it, the ordered routes it will try, the primary first and the overflow
+  /// after it.
+  ///
+  /// "No pool" leaves the implementer on the model chosen below it, which is
+  /// what a host that defines no pool always did.
+  Widget _poolField() {
+    final choices = widget.model.choices;
+    return _menu(HandoffField.implementerPool, [
+      MenuChoice(
+        'No pool — choose a model',
+        'The implementer runs on the model below',
+        onSelect: () => widget.model.set(HandoffField.implementerPool, ''),
+      ),
+      for (final pool in choices.providerPools)
+        MenuChoice(
+          pool.name,
+          pool.routes.isEmpty
+              ? 'This pool has no routes'
+              : 'Then: ${poolRoutesWords(pool.routes)}',
+          onSelect: () =>
+              widget.model.set(HandoffField.implementerPool, pool.name),
+        ),
+    ]);
+  }
+
+  /// The routes a selected pool will try, in order: the sheet names them
+  /// rather than offering a model menu the pool would ignore.
+  Widget _poolRoutes(BuildContext context) {
+    final e = Ember.of(context);
+    final model = widget.model;
+    final pool = model.choices.pool(model.implementerPool);
+    final routes = pool?.routes ?? const [];
+    if (routes.isEmpty) {
+      return Text(
+        'The host defines no routes for ${model.implementerPool}.',
+        style: e.small.tint(e.err),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          'The pool chooses the first route with room: the primary first, '
+          'then the overflow.',
+          style: e.small.tint(e.muted),
+        ),
+        for (final route in routes) ...[
+          const SizedBox(height: Space.s4),
+          Text(poolRouteWords(route), style: e.body),
+        ],
+      ],
+    );
+  }
 
   /// The host's repositories, as a menu: each offers the id it is registered
   /// as and, underneath, what choosing it means — why the factory cannot use
@@ -711,6 +781,7 @@ class _HandoffFormState extends State<HandoffForm> {
     'config.repoId' => HandoffField.repository,
     'config.targetBranch' => HandoffField.branch,
     'config.workspace' => HandoffField.environment,
+    'config.implementerPool' => HandoffField.implementerPool,
     'config.expectedChecks' => HandoffField.checks,
     'config.implementerRouting' => HandoffField.implementer,
     'config.reviewerRouting' => HandoffField.reviewer,

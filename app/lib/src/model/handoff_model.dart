@@ -43,6 +43,11 @@ abstract final class HandoffField {
   /// Where it runs: on this host, or in a workspace.
   static const environment = 'Environment';
 
+  /// The host provider pool the implementer's turns draw their route from
+  /// (factory provider pools design). Choosing one takes the place of the
+  /// implementer's model: the pool chooses the route at each admitted turn.
+  static const implementerPool = 'Implementer pool';
+
   /// The model the implementer pass runs on.
   static const implementer = 'Implementer model';
 
@@ -67,6 +72,7 @@ abstract final class HandoffField {
     repository,
     branch,
     environment,
+    implementerPool,
     implementer,
     implementerThinking,
     reviewer,
@@ -442,6 +448,7 @@ class HandoffModel extends ChangeNotifier {
       HandoffField.repository => defaults.repoID,
       HandoffField.branch => _defaultBranch,
       HandoffField.environment => environmentOptions.first,
+      HandoffField.implementerPool => '',
       HandoffField.implementer => _defaultRoute(
         defaults.implementerRouting,
         choices.defaultModel,
@@ -488,15 +495,29 @@ class HandoffModel extends ChangeNotifier {
   HandoffRepository? get _repository => choices.repository(_repoID);
 
   /// The value [field] runs with, as words the sheet draws.
-  String words(String field) => switch (valueOf(field)) {
-    final List<ExpectedCheck> checks =>
-      checks.isEmpty
-          ? 'None required'
-          : [for (final check in checks) check.words].join(', '),
-    final String value => value.trim().isEmpty ? 'Not stated' : value.trim(),
-    final Object value => '$value',
-    null => 'Not stated',
-  };
+  String words(String field) {
+    if (field == HandoffField.implementerPool) {
+      final pool = _pool;
+      return pool.isEmpty ? 'No pool — choose a model' : pool;
+    }
+    return switch (valueOf(field)) {
+      final List<ExpectedCheck> checks =>
+        checks.isEmpty
+            ? 'None required'
+            : [for (final check in checks) check.words].join(', '),
+      final String value => value.trim().isEmpty ? 'Not stated' : value.trim(),
+      final Object value => '$value',
+      null => 'Not stated',
+    };
+  }
+
+  /// The host provider pool the person chose for the implementer, or empty
+  /// when the implementer runs on a chosen model.
+  String get implementerPool => _pool;
+
+  /// The host provider pool the person chose, or empty.
+  String get _pool =>
+      (valueOf(HandoffField.implementerPool) as String? ?? '').trim();
 
   /// Sets one field to the person's own value, which marks it overridden.
   ///
@@ -620,14 +641,22 @@ class HandoffModel extends ChangeNotifier {
     repoID: _storedRepo,
     targetBranchOverride: _storedBranch,
     workspaceOverride: _workspace,
-    implementerOverride: _storedRoute(
-      HandoffField.implementer,
-      defaults.implementerRouting,
-      _implementer,
-    ),
-    implementerThinkingOverride: _storedThinking(
-      HandoffField.implementerThinking,
-    ),
+    // A selected pool replaces the implementer's pinned route (factory
+    // provider pools design), so a pool stores no model override beside it:
+    // the bridge refuses both, and the model fields are not what the pool
+    // runs. A blank pool is omitted rather than written empty, so a draft
+    // that selects none keeps the bytes it always had.
+    implementerPoolOverride: _pool.isEmpty ? null : _pool,
+    implementerOverride: _pool.isEmpty
+        ? _storedRoute(
+            HandoffField.implementer,
+            defaults.implementerRouting,
+            _implementer,
+          )
+        : '',
+    implementerThinkingOverride: _pool.isEmpty
+        ? _storedThinking(HandoffField.implementerThinking)
+        : null,
     reviewerOverride: _storedRoute(
       HandoffField.reviewer,
       defaults.reviewerRouting,
@@ -807,13 +836,23 @@ class HandoffModel extends ChangeNotifier {
     choose(HandoffField.repository, repo.isEmpty ? null : repo);
     final branch = content.targetBranchOverride.trim();
     choose(HandoffField.branch, branch.isEmpty ? null : branch);
+    // A selected pool replaces the implementer's pinned route (factory
+    // provider pools design): the sheet shows the pool, so a draft that
+    // stored both reopens on the pool alone and sends no route with it.
+    final pool = (content.implementerPoolOverride ?? '').trim();
+    choose(HandoffField.implementerPool, pool.isEmpty ? null : pool);
     final implementer = content.implementerOverride.trim();
-    choose(HandoffField.implementer, implementer.isEmpty ? null : implementer);
+    choose(
+      HandoffField.implementer,
+      pool.isNotEmpty || implementer.isEmpty ? null : implementer,
+    );
     final implementerThinking = (content.implementerThinkingOverride ?? '')
         .trim();
     choose(
       HandoffField.implementerThinking,
-      implementerThinking.isEmpty ? null : implementerThinking,
+      pool.isNotEmpty || implementerThinking.isEmpty
+          ? null
+          : implementerThinking,
     );
     final reviewer = content.reviewerOverride.trim();
     choose(HandoffField.reviewer, reviewer.isEmpty ? null : reviewer);
@@ -880,10 +919,16 @@ class HandoffModel extends ChangeNotifier {
     ?_repository?.problem,
     ?draftConflictBlocker,
     if (_branch.isEmpty) 'Name the branch the pull request lands on.',
-    if (_implementer.isEmpty) 'Choose a model for the implementer.',
+    // A selected pool is the implementer's route (factory provider pools
+    // design): the model fields below it are not sent with it, so they are
+    // not required, and the pool the host no longer defines stops approval.
+    if (_pool.isEmpty) ...[
+      if (_implementer.isEmpty) 'Choose a model for the implementer.',
+      if (_implementer.isNotEmpty && !choices.hasProviderFor(_implementer))
+        'The host configures no provider for $_implementer.',
+    ] else if (!choices.hasPool(_pool))
+      'The host defines no implementer pool named $_pool.',
     if (_reviewer.isEmpty) 'Choose a model for the reviewer.',
-    if (_implementer.isNotEmpty && !choices.hasProviderFor(_implementer))
-      'The host configures no provider for $_implementer.',
     if (_reviewer.isNotEmpty && !choices.hasProviderFor(_reviewer))
       'The host configures no provider for $_reviewer.',
     if (_checks.isEmpty && !_noRequiredCIAcknowledged)
@@ -983,11 +1028,17 @@ class HandoffModel extends ChangeNotifier {
       targetBranch: _branch,
       workspace: _workspace,
       native: _native,
-      implementerRouting: _route(
-        HandoffField.implementer,
-        HandoffField.implementerThinking,
-        defaults.implementerRouting,
-      ),
+      // A selected pool replaces the implementer's model (factory provider
+      // pools design): the bridge refuses a pool and a pinned route together,
+      // so the route is not sent with it.
+      implementerPool: _pool.isEmpty ? null : _pool,
+      implementerRouting: _pool.isEmpty
+          ? _route(
+              HandoffField.implementer,
+              HandoffField.implementerThinking,
+              defaults.implementerRouting,
+            )
+          : null,
       reviewerRouting: _route(
         HandoffField.reviewer,
         HandoffField.reviewerThinking,

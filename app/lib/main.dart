@@ -655,9 +655,10 @@ Future<void> main() async {
                           version = null;
                         }
                         // What the host offers a handoff: its repositories, the
-                        // credentials they are reached with and the profiles it
-                        // serves, read together because each is a shape the choices
-                        // join the others to. A read that fails still opens the sheet,
+                        // credentials they are reached with, the profiles it
+                        // serves and the implementer pools it defines, read
+                        // together because each is a shape the choices join the
+                        // others to. A read that fails still opens the sheet,
                         // which says what could not be read and blocks approval: a
                         // review that refuses to open states nothing.
                         HandoffChoices choices;
@@ -666,11 +667,16 @@ Future<void> main() async {
                             client.repos(),
                             client.credentials(),
                             client.models(),
+                            client.factoryHostSettings(),
                           ]);
+                          final host = answers[3] as FactoryHostSettingsState;
                           choices = HandoffChoices.of(
                             repos: answers[0] as List<Repo>,
                             credentials: answers[1] as List<Credential>,
                             models: answers[2] as ModelsConfig,
+                            pools:
+                                host.settings.providerPools ??
+                                const <FactoryProviderPool>[],
                           );
                         } catch (error) {
                           choices = HandoffChoices(

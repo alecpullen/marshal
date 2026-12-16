@@ -94,6 +94,28 @@ const _choices = HandoffChoices(
   configuredProviders: {'local'},
 );
 
+/// [_choices] with the pilot's implementer pool (factory provider pools
+/// design): OpenScale's route is the primary and Ollama Cloud the overflow.
+HandoffChoices _pooledChoices() => HandoffChoices(
+  repositories: _choices.repositories,
+  models: _choices.models,
+  defaultModel: _choices.defaultModel,
+  reviewerModel: _choices.reviewerModel,
+  configuredProviders: _choices.configuredProviders,
+  providerPools: const [
+    FactoryProviderPool(
+      name: 'pilot',
+      routes: [
+        FactoryProviderPoolRoute(
+          model: 'openscale/deepseek/deepseek-v4.1-flash',
+          thinking: 'high',
+        ),
+        FactoryProviderPoolRoute(model: 'ollama-cloud/deepseek-v4.1-flash:1214'),
+      ],
+    ),
+  ],
+);
+
 /// A handoff on [_choices] for a project whose defaults name no repository:
 /// what a project states before anything is chosen.
 HandoffModel _handoff({
@@ -1842,6 +1864,184 @@ void main() {
       expect(handoffs.single.$2, 'snap-1');
       expect(item?.id, 'item-9');
       expect(drafts.conversion, DraftConversion.none);
+    });
+  });
+
+  // The implementer pool (factory provider pools design): a chosen pool is
+  // what the draft sends in place of the implementer's model, stored with the
+  // draft so a kept draft converts with it, and never beside a pinned route
+  // the bridge would refuse.
+  group('an implementer pool', () {
+    test('a chosen pool is the implementer route the draft sends', () {
+      final model = _handoff(
+        defaults: _approvable(),
+        choices: _pooledChoices(),
+      );
+      addTearDown(model.dispose);
+
+      expect(model.canApprove, isTrue);
+      expect(model.draft.config.implementerPool, isNull);
+      expect(model.draft.config.implementerRouting, {
+        'model': 'local/single',
+      });
+
+      model.set(HandoffField.implementerPool, 'pilot');
+
+      final config = model.draft.config;
+      expect(config.implementerPool, 'pilot');
+      expect(
+        config.implementerRouting,
+        isNull,
+        reason: 'the bridge refuses a pool and a pinned route together',
+      );
+      expect(
+        config.reviewerRouting,
+        {'model': 'local/single'},
+        reason: 'a pool covers the implementer alone',
+      );
+      expect(model.words(HandoffField.implementerPool), 'pilot');
+      expect(model.canApprove, isTrue);
+    });
+
+    test('a pool the host no longer defines stops approval', () {
+      final model = _handoff(
+        defaults: _approvable(),
+        choices: _pooledChoices(),
+      );
+      addTearDown(model.dispose);
+
+      model.set(HandoffField.implementerPool, 'ghost');
+
+      expect(model.canApprove, isFalse);
+      expect(
+        model.blockers,
+        contains('The host defines no implementer pool named ghost.'),
+      );
+
+      // Putting the field back to the project's follows the model again.
+      model.reset(HandoffField.implementerPool);
+      expect(model.isOverridden(HandoffField.implementerPool), isFalse);
+      expect(model.draft.config.implementerPool, isNull);
+      expect(model.draft.config.implementerRouting, {
+        'model': 'local/single',
+      });
+      expect(model.canApprove, isTrue);
+    });
+
+    // A host that defines no pool offers none, so the model is required
+    // exactly as it always was: a bridge that omits pool support changes
+    // nothing.
+    test('a host that defines no pool still requires the model', () {
+      final model = _handoff(
+        defaults: _approvable(),
+        choices: HandoffChoices(
+          repositories: _choices.repositories,
+          models: const [],
+          defaultModel: '',
+          reviewerModel: '',
+          configuredProviders: const {},
+        ),
+      );
+      addTearDown(model.dispose);
+
+      expect(model.choices.providerPools, isEmpty);
+      expect(model.words(HandoffField.implementerPool),
+          'No pool — choose a model');
+      expect(model.canApprove, isFalse);
+      expect(
+        model.blockers,
+        contains('Choose a model for the implementer.'),
+      );
+    });
+
+    // A kept draft converts from what the bridge stored, so the pool is kept
+    // with the draft content and beside it no implementer model override: the
+    // bridge drops the route with a pool and refuses the two together.
+    test('a pool is kept in the draft content and no model beside it', () {
+      final model = _handoff(
+        defaults: _approvable(),
+        choices: _pooledChoices(),
+      );
+      addTearDown(model.dispose);
+
+      model.set(HandoffField.implementer, 'local/reviewer');
+      model.set(HandoffField.implementerThinking, 'high');
+      model.set(HandoffField.implementerPool, 'pilot');
+
+      final content = model.draftContent;
+      expect(content.implementerPoolOverride, 'pilot');
+      expect(content.implementerOverride, '');
+      expect(content.implementerThinkingOverride, isNull);
+      expect(content.reviewerOverride, 'local/single');
+    });
+
+    test('no pool is stored blank, so a draft keeps the bytes it had', () {
+      final model = _handoff(
+        defaults: _approvable(),
+        choices: _pooledChoices(),
+      );
+      addTearDown(model.dispose);
+
+      expect(model.draftContent.implementerPoolOverride, isNull);
+      expect(model.draftContent.toJson().containsKey('implementerPoolOverride'),
+          isFalse);
+    });
+
+    // Reopening a draft that selected a pool shows the pool and the model
+    // alone: the draft that stored both reopens without the pinned route.
+    test('a stored pool reopens as the pool, without the model', () {
+      final defaults = _approvable();
+      final stored = HandoffModel(
+        defaults: defaults,
+        projectRoot: '/home/u/marshal',
+        title: 'Work item thread',
+        plan: '## Task 1\nRead the item.\n',
+        spec: 'Ship it.',
+        choices: _pooledChoices(),
+        create: (_) async => throw UnimplementedError('never posted'),
+      );
+      addTearDown(stored.dispose);
+      stored.set(
+        HandoffField.implementerPool,
+        'pilot',
+      );
+      final content = stored.draftContent;
+
+      // A draft written before the pool choice held a model override beside
+      // the pool; nothing the sheet writes does today, and the sheet must
+      // still reopen on the pool with no pinned route.
+      final model = _handoff(
+        defaults: defaults,
+        choices: _pooledChoices(),
+        restoring: WorkingDraftContent(
+          title: 'Work item thread',
+          plan: content.plan,
+          spec: content.spec,
+          repoID: content.repoID,
+          targetBranchOverride: content.targetBranchOverride,
+          workspaceOverride: content.workspaceOverride,
+          implementerOverride: 'local/reviewer',
+          reviewerOverride: content.reviewerOverride,
+          reviewerInstructions: content.reviewerInstructions,
+          maxRoundsOverride: content.maxRoundsOverride,
+          ciPollOverride: content.ciPollOverride,
+          ciWaitOverride: content.ciWaitOverride,
+          checksMode: content.checksMode,
+          expectedChecksText: content.expectedChecksText,
+          native: content.native,
+          nativeChosen: content.nativeChosen,
+          implementerAuto: content.implementerAuto,
+          noRequiredCIAcknowledged: content.noRequiredCIAcknowledged,
+          implementerPoolOverride: content.implementerPoolOverride,
+        ),
+      );
+      addTearDown(model.dispose);
+
+      expect(model.valueOf(HandoffField.implementerPool), 'pilot');
+      expect(model.implementerPool, 'pilot');
+      expect(model.isOverridden(HandoffField.implementer), isFalse);
+      expect(model.draft.config.implementerPool, 'pilot');
+      expect(model.draft.config.implementerRouting, isNull);
     });
   });
 }

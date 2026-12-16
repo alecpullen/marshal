@@ -259,4 +259,37 @@ void main() {
     expect(choices.repository('repo-2')?.id, 'repo-2');
     expect(choices.repository('repo-3'), isNull);
   });
+
+  // A host's implementer pools travel with its choices (factory provider
+  // pools design): the sheet offers them, and a pool the host does not define
+  // is refused before the handoff is sent.
+  test('the host pools are offered and looked up by name', () {
+    const pool = FactoryProviderPool(
+      name: 'pilot',
+      routes: [
+        FactoryProviderPoolRoute(
+          model: 'openscale/deepseek/deepseek-v4.1-flash',
+          thinking: 'high',
+        ),
+        FactoryProviderPoolRoute(model: 'ollama-cloud/deepseek-v4.1-flash:1214'),
+      ],
+    );
+    final choices = HandoffChoices.of(
+      repos: [_repo(id: 'repo-1')],
+      credentials: [_credential()],
+      models: _models(),
+      pools: const [pool],
+    );
+
+    expect(choices.providerPools, hasLength(1));
+    expect(choices.hasPool('pilot'), isTrue);
+    expect(choices.pool('pilot')?.routes.first.model, contains('openscale'));
+    expect(choices.pool(' pilot ')?.name, 'pilot', reason: 'trimmed');
+    expect(choices.hasPool('ghost'), isFalse);
+    // A host that defines no pool offers none: the sheet then draws the
+    // model alone, exactly as a bridge that omits pool support always did.
+    const plain = HandoffChoices();
+    expect(plain.providerPools, isEmpty);
+    expect(plain.hasPool('pilot'), isFalse);
+  });
 }

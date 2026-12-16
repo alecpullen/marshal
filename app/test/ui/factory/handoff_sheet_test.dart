@@ -107,6 +107,29 @@ const _choices = HandoffChoices(
   configuredProviders: {'local'},
 );
 
+/// The host's choices with the pilot's implementer pool (factory provider
+/// pools design): OpenScale's eight slots as the primary and Ollama Cloud as
+/// the overflow, which is what a host that defines pools sends the sheet.
+HandoffChoices _pooledChoices() => HandoffChoices(
+  repositories: _choices.repositories,
+  models: _choices.models,
+  defaultModel: _choices.defaultModel,
+  reviewerModel: _choices.reviewerModel,
+  configuredProviders: _choices.configuredProviders,
+  providerPools: const [
+    FactoryProviderPool(
+      name: 'pilot',
+      routes: [
+        FactoryProviderPoolRoute(
+          model: 'openscale/deepseek/deepseek-v4.1-flash',
+          thinking: 'high',
+        ),
+        FactoryProviderPoolRoute(model: 'ollama-cloud/deepseek-v4.1-flash:1214'),
+      ],
+    ),
+  ],
+);
+
 /// The one check the sheet's approvable reviews state: the bridge needs a
 /// check or the acknowledgement before it stores an item.
 const _checks = [ExpectedCheck(kind: 'check_run', name: 'build', appID: 42)];
@@ -171,8 +194,15 @@ Menu? _menuOf(WidgetTester tester, String field) {
 
 /// Opens the menu the sheet draws for [field] and picks [choice], as a hand
 /// does: the control is what the test presses, not the model behind it.
+///
+/// A row whose field is overridden draws a Reset button beside the control,
+/// so the control tapped is the one inside the menu rather than the row's
+/// only button.
 Future<void> _choose(WidgetTester tester, String field, String choice) async {
-  final anchor = find.descendant(of: _row(field), matching: find.byType(Btn));
+  final menus = find.descendant(of: _row(field), matching: find.byType(Menu));
+  final anchor = menus.evaluate().isEmpty
+      ? find.descendant(of: _row(field), matching: find.byType(Btn))
+      : find.descendant(of: menus, matching: find.byType(Btn));
   await tester.ensureVisible(anchor);
   await tester.pump();
   await tester.tap(anchor);
@@ -213,11 +243,17 @@ void main() {
     await tester.pumpWidget(_sheet(model));
     await tester.pump();
 
-    // The fields appear in the order the plan states them.
+    // The fields appear in the order the plan states them, and a host that
+    // defines no implementer pool draws no pool row (factory provider pools
+    // design: the pool row is offered only by a host that has pools).
     final names = [
       for (final field in HandoffField.all)
-        if (field != HandoffField.scope) field,
+        if (field != HandoffField.scope &&
+            field != HandoffField.implementerPool)
+          field,
     ];
+    // No pools are defined, so no pool row is drawn at all.
+    expect(find.text(HandoffField.implementerPool), findsNothing);
     var last = -1.0;
     for (final name in names) {
       final found = tester.getTopLeft(find.text(name).first).dy;
@@ -234,6 +270,104 @@ void main() {
     // The consequence states what the action does, and the repository it
     // lands in.
     expect(find.textContaining('repo-1'), findsWidgets);
+  });
+
+  // The implementer picker (factory provider pools design): a host that
+  // defines a pool offers it, and a chosen pool is what the draft sends in
+  // place of the implementer's model, with the ordered routes it will try.
+  testWidgets('a pool chosen is the implementer the draft sends', (
+    tester,
+  ) async {
+    final model = _handoff(
+      defaults: const ProjectDefaults(repoID: 'repo-1'),
+      choices: _pooledChoices(),
+    );
+    addTearDown(model.dispose);
+    await tester.pumpWidget(_sheet(model));
+    await tester.pump();
+
+    // The pool row is drawn before the model row, and "no pool" is in force
+    // until the person chooses one.
+    final poolRow = _row(HandoffField.implementerPool);
+    final modelRow = _row(HandoffField.implementer);
+    expect(
+      tester.getTopLeft(poolRow).dy,
+      lessThan(tester.getTopLeft(modelRow).dy),
+    );
+    expect(find.text('No pool — choose a model'), findsOneWidget);
+
+    // Choosing the pilot pool sends it, and no pinned implementer route.
+    await _choose(tester, HandoffField.implementerPool, 'pilot');
+    expect(model.draft.config.implementerPool, 'pilot');
+    expect(model.draft.config.implementerRouting, isNull);
+    expect(
+      model.draft.config.reviewerRouting,
+      isNotNull,
+      reason: 'a pool covers the implementer alone: the reviewer keeps its '
+          'own route',
+    );
+
+    // The pool's routes replace the model controls, in order: the primary
+    // first, the Ollama Cloud overflow after it.
+    final primary = tester.getTopLeft(
+      find.textContaining('openscale/deepseek/deepseek-v4.1-flash'),
+    );
+    final overflow = tester.getTopLeft(
+      find.textContaining('ollama-cloud/deepseek-v4.1-flash:1214'),
+    );
+    expect(primary.dy, lessThan(overflow.dy));
+    expect(find.text(HandoffField.implementer), findsOneWidget);
+    expect(
+      find.text(HandoffField.implementerThinking),
+      findsNothing,
+      reason: 'the pool chooses the effort with its route',
+    );
+    expect(
+      find.descendant(of: modelRow, matching: find.byType(Menu)),
+      findsNothing,
+      reason: 'a pool ignores a model menu, so none is offered',
+    );
+
+    // Choosing "no pool" puts the implementer back on the model, and the
+    // draft sends that model alone.
+    await _choose(
+      tester,
+      HandoffField.implementerPool,
+      'No pool — choose a model',
+    );
+    expect(model.draft.config.implementerPool, isNull);
+    expect(
+      model.draft.config.implementerRouting,
+      isNotNull,
+    );
+    expect(
+      find.descendant(of: _row(HandoffField.implementer), matching: find.byType(Menu)),
+      findsOneWidget,
+    );
+  });
+
+  // A host that defines no pool (a bridge that omits pool support) draws the
+  // model picker alone, and a single model chosen sends no pool with it.
+  testWidgets('a bridge that omits pool support draws the model alone', (
+    tester,
+  ) async {
+    final model = _handoff(
+      defaults: const ProjectDefaults(repoID: 'repo-1'),
+    );
+    addTearDown(model.dispose);
+    await tester.pumpWidget(_sheet(model));
+    await tester.pump();
+
+    expect(find.text(HandoffField.implementerPool), findsNothing);
+    expect(
+      find.descendant(
+        of: _row(HandoffField.implementer),
+        matching: find.byType(Menu),
+      ),
+      findsOneWidget,
+    );
+    expect(model.draft.config.implementerPool, isNull);
+    expect(model.draft.config.implementerRouting, {'model': 'local/single'});
   });
 
   testWidgets('a typed field is named once, by its row', (tester) async {

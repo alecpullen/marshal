@@ -7326,6 +7326,7 @@ class WorkingDraftContent {
     required this.targetBranchOverride,
     required this.workspaceOverride,
     required this.implementerOverride,
+    this.implementerPoolOverride,
     required this.reviewerOverride,
     this.implementerThinkingOverride,
     this.reviewerThinkingOverride,
@@ -7349,6 +7350,12 @@ class WorkingDraftContent {
   final String targetBranchOverride;
   final String workspaceOverride;
   final String implementerOverride;
+  /// ImplementerPoolOverride names the host provider pool an implementer
+  /// turn draws its route from (factory provider pools design). Empty means no
+  /// pool: the draft states a model or follows the project's defaults. A
+  /// draft selects either a pool or a pinned implementer route, never both,
+  /// so a pool override drops the model override.
+  final String? implementerPoolOverride;
   final String reviewerOverride;
   /// ImplementerThinkingOverride and ReviewerThinkingOverride name the
   /// effort each pipeline role starts a turn at. Empty means "the model's
@@ -7381,6 +7388,7 @@ class WorkingDraftContent {
       targetBranchOverride: json['targetBranchOverride'] as String,
       workspaceOverride: json['workspaceOverride'] as String,
       implementerOverride: json['implementerOverride'] as String,
+      implementerPoolOverride: json['implementerPoolOverride'] as String?,
       reviewerOverride: json['reviewerOverride'] as String,
       implementerThinkingOverride: json['implementerThinkingOverride'] as String?,
       reviewerThinkingOverride: json['reviewerThinkingOverride'] as String?,
@@ -7407,6 +7415,9 @@ class WorkingDraftContent {
     json['targetBranchOverride'] = targetBranchOverride;
     json['workspaceOverride'] = workspaceOverride;
     json['implementerOverride'] = implementerOverride;
+    if (implementerPoolOverride != null) {
+      json['implementerPoolOverride'] = implementerPoolOverride;
+    }
     json['reviewerOverride'] = reviewerOverride;
     if (implementerThinkingOverride != null) {
       json['implementerThinkingOverride'] = implementerThinkingOverride;

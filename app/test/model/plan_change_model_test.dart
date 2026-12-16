@@ -79,10 +79,7 @@ void main() {
 
   group('the plan change the item carries', () {
     test('is the proposal still in play, whatever the item is doing', () {
-      final item = factoryItem(
-        state: 'implementing',
-        proposals: [proposal()],
-      );
+      final item = factoryItem(state: 'implementing', proposals: [proposal()]);
       final change = PlanChangeView.of(item);
       expect(change, isNotNull);
       expect(change!.id, 'rev-1');
@@ -102,9 +99,7 @@ void main() {
         'followed_up',
       ]) {
         expect(
-          PlanChangeView.of(
-            factoryItem(proposals: [proposal(status: status)]),
-          ),
+          PlanChangeView.of(factoryItem(proposals: [proposal(status: status)])),
           isNull,
           reason: 'a $status proposal is history, not the person’s move',
         );
@@ -122,9 +117,7 @@ void main() {
     });
 
     test('compares the approved plan against the proposed one', () {
-      final change = PlanChangeView.of(
-        factoryItem(proposals: [proposal()]),
-      )!;
+      final change = PlanChangeView.of(factoryItem(proposals: [proposal()]))!;
       expect(change.approved, contains('Approve it.'));
       // The changed lines are the lines that differ, each on its own row, so
       // what the person reads is the plan's own text (plan change review plan,
@@ -138,9 +131,7 @@ void main() {
     });
 
     test('says nothing was assessed when the assessment never ran', () {
-      final change = PlanChangeView.of(
-        factoryItem(proposals: [proposal()]),
-      )!;
+      final change = PlanChangeView.of(factoryItem(proposals: [proposal()]))!;
       expect(change.assessmentState, 'unavailable');
       expect(change.assessmentWords, 'Not assessed');
       // Nothing to defer to: the person chooses, and the default routing and
@@ -155,7 +146,10 @@ void main() {
           proposals: [
             proposal(
               assessmentState: 'assessed',
-              assessment: assessed(recommendation: 'follow_up', strategy: 'hold'),
+              assessment: assessed(
+                recommendation: 'follow_up',
+                strategy: 'hold',
+              ),
             ),
           ],
         ),
@@ -172,10 +166,7 @@ void main() {
       final orders = ordersOf([
         (
           host: 'strix',
-          item: factoryItem(
-            state: 'ready',
-            proposals: [proposal()],
-          ),
+          item: factoryItem(state: 'ready', proposals: [proposal()]),
         ),
       ]);
       // A ready item with a plan change is not ready to merge: the change
@@ -202,7 +193,9 @@ void main() {
         FloorGrouping.waitingOn,
         now,
       );
-      final ready = groups.firstWhere((group) => group.key == floorReadyGroupKey);
+      final ready = groups.firstWhere(
+        (group) => group.key == floorReadyGroupKey,
+      );
       expect(ready.rows.single.order.item.id, 'item-1');
     });
 
@@ -210,9 +203,13 @@ void main() {
       // Only a change still waiting for the person is their move; one they
       // authorized is the change's own, applying at the next step.
       final orders = ordersOf([
-        (host: 'strix', item: factoryItem(state: 'ready', proposals: [
-          proposal(status: 'authorized'),
-        ])),
+        (
+          host: 'strix',
+          item: factoryItem(
+            state: 'ready',
+            proposals: [proposal(status: 'authorized')],
+          ),
+        ),
       ]);
       final groups = floorListGroups(
         orders,
@@ -220,7 +217,9 @@ void main() {
         FloorGrouping.waitingOn,
         now,
       );
-      final ready = groups.firstWhere((group) => group.key == floorReadyGroupKey);
+      final ready = groups.firstWhere(
+        (group) => group.key == floorReadyGroupKey,
+      );
       expect(ready.rows.single.order.item.id, 'item-1');
     });
   });

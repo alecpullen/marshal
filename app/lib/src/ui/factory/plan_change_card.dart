@@ -195,13 +195,12 @@ class _PlanChangeCardState extends State<PlanChangeCard> {
       AskAction(
         'Authorize',
         primary: true,
-        onTap: canAuthorize && !_busy ? () => _authorize(context, change) : null,
+        onTap: canAuthorize && !_busy
+            ? () => _authorize(context, change)
+            : null,
       ),
       if (widget.onReject != null)
-        AskAction(
-          'Reject',
-          onTap: _busy ? null : () => _run(widget.onReject!),
-        ),
+        AskAction('Reject', onTap: _busy ? null : () => _run(widget.onReject!)),
       if (widget.onWithdraw != null)
         AskAction(
           'Withdraw',
@@ -212,10 +211,7 @@ class _PlanChangeCardState extends State<PlanChangeCard> {
 
   /// Opens the sheet that chooses the routing and the strategy, then
   /// authorizes with what the person chose.
-  Future<void> _authorize(
-    BuildContext context,
-    PlanChangeView change,
-  ) async {
+  Future<void> _authorize(BuildContext context, PlanChangeView change) async {
     final chosen = await showPlanChangeSheet(context, change);
     if (chosen == null) return;
     await _run(() => widget.onAuthorize!(chosen.routing, chosen.strategy));
@@ -354,10 +350,9 @@ class _PlanChangeSheetState extends State<PlanChangeSheet> {
           children: [
             Btn.primary(
               'Authorize',
-              onTap: () => Navigator.of(context).pop((
-                routing: _routing,
-                strategy: _strategy,
-              )),
+              onTap: () =>
+                  Navigator.of(context)
+                      .pop((routing: _routing, strategy: _strategy)),
             ),
             const SizedBox(width: Space.s8),
             Btn('Cancel', onTap: () => Navigator.of(context).pop()),

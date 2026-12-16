@@ -2119,7 +2119,10 @@ class FactoryStore extends ChangeNotifier {
     _command({
       'kind': 'revision_reject',
       'reason': reason,
-      'revision': {'proposalId': proposalId, 'proposalVersion': proposalVersion},
+      'revision': {
+        'proposalId': proposalId,
+        'proposalVersion': proposalVersion,
+      },
     }),
     rethrowConflict: true,
   );
@@ -2139,7 +2142,10 @@ class FactoryStore extends ChangeNotifier {
     _command({
       'kind': 'revision_supersede',
       'reason': reason,
-      'revision': {'proposalId': proposalId, 'proposalVersion': proposalVersion},
+      'revision': {
+        'proposalId': proposalId,
+        'proposalVersion': proposalVersion,
+      },
     }),
     rethrowConflict: true,
   );

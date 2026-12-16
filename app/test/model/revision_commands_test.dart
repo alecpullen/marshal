@@ -45,37 +45,40 @@ void main() {
     return jsonDecode(post.body) as Map<String, dynamic>;
   }
 
-  test('authorize names the proposal, the base and the chosen routing', () async {
-    final (fixture, factory) = await started();
+  test(
+    'authorize names the proposal, the base and the chosen routing',
+    () async {
+      final (fixture, factory) = await started();
 
-    await factory.authorizeRevision(
-      'local',
-      'item-1',
-      proposalId: 'rev-1',
-      proposalVersion: 3,
-      baseRevision: 1,
-      baseHash: 'hash-1',
-      candidateHash: 'candidate-rev-1',
-      routing: 'follow_up',
-      strategy: 'hold',
-    );
+      await factory.authorizeRevision(
+        'local',
+        'item-1',
+        proposalId: 'rev-1',
+        proposalVersion: 3,
+        baseRevision: 1,
+        baseHash: 'hash-1',
+        candidateHash: 'candidate-rev-1',
+        routing: 'follow_up',
+        strategy: 'hold',
+      );
 
-    final body = lastCommand(fixture);
-    expect(body['kind'], 'revision_authorize');
-    final revision = body['revision'] as Map<String, dynamic>;
-    // The id and the version the person read: a proposal that has moved is
-    // refused rather than authorized on a stale read.
-    expect(revision['proposalId'], 'rev-1');
-    expect(revision['proposalVersion'], 3);
-    // The approved revision and hash the candidate was written against, and
-    // the hash binding its exact bytes.
-    expect(revision['baseRevision'], 1);
-    expect(revision['baseHash'], 'hash-1');
-    expect(revision['candidateHash'], 'candidate-rev-1');
-    // The routing and the strategy the person chose, not the default.
-    expect(revision['routing'], 'follow_up');
-    expect(revision['strategy'], 'hold');
-  });
+      final body = lastCommand(fixture);
+      expect(body['kind'], 'revision_authorize');
+      final revision = body['revision'] as Map<String, dynamic>;
+      // The id and the version the person read: a proposal that has moved is
+      // refused rather than authorized on a stale read.
+      expect(revision['proposalId'], 'rev-1');
+      expect(revision['proposalVersion'], 3);
+      // The approved revision and hash the candidate was written against, and
+      // the hash binding its exact bytes.
+      expect(revision['baseRevision'], 1);
+      expect(revision['baseHash'], 'hash-1');
+      expect(revision['candidateHash'], 'candidate-rev-1');
+      // The routing and the strategy the person chose, not the default.
+      expect(revision['routing'], 'follow_up');
+      expect(revision['strategy'], 'hold');
+    },
+  );
 
   test('reject and withdraw name the proposal they close', () async {
     final (fixture, factory) = await started();

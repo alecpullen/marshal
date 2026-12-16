@@ -2960,7 +2960,10 @@ final screens = <ScreenCase>[
       itemState: 'implementing',
       decisionKind: null,
       proposals: [
-        planProposal(assessmentState: 'assessed', assessment: planChangeAssessment),
+        planProposal(
+          assessmentState: 'assessed',
+          assessment: planChangeAssessment,
+        ),
       ],
       planChangeActions: true,
     ),

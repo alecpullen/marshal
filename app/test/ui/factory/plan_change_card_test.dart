@@ -194,25 +194,29 @@ void main() {
     expect(reproposed, isTrue);
   });
 
-  testWidgets('an authorized change applies at the next step, and offers Retry', (
-    tester,
-  ) async {
-    var retried = false;
-    await pumpKit(
-      tester,
-      PlanChangeCard(
-        change: change(status: 'authorized'),
-        now: now,
-        itemStopped: true,
-        onRetry: () async => retried = true,
-      ),
-    );
+  testWidgets(
+    'an authorized change applies at the next step, and offers Retry',
+    (tester) async {
+      var retried = false;
+      await pumpKit(
+        tester,
+        PlanChangeCard(
+          change: change(status: 'authorized'),
+          now: now,
+          itemStopped: true,
+          onRetry: () async => retried = true,
+        ),
+      );
 
-    expect(find.textContaining('applies at the item’s next step'), findsOneWidget);
-    // It is not an ask any more: no Authorize on a change already authorized.
-    expect(find.text('Authorize'), findsNothing);
-    await tester.tap(find.text('Retry'));
-    await tester.pumpAndSettle();
-    expect(retried, isTrue);
-  });
+      expect(
+        find.textContaining('applies at the item’s next step'),
+        findsOneWidget,
+      );
+      // It is not an ask any more: no Authorize on a change already authorized.
+      expect(find.text('Authorize'), findsNothing);
+      await tester.tap(find.text('Retry'));
+      await tester.pumpAndSettle();
+      expect(retried, isTrue);
+    },
+  );
 }

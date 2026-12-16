@@ -161,7 +161,8 @@ class PlanChangeView {
   /// What the assessment says, in words. An assessment that never ran — which
   /// is every proposal on a daemon with no planner — reads as "not assessed"
   /// rather than as a judgement nobody made.
-  String get assessmentWords => planAssessmentWords(assessmentState, assessment);
+  String get assessmentWords =>
+      planAssessmentWords(assessmentState, assessment);
 
   /// The routing the assessment recommends, or null when there is none to
   /// follow: an assessment that never ran recommends nothing, and the person's
@@ -243,7 +244,9 @@ String planChangeDiff(String approved, String proposed) {
   final added = after.sublist(head, after.length - tail);
   if (removed.isEmpty && added.isEmpty) return '';
   final diff = StringBuffer()
-    ..writeln('@@ -${head + 1},${removed.length} +${head + 1},${added.length} @@');
+    ..writeln(
+      '@@ -${head + 1},${removed.length} +${head + 1},${added.length} @@',
+    );
   for (final line in removed) {
     diff.writeln('-$line');
   }
@@ -311,7 +314,8 @@ String planRoutingSentence(String routing) => switch (routing) {
 /// What a strategy means, in one sentence.
 String planStrategySentence(String strategy) => switch (strategy) {
   'wait_safe' => 'Wait for a safe point: nothing is interrupted mid-turn.',
-  'interrupt' => 'Interrupt the turn: the worker stops and picks up the new plan.',
+  'interrupt' =>
+    'Interrupt the turn: the worker stops and picks up the new plan.',
   'hold' => 'Hold the change: it waits until the work is idle.',
   _ => '',
 };

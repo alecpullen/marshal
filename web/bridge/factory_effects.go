@@ -556,48 +556,7 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		out.HeadSHA = head
 		out.TreeSHA = tree
 	case "publish":
-		if e.Worker == nil {
-			return out, fmt.Errorf("%w: publish worker missing", ErrFactoryRefused)
-		}
-		host, err := f.hostForWorker(item, e.Worker)
-		if err != nil {
-			return out, err
-		}
-		if len(item.Rounds) > 0 {
-			if err := host.CommitSession(ctx, item, *e.Worker, "Implement factory work for "+item.ID); err != nil {
-				if errors.Is(err, ErrFactoryRefused) {
-					return out, err
-				}
-				return out, fmt.Errorf("%w: commit: %v", ErrFactoryUncertain, err)
-			}
-		}
-		// The project's own quick check runs here: after the round's commit and
-		// before anything is pushed, so a failure the host can find costs this
-		// round minutes instead of a CI round (design C4). It runs on the host,
-		// where the checkout is, whether the worker is containerized or not.
-		if len(item.Rounds) > 0 {
-			run, err := host.PrePush(ctx, item, *e.Worker, factoryRoundBase(item))
-			if err != nil {
-				return out, fmt.Errorf("%w: %v", ErrFactoryRefused, err)
-			}
-			if run.Check != nil {
-				out.PrePush = run.Check
-			}
-			if run.StopReason != "" {
-				out.StopReason, out.Error, out.Output, out.Confirmed = run.StopReason, run.Error, run.Output, run.Confirmed
-				return out, nil
-			}
-		}
-		res, err := host.ProduceResult(ctx, item, *e.Worker)
-		if err != nil {
-			return out, fmt.Errorf("%w: publish: %v", ErrFactoryUncertain, err)
-		}
-		head, tree, err := f.pushResult(ctx, item, *e.Worker, res.HeadSHA, res.TreeSHA, factoryPublishExpected(item), false)
-		if err != nil {
-			return out, fmt.Errorf("%w: publish: %v", ErrFactoryUncertain, err)
-		}
-		out.HeadSHA = head
-		out.TreeSHA = tree
+		return f.executePublish(ctx, item, e, nil)
 	case "create_pr":
 		repo, base, forge, cred, err := f.forge(ctx, item)
 		if err != nil {
@@ -948,4 +907,111 @@ func (o *FactoryObservation) setError(err error) {
 	}
 	o.Error = err.Error()
 	o.ErrorCause = err
+}
+
+// executePublish keeps the pre-push check on the exact checkout to publish.
+// Only the controller supplies a journal writer, because it owns the
+// dispatched effect and its admission reservation.
+func (f *factoryEffects) executePublish(ctx context.Context, item FactoryItem, e FactoryEffect, record func(FactoryPublishPreparation) error) (FactoryOutcome, error) {
+	out := FactoryOutcome{EffectID: e.ID, Confirmed: true}
+	if e.Worker == nil {
+		return out, fmt.Errorf("%w: publish worker missing", ErrFactoryRefused)
+	}
+	if f.git != nil {
+		co, recover, err := f.git.inspectPublishRecovery(ctx, item, e)
+		if recover {
+			return f.executeRecoveredPublish(ctx, item, e, co, err, record)
+		}
+	}
+	host, err := f.hostForWorker(item, e.Worker)
+	if err != nil {
+		return out, err
+	}
+	if len(item.Rounds) > 0 {
+		if err := host.CommitSession(ctx, item, *e.Worker, "Implement factory work for "+item.ID); err != nil {
+			if errors.Is(err, ErrFactoryRefused) {
+				return out, err
+			}
+			return out, fmt.Errorf("%w: commit: %v", ErrFactoryUncertain, err)
+		}
+		// The project's own quick check runs here: after the round's commit and
+		// before anything is pushed, so a failure the host can find costs this
+		// round minutes instead of a CI round (design C4). It runs on the host,
+		// where the checkout is, whether the worker is containerized or not.
+		run, err := host.PrePush(ctx, item, *e.Worker, factoryRoundBase(item))
+		if err != nil {
+			return out, fmt.Errorf("%w: %v", ErrFactoryRefused, err)
+		}
+		if run.Check != nil {
+			out.PrePush = run.Check
+		}
+		if run.StopReason != "" {
+			out.StopReason, out.Error, out.Output, out.Confirmed = run.StopReason, run.Error, run.Output, run.Confirmed
+			return out, nil
+		}
+	}
+	res, err := host.ProduceResult(ctx, item, *e.Worker)
+	if err != nil {
+		return out, fmt.Errorf("%w: publish: %v", ErrFactoryUncertain, err)
+	}
+	head, tree, err := f.pushResult(ctx, item, *e.Worker, res.HeadSHA, res.TreeSHA, factoryPublishExpected(item), false)
+	if err != nil {
+		return out, fmt.Errorf("%w: publish: %v", ErrFactoryUncertain, err)
+	}
+	out.HeadSHA, out.TreeSHA = head, tree
+	return out, nil
+}
+
+func (f *factoryEffects) executeRecoveredPublish(ctx context.Context, item FactoryItem, e FactoryEffect, co factoryPublishCheckout, inspectErr error, record func(FactoryPublishPreparation) error) (FactoryOutcome, error) {
+	out := FactoryOutcome{EffectID: e.ID, Confirmed: true}
+	if inspectErr != nil {
+		return out, fmt.Errorf("%w: %w", errFactoryPublishHeld, inspectErr)
+	}
+	p, err := f.git.preparePublishTarget(ctx, item, e, co)
+	if err != nil {
+		return out, fmt.Errorf("%w: %w", errFactoryPublishHeld, err)
+	}
+	if e.PublishPreparation == nil {
+		if record == nil {
+			return out, fmt.Errorf("%w: the recovered target could not be journalled", errFactoryPublishHeld)
+		}
+		if err := record(p); err != nil {
+			return out, err
+		}
+		e.PublishPreparation = &p
+		co, _, err = f.git.inspectPublishRecovery(ctx, item, e)
+		if err != nil {
+			return out, fmt.Errorf("%w: %w", errFactoryPublishHeld, err)
+		}
+	}
+	if co.remote == p.Target && co.branch == item.Branch {
+		out.HeadSHA, out.TreeSHA = p.Target, p.TargetTree
+		return out, nil
+	}
+	if err := f.git.attachPublishTarget(ctx, item, co); err != nil {
+		return out, fmt.Errorf("%w: %w", errFactoryPublishHeld, err)
+	}
+	co, _, err = f.git.inspectPublishRecovery(ctx, item, e)
+	if err != nil {
+		return out, fmt.Errorf("%w: %w", errFactoryPublishHeld, err)
+	}
+	if co.remote != p.Target {
+		if factoryRunPrePushForPush(ctx, item, co.dir, factoryRoundBase(item), &out) {
+			return out, nil
+		}
+		co, _, err = f.git.inspectPublishRecovery(ctx, item, e)
+		if err != nil {
+			return out, fmt.Errorf("%w: %w", errFactoryPublishHeld, err)
+		}
+		if co.remote != p.Target {
+			if err := f.git.pushPublishTarget(ctx, item, co); err != nil {
+				if errors.Is(err, errFactoryPublishRetry) {
+					return out, err
+				}
+				return out, fmt.Errorf("%w: %w", errFactoryPublishHeld, err)
+			}
+		}
+	}
+	out.HeadSHA, out.TreeSHA = p.Target, p.TargetTree
+	return out, nil
 }

@@ -49,6 +49,27 @@ type factoryLaneWant struct {
 	// floor. A want is one wait either way, so the queue reads the same
 	// remembered step and reports the reason the gate gave.
 	reason string
+	// kind and role name the step the gate refused: the effect kind that needs
+	// the lane (spawn or resume) and the worker role it runs on. The queue's
+	// claim order names each item's step from it, so the bridge says what the
+	// item would run rather than a client deriving it (factory queue page
+	// design D1).
+	kind string
+	role string
+}
+
+// factoryLaneStep names a lane step in the words a client maps: the effect
+// kind and the worker role it runs on, e.g. spawn_implementer or
+// resume_reviewer. A step that names no kind is empty.
+func factoryLaneStep(kind, role string) string {
+	switch {
+	case kind == "":
+		return ""
+	case role == "":
+		return kind
+	default:
+		return kind + "_" + role
+	}
 }
 
 // The reasons a gated step did not run, as the queue reports them.
@@ -121,15 +142,16 @@ func (c *FactoryController) factoryLaneWantStands(w factoryLaneWant, i FactoryIt
 
 // noteLaneWant remembers that the item's derivation reached a lane step and
 // found no lane free. next is the item as derived, whose state is the one the
-// item is in once the evidence is journalled.
-func (c *FactoryController) noteLaneWant(i, next FactoryItem) {
-	c.noteStepWant(i, next, factoryWaitLane)
+// item is in once the evidence is journalled. kind and role name the step the
+// gate refused.
+func (c *FactoryController) noteLaneWant(i, next FactoryItem, kind, role string) {
+	c.noteStepWant(i, next, factoryWaitLane, kind, role)
 }
 
 // noteStepWant remembers that the item's derivation reached a step the gate
 // refused, and why. A disk refusal is remembered the same way a lane one is:
 // the queue reads the same want and says which reason the gate gave.
-func (c *FactoryController) noteStepWant(i, next FactoryItem, reason string) {
+func (c *FactoryController) noteStepWant(i, next FactoryItem, reason, kind, role string) {
 	state := i.State
 	if factoryLaneStarted(i) {
 		state = next.State
@@ -140,7 +162,7 @@ func (c *FactoryController) noteStepWant(i, next FactoryItem, reason string) {
 	if c.obs.laneWants == nil {
 		c.obs.laneWants = map[string]factoryLaneWant{}
 	}
-	c.obs.laneWants[i.ID] = factoryLaneWant{state: state, at: now, reason: reason}
+	c.obs.laneWants[i.ID] = factoryLaneWant{state: state, at: now, reason: reason, kind: kind, role: role}
 }
 
 // clearLaneWant forgets the item's want.

@@ -418,6 +418,26 @@ func TestStartupFactoryRecoveryFailure(t *testing.T) {
 	})
 }
 
+func TestStartupFailureClosesSocketsBeforeServing(t *testing.T) {
+	isolateWebbridgeEnv(t)
+	t.Setenv("MARSHAL_DATA_DIR", t.TempDir())
+	root := t.TempDir()
+	socket := localSocketPath(t)
+	web := filepath.Join(filepath.Dir(socket), "web.sock")
+	args := factoryStartupArgs(socket, filepath.Join(root, "state"), filepath.Join(root, "workspace.json"))
+	args = append(args, "--web-proxy-secret-file", filepath.Join(root, "missing-secret"))
+
+	err := run(context.Background(), args, io.Discard, io.Discard)
+	if !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "--web-proxy-secret-file") {
+		t.Fatalf("run error = %v, want missing proxy secret", err)
+	}
+	for _, path := range []string{socket, web} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("socket %s still present after failed startup: %v", path, err)
+		}
+	}
+}
+
 func TestStartupActivationWaitsForFactoryRecovery(t *testing.T) {
 	isolateWebbridgeEnv(t)
 	t.Setenv("MARSHAL_DATA_DIR", t.TempDir())

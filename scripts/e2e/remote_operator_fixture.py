@@ -996,7 +996,7 @@ class RemoteOperatorFixture:
         if self.build_studio:
             return self._build_studio()
         raise FixtureUnavailable(
-            "no Studio build at " + share + ": build it with `cd app && flutter build web "
+            "no Studio build at " + share + ": build it with `cd app && flutter build web --wasm --web-content-hash "
             "--base-href / --no-web-resources-cdn --output ../share/marshal/studio`, pass "
             "--studio-dir, or run with --build-studio"
         )
@@ -1007,7 +1007,10 @@ class RemoteOperatorFixture:
             raise FixtureUnavailable("--build-studio needs flutter on PATH")
         out = os.path.join(self.root, "studio-build")
         proc = subprocess.run(
-            [flutter, "build", "web", "--base-href", "/", "--no-web-resources-cdn", "--output", out],
+            [
+                flutter, "build", "web", "--wasm", "--web-content-hash",
+                "--base-href", "/", "--no-web-resources-cdn", "--output", out,
+            ],
             cwd=os.path.join(REPO_ROOT, "app"),
             capture_output=True,
             text=True,

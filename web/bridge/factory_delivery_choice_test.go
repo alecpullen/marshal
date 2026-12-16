@@ -41,17 +41,19 @@ func deliveryController(s *FactoryStore, forge *batchForge, obs FactoryObservati
 	return c, effects
 }
 
-// deliveryRun reaches the delivery decision a continued run stops on: the
-// completion merged the delivery pull request, the effect in flight settled,
-// and the controller parked the implementer while it waits for the person. The
-// merged round and the initial grant are journalled the way a run that
-// implemented, published and merged once leaves them.
+// deliveryRun reaches the delivery decision a continued run stops on: a
+// completion the person authorized to merge the delivery pull request — and
+// whose record shows Merge only, not Complete and merge — merged it, the effect
+// in flight settled, and the controller parked the implementer while it waits
+// for the person. A Complete and merge would have finished the run instead
+// (factoryClosureModeOf). The merged round and the initial grant are journalled
+// the way a run that implemented, published and merged once leaves them.
 func deliveryRun(t *testing.T, now time.Time) (*FactoryStore, *FactoryController, *runEffects, FactoryItem) {
 	t.Helper()
 	s, item := runJournal(t, now, 12)
 	item = seedMergedRound(t, s, item, now)
 	item = seedBatch(t, s, item, FactoryMergeBatch{
-		ID: "batch-run", RequestID: "merge-run", State: "complete", CompleteAfter: true, RunChoice: "continue",
+		ID: "batch-run", RequestID: "merge-run", State: "complete", RunChoice: "continue",
 		Steps: []FactoryMergeStep{seedStep(12, "confirmed", "merged")},
 	})
 	forge := &batchForge{prs: map[int]FactoryPR{12: reviewedPR(12)}}
@@ -492,10 +494,11 @@ func TestDeliveryChoiceSecondMergeAsksAgain(t *testing.T) {
 	if kind != "create_pr" {
 		t.Fatalf("after the publish the scheduler derived %s, want a pull request of the new branch's own", kind)
 	}
-	// The new pull request is reviewed, and a completion merges it and carries
-	// the run on again.
+	// The new pull request is reviewed, and a completion that merges only — the
+	// person kept the run and did not complete the item — leaves the run going
+	// and asks what it does next.
 	opened = seedBatch(t, s, opened, FactoryMergeBatch{
-		ID: "batch-again", RequestID: "merge-again", State: "complete", CompleteAfter: true, RunChoice: "continue",
+		ID: "batch-again", RequestID: "merge-again", State: "complete", RunChoice: "continue",
 		Steps: []FactoryMergeStep{seedStep(13, "confirmed", "merged")},
 	})
 	merged := newPR

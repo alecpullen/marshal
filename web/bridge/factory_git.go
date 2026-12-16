@@ -25,6 +25,7 @@ type factoryGit struct {
 func newFactoryGit(fleet *Fleet) *factoryGit { return &factoryGit{fleet: fleet} }
 
 var factorySafeID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9-]{0,79}$`)
+var factoryDeliveryRoundPattern = regexp.MustCompile(`^[1-9][0-9]*$`)
 
 // factoryGitIdentity is the committer identity the factory supplies to git
 // commands that create commits (merge, rebase) under gitEnv's
@@ -39,13 +40,32 @@ func factoryGitArgs(args ...string) []string {
 	return out
 }
 
-func (g *factoryGit) checkout(item FactoryItem, worker FactoryWorker) (Agent, *agentRuntime, error) {
-	if !factorySafeID.MatchString(item.ID) || item.Branch != "marshal/factory/"+item.ID {
-		return Agent{}, nil, fmt.Errorf("factory: unsafe item ID or branch")
+func factoryGitBranchOwned(item FactoryItem) bool {
+	if !factorySafeID.MatchString(item.ID) || !factoryBranchOwned(item) {
+		return false
+	}
+	if item.Branch == "marshal/factory/"+item.ID {
+		return true
+	}
+	suffix, ok := strings.CutPrefix(item.Branch, "marshal/factory/"+item.ID+"-r")
+	return ok && factoryDeliveryRoundPattern.MatchString(suffix)
+}
+
+func (g *factoryGit) ownedCheckout(item FactoryItem, worker FactoryWorker) (Agent, error) {
+	if !factoryGitBranchOwned(item) {
+		return Agent{}, fmt.Errorf("factory: unsafe item ID or branch")
 	}
 	a, ok := g.fleet.ws.Agent(worker.AgentID)
 	if !ok || a.FactoryItemID != item.ID || a.FactoryRole != worker.Role || a.FactorySpawnEffectID != worker.SpawnEffectID || a.SessionID != worker.SessionID || a.FactoryParked || a.SourceKind != "git" || a.SourceRef != item.RepoID {
-		return Agent{}, nil, fmt.Errorf("factory: checkout ownership mismatch")
+		return Agent{}, fmt.Errorf("factory: checkout ownership mismatch")
+	}
+	return a, nil
+}
+
+func (g *factoryGit) checkout(item FactoryItem, worker FactoryWorker) (Agent, *agentRuntime, error) {
+	a, err := g.ownedCheckout(item, worker)
+	if err != nil {
+		return Agent{}, nil, err
 	}
 	rt, err := g.fleet.runtimeForAgent(worker.AgentID)
 	if err != nil {
@@ -58,7 +78,7 @@ func (g *factoryGit) checkout(item FactoryItem, worker FactoryWorker) (Agent, *a
 }
 
 func (g *factoryGit) git(ctx context.Context, dir string, args ...string) (string, error) {
-	out, err := g.fleet.git.runCtx(ctx, dir, Credential{}, args...)
+	out, err := g.fleet.git.runCtx(ctx, dir, Credential{}, append([]string{"--no-replace-objects"}, args...)...)
 	if err != nil {
 		return "", err
 	}
@@ -73,10 +93,13 @@ func (g *factoryGit) state(ctx context.Context, dir string) (head, tree, branch 
 		return
 	}
 	if branch, err = g.git(ctx, dir, "symbolic-ref", "--quiet", "--short", "HEAD"); err != nil {
-		return
+		if !isGitExit(err, 1) {
+			return
+		}
+		branch, err = "", nil
 	}
 	var status string
-	if status, err = g.git(ctx, dir, "status", "--porcelain", "--untracked-files=all"); err != nil {
+	if status, err = g.git(ctx, dir, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"); err != nil {
 		return
 	}
 	dirty = status != ""
@@ -282,7 +305,7 @@ func factorySeedShortSHA(sha string) string {
 
 // raw runs git and returns its output untrimmed, because a seed compares bytes.
 func (g *factoryGit) raw(ctx context.Context, dir string, args ...string) ([]byte, error) {
-	return g.fleet.git.runCtx(ctx, dir, Credential{}, args...)
+	return g.fleet.git.runCtx(ctx, dir, Credential{}, append([]string{"--no-replace-objects"}, args...)...)
 }
 
 // baseFileAt reads one repository-relative path as it was at commit. A path

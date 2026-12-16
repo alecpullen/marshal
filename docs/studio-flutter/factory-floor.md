@@ -50,13 +50,13 @@ surfaces; `onAccent` on `accent` is **>= 4.5:1** (`7.39:1` dark, `6.08:1` light)
 | Token | Dark | Light | Use |
 |---|---|---|---|
 | `bg` | `#0C0D10` | `#F7F4EE` | Ground canvas (the queue's DAG, app root) |
-| `surface` | `#12141A` | `#EFEBE3` | Structural chrome: icon rail, telemetry bar, pipeline bays, inspector drawer, worker rack |
+| `surface` | `#12141A` | `#EFEBE3` | Structural chrome: navigation panel, telemetry bar, pipeline bays, inspector drawer, worker rack |
 | `card` | `#181B23` | `#FFFFFF` | Selectable objects: work-order cards, DAG nodes, rack slots |
 | `border` | `#262B36` | `#DDD6CA` | Every 1px border and hairline |
 | `fg` | `#ECE9E4` | `#1E1B18` | Primary text and neutral data marks |
 | `muted` | `#9EA4B0` | `#5C544C` | Secondary text, labels, metadata |
 | `faint` | `#757C8C` | `#756C63` | Decoration only: chevrons, placeholders, pending marks, idle dots |
-| `accent` | `#F0865E` | `#AD3D17` | Primary action, selection border/ring, active rail item, TUI handoff affordance |
+| `accent` | `#F0865E` | `#AD3D17` | Primary action, selection border/ring, active navigation item, TUI handoff affordance |
 | `onAccent` | `#1B0F0A` | `#FFFFFF` | Text and icons on `accent` |
 | `active` | `#4CC3F7` | `#036399` | Running conduits, active worker pulse, live progress bar |
 | `ok` | `#63C794` | `#1E6B45` | Verified, passed, ready to ship |
@@ -88,7 +88,7 @@ in `app/test/design_rules_test.dart`:
 
 | Constant | Value | Use |
 |---|---|---|
-| `Layout.rail` | `52` | Desktop slim icon rail width |
+| `Layout.rail` | `52` | Desktop slim navigation panel width |
 | `Layout.telemetryBar` | `48` | Top Factory Floor telemetry bar height |
 | `Layout.dagNodeWidth` | `200` | Fixed width of one DAG node card in `DagCanvas` |
 | `Layout.dagNodeHeight` | `84` | Fixed height of one DAG node card in `DagCanvas` |
@@ -104,7 +104,7 @@ radius; `design_rules_test.dart` continues to fail on off-scale literals.
 
 ```
 ┌────┬──────────────────────────────────────────────────────────────────────┐
-│Rail│ TelemetryBar (48px): Floor title · Host pills · Spend · + Work order │
+│Nav │ TelemetryBar (48px): Floor title · Host pills · Spend · + Work order │
 │52px├───────────────────────────────────────────────┬──────────────────────┤
 │    │ Assembly line | Queue (tabs)                  │ Station Inspector    │
 │[FL]│                                               │ Drawer (360px):      │
@@ -122,10 +122,10 @@ radius; `design_rules_test.dart` continues to fail on off-scale literals.
 
 ### 3.2 Responsive breakpoints (§4)
 
-- **Wide (`>= 1080px`):** Slim `Rail` (52px) + Floor center + docked Station
+- **Wide (`>= 1080px`):** Slim navigation panel (52px, or expanded at 252px) + Floor center + docked Station
   Inspector (`360px`). Five `PipelineBay` columns in one row. Clicking an order
   card selects it, and the docked inspector shows it.
-- **Medium (`760px .. 1079px`):** Slim `Rail` (52px) + Floor center. Two
+- **Medium (`760px .. 1079px`):** Slim navigation panel (52px, or expanded at 252px) + Floor center. Two
   `PipelineBay` columns per row. Clicking an order card, or a filled lane in
   the rack, selects the order and opens the Station Inspector in a `Sheet`.
   The sheet is live: it reads its order by id from the floor as it is now, so
@@ -133,7 +133,7 @@ radius; `design_rules_test.dart` continues to fail on off-scale literals.
   docked inspector. An order that ends while the sheet is open (closed or
   stopped, so no longer on the floor) replaces the sheet's content with one
   `StateMessage.empty` line saying how it ended, and its one action, Close.
-- **Narrow (`< 760px`):** Slim `Rail` collapses to a top app bar with drawer
+- **Narrow (`< 760px`):** The navigation panel becomes a drawer behind a top app bar with its
   toggle + Needs you count + `+ Work order`. `PipelineBay` stations stack
   vertically (1 column). Clicking a card or a filled lane opens the inspector
   `Sheet`, as on medium. The worker rack below the stations is a list of
@@ -143,8 +143,8 @@ radius; `design_rules_test.dart` continues to fail on off-scale literals.
   (`overflow_test.dart` must pass at `390px`, `800px`, `1440px`, and text
   scale `2.0`).
 
-**Projects and threads** opens the shared navigation panel from the rail or
-the top app bar. The panel docks beside the Floor on desktop, where the Floor
+The navigation panel's toggle expands it in place, or opens the drawer from the
+top app bar. Expanded, it docks beside the Floor on desktop, where the Floor
 responds to the remaining width. See the [navigation design](design-system.md#navigation).
 
 ## 4. Data truthfulness (zero fake bridge fields)
@@ -205,7 +205,7 @@ pure, store-free widget, exported from `kit.dart`, demonstrated in
 | Component | File | Purpose |
 |---|---|---|
 | `Surface` | `kit/surface.dart` | Elevated surface container (`SurfaceLevel.bg`, `surface`, `card`) with optional `border` / `tone` (`BoxTone` + `active`, `ok`). Only container permitted to carry surface fill. |
-| `Rail` | `kit/rail.dart` | 52px slim vertical icon navigation rail with `RailItem` (icon, required tooltip, active accent bar, optional count badge) and trailing footer slot (TUI shortcut). |
+| `NavPanel` | `kit/nav_panel.dart` | The one navigation panel: 52px slim with icons, required tooltips and count badges, or 252px expanded with labelled rows, host switcher, search and the project tree. Replaced `Rail`; see design-system.md, Navigation. |
 | `TelemetryBar` | `kit/telemetry_bar.dart` | 48px top bar with title, host status pills, optional spend `Meter`, filter chip slot, and single primary action button. |
 | `PipelineBay` | `kit/pipeline_bay.dart` | One numbered assembly-line station column (`01`, title, count, `SurfaceLevel.surface`, vertical stack of children, empty placeholder). |
 | `OrderCard` | `kit/order_card.dart` | Selectable work-order card (`SurfaceLevel.card`, accent selection border, code/project mono header, status `Dot`, title, `Segments` progress strip, footer facts). |

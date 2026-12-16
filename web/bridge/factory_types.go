@@ -68,7 +68,8 @@ type (
 	// FactoryDelegatedTurn is contract.FactoryDelegatedTurn.
 	FactoryDelegatedTurn = contract.FactoryDelegatedTurn
 	// FactoryEffect is contract.FactoryEffect.
-	FactoryEffect = contract.FactoryEffect
+	FactoryEffect             = contract.FactoryEffect
+	FactoryPublishPreparation = contract.FactoryPublishPreparation
 	// FactoryPreTurn is contract.FactoryPreTurn.
 	FactoryPreTurn = contract.FactoryPreTurn
 	// FactoryOutcome is contract.FactoryOutcome.
@@ -114,6 +115,8 @@ type (
 	FactoryQueueStatus = contract.FactoryQueueStatus
 	// FactoryQueueEntry is contract.FactoryQueueEntry.
 	FactoryQueueEntry = contract.FactoryQueueEntry
+	// FactoryQueueNext is contract.FactoryQueueNext.
+	FactoryQueueNext = contract.FactoryQueueNext
 	// FactoryWorkerAsk is contract.FactoryWorkerAsk.
 	FactoryWorkerAsk = contract.FactoryWorkerAsk
 	// FactoryWorkerAskQuestion is contract.FactoryWorkerAskQuestion.

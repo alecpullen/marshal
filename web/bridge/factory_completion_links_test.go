@@ -328,8 +328,14 @@ func TestCompletionLinksDeduplicateDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if closed.State != "closed" || closed.Completion == nil || len(closed.Completion.Links) != 1 || closed.Completion.Links[0].PR.State != "merged" {
+	// The item's run is still going, so the merge nobody decided about is the
+	// person's (factoryClosureModeOf), and the link it confirms is journalled in
+	// the same append.
+	if closed.Completion == nil || len(closed.Completion.Links) != 1 || closed.Completion.Links[0].PR.State != "merged" {
 		t.Fatalf("closure link: %+v %+v", closed.Completion, closed.State)
+	}
+	if closed.State != "needs_input" || closed.Decision == nil || closed.Decision.Kind != "delivery_decision" {
+		t.Fatalf("the merge nobody decided about did not ask: %s %+v", closed.State, closed.Decision)
 	}
 	if err := tick.tick(context.Background()); err != nil {
 		t.Fatal(err)

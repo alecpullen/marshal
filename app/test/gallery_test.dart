@@ -66,12 +66,15 @@ void main() {
       tester,
     ) async {
       await _pumpGallery(tester, brightness);
+      // The Menu specimen's button: the NavPanel specimen above it shows the
+      // same words on its host switcher pill.
+      final menuButton = find.widgetWithText(Btn, 'All hosts');
       await tester.scrollUntilVisible(
-        find.text('All hosts'),
+        menuButton,
         400,
         scrollable: find.byType(Scrollable).first,
       );
-      await tester.tap(find.text('All hosts'));
+      await tester.tap(menuButton);
       await tester.pump();
       await tester.pump();
       await expectLater(

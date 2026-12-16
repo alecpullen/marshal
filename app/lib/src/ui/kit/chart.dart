@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
@@ -66,6 +68,11 @@ class Chart extends StatelessWidget {
   /// How tall the bars stand; the labels are outside it.
   static const double height = Space.s32 * 4;
 
+  /// The widest a bar's slot (the bar, its label and the gap after it) is
+  /// drawn. A chart with few bars keeps them this wide from the start of the
+  /// row rather than stretching one bar across the page.
+  static const double maxSlot = Space.s32 * 4;
+
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
@@ -77,6 +84,20 @@ class Chart extends StatelessWidget {
     for (final bar in bars) {
       if (bar.value > max) max = bar.value;
     }
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth.isFinite
+            ? math.min(constraints.maxWidth, bars.length * maxSlot)
+            : bars.length * maxSlot;
+        return Align(
+          alignment: Alignment.centerLeft,
+          child: SizedBox(width: width, child: _bars(e, bars, max)),
+        );
+      },
+    );
+  }
+
+  Widget _bars(Ember e, List<ChartBar> bars, double max) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [

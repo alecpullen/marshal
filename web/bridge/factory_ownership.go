@@ -282,10 +282,16 @@ func (f *Fleet) hostWorkerReattachable(child *Child) bool {
 // attested as stopped, and the fresh resume that follows it, name a worker whose
 // saved session must not be reloaded: the fresh resume refuses a live runtime.
 func factoryHostWorkerRestorable(item FactoryItem) bool {
-	if len(item.Effects) == 0 || factoryEffectInFlight(item) || factoryLastAttested(item) {
+	if len(item.Effects) == 0 || factoryLastAttested(item) {
 		return false
 	}
 	last := item.Effects[len(item.Effects)-1]
+	if factoryEffectInFlight(item) {
+		// A publish runs in the bridge. A completed implementation receipt
+		// accounts for the worker's own turn, so reloading its session leaves
+		// the publication outcome to Git and the journal.
+		return last.Kind == "publish" && factoryPublishCandidate(item, last) != nil
+	}
 	return last.Status == "completed" || last.Status == "prepared" && last.Kind != "resume"
 }
 

@@ -302,6 +302,13 @@ func TestFactoryUsageReport(t *testing.T) {
 			dst.Workers = []FactoryWorker{{AgentID: "agent-ex", Role: "reviewer"}}
 			return nil
 		})
+		ready := statusItem(t, store, "usage-ready", func(dst *FactoryItem) error {
+			dst.State = "ready"
+			dst.ProjectRoot = "/proj/a"
+			dst.Approvals = usageApprovals(dst.Draft, 1)
+			dst.Workers = []FactoryWorker{{AgentID: "agent-ready", Role: "implementer"}}
+			return nil
+		})
 		other := statusItem(t, store, "usage-other-project", func(dst *FactoryItem) error {
 			dst.State = "checking"
 			dst.ProjectRoot = "/proj/b"
@@ -328,6 +335,12 @@ func TestFactoryUsageReport(t *testing.T) {
 				ItemID: exhausted.ID, ApprovalRevision: 3, EffectID: "ex-review", Phase: UsagePhaseReview,
 			},
 			{
+				ID: 4, AgentID: "agent-ready", StartedAt: now.Add(-time.Hour).UnixMilli(), Role: "implementer",
+				Provider: "p", Model: "gpt-4o", PromptTokens: 50, CompletionTokens: 10, CostMicroUSD: 400, Priced: true,
+				Requests: 1, RequestsKnown: true, Outcome: "answered",
+				ItemID: ready.ID, ApprovalRevision: 1, EffectID: "ready-impl", Phase: UsagePhaseImplement,
+			},
+			{
 				ID: 3, AgentID: "agent-other", StartedAt: now.Add(-time.Hour).UnixMilli(), Role: "implementer",
 				Provider: "p", Model: "gpt-4o", PromptTokens: 999, CostMicroUSD: 9999, Priced: true,
 				Requests: 1, RequestsKnown: true, Outcome: "answered",
@@ -345,18 +358,28 @@ func TestFactoryUsageReport(t *testing.T) {
 		if err := json.Unmarshal(resp.Body.Bytes(), &rep); err != nil {
 			t.Fatalf("decode report: %v", err)
 		}
-		if len(rep.Items) != 2 {
-			t.Fatalf("items = %+v, want the stopped and exhausted items", rep.Items)
+		if len(rep.Items) != 3 {
+			t.Fatalf("items = %+v, want the stopped, exhausted and ready items", rep.Items)
 		}
 		seen := map[string]bool{}
+		totalsByItem := map[string]contract.FactoryUsageTotals{}
 		for _, entry := range rep.Items {
 			seen[entry.ItemID] = true
+			totalsByItem[entry.ItemID] = entry.Totals
 		}
-		if !seen[stopped.ID] || !seen[exhausted.ID] {
-			t.Fatalf("stopped/exhausted missing from %+v", rep.Items)
+		if !seen[stopped.ID] || !seen[exhausted.ID] || !seen[ready.ID] {
+			t.Fatalf("stopped/exhausted/ready missing from %+v", rep.Items)
 		}
-		if rep.Totals.Turns != 2 || rep.Totals.CostMicroUSD != 3000 || rep.Totals.PromptTokens != 300 {
-			t.Fatalf("project totals = %+v, want stopped+exhausted only", rep.Totals)
+		// A stopped item's spend is still counted, and so is a ready item that
+		// reached its end: the report shows each item's own totals.
+		if got := totalsByItem[stopped.ID]; got.Turns != 1 || got.CostMicroUSD != 1000 || got.PromptTokens != 100 {
+			t.Fatalf("stopped item totals = %+v, want 1 turn, 1000 micro, 100 prompt", got)
+		}
+		if got := totalsByItem[ready.ID]; got.Turns != 1 || got.CostMicroUSD != 400 || got.PromptTokens != 50 {
+			t.Fatalf("ready item totals = %+v, want 1 turn, 400 micro, 50 prompt", got)
+		}
+		if rep.Totals.Turns != 3 || rep.Totals.CostMicroUSD != 3400 || rep.Totals.PromptTokens != 350 {
+			t.Fatalf("project totals = %+v, want stopped+exhausted+ready only", rep.Totals)
 		}
 	})
 

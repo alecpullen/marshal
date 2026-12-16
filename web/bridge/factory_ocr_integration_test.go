@@ -600,3 +600,158 @@ func TestFactoryOCRShadow(t *testing.T) {
 		}
 	})
 }
+
+// TestFactoryOCRAssistedTransition exercises the assisted review to the end:
+// the merged should-fix is the one repair finding, the dismissed high and the
+// unresolved minor concern never send the item back, the completed review and
+// its park derive the repair, and the final acceptance files only the final
+// finding with its backlog reference stable whatever the attribution says.
+func TestFactoryOCRAssistedTransition(t *testing.T) {
+	root, base, head := ocrShadowRepo(t)
+	fx := newOCRShadowFixture(t, root, base, head, ocrAttribAssistedConfig())
+	fx.defaultReviewScript(t)
+	fx.tr.results["session/ocr_review"] = ocrAttribResult(base, head,
+		ocrAttribFinding("f1", "critical", "a.go", "one"),
+		ocrAttribFinding("f2", "high", "a.go", "two"),
+		ocrAttribFinding("f3", "high", "b.go", "dismissed high"),
+		ocrAttribFinding("f4", "low", "c.go", "unresolved minor"),
+	)
+	fx.answer = func(factorySynthRequest) (factorySynthResponse, error) {
+		return ocrAttribSynth(
+			[]factorySynthFinding{{
+				Severity: "should-fix", Title: "Check the token before use",
+				Path: "a.go", Line: 12,
+			}},
+			[]FactoryOCRDisposition{
+				{RunID: "run-1", EvidenceID: "f1", Status: "confirmed", Reason: "both comments name the same read", Finding: 1},
+				{RunID: "run-1", EvidenceID: "f2", Status: "duplicate", Reason: "same read as f1", Finding: 1},
+				{RunID: "run-1", EvidenceID: "f3", Status: "dismissed", Reason: "the guard already checks it"},
+				{RunID: "run-1", EvidenceID: "f4", Status: "unverified", Reason: "no disposition was recorded"},
+			}), nil
+	}
+	out, err := fx.run(context.Background())
+	if err != nil || out.Report == nil || !out.Confirmed {
+		t.Fatalf("assisted review: %+v, %v", out, err)
+	}
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	latest := fx.latest(t)
+	reviewed, err := CompleteFactoryEffect(latest, fx.effect.ID, out, now)
+	if err != nil {
+		t.Fatalf("complete review: %v", err)
+	}
+	if len(reviewed.Rounds) == 0 || reviewed.Rounds[0].Review == nil {
+		t.Fatal("the completed review was not recorded on the round")
+	}
+	review := reviewed.Rounds[0].Review
+	if len(review.Findings) != 1 ||
+		review.Findings[0].Title != "Check the token before use" ||
+		review.Findings[0].Severity != "should-fix" {
+		t.Fatalf("review findings = %+v, want the one merged should-fix", review.Findings)
+	}
+	if len(review.OCRDispositions) != 4 {
+		t.Fatalf("dispositions = %+v, want all four preserved", review.OCRDispositions)
+	}
+	for _, d := range review.OCRDispositions {
+		switch d.EvidenceID {
+		case "f3":
+			if d.Status != "dismissed" || d.Finding != 0 {
+				t.Fatalf("dismissed high = %+v, want no repair", d)
+			}
+		case "f4":
+			if d.Status != "unverified" || d.Finding != 0 {
+				t.Fatalf("unresolved minor = %+v, want no repair", d)
+			}
+		}
+	}
+	if !factoryRoundReviewSendsBack(reviewed, reviewed.Rounds[0]) {
+		t.Fatal("the merged should-fix did not send the item back")
+	}
+	if n := factoryRoundReviewSendBackCount(reviewed, reviewed.Rounds[0]); n != 1 {
+		t.Fatalf("repair findings = %d, want the one merged should-fix", n)
+	}
+	// Nothing the OCR second reviewer reported files itself to the backlog.
+	if got := backlogReviewCandidates(reviewed); len(got) != 0 {
+		t.Fatalf("backlog candidates before acceptance = %+v, want none", got)
+	}
+
+	// The completed review derives the reviewer's park; the park's join on
+	// passed CI then derives the repair the one should-fix sends back.
+	pr := FactoryPR{
+		Number: 1, HeadRef: reviewed.Branch, BaseRef: "main",
+		HeadSHA: head, BaseSHA: base, State: "open",
+	}
+	reviewed.PRs = []FactoryPR{pr}
+	observed := FactoryObservation{PR: &pr, CI: &FactoryCI{HeadSHA: head, Complete: true}}
+	afterPark, parkEffect, err := AdvanceFactory(reviewed, observed, now.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("advance after review: %v", err)
+	}
+	if parkEffect == nil || parkEffect.Kind != "park" || parkEffect.WorkerRole != "reviewer" {
+		t.Fatalf("effect after review = %+v, want the reviewer's park", parkEffect)
+	}
+	parked, err := CompleteFactoryEffect(afterPark, parkEffect.ID, FactoryOutcome{EffectID: parkEffect.ID, Confirmed: true}, now.Add(2*time.Minute))
+	if err != nil {
+		t.Fatalf("complete park: %v", err)
+	}
+	repairing, repairEffect, err := AdvanceFactory(parked, observed, now.Add(3*time.Minute))
+	if err != nil {
+		t.Fatalf("advance after park: %v", err)
+	}
+	if repairEffect == nil || repairEffect.Kind == "set_ready" {
+		t.Fatalf("one should-fix derived %+v, want a repair, not ready", repairEffect)
+	}
+	if len(repairing.Rounds) != 1 || repairing.Rounds[0].Review == nil {
+		t.Fatal("the repair derivation lost the round's review")
+	}
+	if len(repairing.Rounds[0].Review.OCRDispositions) != 4 {
+		t.Fatal("the repair derivation lost the OCR attribution")
+	}
+
+	// Final acceptance copies only the final finding and keeps the backlog
+	// reference stable, whatever the OCR attribution records.
+	accepted := acceptanceItem("exhausted", FactoryEffect{
+		ID: "resume", Kind: "resume", Status: "completed", ApprovalRevision: 1,
+	}, review.Findings)
+	accepted.Rounds[0].Review.OCRDispositions = review.OCRDispositions
+	if err := factoryApplyCommand(&accepted,
+		FactoryCommand{Kind: "accept", DecisionID: "decision-1", Reason: "ship the known finding"}, now); err != nil {
+		t.Fatalf("accept: %v", err)
+	}
+	if accepted.Rounds[0].Acceptance == nil || len(accepted.Rounds[0].Acceptance.Findings) != 1 {
+		t.Fatalf("acceptance = %+v, want one final finding", accepted.Rounds[0].Acceptance)
+	}
+	if len(accepted.Rounds[0].Review.OCRDispositions) != 4 {
+		t.Fatal("acceptance erased the OCR attribution")
+	}
+	candidates := backlogReviewCandidates(accepted)
+	if len(candidates) != 1 || !candidates[0].Accepted {
+		t.Fatalf("accepted candidates = %+v, want the one accepted final finding", candidates)
+	}
+	if candidates[0].Finding.Title != "Check the token before use" {
+		t.Fatalf("accepted candidate = %+v", candidates[0])
+	}
+	ref := backlogFindingRef(accepted.ID, candidates[0].Round.Number, candidates[0].Index)
+	if want := accepted.ID + "/1/0"; ref != want {
+		t.Fatalf("backlog reference = %q, want %q", ref, want)
+	}
+	plain := accepted
+	plain.Rounds = append([]FactoryRound(nil), accepted.Rounds...)
+	round := plain.Rounds[0]
+	if round.Review != nil {
+		copied := *round.Review
+		copied.OCRDispositions = nil
+		round.Review = &copied
+	}
+	plain.Rounds[0] = round
+	plainCandidates := backlogReviewCandidates(plain)
+	if len(plainCandidates) != len(candidates) {
+		t.Fatalf("attribution changed the backlog candidates: %+v vs %+v", plainCandidates, candidates)
+	}
+	for n := range candidates {
+		got := backlogFindingRef(plain.ID, plainCandidates[n].Round.Number, plainCandidates[n].Index)
+		want := backlogFindingRef(accepted.ID, candidates[n].Round.Number, candidates[n].Index)
+		if got != want {
+			t.Fatalf("backlog reference %d = %q, want %q", n, got, want)
+		}
+	}
+}

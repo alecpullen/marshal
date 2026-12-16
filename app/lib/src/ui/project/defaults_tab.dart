@@ -745,9 +745,10 @@ class DefaultsTab extends StatelessWidget {
   /// it, so a saved choice is never silently switched to another endpoint
   /// (factory OCR D2).
   String _ocrWords(ProjectDraft draft) {
-    if (draft.ocrMode != 'shadow') return 'Off';
+    if (draft.ocrMode != 'shadow' && draft.ocrMode != 'assisted') return 'Off';
     final alias = draft.ocrProfile.trim();
-    return alias.isEmpty ? 'Shadow' : 'Shadow \u00b7 $alias';
+    final mode = draft.ocrMode == 'assisted' ? 'Assisted' : 'Shadow';
+    return alias.isEmpty ? mode : '$mode \u00b7 $alias';
   }
 
   /// What the Open Code Review row says beneath it: the destination the choice
@@ -756,13 +757,18 @@ class DefaultsTab extends StatelessWidget {
   String _ocrDescription(ProjectDraft draft) {
     final problem = model.ocrProblem;
     if (problem != null) return problem;
-    if (draft.ocrMode != 'shadow') {
+    if (draft.ocrMode != 'shadow' && draft.ocrMode != 'assisted') {
       return 'A second reviewer in shadow; off sends nothing off this machine';
     }
     final destination = model.ocrDestination;
-    return destination == null
-        ? 'No destination is named for this profile'
-        : 'Sends the change to $destination';
+    if (destination == null) {
+      return 'No destination is named for this profile';
+    }
+    if (draft.ocrMode == 'assisted') {
+      return 'Supplies quoted evidence to the reviewer; sends the change to '
+          '$destination';
+    }
+    return 'Sends the change to $destination';
   }
 
   /// The Open Code Review sheet: Off, or shadow with one of the profiles the
@@ -790,7 +796,9 @@ class DefaultsTab extends StatelessWidget {
               RowItem(
                 name: 'Off',
                 description: 'The reviewer reads the change alone',
-                value: draft.ocrMode == 'shadow' ? null : 'Current',
+                value: draft.ocrMode != 'shadow' && draft.ocrMode != 'assisted'
+                    ? 'Current'
+                    : null,
                 onTap: () => Navigator.maybePop(context, ''),
               ),
               for (final profile in offered)
@@ -809,6 +817,23 @@ class DefaultsTab extends StatelessWidget {
                       : null,
                   onTap: () => Navigator.maybePop(context, profile.alias),
                 ),
+              for (final profile in offered)
+                RowItem(
+                  name: 'Assisted \u00b7 ${profile.alias}',
+                  description: profile.usable
+                      ? 'Supplies quoted evidence from ${profile.origin} with '
+                            '${profile.model} to the reviewer'
+                      : (profile.available
+                            ? 'Names no destination to send the change to'
+                            : 'Not available on this host now'),
+                  value:
+                      draft.ocrMode == 'assisted' &&
+                          draft.ocrProfile == profile.alias
+                      ? 'Current'
+                      : null,
+                  onTap: () =>
+                      Navigator.maybePop(context, 'assisted:${profile.alias}'),
+                ),
               // A stored choice the host no longer offers stays visible as it
               // is: choosing it again is the person's, never this page's.
               if (draft.ocrMode == 'shadow' &&
@@ -820,6 +845,18 @@ class DefaultsTab extends StatelessWidget {
                   value: 'Current',
                   onTap: () =>
                       Navigator.maybePop(context, draft.ocrProfile.trim()),
+                ),
+              if (draft.ocrMode == 'assisted' &&
+                  draft.ocrProfile.isNotEmpty &&
+                  model.ocrOffered == null)
+                RowItem(
+                  name: 'Assisted \u00b7 ${draft.ocrProfile}',
+                  description: 'Not offered by this host',
+                  value: 'Current',
+                  onTap: () => Navigator.maybePop(
+                    context,
+                    'assisted:${draft.ocrProfile.trim()}',
+                  ),
                 ),
             ]),
             if (offered.isEmpty) ...[
@@ -841,10 +878,13 @@ class DefaultsTab extends StatelessWidget {
     if (answer == reset) {
       model.reset(ProjectField.ocr);
     } else if (answer is String) {
-      if (answer.trim().isEmpty) {
+      final text = answer.trim();
+      if (text.isEmpty) {
         model.setOcrOff();
+      } else if (text.startsWith('assisted:')) {
+        model.setOcrAssisted(text.substring('assisted:'.length));
       } else {
-        model.setOcrShadow(answer);
+        model.setOcrShadow(text);
       }
     }
   }

@@ -2092,7 +2092,12 @@ class WorkItemCheck {
 
 /// One review finding as a work item's screen draws it.
 class WorkItemFinding {
-  const WorkItemFinding(this.title, this.detail, {this.round = 0});
+  const WorkItemFinding(
+    this.title,
+    this.detail, {
+    this.round = 0,
+    this.attribution = const [],
+  });
 
   final String title;
 
@@ -2103,6 +2108,18 @@ class WorkItemFinding {
   /// backlog entry made from it names beside the item (queue spec §6.1). Zero
   /// when this build cannot read the round the review came from.
   final int round;
+
+  /// The reviewer's OCR adjudications linked to this retained finding (factory
+  /// OCR D5): every confirmed or duplicate disposition that maps to it. It is
+  /// attribution only, never a second finding, and it never changes the
+  /// finding's own severity or the backlog reference.
+  final List<WorkItemOcrDisposition> attribution;
+
+  /// The OCR attribution in words, or "" when the finding was not linked.
+  String get attributionWords => [
+    for (final disposition in attribution)
+      'OCR ${disposition.evidenceID}: ${disposition.words}',
+  ].join('; ');
 }
 
 /// The state one Open Code Review shadow run ended in (factory OCR D3).
@@ -2119,6 +2136,7 @@ enum OcrRunState { running, complete, partial, skipped, failed, unavailable }
 /// should-fix and nit vocabulary (factory OCR D3, D5).
 class WorkItemOcrFinding {
   const WorkItemOcrFinding({
+    this.id = '',
     required this.severity,
     this.category = '',
     this.path = '',
@@ -2126,6 +2144,10 @@ class WorkItemOcrFinding {
     this.endLine = 0,
     this.explanation = '',
   });
+
+  /// The evidence id the reviewer cites for this finding, or "" when the
+  /// record omitted one.
+  final String id;
 
   /// The severity Open Code Review stated, `unknown` kept explicit.
   final String severity;
@@ -2177,6 +2199,54 @@ bool _relativeOcrPath(String path) {
   return true;
 }
 
+/// One OCR evidence adjudication as the Checks tab draws it (factory OCR D5):
+/// the run and evidence id, the status (confirmed, duplicate, dismissed or
+/// unverified), the reviewer's reason, and for a confirmed or duplicate
+/// evidence id the 1-based position of the retained review finding it maps to.
+class WorkItemOcrDisposition {
+  const WorkItemOcrDisposition({
+    this.runID = '',
+    required this.evidenceID,
+    required this.status,
+    this.reason = '',
+    this.finding = 0,
+  });
+
+  final String runID;
+
+  /// The evidence id the reviewer adjudicated.
+  final String evidenceID;
+
+  /// `confirmed`, `duplicate`, `dismissed` or `unverified`; anything else
+  /// reads as unverified, which never claims the finding was confirmed.
+  final String status;
+
+  /// The reviewer's reason for the decision.
+  final String reason;
+
+  /// The 1-based position of the retained report finding it maps to, or 0 when
+  /// it maps to none. A missing adjudication carries 0 and is visibly
+  /// unverified.
+  final int finding;
+
+  /// Whether the adjudication names a retained finding.
+  bool get linked => finding > 0;
+
+  /// The decision in one word.
+  String get decisionWords => switch (status.trim().toLowerCase()) {
+    'confirmed' => 'Confirmed',
+    'duplicate' => 'Duplicate',
+    'dismissed' => 'Dismissed',
+    _ => 'Unverified',
+  };
+
+  /// The decision with the reviewer's reason, or the decision alone.
+  String get words {
+    final why = reason.trim();
+    return why.isEmpty ? decisionWords : '$decisionWords — $why';
+  }
+}
+
 /// One bounded exclusion, with the reason it was left out, in words.
 class WorkItemOcrExclusion {
   const WorkItemOcrExclusion({this.reason = '', this.classification = ''});
@@ -2224,6 +2294,8 @@ class WorkItemOcr {
     this.excludedPaths = const [],
     this.failures = const [],
     this.findings = const [],
+    this.dispositions = const [],
+    this.assisted = false,
     this.stale = false,
     this.carriedFrom = '',
   });
@@ -2268,6 +2340,32 @@ class WorkItemOcr {
   final List<WorkItemOcrExclusion> failures;
 
   final List<WorkItemOcrFinding> findings;
+
+  /// The reviewer's adjudication of the supplied evidence (factory OCR D5),
+  /// only in assisted mode: one per supplied evidence id, including the ones
+  /// left visibly unverified. Empty in shadow mode, where the reviewer is
+  /// never given the evidence.
+  final List<WorkItemOcrDisposition> dispositions;
+
+  /// Whether the evidence was supplied as quoted evidence to the reviewer
+  /// (assisted mode), rather than kept outside the verdict (shadow mode).
+  final bool assisted;
+
+  /// The reviewer's disposition of [finding], when it adjudicated the finding's
+  /// evidence id.
+  WorkItemOcrDisposition? dispositionOf(WorkItemOcrFinding finding) {
+    final id = finding.id.trim();
+    if (id.isEmpty) return null;
+    for (final disposition in dispositions) {
+      if (disposition.evidenceID == id) return disposition;
+    }
+    return null;
+  }
+
+  /// The disposition and its reason shown on [finding], or "" when the
+  /// evidence was not adjudicated or the adjudication claims nothing.
+  String attributionWords(WorkItemOcrFinding finding) =>
+      dispositionOf(finding)?.words ?? '';
 
   /// Whether the evidence was keyed to a range other than the one on screen —
   /// another head, base or approval revision. Such evidence says nothing
@@ -2419,7 +2517,7 @@ String _ocrReasonWords(String code) {
 
 /// [round]'s shadow OCR evidence, projected for the screen, or null when the
 /// round recorded none — the legacy record, and every project with OCR off.
-WorkItemOcr? ocrOfRound(FactoryRound? round) {
+WorkItemOcr? ocrOfRound(FactoryRound? round, {String mode = ''}) {
   final run = round?.ocrRun;
   if (round == null || run == null) return null;
   final coverage = run.coverage;
@@ -2434,6 +2532,7 @@ WorkItemOcr? ocrOfRound(FactoryRound? round) {
   final findings = <WorkItemOcrFinding>[
     for (final finding in run.findings ?? const <FactoryOCRFinding>[])
       WorkItemOcrFinding(
+        id: (finding.id ?? '').trim(),
         severity: finding.severity.trim().isEmpty
             ? 'unknown'
             : finding.severity.trim(),
@@ -2442,6 +2541,30 @@ WorkItemOcr? ocrOfRound(FactoryRound? round) {
         startLine: finding.startLine ?? 0,
         endLine: finding.endLine ?? 0,
         explanation: (finding.explanation ?? '').trim(),
+      ),
+  ];
+  // The reviewer's dispositions live on the round's review report, resolved by
+  // the bridge against the retained findings. A finding reference outside the
+  // retained review findings is unverified, never pointed at another round.
+  final retained = round.review?.findings?.length ?? 0;
+  final dispositions = <WorkItemOcrDisposition>[
+    for (final disposition
+        in round.review?.ocrDispositions ?? const <FactoryOCRDisposition>[])
+      WorkItemOcrDisposition(
+        runID: (disposition.runID ?? '').trim(),
+        evidenceID: disposition.evidenceID.trim(),
+        status: switch (disposition.status.trim().toLowerCase()) {
+          'confirmed' => 'confirmed',
+          'duplicate' => 'duplicate',
+          'dismissed' => 'dismissed',
+          _ => 'unverified',
+        },
+        reason: (disposition.reason ?? '').trim(),
+        finding:
+            (disposition.finding ?? 0) >= 1 &&
+                (disposition.finding ?? 0) <= retained
+            ? disposition.finding!
+            : 0,
       ),
   ];
   final failures = <WorkItemOcrExclusion>[
@@ -2483,6 +2606,8 @@ WorkItemOcr? ocrOfRound(FactoryRound? round) {
     ],
     failures: failures,
     findings: findings,
+    dispositions: dispositions,
+    assisted: mode.trim().toLowerCase() == 'assisted',
     stale: !matches,
     carriedFrom: carried ? carriedFrom : '',
   );
@@ -3179,12 +3304,14 @@ class WorkItemView {
           _check(check),
       ],
       hasRound: round != null,
-      // Shadow Open Code Review evidence for the round on screen: null on the
-      // legacy record and on every project with OCR off, which draws exactly
-      // what it drew before (factory OCR D4).
-      ocr: ocrOfRound(round),
+      // Open Code Review evidence for the round on screen: null on the legacy
+      // record and on every project with OCR off, which draws exactly what it
+      // drew before (factory OCR D4). The assisted opt-in mode supplies quoted
+      // evidence to the reviewer, whose dispositions are shown beside it (D5).
+      ocr: ocrOfRound(round, mode: config.ocr?.mode ?? ''),
       findings: [
-        for (final finding in review?.findings ?? const <ReviewFinding>[])
+        for (final (index, finding)
+            in (review?.findings ?? const <ReviewFinding>[]).indexed)
           WorkItemFinding(
             finding.title,
             [
@@ -3193,6 +3320,26 @@ class WorkItemView {
                 '${finding.path}${(finding.line ?? 0) > 0 ? ':${finding.line}' : ''}',
             ].join(' · '),
             round: round?.number ?? 0,
+            // Attribution only: a disposition linked to this retained finding
+            // never changes its grade or the backlog reference, and the final
+            // findings stay the reviewer's alone (factory OCR D5).
+            attribution: [
+              for (final disposition
+                  in review?.ocrDispositions ?? const <FactoryOCRDisposition>[])
+                if ((disposition.finding ?? 0) == index + 1)
+                  WorkItemOcrDisposition(
+                    runID: (disposition.runID ?? '').trim(),
+                    evidenceID: disposition.evidenceID.trim(),
+                    status: switch (disposition.status.trim().toLowerCase()) {
+                      'confirmed' => 'confirmed',
+                      'duplicate' => 'duplicate',
+                      'dismissed' => 'dismissed',
+                      _ => 'unverified',
+                    },
+                    reason: (disposition.reason ?? '').trim(),
+                    finding: index + 1,
+                  ),
+            ],
           ),
       ],
       activity: activityOf(item),

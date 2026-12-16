@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/model/handoff_model.dart';
 import 'package:marshal_app/src/model/work_item_model.dart';
 import 'package:marshal_app/src/ui/factory/checks_tab.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
@@ -31,6 +32,7 @@ void main() {
   Widget checks(
     WorkItemView item, {
     void Function(WorkItemOcrFinding finding)? onOpen,
+    Future<({String words, bool ok})> Function(WorkItemFinding, int)? onAdd,
   }) => EmberApp(
     brightness: Brightness.light,
     home: Align(
@@ -38,7 +40,11 @@ void main() {
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: SingleChildScrollView(
-          child: ChecksTab(item: item, onOpenOcrLocation: onOpen),
+          child: ChecksTab(
+            item: item,
+            onOpenOcrLocation: onOpen,
+            onAddToBacklog: onAdd,
+          ),
         ),
       ),
     ),
@@ -421,5 +427,281 @@ void main() {
       await tester.pumpWidget(checks(item));
       expect(tester.takeException(), isNull, reason: 'at $width');
     }
+  });
+
+  WorkItemView assistedView() => WorkItemView.of(
+    'local',
+    factoryItem(
+      id: 'item-ocr',
+      state: 'checking',
+      approvals: [factoryApproval(ocrMode: 'assisted')],
+      rounds: [
+        factoryRound(
+          number: 1,
+          ci: factoryCI(checks: [factoryCheck(name: 'test')]),
+          review: factoryReview(
+            findings: [
+              factoryFinding(
+                severity: 'should-fix',
+                title: 'Check the token before use',
+                path: 'app/lib/src/a.dart',
+                line: 12,
+              ),
+            ],
+            ocrDispositions: [
+              factoryOcrDisposition(
+                evidenceID: 'f1',
+                status: 'confirmed',
+                reason: 'both comments name the same read',
+                finding: 1,
+              ),
+              factoryOcrDisposition(
+                evidenceID: 'f2',
+                status: 'duplicate',
+                reason: 'same read as f1',
+                finding: 1,
+              ),
+              factoryOcrDisposition(
+                evidenceID: 'f3',
+                status: 'dismissed',
+                reason: 'the guard already checks it',
+              ),
+              factoryOcrDisposition(
+                evidenceID: 'f4',
+                status: 'unverified',
+                reason: 'no disposition was recorded',
+              ),
+            ],
+          ),
+          ocrRun: factoryOcrRun(
+            state: 'complete',
+            selected: 4,
+            completed: 4,
+            findings: const [
+              {
+                'id': 'f1',
+                'severity': 'critical',
+                'category': 'correctness',
+                'path': 'app/lib/src/a.dart',
+                'startLine': 12,
+                'endLine': 12,
+                'explanation': 'The read happens before the check.',
+              },
+              {
+                'id': 'f2',
+                'severity': 'high',
+                'category': 'correctness',
+                'path': 'app/lib/src/a.dart',
+                'startLine': 12,
+                'endLine': 12,
+                'explanation': 'The same read is named again.',
+              },
+              {
+                'id': 'f3',
+                'severity': 'high',
+                'category': 'security',
+                'path': 'app/lib/src/b.dart',
+                'startLine': 9,
+                'endLine': 9,
+                'explanation': 'The guard already checks it.',
+              },
+              {
+                'id': 'f4',
+                'severity': 'low',
+                'category': 'style',
+                'path': 'app/lib/src/c.dart',
+                'startLine': 3,
+                'endLine': 3,
+                'explanation': 'A minor concern nobody adjudicated.',
+              },
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
+
+  testWidgets(
+    'assisted decisions merge two comments into one should-fix, and a '
+    'dismissed high and an unresolved minor concern send nothing back',
+    (tester) async {
+      final item = assistedView();
+
+      // The reviewer decided alone: one should-fix finding goes to repair, the
+      // dismissed high and the unresolved minor concern are evidence only.
+      expect(item.findings, hasLength(1));
+      expect(item.findings.single.title, 'Check the token before use');
+      expect(item.findings.single.detail, 'should-fix · app/lib/src/a.dart:12');
+      expect(item.findings.single.round, 1);
+      expect(item.findings.single.attribution.map((d) => d.evidenceID), [
+        'f1',
+        'f2',
+      ]);
+      expect(item.findings.single.attributionWords, contains('Confirmed'));
+      expect(item.findings.single.attributionWords, contains('Duplicate'));
+
+      final ocr = item.ocr!;
+      expect(ocr.assisted, isTrue);
+      // Original grades are preserved and never mapped onto Marshal's.
+      expect(ocr.findings.map((finding) => finding.severity), [
+        'critical',
+        'high',
+        'high',
+        'low',
+      ]);
+      expect(ocr.dispositions.map((disposition) => disposition.evidenceID), [
+        'f1',
+        'f2',
+        'f3',
+        'f4',
+      ]);
+      expect(ocr.dispositions[2].decisionWords, 'Dismissed');
+      expect(ocr.dispositions[2].linked, isFalse);
+      expect(ocr.dispositions[3].decisionWords, 'Unverified');
+      expect(ocr.dispositions[3].linked, isFalse);
+      expect(
+        ocr.attributionWords(ocr.findings[0]),
+        'Confirmed — both comments name the same read',
+      );
+
+      var opened = 0;
+      WorkItemOcrFinding? openedFinding;
+      await tester.pumpWidget(
+        checks(
+          item,
+          onOpen: (finding) {
+            opened++;
+            openedFinding = finding;
+          },
+          onAdd: (finding, index) async =>
+              (words: 'In the backlog: ${finding.title}', ok: true),
+        ),
+      );
+      expect(find.text('Assisted'), findsOneWidget);
+      expect(find.text('Check the token before use'), findsOneWidget);
+      expect(find.text('Reviewer decisions'), findsOneWidget);
+      expect(
+        find.textContaining('Confirmed — both comments name the same read'),
+        findsNWidgets(3),
+      );
+      expect(
+        find.textContaining('Duplicate — same read as f1'),
+        findsNWidgets(3),
+      );
+      expect(
+        find.textContaining('Dismissed — the guard already checks it'),
+        findsNWidgets(2),
+      );
+      expect(
+        find.textContaining('Unverified — no disposition was recorded'),
+        findsNWidgets(2),
+      );
+      expect(
+        find.textContaining('Linked to finding 1: Check the token before use'),
+        findsNWidgets(2),
+      );
+
+      // Accessible links: a disposition opens only its own OCR finding's valid
+      // location, and a retained finding opens the backlog sheet alone.
+      final dispositionRow = find.text('f3');
+      await tester.ensureVisible(dispositionRow);
+      await tester.pumpAndSettle();
+      await tester.tap(dispositionRow);
+      await tester.pumpAndSettle();
+      expect(opened, 1);
+      expect(openedFinding!.path, 'app/lib/src/b.dart');
+
+      final findingRow = find.text('Check the token before use');
+      await tester.ensureVisible(findingRow);
+      await tester.pumpAndSettle();
+      await tester.tap(findingRow);
+      await tester.pumpAndSettle();
+      expect(find.text('Add to backlog'), findsOneWidget);
+      expect(find.text('Check the token before use'), findsNWidgets(2));
+    },
+  );
+
+  testWidgets('unverified attribution alone files nothing to the backlog', (
+    tester,
+  ) async {
+    var filed = 0;
+    final item = WorkItemView.of(
+      'local',
+      factoryItem(
+        id: 'item-ocr',
+        state: 'checking',
+        approvals: [factoryApproval(ocrMode: 'assisted')],
+        rounds: [
+          factoryRound(
+            number: 1,
+            review: factoryReview(
+              findings: const [],
+              ocrDispositions: [
+                factoryOcrDisposition(
+                  evidenceID: 'f1',
+                  status: 'unverified',
+                  reason: 'no disposition was recorded',
+                ),
+              ],
+            ),
+            ocrRun: factoryOcrRun(
+              state: 'complete',
+              selected: 1,
+              completed: 1,
+              findings: const [
+                {
+                  'id': 'f1',
+                  'severity': 'high',
+                  'path': 'app/lib/src/a.dart',
+                  'startLine': 4,
+                  'explanation': 'Never confirmed.',
+                },
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+    expect(item.findings, isEmpty);
+    await tester.pumpWidget(
+      checks(
+        item,
+        onAdd: (finding, index) async {
+          filed++;
+          return (words: 'In the backlog', ok: true);
+        },
+      ),
+    );
+    expect(
+      find.textContaining('Unverified — no disposition was recorded'),
+      findsNWidgets(2),
+    );
+    expect(find.text('Add to backlog'), findsNothing);
+    expect(filed, 0);
+  });
+
+  test('assisted is an opt-in setting with its own disclosure', () {
+    const setting = OcrSetting.assisted('local');
+    expect(setting.isAssisted, isTrue);
+    expect(setting.isShadow, isFalse);
+    expect(setting.isActive, isTrue);
+    expect(const OcrSetting.off().isActive, isFalse);
+    const profile = OcrProfile(
+      alias: 'local',
+      digest: 'a1',
+      origin: 'http://127.0.0.1:11434',
+      model: 'qwen3-coder',
+      version: '0.1.0',
+      available: true,
+    );
+    expect(
+      ocrDisclosureOf(profile, mode: 'assisted'),
+      contains('quoted evidence to the reviewer'),
+    );
+    expect(
+      ocrDisclosureOf(profile, mode: 'assisted'),
+      contains('http://127.0.0.1:11434'),
+    );
+    expect(ocrDisclosureOf(profile), contains('stay outside the verdict'));
   });
 }

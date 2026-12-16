@@ -143,8 +143,14 @@ class OcrProfile {
 /// change and the review context go to the profile's endpoint, and nothing the
 /// run finds reaches the verdict, the pull request or the backlog (factory OCR
 /// D3, D4). Empty when no usable destination is named.
-String ocrDisclosureOf(OcrProfile? profile) {
+String ocrDisclosureOf(OcrProfile? profile, {String mode = 'shadow'}) {
   if (profile == null || !profile.usable) return '';
+  if (mode.trim().toLowerCase() == 'assisted') {
+    return 'Assisted sends this change and its review context to '
+        '${profile.origin} with ${profile.model}. Its findings are quoted '
+        'evidence to the reviewer; only the reviewer\'s confirmed findings '
+        'reach the verdict, the pull request and the backlog.';
+  }
   return 'Shadow sends this change and its review context to '
       '${profile.origin} with ${profile.model}. Its findings stay outside the '
       'verdict, the pull request and the backlog.';
@@ -161,13 +167,23 @@ class OcrSetting {
 
   const OcrSetting.shadow(this.profile) : mode = 'shadow';
 
-  /// `off` or `shadow`, as the bridge's `FactoryOCRConfig.Mode` spells them.
+  const OcrSetting.assisted(this.profile) : mode = 'assisted';
+
+  /// `off`, `shadow` or `assisted`, as the bridge's `FactoryOCRConfig.Mode`
+  /// spells them.
   final String mode;
 
   /// The alias of the profile the setting names, or empty for none.
   final String profile;
 
   bool get isShadow => mode == 'shadow';
+
+  /// Whether the second reviewer supplies its findings as quoted evidence to
+  /// the reviewer, who decides alone (factory OCR D5).
+  bool get isAssisted => mode == 'assisted';
+
+  /// Whether either opt-in mode runs an OCR review.
+  bool get isActive => isShadow || isAssisted;
 
   @override
   bool operator ==(Object other) =>
@@ -310,10 +326,12 @@ class ProjectDefaults {
     );
   }
 
-  /// The bridge's own spelling of a stated mode: anything but `shadow` is off,
-  /// which is what the bridge normalizes an empty mode to as well.
-  static String _ocrModeWord(String? mode) =>
-      (mode ?? '').trim().toLowerCase() == 'shadow' ? 'shadow' : 'off';
+  /// The bridge's own spelling of a stated mode: anything but `shadow` or
+  /// `assisted` is off, which is what the bridge normalizes an empty mode to.
+  static String _ocrModeWord(String? mode) {
+    final word = (mode ?? '').trim().toLowerCase();
+    return word == 'shadow' || word == 'assisted' ? word : 'off';
+  }
 }
 
 /// One handoff review (F6 decision 8): the plan a planning thread produced,
@@ -727,23 +745,28 @@ class HandoffModel extends ChangeNotifier {
   /// none under that alias — a saved profile that is gone must stay visible
   /// and block, never silently point somewhere else (factory OCR D2).
   OcrProfile? get ocrProfile {
-    if (!ocrSetting.isShadow) return null;
+    if (!ocrSetting.isActive) return null;
     return defaults.ocrProfileNamed(ocrSetting.profile);
   }
 
   /// What the person is told leaves the machine, in the sheet's words. Empty
   /// while Open Code Review is off or names no usable destination.
-  String get ocrDisclosure => ocrDisclosureOf(ocrProfile);
+  String get ocrDisclosure =>
+      ocrDisclosureOf(ocrProfile, mode: ocrSetting.mode);
+
+  /// Whether the approval runs the assisted opt-in mode, where the second
+  /// reviewer's findings are quoted evidence to the reviewer alone (D5).
+  bool get ocrAssisted => ocrSetting.isAssisted;
 
   /// Why the Open Code Review setting cannot run as it stands, in the sheet's
   /// words, or null when it can. A project that keeps OCR off is never blocked
   /// by it: an old host that offers no profile stays usable (factory OCR D2).
   String? get ocrBlocker {
     final setting = ocrSetting;
-    if (!setting.isShadow) return null;
+    if (!setting.isActive) return null;
     final alias = setting.profile.trim();
     if (alias.isEmpty) {
-      return 'Choose the Open Code Review profile the shadow run uses, or turn '
+      return 'Choose the Open Code Review profile the run uses, or turn '
           'Open Code Review off.';
     }
     final offered = defaults.ocrProfileNamed(alias);
@@ -759,22 +782,22 @@ class HandoffModel extends ChangeNotifier {
     }
     if (!offered.usable) {
       return 'The Open Code Review profile "$alias" names no destination, so a '
-          'shadow run cannot send the change anywhere.';
+          'run cannot send the change anywhere.';
     }
     return null;
   }
 
   /// The Open Code Review setting the request carries: none while it is off,
   /// so a handoff of a project that never enabled it keeps the bytes it always
-  /// sent; and mode and profile alias only while it is shadow, because the
+  /// sent; and mode and profile alias only while it is opt-in, because the
   /// host resolves the descriptor and never trusts one this build sent
-  /// (factory OCR D2, D3).
+  /// (factory OCR D2, D3, D5).
   FactoryOCRConfig? _ocrConfig() {
     final setting = ocrSetting;
-    if (!setting.isShadow) return null;
+    if (!setting.isActive) return null;
     final alias = setting.profile.trim();
     if (alias.isEmpty) return null;
-    return FactoryOCRConfig(mode: 'shadow', profile: alias);
+    return FactoryOCRConfig(mode: setting.mode, profile: alias);
   }
 
   /// The branch the field shows while nobody has typed one: the project's
@@ -803,10 +826,10 @@ class HandoffModel extends ChangeNotifier {
   /// The value [field] runs with, as words the sheet draws.
   String words(String field) => switch (valueOf(field)) {
     final OcrSetting setting =>
-      setting.isShadow
+      setting.isActive
           ? (setting.profile.trim().isEmpty
-                ? 'Shadow'
-                : 'Shadow \u00b7 ${setting.profile.trim()}')
+                ? (setting.isAssisted ? 'Assisted' : 'Shadow')
+                : '${setting.isAssisted ? 'Assisted' : 'Shadow'} \u00b7 ${setting.profile.trim()}')
           : 'Off',
     final List<ExpectedCheck> checks =>
       checks.isEmpty

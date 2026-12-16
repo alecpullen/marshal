@@ -156,12 +156,12 @@ class ProjectDraft {
     );
   }
 
-  /// The bridge's own spelling of a stated mode: `off`, `shadow`, or empty
-  /// when the project states none — an absent setting stays absent, so a
-  /// project that never chose OCR carries no `ocr` member at all.
+  /// The bridge's own spelling of a stated mode: `off`, `shadow`, `assisted`,
+  /// or empty when the project states none — an absent setting stays absent,
+  /// so a project that never chose OCR carries no `ocr` member at all.
   static String _ocrMode(String? mode) {
     final word = (mode ?? '').trim().toLowerCase();
-    return word == 'shadow' || word == 'off' ? word : '';
+    return word == 'shadow' || word == 'assisted' || word == 'off' ? word : '';
   }
 
   /// The digest the host offered for [alias] when the draft was read: what the
@@ -397,7 +397,9 @@ class ProjectDraft {
       ocr.remove('origin');
       ocr.remove('model');
       ocr.remove('version');
-      ocr['mode'] = ocrModeWord == 'shadow' ? 'shadow' : 'off';
+      ocr['mode'] = ocrModeWord == 'assisted'
+          ? 'assisted'
+          : (ocrModeWord == 'shadow' ? 'shadow' : 'off');
       if (profile.isEmpty) {
         ocr.remove('profile');
       } else {
@@ -1400,12 +1402,19 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
   /// host offers. The digest the host offered for it is kept with the choice,
   /// so a profile that changes before the save asks to be chosen again
   /// (factory OCR D2).
-  void setOcrShadow(String alias) {
+  void setOcrShadow(String alias) => _setOcrMode('shadow', alias);
+
+  /// Turns Open Code Review on in assisted mode with [alias]: the second
+  /// reviewer supplies quoted evidence to the reviewer, who decides alone
+  /// (factory OCR D5). The digest travels with the choice as shadow's does.
+  void setOcrAssisted(String alias) => _setOcrMode('assisted', alias);
+
+  void _setOcrMode(String mode, String alias) {
     final name = alias.trim();
     final offered = ocrProfiles.where((p) => p.alias == name).firstOrNull;
     _edit(
       (draft) => draft.copyWith(
-        ocrMode: 'shadow',
+        ocrMode: mode,
         ocrProfile: name,
         ocrDigest: offered?.digest ?? '',
       ),
@@ -1442,10 +1451,11 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
   /// D2).
   String? get ocrProblem {
     final draft = _draft;
-    if (draft == null || draft.ocrMode != 'shadow') return null;
+    if (draft == null) return null;
+    if (draft.ocrMode != 'shadow' && draft.ocrMode != 'assisted') return null;
     final alias = draft.ocrProfile.trim();
     if (alias.isEmpty) {
-      return 'Choose the Open Code Review profile the shadow run uses, or turn '
+      return 'Choose the Open Code Review profile the run uses, or turn '
           'Open Code Review off.';
     }
     final offered = ocrOffered;
@@ -1459,7 +1469,7 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
     }
     if (!offered.usable) {
       return 'The Open Code Review profile "$alias" names no destination, so a '
-          'shadow run cannot send the change anywhere.';
+          'run cannot send the change anywhere.';
     }
     if (draft.ocrDigest.isNotEmpty && draft.ocrDigest != offered.digest) {
       return 'The Open Code Review profile "$alias" changed since it was '
@@ -1469,21 +1479,30 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
     return null;
   }
 
+  /// Whether the draft's OCR choice runs the assisted opt-in mode (D5).
+  bool get ocrAssisted => _draft?.ocrMode == 'assisted';
+
   /// The Open Code Review destination the draft's choice would send the change
   /// to, as words, or null while it is off or names no usable profile.
   String? get ocrDestination {
     final offered = ocrOffered;
-    if (_draft?.ocrMode != 'shadow' || offered == null || !offered.usable) {
+    final mode = _draft?.ocrMode;
+    if ((mode != 'shadow' && mode != 'assisted') ||
+        offered == null ||
+        !offered.usable) {
       return null;
     }
     return '${offered.origin} with ${offered.model}';
   }
 
   /// What the person is told leaves the machine for the destination the draft
-  /// names (factory OCR D3, D4). Empty while it is off or names no usable
-  /// profile.
-  String get ocrDisclosure =>
-      _draft?.ocrMode == 'shadow' ? ocrDisclosureOf(ocrOffered) : '';
+  /// names (factory OCR D3, D4, D5). Empty while it is off or names no
+  /// usable profile.
+  String get ocrDisclosure {
+    final mode = _draft?.ocrMode;
+    if (mode != 'shadow' && mode != 'assisted') return '';
+    return ocrDisclosureOf(ocrOffered, mode: mode ?? 'shadow');
+  }
 
   /// Puts one pass back on the project's agent default: its own route is
   /// removed, so it follows the project again.

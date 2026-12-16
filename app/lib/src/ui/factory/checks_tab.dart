@@ -98,7 +98,11 @@ class _ChecksTabState extends State<ChecksTab> {
             for (final (index, finding) in item.findings.indexed)
               RowItem(
                 name: finding.title,
-                description: finding.detail,
+                description: [
+                  finding.detail,
+                  if (finding.attributionWords.isNotEmpty)
+                    'From ${finding.attributionWords}',
+                ].join(' — '),
                 onTap: widget.onAddToBacklog == null
                     ? null
                     : () => setState(() => _open = index),
@@ -149,11 +153,19 @@ class _ChecksTabState extends State<ChecksTab> {
               child: Label('Open Code Review', count: ocr.findings.length),
             ),
             const SizedBox(width: Space.s8),
-            const Pill('Shadow'),
+            Pill(ocr.assisted ? 'Assisted' : 'Shadow'),
           ],
         ),
         const SizedBox(height: Space.s6),
         Text(ocr.summaryWords, style: e.small.tint(ocr.clean ? e.muted : e.fg)),
+        if (ocr.assisted && ocr.stale)
+          Padding(
+            padding: const EdgeInsets.only(top: Space.s4),
+            child: Text(
+              'The reviewer\'s decisions below described another range.',
+              style: e.small.tint(e.muted),
+            ),
+          ),
         if (facts.isNotEmpty) ...[
           const SizedBox(height: Space.s8),
           Rows([
@@ -200,11 +212,42 @@ class _ChecksTabState extends State<ChecksTab> {
                 description: [
                   if (finding.locationWords.isNotEmpty) finding.locationWords,
                   if (finding.explanation.isNotEmpty) finding.explanation,
+                  if (ocr.attributionWords(finding).isNotEmpty)
+                    ocr.attributionWords(finding),
                 ].join(' — '),
                 mono: finding.locationWords.isNotEmpty,
                 onTap: open == null || !ocr.navigable(finding)
                     ? null
                     : () => open(finding),
+              ),
+          ]),
+        ],
+        if (ocr.dispositions.isNotEmpty) ...[
+          const SizedBox(height: Space.s8),
+          Text('Reviewer decisions', style: e.bodyStrong),
+          const SizedBox(height: Space.s4),
+          Rows([
+            for (final disposition in ocr.dispositions)
+              RowItem(
+                name: disposition.evidenceID,
+                description: [
+                  disposition.words,
+                  if (disposition.linked &&
+                      disposition.finding <= widget.item.findings.length)
+                    'Linked to finding ${disposition.finding}: '
+                        '${widget.item.findings[disposition.finding - 1].title}',
+                ].join(' — '),
+                onTap: open == null
+                    ? null
+                    : () {
+                        for (final finding in ocr.findings) {
+                          if (finding.id == disposition.evidenceID &&
+                              ocr.navigable(finding)) {
+                            open(finding);
+                            return;
+                          }
+                        }
+                      },
               ),
           ]),
         ],

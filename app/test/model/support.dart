@@ -422,6 +422,23 @@ ReviewFinding factoryFinding({
   'reportedSeverity': ?reportedSeverity,
 });
 
+/// One reviewer OCR adjudication as a test writes one (factory OCR D5): the
+/// evidence id it names, the decision, the reviewer's reason, and for a
+/// confirmed or duplicate decision the 1-based retained finding it maps to.
+FactoryOCRDisposition factoryOcrDisposition({
+  String runID = 'run-1',
+  required String evidenceID,
+  String status = 'confirmed',
+  String reason = '',
+  int? finding,
+}) => FactoryOCRDisposition.fromJson({
+  'runId': runID,
+  'evidenceId': evidenceID,
+  'status': status,
+  if (reason.isNotEmpty) 'reason': reason,
+  'finding': ?finding,
+});
+
 /// One completed review as a test writes one: its head is round [number]'s by
 /// default, which is what makes it a review of that round.
 FactoryReport factoryReview({
@@ -431,6 +448,7 @@ FactoryReport factoryReview({
   String? headSHA,
   String? baseSHA,
   List<ReviewFinding> findings = const [],
+  List<FactoryOCRDisposition> ocrDispositions = const [],
 }) => FactoryReport.fromJson({
   'operationId': 'review-$number',
   'outcome': outcome,
@@ -441,6 +459,10 @@ FactoryReport factoryReview({
   'headSha': headSHA ?? 'head-$number',
   'inputsAccessible': inputsAccessible,
   'findings': [for (final finding in findings) finding.toJson()],
+  if (ocrDispositions.isNotEmpty)
+    'ocrDispositions': [
+      for (final disposition in ocrDispositions) disposition.toJson(),
+    ],
 });
 
 /// One approval as a test writes one, under the draft's own config.
@@ -448,6 +470,8 @@ FactoryApproval factoryApproval({
   int revision = 1,
   List<FactoryCheckKey> expectedChecks = const [],
   bool noRequiredCIAcknowledged = true,
+  String? ocrMode,
+  String ocrProfile = 'local',
 }) => FactoryApproval.fromJson({
   'revision': revision,
   'plan': '## Task 1\nRead the item.\n## Task 2\nApprove it.\n',
@@ -469,6 +493,15 @@ FactoryApproval factoryApproval({
     'maxRounds': 3,
     'ciPollSeconds': 30,
     'ciWaitSeconds': 900,
+    if (ocrMode != null)
+      'ocr': {
+        'mode': ocrMode,
+        'profile': ocrProfile,
+        'digest': 'a1' * 32,
+        'origin': 'http://127.0.0.1:11434',
+        'model': 'qwen3-coder',
+        'version': '0.1.0',
+      },
   },
   'implementerSubagents': {'enabled': false, 'concurrency': 0},
   'reviewerSubagents': {'enabled': false, 'concurrency': 0},

@@ -103,15 +103,21 @@ value is never shown after it is written.
      and model providers with health. An SSH-only forge credential says
      plainly that it can push but cannot open pull requests or read checks.
      The section is also where a connection is made, not only read: a
-     repository and a provider are added from the foot of the list; a
-     repository's credential is chosen or created in its detail (a pasted
-     token is stored in the bridge's secrets as `vault:git/<id>`, before the
-     credential that names it); a provider's key is set in its detail; and
-     removing either confirms, naming what is lost. A row leads with what is
-     wrong — "No credential — cannot push" — and a note above the rows counts
-     them. Tokens and keys go one way: nothing reads them back.
+     repository is connected from the foot of the list; a repository's
+     credential is chosen or created in its detail (a pasted token is stored
+     in the bridge's secrets as `vault:git/<id>`, before the credential that
+     names it); a provider's key is set in its detail; and removing either
+     confirms, naming what is lost. A row leads with what is wrong — "No
+     credential — cannot push" — and a note above the rows counts them.
+     Tokens and keys go one way: nothing reads them back. **Add provider**
+     sits at the top of the section and opens the same setup sheet Models
+     and routing opens ([provider setup](provider-setup-design.md)).
    - Models and routing: role to model, presets, budgets and what happens
      at the cap. A note states these save to the user's global config.
+     **Add provider** beside the heading opens that one setup sheet on the
+     selected host; it is offered in the first-run state even when the empty
+     slots make the list nonempty, and **Add override** stays beside it
+     when a provider is configured.
    - Agents: the other coding agents Marshal can run, added by
      `docs/external-agents/plans/2026-12-01-ea-2-studio-plan.md`'s task 10.
      Its rows are the agents Marshal holds, the ones this machine was found

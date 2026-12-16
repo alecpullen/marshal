@@ -917,14 +917,25 @@ class _DaemonUpdate extends StatelessWidget {
     final reason = status.reason?.trim() ?? '';
     final next = status.action?.trim() ?? '';
     final observed = drain.confirmedAt;
+    final kind = (status.kind ?? '').trim();
+    final fullReason = (status.fullReason ?? '').trim();
     return [
       if (rows.isNotEmpty) ...[Rows(rows), const SizedBox(height: Space.s12)],
       _Fact('Phase', _phaseWords(status)),
+      if (kind.isNotEmpty)
+        _Fact(
+          'Kind',
+          kind == 'handover'
+              ? 'Hand-over — the agents keep running for the next daemon'
+              : 'Full drain — '
+                    '${fullReason.isEmpty ? 'the agents finish before activation' : fullReason}',
+        ),
       if (observed != null)
         _Fact(
           'Last observed',
           '${relativeAge(observed, now)} ago · ${_stampIn(observed)}',
         ),
+      ..._timing(status),
       if (reason.isNotEmpty) _Fact('Why', reason),
       if (next.isNotEmpty) _Fact('Next', next),
       if (drain.blockers.isNotEmpty) ...[
@@ -935,6 +946,47 @@ class _DaemonUpdate extends StatelessWidget {
       ],
     ];
   }
+
+  /// How long this operation has waited and what it cost: when it was asked
+  /// for, when it activated, and the work that held it longest (fast restart,
+  /// R8). Each is drawn only when the record carries it, so a daemon older than
+  /// the field shows none of them.
+  List<Widget> _timing(DrainStatus status) {
+    final requestedAt = status.requestedAt;
+    final activatedAt = status.activatedAt;
+    final longest = status.longestBlocker;
+    final facts = <Widget>[
+      if (requestedAt != null && requestedAt > 0)
+        _Fact(
+          'Requested',
+          _whenWords(
+            DateTime.fromMillisecondsSinceEpoch(requestedAt, isUtc: true),
+          ),
+        ),
+      if (activatedAt != null && activatedAt > 0)
+        _Fact(
+          'Activated',
+          _whenWords(
+            DateTime.fromMillisecondsSinceEpoch(activatedAt, isUtc: true),
+          ),
+        ),
+    ];
+    final seconds = longest?.seconds ?? 0;
+    if (longest != null && seconds > 0) {
+      final name = (longest.name ?? '').trim();
+      facts.add(
+        _Fact(
+          'Held longest',
+          '${name.isEmpty ? 'the work' : name}, for ${_heldWords(seconds)}',
+        ),
+      );
+    }
+    return facts;
+  }
+
+  /// A moment in the panel's two ways: its exact time, and how long ago it was.
+  String _whenWords(DateTime at) =>
+      '${_stampIn(at)} · ${relativeAge(at, now)} ago';
 
   /// What an older daemon reports through its own restart field: the reason it
   /// is waiting, and the new build's failure when it refused one.
@@ -983,6 +1035,8 @@ class _DaemonUpdate extends StatelessWidget {
         'Asking ${host.name} to restart when its work finishes.',
       HostDrainAction.withdrawing =>
         'Asking ${host.name} to withdraw the restart.',
+      HostDrainAction.yielding =>
+        'Asking ${host.name} to pause the running turns.',
       HostDrainAction.unknown =>
         'The host has not said what became of the last request. Read it again '
             'before asking for anything else.',
@@ -1181,7 +1235,9 @@ class _DaemonUpdate extends StatelessWidget {
   }
 
   /// What a blocker still holds, in the host's own numbers: zero running agents
-  /// is written as zero, and a gate not yet installed says so.
+  /// is written as zero, and a gate not yet installed says so. A hand-over's
+  /// carried blockers say so too — that work runs on in the next daemon rather
+  /// than holding activation (fast restart, R3).
   static String _blockerWords(DrainBlocker blocker) {
     final waiting = blocker.waiting;
     final detail = blocker.detail?.trim() ?? '';
@@ -1189,8 +1245,20 @@ class _DaemonUpdate extends StatelessWidget {
       '${blocker.running} running',
       if (waiting != null) '$waiting waiting',
       if (blocker.installing == true) 'its gate is installing',
+      if (blocker.carriedOver == true) 'carried over',
       if (detail.isNotEmpty) detail,
     ].join(' · ');
+  }
+
+  /// How long a hold lasted, in the design system's manner: minutes under an
+  /// hour, hours and minutes under a day.
+  static String _heldWords(int seconds) {
+    if (seconds < 60) return '${seconds}s';
+    final minutes = seconds ~/ 60;
+    if (minutes < 60) return '${minutes}m';
+    final hours = minutes ~/ 60;
+    final rest = minutes % 60;
+    return rest == 0 ? '${hours}h' : '${hours}h ${rest}m';
   }
 
   /// Where the operation stands, in the design's words. "Preparing to drain"

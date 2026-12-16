@@ -169,6 +169,7 @@ import 'package:marshal_app/src/ui/inspector/preview_tab.dart';
 import 'package:marshal_app/src/ui/inspector/terminal_tab.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/overview/overview.dart';
+import 'package:marshal_app/src/model/marshal_access_model.dart';
 import 'package:marshal_app/src/ui/project/project_page.dart';
 import 'package:marshal_app/src/ui/pulls/pulls_place.dart';
 import 'package:marshal_app/src/ui/shell/first_run.dart';
@@ -951,12 +952,40 @@ Widget _library({StateKind? state, int tab = 0}) {
       contract.SessionSummary(sessionID: 'sess_1', title: 'A session'),
     ],
   );
+  // One memory model per project, as `_Library` keeps: choosing another
+  // project in the Memory tab lists, and writes, that project's own memory.
+  unawaited(memory.load());
+  final memories = <String, MemoryModel>{'/home/u/marshal': memory};
+  MemoryModel memoryFor(String root) => memories.putIfAbsent(root, () {
+    final model = MemoryModel.fixture(const [
+      MemoryEntry(
+        id: 8,
+        kind: 'fact',
+        content: 'The studio builds on Flutter 3.50',
+        confidence: 'confirmed',
+        createdAt: '2026-11-17T03:00:00Z',
+        updatedAt: '2026-11-17T03:05:00Z',
+        scope: 'project',
+        learnedAgent: 'a-1',
+        learnedProjectRoot: '/home/u/other',
+      ),
+    ], project: root);
+    unawaited(model.load());
+    return model;
+  });
   return LibraryPlace(
     skills: (tabs, state) => SkillsTab(model: skills, tabs: tabs, state: state),
     plugins: (tabs, state) =>
         PluginsTab(model: plugins, tabs: tabs, state: state),
     mcp: (tabs, state) => McpTab(model: clients, tabs: tabs, state: state),
-    memory: (tabs, state) => MemoryTab(model: memory, tabs: tabs, state: state),
+    memory: (tabs, state) => MemoryTab(
+      model: memory,
+      tabs: tabs,
+      state: state,
+      project: '/home/u/marshal',
+      projects: const ['/home/u/marshal', '/home/u/other'],
+      modelFor: memoryFor,
+    ),
     sessions: (tabs, state) =>
         SessionsTab(model: sessions, tabs: tabs, state: state),
     tab: tab,
@@ -2686,6 +2715,14 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'marshal · factory access',
+    ready: () => _marshalAccessPlace(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _marshalAccessPlace(state: kind),
+    },
+  ),
+  ScreenCase(
     name: 'overview',
     ready: () => _overview(),
     states: {
@@ -3712,8 +3749,45 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
-    name: 'project · defaults',
+    name: 'project · defaults · marshal access',
     ready: () => _projectScreen(tab: 3),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _projectScreen(tab: 3, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'project · defaults · marshal access stale',
+    ready: () =>
+        _projectScreen(tab: 3, access: MarshalAccessModel.fixture(stale: true)),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _projectScreen(tab: 3, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'project · defaults · marshal access read-only',
+    ready: () => _projectScreen(
+      tab: 3,
+      access: MarshalAccessModel.fixture(
+        view: marshalAccessFixture(editable: false),
+      ),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _projectScreen(tab: 3, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'project · defaults · marshal access without id',
+    ready: () => _projectScreen(
+      tab: 3,
+      access: MarshalAccessModel(
+        projectId: '',
+        read: () async => marshalAccessFixture(),
+        write: (_) async => marshalAccessFixture(),
+      ),
+    ),
     states: {
       for (final kind in requiredStates)
         kind: () => _projectScreen(tab: 3, state: kind),
@@ -5156,6 +5230,54 @@ Widget _marshalPlace({StateKind? state, MarshalModel? model}) {
     ),
     onOpen: (_) {},
     onRetry: () {},
+  );
+}
+
+/// The Marshal destination on a task whose factory access can be read: the
+/// task's Factory access row (access findings 1-2, decision 2).
+Widget _marshalAccessPlace({StateKind? state}) {
+  final task = MarshalTask(
+    id: 't-1',
+    sessionId: 'sess-1',
+    title: 'Which project needs a decision?',
+    state: MarshalTaskState.open,
+    updatedAt: shellNow.subtract(const Duration(minutes: 4)),
+    host: 'local',
+    scope: const [MarshalTarget(host: 'local', projectId: 'p-alpha')],
+  );
+  return _marshalPlace(
+    state: state,
+    model: MarshalModel.seeded(
+      host: 'local',
+      tasks: [task],
+      task: task,
+      read: _marshalRead(),
+      readAt: shellNow,
+      now: () => shellNow,
+      access: ({required projectId, sessionId}) async =>
+          contract.MarshalAccessView(
+            state: 'connected',
+            projectID: projectId,
+            default_: contract.MarshalAccessLayer(
+              access: const contract.MarshalFactoryAccess(
+                read: true,
+                createDraft: true,
+              ),
+              version: 'v1',
+            ),
+            override: contract.MarshalAccessLayer(
+              access: const contract.MarshalFactoryAccess(editDraft: true),
+              version: 'v2',
+            ),
+            effective: const contract.MarshalFactoryAccess(
+              read: true,
+              createDraft: true,
+              editDraft: true,
+              approvalAuthority: 'user_directed',
+            ),
+            editable: true,
+          ),
+    ),
   );
 }
 
@@ -6806,11 +6928,17 @@ ProjectModel _projectModel() => ProjectModel(
         'reviewerInstructions': 'Look for missing tests.',
       },
       'automations': {
-        'reviewBot': {'enabled': true, 'repoId': 'repo-1', 'autoPost': false},
+        'reviewBot': {
+          'enabled': true,
+          'repoId': 'repo-1',
+          'skipDrafts': false,
+          'autoPost': false,
+        },
         'ciFixer': {
           'enabled': false,
           'repoId': 'repo-1',
           'branches': ['main'],
+          'push': false,
         },
       },
     }),
@@ -6935,9 +7063,14 @@ BacklogModel _backlogModel() => BacklogModel(
 );
 
 /// The project's page, or one of its §7 states, on one tab.
-Widget _projectScreen({int tab = 0, StateKind? state}) => ProjectPage(
+Widget _projectScreen({
+  int tab = 0,
+  StateKind? state,
+  MarshalAccessModel? access,
+}) => ProjectPage(
   model: _projectModel(),
   backlog: _backlogModel(),
+  access: access ?? MarshalAccessModel.fixture(),
   items: [
     for (final item in [
       factoryItem(id: 'item-1', title: 'Draft the intake', state: 'queued'),

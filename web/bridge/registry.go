@@ -70,6 +70,11 @@ type sessionInfo struct {
 	// Busy is true while a turn is in flight (prompt sent, no turn end
 	// observed). A child restart marks it interrupted (Busy=false).
 	Busy bool `json:"busy"`
+	// busySince is when Busy last became true, zero when it is false. It is
+	// what lets a factory read tell a cached "running" that has not changed
+	// for longer than a bound from one that just started: a stale one is
+	// confirmed with the agent itself before anything is decided from it.
+	busySince time.Time
 	// gen is bumped on each cancel so a permission/question request that
 	// registers after a cancel can detect that it belongs to the
 	// cancelled turn (see awaitPermission/awaitQuestion). Not serialized.
@@ -1125,6 +1130,7 @@ func (r *Registry) observeFollowedRun(params json.RawMessage) {
 		}
 		info.followedRun = p.Update.RunID
 		info.Busy = true
+		info.busySince = time.Now()
 		info.accepting = true
 		r.mu.Unlock()
 		r.changed(p.SessionID, changeTurnStarted)
@@ -1139,6 +1145,7 @@ func (r *Registry) observeFollowedRun(params json.RawMessage) {
 			// The bridge's own prompt ends its own turn; a late end must not
 			// hide it.
 			info.Busy = false
+			info.busySince = time.Time{}
 			info.accepting = false
 		}
 		r.mu.Unlock()
@@ -1839,6 +1846,7 @@ func (r *Registry) beginTurn(id string) {
 	if ok {
 		info.accepting = true
 		info.Busy = true
+		info.busySince = time.Now()
 		info.ownTurn = true
 	}
 	r.mu.Unlock()
@@ -1858,6 +1866,7 @@ func (r *Registry) endTurn(id string) {
 		if info.followedRun == "" {
 			info.accepting = false
 			info.Busy = false
+			info.busySince = time.Time{}
 		}
 	}
 	r.mu.Unlock()
@@ -1975,6 +1984,7 @@ func (r *Registry) resumeAll() {
 		followAsked[id] = info.followAsked
 		// Both kinds of turn in flight were interrupted by the restart.
 		info.Busy = false
+		info.busySince = time.Time{}
 		info.ownTurn = false
 		info.followedRun = ""
 	}
@@ -2050,6 +2060,32 @@ func (r *Registry) setBusy(id string, busy bool) {
 	defer r.mu.Unlock()
 	if info, ok := r.sessions[id]; ok {
 		info.Busy = busy
+		if busy {
+			info.busySince = time.Now()
+		} else {
+			info.busySince = time.Time{}
+		}
+	}
+}
+
+// correctIdle records that the agent itself says no turn is running for id,
+// when the fleet's cached status still said it was: the busy flag is cleared
+// so a stale "running" the agent contradicted stops holding the factory's
+// paths (stale-worker status, decision 2).
+func (r *Registry) correctIdle(id string) {
+	r.mu.Lock()
+	info, ok := r.sessions[id]
+	changed := ok && info.Busy
+	if changed {
+		info.Busy = false
+		info.busySince = time.Time{}
+		if !info.ownTurn {
+			info.accepting = false
+		}
+	}
+	r.mu.Unlock()
+	if changed {
+		r.changed(id, changeTurnEnded)
 	}
 }
 

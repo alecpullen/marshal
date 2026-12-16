@@ -694,6 +694,7 @@ class AgentStatus {
     this.access,
     required this.status,
     this.activity,
+    this.processID,
     this.contextPct,
     this.changedFiles,
     this.stepsDone,
@@ -745,6 +746,12 @@ class AgentStatus {
   final AccessState? access;
   final AgentState status;
   final String? activity;
+  /// ProcessID is the process ID the agent's socket record names, zero when
+  /// the bridge holds no record for it (a containerized agent, or a fleet with
+  /// no state directory). It is what lets a person reading the fleet list
+  /// from outside tell whether the agent's process runs (stale-worker status,
+  /// decision 4).
+  final int? processID;
   final int? contextPct;
   final int? changedFiles;
   /// StepsDone is how many steps the current turn has taken. A turn's steps
@@ -844,6 +851,7 @@ class AgentStatus {
       ),
       status: status,
       activity: json['activity'] as String?,
+      processID: (json['processId'] as num?)?.toInt(),
       contextPct: (json['contextPct'] as num?)?.toInt(),
       changedFiles: (json['changedFiles'] as num?)?.toInt(),
       stepsDone: (json['stepsDone'] as num?)?.toInt(),
@@ -915,6 +923,9 @@ class AgentStatus {
     json['status'] = rawEnums['status'] ?? status.wire;
     if (activity != null) {
       json['activity'] = activity;
+    }
+    if (processID != null) {
+      json['processId'] = processID;
     }
     if (contextPct != null) {
       json['contextPct'] = contextPct;

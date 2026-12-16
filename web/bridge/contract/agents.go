@@ -171,11 +171,17 @@ type AgentStatus struct {
 	// not reported, or the read failed — and a client must present that as
 	// unavailable rather than inferring privileges from the project's
 	// defaults or the agent's persisted starting mode.
-	Access       *AccessState `json:"access,omitempty"`
-	Status       AgentState   `json:"status"`
-	Activity     string       `json:"activity,omitempty"`
-	ContextPct   int          `json:"contextPct,omitempty"`
-	ChangedFiles int          `json:"changedFiles,omitempty"`
+	Access   *AccessState `json:"access,omitempty"`
+	Status   AgentState   `json:"status"`
+	Activity string       `json:"activity,omitempty"`
+	// ProcessID is the process ID the agent's socket record names, zero when
+	// the bridge holds no record for it (a containerized agent, or a fleet with
+	// no state directory). It is what lets a person reading the fleet list
+	// from outside tell whether the agent's process runs (stale-worker status,
+	// decision 4).
+	ProcessID    int `json:"processId,omitempty"`
+	ContextPct   int `json:"contextPct,omitempty"`
+	ChangedFiles int `json:"changedFiles,omitempty"`
 	// StepsDone is how many steps the current turn has taken. A turn's steps
 	// are discovered as the model narrates, so there is no total while it
 	// runs: a client shows a step number, never a fraction.

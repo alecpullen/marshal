@@ -1684,8 +1684,12 @@ func (w *factoryWorkers) Observe(ctx context.Context, item FactoryItem) (Factory
 		if w.fleet.agentStaleAt(rt) {
 			obs.StaleWorkers = append(obs.StaleWorkers, worker.AgentID)
 		}
-		if info, ok := rt.reg.lookup(worker.SessionID); ok {
-			obs.TurnIdle = !info.Busy && rt.reg.Pending(worker.SessionID) == ""
+		if _, ok := rt.reg.lookup(worker.SessionID); ok {
+			// A cached "running" unchanged for longer than the stale bound
+			// is confirmed with the agent itself: an agent that answers
+			// idle, or whose recorded process is gone, is treated as idle
+			// and the record corrected, so the item is not held by it.
+			obs.TurnIdle = !w.fleet.workerRunning(ctx, rt, worker.SessionID) && rt.reg.Pending(worker.SessionID) == ""
 		}
 		if raw, err := rt.child.Request(ctx, "session/end_work", map[string]any{"sessionId": worker.SessionID}); err == nil {
 			obs.ActiveWorkKnown, obs.WorkIdle = decodeFactoryWork(raw)
@@ -1807,8 +1811,8 @@ func (f *Fleet) ParkFactoryWorker(ctx context.Context, worker FactoryWorker) err
 // for an answer, work whose state cannot be read and work that is not idle are
 // all refused, so a stop never ends a turn on a guess.
 func (f *Fleet) confirmFactoryRuntimeIdle(ctx context.Context, rt *agentRuntime, worker FactoryWorker) error {
-	info, ok := rt.reg.lookup(worker.SessionID)
-	if !ok || info.Busy || rt.reg.Pending(worker.SessionID) != "" {
+	_, ok := rt.reg.lookup(worker.SessionID)
+	if !ok || f.workerRunning(ctx, rt, worker.SessionID) || rt.reg.Pending(worker.SessionID) != "" {
 		return fmt.Errorf("factory: turn is not confirmed idle")
 	}
 	raw, err := rt.child.Request(ctx, "session/end_work", map[string]any{"sessionId": worker.SessionID})

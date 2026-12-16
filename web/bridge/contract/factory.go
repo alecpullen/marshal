@@ -1459,11 +1459,43 @@ type FactoryHostSettingsState struct {
 }
 
 // FactoryQueueStatus is the host's factory queue: how many lanes it runs, how
-// many of them an item holds now, and one entry per item the controller owns.
+// many of them an item holds now, how many are free, the order the next freed
+// lanes would be handed out in, and one entry per item the controller owns.
+//
+// Free is the lanes less the lanes an item holds now, never below zero.
+//
+// Next is the claim order: the items that would take the next freed lanes, in
+// the order the scheduler hands them out, each with the step it would run
+// there. It is computed with the scheduler's own comparator over the items the
+// lane gate considers, so a client shows the order the lanes will go in and
+// never derives it (factory queue page design D1).
 type FactoryQueueStatus struct {
-	Lanes int                 `json:"lanes"`
-	Held  int                 `json:"held"`
+	Lanes int `json:"lanes"`
+	Held  int `json:"held"`
+	// Free is how many lanes are free right now: Lanes less Held, never
+	// below zero.
+	Free  int                 `json:"free"`
+	Next  []FactoryQueueNext  `json:"next"`
 	Items []FactoryQueueEntry `json:"items"`
+}
+
+// FactoryQueueNext is one item in the queue's claim order: the item that would
+// take the next freed lane, and the step it would run there.
+//
+// Step names the step in words a client maps: the effect kind and the worker
+// role it runs on. The two effect kinds that need a lane are spawn and resume,
+// and a worker is an implementer or a reviewer, so a step is one of
+// spawn_implementer, spawn_reviewer, resume_implementer or resume_reviewer.
+//
+// Started reports whether the item has already started — it has a worker, a
+// round or a pull request of its own, or it is past the queued state. A
+// queued item with none of those starts fresh. EffectivePriority is the tier
+// the scheduler uses, the same value a FactoryQueueEntry carries.
+type FactoryQueueNext struct {
+	ItemID            string `json:"itemId"`
+	Step              string `json:"step"`
+	Started           bool   `json:"started"`
+	EffectivePriority string `json:"effectivePriority"`
 }
 
 // FactoryQueueEntry is one item's place in the queue: the rank it is ordered

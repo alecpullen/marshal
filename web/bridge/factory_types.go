@@ -109,6 +109,8 @@ type (
 	FactoryQueueStatus = contract.FactoryQueueStatus
 	// FactoryQueueEntry is contract.FactoryQueueEntry.
 	FactoryQueueEntry = contract.FactoryQueueEntry
+	// FactoryQueueNext is contract.FactoryQueueNext.
+	FactoryQueueNext = contract.FactoryQueueNext
 	// FactoryWorkerAsk is contract.FactoryWorkerAsk.
 	FactoryWorkerAsk = contract.FactoryWorkerAsk
 	// FactoryWorkerAskQuestion is contract.FactoryWorkerAskQuestion.

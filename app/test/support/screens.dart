@@ -172,6 +172,7 @@ import 'package:marshal_app/src/ui/pulls/pulls_place.dart';
 import 'package:marshal_app/src/ui/shell/placeholder.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
 import 'package:marshal_app/src/ui/factory/approve_together_sheet.dart';
+import 'package:marshal_app/src/ui/factory/checks_tab.dart';
 import 'package:marshal_app/src/ui/factory/convergence_card.dart'
     show acceptLabel;
 import 'package:marshal_app/src/ui/factory/edges_sheet.dart';
@@ -206,6 +207,7 @@ import '../model/support.dart'
         factoryCheck,
         factoryCI,
         factoryItem,
+        factoryOcrRun,
         factoryRound,
         factoryWorker;
 import '../ui/floor/rack_fixture.dart'
@@ -4371,6 +4373,16 @@ final screens = <ScreenCase>[
         kind: () => ChangesTab(model: _changesModel(), state: kind),
     },
   ),
+  // A work item's Checks tab beside the reviewer's verdict (factory OCR D4):
+  // the Open Code Review shadow section, its coverage and its findings.
+  ScreenCase(
+    name: 'work item checks · open code review',
+    ready: () => _ocrChecksTab(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _ocrChecksTab(state: kind),
+    },
+  ),
   ScreenCase(
     name: 'fleet recovery',
     ready: () => _recoveryPanel(),
@@ -5051,6 +5063,9 @@ contract.FactoryItem _workItem({
   // The plan changes the journal holds for this item (plan change review plan,
   // task 2): one proposal each, in the shape the bridge writes them.
   List<Map<String, Object?>> proposals = const [],
+  // The newest round's Open Code Review shadow evidence (factory OCR D4): the
+  // Checks tab draws it beside the verdict, and the legacy fixture carries none.
+  contract.FactoryOCRRun? ocrRun,
 }) => contract.FactoryItem.fromJson({
   'id': id,
   'title': title,
@@ -5152,6 +5167,7 @@ contract.FactoryItem _workItem({
             },
       'startedAt': '2026-11-17T03:50:00Z',
       'finishedAt': '2026-11-17T04:00:00Z',
+      'ocrRun': ?ocrRun?.toJson(),
     },
   ],
   'workers': <Object?>[
@@ -5459,6 +5475,47 @@ Widget _discardSheet() => discardSheetFor(
     (id: 'item-9', title: 'Plan nine', isDraft: true),
     (id: 'item-10', title: 'Plan ten', isDraft: true),
   ],
+);
+
+/// The work item's Checks tab with an Open Code Review shadow run (factory OCR
+/// D4): the separate section a person reads beside the reviewer's verdict. It
+/// sits in a scroll view because the page the tab lives on scrolls, so a long
+/// coverage list at a large text scale grows rather than overflowing.
+Widget _ocrChecksTab({StateKind? state}) => SingleChildScrollView(
+  padding: const EdgeInsets.all(Space.s16),
+  child: ChecksTab(
+    item: wmodel.WorkItemView.of(
+      'local',
+      _workItem(
+        itemState: 'checking',
+        ocrRun: factoryOcrRun(
+          state: 'complete',
+          selected: 3,
+          completed: 2,
+          reused: 1,
+          elapsedMs: 48000,
+          usage: const {
+            'inputTokens': 1200,
+            'outputTokens': 400,
+            'totalTokens': 1600,
+          },
+          findings: const [
+            {
+              'id': 'f1',
+              'severity': 'high',
+              'category': 'correctness',
+              'path': 'app/lib/src/a.dart',
+              'startLine': 12,
+              'endLine': 18,
+              'explanation': 'The change reads a field before checking it.',
+            },
+          ],
+        ),
+      ),
+    ),
+    state: state,
+    onOpenOcrLocation: (_) {},
+  ),
 );
 
 /// The work item's thread, or one of its §7 states.

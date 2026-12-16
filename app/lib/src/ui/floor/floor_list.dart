@@ -2,6 +2,7 @@ import '../../model/floor_list_model.dart';
 import '../../model/floor_model.dart' show FloorOrderSummary;
 import '../../model/thread_ref.dart';
 import '../../model/work_item_model.dart' show exactTimeLabel;
+import '../factory/priority_control.dart';
 import '../kit/kit.dart';
 import 'floor_wait.dart';
 
@@ -347,12 +348,7 @@ class FloorList extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: e.bodyStrong,
-                    ),
+                    _titleLine(context, row, title, maxLines: 1),
                     if (secondary.isNotEmpty)
                       Text(
                         secondary,
@@ -443,12 +439,7 @@ class FloorList extends StatelessWidget {
               ],
             ),
             const SizedBox(height: Space.s8),
-            Text(
-              title,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: e.bodyStrong,
-            ),
+            _titleLine(context, row, title, maxLines: 2),
             if (secondary.isNotEmpty) ...[
               const SizedBox(height: Space.s4),
               Text(
@@ -480,6 +471,39 @@ class FloorList extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+
+  /// The title with its quiet priority chip beside it (factory queue priority
+  /// D8), on every row that is not terminal: an item that finished or was
+  /// thrown away keeps no priority a person could still act on. The pill is
+  /// only drawn when the tier is notable, so an unprioritized row is unchanged.
+  Widget _titleLine(
+    BuildContext context,
+    FloorListRow row,
+    String title, {
+    required int maxLines,
+  }) {
+    final e = Ember.of(context);
+    final priority = row.order.priority;
+    final terminal =
+        row.group == FloorWaitGroup.merged ||
+        switch (row.order.item.state) {
+          'stopped' || 'closed' || 'discarded' => true,
+          _ => false,
+        };
+    final text = Text(
+      title,
+      maxLines: maxLines,
+      overflow: TextOverflow.ellipsis,
+      style: e.bodyStrong,
+    );
+    if (terminal || !priority.isNotable) return text;
+    return Wrap(
+      spacing: Space.s8,
+      runSpacing: Space.s4,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [text, PriorityPill(priority)],
     );
   }
 

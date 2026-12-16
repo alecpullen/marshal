@@ -104,10 +104,16 @@ List<FloorListGroup> floorGroupsOf(
 
 /// One item's status as the bridge serves it, naming only who has its next
 /// move and since when: every other field is the quietest value there is.
+///
+/// [priority], [effectivePriority] and [inheritedFrom] carry the bridge's
+/// derived priority fields (factory queue priority D2) when a test needs them.
 FactoryItemStatus factoryStatusOf(
   String id, {
   String? waitingOn,
   DateTime? since,
+  String? priority,
+  String? effectivePriority,
+  String? inheritedFrom,
 }) => FactoryItemStatus(
   itemID: id,
   retryNeedsRounds: false,
@@ -117,4 +123,7 @@ FactoryItemStatus factoryStatusOf(
   waitingOn: waitingOn,
   // Go's zero time is "not known", which the model reads as no age at all.
   waitingSince: (since ?? DateTime.utc(1)).toIso8601String(),
+  priority: priority,
+  effectivePriority: effectivePriority,
+  inheritedFrom: inheritedFrom,
 );

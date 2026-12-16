@@ -2264,11 +2264,33 @@ class BridgeClient {
   }
 
   /// GET /api/factory/queue: the host's queue as the scheduler derives it —
-  /// how many lanes it runs, how many an item holds now, and one entry per item
-  /// the controller owns, in rank order, saying whether it holds a lane and why
-  /// it is waiting (queue spec §7.1).
-  Future<FactoryQueueStatus> factoryQueue() =>
-      _objectOf('/api/factory/queue', FactoryQueueStatus.fromJson);
+  /// how many lanes it runs, how many an item holds now, the claim order, and
+  /// one entry per item the controller owns, in rank order, saying whether it
+  /// holds a lane and why it is waiting (queue spec §7.1).
+  ///
+  /// The claim order is a newer answer than the rest: an older daemon omits
+  /// `next` (and `free`), so the read keeps whether the bridge served it rather
+  /// than mistaking the absence for an empty order (factory queue page D1).
+  Future<FactoryQueueRead> factoryQueue() async {
+    final body = await _objectOf<Map<String, dynamic>>(
+      '/api/factory/queue',
+      (json) => json,
+    );
+    final next = body['next'];
+    final nextKnown = next is List;
+    final normalized = Map<String, dynamic>.from(body);
+    if (!nextKnown) normalized['next'] = const <Object?>[];
+    if (body['free'] is! num) {
+      final lanes = (body['lanes'] as num?)?.toInt() ?? 0;
+      final held = (body['held'] as num?)?.toInt() ?? 0;
+      final free = lanes - held;
+      normalized['free'] = free < 0 ? 0 : free;
+    }
+    return FactoryQueueRead(
+      status: FactoryQueueStatus.fromJson(normalized),
+      nextKnown: nextKnown,
+    );
+  }
 
   /// GET /api/factory/items/{id}/progress: which plan tasks the item's
   /// implementer has committed, read from its retained checkout. The bridge
@@ -2874,6 +2896,19 @@ class BridgeClient {
   }) async {
     await _send(Request(method: 'PUT', path: path, query: query, body: body));
   }
+}
+
+/// What GET /api/factory/queue answered, and whether the bridge served the
+/// claim order beside the entries.
+///
+/// An older daemon omits `next`; [nextKnown] is false then, so a screen leaves
+/// Up next out rather than guessing an order the scheduler never sent (factory
+/// queue page D1).
+class FactoryQueueRead {
+  const FactoryQueueRead({required this.status, required this.nextKnown});
+
+  final FactoryQueueStatus status;
+  final bool nextKnown;
 }
 
 /// What GET /api/factory/items/{id}/status answered (fast statuses spec D2):

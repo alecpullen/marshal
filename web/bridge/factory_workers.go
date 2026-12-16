@@ -146,6 +146,12 @@ func (f *Fleet) SpawnFactoryWorker(ctx context.Context, item FactoryItem, role, 
 		return FactoryWorker{}, err
 	}
 	opts := SpawnOptions{Name: "Factory " + role + " " + item.ID, Mode: mode, Auto: &auto, Verify: verify, RepoID: conf.RepoID, Ref: ref, Routing: factoryWorkerRoute(routing, role), Subagents: snapshot, Workspace: conf.Workspace, NoSlotWait: true}
+	if role == "reviewer" && conf.OCR != nil && conf.OCR.Mode == factoryOCRModeShadow {
+		opts.OCRWorker = &factoryOCRWorkerBinding{
+			Project: conf.ProjectRoot,
+			Worker:  role + ":" + effectID,
+		}
+	}
 	id, err := f.spawn(ctx, conf.ProjectRoot, opts, &factorySpawnTag{itemID: item.ID, role: role, effectID: effectID, native: conf.Native})
 	if err != nil {
 		return FactoryWorker{}, err
@@ -535,6 +541,15 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 			checkout = a.Project
 		}
 		unintegrated = w.factoryRepairChildren(ctx, checkout, w.sessionChildren(ctx, rt, worker.SessionID))
+	}
+	// The shadow OCR pass runs after the worker's live-session checks and
+	// before the review prompt is built (factory OCR D4). It is evidence only:
+	// its absence, failure, busy answer or deadline never changes the review
+	// prompt, the report or the decision.
+	if effect.Kind == "review" {
+		if err := w.factoryOCRShadowPass(ctx, item, effect, worker, rt); err != nil {
+			return result, err
+		}
 	}
 	prompt, err := buildFactoryPrompt(item, effect, unintegrated, builtOn, factoryResumedFromYield(item, effect))
 	if err != nil {

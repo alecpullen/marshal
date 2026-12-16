@@ -1083,3 +1083,298 @@ func factoryOCRMarkInterrupted(i *FactoryItem) bool {
 	}
 	return changed
 }
+
+// factoryOCRWorkerBinding is the trusted control metadata a reviewer session's
+// spawn binds: the canonical trusted project root the OCR grant names, and the
+// worker identity the session serves. It is never read from a review request.
+type factoryOCRWorkerBinding struct {
+	Project string
+	Worker  string
+}
+
+// factoryOCRShadowDeadline bounds one bridge-side shadow pass. It sits just
+// above the runner's own hard ten-minute wall deadline so the agent's answer
+// wins when it can, while a wedged agent still cannot hold the review forever.
+// It is a var so a test can shorten it.
+var factoryOCRShadowDeadline = 11 * time.Minute
+
+// factoryOCRReviewMethod is the driver-only ACP call on the live reviewer
+// session (factory OCR D2).
+const factoryOCRReviewMethod = "session/ocr_review"
+
+// factoryOCRApprovalForEffect answers the approval revision a review effect
+// ran under.
+func factoryOCRApprovalForEffect(item FactoryItem, effect FactoryEffect) (FactoryApproval, bool) {
+	if len(item.Approvals) == 0 {
+		return FactoryApproval{}, false
+	}
+	if effect.ApprovalRevision != 0 {
+		for _, a := range item.Approvals {
+			if a.Revision == effect.ApprovalRevision {
+				return a, true
+			}
+		}
+		return FactoryApproval{}, false
+	}
+	return item.Approvals[len(item.Approvals)-1], true
+}
+
+// factoryOCRRoundForEffect answers the round a review effect names.
+func factoryOCRRoundForEffect(item FactoryItem, effect FactoryEffect) *FactoryRound {
+	if len(item.Rounds) == 0 {
+		return nil
+	}
+	if effect.Round > 0 {
+		for n := range item.Rounds {
+			if item.Rounds[n].Number == effect.Round {
+				return &item.Rounds[n]
+			}
+		}
+		return nil
+	}
+	return &item.Rounds[len(item.Rounds)-1]
+}
+
+// factoryOCRBackground builds the bounded UTF-8 context one shadow OCR pass
+// receives: the approved plan, specification and reviewer instructions, and
+// on a repair round the earlier findings of the same approval. It carries no
+// developer environment and no transcript, and it is never put into the
+// reviewer prompt or the synthesis request.
+func factoryOCRBackground(item FactoryItem, effect FactoryEffect, approval FactoryApproval) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Approved plan:\n%s\n", approval.Plan)
+	fmt.Fprintf(&b, "Approved spec:\n%s\n", approval.Spec)
+	if instructions := strings.TrimSpace(approval.Config.ReviewerInstructions); instructions != "" {
+		fmt.Fprintf(&b, "Reviewer instructions:\n%s\n", instructions)
+	}
+	fmt.Fprintf(&b, "Review base SHA: %s\nCandidate head SHA: %s\n", effect.ExpectedBase, effect.ExpectedHead)
+	if effect.Round > 1 {
+		var earlier []string
+		for _, r := range item.Rounds {
+			if r.Number >= effect.Round || r.Review == nil || !factoryRevisionsAlike(item, r.ApprovalRevision, approval.Revision) {
+				continue
+			}
+			for _, f := range r.Review.Findings {
+				line := fmt.Sprintf("- round %d [%s] %s", r.Number, f.Severity, f.Title)
+				if f.Path != "" {
+					line += " (" + f.Path + ")"
+				}
+				if body := strings.TrimSpace(f.Body); body != "" {
+					line += ": " + body
+				}
+				earlier = append(earlier, line)
+			}
+		}
+		if len(earlier) > 0 {
+			b.WriteString("Earlier findings on this approval:\n")
+			for _, line := range earlier {
+				b.WriteString(line + "\n")
+			}
+		}
+	}
+	out, _ := factoryOCRClipString(b.String(), factoryOCRMaxBackgroundBytes)
+	return out
+}
+
+// factoryOCRWorkerCheck verifies the live reviewer session still belongs to
+// the item, worker and runtime the effect was dispatched for, and answers the
+// checkout path it owns.
+func (w *factoryWorkers) factoryOCRWorkerCheck(item FactoryItem, effect FactoryEffect, worker FactoryWorker, rt *agentRuntime) (string, error) {
+	if w == nil || w.fleet == nil {
+		return "", fmt.Errorf("factory: fleet unavailable")
+	}
+	a, ok := w.fleet.ws.Agent(worker.AgentID)
+	if !ok || a.FactoryItemID != item.ID || a.FactoryRole != worker.Role || a.FactorySpawnEffectID != worker.SpawnEffectID || a.FactoryParked || a.SessionID != worker.SessionID {
+		return "", fmt.Errorf("factory: ocr worker ownership mismatch")
+	}
+	if worker.SessionID == "" || rt == nil || rt.child == nil || w.fleet.sessionIDFor(rt) != worker.SessionID {
+		return "", fmt.Errorf("factory: ocr worker session mismatch")
+	}
+	if cur, err := w.fleet.runtimeForAgent(worker.AgentID); err != nil || cur != rt {
+		return "", fmt.Errorf("factory: ocr worker runtime replaced")
+	}
+	if a.Project == "" {
+		return "", fmt.Errorf("factory: ocr worker checkout missing")
+	}
+	return a.Project, nil
+}
+
+// factoryOCRReasonCode maps a session/ocr_review failure to a bounded fixed
+// reason code. The raw error text never reaches the journal.
+func factoryOCRReasonCode(err error) string {
+	var unsupported ErrUnsupported
+	if errors.As(err, &unsupported) {
+		return "unsupported"
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "deadline"
+	}
+	var rpc *rpcError
+	if errors.As(err, &rpc) {
+		msg := strings.ToLower(rpc.Message)
+		switch {
+		case strings.Contains(msg, "busy"):
+			return "busy"
+		case strings.Contains(msg, "unsupported"):
+			return "unsupported"
+		case strings.Contains(msg, "cancel"):
+			return "cancelled"
+		case strings.Contains(msg, "changed since"):
+			return "profile_changed"
+		case strings.Contains(msg, "not usable"), strings.Contains(msg, "profile"):
+			return "profile_denied"
+		}
+	}
+	return "unavailable"
+}
+
+// factoryOCRCheckoutAtHead confirms the reviewer checkout is still at the
+// approved head when git can answer. An unreadable checkout is left to the
+// ownership check and the review's own head check.
+func (w *factoryWorkers) factoryOCRCheckoutAtHead(ctx context.Context, project, head string) bool {
+	if w == nil || w.fleet == nil || w.fleet.git == nil || project == "" || head == "" {
+		return true
+	}
+	cctx, cancel := context.WithTimeout(ctx, factoryProgressTimeout)
+	defer cancel()
+	out, err := w.fleet.git.runCtx(cctx, project, Credential{}, "rev-parse", "HEAD")
+	if err != nil {
+		return true
+	}
+	return strings.TrimSpace(string(out)) == head
+}
+
+// factoryOCRShadowPass runs the opt-in shadow OCR review before the reviewer
+// prompt. It is evidence only: only a parent cancellation or a checkout drift
+// leaves this function with an error, following the existing stop and
+// integrity paths. Every other OCR failure is journaled as unavailable and the
+// review goes on unchanged (factory OCR D4).
+func (w *factoryWorkers) factoryOCRShadowPass(ctx context.Context, item FactoryItem, effect FactoryEffect, worker FactoryWorker, rt *agentRuntime) error {
+	if w == nil || w.fleet == nil || effect.Kind != "review" {
+		return nil
+	}
+	approval, ok := factoryOCRApprovalForEffect(item, effect)
+	if !ok || approval.Config.OCR == nil {
+		return nil
+	}
+	ocr := approval.Config.OCR
+	if ocr.Mode != factoryOCRModeShadow {
+		return nil
+	}
+	controller := w.fleet.factory
+	if controller == nil || controller.store == nil {
+		return nil
+	}
+	base, head := effect.ExpectedBase, effect.ExpectedHead
+	if r := factoryOCRRoundForEffect(item, effect); r != nil {
+		if base == "" {
+			base = r.BaseSHA
+		}
+		if head == "" {
+			head = r.HeadSHA
+		}
+	}
+	if base == "" || head == "" {
+		return nil
+	}
+	want := FactoryOCRRun{
+		EffectID:         effect.ID,
+		ApprovalRevision: approval.Revision,
+		BaseSHA:          base,
+		HeadSHA:          head,
+		Profile:          ocr.Profile,
+		Digest:           ocr.Digest,
+	}
+	// Reuse matching evidence already recorded on the round for this approved
+	// range: a continuation or recovery never repeats the paid run.
+	if latest, err := controller.store.Get(item.ID); err == nil {
+		if r := factoryOCRRoundForEffect(latest, effect); r != nil && factoryOCRRunReusable(r.OCRRun, want) {
+			return nil
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	project, err := w.factoryOCRWorkerCheck(item, effect, worker, rt)
+	if err != nil {
+		return fmt.Errorf("factory: %v", err)
+	}
+	if _, err := controller.factoryOCRRunStart(item.ID, effect.ID, want); err != nil {
+		// A guard refusal (the item moved, stopped, or was re-approved under the
+		// pass) discards the shadow attempt without touching the review.
+		return nil
+	}
+	background := factoryOCRBackground(item, effect, approval)
+	runCtx, cancel := context.WithTimeout(ctx, factoryOCRShadowDeadline)
+	defer cancel()
+	params := map[string]any{
+		"effectId":   effect.ID,
+		"profile":    ocr.Profile,
+		"digest":     ocr.Digest,
+		"base":       base,
+		"head":       head,
+		"background": background,
+	}
+	raw, callErr := rt.reg.call(runCtx, worker.SessionID, factoryOCRReviewMethod, "ocr_review", params)
+	finish := func(run FactoryOCRRun) {
+		_, _ = controller.factoryOCRRunFinish(item.ID, effect.ID, run)
+	}
+	if callErr != nil {
+		run := want
+		run.State = factoryOCRStateUnavailable
+		if ctx.Err() != nil {
+			run.ReasonCode = "cancelled"
+			finish(run)
+			return ctx.Err()
+		}
+		if runCtx.Err() == context.DeadlineExceeded || errors.Is(callErr, context.DeadlineExceeded) {
+			run.ReasonCode = "deadline"
+		} else {
+			run.ReasonCode = factoryOCRReasonCode(callErr)
+		}
+		finish(run)
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		run := want
+		run.State = factoryOCRStateUnavailable
+		run.ReasonCode = "cancelled"
+		finish(run)
+		return err
+	}
+	afterProject, err := w.factoryOCRWorkerCheck(item, effect, worker, rt)
+	if err != nil || afterProject != project {
+		run := want
+		run.State = factoryOCRStateUnavailable
+		run.ReasonCode = "checkout_drift"
+		finish(run)
+		if err != nil {
+			return fmt.Errorf("factory: %v", err)
+		}
+		return fmt.Errorf("factory: ocr worker checkout was replaced")
+	}
+	if !w.factoryOCRCheckoutAtHead(ctx, project, head) {
+		run := want
+		run.State = factoryOCRStateUnavailable
+		run.ReasonCode = "checkout_drift"
+		finish(run)
+		return fmt.Errorf("factory: reviewer checkout head changed during ocr")
+	}
+	run, decodeErr := factoryOCRReviewDecode(want, raw)
+	if decodeErr != nil {
+		run = want
+		run.State = factoryOCRStateUnavailable
+		run.ReasonCode = "invalid_result"
+	} else if (run.State == factoryOCRStateComplete || run.State == factoryOCRStatePartial) &&
+		(run.Model != ocr.Model || run.EngineVersion != ocr.Version) {
+		// Response identity must match the frozen descriptor: a mismatched model
+		// or version cannot be attached to this approval as evidence.
+		run = want
+		run.State = factoryOCRStateUnavailable
+		run.ReasonCode = "profile_mismatch"
+	}
+	// A conflict here is a stale completion after the item moved; it is
+	// discarded and never changes the review.
+	finish(run)
+	return nil
+}

@@ -1,11 +1,32 @@
 package bridge
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 )
+
+// ignoringCollectHost is a host whose turn's collection ignores its context:
+// CollectTurn stays blocked until the test releases it, as a turn that does not
+// answer a cancelled read would.
+type ignoringCollectHost struct {
+	recordingFactoryHost
+	started chan struct{}
+	release chan struct{}
+}
+
+func (h *ignoringCollectHost) CollectTurn(_ context.Context, _ FactoryItem, effect FactoryEffect) (FactoryOutcome, error) {
+	select {
+	case h.started <- struct{}{}:
+	default:
+	}
+	<-h.release
+	return FactoryOutcome{EffectID: effect.ID, Confirmed: true, Report: &FactoryReport{OperationID: effect.ID, Outcome: "complete"}}, nil
+}
 
 // collectShutdownHost is a host whose worker runtime is live and whose turn
 // stays running: CollectTurn waits until its context closes, as the worker's
@@ -131,4 +152,63 @@ func TestFactoryQuiesceReturnsWhileACollectedTurnRuns(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("Quiesce waited forever on a turn collector")
 	}
+}
+
+// TestFactoryQuiesceLogsACollectorThatIgnoresItsContext proves the shutdown's
+// wait is bounded: a collector that does not return when its context is
+// cancelled is logged by item and effect, and the shutdown continues and leaves
+// the effect for the next image to collect.
+func TestFactoryQuiesceLogsACollectorThatIgnoresItsContext(t *testing.T) {
+	prev := factoryCollectShutdownWait
+	factoryCollectShutdownWait = 20 * time.Millisecond
+	t.Cleanup(func() { factoryCollectShutdownWait = prev })
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	store, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	now := time.Date(2026, 12, 17, 2, 22, 0, 0, time.UTC)
+	host := &ignoringCollectHost{started: make(chan struct{}, 1), release: make(chan struct{})}
+	c := NewFactoryController(store, &collectShutdownEffects{host: host}, func() time.Time { return now })
+	item := dispatchedCollectItem(t, store, now)
+
+	if _, err := c.reconcile(context.Background(), item, false, ""); err != nil {
+		t.Fatalf("recovery pass: %v", err)
+	}
+	select {
+	case <-host.started:
+	case <-time.After(time.Second):
+		t.Fatal("the dispatched turn's collection did not start")
+	}
+	quiesced := make(chan error, 1)
+	go func() { quiesced <- c.Quiesce() }()
+	select {
+	case err := <-quiesced:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		close(host.release)
+		t.Fatal("Quiesce waited out a collector that ignored its context")
+	}
+	got := logs.String()
+	if !strings.Contains(got, "item="+item.ID) || !strings.Contains(got, "effect=op1") {
+		close(host.release)
+		t.Fatalf("Quiesce did not log the running collector by item and effect: %s", got)
+	}
+	saved, err := store.Get(item.ID)
+	if err != nil {
+		close(host.release)
+		t.Fatal(err)
+	}
+	if saved.Effects[0].Status != "uncertain" || saved.Decision == nil || saved.Decision.Kind != "recovery" {
+		close(host.release)
+		t.Fatalf("the shutdown did not leave the effect for the next image: %+v", saved.Effects[0])
+	}
+	close(host.release)
 }

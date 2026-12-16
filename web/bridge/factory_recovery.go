@@ -681,10 +681,10 @@ func (c *FactoryController) collectWorkerEffect(item FactoryItem, e FactoryEffec
 	collectCtx, cancel := context.WithCancel(context.Background())
 	collector := &factoryCollector{itemID: item.ID, cancel: cancel}
 	c.collectCancels[e.ID] = collector
-	c.active.Add(1)
+	c.collectors.Add(1)
 	c.mu.Unlock()
 	go func() {
-		defer c.active.Done()
+		defer c.collectors.Done()
 		defer c.finishCollector(e.ID, collector)
 		// The turn outlives the recovery pass, so the read runs on a lifetime of
 		// its own rather than the pass's — but not one no shutdown can close:

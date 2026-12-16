@@ -190,7 +190,31 @@ func ResolveProfile(spec ProfileSpec, identity ProjectIdentity, lookup SecretLoo
 	if !profileAllowsProject(spec, root) {
 		return Grant{}, errorWith(CodeProfileDenied)
 	}
+	prof, err := validateProfile(spec, root, lookup)
+	if err != nil {
+		return Grant{}, err
+	}
+	return Grant{
+		Alias:   spec.Alias,
+		Digest:  spec.Digest(),
+		Project: root,
+		Profile: prof,
+	}, nil
+}
 
+// LocalStatus reports whether the profile's local prerequisites hold on this
+// host without binding it to a project or contacting a provider: valid
+// fields, an executable and rule file that still hash to their pinned
+// digests, and a named secret that resolves. It resolves no project grant.
+func LocalStatus(spec ProfileSpec, lookup SecretLookup) error {
+	_, err := validateProfile(spec, "", lookup)
+	return err
+}
+
+// validateProfile checks a profile's non-project prerequisites. An empty root
+// skips the checkout-confinement checks (LocalStatus has no project); a real
+// root also rejects a binary or rule file inside the trusted project.
+func validateProfile(spec ProfileSpec, root string, lookup SecretLookup) (Profile, error) {
 	prof := Profile{
 		BinaryPath:   spec.Binary,
 		BinarySHA256: spec.BinarySHA256,
@@ -202,30 +226,30 @@ func ResolveProfile(spec ProfileSpec, identity ProjectIdentity, lookup SecretLoo
 		RuleSHA256:   spec.RuleSHA256,
 	}
 	if err := validateProfileFields(prof); err != nil {
-		return Grant{}, err
+		return Profile{}, err
 	}
 	if err := validateBinary(root, prof); err != nil {
-		return Grant{}, err
+		return Profile{}, err
 	}
 	if spec.Rule == "" && spec.RuleSHA256 != "" {
-		return Grant{}, errorWith(CodeRuleUntrusted)
+		return Profile{}, errorWith(CodeRuleUntrusted)
 	}
 	if spec.Rule != "" {
 		if _, _, err := resolveRule(prof, root); err != nil {
-			return Grant{}, err
+			return Profile{}, err
 		}
 	}
 
 	if spec.SecretEnv != "" {
 		if hasControlChars(spec.SecretEnv) || strings.Contains(spec.SecretEnv, "=") || strings.TrimSpace(spec.SecretEnv) == "" {
-			return Grant{}, errorWith(CodeInvalidRequest)
+			return Profile{}, errorWith(CodeInvalidRequest)
 		}
 		if lookup == nil {
-			return Grant{}, errorWith(CodeSecretMissing)
+			return Profile{}, errorWith(CodeSecretMissing)
 		}
 		value, ok := lookup(spec.SecretEnv)
 		if !ok || strings.TrimSpace(value) == "" {
-			return Grant{}, errorWith(CodeSecretMissing)
+			return Profile{}, errorWith(CodeSecretMissing)
 		}
 		prof.SecretRef = value
 	}
@@ -235,13 +259,7 @@ func ResolveProfile(spec ProfileSpec, identity ProjectIdentity, lookup SecretLoo
 	}
 	prof.BinarySHA256 = strings.ToLower(spec.BinarySHA256)
 	prof.RuleSHA256 = strings.ToLower(spec.RuleSHA256)
-
-	return Grant{
-		Alias:   spec.Alias,
-		Digest:  spec.Digest(),
-		Project: root,
-		Profile: prof,
-	}, nil
+	return prof, nil
 }
 
 // canonicalTrustedRoot returns the canonical absolute root of the trusted

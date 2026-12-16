@@ -1,0 +1,183 @@
+# Factory OCR setup
+
+Open Code Review (OCR) is an optional second source of evidence for the Marshal
+Factory. OCR is **off by default**: nothing runs until a user-global profile is
+configured and at least one canonical project is explicitly allowed on it.
+The Marshal reviewer still owns the decision; OCR never infers
+`inputsAccessible` and never produces a standalone report.
+
+## Configure a profile (user-global only)
+
+Profiles live in the user config, `~/.config/marshal/config.toml`, under
+`[ocr.profiles.<alias>]`. A project-local `.marshal/config.toml` cannot add or
+widen a profile: an `[ocr]` table there is ignored with a diagnostic.
+
+```toml
+# ~/.config/marshal/config.toml — redacted example
+[ocr.profiles.local]
+binary        = "/opt/open-code-review/bin/ocr"     # trusted absolute executable
+binary_sha256 = "<64 lowercase hex SHA-256 of that executable>"
+version       = "0.1.0"                              # exact `ocr version` output
+provider      = "local"                             # OpenAI-compatible provider name
+model         = "qwen3-coder"                       # tool-capable model
+endpoint      = "http://127.0.0.1:11434/v1"         # destination; origin shown at approval
+secret_env    = "OCR_LOCAL_API_KEY"                 # host env var read only at invocation
+rule          = "/home/you/.config/marshal/ocr-rule.json"   # optional trusted rules
+rule_sha256   = "<64 lowercase hex SHA-256 of the rule file>"
+projects      = ["/home/you/src/project"]           # canonical project roots allowed
+```
+
+- `binary` and `rule` are absolute files outside the project; their SHA-256
+  digests are verified at dispatch. `rule` is optional; when absent, the
+  runner supplies a private override that never reads project or global rules.
+- `secret_env` names a host environment variable. It is the only way a
+  credential enters; the value is read at invocation through the host lookup,
+  never stored in the file and never frozen into the profile digest. Omit it
+  for a local endpoint that ignores the key.
+- `projects` lists the canonical absolute project roots the profile is allowed
+  on. A symlink alias resolves to its canonical root; a clone at another path
+  is a different project and is refused.
+- The frozen digest hashes every nonsecret setting, the policy version, the
+  invocation budgets and rule handling. Changing any of them invalidates an
+  approval until reapproved.
+
+## Disable
+
+- Delete the `[ocr.profiles.<alias>]` table (or all of `[ocr.profiles]`) from
+  `~/.config/marshal/config.toml`. The next discovery or review call sees no
+  profile; nothing runs.
+- Or remove the project from that profile's `projects` list: the grant is
+  revoked and dispatch is refused.
+- OCR never touches the default install path or any repository config.
+
+## Revoke
+
+- **Revoke a project's grant:** remove that canonical root from `projects`.
+  The profile digest changes and dispatch rechecks the grant, refusing with
+  `profile_denied`.
+- **Revoke a profile:** delete its table. An approval that froze its digest
+  can no longer resolve the profile.
+- **Invalidate a binary or rule:** a changed executable or rule file no longer
+  matches its pinned digest (`binary_untrusted` / `rule_untrusted`), and
+  changing the digest in config changes the profile digest (`profile_changed`).
+- **Untrust a project:** a project with trust-gated config that is not trusted
+  is refused at dispatch.
+- **Remove a secret:** unset the named host environment variable; dispatch is
+  refused with `secret_missing`.
+
+## Driver-only calls (D2)
+
+Both calls are served on the bridge's supervising (driver) connection only.
+A viewer connection is refused them, and neither is on
+`contract.ContainerViewerMethods`. The bridge may select an allowed profile
+alias but cannot supply a command, endpoint or credential.
+
+### Spawn binding (trusted control metadata)
+
+A factory reviewer session is bound to its trusted project and worker at
+spawn (`session/new`, and carried on `session/load` / `session/resume`) by
+trusted control metadata. The checkout comes from the live reviewer session;
+the review request never carries a path.
+
+```json
+{
+  "cwd": "/home/you/src/project",
+  "mcpServers": [],
+  "ocrWorker": {
+    "project": "/home/you/src/project",
+    "worker": "worker-1"
+  }
+}
+```
+
+A session spawned without `ocrWorker` is an ordinary session and
+`session/ocr_review` refuses it; guessing a session id does not help.
+
+### host/ocr_profiles
+
+Request:
+
+```json
+{}
+```
+
+Response (sanitized; the origin has no credentials or path, and inspection
+never contacts a provider):
+
+```json
+{
+  "profiles": [
+    {
+      "alias": "local",
+      "digest": "3f6c…<64 lowercase hex>",
+      "origin": "http://127.0.0.1:11434",
+      "model": "qwen3-coder",
+      "version": "0.1.0",
+      "available": true
+    }
+  ]
+}
+```
+
+### session/ocr_review
+
+Request (extra fields, path inputs and noncanonical SHAs/digests are
+rejected):
+
+```json
+{
+  "sessionId": "sess-1",
+  "effectId": "effect-1",
+  "profile": "local",
+  "digest": "3f6c…<64 lowercase hex>",
+  "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "background": "Approved requirements and reviewer instructions."
+}
+```
+
+Response (mirrors the D3 result shape; `state` distinguishes complete,
+partial, skipped, failed and unavailable, and `truncated` marks a bounded
+result):
+
+```json
+{
+  "state": "complete",
+  "reasonCode": "",
+  "runId": "run-1",
+  "engineVersion": "0.1.0",
+  "provider": "local",
+  "model": "qwen3-coder",
+  "ocrSessionId": "ocr-session-1",
+  "coverage": {
+    "selected": 2,
+    "completed": 2,
+    "completedPaths": ["a.go", "b.go"],
+    "excludedPaths": ["vendor/x.go"]
+  },
+  "elapsedMs": 1234,
+  "usage": {
+    "inputTokens": 10,
+    "outputTokens": 5,
+    "totalTokens": 15
+  },
+  "findings": [
+    {
+      "id": "f1",
+      "severity": "high",
+      "category": "bug",
+      "path": "a.go",
+      "startLine": 1,
+      "endLine": 2,
+      "explanation": "…"
+    }
+  ]
+}
+```
+
+Refusals before invocation (viewer, unknown session, unbound session, non-Ask
+mode, untrusted project, unsupported workspace, wrong digest, revoked grant)
+return a JSON-RPC error and never invoke the runner.
+
+See `compatibility.md` for the pinned OCR contract, rule-isolation proof and
+output bounds.

@@ -738,6 +738,77 @@ class _GalleryState extends State<Gallery> {
         RankedItem(id: 'wo-14', rank: 1, title: 'Worker rack TUI handoff'),
       ],
     ),
+    // Grouped rows with a row-local control (factory queue priority D8): the
+    // tier header is a fact about the rows, and the trailing control sits
+    // beside the arrows on a wide row and under the title on a narrow one.
+    RankedList(
+      items: [
+        RankedItem(
+          id: 'wo-21',
+          rank: 1,
+          title: 'Fix the broken sign-in redirect',
+          reason: 'Waiting for a lane',
+          group: 'Urgent',
+          trailing: Menu(
+            choices: [
+              for (final (name, why) in _priorityChoices)
+                MenuChoice(name, why, onSelect: _noop),
+            ],
+            anchor: (context, toggle) => IconBtn(
+              Glyphs.chevron_down,
+              tooltip: 'Set priority',
+              onTap: toggle,
+            ),
+          ),
+        ),
+        RankedItem(
+          id: 'wo-22',
+          rank: 2,
+          title: 'Telemetry host reachability chips',
+          reason: 'Waiting for WO-21 · Fix the broken sign-in redirect',
+          group: 'Urgent',
+          trailing: Menu(
+            choices: [
+              for (final (name, why) in _priorityChoices)
+                MenuChoice(name, why, onSelect: _noop),
+            ],
+            anchor: (context, toggle) => IconBtn(
+              Glyphs.chevron_down,
+              tooltip: 'Set priority',
+              onTap: toggle,
+            ),
+          ),
+        ),
+        RankedItem(
+          id: 'wo-23',
+          rank: 3,
+          title: 'Clean up the stale fixture snapshots',
+          reason: 'Waiting for a lane',
+          group: 'Low',
+          trailing: Menu(
+            choices: [
+              for (final (name, why) in _priorityChoices)
+                MenuChoice(name, why, onSelect: _noop),
+            ],
+            anchor: (context, toggle) => IconBtn(
+              Glyphs.chevron_down,
+              tooltip: 'Set priority',
+              onTap: toggle,
+            ),
+          ),
+        ),
+      ],
+      onMove: (from, to) {},
+    ),
+  ];
+
+  /// The priority tiers a queue row's picker offers: its name and one line
+  /// saying when it runs (factory queue priority D1).
+  static const _priorityChoices = [
+    ('Urgent', 'Takes the next free lane ahead of all lower tiers'),
+    ('High', 'Runs ahead of normal and low work'),
+    ('Normal', 'Standard queue order'),
+    ('Low', 'Runs when no higher-priority work needs a lane'),
   ];
 
   List<Widget> _asks() => [

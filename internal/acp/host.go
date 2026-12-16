@@ -657,6 +657,7 @@ func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify Not
 		Lookup:  manager.Service,
 		Notify:  notify,
 		Marshal: srv.marshalClient,
+		Viewer:  viewer,
 	})
 
 	registerInitialize(srv)

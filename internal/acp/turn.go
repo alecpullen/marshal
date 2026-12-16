@@ -34,6 +34,10 @@ import (
 type PromptTurnParams struct {
 	SessionID string         `json:"sessionId"`
 	Prompt    []ContentBlock `json:"prompt"`
+	// Driver is accepted from no caller on this legacy path: only the
+	// supervising marshal connection's session/prompt may attribute usage, and
+	// a viewer's input carrying metadata is refused.
+	Driver *acpwire.UsageDriver `json:"driver,omitempty"`
 }
 
 // PromptTurnResult is the JSON-RPC result for session/prompt.
@@ -668,6 +672,12 @@ func (m *TurnManager) PromptTurn(ctx context.Context, params json.RawMessage) (a
 	}
 	if p.SessionID == "" {
 		return nil, fmt.Errorf("acp: session/prompt requires sessionId")
+	}
+	// This path serves clients that are not the supervising marshal connection:
+	// dispatch attribution is refused here rather than accepted from an
+	// untrusted caller.
+	if p.Driver != nil && !p.Driver.IsZero() {
+		return nil, invalidParamsError("driver metadata is not accepted from this client")
 	}
 
 	// Normalise content blocks into a flat prompt string.
@@ -1829,6 +1839,17 @@ type TelemetryUsageRow struct {
 	// CostMicroUSD is the same estimate in millionths of a dollar. Sum this,
 	// not CostUSD, for usage and budget totals.
 	CostMicroUSD int64 `json:"costMicroUsd"`
+	// Optional attribution and coverage. They are absent from an older agent's
+	// rows, which is read as unknown rather than as an unattributed known zero.
+	ItemID           string `json:"itemId,omitempty"`
+	ApprovalRevision uint64 `json:"approvalRevision,omitempty"`
+	EffectID         string `json:"effectId,omitempty"`
+	Phase            string `json:"phase,omitempty"`
+	Outcome          string `json:"outcome,omitempty"`
+	Requests         int    `json:"requests,omitempty"`
+	RequestsKnown    bool   `json:"requestsKnown,omitempty"`
+	UsageGaps        int    `json:"usageGaps,omitempty"`
+	Priced           bool   `json:"priced,omitempty"`
 }
 
 // usageRowLimit bounds how many recent metrics rows one telemetry reads.
@@ -1864,6 +1885,15 @@ func (m *TurnManager) newUsageRows(sessionID string, usageDB *db.DB, projectID i
 			CacheWriteTokens: r.CacheWriteTokens,
 			CostUSD:          float64(r.EstimatedCostCents) / 100,
 			CostMicroUSD:     r.EstimatedCostMicroUSD,
+			ItemID:           r.DriverItemID,
+			ApprovalRevision: r.DriverApprovalRevision,
+			EffectID:         r.DriverEffectID,
+			Phase:            r.DriverPhase,
+			Outcome:          r.Outcome,
+			Requests:         r.Requests,
+			RequestsKnown:    r.RequestsKnown,
+			UsageGaps:        r.UsageGaps,
+			Priced:           r.Priced,
 		})
 	}
 	m.usageHW[sessionID] = hw

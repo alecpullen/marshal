@@ -11725,6 +11725,7 @@ class FactoryEffect {
     this.preTurn,
     this.delegated,
     this.resumeTo,
+    this.bootID,
     this.yieldRequested,
     this.directCIRepair,
   });
@@ -11765,6 +11766,13 @@ class FactoryEffect {
   /// resolved. It is empty on every other effect, and omitted then, so a
   /// record journalled before it existed keeps its bytes.
   final String? resumeTo;
+  /// BootID is the process generation that dispatched this effect, recorded as
+  /// the effect is sent. It is the factory's proof that a restart, and not the
+  /// step itself, left the effect in flight: an effect whose BootID differs
+  /// from the running daemon's boot was dispatched by a process that is gone
+  /// (design D1). It is empty on an effect that was never dispatched, and
+  /// omitted then, so a record journalled before it existed keeps its bytes.
+  final String? bootID;
   /// YieldRequested is the operator's request, recorded before the turn is
   /// paused, that this running worker turn yield at a safe point instead of
   /// being waited for (fast restart 5, R5). It is set only on a dispatched
@@ -11812,6 +11820,7 @@ class FactoryEffect {
         FactoryDelegatedTurn.fromJson,
       ),
       resumeTo: json['resumeTo'] as String?,
+      bootID: json['bootId'] as String?,
       yieldRequested: json['yieldRequested'] as bool?,
       directCIRepair: _objectOrNull(
         json['directCiRepair'],
@@ -11847,6 +11856,9 @@ class FactoryEffect {
     }
     if (resumeTo != null) {
       json['resumeTo'] = resumeTo;
+    }
+    if (bootID != null) {
+      json['bootId'] = bootID;
     }
     if (yieldRequested != null) {
       json['yieldRequested'] = yieldRequested;

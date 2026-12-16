@@ -500,6 +500,14 @@ String? activitySentence(FactoryItem item, FactoryEvent event) {
           'reviewer was parked';
     case 'operator_attestation':
       return 'You said the worker had stopped';
+    // The factory recovered a step itself, without asking: a daemon restart
+    // took the worker mid-turn, and the journal says so under its own kind so
+    // the entry says who decided (design D1). The bridge's message names the
+    // boot it happened in, and stays beside the sentence as its detail.
+    case 'factory_attestation':
+      return 'Recovered after a restart: the factory resumed the worker';
+    case 'factory_restart_recovered':
+      return 'Recovered after a restart';
     case 'answer_by_policy':
       // The factory took the worker's own in-scope recommendation instead of
       // waiting (factory reliability finding 9). The bridge's message is the

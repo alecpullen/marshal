@@ -131,8 +131,9 @@ func (f *factoryEffects) update(ctx context.Context, item FactoryItem, e Factory
 	if target == "" {
 		return out, fmt.Errorf("%w: update names no target commit", ErrFactoryRefused)
 	}
-	if f.git == nil {
-		return out, fmt.Errorf("%w: git unavailable", ErrFactoryRefused)
+	host, err := f.hostForWorker(item, e.Worker)
+	if err != nil {
+		return out, err
 	}
 	oldHead := e.ExpectedHead
 	if len(item.PRs) > 0 && item.PRs[len(item.PRs)-1].HeadSHA != "" {
@@ -142,7 +143,7 @@ func (f *factoryEffects) update(ctx context.Context, item FactoryItem, e Factory
 	if n := len(item.Rounds); n > 0 {
 		oldBase = item.Rounds[n-1].BaseSHA
 	}
-	head, mergedTree, conflicts, err := f.git.MergeTarget(ctx, item, *e.Worker, oldHead, target)
+	head, mergedTree, conflicts, err := host.MergeTarget(ctx, item, *e.Worker, oldHead, target)
 	if err != nil {
 		return out, fmt.Errorf("%w: update: %v", ErrFactoryUncertain, err)
 	}
@@ -159,21 +160,32 @@ func (f *factoryEffects) update(ctx context.Context, item FactoryItem, e Factory
 	// MARSHAL_CHECK_BASE. A merge that changed nothing has nothing new to check:
 	// the head it would push is the one already checked when it was published.
 	if head != oldHead {
-		a, _, err := f.git.checkout(item, *e.Worker)
+		run, err := host.PrePush(ctx, item, e, *e.Worker, target, head, mergedTree)
 		if err != nil {
+			if errors.Is(err, ErrFactoryUncertain) {
+				return out, err
+			}
 			return out, fmt.Errorf("%w: %v", ErrFactoryRefused, err)
 		}
-		if f.factoryRunPrePushForPush(ctx, item, e, *e.Worker, a.Project, target, head, mergedTree, &out) {
+		if run.Check != nil {
+			out.PrePush = run.Check
+		}
+		if run.StopReason != "" {
+			out.StopReason, out.Error, out.Output, out.Confirmed = run.StopReason, run.Error, run.Output, run.Confirmed
 			// Nothing is pushed, and the merge is undone, so the checkout is
 			// exactly where it was: the implementer answers the check in the
 			// round it is already in, on the target it could not merge.
-			if err := f.git.UndoTargetMerge(ctx, item, *e.Worker, oldHead); err != nil {
+			if err := host.UndoTargetMerge(ctx, item, *e.Worker, oldHead); err != nil {
 				return out, fmt.Errorf("%w: undo update: %v", ErrFactoryUncertain, err)
 			}
 			return out, nil
 		}
 	}
-	head, tree, err := f.git.Publish(ctx, item, *e.Worker, oldHead)
+	res, err := host.ProduceResult(ctx, item, *e.Worker)
+	if err != nil {
+		return out, fmt.Errorf("%w: update publish: %v", ErrFactoryUncertain, err)
+	}
+	head, tree, err := f.pushResult(ctx, item, *e.Worker, res.HeadSHA, res.TreeSHA, oldHead, false)
 	if err != nil {
 		return out, fmt.Errorf("%w: update publish: %v", ErrFactoryUncertain, err)
 	}
@@ -184,7 +196,7 @@ func (f *factoryEffects) update(ctx context.Context, item FactoryItem, e Factory
 		// by the same patch-id reasoning a restack uses (spec §4.3).
 		carried := head == oldHead
 		if !carried && oldBase != "" {
-			if carried, err = f.git.ReviewCarried(ctx, item, *e.Worker, oldBase, oldHead, target, head); err != nil {
+			if carried, err = host.ReviewCarried(ctx, item, *e.Worker, oldBase, oldHead, target, head); err != nil {
 				return out, fmt.Errorf("%w: update patch ids: %v", ErrFactoryUncertain, err)
 			}
 		}

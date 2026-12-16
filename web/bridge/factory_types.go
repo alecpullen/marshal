@@ -380,6 +380,16 @@ type FactoryObservation struct {
 	// later pass (factoryBaseProofPatience) and does not stop the item. It is
 	// bridge-internal and never serialized.
 	BaseUnproven bool `json:"-"`
+	// HeadAdvance is the bridge's git proof that the head the forge reports for
+	// the delivery PR descends from the head the journal recorded for it: a push
+	// on top of the factory's own head, which the factory adopts as the item's
+	// own work (design D2). It is read only when that is the one difference the
+	// observation shows (factoryHeadAdvanceCandidate), and it is nil when git
+	// could not prove the descent — a head that does not descend from the
+	// recorded one, or one the mirror could not settle, is the person's and
+	// stops the item as it always did. It is bridge-internal and never
+	// serialized.
+	HeadAdvance *FactoryBaseAdvance `json:"-"`
 	// Branch is the branch the implementer's checkout has checked out, empty
 	// when HEAD is detached (a rebase detaches it) or the read failed.
 	// InProgress says the checkout is in the middle of a rebase or a merge.

@@ -288,14 +288,28 @@ func TestFactoryPRBodyRendersTheGivenRound(t *testing.T) {
 	}
 }
 
-func TestFactoryPRBodyRefusesARoundWithoutNarration(t *testing.T) {
+func TestFactoryPRBodyWritesARoundThatCarriedNoNarration(t *testing.T) {
+	// A round that recorded no narration is described from what it did report, so the
+	// ready step goes on rather than stopping the item for words nobody wrote (design
+	// D2), and the body says the description is the factory's.
 	r := prBodyRound(nil)
-	if _, err := composeFactoryPRBody([]FactoryRound{r}, nil, ""); err == nil {
-		t.Fatal("round without a narration composed a body")
+	r.Implementation.Summary = "closed the ownership gap"
+	body, err := composeFactoryPRBody([]FactoryRound{r}, nil, "")
+	if err != nil {
+		t.Fatalf("a round without a narration was refused: %v", err)
 	}
+	if !strings.Contains(body, "closed the ownership gap") || !strings.Contains(body, "written from the round's report") {
+		t.Fatalf("the body is not the report's account:\n%s", body)
+	}
+	// A round with no implementation report at all is still described: it names the
+	// round it speaks for rather than refusing.
 	r.Implementation = nil
-	if _, err := composeFactoryPRBody([]FactoryRound{r}, nil, ""); err == nil {
-		t.Fatal("round without an implementation report composed a body")
+	body, err = composeFactoryPRBody([]FactoryRound{r}, nil, "")
+	if err != nil {
+		t.Fatalf("a round without an implementation report was refused: %v", err)
+	}
+	if !strings.Contains(body, "Round") || !strings.Contains(body, "written from the round's report") {
+		t.Fatalf("the body does not describe the round it speaks for:\n%s", body)
 	}
 }
 

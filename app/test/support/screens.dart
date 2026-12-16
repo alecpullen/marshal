@@ -171,8 +171,10 @@ import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/overview/overview.dart';
 import 'package:marshal_app/src/ui/project/project_page.dart';
 import 'package:marshal_app/src/ui/pulls/pulls_place.dart';
+import 'package:marshal_app/src/ui/shell/first_run.dart';
 import 'package:marshal_app/src/ui/shell/placeholder.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
+import 'package:marshal_app/src/ui/thread/command_result.dart';
 import 'package:marshal_app/src/ui/factory/approve_together_sheet.dart';
 import 'package:marshal_app/src/ui/factory/convergence_card.dart'
     show acceptLabel;
@@ -4469,6 +4471,51 @@ final screens = <ScreenCase>[
     },
   ),
 ];
+
+/// The views that are not screens, and so have no §7 data state to handle.
+///
+/// They draw inside another screen — the add-a-host form the app opens on with
+/// nothing reachable (native apps 3, task 1), and a command's output under the
+/// composer — so they are registered here rather than in [screens]: the shape
+/// loop pumps them at every width, scale and phone shape, which is what keeps
+/// a layout regression in a band this small from passing quietly.
+final views = <ScreenCase>[
+  ScreenCase(name: 'first run', ready: _firstRunScreen, states: const {}),
+  ScreenCase(
+    name: 'command result',
+    ready: _commandResultView,
+    states: const {},
+  ),
+];
+
+/// The app with nothing reachable yet (native apps D3, D6): the add-a-host form
+/// itself, which is what a phone with no host added opens on.
+Widget _firstRunScreen() => FirstRun(
+  model: HostsModel.fixture(
+    const [],
+    urlHosts: UrlHosts(_MemoryPreferences()),
+    probeUrl: _fixtureProbe,
+  ),
+  onAdded: () {},
+);
+
+/// A command's answer under the composer: a panel of rows, which is the shape
+/// whose height cap this change added (native apps 3, task 2).
+Widget _commandResultView() => CommandResultView(
+  name: 'status',
+  result: const CommandOutput(
+    title: '/status',
+    footer: 'Read from the daemon the Studio is attached to.',
+    rows: [
+      CommandOutputRow(header: 'Session'),
+      CommandOutputRow(text: 'a-1', detail: 'Clean up the test fixtures'),
+      CommandOutputRow(text: 'step 3 of 7', detail: 'Removing the fixtures'),
+      CommandOutputRow(header: 'Fleet'),
+      CommandOutputRow(text: '3 agents', detail: '1 needs you'),
+    ],
+  ),
+  onDismiss: () {},
+);
 
 /// The retained work the recovery screen shows: one record in each state the
 /// operator has to tell apart (F02), the uncertain one carrying the checkout

@@ -22,5 +22,6 @@ abstract interface class PreferenceStore {
 }
 
 /// This build's store: browser storage on the web, `studio.json` in Marshal's
-/// config directory on the desktop, none in a test.
-PreferenceStore? openPreferenceStore() => impl.openPreferenceStore();
+/// config directory on the desktop (the app's own support directory on a
+/// phone), none in a test.
+Future<PreferenceStore?> openPreferenceStore() => impl.openPreferenceStore();

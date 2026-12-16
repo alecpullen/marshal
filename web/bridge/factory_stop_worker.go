@@ -43,17 +43,19 @@ type factoryRuntimeStopper interface {
 }
 
 func (f *factoryEffects) LiveWorkerRuntimes(ctx context.Context, item FactoryItem) ([]string, error) {
-	if f.fleet == nil {
-		return nil, fmt.Errorf("%w: fleet unavailable", ErrFactoryRefused)
+	host, err := f.hostForItem(item)
+	if err != nil {
+		return nil, err
 	}
-	return f.fleet.FactoryLiveWorkerRuntimes(ctx, item)
+	return host.LiveWorkerRuntimes(ctx, item)
 }
 
 func (f *factoryEffects) StopWorkerRuntimes(ctx context.Context, item FactoryItem) ([]string, error) {
-	if f.fleet == nil {
-		return nil, fmt.Errorf("%w: fleet unavailable", ErrFactoryRefused)
+	host, err := f.hostForItem(item)
+	if err != nil {
+		return nil, err
 	}
-	return f.fleet.StopFactoryWorkerRuntimes(ctx, item)
+	return host.Stop(ctx, item)
 }
 
 // factoryStopWorkerRefusal says why an item does not take stop_worker, or nil.

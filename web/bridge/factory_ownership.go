@@ -529,6 +529,7 @@ func (f *Fleet) ResumeFactoryWorkerFresh(ctx context.Context, item FactoryItem, 
 	previous.SessionID = result.SessionID
 	previous.ApprovalRevision = approval.Revision
 	previous.Subagents = subagents
+	previous.Host = factoryWorkerHost(previous)
 	succeeded = true
 	return previous, nil
 }

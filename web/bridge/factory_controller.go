@@ -980,6 +980,42 @@ func factoryPRBaseAdvanced(i FactoryItem, o FactoryObservation) bool {
 	return ok && o.BaseAdvance.From == from && o.BaseAdvance.To == o.PR.BaseSHA
 }
 
+// factoryHeadAdvanceCandidate answers the head the journal recorded for the
+// item's delivery PR when the forge reports a different one and nothing else
+// about the pull request has changed: the same pull request on the same branch
+// and the same base, still open, and the remote branch standing on exactly the
+// head the forge reports. That is what a push on top of the factory's head looks
+// like, whoever made it. Whether it descends from the recorded head — a forward
+// move, as opposed to a force-push or a reset — is a git question the observation
+// answers (FactoryObservation.HeadAdvance); this says only that it is the one
+// worth asking (design D2).
+func factoryHeadAdvanceCandidate(i FactoryItem, observed FactoryPR, remoteHead string) (string, bool) {
+	if len(i.PRs) == 0 || len(i.Approvals) == 0 || !factoryPRMatches(i, observed) || observed.State != "open" {
+		return "", false
+	}
+	recorded := i.PRs[len(i.PRs)-1]
+	if recorded.HeadSHA == "" || observed.HeadSHA == "" || observed.HeadSHA == recorded.HeadSHA {
+		return "", false
+	}
+	if remoteHead != observed.HeadSHA {
+		return "", false
+	}
+	return recorded.HeadSHA, true
+}
+
+// factoryPRHeadAdvanced reports whether the head the forge reports for the
+// delivery PR descends from the head the journal recorded: a push on top of the
+// factory's own work, which the factory adopts rather than stopping for (design
+// D2). A head that does not descend from the recorded one is the person's, and so
+// is one the bridge's git could not settle, so neither is adopted here.
+func factoryPRHeadAdvanced(i FactoryItem, o FactoryObservation) bool {
+	if o.PR == nil || o.HeadAdvance == nil {
+		return false
+	}
+	from, ok := factoryHeadAdvanceCandidate(i, *o.PR, o.RemoteHead)
+	return ok && o.HeadAdvance.From == from && o.HeadAdvance.To == o.PR.HeadSHA
+}
+
 // factoryRoundPRBase is the base the forge reports for the pull request that
 // stands behind round r. Normally it is the round's own base. A conflict repair
 // moves the round onto the target branch's head, but a forge reports a pull
@@ -1416,6 +1452,29 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 		factoryDecision(&i, "ci_unavailable", "PR ownership evidence unavailable: "+observed.Error, now)
 		return i, nil, nil
 	}
+	// A pull request the forge moved onto the item's own target branch — which a
+	// forge does when the branch a stacked item was opened on is deleted after the
+	// need it was built on merged — is the retarget the factory's own pass makes,
+	// not a change outside factory ownership. It is recorded where that pass
+	// records it (pr_retargeted), the item carries on standing on the target, and
+	// the restack onto that branch's head follows at the next boundary (design
+	// D2). A retarget anywhere else is still somebody else's, and the ownership
+	// check below stops the item for it.
+	if observed.Error == "" && observed.PR != nil && factoryForgeRetarget(view, i, *observed.PR) {
+		ready := i.State == "ready"
+		factoryAcceptRetarget(&i, view, *observed.PR, now)
+		if ready {
+			// A ready pull request is never rewritten under its reviewer or its
+			// checks: it returns to draft first, and the restack follows the
+			// completed draft.
+			e := factoryNext(&i, "set_draft", "", 0, now)
+			i.State = "checking"
+			return i, e, nil
+		}
+		// Nothing more is derived on this pass: the item stands on the base the
+		// journal now names, and the next boundary derives the restack onto it.
+		return i, nil, nil
+	}
 	// A stacked item whose base a need moved is restacked at this boundary
 	// rather than conflicted (spec §4.3): no implement or review is in flight by
 	// now, which is what makes this the boundary — unless the newest round's
@@ -1558,6 +1617,23 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				// base git did not prove always has.
 			}
 		}
+		// A head that moved forward from the head the journal recorded — another
+		// push on top of the factory's own — is the item's own work, not a change
+		// outside factory ownership: the factory adopts it exactly as a person's
+		// adopt_head does (design D2), and its checks and a review of it follow
+		// from the next boundary. A head that does not descend from the recorded
+		// one, or one the bridge's git could not settle, is the person's, and
+		// falls to the check below as it always has.
+		if factoryPRHeadAdvanced(i, observed) {
+			ready := i.State == "ready"
+			factoryAdoptForwardHead(&i, *observed.PR, now)
+			p = i.PRs[len(i.PRs)-1]
+			if ready {
+				// A ready pull request is never rewritten under its checks: the adopted
+				// head returns it to draft, and its checks and a review of it follow.
+				return i, factoryDeriveAdoptedHeadDraft(&i, now), nil
+			}
+		}
 		// A stacked item's base is a branch its needs move, and the forge never
 		// moves the base it reported, so a difference the stack itself explains
 		// — a restack the journal made, or a head the stack records — is not a
@@ -1570,9 +1646,7 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 		moved := observed.PR.BaseSHA != "" && observed.PR.BaseSHA != p.BaseSHA && !factoryStackExplainsBase(i, observed.PR.BaseSHA) && !factoryRestackRepairStandsOnBase(i)
 		if !factoryPRMatches(i, *observed.PR) || observed.PR.State != "open" || moved || observed.RemoteHead != "" && observed.RemoteHead != observed.PR.HeadSHA || i.State != "ready" && observed.PR.HeadSHA != p.HeadSHA {
 			if i.State == "ready" {
-				e := factoryNext(&i, "set_draft", "", 0, now)
-				i.State = "checking"
-				return i, e, nil
+				return i, factoryDeriveOwnershipDraft(&i, now, fmt.Sprintf("delivery PR #%d changed identity, branch, base or remote head outside factory ownership; returning it to draft before the person answers", observed.PR.Number)), nil
 			}
 			if !(moved && (restack || needPending)) {
 				factoryDecision(&i, "conflict", "PR identity, branch, base, or remote head changed outside factory ownership", now)
@@ -1610,9 +1684,21 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			return i, e, nil
 		}
 		if observed.PR != nil && observed.PR.HeadSHA != i.PRs[len(i.PRs)-1].HeadSHA {
-			e := factoryNext(&i, "set_draft", "", 0, now)
-			i.State = "checking"
-			return i, e, nil
+			// The head moved without a proven forward descent (a rewrite, or one
+			// git could not settle): the person's to adopt, so the draft's
+			// completion raises the ownership conflict and admits an adoption
+			// (design D2).
+			return i, factoryDeriveOwnershipDraft(&i, now, fmt.Sprintf("delivery PR #%d stands on head %s outside factory ownership; returning it to draft before the person answers", observed.PR.Number, factorySeedShortSHA(observed.PR.HeadSHA))), nil
+		}
+		if len(i.Rounds) > 0 && factoryRoundReviewOfAnOlderHead(i, i.Rounds[len(i.Rounds)-1]) {
+			// The head the ready pull request stands on is one an adoption moved the
+			// item onto, and the round's review is of the head the adoption replaced.
+			// The pull request goes back to draft, and that head's checks and a review
+			// of it run before it merges, exactly as a person's adoption's do (design
+			// D2): the adopted head is the round's head, so the comparison above reads
+			// it as such rather than stopping the item a second time as "PR revision
+			// changed after review". Nothing was revoked, so no decision is raised.
+			return i, factoryDeriveAdoptedHeadDraft(&i, now), nil
 		}
 		if observed.PR == nil || observed.CI == nil {
 			e := factoryNext(&i, "set_draft", "", 0, now)
@@ -2261,6 +2347,66 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 					return i, nil, nil
 				}
 				kind = "set_ready"
+				break
+			}
+			if factoryDraftForOwnership(i, last.ID) || factoryDraftForAdoptedHead(i, last.ID) {
+				// The ready pull request went back to draft for a head an adoption
+				// moved the item onto: the factory adopted a head that moved forward,
+				// or the person adopted the head an ownership conflict named. The
+				// adopted head is the round's head, so its checks are read and a
+				// review of it starts, exactly as they do after any adoption (design
+				// D2): the draft is a step of the run, not a place the item waits.
+				if last.Outcome == nil || !last.Outcome.Confirmed || last.Outcome.Error != "" || len(i.Rounds) == 0 {
+					i.State = "checking"
+					return i, nil, nil
+				}
+				r := &i.Rounds[len(i.Rounds)-1]
+				if observed.CI != nil && observed.CI.HeadSHA == r.HeadSHA {
+					c := factoryCopy(*observed.CI)
+					r.CI = &c
+				}
+				conflictTarget := factoryConflictTarget(i, observed)
+				evidence := r.CI != nil && r.CI.HeadSHA == r.HeadSHA
+				if !evidence && conflictTarget == "" {
+					// The adopted head's checks have not been read yet: the item waits
+					// for them, as it does after a publish.
+					i.State = "checking"
+					if factoryStackedConflictPersists(i, observed) {
+						factoryDecision(&i, "restack_conflict", factoryStackedConflictReason(i, observed), now)
+					}
+					return i, nil, nil
+				}
+				conf := i.Approvals[len(i.Approvals)-1].Config
+				ciState := "waiting"
+				if evidence {
+					ciState, _ = EvaluateFactoryCI(*r.CI, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged)
+				}
+				switch ciState {
+				case "passed", "failed":
+					if ciState == "passed" && factoryReviewCarried(i) {
+						kind, role = "set_ready", ""
+						break
+					}
+					kind, role = "spawn", "reviewer"
+				case "waiting":
+					if conflictTarget != "" {
+						kind, role, conflictRepair = "resume", "implementer", conflictTarget
+						break
+					}
+					if factoryStackedConflictPersists(i, observed) {
+						factoryDecision(&i, "restack_conflict", factoryStackedConflictReason(i, observed), now)
+						return i, nil, nil
+					}
+					factoryNoteChecksWait(&i, *r, conf, now)
+					if factoryReviewCarried(i) {
+						i.State = "checking"
+						return i, nil, nil
+					}
+					kind, role = "spawn", "reviewer"
+				default:
+					factoryDecision(&i, "ci_unavailable", factoryChecksBlockedReason, now)
+					return i, nil, nil
+				}
 				break
 			}
 			proposalID, revision := factoryRevisionTransition(i, last.ID)
@@ -3137,7 +3283,16 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 		}
 		kind := "worker_failed"
 		if e.Kind == "set_ready" {
-			kind = "conflict"
+			// A ready step that refused before dispatch says what it was. The pull
+			// request's identity, branch, base or head moving outside factory
+			// ownership is a conflict; everything else — a round with nothing to
+			// describe it, a forge that would not open, a pull request that is not
+			// there — is raised under its own kind with its own message, because
+			// `conflict` means ownership and nothing else (design D2).
+			kind = "ready_refused"
+			if outcome.StopReason == factoryStopOwnershipChanged {
+				kind = "conflict"
+			}
 		}
 		if e.Kind == "stack" {
 			// A base the needs cannot share is a question naming the two needs
@@ -3467,7 +3622,19 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 		i.State = "ready"
 	case "set_draft":
 		if outcome.PR != nil && len(i.PRs) > 0 {
-			i.PRs[len(i.PRs)-1] = *outcome.PR
+			if factoryDraftForOwnership(i, effectID) {
+				// The draft was derived for a change outside factory ownership:
+				// the journal keeps the identity, branch, base and head it
+				// recorded, because overwriting them with the foreign values
+				// would erase the difference the conflict is about and leave the
+				// person's adoption nothing to adopt (design D2). Only the draft
+				// flag is the factory's own change.
+				kept := i.PRs[len(i.PRs)-1]
+				kept.Draft = outcome.PR.Draft
+				i.PRs[len(i.PRs)-1] = kept
+			} else {
+				i.PRs[len(i.PRs)-1] = *outcome.PR
+			}
 		}
 		if proposalID, ok := factoryRevisionTransition(i, effectID); ok {
 			// A revision transition is not the external-conflict redraft: the
@@ -3484,6 +3651,13 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			// conflict, and the restack is the next step (spec §4.3).
 			i.History = append(i.History, FactoryEvent{At: now, Kind: "restack_pending", EffectID: effectID, Message: i.Stack.BaseBranch})
 			factoryChecksStarted(&i, now, "the pull request went back to draft for the restack onto the base a need moved to; the item waits on that head's checks")
+			break
+		}
+		if factoryDraftForAdoptedHead(i, effectID) {
+			// The ready pull request returned to draft because it stands on a head an
+			// adoption moved the item onto: nothing was revoked, and that head's
+			// checks and its review are the next steps (design D2).
+			factoryChecksStarted(&i, now, "the adopted head went back to draft so its checks and its review run before it merges")
 			break
 		}
 		if factoryDraftForConflict(i, effectID) {
@@ -3508,6 +3682,15 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			factoryChecksStarted(&i, now, "the pull request went back to draft because a need left ready; the item waits on the checks of the head it re-readies")
 			break
 		}
+		if factoryDraftForOwnership(i, effectID) {
+			// The ready pull request went back to draft because its identity,
+			// branch, base or head changed outside factory ownership: that is the
+			// ownership conflict, and the adoption it admits is the person's
+			// answer (design D2). `conflict` means ownership only, so this is not
+			// a revoked readiness.
+			factoryDecision(&i, "conflict", "PR identity, branch, base, or remote head changed outside factory ownership", now)
+			break
+		}
 		if step, ok := factoryDraftForWork(i, effectID); ok {
 			// The ready pull request went back to draft so the step the item
 			// owes runs on a draft: nothing was revoked, and the step the
@@ -3515,7 +3698,7 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			factoryChecksStarted(&i, now, factoryDraftForWorkReason(step))
 			break
 		}
-		factoryDecision(&i, "conflict", "PR readiness revoked after revision or CI evidence changed", now)
+		factoryDecision(&i, "readiness_revoked", "PR readiness revoked after revision or CI evidence changed", now)
 	}
 	i.History = append(i.History, FactoryEvent{At: now, Kind: "effect_completed", EffectID: effectID, Message: e.Kind})
 	return i, nil
@@ -3525,6 +3708,7 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 type FactoryController struct {
 	store       *FactoryStore
 	effects     FactoryEffects
+	hosts       map[string]factoryHost
 	now         func() time.Time
 	mu          sync.Mutex
 	ready       bool
@@ -3628,7 +3812,48 @@ func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func(
 	// that waits, a retarget, a resume after waiting) take theirs from here.
 	clock := now
 	now = func() time.Time { return clock().UTC() }
-	return &FactoryController{store: store, effects: effects, now: now, execCancels: map[string]context.CancelFunc{}, collectCancels: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, passWatchAfter: time.After, diskSpace: defaultDiskSpace()}
+	hosts := map[string]factoryHost{}
+	if provider, ok := effects.(interface{ factoryHosts() map[string]factoryHost }); ok {
+		for id, h := range provider.factoryHosts() {
+			hosts[id] = h
+		}
+	}
+	if hosts[factoryHostLocal] == nil {
+		if fx, ok := effects.(*factoryEffects); ok {
+			hosts[factoryHostLocal] = fx.localHost()
+		} else {
+			hosts[factoryHostLocal] = newFactoryLocalHost(nil, nil, nil)
+		}
+	}
+	return &FactoryController{store: store, effects: effects, hosts: hosts, now: now, execCancels: map[string]context.CancelFunc{}, collectCancels: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, passWatchAfter: time.After, diskSpace: defaultDiskSpace()}
+}
+
+// hostFor resolves one host by id, defaulting an item from before placement to
+// the local host.
+func (c *FactoryController) hostFor(hostID string) (factoryHost, error) {
+	if hostID == "" {
+		hostID = factoryHostLocal
+	}
+	if h := c.hosts[hostID]; h != nil {
+		return h, nil
+	}
+	if hostID == factoryHostLocal {
+		if fx, ok := c.effects.(*factoryEffects); ok {
+			return fx.localHost(), nil
+		}
+		return newFactoryLocalHost(nil, nil, nil), nil
+	}
+	return nil, fmt.Errorf("%w: unknown factory host %q", ErrFactoryRefused, hostID)
+}
+
+// hostForWorker resolves the host a worker runs on: its own recorded host when
+// it has one, else the item's host, else the local host for a journal written
+// before either was recorded.
+func (c *FactoryController) hostForWorker(item FactoryItem, worker *FactoryWorker) (factoryHost, error) {
+	if worker != nil && worker.Host != "" {
+		return c.hostFor(worker.Host)
+	}
+	return c.hostFor(item.HostID)
 }
 
 // SetPullRecorder installs the recorder the controller calls when it first
@@ -5695,7 +5920,15 @@ func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e Facto
 		return nil
 	}
 	dispatched, err := c.internalUpdate(i, "dispatch", func(dst *FactoryItem) error {
-		dst.Effects[len(dst.Effects)-1].Status = "dispatched"
+		last := &dst.Effects[len(dst.Effects)-1]
+		last.Status = "dispatched"
+		// The process generation that sent this effect, so a later boot can
+		// prove a restart, and not the step itself, left it in flight (design
+		// D1). It is recorded once, when the effect is first sent: a
+		// re-dispatch of the same effect is still the same turn's dispatch.
+		if last.BootID == "" {
+			last.BootID = c.bootID()
+		}
 		// A profile pre-publish check records its intent in the same append that
 		// dispatches the push effect, before the check can start, so recovery
 		// always has the request that preceded it. A legacy command writes none.
@@ -5964,6 +6197,11 @@ func (c *FactoryController) dispatchContinuation(ctx context.Context, item Facto
 		next := *last.Delegated
 		next.State = factoryDelegatedDispatched
 		last.Delegated = &next
+		// The boot that sent this continuation, recorded once: the proof that a
+		// restart, not the step, left it in flight reads this (design D1).
+		if last.BootID == "" {
+			last.BootID = c.bootID()
+		}
 		dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "continuation_dispatched", EffectID: e.ID, Message: d.ContinuationID})
 		return nil
 	})

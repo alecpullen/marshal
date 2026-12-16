@@ -42,6 +42,13 @@ var factoryTimelineDecisionKinds = map[string]bool{
 	// could repair, so no implementer is sent (design D4).
 	"nothing_to_repair":    true,
 	"conflict":             true,
+	// ready_refused: the ready step refused before dispatch for a cause that is not
+	// the pull request's identity, branch, base or head — a round with nothing to
+	// describe it, a forge that would not open — and it says so under its own kind
+	// (design D2). readiness_revoked: a ready pull request came back to draft because
+	// its revision or CI evidence changed and no step of the run explains the draft.
+	"ready_refused":        true,
+	"readiness_revoked":    true,
 	"restack_conflict":     true,
 	"need_conflict":        true,
 	"need_failed":          true,

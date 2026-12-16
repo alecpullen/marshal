@@ -111,11 +111,12 @@ func (c *FactoryController) Recover(ctx context.Context) error {
 		if item.State == "draft" || item.State == "closed" || item.State == "stopped" || item.State == "discarded" {
 			continue
 		}
-		if fx, ok := c.effects.(*factoryEffects); ok && fx.fleet != nil {
-			for _, w := range item.Workers {
-				if !w.Parked {
-					_ = fx.fleet.reattachFactoryWorker(ctx, item, w)
-				}
+		for _, w := range item.Workers {
+			if w.Parked {
+				continue
+			}
+			if host, err := c.hostForWorker(item, &w); err == nil {
+				_ = host.Reattach(ctx, item, w)
 			}
 		}
 		if _, err := c.reconcile(ctx, item, false, ""); err != nil {
@@ -644,8 +645,7 @@ func factoryReason(err error) string {
 // is exactly what a restart is meant to stop doing. The effect stays dispatched
 // — in flight — until the outcome is journalled.
 func (c *FactoryController) collectWorkerEffect(item FactoryItem, e FactoryEffect) (FactoryItem, bool) {
-	fx, ok := c.effects.(*factoryEffects)
-	if !ok || fx == nil || fx.workers == nil || fx.fleet == nil {
+	if c.effects == nil {
 		return item, false
 	}
 	if e.Kind != "implement" && e.Kind != "describe" && e.Kind != "review" {
@@ -654,7 +654,8 @@ func (c *FactoryController) collectWorkerEffect(item FactoryItem, e FactoryEffec
 	if e.Worker == nil || e.TurnID == "" || e.PreTurn == nil || e.Delegated != nil {
 		return item, false
 	}
-	if _, err := fx.fleet.runtimeForAgent(e.Worker.AgentID); err != nil {
+	host, err := c.hostForWorker(item, e.Worker)
+	if err != nil || !host.WorkerLive(context.Background(), item, *e.Worker) {
 		// The worker's runtime is gone: its session cannot be asked anything.
 		return item, false
 	}
@@ -674,7 +675,7 @@ func (c *FactoryController) collectWorkerEffect(item FactoryItem, e FactoryEffec
 		// its own rather than the pass's — but not one no shutdown can close:
 		// Quiesce cancels it, Collect reports the cancellation, and the effect
 		// stays dispatched for the next boot to collect.
-		out, err := fx.workers.Collect(collectCtx, item, e)
+		out, err := host.CollectTurn(collectCtx, item, e)
 		c.applyCollected(item, e, out, err)
 	}()
 	return item, true
@@ -751,11 +752,12 @@ func (c *FactoryController) applyCollected(item FactoryItem, e FactoryEffect, ou
 }
 
 func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, attest bool, reason string) (FactoryItem, error) {
-	if fx, ok := c.effects.(*factoryEffects); ok && fx.fleet != nil {
-		for _, w := range item.Workers {
-			if !w.Parked {
-				_ = fx.fleet.reattachFactoryWorker(ctx, item, w)
-			}
+	for _, w := range item.Workers {
+		if w.Parked {
+			continue
+		}
+		if host, err := c.hostForWorker(item, &w); err == nil {
+			_ = host.Reattach(ctx, item, w)
 		}
 	}
 	if e := factoryLastEffect(item); e != nil && e.Kind == "publish" && (e.Status == "dispatched" || e.Status == "uncertain") {
@@ -793,6 +795,15 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 			// attestation cannot clear while the worker's runtime is live.
 			if provider, ok := factoryProviderLimitedDispatch(item, e); ok && !c.executing(e.ID) {
 				return c.settleProviderLimitRecovery(item, e, provider)
+			}
+			// A restart the factory can prove took this effect is recovered by
+			// the factory itself, the way its kind allows (design D1). It comes
+			// before everything below that reads the turn's own progress: a
+			// process that died holding the turn cannot have advanced it, so
+			// its continuation state, its "did not run" reading and its
+			// unconfirmed-outcome question are all beside the point.
+			if saved, recovered, err := c.reconcileRestartCasualty(ctx, item, e, obs); recovered || err != nil {
+				return saved, err
 			}
 			// A turn that handed back delegated work is reconciled against the
 			// continuation it journaled, never against the observation alone.
@@ -1211,16 +1222,26 @@ func factoryStateAfterRecovery(e FactoryEffect) string {
 	}
 }
 
+// factoryLastAttested reports whether the item's newest effect is one an
+// attestation settled: a person's, or the factory's own after a restart. Both
+// start the same fresh resume — the worker stopped, so the next step resumes it
+// from its saved session in the checkout it kept — and the difference is only
+// who decided it, which the journal's own entry records.
 func factoryLastAttested(i FactoryItem) bool {
 	if len(i.Effects) == 0 {
 		return false
 	}
 	e := i.Effects[len(i.Effects)-1]
-	if e.Status != "completed" || e.Outcome == nil || e.Outcome.Confirmed || !strings.HasPrefix(e.Outcome.Error, "operator attested previous worker stopped: ") {
+	kind, ok := factoryAttestedEffect(e)
+	if !ok {
 		return false
 	}
+	want := "operator_attestation"
+	if kind == factoryRestartAttestation {
+		want = factoryAttestationKind
+	}
 	for _, h := range i.History {
-		if h.Kind == "operator_attestation" && h.EffectID == e.ID {
+		if h.Kind == want && h.EffectID == e.ID {
 			return true
 		}
 	}

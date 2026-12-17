@@ -720,6 +720,13 @@ func (c *FactoryController) finishCollector(effectID string, collector *factoryC
 // applyCollected journals what a collected turn proved: the step completed, the
 // delegated work it handed back, or — when nothing named the turn any more — an
 // uncertain effect with the recovery decision every unreadable step raises.
+//
+// A step the journal left uncertain because the bridge shut down before its turn
+// ended, or because its dispatch was cancelled, is completed too: the turn the
+// journal names the collection read is proof of what the step did, whatever the
+// shutdown or the cancellation left in the journal (fast restart, R2 decision
+// 6). That settles journals written by an image before a shutdown left the
+// turn in flight.
 func (c *FactoryController) applyCollected(item FactoryItem, e FactoryEffect, out FactoryOutcome, err error) {
 	c.mu.Lock()
 	closing := c.closing
@@ -734,13 +741,16 @@ func (c *FactoryController) applyCollected(item FactoryItem, e FactoryEffect, ou
 	if len(latest.Effects) == 0 {
 		return
 	}
-	if last := latest.Effects[len(latest.Effects)-1]; last.ID != e.ID || last.Status != "dispatched" {
+	last := latest.Effects[len(latest.Effects)-1]
+	if last.ID != e.ID || (last.Status != "dispatched" && last.Status != "uncertain") {
 		return
 	}
+	uncertain := last.Status == "uncertain"
 	if err != nil {
 		// Nothing proved what this turn did, so the step stays uncertain and the
 		// person's recovery decision stands, exactly as an unreadable dispatch
-		// did before a turn could be named.
+		// did before a turn could be named. A step that is already uncertain
+		// is left exactly as it stands.
 		_, _ = c.internalUpdate(latest, "collected_uncertain", func(dst *FactoryItem) error {
 			last := &dst.Effects[len(dst.Effects)-1]
 			if last.ID != e.ID || last.Status != "dispatched" {
@@ -756,8 +766,18 @@ func (c *FactoryController) applyCollected(item FactoryItem, e FactoryEffect, ou
 		delegated := *out.Delegated
 		_, _ = c.internalUpdate(latest, "collected_delegated", func(dst *FactoryItem) error {
 			last := &dst.Effects[len(dst.Effects)-1]
-			if last.ID != e.ID || last.Status != "dispatched" {
+			if last.ID != e.ID || (last.Status != "dispatched" && last.Status != "uncertain") {
 				return ErrFactoryConflict
+			}
+			if last.Status == "uncertain" {
+				// The turn is in flight again, waiting on the children it
+				// launched: the step keeps its dispatch and the recovery
+				// decision goes, exactly as a dispatched turn's does.
+				last.Status = "dispatched"
+				if dst.Decision != nil && dst.Decision.Kind == "recovery" {
+					dst.Decision = nil
+				}
+				dst.State = factoryStateAfterRecovery(e)
 			}
 			last.Delegated = &delegated
 			dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "delegated_waiting", EffectID: e.ID, Message: fmt.Sprintf("waiting on %d child(ren) the collected turn launched", len(delegated.ChildIDs))})
@@ -777,8 +797,18 @@ func (c *FactoryController) applyCollected(item FactoryItem, e FactoryEffect, ou
 	if latest.State == "recovering" && next.State == "recovering" {
 		next.State = factoryStateAfterRecovery(e)
 	}
+	if uncertain && next.State == "needs_input" {
+		// The step completed although the shutdown left it for a person: the
+		// item returns to the state its step runs in, exactly as it does after
+		// a recovery of that kind.
+		next.State = factoryStateAfterRecovery(e)
+	}
 	if next.State != "recovering" && next.Decision != nil && next.Decision.Kind == "recovery" {
 		next.Decision = nil
+	}
+	if uncertain {
+		next.History = append(next.History, FactoryEvent{At: c.now(), Kind: "collected", EffectID: e.ID,
+			Message: "the turn the journal named was collected after the step was left uncertain; its outcome completes the " + e.Kind + " step"})
 	}
 	_, _ = c.internalUpdate(latest, "collected", func(dst *FactoryItem) error {
 		*dst = next

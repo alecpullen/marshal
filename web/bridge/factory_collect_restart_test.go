@@ -142,6 +142,94 @@ func TestFactoryQuiesceLeavesACollectableTurnDispatched(t *testing.T) {
 	}
 }
 
+// shutdownUncertainItem turns the fixture's dispatched turn into a step a
+// shutdown already left uncertain, as an image before a collectable turn stayed
+// dispatched did: the step is uncertain and a person is asked to settle it,
+// while the worker's turn runs on.
+func shutdownUncertainItem(t *testing.T, fx *turnFixture) FactoryItem {
+	t.Helper()
+	if err := fx.ctrl.recordWorkerTurn(fx.item.ID, "op1", "turn-1", &FactoryPreTurn{OldFinalID: "final:turn-0", StackIndex: 1}); err != nil {
+		t.Fatal(err)
+	}
+	latest := storeItem(t, fx.store, fx.item.ID)
+	item, err := fx.store.Update(latest.ID, "shutdown", latest.Version, json.RawMessage(`{"shutdown":true}`), func(dst *FactoryItem) error {
+		dst.Effects[len(dst.Effects)-1].Status = "uncertain"
+		factoryDecision(dst, "recovery", "bridge shut down before effect outcome was confirmed", time.Now())
+		return nil
+	}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return item
+}
+
+// finishedTurn scripts the turn the journal names as one that ended with the
+// report its stack holds.
+func finishedTurn(fx *turnFixture, t *testing.T) {
+	t.Helper()
+	fx.tr.stackResult = turnStack(t, "turn-1", "the report")
+	fx.tr.results = map[string]json.RawMessage{
+		"session/turn":   json.RawMessage(`{"last":{"turnId":"turn-1","stopReason":"end_turn"}}`),
+		"session/status": json.RawMessage(`{}`),
+	}
+}
+
+// collectTurn reconciles the item with a controller over the fixture's journal,
+// waits for the collected step to settle, and returns the item as the journal
+// left it.
+func collectTurn(t *testing.T, fx *turnFixture, item FactoryItem, effectID string) FactoryItem {
+	t.Helper()
+	effects := &turnCollectEffects{fleet: fx.fleet, workers: fx.workers()}
+	c := NewFactoryController(fx.store, effects, time.Now)
+	fx.fleet.SetFactoryController(c)
+	c.admitAfterRecovery()
+	if _, err := c.reconcile(context.Background(), item, false, ""); err != nil {
+		t.Fatalf("recovery pass: %v", err)
+	}
+	from := item.Effects[len(item.Effects)-1].Status
+	return awaitStep(t, fx.store, item.ID, effectID, from)
+}
+
+// TestFactoryCollectedTurnCompletesAStepAHandoverLeftUncertain: a step an
+// image before this one left uncertain because the bridge shut down before its
+// turn ended is completed by the next image's collection too: the turn the
+// journal names is proof of what the step did, and the recovery decision the
+// shutdown raised is cleared, journalled as a collection.
+func TestFactoryCollectedTurnCompletesAStepAHandoverLeftUncertain(t *testing.T) {
+	old := factoryTurnCollectPoll
+	factoryTurnCollectPoll = time.Millisecond
+	t.Cleanup(func() { factoryTurnCollectPoll = old })
+
+	fx := newTurnFixture(t, "left-uncertain")
+	fx.item.Approvals = []FactoryApproval{{Plan: "plan", Spec: "spec"}}
+	uncertain := shutdownUncertainItem(t, fx)
+	finishedTurn(fx, t)
+
+	item := collectTurn(t, fx, uncertain, "op1")
+	last := item.Effects[len(item.Effects)-1]
+	if last.Status != "completed" {
+		t.Fatalf("the collected turn's step was left %q: %+v", last.Status, last)
+	}
+	if last.Outcome == nil || !last.Outcome.Confirmed || last.Outcome.Report == nil || last.Outcome.Report.Outcome != "complete" {
+		t.Fatalf("the step did not complete with the turn's outcome: %+v", last.Outcome)
+	}
+	if item.Decision != nil {
+		t.Fatalf("the recovery decision the shutdown raised was left in place: %+v", item.Decision)
+	}
+	if item.State == "needs_input" || item.State == "recovering" {
+		t.Fatalf("the item was left waiting for a person after its step completed: %q", item.State)
+	}
+	found := false
+	for _, h := range item.History {
+		if h.Kind == "collected" && h.EffectID == "op1" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("the journal does not record the collection of the uncertain step: %+v", item.History)
+	}
+}
+
 // TestFactoryCollectedTurnCompletesItsStepAcrossARestart: a worker's turn that
 // keeps running through a daemon restart is collected by the next image, and its
 // outcome completes the step it was dispatched for, as if no restart had

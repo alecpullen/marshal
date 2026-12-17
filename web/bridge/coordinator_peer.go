@@ -22,6 +22,23 @@ package bridge
 // The credential travels in contract.CoordinatorPeerTokenHeader, never in a URL:
 // a link carries addresses, and an address that carries a credential ends up in
 // a log, a history and a screenshot.
+//
+// The factory family sits beside the assignment family under the same prefix
+// (coordinator_peer_factory.go, coordinator_peer_factory_bundle.go):
+//
+//   - one route per factoryHost operation, under
+//     contract.CoordinatorPeerFactoryPrefix, so the same boundary holds: the
+//     network listener answers 404, the browser forwarding surface refuses
+//     the prefix and no container viewer may call it;
+//   - the authority is the grant's FactoryWorker, independent of the three
+//     assignment authorities (Web bridge's coordinator_grants.go);
+//   - each request is keyed by (origin, item, effect) and fingerprinted, and
+//     its receipt is written before the operation has any side effect, in a
+//     store beside the peer store (coordinator_peer_factory_store.go);
+//     "observe" is read-only and keyless;
+//   - a bundle uploaded to the host's mirror and a worker's result
+//     downloaded from it are two streamed routes with the host's bundleLimit
+//     and a time bound scaled to it, rather than the ten-second call bound.
 
 import (
 	"bytes"

@@ -120,7 +120,10 @@ Plan 2 implemented this decision with the local host behind the seam.
   This also means a host needs no network route to the forge, and the home
   needs no route from the host back to itself.
 
-### H4. Factory work under a grant
+### H4. Factory work under a grant — done
+
+Plan 4 implemented this decision: the peer and the peer implementation of the
+host seam now exist.
 
 - Factory work on a peer is a new authority on the existing grant,
   `FactoryWorker`, beside `CreateWorker`, `LinkThread` and `SteerThread`. The
@@ -137,6 +140,44 @@ Plan 2 implemented this decision with the local host behind the seam.
   refuses today.
 - **Revoking the grant** stops new work and stops the origin's running
   workers on that host. The home treats their workers as lost (H7).
+
+How it is built:
+
+- The authority is `CoordinatorPeerGrant.FactoryWorker`
+  (`web/bridge/contract/coordinator.go`), issued and revoked as the other
+  three already were. The host admits the family through
+  `coordinatorPeerStore.AuthorizeFactory`, and the host's owner revokes it
+  unchanged.
+- The family is `web/bridge/coordinator_peer_factory.go`: one route per
+  `factoryHost` operation under `CoordinatorPeerFactoryPrefix`, socket-only
+  like the assignment family. Each side-effecting request is keyed by
+  (origin, item, effect) and fingerprinted in `web/bridge/contract`'s
+  `CoordinatorPeerFactoryRequest` and `CoordinatorPeerFactoryReceipt`; its
+  receipt is written before the operation runs, in a store beside the peer
+  store (`coordinator_peer_factory_store.go`). `observe` is read-only and
+  keyless, and so are the other reads and idempotent controls.
+- Bundles travel on two streamed routes of the same family
+  (`coordinator_peer_factory_bundle.go`): `receive-bundle` uploads to the
+  host's mirror, and `produce-result` downloads a worker's result. Each
+  header (`CoordinatorPeerFactoryBundle`) is one line of JSON followed by
+  the bundle's bytes in the same stream; the host's `bundleLimit` bounds
+  the transfer and the time bound is scaled to it. A partial transfer fails
+  the length or checksum check and fetches nothing, and a retry starts
+  from the start.
+- On the host, the operations run on the host's own fleet behind the host
+  seam (`factoryLocalHost`), so the host's trust, sandbox, workspaces and
+  slot limit apply; the grant's project ID resolves the project root and
+  repository, and the approval the home sent carries its routes and
+  subagent snapshot. The host's agents carry the origin
+  (`Agent.FactoryOrigin`), so its own Studio shows whose work they are.
+  Revoking the grant stops the origin's running workers and marks their
+  receipts revoked, and a release pass after `checkoutGrace` reclaims their
+  checkouts.
+- On the home, `web/bridge/factory_host_peer.go` implements `factoryHost`
+  by calling the family through the host's tunnel socket with the
+  credential the home's private store holds. A dial that never opened is
+  `ErrFactoryUnreachable`, a refusal is a refusal, and an answer that was
+  lost is `ErrFactoryUncertain`, reconciled by repeating the same key.
 
 ### H5. Placement
 

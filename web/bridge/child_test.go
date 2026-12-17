@@ -78,6 +78,10 @@ func runHelperChild(mode string) {
 	// A helper started with --listen is the fake socket-served agent (fast
 	// restart, R1): it answers on a unix socket rather than over stdio.
 	if addr := helperListenAddr(); addr != "" {
+		if dir := scenarioDir(); dir != "" {
+			runTurnStatusAgent(addr, dir)
+			return
+		}
 		runHelperListener(addr)
 		return
 	}

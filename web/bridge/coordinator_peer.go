@@ -155,6 +155,11 @@ func (s *Server) coordinatorPeerRoutes(svc *coordinatorPeerService) {
 	for _, op := range coordinatorPeerFactoryOperations {
 		svc.mux.HandleFunc("POST "+contract.CoordinatorPeerFactoryPrefix+op, s.coordinatorPeerFactoryRoute(op))
 	}
+	// The two streamed bundle transfers are routes of their own, for the same
+	// operations: their bodies carry a bundle rather than one JSON answer
+	// (coordinator_peer_factory_bundle.go, design H4, decision 3).
+	svc.mux.HandleFunc("POST "+contract.CoordinatorPeerFactoryPrefix+"receive-bundle", s.coordinatorPeerFactoryReceiveBundleRoute)
+	svc.mux.HandleFunc("POST "+contract.CoordinatorPeerFactoryPrefix+"produce-result", s.coordinatorPeerFactoryProduceResultRoute)
 	svc.mux.HandleFunc("GET "+coordinatorPeerCredentialsPath, s.coordinatorPeerCredentialListRoute)
 	svc.mux.HandleFunc("POST "+coordinatorPeerCredentialsPath, s.coordinatorPeerCredentialPutRoute)
 	svc.mux.HandleFunc("DELETE "+coordinatorPeerCredentialsPath+"/{host}/{project}", s.coordinatorPeerCredentialDeleteRoute)

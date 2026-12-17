@@ -5536,6 +5536,259 @@ class CoordinatorPeerCredentialList {
   }
 }
 
+/// CoordinatorPeerFactoryRequest is one factory host operation the home asks a
+/// peer host to perform for one of its items.
+class CoordinatorPeerFactoryRequest {
+  const CoordinatorPeerFactoryRequest({
+    required this.origin,
+    required this.host,
+    required this.projectID,
+    required this.itemID,
+    this.effectID,
+    this.operation,
+    this.item,
+    this.payload,
+  });
+
+  /// Origin is the home daemon's instance identity; Host is the worker host's,
+  /// as the home believes it. A daemon that is not that instance refuses
+  /// the request rather than running work meant for another daemon.
+  final String origin;
+  final String host;
+  /// ProjectID is the host's project the grant covers. The operation runs
+  /// under the host's own trust, sandbox, workspaces and slot limit for it.
+  final String projectID;
+  /// ItemID and EffectID are the home's identities for the item and the
+  /// effect whose operation this is. They key the durable receipt with the
+  /// origin, so two homes may reuse both without colliding.
+  final String itemID;
+  final String? effectID;
+  /// Operation names the factoryHost operation; the route names it too, and
+  /// the host refuses a request that disagrees with its route.
+  final String? operation;
+  /// Item is the item as the home's journal holds it.
+  final Object? item;
+  /// Payload is the operation's own arguments.
+  final Object? payload;
+
+  factory CoordinatorPeerFactoryRequest.fromJson(Map<String, dynamic> json) {
+    return CoordinatorPeerFactoryRequest(
+      origin: json['origin'] as String,
+      host: json['host'] as String,
+      projectID: json['projectId'] as String,
+      itemID: json['itemId'] as String,
+      effectID: json['effectId'] as String?,
+      operation: json['operation'] as String?,
+      item: json['item'],
+      payload: json['payload'],
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['origin'] = origin;
+    json['host'] = host;
+    json['projectId'] = projectID;
+    json['itemId'] = itemID;
+    if (effectID != null) {
+      json['effectId'] = effectID;
+    }
+    if (operation != null) {
+      json['operation'] = operation;
+    }
+    if (item != null) {
+      json['item'] = item;
+    }
+    if (payload != null) {
+      json['payload'] = payload;
+    }
+    return json;
+  }
+}
+
+/// CoordinatorPeerFactoryReceipt is a worker host's durable answer for one
+/// factory operation: what it decided, and the operation's own result.
+class CoordinatorPeerFactoryReceipt {
+  const CoordinatorPeerFactoryReceipt({
+    required this.origin,
+    required this.host,
+    required this.projectID,
+    required this.itemID,
+    this.effectID,
+    this.operation,
+    required this.state,
+    this.result,
+    this.failure,
+    this.revoked,
+    required this.createdAt,
+    required this.updatedAt,
+  });
+
+  final String origin;
+  final String host;
+  final String projectID;
+  final String itemID;
+  final String? effectID;
+  final String? operation;
+  /// State is CoordinatorPeerFactoryDispatched, Done, Refused, Uncertain or
+  /// Revoked.
+  final String state;
+  /// Result is the operation's own result, when the state is done.
+  final Object? result;
+  /// Failure is the machine-readable reason when the state is refused or
+  /// uncertain.
+  final String? failure;
+  /// Revoked is set once the grant that admitted this operation is revoked:
+  /// the origin's worker is stopped and its checkout follows the release
+  /// rule (design H4, decision 5).
+  final bool? revoked;
+  final String createdAt;
+  final String updatedAt;
+
+  factory CoordinatorPeerFactoryReceipt.fromJson(Map<String, dynamic> json) {
+    return CoordinatorPeerFactoryReceipt(
+      origin: json['origin'] as String,
+      host: json['host'] as String,
+      projectID: json['projectId'] as String,
+      itemID: json['itemId'] as String,
+      effectID: json['effectId'] as String?,
+      operation: json['operation'] as String?,
+      state: json['state'] as String,
+      result: json['result'],
+      failure: json['failure'] as String?,
+      revoked: json['revoked'] as bool?,
+      createdAt: json['createdAt'] as String,
+      updatedAt: json['updatedAt'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['origin'] = origin;
+    json['host'] = host;
+    json['projectId'] = projectID;
+    json['itemId'] = itemID;
+    if (effectID != null) {
+      json['effectId'] = effectID;
+    }
+    if (operation != null) {
+      json['operation'] = operation;
+    }
+    json['state'] = state;
+    if (result != null) {
+      json['result'] = result;
+    }
+    if (failure != null) {
+      json['failure'] = failure;
+    }
+    if (revoked != null) {
+      json['revoked'] = revoked;
+    }
+    json['createdAt'] = createdAt;
+    json['updatedAt'] = updatedAt;
+    return json;
+  }
+}
+
+/// CoordinatorPeerFactoryBundle is the header of one streamed bundle transfer
+/// between a home and a worker host (design H4, decision 3). The bundle's bytes
+/// follow the header in the same stream, bounded by the host's bundleLimit, and
+/// the transfer's time bound is scaled to that limit rather than the ten-second
+/// call bound.
+///
+/// Upload to the host and result download from the host use the same header:
+/// Offer, Size and SHA256 are what the receiving side verifies before anything
+/// is fetched, and a partial transfer leaves nothing applied.
+class CoordinatorPeerFactoryBundle {
+  const CoordinatorPeerFactoryBundle({
+    required this.origin,
+    required this.host,
+    required this.projectID,
+    required this.itemID,
+    this.effectID,
+    this.operation,
+    this.offer,
+    required this.size,
+    required this.sha256,
+    this.worker,
+    this.base,
+    this.headSHA,
+    this.treeSHA,
+  });
+
+  final String origin;
+  final String host;
+  final String projectID;
+  final String itemID;
+  final String? effectID;
+  final String? operation;
+  /// Offer is plan 3's bundle offer: the ref each wanted commit must end up
+  /// on, the receiver's prerequisites, and whether the bundle is full.
+  final Object? offer;
+  /// Size and SHA256 are the bundle's length and checksum.
+  final int size;
+  final String sha256;
+  /// Worker and Base name the worker and the base a result bundle is made
+  /// from; HeadSHA and TreeSHA are the result it carries.
+  final FactoryWorker? worker;
+  final String? base;
+  final String? headSHA;
+  final String? treeSHA;
+
+  factory CoordinatorPeerFactoryBundle.fromJson(Map<String, dynamic> json) {
+    return CoordinatorPeerFactoryBundle(
+      origin: json['origin'] as String,
+      host: json['host'] as String,
+      projectID: json['projectId'] as String,
+      itemID: json['itemId'] as String,
+      effectID: json['effectId'] as String?,
+      operation: json['operation'] as String?,
+      offer: json['offer'],
+      size: (json['size'] as num).toInt(),
+      sha256: json['sha256'] as String,
+      worker: _objectOrNull(
+        json['worker'],
+        FactoryWorker.fromJson,
+      ),
+      base: json['base'] as String?,
+      headSHA: json['headSha'] as String?,
+      treeSHA: json['treeSha'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['origin'] = origin;
+    json['host'] = host;
+    json['projectId'] = projectID;
+    json['itemId'] = itemID;
+    if (effectID != null) {
+      json['effectId'] = effectID;
+    }
+    if (operation != null) {
+      json['operation'] = operation;
+    }
+    if (offer != null) {
+      json['offer'] = offer;
+    }
+    json['size'] = size;
+    json['sha256'] = sha256;
+    if (worker != null) {
+      json['worker'] = worker!.toJson();
+    }
+    if (base != null) {
+      json['base'] = base;
+    }
+    if (headSHA != null) {
+      json['headSha'] = headSHA;
+    }
+    if (treeSHA != null) {
+      json['treeSha'] = treeSHA;
+    }
+    return json;
+  }
+}
+
 /// DaemonInfo is what GET /api/daemon answers about the local daemon.
 class DaemonInfo {
   const DaemonInfo({

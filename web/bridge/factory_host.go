@@ -158,6 +158,10 @@ type factoryLocalHost struct {
 	// bound when the host belongs to one; a bare host (no adapter behind it)
 	// runs the legacy command check alone.
 	runPrePush func(ctx context.Context, item FactoryItem, effect FactoryEffect, worker FactoryWorker, dir, base, head, tree string, out *FactoryOutcome) bool
+	// origin is the home's instance identity, when another daemon's factory
+	// runs a worker on this daemon: its agents carry it (multi-host factory
+	// design H4, decision 4). Empty for this daemon's own factory.
+	origin string
 }
 
 func newFactoryLocalHost(fleet *Fleet, workers *factoryWorkers, git *factoryGit) *factoryLocalHost {
@@ -173,6 +177,9 @@ func newFactoryLocalHost(fleet *Fleet, workers *factoryWorkers, git *factoryGit)
 func (h *factoryLocalHost) Spawn(ctx context.Context, item FactoryItem, role, effectID string) (FactoryWorker, error) {
 	if h.fleet == nil {
 		return FactoryWorker{}, fmt.Errorf("%w: fleet unavailable", ErrFactoryRefused)
+	}
+	if h.origin != "" {
+		return h.fleet.SpawnFactoryWorkerFrom(ctx, item, role, effectID, h.origin)
 	}
 	return h.fleet.SpawnFactoryWorker(ctx, item, role, effectID)
 }

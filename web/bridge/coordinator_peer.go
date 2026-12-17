@@ -75,6 +75,12 @@ type coordinatorPeerService struct {
 	// resolves once and the second reads the receipt the first wrote.
 	dispatchMu    sync.Mutex
 	dispatchLocks map[string]*sync.Mutex
+	// factory is the factory family's half: the durable receipts for the
+	// host operations a home runs here (coordinator_peer_factory.go).
+	factory *coordinatorPeerFactoryService
+	// fleet is the daemon's own, which the factory family's operations run
+	// on, under its trust, sandbox, workspaces and slot limit.
+	fleet *Fleet
 }
 
 // lock serializes one owned assignment's resolution and returns the release.
@@ -103,7 +109,7 @@ func (s *Server) coordinatorPeerSetup(fleet *Fleet) {
 	if fleet == nil || fleet.stateDir == "" {
 		return
 	}
-	svc := &coordinatorPeerService{mux: http.NewServeMux(), dispatchLocks: map[string]*sync.Mutex{}}
+	svc := &coordinatorPeerService{mux: http.NewServeMux(), dispatchLocks: map[string]*sync.Mutex{}, fleet: fleet}
 	svc.now = fleet.now
 	if svc.now == nil {
 		svc.now = time.Now
@@ -116,6 +122,16 @@ func (s *Server) coordinatorPeerSetup(fleet *Fleet) {
 	} else {
 		svc.store = store
 	}
+	// The factory family's receipts are a store beside the peer store: one
+	// location per operation, written before its side effect (design H4).
+	factory := &coordinatorPeerFactoryService{now: svc.now, fleet: fleet, byKey: map[string]*sync.Mutex{}}
+	factoryStore, ferr := openCoordinatorPeerFactoryStore(filepath.Join(fleet.stateDir, coordinatorPeerFactoryStateSubpath), svc.now)
+	if ferr != nil {
+		factory.openErr = ferr
+	} else {
+		factory.store = factoryStore
+	}
+	svc.factory = factory
 	s.coordinatorPeerRoutes(svc)
 	s.coordinatorPeers = svc
 }
@@ -132,6 +148,13 @@ func (s *Server) coordinatorPeerRoutes(svc *coordinatorPeerService) {
 	svc.mux.HandleFunc("GET "+coordinatorPeerGrantsPath, s.coordinatorPeerGrantListRoute)
 	svc.mux.HandleFunc("POST "+coordinatorPeerGrantsPath, s.coordinatorPeerGrantIssueRoute)
 	svc.mux.HandleFunc("DELETE "+coordinatorPeerGrantsPath+"/{id}", s.coordinatorPeerGrantRevokeRoute)
+	// The factory family: one route per factoryHost operation, under its own
+	// prefix inside the peer interface's (coordinator_peer_factory.go). The
+	// family's prefix is inside coordinatorPeerPrefix, so socketOnly refuses it
+	// on the browser's forwarding surface and no container viewer names it.
+	for _, op := range coordinatorPeerFactoryOperations {
+		svc.mux.HandleFunc("POST "+contract.CoordinatorPeerFactoryPrefix+op, s.coordinatorPeerFactoryRoute(op))
+	}
 	svc.mux.HandleFunc("GET "+coordinatorPeerCredentialsPath, s.coordinatorPeerCredentialListRoute)
 	svc.mux.HandleFunc("POST "+coordinatorPeerCredentialsPath, s.coordinatorPeerCredentialPutRoute)
 	svc.mux.HandleFunc("DELETE "+coordinatorPeerCredentialsPath+"/{host}/{project}", s.coordinatorPeerCredentialDeleteRoute)

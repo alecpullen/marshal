@@ -69,9 +69,14 @@ type Agent struct {
 	FactoryItemID        string `json:"factoryItemId,omitempty"`
 	FactoryRole          string `json:"factoryRole,omitempty"`
 	FactorySpawnEffectID string `json:"factorySpawnEffectId,omitempty"`
-	FactoryParked        bool   `json:"factoryParked,omitempty"`
-	Project              string `json:"project"`
-	Name                 string `json:"name,omitempty"`
+	// FactoryOrigin is the instance identity of the home whose factory started
+	// this worker, when another daemon runs it on this host: the host's own
+	// Studio shows whose work it is (multi-host factory design H4, decision 4).
+	// It is empty for the local factory's own workers.
+	FactoryOrigin string `json:"factoryOrigin,omitempty"`
+	FactoryParked bool   `json:"factoryParked,omitempty"`
+	Project       string `json:"project"`
+	Name          string `json:"name,omitempty"`
 	// Mode and Auto are the starting interaction defaults this agent was
 	// spawned with, never its current grants. Auto is optional: nil means the
 	// spawn named no Auto, which is not the same as an explicit false.

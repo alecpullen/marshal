@@ -163,6 +163,18 @@ func pinFactorySessionSubagents(s FactorySubagentSettings) factorySessionSubagen
 }
 
 func (f *Fleet) SpawnFactoryWorker(ctx context.Context, item FactoryItem, role, effectID string) (FactoryWorker, error) {
+	return f.spawnFactoryWorkerFrom(ctx, item, role, effectID, "")
+}
+
+// SpawnFactoryWorkerFrom is SpawnFactoryWorker for a worker another daemon's
+// factory runs on this host: the agent carries the home's instance identity,
+// so the host's own Studio shows whose work it is (multi-host factory design
+// H4, decision 4). The local factory's own workers carry none.
+func (f *Fleet) SpawnFactoryWorkerFrom(ctx context.Context, item FactoryItem, role, effectID, origin string) (FactoryWorker, error) {
+	return f.spawnFactoryWorkerFrom(ctx, item, role, effectID, origin)
+}
+
+func (f *Fleet) spawnFactoryWorkerFrom(ctx context.Context, item FactoryItem, role, effectID, origin string) (FactoryWorker, error) {
 	if item.ID == "" || effectID == "" || (role != "implementer" && role != "reviewer") {
 		return FactoryWorker{}, fmt.Errorf("factory: invalid worker identity")
 	}
@@ -241,7 +253,7 @@ func (f *Fleet) SpawnFactoryWorker(ctx context.Context, item FactoryItem, role, 
 			Worker:  role + ":" + effectID,
 		}
 	}
-	id, err := f.spawn(ctx, conf.ProjectRoot, opts, &factorySpawnTag{itemID: item.ID, role: role, effectID: effectID, native: conf.Native, branch: branch})
+	id, err := f.spawn(ctx, conf.ProjectRoot, opts, &factorySpawnTag{itemID: item.ID, role: role, effectID: effectID, native: conf.Native, branch: branch, origin: origin})
 	if err != nil {
 		return FactoryWorker{}, err
 	}

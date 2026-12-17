@@ -643,6 +643,19 @@ type factoryCollector struct {
 	cancel context.CancelFunc
 }
 
+// factoryCollectableTurn reports whether effect e is a worker turn the next image
+// can collect from the worker's own session: an implement or review turn that
+// names its turn, its pre-turn facts and its worker, and has no delegated work.
+// A shutdown leaves such an effect dispatched so the next boot collects it
+// (fast restart, R2 decision 6), and the recovery pass collects it from there;
+// every other effect is marked uncertain as before.
+func factoryCollectableTurn(e FactoryEffect) bool {
+	if e.Kind != "implement" && e.Kind != "review" {
+		return false
+	}
+	return e.Worker != nil && e.TurnID != "" && e.PreTurn != nil && e.Delegated == nil
+}
+
 // collectWorkerEffect completes a dispatched worker effect from the turn the
 // journal named, when that worker's runtime is live again (fast restart, R2
 // decision 6). It reports whether it took the effect over; false leaves it to
@@ -656,10 +669,7 @@ func (c *FactoryController) collectWorkerEffect(item FactoryItem, e FactoryEffec
 	if c.effects == nil {
 		return item, false
 	}
-	if e.Kind != "implement" && e.Kind != "review" {
-		return item, false
-	}
-	if e.Worker == nil || e.TurnID == "" || e.PreTurn == nil || e.Delegated != nil {
+	if !factoryCollectableTurn(e) {
 		return item, false
 	}
 	host, err := c.hostForWorker(item, e.Worker)

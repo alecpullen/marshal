@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -52,6 +53,92 @@ func awaitStep(t *testing.T, s *FactoryStore, id, effectID, from string) Factory
 			t.Fatalf("the step %s stayed %q: %+v", effectID, last.Status, last)
 		}
 		time.Sleep(time.Millisecond)
+	}
+}
+
+// quiesceEffect shapes an item whose newest effect is a dispatched effect of
+// the kind and shape given, runs a shutdown's Quiesce over the journal, and
+// returns the item as the shutdown left it.
+func quiesceEffect(t *testing.T, request, kind string, shape func(*FactoryEffect)) FactoryItem {
+	t.Helper()
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	req := factoryReq()
+	req.RequestID = request
+	created, err := s.Create(req, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := s.Update(created.ID, request+"-shape", created.Version, json.RawMessage(`{"shape":true}`), func(dst *FactoryItem) error {
+		w := FactoryWorker{AgentID: "implementer", SessionID: "session", Role: factoryEffectRole(kind), SpawnEffectID: "spawn"}
+		dst.State = "implementing"
+		dst.Workers = []FactoryWorker{w}
+		dst.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, ImplementEffectID: "op1", BaseSHA: "base", StartedAt: time.Now()}}
+		e := FactoryEffect{ID: "op1", Kind: kind, Status: "dispatched", WorkerRole: w.Role, Round: 1, ApprovalRevision: 1, Worker: &dst.Workers[0]}
+		shape(&e)
+		dst.Effects = []FactoryEffect{e}
+		return nil
+	}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := NewFactoryController(s, &recoveryEffects{}, time.Now)
+	if err := c.Quiesce(); err != nil {
+		t.Fatal(err)
+	}
+	return storeItem(t, s, item.ID)
+}
+
+// TestFactoryQuiesceLeavesACollectableTurnDispatched: a shutdown leaves an
+// implement or review effect that names its turn dispatched for the next image
+// to collect, so no person is asked to settle a step the factory can read
+// (fast restart, R2 decision 6). Every other effect is still marked uncertain
+// with the recovery decision, as before.
+func TestFactoryQuiesceLeavesACollectableTurnDispatched(t *testing.T) {
+	named := func(e *FactoryEffect) {
+		e.TurnID = "turn-1"
+		e.PreTurn = &FactoryPreTurn{OldFinalID: "final:turn-0", StackIndex: 1}
+	}
+	for _, tc := range []struct {
+		name   string
+		kind   string
+		shape  func(*FactoryEffect)
+		status string
+	}{
+		{"implement turn", "implement", named, "dispatched"},
+		{"review turn", "review", named, "dispatched"},
+		{"implement with no turn", "implement", func(*FactoryEffect) {}, "uncertain"},
+		{"implement with no pre-turn", "implement", func(e *FactoryEffect) { e.TurnID = "turn-1" }, "uncertain"},
+		{"review with no worker", "review", func(e *FactoryEffect) { named(e); e.Worker = nil }, "uncertain"},
+		{"delegated turn", "implement", func(e *FactoryEffect) {
+			named(e)
+			e.Delegated = &FactoryDelegatedTurn{EffectID: "op1", WorkerID: "implementer", SessionID: "session",
+				ParentTurnID: "turn-1", ContinuationID: "cont-1", State: factoryDelegatedDispatched}
+		}, "uncertain"},
+		{"publish", "publish", named, "uncertain"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			item := quiesceEffect(t, "quiesce-"+strings.ReplaceAll(tc.name, " ", "-"), tc.kind, tc.shape)
+			last := item.Effects[len(item.Effects)-1]
+			if last.Status != tc.status {
+				t.Fatalf("the shutdown left the %s effect %q, want %q", last.Kind, last.Status, tc.status)
+			}
+			if tc.status == "dispatched" {
+				if item.Decision != nil {
+					t.Fatalf("a collectable turn raised a recovery decision: %+v", item.Decision)
+				}
+				if last.TurnID != "turn-1" || last.PreTurn == nil {
+					t.Fatalf("the shutdown dropped the turn the step names: %+v", last)
+				}
+				return
+			}
+			if item.Decision == nil || item.Decision.Kind != "recovery" {
+				t.Fatalf("the shutdown did not leave the step for the next image: %+v", last)
+			}
+		})
 	}
 }
 

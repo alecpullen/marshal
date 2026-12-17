@@ -332,3 +332,65 @@ func TestFactoryFreshRunEffectAsksForAFreshRunNotAReRun(t *testing.T) {
 		t.Fatalf("fresh run outcome = %+v, want the check recorded skipped", out)
 	}
 }
+
+// TestFactoryRepairPromptNamesTheBaseTheRunTested proves design D6's
+// fresh-ci-run prompt rule: a repair sent for a failed check names the base the
+// failing run merged with, and when that is not the target branch's head it
+// tells the implementer to merge the target and reproduce on the merge before
+// changing code.
+func TestFactoryRepairPromptNamesTheBaseTheRunTested(t *testing.T) {
+	now := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+
+	t.Run("a run on the target as it is now", func(t *testing.T) {
+		i := stalePromptItem("main-now")
+		e := factoryNext(&i, "implement", "implementer", 2, now)
+		prompt, err := BuildFactoryPrompt(i, *e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(prompt, "That check ran on your head merged with the target commit main-now.") {
+			t.Fatalf("the prompt does not name the base the failing run merged with:\n%s", prompt)
+		}
+		if strings.Contains(prompt, "git merge main") {
+			t.Fatalf("a run on the target as it is now told the implementer to merge it:\n%s", prompt)
+		}
+	})
+
+	t.Run("a run on an older target", func(t *testing.T) {
+		i := stalePromptItem("old-main")
+		e := factoryNext(&i, "implement", "implementer", 2, now)
+		prompt, err := BuildFactoryPrompt(i, *e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{
+			"merged with the target commit old-main",
+			"older target",
+			"main-now",
+			"reproduce the failure on the merge before you change any code",
+			"git fetch origin main, then git merge main",
+		} {
+			if !strings.Contains(prompt, want) {
+				t.Errorf("the prompt lacks %q:\n%s", want, prompt)
+			}
+		}
+	})
+}
+
+// stalePromptItem is an item whose newest round's failed check ran against the
+// target as it is now ("main-now") on the surface and older, in the failure,
+// when the round recorded the target head the factory read (design D6,
+// fresh-ci-run).
+func stalePromptItem(runBase string) FactoryItem {
+	i := loopItem()
+	i.State = "repairing"
+	i.Rounds = []FactoryRound{{
+		Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head", TreeSHA: "tree",
+		TargetHead: "main-now",
+		CI: &FactoryCI{HeadSHA: "head", Complete: true, Checks: []FactoryCheck{{
+			Key: conflictCheck, SHA: "head", Status: "completed", Conclusion: "failure", RunBase: runBase, LogTail: "the suite failed",
+		}}},
+	}}
+	i.Effects = []FactoryEffect{{ID: "implement-1", Kind: "implement", Status: "completed", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1}}
+	return i
+}

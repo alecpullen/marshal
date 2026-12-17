@@ -84,6 +84,28 @@ type factoryRun struct {
 	App        struct {
 		ID int64 `json:"id"`
 	} `json:"app"`
+	// PullRequests are the pull requests GitHub associates with the check run:
+	// a pull_request run carries one, and its base is the base the run merged
+	// with when the run's event fired (design D6, fresh-ci-run). A push run
+	// carries none, so what it tested cannot be said.
+	PullRequests []struct {
+		Number int `json:"number"`
+		Base   struct {
+			Ref string `json:"ref"`
+			SHA string `json:"sha"`
+		} `json:"base"`
+	} `json:"pull_requests"`
+}
+
+// factoryRunBase answers the base a pull_request run merged the item's head
+// with, or "" when the run is not a pull_request run and GitHub cannot say.
+func (r factoryRun) factoryRunBase() string {
+	for _, p := range r.PullRequests {
+		if p.Number > 0 && p.Base.SHA != "" {
+			return p.Base.SHA
+		}
+	}
+	return ""
 }
 
 func (g *githubForge) ObserveFactoryCI(ctx context.Context, repo Repo, sha string, cred Credential) (FactoryCI, error) {
@@ -134,7 +156,7 @@ func (g *githubForge) ObserveFactoryCI(ctx context.Context, repo Repo, sha strin
 		return ci, fmt.Errorf("truncated check runs: got %d of %d", count, total)
 	}
 	for k, r := range runs {
-		c := FactoryCheck{Key: k, ID: strconv.FormatInt(r.ID, 10), SHA: r.SHA, Status: r.Status, Conclusion: r.Conclusion, URL: r.URL, ObservedAt: ci.ObservedAt, CompletedAt: r.Completed}
+		c := FactoryCheck{Key: k, ID: strconv.FormatInt(r.ID, 10), SHA: r.SHA, Status: r.Status, Conclusion: r.Conclusion, URL: r.URL, ObservedAt: ci.ObservedAt, CompletedAt: r.Completed, RunBase: r.factoryRunBase()}
 		if r.Status == "completed" && r.Conclusion == "failure" {
 			check := CheckInfo{ID: r.ID, Name: r.Name, Conclusion: r.Conclusion, URL: r.URL, Ref: sha}
 			if m := githubJobRe.FindStringSubmatch(r.URL); len(m) > 1 {

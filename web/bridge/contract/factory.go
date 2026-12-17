@@ -573,6 +573,14 @@ type FactoryCheck struct {
 	// replaced (design D6). It is omitted when the forge does not say, so a
 	// record journalled before it existed replays unchanged.
 	CompletedAt *time.Time `json:"completedAt,omitempty"`
+	// RunBase is the base the failed check's run merged the item's head with,
+	// recorded when the run is a pull_request run and the forge can say (design
+	// D6, fresh-ci-run). A forge that cannot say — a commit status, or a check
+	// run with no pull request — leaves it empty, which is treated as a stale
+	// run: the confirmation then asks for a fresh run rather than re-running
+	// the report in place. It is omitted when empty, so a record journalled
+	// before it existed replays unchanged.
+	RunBase string `json:"runBase,omitempty"`
 }
 
 type FactoryCI struct {

@@ -10751,6 +10751,7 @@ class FactoryCheck {
     required this.logTail,
     required this.observedAt,
     this.completedAt,
+    this.runBase,
   });
 
   final FactoryCheckKey key;
@@ -10767,6 +10768,14 @@ class FactoryCheck {
   /// replaced (design D6). It is omitted when the forge does not say, so a
   /// record journalled before it existed replays unchanged.
   final String? completedAt;
+  /// RunBase is the base the failed check's run merged the item's head with,
+  /// recorded when the run is a pull_request run and the forge can say (design
+  /// D6, fresh-ci-run). A forge that cannot say — a commit status, or a check
+  /// run with no pull request — leaves it empty, which is treated as a stale
+  /// run: the confirmation then asks for a fresh run rather than re-running
+  /// the report in place. It is omitted when empty, so a record journalled
+  /// before it existed replays unchanged.
+  final String? runBase;
 
   factory FactoryCheck.fromJson(Map<String, dynamic> json) {
     return FactoryCheck(
@@ -10782,6 +10791,7 @@ class FactoryCheck {
       logTail: json['logTail'] as String,
       observedAt: json['observedAt'] as String,
       completedAt: json['completedAt'] as String?,
+      runBase: json['runBase'] as String?,
     );
   }
 
@@ -10797,6 +10807,9 @@ class FactoryCheck {
     json['observedAt'] = observedAt;
     if (completedAt != null) {
       json['completedAt'] = completedAt;
+    }
+    if (runBase != null) {
+      json['runBase'] = runBase;
     }
     return json;
   }

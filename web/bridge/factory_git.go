@@ -888,9 +888,21 @@ func (g *factoryGit) TreeOf(ctx context.Context, item FactoryItem, sha string) (
 	if _, err := g.git(ctx, mirror, "cat-file", "-e", sha+"^{commit}"); err != nil {
 		// The mirror's refresh did not bring a commit the forge just made:
 		// fetch the branch it was pushed to once, by name, as a restack
-		// fetches a base a need moved.
-		if _, ferr := g.fleet.git.runCtx(ctx, mirror, Credential{}, "fetch", "origin", sha); ferr != nil {
-			return "", fmt.Errorf("factory: %s is not in the mirror", factorySeedShortSHA(sha))
+		// fetches a base a need moved. A push run's commit is on no branch
+		// of the item, and is fetched by its sha instead. Both fetches carry
+		// the repository's credential: the mirror may be of a private
+		// repository whose remote refuses an anonymous fetch.
+		fetched := false
+		if len(item.PRs) > 0 && item.PRs[len(item.PRs)-1].HeadRef != "" {
+			branch := item.PRs[len(item.PRs)-1].HeadRef
+			if _, ferr := g.fleet.git.runCtx(ctx, mirror, cred, "fetch", "origin", "+refs/heads/"+branch+":refs/heads/"+branch); ferr == nil {
+				fetched = true
+			}
+		}
+		if !fetched {
+			if _, ferr := g.fleet.git.runCtx(ctx, mirror, cred, "fetch", "origin", sha); ferr != nil {
+				return "", fmt.Errorf("factory: %s is not in the mirror", factorySeedShortSHA(sha))
+			}
 		}
 		if _, err := g.git(ctx, mirror, "cat-file", "-e", sha+"^{commit}"); err != nil {
 			return "", fmt.Errorf("factory: %s is not in the mirror", factorySeedShortSHA(sha))

@@ -438,6 +438,14 @@ func factoryCheckStale(c FactoryCheck, target string) bool {
 // (design D6, fresh-ci-run). A round whose checks the forge could not place,
 // or whose target head was never read, is not known to be stale, so the round
 // costs its allowance as it always did.
+//
+// The unknown base differs from factoryCheckStale on purpose: there, nothing
+// says the run tested the target it has now, so D6's confirmation asks for a
+// fresh run (a fresh run is "skipped" when the forge cannot ask for one, and
+// the item goes back as it always did). Here, decision 4 costs no allowance
+// only for a round whose checks "ran against an older target": an unknown
+// base does not say that, so a forge that cannot place a run leaves the round
+// costing its allowance and the item repair as it always did.
 func factoryRoundChecksStale(r FactoryRound) bool {
 	if r.TargetHead == "" {
 		return false

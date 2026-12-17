@@ -1049,8 +1049,9 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 //
 // The head the means pushed is journalled like any push: it is the item's new
 // head, the round stands on it, and the item waits for its checks. A forge that
-// cannot ask for a fresh run records the check as skipped, so the item goes
-// back as it always did.
+// cannot ask for a fresh run, or whose branch already had the target in it and
+// so pushed nothing, records the check as skipped, so the item goes back as it
+// always did: with no fresh run asked for, a later pass must not ask again.
 func (f *factoryEffects) freshRun(ctx context.Context, item FactoryItem, e FactoryEffect) (FactoryOutcome, error) {
 	out := FactoryOutcome{EffectID: e.ID}
 	repo, baseForge, _, cred, err := f.forge(ctx, item)
@@ -1086,33 +1087,53 @@ func (f *factoryEffects) freshRun(ctx context.Context, item FactoryItem, e Facto
 			// The forge cannot ask for a fresh run of this branch: the item
 			// goes back as it always did, and the check is recorded so it is
 			// not asked for again (design D6).
-			for _, c := range failed {
-				if _, ok := factoryRoundRerun(r, c.Key); ok {
-					continue
-				}
-				out.Reruns = append(out.Reruns, FactoryCheckRerun{Key: c.Key, FailedID: c.ID, FailedURL: c.URL, Skipped: true})
-			}
+			freshRunSkipped(&out, r, failed)
 			out.Confirmed = true
 			return out, nil
 		}
 		return out, fmt.Errorf("%w: fresh run %s: %v", ErrFactoryUncertain, check.Name, err)
 	}
-	out.HeadSHA, out.BaseSHA = run.HeadSHA, run.BaseSHA
-	if run.HeadSHA != "" {
-		// The head the means pushed is the item's new head, and the journal
-		// records its tree as it does any push's.
-		read := f.freshTree
-		if read == nil {
-			read = f.git.TreeOf
-		}
-		tree, err := read(ctx, item, run.HeadSHA)
-		if err != nil {
-			return out, fmt.Errorf("%w: fresh run tree: %v", ErrFactoryUncertain, err)
-		}
-		out.TreeSHA = tree
+	if run.HeadSHA == "" {
+		// The branch already had the target in it: the means pushed nothing
+		// and asked for no fresh run, so the check is recorded as skipped, as
+		// a forge that cannot ask for one is. Nothing else would stop the
+		// next pass asking for the same fresh run again (design D6).
+		freshRunSkipped(&out, r, failed)
+		out.Confirmed = true
+		return out, nil
 	}
+	out.HeadSHA, out.BaseSHA = run.HeadSHA, run.BaseSHA
+	// The head the means pushed is the item's new head, and the journal
+	// records its tree as it does any push's. A head with no tree the bridge
+	// could read is not a push the journal can stand the round on: it is left
+	// uncertain rather than confirmed with no evidence, which would drop the
+	// moved head and ask for the fresh run all over again.
+	read := f.freshTree
+	if read == nil {
+		read = f.git.TreeOf
+	}
+	tree, err := read(ctx, item, run.HeadSHA)
+	if err != nil {
+		return out, fmt.Errorf("%w: fresh run tree: %v", ErrFactoryUncertain, err)
+	}
+	if tree == "" {
+		return out, fmt.Errorf("%w: fresh run tree is empty", ErrFactoryUncertain)
+	}
+	out.TreeSHA = tree
 	out.Confirmed = true
 	return out, nil
+}
+
+// freshRunSkipped records every failed check of the round that has no re-run
+// asked for yet as skipped, so D6's confirmation does not ask for a fresh run
+// of it again and the item goes back for repair as it always did.
+func freshRunSkipped(out *FactoryOutcome, r FactoryRound, failed []FactoryCheck) {
+	for _, c := range failed {
+		if _, ok := factoryRoundRerun(r, c.Key); ok {
+			continue
+		}
+		out.Reruns = append(out.Reruns, FactoryCheckRerun{Key: c.Key, FailedID: c.ID, FailedURL: c.URL, Skipped: true})
+	}
 }
 
 // Cancel sends the existing ACP turn cancellation after the stop command is durable.

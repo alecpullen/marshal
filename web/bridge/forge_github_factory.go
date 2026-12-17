@@ -472,8 +472,10 @@ func githubRerunError(err error) error {
 // The head GitHub reports after the update is what the factory journals like
 // any push. A branch the target was already in leaves the head where it was,
 // and the fresh run is the update's own push of nothing: GitHub's 422 "branch
-// cannot be updated" is a conflict the factory repairs itself, and its 409 says
-// another update is in progress, neither of which is a fresh run asked for.
+// cannot be updated" is a conflict the factory repairs itself, so it is
+// ErrFactoryCheckFreshUnsupported and the item goes back as it always did.
+// A 409 says another update is in progress, which is transient: it is left
+// uncertain so the next pass asks again, not skipped for the round.
 func (g *githubForge) FreshFactoryCheck(ctx context.Context, repo Repo, pr FactoryPR, check CheckInfo, cred Credential) (FactoryFreshRun, error) {
 	if pr.Number <= 0 || pr.HeadSHA == "" {
 		return FactoryFreshRun{}, fmt.Errorf("incomplete factory fresh run request")
@@ -492,10 +494,11 @@ func (g *githubForge) FreshFactoryCheck(ctx context.Context, repo Repo, pr Facto
 	}
 	if err = doJSON(ctx, g.client, req, nil); err != nil {
 		var fae *forgeAPIError
-		if errors.As(err, &fae) && (fae.statusCode == http.StatusUnprocessableEntity || fae.statusCode == http.StatusConflict) {
-			// GitHub would not update the branch: it conflicts with its target,
-			// or another update of it is in progress, so nothing fresh was
-			// asked for.
+		if errors.As(err, &fae) && fae.statusCode == http.StatusUnprocessableEntity {
+			// GitHub would not update the branch: it conflicts with its
+			// target, so nothing fresh was asked for. A 409 (another update in
+			// progress) is transient and is returned as it is, so the item
+			// leaves the round uncertain rather than skipped.
 			return FactoryFreshRun{}, fmt.Errorf("%w: %v", ErrFactoryCheckFreshUnsupported, err)
 		}
 		return FactoryFreshRun{}, err

@@ -144,6 +144,18 @@ func TestFactoryGitHubFreshRunUpdatesTheBranchWithTheTarget(t *testing.T) {
 	if !errors.Is(err, ErrFactoryCheckFreshUnsupported) {
 		t.Fatalf("a branch GitHub will not update answered %v, want a fresh run not asked for", err)
 	}
+
+	// Another update of the branch is in progress: that is transient, so the
+	// check is not recorded skipped and the next pass asks again.
+	busy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+		fmt.Fprint(w, `{"message":"Updating pull request branch is in progress"}`)
+	}))
+	defer busy.Close()
+	_, err = (&githubForge{client: busy.Client()}).FreshFactoryCheck(context.Background(), Repo{URL: "https://github.com/o/r", APIBase: busy.URL}, pr, CheckInfo{Name: "build"}, Credential{})
+	if err == nil || errors.Is(err, ErrFactoryCheckFreshUnsupported) {
+		t.Fatalf("an update in progress answered %v, want a transient failure and not a fresh run skipped", err)
+	}
 }
 
 // TestFactoryStaleFailureGetsAFreshRun replays Native apps 5 (design D6,
@@ -333,6 +345,52 @@ func TestFactoryFreshRunEffectAsksForAFreshRunNotAReRun(t *testing.T) {
 	if !out.Confirmed || len(out.Reruns) != 1 || !out.Reruns[0].Skipped || out.HeadSHA != "" {
 		t.Fatalf("fresh run outcome = %+v, want the check recorded skipped", out)
 	}
+
+	// The branch already had the target in it: the means pushed nothing and
+	// reported no head. The check is recorded skipped, so the next pass does
+	// not ask for the same fresh run again, and the item goes back for repair.
+	f = &freshForge{factoryForgeCore: &factoryForgeCore{}}
+	effects = &factoryEffects{openForge: openForgeWith(f, f)}
+	out, err = effects.Execute(context.Background(), freshTestItem(), e)
+	if err != nil {
+		t.Fatalf("a no-move fresh run failed the effect: %v", err)
+	}
+	if !out.Confirmed || len(out.Reruns) != 1 || !out.Reruns[0].Skipped || out.HeadSHA != "" {
+		t.Fatalf("fresh run outcome = %+v, want the check recorded skipped", out)
+	}
+	pending := freshTestItem()
+	pending.Effects = []FactoryEffect{e}
+	next, err := CompleteFactoryEffect(pending, e.ID, out, time.Date(2026, 12, 17, 9, 1, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := next.Rounds[0]; len(r.Reruns) != 1 || !r.Reruns[0].Skipped {
+		t.Fatalf("the round did not record the no-move fresh run skipped: %+v", r.Reruns)
+	}
+	// The next pass does not ask for the same fresh run again: the item goes
+	// back for repair as a forge that cannot ask for one does.
+	obs := staleFailureObservation(next, "old-main", "main-now", "7", "https://ci.example/failed/7")
+	after, e2, err := AdvanceFactory(next, obs, time.Date(2026, 12, 17, 9, 2, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e2 == nil || e2.Kind != "resume" || e2.WorkerRole != "implementer" {
+		t.Fatalf("after a no-move fresh run derived %+v, want the implementer sent back and no fresh run asked again (item=%+v)", e2, after.State)
+	}
+
+	// A head that moved with no tree the bridge could read leaves the effect
+	// uncertain: the moved head is not dropped with nothing recorded.
+	f = &freshForge{factoryForgeCore: &factoryForgeCore{}, run: FactoryFreshRun{HeadSHA: "merged-head", BaseSHA: "main-now"}}
+	effects = &factoryEffects{
+		openForge: openForgeWith(f, f),
+		freshTree: func(context.Context, FactoryItem, string) (string, error) {
+			return "", nil
+		},
+	}
+	_, err = effects.Execute(context.Background(), freshTestItem(), e)
+	if !errors.Is(err, ErrFactoryUncertain) {
+		t.Fatalf("a moved head with no tree answered %v, want an uncertain outcome", err)
+	}
 }
 
 // TestFactoryRepairPromptNamesTheBaseTheRunTested proves design D6's
@@ -426,6 +484,10 @@ func TestFactoryStaleFailureRoundCostsNoRoundAndNoNoProgress(t *testing.T) {
 	}{
 		{"an older target", "old-main", true},
 		{"the target as it is now", "main-now", false},
+		// A check the forge could not place: decision 4 costs no allowance
+		// only for a round whose checks ran against an older target, and an
+		// unknown base does not say that, so it costs as today.
+		{"a run the forge could not place", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			i := staleRound(tc.runBase)

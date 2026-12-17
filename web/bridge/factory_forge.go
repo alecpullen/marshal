@@ -280,13 +280,13 @@ type FactoryCheckFreshRunner interface {
 }
 
 // FactoryFreshRun is what a fresh run's means did to the item's head: the head
-// and base the forge reports after it, and the tree of that head where the
-// bridge's git could read it. An empty HeadSHA says the head did not move, and
-// the fresh run was asked for on the same head.
+// and base the forge reports after it. An empty HeadSHA says the head did not
+// move — the branch already had the target in it and the update pushed
+// nothing — so no fresh run was asked for. The fresh run effect reads the
+// moved head's tree itself, through the bridge's git.
 type FactoryFreshRun struct {
 	HeadSHA string
 	BaseSHA string
-	TreeSHA string
 }
 
 // ErrFactoryCheckFreshUnsupported reports a forge that cannot ask for a fresh

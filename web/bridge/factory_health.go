@@ -252,9 +252,24 @@ func (c *FactoryController) watchPass(start time.Time, done <-chan struct{}) {
 	}
 }
 
+// factoryPassStuckError is the sentence health serves for a pass that has not
+// returned: the log says the same thing, so a person reading the failure in
+// the Studio is told the scheduler is in one pass rather than given a report
+// that reads like a pass which failed for its own reasons.
+func factoryPassStuckError(ran time.Duration) string {
+	return "the factory pass has not returned after " + ran.Round(time.Second).String()
+}
+
 // noteStuckPass logs the pass that began at start if it is older than a pass
 // should be and has not been reported inside the repeat interval. It reports
 // whether it logged.
+//
+// A pass stuck past its bound is the scheduler's trouble and is reported as
+// one in health too: the failures and the error time a failed pass sets, so a
+// Studio reading the health block shows the scheduler is stuck rather than
+// running (reliability finding 2, 17 December). The run loop's own run of
+// failures is its own and is not touched here: this says the pass has not
+// returned, and that pass's outcome, when it comes, is the loop's to count.
 func (c *FactoryController) noteStuckPass(start time.Time) bool {
 	now := c.now()
 	ran := now.Sub(start)
@@ -273,6 +288,11 @@ func (c *FactoryController) noteStuckPass(start time.Time) bool {
 			return "", false
 		}
 		c.health.passWarnedAt = now
+		if c.health.failures < 1 {
+			c.health.failures = 1
+		}
+		c.health.lastError = factoryPassStuckError(ran)
+		c.health.lastErrorAt = now
 		return c.health.passWork, true
 	}()
 	if !reported {

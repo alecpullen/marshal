@@ -261,6 +261,56 @@ func TestAPanickingPassDoesNotFreezeTheFactory(t *testing.T) {
 	}
 }
 
+// TestAStuckPassIsShownInHealth covers the pass that stays blocked past a pass
+// should take.
+//
+// The warning about it also marks the health block: a failure counted, when,
+// and in words that say the pass has not returned, so a Studio reading health
+// shows the scheduler is stuck rather than running. The pass record keeps
+// saying when it began, which is what the Studio's own stuck row reads.
+func TestAStuckPassIsShownInHealth(t *testing.T) {
+	sink := &syncBuffer{}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(sink, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	clock := newResilienceClock()
+	c := NewFactoryController(s, &loopEffects{store: s}, clock.now)
+	// The watchdog's own wait is what the test drives; no pass runs here, so
+	// the run loop never reads the after seam.
+	wake := make(chan time.Time, 4)
+	c.passWatchAfter = func(time.Duration) <-chan time.Time { return wake }
+
+	end := c.beginPass()
+	defer end()
+	started := clock.now()
+	c.notePassWork("item alpha")
+	clock.advance(factoryPassStuckAfter + time.Minute)
+	wake <- clock.now()
+	eventually(t, "the stuck pass to be logged", func() bool {
+		return strings.Contains(sink.String(), "still running")
+	})
+
+	h := c.Health()
+	if h.Failures < 1 {
+		t.Fatalf("health failures = %d while a pass is stuck, want one counted", h.Failures)
+	}
+	if !h.LastErrorAt.Equal(clock.now()) {
+		t.Fatalf("health last error at = %s, want the warning's %s", h.LastErrorAt, clock.now())
+	}
+	if !strings.Contains(h.LastError, "has not returned") {
+		t.Fatalf("health last error = %q, want it to say the pass has not returned", h.LastError)
+	}
+	if h.PassStartedAt == nil || !h.PassStartedAt.Equal(started) {
+		t.Fatalf("health pass started at = %v, want the stuck pass's %s", h.PassStartedAt, started)
+	}
+}
+
 // TestLogItemErrorIgnoresNilAndReleasesTheLock covers the log call that panicked
 // on the nil error the journalling left behind.
 //

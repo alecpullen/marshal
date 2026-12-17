@@ -1116,9 +1116,12 @@ func TestNewFromConfigSendsVendorHeadersToNativeOllama(t *testing.T) {
 // The provider copies a profile's headers when it is built, so a caller that
 // reuses its config map cannot change what a running provider sends.
 func TestNewFromConfigClonesVendorHeaders(t *testing.T) {
-	var gotSlot string
+	var mu sync.Mutex
+	var gotSlot []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotSlot = r.Header.Get("X-Wait-For-Slot")
+		mu.Lock()
+		gotSlot = append(gotSlot, r.Header.Get("X-Wait-For-Slot"))
+		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"data":[]}`))
 	}))
@@ -1134,7 +1137,10 @@ func TestNewFromConfigClonesVendorHeaders(t *testing.T) {
 	if _, err := p.Models(t.Context()); err != nil {
 		t.Fatalf("Models: %v", err)
 	}
-	if gotSlot != "false" {
-		t.Fatalf("provider header = %q, want false", gotSlot)
+	mu.Lock()
+	got := append([]string(nil), gotSlot...)
+	mu.Unlock()
+	if len(got) == 0 || got[0] != "false" {
+		t.Fatalf("provider header = %q, want false", got)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -137,6 +138,126 @@ func TestAFailedCancelDoesNotWedgeThePass(t *testing.T) {
 	case <-health:
 	case <-time.After(10 * time.Second):
 		t.Fatal("a health read blocked on the observation lock the cancelled pass held")
+	}
+}
+
+// panicOnceEffects makes the first observation panic — a defect inside a pass —
+// and counts every observation, so a test can see the panic end that pass and
+// the next one read the factory again.
+type panicOnceEffects struct {
+	*loopEffects
+	mu       sync.Mutex
+	panicked bool
+	observes int
+}
+
+func (f *panicOnceEffects) Observe(ctx context.Context, i FactoryItem) (FactoryObservation, error) {
+	f.mu.Lock()
+	f.observes++
+	doPanic := !f.panicked
+	f.panicked = true
+	f.mu.Unlock()
+	if doPanic {
+		panic("a defect inside the pass")
+	}
+	return f.loopEffects.Observe(ctx, i)
+}
+
+func (f *panicOnceEffects) observed() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.observes
+}
+
+// TestAPanickingPassDoesNotFreezeTheFactory covers a panic raised inside a
+// pass over the host's items.
+//
+// The panic ends that pass and not the factory: it is logged with the stack of
+// the goroutine that panicked, it counts as the pass's failure in health, the
+// pass is no longer reported as in progress, and the next pass starts on the
+// loop's own schedule. Nothing restarts Run, so a pass left panicking would
+// freeze every item for as long as the daemon lived.
+func TestAPanickingPassDoesNotFreezeTheFactory(t *testing.T) {
+	sink := &syncBuffer{}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(sink, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	clock := newResilienceClock()
+	item := stoppingAfterMerge(t, s, clock.now(), "panic-1")
+	merged := item.PRs[0]
+	merged.State = "merged"
+	effects := &panicOnceEffects{loopEffects: &loopEffects{
+		store:       s,
+		observation: FactoryObservation{BaseSHA: "base", RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true, ObservedAt: clock.now(), PR: &merged},
+	}}
+	c := NewFactoryController(s, effects, clock.now)
+	// The loop is woken rather than timed out, so the test decides when the
+	// next pass may run.
+	c.after = func(time.Duration) <-chan time.Time { return make(chan time.Time) }
+	defer c.Quiesce()
+	c.admitAfterRecovery()
+	// Admitting wakes the loop, and that wake would run the next pass at once:
+	// the test takes it back, so the count of the panicking pass can be read
+	// before the pass behind it succeeds.
+	select {
+	case <-c.wake:
+	default:
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- c.Run(ctx) }()
+
+	// The first pass panics inside its tick, and the loop counts it as the
+	// pass's failure rather than dying on it.
+	eventually(t, "the panicking pass to be counted as a failure", func() bool {
+		h := c.Health()
+		return h.Failures == 1 && strings.Contains(h.LastError, "a defect inside the pass")
+	})
+	h := c.Health()
+	if h.Scheduler != factorySchedulerRunning {
+		t.Fatalf("scheduler = %q after a panicking pass, want %q", h.Scheduler, factorySchedulerRunning)
+	}
+	if h.LastErrorAt.IsZero() {
+		t.Fatal("the panicking pass was counted with no failure time")
+	}
+	if h.PassStartedAt != nil {
+		t.Fatalf("the panicked pass is still reported in progress, started %s", *h.PassStartedAt)
+	}
+	logged := sink.String()
+	for _, want := range []string{"factory pass panicked", "a defect inside the pass", "goroutine "} {
+		if !strings.Contains(logged, want) {
+			t.Fatalf("the panic was not logged with its stack, missing %q:\n%s", want, logged)
+		}
+	}
+
+	// The next pass starts on the loop's own schedule: it reads the factory
+	// again, and it is a good pass.
+	observes := effects.observed()
+	c.Wake()
+	eventually(t, "the next pass to read the factory", func() bool { return effects.observed() > observes })
+	eventually(t, "the next pass to finish well", func() bool {
+		h := c.Health()
+		return h.Failures == 0 && !h.LastPassAt.IsZero()
+	})
+	select {
+	case err := <-done:
+		t.Fatalf("the run loop returned after a panicked pass: %v", err)
+	default:
+	}
+	// The item it was holding is scheduled by that next pass: the pass that
+	// panicked journalled nothing before it unwound, so the merge is the next
+	// pass's to journal.
+	saved := currentItem(t, s, item.ID)
+	if len(saved.PRs) == 0 || saved.PRs[0].State != "merged" {
+		t.Fatalf("item pull request = %+v after the next pass, want the merge journalled", saved.PRs)
 	}
 }
 

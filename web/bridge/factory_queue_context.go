@@ -161,21 +161,21 @@ func (q *factoryQueueContext) snapshotObs() *factoryQueueContext {
 	if q.c == nil {
 		return q
 	}
-	q.c.obsMu.Lock()
-	q.laneWants = make(map[string]factoryLaneWant, len(q.c.obs.laneWants))
-	for id, w := range q.c.obs.laneWants {
-		q.laneWants[id] = w
-	}
-	q.partnerWaits = make(map[string]factoryLaneWant, len(q.c.obs.partnerWaits))
-	for id, w := range q.c.obs.partnerWaits {
-		q.partnerWaits[id] = w
-	}
-	q.poolWants = make(map[string]factoryLaneWant, len(q.c.obs.poolWants))
-	for id, w := range q.c.obs.poolWants {
-		q.poolWants[id] = w
-	}
-	q.pauseUntil = q.c.obs.pauseUntil
-	q.c.obsMu.Unlock()
+	factoryLocked(&q.c.obsMu, func() {
+		q.laneWants = make(map[string]factoryLaneWant, len(q.c.obs.laneWants))
+		for id, w := range q.c.obs.laneWants {
+			q.laneWants[id] = w
+		}
+		q.partnerWaits = make(map[string]factoryLaneWant, len(q.c.obs.partnerWaits))
+		for id, w := range q.c.obs.partnerWaits {
+			q.partnerWaits[id] = w
+		}
+		q.poolWants = make(map[string]factoryLaneWant, len(q.c.obs.poolWants))
+		for id, w := range q.c.obs.poolWants {
+			q.poolWants[id] = w
+		}
+		q.pauseUntil = q.c.obs.pauseUntil
+	})
 	return q
 }
 
@@ -654,11 +654,17 @@ func (q *factoryQueueContext) waitingOn(i FactoryItem, now time.Time) (string, t
 			}
 			return contract.FactoryWaitingPerson, since
 		}
-		c.obsMu.Lock()
-		failing := c.obs.failing[i.ID]
-		c.obsMu.Unlock()
-		if failing != nil {
-			return contract.FactoryWaitingForge, failing.since
+		since, failing := func() (time.Time, bool) {
+			c.obsMu.Lock()
+			defer c.obsMu.Unlock()
+			f := c.obs.failing[i.ID]
+			if f == nil {
+				return time.Time{}, false
+			}
+			return f.since, true
+		}()
+		if failing {
+			return contract.FactoryWaitingForge, since
 		}
 	}
 	since := factoryWaitingSince(i)

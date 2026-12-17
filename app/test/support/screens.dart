@@ -8550,7 +8550,10 @@ Widget _queuePage(
   FloorQueueView view = FloorQueueView.waiting,
   String? chainItem,
 }) => FloorScreen(
-  model: model,
+  // Each tab derives its empty message from its own rows or lanes.
+  model: state == StateKind.empty
+      ? _queuePageModel(items: const [], rows: const [], lanes: 0, held: 0)
+      : model,
   now: shellNow,
   showQueue: true,
   initialQueueView: view,

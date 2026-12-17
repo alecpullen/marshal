@@ -57,11 +57,65 @@ type Options struct {
 	// exactly once, when the response body closes or reaches EOF, or when the
 	// attempt fails.
 	Budget *RequestBudget
-	// Headers are operator-set vendor-specific headers sent on every request
-	// to this provider — OpenScale's "X-Wait-For-Slot: false" is the
-	// example (factory provider pools design). They are applied after the
-	// adapter's own headers, so an operator can override a vendor default.
+	// Headers are optional static request headers sent to this provider's
+	// base URL origin only (e.g. X-Wait-For-Slot). A header the adapter
+	// or net/http already set is not overridden, and a cross-origin
+	// redirect does not carry them.
 	Headers map[string]string
+}
+
+// staticHeadersTransport adds a provider's static request headers to every
+// request whose origin is the provider's base URL. A redirect to another origin
+// is not the intended endpoint, so the headers are not added there; a
+// same-origin redirect still gets them. A header the adapter or net/http
+// already set is left alone, so a configured header never overrides
+// authentication or framing.
+type staticHeadersTransport struct {
+	base    http.RoundTripper
+	origin  string
+	headers map[string]string
+}
+
+// staticHeadersOrigin is the lower-cased scheme://host origin of a base URL,
+// or "" when it has none.
+func staticHeadersOrigin(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
+}
+
+// withStaticHeaders wraps client so its headers reach only the provider's
+// origin. A nil client, no headers or a base URL without an origin returns
+// client unchanged.
+func withStaticHeaders(client *http.Client, baseURL string, headers map[string]string) *http.Client {
+	if client == nil || len(headers) == 0 {
+		return client
+	}
+	origin := staticHeadersOrigin(baseURL)
+	if origin == "" {
+		return client
+	}
+	base := client.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	clone := *client
+	clone.Transport = &staticHeadersTransport{base: base, origin: origin, headers: cloneVendorHeaders(headers)}
+	return &clone
+}
+
+func (t *staticHeadersTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL != nil && staticHeadersOrigin(req.URL.String()) == t.origin {
+		req = req.Clone(req.Context())
+		for name, value := range t.headers {
+			if req.Header.Get(name) == "" {
+				req.Header.Set(name, value)
+			}
+		}
+	}
+	return t.base.RoundTrip(req)
 }
 
 type OpenAICompatible struct {
@@ -75,7 +129,6 @@ type OpenAICompatible struct {
 	replayField      string
 	replayRejected   atomic.Bool
 	sessionID        string
-	headers          map[string]string
 }
 
 func NewOpenAICompatible(opts Options) (*OpenAICompatible, error) {
@@ -93,6 +146,7 @@ func NewOpenAICompatible(opts Options) (*OpenAICompatible, error) {
 	if err != nil {
 		return nil, fmt.Errorf("provider %q: %w", opts.Name, err)
 	}
+	client = withStaticHeaders(client, opts.BaseURL, opts.Headers)
 	caps := DefaultCapabilities()
 	if opts.Capabilities != nil {
 		caps = *opts.Capabilities
@@ -107,7 +161,6 @@ func NewOpenAICompatible(opts Options) (*OpenAICompatible, error) {
 		replayField:      resolveReplayField(opts.ReasoningField),
 		thinkingLookup:   opts.ThinkingLookup,
 		sessionID:        opts.SessionID,
-		headers:          cloneVendorHeaders(opts.Headers),
 	}, nil
 }
 
@@ -122,25 +175,6 @@ func cloneVendorHeaders(headers map[string]string) map[string]string {
 		out[name] = value
 	}
 	return out
-}
-
-// applyVendorHeaders sets a provider profile's operator-configured headers on a
-// request: vendor behavior such as OpenScale's "X-Wait-For-Slot: false"
-// (factory provider pools design). Applied after the adapter's own headers so
-// an operator can override a vendor default. Sorted, so the wire order of a
-// request is deterministic.
-func applyVendorHeaders(req *http.Request, headers map[string]string) {
-	if len(headers) == 0 {
-		return
-	}
-	names := make([]string, 0, len(headers))
-	for name := range headers {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		req.Header.Set(name, headers[name])
-	}
 }
 
 // DefaultCapabilities returns the baseline capability set for an
@@ -199,7 +233,6 @@ func (p *OpenAICompatible) setHeaders(req *http.Request) {
 		}
 		req.Header.Set("User-Agent", UserAgent)
 	}
-	applyVendorHeaders(req, p.headers)
 }
 
 // Models lists available models via GET {base_url}/models.

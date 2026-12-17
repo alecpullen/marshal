@@ -172,6 +172,7 @@ func (r *Registry) endAdoptedTurn(id string) {
 	info, ok := r.sessions[id]
 	if ok {
 		info.Busy = false
+		info.busySince = time.Time{}
 		info.accepting = false
 	}
 	r.mu.Unlock()
@@ -190,6 +191,7 @@ func (r *Registry) adoptTurn(id string) {
 	if ok {
 		info.accepting = true
 		info.Busy = true
+		info.busySince = time.Now()
 	}
 	r.mu.Unlock()
 	if ok {
@@ -229,6 +231,7 @@ func (r *Registry) observeTurnEnd(params json.RawMessage) {
 		return
 	}
 	info.Busy = false
+	info.busySince = time.Time{}
 	info.accepting = false
 	r.mu.Unlock()
 	r.changed(p.SessionID, changeTurnEnded)

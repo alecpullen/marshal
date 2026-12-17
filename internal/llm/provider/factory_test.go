@@ -1116,14 +1116,31 @@ func TestNewFromConfigSendsVendorHeadersToNativeOllama(t *testing.T) {
 // The provider copies a profile's headers when it is built, so a caller that
 // reuses its config map cannot change what a running provider sends.
 func TestNewFromConfigClonesVendorHeaders(t *testing.T) {
+	var mu sync.Mutex
+	var gotSlot []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		gotSlot = append(gotSlot, r.Header.Get("X-Wait-For-Slot"))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[]}`))
+	}))
+	defer server.Close()
+
 	headers := map[string]string{"X-Wait-For-Slot": "false"}
-	pc := config.ProviderConfig{Type: "openai_compatible", BaseURL: "http://127.0.0.1:1/v1", Headers: headers}
+	pc := config.ProviderConfig{Type: "openai_compatible", BaseURL: server.URL, Headers: headers}
 	p, err := NewFromConfig("openscale", pc, "", 0)
 	if err != nil {
 		t.Fatalf("NewFromConfig: %v", err)
 	}
 	headers["X-Wait-For-Slot"] = "true"
-	if got := p.(*OpenAICompatible).headers["X-Wait-For-Slot"]; got != "false" {
+	if _, err := p.Models(t.Context()); err != nil {
+		t.Fatalf("Models: %v", err)
+	}
+	mu.Lock()
+	got := append([]string(nil), gotSlot...)
+	mu.Unlock()
+	if len(got) == 0 || got[0] != "false" {
 		t.Fatalf("provider header = %q, want false", got)
 	}
 }

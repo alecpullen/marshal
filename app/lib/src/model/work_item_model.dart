@@ -181,7 +181,7 @@ bool checksWaitIsLong(FactoryItem item) {
 
 /// What the thread's dot says (F6 decision 3): needs you while a decision is
 /// pending or the item is a draft or waiting on a person; ready when ready;
-/// failed when it stopped with an error; idle when it stopped or closed;
+/// failed when it stopped with an error; idle when it is queued, stopped or closed;
 /// running otherwise.
 ///
 /// An item the bridge reports as [held] by a daemon update has nothing running:
@@ -217,7 +217,8 @@ ThreadStatus statusOfItem(
   if (stopped && (item.completion?.stopState == 'failed')) {
     return ThreadStatus.failed;
   }
-  if (item.state == 'closed' ||
+  if (item.state == 'queued' ||
+      item.state == 'closed' ||
       item.state == 'discarded' ||
       stopped ||
       paused) {

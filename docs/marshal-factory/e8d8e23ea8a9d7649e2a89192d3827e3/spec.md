@@ -1,0 +1,5 @@
+Bug report, 17 December 2026 (operator, strix): after two drain restarts in a row, the fleet kept showing Factory provider pools' implementer as running with a status frozen for over 35 minutes. The factory trusted that status and refused every way to settle the item (attest stopped, stop worker, retry, stop item); only another daemon restart freed it, and the new daemon found the worker idle. The factory should fix the underlying bug.
+
+From docs/daemon/durable-restart-drain.md: a re-exec keeps the daemon's process ID, so agents it started remain its children and the new image waits on them by process ID. An agent another daemon process started, which only happens after a service-manager restart, is polled instead.
+
+Expected: an agent's status follows its turn and its exit after any number of re-execs, and no factory recovery path or drain is held by a cached "running" status the agent itself would contradict.

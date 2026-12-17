@@ -106,7 +106,12 @@
     "http": "GET",
     "path": "/api/audit",
     "query": [
-      "limit"
+      "actor",
+      "cursor",
+      "item",
+      "limit",
+      "project",
+      "surface"
     ],
     "body": []
   },
@@ -115,12 +120,7 @@
     "http": "GET",
     "path": "/api/audit",
     "query": [
-      "actor",
-      "cursor",
-      "item",
-      "limit",
-      "project",
-      "surface"
+      "limit"
     ],
     "body": []
   },
@@ -336,6 +336,20 @@
     "body": [
       "kind",
       "root"
+    ]
+  },
+  {
+    "method": "createProvider",
+    "http": "POST",
+    "path": "/api/models/providers",
+    "query": [],
+    "body": [
+      "apiKey",
+      "baseUrl",
+      "headers",
+      "name",
+      "toolCalling",
+      "type"
     ]
   },
   {

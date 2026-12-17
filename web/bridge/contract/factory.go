@@ -596,6 +596,14 @@ type FactoryCheck struct {
 	// replaced (design D6). It is omitted when the forge does not say, so a
 	// record journalled before it existed replays unchanged.
 	CompletedAt *time.Time `json:"completedAt,omitempty"`
+	// RunBase is the base the failed check's run merged the item's head with,
+	// recorded when the run is a pull_request run and the forge can say (design
+	// D6, fresh-ci-run). A forge that cannot say — a commit status, or a check
+	// run with no pull request — leaves it empty, which is treated as a stale
+	// run: the confirmation then asks for a fresh run rather than re-running
+	// the report in place. It is omitted when empty, so a record journalled
+	// before it existed replays unchanged.
+	RunBase string `json:"runBase,omitempty"`
 }
 
 type FactoryCI struct {
@@ -772,7 +780,9 @@ type FactoryFlakyCheck struct {
 // the check, and the item goes back as it would have without a re-run (design
 // D6). RequestedAt is when the re-run was asked for, so a same-id forge's
 // completed failure that finished after it is read as the second failure, and
-// the wait is bounded past the checks-wait budget.
+// the wait is bounded past the checks-wait budget. A fresh run the forge could
+// not ask for (design D6, fresh-ci-run) is recorded the same way: skipped, so
+// the check is not asked for again.
 type FactoryCheckRerun struct {
 	Key         FactoryCheckKey `json:"key"`
 	FailedID    string          `json:"failedId,omitempty"`
@@ -845,6 +855,12 @@ type FactoryRound struct {
 	// It is omitted when no run was attempted, so a round journalled before it
 	// existed replays unchanged.
 	OCRRun *FactoryOCRRun `json:"ocrRun,omitempty"`
+	// TargetHead is the target branch's head the factory read when it confirmed
+	// this round's failed checks, recorded so a repair and the round's cost can
+	// say whether the failing checks ran against the target as it is now (design
+	// D6, fresh-ci-run). It is omitted when no read was made, so a round
+	// journalled before it existed replays unchanged.
+	TargetHead string `json:"targetHead,omitempty"`
 }
 
 // FactoryOCRCoverage is the bounded coverage of one OCR run: counts and

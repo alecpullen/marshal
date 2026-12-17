@@ -200,7 +200,8 @@ func providerFieldsEqual(a, b ProviderConfig) bool {
 		a.ToolCalling == b.ToolCalling && a.KeepAlive == b.KeepAlive &&
 		a.ThinkingBudget == b.ThinkingBudget && a.ReasoningSummary == b.ReasoningSummary &&
 		a.ReasoningField == b.ReasoningField &&
-		a.StructuredOutput == b.StructuredOutput && a.TemperatureLocked == b.TemperatureLocked
+		a.StructuredOutput == b.StructuredOutput && a.TemperatureLocked == b.TemperatureLocked &&
+		reflect.DeepEqual(a.Headers, b.Headers)
 }
 
 // hoistNormalizedPreset derives the preset's identity from its map key the

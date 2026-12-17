@@ -261,7 +261,16 @@ func (r *Registry) StartPrompt(ctx context.Context, id, text string) (*promptHan
 // attribution for this turn. A nil driver sends the unchanged prompt a manual
 // turn has always sent.
 func (r *Registry) StartPromptAttributed(ctx context.Context, id, text string, driver *UsageDriver) (*promptHandle, error) {
-	return r.startPromptBlocks(ctx, id, []map[string]any{{"type": "text", "text": text}}, driver)
+	return r.startPromptBlocks(ctx, id, []map[string]any{{"type": "text", "text": text}}, driver, nil)
+}
+
+// StartPromptRouted is StartPromptAttributed carrying the route this one turn
+// runs on, for a Factory worker turn its approved provider pool admitted on a
+// route of its own: the turn runs on that route while its session keeps the
+// route it recorded (factory provider pools design). A nil route sends the
+// unchanged prompt.
+func (r *Registry) StartPromptRouted(ctx context.Context, id, text string, driver *UsageDriver, route json.RawMessage) (*promptHandle, error) {
+	return r.startPromptBlocks(ctx, id, []map[string]any{{"type": "text", "text": text}}, driver, route)
 }
 
 // StartPromptBlocks is StartPrompt for a prompt already built as ACP content
@@ -269,10 +278,10 @@ func (r *Registry) StartPromptAttributed(ctx context.Context, id, text string, d
 // non-blocking path. The registry still owns admission, the busy mark and the
 // turn's end.
 func (r *Registry) StartPromptBlocks(ctx context.Context, id string, blocks []map[string]any) (*promptHandle, error) {
-	return r.startPromptBlocks(ctx, id, blocks, nil)
+	return r.startPromptBlocks(ctx, id, blocks, nil, nil)
 }
 
-func (r *Registry) startPromptBlocks(ctx context.Context, id string, blocks []map[string]any, driver *UsageDriver) (*promptHandle, error) {
+func (r *Registry) startPromptBlocks(ctx context.Context, id string, blocks []map[string]any, driver *UsageDriver, route json.RawMessage) (*promptHandle, error) {
 	if _, ok := r.lookup(id); !ok {
 		return nil, ErrUnknownSession
 	}
@@ -282,6 +291,9 @@ func (r *Registry) startPromptBlocks(ctx context.Context, id string, blocks []ma
 	}
 	if driver != nil {
 		params["driver"] = driver
+	}
+	if len(route) > 0 {
+		params["turnRoute"] = route
 	}
 	if r.OnPrompt != nil {
 		r.OnPrompt(id)

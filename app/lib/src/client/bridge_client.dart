@@ -2510,6 +2510,10 @@ class BridgeClient {
 
   /// PUT /api/projects/settings: a conditional write when [etag] is given.
   /// A stale write is refused with 412, changing nothing.
+  ///
+  /// The host's safe OCR profile choices ride a settings read and are never
+  /// stored, so the document sent is the stored settings alone: a write never
+  /// echoes them back (factory OCR D2).
   Future<ProjectSettingsVersion> putProjectSettings(
     String root,
     ProjectSettings settings, {
@@ -2518,7 +2522,7 @@ class BridgeClient {
     '/api/projects/settings',
     method: 'PUT',
     query: {'root': root},
-    body: settings,
+    body: settings.toJson()..remove('ocrProfiles'),
     headers: {if (etag != null && etag.isNotEmpty) 'If-Match': etag},
   );
 

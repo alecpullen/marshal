@@ -105,7 +105,7 @@ func openCoordinatorPeerFactoryStore(dir string, now func() time.Time) (*coordin
 		return s, nil
 	}
 	for _, rec := range doc.Receipts {
-		key, err := coordinatorPeerFactoryKey(rec.Receipt.Origin, rec.Receipt.ItemID, rec.Receipt.EffectID)
+		key, err := coordinatorPeerFactoryKey(rec.Receipt.Origin, rec.Receipt.ItemID, rec.Receipt.EffectID, rec.Receipt.Operation)
 		if err != nil {
 			return nil, fmt.Errorf("%w: coordinator factory receipt with no identity", ErrCoordinatorUnavailable)
 		}
@@ -137,20 +137,25 @@ func (s *coordinatorPeerFactoryStore) writable() error {
 }
 
 // coordinatorPeerFactoryKey is one factory operation's key: the origin instance,
-// the home's item identity and the home's effect identity. The origin is part
-// of the key on purpose: two homes may reuse one item ID and one effect ID, and
-// each of them is a different operation on this host, with its own receipt and
-// its own worker.
-func coordinatorPeerFactoryKey(origin, itemID, effectID string) (string, error) {
+// the home's item identity, the home's effect identity and the operation. The
+// origin is part of the key on purpose: two homes may reuse one item ID and one
+// effect ID, and each of them is a different operation on this host, with its
+// own receipt and its own worker. The operation is named too, so a bundle
+// uploaded for one effect is not the receipt of that effect's spawn.
+func coordinatorPeerFactoryKey(origin, itemID, effectID, operation string) (string, error) {
 	origin = strings.TrimSpace(origin)
 	itemID = strings.TrimSpace(itemID)
 	effectID = strings.TrimSpace(effectID)
+	operation = strings.TrimSpace(operation)
 	for _, field := range []string{origin, itemID, effectID} {
 		if !validCoordinatorRequestID(field) || len(field) > coordinatorPeerFactoryIDLimit {
 			return "", fmt.Errorf("%w: a factory operation needs an origin, an item and an effect identity", ErrCoordinatorInput)
 		}
 	}
-	return strings.Join([]string{origin, itemID, effectID}, "\x00"), nil
+	if operation == "" {
+		return "", fmt.Errorf("%w: a factory operation names its operation", ErrCoordinatorInput)
+	}
+	return strings.Join([]string{origin, itemID, effectID, operation}, "\x00"), nil
 }
 
 // coordinatorPeerFactoryFingerprint is the canonical identity of one factory
@@ -170,8 +175,8 @@ func coordinatorPeerFactoryFingerprint(req contract.CoordinatorPeerFactoryReques
 }
 
 // Receipt returns one factory receipt as the store holds it.
-func (s *coordinatorPeerFactoryStore) Receipt(origin, itemID, effectID string) (coordinatorPeerFactoryReceiptRecord, bool, error) {
-	key, err := coordinatorPeerFactoryKey(origin, itemID, effectID)
+func (s *coordinatorPeerFactoryStore) Receipt(origin, itemID, effectID, operation string) (coordinatorPeerFactoryReceiptRecord, bool, error) {
+	key, err := coordinatorPeerFactoryKey(origin, itemID, effectID, operation)
 	if err != nil {
 		return coordinatorPeerFactoryReceiptRecord{}, false, err
 	}
@@ -192,7 +197,7 @@ func (s *coordinatorPeerFactoryStore) Receipt(origin, itemID, effectID string) (
 // result — and a different one is a conflict, because the key would then name
 // two different operations.
 func (s *coordinatorPeerFactoryStore) BeginReceipt(rec coordinatorPeerFactoryReceiptRecord, fingerprint string) (coordinatorPeerFactoryReceiptRecord, bool, error) {
-	key, err := coordinatorPeerFactoryKey(rec.Receipt.Origin, rec.Receipt.ItemID, rec.Receipt.EffectID)
+	key, err := coordinatorPeerFactoryKey(rec.Receipt.Origin, rec.Receipt.ItemID, rec.Receipt.EffectID, rec.Receipt.Operation)
 	if err != nil {
 		return coordinatorPeerFactoryReceiptRecord{}, false, err
 	}
@@ -221,8 +226,8 @@ func (s *coordinatorPeerFactoryStore) BeginReceipt(rec coordinatorPeerFactoryRec
 // UpdateReceipt applies mutate to one factory receipt and writes it atomically.
 // mutate reports whether it changed anything, so an observation that learned
 // nothing new costs no disk write.
-func (s *coordinatorPeerFactoryStore) UpdateReceipt(origin, itemID, effectID string, mutate func(*coordinatorPeerFactoryReceiptRecord) bool) (coordinatorPeerFactoryReceiptRecord, error) {
-	key, err := coordinatorPeerFactoryKey(origin, itemID, effectID)
+func (s *coordinatorPeerFactoryStore) UpdateReceipt(origin, itemID, effectID, operation string, mutate func(*coordinatorPeerFactoryReceiptRecord) bool) (coordinatorPeerFactoryReceiptRecord, error) {
+	key, err := coordinatorPeerFactoryKey(origin, itemID, effectID, operation)
 	if err != nil {
 		return coordinatorPeerFactoryReceiptRecord{}, err
 	}
@@ -242,7 +247,7 @@ func (s *coordinatorPeerFactoryStore) UpdateReceipt(origin, itemID, effectID str
 	rec.Receipt.UpdatedAt = s.now().UTC()
 	if err := s.persistLocked(func(doc *coordinatorPeerFactoryDocument) bool {
 		for n := range doc.Receipts {
-			if sameFactoryReceipt(doc.Receipts[n].Receipt, origin, itemID, effectID) {
+			if sameFactoryReceipt(doc.Receipts[n].Receipt, origin, itemID, effectID, operation) {
 				doc.Receipts[n] = rec
 				return true
 			}
@@ -257,8 +262,8 @@ func (s *coordinatorPeerFactoryStore) UpdateReceipt(origin, itemID, effectID str
 }
 
 // sameFactoryReceipt reports whether one stored receipt is the key's.
-func sameFactoryReceipt(rec contract.CoordinatorPeerFactoryReceipt, origin, itemID, effectID string) bool {
-	return rec.Origin == origin && rec.ItemID == itemID && rec.EffectID == effectID
+func sameFactoryReceipt(rec contract.CoordinatorPeerFactoryReceipt, origin, itemID, effectID, operation string) bool {
+	return rec.Origin == origin && rec.ItemID == itemID && rec.EffectID == effectID && rec.Operation == operation
 }
 
 // Revoke marks every receipt one origin holds for one project revoked, and
@@ -294,7 +299,7 @@ func (s *coordinatorPeerFactoryStore) Revoke(origin, projectID string) ([]coordi
 			}
 			doc.Receipts[n] = s.receipts[changedKeys[0]]
 			for _, key := range changedKeys {
-				if rec, ok := s.receipts[key]; ok && sameFactoryReceipt(doc.Receipts[n].Receipt, rec.Receipt.Origin, rec.Receipt.ItemID, rec.Receipt.EffectID) {
+				if rec, ok := s.receipts[key]; ok && sameFactoryReceipt(doc.Receipts[n].Receipt, rec.Receipt.Origin, rec.Receipt.ItemID, rec.Receipt.EffectID, rec.Receipt.Operation) {
 					doc.Receipts[n] = rec
 					break
 				}
@@ -337,7 +342,7 @@ func (s *coordinatorPeerFactoryStore) persistLocked(mutate func(doc *coordinator
 	}
 	sort.Slice(doc.Receipts, func(i, j int) bool {
 		a, b := doc.Receipts[i].Receipt, doc.Receipts[j].Receipt
-		return a.Origin+"\x00"+a.ItemID+"\x00"+a.EffectID < b.Origin+"\x00"+b.ItemID+"\x00"+b.EffectID
+		return a.Origin+"\x00"+a.ItemID+"\x00"+a.EffectID+"\x00"+a.Operation < b.Origin+"\x00"+b.ItemID+"\x00"+b.EffectID+"\x00"+b.Operation
 	})
 	if !mutate(&doc) {
 		return nil

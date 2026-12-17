@@ -44,18 +44,6 @@ const (
 	coordinatorPeerFactoryResponseLimit = 8 << 20
 )
 
-// coordinatorPeerFactoryOperations are the factoryHost operations this family
-// serves. One route is registered per name, under the family's prefix.
-var coordinatorPeerFactoryOperations = []string{
-	"spawn", "observe", "observe-workers", "execute-turn", "continue-turn",
-	"collect-turn", "observe-children", "cancel-children",
-	"continuation-evidence", "park", "resume", "resume-fresh", "stop",
-	"live-worker-runtimes", "cancel", "settle-lost", "reattach",
-	"worker-live", "seed", "commit-session", "checkout-state", "pre-push",
-	"restack", "review-carried", "merge-target", "undo-target-merge",
-	"mirror-tips", "release",
-}
-
 // coordinatorPeerFactoryKeyless are the operations that write no receipt:
 // Observe is read-only and keyless (design H4, decision 2), and so are the
 // other reads and the controls that are idempotent under their own identity.
@@ -196,7 +184,7 @@ func (s *Server) coordinatorPeerFactoryCall(ctx context.Context, op string, req 
 		fresh.State, fresh.Result, fresh.UpdatedAt = contract.CoordinatorPeerFactoryDone, result, svc.now().UTC()
 		return fresh, nil
 	}
-	key, err := coordinatorPeerFactoryKey(req.Origin, req.ItemID, req.EffectID)
+	key, err := coordinatorPeerFactoryKey(req.Origin, req.ItemID, req.EffectID, op)
 	if err != nil {
 		return contract.CoordinatorPeerFactoryReceipt{}, err
 	}
@@ -217,11 +205,15 @@ func (s *Server) coordinatorPeerFactoryCall(ctx context.Context, op string, req 
 	// operation rather than starting a second worker.
 	result, runErr := s.coordinatorPeerFactoryRun(ctx, op, grant, req)
 	if runErr != nil {
+		// The detail stays with this host's operator: the origin reads only
+		// the code, and the paths and repository URLs never leave here.
+		slog.Default().Warn("webbridge: a peer factory operation was refused",
+			"operation", op, "item", req.ItemID, "effect", req.EffectID, "err", runErr)
 		state, failure := contract.CoordinatorPeerFactoryRefused, coordinatorPeerFactoryFailureCode(runErr)
 		if errors.Is(runErr, ErrFactoryUncertain) {
 			state = contract.CoordinatorPeerFactoryUncertain
 		}
-		updated, uerr := svc.store.UpdateReceipt(req.Origin, req.ItemID, req.EffectID, func(r *coordinatorPeerFactoryReceiptRecord) bool {
+		updated, uerr := svc.store.UpdateReceipt(req.Origin, req.ItemID, req.EffectID, op, func(r *coordinatorPeerFactoryReceiptRecord) bool {
 			r.Receipt.State, r.Receipt.Failure = state, failure
 			r.Receipt.Result = nil
 			return true
@@ -231,7 +223,7 @@ func (s *Server) coordinatorPeerFactoryCall(ctx context.Context, op string, req 
 		}
 		return updated.Receipt, nil
 	}
-	updated, uerr := svc.store.UpdateReceipt(req.Origin, req.ItemID, req.EffectID, func(r *coordinatorPeerFactoryReceiptRecord) bool {
+	updated, uerr := svc.store.UpdateReceipt(req.Origin, req.ItemID, req.EffectID, op, func(r *coordinatorPeerFactoryReceiptRecord) bool {
 		r.Receipt.State, r.Receipt.Failure, r.Receipt.Result = contract.CoordinatorPeerFactoryDone, "", result
 		return true
 	})

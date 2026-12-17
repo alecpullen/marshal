@@ -76,6 +76,10 @@ const (
 	coordinatorPeerTimeout = 10 * time.Second
 	// coordinatorPeerBodyLimit bounds a peer answer this build will read.
 	coordinatorPeerBodyLimit = 1 << 20
+	// coordinatorPeerFactoryRoutePrefix is the factory family's prefix on the
+	// daemon's socket, under the assignment interface's own: the two together
+	// are what socketOnly refuses on the browser's forwarding surface.
+	coordinatorPeerFactoryRoutePrefix = coordinatorPeerPrefix + "factory/"
 )
 
 // coordinatorPeerService is the bridge's peer half: the durable store and the
@@ -169,14 +173,41 @@ func (s *Server) coordinatorPeerRoutes(svc *coordinatorPeerService) {
 	// prefix inside the peer interface's (coordinator_peer_factory.go). The
 	// family's prefix is inside coordinatorPeerPrefix, so socketOnly refuses it
 	// on the browser's forwarding surface and no container viewer names it.
-	for _, op := range coordinatorPeerFactoryOperations {
-		svc.mux.HandleFunc("POST "+contract.CoordinatorPeerFactoryPrefix+op, s.coordinatorPeerFactoryRoute(op))
-	}
+	// Each is written out, as every other route here is, so the audit trail's
+	// walk reads the pattern a registration names.
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"spawn", s.coordinatorPeerFactoryRoute("spawn"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"observe", s.coordinatorPeerFactoryRoute("observe"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"observe-workers", s.coordinatorPeerFactoryRoute("observe-workers"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"execute-turn", s.coordinatorPeerFactoryRoute("execute-turn"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"continue-turn", s.coordinatorPeerFactoryRoute("continue-turn"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"collect-turn", s.coordinatorPeerFactoryRoute("collect-turn"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"observe-children", s.coordinatorPeerFactoryRoute("observe-children"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"cancel-children", s.coordinatorPeerFactoryRoute("cancel-children"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"continuation-evidence", s.coordinatorPeerFactoryRoute("continuation-evidence"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"park", s.coordinatorPeerFactoryRoute("park"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"resume", s.coordinatorPeerFactoryRoute("resume"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"resume-fresh", s.coordinatorPeerFactoryRoute("resume-fresh"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"stop", s.coordinatorPeerFactoryRoute("stop"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"live-worker-runtimes", s.coordinatorPeerFactoryRoute("live-worker-runtimes"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"cancel", s.coordinatorPeerFactoryRoute("cancel"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"settle-lost", s.coordinatorPeerFactoryRoute("settle-lost"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"reattach", s.coordinatorPeerFactoryRoute("reattach"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"worker-live", s.coordinatorPeerFactoryRoute("worker-live"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"seed", s.coordinatorPeerFactoryRoute("seed"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"commit-session", s.coordinatorPeerFactoryRoute("commit-session"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"checkout-state", s.coordinatorPeerFactoryRoute("checkout-state"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"pre-push", s.coordinatorPeerFactoryRoute("pre-push"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"restack", s.coordinatorPeerFactoryRoute("restack"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"review-carried", s.coordinatorPeerFactoryRoute("review-carried"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"merge-target", s.coordinatorPeerFactoryRoute("merge-target"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"undo-target-merge", s.coordinatorPeerFactoryRoute("undo-target-merge"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"mirror-tips", s.coordinatorPeerFactoryRoute("mirror-tips"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"release", s.coordinatorPeerFactoryRoute("release"))
 	// The two streamed bundle transfers are routes of their own, for the same
 	// operations: their bodies carry a bundle rather than one JSON answer
 	// (coordinator_peer_factory_bundle.go, design H4, decision 3).
-	svc.mux.HandleFunc("POST "+contract.CoordinatorPeerFactoryPrefix+"receive-bundle", s.coordinatorPeerFactoryReceiveBundleRoute)
-	svc.mux.HandleFunc("POST "+contract.CoordinatorPeerFactoryPrefix+"produce-result", s.coordinatorPeerFactoryProduceResultRoute)
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"receive-bundle", s.coordinatorPeerFactoryReceiveBundleRoute)
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"produce-result", s.coordinatorPeerFactoryProduceResultRoute)
 	svc.mux.HandleFunc("GET "+coordinatorPeerCredentialsPath, s.coordinatorPeerCredentialListRoute)
 	svc.mux.HandleFunc("POST "+coordinatorPeerCredentialsPath, s.coordinatorPeerCredentialPutRoute)
 	svc.mux.HandleFunc("DELETE "+coordinatorPeerCredentialsPath+"/{host}/{project}", s.coordinatorPeerCredentialDeleteRoute)

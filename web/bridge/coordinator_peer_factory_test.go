@@ -425,7 +425,7 @@ func TestRevocationStopsTheOriginsWorkers(t *testing.T) {
 	}
 	// The receipt says revoked, so a repeated request reads that rather than
 	// running again, and the worker's checkout is kept until the grace.
-	rec2, held, err := host.srv.coordinatorPeers.factory.store.Receipt(home.instanceID(), item.ID, "spawn-1")
+	rec2, held, err := host.srv.coordinatorPeers.factory.store.Receipt(home.instanceID(), item.ID, "spawn-1", "spawn")
 	if err != nil || !held {
 		t.Fatalf("the receipt = %+v, %v, %v", rec2, held, err)
 	}

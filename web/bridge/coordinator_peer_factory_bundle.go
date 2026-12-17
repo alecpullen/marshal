@@ -201,7 +201,7 @@ func (s *Server) coordinatorPeerFactoryReceiveBundle(ctx context.Context, svc *c
 	if offer.RepoID == "" {
 		return contract.CoordinatorPeerFactoryReceipt{}, fmt.Errorf("%w: the bundle names no repository", ErrCoordinatorInput)
 	}
-	key, err := coordinatorPeerFactoryKey(header.Origin, header.ItemID, header.EffectID)
+	key, err := coordinatorPeerFactoryKey(header.Origin, header.ItemID, header.EffectID, "receive-bundle")
 	if err != nil {
 		return contract.CoordinatorPeerFactoryReceipt{}, err
 	}
@@ -225,7 +225,7 @@ func (s *Server) coordinatorPeerFactoryReceiveBundle(ctx context.Context, svc *c
 	mirror := s.fleet.mirrorDirForSource(offer.RepoID)
 	res := factoryBundleResult{Offer: offer, Size: header.Size, SHA256: header.SHA256, Body: io.NopCloser(body)}
 	if err := factoryReceiveBundle(ctx, s.fleet.git, mirror, res, s.fleet.factoryBundleLimit()); err != nil {
-		updated, uerr := svc.store.UpdateReceipt(header.Origin, header.ItemID, header.EffectID, func(r *coordinatorPeerFactoryReceiptRecord) bool {
+		updated, uerr := svc.store.UpdateReceipt(header.Origin, header.ItemID, header.EffectID, "receive-bundle", func(r *coordinatorPeerFactoryReceiptRecord) bool {
 			r.Receipt.State, r.Receipt.Failure = contract.CoordinatorPeerFactoryRefused, "bundle_refused"
 			return true
 		})
@@ -236,7 +236,7 @@ func (s *Server) coordinatorPeerFactoryReceiveBundle(ctx context.Context, svc *c
 		// travels in the receipt so the home reads why.
 		return updated.Receipt, nil
 	}
-	updated, err := svc.store.UpdateReceipt(header.Origin, header.ItemID, header.EffectID, func(r *coordinatorPeerFactoryReceiptRecord) bool {
+	updated, err := svc.store.UpdateReceipt(header.Origin, header.ItemID, header.EffectID, "receive-bundle", func(r *coordinatorPeerFactoryReceiptRecord) bool {
 		r.Receipt.State, r.Receipt.Failure = contract.CoordinatorPeerFactoryDone, ""
 		return true
 	})

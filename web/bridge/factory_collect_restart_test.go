@@ -190,6 +190,88 @@ func collectTurn(t *testing.T, fx *turnFixture, item FactoryItem, effectID strin
 	return awaitStep(t, fx.store, item.ID, effectID, from)
 }
 
+// awaitCollector waits for the controller's collection of effectID to end, so a
+// test can read what the collection left in the journal.
+func awaitCollector(t *testing.T, c *FactoryController, effectID string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		c.mu.Lock()
+		_, running := c.collectCancels[effectID]
+		c.mu.Unlock()
+		if !running {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the collection of %s never ended", effectID)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// TestFactoryAFailedCollectionStillAsks: a collection that cannot prove what
+// the step did — the agent no longer names the turn, or another turn is
+// running — leaves the step uncertain with the recovery decision, as before
+// (fast restart, R2 decision 6). Nothing is completed on a guess, and a step
+// the shutdown already left uncertain is not settled either.
+func TestFactoryAFailedCollectionStillAsks(t *testing.T) {
+	old := factoryTurnCollectPoll
+	factoryTurnCollectPoll = time.Millisecond
+	t.Cleanup(func() { factoryTurnCollectPoll = old })
+
+	for _, tc := range []struct {
+		name string
+		turn string
+		left string
+	}{
+		{"turn not named", `{"last":{"turnId":"turn-0","stopReason":"end_turn"}}`, "dispatched"},
+		{"another turn running", `{"running":{"turnId":"turn-9"}}`, "dispatched"},
+		{"uncertain from a shutdown", `{"last":{"turnId":"turn-0","stopReason":"end_turn"}}`, "uncertain"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newTurnFixture(t, "failed-collect-"+strings.ReplaceAll(tc.name, " ", "-"))
+			fx.item.Approvals = []FactoryApproval{{Plan: "plan", Spec: "spec"}}
+			var item FactoryItem
+			if tc.left == "uncertain" {
+				item = shutdownUncertainItem(t, fx)
+			} else {
+				if err := fx.ctrl.recordWorkerTurn(fx.item.ID, "op1", "turn-1", &FactoryPreTurn{OldFinalID: "final:turn-0", StackIndex: 1}); err != nil {
+					t.Fatal(err)
+				}
+				item = storeItem(t, fx.store, fx.item.ID)
+			}
+			fx.tr.stackResult = turnStack(t, "turn-1", "the report")
+			fx.tr.results = map[string]json.RawMessage{
+				"session/turn":   json.RawMessage(tc.turn),
+				"session/status": json.RawMessage(`{}`),
+			}
+			effects := &turnCollectEffects{fleet: fx.fleet, workers: fx.workers()}
+			c := NewFactoryController(fx.store, effects, time.Now)
+			fx.fleet.SetFactoryController(c)
+			c.admitAfterRecovery()
+			if _, err := c.reconcile(context.Background(), item, false, ""); err != nil {
+				t.Fatalf("recovery pass: %v", err)
+			}
+			awaitCollector(t, c, "op1")
+
+			got := storeItem(t, fx.store, fx.item.ID)
+			last := got.Effects[len(got.Effects)-1]
+			if last.Status != "uncertain" {
+				t.Fatalf("the failed collection left the step %q: %+v", last.Status, last)
+			}
+			if last.Outcome != nil {
+				t.Fatalf("the failed collection completed the step on a guess: %+v", last.Outcome)
+			}
+			if got.Decision == nil || got.Decision.Kind != "recovery" {
+				t.Fatalf("the failed collection left no recovery decision: %+v", got.Decision)
+			}
+			if got.State != "needs_input" {
+				t.Fatalf("state = %q, want the item waiting on the recovery decision", got.State)
+			}
+		})
+	}
+}
+
 // TestFactoryCollectedTurnCompletesAStepAHandoverLeftUncertain: a step an
 // image before this one left uncertain because the bridge shut down before its
 // turn ended is completed by the next image's collection too: the turn the

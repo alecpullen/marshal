@@ -134,6 +134,12 @@ func (c *FactoryController) Health() FactoryHealth {
 	if holds := c.providerHolds(); len(holds) > 0 {
 		out.ProviderHolds = holds
 	}
+	// The host's provider profiles as the factory is using them: caps,
+	// reservations, requests in flight from the shared slot lease state, and
+	// when a capacity wait lifts (factory provider pools design).
+	if pools := c.providerPoolStatus(); len(pools) > 0 {
+		out.ProviderPools = pools
+	}
 	return out
 }
 

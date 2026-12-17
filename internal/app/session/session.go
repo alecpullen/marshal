@@ -390,6 +390,10 @@ type State struct {
 	// effortOverride is the session's unsaved reasoning-effort override,
 	// guarded by mu.
 	effortOverride EffortOverride
+	// turnRouteOverride is the route the turn about to run was admitted on
+	// when its provider pool selected one, guarded by mu (factory provider
+	// pools design).
+	turnRouteOverride TurnRouteOverride
 	// turnRoute is the route the running turn uses (Thinking = effective
 	// effort); turnRouteSet is false between turns. Guarded by mu.
 	turnRoute    RouteInfo

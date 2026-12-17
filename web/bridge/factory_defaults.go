@@ -155,6 +155,7 @@ var factoryInheritableFields = []struct {
 	{"workspace", func(c FactoryConfig) bool { return c.Workspace != "" }},
 	{"hostId", func(c FactoryConfig) bool { return c.HostID != "" }},
 	{"implementerRouting", func(c FactoryConfig) bool { return len(c.ImplementerRouting) != 0 }},
+	{"implementerPool", func(c FactoryConfig) bool { return c.ImplementerPool != "" }},
 	{"reviewerRouting", func(c FactoryConfig) bool { return len(c.ReviewerRouting) != 0 }},
 	{"followUpReviewerRouting", func(c FactoryConfig) bool { return len(c.FollowUpReviewerRouting) != 0 }},
 	{"reviewerInstructions", func(c FactoryConfig) bool { return c.ReviewerInstructions != "" }},
@@ -226,7 +227,11 @@ func factoryApplyProjectAgentDefaults(c FactoryConfig, ps ProjectSettings) Facto
 		c.Workspace = ps.Workspace
 	}
 	route := factoryProjectRouting(ps.Routing)
-	if len(c.ImplementerRouting) == 0 {
+	if len(c.ImplementerRouting) == 0 && c.ImplementerPool == "" {
+		// A configuration that selects an implementer pool states no pinned
+		// implementer route, and a project's routing fallback must not supply
+		// one: a pool plus a pinned route is refused as ambiguous, so filling it
+		// here would turn a valid pool draft into one that cannot be approved.
 		c.ImplementerRouting = route
 	}
 	if len(c.ReviewerRouting) == 0 {
@@ -324,7 +329,7 @@ func factoryMergeDefaults(c FactoryConfig, d *FactoryDefaults) FactoryConfig {
 	if c.HostID == "" {
 		c.HostID = d.HostID
 	}
-	if len(c.ImplementerRouting) == 0 {
+	if len(c.ImplementerRouting) == 0 && c.ImplementerPool == "" {
 		c.ImplementerRouting = d.ImplementerRouting
 	}
 	if len(c.ReviewerRouting) == 0 {

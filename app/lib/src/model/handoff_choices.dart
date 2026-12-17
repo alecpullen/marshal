@@ -6,6 +6,18 @@ import 'model_choices.dart';
 /// Whether a repository's credential can do what the factory needs.
 enum RepositoryCredential { ready, none, missing, pushOnly }
 
+/// One pool route's model and, when it names one, its thinking effort: the
+/// canonical ref, and the effort the route starts the turn at.
+String poolRouteWords(FactoryProviderPoolRoute route) {
+  final thinking = (route.thinking ?? '').trim();
+  return thinking.isEmpty ? route.model : '${route.model} · $thinking';
+}
+
+/// A pool's ordered routes in one line, the primary first and the overflow
+/// after it, so a person reads what the pool will try in order.
+String poolRoutesWords(List<FactoryProviderPoolRoute> routes) =>
+    [for (final route in routes) poolRouteWords(route)].join(', ');
+
 /// One registered repository, as a handoff may choose it.
 @immutable
 class HandoffRepository {
@@ -66,6 +78,7 @@ class HandoffChoices {
     this.defaultModel = '',
     this.reviewerModel = '',
     this.configuredProviders = const {},
+    this.providerPools = const [],
     this.verificationProfiles = const [],
     this.failure,
   });
@@ -82,6 +95,7 @@ class HandoffChoices {
     required List<Repo> repos,
     required List<Credential> credentials,
     required ModelsConfig models,
+    List<FactoryProviderPool> pools = const [],
     List<FactoryVerificationProfileView> verificationProfiles = const [],
   }) {
     final credentialsByID = {
@@ -104,6 +118,7 @@ class HandoffChoices {
       defaultModel: defaultModel,
       reviewerModel: reviewer.isNotEmpty ? reviewer : defaultModel,
       configuredProviders: Set.unmodifiable(models.providers.keys),
+      providerPools: List.unmodifiable(pools),
       verificationProfiles: List.unmodifiable(verificationProfiles),
     );
   }
@@ -124,12 +139,31 @@ class HandoffChoices {
   /// provider could never resolve, so the sheet refuses it before sending.
   final Set<String> configuredProviders;
 
+  /// The host's provider pools (factory provider pools design): each is a
+  /// named, ordered list of inference routes an implementer turn may draw
+  /// from. Empty when the host defines none, and when its bridge omits pool
+  /// support — and then the sheet offers the model alone.
+  final List<FactoryProviderPool> providerPools;
+
   /// The host-advertised verification profiles a draft's acceptance criterion
   /// may select: each name, its stable case IDs and whether it can run here.
   final List<FactoryVerificationProfileView> verificationProfiles;
 
   /// Why the host's choices could not be read, or null.
   final String? failure;
+
+  /// The host pool named [name], or null when the host defines none under
+  /// that name.
+  FactoryProviderPool? pool(String name) {
+    final wanted = name.trim();
+    for (final pool in providerPools) {
+      if (pool.name == wanted) return pool;
+    }
+    return null;
+  }
+
+  /// Whether the host defines a pool named [name].
+  bool hasPool(String name) => pool(name) != null;
 
   /// The repository registered as [id], or null when the host has none.
   HandoffRepository? repository(String id) {

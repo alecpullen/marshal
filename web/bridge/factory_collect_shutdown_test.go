@@ -206,7 +206,10 @@ func TestFactoryQuiesceLogsACollectorThatIgnoresItsContext(t *testing.T) {
 		close(host.release)
 		t.Fatal(err)
 	}
-	if saved.Effects[0].Status != "uncertain" || saved.Decision == nil || saved.Decision.Kind != "recovery" {
+	// The turn is one the next image can collect, so the shutdown leaves it
+	// dispatched for that image rather than marking it uncertain (fast restart,
+	// R2 decision 6), and raises no decision for a person.
+	if saved.Effects[0].Status != "dispatched" || saved.Decision != nil {
 		close(host.release)
 		t.Fatalf("the shutdown did not leave the effect for the next image: %+v", saved.Effects[0])
 	}

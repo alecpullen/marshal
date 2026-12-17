@@ -26,7 +26,13 @@ type WorkingDraftContent struct {
 	TargetBranchOverride string `json:"targetBranchOverride"`
 	WorkspaceOverride    string `json:"workspaceOverride"`
 	ImplementerOverride  string `json:"implementerOverride"`
-	ReviewerOverride     string `json:"reviewerOverride"`
+	// ImplementerPoolOverride names the host provider pool an implementer
+	// turn draws its route from (factory provider pools design). Empty means no
+	// pool: the draft states a model or follows the project's defaults. A
+	// draft selects either a pool or a pinned implementer route, never both,
+	// so a pool override drops the model override.
+	ImplementerPoolOverride string `json:"implementerPoolOverride,omitempty"`
+	ReviewerOverride        string `json:"reviewerOverride"`
 	// ImplementerThinkingOverride and ReviewerThinkingOverride name the
 	// effort each pipeline role starts a turn at. Empty means "the model's
 	// own default"; neither needs a preset or an override entry to exist.

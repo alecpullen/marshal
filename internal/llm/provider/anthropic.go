@@ -38,6 +38,7 @@ type Anthropic struct {
 	capabilities         schema.ProviderCapabilities
 	thinkingBudget       int
 	thinkingBudgetMargin int
+	headers              map[string]string
 }
 
 func NewAnthropic(opts Options) (*Anthropic, error) {
@@ -50,6 +51,10 @@ func NewAnthropic(opts Options) (*Anthropic, error) {
 	client := opts.HTTPClient
 	if client == nil {
 		client = defaultHTTPClient()
+	}
+	client, err := withRequestBudget(client, opts.Budget)
+	if err != nil {
+		return nil, fmt.Errorf("provider %q: %w", opts.Name, err)
 	}
 	caps := schema.ProviderCapabilities{ToolCalling: true, JSONMode: false, StructuredOutput: false, Reasoning: true}
 	if opts.Capabilities != nil {
@@ -69,6 +74,7 @@ func NewAnthropic(opts Options) (*Anthropic, error) {
 		capabilities:         caps,
 		thinkingBudget:       opts.ThinkingBudget,
 		thinkingBudgetMargin: opts.ThinkingBudgetMargin,
+		headers:              cloneVendorHeaders(opts.Headers),
 	}, nil
 }
 
@@ -83,6 +89,7 @@ func (p *Anthropic) setHeaders(req *http.Request) {
 		req.Header.Set("x-api-key", p.apiKey)
 	}
 	req.Header.Set("anthropic-version", anthropicAPIVersion)
+	applyVendorHeaders(req, p.headers)
 }
 
 // --- wire types ---

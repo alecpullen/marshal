@@ -5,16 +5,12 @@ import '../kit/kit.dart';
 /// D2), so a programme's progress dots and an item's own dot colour the same
 /// way.
 ///
-/// Checks and merged share `ready`'s green; [waitWord] is what tells them
-/// apart, so a party is never colour alone (§6). The list's rows and the item
-/// they open both read these, so a row and its item cannot disagree about who
-/// the next move is with.
+/// Work and checks use the activity colour. Ready and merged use green.
+/// [waitWord] says what the dot means in both the list and the inspector.
 Status waitStatus(FloorWaitGroup group) => switch (group) {
   FloorWaitGroup.you => Status.needsYou,
-  FloorWaitGroup.working => Status.running,
-  FloorWaitGroup.ready ||
-  FloorWaitGroup.checks ||
-  FloorWaitGroup.merged => Status.ready,
+  FloorWaitGroup.working || FloorWaitGroup.checks => Status.running,
+  FloorWaitGroup.ready || FloorWaitGroup.merged => Status.ready,
   FloorWaitGroup.queued => Status.idle,
 };
 
@@ -34,3 +30,36 @@ String waitWord(FloorWaitGroup group) => switch (group) {
 /// The colour of [waitWord]: the one [waitStatus]'s dot takes, so the word
 /// beside a dot never disagrees with it.
 Color waitColour(Ember e, FloorWaitGroup group) => waitStatus(group).color(e);
+
+/// The stage strip reads in the same order in the list and the item inspector.
+const floorStageLabels = ['Plan', 'Implement', 'Checks', 'Review', 'Ready'];
+
+/// A work item's party in the attention list or the inspector. A group header
+/// can supply the visible text, leaving a labelled dot on each row.
+class FloorWaitLabel extends StatelessWidget {
+  const FloorWaitLabel(this.group, {super.key, this.showWord = true});
+
+  final FloorWaitGroup group;
+  final bool showWord;
+
+  @override
+  Widget build(BuildContext context) {
+    final dot = Dot(waitStatus(group), tooltip: waitWord(group));
+    if (!showWord) return dot;
+    final e = Ember.of(context);
+    return Row(
+      children: [
+        dot,
+        const SizedBox(width: Space.s6),
+        Expanded(
+          child: Text(
+            waitWord(group),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: e.small.tint(waitColour(e, group)),
+          ),
+        ),
+      ],
+    );
+  }
+}

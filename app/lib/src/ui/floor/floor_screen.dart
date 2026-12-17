@@ -1,6 +1,7 @@
-import 'package:flutter/scheduler.dart';
-
 import 'dart:async';
+
+import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/scheduler.dart';
 
 import '../../model/age.dart';
 import '../../model/factory_priority.dart';
@@ -32,6 +33,8 @@ class FloorScreen extends StatefulWidget {
     this.stateDetail,
     this.staleAge,
     this.onRetry,
+    this.onOpenHostUpdate,
+    this.onPauseRunningWork,
     this.onNewWorkOrder,
     this.onSelectOrder,
     this.onSelectProject,
@@ -48,8 +51,9 @@ class FloorScreen extends StatefulWidget {
     this.missingItem,
     this.linkedItem,
     this.showQueue = false,
+    this.initialQueueView = FloorQueueView.waiting,
     this.showTimeline = false,
-    this.groups = const <FloorListGroup>[],
+    this.groups,
     this.grouping = FloorGrouping.waitingOn,
     this.foldOverrides,
     this.queueChainItem,
@@ -80,6 +84,8 @@ class FloorScreen extends StatefulWidget {
     this.timelineStaleAge,
     this.onRetryTimeline,
     this.onViewChanged,
+    this.onQueueViewChanged,
+    this.onQueueChainChanged,
   });
 
   final FloorModel model;
@@ -88,6 +94,17 @@ class FloorScreen extends StatefulWidget {
   final String? stateDetail;
   final String? staleAge;
   final VoidCallback? onRetry;
+
+  /// Opens [host]'s Daemon update: the one place the restart row's host is read
+  /// and its drain controlled (fast restart, R8). Null leaves the row a fact
+  /// rather than a link.
+  final void Function(String host)? onOpenHostUpdate;
+
+  /// Asks [pause]'s host to pause the running Factory worker turns its drain
+  /// waits for (fast restart, R5). Null leaves the restart row without the
+  /// offer — a build that cannot reach a host's drain offers none.
+  final Future<void> Function(HealthPause pause)? onPauseRunningWork;
+
   final VoidCallback? onNewWorkOrder;
   final void Function(String host, String itemId)? onSelectOrder;
   final void Function(String? project)? onSelectProject;
@@ -138,14 +155,16 @@ class FloorScreen extends StatefulWidget {
 
   /// Whether the screen opens on the queue rather than the list.
   final bool showQueue;
+  final FloorQueueView initialQueueView;
 
   /// Whether the screen opens on the Timeline rather than the list, as a
   /// fixture that draws that view does.
   final bool showTimeline;
 
   /// The attention list's groups, worked out by `floorListGroups` from the
-  /// orders and the bridge's statuses (floor-attention D3, D4).
-  final List<FloorListGroup> groups;
+  /// orders and the bridge's statuses (floor-attention D3, D4). Null asks the
+  /// screen to project groups from the order summaries alone.
+  final List<FloorListGroup>? groups;
 
   /// How the groups are grouped.
   final FloorGrouping grouping;
@@ -235,6 +254,8 @@ class FloorScreen extends StatefulWidget {
   /// Says which view the person is on, so a host can read the timelines only
   /// while they are shown (D8) and stop when they leave.
   final void Function(FloorView view)? onViewChanged;
+  final ValueChanged<FloorQueueView>? onQueueViewChanged;
+  final ValueChanged<String?>? onQueueChainChanged;
 
   /// The workers whose children start open, by `host/agentId`. Empty draws
   /// every card closed, which is the screen's own default: a caller that knows
@@ -250,6 +271,8 @@ class _FloorScreenState extends State<FloorScreen> {
   late FloorView _shownView = widget.showQueue
       ? FloorView.queue
       : (widget.showTimeline ? FloorView.timeline : FloorView.list);
+  late FloorQueueView _queueView = widget.initialQueueView;
+  late String? _queueChainItem = widget.queueChainItem;
 
   /// Which workers' children are open, by host and agent id. It is the
   /// screen's state, not the card's, so a disclosure stays open across the
@@ -261,9 +284,111 @@ class _FloorScreenState extends State<FloorScreen> {
   /// width and grouping give it (D10), so a tap never freezes the rest.
   late Map<String, bool> _foldOverrides = {...?widget.foldOverrides};
 
-  /// The item whose chain the queue page's order graph shows (factory queue
-  /// page D3).
-  late String? _queueChainItem = widget.queueChainItem;
+  final _bodyScroll = ScrollController();
+  final _viewportKey = GlobalKey();
+  final _rowKeys = <(String, String), GlobalKey>{};
+  bool _restoreAnchorQueued = false;
+  final _viewOffsets = <(FloorView, FloorQueueView?), double>{};
+
+  (FloorView, FloorQueueView?) get _scrollView =>
+      (_shownView, _shownView == FloorView.queue ? _queueView : null);
+
+  void _rememberViewOffset() {
+    if (_bodyScroll.hasClients) _viewOffsets[_scrollView] = _bodyScroll.offset;
+  }
+
+  void _restoreViewOffset() {
+    final view = _scrollView;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || view != _scrollView || !_bodyScroll.hasClients) return;
+      final position = _bodyScroll.position;
+      final offset = (_viewOffsets[view] ?? position.minScrollExtent)
+          .clamp(position.minScrollExtent, position.maxScrollExtent)
+          .toDouble();
+      if (offset != position.pixels) _bodyScroll.jumpTo(offset);
+    });
+  }
+
+  Key _rowKey(FloorListRow row) =>
+      _rowKeys.putIfAbsent((row.order.host, row.order.item.id), GlobalKey.new);
+
+  static List<(String, String, String)>? _placement(FloorScreen screen) {
+    final groups = screen.groups;
+    if (groups == null) return null;
+    return [
+      for (final group in groups)
+        for (final row in group.rows)
+          (group.key, row.order.host, row.order.item.id),
+    ];
+  }
+
+  /// Preserve a visible row's position during live changes to the same list.
+  /// A scroll gesture or a deliberate view/filter change owns the viewport.
+  void _keepVisibleRow(FloorScreen previous) {
+    if (_restoreAnchorQueued ||
+        _shownView != FloorView.list ||
+        widget.grouping != previous.grouping ||
+        widget.hostFilter != previous.hostFilter ||
+        widget.model.projectFilter != previous.model.projectFilter ||
+        !_bodyScroll.hasClients) {
+      return;
+    }
+    final beforePlacement = _placement(previous);
+    if (beforePlacement != null &&
+        listEquals(beforePlacement, _placement(widget))) {
+      return;
+    }
+    final position = _bodyScroll.position;
+    final oldOffset = position.pixels;
+    if (position.isScrollingNotifier.value ||
+        oldOffset <= position.minScrollExtent) {
+      return;
+    }
+    final viewport = _viewportKey.currentContext?.findRenderObject();
+    if (viewport is! RenderBox || !viewport.hasSize) return;
+
+    final width = viewport.size.width;
+    final visible = <(GlobalKey, double)>[];
+    for (final key in _rowKeys.values) {
+      final box = key.currentContext?.findRenderObject();
+      if (box is! RenderBox || !box.hasSize) continue;
+      final top = box.localToGlobal(Offset.zero, ancestor: viewport).dy;
+      if (top < viewport.size.height && top + box.size.height > 0) {
+        visible.add((key, top));
+      }
+    }
+    if (visible.isEmpty) return;
+    visible.sort((a, b) => a.$2.compareTo(b.$2));
+
+    _restoreAnchorQueued = true;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      _restoreAnchorQueued = false;
+      if (!mounted ||
+          !_bodyScroll.hasClients ||
+          _shownView != FloorView.list ||
+          _bodyScroll.position != position ||
+          position.isScrollingNotifier.value ||
+          position.pixels != oldOffset) {
+        return;
+      }
+      final viewport = _viewportKey.currentContext?.findRenderObject();
+      if (viewport is! RenderBox ||
+          !viewport.hasSize ||
+          viewport.size.width != width) {
+        return;
+      }
+      for (final (key, before) in visible) {
+        final row = key.currentContext?.findRenderObject();
+        if (row is! RenderBox || !row.hasSize) continue;
+        final after = row.localToGlobal(Offset.zero, ancestor: viewport).dy;
+        final next = (oldOffset + after - before)
+            .clamp(position.minScrollExtent, position.maxScrollExtent)
+            .toDouble();
+        if (next != oldOffset) _bodyScroll.jumpTo(next);
+        break;
+      }
+    });
+  }
 
   @override
   void initState() {
@@ -277,24 +402,6 @@ class _FloorScreenState extends State<FloorScreen> {
   void _toggleGroup(String key, Set<String> current) {
     final next = {..._foldOverrides, key: !current.contains(key)};
     setState(() => _foldOverrides = next);
-    widget.onFolded?.call(next);
-  }
-
-  /// Picks the item whose chain the queue page's order graph shows (factory
-  /// queue page D3). Picking one also unfolds the graph, so a pick from a queue
-  /// row on a phone shows its chain: the graph is folded by default when the
-  /// queue is large, and a pick that left it folded would change nothing on
-  /// screen.
-  void _selectChainItem(String? id) {
-    if (id == null) {
-      setState(() => _queueChainItem = null);
-      return;
-    }
-    final next = {..._foldOverrides, floorQueueGraphKey: false};
-    setState(() {
-      _queueChainItem = id;
-      _foldOverrides = next;
-    });
     widget.onFolded?.call(next);
   }
 
@@ -377,6 +484,10 @@ class _FloorScreenState extends State<FloorScreen> {
   @override
   void didUpdateWidget(FloorScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.groups, widget.groups) ||
+        !identical(oldWidget.model, widget.model)) {
+      _keepVisibleRow(oldWidget);
+    }
     if (!identical(oldWidget.model, widget.model) ||
         oldWidget.now != widget.now) {
       _publishView();
@@ -423,6 +534,7 @@ class _FloorScreenState extends State<FloorScreen> {
   @override
   void dispose() {
     _view.dispose();
+    _bodyScroll.dispose();
     super.dispose();
   }
 
@@ -508,15 +620,30 @@ class _FloorScreenState extends State<FloorScreen> {
           // groups then fall back to the thread statuses the model already
           // carries, with no age on any row — the same fallback `floorListGroups`
           // applies to a row whose item the bridge did not name.
-          final groups = widget.groups.isNotEmpty
-              ? widget.groups
-              : floorListGroups(
-                  model.allOrders,
-                  const {},
-                  widget.grouping,
-                  widget.now,
-                  unreadable: model.unreadable,
-                );
+          final allGroups =
+              widget.groups ??
+              floorListGroups(
+                model.allOrders,
+                const {},
+                widget.grouping,
+                widget.now,
+                unreadable: model.unreadable,
+              );
+          final approvalRows = {
+            if (widget.onApproveTogether != null)
+              for (final order in _draftsOf(model)) (order.host, order.item.id),
+          };
+          final groups = approvalRows.isEmpty
+              ? allGroups
+              : [
+                  for (final group in allGroups)
+                    ?group.withoutApprovalRows(approvalRows),
+                ];
+          final rowIDs = {
+            for (final group in groups)
+              for (final row in group.rows) (row.order.host, row.order.item.id),
+          };
+          _rowKeys.removeWhere((id, _) => !rowIDs.contains(id));
           final folded = resolvedFloorFolded(
             groups,
             narrow: isNarrow,
@@ -543,6 +670,7 @@ class _FloorScreenState extends State<FloorScreen> {
           // sibling of the line it would steal height from a rack that cannot
           // shrink, and at a doubled text scale that overflows instead of
           // scrolling (legibility spec D8).
+          final listCount = groups.fold(0, (n, group) => n + group.count);
           final header = <Widget>[
             // A link that named an item this host does not have says so, in one
             // line, rather than opening nothing and saying nothing (D10).
@@ -554,11 +682,12 @@ class _FloorScreenState extends State<FloorScreen> {
               _healthSection(model),
               const SizedBox(height: Space.s16),
             ],
-            for (final ask in _submissionAsks(model)) ...[
-              ask,
-              const SizedBox(height: Space.s12),
+            if (_shownView != FloorView.queue) ...[
+              for (final ask in _submissionAsks(model)) ...[
+                ask,
+                const SizedBox(height: Space.s12),
+              ],
             ],
-            _viewTabs(model),
           ];
           // The view's own content. The list draws its empty state in place —
           // with the rack inside it below `Layout.narrow`, where the rack is
@@ -587,6 +716,8 @@ class _FloorScreenState extends State<FloorScreen> {
                   children: [
                     Expanded(
                       child: SingleChildScrollView(
+                        key: _viewportKey,
+                        controller: _bodyScroll,
                         child: Padding(
                           padding: const EdgeInsets.all(Space.s16),
                           child: Column(
@@ -605,6 +736,8 @@ class _FloorScreenState extends State<FloorScreen> {
                   ],
                 )
               : SingleChildScrollView(
+                  key: _viewportKey,
+                  controller: _bodyScroll,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
@@ -628,13 +761,10 @@ class _FloorScreenState extends State<FloorScreen> {
           final selectedOrder = model.selectedOrder;
           // The item is pinned to the side (D6) only where there is a side to
           // pin to: at `Layout.medium` and up, on a Floor that was given
-          // something to build the item with. It follows the selection through
-          // both the List and the Timeline views — D6 keeps it when the person
-          // switches to the Timeline, and D8 has a timeline row swap it — and
-          // is left out of the Queue, which has no item selection of its own.
+          // something to build the item with. The same inspector follows
+          // a selection from the List, Timeline or Queue.
           final showPinnedPanel =
               isWide &&
-              _shownView != FloorView.queue &&
               widget.pinned &&
               selectedOrder != null &&
               widget.itemBuilder != null &&
@@ -646,6 +776,21 @@ class _FloorScreenState extends State<FloorScreen> {
             children: [
               bar,
               _healthLine(),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: Space.s16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _viewTabs(listCount),
+                    if (_shownView == FloorView.queue) ...[
+                      const SizedBox(height: Space.s8),
+                      _queueTabs(model),
+                    ],
+                    const SizedBox(height: Space.s8),
+                    const Hairline(),
+                  ],
+                ),
+              ),
               if (state == StateKind.stale)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(
@@ -781,8 +926,22 @@ class _FloorScreenState extends State<FloorScreen> {
                 name: row.name,
                 description: row.description,
                 value: row.value,
+                onTap: row.host == null || widget.onOpenHostUpdate == null
+                    ? null
+                    : () => widget.onOpenHostUpdate!(row.host!),
               ),
           ]),
+          for (final row in model.health)
+            if (row.pause != null && widget.onPauseRunningWork != null) ...[
+              const SizedBox(height: Space.s8),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Btn(
+                  'Pause running work now',
+                  onTap: () => _pauseRunningWork(row.pause!),
+                ),
+              ),
+            ],
         ],
       ),
     );
@@ -791,6 +950,61 @@ class _FloorScreenState extends State<FloorScreen> {
       constraints: BoxConstraints(maxHeight: maxHeight),
       child: SingleChildScrollView(child: content),
     );
+  }
+
+  /// Asks the host's drain to pause the Factory worker turns it waits for,
+  /// after a sheet that says what it does and names how many turns stop (fast
+  /// restart, R5/R8).
+  ///
+  /// A host that reports its update without letting this Studio ask is shown
+  /// the command to run there instead, as the Daemon update panel does — the
+  /// sheet never offers an action the host would refuse.
+  Future<void> _pauseRunningWork(HealthPause pause) async {
+    final ask = widget.onPauseRunningWork;
+    if (ask == null) return;
+    final turns = pause.turns;
+    final turnWord = turns == 1 ? 'turn' : 'turns';
+    final confirmed = await Sheet.show<bool>(
+      context,
+      Sheet(
+        title: pause.permitted
+            ? 'Pause $turns running $turnWord on ${pause.host}?'
+            : 'Pause the running work on ${pause.host}',
+        actions: [Btn('Cancel', onTap: () => Navigator.maybePop(context))],
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (pause.permitted) ...[
+              Text(
+                'Each of the $turns worker $turnWord stops after its current '
+                'tool call and carries on with the same step on the new build. '
+                'No round is spent.',
+              ),
+              const SizedBox(height: Space.s16),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Btn.primary(
+                  'Pause $turns $turnWord',
+                  onTap: () => Navigator.maybePop(context, true),
+                ),
+              ),
+            ] else ...[
+              Text(
+                'This host reports its update but does not let this Studio ask '
+                'for a yield. Run this on ${pause.host}:',
+              ),
+              const SizedBox(height: Space.s8),
+              Text(
+                'marshal daemon restart --yield-drain ${pause.drainId}',
+                style: Ember.of(context).mono,
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+    if (confirmed != true) return;
+    await ask(pause);
   }
 
   /// Whether [state] says the orders were not read: loading, an error, an
@@ -1106,15 +1320,15 @@ class _FloorScreenState extends State<FloorScreen> {
   ///
   /// Leaving the Timeline tells the host, so it stops reading timelines that
   /// nothing shows; opening it tells it too, so the rows can be read (D8).
-  Widget _viewTabs(FloorModel model) {
+  Widget _viewTabs(int visibleRows) {
     return Row(
       children: [
         Expanded(
           child: Tabs(
             tabs: [
-              TabItem('List', count: model.allOrders.length),
+              TabItem('List', count: visibleRows),
               const TabItem('Timeline'),
-              TabItem('Queue', count: model.queue.length),
+              const TabItem('Queue'),
             ],
             index: switch (_shownView) {
               FloorView.list => 0,
@@ -1137,7 +1351,9 @@ class _FloorScreenState extends State<FloorScreen> {
       _ => FloorView.list,
     };
     if (view == _shownView) return;
+    _rememberViewOffset();
     setState(() => _shownView = view);
+    _restoreViewOffset();
     widget.onViewChanged?.call(view);
   }
 
@@ -1175,6 +1391,7 @@ class _FloorScreenState extends State<FloorScreen> {
     final openSheet = !(widget.pinned && isWide);
     return FloorList(
       groups: groups,
+      rowKey: _rowKey,
       grouping: widget.grouping,
       folded: folded,
       onOpen: (row) =>
@@ -1209,32 +1426,63 @@ class _FloorScreenState extends State<FloorScreen> {
     ],
   );
 
-  Widget _queueSection(FloorModel model) {
-    // The Order graph is closed by default when it is large, or by the
-    // person's own choice kept with the Floor's other folds (D2).
-    final graphFolded =
-        _foldOverrides[floorQueueGraphKey] ?? model.queueNodes.length > 20;
-    return FloorQueue(
-      model: model,
-      state: widget.queueState,
-      stateDetail: widget.queueDetail,
-      staleAge: widget.queueStaleAge ?? widget.staleAge,
-      onRetry: widget.onRetryQueue ?? widget.onRetry,
-      onMove: widget.onMoveQueueRow,
-      onSetPriority: widget.onSetQueuePriority,
-      onMoveToTop: widget.onMoveQueueRowTop,
-      onMoveToBottom: widget.onMoveQueueRowBottom,
-      moveFailure: widget.queueMoveFailure,
-      onOpenOrder: widget.onSelectOrder,
-      onShowBays: () => _showView(0),
-      orderGraphFolded: graphFolded,
-      chainItem: _queueChainItem,
-      onSelectChainItem: _selectChainItem,
-      onToggleOrderGraph: () => _toggleGroup(floorQueueGraphKey, {
-        if (graphFolded) floorQueueGraphKey,
-      }),
+  Widget _queueTabs(FloorModel model) {
+    final unread = _isUnread(widget.queueState);
+    return Tabs(
+      index: _queueView.index,
+      tabs: [
+        TabItem('Waiting', count: unread ? null : model.queue.length),
+        TabItem('Up next', count: unread ? null : model.queueNext?.length),
+        TabItem('Blocked', count: unread ? null : model.queueBlocked.length),
+        const TabItem('Lanes'),
+        const TabItem('Graph'),
+      ],
+      onChanged: (index) => _showQueueView(FloorQueueView.values[index]),
     );
   }
+
+  void _showQueueView(FloorQueueView view) {
+    if (view == _queueView) return;
+    _rememberViewOffset();
+    setState(() => _queueView = view);
+    _restoreViewOffset();
+    widget.onQueueViewChanged?.call(view);
+  }
+
+  void _selectChainItem(String? id) {
+    setState(() => _queueChainItem = id);
+    widget.onQueueChainChanged?.call(id);
+    if (id != null) _showQueueView(FloorQueueView.graph);
+  }
+
+  Widget _queueSection(FloorModel model) => FloorQueue(
+    model: model,
+    view: _queueView,
+    chainItem: _queueChainItem,
+    onSelectChainItem: _selectChainItem,
+    state: widget.queueState,
+    stateDetail: widget.queueDetail,
+    staleAge: widget.queueStaleAge ?? widget.staleAge,
+    onRetry: widget.onRetryQueue ?? widget.onRetry,
+    onMove: widget.onMoveQueueRow,
+    onSetPriority: widget.onSetQueuePriority,
+    onMoveToTop: widget.onMoveQueueRowTop,
+    onMoveToBottom: widget.onMoveQueueRowBottom,
+    moveFailure: widget.queueMoveFailure,
+    onOpenOrder: widget.onSelectOrder == null
+        ? null
+        : (host, id) {
+            final order = _orderIn(model, host, id);
+            if (order == null) {
+              widget.onSelectProject?.call(null);
+              widget.onSelectOrder?.call(host, id);
+            } else {
+              _selectOrder(order, openSheet: !_panelShows);
+            }
+          },
+    onShowList: () => _showView(0),
+    onShowWaiting: () => _showQueueView(FloorQueueView.waiting),
+  );
 
   /// The worker rack, kept to a share of the floor: a worker's open children
   /// list scrolls inside the strip rather than pushing the lanes off the
@@ -1417,7 +1665,7 @@ class _FloorScreenState extends State<FloorScreen> {
   /// Who has [order]'s next move, as plan 3's rows worked it out, so the item
   /// says the same thing its row does.
   FloorWaitGroup _groupOf(FloorOrderSummary order) {
-    for (final group in widget.groups) {
+    for (final group in widget.groups ?? const <FloorListGroup>[]) {
       for (final row in group.rows) {
         if (row.order.host == order.host &&
             row.order.item.id == order.item.id) {

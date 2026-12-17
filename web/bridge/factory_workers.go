@@ -49,6 +49,59 @@ func factoryUsageDriver(item FactoryItem, effect FactoryEffect, phase string) *U
 
 func newFactoryWorkers(fleet *Fleet) *factoryWorkers { return &factoryWorkers{fleet: fleet} }
 
+// factoryWorkerTurnRoute is the route this worker turn runs on: the route its
+// approval's provider pool admitted the turn on, as the ACP turn routing
+// parameter, or nil for a turn outside a pool. The turn runs on that route
+// while its session keeps the route it recorded (factory provider pools
+// design).
+func factoryWorkerTurnRoute(effect FactoryEffect) json.RawMessage {
+	if effect.PoolRoute == nil || strings.TrimSpace(effect.PoolRoute.Model) == "" {
+		return nil
+	}
+	raw, err := json.Marshal(map[string]string{"model": effect.PoolRoute.Model, "thinking": effect.PoolRoute.Thinking})
+	if err != nil {
+		return nil
+	}
+	return raw
+}
+
+// providerBudgets is the host's provider budgets, or nil when no controller
+// stands behind this adapter: a test double names no profile, so nothing is
+// classified by a configured capacity code.
+func (w *factoryWorkers) providerBudgets() map[string]FactoryProviderBudget {
+	if w == nil || w.fleet == nil || w.fleet.factory == nil {
+		return nil
+	}
+	return w.fleet.factory.factoryHostProviderBudgets()
+}
+
+// factoryProviderTurnProgressed reports whether the turn a provider refused
+// did anything before the refusal: the transcript stack after the failure
+// holds more nodes than the pre-turn read. A stack that cannot be read is
+// treated as progressed, which is the conservative direction: the existing
+// recovery handling is preserved rather than replaying a prompt that may have
+// done tool work.
+func factoryProviderTurnProgressed(before, after json.RawMessage, err error) bool {
+	if err != nil {
+		return true
+	}
+	count := func(raw json.RawMessage) (int, bool) {
+		var tree struct {
+			Nodes []json.RawMessage `json:"nodes"`
+		}
+		if json.Unmarshal(raw, &tree) != nil {
+			return 0, false
+		}
+		return len(tree.Nodes), true
+	}
+	a, ok := count(before)
+	b, ok2 := count(after)
+	if !ok || !ok2 {
+		return true
+	}
+	return b > a
+}
+
 // ErrFactoryUnsupported reports the one thing that makes an approved snapshot
 // unenforceable: a runtime that cannot bind a session's child settings. The
 // worker is refused before it starts rather than run under the runtime's
@@ -383,6 +436,12 @@ func (w *factoryWorkers) completeWorkerTurn(ctx context.Context, result FactoryO
 	if worker.Role == "reviewer" && obs.HeadSHA != effect.ExpectedHead {
 		return result, fmt.Errorf("factory: reviewer checkout head changed")
 	}
+	if effect.Kind == "describe" && (effect.ExpectedHead == "" || obs.HeadSHA != effect.ExpectedHead) {
+		// The describe step only rewrites the narration; a head that moved while
+		// it ran is the worker editing the branch, so the report is refused as
+		// an edit rather than describing a change nobody asked it to make.
+		return result, fmt.Errorf("%w: describe step moved the head from %s to %s; it must not edit or commit", ErrFactoryInvalidResult, effect.ExpectedHead, obs.HeadSHA)
+	}
 	// A reviewer's checks write — caches, test output, a rendered screen — so the
 	// checkout it finishes in is not by itself evidence that it edited the code.
 	// git's own status separates the two: a tracked file a check changed and a
@@ -428,7 +487,7 @@ func (w *factoryWorkers) Collect(ctx context.Context, item FactoryItem, effect F
 		return result, fmt.Errorf("factory: effect has no worker")
 	}
 	worker := *effect.Worker
-	if effect.Kind != "implement" && effect.Kind != "review" {
+	if effect.Kind != "implement" && effect.Kind != "review" && effect.Kind != "describe" {
 		return result, fmt.Errorf("factory: unsupported worker effect %s", effect.Kind)
 	}
 	if worker.Role != factoryEffectRole(effect.Kind) {
@@ -524,7 +583,7 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	result = FactoryOutcome{EffectID: effect.ID}
 	dispatched := false
 	defer func() {
-		if err != nil && !errors.Is(err, ErrFactoryRefused) && !errors.Is(err, ErrFactoryNotStarted) && !errors.Is(err, ErrFactoryUncertain) && !errors.Is(err, ErrFactoryInvalidResult) && !errors.Is(err, ErrFactoryWorkerFailed) && !errors.Is(err, ErrFactoryYielded) && !isFactoryWorkerRestarted(err) && !isFactoryProviderLimited(err) {
+		if err != nil && !errors.Is(err, ErrFactoryRefused) && !errors.Is(err, ErrFactoryNotStarted) && !errors.Is(err, ErrFactoryUncertain) && !errors.Is(err, ErrFactoryInvalidResult) && !errors.Is(err, ErrFactoryWorkerFailed) && !errors.Is(err, ErrFactoryYielded) && !isFactoryWorkerRestarted(err) && !isFactoryProviderLimited(err) && !isFactoryProviderCapacity(err) {
 			if dispatched {
 				err = fmt.Errorf("%w: %v", ErrFactoryUncertain, err)
 			} else {
@@ -532,14 +591,14 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 			}
 		}
 	}()
-	if effect.Kind != "implement" && effect.Kind != "review" {
+	if effect.Kind != "implement" && effect.Kind != "review" && effect.Kind != "describe" {
 		return result, fmt.Errorf("factory: unsupported worker effect %s", effect.Kind)
 	}
 	if effect.Worker == nil {
 		return result, fmt.Errorf("factory: effect has no worker")
 	}
 	worker := *effect.Worker
-	if worker.Role != map[string]string{"implement": "implementer", "review": "reviewer"}[effect.Kind] {
+	if worker.Role != map[string]string{"implement": "implementer", "review": "reviewer", "describe": "implementer"}[effect.Kind] {
 		return result, fmt.Errorf("factory: worker role mismatch")
 	}
 	a, ok := w.fleet.ws.Agent(worker.AgentID)
@@ -591,6 +650,13 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 		}
 		unintegrated = w.factoryRepairChildren(ctx, checkout, w.sessionChildren(ctx, rt, worker.SessionID))
 	}
+	describeDiff := ""
+	if effect.Kind == "describe" {
+		describeDiff, err = w.factoryDescribeDiff(ctx, item, worker, effect)
+		if err != nil {
+			return result, err
+		}
+	}
 	// The shadow OCR pass runs after the worker's live-session checks and
 	// before the review prompt is built (factory OCR D4). It is evidence only:
 	// its absence, failure, busy answer or deadline never changes the review
@@ -609,7 +675,7 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 			item = latest
 		}
 	}
-	prompt, err := buildFactoryPrompt(item, effect, unintegrated, builtOn, factoryResumedFromYield(item, effect))
+	prompt, err := buildFactoryPrompt(item, effect, unintegrated, builtOn, factoryResumedFromYield(item, effect), describeDiff)
 	if err != nil {
 		return result, err
 	}
@@ -620,7 +686,7 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	oldFinal, _, _ := factoryFinal(before)
 	dispatched = true
 	driver := factoryUsageDriver(item, effect, factoryRolePhase(worker.Role))
-	h, err := rt.reg.StartPromptAttributed(ctx, worker.SessionID, prompt, driver)
+	h, err := rt.reg.StartPromptRouted(ctx, worker.SessionID, prompt, driver, factoryWorkerTurnRoute(effect))
 	if err != nil {
 		return result, err
 	}
@@ -637,6 +703,15 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 			// The owner's gate refused the turn before it admitted anything, so
 			// nothing started: this is not an unknown outcome.
 			return result, fmt.Errorf("%w: %v", ErrFactoryNotStarted, err)
+		}
+		if capacity := factoryProviderCapacityOf(err, w.providerBudgets()); capacity != nil {
+			// The provider's profile refused the turn with one of the capacity
+			// codes the operator configured for it: the route is temporarily
+			// unavailable, not the provider paused. Whether the turn did
+			// anything decides how it is sent again.
+			after, aerr := rt.reg.Stack(ctx, worker.SessionID, 0)
+			capacity.Progressed = factoryProviderTurnProgressed(before, after, aerr)
+			return result, capacity
 		}
 		if limited := factoryProviderLimitOf(err); limited != nil {
 			// The agent ended the turn because its model provider refused it
@@ -1122,12 +1197,48 @@ func (w *factoryWorkers) delegatedTurnFrom(ctx context.Context, rt *agentRuntime
 // factoryEffectRole is the worker role an effect kind belongs to.
 func factoryEffectRole(kind string) string {
 	switch kind {
-	case "implement":
+	case "implement", "describe":
 		return "implementer"
 	case "review":
 		return "reviewer"
 	}
 	return ""
+}
+
+// factoryDescribeDiff reads the full diff the branch carries against the item's
+// base, which the describe step is shown so its narration describes the whole
+// change rather than its last round (design D7).
+func (w *factoryWorkers) factoryDescribeDiff(ctx context.Context, item FactoryItem, worker FactoryWorker, effect FactoryEffect) (string, error) {
+	if w == nil || w.fleet == nil || w.fleet.git == nil {
+		return "", fmt.Errorf("%w: git is unavailable for the description", ErrFactoryRefused)
+	}
+	a, ok := w.fleet.ws.Agent(worker.AgentID)
+	if !ok || a.Project == "" {
+		return "", fmt.Errorf("%w: describe checkout unavailable", ErrFactoryRefused)
+	}
+	// The round's base is the base the round, and therefore the description,
+	// must be measured against: after an update or a conflict-repair round the
+	// round stands on the target commit merged into the branch while the
+	// item's planned base stays put. The effect carries that base first, as
+	// the synthesizer and the review range read it.
+	base := effect.ExpectedBase
+	if base == "" {
+		base = item.BaseSHA
+	}
+	head := effect.ExpectedHead
+	if head == "" {
+		head = "HEAD"
+	}
+	if base == "" {
+		return "", fmt.Errorf("%w: describe base unavailable", ErrFactoryRefused)
+	}
+	ctx, cancel := context.WithTimeout(ctx, factoryProgressTimeout)
+	defer cancel()
+	raw, err := w.fleet.git.runCtx(ctx, a.Project, Credential{}, "diff", base+".."+head)
+	if err != nil {
+		return "", fmt.Errorf("%w: describe diff: %v", ErrFactoryUncertain, err)
+	}
+	return string(raw), nil
 }
 
 // factoryItemWorker is one recorded worker by its agent identity.
@@ -1186,7 +1297,7 @@ func factoryDelegatedChildList(d FactoryDelegatedTurn, projection FactoryChildSe
 // fresh report for the original operation and candidate, so the earlier final
 // message can never be read as this turn's result.
 func BuildFactoryContinuationPrompt(item FactoryItem, effect FactoryEffect, delegated FactoryDelegatedTurn, children []FactoryChild) (string, error) {
-	if effect.ID == "" || (effect.Kind != "implement" && effect.Kind != "review") {
+	if effect.ID == "" || (effect.Kind != "implement" && effect.Kind != "review" && effect.Kind != "describe") {
 		return "", fmt.Errorf("factory: unsupported continuation effect")
 	}
 	if delegated.ContinuationID == "" || delegated.EffectID != effect.ID {
@@ -1210,6 +1321,8 @@ func BuildFactoryContinuationPrompt(item FactoryItem, effect FactoryEffect, dele
 	if effect.Kind == "review" {
 		fmt.Fprintf(&b, "Review base SHA: %s\nCandidate head SHA: %s\n", effect.ExpectedBase, effect.ExpectedHead)
 		b.WriteString(factoryReviewerVerifyPrompt)
+	} else if effect.Kind == "describe" {
+		b.WriteString("Make no commits and change no files; describe the whole change only.\n")
 	} else {
 		b.WriteString("Stay inside the approved scope; do not push or merge.\n")
 	}
@@ -1306,7 +1419,7 @@ func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect 
 	result = FactoryOutcome{EffectID: effect.ID}
 	dispatched := false
 	defer func() {
-		if err != nil && !errors.Is(err, ErrFactoryRefused) && !errors.Is(err, ErrFactoryNotStarted) && !errors.Is(err, ErrFactoryUncertain) && !errors.Is(err, ErrFactoryInvalidResult) && !errors.Is(err, ErrFactoryWorkerFailed) && !errors.Is(err, ErrFactoryYielded) && !isFactoryProviderLimited(err) {
+		if err != nil && !errors.Is(err, ErrFactoryRefused) && !errors.Is(err, ErrFactoryNotStarted) && !errors.Is(err, ErrFactoryUncertain) && !errors.Is(err, ErrFactoryInvalidResult) && !errors.Is(err, ErrFactoryWorkerFailed) && !errors.Is(err, ErrFactoryYielded) && !isFactoryProviderLimited(err) && !isFactoryProviderCapacity(err) {
 			if dispatched {
 				err = fmt.Errorf("%w: %v", ErrFactoryUncertain, err)
 			} else {
@@ -1355,7 +1468,7 @@ func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect 
 	// phase and attribution; a replacement worker is dispatched through the
 	// same path with the same effect identity.
 	driver := factoryUsageDriver(item, effect, factoryRolePhase(worker.Role))
-	h, err := rt.reg.StartPromptAttributed(ctx, worker.SessionID, prompt, driver)
+	h, err := rt.reg.StartPromptRouted(ctx, worker.SessionID, prompt, driver, factoryWorkerTurnRoute(effect))
 	if err != nil {
 		return result, err
 	}
@@ -1370,6 +1483,14 @@ func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect 
 			// The owner's gate refused the turn before it admitted anything, so
 			// nothing started: this is not an unknown outcome.
 			return result, fmt.Errorf("%w: %v", ErrFactoryNotStarted, err)
+		}
+		if capacity := factoryProviderCapacityOf(err, w.providerBudgets()); capacity != nil {
+			// The provider's profile refused the continuation with one of the
+			// capacity codes the operator configured for it: the route is
+			// temporarily unavailable, not the provider paused.
+			after, aerr := rt.reg.Stack(ctx, worker.SessionID, 0)
+			capacity.Progressed = factoryProviderTurnProgressed(before, after, aerr)
+			return result, capacity
 		}
 		if limited := factoryProviderLimitOf(err); limited != nil {
 			// The agent ended the turn because its model provider refused it
@@ -1432,6 +1553,9 @@ func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect 
 	}
 	if worker.Role == "reviewer" && obs.HeadSHA != effect.ExpectedHead {
 		return result, fmt.Errorf("factory: reviewer checkout head changed")
+	}
+	if effect.Kind == "describe" && (effect.ExpectedHead == "" || obs.HeadSHA != effect.ExpectedHead) {
+		return result, fmt.Errorf("%w: describe step moved the head from %s to %s; it must not edit or commit", ErrFactoryInvalidResult, effect.ExpectedHead, obs.HeadSHA)
 	}
 	// A continuation is the same review's second turn, so it is held to the same
 	// checkout rule: what its checks changed is named and undone before the
@@ -1693,8 +1817,12 @@ func (w *factoryWorkers) Observe(ctx context.Context, item FactoryItem) (Factory
 		if w.fleet.agentStaleAt(rt) {
 			obs.StaleWorkers = append(obs.StaleWorkers, worker.AgentID)
 		}
-		if info, ok := rt.reg.lookup(worker.SessionID); ok {
-			obs.TurnIdle = !info.Busy && rt.reg.Pending(worker.SessionID) == ""
+		if _, ok := rt.reg.lookup(worker.SessionID); ok {
+			// A cached "running" unchanged for longer than the stale bound
+			// is confirmed with the agent itself: an agent that answers
+			// idle, or whose recorded process is gone, is treated as idle
+			// and the record corrected, so the item is not held by it.
+			obs.TurnIdle = !w.fleet.workerRunning(ctx, rt, worker.SessionID) && rt.reg.Pending(worker.SessionID) == ""
 		}
 		if raw, err := rt.child.Request(ctx, "session/end_work", map[string]any{"sessionId": worker.SessionID}); err == nil {
 			obs.ActiveWorkKnown, obs.WorkIdle = decodeFactoryWork(raw)
@@ -1816,8 +1944,8 @@ func (f *Fleet) ParkFactoryWorker(ctx context.Context, worker FactoryWorker) err
 // for an answer, work whose state cannot be read and work that is not idle are
 // all refused, so a stop never ends a turn on a guess.
 func (f *Fleet) confirmFactoryRuntimeIdle(ctx context.Context, rt *agentRuntime, worker FactoryWorker) error {
-	info, ok := rt.reg.lookup(worker.SessionID)
-	if !ok || info.Busy || rt.reg.Pending(worker.SessionID) != "" {
+	_, ok := rt.reg.lookup(worker.SessionID)
+	if !ok || f.workerRunning(ctx, rt, worker.SessionID) || rt.reg.Pending(worker.SessionID) != "" {
 		return fmt.Errorf("factory: turn is not confirmed idle")
 	}
 	raw, err := rt.child.Request(ctx, "session/end_work", map[string]any{"sessionId": worker.SessionID})

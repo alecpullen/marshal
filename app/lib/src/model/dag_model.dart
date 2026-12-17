@@ -258,7 +258,7 @@ FloorDag _buildStageDag(FactoryItem item, bool held, String? waiting) {
     } else if (stage == Stage.plan) {
       metricLabel = approval != null ? 'Rev ${approval.revision}' : 'Draft';
     } else if (stage == Stage.implement && item.rounds.isNotEmpty) {
-      metricLabel = 'Round ${item.rounds.length}';
+      metricLabel = roundLineOf(item) ?? 'Round ${item.rounds.length}';
     } else {
       metricLabel = '';
     }
@@ -277,7 +277,8 @@ FloorDag _buildStageDag(FactoryItem item, bool held, String? waiting) {
         Stage.plan => planSummary(planText),
         Stage.implement =>
           item.rounds.isNotEmpty
-              ? 'Round ${item.rounds.length} of ${config.maxRounds}'
+              ? roundLineOf(item) ??
+                    'Round ${item.rounds.length} of ${config.maxRounds}'
               : 'Target ${config.targetBranch}',
         Stage.checks =>
           checksWaitIsLong(item)

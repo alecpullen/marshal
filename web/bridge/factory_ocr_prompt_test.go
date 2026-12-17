@@ -181,7 +181,7 @@ func TestFactoryOCRPrompt(t *testing.T) {
 	t.Run("continuation keeps the quoted evidence", func(t *testing.T) {
 		run := factoryOCRTestComplete("review-1")
 		item, effect := factoryOCRPromptItem(factoryOCRModeAssisted, &run)
-		prompt, err := buildFactoryPrompt(item, effect, nil, nil, true)
+		prompt, err := buildFactoryPrompt(item, effect, nil, nil, true, "")
 		if err != nil {
 			t.Fatal(err)
 		}

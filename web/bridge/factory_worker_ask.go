@@ -52,9 +52,7 @@ func (c *FactoryController) factoryWorkersAsking(i FactoryItem) []*FactoryWorker
 	if c == nil || len(i.Workers) == 0 {
 		return nil
 	}
-	c.obsMu.Lock()
-	read := c.workerAsk
-	c.obsMu.Unlock()
+	read := factoryLockedRead(&c.obsMu, func() func(string) (FactoryWorkerAsk, bool) { return c.workerAsk })
 	if read == nil {
 		return nil
 	}

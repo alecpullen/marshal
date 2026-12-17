@@ -174,12 +174,22 @@ func (h *recordingFactoryHost) UndoTargetMerge(context.Context, FactoryItem, Fac
 	return nil
 }
 
-func (h *recordingFactoryHost) ProduceResult(context.Context, FactoryItem, FactoryWorker) (factoryHostResult, error) {
+func (h *recordingFactoryHost) ProduceResult(context.Context, FactoryItem, FactoryWorker, string) (factoryHostResult, error) {
 	h.record("ProduceResult")
 	if h.produced == (factoryHostResult{}) {
 		return factoryHostResult{HeadSHA: "produced-head", TreeSHA: "produced-tree"}, nil
 	}
 	return h.produced, nil
+}
+
+func (h *recordingFactoryHost) MirrorTips(context.Context, FactoryItem) (factoryMirrorTips, error) {
+	h.record("MirrorTips")
+	return factoryMirrorTips{Refs: map[string]string{}}, nil
+}
+
+func (h *recordingFactoryHost) ReceiveBundle(context.Context, FactoryItem, factoryBundleResult) error {
+	h.record("ReceiveBundle")
+	return nil
 }
 
 func (h *recordingFactoryHost) Release(context.Context, FactoryItem, FactoryWorker) error {

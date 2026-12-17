@@ -44,6 +44,7 @@ type factoryQueueContext struct {
 	obsTaken     bool
 	laneWants    map[string]factoryLaneWant
 	partnerWaits map[string]factoryLaneWant
+	poolWants    map[string]factoryLaneWant
 	pauseUntil   time.Time
 
 	effTaken bool
@@ -160,17 +161,21 @@ func (q *factoryQueueContext) snapshotObs() *factoryQueueContext {
 	if q.c == nil {
 		return q
 	}
-	q.c.obsMu.Lock()
-	q.laneWants = make(map[string]factoryLaneWant, len(q.c.obs.laneWants))
-	for id, w := range q.c.obs.laneWants {
-		q.laneWants[id] = w
-	}
-	q.partnerWaits = make(map[string]factoryLaneWant, len(q.c.obs.partnerWaits))
-	for id, w := range q.c.obs.partnerWaits {
-		q.partnerWaits[id] = w
-	}
-	q.pauseUntil = q.c.obs.pauseUntil
-	q.c.obsMu.Unlock()
+	factoryLocked(&q.c.obsMu, func() {
+		q.laneWants = make(map[string]factoryLaneWant, len(q.c.obs.laneWants))
+		for id, w := range q.c.obs.laneWants {
+			q.laneWants[id] = w
+		}
+		q.partnerWaits = make(map[string]factoryLaneWant, len(q.c.obs.partnerWaits))
+		for id, w := range q.c.obs.partnerWaits {
+			q.partnerWaits[id] = w
+		}
+		q.poolWants = make(map[string]factoryLaneWant, len(q.c.obs.poolWants))
+		for id, w := range q.c.obs.poolWants {
+			q.poolWants[id] = w
+		}
+		q.pauseUntil = q.c.obs.pauseUntil
+	})
 	return q
 }
 
@@ -186,7 +191,7 @@ func (q *factoryQueueContext) wantReason(i FactoryItem) string {
 		return ""
 	}
 	switch w.reason {
-	case factoryWaitDisk, factoryWaitSlot:
+	case factoryWaitDisk, factoryWaitSlot, factoryWaitPool:
 		return w.reason
 	}
 	return factoryWaitLane
@@ -206,6 +211,26 @@ func (q *factoryQueueContext) diskWanted(i FactoryItem) bool {
 // slotWanted reports whether the item is known to be waiting for an agent slot.
 func (q *factoryQueueContext) slotWanted(i FactoryItem) bool {
 	return q.wantReason(i) == factoryWaitSlot
+}
+
+// poolWanted reports whether the item's implementer turn found no route of its
+// approved provider pool free.
+func (q *factoryQueueContext) poolWanted(i FactoryItem) bool {
+	if q == nil || q.c == nil {
+		return false
+	}
+	q.snapshotObs()
+	w, ok := q.poolWants[i.ID]
+	if !ok || !q.c.factoryPoolWantStands(w, i, q.now, q.pauseUntil) {
+		return false
+	}
+	return true
+}
+
+// poolBlocked reports whether the item is known to be waiting for a route of
+// its approved provider pool.
+func (q *factoryQueueContext) poolBlocked(i FactoryItem) bool {
+	return q.poolWanted(i)
 }
 
 // partnerWaited reports whether the item is known to be waiting for a
@@ -563,6 +588,13 @@ func (q *factoryQueueContext) waiting(i FactoryItem) (string, []string) {
 	if q.diskBlocked(i) {
 		return "disk", nil
 	}
+	// An implementer turn whose approved provider pool has no route free is
+	// waiting for a route to settle or its temporary capacity wait to lift,
+	// which nobody has to do: it is not the person's question and not a lane
+	// or slot wait (factory provider pools design).
+	if q.poolBlocked(i) {
+		return "pool", nil
+	}
 	// A step that needs an agent slot and finds none waits for the host's slots,
 	// never for a lane and never for a person: its lane is free behind the
 	// question, and a slot comes back when a worker finishes (factory
@@ -622,11 +654,17 @@ func (q *factoryQueueContext) waitingOn(i FactoryItem, now time.Time) (string, t
 			}
 			return contract.FactoryWaitingPerson, since
 		}
-		c.obsMu.Lock()
-		failing := c.obs.failing[i.ID]
-		c.obsMu.Unlock()
-		if failing != nil {
-			return contract.FactoryWaitingForge, failing.since
+		since, failing := func() (time.Time, bool) {
+			c.obsMu.Lock()
+			defer c.obsMu.Unlock()
+			f := c.obs.failing[i.ID]
+			if f == nil {
+				return time.Time{}, false
+			}
+			return f.since, true
+		}()
+		if failing {
+			return contract.FactoryWaitingForge, since
 		}
 	}
 	since := factoryWaitingSince(i)

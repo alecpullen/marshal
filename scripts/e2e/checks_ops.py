@@ -9,6 +9,7 @@ directory and its isolated config, never the operator's real config.
 from __future__ import annotations
 
 from e2e_client import q
+from factory_criteria_pilot import factory_criteria_pilot as run_criteria_pilot
 from harness import Ctx, Failure, Skip, Suite, wait_until
 
 
@@ -456,6 +457,11 @@ def register(s: Suite) -> None:
         body = s.expect_ok(r, request="GET /api/prompts/recent")
         s.expect_keys(body, ["prompts"], request="recent prompts")
 
+    # ---- factory acceptance criteria pilot (opt-in) ------------------------
+
+    def factory_criteria_pilot(c: Ctx) -> None:
+        run_criteria_pilot(s, c)
+
     for name, fn in [
         ("list recipes", list_recipes),
         ("get recipe", get_recipe),
@@ -505,5 +511,6 @@ def register(s: Suite) -> None:
         ("watch stop", watch_stop),
         ("reroute needs a role and preset", watch_reroute_needs_a_role_and_preset),
         ("recent prompts", recent_prompts),
+        ("factory acceptance criteria pilot (opt-in)", factory_criteria_pilot),
     ]:
         s.check(name, fn)

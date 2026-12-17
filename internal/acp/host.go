@@ -357,6 +357,9 @@ func newTurnManagerFor(manager *SessionManager, log *slog.Logger, notify NotifyF
 					return rt.State.InteractionState(), true
 				},
 				SetEffort:        rt.SetSessionEffort,
+				ApplyTurnRoute: func(r acpwire.TurnRouting) (func(), error) {
+					return rt.SetSessionTurnRoute(r.Model, r.Thinking)
+				},
 				AccessRequest:    rt.AccessRequest,
 				ResolveAccess:    rt.ResolveAccess,
 				Steer:            rt.State.PushSteering,
@@ -938,6 +941,7 @@ func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify Not
 	}
 	srv.Handle("config/get", cfgMgr.Get)
 	srv.Handle("config/set_providers", cfgMgr.SetProviders)
+	srv.Handle("config/create_provider", cfgMgr.CreateProvider)
 	srv.Handle("config/set_routing", cfgMgr.SetRouting)
 	srv.Handle("config/set_overrides", cfgMgr.SetOverrides)
 	srv.Handle("config/set_budgets", cfgMgr.SetBudgets)

@@ -155,11 +155,13 @@ var factoryInheritableFields = []struct {
 	{"workspace", func(c FactoryConfig) bool { return c.Workspace != "" }},
 	{"hostId", func(c FactoryConfig) bool { return c.HostID != "" }},
 	{"implementerRouting", func(c FactoryConfig) bool { return len(c.ImplementerRouting) != 0 }},
+	{"implementerPool", func(c FactoryConfig) bool { return c.ImplementerPool != "" }},
 	{"reviewerRouting", func(c FactoryConfig) bool { return len(c.ReviewerRouting) != 0 }},
 	{"followUpReviewerRouting", func(c FactoryConfig) bool { return len(c.FollowUpReviewerRouting) != 0 }},
 	{"reviewerInstructions", func(c FactoryConfig) bool { return c.ReviewerInstructions != "" }},
 	{"expectedChecks", func(c FactoryConfig) bool { return c.ExpectedChecks != nil }},
 	{"maxRounds", func(c FactoryConfig) bool { return c.MaxRounds != 0 }},
+	{"maxMerges", func(c FactoryConfig) bool { return c.MaxMerges != 0 }},
 	{"ciPollSeconds", func(c FactoryConfig) bool { return c.CIPollSeconds != 0 }},
 	{"ciWaitSeconds", func(c FactoryConfig) bool { return c.CIWaitSeconds != 0 }},
 	{"prePublishProfile", func(c FactoryConfig) bool { return c.PrePublishProfile != "" }},
@@ -225,7 +227,11 @@ func factoryApplyProjectAgentDefaults(c FactoryConfig, ps ProjectSettings) Facto
 		c.Workspace = ps.Workspace
 	}
 	route := factoryProjectRouting(ps.Routing)
-	if len(c.ImplementerRouting) == 0 {
+	if len(c.ImplementerRouting) == 0 && c.ImplementerPool == "" {
+		// A configuration that selects an implementer pool states no pinned
+		// implementer route, and a project's routing fallback must not supply
+		// one: a pool plus a pinned route is refused as ambiguous, so filling it
+		// here would turn a valid pool draft into one that cannot be approved.
 		c.ImplementerRouting = route
 	}
 	if len(c.ReviewerRouting) == 0 {
@@ -323,7 +329,7 @@ func factoryMergeDefaults(c FactoryConfig, d *FactoryDefaults) FactoryConfig {
 	if c.HostID == "" {
 		c.HostID = d.HostID
 	}
-	if len(c.ImplementerRouting) == 0 {
+	if len(c.ImplementerRouting) == 0 && c.ImplementerPool == "" {
 		c.ImplementerRouting = d.ImplementerRouting
 	}
 	if len(c.ReviewerRouting) == 0 {
@@ -344,6 +350,9 @@ func factoryMergeDefaults(c FactoryConfig, d *FactoryDefaults) FactoryConfig {
 	}
 	if c.MaxRounds == 0 {
 		c.MaxRounds = d.MaxRounds
+	}
+	if c.MaxMerges == 0 {
+		c.MaxMerges = d.MaxMerges
 	}
 	if c.CIPollSeconds == 0 {
 		c.CIPollSeconds = d.CIPollSeconds
@@ -523,6 +532,9 @@ func factoryValidateDefaults(d *FactoryDefaults) error {
 	}
 	if d.MaxRounds < 0 {
 		return fmt.Errorf("factory defaults: maxRounds must not be negative")
+	}
+	if d.MaxMerges < 0 {
+		return fmt.Errorf("factory defaults: maxMerges must not be negative")
 	}
 	if d.CIPollSeconds < 0 {
 		return fmt.Errorf("factory defaults: ciPollSeconds must not be negative")

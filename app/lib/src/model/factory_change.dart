@@ -17,6 +17,9 @@ String? changeWords(FactoryItem? before, FactoryItem after) {
   if (was?.id != now?.id && now != null) {
     return 'It now needs a different decision.';
   }
+  if (_criteriaWords(before) != _criteriaWords(after)) {
+    return 'The acceptance verification changed.';
+  }
   final done = _complete(after);
   if (done != _complete(before)) {
     return done ? 'It was marked complete.' : 'It was reopened.';
@@ -34,6 +37,15 @@ String? changeWords(FactoryItem? before, FactoryItem after) {
 }
 
 bool _complete(FactoryItem item) => item.completion?.status == 'complete';
+
+/// The acceptance evidence as the item holds it, in a comparable form: the
+/// criterion, verdict and candidate identity of each recorded evaluation, so a
+/// result that became current, stale or different is said as what changed.
+String _criteriaWords(FactoryItem item) => [
+  for (final ev in item.verification ?? const <FactoryCriterionEvidence>[])
+    '${ev.id}:${ev.verdict ?? ''}:${ev.headSHA ?? ''}:${ev.treeSHA ?? ''}:'
+        '${ev.approvalRevision ?? 0}:${ev.profileDigest ?? ''}:${ev.caseID ?? ''}',
+].join(',');
 
 /// Where the item is now, as the thing that happened to it.
 String _stateWords(FactoryItem item) {

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"marshal/web/bridge/contract"
 )
 
 // A ready item's delivery pull request can start conflicting with its base after
@@ -108,7 +110,7 @@ const factoryEventDraftForWork = "ready_drafted"
 // resume of a parked worker that runs one.
 func factoryWorkStep(kind string) bool {
 	switch kind {
-	case "restack", "implement", "review", "update", "resume":
+	case "restack", "implement", "describe", "review", "update", "resume":
 		return true
 	}
 	return false
@@ -275,6 +277,12 @@ func factoryConflictRepairTarget(i FactoryItem) (string, bool) {
 	if found < 0 {
 		return "", false
 	}
+	if target := strings.TrimSpace(i.History[found].TargetSHA); target != "" {
+		// A conflict recorded while a review or check result was still in flight
+		// names its target on the event itself: no effect carries it yet
+		// (design D3, D4).
+		return target, true
+	}
 	id := i.History[found].EffectID
 	for n := range i.Effects {
 		if i.Effects[n].ID != id {
@@ -293,6 +301,55 @@ func factoryConflictRepairTarget(i FactoryItem) (string, bool) {
 		break
 	}
 	return "", false
+}
+
+// factoryCIPendingForHead reports whether a CI result for head is already in
+// flight: at least one check on that head has not completed. A required check
+// the forge has not started is not a result in flight — GitHub runs no checks
+// on a conflicting pull request — so the conflict merge need not wait for it
+// (design D3).
+func factoryCIPendingForHead(ci *FactoryCI, head string) bool {
+	if ci == nil || head == "" || ci.HeadSHA != head {
+		return false
+	}
+	for _, c := range ci.Checks {
+		if c.SHA == head && c.Status != "completed" {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryRecordPendingConflict journals a conflict seen while a review or a
+// check result is still in flight: it is recorded and waits, so the journal's
+// own record carries the merge into the next round even if the forge's lazy
+// mergeability read changes (design D3, D4).
+func factoryRecordPendingConflict(i *FactoryItem, target string, now time.Time) {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return
+	}
+	if existing, ok := factoryConflictRepairTarget(*i); ok && existing == target {
+		return
+	}
+	number := 0
+	if len(i.PRs) > 0 {
+		number = i.PRs[len(i.PRs)-1].Number
+	}
+	i.History = append(i.History, FactoryEvent{At: now, Kind: "pr_conflicting", TargetSHA: target, Message: fmt.Sprintf("delivery PR #%d conflicts with %s; the merge waits for a result in flight and the next round carries %s", number, factoryTargetBranch(*i), target)})
+}
+
+// factoryConflictResumeTarget is the target commit a conflict repair merges:
+// the commit the forge reports conflicting now, or else the one the journal
+// recorded while a review or check result was in flight.
+func factoryConflictResumeTarget(i FactoryItem, o FactoryObservation) string {
+	if target := factoryConflictTarget(i, o); target != "" {
+		return target
+	}
+	if target, ok := factoryConflictRepairTarget(i); ok {
+		return target
+	}
+	return ""
 }
 
 // factoryPublishPushed reports whether the publish an `effect_completed` event
@@ -330,6 +387,60 @@ func factoryConflictBudgetReason(i FactoryItem) string {
 		number = i.PRs[len(i.PRs)-1].Number
 	}
 	return fmt.Sprintf("pull request #%d conflicts with %s and the implementation round allowance is spent, so no implementer can be sent to resolve it; grant a round to have the conflict repaired, or resolve it by hand", number, factoryTargetBranch(i))
+}
+
+// factoryDefaultMaxMerges is how many conflict merges one approval may use when
+// the factory sets no cap of its own (design D3).
+const factoryDefaultMaxMerges = 6
+
+// factoryMergeAllowance is the number of conflict merges the item's approval
+// allows: the cap its configuration states (six when it states none) plus every
+// grant made for merges. A merge grant extends this cap and never the repair
+// allowance (design D3).
+func factoryMergeAllowance(i FactoryItem) int {
+	cap := factoryDefaultMaxMerges
+	if len(i.Approvals) > 0 && i.Approvals[len(i.Approvals)-1].Config.MaxMerges > 0 {
+		cap = i.Approvals[len(i.Approvals)-1].Config.MaxMerges
+	}
+	for _, g := range i.Grants {
+		cap += g.AdditionalMerges
+	}
+	return cap
+}
+
+// factoryConflictMerges counts the conflict merges the current approval has
+// used: the rounds of this approval whose causes name a conflict merge, whether
+// it ran alone or rode in a repair round (design D1, D3). Rounds of an earlier
+// approval are the earlier approval's, and a round journalled before causes
+// existed carries none, so neither is counted.
+func factoryConflictMerges(i FactoryItem) int {
+	used := 0
+	for _, r := range i.Rounds {
+		if !factoryRevisionCurrent(i, r.ApprovalRevision) {
+			continue
+		}
+		if factoryCauseNamed(r.Causes, contract.FactoryRoundCauseConflict) {
+			used++
+		}
+	}
+	return used
+}
+
+// factoryConflictCapSpent reports whether the approval has used every conflict
+// merge it allows. The next merge stops the item with a merge_cap decision.
+func factoryConflictCapSpent(i FactoryItem) bool {
+	return factoryConflictMerges(i) >= factoryMergeAllowance(i)
+}
+
+// factoryConflictCapReason says, in words for the person, that the approval has
+// used its conflict-merge cap: how many merges it has cost, the cap itself, and
+// who can grant more.
+func factoryConflictCapReason(i FactoryItem) string {
+	number := 0
+	if len(i.PRs) > 0 {
+		number = i.PRs[len(i.PRs)-1].Number
+	}
+	return fmt.Sprintf("pull request #%d conflicts with %s and this approval has used %d of its %d conflict merges; grant merges to have the conflict repaired, or resolve it by hand", number, factoryTargetBranch(i), factoryConflictMerges(i), factoryMergeAllowance(i))
 }
 
 // The states a conflict between the delivery pull request and its base can be
@@ -430,4 +541,174 @@ func factoryNoteChecksWait(i *FactoryItem, r FactoryRound, conf FactoryConfig, n
 		return
 	}
 	i.History = append(i.History, FactoryEvent{At: now, Kind: factoryEventCIWait, Message: "required checks are still pending; the factory keeps reading them and carries on when they finish"})
+}
+
+// The central acceptance gate (design D4). Every readiness derivation, the
+// ready effect boundary, merge authorization and completion-batch merge read
+// this one function: a required criterion without an exact current pass blocks
+// readiness and the merge/completion path from using the item as verified. An
+// observe criterion only provides evidence and never blocks, and an independent
+// external merge observation (the pull request merged outside the factory) is
+// never gated here.
+type factoryCriteriaGateResult struct {
+	// Blocked is true when a required criterion has no exact current pass.
+	Blocked bool
+	// Pending names required criteria with no current evidence for the exact
+	// candidate, approval revision, profile and case.
+	Pending []string
+	// Failed names required criteria whose current exact evidence is anything
+	// but passed: failed, unavailable, timed_out or interrupted.
+	Failed []string
+	// Reason names the expected behaviour, the actual outcome and the supported
+	// next actions for the person.
+	Reason string
+}
+
+// factoryCriteriaGate reports whether the item's required acceptance criteria
+// all hold a current exact pass for the verified candidate. A pass is exact
+// only when bound to the criterion, approval revision, candidate head and
+// tree, profile digest, case, a recorded verifier identity, and observed at
+// or after an explicit retry; a pass for another head, revision or profile is
+// stale history and never counts as current.
+func factoryCriteriaGate(i FactoryItem) factoryCriteriaGateResult {
+	approval := factoryCriteriaApproval(i)
+	if approval == nil || len(approval.AcceptanceCriteria) == 0 {
+		return factoryCriteriaGateResult{}
+	}
+	if len(i.Rounds) == 0 {
+		var required []string
+		for _, c := range approval.AcceptanceCriteria {
+			if c.Mode == FactoryAcceptanceModeRequired {
+				required = append(required, c.ID)
+			}
+		}
+		if len(required) == 0 {
+			return factoryCriteriaGateResult{}
+		}
+		reason := "required acceptance criteria " + strings.Join(required, ", ") +
+			" have no verified candidate to run against; resume a repair under the existing allowance or revise the criteria through approval"
+		return factoryCriteriaGateResult{Blocked: true, Pending: required, Reason: reason}
+	}
+	r := i.Rounds[len(i.Rounds)-1]
+	// Scope to the item's verified candidate: a delivery pull request that
+	// moved beyond the verified round head is not the candidate the evidence
+	// covers.
+	headMoved := len(i.PRs) > 0 && i.PRs[len(i.PRs)-1].HeadSHA != "" && i.PRs[len(i.PRs)-1].HeadSHA != r.HeadSHA
+	retryAfter := factoryCriteriaRetryAfter(i)
+	var pending, failed, details []string
+	for _, c := range approval.AcceptanceCriteria {
+		if c.Mode != FactoryAcceptanceModeRequired {
+			continue
+		}
+		if headMoved {
+			pending = append(pending, c.ID)
+			details = append(details, fmt.Sprintf("%q has no current pass: the delivery pull request is no longer at the verified candidate %s", c.ID, factorySeedShortSHA(r.HeadSHA)))
+			continue
+		}
+		ev := factoryCriterionEvidenceFor(i, c, approval.Revision, r.HeadSHA, r.TreeSHA, retryAfter)
+		if ev == nil {
+			pending = append(pending, c.ID)
+			details = append(details, fmt.Sprintf("%s has no current pass on the verified candidate %s", factoryCriterionLabel(c), factorySeedShortSHA(r.HeadSHA)))
+			continue
+		}
+		if ev.Verdict != "passed" {
+			failed = append(failed, c.ID)
+			details = append(details, factoryCriterionFailureDetail(c, ev))
+		}
+	}
+	if len(pending) == 0 && len(failed) == 0 {
+		return factoryCriteriaGateResult{}
+	}
+	return factoryCriteriaGateResult{
+		Blocked: true, Pending: pending, Failed: failed,
+		Reason: strings.Join(details, "; ") +
+			"; retry verification, resume a repair under the existing allowance, or revise the criteria through approval",
+	}
+}
+
+// factoryCriteriaBlockReason is the gate's reason for the paths that refuse or
+// stop on the criterion evidence: empty when the gate does not block.
+func factoryCriteriaBlockReason(i FactoryItem) string {
+	gate := factoryCriteriaGate(i)
+	if !gate.Blocked {
+		return ""
+	}
+	return gate.Reason
+}
+
+// factoryCriterionLabel names one criterion for the person: its ID, assertion,
+// profile and case.
+func factoryCriterionLabel(c FactoryResolvedAcceptanceCriterion) string {
+	label := fmt.Sprintf("%q", c.ID)
+	if a := strings.TrimSpace(c.Assertion); a != "" {
+		label += " (" + a + ")"
+	}
+	return label + " via profile " + c.Profile + " case " + c.CaseID
+}
+
+// factoryCriterionFailureDetail says what was expected and what actually
+// happened for one failed required criterion: the assertion, expected pass,
+// actual verdict and exit reason, and a bounded one-line diagnostic.
+func factoryCriterionFailureDetail(c FactoryResolvedAcceptanceCriterion, ev *FactoryCriterionEvidence) string {
+	actual := ev.Verdict
+	if ev.ExitReason != "" {
+		actual += " (" + ev.ExitReason + ")"
+	}
+	detail := fmt.Sprintf("%s expected passed, actual %s", factoryCriterionLabel(c), actual)
+	if diag := strings.TrimSpace(ev.Diagnostic); diag != "" {
+		if idx := strings.IndexByte(diag, '\n'); idx >= 0 {
+			diag = diag[:idx]
+		}
+		if len(diag) > 240 {
+			diag = diag[:240]
+		}
+		detail += ": " + diag
+	}
+	return detail
+}
+
+// factoryCriteriaBeforeReady adjusts a derived readiness step: the criteria are
+// evaluated against the exact candidate after CI passes, before the readiness
+// decision. It returns the step to derive instead (verify_criteria), or
+// set_ready to proceed; stop is true when a decision was raised and nothing is
+// derivable. Observe criteria never block: their evidence is recorded once and
+// readiness goes on. A required criterion without an exact current pass either
+// derives the verification effect or, once a verification effect already ran
+// for this candidate and revision, raises the verification_failed decision
+// with the expected behaviour, actual outcome and supported next actions.
+func factoryCriteriaBeforeReady(i *FactoryItem, now time.Time) (next string, stop bool) {
+	approval := factoryCriteriaApproval(*i)
+	if approval == nil || len(approval.AcceptanceCriteria) == 0 || len(i.Rounds) == 0 {
+		return "set_ready", false
+	}
+	r := i.Rounds[len(i.Rounds)-1]
+	retryAfter := factoryCriteriaRetryAfter(*i)
+	missing := false
+	for _, c := range approval.AcceptanceCriteria {
+		if factoryCriterionEvidenceFor(*i, c, approval.Revision, r.HeadSHA, r.TreeSHA, retryAfter) == nil {
+			missing = true
+			break
+		}
+	}
+	gate := factoryCriteriaGate(*i)
+	if gate.Blocked && len(gate.Failed) > 0 {
+		// A failed, unavailable or timed-out required criterion is the
+		// person's decision: expected behaviour, actual outcome and the
+		// supported next actions.
+		factoryDecision(i, "verification_failed", gate.Reason, now)
+		return "", true
+	}
+	if missing {
+		// A criterion with no exact current evidence (a changed head, a new
+		// approval revision, a revoked profile, an anonymous or stale pass)
+		// derives the verification effect again. The verifier always records
+		// a bound result for every criterion, so a missing pass cannot loop:
+		// the next derivation reads the bound failure or pass it recorded.
+		return "verify_criteria", false
+	}
+	if gate.Blocked {
+		factoryDecision(i, "verification_failed", gate.Reason, now)
+		return "", true
+	}
+	return "set_ready", false
 }

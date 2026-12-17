@@ -106,7 +106,12 @@
     "http": "GET",
     "path": "/api/audit",
     "query": [
-      "limit"
+      "actor",
+      "cursor",
+      "item",
+      "limit",
+      "project",
+      "surface"
     ],
     "body": []
   },
@@ -115,12 +120,7 @@
     "http": "GET",
     "path": "/api/audit",
     "query": [
-      "actor",
-      "cursor",
-      "item",
-      "limit",
-      "project",
-      "surface"
+      "limit"
     ],
     "body": []
   },
@@ -336,6 +336,20 @@
     "body": [
       "kind",
       "root"
+    ]
+  },
+  {
+    "method": "createProvider",
+    "http": "POST",
+    "path": "/api/models/providers",
+    "query": [],
+    "body": [
+      "apiKey",
+      "baseUrl",
+      "headers",
+      "name",
+      "toolCalling",
+      "type"
     ]
   },
   {
@@ -612,6 +626,7 @@
     "http": "GET",
     "path": "/api/factory/items",
     "query": [
+      "before",
       "limit",
       "state",
       "view"
@@ -623,7 +638,6 @@
     "http": "GET",
     "path": "/api/factory/items",
     "query": [
-      "before",
       "limit",
       "state",
       "view"
@@ -2096,5 +2110,15 @@
       "projectRoot"
     ],
     "body": []
+  },
+  {
+    "method": "yieldDrain",
+    "http": "POST",
+    "path": "/api/daemon/update/yield",
+    "query": [],
+    "body": [
+      "drainId",
+      "instanceId"
+    ]
   }
 ]

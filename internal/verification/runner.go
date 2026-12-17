@@ -28,6 +28,15 @@ const (
 	RunKillWaitDelay = 2 * time.Second
 	// RunTempPrefix names the private directory one run creates.
 	RunTempPrefix = "marshal-verify-"
+	// ExitReasonCaseMismatch is the exit reason for a request that names no
+	// case, or a case the resolved profile does not declare (design D4). The
+	// case is validated against the descriptor the digest resolved to, never
+	// through the request, so a case cannot run under another approval's profile.
+	ExitReasonCaseMismatch = "case_mismatch"
+	// MaxArtifacts bounds the artifact references one run reports, and
+	// MaxArtifactBytes bounds one file a check may publish as an artifact.
+	MaxArtifacts     = 8
+	MaxArtifactBytes = 1 << 20
 )
 
 // fullCommitPattern matches a full SHA-1 or SHA-256 commit id. Only a full name
@@ -176,6 +185,15 @@ func Run(ctx context.Context, in RunInput) Evidence {
 	if descriptor.Capability != capability.Name && capability.Name != "" {
 		return finish(VerdictUnavailable, ExitReasonUnavailable,
 			fmt.Sprintf("profile requires capability %q, the host provides %q", descriptor.Capability, capability.Name))
+	}
+	// An acceptance run names one case the resolved profile declares, and the
+	// case is checked against the descriptor the digest resolved to: a request
+	// that names another profile's case, or no case at all, is refused before
+	// anything runs (design D4).
+	if in.Phase == "acceptance" || strings.TrimSpace(in.CaseID) != "" {
+		if reason := factoryCaseMismatch(descriptor, in.CaseID); reason != "" {
+			return finish(VerdictUnavailable, ExitReasonCaseMismatch, reason)
+		}
 	}
 	res := in.Executor.Run(ctx, RunRequest{
 		ProjectRoot:      root,
@@ -426,6 +444,12 @@ func (e *IsolatedExecutor) Run(ctx context.Context, req RunRequest) (ev Evidence
 		timeout = time.Duration(DefaultTimeoutSeconds) * time.Second
 	}
 	env := verificationEnv(home, workTmp, req.BaseSHA, os.Environ())
+	if req.CaseID != "" {
+		// The approved case is passed to the check as data, so the profile
+		// runs exactly the case the criterion named. It is already validated
+		// by factoryCaseMismatch, so it cannot carry a path or a flag.
+		env = append(env, "MARSHAL_VERIFY_CASE="+req.CaseID)
+	}
 	outputLimit := e.outputLimit()
 	res := e.processRunner().Run(ctx, ProcessRequest{
 		Dir:         checkout,
@@ -434,6 +458,10 @@ func (e *IsolatedExecutor) Run(ctx context.Context, req RunRequest) (ev Evidence
 		Timeout:     timeout,
 		OutputLimit: outputLimit,
 	})
+	// Artifacts are bounded references to regular files the check published
+	// under the isolated workspace's artifacts directory, never host paths. The
+	// directory is removed with the checkout, so only the safe names survive.
+	ev.Artifacts = collectVerificationArtifacts(filepath.Join(tmp, "artifacts"))
 	ev.Environment = fmt.Sprintf("%s/%s/exec=%s", CapabilityIsolatedCheckout, capability.Backend, shortDigest(req.Profile.ExecutableDigest))
 	diagnostic := res.Output
 	switch {
@@ -454,6 +482,72 @@ func (e *IsolatedExecutor) Run(ctx context.Context, req RunRequest) (ev Evidence
 	default:
 		return finish(VerdictFailed, ExitReasonTestFailed, joinDiagnostic(fmt.Sprintf("the check exited with status %d", res.ExitCode), diagnostic))
 	}
+}
+
+// factoryCaseMismatch validates the requested case against the resolved
+// descriptor: an acceptance run needs a case the profile declares, and any run
+// that names one needs it declared. It returns "" when the case is accepted.
+func factoryCaseMismatch(d Descriptor, caseID string) string {
+	caseID = strings.TrimSpace(caseID)
+	if caseID == "" {
+		return "the request names no acceptance case"
+	}
+	if !ValidCaseID(caseID) {
+		return "the acceptance case is not a stable case identifier"
+	}
+	for _, declared := range d.Cases {
+		if declared == caseID {
+			return ""
+		}
+	}
+	return fmt.Sprintf("case %q is not declared by verification profile %q", caseID, d.Name)
+}
+
+// collectVerificationArtifacts reads the bounded artifact references a check
+// published under the isolated workspace's artifacts directory: regular files
+// only, a safe name with no path separator, bounded in count and size.
+func collectVerificationArtifacts(dir string) []string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, entry := range entries {
+		if len(out) >= MaxArtifacts {
+			break
+		}
+		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		name := entry.Name()
+		if !validArtifactName(name) {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || info.Size() > MaxArtifactBytes {
+			continue
+		}
+		out = append(out, "artifact:"+name)
+	}
+	return out
+}
+
+// validArtifactName reports whether a published artifact's name is one safe
+// reference: a bounded name with no path separator, no whitespace and no
+// control bytes, so a path can never escape into the evidence.
+func validArtifactName(name string) bool {
+	if name == "" || name == "." || name == ".." || len(name) > 128 {
+		return false
+	}
+	for _, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '.' || r == '_' || r == '-':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func shortDigest(d string) string {

@@ -55,6 +55,9 @@ type (
 	FactoryPrePublishProfile = contract.FactoryPrePublishProfile
 	// FactoryVerificationEvidence is contract.FactoryVerificationEvidence.
 	FactoryVerificationEvidence = contract.FactoryVerificationEvidence
+	// FactoryCriterionEvidence is contract.FactoryCriterionEvidence: the
+	// bounded typed evidence one acceptance criterion evaluation returned.
+	FactoryCriterionEvidence = contract.FactoryCriterionEvidence
 	// FactoryAcceptanceCriterion is contract.FactoryAcceptanceCriterion: one
 	// structured acceptance criterion a draft declares.
 	FactoryAcceptanceCriterion = contract.FactoryAcceptanceCriterion
@@ -158,6 +161,10 @@ type (
 	// FactoryProviderHold is contract.FactoryProviderHold: one model provider a
 	// plan reading holds the factory off before any turn fails.
 	FactoryProviderHold = contract.FactoryProviderHold
+	// FactoryProviderPoolStatus is contract.FactoryProviderPoolStatus: one
+	// provider profile's caps, reservations, requests in flight and capacity
+	// wait as the health report serves them.
+	FactoryProviderPoolStatus = contract.FactoryProviderPoolStatus
 	// FactoryProvenance is contract.FactoryProvenance.
 	FactoryProvenance = contract.FactoryProvenance
 	// FactoryEvent is contract.FactoryEvent.
@@ -168,6 +175,15 @@ type (
 	FactoryCommand = contract.FactoryCommand
 	// FactoryHostSettings is contract.FactoryHostSettings.
 	FactoryHostSettings = contract.FactoryHostSettings
+	// FactoryProviderPool is contract.FactoryProviderPool: one named, ordered
+	// list of inference routes a host offers an implementer.
+	FactoryProviderPool = contract.FactoryProviderPool
+	// FactoryProviderPoolRoute is contract.FactoryProviderPoolRoute: one route
+	// of a pool, a canonical model ref and an optional thinking level.
+	FactoryProviderPoolRoute = contract.FactoryProviderPoolRoute
+	// FactoryProviderBudget is contract.FactoryProviderBudget: the host-scoped
+	// turn and request caps of one provider profile.
+	FactoryProviderBudget = contract.FactoryProviderBudget
 	// FactoryHostSettingsState is contract.FactoryHostSettingsState.
 	FactoryHostSettingsState = contract.FactoryHostSettingsState
 	// FactoryQueueStatus is contract.FactoryQueueStatus.
@@ -426,6 +442,12 @@ type FactoryObservation struct {
 	// confirms a failed check before sending the item back (design D6). It is
 	// bridge-internal and never serialized.
 	CheckReRunnable bool `json:"-"`
+	// CheckFreshRunnable says the item's forge offers a fresh CI run of the
+	// item's head merged with the target as it is now, read from the forge's
+	// optional interface, so the controller asks for one instead of re-running
+	// in place a failure whose run merged an older target (design D6,
+	// fresh-ci-run). It is bridge-internal and never serialized.
+	CheckFreshRunnable bool `json:"-"`
 	// TargetFailed names the failed checks of the newest round that the target
 	// branch's current head also fails, read when the forge can say. The item
 	// waits on the target rather than starting a round (design D6). It is

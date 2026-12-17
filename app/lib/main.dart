@@ -96,6 +96,8 @@ import 'src/ui/library/skills_tab.dart';
 import 'src/ui/settings/access_section.dart';
 import 'src/ui/settings/agents_section.dart';
 import 'src/ui/settings/audit_section.dart';
+import 'src/ui/settings/connection_forms.dart'
+    show providerSetupWritable, showProviderSheet;
 import 'src/ui/settings/connections_section.dart';
 import 'src/ui/settings/environment_designer.dart';
 import 'src/ui/settings/environments_section.dart';
@@ -200,6 +202,15 @@ Future<void> main() async {
   final pulls = PullsModel(
     PullsStore(hosts, store),
     client: (name) => _clientFor(hosts, name),
+  );
+
+  // Each host's daemon update, read through that host's own client (fast
+  // restart, R8): the Floor's restart row says what the drain is moving to and
+  // what it waits on, and offers *Pause running work now* while it waits.
+  final drains = HostsModel(
+    () => store.hosts,
+    fleet: store,
+    drainClient: (host) => _clientNamed(hosts, host),
   );
   // The one question a first start asks (native apps D3): a machine with no
   // choice saved and no daemon already answering is offered the two ways in
@@ -327,6 +338,13 @@ Future<void> main() async {
                   inbox: inbox,
                   pulls: pulls,
                   factory: factory,
+                  drainFor: drains.drainFor,
+                  observeDrain: drains.observeDrain,
+                  pauseRunningWork: drains.pauseRunningWork,
+                  // The Floor follows the drain model, so a host's answered
+                  // status rebuilds the restart row it draws (fast restart,
+                  // R8).
+                  drainUpdates: drains,
                   // The Floor's queue, one per host (queue spec §8): its lanes, the
                   // ranked waiting list and the edges the view draws and its ranking
                   // and approval actions write. The shell keeps the model for the
@@ -657,9 +675,10 @@ Future<void> main() async {
                           version = null;
                         }
                         // What the host offers a handoff: its repositories, the
-                        // credentials they are reached with and the profiles it
-                        // serves, read together because each is a shape the choices
-                        // join the others to. A read that fails still opens the sheet,
+                        // credentials they are reached with, the profiles it
+                        // serves and the implementer pools it defines, read
+                        // together because each is a shape the choices join the
+                        // others to. A read that fails still opens the sheet,
                         // which says what could not be read and blocks approval: a
                         // review that refuses to open states nothing.
                         HandoffChoices choices;
@@ -668,7 +687,9 @@ Future<void> main() async {
                             client.repos(),
                             client.credentials(),
                             client.models(),
+                            client.factoryHostSettings(),
                           ]);
+                          final host = answers[3] as FactoryHostSettingsState;
                           var profiles =
                               const <FactoryVerificationProfileView>[];
                           try {
@@ -686,6 +707,9 @@ Future<void> main() async {
                             repos: answers[0] as List<Repo>,
                             credentials: answers[1] as List<Credential>,
                             models: answers[2] as ModelsConfig,
+                            pools:
+                                host.settings.providerPools ??
+                                const <FactoryProviderPool>[],
                             verificationProfiles: profiles,
                           );
                         } catch (error) {
@@ -1534,10 +1558,33 @@ class _Sections {
             state: state,
             host: host,
             plans: plans,
+            onChanged: () => unawaited(models.models.load()),
           ),
         ),
-        SettingsSectionKind.models: (state) =>
-            ModelsSection(model: models.models, state: state),
+        // The one setup sheet both sections open, on this host's shared
+        // Connections model: the Connections section opens it from there, and
+        // Models and routing is handed the same action here, on the same host's
+        // models. Creating or discovering reads the Models rows again, so the
+        // key row and the discovered models appear on this host alone, and
+        // the pickers (the model sheet, the Factory handoff) read the host's
+        // config anew rather than a stale copy.
+        SettingsSectionKind.models: (state) => ModelsSection(
+          model: models.models,
+          state: state,
+          host: host,
+          onAddProvider: (context) async {
+            await showProviderSheet(
+              context,
+              models.connections,
+              host: host,
+              enabled: providerSetupWritable(
+                canWrite: models.models.canWrite,
+                state: state,
+              ),
+              onChanged: () => unawaited(models.models.load()),
+            );
+          },
+        ),
         SettingsSectionKind.agents: (state) => AgentsSection(
           model: models.agents,
           // The registry this host installs from, which its one sheet reads
@@ -1695,7 +1742,7 @@ class _Settings {
          urlHosts: urlHosts,
        ),
        environments = EnvironmentsModel(client),
-       connections = ConnectionsModel(client),
+       connections = ConnectionsModel(client, host: host),
        models = ModelsModel(client),
        secrets = SecretsModel(client),
        network = NetworkModel(client),

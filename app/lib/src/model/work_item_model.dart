@@ -181,7 +181,7 @@ bool checksWaitIsLong(FactoryItem item) {
 
 /// What the thread's dot says (F6 decision 3): needs you while a decision is
 /// pending or the item is a draft or waiting on a person; ready when ready;
-/// failed when it stopped with an error; idle when it stopped or closed;
+/// failed when it stopped with an error; idle when it is queued, stopped or closed;
 /// running otherwise.
 ///
 /// An item the bridge reports as [held] by a daemon update has nothing running:
@@ -217,7 +217,8 @@ ThreadStatus statusOfItem(
   if (stopped && (item.completion?.stopState == 'failed')) {
     return ThreadStatus.failed;
   }
-  if (item.state == 'closed' ||
+  if (item.state == 'queued' ||
+      item.state == 'closed' ||
       item.state == 'discarded' ||
       stopped ||
       paused) {
@@ -633,6 +634,13 @@ const readyToMergeRowName = 'Ready to merge';
 String leftForPersonCountWords(int count) =>
     count == 1 ? '1 step left for a person' : '$count steps left for a person';
 
+/// The heading the item panel lists its rounds under, each naming what the
+/// round was for (design D7).
+const roundsLabel = 'Rounds';
+
+/// One round's name in the item panel's round list: "Round 2".
+String roundNumberWords(int number) => 'Round $number';
+
 /// How many history entries the page shows above the fold, newest first
 /// (D6): the rest are behind [showAllActivityLabel].
 const latestActivityCount = 5;
@@ -668,6 +676,29 @@ List<NowRow> nowOf(FactoryItem item, FactoryItemStatus? status, DateTime now) {
   } else if (next.isNotEmpty) {
     final note = nextStepNote(next, status?.nextRound ?? 0);
     if (note != null) rows.add(NowRow('Next', note));
+  } else {
+    // The scheduler owes the item its next step and its checks have answered
+    // (the bridge's WaitingReason): "Next" says what it is about to derive
+    // rather than leaving the person to guess from "waiting on the worker".
+    final reason = (status?.waitingReason ?? '').trim();
+    if (reason.isNotEmpty) {
+      rows.add(NowRow('Next', _capitalise(reason)));
+    }
+  }
+
+  // The route the implementer turn runs on, when its approved pool admitted
+  // it on one (factory provider pools design): the Studio says which model
+  // the turn runs on rather than leaving it to be inferred. Absent for a turn
+  // outside a pool, a pinned route, and an older effect that selected none.
+  final route = status?.route;
+  if (route != null && route.model.trim().isNotEmpty) {
+    final thinking = (route.thinking ?? '').trim();
+    rows.add(
+      NowRow(
+        'Route',
+        thinking.isEmpty ? route.model : '${route.model} · $thinking',
+      ),
+    );
   }
 
   final continuing = status?.continuing ?? 0;
@@ -1125,6 +1156,14 @@ const deliveryAskTitle = 'A change waits for a delivery choice';
 const keepWaitingLabel = 'Keep waiting';
 const changeRetryLabel = 'Change rounds or profile';
 
+/// What the second action on a stop at the merge cap says: the form adds
+/// merges rather than rounds (design D3, D7).
+const changeMergeRetryLabel = 'Change merges or profile';
+
+/// What a stop at the merge cap is titled with (design D3, D7): the approval
+/// has used every conflict merge it allows.
+const mergeCapHeadline = 'The merge cap is used up';
+
 /// What a question's recommended choice says after its label, so the
 /// recommendation is in words and never colour alone (factory-question-choices
 /// C6). The label the worker reads is the one without it.
@@ -1186,6 +1225,7 @@ StopCopy stopCopyOf(
   String role = '',
   String step = '',
   String agent = '',
+  ({int used, int allowed})? mergeCap,
 }) {
   final who = role.trim().isEmpty
       ? 'the worker'
@@ -1244,6 +1284,18 @@ StopCopy stopCopyOf(
       return const StopCopy(
         'The repair rounds are used up',
         'Every allowed round finished without a clean review.',
+      );
+    case 'merge_cap':
+      // The merge cap is spent: the card says how many merges main has cost
+      // and how many this approval allows (design D3, D7).
+      final cap = mergeCap;
+      return StopCopy(
+        mergeCapHeadline,
+        cap == null
+            ? 'This approval has used every conflict merge it allows.'
+            : 'Main has cost ${cap.used} of the ${cap.allowed} conflict '
+                  '${cap.allowed == 1 ? 'merge' : 'merges'} this approval '
+                  'allows.',
       );
     case 'no_progress':
       return const StopCopy(
@@ -1315,6 +1367,208 @@ String? commandOutcomeOf(FactoryItem before, FactoryItem after) {
 /// What a command that left the item's decision as it was says (D5).
 const commandChangedNothing =
     'Sent. Nothing changed: the factory still holds this decision.';
+
+/// Which limit a retry extends: the repair allowance (design D1) or the
+/// conflict-merge cap (design D3).
+enum RetryLimit { rounds, merges }
+
+/// What an item's rounds were spent on, in the counts the Studio's round line
+/// reads (design D1, D7): the repairs of the allowance, the conflict merges of
+/// the current approval, the answered questions and the resumes.
+@immutable
+class RoundCounts {
+  const RoundCounts({
+    required this.repairs,
+    required this.merges,
+    required this.questions,
+    required this.resumes,
+    required this.allowance,
+  });
+
+  /// How many of the item's rounds spend the approval's allowance: the first
+  /// implementation, a failed check, review findings and a hand-back, and a
+  /// round journalled before causes existed (design D1).
+  final int repairs;
+
+  /// How many conflict merges the current approval has used (design D3).
+  final int merges;
+
+  /// How many answered questions the item's rounds hold (design D2).
+  final int questions;
+
+  /// How many resumes the item's rounds hold (design D2).
+  final int resumes;
+
+  /// How many repairs the approval allows: the grants' rounds when the item
+  /// records any (the initial grant is the allowance), else the approved
+  /// config's allowance, as the bridge's `factoryAllowance` counts it.
+  final int allowance;
+
+  /// The one line a row and the item panel read: "Repair 2 of 5 · 3 merges ·
+  /// 1 question", each part shown only when non-zero. Empty when every part
+  /// is zero.
+  String get line => [
+    if (repairs > 0) 'Repair $repairs of $allowance',
+    if (merges > 0) '$merges ${merges == 1 ? 'merge' : 'merges'}',
+    if (questions > 0)
+      '$questions ${questions == 1 ? 'question' : 'questions'}',
+    if (resumes > 0) '$resumes ${resumes == 1 ? 'resume' : 'resumes'}',
+  ].join(' · ');
+
+  @override
+  String toString() =>
+      'RoundCounts(repairs: $repairs of $allowance, merges: $merges, '
+      'questions: $questions, resumes: $resumes)';
+}
+
+/// Whether [causes] spend the approval's round allowance (design D1): a round
+/// with a `first`, `ci`, `review` or `continuation` cause does, and a round
+/// whose only causes are a `conflict`, a `question` or a `resume` does not. A
+/// round with no causes was journalled before causes existed, and counts as it
+/// always did.
+bool roundSpendsAllowance(List<String>? causes) {
+  if (causes == null || causes.isEmpty) return true;
+  for (final cause in causes) {
+    if (cause == 'first' ||
+        cause == 'ci' ||
+        cause == 'review' ||
+        cause == 'continuation') {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// The repair rounds [item]'s approval allows, as the bridge's `factoryAllowance`
+/// counts it: its grants' rounds when it records any, else the approved
+/// config's allowance.
+int _roundAllowance(FactoryItem item) {
+  var granted = 0;
+  for (final grant in item.grants) {
+    granted += grant.additionalRounds;
+  }
+  if (granted > 0) return granted;
+  final approval = item.approvals.isEmpty ? null : item.approvals.last;
+  return (approval?.config ?? item.draft.config).maxRounds;
+}
+
+/// The counts of [item]'s rounds by what each was for (design D7), or null
+/// when the item's rounds record no causes: an item from an older daemon,
+/// which reads as it always did.
+///
+/// A summary carries the counts the bridge derived, because its rounds list
+/// holds the latest round alone and cannot say what the allowance bore. A
+/// whole item is counted here from every round's causes, as the bridge counts
+/// them: repairs that spend the allowance, the current approval's conflict
+/// merges (design D3), the answered questions and the resumes.
+RoundCounts? roundCountsOf(FactoryItem item) {
+  final allowance = _roundAllowance(item);
+  final summary = item.roundCauses;
+  if (summary != null) {
+    final counts = RoundCounts(
+      repairs: summary.repairs ?? 0,
+      merges: summary.merges ?? 0,
+      questions: summary.questions ?? 0,
+      resumes: summary.resumes ?? 0,
+      allowance: allowance,
+    );
+    return counts.line.isEmpty ? null : counts;
+  }
+  final approval = item.approvals.isEmpty ? null : item.approvals.last;
+  final revision = approval?.revision;
+  var repairs = 0;
+  var merges = 0;
+  var questions = 0;
+  var resumes = 0;
+  var caused = false;
+  for (final round in item.rounds) {
+    final causes = round.causes;
+    if (causes != null && causes.isNotEmpty) caused = true;
+    if (roundSpendsAllowance(causes)) repairs++;
+    if (causes == null) continue;
+    if (causes.contains('conflict') &&
+        (revision == null || round.approvalRevision == revision)) {
+      merges++;
+    }
+    if (causes.contains('question')) questions++;
+    if (causes.contains('resume')) resumes++;
+  }
+  if (!caused) return null;
+  final counts = RoundCounts(
+    repairs: repairs,
+    merges: merges,
+    questions: questions,
+    resumes: resumes,
+    allowance: allowance,
+  );
+  return counts.line.isEmpty ? null : counts;
+}
+
+/// The one line a row and the item panel read for [item]'s rounds, or null
+/// when the item's rounds record no causes — an item from an older daemon,
+/// which reads as it always did.
+String? roundLineOf(FactoryItem item) => roundCountsOf(item)?.line;
+
+/// How many conflict merges main has cost [item]'s current approval, and how
+/// many it allows (design D3): the used merges and the cap, the approval's
+/// configured maximum plus every merge grant, six when it states none.
+({int used, int allowed}) mergeCostOf(FactoryItem item) {
+  final approval = item.approvals.isEmpty ? null : item.approvals.last;
+  final config = approval?.config ?? item.draft.config;
+  var allowed = config.maxMerges ?? 0;
+  if (allowed <= 0) allowed = defaultMergeCap;
+  for (final grant in item.grants) {
+    allowed += grant.additionalMerges ?? 0;
+  }
+  final revision = approval?.revision;
+  var used = 0;
+  for (final round in item.rounds) {
+    if (revision != null && round.approvalRevision != revision) continue;
+    final causes = round.causes;
+    if (causes != null && causes.contains('conflict')) used++;
+  }
+  return (used: used, allowed: allowed);
+}
+
+/// How many conflict merges an approval allows when its factory sets no cap of
+/// its own (design D3), as the bridge's `factoryDefaultMaxMerges` states it.
+const defaultMergeCap = 6;
+
+/// One round as the item panel's round list names it (design D7): its number
+/// and what it was for, in the words design D1's vocabulary gives.
+@immutable
+class WorkItemRound {
+  const WorkItemRound({required this.number, required this.causes});
+
+  final int number;
+
+  /// The round's causes in words: "repair", "CI failure", "review",
+  /// "continuation", "merge with main", "answered question" or "resumed".
+  /// Empty for a round journalled before causes existed.
+  final List<String> causes;
+
+  /// The causes as one line, " · " between them, or "No cause recorded" for
+  /// a round journalled before causes existed.
+  String get causesWords =>
+      causes.isEmpty ? noRoundCauseWords : causes.join(' · ');
+}
+
+/// What a round's list says for a round journalled before causes existed.
+const noRoundCauseWords = 'No cause recorded';
+
+/// What design D1's vocabulary says for one cause of a round, or the cause
+/// itself for a name this build does not know, so a cause from a newer bridge
+/// is never hidden.
+String roundCauseWords(String cause) => switch (cause) {
+  'first' => 'repair',
+  'ci' => 'CI failure',
+  'review' => 'review',
+  'continuation' => 'continuation',
+  'conflict' => 'merge with main',
+  'question' => 'answered question',
+  'resume' => 'resumed',
+  _ => cause,
+};
 
 /// [words] with its first letter capitalised, for the start of a sentence.
 String _capitalise(String words) =>
@@ -1549,6 +1803,7 @@ List<Ask> asksOf(
       role: effect?.workerRole ?? '',
       step: effect?.kind ?? '',
       agent: stopped,
+      mergeCap: decision.kind == 'merge_cap' ? mergeCostOf(item) : null,
     );
     final servedActions = [
       for (final action in status?.actions ?? const <String>[])
@@ -1633,6 +1888,13 @@ List<Ask> asksOf(
               'conflict' => [
                 AskAction(retryLabel, primary: true, note: note),
                 if (item.pRs.isNotEmpty) const AskAction(adoptHeadLabel),
+              ],
+              // A stop at the merge cap grants merges, not rounds: the retry
+              // opens the form that adds merges, and the second action opens
+              // it without the retry (design D3, D7).
+              'merge_cap' => [
+                AskAction(retryLabel, primary: true, note: note),
+                const AskAction(changeMergeRetryLabel),
               ],
               // Every other stop is one click: the retry sends no form, and
               // the second action opens the rounds and profile for the rare
@@ -2116,6 +2378,67 @@ class WorkItemCheck {
   final String name;
   final WorkItemCheckState state;
 }
+
+/// Where one acceptance criterion's evidence stands (design D4).
+enum WorkItemCriterionState {
+  passed,
+  failed,
+  unavailable,
+  timedOut,
+  interrupted,
+}
+
+/// One approved acceptance criterion's evidence, as the Checks tab draws it.
+class WorkItemCriterion {
+  const WorkItemCriterion({
+    required this.id,
+    required this.assertion,
+    required this.mode,
+    required this.state,
+    required this.stale,
+    required this.reason,
+    required this.artifacts,
+  });
+
+  final String id;
+  final String assertion;
+
+  /// "required" or "observe": observe criteria provide evidence only and
+  /// never block readiness.
+  final String mode;
+  final WorkItemCriterionState state;
+
+  /// Whether the result is historical: a pass for another head, approval
+  /// revision, profile digest or case, one without a recorded verifier
+  /// identity, or one before an explicit retry, is stale and never counts as
+  /// the current candidate's pass.
+  final bool stale;
+
+  /// What happened, in words: the exit reason and bounded diagnostic, empty
+  /// when the criterion passed.
+  final String reason;
+
+  /// Safe artifact references only.
+  final List<String> artifacts;
+
+  String get modeWord => mode == 'required' ? 'Required' : 'Observe';
+
+  String get stateWord => switch (state) {
+    WorkItemCriterionState.passed => 'Passed',
+    WorkItemCriterionState.failed => 'Failed',
+    WorkItemCriterionState.unavailable => 'Unavailable',
+    WorkItemCriterionState.timedOut => 'Timed out',
+    WorkItemCriterionState.interrupted => 'Interrupted',
+  };
+}
+
+WorkItemCriterionState criterionStateOf(String? verdict) => switch (verdict) {
+  'passed' => WorkItemCriterionState.passed,
+  'failed' => WorkItemCriterionState.failed,
+  'timed_out' => WorkItemCriterionState.timedOut,
+  'interrupted' => WorkItemCriterionState.interrupted,
+  _ => WorkItemCriterionState.unavailable,
+};
 
 /// One review finding as a work item's screen draws it.
 class WorkItemFinding {
@@ -2714,6 +3037,7 @@ bool isConvergenceStop(FactoryItem item) => switch (item.decision?.kind) {
 String? stopHeadline(String? kind) => switch (kind) {
   'not_converging' => notConvergingHeadline,
   'exhausted' => 'The rounds are used up',
+  'merge_cap' => mergeCapHeadline,
   'no_progress' => 'Repairs stopped changing anything',
   _ => null,
 };
@@ -3173,12 +3497,15 @@ class WorkItemView {
     required this.stage,
     required this.status,
     this.retryNeedsRounds = true,
+    this.retryNeedsMerges = false,
     required this.endWord,
     required this.lastActive,
     required this.version,
     required this.decisionID,
     required this.decisionKind,
+    this.decisionReason = '',
     this.questionChoices = const [],
+    this.criteria = const [],
     required this.workerID,
     required this.revision,
     required this.baseHash,
@@ -3188,6 +3515,9 @@ class WorkItemView {
     required this.workers,
     required this.checks,
     required this.hasRound,
+    this.roundLine,
+    this.rounds = const [],
+    this.roundCount = 0,
     required this.findings,
     required this.activity,
     required this.now,
@@ -3272,6 +3602,11 @@ class WorkItemView {
   /// cause of its stop, the step it continues into, and whether a retry must
   /// grant rounds. Without one the card is built from the item alone, which
   /// keeps today's form.
+  ///
+  /// [whole] says whether [item] is its whole record rather than a list's
+  /// summary: a summary carries the latest round alone, its earlier rounds
+  /// placeholders with no content, so the round list is built for a whole
+  /// item alone. The line above it reads for both.
   factory WorkItemView.of(
     String host,
     FactoryItem item, {
@@ -3280,6 +3615,7 @@ class WorkItemView {
     FactoryHold? hold,
     FactoryItemStatus? status,
     DateTime? now,
+    bool whole = true,
   }) {
     final byID = {for (final each in items) each.id: each};
     final stack = item.stack;
@@ -3295,6 +3631,7 @@ class WorkItemView {
           approval?.acceptanceCriteria ??
           const <FactoryResolvedAcceptanceCriterion>[],
       retryNeedsRounds: status?.retryNeedsRounds ?? true,
+      retryNeedsMerges: status?.retryNeedsMerges ?? false,
       discarded: _discardedOf(item),
       // An approved item reads its approval's record; a draft reads its own.
       // Both were copied from the request when the text was read.
@@ -3309,13 +3646,15 @@ class WorkItemView {
       version: item.version,
       decisionID: item.decision?.id ?? '',
       decisionKind: item.decision?.kind ?? '',
+      decisionReason: item.decision?.reason ?? '',
+      criteria: _criteriaOf(item, approval, round),
       questionChoices: questionChoicesOf(item),
       workerID: workerIDOf(item),
       revision: approval?.revision ?? 0,
       baseHash: approval?.planHash ?? '',
       plan: approval?.plan ?? item.draft.plan,
       spec: approval?.spec ?? item.draft.spec,
-      settings: _settings(config, approval),
+      settings: _settings(config, approval, roundLine: roundLineOf(item)),
       workers: [
         for (final worker in item.workers)
           WorkItemWorker(
@@ -3331,6 +3670,19 @@ class WorkItemView {
           _check(check),
       ],
       hasRound: round != null,
+      roundLine: roundLineOf(item),
+      roundCount: item.rounds.length,
+      rounds: [
+        if (whole)
+          for (final each in item.rounds)
+            WorkItemRound(
+              number: each.number,
+              causes: [
+                for (final cause in each.causes ?? const <String>[])
+                  roundCauseWords(cause),
+              ],
+            ),
+      ],
       // Open Code Review evidence for the round on screen: null on the legacy
       // record and on every project with OCR off, which draws exactly what it
       // drew before (factory OCR D4). The assisted opt-in mode supplies quoted
@@ -3435,6 +3787,83 @@ class WorkItemView {
     );
   }
 
+  /// One acceptance criterion's evidence, bound to the approved criterion and
+  /// the exact candidate: a pass for another head, approval revision, profile
+  /// digest or case, or one without a recorded verifier identity, is stale
+  /// history and never counts as the current candidate's pass.
+  static List<WorkItemCriterion> _criteriaOf(
+    FactoryItem item,
+    FactoryApproval? approval,
+    FactoryRound? round,
+  ) {
+    final evidence = item.verification ?? const <FactoryCriterionEvidence>[];
+    if (evidence.isEmpty) return const [];
+    final revision = approval?.revision ?? 0;
+    final head = round?.headSHA ?? '';
+    final tree = round?.treeSHA ?? '';
+    final criteria = {
+      for (final criterion
+          in approval?.acceptanceCriteria ??
+              const <FactoryResolvedAcceptanceCriterion>[])
+        criterion.id: criterion,
+    };
+    var retryAfter = DateTime.utc(1970);
+    for (final event in item.history) {
+      if (event.kind != 'verification_retry') continue;
+      final at = DateTime.tryParse(event.at)?.toUtc();
+      if (at != null && at.isAfter(retryAfter)) retryAfter = at;
+    }
+    final out = <WorkItemCriterion>[];
+    for (final ev in evidence) {
+      final criterion = criteria[ev.id];
+      final observed = DateTime.tryParse(ev.observedAt ?? '')?.toUtc();
+      final exact =
+          criterion != null &&
+          ev.approvalRevision == revision &&
+          ev.headSHA == head &&
+          ev.treeSHA == tree &&
+          ev.profileDigest == criterion.profileDigest &&
+          ev.caseID == criterion.caseID &&
+          (ev.environment ?? '').trim().isNotEmpty &&
+          observed != null &&
+          !observed.isBefore(retryAfter);
+      final parts = <String>[];
+      if ((ev.exitReason ?? '').isNotEmpty) parts.add(ev.exitReason!);
+      if ((ev.diagnostic ?? '').isNotEmpty) parts.add(ev.diagnostic!);
+      out.add(
+        WorkItemCriterion(
+          id: ev.id,
+          assertion: (ev.assertion ?? '').isNotEmpty ? ev.assertion! : ev.id,
+          mode: criterion?.mode ?? ev.mode ?? 'required',
+          state: criterionStateOf(ev.verdict),
+          stale: !exact,
+          reason: parts.join(' · '),
+          artifacts: _safeArtifacts(ev.artifacts ?? const []),
+        ),
+      );
+    }
+    return out;
+  }
+
+  /// Safe artifact references only: bounded relative references with no path
+  /// escape, no whitespace and no scheme, so shown links never point outside.
+  static List<String> _safeArtifacts(List<String> refs) {
+    final out = <String>[];
+    for (final raw in refs) {
+      final ref = raw.trim();
+      if (out.length >= 8 || ref.isEmpty || ref.length > 256) continue;
+      if (ref.startsWith('/') ||
+          ref.contains('..') ||
+          ref.contains('://') ||
+          ref.contains(r'\') ||
+          RegExp(r'\s').hasMatch(ref)) {
+        continue;
+      }
+      out.add(ref);
+    }
+    return out;
+  }
+
   /// One need, its state read from the item it names: the item's own copy of
   /// the stack records only that it merged, which is why [merged] is folded in
   /// beside the state the item is in now.
@@ -3465,6 +3894,11 @@ class WorkItemView {
   /// form the card had before the status was served.
   final bool retryNeedsRounds;
 
+  /// Whether a retry must grant merges, as the bridge's status says: the
+  /// conflict-merge cap is spent, so the retry opens the form that adds
+  /// merges (design D3, D7). With no status this is false.
+  final bool retryNeedsMerges;
+
   /// The word beside the strip for an ending item, or null.
   final String? endWord;
 
@@ -3480,6 +3914,17 @@ class WorkItemView {
   /// The decision's kind, or "" when there is no decision: which of the two
   /// commands the item waits for (factory decision 7).
   final String decisionKind;
+
+  /// The decision's reason, or "": what the person reads for a stop whose
+  /// cause is known, as `verification_failed` names expected behaviour,
+  /// actual outcome and next actions (design D4).
+  final String decisionReason;
+
+  /// The approved acceptance criteria's evidence as the Checks tab draws it
+  /// (design D4): stale and current results, each criterion's mode, the
+  /// reason when it did not pass, and safe artifact references. It is kept
+  /// distinct from the forge's CI verdicts and the review's findings.
+  final List<WorkItemCriterion> criteria;
 
   /// The labels of the choices a question offered, in the worker's order, and
   /// empty for a question that offered none or for a decision of another kind
@@ -3508,6 +3953,21 @@ class WorkItemView {
 
   /// Whether the item has run a round yet: what its checks tab says.
   final bool hasRound;
+
+  /// What the item's rounds were spent on, in the one line a row and the
+  /// item panel read: "Repair 2 of 5 · 3 merges · 1 question" (design D7).
+  /// Null when the item's rounds record no causes — an item from an older
+  /// daemon — which reads as it always did.
+  final String? roundLine;
+
+  /// The item's rounds, oldest first, each naming what it was for (design D7):
+  /// the item panel's round list. Empty for a summary, whose earlier rounds
+  /// are placeholders with no content; only a whole item lists them.
+  final List<WorkItemRound> rounds;
+
+  /// How many rounds the item has run: a whole item's rounds, or the count a
+  /// summary carries, which its placeholder rounds stand for (design D7).
+  final int roundCount;
 
   final List<WorkItemFinding> findings;
   final List<ActivityEntry> activity;
@@ -3651,8 +4111,9 @@ class WorkItemView {
 
   static List<WorkItemSetting> _settings(
     FactoryConfig config,
-    FactoryApproval? approval,
-  ) => [
+    FactoryApproval? approval, {
+    String? roundLine,
+  }) => [
     WorkItemSetting('Repository', 'What the work is on', config.repoID),
     WorkItemSetting(
       'Target branch',
@@ -3669,7 +4130,7 @@ class WorkItemView {
     WorkItemSetting(
       'Rounds',
       'How many repair rounds it may take',
-      '${config.maxRounds}',
+      roundLine ?? '${config.maxRounds}',
     ),
     WorkItemSetting(
       'Expected checks',

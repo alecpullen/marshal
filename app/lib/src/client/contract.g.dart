@@ -694,6 +694,7 @@ class AgentStatus {
     this.access,
     required this.status,
     this.activity,
+    this.processID,
     this.contextPct,
     this.changedFiles,
     this.stepsDone,
@@ -745,6 +746,12 @@ class AgentStatus {
   final AccessState? access;
   final AgentState status;
   final String? activity;
+  /// ProcessID is the process ID the agent's socket record names, zero when
+  /// the bridge holds no record for it (a containerized agent, or a fleet with
+  /// no state directory). It is what lets a person reading the fleet list
+  /// from outside tell whether the agent's process runs (stale-worker status,
+  /// decision 4).
+  final int? processID;
   final int? contextPct;
   final int? changedFiles;
   /// StepsDone is how many steps the current turn has taken. A turn's steps
@@ -844,6 +851,7 @@ class AgentStatus {
       ),
       status: status,
       activity: json['activity'] as String?,
+      processID: (json['processId'] as num?)?.toInt(),
       contextPct: (json['contextPct'] as num?)?.toInt(),
       changedFiles: (json['changedFiles'] as num?)?.toInt(),
       stepsDone: (json['stepsDone'] as num?)?.toInt(),
@@ -915,6 +923,9 @@ class AgentStatus {
     json['status'] = rawEnums['status'] ?? status.wire;
     if (activity != null) {
       json['activity'] = activity;
+    }
+    if (processID != null) {
+      json['processId'] = processID;
     }
     if (contextPct != null) {
       json['contextPct'] = contextPct;
@@ -7106,6 +7117,7 @@ class DrainStatus {
     this.action,
     this.blockers,
     this.activatedAt,
+    this.requestedAt,
     this.longestBlocker,
     this.supersededFrom,
     this.kind,
@@ -7151,9 +7163,14 @@ class DrainStatus {
   /// as every owner being sealed: see DrainBlocker.
   final List<DrainBlocker>? blockers;
   /// ActivatedAt is when the operation's activation committed, in Unix
-  /// milliseconds, and is zero while it has not. With ObservedAt and the
-  /// record's request time it is what makes a deploy's cost measurable.
+  /// milliseconds, and is zero while it has not. With RequestedAt it is what
+  /// makes a deploy's cost measurable.
   final int? activatedAt;
+  /// RequestedAt is when the operation was asked for, in Unix milliseconds,
+  /// and is zero on a record written before this field. It is what a screen
+  /// measures "waiting" from, and what ActivatedAt is compared with to say
+  /// what a deploy cost (fast restart, R8).
+  final int? requestedAt;
   /// LongestBlocker is the work that held this operation longest, and for how
   /// long. It is display-only, and it survives the process that measured it.
   final DrainBlockerHeld? longestBlocker;
@@ -7212,6 +7229,7 @@ class DrainStatus {
         (value) => _object(value, DrainBlocker.fromJson),
       ),
       activatedAt: (json['activatedAt'] as num?)?.toInt(),
+      requestedAt: (json['requestedAt'] as num?)?.toInt(),
       longestBlocker: _objectOrNull(
         json['longestBlocker'],
         DrainBlockerHeld.fromJson,
@@ -7258,6 +7276,9 @@ class DrainStatus {
     }
     if (activatedAt != null) {
       json['activatedAt'] = activatedAt;
+    }
+    if (requestedAt != null) {
+      json['requestedAt'] = requestedAt;
     }
     if (longestBlocker != null) {
       json['longestBlocker'] = longestBlocker!.toJson();
@@ -7384,6 +7405,7 @@ class WorkingDraftContent {
     required this.targetBranchOverride,
     required this.workspaceOverride,
     required this.implementerOverride,
+    this.implementerPoolOverride,
     required this.reviewerOverride,
     this.implementerThinkingOverride,
     this.reviewerThinkingOverride,
@@ -7408,6 +7430,12 @@ class WorkingDraftContent {
   final String targetBranchOverride;
   final String workspaceOverride;
   final String implementerOverride;
+  /// ImplementerPoolOverride names the host provider pool an implementer
+  /// turn draws its route from (factory provider pools design). Empty means no
+  /// pool: the draft states a model or follows the project's defaults. A
+  /// draft selects either a pool or a pinned implementer route, never both,
+  /// so a pool override drops the model override.
+  final String? implementerPoolOverride;
   final String reviewerOverride;
   /// ImplementerThinkingOverride and ReviewerThinkingOverride name the
   /// effort each pipeline role starts a turn at. Empty means "the model's
@@ -7444,6 +7472,7 @@ class WorkingDraftContent {
       targetBranchOverride: json['targetBranchOverride'] as String,
       workspaceOverride: json['workspaceOverride'] as String,
       implementerOverride: json['implementerOverride'] as String,
+      implementerPoolOverride: json['implementerPoolOverride'] as String?,
       reviewerOverride: json['reviewerOverride'] as String,
       implementerThinkingOverride: json['implementerThinkingOverride'] as String?,
       reviewerThinkingOverride: json['reviewerThinkingOverride'] as String?,
@@ -7474,6 +7503,9 @@ class WorkingDraftContent {
     json['targetBranchOverride'] = targetBranchOverride;
     json['workspaceOverride'] = workspaceOverride;
     json['implementerOverride'] = implementerOverride;
+    if (implementerPoolOverride != null) {
+      json['implementerPoolOverride'] = implementerPoolOverride;
+    }
     json['reviewerOverride'] = reviewerOverride;
     if (implementerThinkingOverride != null) {
       json['implementerThinkingOverride'] = implementerThinkingOverride;
@@ -9779,6 +9811,138 @@ class FactoryDryRunAcceptanceCriterion {
   }
 }
 
+/// FactoryCriterionEvidence is the bounded typed evidence one acceptance
+/// criterion evaluation returned against the exact candidate (design D4). It
+/// binds the criterion to the candidate, environment, approval revision and
+/// profile digest it ran under, so a pass for another head, another revision or
+/// another profile is never read as this criterion's pass. Verdict is one of
+/// passed, failed, unavailable, timed_out or interrupted, and Artifacts are
+/// bounded safe references the check published, never a host path.
+class FactoryCriterionEvidence {
+  const FactoryCriterionEvidence({
+    required this.id,
+    this.assertion,
+    this.profile,
+    this.profileDigest,
+    this.caseID,
+    this.mode,
+    this.approvalRevision,
+    this.baseSHA,
+    this.headSHA,
+    this.treeSHA,
+    this.environment,
+    this.verdict,
+    this.exitReason,
+    this.durationMillis,
+    this.diagnostic,
+    this.artifacts,
+    this.effectID,
+    this.observedAt,
+  });
+
+  final String id;
+  final String? assertion;
+  final String? profile;
+  final String? profileDigest;
+  final String? caseID;
+  final String? mode;
+  final int? approvalRevision;
+  final String? baseSHA;
+  final String? headSHA;
+  final String? treeSHA;
+  final String? environment;
+  final String? verdict;
+  final String? exitReason;
+  final int? durationMillis;
+  final String? diagnostic;
+  final List<String>? artifacts;
+  final String? effectID;
+  final String? observedAt;
+
+  factory FactoryCriterionEvidence.fromJson(Map<String, dynamic> json) {
+    return FactoryCriterionEvidence(
+      id: json['id'] as String,
+      assertion: json['assertion'] as String?,
+      profile: json['profile'] as String?,
+      profileDigest: json['profileDigest'] as String?,
+      caseID: json['caseId'] as String?,
+      mode: json['mode'] as String?,
+      approvalRevision: (json['approvalRevision'] as num?)?.toInt(),
+      baseSHA: json['baseSha'] as String?,
+      headSHA: json['headSha'] as String?,
+      treeSHA: json['treeSha'] as String?,
+      environment: json['environment'] as String?,
+      verdict: json['verdict'] as String?,
+      exitReason: json['exitReason'] as String?,
+      durationMillis: (json['durationMillis'] as num?)?.toInt(),
+      diagnostic: json['diagnostic'] as String?,
+      artifacts: _listOrNull(
+        json['artifacts'],
+        (value) => value as String,
+      ),
+      effectID: json['effectId'] as String?,
+      observedAt: json['observedAt'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    if (assertion != null) {
+      json['assertion'] = assertion;
+    }
+    if (profile != null) {
+      json['profile'] = profile;
+    }
+    if (profileDigest != null) {
+      json['profileDigest'] = profileDigest;
+    }
+    if (caseID != null) {
+      json['caseId'] = caseID;
+    }
+    if (mode != null) {
+      json['mode'] = mode;
+    }
+    if (approvalRevision != null) {
+      json['approvalRevision'] = approvalRevision;
+    }
+    if (baseSHA != null) {
+      json['baseSha'] = baseSHA;
+    }
+    if (headSHA != null) {
+      json['headSha'] = headSHA;
+    }
+    if (treeSHA != null) {
+      json['treeSha'] = treeSHA;
+    }
+    if (environment != null) {
+      json['environment'] = environment;
+    }
+    if (verdict != null) {
+      json['verdict'] = verdict;
+    }
+    if (exitReason != null) {
+      json['exitReason'] = exitReason;
+    }
+    if (durationMillis != null) {
+      json['durationMillis'] = durationMillis;
+    }
+    if (diagnostic != null) {
+      json['diagnostic'] = diagnostic;
+    }
+    if (artifacts != null) {
+      json['artifacts'] = artifacts!;
+    }
+    if (effectID != null) {
+      json['effectId'] = effectID;
+    }
+    if (observedAt != null) {
+      json['observedAt'] = observedAt;
+    }
+    return json;
+  }
+}
+
 /// FactoryVerificationEvidence is the bounded typed evidence one profile run
 /// returned (design D1): item and effect identity, approval revision, phase,
 /// the exact input base/head/tree, profile digest, environment identity,
@@ -9983,6 +10147,7 @@ class FactoryConfig {
     required this.expectedChecks,
     required this.noRequiredCIAcknowledged,
     required this.maxRounds,
+    this.maxMerges,
     required this.ciPollSeconds,
     required this.ciWaitSeconds,
     this.implementerSubagents,
@@ -9991,6 +10156,7 @@ class FactoryConfig {
     this.prePushCheck,
     this.prePublishProfile,
     this.ocr,
+    this.implementerPool,
   });
 
   final String repoID;
@@ -10007,6 +10173,11 @@ class FactoryConfig {
   /// The tag's spelling is pre-move and load-bearing; see factory_tags_test.go.
   final bool noRequiredCIAcknowledged;
   final int maxRounds;
+  /// MaxMerges caps the conflict merges one approval may use: the rounds that
+  /// merge the target branch into the delivery pull request (design D3). Six
+  /// by default, set per factory, and omitted when zero so a configuration
+  /// journalled before it existed keeps its bytes.
+  final int? maxMerges;
   final int ciPollSeconds;
   final int ciWaitSeconds;
   /// ImplementerSubagents and ReviewerSubagents hold only the work item's
@@ -10038,6 +10209,12 @@ class FactoryConfig {
   /// It is omitted when unset, so a configuration written before it existed
   /// keeps its bytes and publishes exactly as it did.
   final FactoryOCRConfig? ocr;
+  /// ImplementerPool names the host provider pool an implementer's turns draw
+  /// their route from. It is opt-in: an empty pool leaves the pinned
+  /// ImplementerRouting exactly as it was, and selecting both a pool and a
+  /// pinned implementer routing is refused as ambiguous. It is omitted when
+  /// empty, so a configuration written before pools existed keeps its bytes.
+  final String? implementerPool;
 
   factory FactoryConfig.fromJson(Map<String, dynamic> json) {
     return FactoryConfig(
@@ -10057,6 +10234,7 @@ class FactoryConfig {
       ),
       noRequiredCIAcknowledged: json['noRequiredCiAcknowledged'] as bool,
       maxRounds: (json['maxRounds'] as num).toInt(),
+      maxMerges: (json['maxMerges'] as num?)?.toInt(),
       ciPollSeconds: (json['ciPollSeconds'] as num).toInt(),
       ciWaitSeconds: (json['ciWaitSeconds'] as num).toInt(),
       implementerSubagents: _objectOrNull(
@@ -10077,6 +10255,7 @@ class FactoryConfig {
         json['ocr'],
         FactoryOCRConfig.fromJson,
       ),
+      implementerPool: json['implementerPool'] as String?,
     );
   }
 
@@ -10097,6 +10276,9 @@ class FactoryConfig {
     ];
     json['noRequiredCiAcknowledged'] = noRequiredCIAcknowledged;
     json['maxRounds'] = maxRounds;
+    if (maxMerges != null) {
+      json['maxMerges'] = maxMerges;
+    }
     json['ciPollSeconds'] = ciPollSeconds;
     json['ciWaitSeconds'] = ciWaitSeconds;
     if (implementerSubagents != null) {
@@ -10116,6 +10298,9 @@ class FactoryConfig {
     }
     if (ocr != null) {
       json['ocr'] = ocr!.toJson();
+    }
+    if (implementerPool != null) {
+      json['implementerPool'] = implementerPool;
     }
     return json;
   }
@@ -10401,6 +10586,7 @@ class FactoryApproval {
     required this.approvedAt,
     this.routeOnly,
     this.prePublish,
+    this.implementerPoolRoutes,
     this.acceptanceCriteria,
     this.acceptanceCriteriaDigest,
   });
@@ -10444,6 +10630,13 @@ class FactoryApproval {
   /// that selected no profile — including every approval journalled before
   /// profiles existed — carries none and keeps its bytes.
   final FactoryPrePublishProfile? prePublish;
+  /// ImplementerPoolRoutes is the ordered route list the approval's implementer
+  /// pool selection resolved to when this revision was approved. It is frozen
+  /// here so a host settings edit cannot change an approved item's route order
+  /// or add a provider to it. It is optional and omitted when the approval
+  /// selected no pool, so a record journalled before pools existed keeps its
+  /// bytes.
+  final List<FactoryProviderPoolRoute>? implementerPoolRoutes;
   /// AcceptanceCriteria are the resolved criteria this revision froze, each
   /// naming the profile descriptor digest the host computed. AcceptanceCriteriaDigest
   /// binds them. Both are optional: an approval of a prose-only plan — and
@@ -10488,6 +10681,10 @@ class FactoryApproval {
         json['prePublish'],
         FactoryPrePublishProfile.fromJson,
       ),
+      implementerPoolRoutes: _listOrNull(
+        json['implementerPoolRoutes'],
+        (value) => _object(value, FactoryProviderPoolRoute.fromJson),
+      ),
       acceptanceCriteria: _listOrNull(
         json['acceptanceCriteria'],
         (value) => _object(value, FactoryResolvedAcceptanceCriterion.fromJson),
@@ -10525,6 +10722,11 @@ class FactoryApproval {
     if (prePublish != null) {
       json['prePublish'] = prePublish!.toJson();
     }
+    if (implementerPoolRoutes != null) {
+      json['implementerPoolRoutes'] = [
+        for (final value in implementerPoolRoutes!) value.toJson(),
+      ];
+    }
     if (acceptanceCriteria != null) {
       json['acceptanceCriteria'] = [
         for (final value in acceptanceCriteria!) value.toJson(),
@@ -10542,12 +10744,17 @@ class FactoryGrant {
     required this.id,
     required this.reason,
     required this.additionalRounds,
+    this.additionalMerges,
     required this.at,
   });
 
   final String id;
   final String reason;
   final int additionalRounds;
+  /// AdditionalMerges extends the approval's conflict-merge cap rather than
+  /// its repair-round allowance (design D3). It is omitted when zero, so a
+  /// grant journalled before it existed keeps its bytes.
+  final int? additionalMerges;
   final String at;
 
   factory FactoryGrant.fromJson(Map<String, dynamic> json) {
@@ -10555,6 +10762,7 @@ class FactoryGrant {
       id: json['id'] as String,
       reason: json['reason'] as String,
       additionalRounds: (json['additionalRounds'] as num).toInt(),
+      additionalMerges: (json['additionalMerges'] as num?)?.toInt(),
       at: json['at'] as String,
     );
   }
@@ -10564,6 +10772,9 @@ class FactoryGrant {
     json['id'] = id;
     json['reason'] = reason;
     json['additionalRounds'] = additionalRounds;
+    if (additionalMerges != null) {
+      json['additionalMerges'] = additionalMerges;
+    }
     json['at'] = at;
     return json;
   }
@@ -10751,6 +10962,7 @@ class FactoryCheck {
     required this.logTail,
     required this.observedAt,
     this.completedAt,
+    this.runBase,
   });
 
   final FactoryCheckKey key;
@@ -10767,6 +10979,14 @@ class FactoryCheck {
   /// replaced (design D6). It is omitted when the forge does not say, so a
   /// record journalled before it existed replays unchanged.
   final String? completedAt;
+  /// RunBase is the base the failed check's run merged the item's head with,
+  /// recorded when the run is a pull_request run and the forge can say (design
+  /// D6, fresh-ci-run). A forge that cannot say — a commit status, or a check
+  /// run with no pull request — leaves it empty, which is treated as a stale
+  /// run: the confirmation then asks for a fresh run rather than re-running
+  /// the report in place. It is omitted when empty, so a record journalled
+  /// before it existed replays unchanged.
+  final String? runBase;
 
   factory FactoryCheck.fromJson(Map<String, dynamic> json) {
     return FactoryCheck(
@@ -10782,6 +11002,7 @@ class FactoryCheck {
       logTail: json['logTail'] as String,
       observedAt: json['observedAt'] as String,
       completedAt: json['completedAt'] as String?,
+      runBase: json['runBase'] as String?,
     );
   }
 
@@ -10797,6 +11018,9 @@ class FactoryCheck {
     json['observedAt'] = observedAt;
     if (completedAt != null) {
       json['completedAt'] = completedAt;
+    }
+    if (runBase != null) {
+      json['runBase'] = runBase;
     }
     return json;
   }
@@ -10961,6 +11185,7 @@ class FactoryReport {
     required this.inputsAccessible,
     required this.findings,
     this.narration,
+    this.roundNote,
     this.choices,
     this.personOnly,
     this.remaining,
@@ -10979,6 +11204,14 @@ class FactoryReport {
   final bool inputsAccessible;
   final List<ReviewFinding> findings;
   final FactoryNarration? narration;
+  /// RoundNote is what this round did and why, in the worker's own words:
+  /// one or two sentences a repair round writes beside the whole-change
+  /// narration. The bridge assembles every later round's note into the pull
+  /// request description so the round history survives whichever round wrote
+  /// the narration last (design D7). A round-1 report needs none, and it is
+  /// omitted when empty so a report journalled before it existed keeps its
+  /// bytes.
+  final String? roundNote;
   /// Choices is what the worker offered the person when it stopped on a
   /// needs_input report: the ways forward it already weighed, cleaned by the
   /// bridge (design C1, C2). It is omitted when empty and appended last, so a
@@ -11040,6 +11273,7 @@ class FactoryReport {
         json['narration'],
         FactoryNarration.fromJson,
       ),
+      roundNote: json['roundNote'] as String?,
       choices: _listOrNull(
         json['choices'],
         (value) => _object(value, FactoryChoice.fromJson),
@@ -11079,6 +11313,9 @@ class FactoryReport {
     ];
     if (narration != null) {
       json['narration'] = narration!.toJson();
+    }
+    if (roundNote != null) {
+      json['roundNote'] = roundNote;
     }
     if (choices != null) {
       json['choices'] = [
@@ -11322,7 +11559,9 @@ class FactoryFlakyCheck {
 /// the check, and the item goes back as it would have without a re-run (design
 /// D6). RequestedAt is when the re-run was asked for, so a same-id forge's
 /// completed failure that finished after it is read as the second failure, and
-/// the wait is bounded past the checks-wait budget.
+/// the wait is bounded past the checks-wait budget. A fresh run the forge could
+/// not ask for (design D6, fresh-ci-run) is recorded the same way: skipped, so
+/// the check is not asked for again.
 class FactoryCheckRerun {
   const FactoryCheckRerun({
     required this.key,
@@ -11433,6 +11672,7 @@ class FactoryRound {
     this.reruns,
     this.targetWait,
     this.ocrRun,
+    this.targetHead,
   });
 
   final int number;
@@ -11487,6 +11727,12 @@ class FactoryRound {
   /// It is omitted when no run was attempted, so a round journalled before it
   /// existed replays unchanged.
   final FactoryOCRRun? ocrRun;
+  /// TargetHead is the target branch's head the factory read when it confirmed
+  /// this round's failed checks, recorded so a repair and the round's cost can
+  /// say whether the failing checks ran against the target as it is now (design
+  /// D6, fresh-ci-run). It is omitted when no read was made, so a round
+  /// journalled before it existed replays unchanged.
+  final String? targetHead;
 
   factory FactoryRound.fromJson(Map<String, dynamic> json) {
     return FactoryRound(
@@ -11539,6 +11785,7 @@ class FactoryRound {
         json['ocrRun'],
         FactoryOCRRun.fromJson,
       ),
+      targetHead: json['targetHead'] as String?,
     );
   }
 
@@ -11582,6 +11829,9 @@ class FactoryRound {
     }
     if (ocrRun != null) {
       json['ocrRun'] = ocrRun!.toJson();
+    }
+    if (targetHead != null) {
+      json['targetHead'] = targetHead;
     }
     return json;
   }
@@ -12060,6 +12310,7 @@ class FactoryEffect {
     this.bootID,
     this.yieldRequested,
     this.directCIRepair,
+    this.poolRoute,
   });
 
   /// Outcome retains accepted stop reasons and confirmed adapter evidence.
@@ -12118,6 +12369,14 @@ class FactoryEffect {
   /// implementation effect that consumes the shortcut, and omitted otherwise,
   /// so a record journalled before it existed keeps its bytes.
   final FactoryDirectCIRepair? directCIRepair;
+  /// PoolRoute is the route the host controller selected for this implementer
+  /// turn from the approval's frozen implementer pool (factory provider pools
+  /// design). It is recorded in the same append that dispatches the turn, so a
+  /// restart recovers the same reservation and asks the agent for the turn on
+  /// the same route; the reservation is released only when the turn settles.
+  /// It is absent for a turn outside a pool and for an older effect, which
+  /// keeps its bytes.
+  final FactoryProviderPoolRoute? poolRoute;
 
   factory FactoryEffect.fromJson(Map<String, dynamic> json) {
     return FactoryEffect(
@@ -12158,6 +12417,10 @@ class FactoryEffect {
         json['directCiRepair'],
         FactoryDirectCIRepair.fromJson,
       ),
+      poolRoute: _objectOrNull(
+        json['poolRoute'],
+        FactoryProviderPoolRoute.fromJson,
+      ),
     );
   }
 
@@ -12197,6 +12460,9 @@ class FactoryEffect {
     }
     if (directCIRepair != null) {
       json['directCiRepair'] = directCIRepair!.toJson();
+    }
+    if (poolRoute != null) {
+      json['poolRoute'] = poolRoute!.toJson();
     }
     return json;
   }
@@ -12381,6 +12647,7 @@ class FactoryOutcome {
     required this.confirmed,
     this.delegated,
     this.changedPaths,
+    this.verification,
   });
 
   final String effectID;
@@ -12415,6 +12682,11 @@ class FactoryOutcome {
   /// not be computed — a head a restack removed, or a git error — because a
   /// missing list means "no cap": the reviewer's severities stand as given.
   final List<String>? changedPaths;
+  /// Verification is what an acceptance verification effect recorded for the
+  /// approved criteria (design D4). It is carried from a completed effect onto
+  /// the item, appended last and omitted otherwise, so every other outcome
+  /// keeps the bytes it always wrote.
+  final List<FactoryCriterionEvidence>? verification;
 
   factory FactoryOutcome.fromJson(Map<String, dynamic> json) {
     return FactoryOutcome(
@@ -12450,6 +12722,10 @@ class FactoryOutcome {
         json['changedPaths'],
         (value) => value as String,
       ),
+      verification: _listOrNull(
+        json['verification'],
+        (value) => _object(value, FactoryCriterionEvidence.fromJson),
+      ),
     );
   }
 
@@ -12476,6 +12752,11 @@ class FactoryOutcome {
     }
     if (changedPaths != null) {
       json['changedPaths'] = changedPaths!;
+    }
+    if (verification != null) {
+      json['verification'] = [
+        for (final value in verification!) value.toJson(),
+      ];
     }
     return json;
   }
@@ -12699,6 +12980,7 @@ class FactoryEvent {
     required this.message,
     required this.effectID,
     this.provenance,
+    this.targetSHA,
   });
 
   final int sequence;
@@ -12710,6 +12992,11 @@ class FactoryEvent {
   /// from every record journalled before it existed, so those bytes are
   /// unchanged.
   final FactoryProvenance? provenance;
+  /// TargetSHA is the target branch commit a recorded conflict merges, when a
+  /// conflict is journalled while a review or check result is still in flight
+  /// and no resume effect carries it yet (design D3, D4). It is omitted when
+  /// empty, so every earlier record keeps its bytes.
+  final String? targetSHA;
 
   factory FactoryEvent.fromJson(Map<String, dynamic> json) {
     return FactoryEvent(
@@ -12722,6 +13009,7 @@ class FactoryEvent {
         json['provenance'],
         FactoryProvenance.fromJson,
       ),
+      targetSHA: json['targetSha'] as String?,
     );
   }
 
@@ -12734,6 +13022,9 @@ class FactoryEvent {
     json['effectId'] = effectID;
     if (provenance != null) {
       json['provenance'] = provenance!.toJson();
+    }
+    if (targetSHA != null) {
+      json['targetSha'] = targetSHA;
     }
     return json;
   }
@@ -12896,6 +13187,8 @@ class FactoryItem {
     this.stack,
     this.priority,
     this.leftForPerson,
+    this.roundCauses,
+    this.verification,
   });
 
   final String id;
@@ -12979,6 +13272,19 @@ class FactoryItem {
   /// omitted when empty, so an item journalled before it existed replays
   /// unchanged.
   final List<String>? leftForPerson;
+  /// RoundCauses counts the item's rounds by what each was for, and is set
+  /// on a summary alone: a whole item carries every round's causes, so a
+  /// client counts them itself. It is omitted when the item's rounds record
+  /// no causes, and appended last, so an item journalled before it replays
+  /// unchanged (design D7).
+  final FactoryRoundCauseCounts? roundCauses;
+  /// Verification is the acceptance evidence the item holds for its approved
+  /// criteria (design D4), one entry per evaluation. A newer evaluation of the
+  /// same criterion is appended and the older entries stay as historical
+  /// evidence, so a stale or interrupted result remains visible while never
+  /// counting as the current candidate's pass. It is appended last and omitted
+  /// when empty, so an item journalled before criteria ran keeps its bytes.
+  final List<FactoryCriterionEvidence>? verification;
 
   factory FactoryItem.fromJson(Map<String, dynamic> json) {
     return FactoryItem(
@@ -13066,6 +13372,14 @@ class FactoryItem {
         json['leftForPerson'],
         (value) => value as String,
       ),
+      roundCauses: _objectOrNull(
+        json['roundCauses'],
+        FactoryRoundCauseCounts.fromJson,
+      ),
+      verification: _listOrNull(
+        json['verification'],
+        (value) => _object(value, FactoryCriterionEvidence.fromJson),
+      ),
     );
   }
 
@@ -13141,6 +13455,60 @@ class FactoryItem {
     }
     if (leftForPerson != null) {
       json['leftForPerson'] = leftForPerson!;
+    }
+    if (roundCauses != null) {
+      json['roundCauses'] = roundCauses!.toJson();
+    }
+    if (verification != null) {
+      json['verification'] = [
+        for (final value in verification!) value.toJson(),
+      ];
+    }
+    return json;
+  }
+}
+
+/// FactoryRoundCauseCounts counts an item's rounds by what each was for, as the
+/// Studio's round line reads them (design D7): Repairs is the rounds that spend
+/// the approval's allowance, including a round journalled before causes existed
+/// (design D1); Merges the current approval's conflict merges (design D3);
+/// Questions the answered questions; and Resumes the resumes. Each count is
+/// omitted when zero, so a summary that carries none replays unchanged.
+class FactoryRoundCauseCounts {
+  const FactoryRoundCauseCounts({
+    this.repairs,
+    this.merges,
+    this.questions,
+    this.resumes,
+  });
+
+  final int? repairs;
+  final int? merges;
+  final int? questions;
+  final int? resumes;
+
+  factory FactoryRoundCauseCounts.fromJson(Map<String, dynamic> json) {
+    return FactoryRoundCauseCounts(
+      repairs: (json['repairs'] as num?)?.toInt(),
+      merges: (json['merges'] as num?)?.toInt(),
+      questions: (json['questions'] as num?)?.toInt(),
+      resumes: (json['resumes'] as num?)?.toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (repairs != null) {
+      json['repairs'] = repairs;
+    }
+    if (merges != null) {
+      json['merges'] = merges;
+    }
+    if (questions != null) {
+      json['questions'] = questions;
+    }
+    if (resumes != null) {
+      json['resumes'] = resumes;
     }
     return json;
   }
@@ -13260,6 +13628,7 @@ class FactoryItemSummary {
     required this.roundCount,
     required this.planHead,
     required this.planTasks,
+    this.roundCauses,
   });
 
   final String id;
@@ -13314,6 +13683,12 @@ class FactoryItemSummary {
   /// draft's. They are what a list reads of the plan text.
   final String planHead;
   final List<int> planTasks;
+  /// RoundCauses counts the item's rounds by what each was for (design D7):
+  /// the repairs that spend the allowance, the conflict merges, the answered
+  /// questions and the resumes. It stands in for the earlier rounds the
+  /// summary leaves out. It is omitted when the item's rounds record no
+  /// causes, so a summary the Studio reads as an older bridge's is unchanged.
+  final FactoryRoundCauseCounts? roundCauses;
 
   factory FactoryItemSummary.fromJson(Map<String, dynamic> json) {
     return FactoryItemSummary(
@@ -13399,6 +13774,10 @@ class FactoryItemSummary {
         json['planTasks'],
         (value) => (value as num).toInt(),
       ),
+      roundCauses: _objectOrNull(
+        json['roundCauses'],
+        FactoryRoundCauseCounts.fromJson,
+      ),
     );
   }
 
@@ -13470,6 +13849,9 @@ class FactoryItemSummary {
     json['roundCount'] = roundCount;
     json['planHead'] = planHead;
     json['planTasks'] = planTasks;
+    if (roundCauses != null) {
+      json['roundCauses'] = roundCauses!.toJson();
+    }
     return json;
   }
 }
@@ -13535,6 +13917,7 @@ class FactoryCommand {
     required this.reason,
     required this.expectedVersion,
     required this.additionalRounds,
+    this.additionalMerges,
     this.replacement,
     required this.implementerRouting,
     required this.reviewerRouting,
@@ -13555,6 +13938,11 @@ class FactoryCommand {
   final String reason;
   final int expectedVersion;
   final int additionalRounds;
+  /// AdditionalMerges is the merge grant a retry of a merge_cap decision
+  /// carries: it extends the conflict-merge cap, never the repair allowance.
+  /// It is omitted when zero, so a command journalled before it existed keeps
+  /// its bytes.
+  final int? additionalMerges;
   final FactoryCreate? replacement;
   final Object? implementerRouting;
   final Object? reviewerRouting;
@@ -13609,6 +13997,7 @@ class FactoryCommand {
       reason: json['reason'] as String,
       expectedVersion: (json['expectedVersion'] as num).toInt(),
       additionalRounds: (json['additionalRounds'] as num).toInt(),
+      additionalMerges: (json['additionalMerges'] as num?)?.toInt(),
       replacement: _objectOrNull(
         json['replacement'],
         FactoryCreate.fromJson,
@@ -13647,6 +14036,9 @@ class FactoryCommand {
     json['reason'] = reason;
     json['expectedVersion'] = expectedVersion;
     json['additionalRounds'] = additionalRounds;
+    if (additionalMerges != null) {
+      json['additionalMerges'] = additionalMerges;
+    }
     json['replacement'] = replacement?.toJson();
     json['implementerRouting'] = implementerRouting;
     json['reviewerRouting'] = reviewerRouting;
@@ -14729,6 +15121,9 @@ class FactoryHostSettings {
     this.checkoutGrace,
     this.diskFloor,
     this.providerLimitPercent,
+    this.bundleLimit,
+    this.providerPools,
+    this.providerBudgets,
   });
 
   final int lanes;
@@ -14751,6 +15146,24 @@ class FactoryHostSettings {
   /// to 100 never reads a plan before a turn (subscription usage design U6,
   /// plan 4 decision 3).
   final int? providerLimitPercent;
+  /// BundleLimit is the largest repository bundle the host accepts from the
+  /// home in one transfer, in bytes. Absent (0) is the default, 2 GiB: a
+  /// bundle past it is refused rather than truncated, and Marshal's own
+  /// repository is about 330 MB, so a first full bundle fits (multi-host
+  /// factory design H3).
+  final int? bundleLimit;
+  /// ProviderPools are the named, ordered inference routes an implementer may
+  /// draw from (factory provider pools design). A draft selects one by name
+  /// through its configuration's ImplementerPool; the approval freezes the
+  /// ordered routes it resolved, so a host edit here cannot change an approved
+  /// item. They are omitted when empty, so a host that never wrote a pool keeps
+  /// the bytes it had.
+  final List<FactoryProviderPool>? providerPools;
+  /// ProviderBudgets are the host-scoped turn and request caps, keyed by the
+  /// provider profile's name. They are shared across projects and worker
+  /// processes, and omitted when empty, so a host without budgets keeps the
+  /// bytes it had.
+  final Map<String, FactoryProviderBudget>? providerBudgets;
 
   factory FactoryHostSettings.fromJson(Map<String, dynamic> json) {
     return FactoryHostSettings(
@@ -14758,6 +15171,15 @@ class FactoryHostSettings {
       checkoutGrace: (json['checkoutGrace'] as num?)?.toInt(),
       diskFloor: json['diskFloor'] as String?,
       providerLimitPercent: (json['providerLimitPercent'] as num?)?.toInt(),
+      bundleLimit: (json['bundleLimit'] as num?)?.toInt(),
+      providerPools: _listOrNull(
+        json['providerPools'],
+        (value) => _object(value, FactoryProviderPool.fromJson),
+      ),
+      providerBudgets: _mapOrNull(
+        json['providerBudgets'],
+        (value) => _object(value, FactoryProviderBudget.fromJson),
+      ),
     );
   }
 
@@ -14772,6 +15194,137 @@ class FactoryHostSettings {
     }
     if (providerLimitPercent != null) {
       json['providerLimitPercent'] = providerLimitPercent;
+    }
+    if (bundleLimit != null) {
+      json['bundleLimit'] = bundleLimit;
+    }
+    if (providerPools != null) {
+      json['providerPools'] = [
+        for (final value in providerPools!) value.toJson(),
+      ];
+    }
+    if (providerBudgets != null) {
+      json['providerBudgets'] = {for (final entry in providerBudgets!.entries) entry.key: entry.value.toJson()};
+    }
+    return json;
+  }
+}
+
+/// FactoryProviderPoolRoute is one route in a host provider pool: a canonical
+/// "&lt;provider&gt;/&lt;model&gt;" reference and the thinking level the turn starts at. An
+/// empty thinking level states none, exactly as a configuration route's does.
+class FactoryProviderPoolRoute {
+  const FactoryProviderPoolRoute({
+    required this.model,
+    this.thinking,
+  });
+
+  final String model;
+  final String? thinking;
+
+  factory FactoryProviderPoolRoute.fromJson(Map<String, dynamic> json) {
+    return FactoryProviderPoolRoute(
+      model: json['model'] as String,
+      thinking: json['thinking'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['model'] = model;
+    if (thinking != null) {
+      json['thinking'] = thinking;
+    }
+    return json;
+  }
+}
+
+/// FactoryProviderPool is one named, ordered list of inference routes a host
+/// offers an implementer: the routes are tried in order, and the pool chooses
+/// the first available one at each newly admitted turn. A host defines pools in
+/// its factory settings and a draft selects one by name; the approval freezes
+/// the ordered routes it resolved, so a later host edit cannot change what an
+/// approved item runs on or add a provider to it.
+class FactoryProviderPool {
+  const FactoryProviderPool({
+    required this.name,
+    required this.routes,
+  });
+
+  final String name;
+  final List<FactoryProviderPoolRoute> routes;
+
+  factory FactoryProviderPool.fromJson(Map<String, dynamic> json) {
+    return FactoryProviderPool(
+      name: json['name'] as String,
+      routes: _list(
+        json['routes'],
+        (value) => _object(value, FactoryProviderPoolRoute.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['name'] = name;
+    json['routes'] = [
+      for (final value in routes) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// FactoryProviderBudget caps one provider profile's factory work. Turns is the
+/// number of implementer turns the profile may reserve at once and Requests the
+/// number of inference requests that may be in flight at once; a zero limit is
+/// absent, and a stored negative value is refused. CapacityErrorCodes names the
+/// exact machine-readable HTTP 429 codes the profile's provider returns for
+/// temporary concurrency saturation; an empty list keeps the ordinary
+/// rate-limit policy for every 429.
+///
+/// Namespace is an optional shared request-slot namespace. Profiles that name
+/// the same namespace are aliases of one provider account: they share one lease
+/// directory and one Requests cap, so their requests count against the same
+/// slots. An empty namespace means the profile's own name; profiles sharing a
+/// namespace must declare the same request limit.
+class FactoryProviderBudget {
+  const FactoryProviderBudget({
+    this.turns,
+    this.requests,
+    this.capacityErrorCodes,
+    this.namespace,
+  });
+
+  final int? turns;
+  final int? requests;
+  final List<String>? capacityErrorCodes;
+  final String? namespace;
+
+  factory FactoryProviderBudget.fromJson(Map<String, dynamic> json) {
+    return FactoryProviderBudget(
+      turns: (json['turns'] as num?)?.toInt(),
+      requests: (json['requests'] as num?)?.toInt(),
+      capacityErrorCodes: _listOrNull(
+        json['capacityErrorCodes'],
+        (value) => value as String,
+      ),
+      namespace: json['namespace'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (turns != null) {
+      json['turns'] = turns;
+    }
+    if (requests != null) {
+      json['requests'] = requests;
+    }
+    if (capacityErrorCodes != null) {
+      json['capacityErrorCodes'] = capacityErrorCodes!;
+    }
+    if (namespace != null) {
+      json['namespace'] = namespace;
     }
     return json;
   }
@@ -16646,6 +17199,7 @@ class FactoryItemStatus {
     this.nextRound,
     this.continuing,
     required this.retryNeedsRounds,
+    this.retryNeedsMerges,
     this.worker,
     this.checkoutHead,
     required this.unpushed,
@@ -16656,6 +17210,7 @@ class FactoryItemStatus {
     this.waitingOn,
     required this.waitingSince,
     this.waitingReason,
+    this.route,
     this.asks,
     this.pendingRevision,
     this.actions,
@@ -16682,6 +17237,11 @@ class FactoryItemStatus {
   /// RetryNeedsRounds is true when a retry must grant rounds: the item's
   /// round allowance is spent.
   final bool retryNeedsRounds;
+  /// RetryNeedsMerges is true when a retry must grant merges: the item's
+  /// conflict-merge cap is spent, so a retry that granted none would be
+  /// refused (design D3, D7). It is omitted when false, so a status a client
+  /// reads from an older bridge keeps its shape.
+  final bool? retryNeedsMerges;
   /// Worker is the item's newest worker as the fleet holds it, or nil when
   /// the item has none.
   final FactoryWorkerStatus? worker;
@@ -16720,8 +17280,14 @@ class FactoryItemStatus {
   /// it is waiting on checks that have already answered. It is empty for every
   /// other wait, whose reason is the WaitingOn vocabulary itself.
   final String? waitingReason;
+  /// Route is the route the item's implementer turn runs on when its
+  /// approved implementer pool admitted the turn on one: the canonical model
+  /// reference and optional effort the effect selected (factory provider
+  /// pools design). It is absent for a turn outside a pool, a pinned route,
+  /// and an older effect that selected none, so a Studio screen says which
+  /// model the turn runs on instead of inferring it.
+  final FactoryProviderPoolRoute? route;
   /// Asks are the requests the item's worker agents are parked on when
-  /// WaitingOn is person and the item holds no decision of its own, else
   /// empty: what each asks, which worker asks it, and the session and id an
   /// answer names. More than one is possible — an implementer and a reviewer
   /// can both be live on an item — so the page draws a card for each. They are
@@ -16764,6 +17330,7 @@ class FactoryItemStatus {
       nextRound: (json['nextRound'] as num?)?.toInt(),
       continuing: (json['continuing'] as num?)?.toInt(),
       retryNeedsRounds: json['retryNeedsRounds'] as bool,
+      retryNeedsMerges: json['retryNeedsMerges'] as bool?,
       worker: _objectOrNull(
         json['worker'],
         FactoryWorkerStatus.fromJson,
@@ -16780,6 +17347,10 @@ class FactoryItemStatus {
       waitingOn: json['waitingOn'] as String?,
       waitingSince: json['waitingSince'] as String,
       waitingReason: json['waitingReason'] as String?,
+      route: _objectOrNull(
+        json['route'],
+        FactoryProviderPoolRoute.fromJson,
+      ),
       asks: _listOrNull(
         json['asks'],
         (value) => _objectOrNull(value, FactoryWorkerAsk.fromJson),
@@ -16814,6 +17385,9 @@ class FactoryItemStatus {
       json['continuing'] = continuing;
     }
     json['retryNeedsRounds'] = retryNeedsRounds;
+    if (retryNeedsMerges != null) {
+      json['retryNeedsMerges'] = retryNeedsMerges;
+    }
     if (worker != null) {
       json['worker'] = worker!.toJson();
     }
@@ -16835,6 +17409,9 @@ class FactoryItemStatus {
     json['waitingSince'] = waitingSince;
     if (waitingReason != null) {
       json['waitingReason'] = waitingReason;
+    }
+    if (route != null) {
+      json['route'] = route!.toJson();
     }
     if (asks != null) {
       json['asks'] = [
@@ -17117,6 +17694,75 @@ class FactoryProviderHold {
   }
 }
 
+/// FactoryProviderPoolStatus is one provider profile's factory budget and use:
+/// the caps the operator set, the implementer turns it has reserved, the
+/// inference requests now in flight, and when a temporary capacity wait on its
+/// route lifts (factory provider pools design). It lists each profile the host
+/// caps, pools, or has work reserved on or in flight; none at all is omitted.
+class FactoryProviderPoolStatus {
+  const FactoryProviderPoolStatus({
+    required this.provider,
+    this.turns,
+    required this.reserved,
+    this.requests,
+    required this.inFlight,
+    required this.inFlightKnown,
+    this.retryAt,
+  });
+
+  /// Provider is the provider profile's name, as the host settings key it.
+  final String provider;
+  /// Turns is the implementer-turn cap the operator set, or 0 when the
+  /// profile is not turn-capped.
+  final int? turns;
+  /// Reserved is the implementer turns now holding a reservation of it,
+  /// derived from the journal's unresolved implement effects.
+  final int reserved;
+  /// Requests is the in-flight request cap the operator set, or 0 when the
+  /// profile is not request-capped.
+  final int? requests;
+  /// InFlight is the inference requests now holding one of its slots, read
+  /// from the shared request-slot lease state rather than inferred from
+  /// turns.
+  final int inFlight;
+  /// InFlightKnown is false when the lease state cannot be read here, so
+  /// InFlight is not a count of nothing.
+  final bool inFlightKnown;
+  /// RetryAt is when a temporary capacity wait on its route lifts, or zero
+  /// when the route is available now.
+  final String? retryAt;
+
+  factory FactoryProviderPoolStatus.fromJson(Map<String, dynamic> json) {
+    return FactoryProviderPoolStatus(
+      provider: json['provider'] as String,
+      turns: (json['turns'] as num?)?.toInt(),
+      reserved: (json['reserved'] as num).toInt(),
+      requests: (json['requests'] as num?)?.toInt(),
+      inFlight: (json['inFlight'] as num).toInt(),
+      inFlightKnown: json['inFlightKnown'] as bool,
+      retryAt: json['retryAt'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['provider'] = provider;
+    if (turns != null) {
+      json['turns'] = turns;
+    }
+    json['reserved'] = reserved;
+    if (requests != null) {
+      json['requests'] = requests;
+    }
+    json['inFlight'] = inFlight;
+    json['inFlightKnown'] = inFlightKnown;
+    if (retryAt != null) {
+      json['retryAt'] = retryAt;
+    }
+    return json;
+  }
+}
+
 /// FactoryHealth is GET /api/factory/health: how the factory's own machinery
 /// is doing, as opposed to any one item.
 ///
@@ -17133,6 +17779,7 @@ class FactoryHealth {
     required this.forgePausedTil,
     this.providerPauses,
     this.providerHolds,
+    this.providerPools,
     required this.failingItems,
     required this.idleItems,
     this.restart,
@@ -17176,6 +17823,12 @@ class FactoryHealth {
   /// resets. It lists only providers that report usage, and a stale reading
   /// holds nothing. None at all is omitted.
   final List<FactoryProviderHold>? providerHolds;
+  /// ProviderPools are the host's provider profiles that are capped, pooled,
+  /// have implementer turns reserved, or have inference requests in flight:
+  /// the caps the operator set, the turns reserved, the requests in flight
+  /// read from the shared slot lease state, and when a temporary capacity
+  /// wait lifts. None at all is omitted.
+  final List<FactoryProviderPoolStatus>? providerPools;
   /// FailingItems is how many items are in a run of consecutive failed
   /// observations: items the factory cannot read right now but keeps trying.
   final int failingItems;
@@ -17207,6 +17860,10 @@ class FactoryHealth {
         json['providerHolds'],
         (value) => _object(value, FactoryProviderHold.fromJson),
       ),
+      providerPools: _listOrNull(
+        json['providerPools'],
+        (value) => _object(value, FactoryProviderPoolStatus.fromJson),
+      ),
       failingItems: (json['failingItems'] as num).toInt(),
       idleItems: (json['idleItems'] as num).toInt(),
       restart: _objectOrNull(
@@ -17237,6 +17894,11 @@ class FactoryHealth {
     if (providerHolds != null) {
       json['providerHolds'] = [
         for (final value in providerHolds!) value.toJson(),
+      ];
+    }
+    if (providerPools != null) {
+      json['providerPools'] = [
+        for (final value in providerPools!) value.toJson(),
       ];
     }
     json['failingItems'] = failingItems;
@@ -20835,6 +21497,7 @@ class ProviderView {
     this.temperatureLocked,
     required this.hasKey,
     required this.keySource,
+    this.headerNames,
   });
 
   final String type;
@@ -20855,6 +21518,9 @@ class ProviderView {
   /// where from: config, env or none.
   final bool hasKey;
   final String keySource;
+  /// HeaderNames are the static request headers configured for this
+  /// provider. Only the names travel: header values are write-only.
+  final List<String>? headerNames;
 
   factory ProviderView.fromJson(Map<String, dynamic> json) {
     return ProviderView(
@@ -20872,6 +21538,10 @@ class ProviderView {
       temperatureLocked: json['temperatureLocked'] as bool?,
       hasKey: json['hasKey'] as bool,
       keySource: json['keySource'] as String,
+      headerNames: _listOrNull(
+        json['headerNames'],
+        (value) => value as String,
+      ),
     );
   }
 
@@ -20909,17 +21579,22 @@ class ProviderView {
     }
     json['hasKey'] = hasKey;
     json['keySource'] = keySource;
+    if (headerNames != null) {
+      json['headerNames'] = headerNames!;
+    }
     return json;
   }
 }
 
 /// ProviderWrite is one provider as PUT /api/models/providers takes it: the
-/// same record without the read-only credential facts.
+/// same record without the read-only credential facts, plus the static request
+/// headers. An omitted headers map keeps the stored one.
 class ProviderWrite {
   const ProviderWrite({
     required this.type,
     required this.baseURL,
     this.apiKeyEnv,
+    this.headers,
     required this.toolCalling,
     this.template,
     this.auth,
@@ -20934,6 +21609,7 @@ class ProviderWrite {
   final String type;
   final String baseURL;
   final String? apiKeyEnv;
+  final Map<String, String>? headers;
   final bool toolCalling;
   final String? template;
   final String? auth;
@@ -20949,6 +21625,10 @@ class ProviderWrite {
       type: json['type'] as String,
       baseURL: json['baseUrl'] as String,
       apiKeyEnv: json['apiKeyEnv'] as String?,
+      headers: _mapOrNull(
+        json['headers'],
+        (value) => value as String,
+      ),
       toolCalling: json['toolCalling'] as bool,
       template: json['template'] as String?,
       auth: json['auth'] as String?,
@@ -20967,6 +21647,9 @@ class ProviderWrite {
     json['baseUrl'] = baseURL;
     if (apiKeyEnv != null) {
       json['apiKeyEnv'] = apiKeyEnv;
+    }
+    if (headers != null) {
+      json['headers'] = headers!;
     }
     json['toolCalling'] = toolCalling;
     if (template != null) {
@@ -20993,6 +21676,145 @@ class ProviderWrite {
     if (temperatureLocked != null) {
       json['temperatureLocked'] = temperatureLocked;
     }
+    return json;
+  }
+}
+
+/// ProviderCreate is POST /api/models/providers' body: one provider created in
+/// one request, credentials and static headers included. A duplicate name is a
+/// 409 conflict and leaves the existing provider untouched.
+class ProviderCreate {
+  const ProviderCreate({
+    required this.name,
+    this.type,
+    this.baseURL,
+    this.apiKey,
+    this.apiKeyEnv,
+    this.headers,
+    this.toolCalling,
+    this.template,
+    this.auth,
+    this.keepAlive,
+    this.thinkingBudget,
+    this.reasoningSummary,
+    this.reasoningField,
+    this.structuredOutput,
+    this.temperatureLocked,
+  });
+
+  final String name;
+  final String? type;
+  final String? baseURL;
+  final String? apiKey;
+  final String? apiKeyEnv;
+  final Map<String, String>? headers;
+  final bool? toolCalling;
+  final String? template;
+  final String? auth;
+  final String? keepAlive;
+  final int? thinkingBudget;
+  final bool? reasoningSummary;
+  final String? reasoningField;
+  final bool? structuredOutput;
+  final bool? temperatureLocked;
+
+  factory ProviderCreate.fromJson(Map<String, dynamic> json) {
+    return ProviderCreate(
+      name: json['name'] as String,
+      type: json['type'] as String?,
+      baseURL: json['baseUrl'] as String?,
+      apiKey: json['apiKey'] as String?,
+      apiKeyEnv: json['apiKeyEnv'] as String?,
+      headers: _mapOrNull(
+        json['headers'],
+        (value) => value as String,
+      ),
+      toolCalling: json['toolCalling'] as bool?,
+      template: json['template'] as String?,
+      auth: json['auth'] as String?,
+      keepAlive: json['keepAlive'] as String?,
+      thinkingBudget: (json['thinkingBudget'] as num?)?.toInt(),
+      reasoningSummary: json['reasoningSummary'] as bool?,
+      reasoningField: json['reasoningField'] as String?,
+      structuredOutput: json['structuredOutput'] as bool?,
+      temperatureLocked: json['temperatureLocked'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['name'] = name;
+    if (type != null) {
+      json['type'] = type;
+    }
+    if (baseURL != null) {
+      json['baseUrl'] = baseURL;
+    }
+    if (apiKey != null) {
+      json['apiKey'] = apiKey;
+    }
+    if (apiKeyEnv != null) {
+      json['apiKeyEnv'] = apiKeyEnv;
+    }
+    if (headers != null) {
+      json['headers'] = headers!;
+    }
+    if (toolCalling != null) {
+      json['toolCalling'] = toolCalling;
+    }
+    if (template != null) {
+      json['template'] = template;
+    }
+    if (auth != null) {
+      json['auth'] = auth;
+    }
+    if (keepAlive != null) {
+      json['keepAlive'] = keepAlive;
+    }
+    if (thinkingBudget != null) {
+      json['thinkingBudget'] = thinkingBudget;
+    }
+    if (reasoningSummary != null) {
+      json['reasoningSummary'] = reasoningSummary;
+    }
+    if (reasoningField != null) {
+      json['reasoningField'] = reasoningField;
+    }
+    if (structuredOutput != null) {
+      json['structuredOutput'] = structuredOutput;
+    }
+    if (temperatureLocked != null) {
+      json['temperatureLocked'] = temperatureLocked;
+    }
+    return json;
+  }
+}
+
+/// ProviderCreated is POST /api/models/providers' answer: the provider's name
+/// and its sanitized view. Neither the key nor header values are included.
+class ProviderCreated {
+  const ProviderCreated({
+    required this.name,
+    required this.provider,
+  });
+
+  final String name;
+  final ProviderView provider;
+
+  factory ProviderCreated.fromJson(Map<String, dynamic> json) {
+    return ProviderCreated(
+      name: json['name'] as String,
+      provider: _object(
+        json['provider'],
+        ProviderView.fromJson,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['name'] = name;
+    json['provider'] = provider.toJson();
     return json;
   }
 }
@@ -23571,6 +24393,7 @@ class FactoryDefaults {
     this.reviewerInstructions,
     this.expectedChecks,
     this.maxRounds,
+    this.maxMerges,
     this.ciPollSeconds,
     this.ciWaitSeconds,
     this.implementerSubagents,
@@ -23589,6 +24412,7 @@ class FactoryDefaults {
   final String? reviewerInstructions;
   final List<FactoryCheckKey>? expectedChecks;
   final int? maxRounds;
+  final int? maxMerges;
   final int? ciPollSeconds;
   final int? ciWaitSeconds;
   final FactorySubagentOverrides? implementerSubagents;
@@ -23624,6 +24448,7 @@ class FactoryDefaults {
         (value) => _object(value, FactoryCheckKey.fromJson),
       ),
       maxRounds: (json['maxRounds'] as num?)?.toInt(),
+      maxMerges: (json['maxMerges'] as num?)?.toInt(),
       ciPollSeconds: (json['ciPollSeconds'] as num?)?.toInt(),
       ciWaitSeconds: (json['ciWaitSeconds'] as num?)?.toInt(),
       implementerSubagents: _objectOrNull(
@@ -23671,6 +24496,9 @@ class FactoryDefaults {
     }
     if (maxRounds != null) {
       json['maxRounds'] = maxRounds;
+    }
+    if (maxMerges != null) {
+      json['maxMerges'] = maxMerges;
     }
     if (ciPollSeconds != null) {
       json['ciPollSeconds'] = ciPollSeconds;

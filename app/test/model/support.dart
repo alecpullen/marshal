@@ -135,6 +135,7 @@ FactoryItem factoryItem({
   FactoryStack? stack,
   List<String> leftForPerson = const [],
   List<FactoryRevisionProposal> proposals = const [],
+  List<Map<String, dynamic>> verification = const [],
   String? priority,
 }) => FactoryItem.fromJson({
   'id': id,
@@ -192,6 +193,7 @@ FactoryItem factoryItem({
   if (leftForPerson.isNotEmpty) 'leftForPerson': leftForPerson,
   if (proposals.isNotEmpty)
     'proposals': [for (final proposal in proposals) proposal.toJson()],
+  if (verification.isNotEmpty) 'verification': verification,
   'priority': ?priority,
   'createdAt': '2026-11-17T09:00:00Z',
   'approvedAt': '2026-11-17T09:05:00Z',
@@ -331,12 +333,15 @@ FactoryCI factoryCI({
 });
 
 /// One round as a test writes one; a null [ci] is a round that recorded none.
+/// [causes] names what the round was for, omitted for a round journalled
+/// before causes existed.
 FactoryRound factoryRound({
   int number = 1,
   FactoryCI? ci,
   FactoryReport? review,
   int approvalRevision = 1,
   String? carriedReviewFrom,
+  List<String>? causes,
   FactoryOCRRun? ocrRun,
 }) => FactoryRound.fromJson({
   'number': number,
@@ -351,6 +356,7 @@ FactoryRound factoryRound({
   'ocrRun': ?ocrRun?.toJson(),
   'startedAt': '2026-11-17T09:00:00Z',
   'finishedAt': '2026-11-17T09:20:00Z',
+  'causes': ?causes,
 });
 
 /// One round's Open Code Review shadow evidence as a test writes one: keyed to
@@ -473,11 +479,15 @@ FactoryApproval factoryApproval({
   bool noRequiredCIAcknowledged = true,
   String? ocrMode,
   String ocrProfile = 'local',
+  List<Map<String, dynamic>> acceptanceCriteria = const [],
 }) => FactoryApproval.fromJson({
   'revision': revision,
   'plan': '## Task 1\nRead the item.\n## Task 2\nApprove it.\n',
   'spec': 'Ship the work item thread.',
   'planHash': 'hash-$revision',
+  if (acceptanceCriteria.isNotEmpty) 'acceptanceCriteria': acceptanceCriteria,
+  if (acceptanceCriteria.isNotEmpty)
+    'acceptanceCriteriaDigest': 'sha256:criteria-test',
   'config': {
     'repoId': 'repo-1',
     'projectRoot': '/home/u/alpha',

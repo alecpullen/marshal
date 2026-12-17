@@ -82,6 +82,12 @@ const (
 	// would not let the step run, and it is not the person's: a slot comes free
 	// when a worker finishes (factory reliability finding 2).
 	factoryWaitSlot = "slot"
+	// factoryWaitPool is a turn that found no route of its approved provider
+	// pool free: every route was at its turn cap or temporarily unavailable
+	// from a capacity limit. It is not the person's question and not a lane or
+	// slot wait: a route settling or its wait lifting lets the turn run
+	// (factory provider pools design).
+	factoryWaitPool = "pool"
 )
 
 // factoryLaneStarted reports whether the item has already started: it has a
@@ -167,9 +173,7 @@ func (c *FactoryController) noteStepWant(i, next FactoryItem, reason, kind, role
 
 // clearLaneWant forgets the item's want.
 func (c *FactoryController) clearLaneWant(id string) {
-	c.obsMu.Lock()
-	delete(c.obs.laneWants, id)
-	c.obsMu.Unlock()
+	factoryLocked(&c.obsMu, func() { delete(c.obs.laneWants, id) })
 }
 
 // notePartnerWait remembers that the item's derivation reached a lane step
@@ -195,9 +199,7 @@ func (c *FactoryController) notePartnerWait(i, next FactoryItem) {
 
 // clearPartnerWait forgets the item's wait for its partner.
 func (c *FactoryController) clearPartnerWait(id string) {
-	c.obsMu.Lock()
-	delete(c.obs.partnerWaits, id)
-	c.obsMu.Unlock()
+	factoryLocked(&c.obsMu, func() { delete(c.obs.partnerWaits, id) })
 }
 
 // The helpers below answer one item from a context of its own, for the callers

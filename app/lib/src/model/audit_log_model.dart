@@ -329,6 +329,7 @@ class AuditRow {
     this.subject = AuditSubject.none,
     this.subjectId = '',
     this.project = '',
+    this.changes = const [],
   });
 
   /// A row's identity in the list: the record's moment and route, which no two
@@ -373,6 +374,35 @@ class AuditRow {
 
   /// The project the record names or concerns; empty when it names none.
   final String project;
+
+  /// The fields a settings write changed (D8): each with its name and, only
+  /// when the field is on the allowlist, its new value. Empty on a record of
+  /// anything but a settings write, and on one written before changes were
+  /// recorded.
+  final List<AuditFieldChange> changes;
+}
+
+/// One field a settings write changed, as the sheet and the row read it (D8).
+@immutable
+class AuditFieldChange {
+  const AuditFieldChange(this.field, {this.value});
+
+  /// The setting's name, as the settings document names it.
+  final String field;
+
+  /// The field's new value, or null when the field is not on the allowlist.
+  final String? value;
+
+  /// One line: "lanes → 16" where a value was recorded, and the field's name
+  /// alone where it was not.
+  String get line => value == null ? field : '$field → $value';
+}
+
+/// A record's changes as one short line for its row: each field's line, cut
+/// with an ellipsis so the row keeps one line.
+String auditChangesShort(List<AuditFieldChange> changes) {
+  final line = [for (final change in changes) change.line].join(' · ');
+  return line.length <= 60 ? line : '${line.substring(0, 59)}…';
 }
 
 /// Settings' Audit section (who-did-what D5): what changed on this host, newest
@@ -423,6 +453,14 @@ class AuditLogModel extends SectionModel<AuditRow> {
   bool _noLog = false;
   bool _loadingMore = false;
   String? _moreError;
+
+  /// The query the filters describe: a filter change starts another, and the
+  /// answer to an earlier one is dropped (D4).
+  int _query = 0;
+
+  /// Whether a filter changed while a read was in flight, so the new query is
+  /// read as soon as the held answer lands.
+  bool _reloadQueued = false;
 
   String _person = '';
   String _surface = '';
@@ -499,9 +537,26 @@ class AuditLogModel extends SectionModel<AuditRow> {
       _project.isNotEmpty ||
       _item.isNotEmpty;
 
+  /// Reads the log under the filters in force, and reads again when a filter
+  /// changed while a read was in flight: the held answer belongs to the
+  /// earlier query, which is dropped (D4).
+  @override
+  Future<void> load() async {
+    if (loading) {
+      _reloadQueued = true;
+      return;
+    }
+    await super.load();
+    while (_reloadQueued) {
+      _reloadQueued = false;
+      await super.load();
+    }
+  }
+
   /// Reads the first page, from the newest record, under the filters in force.
   @override
   Future<List<AuditRow>> fetch() async {
+    final query = _query;
     _cursor = '';
     _moreError = null;
     _noLog = false;
@@ -513,6 +568,10 @@ class AuditLogModel extends SectionModel<AuditRow> {
       project: _project,
       item: _item,
     );
+    // A filter changed while this read was in flight: its answer is the
+    // earlier query's, and is dropped so those rows never show under the new
+    // filter.
+    if (query != _query) return const [];
     if (read.routeMissing) {
       // An older daemon: this host keeps no audit log yet, which is a fact to
       // say rather than a read that failed.
@@ -534,6 +593,7 @@ class AuditLogModel extends SectionModel<AuditRow> {
   Future<void> loadMore() async {
     final client = _client;
     if (client == null || _cursor.isEmpty || _loadingMore) return;
+    final query = _query;
     _loadingMore = true;
     _moreError = null;
     notifyListeners();
@@ -545,14 +605,17 @@ class AuditLogModel extends SectionModel<AuditRow> {
         project: _project,
         item: _item,
       );
+      // A filter changed while this page was in flight: the page belongs to
+      // the earlier query and is dropped.
+      if (query != _query) return;
       final page = read.page;
       _records = [..._records, ...?page?.records];
       _cursor = page?.nextCursor ?? '';
       replaceItems(_rows());
     } on BridgeFailure catch (failure) {
-      _moreError = describeFailure(failure);
+      if (query == _query) _moreError = describeFailure(failure);
     } catch (error) {
-      _moreError = describeFailure(error);
+      if (query == _query) _moreError = describeFailure(error);
     } finally {
       _loadingMore = false;
       notifyListeners();
@@ -575,8 +638,9 @@ class AuditLogModel extends SectionModel<AuditRow> {
   Future<void> clearFilters() => _filter(clear: true);
 
   /// Reads again from the start under [person], [surface], [project] and
-  /// [item]: a filter change is a different query, so the cursor the last one
-  /// ended on belongs to nobody.
+  /// [item]: a filter change is a different query, so the rows and the cursor
+  /// the last one ended on belong to nobody, and the list never shows them
+  /// while the new query is read (D4).
   Future<void> _filter({
     String? person,
     String? surface,
@@ -591,6 +655,11 @@ class AuditLogModel extends SectionModel<AuditRow> {
     _surface = surface ?? _surface;
     _project = project ?? _project;
     _item = item ?? _item;
+    _query++;
+    _records = const [];
+    _cursor = '';
+    _moreError = null;
+    replaceItems(const []);
     await load();
   }
 
@@ -623,6 +692,11 @@ class AuditLogModel extends SectionModel<AuditRow> {
     final tool = record.tool?.trim() ?? '';
     final name = tool.isNotEmpty ? tool : _nameOf(subject, subjectId);
     final reason = record.reason?.trim() ?? '';
+    // The daemon's summary wins (D1): it words a record this Studio's table
+    // cannot, and the table stays for records written before summaries
+    // existed.
+    final summary = record.summary?.trim() ?? '';
+    final worded = name.isEmpty ? word : '$word $name';
     // A refusal is not only a status a route answered with: a JSON-RPC tool
     // call refused on /mcp is an HTTP 200 that carries an error, and the
     // recorder writes its reason for it (contract AuditRecord). A record with
@@ -632,7 +706,7 @@ class AuditLogModel extends SectionModel<AuditRow> {
       id: '${record.ts}|$route',
       who: auditActorWords(record.actor),
       person: auditActorValue(record.actor),
-      what: name.isEmpty ? word : '$word $name',
+      what: summary.isNotEmpty ? summary : worded,
       detail: route.isEmpty
           ? [
               record.method ?? '',
@@ -647,6 +721,10 @@ class AuditLogModel extends SectionModel<AuditRow> {
       subject: subject,
       subjectId: subjectId,
       project: record.project ?? '',
+      changes: [
+        for (final change in record.changes ?? const <AuditChange>[])
+          AuditFieldChange(change.field, value: change.value),
+      ],
     );
   }
 

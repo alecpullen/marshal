@@ -151,6 +151,64 @@ class FactorySection extends StatelessWidget {
         const SizedBox(height: Space.s12),
         Text(failure, style: e.small.tint(e.err)),
       ],
+      // The host's provider pools and caps: a bridge that omits pool support
+      // carries none, and the section then shows the lanes alone.
+      if (model.hasPools) ...[
+        const SizedBox(height: Space.s24),
+        ..._pools(context),
+      ],
+    ];
+  }
+
+  /// The host's provider pools and per-profile caps (factory provider pools
+  /// design): each pool's ordered routes, and each capped profile's turns,
+  /// requests and capacity error codes.
+  List<Widget> _pools(BuildContext context) {
+    final e = Ember.of(context);
+    final caps = model.providerBudgetLines;
+    return [
+      Text(
+        'Implementer pools. A turn takes the first route whose provider has '
+        'room: the primary first, then the overflow.',
+        style: e.body.tint(e.muted),
+      ),
+      for (final pool in model.providerPools) ...[
+        const SizedBox(height: Space.s20),
+        Box(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(pool.name, style: e.small.tint(e.muted)),
+              const SizedBox(height: Space.s8),
+              for (final route in pool.routes) ...[
+                Text(
+                  route.thinking == null || route.thinking!.isEmpty
+                      ? route.model
+                      : '${route.model} · ${route.thinking}',
+                  style: e.body,
+                ),
+                const SizedBox(height: Space.s4),
+              ],
+            ],
+          ),
+        ),
+      ],
+      if (caps.isNotEmpty) ...[
+        const SizedBox(height: Space.s20),
+        Box(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text('Provider caps', style: e.small.tint(e.muted)),
+              const SizedBox(height: Space.s8),
+              for (final cap in caps) ...[
+                Text(cap, style: e.body),
+                const SizedBox(height: Space.s4),
+              ],
+            ],
+          ),
+        ),
+      ],
     ];
   }
 

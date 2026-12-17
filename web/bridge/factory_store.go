@@ -1415,6 +1415,11 @@ func factoryValidateHostSettings(v FactoryHostSettings) error {
 	if _, err := factoryParseDiskFloor(v.DiskFloor); err != nil {
 		return fmt.Errorf("host settings disk floor %q: %w", v.DiskFloor, err)
 	}
+	// Absent (0) is the default bundle limit. A negative limit is not a size
+	// any transfer could be held to.
+	if v.BundleLimit < 0 {
+		return fmt.Errorf("host settings bundle limit %d", v.BundleLimit)
+	}
 	// Absent (0) is the default threshold. A stored value below 50 would hold
 	// turns on a provider with room to spare, and one above 100 is not a
 	// percentage: both are values the scheduler would have to reinterpret
@@ -1422,6 +1427,12 @@ func factoryValidateHostSettings(v FactoryHostSettings) error {
 	if v.ProviderLimitPercent != 0 &&
 		(v.ProviderLimitPercent < factoryProviderLimitMinPercent || v.ProviderLimitPercent > factoryProviderLimitMaxPercent) {
 		return fmt.Errorf("host settings provider limit percent %d, want %d to %d", v.ProviderLimitPercent, factoryProviderLimitMinPercent, factoryProviderLimitMaxPercent)
+	}
+	if err := factoryValidateProviderPools(v.ProviderPools); err != nil {
+		return err
+	}
+	if err := factoryValidateProviderBudgets(v.ProviderBudgets); err != nil {
+		return err
 	}
 	return nil
 }
@@ -1593,6 +1604,7 @@ func factoryNormalize(r *FactoryCreate) error {
 		field string
 	}{
 		{c.MaxRounds, "config.maxRounds"},
+		{c.MaxMerges, "config.maxMerges"},
 		{c.CIPollSeconds, "config.ciPollSeconds"},
 		{c.CIWaitSeconds, "config.ciWaitSeconds"},
 	} {
@@ -1602,6 +1614,9 @@ func factoryNormalize(r *FactoryCreate) error {
 	}
 	if c.MaxRounds == 0 {
 		c.MaxRounds = 5
+	}
+	if c.MaxMerges == 0 {
+		c.MaxMerges = 6
 	}
 	if c.CIPollSeconds == 0 {
 		c.CIPollSeconds = 15

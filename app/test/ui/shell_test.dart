@@ -25,6 +25,7 @@ import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_view_state.dart' show Density;
 import 'package:marshal_app/src/ui/floor/floor_item_view.dart';
 import 'package:marshal_app/src/ui/floor/floor_list.dart';
+import 'package:marshal_app/src/ui/floor/floor_queue.dart';
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/thread/thread_screen.dart';
 import 'package:marshal_app/src/ui/thread/transcript.dart';
@@ -2813,6 +2814,24 @@ void main() {
     );
   });
 
+  testWidgets('the selected Queue view survives resizing the Studio', (
+    tester,
+  ) async {
+    await _pumpQuietStudio(tester, startPage: const StartPlace(Place.floor()));
+    await tester.tap(find.text('Queue'));
+    await tester.pump();
+    await tester.tap(find.text('Blocked'));
+    await tester.pump();
+
+    tester.view.physicalSize = const Size(390, 844);
+    await tester.pump();
+
+    final queue = tester.widget<FloorQueue>(find.byType(FloorQueue));
+    expect(queue.view, FloorQueueView.blocked);
+    expect(find.text('No work is blocked.'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('opening an item writes the link without pushing history', (
     tester,
   ) async {
@@ -2879,7 +2898,9 @@ void main() {
     Tabs viewTabs() => tester.widget<Tabs>(
       find.descendant(
         of: find.byType(FloorScreen),
-        matching: find.byType(Tabs),
+        matching: find.byWidgetPredicate(
+          (widget) => widget is Tabs && widget.tabs.first.label == 'List',
+        ),
       ),
     );
 

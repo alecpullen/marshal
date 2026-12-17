@@ -311,7 +311,7 @@ func (w *factoryWorkers) waitForTurnHeld(ctx context.Context, rt *agentRuntime, 
 // the paused turn — exactly the reader the carry-on note exists for.
 func factoryResumedFromYield(item FactoryItem, effect FactoryEffect) bool {
 	n := len(item.Effects)
-	if n < 4 || effect.Kind != "implement" && effect.Kind != "review" {
+	if n < 4 || effect.Kind != "implement" && effect.Kind != "describe" && effect.Kind != "review" {
 		return false
 	}
 	resume := item.Effects[n-2]
@@ -344,7 +344,7 @@ func (f *Fleet) yieldFactoryTurns(ctx context.Context) {
 			continue
 		}
 		e := item.Effects[len(item.Effects)-1]
-		if e.Status != "dispatched" || (e.Kind != "implement" && e.Kind != "review") {
+		if e.Status != "dispatched" || (e.Kind != "implement" && e.Kind != "describe" && e.Kind != "review") {
 			continue
 		}
 		if e.TurnID == "" || e.YieldRequested || e.Worker == nil {

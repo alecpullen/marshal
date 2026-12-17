@@ -210,6 +210,34 @@ type FactoryDryRunAcceptanceCriterion struct {
 	Reason              string `json:"reason,omitempty"`
 }
 
+// FactoryCriterionEvidence is the bounded typed evidence one acceptance
+// criterion evaluation returned against the exact candidate (design D4). It
+// binds the criterion to the candidate, environment, approval revision and
+// profile digest it ran under, so a pass for another head, another revision or
+// another profile is never read as this criterion's pass. Verdict is one of
+// passed, failed, unavailable, timed_out or interrupted, and Artifacts are
+// bounded safe references the check published, never a host path.
+type FactoryCriterionEvidence struct {
+	ID               string    `json:"id"`
+	Assertion        string    `json:"assertion,omitempty"`
+	Profile          string    `json:"profile,omitempty"`
+	ProfileDigest    string    `json:"profileDigest,omitempty"`
+	CaseID           string    `json:"caseId,omitempty"`
+	Mode             string    `json:"mode,omitempty"`
+	ApprovalRevision uint64    `json:"approvalRevision,omitempty"`
+	BaseSHA          string    `json:"baseSha,omitempty"`
+	HeadSHA          string    `json:"headSha,omitempty"`
+	TreeSHA          string    `json:"treeSha,omitempty"`
+	Environment      string    `json:"environment,omitempty"`
+	Verdict          string    `json:"verdict,omitempty"`
+	ExitReason       string    `json:"exitReason,omitempty"`
+	DurationMillis   int64     `json:"durationMillis,omitempty"`
+	Diagnostic       string    `json:"diagnostic,omitempty"`
+	Artifacts        []string  `json:"artifacts,omitempty"`
+	EffectID         string    `json:"effectId,omitempty"`
+	ObservedAt       time.Time `json:"observedAt,omitempty"`
+}
+
 // FactoryVerificationEvidence is the bounded typed evidence one profile run
 // returned (design D1): item and effect identity, approval revision, phase,
 // the exact input base/head/tree, profile digest, environment identity,
@@ -265,8 +293,13 @@ type FactoryConfig struct {
 	// The tag's spelling is pre-move and load-bearing; see factory_tags_test.go.
 	NoRequiredCIAcknowledged bool `json:"noRequiredCiAcknowledged"`
 	MaxRounds                int  `json:"maxRounds"`
-	CIPollSeconds            int  `json:"ciPollSeconds"`
-	CIWaitSeconds            int  `json:"ciWaitSeconds"`
+	// MaxMerges caps the conflict merges one approval may use: the rounds that
+	// merge the target branch into the delivery pull request (design D3). Six
+	// by default, set per factory, and omitted when zero so a configuration
+	// journalled before it existed keeps its bytes.
+	MaxMerges     int `json:"maxMerges,omitempty"`
+	CIPollSeconds int `json:"ciPollSeconds"`
+	CIWaitSeconds int `json:"ciWaitSeconds"`
 	// ImplementerSubagents and ReviewerSubagents hold only the work item's
 	// explicit subagent overrides: nil means inherit. Nothing is copied onto
 	// the draft from the project's defaults, so a draft follows a project
@@ -296,6 +329,12 @@ type FactoryConfig struct {
 	// It is omitted when unset, so a configuration written before it existed
 	// keeps its bytes and publishes exactly as it did.
 	OCR *FactoryOCRConfig `json:"ocr,omitempty"`
+	// ImplementerPool names the host provider pool an implementer's turns draw
+	// their route from. It is opt-in: an empty pool leaves the pinned
+	// ImplementerRouting exactly as it was, and selecting both a pool and a
+	// pinned implementer routing is refused as ambiguous. It is omitted when
+	// empty, so a configuration written before pools existed keeps its bytes.
+	ImplementerPool string `json:"implementerPool,omitempty"`
 }
 
 // FactorySourceRef is one file at one ref, as a create or an update names it:
@@ -420,6 +459,13 @@ type FactoryApproval struct {
 	// that selected no profile — including every approval journalled before
 	// profiles existed — carries none and keeps its bytes.
 	PrePublish *FactoryPrePublishProfile `json:"prePublish,omitempty"`
+	// ImplementerPoolRoutes is the ordered route list the approval's implementer
+	// pool selection resolved to when this revision was approved. It is frozen
+	// here so a host settings edit cannot change an approved item's route order
+	// or add a provider to it. It is optional and omitted when the approval
+	// selected no pool, so a record journalled before pools existed keeps its
+	// bytes.
+	ImplementerPoolRoutes []FactoryProviderPoolRoute `json:"implementerPoolRoutes,omitempty"`
 	// AcceptanceCriteria are the resolved criteria this revision froze, each
 	// naming the profile descriptor digest the host computed. AcceptanceCriteriaDigest
 	// binds them. Both are optional: an approval of a prose-only plan — and
@@ -456,6 +502,7 @@ type legacyFactoryApproval struct {
 func (a FactoryApproval) MarshalJSON() ([]byte, error) {
 	if a.ImplementerSubagents == (FactorySubagentSettings{}) && a.ReviewerSubagents == (FactorySubagentSettings{}) &&
 		a.PlanFrom == nil && a.SpecFrom == nil && a.PrePublish == nil &&
+		len(a.ImplementerPoolRoutes) == 0 &&
 		len(a.AcceptanceCriteria) == 0 && a.AcceptanceCriteriaDigest == "" {
 		return json.Marshal(legacyFactoryApproval{
 			Revision:     a.Revision,
@@ -499,9 +546,13 @@ func (w FactoryWorker) MarshalJSON() ([]byte, error) {
 }
 
 type FactoryGrant struct {
-	ID               string    `json:"id"`
-	Reason           string    `json:"reason"`
-	AdditionalRounds int       `json:"additionalRounds"`
+	ID               string `json:"id"`
+	Reason           string `json:"reason"`
+	AdditionalRounds int    `json:"additionalRounds"`
+	// AdditionalMerges extends the approval's conflict-merge cap rather than
+	// its repair-round allowance (design D3). It is omitted when zero, so a
+	// grant journalled before it existed keeps its bytes.
+	AdditionalMerges int       `json:"additionalMerges,omitempty"`
 	At               time.Time `json:"at"`
 }
 
@@ -573,6 +624,14 @@ type FactoryCheck struct {
 	// replaced (design D6). It is omitted when the forge does not say, so a
 	// record journalled before it existed replays unchanged.
 	CompletedAt *time.Time `json:"completedAt,omitempty"`
+	// RunBase is the base the failed check's run merged the item's head with,
+	// recorded when the run is a pull_request run and the forge can say (design
+	// D6, fresh-ci-run). A forge that cannot say — a commit status, or a check
+	// run with no pull request — leaves it empty, which is treated as a stale
+	// run: the confirmation then asks for a fresh run rather than re-running
+	// the report in place. It is omitted when empty, so a record journalled
+	// before it existed replays unchanged.
+	RunBase string `json:"runBase,omitempty"`
 }
 
 type FactoryCI struct {
@@ -624,6 +683,14 @@ type FactoryReport struct {
 	InputsAccessible bool              `json:"inputsAccessible"`
 	Findings         []ReviewFinding   `json:"findings"`
 	Narration        *FactoryNarration `json:"narration,omitempty"`
+	// RoundNote is what this round did and why, in the worker's own words:
+	// one or two sentences a repair round writes beside the whole-change
+	// narration. The bridge assembles every later round's note into the pull
+	// request description so the round history survives whichever round wrote
+	// the narration last (design D7). A round-1 report needs none, and it is
+	// omitted when empty so a report journalled before it existed keeps its
+	// bytes.
+	RoundNote string `json:"roundNote,omitempty"`
 	// Choices is what the worker offered the person when it stopped on a
 	// needs_input report: the ways forward it already weighed, cleaned by the
 	// bridge (design C1, C2). It is omitted when empty and appended last, so a
@@ -768,7 +835,9 @@ type FactoryFlakyCheck struct {
 // the check, and the item goes back as it would have without a re-run (design
 // D6). RequestedAt is when the re-run was asked for, so a same-id forge's
 // completed failure that finished after it is read as the second failure, and
-// the wait is bounded past the checks-wait budget.
+// the wait is bounded past the checks-wait budget. A fresh run the forge could
+// not ask for (design D6, fresh-ci-run) is recorded the same way: skipped, so
+// the check is not asked for again.
 type FactoryCheckRerun struct {
 	Key         FactoryCheckKey `json:"key"`
 	FailedID    string          `json:"failedId,omitempty"`
@@ -841,6 +910,12 @@ type FactoryRound struct {
 	// It is omitted when no run was attempted, so a round journalled before it
 	// existed replays unchanged.
 	OCRRun *FactoryOCRRun `json:"ocrRun,omitempty"`
+	// TargetHead is the target branch's head the factory read when it confirmed
+	// this round's failed checks, recorded so a repair and the round's cost can
+	// say whether the failing checks ran against the target as it is now (design
+	// D6, fresh-ci-run). It is omitted when no read was made, so a round
+	// journalled before it existed replays unchanged.
+	TargetHead string `json:"targetHead,omitempty"`
 }
 
 // FactoryOCRCoverage is the bounded coverage of one OCR run: counts and
@@ -996,6 +1071,14 @@ type FactoryEffect struct {
 	// implementation effect that consumes the shortcut, and omitted otherwise,
 	// so a record journalled before it existed keeps its bytes.
 	DirectCIRepair *FactoryDirectCIRepair `json:"directCiRepair,omitempty"`
+	// PoolRoute is the route the host controller selected for this implementer
+	// turn from the approval's frozen implementer pool (factory provider pools
+	// design). It is recorded in the same append that dispatches the turn, so a
+	// restart recovers the same reservation and asks the agent for the turn on
+	// the same route; the reservation is released only when the turn settles.
+	// It is absent for a turn outside a pool and for an older effect, which
+	// keeps its bytes.
+	PoolRoute *FactoryProviderPoolRoute `json:"poolRoute,omitempty"`
 }
 
 // FactoryDirectCIRepair is the compact evidence a direct CI repair carries: the
@@ -1094,6 +1177,11 @@ type FactoryOutcome struct {
 	// bridge-internal carrier, never on the wire: the controller copies it onto
 	// the round (design D6).
 	Reruns []FactoryCheckRerun `json:"-"`
+	// Verification is what an acceptance verification effect recorded for the
+	// approved criteria (design D4). It is carried from a completed effect onto
+	// the item, appended last and omitted otherwise, so every other outcome
+	// keeps the bytes it always wrote.
+	Verification []FactoryCriterionEvidence `json:"verification,omitempty"`
 }
 
 // FactoryDecision is the question a work item stops on: its kind, the words a
@@ -1197,6 +1285,11 @@ type FactoryEvent struct {
 	// from every record journalled before it existed, so those bytes are
 	// unchanged.
 	Provenance *FactoryProvenance `json:"provenance,omitempty"`
+	// TargetSHA is the target branch commit a recorded conflict merges, when a
+	// conflict is journalled while a review or check result is still in flight
+	// and no resume effect carries it yet (design D3, D4). It is omitted when
+	// empty, so every earlier record keeps its bytes.
+	TargetSHA string `json:"targetSha,omitempty"`
 }
 
 // FactorySubmissionRef is the submission a work item came from: the identity a
@@ -1320,6 +1413,32 @@ type FactoryItem struct {
 	// omitted when empty, so an item journalled before it existed replays
 	// unchanged.
 	LeftForPerson []string `json:"leftForPerson,omitempty"`
+	// RoundCauses counts the item's rounds by what each was for, and is set
+	// on a summary alone: a whole item carries every round's causes, so a
+	// client counts them itself. It is omitted when the item's rounds record
+	// no causes, and appended last, so an item journalled before it replays
+	// unchanged (design D7).
+	RoundCauses *FactoryRoundCauseCounts `json:"roundCauses,omitempty"`
+	// Verification is the acceptance evidence the item holds for its approved
+	// criteria (design D4), one entry per evaluation. A newer evaluation of the
+	// same criterion is appended and the older entries stay as historical
+	// evidence, so a stale or interrupted result remains visible while never
+	// counting as the current candidate's pass. It is appended last and omitted
+	// when empty, so an item journalled before criteria ran keeps its bytes.
+	Verification []FactoryCriterionEvidence `json:"verification,omitempty"`
+}
+
+// FactoryRoundCauseCounts counts an item's rounds by what each was for, as the
+// Studio's round line reads them (design D7): Repairs is the rounds that spend
+// the approval's allowance, including a round journalled before causes existed
+// (design D1); Merges the current approval's conflict merges (design D3);
+// Questions the answered questions; and Resumes the resumes. Each count is
+// omitted when zero, so a summary that carries none replays unchanged.
+type FactoryRoundCauseCounts struct {
+	Repairs   int `json:"repairs,omitempty"`
+	Merges    int `json:"merges,omitempty"`
+	Questions int `json:"questions,omitempty"`
+	Resumes   int `json:"resumes,omitempty"`
 }
 
 // FactoryItemSummary is one work item as the list surfaces read it: what
@@ -1453,6 +1572,12 @@ type FactoryItemSummary struct {
 	// draft's. They are what a list reads of the plan text.
 	PlanHead  string `json:"planHead"`
 	PlanTasks []int  `json:"planTasks"`
+	// RoundCauses counts the item's rounds by what each was for (design D7):
+	// the repairs that spend the allowance, the conflict merges, the answered
+	// questions and the resumes. It stands in for the earlier rounds the
+	// summary leaves out. It is omitted when the item's rounds record no
+	// causes, so a summary the Studio reads as an older bridge's is unchanged.
+	RoundCauses *FactoryRoundCauseCounts `json:"roundCauses,omitempty"`
 }
 
 // FactoryItemPage is the paged answer for `GET /api/factory/items?view=summary
@@ -1471,13 +1596,18 @@ type FactoryItemPage struct {
 }
 
 type FactoryCommand struct {
-	RequestID                    string          `json:"requestId"`
-	Kind                         string          `json:"kind"`
-	DecisionID                   string          `json:"decisionId"`
-	Answer                       string          `json:"answer"`
-	Reason                       string          `json:"reason"`
-	ExpectedVersion              uint64          `json:"expectedVersion"`
-	AdditionalRounds             int             `json:"additionalRounds"`
+	RequestID        string `json:"requestId"`
+	Kind             string `json:"kind"`
+	DecisionID       string `json:"decisionId"`
+	Answer           string `json:"answer"`
+	Reason           string `json:"reason"`
+	ExpectedVersion  uint64 `json:"expectedVersion"`
+	AdditionalRounds int    `json:"additionalRounds"`
+	// AdditionalMerges is the merge grant a retry of a merge_cap decision
+	// carries: it extends the conflict-merge cap, never the repair allowance.
+	// It is omitted when zero, so a command journalled before it existed keeps
+	// its bytes.
+	AdditionalMerges             int             `json:"additionalMerges,omitempty"`
 	Replacement                  *FactoryCreate  `json:"replacement"`
 	ImplementerRouting           json.RawMessage `json:"implementerRouting"`
 	ReviewerRouting              json.RawMessage `json:"reviewerRouting"`
@@ -1534,6 +1664,12 @@ type FactoryCommand struct {
 	// same append as the approval it belongs to, exactly as the subagent freezes
 	// do. Nil means the revision selects no profile.
 	PrePublishFreeze *FactoryPrePublishProfile `json:"-"`
+	// ImplementerPoolFreeze carries the ordered route list an approval's
+	// implementer pool selection resolved to, computed outside the journal's
+	// lock against the host's current pool and the model catalog and never
+	// serialised: it rides the same append as the approval it belongs to,
+	// exactly as the other freezes do. Nil means the revision selected no pool.
+	ImplementerPoolFreeze []FactoryProviderPoolRoute `json:"-"`
 	// AcceptanceCriteriaFreeze carries the resolved acceptance criteria an
 	// approval, a revision proposal or a replacement freezes, computed outside
 	// the journal's lock and never serialised. Nil means the candidate states
@@ -1898,6 +2034,63 @@ type FactoryHostSettings struct {
 	// to 100 never reads a plan before a turn (subscription usage design U6,
 	// plan 4 decision 3).
 	ProviderLimitPercent int `json:"providerLimitPercent,omitempty"`
+	// BundleLimit is the largest repository bundle the host accepts from the
+	// home in one transfer, in bytes. Absent (0) is the default, 2 GiB: a
+	// bundle past it is refused rather than truncated, and Marshal's own
+	// repository is about 330 MB, so a first full bundle fits (multi-host
+	// factory design H3).
+	BundleLimit int64 `json:"bundleLimit,omitempty"`
+	// ProviderPools are the named, ordered inference routes an implementer may
+	// draw from (factory provider pools design). A draft selects one by name
+	// through its configuration's ImplementerPool; the approval freezes the
+	// ordered routes it resolved, so a host edit here cannot change an approved
+	// item. They are omitted when empty, so a host that never wrote a pool keeps
+	// the bytes it had.
+	ProviderPools []FactoryProviderPool `json:"providerPools,omitempty"`
+	// ProviderBudgets are the host-scoped turn and request caps, keyed by the
+	// provider profile's name. They are shared across projects and worker
+	// processes, and omitted when empty, so a host without budgets keeps the
+	// bytes it had.
+	ProviderBudgets map[string]FactoryProviderBudget `json:"providerBudgets,omitempty"`
+}
+
+// FactoryProviderPoolRoute is one route in a host provider pool: a canonical
+// "<provider>/<model>" reference and the thinking level the turn starts at. An
+// empty thinking level states none, exactly as a configuration route's does.
+type FactoryProviderPoolRoute struct {
+	Model    string `json:"model"`
+	Thinking string `json:"thinking,omitempty"`
+}
+
+// FactoryProviderPool is one named, ordered list of inference routes a host
+// offers an implementer: the routes are tried in order, and the pool chooses
+// the first available one at each newly admitted turn. A host defines pools in
+// its factory settings and a draft selects one by name; the approval freezes
+// the ordered routes it resolved, so a later host edit cannot change what an
+// approved item runs on or add a provider to it.
+type FactoryProviderPool struct {
+	Name   string                     `json:"name"`
+	Routes []FactoryProviderPoolRoute `json:"routes"`
+}
+
+// FactoryProviderBudget caps one provider profile's factory work. Turns is the
+// number of implementer turns the profile may reserve at once and Requests the
+// number of inference requests that may be in flight at once; a zero limit is
+// absent, and a stored negative value is refused. CapacityErrorCodes names the
+// exact machine-readable HTTP 429 codes the profile's provider returns for
+// temporary concurrency saturation; an empty list keeps the ordinary
+// rate-limit policy for every 429.
+//
+// Namespace is an optional shared request-slot namespace. Profiles that name
+// the same namespace are aliases of one provider account: they share one lease
+// directory and one Requests cap, so their requests count against the same
+// slots. An empty namespace means the profile's own name; profiles sharing a
+// namespace must declare the same request limit.
+type FactoryProviderBudget struct {
+	Turns              int      `json:"turns,omitempty"`
+	Requests           int      `json:"requests,omitempty"`
+	CapacityErrorCodes []string `json:"capacityErrorCodes,omitempty"`
+	Namespace          string   `json:"namespace,omitempty"`
 }
 
 // FactoryHostSettingsState is GET /api/factory/host-settings's answer: the

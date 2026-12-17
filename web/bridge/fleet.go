@@ -614,6 +614,12 @@ func (f *Fleet) SetFactoryController(c *FactoryController) {
 		},
 		refresh: f.RefreshPlanUsage,
 	})
+	// The requests now in flight on a capped profile are read from the shared
+	// slot lease state, so a health read reports them rather than inferring
+	// them from turns (factory provider pools design).
+	c.SetProviderSlotProbe(func(profile string, slots int) (int, bool) {
+		return f.providerProfileInFlight(profile, slots)
+	})
 	// A worker parked on a request only a person answers is a wait on the
 	// person, which the queue reads from the fleet (factory_worker_ask.go).
 	c.SetWorkerAsk(f.factoryWorkerAsk)
@@ -864,6 +870,22 @@ func (f *Fleet) containerConfigWith(a Agent, runtime, runtimeName string, wiring
 			return cfg, err
 		}
 		cfg.ExtraMounts, cfg.ExtraEnv = mounts, env
+	}
+	// A capped provider profile's lease files live in the daemon's private
+	// state on the host. A workspace container sees the lease root on a
+	// dedicated read-only mount and gets the mapping rewritten to the path it
+	// sees, so its workers lock the same files as host processes.
+	if raw, err := f.providerBudgetEnv(true); err != nil {
+		return cfg, err
+	} else if raw != "" {
+		extra := make(map[string]string, len(cfg.ExtraEnv)+1)
+		for k, v := range cfg.ExtraEnv {
+			extra[k] = v
+		}
+		extra[providerBudgetsEnv] = raw
+		cfg.ExtraEnv = extra
+		cfg.ExtraMounts = append(append([]string(nil), cfg.ExtraMounts...),
+			stateMount(f.stateDir, containerProviderSlotsDir, providerSlotsSubpath, true)...)
 	}
 	return cfg, nil
 }
@@ -2872,6 +2894,85 @@ func finishFromFleet(a Agent) string {
 	return "This is agent " + agentDisplayName(a) + "'s session: finish it from the fleet screen."
 }
 
+// statusStaleAfter is how long a cached "running" status may stand unchanged
+// before the factory confirms it with the agent itself (stale-worker status,
+// decision 2). It is a var so a test can shrink it.
+var statusStaleAfter = 30 * time.Second
+
+// workerRunning answers whether worker and sessionID have a turn running now,
+// instead of only what the fleet last cached. A cached "idle" is trusted at
+// once. A cached "running" that last changed within statusStaleAfter is
+// trusted too: a turn that just started or just reported is still making
+// progress. A cached "running" unchanged for longer than that is confirmed with
+// the agent itself: session/turn is asked, and the process the agent's socket
+// record names must be alive. An agent that answers no running turn, or whose
+// recorded process is gone, is treated as idle or stopped, and the fleet's
+// record is corrected (Registry.correctIdle): the session stops being counted
+// as running, so no factory path or drain is held by a status the agent
+// contradicts.
+func (f *Fleet) workerRunning(ctx context.Context, rt *agentRuntime, sessionID string) bool {
+	if rt == nil || rt.reg == nil {
+		return false
+	}
+	info, ok := rt.reg.lookup(sessionID)
+	if !ok || !info.Busy {
+		return false
+	}
+	if info.busySince.IsZero() || time.Since(info.busySince) < statusStaleAfter {
+		return true
+	}
+	if !f.agentProcessAlive(rt.id) {
+		rt.reg.correctIdle(sessionID)
+		return false
+	}
+	state, err := rt.reg.Turn(ctx, sessionID)
+	if err != nil {
+		// An error is not an answer that no turn is running — a transport
+		// hiccup, a timeout, or an older agent that does not know
+		// session/turn. The cached running status stands (decision 2):
+		// only the agent's own answer, or its process being gone, corrects
+		// the record.
+		return true
+	}
+	if state.Running == nil {
+		rt.reg.correctIdle(sessionID)
+		return false
+	}
+	// The agent confirmed the turn runs: refresh the stamp so a long turn
+	// is asked again once per stale interval, not on every observation.
+	rt.reg.noteRunning(sessionID)
+	return true
+}
+
+// agentProcessAlive reports whether the process named by agentID's socket
+// record is alive now. An agent with no record (a containerized agent, or one
+// on a fleet with no state directory) cannot be asked here and answers true:
+// only a recorded process that is gone is evidence the agent exited.
+func (f *Fleet) agentProcessAlive(agentID string) bool {
+	if f == nil || f.stateDir == "" || agentID == "" {
+		return true
+	}
+	rec, err := readAgentRecord(agentRecordPath(f.stateDir, agentID))
+	if err != nil {
+		return true
+	}
+	return processAlive(rec.PID)
+}
+
+// agentProcessID is the process the agent's socket record names, zero when
+// there is none: an agent the bridge did not start on a socket (a containerized
+// agent, or a fleet with no state directory) has no process of its own to show.
+func (f *Fleet) agentProcessID(agentID string) int {
+	if f == nil || f.stateDir == "" || agentID == "" {
+		return 0
+	}
+	rec, err := readAgentRecord(agentRecordPath(f.stateDir, agentID))
+	if err != nil {
+		return 0
+	}
+	return rec.PID
+}
+
 // installClassifier chains the fleet's classifier onto child's notifications
 // and reg's events, keying each delta by agentOf's answer. It must run before
 // child starts, as Attach must: the hook fields are read unsynchronized by the
@@ -2984,6 +3085,10 @@ func (f *Fleet) Snapshot() []AgentStatus {
 			st.UpdatedAt = a.CreatedAt
 		}
 		if rt, err := f.runtimeForAgent(a.ID); err == nil {
+			// The process that serves the agent, so an operator reading the
+			// fleet list from outside can tell whether it runs (stale-worker
+			// status, decision 4). A containerized agent has none recorded.
+			st.ProcessID = f.agentProcessID(a.ID)
 			// The version warning is a sentence, not a flag (decision 5):
 			// it names both versions, so the screen shows it as it is.
 			if rt.versionWarning {
@@ -3384,6 +3489,16 @@ func (f *Fleet) restoreSession(ctx context.Context, rt *agentRuntime, a Agent) e
 		// A child of the agent's own carries this session alone, and it is
 		// the fleet's too (P5 4c).
 		f.followAgentSession(ctx, rt, a.SessionID)
+	}
+	// The agent's runtime came back, so the record's "interrupted at
+	// shutdown" marker no longer describes it: the process runs again, and a
+	// recovery read must not keep reporting its last turn as interrupted.
+	if a.Interrupted {
+		a.Interrupted = false
+		if err := f.ws.PutAgent(a); err != nil {
+			slog.Default().Warn("webbridge: clear the interrupted marker of the restored agent",
+				"agent", a.ID, "err", err)
+		}
 	}
 	// A reattached session reports no mode_changed for the state it already
 	// holds, so ask for it before the fleet claims any privileges. A failed

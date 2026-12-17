@@ -21,6 +21,9 @@ import 'package:marshal_app/src/client/contract.g.dart'
         EnvSetup,
         EnvWorkspace,
         FactoryItem,
+        FactoryProviderBudget,
+        FactoryProviderPool,
+        FactoryProviderPoolRoute,
         FileEntry,
         GateResult,
         ModelOverride,
@@ -133,8 +136,7 @@ import 'package:marshal_app/src/ui/debug/connection_check.dart';
 import 'package:marshal_app/src/ui/first_run/first_run_screen.dart';
 import 'package:marshal_app/src/ui/fleet/recovery_panel.dart';
 import 'package:marshal_app/src/ui/floor/floor_item_view.dart';
-import 'package:marshal_app/src/ui/floor/floor_queue.dart'
-    show floorQueueGraphKey;
+import 'package:marshal_app/src/ui/floor/floor_queue.dart' show FloorQueueView;
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/floor/parked_transcript_body.dart';
 import 'package:marshal_app/src/ui/gallery/gallery.dart';
@@ -183,6 +185,8 @@ import 'package:marshal_app/src/ui/factory/convergence_card.dart'
 import 'package:marshal_app/src/ui/factory/edges_sheet.dart';
 import 'package:marshal_app/src/ui/factory/handoff_sheet.dart';
 import 'package:marshal_app/src/ui/factory/merge_run_sheet.dart';
+import 'package:marshal_app/src/ui/factory/recovery_form.dart'
+    show RecoveryChoice;
 import 'package:marshal_app/src/ui/factory/run_screen.dart';
 import 'package:marshal_app/src/ui/factory/work_item_screen.dart';
 import 'package:marshal_app/src/ui/inbox/answerable_ask.dart';
@@ -211,6 +215,7 @@ import '../model/support.dart'
         agent,
         factoryCheck,
         factoryCI,
+        factoryEffect,
         factoryItem,
         factoryOcrRun,
         factoryRound,
@@ -1479,7 +1484,9 @@ Map<String, dynamic> _drainDocument({
   String phase = 'draining',
   String running = '1.8.2',
   String? staged = '1.9.0',
+  String? kind,
   List<Map<String, dynamic>> blockers = const [],
+  List<Map<String, dynamic>>? rolling,
   String? reason,
   String? action,
   Map<String, dynamic>? restart,
@@ -1511,9 +1518,11 @@ Map<String, dynamic> _drainDocument({
           .millisecondsSinceEpoch,
       'reason': ?reason,
       'action': ?action,
+      'kind': ?kind,
       if (blockers.isNotEmpty) 'blockers': blockers,
     },
   'restart': ?restart,
+  'rolling': ?rolling,
 };
 
 /// One owner holding a restart (contract.DrainBlocker), with the session a
@@ -1632,6 +1641,34 @@ Widget _hostsStagedAfterUpdate() => _hostsUpdate(
     running: '1.9.0',
     staged: '2.0.0',
     blockers: const [],
+  ),
+);
+
+/// A hand-over that has activated, with two agents still on the old build: the
+/// daemon's rolling list (fast restart, R4 decision 5), headed by the build
+/// they move to, each with what holds its roll back.
+Widget _hostsRolling() => _hostsUpdate(
+  document: _drainDocument(
+    phase: 'active',
+    operation: 'op-4711',
+    running: '1.9.0',
+    staged: '1.9.0',
+    kind: 'handover',
+    blockers: const [],
+    rolling: const [
+      {
+        'agentId': 'agent-7',
+        'projectRoot': '/home/u/projects/alpha',
+        'build': '1.8.2',
+        'waiting': 'a viewer is typing',
+      },
+      {
+        'agentId': 'agent-9',
+        'projectRoot': '/home/u/projects/beta',
+        'build': '1.8.2',
+        'waiting': 'a turn is running',
+      },
+    ],
   ),
 );
 
@@ -1883,6 +1920,34 @@ final _auditRecords = <contract.AuditRecord>[
     project: '/srv/widgets',
     status: 201,
   ),
+  // A settings write whose changed fields are on the allowlist: each carries
+  // its new value (D8).
+  const contract.AuditRecord(
+    ts: '2026-11-17T03:05:00Z',
+    actor: contract.Actor(kind: 'person', name: 'alice'),
+    surface: 'web',
+    method: 'PUT',
+    route: 'PUT /api/factory/host-settings',
+    changes: [
+      contract.AuditChange(field: 'lanes', value: '16'),
+      contract.AuditChange(field: 'checkoutGrace', value: '5m'),
+    ],
+    status: 200,
+  ),
+  // A settings write whose changed fields are not on the allowlist: the field's
+  // name alone is recorded (D8).
+  const contract.AuditRecord(
+    ts: '2026-11-17T03:04:00Z',
+    actor: contract.Actor(kind: 'person', name: 'bob'),
+    surface: 'web',
+    method: 'PUT',
+    route: 'PUT /api/factory/host-settings',
+    changes: [
+      contract.AuditChange(field: 'maxRounds'),
+      contract.AuditChange(field: 'attempts'),
+    ],
+    status: 200,
+  ),
 ];
 
 /// A log whose newest record is a refusal the transport answered 200: a
@@ -2075,6 +2140,7 @@ Widget _settings({
   PlanUsageModel? plans,
   contract.CallerIdentity? identity = _signedInAsAlice,
   AuditLogModel? auditLog,
+  ModelsConfig modelsConfig = _settingsModels,
 }) {
   final preferences = GeneralPreferences();
   final hosts = HostsModel.fixture(
@@ -2105,8 +2171,35 @@ Widget _settings({
     daemon: _daemonInfo,
     now: () => shellNow,
   );
-  // The lanes this host runs, against the eight agent slots it has.
-  final factoryLanes = FactorySettingsModel.fixture(lanes: 3, slotLimit: 8);
+  // The lanes this host runs, against the eight agent slots it has, and the
+  // provider pool and caps the pilot host configures (factory provider pools
+  // design).
+  final factoryLanes = FactorySettingsModel.fixture(
+    lanes: 3,
+    slotLimit: 8,
+    providerPools: const [
+      FactoryProviderPool(
+        name: 'pilot',
+        routes: [
+          FactoryProviderPoolRoute(
+            model: 'openscale/deepseek/deepseek-v4.1-flash',
+            thinking: 'high',
+          ),
+          FactoryProviderPoolRoute(
+            model: 'ollama-cloud/deepseek-v4.1-flash:1214',
+          ),
+        ],
+      ),
+    ],
+    providerBudgets: const {
+      'openscale': FactoryProviderBudget(
+        turns: 8,
+        requests: 8,
+        capacityErrorCodes: ['plan_slots_busy'],
+      ),
+      'ollama-cloud': FactoryProviderBudget(turns: 4),
+    },
+  );
   final connections = ConnectionsModel.fixture(
     repos: const [
       Repo(
@@ -2159,7 +2252,7 @@ Widget _settings({
         set: true,
       ),
     ],
-    models: _settingsModels,
+    models: modelsConfig,
     capabilities: const {
       'acme-gitea-widgets': ForgeCapabilityReport(
         forge: 'forgejo',
@@ -2201,7 +2294,7 @@ Widget _settings({
       ),
     },
   );
-  final models = ModelsModel.fixture(_settingsModels);
+  final models = ModelsModel.fixture(modelsConfig);
   final environments = EnvironmentsModel.fixture(
     items: const [
       EnvListItem(
@@ -2463,8 +2556,12 @@ Widget _settings({
         host: 'local',
         plans: plans,
       ),
-      SettingsSectionKind.models: (state) =>
-          ModelsSection(model: models, state: state),
+      SettingsSectionKind.models: (state) => ModelsSection(
+        model: models,
+        state: state,
+        host: 'local',
+        onAddProvider: (context) async {},
+      ),
       SettingsSectionKind.agents: (state) => AgentsSection(
         model: agents,
         state: state,
@@ -2574,6 +2671,22 @@ const _settingsModels = ModelsConfig(
     perAgentUSD: 2,
     onDailyCap: 'warn',
     onAgentCap: 'block',
+  ),
+);
+
+/// The global models config with no provider at all: the first-run Models
+/// state, where the empty slots still make rows and Add provider is offered.
+const _settingsNoProvider = ModelsConfig(
+  providers: {},
+  models: ModelSlots(),
+  overrides: {},
+  discovered: {},
+  customAgents: [],
+  budgets: Budgets(
+    dailyUSD: 0,
+    perAgentUSD: 0,
+    onDailyCap: 'warn',
+    onAgentCap: 'warn',
   ),
 );
 
@@ -2878,7 +2991,7 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
-    name: 'factory floor queue · graph collapsed',
+    name: 'factory floor queue · waiting',
     ready: () => _floorQueueGraph(folded: true),
     states: {
       for (final kind in requiredStates)
@@ -2886,7 +2999,7 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
-    name: 'factory floor queue · graph open',
+    name: 'factory floor queue · order graph',
     ready: () => _floorQueueGraph(folded: false),
     states: {
       for (final kind in requiredStates)
@@ -3005,6 +3118,17 @@ final screens = <ScreenCase>[
         kind: () => _floorAttention(state: kind),
     },
   ),
+  // A worker turn the factory collected after a restart (fast restart, R2
+  // decision 6): the row draws the bridge's reason under Running, the item
+  // carries no decision, and Needs you does not count it.
+  ScreenCase(
+    name: 'floor · collecting a live turn',
+    ready: () => _floorCollecting(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorCollecting(state: kind),
+    },
+  ),
   // The Ready to merge group above Waiting on you, with an item stacked on
   // another that has to merge first, at a desk and at 390.
   ScreenCase(
@@ -3100,6 +3224,18 @@ final screens = <ScreenCase>[
       for (final kind in requiredStates) kind: () => _floorUnwell(state: kind),
     },
   ),
+  // A restart on its way (fast restart, R8): the Floor's health block says
+  // what build it is moving to, how it ends and what it waits on, and offers
+  // to pause the turns a full drain is waiting for.
+  for (final drain in _floorDrainStates)
+    ScreenCase(
+      name: 'floor · restarting (${drain.name})',
+      ready: () => _floorRestarting(drain),
+      states: {
+        for (final kind in requiredStates)
+          kind: () => _floorRestarting(drain, state: kind),
+      },
+    ),
   // One scheduling pass has not returned (factory reliability finding 2): the
   // scheduler is inside it, so no work is being started, and the Floor says so
   // past the threshold the bridge warns at.
@@ -3665,6 +3801,64 @@ final screens = <ScreenCase>[
         kind: () => _stoppedScreen(state: kind),
     },
   ),
+  // A stop at the conflict-merge cap (design D3, D7): the card says how many
+  // merges main has cost, and its grant adds merges. Both stop cards carry
+  // the screen's own states and the bridge's refusal of their retry.
+  ScreenCase(
+    name: 'work item · merge cap',
+    ready: () => _stoppedScreen(
+      item: _mergeCapItem(),
+      status: _workItemStatus(retryNeedsMerges: true),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stoppedScreen(
+          state: kind,
+          item: _mergeCapItem(),
+          status: _workItemStatus(retryNeedsMerges: true),
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'work item · merge cap refused',
+    ready: () => _refusedRetry(
+      _mergeCapItem(),
+      status: _workItemStatus(retryNeedsMerges: true),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stoppedScreen(
+          state: kind,
+          item: _mergeCapItem(),
+          status: _workItemStatus(retryNeedsMerges: true),
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'work item · rounds used up refused',
+    ready: () => _refusedRetry(
+      _exhaustedOnABlocker(),
+      status: _workItemStatus(retryNeedsRounds: true),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stoppedScreen(
+          state: kind,
+          item: _exhaustedOnABlocker(),
+          status: _workItemStatus(retryNeedsRounds: true),
+        ),
+    },
+  ),
+  // The item panel's round list and the line summing what the rounds were
+  // spent on (design D7): one row per round, each naming its causes.
+  ScreenCase(
+    name: 'work item · rounds',
+    ready: () => _stoppedScreen(item: _roundsListItem()),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stoppedScreen(state: kind, item: _roundsListItem()),
+    },
+  ),
   // A step that failed the same way three times (journal-size design J3).
   ScreenCase(
     name: 'work item · failing repeatedly',
@@ -4074,6 +4268,14 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'settings · hosts · update rolling agents',
+    ready: () => _hostsRolling(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 0, state: kind),
+    },
+  ),
+  ScreenCase(
     name: 'settings · environment designer',
     ready: () => _designer(),
     states: {
@@ -4129,6 +4331,20 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _settings(section: 3, state: kind),
+    },
+  ),
+  // The first-run Models state: no provider configured, so the slots make the
+  // list nonempty and the page says why they are empty and offers setup.
+  ScreenCase(
+    name: 'settings · models · no provider',
+    ready: () => _settings(section: 3, modelsConfig: _settingsNoProvider),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(
+          section: 3,
+          state: kind,
+          modelsConfig: _settingsNoProvider,
+        ),
     },
   ),
   ScreenCase(
@@ -6209,6 +6425,7 @@ contract.FactoryItemStatus _workItemStatus({
   String next = '',
   int nextRound = 0,
   bool retryNeedsRounds = false,
+  bool retryNeedsMerges = false,
   int unpushed = 0,
   bool unpushedKnown = false,
   String mergeable = '',
@@ -6221,6 +6438,7 @@ contract.FactoryItemStatus _workItemStatus({
   next: next,
   nextRound: nextRound,
   retryNeedsRounds: retryNeedsRounds,
+  retryNeedsMerges: retryNeedsMerges,
   unpushed: unpushed,
   unpushedKnown: unpushedKnown,
   mergeable: mergeable,
@@ -6251,7 +6469,13 @@ Map<String, Object?> _stopFinding(
 
 /// One reviewed round of a stopped item: a complete review of the head it
 /// pushed, checks that passed on that head, and the findings it left open.
-Map<String, Object?> _stopRound(int number, List<Object?> findings) {
+/// [causes] names what the round was for, omitted for a round journalled
+/// before causes existed.
+Map<String, Object?> _stopRound(
+  int number,
+  List<Object?> findings, {
+  List<String>? causes,
+}) {
   final head = 'head-$number';
   final at = '2026-11-17T04:0$number:00Z';
   return {
@@ -6292,6 +6516,7 @@ Map<String, Object?> _stopRound(int number, List<Object?> findings) {
     },
     'startedAt': '2026-11-17T03:5$number:00Z',
     'finishedAt': at,
+    'causes': ?causes,
   };
 }
 
@@ -6541,6 +6766,42 @@ contract.FactoryItem _exhaustedOnABlocker() => _stoppedItem(
   ],
 );
 
+/// A stop at the conflict-merge cap (design D3, D7): main has cost three of
+/// the six conflict merges the approval allows, and the bridge's own reason
+/// says how many.
+contract.FactoryItem _mergeCapItem() => _stoppedItem(
+  kind: 'merge_cap',
+  reason:
+      'pull request #305 conflicts with main and this approval has used 3 of '
+      'its 6 conflict merges; grant merges to have the conflict repaired, '
+      'or resolve it by hand',
+  rounds: [
+    _stopRound(1, const [], causes: ['first']),
+    _stopRound(2, const [], causes: ['conflict']),
+    _stopRound(3, const [], causes: ['conflict']),
+    _stopRound(4, const [], causes: ['conflict']),
+  ],
+);
+
+/// One round per cause word (design D7): the item panel's round list names
+/// each round's causes, and the line sums what the rounds were spent on —
+/// four repairs of the five the approval allows, a merge, a question and a
+/// resume.
+contract.FactoryItem _roundsListItem() => _stoppedItem(
+  kind: 'not_converging',
+  reason: 'the rounds are not converging',
+  maxRounds: 5,
+  rounds: [
+    _stopRound(1, const [], causes: ['first']),
+    _stopRound(2, const [], causes: ['ci']),
+    _stopRound(3, const [], causes: ['review']),
+    _stopRound(4, const [], causes: ['continuation']),
+    _stopRound(5, const [], causes: ['conflict']),
+    _stopRound(6, const [], causes: ['question']),
+    _stopRound(7, const [], causes: ['resume']),
+  ],
+);
+
 /// A step that failed the same way three times in a row (journal-size design
 /// J3): the card names the situation and the body is the bridge's own reason —
 /// the step, the count and the error as the worker reported it.
@@ -6569,9 +6830,15 @@ contract.FactoryItem _repeatedFailureItem() => _stoppedItem(
 Widget _stoppedScreen({
   StateKind? state,
   contract.FactoryItem? item,
+  contract.FactoryItemStatus? status,
   Future<void> Function(String reason)? onAccept,
+  Future<void> Function(RecoveryChoice choice)? onRetryWork,
 }) => WorkItemScreen(
-  item: wmodel.WorkItemView.of('local', item ?? _notConvergingItem()),
+  item: wmodel.WorkItemView.of(
+    'local',
+    item ?? _notConvergingItem(),
+    status: status,
+  ),
   state: state,
   now: shellNow,
   models: [
@@ -6579,7 +6846,7 @@ Widget _stoppedScreen({
     ModelChoice(ref: 'local/deep', provider: 'local', model: 'deep'),
   ],
   onAccept: onAccept ?? (_) async {},
-  onRetryWork: (_) async {},
+  onRetryWork: onRetryWork ?? (_) async {},
   onStop: () async {},
 );
 
@@ -6662,6 +6929,66 @@ VoidCallback? _control(String label, {required BuildContext from}) {
 /// bridge's words under the card and the typed reason kept for the next
 /// attempt.
 Widget _refusedAcceptance() => const _RefusedAcceptance();
+
+/// The same card after the bridge refused the retry it was given (design D7):
+/// its own words under the card, and the decision still in hand for the next
+/// attempt (the sheet's `refused state`).
+///
+/// The refusal is the card's own state — it is what the bridge's answer
+/// becomes — so this fixture reaches it as a person does: it presses the
+/// card's retry and lets the host refuse.
+class _RefusedRetry extends StatefulWidget {
+  const _RefusedRetry({required this.item, this.status});
+
+  final contract.FactoryItem item;
+
+  /// What the bridge derived about the item: the status that makes the form
+  /// show and the retry send the grant it adds to.
+  final contract.FactoryItemStatus? status;
+
+  /// What the bridge answered: a retry answered against a decision that has
+  /// moved on since the form was opened (factoryApplyCommand's conflict).
+  static const String refusal =
+      'factory conflict: the retry answers a decision this item is no '
+      'longer stopped on';
+
+  @override
+  State<_RefusedRetry> createState() => _RefusedRetryState();
+}
+
+class _RefusedRetryState extends State<_RefusedRetry> {
+  @override
+  void initState() {
+    super.initState();
+    // The tap is made once the card is laid out: the retry is the card's own
+    // control, found in the tree the screen built.
+    WidgetsBinding.instance.addPostFrameCallback((_) => _refuse());
+  }
+
+  void _refuse() {
+    if (!mounted) return;
+    final retry = _control(wmodel.retryLabel, from: context);
+    if (retry == null) return;
+    retry();
+  }
+
+  @override
+  Widget build(BuildContext context) => _stoppedScreen(
+    item: widget.item,
+    status: widget.status,
+    onRetryWork: (_) async => throw BridgeFailure(
+      409,
+      jsonEncode({'error': _RefusedRetry.refusal, 'code': 'conflict'}),
+    ),
+  );
+}
+
+/// The stopped item's thread after the bridge refused its retry, with the
+/// bridge's words under the card.
+Widget _refusedRetry(
+  contract.FactoryItem item, {
+  contract.FactoryItemStatus? status,
+}) => _RefusedRetry(item: item, status: status);
 
 /// A plan run: two tasks, the first passed with a repair round, the second
 /// running, and a question waiting on a person.
@@ -7912,6 +8239,68 @@ Widget _floorAttention({StateKind? state, bool withReady = false}) {
   );
 }
 
+/// A worker turn that kept running through a restart (fast restart, R2 decision
+/// 6): the recovery pass is collecting it, so the bridge's status says the item
+/// waits on its worker with a reason, and the row draws that under Running
+/// rather than the worker's last activity. The item carries no decision, so it is
+/// not counted as needing the person.
+Widget _floorCollecting({StateKind? state}) {
+  final item = factoryItem(
+    id: 'wo-collecting',
+    title: 'Collect the live turn',
+    state: 'implementing',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+    effects: [factoryEffect('implement')],
+  );
+  final statuses = {
+    ('strix', 'wo-collecting'): factoryStatusOf(
+      'wo-collecting',
+      waitingOn: 'worker',
+      waitingReason: 'the turn kept running through a restart; collecting it',
+      since: shellNow.subtract(const Duration(minutes: 2)),
+    ),
+  };
+  final model = buildFloorModel(
+    items: [(host: 'strix', item: item)],
+    independentAgents: const [],
+    hosts: const <HostCapacity>[],
+    needsYouCount: 0,
+    readyPullCount: 0,
+    lanes: 3,
+    held: 1,
+    queueHost: 'strix',
+    statuses: statuses,
+    now: shellNow,
+  );
+  return FloorScreen(
+    model: model,
+    now: shellNow,
+    state: state,
+    staleAge: state == StateKind.stale ? '4m' : null,
+    groups: floorListGroups(
+      model.allOrders,
+      statuses,
+      FloorGrouping.waitingOn,
+      shellNow,
+    ),
+    health: const FloorHealthLine(
+      scheduler: 'running',
+      lostNow: 0,
+      lanesBusy: 1,
+      lanes: 3,
+      lostRecent: Duration.zero,
+    ),
+    onRetry: () {},
+    onNewWorkOrder: () {},
+    onSelectOrder: (_, _) {},
+    onSelectProject: (_) {},
+    onSelectHost: (_) {},
+    onAttachTui: (_) {},
+    onOpenTranscript: (_, _) {},
+  );
+}
+
 /// "Factory reliability 2" (PR #444) with its reviewer parked on a request for
 /// the person, as the bridge's queue reports it: the attention list's row says
 /// what is asked, and the item's panel draws the request as an ask card with its
@@ -8490,13 +8879,16 @@ Widget _floorQueue({StateKind? state}) => _queuePage(
 Widget _queuePage(
   FloorModel model, {
   StateKind? state,
-  bool? graphFolded,
+  FloorQueueView view = FloorQueueView.waiting,
   String? chainItem,
 }) => FloorScreen(
-  model: model,
+  // Each tab derives its empty message from its own rows or lanes.
+  model: state == StateKind.empty
+      ? _queuePageModel(items: const [], rows: const [], lanes: 0, held: 0)
+      : model,
   now: shellNow,
   showQueue: true,
-  foldOverrides: graphFolded == null ? null : {floorQueueGraphKey: graphFolded},
+  initialQueueView: view,
   queueChainItem: chainItem,
   queueState: state,
   queueDetail: switch (state) {
@@ -8661,7 +9053,7 @@ Widget _floorQueueBusy({StateKind? state}) {
       ),
     },
   );
-  return _queuePage(model, state: state);
+  return _queuePage(model, state: state, view: FloorQueueView.lanes);
 }
 
 /// The queue page with free lanes: one held, two free, and the first two
@@ -8737,7 +9129,7 @@ Widget _floorQueueFreeLanes({StateKind? state}) {
       ),
     },
   );
-  return _queuePage(model, state: state);
+  return _queuePage(model, state: state, view: FloorQueueView.lanes);
 }
 
 /// The queue page with a Blocked list naming every blocking reason.
@@ -8840,7 +9232,7 @@ Widget _floorQueueBlocked({StateKind? state}) {
       }),
     ],
   );
-  return _queuePage(model, state: state);
+  return _queuePage(model, state: state, view: FloorQueueView.blocked);
 }
 
 /// The queue page from a daemon that serves no claim order: Up next is left
@@ -8861,7 +9253,7 @@ Widget _floorQueueOldDaemon({StateKind? state}) {
     free: 2,
     next: null,
   );
-  return _queuePage(model, state: state);
+  return _queuePage(model, state: state, view: FloorQueueView.next);
 }
 
 /// A small queue page with an edge between two orders, for the Order graph
@@ -8912,7 +9304,11 @@ Widget _floorQueueGraph({StateKind? state, required bool folded}) {
       }),
     ],
   );
-  return _queuePage(model, state: state, graphFolded: folded);
+  return _queuePage(
+    model,
+    state: state,
+    view: folded ? FloorQueueView.waiting : FloorQueueView.graph,
+  );
 }
 
 /// The 45-item queue, shaped like strix's queue on 14 December (factory queue
@@ -8977,7 +9373,7 @@ Widget _floorQueueLarge({StateKind? state, String? chainItem}) {
   return _queuePage(
     model,
     state: state,
-    graphFolded: false,
+    view: FloorQueueView.graph,
     chainItem: chainItem,
   );
 }
@@ -9010,6 +9406,150 @@ Widget _floorUnwell({StateKind? state}) => FloorScreen(
   onAttachTui: (_) {},
   onOpenTranscript: (_, _) {},
 );
+
+/// One drain state the Floor can draw a restart row for (fast restart, R8):
+/// its name for the gallery, and the drain the row is built from.
+class _FloorDrainCase {
+  const _FloorDrainCase(this.name, this.drain);
+  final String name;
+  final HostDrain drain;
+}
+
+/// The drain states the Floor's restart row is drawn for: installing, a
+/// hand-over draining, a full drain waiting on turns, one asked to yield,
+/// activating, and an older daemon reporting no kind.
+final _floorDrainStates = <_FloorDrainCase>[
+  _FloorDrainCase(
+    'installing',
+    _floorDrain(kind: 'handover', phase: 'installing'),
+  ),
+  _FloorDrainCase('handover draining', _floorDrain(kind: 'handover')),
+  _FloorDrainCase(
+    'full draining',
+    _floorDrain(
+      kind: 'full',
+      fullReason: 'these agents are not socket-served',
+      blockers: [
+        contract.DrainBlocker(
+          owner: 'agent:worker-a',
+          name: 'worker-a',
+          running: 2,
+        ),
+      ],
+    ),
+  ),
+  _FloorDrainCase(
+    'yield requested',
+    _floorDrain(
+      kind: 'full',
+      blockers: [
+        contract.DrainBlocker(
+          owner: 'agent:worker-a',
+          name: 'worker-a',
+          running: 2,
+        ),
+      ],
+      yieldAsked: true,
+    ),
+  ),
+  _FloorDrainCase(
+    'activating',
+    _floorDrain(kind: 'handover', phase: 'activating'),
+  ),
+  _FloorDrainCase(
+    'active with rolling agents',
+    _floorDrain(
+      kind: 'handover',
+      phase: 'active',
+      staged: null,
+      version: '1.1.0',
+      rolling: [
+        contract.DaemonRolling(
+          agentID: 'agent-7',
+          projectRoot: '/home/u/projects/alpha',
+          build: '1.0.0',
+          waiting: 'a viewer is typing',
+        ),
+      ],
+    ),
+  ),
+  _FloorDrainCase('older daemon', _floorDrain(kind: '')),
+];
+
+/// One host's daemon update as the Floor reads it, four minutes into a
+/// restart. The timing is [shellNow]'s, so the row's trailing value is "4m".
+HostDrain _floorDrain({
+  required String kind,
+  String phase = 'draining',
+  String? fullReason,
+  List<contract.DrainBlocker> blockers = const [],
+  bool yieldAsked = false,
+  HostDrainControl control = HostDrainControl.permitted,
+  String version = '1.1.0',
+  String? staged = '1.1.0',
+  List<contract.DaemonRolling> rolling = const [],
+}) => HostDrain(
+  host: 'studio-box',
+  instanceId: 'instance-1',
+  control: control,
+  yieldAsked: yieldAsked,
+  confirmedAt: shellNow,
+  reachable: true,
+  version: version,
+  rolling: rolling,
+  status: contract.DrainStatus(
+    instanceID: 'instance-1',
+    operationID: kind.isEmpty ? null : 'op-1',
+    revision: 4,
+    phase: contract.DrainPhase.fromWire(phase),
+    running: const contract.DrainPair(id: 'pair-0', version: '1.0.0'),
+    target: const contract.DrainPair(id: 'pair-1', version: '1.1.0'),
+    observedAt: shellNow.millisecondsSinceEpoch,
+    requestedAt: shellNow
+        .subtract(const Duration(minutes: 4))
+        .millisecondsSinceEpoch,
+    kind: kind,
+    fullReason: fullReason,
+    yield: false,
+    blockers: blockers.isEmpty ? null : blockers,
+  ),
+);
+
+/// The Floor while a host's daemon restarts (fast restart, R8): the health
+/// block draws the restart row from a real [HostDrain] through
+/// [factoryHealthRows], so the row cannot drift from what the Floor draws.
+Widget _floorRestarting(_FloorDrainCase drain, {StateKind? state}) =>
+    FloorScreen(
+      model: _floorModel(
+        health: factoryHealthRows(
+          'studio-box',
+          contract.FactoryHealth(
+            scheduler: 'running',
+            lastPassAt: shellNow.toIso8601String(),
+            failures: 0,
+            lastErrorAt: '',
+            forgePausedTil: '',
+            failingItems: 0,
+            idleItems: 0,
+          ),
+          shellNow,
+          drain: drain.drain,
+          workerAgents: const {'worker-a'},
+        ),
+      ),
+      now: shellNow,
+      state: state,
+      staleAge: state == StateKind.stale ? '4m' : null,
+      onRetry: () {},
+      onOpenHostUpdate: (_) {},
+      onPauseRunningWork: (_) async {},
+      onNewWorkOrder: () {},
+      onSelectOrder: (_, _) {},
+      onSelectProject: (_) {},
+      onSelectHost: (_) {},
+      onAttachTui: (_) {},
+      onOpenTranscript: (_, _) {},
+    );
 
 /// The Floor while one scheduling pass has run far past the time a pass takes
 /// (factory reliability finding 2): the scheduler is inside that pass, so no

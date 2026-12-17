@@ -425,6 +425,19 @@ func (a *factoryAPI) factorySettingsVersionOf(ctx context.Context, root string, 
 	if digest := a.factoryVerificationCatalogDigest(ctx); digest != "" {
 		version += ":verify=" + digest
 	}
+	// A host that defines provider pools or budgets joins the version through
+	// its settings ETag: the approval freezes the ordered routes a pool
+	// resolved to, so a host edit between review and approval must be refused
+	// as settings changed rather than freezing a route order nobody reviewed. A
+	// host without pools or budgets adds nothing, so an older host keeps the
+	// exact version it had.
+	if a.store != nil {
+		if settings, hostETag, herr := a.store.HostSettings(); herr == nil {
+			if len(settings.ProviderPools) > 0 || len(settings.ProviderBudgets) > 0 {
+				version += ":host=" + hostETag
+			}
+		}
+	}
 	return version, nil
 }
 
@@ -871,6 +884,14 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 			return FactoryItem{}, err
 		}
 		cmd.PrePublishFreeze = profile
+		// The ordered routes a pool selection resolves to are frozen on the
+		// approval, so a later host edit cannot change an approved item's route
+		// order or add a provider to it.
+		poolRoutes, err := a.factoryFreezeProviderPool(ctx, item.Draft.Config)
+		if err != nil {
+			return FactoryItem{}, err
+		}
+		cmd.ImplementerPoolFreeze = poolRoutes
 		frozenCriteria, _, err := a.factoryFreezeAcceptanceCriteria(ctx, item.Draft.Config.ProjectRoot, item.Draft.AcceptanceCriteria)
 		if err != nil {
 			return FactoryItem{}, err
@@ -932,6 +953,11 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 				return FactoryItem{}, err
 			}
 			cmd.PrePublishFreeze = profile
+			poolRoutes, err := a.factoryFreezeProviderPool(ctx, cmd.Replacement.Config)
+			if err != nil {
+				return FactoryItem{}, err
+			}
+			cmd.ImplementerPoolFreeze = poolRoutes
 			frozenCriteria, _, err := a.factoryFreezeAcceptanceCriteria(ctx, cmd.Replacement.Config.ProjectRoot, cmd.Replacement.AcceptanceCriteria)
 			if err != nil {
 				return FactoryItem{}, err

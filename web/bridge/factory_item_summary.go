@@ -96,10 +96,47 @@ func factorySummarize(item FactoryItem) FactoryItemSummary {
 		CreatedAt: item.CreatedAt, ApprovedAt: item.ApprovedAt, UpdatedAt: item.UpdatedAt,
 		Rank: item.Rank, Needs: item.Needs, NotAlongside: item.NotAlongside,
 		BacklogEntryID: item.BacklogEntryID, Submission: item.Submission, Stack: item.Stack,
-		RoundCount: len(item.Rounds),
-		PlanHead:   factoryPlanHead(plan),
-		PlanTasks:  factoryPlanTasks(plan),
+		RoundCount:  len(item.Rounds),
+		PlanHead:    factoryPlanHead(plan),
+		PlanTasks:   factoryPlanTasks(plan),
+		RoundCauses: factoryRoundCauseCounts(item),
 	}
+}
+
+// factoryRoundCauseCounts counts the item's rounds by what each was for, for the
+// summary a list reads (design D7): the repairs that spend the allowance, the
+// current approval's conflict merges, the answered questions and the resumes. A
+// round journalled before causes existed counts as a repair, as it spends the
+// allowance (design D1). It returns nil when no round records a cause, so an
+// item from before causes existed reads as it always did.
+func factoryRoundCauseCounts(item FactoryItem) *contract.FactoryRoundCauseCounts {
+	caused := false
+	for _, r := range item.Rounds {
+		if len(r.Causes) > 0 {
+			caused = true
+			break
+		}
+	}
+	if !caused {
+		return nil
+	}
+	return &contract.FactoryRoundCauseCounts{
+		Repairs:   factoryRepairRounds(item),
+		Merges:    factoryConflictMerges(item),
+		Questions: factoryRoundCauseCount(item, contract.FactoryRoundCauseQuestion),
+		Resumes:   factoryRoundCauseCount(item, contract.FactoryRoundCauseResume),
+	}
+}
+
+// factoryRoundCauseCount counts the item's rounds that name cause.
+func factoryRoundCauseCount(item FactoryItem, cause string) int {
+	n := 0
+	for _, r := range item.Rounds {
+		if factoryCauseNamed(r.Causes, cause) {
+			n++
+		}
+	}
+	return n
 }
 
 func factorySummaryConfig(c contract.FactoryConfig) contract.FactoryConfig {

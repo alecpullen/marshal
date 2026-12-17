@@ -17,6 +17,11 @@ const (
 	sectionOverrides   = "overrides"
 )
 
+// codeProviderExists is the refusal code a create-only provider write
+// answers when the name is already taken. It is acpwire.CodeProviderExists,
+// which web/ may not import.
+const codeProviderExists = "provider_exists"
+
 func (s *Server) modelsGet(w http.ResponseWriter, r *http.Request) {
 	raw, err := s.fleet.controlCall(r.Context(), "config/get", nil, false)
 	if err != nil {
@@ -111,6 +116,52 @@ func (s *Server) modelsTemplates(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, templates)
 }
 
+// modelsCreateProvider answers POST /api/models/providers: one create-only
+// write of a provider profile, credentials and static headers included. The
+// body is the method's params verbatim — the engine owns validation, so the
+// bridge does not restate the schema. A duplicate name is a 409 conflict and
+// leaves the existing provider untouched.
+func (s *Server) modelsCreateProvider(w http.ResponseWriter, r *http.Request) {
+	var body map[string]json.RawMessage
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	var name string
+	if raw, ok := body["name"]; ok {
+		if err := json.Unmarshal(raw, &name); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "provider name must be a string"})
+			return
+		}
+	}
+	if name == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "provider name is required"})
+		return
+	}
+	params := make(map[string]any, len(body))
+	for k, v := range body {
+		params[k] = v
+	}
+	s.fleet.routingMu.Lock()
+	raw, err := s.fleet.controlCall(r.Context(), "config/create_provider", params, false)
+	s.fleet.routingMu.Unlock()
+	if err != nil {
+		var coded *childError
+		if errors.As(err, &coded) {
+			if code, message, ok := coded.refusal(); ok && code == codeProviderExists {
+				writeJSON(w, http.StatusConflict, map[string]string{"error": message, "code": code})
+				return
+			}
+		}
+		writeErr(w, err)
+		return
+	}
+	// The provider name identifies what changed; neither the key nor header
+	// values are logged.
+	s.fleet.auditf(AuditEvent{Event: AuditModelsChanged, OwnerID: DefaultOwnerID,
+		Detail: sectionProviders + ":" + name})
+	writeRaw(w, raw)
+}
+
 func (s *Server) modelsProbe(w http.ResponseWriter, r *http.Request) {
 	var body map[string]json.RawMessage
 	if !decodeJSON(w, r, &body) {
@@ -130,6 +181,7 @@ func (s *Server) modelsProbe(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) modelsRoutes() {
 	s.mux.HandleFunc("GET /api/models", s.modelsGet)
+	s.mux.HandleFunc("POST /api/models/providers", s.modelsCreateProvider)
 	s.mux.HandleFunc("PUT /api/models/providers", s.modelsMutation(sectionProviders, "config/set_providers"))
 	s.mux.HandleFunc("PUT /api/models/providers/{name}/key", s.modelsProviderKey)
 	s.mux.HandleFunc("PUT /api/models/routing", s.modelsMutation(sectionRouting, "config/set_routing"))

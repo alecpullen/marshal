@@ -56,6 +56,13 @@ func factoryApplyMergeCommand(i *FactoryItem, c FactoryCommand, p *factoryPrinci
 	if err := factoryMergeOrderRefusal(*i); err != nil {
 		return err
 	}
+	// The one central acceptance gate: a required criterion without an exact
+	// current pass prevents the merge and completion path from using the item
+	// as verified (design D4). A manual merge observed on the forge follows
+	// its own observation path and is not this authorization.
+	if reason := factoryCriteriaBlockReason(*i); reason != "" {
+		return fmt.Errorf("%w: the item is not verified: %s", ErrFactoryConflict, reason)
+	}
 	completion := factoryCompletionOf(*i)
 	if completion.Batch != nil && completion.Batch.State == "active" {
 		return fmt.Errorf("%w: merge batch %s is still active", ErrFactoryConflict, completion.Batch.ID)
@@ -210,7 +217,7 @@ func factoryMergeRunChoice(i FactoryItem, choice string) (string, error) {
 // which is why a merge of a reviewed item, whose park and set_ready steps are
 // routinely prepared when the person presses Merge, records no run choice
 // (factory reliability, finding 3).
-var factoryTurnEffectKinds = map[string]bool{"spawn": true, "resume": true, "implement": true, "review": true}
+var factoryTurnEffectKinds = map[string]bool{"spawn": true, "resume": true, "implement": true, "describe": true, "review": true}
 
 // factoryBatchRunActive reports whether the item's own run is active, judged
 // from the journal alone: work the factory still owns with a worker in a turn,
@@ -602,8 +609,15 @@ func (c *FactoryController) runCompletionStep(ctx context.Context, item FactoryI
 	}
 	if pr.State == "merged" {
 		// A merge that already happened at the reviewed identity is confirmed
-		// with external provenance, and no merge is sent for it.
+		// with external provenance, and no merge is sent for it. An independent
+		// external merge observation stays outside the acceptance gate.
 		return c.confirmCompletionStep(item.ID, n, pr, "external merge")
+	}
+	// The central acceptance gate is rechecked at the actual effect boundary:
+	// the item's verified candidate must hold every required criterion's exact
+	// current pass before a merge is sent (design D4).
+	if reason := factoryCriteriaBlockReason(item); reason != "" {
+		return c.stopCompletionStep(item.ID, n, "failed", "the item is not verified: "+reason)
 	}
 	if factoryDeliveryStep(item, step) {
 		// Check the reviewed head, leaving conflicts and up-to-date branch

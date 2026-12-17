@@ -1906,7 +1906,18 @@ func factoryRoundCauseNames(i FactoryItem, round, at int) []string {
 		names = append(names, contract.FactoryRoundCauseFirst)
 	}
 	if len(c.Checks) > 0 {
-		names = append(names, contract.FactoryRoundCauseCI)
+		// A round whose only failing checks ran against an older target is a
+		// merge of the target branch the repair makes, which costs no allowance
+		// (design D1, D6 fresh-ci-run).
+		stale := false
+		if prev, ok := factoryRoundBefore(i, round); ok {
+			stale = factoryRoundChecksStale(prev)
+		}
+		if stale {
+			names = append(names, contract.FactoryRoundCauseConflict)
+		} else {
+			names = append(names, contract.FactoryRoundCauseCI)
+		}
 	}
 	if c.Findings != nil {
 		names = append(names, contract.FactoryRoundCauseReview)

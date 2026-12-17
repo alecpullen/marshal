@@ -2835,12 +2835,18 @@ func factoryRestackRepair(e *FactoryEffect) bool {
 
 // factoryRoundCalledForRepair reports whether r produced a review finding that
 // sends the item back or a failed CI run that the following round was expected
-// to repair.
+// to repair. A round whose failing checks all ran against an older target did
+// not call for a repair: the failure was only the old merge's, which costs no
+// allowance and from which no no_progress stop follows (design D6,
+// fresh-ci-run).
 func factoryRoundCalledForRepair(i FactoryItem, r FactoryRound) bool {
 	if r.Review != nil && factoryRoundReviewSendsBack(i, r) {
 		return true
 	}
-	return factoryRoundCIState(i, r) == "failed"
+	if factoryRoundCIState(i, r) != "failed" {
+		return false
+	}
+	return !factoryRoundChecksStale(r)
 }
 
 // factoryRoundRepairsNothing reports whether the repair round the pass would

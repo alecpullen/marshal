@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"marshal/web/bridge/contract"
 )
 
 // The stale failure of Native apps 5: a failed check whose run merged the
@@ -393,4 +395,92 @@ func stalePromptItem(runBase string) FactoryItem {
 	}}
 	i.Effects = []FactoryEffect{{ID: "implement-1", Kind: "implement", Status: "completed", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1}}
 	return i
+}
+
+// TestFactoryStaleFailureRoundCostsNoRoundAndNoNoProgress proves design D4
+// and D6's no-round-on-an-old-merge rule: a round whose only failing checks
+// ran against an older target costs no repair allowance — its cause is a merge
+// of the target, which is free — and a no_progress stop does not follow from
+// it. A round whose checks are on the target as it is now costs as today.
+func TestFactoryStaleFailureRoundCostsNoRoundAndNoNoProgress(t *testing.T) {
+	now := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+
+	staleRound := func(runBase string) FactoryItem {
+		i := loopItem()
+		i.State = "repairing"
+		i.Rounds = []FactoryRound{{
+			Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head", TreeSHA: "tree",
+			TargetHead: "main-now",
+			CI: &FactoryCI{HeadSHA: "head", Complete: true, Checks: []FactoryCheck{{
+				Key: conflictCheck, SHA: "head", Status: "completed", Conclusion: "failure", RunBase: runBase, LogTail: "the suite failed",
+			}}},
+		}}
+		i.Effects = []FactoryEffect{{ID: "implement-1", Kind: "implement", Status: "completed", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1}}
+		return i
+	}
+
+	for _, tc := range []struct {
+		name    string
+		runBase string
+		stale   bool
+	}{
+		{"an older target", "old-main", true},
+		{"the target as it is now", "main-now", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			i := staleRound(tc.runBase)
+			_ = factoryNext(&i, "implement", "implementer", 2, now)
+			causes := i.Rounds[1].Causes
+			if tc.stale {
+				if !factoryCausesContain(causes, contract.FactoryRoundCauseConflict) || factoryCausesContain(causes, contract.FactoryRoundCauseCI) {
+					t.Fatalf("causes = %v, want a merge of the target and no ci repair", causes)
+				}
+			} else if !factoryCausesContain(causes, contract.FactoryRoundCauseCI) {
+				t.Fatalf("causes = %v, want the failed check as a repair", causes)
+			}
+			if got := factoryRoundSpends(causes); got != !tc.stale {
+				t.Fatalf("factoryRoundSpends(%v) = %v, want the allowance spent only for a check on the target as it is now", causes, got)
+			}
+			if got := factoryRepairRounds(i); got != map[bool]int{true: 1, false: 2}[tc.stale] {
+				t.Fatalf("repair rounds = %d, want 1 for the round the work itself opened and none for an old merge", got)
+			}
+		})
+	}
+
+	// A repair round that left the tracked tree unchanged after a round whose
+	// only failing checks ran against an older target is not a no_progress stop:
+	// the round before it never called for the repair.
+	unchanged := func(runBase string) FactoryItem {
+		i := loopItem()
+		i.State = "repairing"
+		i.Grants[0].At = now.Add(-2 * time.Hour)
+		i.Rounds = []FactoryRound{
+			{
+				Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head", TreeSHA: "tree",
+				TargetHead: "main-now",
+				CI: &FactoryCI{HeadSHA: "head", Complete: true, Checks: []FactoryCheck{{
+					Key: conflictCheck, SHA: "head", Status: "completed", Conclusion: "failure", RunBase: runBase, LogTail: "the suite failed",
+				}}},
+				FinishedAt: now.Add(-time.Hour),
+			},
+			{
+				Number: 2, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head", TreeSHA: "tree",
+				Review: &FactoryReport{Outcome: "complete", InputsAccessible: true, HeadSHA: "head", BaseSHA: "base", Findings: []ReviewFinding{{
+					Title: "the gate is broken", Severity: "blocking", Path: "web/bridge/factory_gate.go", Line: 7,
+				}}},
+				FinishedAt: now.Add(-30 * time.Minute),
+			},
+		}
+		i.Effects = []FactoryEffect{
+			{ID: "implement-1", Kind: "implement", Status: "completed", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1},
+			{ID: "implement-2", Kind: "implement", Status: "completed", WorkerRole: "implementer", Round: 2, ApprovalRevision: 1},
+		}
+		return i
+	}
+	if factoryNoProgressRepair(unchanged("old-main")) {
+		t.Fatal("a rewrite of a round whose failing checks ran against an older target raised a no_progress stop")
+	}
+	if !factoryNoProgressRepair(unchanged("main-now")) {
+		t.Fatal("a repair that changed nothing after a check on the target as it is now raised no no_progress stop")
+	}
 }

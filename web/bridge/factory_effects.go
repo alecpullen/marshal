@@ -212,18 +212,27 @@ func (f *factoryEffects) sendHostBundle(ctx context.Context, host factoryHost, i
 		return fmt.Errorf("%w: host mirror tips: %v", ErrFactoryRefused, err)
 	}
 	mirror := f.fleet.mirrorDirForSource(item.RepoID)
-	// The limit is the host's own bundleLimit setting. In plan 3 the host's
-	// settings are this daemon's; a peer sends its own with its tips in plan 4.
-	offer, err := factoryOfferBundle(ctx, f.fleet.git, mirror, tips, wants, f.fleet.factoryBundleLimit())
+	// The home's mirror is shared with every fetch, push and other bundle, so
+	// the offer's reads of it and the temporary refs the bundle is made from
+	// are held under its lock, as receiving a result holds its own.
+	offer, res, err := func() (factoryBundleOffer, factoryBundleResult, error) {
+		mu := f.fleet.git.mirrorMutex(mirror)
+		mu.Lock()
+		defer mu.Unlock()
+		// The limit is the host's own bundleLimit setting. In plan 3 the host's
+		// settings are this daemon's; a peer sends its own with its tips in plan 4.
+		offer, err := factoryOfferBundle(ctx, f.fleet.git, mirror, tips, wants, f.fleet.factoryBundleLimit())
+		if err != nil || offer.empty() {
+			return offer, factoryBundleResult{}, err
+		}
+		res, err := factoryWriteBundle(ctx, f.fleet.git, mirror, offer, f.fleet.stateDir)
+		return offer, res, err
+	}()
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrFactoryRefused, err)
 	}
 	if offer.empty() {
 		return nil
-	}
-	res, err := factoryWriteBundle(ctx, f.fleet.git, mirror, offer, f.fleet.stateDir)
-	if err != nil {
-		return fmt.Errorf("%w: %v", ErrFactoryRefused, err)
 	}
 	defer func() { _ = res.Body.Close() }()
 	if err := host.ReceiveBundle(ctx, item, res); err != nil {

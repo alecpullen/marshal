@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -194,4 +195,51 @@ func TestResultWithAForeignHeadIsRefused(t *testing.T) {
 			t.Fatalf("the tampered result reached the forge at %s", got)
 		}
 	})
+}
+
+// trackingReadCloser records whether its stream was closed.
+type trackingReadCloser struct {
+	io.ReadCloser
+	closed bool
+}
+
+func (c *trackingReadCloser) Close() error {
+	c.closed = true
+	return c.ReadCloser.Close()
+}
+
+// TestResultBundleBodyIsClosedAtTheHome pins that the home is the receiving
+// side of a host's result bundle and closes its stream, whether the bundle is
+// accepted or refused.
+func TestResultBundleBodyIsClosedAtTheHome(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name   string
+		tamper bool
+	}{
+		{name: "an accepted bundle"},
+		{name: "a refused bundle", tamper: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newResultFixture(t)
+			res := f.resultBundle(t, f.base, f.head)
+			body := &trackingReadCloser{ReadCloser: res.Body}
+			res.Body = body
+			if tc.tamper {
+				res.SHA256 = strings.Repeat("0", 64)
+			}
+			g := newFactoryGit(f.fleet)
+			hosted := factoryHostResult{HeadSHA: f.head, TreeSHA: f.tree, Bundle: &res}
+			_, _, err := g.pushHostResult(ctx, f.item, f.worker, hosted, f.base, "", false)
+			if tc.tamper && err == nil {
+				t.Fatal("a tampered bundle was accepted")
+			}
+			if !tc.tamper && err != nil {
+				t.Fatalf("push the host's result: %v", err)
+			}
+			if !body.closed {
+				t.Fatal("the home did not close the result bundle's body")
+			}
+		})
+	}
 }

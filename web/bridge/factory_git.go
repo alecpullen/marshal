@@ -710,6 +710,12 @@ func (g *factoryGit) receiveResult(ctx context.Context, item FactoryItem, res fa
 	if g == nil || g.fleet == nil || g.fleet.git == nil {
 		return "", fmt.Errorf("factory: git unavailable")
 	}
+	// The home is the receiving side of the result bundle, so it closes the
+	// stream whether the bundle is accepted or refused: a file-backed bundle
+	// removes its temporary file, and a peer's stream is released.
+	if res.Bundle != nil && res.Bundle.Body != nil {
+		defer func() { _ = res.Bundle.Body.Close() }()
+	}
 	if !factoryCommitPattern.MatchString(res.HeadSHA) || !factoryCommitPattern.MatchString(res.TreeSHA) {
 		return "", fmt.Errorf("factory: result names %q/%q, not full commits", res.HeadSHA, res.TreeSHA)
 	}

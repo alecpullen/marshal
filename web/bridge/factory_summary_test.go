@@ -80,3 +80,26 @@ func TestSummaryIsAbsentWhereNothingIsConfirmed(t *testing.T) {
 		t.Fatalf("the refusal carries no code: %v", value)
 	}
 }
+
+// TestSummaryNamesTheMergeGrant proves a confirmation calls what a retry grants:
+// the merges beside the rounds, because a merge grant is what the person is
+// agreeing to.
+func TestSummaryNamesTheMergeGrant(t *testing.T) {
+	fx := newMarshalUserDirectionFixture(t, operateDirectionAccess(factoryAuthorityUserDirected))
+	item := fx.createMarshalDraft(t, "summary-merges")
+	item = marshalSeed(t, fx, item, func(dst *FactoryItem) error {
+		dst.Title = "Floor attention 3"
+		return stoppedReadItem(t)(dst)
+	})
+
+	args := map[string]any{
+		"projectId": fx.projectID, "requestId": "summary-merges-act", "action": "retry",
+		"items": []map[string]any{{"itemId": item.ID, "expectedVersion": item.Version, "rounds": 2, "merges": 3}},
+	}
+	reply, failure := fx.callBuiltin(t, "", factoryToolAct, args)
+	_ = challenge(t, reply, failure)
+	summary, _ := failure["summary"].(string)
+	if want := "Retry *Floor attention 3* with 2 more rounds and 3 more merges"; summary != want {
+		t.Fatalf("the challenge's summary = %q, want %q", summary, want)
+	}
+}

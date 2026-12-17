@@ -64,9 +64,7 @@ func factoryItemPoolRoute(item FactoryItem) *FactoryProviderPoolRoute {
 // from turns (factory provider pools design). A controller built without it
 // serves no count, so an unreadable count is never shown as zero.
 func (c *FactoryController) SetProviderSlotProbe(fn func(provider string, slots int) (int, bool)) {
-	c.obsMu.Lock()
-	c.providerSlotProbe = fn
-	c.obsMu.Unlock()
+	factoryLocked(&c.obsMu, func() { c.providerSlotProbe = fn })
 }
 
 // providerPoolStatus is the host's provider profiles as the factory is using
@@ -104,9 +102,7 @@ func (c *FactoryController) providerPoolStatus() []FactoryProviderPoolStatus {
 		return nil
 	}
 	sort.Strings(profiles)
-	c.obsMu.Lock()
-	probe := c.providerSlotProbe
-	c.obsMu.Unlock()
+	probe := factoryLockedRead(&c.obsMu, func() func(string, int) (int, bool) { return c.providerSlotProbe })
 	out := make([]FactoryProviderPoolStatus, 0, len(profiles))
 	for _, profile := range profiles {
 		budget := settings.ProviderBudgets[profile]
@@ -226,9 +222,7 @@ func (c *FactoryController) notePoolWant(i FactoryItem, kind, role string) {
 
 // clearPoolWant forgets the item's wait for a route of its pool.
 func (c *FactoryController) clearPoolWant(id string) {
-	c.obsMu.Lock()
-	delete(c.obs.poolWants, id)
-	c.obsMu.Unlock()
+	factoryLocked(&c.obsMu, func() { delete(c.obs.poolWants, id) })
 }
 
 // factoryPoolWantStands reports whether the remembered pool wait still
@@ -250,22 +244,22 @@ func (c *FactoryController) factoryPoolWantStands(w factoryLaneWant, i FactoryIt
 func (c *FactoryController) factoryPoolCapacityFor(routes []FactoryProviderPoolRoute, items []FactoryItem, settings FactoryHostSettings, now time.Time) map[string]factoryPoolCapacity {
 	reserved := factoryPoolReservedTurns(items)
 	out := map[string]factoryPoolCapacity{}
-	c.obsMu.Lock()
-	for _, route := range routes {
-		profile := factoryPoolRouteProfile(route)
-		if profile == "" {
-			continue
+	factoryLocked(&c.obsMu, func() {
+		for _, route := range routes {
+			profile := factoryPoolRouteProfile(route)
+			if profile == "" {
+				continue
+			}
+			if _, ok := out[profile]; ok {
+				continue
+			}
+			cap := factoryPoolCapacity{Turns: settings.ProviderBudgets[profile].Turns, Reserved: reserved[profile]}
+			if until, ok := c.obs.routeCapacityUntil[profile]; ok {
+				cap.Until = until
+			}
+			out[profile] = cap
 		}
-		if _, ok := out[profile]; ok {
-			continue
-		}
-		cap := factoryPoolCapacity{Turns: settings.ProviderBudgets[profile].Turns, Reserved: reserved[profile]}
-		if until, ok := c.obs.routeCapacityUntil[profile]; ok {
-			cap.Until = until
-		}
-		out[profile] = cap
-	}
-	c.obsMu.Unlock()
+	})
 	return out
 }
 

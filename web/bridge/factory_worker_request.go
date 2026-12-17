@@ -137,9 +137,11 @@ func (c *FactoryController) refuseWorkerRequests(ctx context.Context) error {
 // journal moved cannot have a second refusal journalled against a stale version.
 // The next pass answers any that remain.
 func (c *FactoryController) refuseWorkerRequest(item FactoryItem) error {
-	c.obsMu.Lock()
-	read, refuse := c.workerRequest, c.workerRefuse
-	c.obsMu.Unlock()
+	read, refuse := func() (func(agentID string) (FactoryWorkerRequest, bool), func(sessionID, requestID string) error) {
+		c.obsMu.Lock()
+		defer c.obsMu.Unlock()
+		return c.workerRequest, c.workerRefuse
+	}()
 	if read == nil || refuse == nil {
 		return nil
 	}

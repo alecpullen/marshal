@@ -173,9 +173,7 @@ func (c *FactoryController) noteStepWant(i, next FactoryItem, reason, kind, role
 
 // clearLaneWant forgets the item's want.
 func (c *FactoryController) clearLaneWant(id string) {
-	c.obsMu.Lock()
-	delete(c.obs.laneWants, id)
-	c.obsMu.Unlock()
+	factoryLocked(&c.obsMu, func() { delete(c.obs.laneWants, id) })
 }
 
 // notePartnerWait remembers that the item's derivation reached a lane step
@@ -201,9 +199,7 @@ func (c *FactoryController) notePartnerWait(i, next FactoryItem) {
 
 // clearPartnerWait forgets the item's wait for its partner.
 func (c *FactoryController) clearPartnerWait(id string) {
-	c.obsMu.Lock()
-	delete(c.obs.partnerWaits, id)
-	c.obsMu.Unlock()
+	factoryLocked(&c.obsMu, func() { delete(c.obs.partnerWaits, id) })
 }
 
 // The helpers below answer one item from a context of its own, for the callers

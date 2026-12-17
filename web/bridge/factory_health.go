@@ -81,9 +81,7 @@ func (c *FactoryController) Health() FactoryHealth {
 	if c == nil {
 		return FactoryHealth{Scheduler: factorySchedulerStopped}
 	}
-	c.healthMu.Lock()
-	h := c.health
-	c.healthMu.Unlock()
+	h := factoryLockedRead(&c.healthMu, func() factorySchedulerHealth { return c.health })
 
 	out := FactoryHealth{
 		LastPassAt:  h.lastPassAt,
@@ -111,10 +109,11 @@ func (c *FactoryController) Health() FactoryHealth {
 		out.Scheduler = factorySchedulerWaiting
 	}
 
-	c.obsMu.Lock()
-	pause := c.obs.pauseUntil
-	failing := len(c.obs.failing)
-	c.obsMu.Unlock()
+	pause, failing := func() (time.Time, int) {
+		c.obsMu.Lock()
+		defer c.obsMu.Unlock()
+		return c.obs.pauseUntil, len(c.obs.failing)
+	}()
 	// A pause that has lifted is served as no pause at all: a client shows what
 	// is true now, and a time in the past would read as a pause still on.
 	if pause.After(c.now()) {
@@ -177,10 +176,10 @@ func (c *FactoryController) countIdleItems() int {
 // attempt, so a later failure leaves the last good time where it was.
 func (c *FactoryController) recordGoodPass() {
 	at := c.now()
-	c.healthMu.Lock()
-	c.health.lastPassAt = at
-	c.health.failures = 0
-	c.healthMu.Unlock()
+	factoryLocked(&c.healthMu, func() {
+		c.health.lastPassAt = at
+		c.health.failures = 0
+	})
 }
 
 // beginPass records that a pass has begun and starts the watchdog that says so
@@ -194,21 +193,21 @@ func (c *FactoryController) recordGoodPass() {
 func (c *FactoryController) beginPass() (end func()) {
 	start := c.now()
 	done := make(chan struct{})
-	c.healthMu.Lock()
-	c.health.passStartedAt = start
-	c.health.passWork = ""
-	c.health.passWarnedAt = time.Time{}
-	c.healthMu.Unlock()
+	factoryLocked(&c.healthMu, func() {
+		c.health.passStartedAt = start
+		c.health.passWork = ""
+		c.health.passWarnedAt = time.Time{}
+	})
 	go c.watchPass(start, done)
 	var once sync.Once
 	return func() {
 		once.Do(func() {
 			close(done)
-			c.healthMu.Lock()
-			c.health.passStartedAt = time.Time{}
-			c.health.passWork = ""
-			c.health.passWarnedAt = time.Time{}
-			c.healthMu.Unlock()
+			factoryLocked(&c.healthMu, func() {
+				c.health.passStartedAt = time.Time{}
+				c.health.passWork = ""
+				c.health.passWarnedAt = time.Time{}
+			})
 		})
 	}
 }
@@ -219,11 +218,11 @@ func (c *FactoryController) beginPass() (end func()) {
 // job not to hold obsMu when it calls: a health read takes healthMu and then
 // obsMu, never the other way round.
 func (c *FactoryController) notePassWork(what string) {
-	c.healthMu.Lock()
-	if !c.health.passStartedAt.IsZero() {
-		c.health.passWork = what
-	}
-	c.healthMu.Unlock()
+	factoryLocked(&c.healthMu, func() {
+		if !c.health.passStartedAt.IsZero() {
+			c.health.passWork = what
+		}
+	})
 }
 
 // watchPass says in the log that the pass which began at start is still
@@ -253,29 +252,52 @@ func (c *FactoryController) watchPass(start time.Time, done <-chan struct{}) {
 	}
 }
 
+// factoryPassStuckError is the sentence health serves for a pass that has not
+// returned: the log says the same thing, so a person reading the failure in
+// the Studio is told the scheduler is in one pass rather than given a report
+// that reads like a pass which failed for its own reasons.
+func factoryPassStuckError(ran time.Duration) string {
+	return "the factory pass has not returned after " + ran.Round(time.Second).String()
+}
+
 // noteStuckPass logs the pass that began at start if it is older than a pass
 // should be and has not been reported inside the repeat interval. It reports
 // whether it logged.
+//
+// A pass stuck past its bound is the scheduler's trouble and is reported as
+// one in health too: the failures and the error time a failed pass sets, so a
+// Studio reading the health block shows the scheduler is stuck rather than
+// running (reliability finding 2, 17 December). The run loop's own run of
+// failures is its own and is not touched here: this says the pass has not
+// returned, and that pass's outcome, when it comes, is the loop's to count.
 func (c *FactoryController) noteStuckPass(start time.Time) bool {
 	now := c.now()
 	ran := now.Sub(start)
 	if ran < factoryPassStuckAfter {
 		return false
 	}
-	c.healthMu.Lock()
-	if !c.health.passStartedAt.Equal(start) {
-		// Another pass began under the watchdog between the wake and the read:
-		// that one's own watchdog speaks for it.
-		c.healthMu.Unlock()
+	work, reported := func() (string, bool) {
+		c.healthMu.Lock()
+		defer c.healthMu.Unlock()
+		if !c.health.passStartedAt.Equal(start) {
+			// Another pass began under the watchdog between the wake and the
+			// read: that one's own watchdog speaks for it.
+			return "", false
+		}
+		if !c.health.passWarnedAt.IsZero() && now.Sub(c.health.passWarnedAt) < factoryPassStuckRepeat {
+			return "", false
+		}
+		c.health.passWarnedAt = now
+		if c.health.failures < 1 {
+			c.health.failures = 1
+		}
+		c.health.lastError = factoryPassStuckError(ran)
+		c.health.lastErrorAt = now
+		return c.health.passWork, true
+	}()
+	if !reported {
 		return false
 	}
-	if !c.health.passWarnedAt.IsZero() && now.Sub(c.health.passWarnedAt) < factoryPassStuckRepeat {
-		c.healthMu.Unlock()
-		return false
-	}
-	c.health.passWarnedAt = now
-	work := c.health.passWork
-	c.healthMu.Unlock()
 
 	attrs := []any{"for", ran.Round(time.Second).String()}
 	if work != "" {
@@ -291,13 +313,17 @@ func (c *FactoryController) noteStuckPass(start time.Time) bool {
 // claiming which item is.
 func (c *FactoryController) recordFailedPass(failures int, err error) {
 	at := c.now()
-	c.healthMu.Lock()
-	c.health.failures = failures
+	message := ""
 	if err != nil {
-		c.health.lastError = err.Error()
+		message = err.Error()
 	}
-	c.health.lastErrorAt = at
-	c.healthMu.Unlock()
+	factoryLocked(&c.healthMu, func() {
+		c.health.failures = failures
+		if err != nil {
+			c.health.lastError = message
+		}
+		c.health.lastErrorAt = at
+	})
 }
 
 // factoryHealthReader is what the health route needs of the factory service. It

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
@@ -4664,6 +4665,25 @@ func (c *FactoryController) Run(ctx context.Context) error {
 func (c *FactoryController) runOnePass(ctx context.Context) (failed bool, passErr error, stopped bool) {
 	endPass := c.beginPass()
 	defer endPass()
+	// A panic ends this pass and not the factory: it is logged with the stack
+	// of the goroutine that panicked, it counts as the pass's failure in
+	// health, and the next pass starts on the loop's own schedule. Nothing
+	// restarts Run, so a panic taken out of the pass would leave every item
+	// unfriended for as long as the daemon lived — and one taken while a
+	// lock was held not with a defer would not even crash the process, it
+	// would freeze the factory (reliability finding 2, 17 December). The
+	// deferred clean-up of the pass runs after this one, so the pass is
+	// reported as over either way.
+	defer func() {
+		r := recover()
+		if r == nil {
+			return
+		}
+		passErr = fmt.Errorf("factory pass panicked: %v", r)
+		failed = true
+		stopped = false
+		slog.Default().Error("webbridge: factory pass panicked", "panic", fmt.Sprint(r), "stack", string(debug.Stack()))
+	}()
 	// Assessment intents are served before scheduling: a proposal is judged
 	// while the work it may amend keeps running under the revision it started
 	// under.
@@ -4783,9 +4803,7 @@ func (c *FactoryController) pollDelay() time.Duration {
 	if delay <= 0 {
 		delay = 15 * time.Second
 	}
-	c.obsMu.Lock()
-	pause := c.obs.pauseUntil
-	c.obsMu.Unlock()
+	pause := factoryLockedRead(&c.obsMu, func() time.Time { return c.obs.pauseUntil })
 	// A rate limit pause holds off the forge, not the scheduler: the tick
 	// still runs at least once a minute for what does not need the forge.
 	if until := pause.Sub(c.now()); until > delay {
@@ -5183,13 +5201,9 @@ func (c *FactoryController) tick(ctx context.Context) error {
 	// One tick reads each item once: the closure pass below and the scheduler
 	// after it share what the first read, for as long as the item has not
 	// moved under it. Each read is two forge calls and a git ls-remote.
-	c.obsMu.Lock()
-	c.tickObs = map[string]factoryObservedResult{}
-	c.obsMu.Unlock()
+	factoryLocked(&c.obsMu, func() { c.tickObs = map[string]factoryObservedResult{} })
 	defer func() {
-		c.obsMu.Lock()
-		c.tickObs = nil
-		c.obsMu.Unlock()
+		factoryLocked(&c.obsMu, func() { c.tickObs = nil })
 	}()
 	items := c.store.List()
 	// Observe closure even while a turn is dispatched or a stage is prepared.
@@ -5235,19 +5249,31 @@ func (c *FactoryController) tick(ctx context.Context) error {
 			if canceler, ok := c.effects.(interface {
 				Cancel(context.Context, FactoryItem) error
 			}); ok {
-				if err := canceler.Cancel(ctx, saved); err != nil {
-					_, err = c.internalUpdate(saved, "cancel_error", func(dst *FactoryItem) error {
-						dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "cancel_uncertain", Message: err.Error()})
+				if cancelErr := canceler.Cancel(ctx, saved); cancelErr != nil {
+					// A cancellation the item's destination did not
+					// acknowledge is this item's trouble: it is journalled
+					// against the item, the stop settles from the next
+					// observation, and the rest of the factory is still
+					// visited. The cancel's error and the journal write's
+					// error are kept apart: the cancel's is the one logged,
+					// so a write that answered nil can never be logged as
+					// the cancel that failed, and a write that failed is
+					// journalled and logged as the closure path above does.
+					_, jerr := c.internalUpdate(saved, "cancel_error", func(dst *FactoryItem) error {
+						dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "cancel_uncertain", Message: cancelErr.Error()})
 						return nil
 					})
-					// A cancellation the item's destination did not acknowledge
-					// is this item's trouble: it is journalled against the item,
-					// the stop settles from the next observation, and the rest of
-					// the factory is still visited.
 					if ctx.Err() != nil {
 						return ctx.Err()
 					}
-					c.logItemError(saved.ID, err)
+					c.logItemError(saved.ID, cancelErr)
+					// Losing the cancel_uncertain entry to another observer
+					// of the same item is not this item's failure: the
+					// winner's journal entry is the truth and the stop
+					// settles from the next observation.
+					if jerr != nil && !errors.Is(jerr, ErrFactoryConflict) {
+						c.logItemError(saved.ID, jerr)
+					}
 					continue
 				}
 			}
@@ -5322,21 +5348,51 @@ func (c *FactoryController) tick(ctx context.Context) error {
 	return errors.Join(itemErrs...)
 }
 
+// factoryLockedRead reads what the controller keeps under mu, and releases mu
+// with a defer: a panic in the read leaves no lock held, so the pass that
+// panicked can end and the next one start (reliability finding 2's wedge, 17
+// December).
+func factoryLockedRead[T any](mu *sync.Mutex, read func() T) T {
+	mu.Lock()
+	defer mu.Unlock()
+	return read()
+}
+
+// factoryLocked runs an update of what the controller keeps under mu, and
+// releases mu with a defer, for the same reason as factoryLockedRead.
+func factoryLocked(mu *sync.Mutex, write func()) {
+	mu.Lock()
+	defer mu.Unlock()
+	write()
+}
+
 // logItemError logs a scheduling failure of one item (or of a whole pass, under
 // its name), once per distinct message and again every five minutes while it
 // persists, so a failure that repeats every tick does not fill the log.
+//
+// A nil error is nothing to log and returns at once: a caller whose error was
+// consumed by something else logs nothing, and must not be the thing that panics
+// with obsMu held — a panic under that lock wedged the pass's own clean-up, and
+// every reader of the controller's observations behind it (reliability finding
+// 2, 17 December). The message is read before the lock is taken and nothing
+// that can panic runs under it, so no caller of this can leave it held.
 func (c *FactoryController) logItemError(id string, err error) {
+	if err == nil {
+		return
+	}
 	now := c.now()
-	c.obsMu.Lock()
-	if c.obs.logged == nil {
-		c.obs.logged = map[string]factoryLoggedError{}
-	}
-	prev, seen := c.obs.logged[id]
-	quiet := seen && prev.message == err.Error() && now.Sub(prev.at) < 5*time.Minute
-	if !quiet {
-		c.obs.logged[id] = factoryLoggedError{message: err.Error(), at: now}
-	}
-	c.obsMu.Unlock()
+	message := err.Error()
+	quiet := factoryLockedRead(&c.obsMu, func() bool {
+		if c.obs.logged == nil {
+			c.obs.logged = map[string]factoryLoggedError{}
+		}
+		prev, seen := c.obs.logged[id]
+		quiet := seen && prev.message == message && now.Sub(prev.at) < 5*time.Minute
+		if !quiet {
+			c.obs.logged[id] = factoryLoggedError{message: message, at: now}
+		}
+		return quiet
+	})
 	if !quiet {
 		slog.Default().Error("webbridge: factory item could not advance", "item", id, "err", err)
 	}
@@ -5400,22 +5456,29 @@ func (c *FactoryController) LastObservation(id string) (FactoryObservation, time
 // Everything the result says about a failure — a pause, a backoff — is
 // recorded here, once, however many passes use the result.
 func (c *FactoryController) observeFor(ctx context.Context, i FactoryItem) factoryObservedResult {
-	c.obsMu.Lock()
-	if r, ok := c.tickObs[i.ID]; ok && r.version == i.Version {
-		c.obsMu.Unlock()
-		return r
-	}
 	now := c.now()
 	r := factoryObservedResult{version: i.Version}
-	if c.observationHeldLocked(i, now) {
-		r.skipped = true
-		if c.tickObs != nil {
-			c.tickObs[i.ID] = r
+	// The cached result and the hold check are one look under obsMu, as they
+	// always were: whether this item is read at all is decided by the same
+	// state the cached result stands in for. The lock is released with a
+	// defer, so a panic in the read leaves no lock held.
+	if done, result := func() (bool, factoryObservedResult) {
+		c.obsMu.Lock()
+		defer c.obsMu.Unlock()
+		if cached, ok := c.tickObs[i.ID]; ok && cached.version == i.Version {
+			return true, cached
 		}
-		c.obsMu.Unlock()
-		return r
+		if c.observationHeldLocked(i, now) {
+			r.skipped = true
+			if c.tickObs != nil {
+				c.tickObs[i.ID] = r
+			}
+			return true, r
+		}
+		return false, factoryObservedResult{}
+	}(); done {
+		return result
 	}
-	c.obsMu.Unlock()
 
 	r.obs, r.err = c.effects.Observe(ctx, i)
 	failure := factoryObservationFailure(r.obs, r.err)
@@ -5507,15 +5570,17 @@ func (c *FactoryController) transientObservation(i FactoryItem, r factoryObserve
 	if !c.isReady() {
 		return nil
 	}
-	c.obsMu.Lock()
-	f := c.obs.failing[i.ID]
-	var since time.Time
-	if f != nil {
-		since = f.since
-	}
-	c.obsMu.Unlock()
+	since, failing := func() (time.Time, bool) {
+		c.obsMu.Lock()
+		defer c.obsMu.Unlock()
+		f := c.obs.failing[i.ID]
+		if f == nil {
+			return time.Time{}, false
+		}
+		return f.since, true
+	}()
 	now := c.now()
-	if f == nil || i.Decision != nil || now.Sub(since) < factoryTransientWindow {
+	if !failing || i.Decision != nil || now.Sub(since) < factoryTransientWindow {
 		return nil
 	}
 	failure := factoryObservationFailure(r.obs, r.err)

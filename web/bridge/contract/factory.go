@@ -757,7 +757,9 @@ type FactoryFlakyCheck struct {
 // the check, and the item goes back as it would have without a re-run (design
 // D6). RequestedAt is when the re-run was asked for, so a same-id forge's
 // completed failure that finished after it is read as the second failure, and
-// the wait is bounded past the checks-wait budget.
+// the wait is bounded past the checks-wait budget. A fresh run the forge could
+// not ask for (design D6, fresh-ci-run) is recorded the same way: skipped, so
+// the check is not asked for again.
 type FactoryCheckRerun struct {
 	Key         FactoryCheckKey `json:"key"`
 	FailedID    string          `json:"failedId,omitempty"`
@@ -830,6 +832,12 @@ type FactoryRound struct {
 	// It is omitted when no run was attempted, so a round journalled before it
 	// existed replays unchanged.
 	OCRRun *FactoryOCRRun `json:"ocrRun,omitempty"`
+	// TargetHead is the target branch's head the factory read when it confirmed
+	// this round's failed checks, recorded so a repair and the round's cost can
+	// say whether the failing checks ran against the target as it is now (design
+	// D6, fresh-ci-run). It is omitted when no read was made, so a round
+	// journalled before it existed replays unchanged.
+	TargetHead string `json:"targetHead,omitempty"`
 }
 
 // FactoryOCRCoverage is the bounded coverage of one OCR run: counts and

@@ -2,12 +2,31 @@ package bridge
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
+
+// The stale failure of Native apps 5: a failed check whose run merged the
+// item's head with an older target ("old-main"), the target now passing the
+// check at its head ("main-now").
+func staleFailureObservation(i FactoryItem, runBase, target, checkID, checkURL string) FactoryObservation {
+	obs := ciObservation(i, "failed")
+	obs.CheckReRunnable = true
+	obs.CheckFreshRunnable = true
+	obs.TargetChecked = true
+	obs.TargetCheckHead = target
+	if len(obs.CI.Checks) == 1 {
+		obs.CI.Checks[0].ID = checkID
+		obs.CI.Checks[0].URL = checkURL
+		obs.CI.Checks[0].RunBase = runBase
+	}
+	return obs
+}
 
 // TestFactoryGitHubCheckRecordsTheRunsBase is design D6's first rule of
 // fresh-ci-run at the wire: a failed check whose run is a pull_request run
@@ -61,5 +80,255 @@ func TestFactoryGitHubCheckRecordsTheRunsBase(t *testing.T) {
 				t.Fatalf("run base = %q, want %q", got, tc.runBase)
 			}
 		})
+	}
+}
+
+// TestFactoryGitHubFreshRunUpdatesTheBranchWithTheTarget holds the fresh run's
+// means at the wire: GitHub's pull request branch update, which merges the
+// target into the head when it merges cleanly, and the head it reports after
+// it. A branch GitHub will not update, and one it updates to the same head,
+// asks for no fresh run.
+func TestFactoryGitHubFreshRunUpdatesTheBranchWithTheTarget(t *testing.T) {
+	var path string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "PUT" && strings.HasSuffix(r.URL.Path, "/update-branch") {
+			path = r.URL.Path
+			fmt.Fprint(w, `{"message":"Updating pull request branch."}`)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/pulls/472") {
+			fmt.Fprintf(w, `{"number":472,"html_url":"https://github.com/o/r/pull/472","node_id":"node","state":"open","draft":true,"head":{"ref":"marshal/factory/item","sha":"merged-head"},"base":{"ref":"main","sha":"main-now"}}`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	g := &githubForge{client: srv.Client()}
+	pr := FactoryPR{Number: 472, HeadSHA: "head", HeadRef: "marshal/factory/item", BaseRef: "main"}
+	run, err := g.FreshFactoryCheck(context.Background(), Repo{URL: "https://github.com/o/r", APIBase: srv.URL}, pr, CheckInfo{Name: "build"}, Credential{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path != "/repos/o/r/pulls/472/update-branch" {
+		t.Fatalf("fresh run asked %q, want the pull request branch update", path)
+	}
+	if run.HeadSHA != "merged-head" || run.BaseSHA != "main-now" {
+		t.Fatalf("fresh run = %+v, want the merged head on the target as it is now", run)
+	}
+
+	// The branch already had the target in it: the update pushed nothing, and
+	// the head stays where it was.
+	same := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "PUT" && strings.HasSuffix(r.URL.Path, "/update-branch") {
+			fmt.Fprint(w, `{"message":"Updating pull request branch."}`)
+			return
+		}
+		fmt.Fprintf(w, `{"number":472,"html_url":"https://github.com/o/r/pull/472","node_id":"node","state":"open","draft":true,"head":{"ref":"marshal/factory/item","sha":"head"},"base":{"ref":"main","sha":"main-now"}}`)
+	}))
+	defer same.Close()
+	run, err = (&githubForge{client: same.Client()}).FreshFactoryCheck(context.Background(), Repo{URL: "https://github.com/o/r", APIBase: same.URL}, pr, CheckInfo{Name: "build"}, Credential{})
+	if err != nil || run.HeadSHA != "" {
+		t.Fatalf("a branch already on the target: run=%+v err=%v, want no head moved", run, err)
+	}
+
+	// GitHub will not update the branch: it conflicts with its target, which the
+	// factory repairs itself, so nothing fresh was asked for.
+	refused := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		fmt.Fprint(w, `{"message":"This branch cannot be updated because it is not behind the base branch"}`)
+	}))
+	defer refused.Close()
+	_, err = (&githubForge{client: refused.Client()}).FreshFactoryCheck(context.Background(), Repo{URL: "https://github.com/o/r", APIBase: refused.URL}, pr, CheckInfo{Name: "build"}, Credential{})
+	if !errors.Is(err, ErrFactoryCheckFreshUnsupported) {
+		t.Fatalf("a branch GitHub will not update answered %v, want a fresh run not asked for", err)
+	}
+}
+
+// TestFactoryStaleFailureGetsAFreshRun replays Native apps 5 (design D6,
+// fresh-ci-run): a failed check whose run merged the item's head with an older
+// target, the target now passing the check. The factory asks for a fresh run,
+// not a re-run of the old merge, and the new head's failure is re-run in place
+// as today.
+func TestFactoryStaleFailureGetsAFreshRun(t *testing.T) {
+	i, published := parkedDeliveryItem(60)
+	reviewParked(t, &i, published)
+	obs := staleFailureObservation(i, "old-main", "main-now", "7", "https://ci.example/failed/7")
+
+	got, e, err := AdvanceFactory(i, obs, published.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Decision != nil {
+		t.Fatalf("a stale failure raised a decision: %+v", got.Decision)
+	}
+	if e == nil || e.Kind != "freshrun" {
+		t.Fatalf("a stale failure derived %+v, want a fresh run, not a re-run", e)
+	}
+	if e.WorkerRole != "" {
+		t.Fatalf("a fresh run asked a %s worker, want none: the forge runs it", e.WorkerRole)
+	}
+	if len(got.Rounds) != 1 {
+		t.Fatalf("a stale failure opened a round: %+v", got.Rounds)
+	}
+	if r := got.Rounds[0]; r.TargetHead != "main-now" {
+		t.Fatalf("the round's target head = %q, want the target the pass read", r.TargetHead)
+	}
+
+	// The fresh run merged the target into the head and pushed it: the item
+	// waits on the new head's checks, and the round stands on it.
+	merged, err := CompleteFactoryEffect(got, e.ID, FactoryOutcome{EffectID: e.ID, Confirmed: true, HeadSHA: "merged-head", TreeSHA: "merged-tree", BaseSHA: "main-now"}, published.Add(2*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := merged.Rounds[0]
+	if r.HeadSHA != "merged-head" || r.TreeSHA != "merged-tree" || r.BaseSHA != "main-now" || merged.State != "checking" {
+		t.Fatalf("after the fresh run: round=%+v state=%s, want the item waiting on the merged head's checks", r, merged.State)
+	}
+	if len(r.Reruns) != 0 || r.CI != nil || merged.PRs[0].HeadSHA != "merged-head" {
+		t.Fatalf("the fresh run kept the old head's evidence: reruns=%+v ci=%+v pr=%+v", r.Reruns, r.CI, merged.PRs[0])
+	}
+	if !factoryHistoryHas(merged, factoryEventChecksStarted) {
+		t.Fatalf("the journal does not say the fresh run pushed a head: %+v", merged.History)
+	}
+
+	// A failure of the new head, whose run merged the target as it is now, is
+	// re-run in place as today.
+	next := staleFailureObservation(merged, "main-10", "main-10", "8", "https://ci.example/failed/8")
+	_, e, err = AdvanceFactory(merged, next, published.Add(3*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e == nil || e.Kind != "rerun" {
+		t.Fatalf("a failure on the target as it is now derived %+v, want a re-run", e)
+	}
+}
+
+// TestFactoryCurrentRunIsStillRerunInPlace proves a failed check whose run
+// merged the target branch as it is now is re-run in place, as it always was.
+func TestFactoryCurrentRunIsStillRerunInPlace(t *testing.T) {
+	i, published := parkedDeliveryItem(60)
+	reviewParked(t, &i, published)
+	obs := staleFailureObservation(i, "main-now", "main-now", "7", "https://ci.example/failed/7")
+
+	got, e, err := AdvanceFactory(i, obs, published.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Decision != nil || e == nil || e.Kind != "rerun" {
+		t.Fatalf("a run on the target as it is now derived %+v decision=%+v, want a re-run", e, got.Decision)
+	}
+}
+
+// TestFactoryStaleFailureWithoutAFreshRunGoesBack proves a forge that cannot
+// ask for a fresh run goes back as today, and one that cannot after it began
+// records the check as skipped so it is not asked for again.
+func TestFactoryStaleFailureWithoutAFreshRunGoesBack(t *testing.T) {
+	i, published := parkedDeliveryItem(60)
+	reviewParked(t, &i, published)
+	obs := staleFailureObservation(i, "old-main", "main-now", "7", "https://ci.example/failed/7")
+	obs.CheckFreshRunnable = false
+
+	got, e, err := AdvanceFactory(i, obs, published.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e == nil || e.Kind != "resume" || e.WorkerRole != "implementer" {
+		t.Fatalf("a forge without fresh runs derived %+v, want the implementer sent back", e)
+	}
+	if rec := got.Rounds[0]; rec.TargetHead != "main-now" {
+		t.Fatalf("the round's target head = %q, want the target the pass read", rec.TargetHead)
+	}
+
+	// A forge that offers one, and cannot ask for it: the check is recorded
+	// skipped, and the item goes back as it always did.
+	i, published = parkedDeliveryItem(60)
+	reviewParked(t, &i, published)
+	obs = staleFailureObservation(i, "old-main", "main-now", "7", "https://ci.example/failed/7")
+	got, e, err = AdvanceFactory(i, obs, published.Add(time.Minute))
+	if err != nil || e == nil || e.Kind != "freshrun" {
+		t.Fatalf("a stale failure derived %+v err=%v, want a fresh run", e, err)
+	}
+	next, err := CompleteFactoryEffect(got, e.ID, FactoryOutcome{EffectID: e.ID, Confirmed: true, Reruns: []FactoryCheckRerun{{
+		Key: conflictCheck, FailedID: "7", FailedURL: "https://ci.example/failed/7", Skipped: true,
+	}}}, published.Add(2*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := next.Rounds[0]; len(r.Reruns) != 1 || !r.Reruns[0].Skipped {
+		t.Fatalf("the round did not record the fresh run skipped: %+v", r.Reruns)
+	}
+	_, e, err = AdvanceFactory(next, obs, published.Add(3*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e == nil || e.Kind != "resume" || e.WorkerRole != "implementer" {
+		t.Fatalf("after a skipped fresh run derived %+v, want the implementer sent back", e)
+	}
+}
+
+// freshForge is a forge double that records a fresh-run request and a re-run,
+// so the fresh-run effect can be held to asking the forge for a fresh run of
+// the item's head and never for a re-run of the failed report.
+type freshForge struct {
+	*factoryForgeCore
+	fresh   []CheckInfo
+	reruns  []CheckInfo
+	run     FactoryFreshRun
+	rerunTo error
+}
+
+func (f *freshForge) FreshFactoryCheck(_ context.Context, _ Repo, _ FactoryPR, check CheckInfo, _ Credential) (FactoryFreshRun, error) {
+	f.fresh = append(f.fresh, check)
+	return f.run, f.rerunTo
+}
+
+func (f *freshForge) ReRunFactoryCheck(_ context.Context, _ Repo, check CheckInfo, _ Credential) error {
+	f.reruns = append(f.reruns, check)
+	return nil
+}
+
+func freshTestItem() FactoryItem {
+	i := rerunTestItem()
+	i.PRs = []FactoryPR{{Number: 472, NodeID: "node", HeadRef: i.Branch, BaseRef: "main", State: "open", Draft: true, HeadSHA: "head", BaseSHA: "old-main"}}
+	i.Rounds[0].TargetHead = "main-now"
+	i.Rounds[0].CI.Checks[0].RunBase = "old-main"
+	return i
+}
+
+// TestFactoryFreshRunEffectAsksForAFreshRunNotAReRun proves the fresh-run
+// effect asks the forge for a fresh run of the item's head and never for a
+// re-run of the failed report, and journals the head the means pushed.
+func TestFactoryFreshRunEffectAsksForAFreshRunNotAReRun(t *testing.T) {
+	f := &freshForge{factoryForgeCore: &factoryForgeCore{}, run: FactoryFreshRun{HeadSHA: "merged-head", BaseSHA: "main-now"}}
+	effects := &factoryEffects{
+		openForge: openForgeWith(f, f),
+		freshTree: func(context.Context, FactoryItem, string) (string, error) {
+			return "merged-tree", nil
+		},
+	}
+	e := FactoryEffect{ID: "freshrun-1", Kind: "freshrun", Status: "dispatched", ExpectedHead: "head"}
+	out, err := effects.Execute(context.Background(), freshTestItem(), e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.fresh) != 1 || len(f.reruns) != 0 {
+		t.Fatalf("fresh=%d rerun=%d, want one fresh run asked and no re-run", len(f.fresh), len(f.reruns))
+	}
+	if out.HeadSHA != "merged-head" || out.TreeSHA != "merged-tree" || out.BaseSHA != "main-now" || !out.Confirmed {
+		t.Fatalf("fresh run outcome = %+v, want the head the means pushed, journalled like any push", out)
+	}
+	if len(out.Reruns) != 0 {
+		t.Fatalf("a fresh run that moved the head recorded re-runs: %+v", out.Reruns)
+	}
+
+	// A forge that cannot ask for a fresh run records the check skipped.
+	f = &freshForge{factoryForgeCore: &factoryForgeCore{}, rerunTo: ErrFactoryCheckFreshUnsupported}
+	effects = &factoryEffects{openForge: openForgeWith(f, f)}
+	out, err = effects.Execute(context.Background(), freshTestItem(), e)
+	if err != nil {
+		t.Fatalf("an unsupported fresh run failed the effect: %v", err)
+	}
+	if !out.Confirmed || len(out.Reruns) != 1 || !out.Reruns[0].Skipped || out.HeadSHA != "" {
+		t.Fatalf("fresh run outcome = %+v, want the check recorded skipped", out)
 	}
 }

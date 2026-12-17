@@ -460,6 +460,58 @@ func githubRerunError(err error) error {
 	return err
 }
 
+// FreshFactoryCheck asks GitHub for a fresh CI run of the pull request's head
+// merged with the target branch as it is now: a re-run would test the merge
+// GitHub made when the run's event fired, which is the older target that failed
+// (design D6, fresh-ci-run). It is the pull request branch update GitHub
+// offers — merging the target into the head when it merges cleanly — which is
+// what the item's next round would have to do anyway: the merge commit it
+// pushes is a synchronize event, and a new pull_request run tests it against
+// the target as it is now.
+//
+// The head GitHub reports after the update is what the factory journals like
+// any push. A branch the target was already in leaves the head where it was,
+// and the fresh run is the update's own push of nothing: GitHub's 422 "branch
+// cannot be updated" is a conflict the factory repairs itself, and its 409 says
+// another update is in progress, neither of which is a fresh run asked for.
+func (g *githubForge) FreshFactoryCheck(ctx context.Context, repo Repo, pr FactoryPR, check CheckInfo, cred Credential) (FactoryFreshRun, error) {
+	if pr.Number <= 0 || pr.HeadSHA == "" {
+		return FactoryFreshRun{}, fmt.Errorf("incomplete factory fresh run request")
+	}
+	root, err := factoryRepoPath(repo)
+	if err != nil {
+		return FactoryFreshRun{}, err
+	}
+	payload, err := json.Marshal(map[string]string{"expected_head_sha": pr.HeadSHA})
+	if err != nil {
+		return FactoryFreshRun{}, err
+	}
+	req, err := g.newRequest(repo, "PUT", root+"/pulls/"+strconv.Itoa(pr.Number)+"/update-branch", bytes.NewReader(payload), cred)
+	if err != nil {
+		return FactoryFreshRun{}, err
+	}
+	if err = doJSON(ctx, g.client, req, nil); err != nil {
+		var fae *forgeAPIError
+		if errors.As(err, &fae) && (fae.statusCode == http.StatusUnprocessableEntity || fae.statusCode == http.StatusConflict) {
+			// GitHub would not update the branch: it conflicts with its target,
+			// or another update of it is in progress, so nothing fresh was
+			// asked for.
+			return FactoryFreshRun{}, fmt.Errorf("%w: %v", ErrFactoryCheckFreshUnsupported, err)
+		}
+		return FactoryFreshRun{}, err
+	}
+	p, err := g.GetFactoryPR(ctx, repo, pr.Number, cred)
+	if err != nil {
+		return FactoryFreshRun{}, err
+	}
+	if p.HeadSHA == pr.HeadSHA {
+		// The branch already had the target in it: the update pushed nothing
+		// and the head stays where it was.
+		return FactoryFreshRun{BaseSHA: p.BaseSHA}, nil
+	}
+	return FactoryFreshRun{HeadSHA: p.HeadSHA, BaseSHA: p.BaseSHA}, nil
+}
+
 // ReadFactoryCheck reads one check's conclusion on a commit that is not the
 // item's head — the target branch's current head — without fetching its log.
 // A check with no report on the commit answers found=false, and a report that

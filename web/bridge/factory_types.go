@@ -423,6 +423,12 @@ type FactoryObservation struct {
 	// confirms a failed check before sending the item back (design D6). It is
 	// bridge-internal and never serialized.
 	CheckReRunnable bool `json:"-"`
+	// CheckFreshRunnable says the item's forge offers a fresh CI run of the
+	// item's head merged with the target as it is now, read from the forge's
+	// optional interface, so the controller asks for one instead of re-running
+	// in place a failure whose run merged an older target (design D6,
+	// fresh-ci-run). It is bridge-internal and never serialized.
+	CheckFreshRunnable bool `json:"-"`
 	// TargetFailed names the failed checks of the newest round that the target
 	// branch's current head also fails, read when the forge can say. The item
 	// waits on the target rather than starting a round (design D6). It is

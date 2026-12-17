@@ -264,6 +264,46 @@ func FactoryCheckReaderFor(f Forge) (FactoryCheckReader, error) {
 	return v, nil
 }
 
+// FactoryCheckFreshRunner is optional: a forge that can ask for a fresh CI run
+// of the item's head merged with the target branch as it is now (design D6,
+// fresh-ci-run). D6's confirmation asks for one instead of re-running in place
+// a failed check whose run merged with an older target, because a re-run tests
+// the merge the forge made when the run was created (FreshFactoryCheck).
+//
+// The adapter chooses the means: on GitHub that is a new pull_request event for
+// the same head, by updating the branch with the target when it merges cleanly.
+// What the means did to the item's head is what the answer says, and the
+// controller journals it like any push: a head that moved is the item's new
+// head, and an empty HeadSHA leaves it where it was.
+type FactoryCheckFreshRunner interface {
+	FreshFactoryCheck(ctx context.Context, repo Repo, pr FactoryPR, check CheckInfo, cred Credential) (FactoryFreshRun, error)
+}
+
+// FactoryFreshRun is what a fresh run's means did to the item's head: the head
+// and base the forge reports after it, and the tree of that head where the
+// bridge's git could read it. An empty HeadSHA says the head did not move, and
+// the fresh run was asked for on the same head.
+type FactoryFreshRun struct {
+	HeadSHA string
+	BaseSHA string
+	TreeSHA string
+}
+
+// ErrFactoryCheckFreshUnsupported reports a forge that cannot ask for a fresh
+// run of the item's head, or a branch the forge would not update.
+var ErrFactoryCheckFreshUnsupported = errors.New("forge does not support a fresh CI run")
+
+// FactoryCheckFreshRunnerFor answers the forge's fresh-run capability, or the
+// typed unsupported error. A rely on a fresh run a forge cannot ask for sends
+// the item back as it always did.
+func FactoryCheckFreshRunnerFor(f Forge) (FactoryCheckFreshRunner, error) {
+	v, ok := f.(FactoryCheckFreshRunner)
+	if !ok {
+		return nil, ErrFactoryCheckFreshUnsupported
+	}
+	return v, nil
+}
+
 // FactoryConflictConfirmFunc answers whether a pull request's head really
 // conflicts with its base, by a trial merge in the factory's own checkout. A
 // forge whose server reports mergeability as a plain boolean that may not have

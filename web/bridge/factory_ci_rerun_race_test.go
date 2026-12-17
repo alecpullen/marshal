@@ -43,6 +43,14 @@ func raceItem(t *testing.T, ciWait int, rerunAt *time.Time) (FactoryItem, time.T
 func raceObservation(i FactoryItem, observedAt time.Time, checks ...FactoryCheck) FactoryObservation {
 	obs := waitingObservation(i, "clean", "")
 	obs.CheckReRunnable = true
+	obs.TargetCheckHead = "target-tip"
+	for n := range checks {
+		if checks[n].RunBase == "" {
+			// The runs these checks belong to merged the target branch as it
+			// is now (design D6, fresh-ci-run).
+			checks[n].RunBase = "target-tip"
+		}
+	}
 	obs.CI = &FactoryCI{HeadSHA: "head", Complete: true, ObservedAt: observedAt, Checks: checks}
 	return obs
 }

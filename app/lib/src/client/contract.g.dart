@@ -5171,6 +5171,7 @@ class CoordinatorPeerGrant {
     this.createWorker,
     this.linkThread,
     this.steerThread,
+    this.factoryWorker,
     required this.approvalAuthority,
     this.tokenHash,
     required this.createdAt,
@@ -5191,6 +5192,11 @@ class CoordinatorPeerGrant {
   final bool? linkThread;
   /// SteerThread admits giving a linked thread the assignment's instruction.
   final bool? steerThread;
+  /// FactoryWorker admits the factory family (multi-host factory design H4):
+  /// the origin's factory runs its workers and checkouts on this daemon for
+  /// the one project this grant covers. It is independent of the other three:
+  /// a grant that carries it admits the factory family and nothing else.
+  final bool? factoryWorker;
   /// ApprovalAuthority is whether the destination starts an authorised worker
   /// at once ("standing") or stores it for its own operator ("user_directed",
   /// "none"). It is the destination's decision, not the origin's.
@@ -5222,6 +5228,7 @@ class CoordinatorPeerGrant {
       createWorker: json['createWorker'] as bool?,
       linkThread: json['linkThread'] as bool?,
       steerThread: json['steerThread'] as bool?,
+      factoryWorker: json['factoryWorker'] as bool?,
       approvalAuthority: approvalAuthority,
       tokenHash: json['tokenHash'] as String?,
       createdAt: json['createdAt'] as String,
@@ -5245,6 +5252,9 @@ class CoordinatorPeerGrant {
     if (steerThread != null) {
       json['steerThread'] = steerThread;
     }
+    if (factoryWorker != null) {
+      json['factoryWorker'] = factoryWorker;
+    }
     json['approvalAuthority'] = rawEnums['approvalAuthority'] ?? approvalAuthority.wire;
     if (tokenHash != null) {
       json['tokenHash'] = tokenHash;
@@ -5266,6 +5276,7 @@ class CoordinatorPeerGrantRequest {
     this.createWorker,
     this.linkThread,
     this.steerThread,
+    this.factoryWorker,
     required this.approvalAuthority,
     this.rawEnums = const {},
   });
@@ -5275,6 +5286,9 @@ class CoordinatorPeerGrantRequest {
   final bool? createWorker;
   final bool? linkThread;
   final bool? steerThread;
+  /// FactoryWorker issues the fourth authority, independent of the other
+  /// three: the factory family runs the origin's workers on this daemon.
+  final bool? factoryWorker;
   final ApprovalAuthority approvalAuthority;
 
   /// The wire text of each enum field this build has no value
@@ -5294,6 +5308,7 @@ class CoordinatorPeerGrantRequest {
       createWorker: json['createWorker'] as bool?,
       linkThread: json['linkThread'] as bool?,
       steerThread: json['steerThread'] as bool?,
+      factoryWorker: json['factoryWorker'] as bool?,
       approvalAuthority: approvalAuthority,
       rawEnums: rawEnums,
     );
@@ -5311,6 +5326,9 @@ class CoordinatorPeerGrantRequest {
     }
     if (steerThread != null) {
       json['steerThread'] = steerThread;
+    }
+    if (factoryWorker != null) {
+      json['factoryWorker'] = factoryWorker;
     }
     json['approvalAuthority'] = rawEnums['approvalAuthority'] ?? approvalAuthority.wire;
     return json;

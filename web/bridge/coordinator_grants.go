@@ -326,6 +326,7 @@ func (s *coordinatorPeerStore) IssueGrant(host string, req contract.CoordinatorP
 		CreateWorker:      req.CreateWorker,
 		LinkThread:        req.LinkThread,
 		SteerThread:       req.SteerThread,
+		FactoryWorker:     req.FactoryWorker,
 		ApprovalAuthority: req.ApprovalAuthority,
 		CreatedAt:         s.now().UTC(),
 	}
@@ -443,6 +444,25 @@ func (s *coordinatorPeerStore) Authorize(host, presented, origin, projectID stri
 		return contract.CoordinatorPeerGrant{}, errCoordinatorPeerNoGrant
 	}
 	return found, nil
+}
+
+// AuthorizeFactory resolves the live grant one presented credential names, for
+// one destination and one project, and requires the FactoryWorker authority
+// (multi-host factory design H4). The authority is independent of the three
+// assignment authorities: a grant that carries CreateWorker, LinkThread or
+// SteerThread alone admits no factory work, and one that carries FactoryWorker
+// alone admits nothing of the assignment interface. The refusal is the same
+// opaque refusal as a missing grant, so it never says which authority was
+// missing.
+func (s *coordinatorPeerStore) AuthorizeFactory(host, presented, origin, projectID string) (contract.CoordinatorPeerGrant, error) {
+	grant, err := s.Authorize(host, presented, origin, projectID)
+	if err != nil {
+		return contract.CoordinatorPeerGrant{}, err
+	}
+	if !grant.FactoryWorker {
+		return contract.CoordinatorPeerGrant{}, errCoordinatorPeerNoGrant
+	}
+	return grant, nil
 }
 
 // Receipt returns one owned assignment's receipt as the store holds it.

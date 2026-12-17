@@ -665,6 +665,11 @@ type CoordinatorPeerGrant struct {
 	LinkThread bool `json:"linkThread,omitempty"`
 	// SteerThread admits giving a linked thread the assignment's instruction.
 	SteerThread bool `json:"steerThread,omitempty"`
+	// FactoryWorker admits the factory family (multi-host factory design H4):
+	// the origin's factory runs its workers and checkouts on this daemon for
+	// the one project this grant covers. It is independent of the other three:
+	// a grant that carries it admits the factory family and nothing else.
+	FactoryWorker bool `json:"factoryWorker,omitempty"`
 	// ApprovalAuthority is whether the destination starts an authorised worker
 	// at once ("standing") or stores it for its own operator ("user_directed",
 	// "none"). It is the destination's decision, not the origin's.
@@ -681,11 +686,14 @@ type CoordinatorPeerGrant struct {
 // CoordinatorPeerGrantRequest is POST /api/coordinator/peers/grants's body: the
 // authority the destination's owner issues to one origin over one project.
 type CoordinatorPeerGrantRequest struct {
-	Origin            string            `json:"origin"`
-	ProjectID         string            `json:"projectId"`
-	CreateWorker      bool              `json:"createWorker,omitempty"`
-	LinkThread        bool              `json:"linkThread,omitempty"`
-	SteerThread       bool              `json:"steerThread,omitempty"`
+	Origin       string `json:"origin"`
+	ProjectID    string `json:"projectId"`
+	CreateWorker bool   `json:"createWorker,omitempty"`
+	LinkThread   bool   `json:"linkThread,omitempty"`
+	SteerThread  bool   `json:"steerThread,omitempty"`
+	// FactoryWorker issues the fourth authority, independent of the other
+	// three: the factory family runs the origin's workers on this daemon.
+	FactoryWorker     bool              `json:"factoryWorker,omitempty"`
 	ApprovalAuthority ApprovalAuthority `json:"approvalAuthority"`
 }
 

@@ -80,7 +80,7 @@ func factoryRestartRefusedStep(i FactoryItem, w FactoryWorker) (FactoryEffect, b
 	if last == nil || d == nil || d.Kind != "worker_failed" || last.Status != "completed" || last.Outcome == nil {
 		return FactoryEffect{}, false
 	}
-	if last.Kind != "implement" && last.Kind != "review" || last.Worker == nil || last.Worker.AgentID != w.AgentID {
+	if last.Kind != "implement" && last.Kind != "describe" && last.Kind != "review" || last.Worker == nil || last.Worker.AgentID != w.AgentID {
 		return FactoryEffect{}, false
 	}
 	text := factoryUnknownAgentText(w.AgentID)
@@ -174,7 +174,7 @@ func factoryRestartRefusedParked(i FactoryItem, w FactoryWorker) (step FactoryEf
 	if park.Kind != "park" || park.Status != "completed" || park.Worker == nil || park.Worker.AgentID != w.AgentID || !factoryParkedWaiting(i, park) {
 		return FactoryEffect{}, false
 	}
-	if step.Kind != "implement" && step.Kind != "review" || step.Status != "completed" || step.Worker == nil || step.Worker.AgentID != w.AgentID || step.Outcome == nil || step.Outcome.Report != nil {
+	if step.Kind != "implement" && step.Kind != "describe" && step.Kind != "review" || step.Status != "completed" || step.Worker == nil || step.Worker.AgentID != w.AgentID || step.Outcome == nil || step.Outcome.Report != nil {
 		return FactoryEffect{}, false
 	}
 	text := factoryUnknownAgentText(w.AgentID)

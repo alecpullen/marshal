@@ -128,7 +128,7 @@ func TestSynthesizedReportCarriesLeftForPerson(t *testing.T) {
 // that a round with none renders no such section.
 func TestFactoryPRBodyNamesLeftForPerson(t *testing.T) {
 	list := []string{"push the release tag (needs a push token)", "run the suite on Fedora (needs a Fedora machine)"}
-	body, err := composeFactoryPRBody(prBodyRound(fullNarration()), nil, "", list...)
+	body, err := composeFactoryPRBody([]FactoryRound{prBodyRound(fullNarration())}, nil, "", list...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +146,7 @@ func TestFactoryPRBodyNamesLeftForPerson(t *testing.T) {
 		t.Fatalf("the left-for-a-person section is before the limitations:\n%s", body)
 	}
 
-	empty, err := composeFactoryPRBody(prBodyRound(fullNarration()), nil, "")
+	empty, err := composeFactoryPRBody([]FactoryRound{prBodyRound(fullNarration())}, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}

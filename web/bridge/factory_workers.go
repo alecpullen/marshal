@@ -436,6 +436,12 @@ func (w *factoryWorkers) completeWorkerTurn(ctx context.Context, result FactoryO
 	if worker.Role == "reviewer" && obs.HeadSHA != effect.ExpectedHead {
 		return result, fmt.Errorf("factory: reviewer checkout head changed")
 	}
+	if effect.Kind == "describe" && (effect.ExpectedHead == "" || obs.HeadSHA != effect.ExpectedHead) {
+		// The describe step only rewrites the narration; a head that moved while
+		// it ran is the worker editing the branch, so the report is refused as
+		// an edit rather than describing a change nobody asked it to make.
+		return result, fmt.Errorf("%w: describe step moved the head from %s to %s; it must not edit or commit", ErrFactoryInvalidResult, effect.ExpectedHead, obs.HeadSHA)
+	}
 	// A reviewer's checks write — caches, test output, a rendered screen — so the
 	// checkout it finishes in is not by itself evidence that it edited the code.
 	// git's own status separates the two: a tracked file a check changed and a
@@ -481,7 +487,7 @@ func (w *factoryWorkers) Collect(ctx context.Context, item FactoryItem, effect F
 		return result, fmt.Errorf("factory: effect has no worker")
 	}
 	worker := *effect.Worker
-	if effect.Kind != "implement" && effect.Kind != "review" {
+	if effect.Kind != "implement" && effect.Kind != "review" && effect.Kind != "describe" {
 		return result, fmt.Errorf("factory: unsupported worker effect %s", effect.Kind)
 	}
 	if worker.Role != factoryEffectRole(effect.Kind) {
@@ -585,14 +591,14 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 			}
 		}
 	}()
-	if effect.Kind != "implement" && effect.Kind != "review" {
+	if effect.Kind != "implement" && effect.Kind != "review" && effect.Kind != "describe" {
 		return result, fmt.Errorf("factory: unsupported worker effect %s", effect.Kind)
 	}
 	if effect.Worker == nil {
 		return result, fmt.Errorf("factory: effect has no worker")
 	}
 	worker := *effect.Worker
-	if worker.Role != map[string]string{"implement": "implementer", "review": "reviewer"}[effect.Kind] {
+	if worker.Role != map[string]string{"implement": "implementer", "review": "reviewer", "describe": "implementer"}[effect.Kind] {
 		return result, fmt.Errorf("factory: worker role mismatch")
 	}
 	a, ok := w.fleet.ws.Agent(worker.AgentID)
@@ -644,6 +650,13 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 		}
 		unintegrated = w.factoryRepairChildren(ctx, checkout, w.sessionChildren(ctx, rt, worker.SessionID))
 	}
+	describeDiff := ""
+	if effect.Kind == "describe" {
+		describeDiff, err = w.factoryDescribeDiff(ctx, item, worker, effect)
+		if err != nil {
+			return result, err
+		}
+	}
 	// The shadow OCR pass runs after the worker's live-session checks and
 	// before the review prompt is built (factory OCR D4). It is evidence only:
 	// its absence, failure, busy answer or deadline never changes the review
@@ -653,7 +666,7 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 			return result, err
 		}
 	}
-	prompt, err := buildFactoryPrompt(item, effect, unintegrated, builtOn, factoryResumedFromYield(item, effect))
+	prompt, err := buildFactoryPrompt(item, effect, unintegrated, builtOn, factoryResumedFromYield(item, effect), describeDiff)
 	if err != nil {
 		return result, err
 	}
@@ -1175,12 +1188,48 @@ func (w *factoryWorkers) delegatedTurnFrom(ctx context.Context, rt *agentRuntime
 // factoryEffectRole is the worker role an effect kind belongs to.
 func factoryEffectRole(kind string) string {
 	switch kind {
-	case "implement":
+	case "implement", "describe":
 		return "implementer"
 	case "review":
 		return "reviewer"
 	}
 	return ""
+}
+
+// factoryDescribeDiff reads the full diff the branch carries against the item's
+// base, which the describe step is shown so its narration describes the whole
+// change rather than its last round (design D7).
+func (w *factoryWorkers) factoryDescribeDiff(ctx context.Context, item FactoryItem, worker FactoryWorker, effect FactoryEffect) (string, error) {
+	if w == nil || w.fleet == nil || w.fleet.git == nil {
+		return "", fmt.Errorf("%w: git is unavailable for the description", ErrFactoryRefused)
+	}
+	a, ok := w.fleet.ws.Agent(worker.AgentID)
+	if !ok || a.Project == "" {
+		return "", fmt.Errorf("%w: describe checkout unavailable", ErrFactoryRefused)
+	}
+	// The round's base is the base the round, and therefore the description,
+	// must be measured against: after an update or a conflict-repair round the
+	// round stands on the target commit merged into the branch while the
+	// item's planned base stays put. The effect carries that base first, as
+	// the synthesizer and the review range read it.
+	base := effect.ExpectedBase
+	if base == "" {
+		base = item.BaseSHA
+	}
+	head := effect.ExpectedHead
+	if head == "" {
+		head = "HEAD"
+	}
+	if base == "" {
+		return "", fmt.Errorf("%w: describe base unavailable", ErrFactoryRefused)
+	}
+	ctx, cancel := context.WithTimeout(ctx, factoryProgressTimeout)
+	defer cancel()
+	raw, err := w.fleet.git.runCtx(ctx, a.Project, Credential{}, "diff", base+".."+head)
+	if err != nil {
+		return "", fmt.Errorf("%w: describe diff: %v", ErrFactoryUncertain, err)
+	}
+	return string(raw), nil
 }
 
 // factoryItemWorker is one recorded worker by its agent identity.
@@ -1239,7 +1288,7 @@ func factoryDelegatedChildList(d FactoryDelegatedTurn, projection FactoryChildSe
 // fresh report for the original operation and candidate, so the earlier final
 // message can never be read as this turn's result.
 func BuildFactoryContinuationPrompt(item FactoryItem, effect FactoryEffect, delegated FactoryDelegatedTurn, children []FactoryChild) (string, error) {
-	if effect.ID == "" || (effect.Kind != "implement" && effect.Kind != "review") {
+	if effect.ID == "" || (effect.Kind != "implement" && effect.Kind != "review" && effect.Kind != "describe") {
 		return "", fmt.Errorf("factory: unsupported continuation effect")
 	}
 	if delegated.ContinuationID == "" || delegated.EffectID != effect.ID {
@@ -1263,6 +1312,8 @@ func BuildFactoryContinuationPrompt(item FactoryItem, effect FactoryEffect, dele
 	if effect.Kind == "review" {
 		fmt.Fprintf(&b, "Review base SHA: %s\nCandidate head SHA: %s\n", effect.ExpectedBase, effect.ExpectedHead)
 		b.WriteString(factoryReviewerVerifyPrompt)
+	} else if effect.Kind == "describe" {
+		b.WriteString("Make no commits and change no files; describe the whole change only.\n")
 	} else {
 		b.WriteString("Stay inside the approved scope; do not push or merge.\n")
 	}
@@ -1493,6 +1544,9 @@ func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect 
 	}
 	if worker.Role == "reviewer" && obs.HeadSHA != effect.ExpectedHead {
 		return result, fmt.Errorf("factory: reviewer checkout head changed")
+	}
+	if effect.Kind == "describe" && (effect.ExpectedHead == "" || obs.HeadSHA != effect.ExpectedHead) {
+		return result, fmt.Errorf("%w: describe step moved the head from %s to %s; it must not edit or commit", ErrFactoryInvalidResult, effect.ExpectedHead, obs.HeadSHA)
 	}
 	// A continuation is the same review's second turn, so it is held to the same
 	// checkout rule: what its checks changed is named and undone before the

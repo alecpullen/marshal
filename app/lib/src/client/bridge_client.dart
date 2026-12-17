@@ -53,6 +53,19 @@ class BridgeClient {
     {'instanceId': instanceId, 'drainId': drainId},
   );
 
+  /// POST /api/daemon/update/yield: asks the operation [drainId] of
+  /// [instanceId] to pause its running Factory worker turns at a safe point
+  /// rather than wait for them (fast restart, R5).
+  ///
+  /// It is the Studio's *Pause running work now*, offered only while a full
+  /// drain waits and only on a host that opted into Studio drain control. The
+  /// body names only the instance and the operation: a yield carries no pair,
+  /// no path and no force option, and it is never sent on its own.
+  Future<DrainReply> yieldDrain(String instanceId, String drainId) => _drain(
+    '/api/daemon/update/yield',
+    {'instanceId': instanceId, 'drainId': drainId},
+  );
+
   /// One update route: its body, with [revision] as `If-Match` when the route
   /// is conditional, answered as the drain status the host then reports.
   Future<DrainReply> _drain(

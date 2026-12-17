@@ -612,6 +612,7 @@
     "http": "GET",
     "path": "/api/factory/items",
     "query": [
+      "before",
       "limit",
       "state",
       "view"
@@ -623,7 +624,6 @@
     "http": "GET",
     "path": "/api/factory/items",
     "query": [
-      "before",
       "limit",
       "state",
       "view"
@@ -2096,5 +2096,15 @@
       "projectRoot"
     ],
     "body": []
+  },
+  {
+    "method": "yieldDrain",
+    "http": "POST",
+    "path": "/api/daemon/update/yield",
+    "query": [],
+    "body": [
+      "drainId",
+      "instanceId"
+    ]
   }
 ]

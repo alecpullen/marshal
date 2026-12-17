@@ -545,6 +545,7 @@ func TestFactoryLoopFIFOAndIdleRelease(t *testing.T) {
 		t.Fatalf("an item with an effect in flight was visited: %+v", order)
 	}
 }
+
 // TestFactoryLoopNeedsInputAnswerStaysInItsRound proves design D2: the answer to
 // a worker's question is part of the round's own work, so the implementer it
 // resumes is that round's turn and no new round is opened for it.
@@ -732,6 +733,7 @@ func TestFactoryLoopCommandReplayAndConflict(t *testing.T) {
 		t.Fatalf("stale browser version: %v", err)
 	}
 }
+
 // TestFactoryLoopAnsweredQuestionSpendsNothing proves design D1 and D2 together:
 // the answer to a worker's question resumes the round it was asked in, and a
 // round whose only cause is that question is free, so a spent allowance does not

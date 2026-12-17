@@ -7106,6 +7106,7 @@ class DrainStatus {
     this.action,
     this.blockers,
     this.activatedAt,
+    this.requestedAt,
     this.longestBlocker,
     this.supersededFrom,
     this.kind,
@@ -7151,9 +7152,14 @@ class DrainStatus {
   /// as every owner being sealed: see DrainBlocker.
   final List<DrainBlocker>? blockers;
   /// ActivatedAt is when the operation's activation committed, in Unix
-  /// milliseconds, and is zero while it has not. With ObservedAt and the
-  /// record's request time it is what makes a deploy's cost measurable.
+  /// milliseconds, and is zero while it has not. With RequestedAt it is what
+  /// makes a deploy's cost measurable.
   final int? activatedAt;
+  /// RequestedAt is when the operation was asked for, in Unix milliseconds,
+  /// and is zero on a record written before this field. It is what a screen
+  /// measures "waiting" from, and what ActivatedAt is compared with to say
+  /// what a deploy cost (fast restart, R8).
+  final int? requestedAt;
   /// LongestBlocker is the work that held this operation longest, and for how
   /// long. It is display-only, and it survives the process that measured it.
   final DrainBlockerHeld? longestBlocker;
@@ -7212,6 +7218,7 @@ class DrainStatus {
         (value) => _object(value, DrainBlocker.fromJson),
       ),
       activatedAt: (json['activatedAt'] as num?)?.toInt(),
+      requestedAt: (json['requestedAt'] as num?)?.toInt(),
       longestBlocker: _objectOrNull(
         json['longestBlocker'],
         DrainBlockerHeld.fromJson,
@@ -7258,6 +7265,9 @@ class DrainStatus {
     }
     if (activatedAt != null) {
       json['activatedAt'] = activatedAt;
+    }
+    if (requestedAt != null) {
+      json['requestedAt'] = requestedAt;
     }
     if (longestBlocker != null) {
       json['longestBlocker'] = longestBlocker!.toJson();
@@ -10809,6 +10819,7 @@ class FactoryCheck {
     required this.logTail,
     required this.observedAt,
     this.completedAt,
+    this.runBase,
   });
 
   final FactoryCheckKey key;
@@ -10825,6 +10836,14 @@ class FactoryCheck {
   /// replaced (design D6). It is omitted when the forge does not say, so a
   /// record journalled before it existed replays unchanged.
   final String? completedAt;
+  /// RunBase is the base the failed check's run merged the item's head with,
+  /// recorded when the run is a pull_request run and the forge can say (design
+  /// D6, fresh-ci-run). A forge that cannot say — a commit status, or a check
+  /// run with no pull request — leaves it empty, which is treated as a stale
+  /// run: the confirmation then asks for a fresh run rather than re-running
+  /// the report in place. It is omitted when empty, so a record journalled
+  /// before it existed replays unchanged.
+  final String? runBase;
 
   factory FactoryCheck.fromJson(Map<String, dynamic> json) {
     return FactoryCheck(
@@ -10840,6 +10859,7 @@ class FactoryCheck {
       logTail: json['logTail'] as String,
       observedAt: json['observedAt'] as String,
       completedAt: json['completedAt'] as String?,
+      runBase: json['runBase'] as String?,
     );
   }
 
@@ -10855,6 +10875,9 @@ class FactoryCheck {
     json['observedAt'] = observedAt;
     if (completedAt != null) {
       json['completedAt'] = completedAt;
+    }
+    if (runBase != null) {
+      json['runBase'] = runBase;
     }
     return json;
   }
@@ -11317,7 +11340,9 @@ class FactoryFlakyCheck {
 /// the check, and the item goes back as it would have without a re-run (design
 /// D6). RequestedAt is when the re-run was asked for, so a same-id forge's
 /// completed failure that finished after it is read as the second failure, and
-/// the wait is bounded past the checks-wait budget.
+/// the wait is bounded past the checks-wait budget. A fresh run the forge could
+/// not ask for (design D6, fresh-ci-run) is recorded the same way: skipped, so
+/// the check is not asked for again.
 class FactoryCheckRerun {
   const FactoryCheckRerun({
     required this.key,
@@ -11428,6 +11453,7 @@ class FactoryRound {
     this.reruns,
     this.targetWait,
     this.ocrRun,
+    this.targetHead,
   });
 
   final int number;
@@ -11482,6 +11508,12 @@ class FactoryRound {
   /// It is omitted when no run was attempted, so a round journalled before it
   /// existed replays unchanged.
   final FactoryOCRRun? ocrRun;
+  /// TargetHead is the target branch's head the factory read when it confirmed
+  /// this round's failed checks, recorded so a repair and the round's cost can
+  /// say whether the failing checks ran against the target as it is now (design
+  /// D6, fresh-ci-run). It is omitted when no read was made, so a round
+  /// journalled before it existed replays unchanged.
+  final String? targetHead;
 
   factory FactoryRound.fromJson(Map<String, dynamic> json) {
     return FactoryRound(
@@ -11534,6 +11566,7 @@ class FactoryRound {
         json['ocrRun'],
         FactoryOCRRun.fromJson,
       ),
+      targetHead: json['targetHead'] as String?,
     );
   }
 
@@ -11577,6 +11610,9 @@ class FactoryRound {
     }
     if (ocrRun != null) {
       json['ocrRun'] = ocrRun!.toJson();
+    }
+    if (targetHead != null) {
+      json['targetHead'] = targetHead;
     }
     return json;
   }
@@ -14834,6 +14870,7 @@ class FactoryHostSettings {
     this.checkoutGrace,
     this.diskFloor,
     this.providerLimitPercent,
+    this.bundleLimit,
     this.providerPools,
     this.providerBudgets,
   });
@@ -14858,6 +14895,12 @@ class FactoryHostSettings {
   /// to 100 never reads a plan before a turn (subscription usage design U6,
   /// plan 4 decision 3).
   final int? providerLimitPercent;
+  /// BundleLimit is the largest repository bundle the host accepts from the
+  /// home in one transfer, in bytes. Absent (0) is the default, 2 GiB: a
+  /// bundle past it is refused rather than truncated, and Marshal's own
+  /// repository is about 330 MB, so a first full bundle fits (multi-host
+  /// factory design H3).
+  final int? bundleLimit;
   /// ProviderPools are the named, ordered inference routes an implementer may
   /// draw from (factory provider pools design). A draft selects one by name
   /// through its configuration's ImplementerPool; the approval freezes the
@@ -14877,6 +14920,7 @@ class FactoryHostSettings {
       checkoutGrace: (json['checkoutGrace'] as num?)?.toInt(),
       diskFloor: json['diskFloor'] as String?,
       providerLimitPercent: (json['providerLimitPercent'] as num?)?.toInt(),
+      bundleLimit: (json['bundleLimit'] as num?)?.toInt(),
       providerPools: _listOrNull(
         json['providerPools'],
         (value) => _object(value, FactoryProviderPool.fromJson),
@@ -14899,6 +14943,9 @@ class FactoryHostSettings {
     }
     if (providerLimitPercent != null) {
       json['providerLimitPercent'] = providerLimitPercent;
+    }
+    if (bundleLimit != null) {
+      json['bundleLimit'] = bundleLimit;
     }
     if (providerPools != null) {
       json['providerPools'] = [

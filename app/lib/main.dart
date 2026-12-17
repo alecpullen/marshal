@@ -201,6 +201,15 @@ Future<void> main() async {
     PullsStore(hosts, store),
     client: (name) => _clientFor(hosts, name),
   );
+
+  // Each host's daemon update, read through that host's own client (fast
+  // restart, R8): the Floor's restart row says what the drain is moving to and
+  // what it waits on, and offers *Pause running work now* while it waits.
+  final drains = HostsModel(
+    () => store.hosts,
+    fleet: store,
+    drainClient: (host) => _clientNamed(hosts, host),
+  );
   // The one question a first start asks (native apps D3): a machine with no
   // choice saved and no daemon already answering is offered the two ways in
   // before anything else. A saved choice, or a daemon already answering here,
@@ -327,6 +336,13 @@ Future<void> main() async {
                   inbox: inbox,
                   pulls: pulls,
                   factory: factory,
+                  drainFor: drains.drainFor,
+                  observeDrain: drains.observeDrain,
+                  pauseRunningWork: drains.pauseRunningWork,
+                  // The Floor follows the drain model, so a host's answered
+                  // status rebuilds the restart row it draws (fast restart,
+                  // R8).
+                  drainUpdates: drains,
                   // The Floor's queue, one per host (queue spec §8): its lanes, the
                   // ranked waiting list and the edges the view draws and its ranking
                   // and approval actions write. The shell keeps the model for the

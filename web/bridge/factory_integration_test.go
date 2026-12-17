@@ -137,7 +137,11 @@ func (h *deliveryHarness) github(w http.ResponseWriter, r *http.Request) {
 		if h.rerun {
 			id = 10
 		}
-		fmt.Fprintf(w, `{"total_count":1,"check_runs":[{"id":%d,"name":"build","head_sha":%q,"status":"completed","conclusion":%q,"app":{"id":7}}]}`, id, sha, conclusion)
+		// The fixture's runs are pull_request runs that merged the target as it
+		// is now, so their failed checks are not stale (design D6,
+		// fresh-ci-run): the factory re-runs them in place rather than asking
+		// for a fresh run.
+		fmt.Fprintf(w, `{"total_count":1,"check_runs":[{"id":%d,"name":"build","head_sha":%q,"status":"completed","conclusion":%q,"app":{"id":7},"pull_requests":[{"number":1,"base":{"ref":"main","sha":%q}}]}]}`, id, sha, conclusion, h.base)
 		return
 	}
 	if strings.HasSuffix(r.URL.Path, "/statuses") {

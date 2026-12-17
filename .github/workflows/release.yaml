@@ -292,6 +292,62 @@ jobs:
           tarball="marshal-app_${GITHUB_REF_NAME}_linux_x64.tar.gz"
           tar -czf "$RUNNER_TEMP/$tarball" -C "$(dirname "$bundle")" bundle
           gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP/$tarball" --clobber
+      # The .rpm below holds the bundle the step above just finished: the same
+      # bytes the tarball carries, so a person who installs it gets the daemon
+      # binaries and the Studio the tarball's readers get. It compiles nothing,
+      # which is why it needs no Fedora runner — `rpmbuild` is Ubuntu's `rpm`
+      # package.
+      - name: Install the packaging tools
+        run: |
+          sudo apt-get update
+          # squashfs-tools is mksquashfs, which the AppImage's build needs; the
+          # libayatana-appindicator3-dev installed above is also what the
+          # AppImage copies into its image, since a base Fedora or Arch install
+          # has GTK 3 but not the indicator library.
+          sudo apt-get install -y rpm squashfs-tools
+      - name: Build the .rpm
+        run: |
+          set -euo pipefail
+          # The bundle this packages is `build/linux/x64/...`, and both
+          # artefact names say x64: this job is single-arch, so an arm runner
+          # is unsupported rather than quietly building an x86_64 package.
+          case "$(uname -m)" in
+            x86_64 | amd64) rpmarch=x86_64 ;;
+            *) echo "this job packages the x64 bundle only; $(uname -m) is unsupported" >&2; exit 1 ;;
+          esac
+          # rpm's version field cannot hold the '-' a pre-release tag carries:
+          # 0.9.1-rc1 would read as version 0.9.1, release rc1. '~' is rpm's own
+          # "sorts before", so v0.9.1-rc1 becomes 0.9.1~rc1 and upgrades to
+          # 0.9.1 as it should.
+          version="${GITHUB_REF_NAME#v}"
+          version="${version//-/\~}"
+          topdir="$RUNNER_TEMP/rpmbuild"
+          mkdir -p "$topdir"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS}
+          rpmbuild -bb packaging/linux/marshal-app.spec \
+            --define "app_version $version" \
+            --define "app_arch $rpmarch" \
+            --define "bundle $PWD/app/build/linux/x64/release/bundle" \
+            --define "packaging_dir $PWD/packaging/linux" \
+            --define "_topdir $topdir"
+          ls -l "$topdir/RPMS/$rpmarch"/*.rpm
+          gh release upload "$GITHUB_REF_NAME" "$topdir/RPMS/$rpmarch"/*.rpm --clobber
+      # The AppImage is the same bundle a third time: a squashfs image with a
+      # runtime, so nothing is installed and no package manager is involved.
+      # build-appimage.sh pins appimagetool and checks its digest, so one tag
+      # produces one image rather than whatever "continuous" resolved to.
+      - name: Build the AppImage
+        run: |
+          set -euo pipefail
+          case "$(uname -m)" in
+            x86_64 | amd64) ;;
+            *) echo "no pinned appimagetool for $(uname -m)" >&2; exit 1 ;;
+          esac
+          packaging/linux/build-appimage.sh \
+            --bundle "$PWD/app/build/linux/x64/release/bundle" \
+            --tag "$GITHUB_REF_NAME" \
+            --arch x86_64 \
+            --out "$RUNNER_TEMP/dist"
+          gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP/dist"/*.AppImage --clobber
 
   # The phone app: one signed APK, attached to the release beside the desktop
   # bundles and installed by sideloading (native apps D5, docs/native-apps/

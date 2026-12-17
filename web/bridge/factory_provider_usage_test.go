@@ -34,9 +34,9 @@ func reading(provider, label string, used float64, resetsIn time.Duration, now t
 // reports, whether the reading is fresh, and how many times it was asked for a
 // new one.
 type planUsageStub struct {
-	mu       sync.Mutex
-	readings map[string]contract.ProviderUsage
-	fresh    map[string]bool
+	mu        sync.Mutex
+	readings  map[string]contract.ProviderUsage
+	fresh     map[string]bool
 	refreshed int
 }
 

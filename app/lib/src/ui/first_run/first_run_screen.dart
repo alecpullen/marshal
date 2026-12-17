@@ -216,7 +216,9 @@ class _FirstRunScreenState extends State<FirstRunScreen> {
             Text(
               'Marshal runs as a daemon on this machine and starts at login. '
               'This app installs it and keeps it running; the menu-bar item '
-              'manages it from then on.',
+              'manages it from then on. Run from the AppImage, it first '
+              'copies marshal and webbridge to ~/.local/bin, so the service '
+              'it writes outlives the image.',
               style: e.body,
             ),
             if (runFailure != null) ...[

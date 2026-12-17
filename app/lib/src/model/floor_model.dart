@@ -4,6 +4,7 @@ import '../client/contract.g.dart';
 import 'age.dart';
 import 'dag_model.dart';
 import 'factory_priority.dart';
+import 'hosts_model.dart' show HostDrain, HostDrainControl;
 import 'nav_model.dart' show projectName;
 import 'overview_model.dart' show HostCapacity, SpendSummary;
 import 'plan_progress.dart' show PlanTaskProgress;
@@ -32,6 +33,7 @@ class FloorOrderSummary {
     required this.dag,
     this.held = false,
     this.hold,
+    this.handover = false,
     this.workerAsk,
     this.priority = const PriorityInfo.normal(),
   });
@@ -60,6 +62,10 @@ class FloorOrderSummary {
   /// Whether a hold keeps the order's next step from starting: it is waiting,
   /// and nothing is running for it.
   final bool held;
+
+  /// Whether the daemon update holding it is a hand-over, so its worker goes on
+  /// running in the next daemon rather than finishing first (fast restart, R3).
+  final bool handover;
 
   /// What holds it, when something does: a daemon update, or a model provider's
   /// plan window with the provider and the time it resets (subscription usage
@@ -344,7 +350,13 @@ class FloorQueueIsolated {
 /// value.
 @immutable
 class HealthRow {
-  const HealthRow(this.name, this.description, {this.value});
+  const HealthRow(
+    this.name,
+    this.description, {
+    this.value,
+    this.host,
+    this.pause,
+  });
 
   /// Which part of the factory the row is about: "Scheduler", "Forge" or
   /// "Daemon".
@@ -356,6 +368,48 @@ class HealthRow {
   /// A short trailing value — an age or "paused" — or null when the sentence
   /// says it all.
   final String? value;
+
+  /// The host the row is about, when it offers to open that host's Daemon
+  /// update — the restart row does (fast restart, R8). Null on every other
+  /// row, which has no host to open.
+  final String? host;
+
+  /// The one thing the row offers to do, when it offers anything: pausing the
+  /// Factory worker turns a full drain is waiting for (fast restart, R5).
+  final HealthPause? pause;
+}
+
+/// What the restart row offers: asking the host's drain to pause the running
+/// Factory worker turns at a safe point rather than wait for them (fast
+/// restart, R5/R8).
+///
+/// It is shown only while the drain is full, waits on worker turns, has not
+/// already asked for a yield, and the host reports a drain control this Studio
+/// may use. [permitted] says whether the host lets this Studio ask: a host
+/// that only reports its update is shown the command to run instead.
+@immutable
+class HealthPause {
+  const HealthPause({
+    required this.host,
+    required this.drainId,
+    required this.turns,
+    required this.permitted,
+  });
+
+  /// The host whose drain would pause.
+  final String host;
+
+  /// The operation the yield is recorded on: the route names the drain, never
+  /// "whatever is in flight".
+  final String drainId;
+
+  /// How many Factory worker turns the drain is waiting on, which the sheet
+  /// names.
+  final int turns;
+
+  /// Whether the host lets this Studio ask. False means the sheet shows the
+  /// command to run on the host instead.
+  final bool permitted;
 }
 
 /// How long one scheduling pass may run before the Floor calls the scheduler
@@ -379,15 +433,33 @@ const factoryPassStuckAfter = Duration(minutes: 5);
 ///
 /// [now] is the clock the rows are aged against, so a caller that pins it pins
 /// the relative ages with it.
+///
+/// [workerAgents] names the agents the Factory runs workers on when the caller
+/// knows them, so the restart row offers only the turns a yield stops: an agent
+/// no item holds is a fleet agent's, which a drain hands over rather than
+/// pauses (fast restart, R5). Absent it, no blocker is a worker's turn.
 List<HealthRow> factoryHealthRows(
   String host,
   FactoryHealth? health,
-  DateTime now,
-) {
-  if (health == null) return const [];
+  DateTime now, {
+  HostDrain? drain,
+  Set<String> workerAgents = const {},
+}) {
+  if (health == null && drain == null) return const [];
   final rows = <HealthRow>[];
 
-  if (health.scheduler == 'stopped') {
+  // A restart on its way (fast restart, R8): the row says what the drain is
+  // moving to, how it ends, what it waits on and for how long, and offers the
+  // one thing the Floor may ask it — pausing the worker turns it waits on. It
+  // stands in for the rows about a daemon restart, because it says the same in
+  // the operator's terms and adds what the others cannot.
+  final restartRow = _restartRow(host, drain, now, workerAgents);
+  // A bridge that serves no health route says nothing about the scheduler, and
+  // a restart under way is all there is to draw.
+  if (health == null) {
+    return restartRow == null ? const [] : List.unmodifiable([restartRow]);
+  }
+  if (restartRow == null && health.scheduler == 'stopped') {
     rows.add(
       HealthRow(
         'Scheduler',
@@ -513,8 +585,13 @@ List<HealthRow> factoryHealthRows(
     );
   }
 
+  // A daemon that reports no kind draws today's row (fast restart, R8). While
+  // a drain is under way its own row says the same and more, so the legacy row
+  // is not drawn beside it.
   final restart = health.restart;
-  if (restart != null) {
+  if (restartRow != null) {
+    rows.add(restartRow);
+  } else if (restart != null) {
     final refused = (restart.refused ?? '').trim();
     final String description;
     if (refused.isNotEmpty) {
@@ -531,6 +608,145 @@ List<HealthRow> factoryHealthRows(
 
   return List.unmodifiable(rows);
 }
+
+/// The prefix the bridge names an agent's own owner with
+/// (`drainOwnerAgentPrefix`, `web/bridge/fleet.go`): the owner a Factory
+/// worker's turn holds while it runs.
+const _agentOwnerPrefix = 'agent:';
+
+/// The Factory worker turns [drain] is waiting on: the blockers that are a
+/// worker's own agent, as [workerAgents] names the Factory's workers (fast
+/// restart, R5). Every other blocker — a fleet agent, a project child, a
+/// bridge reservation — is not work a yield stops, so the offer counts and
+/// names only these.
+int _workerTurns(HostDrain drain, Set<String> workerAgents) {
+  var turns = 0;
+  for (final blocker in drain.blockers) {
+    final owner = blocker.owner;
+    if (!owner.startsWith(_agentOwnerPrefix)) continue;
+    final id = owner.substring(_agentOwnerPrefix.length);
+    if (!workerAgents.contains(id)) continue;
+    turns += blocker.running;
+  }
+  return turns;
+}
+
+/// The Floor's restart row while [host]'s drain is installing, draining or
+/// activating (fast restart, R8): one "Daemon" row that says what build it is
+/// moving to, how the restart ends, what it waits on and for how long, and
+/// offers *Pause running work now* when the drain is a full one held by
+/// Factory worker turns on a host that lets this Studio ask.
+///
+/// It is null when nothing is under way, and on a daemon that reports no
+/// [DrainStatus.kind] — an older daemon keeps today's row and offers no
+/// button. A drain whose phase is not one of the three is settled, and the
+/// rows about a settled outcome are today's.
+HealthRow? _restartRow(
+  String host,
+  HostDrain? drain,
+  DateTime now,
+  Set<String> workerAgents,
+) {
+  final status = drain?.status;
+  if (drain == null || status == null) return null;
+  final kind = (status.kind ?? '').trim();
+  if (kind.isEmpty) return null;
+  final underWay = switch (status.phase) {
+    DrainPhase.drainPhaseInstalling ||
+    DrainPhase.drainPhaseDraining ||
+    DrainPhase.drainPhaseActivating => true,
+    _ => false,
+  };
+  if (!underWay) return null;
+
+  final version = (status.target?.version ?? status.staged?.version ?? '')
+      .trim();
+  final to = version.isEmpty ? 'a new build' : version;
+  final handover = kind == _drainKindHandover;
+  final turns = drain.runningTurns;
+  // The turns this Studio may pause are the Factory workers' own: a drain held
+  // by another owner's agents is said in the same sentence and offered
+  // nothing, because a yield stops no fleet agent (fast restart, R5).
+  final pauseTurns = _workerTurns(drain, workerAgents);
+  final reason = (status.fullReason ?? '').trim();
+
+  final String what;
+  if (drain.pausing && (pauseTurns > 0 || workerAgents.isEmpty)) {
+    // A yield stops only the Factory's worker turns, so the count names those
+    // when the caller knows its workers: a fleet agent's turn is not said to
+    // be pausing. A caller that knows no worker is shown every running turn
+    // rather than a zero.
+    final n = workerAgents.isEmpty ? turns : pauseTurns;
+    what = 'pausing $n turn${n == 1 ? '' : 's'}';
+  } else if (handover) {
+    what = 'agents keep running';
+  } else if (turns > 0) {
+    what = 'waiting for $turns running turn${turns == 1 ? '' : 's'}';
+  } else if (drain.blockers.isNotEmpty) {
+    final name = (drain.blockers.first.name ?? '').trim();
+    what = 'waiting for ${name.isEmpty ? drain.blockers.first.owner : name}';
+  } else {
+    what = 'waiting for the bridge\'s own work';
+  }
+
+  // The full reason is the daemon's own words for why this one could not hand
+  // over, and it is shown on the row so the person does not have to open the
+  // host to learn why agents are not simply keeping on.
+  final explanation = !handover && reason.isNotEmpty ? ' ($reason)' : '';
+  final description = 'Restarting to $to — $what$explanation.';
+
+  final requestedAt = status.requestedAt;
+  final value = requestedAt == null || requestedAt <= 0
+      ? null
+      : relativeAge(
+          DateTime.fromMillisecondsSinceEpoch(requestedAt, isUtc: true),
+          now,
+        );
+
+  // *Pause running work now* is offered only when every one of its conditions
+  // holds: a full drain, not already yielding, Factory worker turns to pause,
+  // and a host that lets this Studio ask.
+  final pause = _restartPause(drain, handover: handover, turns: pauseTurns);
+
+  return HealthRow(
+    'Daemon',
+    description,
+    value: value,
+    host: host,
+    pause: pause,
+  );
+}
+
+/// The one action the restart row offers, or null when it offers none (fast
+/// restart, R5/R8): *Pause running work now* is for a full drain that has not
+/// asked for a yield yet, waits on Factory worker turns, and runs on a host
+/// that enables Studio drain control.
+HealthPause? _restartPause(
+  HostDrain drain, {
+  required bool handover,
+  required int turns,
+}) {
+  if (handover) return null;
+  final status = drain.status;
+  if (status == null) return null;
+  if (status.yield == true || drain.pausing) return null;
+  if (turns <= 0) return null;
+  final drainId = (status.operationID ?? '').trim();
+  if (drainId.isEmpty) return null;
+  // A host that advertises nothing gets nothing; one that only reports its
+  // update is shown the command to run there instead (as the Daemon update
+  // panel does today).
+  if (drain.control == HostDrainControl.unavailable) return null;
+  return HealthPause(
+    host: drain.host,
+    drainId: drainId,
+    turns: turns,
+    permitted: drain.control == HostDrainControl.permitted,
+  );
+}
+
+/// The kind a drain that leaves the agents running reports (fast restart, R3).
+const _drainKindHandover = 'handover';
 
 /// How far back the Floor's Timeline view can look: its widest range (3 d,
 /// floor-attention D8).
@@ -777,6 +993,7 @@ FloorModel buildFloorModel({
   Map<(String, String), PlanTaskProgress> planProgress = const {},
   List<HealthRow> health = const [],
   Set<(String, String)> heldItems = const {},
+  Set<String> handoverHosts = const {},
   Map<(String, String), FactoryHold> holds = const {},
   List<FloorUnreadableRow> unreadable = const [],
   Map<(String, String), FactoryItemStatus> statuses = const {},
@@ -875,6 +1092,7 @@ FloorModel buildFloorModel({
         entry.item,
         held: heldItems.contains((entry.host, entry.item.id)),
         hold: holds[(entry.host, entry.item.id)],
+        handover: handoverHosts.contains(entry.host),
         // A wait reason is the queue's own rule for an id, read from the host
         // that served the queue: an item on another host, or a Floor with no
         // queue at all, gets no wait words rather than another host's. With no
@@ -1401,6 +1619,7 @@ FloorOrderSummary _summarize(
   FactoryItem item, {
   required bool held,
   FactoryHold? hold,
+  bool handover = false,
   QueueRow? wait,
   FactoryItemStatus? itemStatus,
   required String Function(String) title,
@@ -1445,6 +1664,7 @@ FloorOrderSummary _summarize(
     dag: dag,
     held: held,
     hold: hold,
+    handover: handover,
     workerAsk: waitsOnPerson(waiting) ? wait?.ask : null,
     priority: _priorityOf(
       own: itemStatus?.priority ?? item.priority,

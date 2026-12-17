@@ -235,7 +235,7 @@ func TestFactoryObserveAncestryGatesAskOnlyWhereTheAnswerCanBeUsed(t *testing.T)
 	item := FactoryItem{
 		ID: "item", RepoID: "repo", Branch: "marshal/factory/item",
 		Approvals: []FactoryApproval{{Revision: 1, Config: FactoryConfig{TargetBranch: "main"}}},
-		PRs: []FactoryPR{{Number: 1, NodeID: "node", HeadRef: "marshal/factory/item", BaseRef: "main", State: "open", HeadSHA: recorded, BaseSHA: baseOld}},
+		PRs:       []FactoryPR{{Number: 1, NodeID: "node", HeadRef: "marshal/factory/item", BaseRef: "main", State: "open", HeadSHA: recorded, BaseSHA: baseOld}},
 	}
 	// The candidate for a forward head: the same pull request on its branch and
 	// base, open, and the remote branch standing on the observed head.

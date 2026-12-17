@@ -1801,6 +1801,10 @@ type factoryRoundCauses struct {
 	// Checks are the previous round's failed checks, and Findings its review.
 	Checks   []FactoryCheck
 	Findings *FactoryReport
+	// ChecksTarget is the target branch's head the round the failed checks
+	// answer was confirmed against, from the journal (design D6,
+	// fresh-ci-run). It is empty when no read was recorded.
+	ChecksTarget string
 	// Question is the question this turn carries: the worker's own words from
 	// the report that asked for input. The prompt names it through the answered
 	// question section, which shows the answer once there is one; the round
@@ -1875,6 +1879,7 @@ func factoryRoundCausesOf(i FactoryItem, round, at int) factoryRoundCauses {
 				c.Checks = append(c.Checks, check)
 			}
 		}
+		c.ChecksTarget = prev.TargetHead
 	}
 	if why, ok := factoryInterruptedRound(i, prev); ok {
 		c.Interrupted = why
@@ -1901,7 +1906,18 @@ func factoryRoundCauseNames(i FactoryItem, round, at int) []string {
 		names = append(names, contract.FactoryRoundCauseFirst)
 	}
 	if len(c.Checks) > 0 {
-		names = append(names, contract.FactoryRoundCauseCI)
+		// A round whose only failing checks ran against an older target is a
+		// merge of the target branch the repair makes, which costs no allowance
+		// (design D1, D6 fresh-ci-run).
+		stale := false
+		if prev, ok := factoryRoundBefore(i, round); ok {
+			stale = factoryRoundChecksStale(prev)
+		}
+		if stale {
+			names = append(names, contract.FactoryRoundCauseConflict)
+		} else {
+			names = append(names, contract.FactoryRoundCauseCI)
+		}
 	}
 	if c.Findings != nil {
 		names = append(names, contract.FactoryRoundCauseReview)
@@ -2147,6 +2163,20 @@ func factoryRoundCausesSection(item FactoryItem, c factoryRoundCauses) string {
 	}
 	for _, check := range c.Checks {
 		fmt.Fprintf(&b, "CI failure %s (%s): %s\n", check.Key.Name, check.URL, check.LogTail)
+		if check.RunBase == "" {
+			continue
+		}
+		if c.ChecksTarget == "" || check.RunBase == c.ChecksTarget {
+			// The repair is told what the failing run tested (design D6,
+			// fresh-ci-run): the base the run merged the head with, which is
+			// the target branch's head as it is now.
+			fmt.Fprintf(&b, "That check ran on your head merged with the target commit %s.\n", check.RunBase)
+			continue
+		}
+		// A run that merged an older target is not the target as it is now, so
+		// the repair merges the target and reproduces on the merge before it
+		// changes any code (design D6, fresh-ci-run).
+		fmt.Fprintf(&b, "That check ran on your head merged with the target commit %s, which is an older target: the target branch's head is now %s. Merge the target branch into your branch and reproduce the failure on the merge before you change any code: run git fetch origin %s, then git merge %s. Always merge; never rebase and never force-push. Do not push; the factory publishes your commit.\n", check.RunBase, c.ChecksTarget, factoryTargetBranch(item), factoryTargetBranch(item))
 	}
 	if c.Findings != nil {
 		b.WriteString(factoryRepairFindingsSection(c.Findings))

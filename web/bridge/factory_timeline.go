@@ -77,6 +77,7 @@ var factoryTimelineStepKinds = map[string]string{
 	"resume":    contract.FactorySpanWorking,
 	"restack":   contract.FactorySpanWorking,
 	"update":    contract.FactorySpanWorking,
+	"freshrun":  contract.FactorySpanWorking,
 	"seed":      contract.FactorySpanWorking,
 	"publish":   contract.FactorySpanWorking,
 	"create_pr": contract.FactorySpanWorking,

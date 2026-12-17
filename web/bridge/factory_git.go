@@ -1006,6 +1006,56 @@ func (g *factoryGit) HeadDescent(ctx context.Context, item FactoryItem, oldHead,
 	return g.BaseDescent(ctx, item, oldHead, newHead)
 }
 
+// TreeOf answers the tree the commit sha names in the repository as the remote
+// has it now: the tree a fresh run's head carries, where the forge made the
+// merge commit itself and no worker checkout holds it (design D6,
+// fresh-ci-run). It reads the repository's mirror, which it refreshes from the
+// remote first, because the commit is the forge's own and is in no checkout.
+func (g *factoryGit) TreeOf(ctx context.Context, item FactoryItem, sha string) (string, error) {
+	if g == nil || g.fleet == nil || g.fleet.git == nil || g.fleet.ws == nil || g.fleet.creds == nil {
+		return "", fmt.Errorf("factory: git unavailable")
+	}
+	if !factoryCommitPattern.MatchString(sha) {
+		return "", fmt.Errorf("factory: %s is not a commit", factorySeedShortSHA(sha))
+	}
+	repo, ok := g.fleet.ws.Repo(item.RepoID)
+	if !ok {
+		return "", ErrUnknownRepo
+	}
+	cred, err := g.fleet.creds.Resolve(ctx, DefaultOwnerID, repo.CredRef)
+	if err != nil {
+		return "", err
+	}
+	mirror, err := g.fleet.git.EnsureMirrorCapped(ctx, g.fleet.stateDir, repo.URL, cred, g.fleet.limits.MaxCloneMB<<20)
+	if err != nil {
+		return "", err
+	}
+	if _, err := g.git(ctx, mirror, "cat-file", "-e", sha+"^{commit}"); err != nil {
+		// The mirror's refresh did not bring a commit the forge just made:
+		// fetch the branch it was pushed to once, by name, as a restack
+		// fetches a base a need moved. A push run's commit is on no branch
+		// of the item, and is fetched by its sha instead. Both fetches carry
+		// the repository's credential: the mirror may be of a private
+		// repository whose remote refuses an anonymous fetch.
+		fetched := false
+		if len(item.PRs) > 0 && item.PRs[len(item.PRs)-1].HeadRef != "" {
+			branch := item.PRs[len(item.PRs)-1].HeadRef
+			if _, ferr := g.fleet.git.runCtx(ctx, mirror, cred, "fetch", "origin", "+refs/heads/"+branch+":refs/heads/"+branch); ferr == nil {
+				fetched = true
+			}
+		}
+		if !fetched {
+			if _, ferr := g.fleet.git.runCtx(ctx, mirror, cred, "fetch", "origin", sha); ferr != nil {
+				return "", fmt.Errorf("factory: %s is not in the mirror", factorySeedShortSHA(sha))
+			}
+		}
+		if _, err := g.git(ctx, mirror, "cat-file", "-e", sha+"^{commit}"); err != nil {
+			return "", fmt.Errorf("factory: %s is not in the mirror", factorySeedShortSHA(sha))
+		}
+	}
+	return g.git(ctx, mirror, "rev-parse", "--verify", sha+"^{tree}")
+}
+
 // isGitExit reports whether err is git exiting with the given status, as
 // opposed to failing to run, being cancelled or timing out.
 func isGitExit(err error, code int) bool {

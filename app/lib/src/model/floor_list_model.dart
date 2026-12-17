@@ -112,6 +112,25 @@ class FloorListGroup {
   /// For a programme: "{merged} of {size} merged".
   final String? mergedLine;
 
+  /// Drops rows already reachable through the Floor's approval cards.
+  FloorListGroup? withoutApprovalRows(Set<(String, String)> approvalRows) {
+    final kept = [
+      for (final row in rows)
+        if (!approvalRows.contains((row.order.host, row.order.item.id))) row,
+    ];
+    if (kept.length == rows.length) return this;
+    if (kept.isEmpty && unreadable.isEmpty) return null;
+    return FloorListGroup(
+      key: key,
+      title: title,
+      rows: kept,
+      unreadable: unreadable,
+      blockerLine: blockerLine,
+      progress: progress,
+      mergedLine: mergedLine,
+    );
+  }
+
   /// How many items the group holds.
   int get count => rows.length + unreadable.length;
 }
@@ -825,12 +844,37 @@ List<FloorListRow> _ordered(Iterable<FloorListRow> rows) {
 /// The longest wait first. An item with no time cannot be said to be the
 /// longest wait: it goes after the ones that can.
 int _byOldestWait(FloorListRow a, FloorListRow b) {
-  final at = a.since;
-  final bt = b.since;
+  final at = _waitOrderTime(a);
+  final bt = _waitOrderTime(b);
   if (at != null && bt != null && at != bt) return at.compareTo(bt);
   if (at == null && bt != null) return 1;
   if (at != null && bt == null) return -1;
   return a.order.item.id.compareTo(b.order.item.id);
+}
+
+// Use the journal to order the first list while status is loading. Displayed
+// ages still come from the bridge because it can see gates and worker asks.
+DateTime? _waitOrderTime(FloorListRow row) {
+  if (row.since != null) return row.since;
+  final item = row.order.item;
+  final effect = item.effects.lastOrNull;
+  final completed = item.history.reversed.where(
+    (event) => event.kind == 'effect_completed',
+  );
+  final at = switch (row.group) {
+    FloorWaitGroup.you => item.decision?.createdAt,
+    FloorWaitGroup.working
+        when effect != null &&
+            (effect.status == 'prepared' || effect.status == 'dispatched') =>
+      effect.createdAt,
+    FloorWaitGroup.checks ||
+    FloorWaitGroup.working => completed.firstOrNull?.at,
+    FloorWaitGroup.ready =>
+      completed.where((event) => event.message == 'set_ready').firstOrNull?.at,
+    _ => null,
+  };
+  final parsed = DateTime.tryParse(at ?? '');
+  return parsed != null && parsed.year > 1 ? parsed : null;
 }
 
 /// [rows], already oldest first, with each stacked item moved after the

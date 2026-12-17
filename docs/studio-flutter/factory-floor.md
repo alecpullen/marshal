@@ -269,3 +269,28 @@ are untouched.
 
 The plan is
 [`plans/2026-12-11-floor-without-order-graph-plan.md`](plans/2026-12-11-floor-without-order-graph-plan.md).
+
+## Queue navigation and live list behavior
+
+The Floor's view controls stay above the scrollable content. The Queue
+opens on ranked waiting work and keeps its own section controls visible. **Up next** shows the daemon's claim order.
+**Blocked** explains what each item waits for. **Lanes** shows occupied
+lanes as rows and groups free lane numbers on one line that wraps on
+narrow screens. **Order graph** opens the dependency view on demand.
+The selection and scroll position are kept separately for each view
+while the Floor stays open. Opening a queue item uses the same inspector
+as opening an item in List. Queue counts appear after the host answers.
+
+An approval card owns the drafts it can open. Those drafts appear once,
+including while the initial scheduler status is loading. A saved
+decision or step timestamp establishes its order before scheduler ages
+arrive. Rendered ages use the scheduler's timestamps. During live list updates,
+the first still-visible row keeps its position when the operator has
+scrolled down and is no longer scrolling. Explicit group, host and
+project changes keep their usual navigation behavior.
+
+List rows and the inspector share waiting-state words and colours.
+In the Waiting on grouping, the group heading supplies the visible
+status word and each row retains a labelled dot. On wide screens, the
+stage, wait age and action occupy aligned columns. At phone width the
+row puts its title and age together, with the stage and action below.

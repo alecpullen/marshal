@@ -125,6 +125,81 @@ void main() {
     expect(find.text('Stacked PR DAG & conduits'), findsNothing);
   });
 
+  testWidgets('the queue tab only counts a queue that has answered', (
+    tester,
+  ) async {
+    Widget floor(StateKind state) => FloorScreen(
+      model: sampleFloor(),
+      now: now,
+      queueState: state,
+      showQueue: true,
+    );
+    for (final state in [StateKind.loading, StateKind.error, StateKind.empty]) {
+      await pumpKit(tester, floor(state), width: 1440, height: 1000);
+      final tabs = tester.widget<Tabs>(
+        find.byWidgetPredicate(
+          (widget) => widget is Tabs && widget.tabs.first.label == 'Waiting',
+        ),
+      );
+      expect(tabs.tabs.first.count, state == StateKind.empty ? 0 : null);
+    }
+  });
+
+  testWidgets('live row insertion preserves the visible row and its offset', (
+    tester,
+  ) async {
+    final items = List.generate(
+      22,
+      (i) => factoryItem(
+        id: 'work-${i.toString().padLeft(2, '0')}',
+        title: 'Active item ${i.toString().padLeft(2, '0')}',
+        state: 'implementing',
+      ),
+    );
+    final incoming = ValueNotifier<List<FactoryItem>>(items);
+    addTearDown(incoming.dispose);
+    await pumpKit(
+      tester,
+      ValueListenableBuilder<List<FactoryItem>>(
+        valueListenable: incoming,
+        builder: (context, entries, _) {
+          final model = buildFloorModel(
+            items: [for (final item in entries) (host: 'strix', item: item)],
+            independentAgents: const [],
+            hosts: const [],
+            needsYouCount: 0,
+            readyPullCount: 0,
+          );
+          return FloorScreen(
+            model: model,
+            now: now,
+            groups: floorListGroups(
+              model.allOrders,
+              const {},
+              FloorGrouping.waitingOn,
+              now,
+            ),
+          );
+        },
+      ),
+      width: 1440,
+      height: 600,
+    );
+
+    final reference = find.text('Active item 10');
+    await tester.ensureVisible(reference);
+    await tester.pump();
+    final before = tester.getTopLeft(reference).dy;
+    incoming.value = [
+      factoryItem(id: 'new-priority', title: 'New pause', state: 'needs_input'),
+      ...items,
+    ];
+    await tester.pump();
+    await tester.pump();
+
+    expect(tester.getTopLeft(reference).dy, closeTo(before, 1));
+  });
+
   testWidgets('renders the attention list, worker rack and the three views', (
     tester,
   ) async {
@@ -1226,6 +1301,8 @@ void main() {
     );
 
     expect(find.text('Reliable capture: 2 plans to approve'), findsOneWidget);
+    expect(find.text('First plan'), findsNothing);
+    expect(find.text('Second plan'), findsNothing);
     await tester.tap(find.text('Review the plans'));
     await tester.pump();
 

@@ -133,8 +133,7 @@ import 'package:marshal_app/src/ui/debug/connection_check.dart';
 import 'package:marshal_app/src/ui/first_run/first_run_screen.dart';
 import 'package:marshal_app/src/ui/fleet/recovery_panel.dart';
 import 'package:marshal_app/src/ui/floor/floor_item_view.dart';
-import 'package:marshal_app/src/ui/floor/floor_queue.dart'
-    show floorQueueGraphKey;
+import 'package:marshal_app/src/ui/floor/floor_queue.dart' show FloorQueueView;
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/floor/parked_transcript_body.dart';
 import 'package:marshal_app/src/ui/gallery/gallery.dart';
@@ -2823,7 +2822,7 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
-    name: 'factory floor queue · graph collapsed',
+    name: 'factory floor queue · waiting',
     ready: () => _floorQueueGraph(folded: true),
     states: {
       for (final kind in requiredStates)
@@ -2831,7 +2830,7 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
-    name: 'factory floor queue · graph open',
+    name: 'factory floor queue · order graph',
     ready: () => _floorQueueGraph(folded: false),
     states: {
       for (final kind in requiredStates)
@@ -8112,34 +8111,35 @@ Widget _floorQueue({StateKind? state}) => _queuePage(
 
 /// One queue page fixture, wrapped in the Floor's queue view with the state a
 /// case asks for.
-Widget _queuePage(FloorModel model, {StateKind? state, bool? graphFolded}) =>
-    FloorScreen(
-      model: model,
-      now: shellNow,
-      showQueue: true,
-      foldOverrides: graphFolded == null
-          ? null
-          : {floorQueueGraphKey: graphFolded},
-      queueState: state,
-      queueDetail: switch (state) {
-        StateKind.error => 'The queue could not be read.',
-        StateKind.empty => 'Nothing is queued',
-        _ => null,
-      },
-      queueStaleAge: state == StateKind.stale ? '2m' : null,
-      onRetry: () {},
-      onRetryQueue: () {},
-      onNewWorkOrder: () {},
-      onSelectOrder: (_, _) {},
-      onSelectProject: (_) {},
-      onSelectHost: (_) {},
-      onAttachTui: (_) {},
-      onOpenTranscript: (_, _) {},
-      onMoveQueueRow: (_, {before, after}) {},
-      onSetQueuePriority: (_, _) {},
-      onMoveQueueRowTop: (_) {},
-      onMoveQueueRowBottom: (_) {},
-    );
+Widget _queuePage(
+  FloorModel model, {
+  StateKind? state,
+  FloorQueueView view = FloorQueueView.waiting,
+}) => FloorScreen(
+  model: model,
+  now: shellNow,
+  showQueue: true,
+  initialQueueView: view,
+  queueState: state,
+  queueDetail: switch (state) {
+    StateKind.error => 'The queue could not be read.',
+    StateKind.empty => 'Nothing is queued',
+    _ => null,
+  },
+  queueStaleAge: state == StateKind.stale ? '2m' : null,
+  onRetry: () {},
+  onRetryQueue: () {},
+  onNewWorkOrder: () {},
+  onSelectOrder: (_, _) {},
+  onSelectProject: (_) {},
+  onSelectHost: (_) {},
+  onAttachTui: (_) {},
+  onOpenTranscript: (_, _) {},
+  onMoveQueueRow: (_, {before, after}) {},
+  onSetQueuePriority: (_, _) {},
+  onMoveQueueRowTop: (_) {},
+  onMoveQueueRowBottom: (_) {},
+);
 
 /// One queue entry for the section fixtures.
 QueueRow _queueRow(
@@ -8283,7 +8283,7 @@ Widget _floorQueueBusy({StateKind? state}) {
       ),
     },
   );
-  return _queuePage(model, state: state);
+  return _queuePage(model, state: state, view: FloorQueueView.lanes);
 }
 
 /// The queue page with free lanes: one held, two free, and the first two
@@ -8359,7 +8359,7 @@ Widget _floorQueueFreeLanes({StateKind? state}) {
       ),
     },
   );
-  return _queuePage(model, state: state);
+  return _queuePage(model, state: state, view: FloorQueueView.lanes);
 }
 
 /// The queue page with a Blocked list naming every blocking reason.
@@ -8462,7 +8462,7 @@ Widget _floorQueueBlocked({StateKind? state}) {
       }),
     ],
   );
-  return _queuePage(model, state: state);
+  return _queuePage(model, state: state, view: FloorQueueView.blocked);
 }
 
 /// The queue page from a daemon that serves no claim order: Up next is left
@@ -8483,7 +8483,7 @@ Widget _floorQueueOldDaemon({StateKind? state}) {
     free: 2,
     next: null,
   );
-  return _queuePage(model, state: state);
+  return _queuePage(model, state: state, view: FloorQueueView.next);
 }
 
 /// A small queue page with an edge between two orders, for the Order graph
@@ -8534,7 +8534,11 @@ Widget _floorQueueGraph({StateKind? state, required bool folded}) {
       }),
     ],
   );
-  return _queuePage(model, state: state, graphFolded: folded);
+  return _queuePage(
+    model,
+    state: state,
+    view: folded ? FloorQueueView.waiting : FloorQueueView.graph,
+  );
 }
 
 /// The Floor with the factory itself unwell (legibility plan 4): a stopped

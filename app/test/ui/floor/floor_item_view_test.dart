@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/client/factory_summary.dart';
 import 'package:marshal_app/src/client/host.dart' show HostReach;
 import 'package:marshal_app/src/model/factory_priority.dart';
 import 'package:marshal_app/src/model/floor_list_model.dart';
@@ -105,6 +106,7 @@ void main() {
     ValueChanged<FactoryPriority>? onSetPriority,
     FactoryItemStatus? status,
     List<FactoryPR> prs = const [],
+    bool whole = true,
   }) {
     final all = items;
     final target = all.firstWhere((each) => each.id == id);
@@ -122,6 +124,7 @@ void main() {
         items: all,
         status: status,
         now: now,
+        whole: whole,
       ),
       onAnswer: onAnswer,
       onOpenItem: onOpenItem,
@@ -382,5 +385,43 @@ void main() {
     await tester.tap(find.widgetWithText(Btn, 'Urgent fix'));
     await tester.pump();
     expect(opened, [('strix', 'wo-donor')]);
+  });
+
+  testWidgets('a summary reads the round line, not placeholder rounds', (
+    tester,
+  ) async {
+    final full = factoryItem(
+      state: 'needs_input',
+      rounds: [
+        factoryRound(number: 1, causes: ['first']),
+        factoryRound(number: 2, causes: ['ci']),
+        factoryRound(number: 3, causes: ['question']),
+      ],
+    );
+    final json = full.toJson();
+    final latest = (json['rounds'] as List<dynamic>).last;
+    final summary = FactoryItem.fromJson(
+      hydrateFactorySummary({
+        ...json,
+        'roundCount': 3,
+        'rounds': [latest],
+        'roundCauses': {'repairs': 2, 'questions': 1},
+      }),
+    );
+    await pumpKit(
+      tester,
+      view([summary], id: summary.id, whole: false),
+      width: 1000,
+      height: 2000,
+    );
+
+    expect(find.text('Repair 2 of 3 · 1 question'), findsOneWidget);
+    expect(find.text(noRoundCauseWords), findsNothing);
+    expect(
+      find.byWidgetPredicate(
+        (widget) => widget is Label && widget.text == roundsLabel,
+      ),
+      findsOneWidget,
+    );
   });
 }

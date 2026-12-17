@@ -8,17 +8,21 @@ import (
 	"unicode"
 )
 
-// composeFactoryPRBody renders one round's CI evidence, the preview and test
-// environment section, the narration, and the steps the item's workers left for
-// a person, as the pull request description. The composer renders the round it
-// is given; choosing the newest round is the effect's job. leftForPerson is the
-// item's own list (design D4), so the person who merges is told what is still
-// theirs to do; it is variadic because a round with none renders no section and
-// the call sites that have no item to read pass none.
-func composeFactoryPRBody(round FactoryRound, preview *PreviewReport, head string, leftForPerson ...string) (string, error) {
+// composeFactoryPRBody renders the pull request description from the item's
+// rounds: the newest narrated round's whole-change account, a Rounds section
+// assembling each later round's own note, the CI evidence, the preview and test
+// environment section, and the steps the item's workers left for a person.
+// leftForPerson is the item's own list (design D4), so the person who merges is
+// told what is still theirs to do; it is variadic because a round with none
+// renders no section and the call sites that have no item to read pass none.
+func composeFactoryPRBody(rounds []FactoryRound, preview *PreviewReport, head string, leftForPerson ...string) (string, error) {
+	if len(rounds) == 0 {
+		return "", fmt.Errorf("factory: no round carries narration")
+	}
+	round := rounds[len(rounds)-1]
 	var narration *FactoryNarration
-	if round.Implementation != nil {
-		narration = round.Implementation.Narration
+	if narrated, ok := factoryNarratedRoundIn(rounds); ok && narrated.Implementation != nil {
+		narration = narrated.Implementation.Narration
 	}
 	if narration == nil {
 		// A round that recorded no narration is described from its own report rather
@@ -55,6 +59,11 @@ func composeFactoryPRBody(round FactoryRound, preview *PreviewReport, head strin
 	section("## Implementation choice", narration.Choice)
 	section("## Verification", narration.Verification)
 	section("## Limitations", narration.Limitations)
+	// The bridge assembles each later round's own note here, in the order the
+	// rounds ran, so no model's narration can drop the round history (design D7).
+	// A round whose report predates the note is still listed: the list never
+	// silently skips a round.
+	section("## Rounds", factoryRoundsBody(rounds))
 	// The steps the item's workers could not do are printed here, one line each,
 	// so nothing is forgotten after the merge (design D4): what a worker had no
 	// access for is a person's to do, and the pull request is where they read it.
@@ -76,6 +85,29 @@ func composeFactoryPRBody(round FactoryRound, preview *PreviewReport, head strin
 		}
 	}
 	return b.String(), nil
+}
+
+// factoryRoundsBody renders the Rounds section: one line per later round,
+// oldest first, naming the round's number and its own note. A round whose
+// report predates the note — or wrote none — says "no note recorded", so the
+// list never silently skips a round. An item whose only round is round 1 has no
+// later rounds and renders nothing, so the section heading is dropped.
+func factoryRoundsBody(rounds []FactoryRound) string {
+	lines := make([]string, 0, len(rounds))
+	for _, r := range rounds {
+		if r.Number <= 1 {
+			continue
+		}
+		note := ""
+		if r.Implementation != nil {
+			note = strings.Join(strings.Fields(r.Implementation.RoundNote), " ")
+		}
+		if note == "" {
+			note = "no note recorded"
+		}
+		lines = append(lines, fmt.Sprintf("- Round %d: %s", r.Number, note))
+	}
+	return strings.Join(lines, "\n")
 }
 
 // factoryNarrationFromReport writes the account of a round that recorded none, from

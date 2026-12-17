@@ -985,7 +985,7 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		return f.freshRun(ctx, item, e)
 	case "update":
 		return f.update(ctx, item, e)
-	case "implement", "review":
+	case "implement", "review", "describe":
 		host, err := f.hostForWorker(item, e.Worker)
 		if err != nil {
 			return out, err
@@ -1093,28 +1093,12 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 				// is nothing to describe the pull request with.
 				return out, fmt.Errorf("%w: no round carries narration", ErrFactoryRefused)
 			}
-			round := item.Rounds[len(item.Rounds)-1]
-			if round.Implementation == nil || round.Implementation.Narration == nil {
-				// A round that recorded no narration described nothing: it is a
-				// round the journal opened and no implementer filled, or a repair
-				// that ended in a decision before it ran. The head still carries
-				// the work the newest round that did implement wrote, so the
-				// description borrows that narration when there is one; a round with
-				// none to borrow is described from its own report (design D2), which
-				// is the composer's to write. Neither is a refusal: a description
-				// nobody wrote is not a question for a person.
-				if narrated, ok := factoryNarratedRound(item); ok {
-					if round.Implementation == nil {
-						round.Implementation = narrated.Implementation
-					} else {
-						// The round's own record is not touched: only the copy the
-						// body is composed from borrows the narration.
-						copied := *round.Implementation
-						copied.Narration = narrated.Implementation.Narration
-						round.Implementation = &copied
-					}
-				}
-			}
+			// The composer itself reads the newest narrated round from the
+			// item's rounds (factoryNarratedRoundIn), borrowing its narration
+			// when the newest round recorded none, and describes a round with
+			// none to borrow from its own report (design D2). So the body
+			// always says the whole change, whichever round wrote it last, and
+			// a round without narration is never a refusal.
 			// The fetch is best effort (spec D11): it runs under a
 			// five-second child of the effect context, which is cancelled as
 			// soon as the fetch returns. A child timeout or a fetch error
@@ -1133,7 +1117,7 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 				}
 				preview = nil
 			}
-			body, err := composeFactoryPRBody(round, preview, before.HeadSHA, item.LeftForPerson...)
+			body, err := composeFactoryPRBody(item.Rounds, preview, before.HeadSHA, item.LeftForPerson...)
 			if err != nil {
 				return out, fmt.Errorf("%w: %v", ErrFactoryRefused, err)
 			}

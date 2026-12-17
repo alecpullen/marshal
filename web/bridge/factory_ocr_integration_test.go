@@ -587,11 +587,11 @@ func TestFactoryOCRShadow(t *testing.T) {
 		rOff.Number = 1
 		rOn := rOff
 		rOn.OCRRun = on.ocrRun(t)
-		bodyOff, err := composeFactoryPRBody(rOff, nil, head)
+		bodyOff, err := composeFactoryPRBody([]FactoryRound{rOff}, nil, head)
 		if err != nil {
 			t.Fatal(err)
 		}
-		bodyOn, err := composeFactoryPRBody(rOn, nil, head)
+		bodyOn, err := composeFactoryPRBody([]FactoryRound{rOn}, nil, head)
 		if err != nil {
 			t.Fatal(err)
 		}

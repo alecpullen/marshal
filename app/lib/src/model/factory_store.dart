@@ -1967,8 +1967,9 @@ class FactoryStore extends ChangeNotifier {
   );
 
   /// Retries the failure the item is blocked on: the decision that recorded
-  /// it, more rounds allowed, and optionally another `{model, thinking}` for
-  /// the implementer alone.
+  /// it, more rounds allowed, optionally more merges allowed at the merge cap
+  /// (design D3, D7), and optionally another `{model, thinking}` for the
+  /// implementer alone.
   ///
   /// A retry answers a known failure, so it names the item's decision and the
   /// bridge continues from it. An item with no decision has no failure to
@@ -1979,6 +1980,7 @@ class FactoryStore extends ChangeNotifier {
     String id, {
     required String reason,
     required int rounds,
+    int merges = 0,
     RouteSpec? implementerRoute,
   }) {
     final decision = byId(host, id)?.decision;
@@ -1994,6 +1996,7 @@ class FactoryStore extends ChangeNotifier {
         'decisionId': decision.id,
         'reason': reason,
         'additionalRounds': rounds,
+        if (merges > 0) 'additionalMerges': merges,
         if (!route.isEmpty) 'implementerRouting': route.toJson(),
       }),
     );

@@ -669,6 +669,14 @@ type FactoryReport struct {
 	InputsAccessible bool              `json:"inputsAccessible"`
 	Findings         []ReviewFinding   `json:"findings"`
 	Narration        *FactoryNarration `json:"narration,omitempty"`
+	// RoundNote is what this round did and why, in the worker's own words:
+	// one or two sentences a repair round writes beside the whole-change
+	// narration. The bridge assembles every later round's note into the pull
+	// request description so the round history survives whichever round wrote
+	// the narration last (design D7). A round-1 report needs none, and it is
+	// omitted when empty so a report journalled before it existed keeps its
+	// bytes.
+	RoundNote string `json:"roundNote,omitempty"`
 	// Choices is what the worker offered the person when it stopped on a
 	// needs_input report: the ways forward it already weighed, cleaned by the
 	// bridge (design C1, C2). It is omitted when empty and appended last, so a
@@ -1386,6 +1394,12 @@ type FactoryItem struct {
 	// omitted when empty, so an item journalled before it existed replays
 	// unchanged.
 	LeftForPerson []string `json:"leftForPerson,omitempty"`
+	// RoundCauses counts the item's rounds by what each was for, and is set
+	// on a summary alone: a whole item carries every round's causes, so a
+	// client counts them itself. It is omitted when the item's rounds record
+	// no causes, and appended last, so an item journalled before it replays
+	// unchanged (design D7).
+	RoundCauses *FactoryRoundCauseCounts `json:"roundCauses,omitempty"`
 	// Verification is the acceptance evidence the item holds for its approved
 	// criteria (design D4), one entry per evaluation. A newer evaluation of the
 	// same criterion is appended and the older entries stay as historical
@@ -1393,6 +1407,19 @@ type FactoryItem struct {
 	// counting as the current candidate's pass. It is appended last and omitted
 	// when empty, so an item journalled before criteria ran keeps its bytes.
 	Verification []FactoryCriterionEvidence `json:"verification,omitempty"`
+}
+
+// FactoryRoundCauseCounts counts an item's rounds by what each was for, as the
+// Studio's round line reads them (design D7): Repairs is the rounds that spend
+// the approval's allowance, including a round journalled before causes existed
+// (design D1); Merges the current approval's conflict merges (design D3);
+// Questions the answered questions; and Resumes the resumes. Each count is
+// omitted when zero, so a summary that carries none replays unchanged.
+type FactoryRoundCauseCounts struct {
+	Repairs   int `json:"repairs,omitempty"`
+	Merges    int `json:"merges,omitempty"`
+	Questions int `json:"questions,omitempty"`
+	Resumes   int `json:"resumes,omitempty"`
 }
 
 // FactoryItemSummary is one work item as the list surfaces read it: what
@@ -1526,6 +1553,12 @@ type FactoryItemSummary struct {
 	// draft's. They are what a list reads of the plan text.
 	PlanHead  string `json:"planHead"`
 	PlanTasks []int  `json:"planTasks"`
+	// RoundCauses counts the item's rounds by what each was for (design D7):
+	// the repairs that spend the allowance, the conflict merges, the answered
+	// questions and the resumes. It stands in for the earlier rounds the
+	// summary leaves out. It is omitted when the item's rounds record no
+	// causes, so a summary the Studio reads as an older bridge's is unchanged.
+	RoundCauses *FactoryRoundCauseCounts `json:"roundCauses,omitempty"`
 }
 
 // FactoryItemPage is the paged answer for `GET /api/factory/items?view=summary

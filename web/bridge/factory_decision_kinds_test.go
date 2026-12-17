@@ -61,7 +61,7 @@ func TestFactoryWritesTheNarrationARoundDidNot(t *testing.T) {
 		},
 		CI: passedCI("head"),
 	}
-	body, err := composeFactoryPRBody(round, nil, "head")
+	body, err := composeFactoryPRBody([]FactoryRound{round}, nil, "head")
 	if err != nil {
 		t.Fatalf("a round with no narration was refused: %v", err)
 	}
@@ -77,7 +77,7 @@ func TestFactoryWritesTheNarrationARoundDidNot(t *testing.T) {
 
 	// A round with no report at all is still described: the strongest form of no
 	// narration is now a description that says so, not a refusal.
-	empty, err := composeFactoryPRBody(FactoryRound{Number: 3, BaseSHA: "base", HeadSHA: "head"}, nil, "head")
+	empty, err := composeFactoryPRBody([]FactoryRound{{Number: 3, BaseSHA: "base", HeadSHA: "head"}}, nil, "head")
 	if err != nil {
 		t.Fatalf("a round with no report was refused: %v", err)
 	}

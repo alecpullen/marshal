@@ -522,3 +522,224 @@ func TestAgentStatusFollowsItsExitAfterReexecs(t *testing.T) {
 	f.SetCloseDetaches(true)
 	f.Close()
 }
+
+// staleRunningItem is a Factory item whose worker's runtime is live while the
+// fleet's registry caches a "running" status unchanged for longer than the stale
+// bound, and the agent itself answers session/turn with no running turn (idle).
+// The item is journalled in state, with effects as effects builds them.
+func staleRunningItem(t *testing.T, state string, effects func(FactoryWorker) []FactoryEffect) (*Fleet, *Registry, *FactoryStore, FactoryItem, FactoryWorker) {
+	t.Helper()
+	old := statusStaleAfter
+	statusStaleAfter = 20 * time.Millisecond
+	t.Cleanup(func() { statusStaleAfter = old })
+
+	f, reg, rt, w := staleStatusFleet(t)
+	f.git = nil // the retained checkout is a fixture, not a repository
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	i, err := s.Create(factoryReq(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := Agent{ID: w.AgentID, Project: rt.root, SessionID: w.SessionID, SourceKind: "git",
+		FactoryItemID: i.ID, FactoryRole: w.Role, FactorySpawnEffectID: w.SpawnEffectID}
+	if err := f.ws.PutAgent(a); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	i, err = s.Update(i.ID, "stale-running", i.Version, json.RawMessage(`{"kind":"stale-running"}`), func(dst *FactoryItem) error {
+		dst.State = state
+		dst.Approvals = loopItem().Approvals
+		dst.Grants = loopItem().Grants
+		dst.Branch = "marshal/factory/" + dst.ID
+		dst.BaseSHA = "base"
+		dst.Workers = []FactoryWorker{w}
+		dst.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, ImplementEffectID: "impl-1", BaseSHA: "base", StartedAt: now}}
+		dst.Effects = effects(w)
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f, reg, s, i, w
+}
+
+// staleProcessGone records the agent's process as gone: the process the socket
+// record names is not alive.
+func staleProcessGone(t *testing.T, f *Fleet, w FactoryWorker) {
+	t.Helper()
+	if err := writeAgentRecord(agentRecordPath(f.stateDir, w.AgentID), agentRecord{
+		Key: w.AgentID, PID: 1 << 22, Token: "t", Socket: "/nonexistent", Marshal: "marshal", Version: "test",
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestAttestationSettlesOnAStaleCachedRunningWorker: the operator's attestation
+// on a worker whose cached status says running, while the agent answers idle or
+// its process is gone, settles the item rather than refusing it for a runtime
+// (decision 2).
+func TestAttestationSettlesOnAStaleCachedRunningWorker(t *testing.T) {
+	for _, gone := range []bool{false, true} {
+		name := "agent idle"
+		if gone {
+			name = "process gone"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			f, reg, s, i, w := staleRunningItem(t, "recovering", func(w FactoryWorker) []FactoryEffect {
+				return []FactoryEffect{{ID: "impl-1", Kind: "implement", Status: "completed", WorkerRole: w.Role, Round: 1, ApprovalRevision: 1, Worker: &w, ExpectedBase: "base",
+					Outcome: &FactoryOutcome{EffectID: "impl-1", Confirmed: true, Report: &FactoryReport{OperationID: "impl-1", Outcome: "bogus"}}}}
+			})
+			if gone {
+				staleProcessGone(t, f, w)
+			}
+			i, err := s.Update(i.ID, "decision", i.Version, json.RawMessage(`{"kind":"decision"}`), func(dst *FactoryItem) error {
+				factoryDecision(dst, "recovery", "previous worker remains unconfirmed: "+w.AgentID, time.Now())
+				dst.State = "recovering"
+				return nil
+			}, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := NewFactoryController(s, parkedResumeEffects(f, i), time.Now)
+			got, err := c.Command(ctx, i.ID, FactoryCommand{Kind: "recover", RequestID: "attest", ExpectedVersion: i.Version, ConfirmPreviousWorkerStopped: true, Reason: "The worker " + w.AgentID + " has stopped"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Decision != nil {
+				t.Fatalf("the stale cached running status held the item: %+v", got.Decision)
+			}
+			if got.State != "implementing" {
+				t.Fatalf("state = %q, want the step after the completed implement", got.State)
+			}
+			if info, _ := reg.lookup(w.SessionID); info.Busy {
+				t.Fatal("the cached running status was not corrected")
+			}
+		})
+	}
+}
+
+// TestItemStopSettlesOnAStaleCachedRunningWorker: a stopping item is not held
+// by a cached running status the agent contradicts, whether the agent answers
+// idle or its process is gone (decision 2).
+func TestItemStopSettlesOnAStaleCachedRunningWorker(t *testing.T) {
+	for _, gone := range []bool{false, true} {
+		name := "agent idle"
+		if gone {
+			name = "process gone"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			f, _, s, i, w := staleRunningItem(t, "stopping", func(w FactoryWorker) []FactoryEffect {
+				return []FactoryEffect{
+					{ID: "spawn", Kind: "spawn", Status: "completed", WorkerRole: w.Role, Outcome: &FactoryOutcome{EffectID: "spawn", Confirmed: true, Worker: &w}},
+					{ID: "impl-1", Kind: "implement", Status: "dispatched", WorkerRole: w.Role, Round: 1, ApprovalRevision: 1, Worker: &w, ExpectedBase: "base", TurnID: "turn-1"},
+				}
+			})
+			if gone {
+				staleProcessGone(t, f, w)
+			}
+			c := NewFactoryController(s, parkedResumeEffects(f, i), time.Now)
+			got, err := c.reconcile(ctx, i, false, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			last := got.Effects[len(got.Effects)-1]
+			if last.Status != "completed" || last.Outcome == nil || last.Outcome.Error != "stopped after turn and active work observed idle" {
+				t.Fatalf("the stop was held by the stale cached running status: state=%s effect=%+v", got.State, last)
+			}
+			if got.Decision != nil {
+				t.Fatalf("the item kept a decision: %+v", got.Decision)
+			}
+		})
+	}
+}
+
+// TestCollectionAsksTheAgentForAStaleCachedRunningWorker: collecting a
+// dispatched turn asks the agent's session/turn even while the fleet's cached
+// status says running, rather than trusting that cache (decision 2).
+func TestCollectionAsksTheAgentForAStaleCachedRunningWorker(t *testing.T) {
+	ctx := context.Background()
+	f, reg, s, i, w := staleRunningItem(t, "implementing", func(w FactoryWorker) []FactoryEffect {
+		return []FactoryEffect{
+			{ID: "spawn", Kind: "spawn", Status: "completed", WorkerRole: w.Role, Outcome: &FactoryOutcome{EffectID: "spawn", Confirmed: true, Worker: &w}},
+			{ID: "impl-1", Kind: "implement", Status: "dispatched", WorkerRole: w.Role, Round: 1, ApprovalRevision: 1, Worker: &w, ExpectedBase: "base", TurnID: "turn-1", PreTurn: &FactoryPreTurn{}},
+		}
+	})
+	rt := f.runtimes[w.AgentID]
+	tr, ok := rt.child.Transport.(*captureTransport)
+	if !ok {
+		t.Fatal("the worker's transport is not a capture transport")
+	}
+	if info, _ := reg.lookup(w.SessionID); !info.Busy {
+		t.Fatal("the test's premise is wrong: the cached status is not running")
+	}
+	c := NewFactoryController(s, parkedResumeEffects(f, i), time.Now)
+	next, err := c.reconcile(ctx, i, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.ID != i.ID || next.Effects[len(next.Effects)-1].Status != "dispatched" {
+		t.Fatalf("the dispatched effect was not left in flight to collect: %+v", next.Effects)
+	}
+	c.active.Wait()
+
+	tr.mu.Lock()
+	asked := false
+	for _, f := range tr.seen {
+		if f.method == "session/turn" {
+			asked = true
+		}
+	}
+	tr.mu.Unlock()
+	if !asked {
+		t.Fatal("collecting the turn trusted the cached running status; the agent was not asked session/turn")
+	}
+	got, err := s.Get(i.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := got.Effects[len(got.Effects)-1]
+	if last.Status != "uncertain" || got.Decision == nil || got.Decision.Kind != "recovery" {
+		t.Fatalf("the collection did not journal the agent's answer: effect=%+v decision=%+v", last, got.Decision)
+	}
+}
+
+// TestDrainBlockerFollowsTheAgentsOwnGateNotACachedStatus: a drain's blocker
+// count for an agent is the gate its own process reports, not the fleet's
+// registry cached running status (decision 2).
+func TestDrainBlockerFollowsTheAgentsOwnGateNotACachedStatus(t *testing.T) {
+	old := statusStaleAfter
+	statusStaleAfter = 20 * time.Millisecond
+	t.Cleanup(func() { statusStaleAfter = old })
+
+	ctx := ctlContext(t)
+	x := newDrainOwnerFixture(t)
+	a := Agent{ID: "drain-idle", Project: t.TempDir(), SourceKind: "git"}
+	if _, err := x.f.startRuntime(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	x.gate(a.ID).set("draining", 0)
+	startDrain(t, x)
+	x.f.InstallDrainGates(ctx)
+	blockers := drainBlockers(x.c.Status())
+	b, ok := blockers[drainOwnerAgent(a.ID)]
+	if !ok {
+		t.Fatalf("the drain has no blocker for the idle agent: %v", blockerIDs(blockers))
+	}
+	if b.Running != 0 {
+		t.Fatalf("the drain counts %d running for an agent whose own gate reports none", b.Running)
+	}
+
+	// The owner's own gate reports a turn: the blocker follows that.
+	x.gate(a.ID).set("draining", 1)
+	x.f.InstallDrainGates(ctx)
+	b, ok = drainBlockers(x.c.Status())[drainOwnerAgent(a.ID)]
+	if !ok || b.Running != 1 {
+		t.Fatalf("the drain did not follow the agent's own gate: blocker=%+v present=%v", b, ok)
+	}
+}

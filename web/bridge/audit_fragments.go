@@ -202,6 +202,7 @@ var auditFragments = map[string]auditFragment{
 	"DELETE /api/status-links/{id}":              {Fragment: "revoked a status link"},
 	"PUT /api/budgets":                           {Fragment: "changed the budgets"},
 	"PUT /api/models/overrides":                  {Fragment: "changed the model overrides"},
+	"POST /api/models/providers":                 {Fragment: "added a model provider"},
 	"PUT /api/models/providers":                  {Fragment: "changed a model provider"},
 	"PUT /api/models/providers/{name}/key":       {Fragment: "set a model provider's key"},
 	"PUT /api/models/routing":                    {Fragment: "changed the model routing"},
@@ -279,16 +280,16 @@ var auditFragments = map[string]auditFragment{
 	// The socket's own routes, served before the shared mux (P4 D3, P6 B5,
 	// D9, plan 5, plan 7). Each names its fragment here, so a record of one
 	// says what changed rather than "changed something".
-	"POST /api/projects/attach":       {Fragment: "attached to a project"},
-	"POST /api/agents/{id}/attach":    {Fragment: "attached to an agent"},
-	"POST /api/projects/pin":          {Fragment: "changed a project's pin"},
-	"POST /api/daemon/restart":        {Fragment: "restarted the daemon"},
-	"POST /api/daemon/drain/start":    {Fragment: "started a daemon drain"},
-	"POST /api/daemon/drain/withdraw": {Fragment: "withdrew a daemon drain"},
+	"POST /api/projects/attach":        {Fragment: "attached to a project"},
+	"POST /api/agents/{id}/attach":     {Fragment: "attached to an agent"},
+	"POST /api/projects/pin":           {Fragment: "changed a project's pin"},
+	"POST /api/daemon/restart":         {Fragment: "restarted the daemon"},
+	"POST /api/daemon/drain/start":     {Fragment: "started a daemon drain"},
+	"POST /api/daemon/drain/withdraw":  {Fragment: "withdrew a daemon drain"},
 	"POST /api/daemon/drain/supersede": {Fragment: "retargeted a daemon drain"},
-	"POST /api/daemon/drain/yield":    {Fragment: "yielded a daemon drain"},
-	"PUT /api/daemon/hosts":           {Fragment: "reported the hosts it reaches"},
-	"POST /api/marshal/enroll":        {Fragment: "enrolled a Marshal client"},
+	"POST /api/daemon/drain/yield":     {Fragment: "yielded a daemon drain"},
+	"PUT /api/daemon/hosts":            {Fragment: "reported the hosts it reaches"},
+	"POST /api/marshal/enroll":         {Fragment: "enrolled a Marshal client"},
 }
 
 // auditFragmentFor is the fragment a record's summary carries: an MCP tool's by

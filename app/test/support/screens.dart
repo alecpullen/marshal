@@ -136,8 +136,7 @@ import 'package:marshal_app/src/ui/debug/connection_check.dart';
 import 'package:marshal_app/src/ui/first_run/first_run_screen.dart';
 import 'package:marshal_app/src/ui/fleet/recovery_panel.dart';
 import 'package:marshal_app/src/ui/floor/floor_item_view.dart';
-import 'package:marshal_app/src/ui/floor/floor_queue.dart'
-    show floorQueueGraphKey;
+import 'package:marshal_app/src/ui/floor/floor_queue.dart' show FloorQueueView;
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/floor/parked_transcript_body.dart';
 import 'package:marshal_app/src/ui/gallery/gallery.dart';
@@ -2141,6 +2140,7 @@ Widget _settings({
   PlanUsageModel? plans,
   contract.CallerIdentity? identity = _signedInAsAlice,
   AuditLogModel? auditLog,
+  ModelsConfig modelsConfig = _settingsModels,
 }) {
   final preferences = GeneralPreferences();
   final hosts = HostsModel.fixture(
@@ -2252,7 +2252,7 @@ Widget _settings({
         set: true,
       ),
     ],
-    models: _settingsModels,
+    models: modelsConfig,
     capabilities: const {
       'acme-gitea-widgets': ForgeCapabilityReport(
         forge: 'forgejo',
@@ -2294,7 +2294,7 @@ Widget _settings({
       ),
     },
   );
-  final models = ModelsModel.fixture(_settingsModels);
+  final models = ModelsModel.fixture(modelsConfig);
   final environments = EnvironmentsModel.fixture(
     items: const [
       EnvListItem(
@@ -2556,8 +2556,12 @@ Widget _settings({
         host: 'local',
         plans: plans,
       ),
-      SettingsSectionKind.models: (state) =>
-          ModelsSection(model: models, state: state),
+      SettingsSectionKind.models: (state) => ModelsSection(
+        model: models,
+        state: state,
+        host: 'local',
+        onAddProvider: (context) async {},
+      ),
       SettingsSectionKind.agents: (state) => AgentsSection(
         model: agents,
         state: state,
@@ -2667,6 +2671,22 @@ const _settingsModels = ModelsConfig(
     perAgentUSD: 2,
     onDailyCap: 'warn',
     onAgentCap: 'block',
+  ),
+);
+
+/// The global models config with no provider at all: the first-run Models
+/// state, where the empty slots still make rows and Add provider is offered.
+const _settingsNoProvider = ModelsConfig(
+  providers: {},
+  models: ModelSlots(),
+  overrides: {},
+  discovered: {},
+  customAgents: [],
+  budgets: Budgets(
+    dailyUSD: 0,
+    perAgentUSD: 0,
+    onDailyCap: 'warn',
+    onAgentCap: 'warn',
   ),
 );
 
@@ -2971,7 +2991,7 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
-    name: 'factory floor queue · graph collapsed',
+    name: 'factory floor queue · waiting',
     ready: () => _floorQueueGraph(folded: true),
     states: {
       for (final kind in requiredStates)
@@ -2979,7 +2999,7 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
-    name: 'factory floor queue · graph open',
+    name: 'factory floor queue · order graph',
     ready: () => _floorQueueGraph(folded: false),
     states: {
       for (final kind in requiredStates)
@@ -4311,6 +4331,20 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _settings(section: 3, state: kind),
+    },
+  ),
+  // The first-run Models state: no provider configured, so the slots make the
+  // list nonempty and the page says why they are empty and offers setup.
+  ScreenCase(
+    name: 'settings · models · no provider',
+    ready: () => _settings(section: 3, modelsConfig: _settingsNoProvider),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(
+          section: 3,
+          state: kind,
+          modelsConfig: _settingsNoProvider,
+        ),
     },
   ),
   ScreenCase(
@@ -8845,13 +8879,16 @@ Widget _floorQueue({StateKind? state}) => _queuePage(
 Widget _queuePage(
   FloorModel model, {
   StateKind? state,
-  bool? graphFolded,
+  FloorQueueView view = FloorQueueView.waiting,
   String? chainItem,
 }) => FloorScreen(
-  model: model,
+  // Each tab derives its empty message from its own rows or lanes.
+  model: state == StateKind.empty
+      ? _queuePageModel(items: const [], rows: const [], lanes: 0, held: 0)
+      : model,
   now: shellNow,
   showQueue: true,
-  foldOverrides: graphFolded == null ? null : {floorQueueGraphKey: graphFolded},
+  initialQueueView: view,
   queueChainItem: chainItem,
   queueState: state,
   queueDetail: switch (state) {
@@ -9016,7 +9053,7 @@ Widget _floorQueueBusy({StateKind? state}) {
       ),
     },
   );
-  return _queuePage(model, state: state);
+  return _queuePage(model, state: state, view: FloorQueueView.lanes);
 }
 
 /// The queue page with free lanes: one held, two free, and the first two
@@ -9092,7 +9129,7 @@ Widget _floorQueueFreeLanes({StateKind? state}) {
       ),
     },
   );
-  return _queuePage(model, state: state);
+  return _queuePage(model, state: state, view: FloorQueueView.lanes);
 }
 
 /// The queue page with a Blocked list naming every blocking reason.
@@ -9195,7 +9232,7 @@ Widget _floorQueueBlocked({StateKind? state}) {
       }),
     ],
   );
-  return _queuePage(model, state: state);
+  return _queuePage(model, state: state, view: FloorQueueView.blocked);
 }
 
 /// The queue page from a daemon that serves no claim order: Up next is left
@@ -9216,7 +9253,7 @@ Widget _floorQueueOldDaemon({StateKind? state}) {
     free: 2,
     next: null,
   );
-  return _queuePage(model, state: state);
+  return _queuePage(model, state: state, view: FloorQueueView.next);
 }
 
 /// A small queue page with an edge between two orders, for the Order graph
@@ -9267,7 +9304,11 @@ Widget _floorQueueGraph({StateKind? state, required bool folded}) {
       }),
     ],
   );
-  return _queuePage(model, state: state, graphFolded: folded);
+  return _queuePage(
+    model,
+    state: state,
+    view: folded ? FloorQueueView.waiting : FloorQueueView.graph,
+  );
 }
 
 /// The 45-item queue, shaped like strix's queue on 14 December (factory queue
@@ -9332,7 +9373,7 @@ Widget _floorQueueLarge({StateKind? state, String? chainItem}) {
   return _queuePage(
     model,
     state: state,
-    graphFolded: false,
+    view: FloorQueueView.graph,
     chainItem: chainItem,
   );
 }

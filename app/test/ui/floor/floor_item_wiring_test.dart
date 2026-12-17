@@ -161,6 +161,7 @@ void main() {
 
     // Tapping it swaps the panel to that item, which now names this one as a
     // need: one row per edge, in the same view (D5).
+    await tester.ensureVisible(dependent);
     await tester.tap(dependent);
     await settle(tester);
     final swapped = find.byType(FloorItemView);

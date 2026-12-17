@@ -226,6 +226,42 @@ void main() {
     expect(find.text('4h 40m'), findsOneWidget);
   });
 
+  testWidgets('desktop rows align their progress and actions', (tester) async {
+    final model = floor([answeredQuestion(), uncertainRestack()]);
+    final statuses = {
+      ('strix', 'wo-answer'): factoryStatusOf(
+        'wo-answer',
+        waitingOn: 'person',
+        since: DateTime.utc(2026, 12, 12, 3),
+      ),
+      ('strix', 'wo-lost'): factoryStatusOf('wo-lost', waitingOn: 'person'),
+    };
+    await pumpKit(
+      tester,
+      screen(model, statuses: statuses),
+      width: 1440,
+      height: 900,
+    );
+    final strips = find.descendant(
+      of: find.byType(FloorList),
+      matching: find.byType(StageStrip),
+    );
+    expect(strips, findsNWidgets(2));
+    expect(
+      tester.getTopLeft(strips.first).dx,
+      closeTo(tester.getTopLeft(strips.last).dx, 0.01),
+    );
+    final list = find.byType(FloorList);
+    final dots = tester.widgetList<Dot>(
+      find.descendant(of: list, matching: find.byType(Dot)),
+    );
+    expect(dots.where((dot) => dot.tooltip == 'Waiting on you'), hasLength(2));
+    expect(
+      find.descendant(of: list, matching: find.text('Needs you')),
+      findsNothing,
+    );
+  });
+
   testWidgets('a ready item sits above Waiting on you and opens its ask', (
     tester,
   ) async {

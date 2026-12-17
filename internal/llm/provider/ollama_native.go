@@ -27,7 +27,6 @@ type OllamaNative struct {
 	capabilities   schema.ProviderCapabilities
 	keepAlive      string
 	replayThinking bool
-	headers        map[string]string
 
 	capsMu    sync.Mutex
 	capsCache map[string]ollamaModelCaps
@@ -50,6 +49,7 @@ func NewOllamaNative(opts Options) (*OllamaNative, error) {
 	if err != nil {
 		return nil, fmt.Errorf("provider %q: %w", opts.Name, err)
 	}
+	client = withStaticHeaders(client, opts.BaseURL, opts.Headers)
 	caps := DefaultCapabilities()
 	// Native Ollama encodes effort through its model-specific think field.
 	caps.Reasoning = true
@@ -75,7 +75,6 @@ func NewOllamaNative(opts Options) (*OllamaNative, error) {
 		capabilities:   caps,
 		keepAlive:      opts.KeepAlive,
 		replayThinking: opts.ReasoningField != ReasoningFieldOff,
-		headers:        cloneVendorHeaders(opts.Headers),
 		capsCache:      make(map[string]ollamaModelCaps),
 	}, nil
 }
@@ -90,7 +89,6 @@ func (p *OllamaNative) setHeaders(req *http.Request) {
 	if p.apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+p.apiKey)
 	}
-	applyVendorHeaders(req, p.headers)
 }
 
 // ollamaConnHint appends a startup hint when the server is unreachable —

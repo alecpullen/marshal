@@ -23,7 +23,8 @@ import 'work_item_model.dart'
         completeLabel,
         completionReceiptOf,
         isNeedDecision,
-        lastActiveOfItem;
+        lastActiveOfItem,
+        waitsForChecksItself;
 
 /// How the Floor's attention list is grouped (D4).
 enum FloorGrouping { waitingOn, programme, stage }
@@ -110,6 +111,25 @@ class FloorListGroup {
 
   /// For a programme: "{merged} of {size} merged".
   final String? mergedLine;
+
+  /// Drops rows already reachable through the Floor's approval cards.
+  FloorListGroup? withoutApprovalRows(Set<(String, String)> approvalRows) {
+    final kept = [
+      for (final row in rows)
+        if (!approvalRows.contains((row.order.host, row.order.item.id))) row,
+    ];
+    if (kept.length == rows.length) return this;
+    if (kept.isEmpty && unreadable.isEmpty) return null;
+    return FloorListGroup(
+      key: key,
+      title: title,
+      rows: kept,
+      unreadable: unreadable,
+      blockerLine: blockerLine,
+      progress: progress,
+      mergedLine: mergedLine,
+    );
+  }
 
   /// How many items the group holds.
   int get count => rows.length + unreadable.length;
@@ -445,6 +465,10 @@ FloorWaitGroup? _waitGroupOf(
     if (merged) return finishedRow() ? FloorWaitGroup.merged : null;
     return switch (order.status) {
       ThreadStatus.needsYou => FloorWaitGroup.you,
+      ThreadStatus.running
+          when order.item.state == 'checking' ||
+              waitsForChecksItself(order.item) =>
+        FloorWaitGroup.checks,
       ThreadStatus.running => FloorWaitGroup.working,
       ThreadStatus.ready when _readyToMerge(order.item) => FloorWaitGroup.ready,
       _ => FloorWaitGroup.queued,
@@ -473,6 +497,9 @@ FloorWaitGroup? _waitGroupOf(
               _planChangeAwaiting(order.item) == null
           ? FloorWaitGroup.ready
           : FloorWaitGroup.you,
+    // The scheduler can report its next move before it prepares a worker.
+    // Keep an approved order in the queue until its journal advances.
+    'worker' when order.item.state == 'queued' => FloorWaitGroup.queued,
     'worker' => FloorWaitGroup.working,
     // D3 puts a forge the factory cannot read in Waiting on checks: the item
     // is waiting on the forge's answer like it waits on CI's.
@@ -846,12 +873,37 @@ List<FloorListRow> _ordered(Iterable<FloorListRow> rows) {
 /// The longest wait first. An item with no time cannot be said to be the
 /// longest wait: it goes after the ones that can.
 int _byOldestWait(FloorListRow a, FloorListRow b) {
-  final at = a.since;
-  final bt = b.since;
+  final at = _waitOrderTime(a);
+  final bt = _waitOrderTime(b);
   if (at != null && bt != null && at != bt) return at.compareTo(bt);
   if (at == null && bt != null) return 1;
   if (at != null && bt == null) return -1;
   return a.order.item.id.compareTo(b.order.item.id);
+}
+
+// Use the journal to order the first list while status is loading. Displayed
+// ages still come from the bridge because it can see gates and worker asks.
+DateTime? _waitOrderTime(FloorListRow row) {
+  if (row.since != null) return row.since;
+  final item = row.order.item;
+  final effect = item.effects.lastOrNull;
+  final completed = item.history.reversed.where(
+    (event) => event.kind == 'effect_completed',
+  );
+  final at = switch (row.group) {
+    FloorWaitGroup.you => item.decision?.createdAt,
+    FloorWaitGroup.working
+        when effect != null &&
+            (effect.status == 'prepared' || effect.status == 'dispatched') =>
+      effect.createdAt,
+    FloorWaitGroup.checks ||
+    FloorWaitGroup.working => completed.firstOrNull?.at,
+    FloorWaitGroup.ready =>
+      completed.where((event) => event.message == 'set_ready').firstOrNull?.at,
+    _ => null,
+  };
+  final parsed = DateTime.tryParse(at ?? '');
+  return parsed != null && parsed.year > 1 ? parsed : null;
 }
 
 /// [rows], already oldest first, with each stacked item moved after the

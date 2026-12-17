@@ -694,6 +694,7 @@ class AgentStatus {
     this.access,
     required this.status,
     this.activity,
+    this.processID,
     this.contextPct,
     this.changedFiles,
     this.stepsDone,
@@ -745,6 +746,12 @@ class AgentStatus {
   final AccessState? access;
   final AgentState status;
   final String? activity;
+  /// ProcessID is the process ID the agent's socket record names, zero when
+  /// the bridge holds no record for it (a containerized agent, or a fleet with
+  /// no state directory). It is what lets a person reading the fleet list
+  /// from outside tell whether the agent's process runs (stale-worker status,
+  /// decision 4).
+  final int? processID;
   final int? contextPct;
   final int? changedFiles;
   /// StepsDone is how many steps the current turn has taken. A turn's steps
@@ -844,6 +851,7 @@ class AgentStatus {
       ),
       status: status,
       activity: json['activity'] as String?,
+      processID: (json['processId'] as num?)?.toInt(),
       contextPct: (json['contextPct'] as num?)?.toInt(),
       changedFiles: (json['changedFiles'] as num?)?.toInt(),
       stepsDone: (json['stepsDone'] as num?)?.toInt(),
@@ -915,6 +923,9 @@ class AgentStatus {
     json['status'] = rawEnums['status'] ?? status.wire;
     if (activity != null) {
       json['activity'] = activity;
+    }
+    if (processID != null) {
+      json['processId'] = processID;
     }
     if (contextPct != null) {
       json['contextPct'] = contextPct;
@@ -21244,9 +21255,9 @@ class ProviderView {
     this.reasoningField,
     this.structuredOutput,
     this.temperatureLocked,
-    this.headers,
     required this.hasKey,
     required this.keySource,
+    this.headerNames,
   });
 
   final String type;
@@ -21263,15 +21274,13 @@ class ProviderView {
   final String? reasoningField;
   final bool? structuredOutput;
   final bool? temperatureLocked;
-  /// Headers are operator-set vendor-specific headers sent on every
-  /// inference request to this provider — OpenScale's
-  /// "X-Wait-For-Slot: false" is the example (factory provider pools
-  /// design). Credentials belong in api_key/api_key_env, never here.
-  final Map<String, String>? headers;
   /// HasKey says a key can be read for this provider now; KeySource says
   /// where from: config, env or none.
   final bool hasKey;
   final String keySource;
+  /// HeaderNames are the static request headers configured for this
+  /// provider. Only the names travel: header values are write-only.
+  final List<String>? headerNames;
 
   factory ProviderView.fromJson(Map<String, dynamic> json) {
     return ProviderView(
@@ -21287,12 +21296,12 @@ class ProviderView {
       reasoningField: json['reasoningField'] as String?,
       structuredOutput: json['structuredOutput'] as bool?,
       temperatureLocked: json['temperatureLocked'] as bool?,
-      headers: _mapOrNull(
-        json['headers'],
-        (value) => value as String,
-      ),
       hasKey: json['hasKey'] as bool,
       keySource: json['keySource'] as String,
+      headerNames: _listOrNull(
+        json['headerNames'],
+        (value) => value as String,
+      ),
     );
   }
 
@@ -21328,22 +21337,24 @@ class ProviderView {
     if (temperatureLocked != null) {
       json['temperatureLocked'] = temperatureLocked;
     }
-    if (headers != null) {
-      json['headers'] = headers!;
-    }
     json['hasKey'] = hasKey;
     json['keySource'] = keySource;
+    if (headerNames != null) {
+      json['headerNames'] = headerNames!;
+    }
     return json;
   }
 }
 
 /// ProviderWrite is one provider as PUT /api/models/providers takes it: the
-/// same record without the read-only credential facts.
+/// same record without the read-only credential facts, plus the static request
+/// headers. An omitted headers map keeps the stored one.
 class ProviderWrite {
   const ProviderWrite({
     required this.type,
     required this.baseURL,
     this.apiKeyEnv,
+    this.headers,
     required this.toolCalling,
     this.template,
     this.auth,
@@ -21353,12 +21364,12 @@ class ProviderWrite {
     this.reasoningField,
     this.structuredOutput,
     this.temperatureLocked,
-    this.headers,
   });
 
   final String type;
   final String baseURL;
   final String? apiKeyEnv;
+  final Map<String, String>? headers;
   final bool toolCalling;
   final String? template;
   final String? auth;
@@ -21368,17 +21379,16 @@ class ProviderWrite {
   final String? reasoningField;
   final bool? structuredOutput;
   final bool? temperatureLocked;
-  /// Headers are operator-set vendor-specific headers sent on every
-  /// inference request to this provider — OpenScale's
-  /// "X-Wait-For-Slot: false" is the example (factory provider pools
-  /// design). Credentials belong in api_key/api_key_env, never here.
-  final Map<String, String>? headers;
 
   factory ProviderWrite.fromJson(Map<String, dynamic> json) {
     return ProviderWrite(
       type: json['type'] as String,
       baseURL: json['baseUrl'] as String,
       apiKeyEnv: json['apiKeyEnv'] as String?,
+      headers: _mapOrNull(
+        json['headers'],
+        (value) => value as String,
+      ),
       toolCalling: json['toolCalling'] as bool,
       template: json['template'] as String?,
       auth: json['auth'] as String?,
@@ -21388,10 +21398,6 @@ class ProviderWrite {
       reasoningField: json['reasoningField'] as String?,
       structuredOutput: json['structuredOutput'] as bool?,
       temperatureLocked: json['temperatureLocked'] as bool?,
-      headers: _mapOrNull(
-        json['headers'],
-        (value) => value as String,
-      ),
     );
   }
 
@@ -21401,6 +21407,9 @@ class ProviderWrite {
     json['baseUrl'] = baseURL;
     if (apiKeyEnv != null) {
       json['apiKeyEnv'] = apiKeyEnv;
+    }
+    if (headers != null) {
+      json['headers'] = headers!;
     }
     json['toolCalling'] = toolCalling;
     if (template != null) {
@@ -21427,9 +21436,145 @@ class ProviderWrite {
     if (temperatureLocked != null) {
       json['temperatureLocked'] = temperatureLocked;
     }
+    return json;
+  }
+}
+
+/// ProviderCreate is POST /api/models/providers' body: one provider created in
+/// one request, credentials and static headers included. A duplicate name is a
+/// 409 conflict and leaves the existing provider untouched.
+class ProviderCreate {
+  const ProviderCreate({
+    required this.name,
+    this.type,
+    this.baseURL,
+    this.apiKey,
+    this.apiKeyEnv,
+    this.headers,
+    this.toolCalling,
+    this.template,
+    this.auth,
+    this.keepAlive,
+    this.thinkingBudget,
+    this.reasoningSummary,
+    this.reasoningField,
+    this.structuredOutput,
+    this.temperatureLocked,
+  });
+
+  final String name;
+  final String? type;
+  final String? baseURL;
+  final String? apiKey;
+  final String? apiKeyEnv;
+  final Map<String, String>? headers;
+  final bool? toolCalling;
+  final String? template;
+  final String? auth;
+  final String? keepAlive;
+  final int? thinkingBudget;
+  final bool? reasoningSummary;
+  final String? reasoningField;
+  final bool? structuredOutput;
+  final bool? temperatureLocked;
+
+  factory ProviderCreate.fromJson(Map<String, dynamic> json) {
+    return ProviderCreate(
+      name: json['name'] as String,
+      type: json['type'] as String?,
+      baseURL: json['baseUrl'] as String?,
+      apiKey: json['apiKey'] as String?,
+      apiKeyEnv: json['apiKeyEnv'] as String?,
+      headers: _mapOrNull(
+        json['headers'],
+        (value) => value as String,
+      ),
+      toolCalling: json['toolCalling'] as bool?,
+      template: json['template'] as String?,
+      auth: json['auth'] as String?,
+      keepAlive: json['keepAlive'] as String?,
+      thinkingBudget: (json['thinkingBudget'] as num?)?.toInt(),
+      reasoningSummary: json['reasoningSummary'] as bool?,
+      reasoningField: json['reasoningField'] as String?,
+      structuredOutput: json['structuredOutput'] as bool?,
+      temperatureLocked: json['temperatureLocked'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['name'] = name;
+    if (type != null) {
+      json['type'] = type;
+    }
+    if (baseURL != null) {
+      json['baseUrl'] = baseURL;
+    }
+    if (apiKey != null) {
+      json['apiKey'] = apiKey;
+    }
+    if (apiKeyEnv != null) {
+      json['apiKeyEnv'] = apiKeyEnv;
+    }
     if (headers != null) {
       json['headers'] = headers!;
     }
+    if (toolCalling != null) {
+      json['toolCalling'] = toolCalling;
+    }
+    if (template != null) {
+      json['template'] = template;
+    }
+    if (auth != null) {
+      json['auth'] = auth;
+    }
+    if (keepAlive != null) {
+      json['keepAlive'] = keepAlive;
+    }
+    if (thinkingBudget != null) {
+      json['thinkingBudget'] = thinkingBudget;
+    }
+    if (reasoningSummary != null) {
+      json['reasoningSummary'] = reasoningSummary;
+    }
+    if (reasoningField != null) {
+      json['reasoningField'] = reasoningField;
+    }
+    if (structuredOutput != null) {
+      json['structuredOutput'] = structuredOutput;
+    }
+    if (temperatureLocked != null) {
+      json['temperatureLocked'] = temperatureLocked;
+    }
+    return json;
+  }
+}
+
+/// ProviderCreated is POST /api/models/providers' answer: the provider's name
+/// and its sanitized view. Neither the key nor header values are included.
+class ProviderCreated {
+  const ProviderCreated({
+    required this.name,
+    required this.provider,
+  });
+
+  final String name;
+  final ProviderView provider;
+
+  factory ProviderCreated.fromJson(Map<String, dynamic> json) {
+    return ProviderCreated(
+      name: json['name'] as String,
+      provider: _object(
+        json['provider'],
+        ProviderView.fromJson,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['name'] = name;
+    json['provider'] = provider.toJson();
     return json;
   }
 }

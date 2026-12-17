@@ -62,7 +62,6 @@ class FloorItemTimeline {
 }
 
 /// The stages a floor item's strip draws, in the assembly line's order.
-const _stageLabels = ['Plan', 'Implement', 'Checks', 'Review', 'Ready'];
 
 /// Builds one item's view for the Floor, told how it is being shown
 /// (floor-attention D5, D6).
@@ -340,7 +339,6 @@ class _FloorItemViewState extends State<FloorItemView> {
     final e = Ember.of(context);
     final pin = widget.onTogglePin;
     final close = widget.onClose;
-    final status = waitStatus(widget.status);
     final programme = floorProgrammeLine(widget.order);
     final title = widget.order.item.title.trim().isEmpty
         ? widget.order.code
@@ -357,20 +355,7 @@ class _FloorItemViewState extends State<FloorItemView> {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Row(
-                  children: [
-                    Dot(status, tooltip: waitWord(widget.status)),
-                    const SizedBox(width: Space.s6),
-                    Expanded(
-                      child: Text(
-                        waitWord(widget.status),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: e.small.tint(waitColour(e, widget.status)),
-                      ),
-                    ),
-                  ],
-                ),
+                FloorWaitLabel(widget.status),
                 if (widget.showTitle && title.isNotEmpty) ...[
                   const SizedBox(height: Space.s4),
                   Text(
@@ -569,7 +554,7 @@ class _FloorItemViewState extends State<FloorItemView> {
     final view = widget.itemView;
     return [
       StageStrip(
-        labels: _stageLabels,
+        labels: floorStageLabels,
         current: widget.order.stage.index,
         status: waitStatus(widget.status),
         endWord: view?.endWord,

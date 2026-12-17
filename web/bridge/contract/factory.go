@@ -1907,6 +1907,12 @@ type FactoryHostSettings struct {
 	// to 100 never reads a plan before a turn (subscription usage design U6,
 	// plan 4 decision 3).
 	ProviderLimitPercent int `json:"providerLimitPercent,omitempty"`
+	// BundleLimit is the largest repository bundle the host accepts from the
+	// home in one transfer, in bytes. Absent (0) is the default, 2 GiB: a
+	// bundle past it is refused rather than truncated, and Marshal's own
+	// repository is about 330 MB, so a first full bundle fits (multi-host
+	// factory design H3).
+	BundleLimit int64 `json:"bundleLimit,omitempty"`
 	// ProviderPools are the named, ordered inference routes an implementer may
 	// draw from (factory provider pools design). A draft selects one by name
 	// through its configuration's ImplementerPool; the approval freezes the

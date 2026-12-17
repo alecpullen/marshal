@@ -11,13 +11,17 @@ import (
 )
 
 // rerunObservation is a failed check on the item's head with an identity and a
-// failed run link, and says the forge offers re-runs (design D6).
+// failed run link, and says the forge offers re-runs (design D6). The check's
+// run merged the target branch as it is now, so the failed check is not stale
+// and is re-run in place (design D6, fresh-ci-run).
 func rerunObservation(i FactoryItem, checkID, checkURL string) FactoryObservation {
 	obs := ciObservation(i, "failed")
 	obs.CheckReRunnable = true
+	obs.TargetCheckHead = "target-tip"
 	if len(obs.CI.Checks) == 1 {
 		obs.CI.Checks[0].ID = checkID
 		obs.CI.Checks[0].URL = checkURL
+		obs.CI.Checks[0].RunBase = "target-tip"
 	}
 	return obs
 }

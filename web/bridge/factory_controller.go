@@ -172,6 +172,50 @@ func factoryRoundCheckPassed(r FactoryRound, key FactoryCheckKey) bool {
 	return passed
 }
 
+// factoryRoundHeadsMoved journals a head the factory moved its round and its
+// delivery pull request onto: the merge of a target an update made, and the
+// merge a fresh run pushed (design D6, fresh-ci-run).
+//
+//   - The target the merge is the commit the round now stands on and the base
+//     the delivery pull request records: pushing the merge makes the forge
+//     report that commit, exactly as it does after a conflict repair, so the
+//     next observation reads the factory's own base move
+//     (factoryRoundMovedOffBase). The item's planned base is not moved, which
+//     is what marks the round as moved off it.
+//   - The checks of the old head ran against the old target: the item waits
+//     for the forge to report on this one, so the evidence, the re-runs and the
+//     target wait of the old head go.
+//   - The project's check ran on the merged tree before it was pushed, so the
+//     round says so exactly as it does after a publish (design C4, decision
+//     6), and the review the round had describes the item's own patches still
+//     when the merge left them as they were (as a restack's carried review
+//     does, spec §4.3).
+func factoryRoundHeadsMoved(i *FactoryItem, outcome FactoryOutcome, now time.Time, effectID, message string) {
+	if len(i.PRs) > 0 {
+		i.PRs[len(i.PRs)-1].HeadSHA = outcome.HeadSHA
+		i.PRs[len(i.PRs)-1].BaseSHA = outcome.BaseSHA
+	}
+	if len(i.Rounds) > 0 {
+		r := &i.Rounds[len(i.Rounds)-1]
+		r.BaseSHA = outcome.BaseSHA
+		r.HeadSHA = outcome.HeadSHA
+		r.TreeSHA = outcome.TreeSHA
+		r.CI = nil
+		r.Reruns = nil
+		r.TargetWait = nil
+		r.CarriedReviewFrom = ""
+		factoryRoundPrePushPassed(i, now, effectID, outcome)
+		if outcome.Report != nil && outcome.Report.HeadSHA != "" {
+			r.CarriedReviewFrom = outcome.Report.HeadSHA
+		}
+		if !factoryRoundAcceptanceApplies(*i, *r) {
+			r.Acceptance = nil
+		}
+	}
+	i.State = "checking"
+	i.History = append(i.History, FactoryEvent{At: now, Kind: factoryEventChecksStarted, Message: message})
+}
+
 // factoryRoundAdoptCI copies freshly observed CI evidence onto the round and
 // records a re-run that passed as flaky, with the failed run's link (design D6).
 func factoryRoundAdoptCI(r *FactoryRound, ci *FactoryCI) {
@@ -269,13 +313,23 @@ func factoryRerunPending(rr FactoryCheckRerun, c FactoryCheck, conf FactoryConfi
 
 // factoryRoundConfirmFailedCI decides what to do about the failed checks on the
 // round's head before the item is sent back for them (design D6). wait means the
-// item waits for a re-run's result or on the target branch; rerun means the pass
-// derives the re-run step. Neither means the item is sent back as before.
-func factoryRoundConfirmFailedCI(i *FactoryItem, r *FactoryRound, observed FactoryObservation, now time.Time) (wait, rerun bool) {
+// item waits for a re-run's, a fresh run's or the target branch's result; step
+// is the confirmation step the pass derives — "rerun" for a check whose run is
+// on the target as it is now, and "freshrun" for one whose run merged an
+// older target, which is never re-run in place (design D6, fresh-ci-run).
+// Neither means the item is sent back as before.
+//
+// The target branch's head the factory read is recorded on the round, so the
+// repair this pass opens, and the round it costs, can say whether the failing
+// checks ran against the target as it is now (factoryRoundChecksStale).
+func factoryRoundConfirmFailedCI(i *FactoryItem, r *FactoryRound, observed FactoryObservation, now time.Time) (wait bool, step string) {
 	failed := factoryRoundFailedChecks(*r)
 	if len(failed) == 0 {
 		factoryRoundClearTargetWait(i, r, now, "the round's checks no longer fail; the wait on the target ends")
-		return false, false
+		return false, ""
+	}
+	if observed.TargetCheckHead != "" {
+		r.TargetHead = observed.TargetCheckHead
 	}
 	// A failure the target branch's current head also has, in the same check,
 	// is the target's: the item waits on the target, as it waits on a need, and
@@ -292,14 +346,14 @@ func factoryRoundConfirmFailedCI(i *FactoryItem, r *FactoryRound, observed Facto
 			}
 		}
 		i.State = "checking"
-		return true, false
+		return true, ""
 	}
 	if r.TargetWait != nil {
 		if !observed.TargetChecked {
 			// This pass carries no answer about the target — a status
 			// derivation, or a caller with no observation — so the wait stands.
 			i.State = "checking"
-			return true, false
+			return true, ""
 		}
 		factoryRoundClearTargetWait(i, r, now, "the target branch's head no longer fails the check, or the forge could not say; the item carries on")
 	}
@@ -310,7 +364,7 @@ func factoryRoundConfirmFailedCI(i *FactoryItem, r *FactoryRound, observed Facto
 	for _, c := range failed {
 		if rr, ok := factoryRoundRerun(*r, c.Key); ok && factoryRerunPending(rr, c, conf, now) {
 			i.State = "checking"
-			return true, false
+			return true, ""
 		}
 	}
 	var need []FactoryCheck
@@ -323,8 +377,37 @@ func factoryRoundConfirmFailedCI(i *FactoryItem, r *FactoryRound, observed Facto
 		}
 		need = append(need, c)
 	}
-	if len(need) == 0 || !observed.CheckReRunnable {
-		return false, false
+	if len(need) == 0 {
+		return false, ""
+	}
+	// A failed check whose run merged with a target that is no longer the
+	// target branch's head is never re-run in place: the re-run would test that
+	// old merge again. D6's confirmation asks for a fresh run instead (design
+	// D6, fresh-ci-run), and a forge that cannot say what the run merged
+	// with is treated the same.
+	fresh := false
+	for _, c := range need {
+		if factoryCheckStale(c, observed.TargetCheckHead) {
+			fresh = true
+			break
+		}
+	}
+	if fresh {
+		if !observed.CheckFreshRunnable {
+			return false, ""
+		}
+		if factoryRoundChecksRunning(*r) {
+			i.State = "checking"
+			factoryNoteChecksWait(i, *r, conf, now)
+			return true, ""
+		}
+		if factoryRerunDeferredOut(*i) {
+			return false, ""
+		}
+		return false, "freshrun"
+	}
+	if !observed.CheckReRunnable {
+		return false, ""
 	}
 	// The forge refuses to re-run a workflow that is still running, so the
 	// failed check is re-run once the run's other jobs have finished. A forge
@@ -332,12 +415,51 @@ func factoryRoundConfirmFailedCI(i *FactoryItem, r *FactoryRound, observed Facto
 	if factoryRoundChecksRunning(*r) {
 		i.State = "checking"
 		factoryNoteChecksWait(i, *r, conf, now)
-		return true, false
+		return true, ""
 	}
 	if factoryRerunDeferredOut(*i) {
-		return false, false
+		return false, ""
 	}
-	return false, true
+	return false, "rerun"
+}
+
+// factoryCheckStale reports whether the failed check c ran against an older
+// target than the target branch's head the factory read as target (design D6,
+// fresh-ci-run). A check whose run merged with the target as it is now is not
+// stale; one whose base the forge could not say, or a target head the factory
+// could not read, is treated as stale, because nothing says the run tested the
+// target it has now.
+func factoryCheckStale(c FactoryCheck, target string) bool {
+	return c.RunBase == "" || target == "" || c.RunBase != target
+}
+
+// factoryRoundChecksStale reports whether every failed check on the round ran
+// against an older target than the one the factory read when it confirmed them
+// (design D6, fresh-ci-run). A round whose checks the forge could not place,
+// or whose target head was never read, is not known to be stale, so the round
+// costs its allowance as it always did.
+//
+// The unknown base differs from factoryCheckStale on purpose: there, nothing
+// says the run tested the target it has now, so D6's confirmation asks for a
+// fresh run (a fresh run is "skipped" when the forge cannot ask for one, and
+// the item goes back as it always did). Here, decision 4 costs no allowance
+// only for a round whose checks "ran against an older target": an unknown
+// base does not say that, so a forge that cannot place a run leaves the round
+// costing its allowance and the item repair as it always did.
+func factoryRoundChecksStale(r FactoryRound) bool {
+	if r.TargetHead == "" {
+		return false
+	}
+	failed := factoryRoundFailedChecks(r)
+	if len(failed) == 0 {
+		return false
+	}
+	for _, c := range failed {
+		if c.RunBase == "" || c.RunBase == r.TargetHead {
+			return false
+		}
+	}
+	return true
 }
 func factoryAllowance(i FactoryItem) int {
 	n := 0
@@ -1170,8 +1292,17 @@ func factoryNextBased(i *FactoryItem, kind, role string, round int, base string,
 		i.State = "checking"
 	case "spawn", "seed", "create_pr":
 		i.State = "preparing"
-	case "rerun":
+	case "rerun", "freshrun":
 		i.State = "checking"
+	case "resume":
+		// The resume runs the step the handed-over worker resumes into: the
+		// item reads as waiting on the factory for the whole hand-over, and
+		// never on a person in between.
+		if role == "reviewer" {
+			i.State = "reviewing"
+		} else {
+			i.State = "implementing"
+		}
 	case "restack", "update":
 		// The item holds its place while its commits are replayed onto the base
 		// its needs moved to, or the target that moved is merged into them; the
@@ -2001,10 +2132,13 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				kind = "implement"
 				role = "implementer"
 			}
-		case "park", "rerun":
+		case "park", "rerun", "freshrun":
 			// A completed re-run waits on the same join the reviewer's park
 			// does: the round's checks are read again, and a pass clears the
 			// failure while a second failure sends the item back (design D6).
+			// A fresh run waits the same way: a forge that could not ask for
+			// one is recorded skipped, and the round's checks are read again
+			// (design D6, fresh-ci-run).
 			if last.ResumeTo != "" && last.ResumeTo != "park" && last.ResumeTo != "resume" {
 				// A park that handed the item to the person: the step it was
 				// waiting for is the step it continues into once the decision
@@ -2221,15 +2355,15 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 						return i, nil, nil
 					}
 					if ciState == "failed" {
-						wait, rerun := factoryRoundConfirmFailedCI(&i, r, observed, now)
+						wait, step := factoryRoundConfirmFailedCI(&i, r, observed, now)
 						if wait {
 							return i, nil, nil
 						}
-						if rerun {
-							kind, role = "rerun", ""
+						if step != "" {
+							kind, role = step, ""
 						}
 					}
-					if kind != "rerun" {
+					if kind != "rerun" && kind != "freshrun" {
 						switch {
 						case ciState == "passed" && factoryRoundReviewed(i, *r):
 							// Both clear on the head the round stands on: nothing is left
@@ -2750,12 +2884,18 @@ func factoryRestackRepair(e *FactoryEffect) bool {
 
 // factoryRoundCalledForRepair reports whether r produced a review finding that
 // sends the item back or a failed CI run that the following round was expected
-// to repair.
+// to repair. A round whose failing checks all ran against an older target did
+// not call for a repair: the failure was only the old merge's, which costs no
+// allowance and from which no no_progress stop follows (design D6,
+// fresh-ci-run).
 func factoryRoundCalledForRepair(i FactoryItem, r FactoryRound) bool {
 	if r.Review != nil && factoryRoundReviewSendsBack(i, r) {
 		return true
 	}
-	return factoryRoundCIState(i, r) == "failed"
+	if factoryRoundCIState(i, r) != "failed" {
+		return false
+	}
+	return !factoryRoundChecksStale(r)
 }
 
 // factoryRoundRepairsNothing reports whether the repair round the pass would
@@ -3431,43 +3571,26 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 		if outcome.BaseSHA == "" || outcome.HeadSHA == "" || outcome.TreeSHA == "" {
 			return item, fmt.Errorf("factory: missing update evidence")
 		}
-		// The target the update merged is the commit the round now stands on
-		// and the base the delivery pull request records: pushing the merge
-		// makes the forge report that commit, exactly as it does after a
-		// conflict repair, so the next observation reads the factory's own
-		// base move (factoryRoundMovedOffBase). The item's planned base is not
-		// moved, which is what marks the round as moved off it.
-		if len(i.PRs) > 0 {
-			i.PRs[len(i.PRs)-1].HeadSHA = outcome.HeadSHA
-			i.PRs[len(i.PRs)-1].BaseSHA = outcome.BaseSHA
-		}
-		if len(i.Rounds) > 0 {
+		factoryRoundHeadsMoved(&i, outcome, now, effectID, "the update merged the target branch's head and pushed it; the item waits on its checks")
+	case "freshrun":
+		if outcome.HeadSHA == "" || outcome.TreeSHA == "" || outcome.BaseSHA == "" {
+			// The forge could not ask for a fresh run: the check is recorded
+			// as skipped and the item goes back as it always did (design D6,
+			// fresh-ci-run).
+			if len(i.Rounds) == 0 {
+				return item, fmt.Errorf("factory: missing round")
+			}
 			r := &i.Rounds[len(i.Rounds)-1]
-			r.BaseSHA = outcome.BaseSHA
-			r.HeadSHA = outcome.HeadSHA
-			r.TreeSHA = outcome.TreeSHA
-			// The checks of the old head ran against the old target: the item
-			// waits for the forge to report on this one.
-			r.CI = nil
-			r.Reruns = nil
-			r.TargetWait = nil
-			r.CarriedReviewFrom = ""
-			// The project's check ran on the merged tree before it was pushed,
-			// so the round says so exactly as it does after a publish
-			// (design C4, decision 6).
-			factoryRoundPrePushPassed(&i, now, effectID, outcome)
-			if outcome.Report != nil && outcome.Report.HeadSHA != "" {
-				// The merge left the item's own patches as they were, so the
-				// review the round had describes them still (as a restack's
-				// carried review does, spec §4.3).
-				r.CarriedReviewFrom = outcome.Report.HeadSHA
+			for _, rr := range outcome.Reruns {
+				if _, ok := factoryRoundRerun(*r, rr.Key); ok {
+					continue
+				}
+				r.Reruns = append(r.Reruns, rr)
 			}
-			if !factoryRoundAcceptanceApplies(i, *r) {
-				r.Acceptance = nil
-			}
+			i.State = "checking"
+			break
 		}
-		i.State = "checking"
-		i.History = append(i.History, FactoryEvent{At: now, Kind: factoryEventChecksStarted, Message: "the update merged the target branch's head and pushed it; the item waits on its checks"})
+		factoryRoundHeadsMoved(&i, outcome, now, effectID, "the fresh run merged the target branch's head and pushed it; the item waits on its checks")
 	case "create_pr":
 		if outcome.PR == nil || outcome.PR.Number <= 0 || !outcome.PR.Draft {
 			return item, fmt.Errorf("factory: missing draft PR")

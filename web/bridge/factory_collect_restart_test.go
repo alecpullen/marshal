@@ -186,6 +186,7 @@ func collectTurn(t *testing.T, fx *turnFixture, item FactoryItem, effectID strin
 	if _, err := c.reconcile(context.Background(), item, false, ""); err != nil {
 		t.Fatalf("recovery pass: %v", err)
 	}
+	awaitCollector(t, c, effectID)
 	from := item.Effects[len(item.Effects)-1].Status
 	return awaitStep(t, fx.store, item.ID, effectID, from)
 }

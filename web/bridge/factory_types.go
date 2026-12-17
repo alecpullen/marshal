@@ -21,6 +21,7 @@ const (
 	FactoryAcceptanceModeRequired = contract.FactoryAcceptanceModeRequired
 	FactoryAcceptanceMaxCriteria  = contract.FactoryAcceptanceMaxCriteria
 )
+
 type (
 	// FactorySubagentOverrides is contract.FactorySubagentOverrides.
 	FactorySubagentOverrides = contract.FactorySubagentOverrides
@@ -52,6 +53,9 @@ type (
 	FactoryPrePublishProfile = contract.FactoryPrePublishProfile
 	// FactoryVerificationEvidence is contract.FactoryVerificationEvidence.
 	FactoryVerificationEvidence = contract.FactoryVerificationEvidence
+	// FactoryCriterionEvidence is contract.FactoryCriterionEvidence: the
+	// bounded typed evidence one acceptance criterion evaluation returned.
+	FactoryCriterionEvidence = contract.FactoryCriterionEvidence
 	// FactoryAcceptanceCriterion is contract.FactoryAcceptanceCriterion: one
 	// structured acceptance criterion a draft declares.
 	FactoryAcceptanceCriterion = contract.FactoryAcceptanceCriterion

@@ -311,11 +311,17 @@ func validateVerificationRunParams(p acpwire.VerificationRunParams) error {
 	if !verificationCommitPattern.MatchString(p.BaseSHA) || !verificationCommitPattern.MatchString(p.HeadSHA) || !verificationCommitPattern.MatchString(p.TreeSHA) {
 		return fmt.Errorf("baseSha, headSha and treeSha must be full commit ids")
 	}
-	if p.CaseID != "" && (len(p.CaseID) > 128 || strings.ContainsAny(p.CaseID, " \t\r\n\x00")) {
-		return fmt.Errorf("caseId is not a valid case identifier")
+	if p.CaseID != "" && !verification.ValidCaseID(p.CaseID) {
+		return fmt.Errorf("caseId is not a stable case identifier")
 	}
 	if p.Phase != "" && p.Phase != "prepublish" && p.Phase != "acceptance" {
 		return fmt.Errorf(`phase must be "prepublish" or "acceptance"`)
+	}
+	// An acceptance run names the case the criterion was approved for: the
+	// case is checked against the profile the digest resolves to inside the
+	// runner, and one that names no case cannot be bound to a criterion at all.
+	if p.Phase == "acceptance" && strings.TrimSpace(p.CaseID) == "" {
+		return fmt.Errorf("caseId is required for an acceptance run")
 	}
 	return nil
 }

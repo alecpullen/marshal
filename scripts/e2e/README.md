@@ -30,7 +30,7 @@ runs. The exit code is non-zero when any check fails.
 | A sessions | config, projects, session create/list/load/delete, prompt, cancel, steer, mode, stack, nodes, roster, last-request, step-diffs |
 | B agents | spawn, list, diff, files, file, commit-draft, gate, verify, patch, merge, discard, exit |
 | C terminal | terminal open/input/resize/release/close, events, preview port policy and origin |
-| D ops | recipes, schedules, notifications, status links, library, models, budgets, usage, watches, prompts |
+| D ops | recipes, schedules, notifications, status links, library, models, budgets, usage, watches, prompts, and the opt-in factory acceptance criteria pilot |
 | E workspaces | templates, drafts, patches, publish, builds, diff, pool, CA rotation, test shell |
 | F secrets | secrets, credentials, network view, egress decisions |
 | G forge | repos, issues, review drafts, CI history, webhook secrets |
@@ -140,6 +140,26 @@ def register(s: Suite) -> None:
 ```
 
 State passes between checks through `c.set(key, value)` / `c.get(key)`.
+
+## Factory acceptance criteria pilot (opt-in)
+
+Group D carries one opt-in, read-only smoke check for the Factory acceptance
+criteria pilot (`factory_criteria_pilot.py`). It is off unless
+`E2E_FACTORY_CRITERIA_PILOT=1` is set, so an ordinary run skips it and the
+suite does not depend on a pilot fixture. It sends no mutation, needs no live
+credentials and calls no model. It reads `GET /api/factory/items` and checks
+that every reported criterion evidence record names its criterion, candidate head
+and tree, approval revision, profile digest and case, carries a recorded
+verifier identity and keeps only safe artifact references; that an item with a
+current failed required criterion is never `ready`; and, where Plan 2's
+`GET /api/factory/items/{id}/usage` answers, that its requests and timing
+totals are readable beside the recorded evidence. With no criteria evidence in
+the environment it skips, telling you to start the pilot in observe mode and
+retry. The isolated Go pilot in `web/bridge/factory_criteria_restart_pilot_test.go`
+(`TestFactoryCriteriaRestartPilot`) is the offline half: it proves a queued
+dependent stays blocked across a restart and becomes eligible after its
+predecessor's readiness, including the incorrect-fixture negative control. See
+`docs/factory-verification/acceptance-pilot.md`.
 
 ## Notes
 

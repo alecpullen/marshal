@@ -318,6 +318,64 @@ func TestWorkingDraftRouteOverrides(t *testing.T) {
 	}
 }
 
+// TestWorkingDraftPoolOverrideIsTheImplementerRoute pins how a working draft
+// that selects a host provider pool becomes a factory configuration (factory
+// provider pools design): the pool travels on the conversion, no pinned
+// implementer route is stated with it, and a model override the draft still
+// holds from before the person chose the pool does not turn the request into
+// the ambiguous pool-plus-route one the bridge refuses. A blank pool states
+// nothing, so a draft that kept its model override still converts with it.
+func TestWorkingDraftPoolOverrideIsTheImplementerRoute(t *testing.T) {
+	pooled := convertTestContent()
+	pooled.ImplementerPoolOverride = "pilot"
+	pooled.ReviewerOverride = ""
+	draft := WorkingDraft{ID: "draft-pool", ProjectRoot: "/projects/alpha", Version: 1, Content: pooled}
+	request, err := workingDraftFactoryRequest(draft, "pool-1")
+	if err != nil {
+		t.Fatalf("derived request: %v", err)
+	}
+	if got := request.Config.ImplementerPool; got != "pilot" {
+		t.Fatalf("implementer pool = %q, want pilot", got)
+	}
+	if len(request.Config.ImplementerRouting) != 0 {
+		t.Fatalf("implementer routing = %s, want none with a pool selected", request.Config.ImplementerRouting)
+	}
+	if len(request.Config.ReviewerRouting) != 0 {
+		t.Fatalf("reviewer routing = %s, want none: a pool covers the implementer alone", request.Config.ReviewerRouting)
+	}
+	// The reviewer's own route still travels with a pool: only the
+	// implementer's pinned route is dropped.
+	pooled.ReviewerOverride = "test/reviewer"
+	pooled.ReviewerThinkingOverride = "high"
+	request, err = workingDraftFactoryRequest(
+		WorkingDraft{ID: "draft-pool", ProjectRoot: "/projects/alpha", Version: 1, Content: pooled},
+		"pool-2",
+	)
+	if err != nil {
+		t.Fatalf("derived request: %v", err)
+	}
+	if string(request.Config.ReviewerRouting) != `{"model":"test/reviewer","thinking":"high"}` {
+		t.Fatalf("reviewer routing = %s, want the reviewer's own route", request.Config.ReviewerRouting)
+	}
+	// A blank pool leaves the pinned route exactly as it always was, so a draft
+	// written before pools existed converts unchanged.
+	plain := convertTestContent()
+	plain.ImplementerPoolOverride = "  "
+	request, err = workingDraftFactoryRequest(
+		WorkingDraft{ID: "draft-plain", ProjectRoot: "/projects/alpha", Version: 1, Content: plain},
+		"pool-3",
+	)
+	if err != nil {
+		t.Fatalf("derived request: %v", err)
+	}
+	if request.Config.ImplementerPool != "" {
+		t.Fatalf("implementer pool = %q, want none", request.Config.ImplementerPool)
+	}
+	if string(request.Config.ImplementerRouting) != `{"model":"test/model"}` {
+		t.Fatalf("implementer routing = %s, want the draft's model override", request.Config.ImplementerRouting)
+	}
+}
+
 // TestWorkingDraftExpectedChecksReadsCanonicalLines pins the raw-line grammar
 // the spec defines and the Dart parser implements: the first colon names the
 // kind, a commit status' context is the whole remainder of its line, and a

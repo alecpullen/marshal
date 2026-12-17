@@ -1,0 +1,5 @@
+Bug report, 17 December 2026 (operator, strix): a drain restart hung in its shutdown for 17 minutes with the daemon's socket down, until the operator sent SIGQUIT. The goroutine dump showed FactoryController.Quiesce waiting on two turn collectors parked in waitForTurnEnd whose contexts were never cancelled. After the kill, the new image refused the factory store's leftover owner.lock, consuming the launcher's single attempt, and needed `marshal daemon recover`.
+
+From docs/daemon/fast-restart.md (R2 decision 6): a step whose turn survived a restart is collected from that turn; Quiesce cancels the collection, Collect reports the cancellation, and the effect stays dispatched for the next boot to collect.
+
+Expected: a restart always finishes its shutdown, and a crash never leaves a store lock that blocks the next start.

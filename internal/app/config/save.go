@@ -43,6 +43,9 @@ func SaveProjectConfig(path string, cfg Config, layers Layers) error {
 		if err := validateProviderBaseURL(p.BaseURL); err != nil {
 			return fmt.Errorf("provider %q: %w", name, err)
 		}
+		if err := validateProviderHeaders(p.Headers); err != nil {
+			return fmt.Errorf("provider %q: %w", name, err)
+		}
 	}
 
 	// [providers] is user-global only: writeSections never emits it, so API
@@ -193,6 +196,9 @@ func SaveUserConfigSection(path string, cfg Config, baseline ...Config) error {
 	}
 	for name, p := range cfg.Providers {
 		if err := validateProviderBaseURL(p.BaseURL); err != nil {
+			return fmt.Errorf("provider %q: %w", name, err)
+		}
+		if err := validateProviderHeaders(p.Headers); err != nil {
 			return fmt.Errorf("provider %q: %w", name, err)
 		}
 	}
@@ -1328,6 +1334,12 @@ var staticHeaderRefused = map[string]bool{
 	"content-length":      true,
 	"host":                true,
 	"expect":              true,
+}
+
+// validateProviderHeaders is the factory provider-pools name for the same
+// check as ValidateProviderHeaders.
+func validateProviderHeaders(headers map[string]string) error {
+	return ValidateProviderHeaders(headers)
 }
 
 // ValidateProviderHeaders returns an error if a static provider request

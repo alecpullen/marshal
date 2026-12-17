@@ -38,6 +38,7 @@ type Anthropic struct {
 	capabilities         schema.ProviderCapabilities
 	thinkingBudget       int
 	thinkingBudgetMargin int
+	headers              map[string]string
 }
 
 func NewAnthropic(opts Options) (*Anthropic, error) {
@@ -50,6 +51,10 @@ func NewAnthropic(opts Options) (*Anthropic, error) {
 	client := opts.HTTPClient
 	if client == nil {
 		client = defaultHTTPClient()
+	}
+	client, err := withRequestBudget(client, opts.Budget)
+	if err != nil {
+		return nil, fmt.Errorf("provider %q: %w", opts.Name, err)
 	}
 	client = withStaticHeaders(client, opts.BaseURL, opts.Headers)
 	caps := schema.ProviderCapabilities{ToolCalling: true, JSONMode: false, StructuredOutput: false, Reasoning: true}
@@ -70,6 +75,7 @@ func NewAnthropic(opts Options) (*Anthropic, error) {
 		capabilities:         caps,
 		thinkingBudget:       opts.ThinkingBudget,
 		thinkingBudgetMargin: opts.ThinkingBudgetMargin,
+		headers:              cloneVendorHeaders(opts.Headers),
 	}, nil
 }
 

@@ -102,6 +102,11 @@ type providerWire struct {
 	ReasoningField    string `json:"reasoningField,omitempty"`
 	StructuredOutput  bool   `json:"structuredOutput,omitempty"`
 	TemperatureLocked bool   `json:"temperatureLocked,omitempty"`
+	// Headers are the provider's operator-configured static request headers.
+	// Header values are write-only: they never appear in a read view, whose
+	// JSON exposes only HeaderNames. The Go field is kept so Go callers can
+	// inspect the view directly.
+	Headers map[string]string `json:"-"`
 }
 
 // providerWrite is one provider as config/set_providers takes it: the same
@@ -129,6 +134,7 @@ func providerToWire(pc config.ProviderConfig) providerWire {
 		ReasoningSummary: pc.ReasoningSummary, ReasoningField: pc.ReasoningField,
 		StructuredOutput:  pc.StructuredOutput,
 		TemperatureLocked: pc.TemperatureLocked,
+		Headers:           pc.Headers,
 	}
 }
 
@@ -203,6 +209,7 @@ func (w providerWire) applyTo(pc config.ProviderConfig) config.ProviderConfig {
 	pc.ReasoningSummary, pc.StructuredOutput = w.ReasoningSummary, w.StructuredOutput
 	pc.ReasoningField = w.ReasoningField
 	pc.TemperatureLocked = w.TemperatureLocked
+	pc.Headers = w.Headers
 	return pc
 }
 

@@ -27,6 +27,7 @@ type OllamaNative struct {
 	capabilities   schema.ProviderCapabilities
 	keepAlive      string
 	replayThinking bool
+	headers        map[string]string
 
 	capsMu    sync.Mutex
 	capsCache map[string]ollamaModelCaps
@@ -44,6 +45,10 @@ func NewOllamaNative(opts Options) (*OllamaNative, error) {
 	client := opts.HTTPClient
 	if client == nil {
 		client = defaultHTTPClient()
+	}
+	client, err := withRequestBudget(client, opts.Budget)
+	if err != nil {
+		return nil, fmt.Errorf("provider %q: %w", opts.Name, err)
 	}
 	client = withStaticHeaders(client, opts.BaseURL, opts.Headers)
 	caps := DefaultCapabilities()
@@ -71,6 +76,7 @@ func NewOllamaNative(opts Options) (*OllamaNative, error) {
 		capabilities:   caps,
 		keepAlive:      opts.KeepAlive,
 		replayThinking: opts.ReasoningField != ReasoningFieldOff,
+		headers:        cloneVendorHeaders(opts.Headers),
 		capsCache:      make(map[string]ollamaModelCaps),
 	}, nil
 }

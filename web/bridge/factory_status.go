@@ -191,6 +191,25 @@ func factoryRetryNeedsRounds(i FactoryItem, next string) bool {
 	return factoryRepairRounds(i)+1 > factoryAllowance(i)
 }
 
+// factoryStepWorker is the worker the item's current step runs on: the worker
+// of the newest dispatched or uncertain effect that names one. It is nil when no
+// such step is in flight, and then the item's last listed worker is what a
+// status reports.
+func factoryStepWorker(i FactoryItem) *FactoryWorker {
+	for n := len(i.Effects) - 1; n >= 0; n-- {
+		e := i.Effects[n]
+		if e.Status != "dispatched" && e.Status != "uncertain" {
+			continue
+		}
+		if e.Worker == nil {
+			continue
+		}
+		w := *e.Worker
+		return &w
+	}
+	return nil
+}
+
 // factoryWorkerFacts reports the item's newest worker as the fleet holds it, and
 // what the retained checkout of its newest implementer contains (legibility spec
 // D1).
@@ -213,7 +232,11 @@ func (f *Fleet) factoryWorkerFacts(ctx context.Context, i FactoryItem) (worker *
 	if f == nil || len(i.Workers) == 0 {
 		return nil, "", 0, false
 	}
-	newest := i.Workers[len(i.Workers)-1]
+	newest := factoryStepWorker(i)
+	if newest == nil {
+		last := i.Workers[len(i.Workers)-1]
+		newest = &last
+	}
 	state := factoryWorkerStopped
 	if rt, err := f.runtimeForAgent(newest.AgentID); err == nil && rt != nil {
 		// A runtime is the only thing that makes a worker live: a parked worker
@@ -643,11 +666,19 @@ func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, qu
 		// reported whether or not it is what the item waits on: an item can
 		// hold a decision and a plan change at once, and both are the person's.
 		st.PendingRevision = factoryPendingPlanChange(item)
-		if next == "" && st.WaitingOn == contract.FactoryWaitingWorker && queue.checksAnswered(item, st.WaitingSince, now) {
-			// The scheduler owes the item its next step: its checks answered and
-			// the derivation made no step. The status says what it is about to
-			// do rather than leaving the person to guess (design D6).
-			st.WaitingReason = checksAnsweredReason(item)
+		if next == "" && st.WaitingOn == contract.FactoryWaitingWorker {
+			if reason := factoryCollectingTurn(item); reason != "" {
+				// The recovery pass is collecting a live worker's turn that
+				// kept running through a restart: the item waits on its worker
+				// and not on the person, and says so while the turn finishes.
+				st.WaitingReason = reason
+			} else if queue.checksAnswered(item, st.WaitingSince, now) {
+				// The scheduler owes the item its next step: its checks
+				// answered and the derivation made no step. The status says
+				// what it is about to do rather than leaving the person to
+				// guess (design D6).
+				st.WaitingReason = checksAnsweredReason(item)
+			}
 		}
 		// The request the worker is parked on travels with the status the
 		// item page already reads, so a person answers it there and the

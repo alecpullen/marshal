@@ -1,0 +1,5 @@
+Bug report, 17 December 2026 (operator, from the Studio on strix): after a drain restart, Factory provider pools showed under Needs you with "factory effect outcome uncertain: context canceled" while its implementer was still running the turn, and Self-resolving stops 1 showed as stopped for two minutes while the factory itself parked and resumed its workers. The UI should convey that these items are running and will settle by themselves.
+
+From docs/daemon/fast-restart.md, R2: a turn running when its connection closes keeps its pending approvals and questions, and the next connection collects its outcome. A step whose turn the journal named is collected from that turn when its worker's runtime is live; only a turn that is gone, or one the agent no longer names, stays uncertain.
+
+Expected: an item whose turn survived a restart reads as running, is not counted as needing a person, and moves on by itself; a person is asked only when the turn cannot be collected.

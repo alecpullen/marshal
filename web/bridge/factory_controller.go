@@ -5151,19 +5151,31 @@ func (c *FactoryController) tick(ctx context.Context) error {
 			if canceler, ok := c.effects.(interface {
 				Cancel(context.Context, FactoryItem) error
 			}); ok {
-				if err := canceler.Cancel(ctx, saved); err != nil {
-					_, err = c.internalUpdate(saved, "cancel_error", func(dst *FactoryItem) error {
-						dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "cancel_uncertain", Message: err.Error()})
+				if cancelErr := canceler.Cancel(ctx, saved); cancelErr != nil {
+					// A cancellation the item's destination did not
+					// acknowledge is this item's trouble: it is journalled
+					// against the item, the stop settles from the next
+					// observation, and the rest of the factory is still
+					// visited. The cancel's error and the journal write's
+					// error are kept apart: the cancel's is the one logged,
+					// so a write that answered nil can never be logged as
+					// the cancel that failed, and a write that failed is
+					// journalled and logged as the closure path above does.
+					_, jerr := c.internalUpdate(saved, "cancel_error", func(dst *FactoryItem) error {
+						dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "cancel_uncertain", Message: cancelErr.Error()})
 						return nil
 					})
-					// A cancellation the item's destination did not acknowledge
-					// is this item's trouble: it is journalled against the item,
-					// the stop settles from the next observation, and the rest of
-					// the factory is still visited.
 					if ctx.Err() != nil {
 						return ctx.Err()
 					}
-					c.logItemError(saved.ID, err)
+					c.logItemError(saved.ID, cancelErr)
+					// Losing the cancel_uncertain entry to another observer
+					// of the same item is not this item's failure: the
+					// winner's journal entry is the truth and the stop
+					// settles from the next observation.
+					if jerr != nil && !errors.Is(jerr, ErrFactoryConflict) {
+						c.logItemError(saved.ID, jerr)
+					}
 					continue
 				}
 			}
@@ -5241,16 +5253,27 @@ func (c *FactoryController) tick(ctx context.Context) error {
 // logItemError logs a scheduling failure of one item (or of a whole pass, under
 // its name), once per distinct message and again every five minutes while it
 // persists, so a failure that repeats every tick does not fill the log.
+//
+// A nil error is nothing to log and returns at once: a caller whose error was
+// consumed by something else logs nothing, and must not be the thing that panics
+// with obsMu held — a panic under that lock wedged the pass's own clean-up, and
+// every reader of the controller's observations behind it (reliability finding
+// 2, 17 December). The message is read before the lock is taken and nothing
+// that can panic runs under it, so no caller of this can leave it held.
 func (c *FactoryController) logItemError(id string, err error) {
+	if err == nil {
+		return
+	}
 	now := c.now()
+	message := err.Error()
 	c.obsMu.Lock()
 	if c.obs.logged == nil {
 		c.obs.logged = map[string]factoryLoggedError{}
 	}
 	prev, seen := c.obs.logged[id]
-	quiet := seen && prev.message == err.Error() && now.Sub(prev.at) < 5*time.Minute
+	quiet := seen && prev.message == message && now.Sub(prev.at) < 5*time.Minute
 	if !quiet {
-		c.obs.logged[id] = factoryLoggedError{message: err.Error(), at: now}
+		c.obs.logged[id] = factoryLoggedError{message: message, at: now}
 	}
 	c.obsMu.Unlock()
 	if !quiet {

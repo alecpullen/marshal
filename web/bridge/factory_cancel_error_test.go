@@ -112,9 +112,12 @@ func TestAFailedCancelDoesNotWedgeThePass(t *testing.T) {
 	}
 
 	// Every stopping item was cancelled once and its failure journalled against
-	// it: the item beside the first was still visited.
-	if got := effects.cancels(); len(got) != 2 || got[0] != first.ID || got[1] != next.ID {
-		t.Fatalf("cancellations = %v, want the first item then the one beside it", got)
+	// it: the item beside the one whose cancel failed was still visited.
+	// The store lists by id rather than by creation, so the two are counted as
+	// a set.
+	if got := effects.cancels(); len(got) != 2 ||
+		!((got[0] == first.ID && got[1] == next.ID) || (got[0] == next.ID && got[1] == first.ID)) {
+		t.Fatalf("cancellations = %v, want one for %s and one for %s", got, first.ID, next.ID)
 	}
 	for _, id := range []string{first.ID, next.ID} {
 		saved := currentItem(t, s, id)
@@ -134,5 +137,48 @@ func TestAFailedCancelDoesNotWedgeThePass(t *testing.T) {
 	case <-health:
 	case <-time.After(10 * time.Second):
 		t.Fatal("a health read blocked on the observation lock the cancelled pass held")
+	}
+}
+
+// TestLogItemErrorIgnoresNilAndReleasesTheLock covers the log call that panicked
+// on the nil error the journalling left behind.
+//
+// A nil error is nothing to log: it is ignored rather than read, and the
+// observation lock is free both before and after — the lock is what the panic
+// held while the pass's own clean-up, every health read and every item status
+// blocked on it. A real failure is still recorded once per distinct message and
+// held back while it repeats.
+func TestLogItemErrorIgnoresNilAndReleasesTheLock(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Date(2026, 12, 17, 7, 38, 15, 0, time.UTC)
+	c := NewFactoryController(s, &loopEffects{store: s}, func() time.Time { return now })
+
+	c.logItemError("item-1", nil)
+	if !c.obsMu.TryLock() {
+		t.Fatal("a log call with a nil error left obsMu held")
+	}
+	c.obsMu.Unlock()
+	if _, ok := c.obs.logged["item-1"]; ok {
+		t.Fatal("a nil error was recorded as the item's failure")
+	}
+
+	// A real failure is recorded, and the same message again inside the quiet
+	// window is not recorded a second time.
+	c.logItemError("item-1", errCancelUnknownAgent)
+	if _, ok := c.obs.logged["item-1"]; !ok {
+		t.Fatal("the item's failure was not recorded")
+	}
+	if !c.obsMu.TryLock() {
+		t.Fatal("a log call with a real error left obsMu held")
+	}
+	c.obsMu.Unlock()
+	c.obs.logged["item-1"] = factoryLoggedError{message: errCancelUnknownAgent.Error(), at: now}
+	c.logItemError("item-1", errCancelUnknownAgent)
+	if got := c.obs.logged["item-1"].at; !got.Equal(now) {
+		t.Fatalf("a repeated failure was recorded again at %v, want the first record kept", got)
 	}
 }

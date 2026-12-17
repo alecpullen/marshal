@@ -36,6 +36,9 @@ const (
 	// CodeVisionUnsupported is the refusal for a prompt that carries images on a
 	// route that cannot take them.
 	CodeVisionUnsupported ErrorCode = "vision_unsupported"
+	// CodeProviderExists is the refusal of a create-only provider write when
+	// the name already exists. The existing endpoint and credentials stay.
+	CodeProviderExists ErrorCode = "provider_exists"
 )
 
 // Error is an agent-side error with a code.

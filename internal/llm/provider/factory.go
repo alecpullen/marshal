@@ -79,12 +79,12 @@ func NewFromConfigWithBudgets(name string, pc config.ProviderConfig, dataDir str
 			Name:             name,
 			BaseURL:          pc.BaseURL,
 			APIKey:           apiKey,
+			Headers:          pc.Headers,
 			Capabilities:     &caps,
 			ReasoningSummary: pc.ReasoningSummary,
 			ReasoningField:   pc.ReasoningField,
 			SessionID:        sessionID,
 			Budget:           budget,
-			Headers:          pc.Headers,
 		})
 	case "ollama":
 		apiKey, err := ResolveAPIKey(pc)
@@ -113,11 +113,11 @@ func NewFromConfigWithBudgets(name string, pc config.ProviderConfig, dataDir str
 			Name:           name,
 			BaseURL:        pc.BaseURL,
 			APIKey:         apiKey,
+			Headers:        pc.Headers,
 			Capabilities:   &caps,
 			KeepAlive:      keepAlive,
 			ReasoningField: pc.ReasoningField,
 			Budget:         budget,
-			Headers:        pc.Headers,
 		})
 	case "anthropic":
 		apiKey, err := ResolveAPIKey(pc)
@@ -132,13 +132,13 @@ func NewFromConfigWithBudgets(name string, pc config.ProviderConfig, dataDir str
 			Name:                 name,
 			BaseURL:              pc.BaseURL,
 			APIKey:               apiKey,
+			Headers:              pc.Headers,
 			Capabilities:         &caps,
 			ThinkingBudget:       pc.ThinkingBudget,
 			ModelThinking:        cachedThinkingOptions(dataDir, name, pc),
 			ThinkingLookup:       func(model string) *schema.ThinkingOptions { return cachedThinkingOptions(dataDir, name, pc)[model] },
 			ThinkingBudgetMargin: thinkingBudgetMargin,
 			Budget:               budget,
-			Headers:              pc.Headers,
 		})
 	case "openai_codex":
 		// The resolver's engine: under the default adapter that is the

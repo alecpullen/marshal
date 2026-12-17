@@ -99,7 +99,7 @@ api_key_env = "OPENSCALE_API_KEY"
 // behavior: a malformed name, a value carrying a CR/LF (header injection),
 // or a credential header is refused before it reaches the adapter.
 func TestValidateProviderHeaders(t *testing.T) {
-	if err := validateProviderHeaders(map[string]string{
+	if err := ValidateProviderHeaders(map[string]string{
 		"X-Wait-For-Slot": "false",
 	}); err != nil {
 		t.Fatalf("valid headers refused: %v", err)
@@ -116,7 +116,7 @@ func TestValidateProviderHeaders(t *testing.T) {
 		"Content-Length": {"Content-Length": "0"},
 	}
 	for name, headers := range bad {
-		if err := validateProviderHeaders(headers); err == nil {
+		if err := ValidateProviderHeaders(headers); err == nil {
 			t.Fatalf("%s: want an error, got nil", name)
 		}
 	}

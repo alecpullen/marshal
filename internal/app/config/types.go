@@ -152,6 +152,7 @@ type VerificationProfileConfig struct {
 	TimeoutSeconds int      `toml:"timeout_seconds,omitempty"`
 	Capability     string   `toml:"capability,omitempty"`
 	Image          string   `toml:"image,omitempty"`
+	Cases          []string `toml:"cases,omitempty"`
 }
 
 // BudgetsConfig holds spend caps. It is user-global only (project configs
@@ -989,6 +990,13 @@ type ProviderConfig struct {
 	// credential-only inheritance, so a project-level entry that redefines a
 	// global provider without this flag resets it to false.
 	TemperatureLocked bool `toml:"temperature_locked"`
+	// Headers are optional vendor-specific HTTP headers the adapter sends on
+	// every inference request to this provider — OpenScale's
+	// "X-Wait-For-Slot: false" is the example (factory provider pools
+	// design). They are applied after the adapter's own headers, so an
+	// operator can override a vendor default. Credentials belong in
+	// api_key/api_key_env, never here: validation refuses Authorization.
+	Headers map[string]string `toml:"headers,omitempty"`
 }
 
 // ExternalAgentConfig is one [external_agents.<name>] table: a program that

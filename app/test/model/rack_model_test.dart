@@ -5,6 +5,7 @@ import 'package:marshal_app/src/model/rack_model.dart';
 import 'package:marshal_app/src/model/thread_ref.dart';
 
 import 'support.dart';
+import '../support/screens.dart' show resumedWorkerItem;
 
 ThreadRef _agentThread({
   required String id,
@@ -114,6 +115,19 @@ void main() {
     // The parked worker is on the earlier host, but a resting worker never
     // takes a slot ahead of a working one.
     expect(rack.map((s) => s.agentId), ['z-impl', 'a-rev']);
+  });
+
+  test('a resumed worker is running, not finished from its old spawn', () {
+    final rack = buildWorkerRack(
+      items: [(host: 'local', item: resumedWorkerItem())],
+      independentAgents: const [],
+    );
+
+    // The worker's spawn completed before it was parked and resumed; its
+    // newest step is dispatched, so the rack draws it running
+    // (resumed-worker-transcript).
+    expect(rack.single.status, ThreadStatus.running);
+    expect(rack.single.parked, isFalse);
   });
 
   test(

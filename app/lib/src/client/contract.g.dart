@@ -1356,6 +1356,8 @@ class AuditRecord {
     required this.status,
     this.reason,
     this.requestID,
+    this.summary,
+    this.changes,
   });
 
   /// TS is when the request was answered, RFC 3339 with nanoseconds, UTC.
@@ -1397,6 +1399,17 @@ class AuditRecord {
   /// RequestID is the caller's own request id, when it sent one: a retry is
   /// then readable as a retry.
   final String? requestID;
+  /// Summary is the record's one fragment: its verb and what it acts on, as
+  /// a sentence that follows the actor ("changed the factory's host
+  /// settings"). The daemon writes it from its own table when it records
+  /// (D7). It is empty on a record written before summaries existed, and
+  /// a reader must accept that.
+  final String? summary;
+  /// Changes are the fields a settings write changed, each with its name
+  /// and, only when the field is on the allowlist, its new value (D8). It
+  /// is empty on a record of anything but a settings write, and on a
+  /// record written before changes were recorded.
+  final List<AuditChange>? changes;
 
   factory AuditRecord.fromJson(Map<String, dynamic> json) {
     return AuditRecord(
@@ -1420,6 +1433,11 @@ class AuditRecord {
       status: (json['status'] as num).toInt(),
       reason: json['reason'] as String?,
       requestID: json['requestId'] as String?,
+      summary: json['summary'] as String?,
+      changes: _listOrNull(
+        json['changes'],
+        (value) => _object(value, AuditChange.fromJson),
+      ),
     );
   }
 
@@ -1458,6 +1476,46 @@ class AuditRecord {
     }
     if (requestID != null) {
       json['requestId'] = requestID;
+    }
+    if (summary != null) {
+      json['summary'] = summary;
+    }
+    if (changes != null) {
+      json['changes'] = [
+        for (final value in changes!) value.toJson(),
+      ];
+    }
+    return json;
+  }
+}
+
+/// AuditChange is one field a settings write changed (D8): the field's name and,
+/// only when the field is on the allowlist, its new value as one short line of
+/// plain text. A field not on the allowlist has no value at all.
+class AuditChange {
+  const AuditChange({
+    required this.field,
+    this.value,
+  });
+
+  /// Field is the setting's name, as the settings document names it.
+  final String field;
+  /// Value is the field's new value, cut to one short line, and set only
+  /// when the field is on the allowlist.
+  final String? value;
+
+  factory AuditChange.fromJson(Map<String, dynamic> json) {
+    return AuditChange(
+      field: json['field'] as String,
+      value: json['value'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['field'] = field;
+    if (value != null) {
+      json['value'] = value;
     }
     return json;
   }
@@ -7326,6 +7384,7 @@ class WorkingDraftContent {
     required this.targetBranchOverride,
     required this.workspaceOverride,
     required this.implementerOverride,
+    this.implementerPoolOverride,
     required this.reviewerOverride,
     this.implementerThinkingOverride,
     this.reviewerThinkingOverride,
@@ -7340,6 +7399,7 @@ class WorkingDraftContent {
     required this.implementerAuto,
     required this.noRequiredCIAcknowledged,
     this.backlogEntryID,
+    this.acceptanceCriteria,
   });
 
   final String title;
@@ -7349,6 +7409,12 @@ class WorkingDraftContent {
   final String targetBranchOverride;
   final String workspaceOverride;
   final String implementerOverride;
+  /// ImplementerPoolOverride names the host provider pool an implementer
+  /// turn draws its route from (factory provider pools design). Empty means no
+  /// pool: the draft states a model or follows the project's defaults. A
+  /// draft selects either a pool or a pinned implementer route, never both,
+  /// so a pool override drops the model override.
+  final String? implementerPoolOverride;
   final String reviewerOverride;
   /// ImplementerThinkingOverride and ReviewerThinkingOverride name the
   /// effort each pipeline role starts a turn at. Empty means "the model's
@@ -7371,6 +7437,10 @@ class WorkingDraftContent {
   /// client that does not know the backlog has none, and converts as it
   /// always did.
   final String? backlogEntryID;
+  /// AcceptanceCriteria are the draft's structured acceptance criteria (design
+  /// D4), kept while the handoff is edited so conversion stores them. It is
+  /// optional, so a draft saved before criteria existed keeps its bytes.
+  final List<FactoryAcceptanceCriterion>? acceptanceCriteria;
 
   factory WorkingDraftContent.fromJson(Map<String, dynamic> json) {
     return WorkingDraftContent(
@@ -7381,6 +7451,7 @@ class WorkingDraftContent {
       targetBranchOverride: json['targetBranchOverride'] as String,
       workspaceOverride: json['workspaceOverride'] as String,
       implementerOverride: json['implementerOverride'] as String,
+      implementerPoolOverride: json['implementerPoolOverride'] as String?,
       reviewerOverride: json['reviewerOverride'] as String,
       implementerThinkingOverride: json['implementerThinkingOverride'] as String?,
       reviewerThinkingOverride: json['reviewerThinkingOverride'] as String?,
@@ -7395,6 +7466,10 @@ class WorkingDraftContent {
       implementerAuto: json['implementerAuto'] as bool,
       noRequiredCIAcknowledged: json['noRequiredCiAcknowledged'] as bool,
       backlogEntryID: json['backlogEntryId'] as String?,
+      acceptanceCriteria: _listOrNull(
+        json['acceptanceCriteria'],
+        (value) => _object(value, FactoryAcceptanceCriterion.fromJson),
+      ),
     );
   }
 
@@ -7407,6 +7482,9 @@ class WorkingDraftContent {
     json['targetBranchOverride'] = targetBranchOverride;
     json['workspaceOverride'] = workspaceOverride;
     json['implementerOverride'] = implementerOverride;
+    if (implementerPoolOverride != null) {
+      json['implementerPoolOverride'] = implementerPoolOverride;
+    }
     json['reviewerOverride'] = reviewerOverride;
     if (implementerThinkingOverride != null) {
       json['implementerThinkingOverride'] = implementerThinkingOverride;
@@ -7426,6 +7504,11 @@ class WorkingDraftContent {
     json['noRequiredCiAcknowledged'] = noRequiredCIAcknowledged;
     if (backlogEntryID != null) {
       json['backlogEntryId'] = backlogEntryID;
+    }
+    if (acceptanceCriteria != null) {
+      json['acceptanceCriteria'] = [
+        for (final value in acceptanceCriteria!) value.toJson(),
+      ];
     }
     return json;
   }
@@ -9483,6 +9566,7 @@ class FactoryPrePublishProfile {
     required this.digest,
     required this.available,
     this.reason,
+    this.cases,
   });
 
   final String name;
@@ -9496,6 +9580,11 @@ class FactoryPrePublishProfile {
   final String digest;
   final bool available;
   final String? reason;
+  /// Cases are the stable test case IDs this profile defines. A Factory
+  /// acceptance criterion names one of them; it is optional and omitted when
+  /// the profile declares none, so descriptors journalled before cases existed
+  /// keep their bytes.
+  final List<String>? cases;
 
   factory FactoryPrePublishProfile.fromJson(Map<String, dynamic> json) {
     return FactoryPrePublishProfile(
@@ -9516,6 +9605,10 @@ class FactoryPrePublishProfile {
       digest: json['digest'] as String,
       available: json['available'] as bool,
       reason: json['reason'] as String?,
+      cases: _listOrNull(
+        json['cases'],
+        (value) => value as String,
+      ),
     );
   }
 
@@ -9539,6 +9632,157 @@ class FactoryPrePublishProfile {
     }
     json['digest'] = digest;
     json['available'] = available;
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    if (cases != null) {
+      json['cases'] = cases!;
+    }
+    return json;
+  }
+}
+
+/// FactoryAcceptanceCriterion is one structured acceptance criterion a Factory
+/// draft declares (design D4). It carries a unique stable ID, a short observable
+/// assertion, the name of an approved verification profile, a stable test case
+/// ID from that profile, and its mode: observe (evidence only) or required (a
+/// pass is needed before the item is ready). The profile is a name only; the
+/// bridge resolves its descriptor and freezes it at approval.
+class FactoryAcceptanceCriterion {
+  const FactoryAcceptanceCriterion({
+    required this.id,
+    required this.assertion,
+    required this.profile,
+    required this.caseID,
+    required this.mode,
+  });
+
+  final String id;
+  final String assertion;
+  final String profile;
+  final String caseID;
+  final String mode;
+
+  factory FactoryAcceptanceCriterion.fromJson(Map<String, dynamic> json) {
+    return FactoryAcceptanceCriterion(
+      id: json['id'] as String,
+      assertion: json['assertion'] as String,
+      profile: json['profile'] as String,
+      caseID: json['caseId'] as String,
+      mode: json['mode'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['assertion'] = assertion;
+    json['profile'] = profile;
+    json['caseId'] = caseID;
+    json['mode'] = mode;
+    return json;
+  }
+}
+
+/// FactoryResolvedAcceptanceCriterion is one criterion with the profile
+/// descriptor digest the host resolved when the approval was frozen. It is what
+/// an approval stores: a later catalog change moves the digest and is refused as
+/// changed rather than silently running under the older approval.
+class FactoryResolvedAcceptanceCriterion {
+  const FactoryResolvedAcceptanceCriterion({
+    required this.id,
+    required this.assertion,
+    required this.profile,
+    required this.profileDigest,
+    required this.caseID,
+    required this.mode,
+  });
+
+  final String id;
+  final String assertion;
+  final String profile;
+  final String profileDigest;
+  final String caseID;
+  final String mode;
+
+  factory FactoryResolvedAcceptanceCriterion.fromJson(Map<String, dynamic> json) {
+    return FactoryResolvedAcceptanceCriterion(
+      id: json['id'] as String,
+      assertion: json['assertion'] as String,
+      profile: json['profile'] as String,
+      profileDigest: json['profileDigest'] as String,
+      caseID: json['caseId'] as String,
+      mode: json['mode'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['assertion'] = assertion;
+    json['profile'] = profile;
+    json['profileDigest'] = profileDigest;
+    json['caseId'] = caseID;
+    json['mode'] = mode;
+    return json;
+  }
+}
+
+/// FactoryDryRunAcceptanceCriterion is one resolution a dry run reports beside
+/// the criterion it resolves: the descriptor digest, the workspace capability,
+/// and whether the host can run it. Reason explains a criterion that cannot run
+/// without carrying a host path or descriptor.
+class FactoryDryRunAcceptanceCriterion {
+  const FactoryDryRunAcceptanceCriterion({
+    required this.id,
+    required this.assertion,
+    required this.profile,
+    this.profileDigest,
+    this.workspaceCapability,
+    required this.caseID,
+    required this.mode,
+    required this.runnable,
+    this.reason,
+  });
+
+  final String id;
+  final String assertion;
+  final String profile;
+  final String? profileDigest;
+  final String? workspaceCapability;
+  final String caseID;
+  final String mode;
+  final bool runnable;
+  final String? reason;
+
+  factory FactoryDryRunAcceptanceCriterion.fromJson(Map<String, dynamic> json) {
+    return FactoryDryRunAcceptanceCriterion(
+      id: json['id'] as String,
+      assertion: json['assertion'] as String,
+      profile: json['profile'] as String,
+      profileDigest: json['profileDigest'] as String?,
+      workspaceCapability: json['workspaceCapability'] as String?,
+      caseID: json['caseId'] as String,
+      mode: json['mode'] as String,
+      runnable: json['runnable'] as bool,
+      reason: json['reason'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['assertion'] = assertion;
+    json['profile'] = profile;
+    if (profileDigest != null) {
+      json['profileDigest'] = profileDigest;
+    }
+    if (workspaceCapability != null) {
+      json['workspaceCapability'] = workspaceCapability;
+    }
+    json['caseId'] = caseID;
+    json['mode'] = mode;
+    json['runnable'] = runnable;
     if (reason != null) {
       json['reason'] = reason;
     }
@@ -9758,6 +10002,7 @@ class FactoryConfig {
     this.prePushCheck,
     this.prePublishProfile,
     this.ocr,
+    this.implementerPool,
   });
 
   final String repoID;
@@ -9805,6 +10050,12 @@ class FactoryConfig {
   /// It is omitted when unset, so a configuration written before it existed
   /// keeps its bytes and publishes exactly as it did.
   final FactoryOCRConfig? ocr;
+  /// ImplementerPool names the host provider pool an implementer's turns draw
+  /// their route from. It is opt-in: an empty pool leaves the pinned
+  /// ImplementerRouting exactly as it was, and selecting both a pool and a
+  /// pinned implementer routing is refused as ambiguous. It is omitted when
+  /// empty, so a configuration written before pools existed keeps its bytes.
+  final String? implementerPool;
 
   factory FactoryConfig.fromJson(Map<String, dynamic> json) {
     return FactoryConfig(
@@ -9844,6 +10095,7 @@ class FactoryConfig {
         json['ocr'],
         FactoryOCRConfig.fromJson,
       ),
+      implementerPool: json['implementerPool'] as String?,
     );
   }
 
@@ -9883,6 +10135,9 @@ class FactoryConfig {
     }
     if (ocr != null) {
       json['ocr'] = ocr!.toJson();
+    }
+    if (implementerPool != null) {
+      json['implementerPool'] = implementerPool;
     }
     return json;
   }
@@ -10003,6 +10258,7 @@ class FactoryCreate {
     this.refreshSources,
     this.submissionID,
     this.priority,
+    this.acceptanceCriteria,
   });
 
   final String requestID;
@@ -10049,6 +10305,10 @@ class FactoryCreate {
   /// its bytes, and "" means normal — the canonical shape a draft authored at
   /// normal stores.
   final String? priority;
+  /// AcceptanceCriteria are the structured criteria the draft declares (design
+  /// D4). It is optional, so a prose-only plan — and every draft written
+  /// before criteria existed — stores exactly the bytes it always did.
+  final List<FactoryAcceptanceCriterion>? acceptanceCriteria;
 
   factory FactoryCreate.fromJson(Map<String, dynamic> json) {
     return FactoryCreate(
@@ -10092,6 +10352,10 @@ class FactoryCreate {
       refreshSources: json['refreshSources'] as bool?,
       submissionID: json['submissionId'] as String?,
       priority: json['priority'] as String?,
+      acceptanceCriteria: _listOrNull(
+        json['acceptanceCriteria'],
+        (value) => _object(value, FactoryAcceptanceCriterion.fromJson),
+      ),
     );
   }
 
@@ -10135,6 +10399,11 @@ class FactoryCreate {
     if (priority != null) {
       json['priority'] = priority;
     }
+    if (acceptanceCriteria != null) {
+      json['acceptanceCriteria'] = [
+        for (final value in acceptanceCriteria!) value.toJson(),
+      ];
+    }
     return json;
   }
 }
@@ -10154,6 +10423,9 @@ class FactoryApproval {
     required this.approvedAt,
     this.routeOnly,
     this.prePublish,
+    this.implementerPoolRoutes,
+    this.acceptanceCriteria,
+    this.acceptanceCriteriaDigest,
   });
 
   final int revision;
@@ -10195,6 +10467,20 @@ class FactoryApproval {
   /// that selected no profile — including every approval journalled before
   /// profiles existed — carries none and keeps its bytes.
   final FactoryPrePublishProfile? prePublish;
+  /// ImplementerPoolRoutes is the ordered route list the approval's implementer
+  /// pool selection resolved to when this revision was approved. It is frozen
+  /// here so a host settings edit cannot change an approved item's route order
+  /// or add a provider to it. It is optional and omitted when the approval
+  /// selected no pool, so a record journalled before pools existed keeps its
+  /// bytes.
+  final List<FactoryProviderPoolRoute>? implementerPoolRoutes;
+  /// AcceptanceCriteria are the resolved criteria this revision froze, each
+  /// naming the profile descriptor digest the host computed. AcceptanceCriteriaDigest
+  /// binds them. Both are optional: an approval of a prose-only plan — and
+  /// every approval journalled before criteria existed — carries neither and
+  /// keeps its bytes.
+  final List<FactoryResolvedAcceptanceCriterion>? acceptanceCriteria;
+  final String? acceptanceCriteriaDigest;
 
   factory FactoryApproval.fromJson(Map<String, dynamic> json) {
     return FactoryApproval(
@@ -10232,6 +10518,15 @@ class FactoryApproval {
         json['prePublish'],
         FactoryPrePublishProfile.fromJson,
       ),
+      implementerPoolRoutes: _listOrNull(
+        json['implementerPoolRoutes'],
+        (value) => _object(value, FactoryProviderPoolRoute.fromJson),
+      ),
+      acceptanceCriteria: _listOrNull(
+        json['acceptanceCriteria'],
+        (value) => _object(value, FactoryResolvedAcceptanceCriterion.fromJson),
+      ),
+      acceptanceCriteriaDigest: json['acceptanceCriteriaDigest'] as String?,
     );
   }
 
@@ -10263,6 +10558,19 @@ class FactoryApproval {
     }
     if (prePublish != null) {
       json['prePublish'] = prePublish!.toJson();
+    }
+    if (implementerPoolRoutes != null) {
+      json['implementerPoolRoutes'] = [
+        for (final value in implementerPoolRoutes!) value.toJson(),
+      ];
+    }
+    if (acceptanceCriteria != null) {
+      json['acceptanceCriteria'] = [
+        for (final value in acceptanceCriteria!) value.toJson(),
+      ];
+    }
+    if (acceptanceCriteriaDigest != null) {
+      json['acceptanceCriteriaDigest'] = acceptanceCriteriaDigest;
     }
     return json;
   }
@@ -11725,8 +12033,10 @@ class FactoryEffect {
     this.preTurn,
     this.delegated,
     this.resumeTo,
+    this.bootID,
     this.yieldRequested,
     this.directCIRepair,
+    this.poolRoute,
   });
 
   /// Outcome retains accepted stop reasons and confirmed adapter evidence.
@@ -11765,6 +12075,13 @@ class FactoryEffect {
   /// resolved. It is empty on every other effect, and omitted then, so a
   /// record journalled before it existed keeps its bytes.
   final String? resumeTo;
+  /// BootID is the process generation that dispatched this effect, recorded as
+  /// the effect is sent. It is the factory's proof that a restart, and not the
+  /// step itself, left the effect in flight: an effect whose BootID differs
+  /// from the running daemon's boot was dispatched by a process that is gone
+  /// (design D1). It is empty on an effect that was never dispatched, and
+  /// omitted then, so a record journalled before it existed keeps its bytes.
+  final String? bootID;
   /// YieldRequested is the operator's request, recorded before the turn is
   /// paused, that this running worker turn yield at a safe point instead of
   /// being waited for (fast restart 5, R5). It is set only on a dispatched
@@ -11778,6 +12095,14 @@ class FactoryEffect {
   /// implementation effect that consumes the shortcut, and omitted otherwise,
   /// so a record journalled before it existed keeps its bytes.
   final FactoryDirectCIRepair? directCIRepair;
+  /// PoolRoute is the route the host controller selected for this implementer
+  /// turn from the approval's frozen implementer pool (factory provider pools
+  /// design). It is recorded in the same append that dispatches the turn, so a
+  /// restart recovers the same reservation and asks the agent for the turn on
+  /// the same route; the reservation is released only when the turn settles.
+  /// It is absent for a turn outside a pool and for an older effect, which
+  /// keeps its bytes.
+  final FactoryProviderPoolRoute? poolRoute;
 
   factory FactoryEffect.fromJson(Map<String, dynamic> json) {
     return FactoryEffect(
@@ -11812,10 +12137,15 @@ class FactoryEffect {
         FactoryDelegatedTurn.fromJson,
       ),
       resumeTo: json['resumeTo'] as String?,
+      bootID: json['bootId'] as String?,
       yieldRequested: json['yieldRequested'] as bool?,
       directCIRepair: _objectOrNull(
         json['directCiRepair'],
         FactoryDirectCIRepair.fromJson,
+      ),
+      poolRoute: _objectOrNull(
+        json['poolRoute'],
+        FactoryProviderPoolRoute.fromJson,
       ),
     );
   }
@@ -11848,11 +12178,17 @@ class FactoryEffect {
     if (resumeTo != null) {
       json['resumeTo'] = resumeTo;
     }
+    if (bootID != null) {
+      json['bootId'] = bootID;
+    }
     if (yieldRequested != null) {
       json['yieldRequested'] = yieldRequested;
     }
     if (directCIRepair != null) {
       json['directCiRepair'] = directCIRepair!.toJson();
+    }
+    if (poolRoute != null) {
+      json['poolRoute'] = poolRoute!.toJson();
     }
     return json;
   }
@@ -13841,6 +14177,7 @@ class FactoryDryRunItem {
     this.notAlongside,
     this.refusal,
     this.priority,
+    this.acceptanceCriteria,
   });
 
   final String? key;
@@ -13855,6 +14192,10 @@ class FactoryDryRunItem {
   /// (`urgent | high | normal | low`): a dry run reports the resolved value
   /// rather than the sparse one, so a client can show what the item would be.
   final String? priority;
+  /// AcceptanceCriteria is the resolved evidence for the draft's criteria:
+  /// each criterion with its profile descriptor digest, workspace capability
+  /// and whether it can run. It is absent for a prose-only plan.
+  final List<FactoryDryRunAcceptanceCriterion>? acceptanceCriteria;
 
   factory FactoryDryRunItem.fromJson(Map<String, dynamic> json) {
     return FactoryDryRunItem(
@@ -13885,6 +14226,10 @@ class FactoryDryRunItem {
         FactoryRefusalView.fromJson,
       ),
       priority: json['priority'] as String?,
+      acceptanceCriteria: _listOrNull(
+        json['acceptanceCriteria'],
+        (value) => _object(value, FactoryDryRunAcceptanceCriterion.fromJson),
+      ),
     );
   }
 
@@ -13908,6 +14253,11 @@ class FactoryDryRunItem {
     }
     if (priority != null) {
       json['priority'] = priority;
+    }
+    if (acceptanceCriteria != null) {
+      json['acceptanceCriteria'] = [
+        for (final value in acceptanceCriteria!) value.toJson(),
+      ];
     }
     return json;
   }
@@ -14111,6 +14461,7 @@ class FactoryDefaultsView {
     required this.repositories,
     this.models,
     this.modelsUnavailable,
+    this.verificationProfiles,
     required this.settingsVersion,
   });
 
@@ -14122,6 +14473,12 @@ class FactoryDefaultsView {
   /// read the fields and send its own routes.
   final List<FactoryDefaultsModel>? models;
   final String? modelsUnavailable;
+  /// VerificationProfiles are the host's approved verification profiles a
+  /// draft may select a criterion from (design D4): each name, its stable case
+  /// IDs and whether the host can run it. They carry no executable, path or
+  /// argv, and are absent when the host serves no catalog, so a legacy host
+  /// keeps the defaults answer it always gave.
+  final List<FactoryVerificationProfileView>? verificationProfiles;
   final String settingsVersion;
 
   factory FactoryDefaultsView.fromJson(Map<String, dynamic> json) {
@@ -14143,6 +14500,10 @@ class FactoryDefaultsView {
         (value) => _object(value, FactoryDefaultsModel.fromJson),
       ),
       modelsUnavailable: json['modelsUnavailable'] as String?,
+      verificationProfiles: _listOrNull(
+        json['verificationProfiles'],
+        (value) => _object(value, FactoryVerificationProfileView.fromJson),
+      ),
       settingsVersion: json['settingsVersion'] as String,
     );
   }
@@ -14164,7 +14525,73 @@ class FactoryDefaultsView {
     if (modelsUnavailable != null) {
       json['modelsUnavailable'] = modelsUnavailable;
     }
+    if (verificationProfiles != null) {
+      json['verificationProfiles'] = [
+        for (final value in verificationProfiles!) value.toJson(),
+      ];
+    }
     json['settingsVersion'] = settingsVersion;
+    return json;
+  }
+}
+
+/// FactoryVerificationProfileView is one host-advertised verification profile a
+/// draft or a revision may select: its name, the stable case IDs it defines, and
+/// whether the host can run it. It deliberately carries no command, executable
+/// or project path.
+class FactoryVerificationProfileView {
+  const FactoryVerificationProfileView({
+    required this.name,
+    this.cases,
+    this.workspaceCapability,
+    this.timeoutSeconds,
+    this.digest,
+    required this.available,
+    this.reason,
+  });
+
+  final String name;
+  final List<String>? cases;
+  final String? workspaceCapability;
+  final int? timeoutSeconds;
+  final String? digest;
+  final bool available;
+  final String? reason;
+
+  factory FactoryVerificationProfileView.fromJson(Map<String, dynamic> json) {
+    return FactoryVerificationProfileView(
+      name: json['name'] as String,
+      cases: _listOrNull(
+        json['cases'],
+        (value) => value as String,
+      ),
+      workspaceCapability: json['workspaceCapability'] as String?,
+      timeoutSeconds: (json['timeoutSeconds'] as num?)?.toInt(),
+      digest: json['digest'] as String?,
+      available: json['available'] as bool,
+      reason: json['reason'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['name'] = name;
+    if (cases != null) {
+      json['cases'] = cases!;
+    }
+    if (workspaceCapability != null) {
+      json['workspaceCapability'] = workspaceCapability;
+    }
+    if (timeoutSeconds != null) {
+      json['timeoutSeconds'] = timeoutSeconds;
+    }
+    if (digest != null) {
+      json['digest'] = digest;
+    }
+    json['available'] = available;
+    if (reason != null) {
+      json['reason'] = reason;
+    }
     return json;
   }
 }
@@ -14295,6 +14722,8 @@ class FactoryHostSettings {
     this.diskFloor,
     this.providerLimitPercent,
     this.bundleLimit,
+    this.providerPools,
+    this.providerBudgets,
   });
 
   final int lanes;
@@ -14323,6 +14752,18 @@ class FactoryHostSettings {
   /// repository is about 330 MB, so a first full bundle fits (multi-host
   /// factory design H3).
   final int? bundleLimit;
+  /// ProviderPools are the named, ordered inference routes an implementer may
+  /// draw from (factory provider pools design). A draft selects one by name
+  /// through its configuration's ImplementerPool; the approval freezes the
+  /// ordered routes it resolved, so a host edit here cannot change an approved
+  /// item. They are omitted when empty, so a host that never wrote a pool keeps
+  /// the bytes it had.
+  final List<FactoryProviderPool>? providerPools;
+  /// ProviderBudgets are the host-scoped turn and request caps, keyed by the
+  /// provider profile's name. They are shared across projects and worker
+  /// processes, and omitted when empty, so a host without budgets keeps the
+  /// bytes it had.
+  final Map<String, FactoryProviderBudget>? providerBudgets;
 
   factory FactoryHostSettings.fromJson(Map<String, dynamic> json) {
     return FactoryHostSettings(
@@ -14331,6 +14772,14 @@ class FactoryHostSettings {
       diskFloor: json['diskFloor'] as String?,
       providerLimitPercent: (json['providerLimitPercent'] as num?)?.toInt(),
       bundleLimit: (json['bundleLimit'] as num?)?.toInt(),
+      providerPools: _listOrNull(
+        json['providerPools'],
+        (value) => _object(value, FactoryProviderPool.fromJson),
+      ),
+      providerBudgets: _mapOrNull(
+        json['providerBudgets'],
+        (value) => _object(value, FactoryProviderBudget.fromJson),
+      ),
     );
   }
 
@@ -14348,6 +14797,134 @@ class FactoryHostSettings {
     }
     if (bundleLimit != null) {
       json['bundleLimit'] = bundleLimit;
+    }
+    if (providerPools != null) {
+      json['providerPools'] = [
+        for (final value in providerPools!) value.toJson(),
+      ];
+    }
+    if (providerBudgets != null) {
+      json['providerBudgets'] = {for (final entry in providerBudgets!.entries) entry.key: entry.value.toJson()};
+    }
+    return json;
+  }
+}
+
+/// FactoryProviderPoolRoute is one route in a host provider pool: a canonical
+/// "&lt;provider&gt;/&lt;model&gt;" reference and the thinking level the turn starts at. An
+/// empty thinking level states none, exactly as a configuration route's does.
+class FactoryProviderPoolRoute {
+  const FactoryProviderPoolRoute({
+    required this.model,
+    this.thinking,
+  });
+
+  final String model;
+  final String? thinking;
+
+  factory FactoryProviderPoolRoute.fromJson(Map<String, dynamic> json) {
+    return FactoryProviderPoolRoute(
+      model: json['model'] as String,
+      thinking: json['thinking'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['model'] = model;
+    if (thinking != null) {
+      json['thinking'] = thinking;
+    }
+    return json;
+  }
+}
+
+/// FactoryProviderPool is one named, ordered list of inference routes a host
+/// offers an implementer: the routes are tried in order, and the pool chooses
+/// the first available one at each newly admitted turn. A host defines pools in
+/// its factory settings and a draft selects one by name; the approval freezes
+/// the ordered routes it resolved, so a later host edit cannot change what an
+/// approved item runs on or add a provider to it.
+class FactoryProviderPool {
+  const FactoryProviderPool({
+    required this.name,
+    required this.routes,
+  });
+
+  final String name;
+  final List<FactoryProviderPoolRoute> routes;
+
+  factory FactoryProviderPool.fromJson(Map<String, dynamic> json) {
+    return FactoryProviderPool(
+      name: json['name'] as String,
+      routes: _list(
+        json['routes'],
+        (value) => _object(value, FactoryProviderPoolRoute.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['name'] = name;
+    json['routes'] = [
+      for (final value in routes) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// FactoryProviderBudget caps one provider profile's factory work. Turns is the
+/// number of implementer turns the profile may reserve at once and Requests the
+/// number of inference requests that may be in flight at once; a zero limit is
+/// absent, and a stored negative value is refused. CapacityErrorCodes names the
+/// exact machine-readable HTTP 429 codes the profile's provider returns for
+/// temporary concurrency saturation; an empty list keeps the ordinary
+/// rate-limit policy for every 429.
+///
+/// Namespace is an optional shared request-slot namespace. Profiles that name
+/// the same namespace are aliases of one provider account: they share one lease
+/// directory and one Requests cap, so their requests count against the same
+/// slots. An empty namespace means the profile's own name; profiles sharing a
+/// namespace must declare the same request limit.
+class FactoryProviderBudget {
+  const FactoryProviderBudget({
+    this.turns,
+    this.requests,
+    this.capacityErrorCodes,
+    this.namespace,
+  });
+
+  final int? turns;
+  final int? requests;
+  final List<String>? capacityErrorCodes;
+  final String? namespace;
+
+  factory FactoryProviderBudget.fromJson(Map<String, dynamic> json) {
+    return FactoryProviderBudget(
+      turns: (json['turns'] as num?)?.toInt(),
+      requests: (json['requests'] as num?)?.toInt(),
+      capacityErrorCodes: _listOrNull(
+        json['capacityErrorCodes'],
+        (value) => value as String,
+      ),
+      namespace: json['namespace'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (turns != null) {
+      json['turns'] = turns;
+    }
+    if (requests != null) {
+      json['requests'] = requests;
+    }
+    if (capacityErrorCodes != null) {
+      json['capacityErrorCodes'] = capacityErrorCodes!;
+    }
+    if (namespace != null) {
+      json['namespace'] = namespace;
     }
     return json;
   }
@@ -14952,6 +15529,8 @@ class FactoryRevisionProposal {
     this.delivery,
     this.followUpRequestID,
     this.followUpItemID,
+    this.acceptanceCriteria,
+    this.acceptanceCriteriaDigest,
     required this.createdAt,
     required this.updatedAt,
   });
@@ -14981,6 +15560,13 @@ class FactoryRevisionProposal {
   final FactoryRevisionDelivery? delivery;
   final String? followUpRequestID;
   final String? followUpItemID;
+  /// AcceptanceCriteria and AcceptanceCriteriaDigest are the resolved criteria
+  /// this proposal would freeze if activated. A proposal that changes only
+  /// plan/spec carries the active approval's criteria unchanged, so the
+  /// comparison shows criteria only when they moved. They are optional, so
+  /// proposals journalled before criteria existed keep their bytes.
+  final List<FactoryResolvedAcceptanceCriterion>? acceptanceCriteria;
+  final String? acceptanceCriteriaDigest;
   final String createdAt;
   final String updatedAt;
 
@@ -15013,6 +15599,11 @@ class FactoryRevisionProposal {
       ),
       followUpRequestID: json['followUpRequestId'] as String?,
       followUpItemID: json['followUpItemId'] as String?,
+      acceptanceCriteria: _listOrNull(
+        json['acceptanceCriteria'],
+        (value) => _object(value, FactoryResolvedAcceptanceCriterion.fromJson),
+      ),
+      acceptanceCriteriaDigest: json['acceptanceCriteriaDigest'] as String?,
       createdAt: json['createdAt'] as String,
       updatedAt: json['updatedAt'] as String,
     );
@@ -15061,6 +15652,14 @@ class FactoryRevisionProposal {
     if (followUpItemID != null) {
       json['followUpItemId'] = followUpItemID;
     }
+    if (acceptanceCriteria != null) {
+      json['acceptanceCriteria'] = [
+        for (final value in acceptanceCriteria!) value.toJson(),
+      ];
+    }
+    if (acceptanceCriteriaDigest != null) {
+      json['acceptanceCriteriaDigest'] = acceptanceCriteriaDigest;
+    }
     json['createdAt'] = createdAt;
     json['updatedAt'] = updatedAt;
     return json;
@@ -15087,6 +15686,8 @@ class FactoryRevisionCommand {
     this.routing,
     this.strategy,
     this.followUp,
+    this.acceptanceCriteria,
+    this.acceptanceCriteriaDigest,
   });
 
   final String? proposalID;
@@ -15101,6 +15702,13 @@ class FactoryRevisionCommand {
   final String? routing;
   final String? strategy;
   final FactoryCreate? followUp;
+  /// AcceptanceCriteria is the criteria list a revision_propose changes. An
+  /// omitted list inherits the active approval's criteria. AcceptanceCriteriaDigest
+  /// is what an authorization names to bind the exact criteria it approves;
+  /// a command whose digest does not match the proposal conflicts rather than
+  /// approving a different list.
+  final List<FactoryAcceptanceCriterion>? acceptanceCriteria;
+  final String? acceptanceCriteriaDigest;
 
   factory FactoryRevisionCommand.fromJson(Map<String, dynamic> json) {
     return FactoryRevisionCommand(
@@ -15122,6 +15730,11 @@ class FactoryRevisionCommand {
         json['followUp'],
         FactoryCreate.fromJson,
       ),
+      acceptanceCriteria: _listOrNull(
+        json['acceptanceCriteria'],
+        (value) => _object(value, FactoryAcceptanceCriterion.fromJson),
+      ),
+      acceptanceCriteriaDigest: json['acceptanceCriteriaDigest'] as String?,
     );
   }
 
@@ -15162,6 +15775,14 @@ class FactoryRevisionCommand {
     }
     if (followUp != null) {
       json['followUp'] = followUp!.toJson();
+    }
+    if (acceptanceCriteria != null) {
+      json['acceptanceCriteria'] = [
+        for (final value in acceptanceCriteria!) value.toJson(),
+      ];
+    }
+    if (acceptanceCriteriaDigest != null) {
+      json['acceptanceCriteriaDigest'] = acceptanceCriteriaDigest;
     }
     return json;
   }
@@ -16188,6 +16809,7 @@ class FactoryItemStatus {
     this.waitingOn,
     required this.waitingSince,
     this.waitingReason,
+    this.route,
     this.asks,
     this.pendingRevision,
     this.actions,
@@ -16252,8 +16874,14 @@ class FactoryItemStatus {
   /// it is waiting on checks that have already answered. It is empty for every
   /// other wait, whose reason is the WaitingOn vocabulary itself.
   final String? waitingReason;
+  /// Route is the route the item's implementer turn runs on when its
+  /// approved implementer pool admitted the turn on one: the canonical model
+  /// reference and optional effort the effect selected (factory provider
+  /// pools design). It is absent for a turn outside a pool, a pinned route,
+  /// and an older effect that selected none, so a Studio screen says which
+  /// model the turn runs on instead of inferring it.
+  final FactoryProviderPoolRoute? route;
   /// Asks are the requests the item's worker agents are parked on when
-  /// WaitingOn is person and the item holds no decision of its own, else
   /// empty: what each asks, which worker asks it, and the session and id an
   /// answer names. More than one is possible — an implementer and a reviewer
   /// can both be live on an item — so the page draws a card for each. They are
@@ -16312,6 +16940,10 @@ class FactoryItemStatus {
       waitingOn: json['waitingOn'] as String?,
       waitingSince: json['waitingSince'] as String,
       waitingReason: json['waitingReason'] as String?,
+      route: _objectOrNull(
+        json['route'],
+        FactoryProviderPoolRoute.fromJson,
+      ),
       asks: _listOrNull(
         json['asks'],
         (value) => _objectOrNull(value, FactoryWorkerAsk.fromJson),
@@ -16367,6 +16999,9 @@ class FactoryItemStatus {
     json['waitingSince'] = waitingSince;
     if (waitingReason != null) {
       json['waitingReason'] = waitingReason;
+    }
+    if (route != null) {
+      json['route'] = route!.toJson();
     }
     if (asks != null) {
       json['asks'] = [
@@ -16649,6 +17284,75 @@ class FactoryProviderHold {
   }
 }
 
+/// FactoryProviderPoolStatus is one provider profile's factory budget and use:
+/// the caps the operator set, the implementer turns it has reserved, the
+/// inference requests now in flight, and when a temporary capacity wait on its
+/// route lifts (factory provider pools design). It lists each profile the host
+/// caps, pools, or has work reserved on or in flight; none at all is omitted.
+class FactoryProviderPoolStatus {
+  const FactoryProviderPoolStatus({
+    required this.provider,
+    this.turns,
+    required this.reserved,
+    this.requests,
+    required this.inFlight,
+    required this.inFlightKnown,
+    this.retryAt,
+  });
+
+  /// Provider is the provider profile's name, as the host settings key it.
+  final String provider;
+  /// Turns is the implementer-turn cap the operator set, or 0 when the
+  /// profile is not turn-capped.
+  final int? turns;
+  /// Reserved is the implementer turns now holding a reservation of it,
+  /// derived from the journal's unresolved implement effects.
+  final int reserved;
+  /// Requests is the in-flight request cap the operator set, or 0 when the
+  /// profile is not request-capped.
+  final int? requests;
+  /// InFlight is the inference requests now holding one of its slots, read
+  /// from the shared request-slot lease state rather than inferred from
+  /// turns.
+  final int inFlight;
+  /// InFlightKnown is false when the lease state cannot be read here, so
+  /// InFlight is not a count of nothing.
+  final bool inFlightKnown;
+  /// RetryAt is when a temporary capacity wait on its route lifts, or zero
+  /// when the route is available now.
+  final String? retryAt;
+
+  factory FactoryProviderPoolStatus.fromJson(Map<String, dynamic> json) {
+    return FactoryProviderPoolStatus(
+      provider: json['provider'] as String,
+      turns: (json['turns'] as num?)?.toInt(),
+      reserved: (json['reserved'] as num).toInt(),
+      requests: (json['requests'] as num?)?.toInt(),
+      inFlight: (json['inFlight'] as num).toInt(),
+      inFlightKnown: json['inFlightKnown'] as bool,
+      retryAt: json['retryAt'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['provider'] = provider;
+    if (turns != null) {
+      json['turns'] = turns;
+    }
+    json['reserved'] = reserved;
+    if (requests != null) {
+      json['requests'] = requests;
+    }
+    json['inFlight'] = inFlight;
+    json['inFlightKnown'] = inFlightKnown;
+    if (retryAt != null) {
+      json['retryAt'] = retryAt;
+    }
+    return json;
+  }
+}
+
 /// FactoryHealth is GET /api/factory/health: how the factory's own machinery
 /// is doing, as opposed to any one item.
 ///
@@ -16665,6 +17369,7 @@ class FactoryHealth {
     required this.forgePausedTil,
     this.providerPauses,
     this.providerHolds,
+    this.providerPools,
     required this.failingItems,
     required this.idleItems,
     this.restart,
@@ -16708,6 +17413,12 @@ class FactoryHealth {
   /// resets. It lists only providers that report usage, and a stale reading
   /// holds nothing. None at all is omitted.
   final List<FactoryProviderHold>? providerHolds;
+  /// ProviderPools are the host's provider profiles that are capped, pooled,
+  /// have implementer turns reserved, or have inference requests in flight:
+  /// the caps the operator set, the turns reserved, the requests in flight
+  /// read from the shared slot lease state, and when a temporary capacity
+  /// wait lifts. None at all is omitted.
+  final List<FactoryProviderPoolStatus>? providerPools;
   /// FailingItems is how many items are in a run of consecutive failed
   /// observations: items the factory cannot read right now but keeps trying.
   final int failingItems;
@@ -16739,6 +17450,10 @@ class FactoryHealth {
         json['providerHolds'],
         (value) => _object(value, FactoryProviderHold.fromJson),
       ),
+      providerPools: _listOrNull(
+        json['providerPools'],
+        (value) => _object(value, FactoryProviderPoolStatus.fromJson),
+      ),
       failingItems: (json['failingItems'] as num).toInt(),
       idleItems: (json['idleItems'] as num).toInt(),
       restart: _objectOrNull(
@@ -16769,6 +17484,11 @@ class FactoryHealth {
     if (providerHolds != null) {
       json['providerHolds'] = [
         for (final value in providerHolds!) value.toJson(),
+      ];
+    }
+    if (providerPools != null) {
+      json['providerPools'] = [
+        for (final value in providerPools!) value.toJson(),
       ];
     }
     json['failingItems'] = failingItems;
@@ -17539,6 +18259,7 @@ class CallerIdentity {
     required this.configured,
     required this.trusted,
     this.reason,
+    this.header,
   });
 
   final Actor actor;
@@ -17548,6 +18269,12 @@ class CallerIdentity {
   final bool trusted;
   /// Reason says why not, when a header is configured and not trusted.
   final String? reason;
+  /// Header names the request header the operator named as the identity
+  /// header, when one is configured (who-did-what D1, D9). It is a setting's
+  /// name, never a secret and never a person: the Studio's Access section
+  /// reads it to suggest Tailscale's setup where this listener cannot trust
+  /// a Tailscale header.
+  final String? header;
 
   factory CallerIdentity.fromJson(Map<String, dynamic> json) {
     return CallerIdentity(
@@ -17558,6 +18285,7 @@ class CallerIdentity {
       configured: json['configured'] as bool,
       trusted: json['trusted'] as bool,
       reason: json['reason'] as String?,
+      header: json['header'] as String?,
     );
   }
 
@@ -17568,6 +18296,9 @@ class CallerIdentity {
     json['trusted'] = trusted;
     if (reason != null) {
       json['reason'] = reason;
+    }
+    if (header != null) {
+      json['header'] = header;
     }
     return json;
   }
@@ -20354,6 +21085,7 @@ class ProviderView {
     this.reasoningField,
     this.structuredOutput,
     this.temperatureLocked,
+    this.headers,
     required this.hasKey,
     required this.keySource,
   });
@@ -20372,6 +21104,11 @@ class ProviderView {
   final String? reasoningField;
   final bool? structuredOutput;
   final bool? temperatureLocked;
+  /// Headers are operator-set vendor-specific headers sent on every
+  /// inference request to this provider — OpenScale's
+  /// "X-Wait-For-Slot: false" is the example (factory provider pools
+  /// design). Credentials belong in api_key/api_key_env, never here.
+  final Map<String, String>? headers;
   /// HasKey says a key can be read for this provider now; KeySource says
   /// where from: config, env or none.
   final bool hasKey;
@@ -20391,6 +21128,10 @@ class ProviderView {
       reasoningField: json['reasoningField'] as String?,
       structuredOutput: json['structuredOutput'] as bool?,
       temperatureLocked: json['temperatureLocked'] as bool?,
+      headers: _mapOrNull(
+        json['headers'],
+        (value) => value as String,
+      ),
       hasKey: json['hasKey'] as bool,
       keySource: json['keySource'] as String,
     );
@@ -20428,6 +21169,9 @@ class ProviderView {
     if (temperatureLocked != null) {
       json['temperatureLocked'] = temperatureLocked;
     }
+    if (headers != null) {
+      json['headers'] = headers!;
+    }
     json['hasKey'] = hasKey;
     json['keySource'] = keySource;
     return json;
@@ -20450,6 +21194,7 @@ class ProviderWrite {
     this.reasoningField,
     this.structuredOutput,
     this.temperatureLocked,
+    this.headers,
   });
 
   final String type;
@@ -20464,6 +21209,11 @@ class ProviderWrite {
   final String? reasoningField;
   final bool? structuredOutput;
   final bool? temperatureLocked;
+  /// Headers are operator-set vendor-specific headers sent on every
+  /// inference request to this provider — OpenScale's
+  /// "X-Wait-For-Slot: false" is the example (factory provider pools
+  /// design). Credentials belong in api_key/api_key_env, never here.
+  final Map<String, String>? headers;
 
   factory ProviderWrite.fromJson(Map<String, dynamic> json) {
     return ProviderWrite(
@@ -20479,6 +21229,10 @@ class ProviderWrite {
       reasoningField: json['reasoningField'] as String?,
       structuredOutput: json['structuredOutput'] as bool?,
       temperatureLocked: json['temperatureLocked'] as bool?,
+      headers: _mapOrNull(
+        json['headers'],
+        (value) => value as String,
+      ),
     );
   }
 
@@ -20513,6 +21267,9 @@ class ProviderWrite {
     }
     if (temperatureLocked != null) {
       json['temperatureLocked'] = temperatureLocked;
+    }
+    if (headers != null) {
+      json['headers'] = headers!;
     }
     return json;
   }
@@ -22727,6 +23484,7 @@ enum TrustState {
 /// ProjectStatus is one project as GET /api/projects reports it.
 class ProjectStatus {
   const ProjectStatus({
+    this.id,
     required this.root,
     required this.available,
     this.error,
@@ -22738,6 +23496,12 @@ class ProjectStatus {
     this.rawEnums = const {},
   });
 
+  /// ID is the daemon's opaque project id: the key every project-scoped
+  /// route that cannot take a path uses, `PUT /api/marshal/access/default`
+  /// among them. It is empty for a root the daemon has not minted one for,
+  /// which is what lets a client tell "no id yet" from an id it did not
+  /// expect.
+  final String? id;
   final String root;
   final bool available;
   final String? error;
@@ -22774,6 +23538,7 @@ class ProjectStatus {
       rawEnums['trust'] = trustWire;
     }
     return ProjectStatus(
+      id: json['id'] as String?,
       root: json['root'] as String,
       available: json['available'] as bool,
       error: json['error'] as String?,
@@ -22791,6 +23556,9 @@ class ProjectStatus {
 
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
+    if (id != null) {
+      json['id'] = id;
+    }
     json['root'] = root;
     json['available'] = available;
     if (error != null) {

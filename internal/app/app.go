@@ -411,6 +411,11 @@ type routedProviderResolver struct {
 	// runtime sets it once its image store and override registry exist, and
 	// the copies below carry it forward.
 	vision *visionWiring
+	// budgets is the operator-controlled profile-to-slot mapping the daemon
+	// passed to this runtime (factory provider pools design, task 2): a capped
+	// profile's providers hold request slots in its shared lease directory.
+	// Nil leaves every profile uncapped.
+	budgets map[string]provider.RequestBudget
 }
 
 // dbMemoryProvider adapts stored project memories for context-pack
@@ -443,7 +448,21 @@ func newRoutedProviderResolver(cfg config.Config, dataDir string, auth ...provid
 		providers: make(map[string]provider.Provider),
 		sessionID: "",
 		auth:      effectiveAuthResolver(firstAuthResolver(auth)),
+		budgets:   providerBudgetsFromEnv(),
 	}
+}
+
+// providerBudgetsFromEnv reads the profile-to-slot mapping the daemon passed to
+// this runtime. A mapping that cannot be parsed names no budgets: the daemon
+// that wrote it refused anything it could not enforce, so this is a damaged
+// environment rather than an operator setting to guess at, and the runtime
+// starts uncapped instead of refusing to serve any session.
+func providerBudgetsFromEnv() map[string]provider.RequestBudget {
+	budgets, err := provider.RequestBudgetsFromEnv()
+	if err != nil {
+		return nil
+	}
+	return budgets
 }
 
 // firstAuthResolver returns the explicitly supplied resolver, or nil when the
@@ -503,6 +522,7 @@ func (r *routedProviderResolver) withSessionID(sessionID string) *routedProvider
 		sessionID: sessionID,
 		auth:      r.auth,
 		vision:    r.vision,
+		budgets:   r.budgets,
 	}
 }
 
@@ -538,6 +558,7 @@ func (r *routedProviderResolver) withRoleOverrides(overrides map[routing.AgentRo
 		sessionID: r.sessionID,
 		auth:      r.auth,
 		vision:    r.vision,
+		budgets:   r.budgets,
 	}
 }
 
@@ -580,6 +601,48 @@ func (r *routedProviderResolver) Resolve(class string) (routing.Route, provider.
 	return route, p, nil
 }
 
+// ResolveTurnModel resolves one canonical "<provider>/<model>" reference and
+// effort for a role, in place of the session's route slots: a Factory worker
+// turn admitted on one route of an approved provider pool runs on that route
+// while the session keeps its own (factory provider pools design).
+func (r *routedProviderResolver) ResolveTurnModel(model, thinking string, role routing.AgentRole) (routing.Route, provider.Provider, error) {
+	turn := r.withTurnModel(model, thinking)
+	route, err := turn.router.ResolveExplicitModel(model, role)
+	if err != nil {
+		return routing.Route{}, nil, err
+	}
+	p, err := turn.providerFor(route)
+	if err != nil {
+		return routing.Route{}, nil, err
+	}
+	return route, p, nil
+}
+
+// withTurnModel returns a copy of the resolver whose routes start their
+// thinking at the given effort, sharing the provider cache with the original
+// resolver. It is WithSessionModelRouting's rule for one turn rather than for
+// the session's life.
+func (r *routedProviderResolver) withTurnModel(model, thinking string) *routedProviderResolver {
+	rc := r.cfg.RoutingConfig()
+	rc.DefaultModel = model
+	rc.SessionThinking = thinking
+	router := routing.NewStaticRouter(rc)
+	// A turn's route changes which model is used, never whether images may
+	// reach the wire: keep the session's learned vision facts.
+	router.Vision = r.router.Vision
+	return &routedProviderResolver{
+		router:    router,
+		cfg:       r.cfg,
+		dataDir:   r.dataDir,
+		providers: r.providers, // shared cache
+		mu:        r.mu,        // shared mutex (pointer)
+		sessionID: r.sessionID,
+		auth:      r.auth,
+		vision:    r.vision,
+		budgets:   r.budgets,
+	}
+}
+
 // ResolveRole is Resolve for an explicit swarm role instead of a task class.
 func (r *routedProviderResolver) ResolveRole(role routing.AgentRole) (routing.Route, provider.Provider, error) {
 	route, err := r.router.ResolveRole(role)
@@ -607,7 +670,7 @@ func (r *routedProviderResolver) providerFor(route routing.Route) (provider.Prov
 	// Codex OAuth engine a provider holds must come from the same resolver the
 	// refresh worker and the MCP managers use, so a test runtime cannot reach
 	// the developer's keychain and two runtimes cannot share tokens.
-	p, err := provider.NewFromConfigWithAuth(route.Preset.Provider, providerConfig, r.dataDir, r.cfg.Agent.ThinkingBudgetMargin, r.sessionID, effectiveAuthResolver(r.auth))
+	p, err := provider.NewFromConfigWithBudgets(route.Preset.Provider, providerConfig, r.dataDir, r.cfg.Agent.ThinkingBudgetMargin, r.sessionID, effectiveAuthResolver(r.auth), r.budgets)
 	if err != nil {
 		return nil, err
 	}

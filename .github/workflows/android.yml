@@ -1,0 +1,66 @@
+name: android
+
+# The phone app's build, exercised on the pull requests that touch the app so
+# it cannot rot between releases (native apps 3, task 3). It is deliberately a
+# workflow of its own and not part of `checks`: a broken APK build should block
+# a release, not every pull request, and this is not a required check.
+#
+# It builds the debug APK, which needs no keystore: the release APK is signed
+# from the repository's secrets in release.yaml, where an unsigned build is
+# refused rather than published.
+on:
+  pull_request:
+    paths:
+      - 'app/**'
+      - '.github/workflows/android.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  debug-apk:
+    name: Debug APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      # The Android SDK comes with the runner image; the JDK is named because
+      # `android/app/build.gradle.kts` compiles for 17 and the runner's default
+      # is not guaranteed to be it.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      # The same pinned Flutter the release and check workflows use, so a build
+      # that passes here is the build a release would make.
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.50.0'
+          cache: true
+      - name: Build the debug APK
+        working-directory: app
+        run: |
+          set -euo pipefail
+          flutter pub get
+          flutter build apk --debug
+      # A successful Gradle run that produced no APK would leave this job green
+      # and the phone build broken, so what was built is checked, not assumed.
+      - name: The APK is a real artifact
+        run: |
+          set -euo pipefail
+          apk=app/build/app/outputs/flutter-apk/app-debug.apk
+          test -f "$apk"
+          # An APK is a zip; its manifest and the id it installs as are inside.
+          unzip -l "$apk" | grep -q 'AndroidManifest.xml'
+          unzip -p "$apk" classes.dex >/dev/null
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-debug-apk
+          path: app/build/app/outputs/flutter-apk/app-debug.apk
+          if-no-files-found: error

@@ -437,7 +437,12 @@ class Overview extends StatelessWidget {
         Rows([
           for (final project in projects)
             RowItem(
-              name: project.name,
+              // With more than one host in scope the row says which host the
+              // project is on: two daemons can list the same root, and a bare
+              // name would read as one project (access decision 5).
+              name: manyHosts && project.host != null
+                  ? '${project.host} · ${project.name}'
+                  : project.name,
               description: _projectDetail(project),
               value: _projectWorth(project),
               onTap: onSelect == null
@@ -545,6 +550,16 @@ class Overview extends StatelessWidget {
               style: Ember.of(context).small.tint(Ember.of(context).muted),
             ),
           ],
+          // The spend is summed over the hosts that answered; the ones that
+          // did not are named here, so the figure is never read as the whole
+          // fleet's.
+          for (final failure in overview.spendFailures) ...[
+            const SizedBox(height: Space.s8),
+            Text(
+              '${failure.host} did not answer: ${failure.failure}',
+              style: Ember.of(context).small.tint(Ember.of(context).muted),
+            ),
+          ],
         ],
         const SizedBox(height: Space.s24),
         const Label('Activity'),
@@ -559,15 +574,42 @@ class Overview extends StatelessWidget {
           )
         else
           Rows([
-            for (final event in overview.activity)
+            // The sourced feed is the same events with the host behind each
+            // one; a view built before that existed carries only the events,
+            // and still draws them, just without a host to name.
+            for (final (host, event) in _activityLines())
               RowItem(
-                name: _eventWords(event.event),
+                // With more than one host in scope the line says which host
+                // it happened on: the feed is merged, and a bare event would
+                // read as the fleet's single history (access finding 5).
+                name: manyHosts && host != null
+                    ? '$host · ${_eventWords(event.event)}'
+                    : _eventWords(event.event),
                 description: _eventDetail(event),
                 value: _eventAge(event.ts),
               ),
           ]),
+        // A host that did not answer is named under the card rather than
+        // dropped: the rest of the feed still shows, and the gap says where.
+        for (final failure in overview.auditFailures) ...[
+          const SizedBox(height: Space.s8),
+          Text(
+            '${failure.host} did not answer: ${failure.failure}',
+            style: Ember.of(context).small.tint(Ember.of(context).muted),
+          ),
+        ],
       ],
     );
+  }
+
+  /// The activity rows as (host, event) pairs: the sourced feed when the model
+  /// carries one, else the plain events with no host to name.
+  List<(String?, AuditEvent)> _activityLines() {
+    final sourced = overview.sourcedActivity;
+    if (sourced.isNotEmpty) {
+      return [for (final one in sourced) (one.host, one.event)];
+    }
+    return [for (final event in overview.activity) (null, event)];
   }
 
   /// An audit event's kind, worded for a person: `agent.spawn` reads

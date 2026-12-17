@@ -127,6 +127,20 @@ class Host extends ChangeNotifier {
     fleet.stop();
   }
 
+  /// Dials the host's stream again, for an app that was in the background: an
+  /// Android app's connections are dropped under it, and a stream waiting out
+  /// its backoff on a socket the platform already closed is a Floor that goes
+  /// stale for no reason (native apps 3, task 2).
+  ///
+  /// It is stop-then-start rather than a second reader: one stream owns a
+  /// host's events, and the fleet store's own reconnect is what fills in what
+  /// was missed.
+  void reconnect() {
+    fleet.stop();
+    fleet.start();
+    _follow();
+  }
+
   void _follow() {
     final contact = fleet.lastEventAt;
     if (contact != null) {
@@ -215,6 +229,30 @@ class HostRegistry extends ChangeNotifier {
     if (at < 0) return;
     final host = _hosts.removeAt(at);
     host.dispose();
+    notifyListeners();
+  }
+
+  /// Drops every host that a daemon found: this machine's daemon, and each
+  /// host reached through one of its tunnels. The addresses the person added
+  /// stay (native apps D3).
+  ///
+  /// It is what leaves *run here* mean something in the list. A daemon host is
+  /// a socket this machine's daemon answers on, so in *connect* there is
+  /// nothing behind it — and the mode row can be switched at run time, which
+  /// is why the drop is asked for then rather than only by a discovery pass
+  /// that would never remove a host it already listed. A URL host is reached
+  /// at an address of its own ([Host.url] names it), so it is not one of
+  /// these and is kept.
+  void forgetDaemonHosts() {
+    final daemonFound = [
+      for (final host in _hosts)
+        if (host.url == null) host,
+    ];
+    if (daemonFound.isEmpty) return;
+    for (final host in daemonFound) {
+      _hosts.remove(host);
+      host.dispose();
+    }
     notifyListeners();
   }
 

@@ -201,6 +201,7 @@ func merge(cfg *Config, file configFile) error {
 				TimeoutSeconds: p.TimeoutSeconds,
 				Capability:     p.Capability,
 				Image:          p.Image,
+				Cases:          append([]string(nil), p.Cases...),
 			})
 		}
 		cfg.Verification.Profiles = profiles

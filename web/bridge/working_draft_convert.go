@@ -413,6 +413,15 @@ func workingDraftFactoryRequest(draft WorkingDraft, requestID string) (FactoryCr
 	// project's own model (factoryRouteInheritingModel) — so a draft can raise
 	// the effort without restating a model it never chose.
 	config.ImplementerRouting = workingDraftRoute(content.ImplementerOverride, content.ImplementerThinkingOverride)
+	// A draft that selects a host provider pool states no implementer route
+	// (factory provider pools design): the pool chooses the route at each
+	// admitted turn, and selecting both a pool and a pinned route is refused
+	// as ambiguous, so the pool drops the route override the draft may still
+	// hold from before the person chose it.
+	if pool := strings.TrimSpace(content.ImplementerPoolOverride); pool != "" {
+		config.ImplementerPool = pool
+		config.ImplementerRouting = nil
+	}
 	config.ReviewerRouting = workingDraftRoute(content.ReviewerOverride, content.ReviewerThinkingOverride)
 	config.ReviewerInstructions = strings.TrimSpace(content.ReviewerInstructions)
 	checks, err := workingDraftExpectedChecks(content.ChecksMode, content.ExpectedChecksText)
@@ -427,12 +436,13 @@ func workingDraftFactoryRequest(draft WorkingDraft, requestID string) (FactoryCr
 	// item the factory stores names it from its first record and the entry can
 	// follow the work it started (backlog_reconcile.go).
 	return FactoryCreate{
-		RequestID:      requestID,
-		Title:          content.Title,
-		Plan:           content.Plan,
-		Spec:           content.Spec,
-		BacklogEntryID: strings.TrimSpace(content.BacklogEntryID),
-		Config:         config,
+		RequestID:          requestID,
+		Title:              content.Title,
+		Plan:               content.Plan,
+		Spec:               content.Spec,
+		BacklogEntryID:     strings.TrimSpace(content.BacklogEntryID),
+		AcceptanceCriteria: factoryCloneAcceptanceCriteria(content.AcceptanceCriteria),
+		Config:             config,
 	}, nil
 }
 

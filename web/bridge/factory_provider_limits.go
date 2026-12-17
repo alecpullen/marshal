@@ -448,6 +448,23 @@ func (c *FactoryController) settleProviderLimited(item FactoryItem, e FactoryEff
 func factorySettleProviderLimited(dst *FactoryItem, msg string, now time.Time) {
 	last := dst.Effects[len(dst.Effects)-1]
 	dst.History = append(dst.History, FactoryEvent{At: now, Kind: factoryEventProviderLimited, EffectID: last.ID, Message: msg})
+	if factorySettleParkedTurn(dst, last, msg, now, false) {
+		return
+	}
+	dst.Effects[len(dst.Effects)-1].Status = "prepared"
+}
+
+// factorySettleParkedTurn settles the item's last effect as stopped by a
+// limit and prepares its live worker's park, with the turn's kind as the step
+// it resumes into, only when the derivation proves the resume leads back to
+// the same step. It reports whether the park was prepared; when it was not,
+// dst is unchanged and the caller settles the turn its own way.
+//
+// A provider pause gives the round its implement turn opened back, so the
+// resumed turn opens it again; a capacity refusal after the turn progressed is
+// a failure of work in its round, so the round is kept and the resumed turn
+// continues it.
+func factorySettleParkedTurn(dst *FactoryItem, last FactoryEffect, msg string, now time.Time, keepRound bool) bool {
 	var worker *FactoryWorker
 	if last.Worker != nil {
 		for n := range dst.Workers {
@@ -457,28 +474,29 @@ func factorySettleProviderLimited(dst *FactoryItem, msg string, now time.Time) {
 			}
 		}
 	}
-	if worker != nil {
-		candidate := factoryCopy(*dst)
-		stopped := &candidate.Effects[len(candidate.Effects)-1]
-		stopped.Status = "completed"
-		stopped.Outcome = &FactoryOutcome{EffectID: last.ID, Error: msg, Confirmed: true}
-		candidate.Stage = last.Kind
-		if last.Kind == "implement" {
-			if n := len(candidate.Rounds); n > 0 && candidate.Rounds[n-1].ImplementEffectID == last.ID && candidate.Rounds[n-1].HeadSHA == "" {
-				candidate.Rounds = candidate.Rounds[:n-1]
-			}
-		}
-		park := factoryNext(&candidate, "park", worker.Role, 0, now)
-		parked := &candidate.Effects[len(candidate.Effects)-1]
-		parked.Worker = worker
-		parked.ResumeTo = last.Kind
-		park.Worker, park.ResumeTo = worker, last.Kind
-		if factoryProviderParkKeepsStep(candidate, last, *worker, now) {
-			*dst = candidate
-			return
+	if worker == nil {
+		return false
+	}
+	candidate := factoryCopy(*dst)
+	stopped := &candidate.Effects[len(candidate.Effects)-1]
+	stopped.Status = "completed"
+	stopped.Outcome = &FactoryOutcome{EffectID: last.ID, Error: msg, Confirmed: true}
+	candidate.Stage = last.Kind
+	if last.Kind == "implement" && !keepRound {
+		if n := len(candidate.Rounds); n > 0 && candidate.Rounds[n-1].ImplementEffectID == last.ID && candidate.Rounds[n-1].HeadSHA == "" {
+			candidate.Rounds = candidate.Rounds[:n-1]
 		}
 	}
-	dst.Effects[len(dst.Effects)-1].Status = "prepared"
+	park := factoryNext(&candidate, "park", worker.Role, 0, now)
+	parked := &candidate.Effects[len(candidate.Effects)-1]
+	parked.Worker = worker
+	parked.ResumeTo = last.Kind
+	park.Worker, park.ResumeTo = worker, last.Kind
+	if !factoryProviderParkKeepsStep(candidate, last, *worker, now) {
+		return false
+	}
+	*dst = candidate
+	return true
 }
 
 // factoryProviderParkKeepsStep reports whether the item, with its limited turn

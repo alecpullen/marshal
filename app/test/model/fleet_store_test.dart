@@ -1012,6 +1012,27 @@ void main() {
     expect([for (final a in fixture.store.agents()) a.id], ['b-1']);
   });
 
+  test("the store answers a project's id", () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [
+          project('/home/u/alpha', id: 'p-alpha'),
+          // A root whose daemon has minted no id yet: it answers null rather
+          // than an empty string, so a caller can tell "not yet" from "an id
+          // I do not know".
+          project('/home/u/beta'),
+        ],
+      ),
+    ]);
+    await fixture.refresh();
+
+    expect(fixture.store.projectId('local', '/home/u/alpha'), 'p-alpha');
+    expect(fixture.store.projectId('local', '/home/u/beta'), isNull);
+    expect(fixture.store.projectId('local', '/home/u/none'), isNull);
+    expect(fixture.store.projectId('nowhere', '/home/u/alpha'), isNull);
+  });
+
   test('an added project is read from the host', () async {
     final fixture = await ModelFixture.start([
       FixtureHost(name: 'local', projects: [project('/home/u/alpha')]),

@@ -667,28 +667,34 @@ func (s *operatorStateStore) dismiss(req contract.OperatorDismissalSaveRequest) 
 }
 
 // rememberDestination records where the operator just opened work, and answers
-// the bounded list that daemon now holds. It is not revisioned: "the last place
-// I was" is a fact about this moment rather than an edit two devices could
-// conflict over, and the newest write is the true one.
-func (s *operatorStateStore) rememberDestination(req contract.OperatorDestinationSaveRequest, requestID string) ([]contract.OperatorDestination, error) {
+// the bounded list that daemon now holds, the destination the write replaced
+// and whether it wrote at all. It is not revisioned: "the last place I was" is
+// a fact about this moment rather than an edit two devices could conflict
+// over, and the newest write is the true one.
+//
+// The replaced destination is read under the same lock as the write, so a
+// record names the fields this write changed (who-did-what D8). A replayed
+// request writes nothing and reports wrote false: a retry that changed nothing
+// must not claim it changed fields.
+func (s *operatorStateStore) rememberDestination(req contract.OperatorDestinationSaveRequest, requestID string) ([]contract.OperatorDestination, contract.OperatorDestination, bool, error) {
 	if err := validateOperatorKeys(req.Daemon, req.Kind, req.ID, requestID); err != nil {
-		return nil, err
+		return nil, contract.OperatorDestination{}, false, err
 	}
 	if len(req.Project) > operatorKeyLimit || len(req.Title) > operatorKeyLimit {
-		return nil, fmt.Errorf("%w: a destination names a place, not its content", errOperatorInvalid)
+		return nil, contract.OperatorDestination{}, false, fmt.Errorf("%w: a destination names a place, not its content", errOperatorInvalid)
 	}
 	digest := operatorDigest("destination", req, false)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.writable(); err != nil {
-		return nil, err
+		return nil, contract.OperatorDestination{}, false, err
 	}
 	if rec, ok, err := s.replay(requestID, digest); ok {
 		if err != nil {
-			return nil, err
+			return nil, contract.OperatorDestination{}, false, err
 		}
 		if rec.Destinations != nil {
-			return rec.Destinations, nil
+			return rec.Destinations, contract.OperatorDestination{}, false, nil
 		}
 	}
 	next := contract.OperatorDestination{
@@ -700,15 +706,16 @@ func (s *operatorStateStore) rememberDestination(req contract.OperatorDestinatio
 		At:      s.now().UTC(),
 	}
 	key := operatorRecordKey(req.Daemon, req.Kind+"\x00"+req.ID)
+	previous := s.destinations[key]
 	if err := s.apply(func() error {
 		s.destinations[key] = next
 		s.evictDestinationsLocked()
 		s.remember(requestID, digest, operatorRequest{Destinations: s.listDestinationsLocked(req.Daemon)})
 		return nil
 	}); err != nil {
-		return nil, err
+		return nil, contract.OperatorDestination{}, false, err
 	}
-	return s.listDestinationsLocked(req.Daemon), nil
+	return s.listDestinationsLocked(req.Daemon), previous, true, nil
 }
 
 // listDestinationsLocked is one daemon's recent places, newest first.

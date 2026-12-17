@@ -41,4 +41,5 @@ class WebPreferenceStore implements PreferenceStore {
 }
 
 /// The browser's store.
-PreferenceStore? openPreferenceStore() => const WebPreferenceStore();
+Future<PreferenceStore?> openPreferenceStore() async =>
+    const WebPreferenceStore();

@@ -152,6 +152,62 @@ type FactoryPrePublishProfile struct {
 	Digest              string   `json:"digest"`
 	Available           bool     `json:"available"`
 	Reason              string   `json:"reason,omitempty"`
+	// Cases are the stable test case IDs this profile defines. A Factory
+	// acceptance criterion names one of them; it is optional and omitted when
+	// the profile declares none, so descriptors journalled before cases existed
+	// keep their bytes.
+	Cases []string `json:"cases,omitempty"`
+}
+
+// FactoryAcceptanceCriterion is one structured acceptance criterion a Factory
+// draft declares (design D4). It carries a unique stable ID, a short observable
+// assertion, the name of an approved verification profile, a stable test case
+// ID from that profile, and its mode: observe (evidence only) or required (a
+// pass is needed before the item is ready). The profile is a name only; the
+// bridge resolves its descriptor and freezes it at approval.
+type FactoryAcceptanceCriterion struct {
+	ID        string `json:"id"`
+	Assertion string `json:"assertion"`
+	Profile   string `json:"profile"`
+	CaseID    string `json:"caseId"`
+	Mode      string `json:"mode"`
+}
+
+// The acceptance criterion modes and bounds (design D4). A submission may
+// declare up to eight criteria; a prose-only plan declares none.
+const (
+	FactoryAcceptanceModeObserve  = "observe"
+	FactoryAcceptanceModeRequired = "required"
+	FactoryAcceptanceMaxCriteria = 8
+)
+
+// FactoryResolvedAcceptanceCriterion is one criterion with the profile
+// descriptor digest the host resolved when the approval was frozen. It is what
+// an approval stores: a later catalog change moves the digest and is refused as
+// changed rather than silently running under the older approval.
+type FactoryResolvedAcceptanceCriterion struct {
+	ID            string `json:"id"`
+	Assertion     string `json:"assertion"`
+	Profile       string `json:"profile"`
+	ProfileDigest string `json:"profileDigest"`
+	CaseID        string `json:"caseId"`
+	Mode          string `json:"mode"`
+}
+
+// FactoryDryRunAcceptanceCriterion is one resolution a dry run reports beside
+// the criterion it resolves: the descriptor digest, the workspace capability,
+// and whether the host can run it. Reason explains a criterion that cannot run
+// without carrying a host path or descriptor.
+type FactoryDryRunAcceptanceCriterion struct {
+	ID                  string `json:"id"`
+	Assertion           string `json:"assertion"`
+	Profile             string `json:"profile"`
+	ProfileDigest       string `json:"profileDigest,omitempty"`
+	WorkspaceCapability string `json:"workspaceCapability,omitempty"`
+	CaseID              string `json:"caseId"`
+	Mode                string `json:"mode"`
+	Runnable            bool   `json:"runnable"`
+	Reason              string `json:"reason,omitempty"`
 }
 
 // FactoryVerificationEvidence is the bounded typed evidence one profile run
@@ -240,6 +296,12 @@ type FactoryConfig struct {
 	// It is omitted when unset, so a configuration written before it existed
 	// keeps its bytes and publishes exactly as it did.
 	OCR *FactoryOCRConfig `json:"ocr,omitempty"`
+	// ImplementerPool names the host provider pool an implementer's turns draw
+	// their route from. It is opt-in: an empty pool leaves the pinned
+	// ImplementerRouting exactly as it was, and selecting both a pool and a
+	// pinned implementer routing is refused as ambiguous. It is omitted when
+	// empty, so a configuration written before pools existed keeps its bytes.
+	ImplementerPool string `json:"implementerPool,omitempty"`
 }
 
 // FactorySourceRef is one file at one ref, as a create or an update names it:
@@ -318,6 +380,10 @@ type FactoryCreate struct {
 	// its bytes, and "" means normal — the canonical shape a draft authored at
 	// normal stores.
 	Priority string `json:"priority,omitempty"`
+	// AcceptanceCriteria are the structured criteria the draft declares (design
+	// D4). It is optional, so a prose-only plan — and every draft written
+	// before criteria existed — stores exactly the bytes it always did.
+	AcceptanceCriteria []FactoryAcceptanceCriterion `json:"acceptanceCriteria,omitempty"`
 }
 
 type FactoryApproval struct {
@@ -360,6 +426,20 @@ type FactoryApproval struct {
 	// that selected no profile — including every approval journalled before
 	// profiles existed — carries none and keeps its bytes.
 	PrePublish *FactoryPrePublishProfile `json:"prePublish,omitempty"`
+	// ImplementerPoolRoutes is the ordered route list the approval's implementer
+	// pool selection resolved to when this revision was approved. It is frozen
+	// here so a host settings edit cannot change an approved item's route order
+	// or add a provider to it. It is optional and omitted when the approval
+	// selected no pool, so a record journalled before pools existed keeps its
+	// bytes.
+	ImplementerPoolRoutes []FactoryProviderPoolRoute `json:"implementerPoolRoutes,omitempty"`
+	// AcceptanceCriteria are the resolved criteria this revision froze, each
+	// naming the profile descriptor digest the host computed. AcceptanceCriteriaDigest
+	// binds them. Both are optional: an approval of a prose-only plan — and
+	// every approval journalled before criteria existed — carries neither and
+	// keeps its bytes.
+	AcceptanceCriteria       []FactoryResolvedAcceptanceCriterion `json:"acceptanceCriteria,omitempty"`
+	AcceptanceCriteriaDigest string                               `json:"acceptanceCriteriaDigest,omitempty"`
 }
 
 // legacyFactoryApproval is the approval object a journal written before
@@ -388,7 +468,9 @@ type legacyFactoryApproval struct {
 // it is a new approval, with no older bytes to preserve.
 func (a FactoryApproval) MarshalJSON() ([]byte, error) {
 	if a.ImplementerSubagents == (FactorySubagentSettings{}) && a.ReviewerSubagents == (FactorySubagentSettings{}) &&
-		a.PlanFrom == nil && a.SpecFrom == nil && a.PrePublish == nil {
+		a.PlanFrom == nil && a.SpecFrom == nil && a.PrePublish == nil &&
+		len(a.ImplementerPoolRoutes) == 0 &&
+		len(a.AcceptanceCriteria) == 0 && a.AcceptanceCriteriaDigest == "" {
 		return json.Marshal(legacyFactoryApproval{
 			Revision:     a.Revision,
 			Plan:         a.Plan,
@@ -889,6 +971,13 @@ type FactoryEffect struct {
 	// resolved. It is empty on every other effect, and omitted then, so a
 	// record journalled before it existed keeps its bytes.
 	ResumeTo string `json:"resumeTo,omitempty"`
+	// BootID is the process generation that dispatched this effect, recorded as
+	// the effect is sent. It is the factory's proof that a restart, and not the
+	// step itself, left the effect in flight: an effect whose BootID differs
+	// from the running daemon's boot was dispatched by a process that is gone
+	// (design D1). It is empty on an effect that was never dispatched, and
+	// omitted then, so a record journalled before it existed keeps its bytes.
+	BootID string `json:"bootId,omitempty"`
 	// YieldRequested is the operator's request, recorded before the turn is
 	// paused, that this running worker turn yield at a safe point instead of
 	// being waited for (fast restart 5, R5). It is set only on a dispatched
@@ -902,6 +991,14 @@ type FactoryEffect struct {
 	// implementation effect that consumes the shortcut, and omitted otherwise,
 	// so a record journalled before it existed keeps its bytes.
 	DirectCIRepair *FactoryDirectCIRepair `json:"directCiRepair,omitempty"`
+	// PoolRoute is the route the host controller selected for this implementer
+	// turn from the approval's frozen implementer pool (factory provider pools
+	// design). It is recorded in the same append that dispatches the turn, so a
+	// restart recovers the same reservation and asks the agent for the turn on
+	// the same route; the reservation is released only when the turn settles.
+	// It is absent for a turn outside a pool and for an older effect, which
+	// keeps its bytes.
+	PoolRoute *FactoryProviderPoolRoute `json:"poolRoute,omitempty"`
 }
 
 // FactoryDirectCIRepair is the compact evidence a direct CI repair carries: the
@@ -1440,6 +1537,17 @@ type FactoryCommand struct {
 	// same append as the approval it belongs to, exactly as the subagent freezes
 	// do. Nil means the revision selects no profile.
 	PrePublishFreeze *FactoryPrePublishProfile `json:"-"`
+	// ImplementerPoolFreeze carries the ordered route list an approval's
+	// implementer pool selection resolved to, computed outside the journal's
+	// lock against the host's current pool and the model catalog and never
+	// serialised: it rides the same append as the approval it belongs to,
+	// exactly as the other freezes do. Nil means the revision selected no pool.
+	ImplementerPoolFreeze []FactoryProviderPoolRoute `json:"-"`
+	// AcceptanceCriteriaFreeze carries the resolved acceptance criteria an
+	// approval, a revision proposal or a replacement freezes, computed outside
+	// the journal's lock and never serialised. Nil means the candidate states
+	// no criteria.
+	AcceptanceCriteriaFreeze []FactoryResolvedAcceptanceCriterion `json:"-"`
 }
 
 // FactoryDeliveryChoice is the structured payload of the `delivery_choice`
@@ -1638,6 +1746,10 @@ type FactoryDryRunItem struct {
 	// (`urgent | high | normal | low`): a dry run reports the resolved value
 	// rather than the sparse one, so a client can show what the item would be.
 	Priority string `json:"priority,omitempty"`
+	// AcceptanceCriteria is the resolved evidence for the draft's criteria:
+	// each criterion with its profile descriptor digest, workspace capability
+	// and whether it can run. It is absent for a prose-only plan.
+	AcceptanceCriteria []FactoryDryRunAcceptanceCriterion `json:"acceptanceCriteria,omitempty"`
 }
 
 // FactoryDryRunResult is what a dry run answers: what each item would be
@@ -1711,7 +1823,27 @@ type FactoryDefaultsView struct {
 	// read the fields and send its own routes.
 	Models            []FactoryDefaultsModel `json:"models,omitempty"`
 	ModelsUnavailable string                 `json:"modelsUnavailable,omitempty"`
-	SettingsVersion   string                 `json:"settingsVersion"`
+	// VerificationProfiles are the host's approved verification profiles a
+	// draft may select a criterion from (design D4): each name, its stable case
+	// IDs and whether the host can run it. They carry no executable, path or
+	// argv, and are absent when the host serves no catalog, so a legacy host
+	// keeps the defaults answer it always gave.
+	VerificationProfiles []FactoryVerificationProfileView `json:"verificationProfiles,omitempty"`
+	SettingsVersion      string                            `json:"settingsVersion"`
+}
+
+// FactoryVerificationProfileView is one host-advertised verification profile a
+// draft or a revision may select: its name, the stable case IDs it defines, and
+// whether the host can run it. It deliberately carries no command, executable
+// or project path.
+type FactoryVerificationProfileView struct {
+	Name                string   `json:"name"`
+	Cases               []string `json:"cases,omitempty"`
+	WorkspaceCapability string   `json:"workspaceCapability,omitempty"`
+	TimeoutSeconds      int      `json:"timeoutSeconds,omitempty"`
+	Digest              string   `json:"digest,omitempty"`
+	Available           bool     `json:"available"`
+	Reason              string   `json:"reason,omitempty"`
 }
 
 // FactoryEffectiveRoute is one route in the canonical {model, thinking} shape,
@@ -1781,6 +1913,57 @@ type FactoryHostSettings struct {
 	// repository is about 330 MB, so a first full bundle fits (multi-host
 	// factory design H3).
 	BundleLimit int64 `json:"bundleLimit,omitempty"`
+	// ProviderPools are the named, ordered inference routes an implementer may
+	// draw from (factory provider pools design). A draft selects one by name
+	// through its configuration's ImplementerPool; the approval freezes the
+	// ordered routes it resolved, so a host edit here cannot change an approved
+	// item. They are omitted when empty, so a host that never wrote a pool keeps
+	// the bytes it had.
+	ProviderPools []FactoryProviderPool `json:"providerPools,omitempty"`
+	// ProviderBudgets are the host-scoped turn and request caps, keyed by the
+	// provider profile's name. They are shared across projects and worker
+	// processes, and omitted when empty, so a host without budgets keeps the
+	// bytes it had.
+	ProviderBudgets map[string]FactoryProviderBudget `json:"providerBudgets,omitempty"`
+}
+
+// FactoryProviderPoolRoute is one route in a host provider pool: a canonical
+// "<provider>/<model>" reference and the thinking level the turn starts at. An
+// empty thinking level states none, exactly as a configuration route's does.
+type FactoryProviderPoolRoute struct {
+	Model    string `json:"model"`
+	Thinking string `json:"thinking,omitempty"`
+}
+
+// FactoryProviderPool is one named, ordered list of inference routes a host
+// offers an implementer: the routes are tried in order, and the pool chooses
+// the first available one at each newly admitted turn. A host defines pools in
+// its factory settings and a draft selects one by name; the approval freezes
+// the ordered routes it resolved, so a later host edit cannot change what an
+// approved item runs on or add a provider to it.
+type FactoryProviderPool struct {
+	Name   string                     `json:"name"`
+	Routes []FactoryProviderPoolRoute `json:"routes"`
+}
+
+// FactoryProviderBudget caps one provider profile's factory work. Turns is the
+// number of implementer turns the profile may reserve at once and Requests the
+// number of inference requests that may be in flight at once; a zero limit is
+// absent, and a stored negative value is refused. CapacityErrorCodes names the
+// exact machine-readable HTTP 429 codes the profile's provider returns for
+// temporary concurrency saturation; an empty list keeps the ordinary
+// rate-limit policy for every 429.
+//
+// Namespace is an optional shared request-slot namespace. Profiles that name
+// the same namespace are aliases of one provider account: they share one lease
+// directory and one Requests cap, so their requests count against the same
+// slots. An empty namespace means the profile's own name; profiles sharing a
+// namespace must declare the same request limit.
+type FactoryProviderBudget struct {
+	Turns              int      `json:"turns,omitempty"`
+	Requests           int      `json:"requests,omitempty"`
+	CapacityErrorCodes []string `json:"capacityErrorCodes,omitempty"`
+	Namespace          string   `json:"namespace,omitempty"`
 }
 
 // FactoryHostSettingsState is GET /api/factory/host-settings's answer: the
@@ -2003,8 +2186,15 @@ type FactoryRevisionProposal struct {
 	Delivery            *FactoryRevisionDelivery   `json:"delivery,omitempty"`
 	FollowUpRequestID   string                     `json:"followUpRequestId,omitempty"`
 	FollowUpItemID      string                     `json:"followUpItemId,omitempty"`
-	CreatedAt           time.Time                  `json:"createdAt"`
-	UpdatedAt           time.Time                  `json:"updatedAt"`
+	// AcceptanceCriteria and AcceptanceCriteriaDigest are the resolved criteria
+	// this proposal would freeze if activated. A proposal that changes only
+	// plan/spec carries the active approval's criteria unchanged, so the
+	// comparison shows criteria only when they moved. They are optional, so
+	// proposals journalled before criteria existed keep their bytes.
+	AcceptanceCriteria       []FactoryResolvedAcceptanceCriterion `json:"acceptanceCriteria,omitempty"`
+	AcceptanceCriteriaDigest string                               `json:"acceptanceCriteriaDigest,omitempty"`
+	CreatedAt                time.Time                            `json:"createdAt"`
+	UpdatedAt                time.Time                            `json:"updatedAt"`
 }
 
 // FactoryRevisionCommand is one plan-revision command's structured payload.
@@ -2026,6 +2216,13 @@ type FactoryRevisionCommand struct {
 	Routing         string                     `json:"routing,omitempty"`
 	Strategy        string                     `json:"strategy,omitempty"`
 	FollowUp        *FactoryCreate             `json:"followUp,omitempty"`
+	// AcceptanceCriteria is the criteria list a revision_propose changes. An
+	// omitted list inherits the active approval's criteria. AcceptanceCriteriaDigest
+	// is what an authorization names to bind the exact criteria it approves;
+	// a command whose digest does not match the proposal conflicts rather than
+	// approving a different list.
+	AcceptanceCriteria       []FactoryAcceptanceCriterion `json:"acceptanceCriteria,omitempty"`
+	AcceptanceCriteriaDigest string                       `json:"acceptanceCriteriaDigest,omitempty"`
 }
 
 // FactoryCompletionCommand is the structured payload of the completion

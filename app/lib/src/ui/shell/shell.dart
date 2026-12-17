@@ -1,6 +1,7 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show setEquals;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb, setEquals;
 import 'package:flutter/services.dart'
     show Clipboard, ClipboardData, SystemNavigator;
 
@@ -16,6 +17,7 @@ import '../../model/floor_list_model.dart';
 import '../../model/floor_model.dart';
 import '../../model/floor_timeline_model.dart';
 import '../../model/handoff_model.dart';
+import '../../model/marshal_access_model.dart';
 import '../../model/marshal_model.dart';
 import '../../model/model_choices.dart';
 import '../../model/new_project_model.dart';
@@ -1014,6 +1016,7 @@ class Studio extends StatefulWidget {
     this.rosterFor,
     this.ownerFor,
     this.projectFor,
+    this.marshalAccessFor,
     this.backlogFor,
     this.automationsFor,
     this.libraryFor,
@@ -1025,6 +1028,7 @@ class Studio extends StatefulWidget {
     this.density = Density.comfortable,
     this.initialPlace = const Place.floor(),
     this.startPage,
+    this.onResumed,
     this.readPreference,
     this.writePreference,
   });
@@ -1053,6 +1057,13 @@ class Studio extends StatefulWidget {
   /// Reads the fleet: discovery when the app starts, and again when a person
   /// asks.
   final Future<void> Function()? read;
+
+  /// Reconnects what the platform dropped while the app was in the background,
+  /// when the app comes back to the foreground (native apps 3, task 2): the
+  /// composition root has the hosts, so restarting their event streams is its
+  /// to do. The fleet's own read follows here, once. Null leaves the return
+  /// from the background a plain re-read.
+  final Future<void> Function()? onResumed;
 
   /// Reads the audit tail of every host in [hosts], each event with its source
   /// and read time, for the Overview's activity feed (remote-studio F06). A
@@ -1202,6 +1213,12 @@ class Studio extends StatefulWidget {
   /// never draws an editor that cannot save.
   final ProjectModel Function(String host, String root)? projectFor;
 
+  /// Builds what Marshal's own session may do in one project's factory, for
+  /// the Defaults tab's section of that name. Null leaves the section out, so
+  /// a host that wires no access never draws controls whose read could only
+  /// fail.
+  final MarshalAccessModel Function(String host, String root)? marshalAccessFor;
+
   /// Builds a project's backlog for one host and root (queue spec §8). Null
   /// leaves the Backlog tab saying the bridge holds none, so a host that wires
   /// no backlog never draws a list whose read could only fail.
@@ -1348,6 +1365,16 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   bool _read = false;
   String? _failure;
   int _readGeneration = 0;
+
+  /// Whether the app has been in the background since the last resume, so a
+  /// resume can tell a return from the background (a real reconnect) from a
+  /// regained focus (an alt-tab, a browser tab clicked again), which must not
+  /// redial anything.
+  ///
+  /// It is a flag rather than the last state seen: the framework synthesises
+  /// the states in between, so `resumed` is preceded by `inactive` on a
+  /// desktop restore and on the web as well as by a regained focus.
+  bool _backgrounded = false;
   int _reportGeneration = 0;
   Set<String>? _reportHosts;
 
@@ -1706,8 +1733,13 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     // touch the platform's navigation at all.
     if (widget.startPage != null) {
       unawaited(SystemNavigator.selectMultiEntryHistory());
-      WidgetsBinding.instance.addObserver(this);
     }
+    // The app is watched on every platform: a phone is put down and picked up
+    // again, and a desktop window is minimised, and what the background
+    // dropped has to be dialled again (native apps 3, task 2). It is
+    // registered outside the `startPage` guard above because the lifecycle is
+    // the app's, not a page's.
+    WidgetsBinding.instance.addObserver(this);
     // A host the fleet stops listing keeps no queue here: the store notifies
     // precisely when the registry adds or drops a host, so this is where the
     // cache is pruned rather than only on a screen-wide re-read.
@@ -1744,15 +1776,68 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
 
   @override
   void dispose() {
-    if (widget.startPage != null) {
-      WidgetsBinding.instance.removeObserver(this);
-    }
+    WidgetsBinding.instance.removeObserver(this);
     widget.store.removeListener(_pruneQueues);
     _tuiNoticeTimer?.cancel();
     _unsaved.dispose();
     _searchFocus.dispose();
     _queues.dispose();
     super.dispose();
+  }
+
+  /// The app left the foreground, or came back to it.
+  ///
+  /// Coming back is the one that matters: an Android app in the background has
+  /// its connections dropped under it, and the Studio must not sit on a stream
+  /// that is no longer connected or on a Floor that is minutes old (native apps
+  /// 3, task 2). The streams are dialled again, and the fleet is read once —
+  /// nothing is reloaded, so the place, the drafts and the open session stay as
+  /// they were.
+  ///
+  /// Only a return from the *background* counts. Every regained focus reports
+  /// `inactive → resumed` — an alt-tab on a desktop, a return to a browser tab
+  /// — and redialling every host's stream and re-reading the fleet on each of
+  /// those would make an app that reconnects whenever a window is clicked.
+  ///
+  /// The backgrounding is remembered as a flag rather than read back from the
+  /// state that arrived last, because the framework does not deliver only the
+  /// states a device reports: `_generateStateTransitions` in
+  /// `services/binding.dart` walks the intermediate states and notifies every
+  /// observer of each one. A real return from the background on Android is
+  /// dispatched `paused → resumed`, but on a desktop restore and on the web it
+  /// is `hidden → inactive → resumed`, so the state before `resumed` is
+  /// `inactive` — the very state a regained focus reports. A flag the walk
+  /// cannot disturb is what tells the two apart.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) {
+      // `paused` (Android, iOS) and `hidden` (the desktop and the web) are the
+      // states that mean the screen stopped being used rather than merely
+      // losing the keyboard, so those are the ones a resume answers.
+      if (state == AppLifecycleState.paused ||
+          state == AppLifecycleState.hidden) {
+        _backgrounded = true;
+      }
+      return;
+    }
+    // `inactive` alone — a regained focus — leaves the flag clear, so nothing
+    // is dialled when a window is clicked or a tab returned to.
+    if (!_backgrounded) return;
+    _backgrounded = false;
+    unawaited(_resumed());
+  }
+
+  /// Reconnects what the background dropped, and reads the fleet once.
+  Future<void> _resumed() async {
+    try {
+      await widget.onResumed?.call();
+    } catch (_) {
+      // A host that will not answer is the fleet's own state to report; a
+      // failed reconnect is not an error to draw over the place the person
+      // left open.
+    }
+    if (!mounted) return;
+    await _reread();
   }
 
   /// Reads the place the daemon remembers the person was in (remote Studio plan
@@ -1956,56 +2041,101 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             _rereadReports();
           },
         );
-        // The shell's keys (f9-parity decision 6): one Shortcuts above the
-        // place, so `⌘N` and `⌘1/⌘2/⌘3` work wherever a person is rather than
-        // only inside a thread. Nothing below gains keyboard policy.
-        return Shortcuts(
-          shortcuts: shellShortcuts,
-          child: Actions(
-            actions: {
-              NewWorkIntent: CallbackAction<NewWorkIntent>(
-                onInvoke: (_) {
-                  _newWorkFromKeys();
-                  return null;
-                },
-              ),
-              // A text field keeps its own keys, so `⌘1/⌘2/⌘3` typed into a
-              // composer are text rather than navigation, exactly as `⌘N` is
-              // (f9-parity decision 6). One guard, one spelling.
-              GoFloorIntent: CallbackAction<GoFloorIntent>(
-                onInvoke: (_) {
-                  if (_editingText()) return null;
-                  _go(const Place.floor());
-                  return null;
-                },
-              ),
-              GoOverviewIntent: CallbackAction<GoOverviewIntent>(
-                onInvoke: (_) {
-                  if (_editingText()) return null;
-                  _go(const Place.overview());
-                  return null;
-                },
-              ),
-              GoInboxIntent: CallbackAction<GoInboxIntent>(
-                onInvoke: (_) {
-                  if (_editingText()) return null;
-                  _go(const Place(PlaceKind.inbox));
-                  return null;
-                },
-              ),
-              GoPullsIntent: CallbackAction<GoPullsIntent>(
-                onInvoke: (_) {
-                  if (_editingText()) return null;
-                  _go(const Place(PlaceKind.pulls));
-                  return null;
-                },
-              ),
-            },
-            child: shell,
+        // Android's back gesture goes back inside the Studio before it leaves
+        // the app (native apps 3, task 2): an open Floor item, then Settings,
+        // then any place that is not the Floor, and — with nothing behind —
+        // the gesture is the platform's, so it closes the app. A browser's
+        // Back already walks the places its address wrote, so this answers on
+        // Android alone and elsewhere `canPop` is always true.
+        final back = _backAction();
+        return PopScope(
+          canPop: back == null,
+          onPopInvokedWithResult: (didPop, _) {
+            if (didPop) return;
+            unawaited(_back());
+          },
+          child: Shortcuts(
+            shortcuts: shellShortcuts,
+            child: Actions(
+              actions: {
+                NewWorkIntent: CallbackAction<NewWorkIntent>(
+                  onInvoke: (_) {
+                    _newWorkFromKeys();
+                    return null;
+                  },
+                ),
+                // A text field keeps its own keys, so `⌘1/⌘2/⌘3` typed into a
+                // composer are text rather than navigation, exactly as `⌘N` is
+                // (f9-parity decision 6). One guard, one spelling.
+                GoFloorIntent: CallbackAction<GoFloorIntent>(
+                  onInvoke: (_) {
+                    if (_editingText()) return null;
+                    _go(const Place.floor());
+                    return null;
+                  },
+                ),
+                GoOverviewIntent: CallbackAction<GoOverviewIntent>(
+                  onInvoke: (_) {
+                    if (_editingText()) return null;
+                    _go(const Place.overview());
+                    return null;
+                  },
+                ),
+                GoInboxIntent: CallbackAction<GoInboxIntent>(
+                  onInvoke: (_) {
+                    if (_editingText()) return null;
+                    _go(const Place(PlaceKind.inbox));
+                    return null;
+                  },
+                ),
+                GoPullsIntent: CallbackAction<GoPullsIntent>(
+                  onInvoke: (_) {
+                    if (_editingText()) return null;
+                    _go(const Place(PlaceKind.pulls));
+                    return null;
+                  },
+                ),
+                // `⌘K` and the shell's autofocus moved into `Shell` itself,
+                // beside the sidebar search field they move the keyboard to,
+                // so this map carries the place keys alone.
+              },
+              child: shell,
+            ),
           ),
         );
       },
     );
+  }
+
+  /// What Android's back gesture does from this place, or null when there is
+  /// nothing behind it and the gesture should leave the app.
+  ///
+  /// The order is the one a person expects: the item they opened closes, then
+  /// Settings returns to the place it was entered from, then any place returns
+  /// to the Floor. The Floor itself has nothing behind it.
+  ///
+  /// It answers on an Android *app* alone. `defaultTargetPlatform` follows the
+  /// browser's operating system on the web, so an Android browser would
+  /// otherwise have its own Back key pressed into service here — pushing a
+  /// history entry to the Floor instead of leaving the page, which is what a
+  /// browser's Back is for. A browser's Back walks the places its address
+  /// wrote, so this leaves it alone.
+  VoidCallback? _backAction() {
+    if (kIsWeb) return null;
+    if (defaultTargetPlatform != TargetPlatform.android) return null;
+    if (_floorSelection != null) return () => _showFloorItem(null, null);
+    if (_place.kind == PlaceKind.settings) return _leaveSettings;
+    if (_place.kind != PlaceKind.floor) return () => _go(const Place.floor());
+    return null;
+  }
+
+  /// Back: a way out of a place like any other, so it asks the one guard every
+  /// other way out asks before it discards an edit (design-system.md §9).
+  Future<void> _back() async {
+    if (_backAction() == null) return;
+    if (!await _mayLeave()) return;
+    if (!mounted) return;
+    _backAction()?.call();
   }
 
   /// Opens [next] as the screen's place, whether a row, a control or a key
@@ -2500,6 +2630,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         root: root,
         host: host,
         build: build,
+        marshalAccess: widget.marshalAccessFor,
         backlog: widget.backlogFor,
         factory: widget.factory,
         store: widget.store,
@@ -5618,11 +5749,18 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
     WorkItemView view, {
     String? proposed,
   }) async {
+    final profiles = await widget.factory.verificationProfiles(
+      host,
+      view.projectRoot,
+    );
+    if (!context.mounted) return;
     final model = RevisionModel(
       approved: view.plan,
       spec: view.spec,
       baseRevision: view.revision,
       baseHash: view.baseHash,
+      activeCriteria: view.acceptanceCriteria,
+      profiles: profiles,
       submit: (plan) async {
         await widget.factory.proposeRevision(
           host,
@@ -5631,6 +5769,17 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
           spec: view.spec,
           baseRevision: view.revision,
           baseHash: view.baseHash,
+        );
+      },
+      submitWithCriteria: (plan, criteria) async {
+        await widget.factory.proposeRevision(
+          host,
+          view.id,
+          plan: plan,
+          spec: view.spec,
+          baseRevision: view.revision,
+          baseHash: view.baseHash,
+          acceptanceCriteria: criteria,
         );
       },
     );
@@ -5756,6 +5905,7 @@ class _ProjectPlace extends StatefulWidget {
     required this.host,
     required this.build,
     required this.store,
+    this.marshalAccess,
     this.backlog,
     this.factory,
     this.guard,
@@ -5772,6 +5922,10 @@ class _ProjectPlace extends StatefulWidget {
   final String root;
   final String host;
   final ProjectModel Function(String host, String root) build;
+
+  /// Builds what Marshal's own session may do in this project's factory. Null
+  /// leaves the Defaults tab's section of that name out.
+  final MarshalAccessModel Function(String host, String root)? marshalAccess;
 
   /// Builds the project's backlog (queue spec §8). Null leaves the Backlog tab
   /// saying the bridge holds none.
@@ -5809,6 +5963,15 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
     widget.root,
   );
 
+  /// What Marshal may do in this project's factory, built with the page and
+  /// rebuilt when the id its host reports for the project changes.
+  ///
+  /// The route is keyed by that id, and a host can answer the projects list
+  /// after the page is built (or mint the id later), so a model built with
+  /// none would say "no id yet" for the page's whole life.
+  MarshalAccessModel? _access;
+  String _accessId = '';
+
   /// The repository the evidence beside the editor was last read for.
   String _repo = '';
 
@@ -5820,6 +5983,7 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
     // The project's own settings are where its intake repository is, and that
     // is what the evidence offered beside the editor is filtered by.
     _model.addListener(_repositoryChanged);
+    _syncAccess();
   }
 
   @override
@@ -5828,8 +5992,22 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
     widget.factory?.removeListener(_changed);
     _model.removeListener(_repositoryChanged);
     _backlog?.dispose();
+    _access?.dispose();
     _model.dispose();
     super.dispose();
+  }
+
+  /// Builds the access model with the project's id as the store holds it now,
+  /// and rebuilds it when that id changes.
+  void _syncAccess() {
+    final build = widget.marshalAccess;
+    if (build == null) return;
+    final id = widget.store.projectId(widget.host, widget.root) ?? '';
+    if (_access != null && id == _accessId) return;
+    final held = _access;
+    _access = build(widget.host, widget.root);
+    _accessId = id;
+    held?.dispose();
   }
 
   /// Rebuilds when the project names another repository.
@@ -5846,7 +6024,9 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
   }
 
   void _changed() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    _syncAccess();
+    setState(() {});
   }
 
   @override
@@ -5890,6 +6070,7 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
       ),
       onNewWork: widget.onNewWork,
       backlog: _backlog,
+      access: _access,
       onOpenDraft: widget.onOpenDraft,
       observedChecks:
           factory?.observedChecks(
@@ -6262,11 +6443,15 @@ class _FloorItemHostState extends State<_FloorItemHost> {
   ) async {
     final store = widget.factory;
     if (store == null) return;
+    final profiles = await store.verificationProfiles(host, view.projectRoot);
+    if (!context.mounted) return;
     final model = RevisionModel(
       approved: view.plan,
       spec: view.spec,
       baseRevision: view.revision,
       baseHash: view.baseHash,
+      activeCriteria: view.acceptanceCriteria,
+      profiles: profiles,
       submit: (plan) async {
         await store.proposeRevision(
           host,
@@ -6275,6 +6460,17 @@ class _FloorItemHostState extends State<_FloorItemHost> {
           spec: view.spec,
           baseRevision: view.revision,
           baseHash: view.baseHash,
+        );
+      },
+      submitWithCriteria: (plan, criteria) async {
+        await store.proposeRevision(
+          host,
+          view.id,
+          plan: plan,
+          spec: view.spec,
+          baseRevision: view.revision,
+          baseHash: view.baseHash,
+          acceptanceCriteria: criteria,
         );
       },
     );

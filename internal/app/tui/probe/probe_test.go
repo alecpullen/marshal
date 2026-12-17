@@ -3,6 +3,7 @@ package probe
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -75,7 +76,7 @@ func TestProviderAsksTheHost(t *testing.T) {
 	if host.calls != 1 {
 		t.Fatalf("host calls = %d, want 1", host.calls)
 	}
-	if host.name != "testprov" || host.pc != pc {
+	if host.name != "testprov" || !reflect.DeepEqual(host.pc, pc) {
 		t.Fatalf("host asked for %q/%+v, want testprov/%+v", host.name, host.pc, pc)
 	}
 	if msg.FieldID != "test.field" || msg.Provider != "testprov" {

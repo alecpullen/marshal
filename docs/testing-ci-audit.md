@@ -2,15 +2,16 @@
 
 ## What runs
 
-Pull requests and pushes to `main` run seven GitHub Actions jobs
-(`.github/workflows/go-checks.yml`). The Go, app and remote-operator jobs wait
-for the first — *What this change affects* — and follow the flags it sets; the
-other four start at once and run as before. A pull request runs only what its
-diff can reach; a push to `main` and the release run everything. See *What a
-pull request runs* below.
+Pull requests and pushes to `main` run ten GitHub Actions jobs
+(`.github/workflows/go-checks.yml`). The Go job, the app's three test shards,
+the Studio build and the remote-operator job wait for the first — *What this
+change affects* — and follow the flags it sets; the other four start at once
+and run as before. A pull request runs only what its diff can reach; a push to
+`main` and the release run everything. See *What a pull request runs* below.
 
 - **What this change affects** — `scripts/ci/changes.sh` reads the changed
-  files and sets the `go`, `app` and `all` flags the other jobs follow.
+  files and sets the `go`, `app` and `all` flags the other jobs follow. Its own
+  test and the app shard selector's test run before it decides anything.
 - **Go tests and vet** — the Go suite, without the Go test result cache, with
   four packages tested at a time and the serial group alone after them,
   followed by `go vet`. CI excludes the 12 named wall-clock latency budget
@@ -21,12 +22,23 @@ pull request runs* below.
 - **Scripted usability** — scenarios against a freshly built Marshal binary and
   a test-owned provider. A missing binary is an error; reports are uploaded
   even when a test fails.
-- **App tests and Studio build** — the app's pure-Dart tests, the drain journey
-  on a GTK desktop build, the Studio's web build, the check that its CanvasKit
-  engine is local rather than a CDN, and a smoke test that has a real daemon
-  serve it.
+- **App tests, shard 1/2/3 of 3** — a matrix job: one shard's share of the
+  app's pure-Dart tests, chosen by `scripts/ci/app_test_shard.sh` and run with
+  `flutter test --reporter json`, whose per-file times and failures the job
+  summary records (`scripts/ci/flutter_test_times.py`). See *The app's Dart
+  tests in shards* below.
+- **Studio build and app checks** — `flutter analyze`, the Studio's client
+  against a real bridge, the drain journey on a GTK desktop build, the Studio's
+  web build, the check that its CanvasKit engine is local rather than a CDN,
+  the `studio-web-appjob` artifact, the Svelte guard, a smoke test that has a
+  real daemon serve the build, and the format check. It runs beside the shards.
+- **App tests and Studio build** — the gate over the shards and the build
+  above, and the check name branch protection and the factory's expected checks
+  use. It reports once and passes only when both passed, or when the change has
+  no app work and both were skipped.
 - **Remote operator acceptance** — `scripts/e2e` group J against two real
-  daemons and an SSH forward; it consumes the Studio the app job built.
+  daemons and an SSH forward; it consumes the Studio `Studio build and app
+  checks` built.
 - **Installer and release config** — the installer's uninstall gate,
   `goreleaser check`, and an archive packed from a stand-in Studio.
 
@@ -70,10 +82,11 @@ test is `scripts/ci/changes_test.sh`.
   the workflow, `scripts/ui-shots.sh`, `scripts/studio-smoke.sh`,
   `scripts/compress-studio.sh` or `scripts/e2e/` changed — the webbridge trees
   and the last four because the app and acceptance jobs build or execute them:
-  the app job compiles `./cmd/webbridge` and serves the Studio through it, and
-  the acceptance job boots both binaries as real daemons. The
-  remote operator job follows the app job, because it serves the Studio the app
-  job builds.
+  `Studio build and app checks` compiles `./cmd/webbridge` and serves the Studio
+  through it, and the acceptance job boots both binaries as real daemons. The
+  remote operator job follows `Studio build and app checks`, because it serves
+  the Studio that job builds; it does not wait for the gate, which would only
+  delay it.
 - **Every check still reports.** A job with nothing to run executes one step
   that says why and passes. A required check that never reports holds the
   factory's item in `checking` forever, so "skip the job" is not an option;
@@ -463,6 +476,111 @@ in one hosted run, unreproduced in twenty-two local runs, does not buy an entry
 that spends the package's duration on every run and may still miss the cause.
 `internal/app/tui` stays in the parallel phase, and a second hosted sighting of
 that test reopens the decision rather than being explained away.
+
+## The app's Dart tests in shards (2026-12-17)
+
+The app check became the longest required one: 14 minutes on pull request #545
+on 16 December, 9 m 28 s of it `flutter test`, against 4 m 47 s four days
+earlier. `docs/ci-speed/design.md` C5 splits that into shards beside the build
+and keeps one check name over both.
+
+### What the jobs are now
+
+- `app-tests` — a matrix of three, named `App tests, shard 1 of 3` and so on.
+  Each runs `flutter pub get` and its own files through `flutter test`. The
+  names are deliberately not `App tests and Studio build (n)`: a suffixed name
+  is not the check branch protection and the factory expect.
+- `app-build` — named `Studio build and app checks`: `flutter analyze`, the
+  Studio's client against a real bridge, the drain journey, the Studio's web
+  build and CDN check, the `studio-web-appjob` artifact, the Svelte guard, the
+  smoke test and the format check, in that order, beside the shards.
+- `app` — still named **App tests and Studio build**. It is the gate: `needs`
+  the selector, the shards and the build, runs with `if: always()`, and passes
+  only when both halves passed, or when the change has no app work and both
+  were skipped. A shard that failed, was cancelled or timed out fails it, and so
+  does a `changes` job that did not finish — its empty `app` output would
+  otherwise read as "no app work" and pass the gate over an untested app.
+  `remote-operator` needs `app-build`, not the gate, so it is not delayed.
+
+### How the shards were chosen
+
+Measured on 17 December 2026 on a 32-core Linux box with the pinned Flutter
+3.50.0, against this checkout, with `flutter test --reporter json` and
+`python3 scripts/ci/flutter_test_times.py` — not on the runner, because the
+branch that makes the change cannot start a CI run. The reporter's `time` is
+milliseconds since the run began, so a file spans its first `testStart` to its
+last `testDone`.
+
+| | Files | Time |
+| --- | --- | --- |
+| Ran | 293 of 297 `*_test.dart` | 921.7 s of per-file time, 171.5 s wall |
+| Loading/compiling a file | 293 | 384.2 s (42%) |
+| Running the tests | 293 | 533.8 s (58%) |
+
+The four that did not run are the browser-only suites (`@TestOn('browser')`),
+which a bare `flutter test` skips on the VM; `docs/ci-speed/design.md` keeps the
+browser tests out of CI. Naming one explicitly is a hard failure (`No tests were
+found.`, exit 79), so the shard selector leaves them out exactly as a bare run
+does.
+
+The slow files are not the ones the plan expected: `test/gallery_test.dart` is
+8.7 s here. Two files carry a quarter of the suite.
+
+| File | Time | Share |
+| --- | --- | --- |
+| `test/overflow_test.dart` | 152.8 s | 17% |
+| `test/tooltips_test.dart` | 83.6 s | 9% |
+| `test/states_test.dart` | 29.2 s | 3% |
+| `test/ui/thread/performance_test.dart` | 13.9 s | 2% |
+| `test/ui/shell_test.dart` | 13.3 s | 1% |
+
+**`--total-shards` splits tests, not files.** `flutter test` passes the flag
+straight to `package:test`, whose `_shardSuite` filters the tests *within* each
+already-loaded suite: every shard still loads and compiles every file, and then
+runs a slice of each one. Measured: `flutter test --total-shards 3 --shard-index
+0` over `test/kit test/model` (127 files) took 181 s, of which 154 s was compile
+— 80% of the full run's 192 s compile time for those files — and 27 s was test
+execution (52% of 52 s, against the third it should have been). With compile at
+42% of the suite, three shards would each pay all of it: about 1150 s of compile
+work where there is 384 s today.
+
+So `scripts/ci/app_test_shard.sh` gives each shard its own files, which splits
+both halves. Per-shard totals over the sorted file list dealt round robin (local
+per-file compile + test time):
+
+| Shards | Shard totals (s) | Slowest (s) |
+| --- | --- | --- |
+| 2 | 400, 522 | 522 |
+| 3 | 368, 212, 341 | 368 |
+| 4 | 238, 213, 162, 309 | 309 |
+| 5 | 143, 164, 147, 114, 354 | 354 |
+
+**Three is the count.** It brings the slowest shard to 40% of the suite's work,
+against a build job that took about 4–5 minutes of the 14; four buys 16% more on
+the slowest shard for another shard's setup (about half a minute of Flutter
+per shard, per the design), and beyond three the deal is set by the two big
+files, which stay whole in one shard each. Round robin over sorted paths is the
+deal because it needs no table to maintain and is as balanced as the
+alternatives: file size does not track test time here (correlation 0.02), and
+even dealing by measured time only moves the slowest shard of three from 368 s
+to 375 s.
+
+Running the workflow's own step for shard 3 of 3 here confirms the mechanism
+end to end: `scripts/ci/app_test_shard.sh` named 97 files, every test in them
+passed, the job summary was written, and the step reported `flutter test`'s own
+exit status — 403 s of per-file time on that run, against the 341 s the table
+projects, which is the run-to-run spread of a widget-heavy suite rather than a
+different set of files.
+
+`test/overflow_test.dart` is the floor: whichever shard it is in cannot finish
+sooner than the file itself, which is 17% of the suite's work and, on the
+runner, likely about half of the app check's wall time. Splitting or speeding
+that file up is a separate change, and the non-goal this plan named. Every
+shard's job summary records its 25 slowest files, so the runner's own per-file
+times, the app check's wall time and its total runner-minutes can be recorded
+here from the first real factory pull requests that touch the app, as task 4 of
+the plan asks. Until then the numbers above are the local measurement, and the
+effect on the runner is the design's expectation, not a result.
 
 ## The Studio's client against a real bridge
 

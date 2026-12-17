@@ -2,24 +2,45 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:path_provider/path_provider.dart';
 
+import 'platform.dart' show isPhone;
 import 'preference_store.dart';
 
-// A desktop has no page to keep anything in, so the Studio's preferences are a
-// file of its own in Marshal's config directory: `studio.json`, a flat object
-// of strings. It is read once, when the store is opened, and written whole on
-// every change, so the file is never half a document.
+// A native app has no page to keep anything in, so the Studio's preferences
+// are a file of its own: `studio.json`, a flat object of strings. It is read
+// once, when the store is opened, and written whole on every change, so the
+// file is never half a document.
 
 /// The file this device keeps the Studio's preferences in.
 const preferenceFileName = 'studio.json';
 
-/// The desktop's store: `studio.json` in Marshal's config directory.
+/// The native store: `studio.json` in Marshal's config directory on a desktop,
+/// and in the app's own support directory on a phone.
 ///
 /// Marshal's user config directory is `MARSHAL_CONFIG_DIR` when it is set,
 /// else `$XDG_CONFIG_HOME/marshal`, else `$HOME/.config/marshal` — the same
 /// rule `internal/app/config/locations.go` applies, so the Studio keeps its
 /// preferences beside `config.toml` rather than in a directory of its own.
-PreferenceStore? openPreferenceStore() {
+///
+/// A phone has none of that: Android gives an app no home directory and no
+/// `~/.config`, only the writable directory it names for the package. That is
+/// where the Studio's preferences — and the hosts added by their address in
+/// them — are kept, so a host added once is still there next launch (native
+/// apps D6).
+Future<PreferenceStore?> openPreferenceStore() async {
+  // The phone is asked about through the one seam, never of the platform
+  // again: `platform.dart` is where this build says what it is
+  // (test/boundary_test.dart).
+  if (isPhone) {
+    try {
+      return IoPreferenceStore((await getApplicationSupportDirectory()).path);
+    } on Exception {
+      // A device that will not name a directory keeps no preference: the app
+      // opens on its defaults rather than failing to start.
+      return null;
+    }
+  }
   final directory = configDirectoryFor(Platform.environment);
   if (directory == null) return null;
   return IoPreferenceStore(directory);

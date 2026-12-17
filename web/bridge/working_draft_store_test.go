@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +15,13 @@ import (
 )
 
 var workingDraftTestTime = time.Date(2026, 11, 15, 9, 30, 0, 0, time.UTC)
+
+// sameWorkingDraftContent reports whether two editor states are equal. The
+// content carries a slice of acceptance criteria, so it is compared by value
+// rather than with Go's ==, which a slice field does not allow.
+func sameWorkingDraftContent(a, b WorkingDraftContent) bool {
+	return reflect.DeepEqual(a, b)
+}
 
 // workingDraftTestClock is a fake clock: every mutation must take its timestamp
 // from this function, so a restart can prove that times are loaded, not redated.
@@ -133,7 +141,7 @@ func TestWorkingDraftIncompleteAndMultiple(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get empty draft: %v", err)
 	}
-	if got.Content != (WorkingDraftContent{}) {
+	if !sameWorkingDraftContent(got.Content, WorkingDraftContent{}) {
 		t.Fatalf("empty content changed: %+v", got.Content)
 	}
 
@@ -151,7 +159,7 @@ func TestWorkingDraftIncompleteAndMultiple(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create partial draft: %v", err)
 	}
-	if got, err = s.Get(p.ID); err != nil || got.Content != partial {
+	if got, err = s.Get(p.ID); err != nil || !sameWorkingDraftContent(got.Content, partial) {
 		t.Fatalf("partial content not preserved: %v %+v", err, got.Content)
 	}
 
@@ -196,7 +204,7 @@ func TestWorkingDraftConditionalSave(t *testing.T) {
 	}
 	second := workingDraftTestContent("second")
 	v2, err := s.Save(a.ID, "save-1", 1, second)
-	if err != nil || v2.Version != 2 || v2.Content != second {
+	if err != nil || v2.Version != 2 || !sameWorkingDraftContent(v2.Content, second) {
 		t.Fatalf("save: %v %+v", err, v2)
 	}
 	if v2.ProjectRoot != root {
@@ -214,13 +222,13 @@ func TestWorkingDraftConditionalSave(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
-	if got.Version != 2 || got.Content != second {
+	if got.Version != 2 || !sameWorkingDraftContent(got.Content, second) {
 		t.Fatalf("stale save mutated the draft: %+v", got)
 	}
 
 	third := workingDraftTestContent("third")
 	v3, err := s.Save(a.ID, "save-2", 2, third)
-	if err != nil || v3.Version != 3 || v3.Content != third {
+	if err != nil || v3.Version != 3 || !sameWorkingDraftContent(v3.Content, third) {
 		t.Fatalf("second save: %v %+v", err, v3)
 	}
 
@@ -247,7 +255,7 @@ func TestWorkingDraftConditionalSave(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
-	if got.Version != 3 || got.Content != third {
+	if got.Version != 3 || !sameWorkingDraftContent(got.Content, third) {
 		t.Fatalf("rejected save mutated the draft: %+v", got)
 	}
 }
@@ -276,7 +284,7 @@ func TestWorkingDraftIdempotentReplayAndMismatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("replay: %v", err)
 	}
-	if replay.Version != 2 || replay.Content != second {
+	if replay.Version != 2 || !sameWorkingDraftContent(replay.Content, second) {
 		t.Fatalf("replay returned the wrong result: %+v", replay)
 	}
 

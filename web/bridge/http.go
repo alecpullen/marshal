@@ -427,16 +427,7 @@ func socketOnly(path string) bool {
 	if coordinatorPeerPath(path) {
 		return true
 	}
-	switch path {
-	case attachPath, pinPath, daemonRestartPath, daemonHostsPath, marshalEnrollPath,
-		// The durable restart's mutations: a drain is the daemon owner's
-		// decision, so a request forwarded from the network never carries one
-		// (plan 5 task 1). A supersede retargets a waiting drain, which is the
-		// same decision (R7), and a yield shortens the wait for it (R5).
-		daemonDrainStartPath, daemonDrainWithdrawPath, daemonDrainSupersedePath, daemonDrainYieldPath:
-		return true
-	}
-	_, ok := agentAttachID(path)
+	_, _, ok := matchSocketRoute(path)
 	return ok
 }
 
@@ -604,64 +595,10 @@ func (s *Server) SocketHandler() http.Handler {
 			writeStartupRecovery(w)
 			return
 		}
-		if r.URL.Path == attachPath {
-			s.attachProject(w, r)
-			return
-		}
-		if id, ok := agentAttachID(r.URL.Path); ok {
-			s.attachAgent(w, r, id)
-			return
-		}
-		if r.URL.Path == pinPath {
-			s.pinProject(w, r)
-			return
-		}
-		if r.URL.Path == daemonRestartPath {
-			// Restarting the daemon ends every viewer and re-executes the
-			// bridge, so it is the socket's own operation: the network
-			// listener answers it 404 (P6 B5).
-			s.restartDaemon(w, r)
-			return
-		}
-		if r.URL.Path == daemonDrainStartPath {
-			// The durable restart's own mutations are the socket's too: the
-			// network listener and a host forward answer both 404 (plan 5 task
-			// 1, docs/daemon/durable-restart-drain.md).
-			s.startDrain(w, r)
-			return
-		}
-		if r.URL.Path == daemonDrainWithdrawPath {
-			s.withdrawDrain(w, r)
-			return
-		}
-		if r.URL.Path == daemonDrainSupersedePath {
-			// Retargeting a waiting drain is the third mutation of the same
-			// decision, and the socket serves it for the same reason (R7).
-			s.supersedeDrain(w, r)
-			return
-		}
-		if r.URL.Path == daemonDrainYieldPath {
-			// Asking the waiting drain to yield is the fourth mutation of the
-			// same decision, and the socket serves it for the same reason (R5).
-			s.yieldDrain(w, r)
-			return
-		}
-		if r.URL.Path == daemonHostsPath {
-			// The tunnel helper's report is the socket's own: the network
-			// listener answers it 404 (one-daemon D7).
-			s.reportHosts(w, r)
-			// A host that turned live is the moment a coordinated task left
-			// stopping — or an assignment left dispatching — can be settled, so
-			// the home's worker is woken for one pass rather than waiting for
-			// its next tick (coordinator_supervise.go, federation plan 4 task 4).
-			s.coordinatorWake()
-			return
-		}
-		if r.URL.Path == marshalEnrollPath {
-			// Enrollment is the socket's own operation: it is reached only
-			// where the owner is the caller, never on the network listener,
-			// which answers it 404 (marshal_enrollment.go).
-			s.enrollMarshal(w, r)
+		// The socket's own routes (attach, pin, restart, the drain mutations,
+		// the hosts report and enrollment) are dispatched from socketRoutes,
+		// which routeFor and the fragments walk read too (socket_routes.go).
+		if s.dispatchSocketRoute(w, r) {
 			return
 		}
 		if coordinatorPeerPath(r.URL.Path) {
@@ -1199,6 +1136,7 @@ func (s *Server) projectsWithFactoryIDs() []contract.ProjectStatus {
 	statuses := s.fleet.ProjectStatus()
 	for i := range statuses {
 		if id, ok := s.fleet.ws.ProjectID(statuses[i].Root); ok {
+			statuses[i].ID = id
 			statuses[i].MCPProjectID = id
 		}
 		statuses[i].RepoID = s.fleet.projectRepoID(statuses[i].Root)

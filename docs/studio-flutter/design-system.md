@@ -166,7 +166,8 @@ Rules:
 | Navigation panel, expanded | 252 wide |
 | Navigation panel, slim | 52 wide |
 | Telemetry bar | 48 tall |
-| DAG node | 200 × 84 |
+| DAG node | 200 × 96 |
+| DAG column, least width | 176 wide (200 less one spacing step); narrower, the canvas pans inside its own frame (§10) |
 | Worker rack | 96 tall |
 | Worker rack slot | 240 wide maximum |
 | Inspector | 400 wide docked |
@@ -180,7 +181,10 @@ Rules:
 Rules:
 
 - Every padding, gap and margin is a value from the spacing scale.
-- Every screen is built for all three widths and never scrolls sideways.
+- Every screen is built for all three widths and never scrolls sideways, and no
+  screen carries a horizontal scrollable. A `DagCanvas` whose columns do not
+  fit at their least width pans inside its own frame itself — by a drag, a
+  horizontal wheel or an edge chevron — and is clipped there (§10).
 - Content does not stretch to fill a wide window; it stops at its maximum.
 
 ## 5. The kit
@@ -235,7 +239,7 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `Surface` | An elevated surface container (`SurfaceLevel.bg`, `surface`, `card`) | Only container permitted to carry surface fill; optional border and tone (`plain`, `selected`, `active`, `ok`, `attention`, `failing`) |
 | `NavPanel` | The one navigation panel, slim (52) or expanded (252) | The same `NavPanelItem`s in both states: a labelled `NavRow` expanded, an icon with a required tooltip and a count badge slim. The toggle sits first and every icon keeps its place across it. Expanded adds a `header` and a `body` below the items and a pinned `footer`; slim draws the items alone. The app's places and Settings' sections are both drawn by it, so they share width, padding, row height, type and selection. With no toggle it fills its parent: the narrow layout's drawer. Never draws a second column beside itself |
 | `TelemetryBar` | A 48px Factory Floor header bar | Title, optional subtitle, host status chips, optional spend `Meter`, filter chip slot, and single primary action button |
-| `DagCanvas` | An interactive layered DAG on the `canvasDot` grid | Cubic Bezier status conduits and clickable node cards; fits columns on wide/medium and stacks vertically on narrow with no horizontal scroll |
+| `DagCanvas` | An interactive layered DAG on the `canvasDot` grid | Status conduits run on their own vertical track in each gap, with gaps sized by the lines crossing them, and each node card carries its status dot, its status in words, and its own open control. A card's tap (or keyboard activation) highlights its chain and fades the rest; tapping it again or tapping the background clears it. Columns are at least `Layout.dagNodeMinWidth` wide and the canvas pans horizontally inside its own frame when they do not fit — by a drag, a horizontal wheel or a chevron at the frame's edge, and clipped there, so it is no `Scrollable` — a chevron at the frame's edge saying there is more. Below `Layout.narrow` it draws one item's chain — its needs above, the item, and its dependents below — and says to pick an item with nothing selected (see "A readable `DagCanvas`" in §10) |
 | `WorkerRack` | The Factory Floor's workers, folded to one line | Closed it is a `Press` line: a chevron, the label ("Workers") and one summary of facts the caller wrote — "8 of 8 lanes busy · 1 needs you · 5 running · 31 parked" — with a dot beside the label only while a worker needs the person or has failed. Opened, it lists the running workers first, then the lanes as compact chips, then the parked group (see "The worker rack folds" in §10). A worker is a card: the status dot, the role, a word for any state but running, its age, then the item, what it is doing, one progress row for each thing counted (`RackProgressData`: the label and "3 of 7" in words with a `Segments` bar, or the label and a word when the count cannot be read, and never a row for a total of zero), the children line (`RackSlotData.childrenLine`, see §10), and one faint mono line for its host and model route. Wide, the cards are tiles up to `Layout.rackSlotMax`; below `Layout.narrow` the rack is a list, one full-width card for each worker, whose lines wrap, and every line that opens something meets the 44 target. The rack is controlled: `open`/`onToggle` and `parkedOpen`/`onToggleParked`, which the Floor keeps with its attention list's folding choices (`rack`, `rack:parked`; closed unless a person opens them). With no `onToggle` it is always open |
 | `TuiAttachBtn` | A standardized `Open in TUI` handoff button | Required tooltip naming the exact `marshal attach …` command |
 
@@ -561,6 +565,47 @@ Token values change only here and in `tokens.dart`, together.
 The Floor's attention list replaced the assembly line (floor-attention D1), so
 `PipelineBay` and `OrderCard` left the kit: an item is now a row in a list, not
 a card in a station, and nothing draws either any more.
+
+### A readable `DagCanvas` (added for the factory queue page)
+
+What it is: the same layered DAG, drawn to be read when the queue is large
+(factory queue page D3).
+
+- **Nodes.** A card carries its status dot, its status in **words** (the
+  caller's own — "Waiting for a lane", "Blocked") and its own open control;
+  its tap, or its keyboard activation, highlights the item's chain (its
+  transitive needs and dependents) and fades the rest, and tapping it again
+  or tapping the background clears it. Its tooltip says so.
+- **Gaps.** The gap to the right of a column is the base gap (`Space.s24`)
+  plus `Space.s8` for every edge crossing it, capped at 128, and each edge
+  runs on its own track in every gap it crosses, so lines run beside each
+  other instead of on top of one another. An edge that spans more than two
+  columns also takes its own level across each intermediate column it passes
+  through, so two long edges never share a line there either. A route is
+  orthogonal with rounded corners: out of the source, along its track, into
+  the target. The layout that gives the canvas its order, gaps and tracks is
+  `app/lib/src/model/queue_graph_layout.dart`.
+- **Panning.** A column never narrows below `Layout.dagNodeMinWidth`. When
+  the columns do not fit at that width the canvas pans horizontally inside
+  its own frame rather than squeezing, and a chevron at the frame's edge says
+  there is more. It pans itself — a drag, a horizontal wheel or a chevron — and
+  is clipped at its frame's edges, so it is not a scrollable and the screen
+  never scrolls sideways (§4).
+- **Narrow.** Below `Layout.narrow` (the window's own width, the same measure
+  the Floor's queue rows use to pick a chain) the canvas draws one item's
+  chain — its needs above, the item, and its dependents below — and says to
+  pick an item when nothing is selected. The whole queue is not stacked into a
+  column.
+
+When to use it: the queue's order graph, and any graph whose columns are
+worth reading one line at a time.
+
+What it must not be used for:
+
+- A graph the caller has not laid out: pass the layout's gaps and tracks, or
+  the canvas gives each gap one track per edge in the order the edges come.
+- A table or list that should scroll sideways as a whole. Only the canvas's
+  own frame pans.
 
 ### `RankedList` (added for the factory queue)
 

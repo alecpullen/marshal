@@ -15374,6 +15374,92 @@ class FactorySettingsVersion {
   }
 }
 
+/// FactoryHostCapacity is one host's answer to the home's read-only capacity
+/// call (multi-host factory design H5, decision 1): the host's agent slot limit
+/// and free slots, the free disk above its disk floor (negative when the host is
+/// below its floor), the memory it has available (nil when its platform cannot
+/// say), and the projects and workspaces it can run for the home.
+///
+/// DiskKnown is false on a host that cannot measure its room; the disk floor
+/// then holds nothing back and the home does not read the missing number as
+/// zero. ObservedAt is when the host answered, so a report the home has not
+/// read again within its scheduling cadence is stale.
+class FactoryHostCapacity {
+  const FactoryHostCapacity({
+    this.host,
+    this.instanceID,
+    required this.slotLimit,
+    required this.freeSlots,
+    this.freeDisk,
+    this.diskKnown,
+    this.memoryAvailable,
+    this.projects,
+    this.workspaces,
+    required this.observedAt,
+  });
+
+  final String? host;
+  final String? instanceID;
+  final int slotLimit;
+  final int freeSlots;
+  final int? freeDisk;
+  final bool? diskKnown;
+  final int? memoryAvailable;
+  final List<String>? projects;
+  final List<String>? workspaces;
+  final String observedAt;
+
+  factory FactoryHostCapacity.fromJson(Map<String, dynamic> json) {
+    return FactoryHostCapacity(
+      host: json['host'] as String?,
+      instanceID: json['instanceId'] as String?,
+      slotLimit: (json['slotLimit'] as num).toInt(),
+      freeSlots: (json['freeSlots'] as num).toInt(),
+      freeDisk: (json['freeDisk'] as num?)?.toInt(),
+      diskKnown: json['diskKnown'] as bool?,
+      memoryAvailable: (json['memoryAvailable'] as num?)?.toInt(),
+      projects: _listOrNull(
+        json['projects'],
+        (value) => value as String,
+      ),
+      workspaces: _listOrNull(
+        json['workspaces'],
+        (value) => value as String,
+      ),
+      observedAt: json['observedAt'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (host != null) {
+      json['host'] = host;
+    }
+    if (instanceID != null) {
+      json['instanceId'] = instanceID;
+    }
+    json['slotLimit'] = slotLimit;
+    json['freeSlots'] = freeSlots;
+    if (freeDisk != null) {
+      json['freeDisk'] = freeDisk;
+    }
+    if (diskKnown != null) {
+      json['diskKnown'] = diskKnown;
+    }
+    if (memoryAvailable != null) {
+      json['memoryAvailable'] = memoryAvailable;
+    }
+    if (projects != null) {
+      json['projects'] = projects!;
+    }
+    if (workspaces != null) {
+      json['workspaces'] = workspaces!;
+    }
+    json['observedAt'] = observedAt;
+    return json;
+  }
+}
+
 /// FactoryHostSettings is a host's factory settings: how many work items the
 /// host runs at once. It is kept by the factory store beside its journal, not
 /// in it, because it is not any one item's history.

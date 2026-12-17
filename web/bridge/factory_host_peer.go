@@ -526,6 +526,24 @@ func (h *factoryPeerHost) Release(ctx context.Context, item FactoryItem, worker 
 	return h.workerCall(ctx, "release", item, worker, nil, nil)
 }
 
+// Capacity asks the worker host for its read-only capacity report under the
+// home's credential for the host and its project (multi-host factory design
+// H5, decision 1). The host answers with its own instance identity and the
+// project and workspaces the grant lets it run for the home.
+func (h *factoryPeerHost) Capacity(ctx context.Context, item FactoryItem) (FactoryHostCapacity, error) {
+	var out struct {
+		Capacity FactoryHostCapacity `json:"capacity"`
+	}
+	if err := h.factoryPeerCall(ctx, "capacity", item, nil, &out); err != nil {
+		return FactoryHostCapacity{}, err
+	}
+	out.Capacity.Host = h.hostID
+	if out.Capacity.InstanceID == "" {
+		out.Capacity.InstanceID = h.instanceID
+	}
+	return out.Capacity, nil
+}
+
 // SetPeerHost names one peer host on the adapter: the host id the journal
 // records, and the destination daemon's instance identity and the project its
 // owner granted (multi-host factory design H4). A home reaches it through the

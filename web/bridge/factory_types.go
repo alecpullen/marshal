@@ -175,6 +175,9 @@ type (
 	FactoryCommand = contract.FactoryCommand
 	// FactoryHostSettings is contract.FactoryHostSettings.
 	FactoryHostSettings = contract.FactoryHostSettings
+	// FactoryHostCapacity is contract.FactoryHostCapacity: one host's answer
+	// to the home's read-only capacity call.
+	FactoryHostCapacity = contract.FactoryHostCapacity
 	// FactoryProviderPool is contract.FactoryProviderPool: one named, ordered
 	// list of inference routes a host offers an implementer.
 	FactoryProviderPool = contract.FactoryProviderPool

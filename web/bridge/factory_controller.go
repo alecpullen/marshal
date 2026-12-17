@@ -4047,6 +4047,19 @@ type FactoryController struct {
 	// run. A host setting above it is honoured as the limit and reported as
 	// such, so the stored value is kept and the effective one is capped.
 	slotLimit int
+	// capacityMu guards capacities, the capacity report each host last
+	// answered and when the home read it (multi-host factory design H5,
+	// decision 1). The reports are the home's scheduler memory, never the
+	// journal's.
+	capacityMu sync.Mutex
+	capacities map[string]factoryHostCapacityReport
+	// capacitySource, when set, answers a host's capacity report instead of
+	// calling the host seam. It is a seam for tests that state a host's
+	// capacity without a daemon.
+	capacitySource func(ctx context.Context, hostID string, item FactoryItem) (FactoryHostCapacity, error)
+	// memoryAvailable reads the host's available memory, or false when its
+	// platform cannot say (factory_memory.go). Nil is the platform probe.
+	memoryAvailable func() (int64, bool)
 	// diskSpace measures the free and total bytes of the filesystem holding a
 	// path (factory_disk.go). It is a seam so a test can state a host's room
 	// without filling a disk, and so a platform that cannot answer reports
@@ -4100,7 +4113,7 @@ func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func(
 			hosts[factoryHostLocal] = newFactoryLocalHost(nil, nil, nil)
 		}
 	}
-	return &FactoryController{store: store, effects: effects, hosts: hosts, now: now, execCancels: map[string]context.CancelFunc{}, collectCancels: map[string]*factoryCollector{}, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, passWatchAfter: time.After, diskSpace: defaultDiskSpace()}
+	return &FactoryController{store: store, effects: effects, hosts: hosts, now: now, execCancels: map[string]context.CancelFunc{}, collectCancels: map[string]*factoryCollector{}, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, passWatchAfter: time.After, diskSpace: defaultDiskSpace(), capacities: map[string]factoryHostCapacityReport{}, memoryAvailable: factoryMemoryAvailable}
 }
 
 // hostFor resolves one host by id, defaulting an item from before placement to
@@ -5150,6 +5163,11 @@ func (c *FactoryController) tick(ctx context.Context) error {
 	if !c.isReady() {
 		return nil
 	}
+	// Each host's capacity report is read on the home's scheduling cadence
+	// before anything is placed on a host (multi-host factory design H5,
+	// decision 1). Only a configured multi-host factory reads one; with one
+	// local host nothing changes.
+	_ = c.refreshCapacities(ctx)
 	// A durable follow-up intent and an authorized amendment settle at the
 	// same safe boundary the scheduler uses. Neither dispatches anything here:
 	// a ready PR's return to draft is an ordinary journaled effect the

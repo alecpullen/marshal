@@ -2001,6 +2001,29 @@ type FactorySettingsVersion struct {
 	SettingsVersion string `json:"settingsVersion"`
 }
 
+// FactoryHostCapacity is one host's answer to the home's read-only capacity
+// call (multi-host factory design H5, decision 1): the host's agent slot limit
+// and free slots, the free disk above its disk floor (negative when the host is
+// below its floor), the memory it has available (nil when its platform cannot
+// say), and the projects and workspaces it can run for the home.
+//
+// DiskKnown is false on a host that cannot measure its room; the disk floor
+// then holds nothing back and the home does not read the missing number as
+// zero. ObservedAt is when the host answered, so a report the home has not
+// read again within its scheduling cadence is stale.
+type FactoryHostCapacity struct {
+	Host            string    `json:"host,omitempty"`
+	InstanceID      string    `json:"instanceId,omitempty"`
+	SlotLimit       int       `json:"slotLimit"`
+	FreeSlots       int       `json:"freeSlots"`
+	FreeDisk        int64     `json:"freeDisk,omitempty"`
+	DiskKnown       bool      `json:"diskKnown,omitempty"`
+	MemoryAvailable *int64    `json:"memoryAvailable,omitempty"`
+	Projects        []string  `json:"projects,omitempty"`
+	Workspaces      []string  `json:"workspaces,omitempty"`
+	ObservedAt      time.Time `json:"observedAt"`
+}
+
 // FactoryHostSettings is a host's factory settings: how many work items the
 // host runs at once. It is kept by the factory store beside its journal, not
 // in it, because it is not any one item's history.

@@ -33,6 +33,9 @@ void main() {
     expect(find.text('Set up Marshal'), findsOneWidget);
     // Running here says what it will do, so the answer is informed.
     expect(find.textContaining('starts at login'), findsOneWidget);
+    // An AppImage install copies the binaries to ~/.local/bin first, and says
+    // so before the person chooses (plan 5, task 2).
+    expect(find.textContaining('~/.local/bin'), findsOneWidget);
     expect(find.text('Run Marshal here'), findsOneWidget);
     expect(find.text('Connect'), findsOneWidget);
     // Nothing has been answered, so nothing is wrong yet.

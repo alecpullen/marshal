@@ -1482,7 +1482,9 @@ Map<String, dynamic> _drainDocument({
   String phase = 'draining',
   String running = '1.8.2',
   String? staged = '1.9.0',
+  String? kind,
   List<Map<String, dynamic>> blockers = const [],
+  List<Map<String, dynamic>>? rolling,
   String? reason,
   String? action,
   Map<String, dynamic>? restart,
@@ -1514,9 +1516,11 @@ Map<String, dynamic> _drainDocument({
           .millisecondsSinceEpoch,
       'reason': ?reason,
       'action': ?action,
+      'kind': ?kind,
       if (blockers.isNotEmpty) 'blockers': blockers,
     },
   'restart': ?restart,
+  'rolling': ?rolling,
 };
 
 /// One owner holding a restart (contract.DrainBlocker), with the session a
@@ -1635,6 +1639,34 @@ Widget _hostsStagedAfterUpdate() => _hostsUpdate(
     running: '1.9.0',
     staged: '2.0.0',
     blockers: const [],
+  ),
+);
+
+/// A hand-over that has activated, with two agents still on the old build: the
+/// daemon's rolling list (fast restart, R4 decision 5), headed by the build
+/// they move to, each with what holds its roll back.
+Widget _hostsRolling() => _hostsUpdate(
+  document: _drainDocument(
+    phase: 'active',
+    operation: 'op-4711',
+    running: '1.9.0',
+    staged: '1.9.0',
+    kind: 'handover',
+    blockers: const [],
+    rolling: const [
+      {
+        'agentId': 'agent-7',
+        'projectRoot': '/home/u/projects/alpha',
+        'build': '1.8.2',
+        'waiting': 'a viewer is typing',
+      },
+      {
+        'agentId': 'agent-9',
+        'projectRoot': '/home/u/projects/beta',
+        'build': '1.8.2',
+        'waiting': 'a turn is running',
+      },
+    ],
   ),
 );
 
@@ -3158,6 +3190,18 @@ final screens = <ScreenCase>[
       for (final kind in requiredStates) kind: () => _floorUnwell(state: kind),
     },
   ),
+  // A restart on its way (fast restart, R8): the Floor's health block says
+  // what build it is moving to, how it ends and what it waits on, and offers
+  // to pause the turns a full drain is waiting for.
+  for (final drain in _floorDrainStates)
+    ScreenCase(
+      name: 'floor · restarting (${drain.name})',
+      ready: () => _floorRestarting(drain),
+      states: {
+        for (final kind in requiredStates)
+          kind: () => _floorRestarting(drain, state: kind),
+      },
+    ),
   // One scheduling pass has not returned (factory reliability finding 2): the
   // scheduler is inside it, so no work is being started, and the Floor says so
   // past the threshold the bridge warns at.
@@ -4126,6 +4170,14 @@ final screens = <ScreenCase>[
   ScreenCase(
     name: 'settings · hosts · update staged after update',
     ready: () => _hostsStagedAfterUpdate(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 0, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · hosts · update rolling agents',
+    ready: () => _hostsRolling(),
     states: {
       for (final kind in requiredStates)
         kind: () => _settings(section: 0, state: kind),
@@ -9068,6 +9120,150 @@ Widget _floorUnwell({StateKind? state}) => FloorScreen(
   onAttachTui: (_) {},
   onOpenTranscript: (_, _) {},
 );
+
+/// One drain state the Floor can draw a restart row for (fast restart, R8):
+/// its name for the gallery, and the drain the row is built from.
+class _FloorDrainCase {
+  const _FloorDrainCase(this.name, this.drain);
+  final String name;
+  final HostDrain drain;
+}
+
+/// The drain states the Floor's restart row is drawn for: installing, a
+/// hand-over draining, a full drain waiting on turns, one asked to yield,
+/// activating, and an older daemon reporting no kind.
+final _floorDrainStates = <_FloorDrainCase>[
+  _FloorDrainCase(
+    'installing',
+    _floorDrain(kind: 'handover', phase: 'installing'),
+  ),
+  _FloorDrainCase('handover draining', _floorDrain(kind: 'handover')),
+  _FloorDrainCase(
+    'full draining',
+    _floorDrain(
+      kind: 'full',
+      fullReason: 'these agents are not socket-served',
+      blockers: [
+        contract.DrainBlocker(
+          owner: 'agent:worker-a',
+          name: 'worker-a',
+          running: 2,
+        ),
+      ],
+    ),
+  ),
+  _FloorDrainCase(
+    'yield requested',
+    _floorDrain(
+      kind: 'full',
+      blockers: [
+        contract.DrainBlocker(
+          owner: 'agent:worker-a',
+          name: 'worker-a',
+          running: 2,
+        ),
+      ],
+      yieldAsked: true,
+    ),
+  ),
+  _FloorDrainCase(
+    'activating',
+    _floorDrain(kind: 'handover', phase: 'activating'),
+  ),
+  _FloorDrainCase(
+    'active with rolling agents',
+    _floorDrain(
+      kind: 'handover',
+      phase: 'active',
+      staged: null,
+      version: '1.1.0',
+      rolling: [
+        contract.DaemonRolling(
+          agentID: 'agent-7',
+          projectRoot: '/home/u/projects/alpha',
+          build: '1.0.0',
+          waiting: 'a viewer is typing',
+        ),
+      ],
+    ),
+  ),
+  _FloorDrainCase('older daemon', _floorDrain(kind: '')),
+];
+
+/// One host's daemon update as the Floor reads it, four minutes into a
+/// restart. The timing is [shellNow]'s, so the row's trailing value is "4m".
+HostDrain _floorDrain({
+  required String kind,
+  String phase = 'draining',
+  String? fullReason,
+  List<contract.DrainBlocker> blockers = const [],
+  bool yieldAsked = false,
+  HostDrainControl control = HostDrainControl.permitted,
+  String version = '1.1.0',
+  String? staged = '1.1.0',
+  List<contract.DaemonRolling> rolling = const [],
+}) => HostDrain(
+  host: 'studio-box',
+  instanceId: 'instance-1',
+  control: control,
+  yieldAsked: yieldAsked,
+  confirmedAt: shellNow,
+  reachable: true,
+  version: version,
+  rolling: rolling,
+  status: contract.DrainStatus(
+    instanceID: 'instance-1',
+    operationID: kind.isEmpty ? null : 'op-1',
+    revision: 4,
+    phase: contract.DrainPhase.fromWire(phase),
+    running: const contract.DrainPair(id: 'pair-0', version: '1.0.0'),
+    target: const contract.DrainPair(id: 'pair-1', version: '1.1.0'),
+    observedAt: shellNow.millisecondsSinceEpoch,
+    requestedAt: shellNow
+        .subtract(const Duration(minutes: 4))
+        .millisecondsSinceEpoch,
+    kind: kind,
+    fullReason: fullReason,
+    yield: false,
+    blockers: blockers.isEmpty ? null : blockers,
+  ),
+);
+
+/// The Floor while a host's daemon restarts (fast restart, R8): the health
+/// block draws the restart row from a real [HostDrain] through
+/// [factoryHealthRows], so the row cannot drift from what the Floor draws.
+Widget _floorRestarting(_FloorDrainCase drain, {StateKind? state}) =>
+    FloorScreen(
+      model: _floorModel(
+        health: factoryHealthRows(
+          'studio-box',
+          contract.FactoryHealth(
+            scheduler: 'running',
+            lastPassAt: shellNow.toIso8601String(),
+            failures: 0,
+            lastErrorAt: '',
+            forgePausedTil: '',
+            failingItems: 0,
+            idleItems: 0,
+          ),
+          shellNow,
+          drain: drain.drain,
+          workerAgents: const {'worker-a'},
+        ),
+      ),
+      now: shellNow,
+      state: state,
+      staleAge: state == StateKind.stale ? '4m' : null,
+      onRetry: () {},
+      onOpenHostUpdate: (_) {},
+      onPauseRunningWork: (_) async {},
+      onNewWorkOrder: () {},
+      onSelectOrder: (_, _) {},
+      onSelectProject: (_) {},
+      onSelectHost: (_) {},
+      onAttachTui: (_) {},
+      onOpenTranscript: (_, _) {},
+    );
 
 /// The Floor while one scheduling pass has run far past the time a pass takes
 /// (factory reliability finding 2): the scheduler is inside that pass, so no

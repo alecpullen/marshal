@@ -44,9 +44,15 @@ Future<void> startTray({
 /// on behalf of the first-run screen's *Run Marshal here* (native apps D3).
 ///
 /// It is the same command the menu offers, so a person who took that route
-/// finds the tray already describing the daemon it made.
-Future<void> installLocalDaemon() =>
-    DaemonCli().run(const ['daemon', 'install']);
+/// finds the tray already describing the daemon it made. It goes through
+/// [DaemonCli.installDaemon] for the AppImage's sake: run from the image, the
+/// install copies marshal and webbridge to `~/.local/bin` first, so the unit
+/// names paths that outlive the mount.
+Future<void> installLocalDaemon() async {
+  final cli = DaemonCli();
+  final note = await cli.installDaemon();
+  if (note != null) cli.log(note);
+}
 
 /// Stops this machine's daemon and leaves it installed, its data untouched —
 /// the menu's own *Stop*, run on behalf of Settings' mode row when the person
@@ -186,6 +192,7 @@ class TrayApp {
             status: _status,
             failure: _failure,
             marshalMissing: _marshalMissing,
+            appImage: cli.appImagePath != null,
           );
     try {
       await _host.show(menu);
@@ -244,7 +251,7 @@ class TrayApp {
       case 'fleet':
         return _daemonCommand(const ['fleet']);
       case 'install':
-        return _daemonCommand(const ['daemon', 'install']);
+        return _installDaemon();
       case 'start':
         return _daemonCommand(const ['daemon', 'start']);
       case 'stop':
@@ -280,6 +287,33 @@ class TrayApp {
   Future<void> _run(List<String> args) async {
     try {
       await cli.run(args);
+    } catch (error) {
+      _failure = error.toString();
+      await _host.notify(error.toString());
+    }
+    await refresh();
+  }
+
+  /// _installDaemon installs the daemon's service, and is the refresh route
+  /// too: the menu offers it as *Update Marshal Daemon…* when the service is
+  /// already installed and the app is running from an AppImage.
+  ///
+  /// It is not [_run] with another argument because an AppImage has something
+  /// to say first: it copies marshal and webbridge out of the mount before
+  /// `daemon install` runs, since the unit that command writes names the
+  /// binaries' resolved paths and a path inside the AppImage is gone when the
+  /// app exits. The note goes to [_host.notify], which on this platform is
+  /// the daemon's log — the pinned tray plugin has no notification API — so a
+  /// person who chose *run here* learns where the daemon's binaries are.
+  Future<void> _installDaemon() async {
+    if (_connects) return;
+    try {
+      final note = await cli.installDaemon();
+      if (note != null) {
+        // notify, and nothing else: the tray host's only implementation logs,
+        // so logging here as well put every note in the log twice.
+        await _host.notify(note);
+      }
     } catch (error) {
       _failure = error.toString();
       await _host.notify(error.toString());

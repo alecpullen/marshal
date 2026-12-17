@@ -7106,6 +7106,7 @@ class DrainStatus {
     this.action,
     this.blockers,
     this.activatedAt,
+    this.requestedAt,
     this.longestBlocker,
     this.supersededFrom,
     this.kind,
@@ -7151,9 +7152,14 @@ class DrainStatus {
   /// as every owner being sealed: see DrainBlocker.
   final List<DrainBlocker>? blockers;
   /// ActivatedAt is when the operation's activation committed, in Unix
-  /// milliseconds, and is zero while it has not. With ObservedAt and the
-  /// record's request time it is what makes a deploy's cost measurable.
+  /// milliseconds, and is zero while it has not. With RequestedAt it is what
+  /// makes a deploy's cost measurable.
   final int? activatedAt;
+  /// RequestedAt is when the operation was asked for, in Unix milliseconds,
+  /// and is zero on a record written before this field. It is what a screen
+  /// measures "waiting" from, and what ActivatedAt is compared with to say
+  /// what a deploy cost (fast restart, R8).
+  final int? requestedAt;
   /// LongestBlocker is the work that held this operation longest, and for how
   /// long. It is display-only, and it survives the process that measured it.
   final DrainBlockerHeld? longestBlocker;
@@ -7212,6 +7218,7 @@ class DrainStatus {
         (value) => _object(value, DrainBlocker.fromJson),
       ),
       activatedAt: (json['activatedAt'] as num?)?.toInt(),
+      requestedAt: (json['requestedAt'] as num?)?.toInt(),
       longestBlocker: _objectOrNull(
         json['longestBlocker'],
         DrainBlockerHeld.fromJson,
@@ -7258,6 +7265,9 @@ class DrainStatus {
     }
     if (activatedAt != null) {
       json['activatedAt'] = activatedAt;
+    }
+    if (requestedAt != null) {
+      json['requestedAt'] = requestedAt;
     }
     if (longestBlocker != null) {
       json['longestBlocker'] = longestBlocker!.toJson();
@@ -14885,6 +14895,7 @@ class FactoryHostSettings {
     this.checkoutGrace,
     this.diskFloor,
     this.providerLimitPercent,
+    this.bundleLimit,
     this.providerPools,
     this.providerBudgets,
   });
@@ -14909,6 +14920,12 @@ class FactoryHostSettings {
   /// to 100 never reads a plan before a turn (subscription usage design U6,
   /// plan 4 decision 3).
   final int? providerLimitPercent;
+  /// BundleLimit is the largest repository bundle the host accepts from the
+  /// home in one transfer, in bytes. Absent (0) is the default, 2 GiB: a
+  /// bundle past it is refused rather than truncated, and Marshal's own
+  /// repository is about 330 MB, so a first full bundle fits (multi-host
+  /// factory design H3).
+  final int? bundleLimit;
   /// ProviderPools are the named, ordered inference routes an implementer may
   /// draw from (factory provider pools design). A draft selects one by name
   /// through its configuration's ImplementerPool; the approval freezes the
@@ -14928,6 +14945,7 @@ class FactoryHostSettings {
       checkoutGrace: (json['checkoutGrace'] as num?)?.toInt(),
       diskFloor: json['diskFloor'] as String?,
       providerLimitPercent: (json['providerLimitPercent'] as num?)?.toInt(),
+      bundleLimit: (json['bundleLimit'] as num?)?.toInt(),
       providerPools: _listOrNull(
         json['providerPools'],
         (value) => _object(value, FactoryProviderPool.fromJson),
@@ -14950,6 +14968,9 @@ class FactoryHostSettings {
     }
     if (providerLimitPercent != null) {
       json['providerLimitPercent'] = providerLimitPercent;
+    }
+    if (bundleLimit != null) {
+      json['bundleLimit'] = bundleLimit;
     }
     if (providerPools != null) {
       json['providerPools'] = [

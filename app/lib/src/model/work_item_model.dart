@@ -668,6 +668,29 @@ List<NowRow> nowOf(FactoryItem item, FactoryItemStatus? status, DateTime now) {
   } else if (next.isNotEmpty) {
     final note = nextStepNote(next, status?.nextRound ?? 0);
     if (note != null) rows.add(NowRow('Next', note));
+  } else {
+    // The scheduler owes the item its next step and its checks have answered
+    // (the bridge's WaitingReason): "Next" says what it is about to derive
+    // rather than leaving the person to guess from "waiting on the worker".
+    final reason = (status?.waitingReason ?? '').trim();
+    if (reason.isNotEmpty) {
+      rows.add(NowRow('Next', _capitalise(reason)));
+    }
+  }
+
+  // The route the implementer turn runs on, when its approved pool admitted
+  // it on one (factory provider pools design): the Studio says which model
+  // the turn runs on rather than leaving it to be inferred. Absent for a turn
+  // outside a pool, a pinned route, and an older effect that selected none.
+  final route = status?.route;
+  if (route != null && route.model.trim().isNotEmpty) {
+    final thinking = (route.thinking ?? '').trim();
+    rows.add(
+      NowRow(
+        'Route',
+        thinking.isEmpty ? route.model : '${route.model} · $thinking',
+      ),
+    );
   }
 
   final continuing = status?.continuing ?? 0;
@@ -1859,25 +1882,52 @@ String completionDetail(FactoryItem item) {
 /// that a worker is working.
 enum WorkerState { working, finished, failed, parked, unknown }
 
+/// The effect kinds that drive a worker's own turn: the newest of them decides
+/// what the worker is doing.
+const _workerStepKinds = {'implement', 'review', 'resume'};
+
 /// The state [worker]'s own record supports, from the item's effects.
+///
+/// A parked worker is parked. Otherwise the worker's newest step decides:
+/// the newest of its role's `implement`, `review`, `resume` or `spawn` effects
+/// from its own spawn until another worker of the same role is spawned. A
+/// resumed worker's spawn completed long ago, so reading only it would call a
+/// working worker finished.
 WorkerState workerStateOf(FactoryItem item, FactoryWorker worker) {
   if (worker.parked) return WorkerState.parked;
-  for (final effect in item.effects) {
-    if (effect.id != worker.spawnEffectID) continue;
-    // The bridge journals prepared, dispatched, completed and uncertain;
-    // 'done' is kept for older records and fixtures. A failure normally
-    // arrives as the outcome's error, so the report check is defensive.
-    return switch (effect.status) {
-      'done' || 'completed' =>
-        (effect.outcome?.error ?? '').isNotEmpty ||
-                effect.outcome?.report?.outcome == 'failed'
-            ? WorkerState.failed
-            : WorkerState.finished,
-      'dispatched' => WorkerState.working,
-      _ => WorkerState.unknown,
-    };
+  final effects = item.effects;
+  final spawn = effects.indexWhere((e) => e.id == worker.spawnEffectID);
+  if (spawn < 0) return WorkerState.unknown;
+  // Another worker of the same role begins at its own spawn effect: nothing
+  // from there on is this worker's.
+  final later = {
+    for (final other in item.workers)
+      if (other.spawnEffectID != worker.spawnEffectID &&
+          other.role == worker.role)
+        other.spawnEffectID,
+  };
+  var latest = effects[spawn];
+  for (var i = spawn + 1; i < effects.length; i++) {
+    final effect = effects[i];
+    if (later.contains(effect.id)) break;
+    if (effect.workerRole != worker.role) continue;
+    // A later spawn of the same role is a fresh worker; its effects are not
+    // this worker's.
+    if (effect.kind == 'spawn') break;
+    if (_workerStepKinds.contains(effect.kind)) latest = effect;
   }
-  return WorkerState.unknown;
+  // The bridge journals prepared, dispatched, completed and uncertain;
+  // 'done' is kept for older records and fixtures. A failure normally
+  // arrives as the outcome's error, so the report check is defensive.
+  return switch (latest.status) {
+    'done' || 'completed' =>
+      (latest.outcome?.error ?? '').isNotEmpty ||
+              latest.outcome?.report?.outcome == 'failed'
+          ? WorkerState.failed
+          : WorkerState.finished,
+    'dispatched' => WorkerState.working,
+    _ => WorkerState.unknown,
+  };
 }
 
 /// One worker as a work item's screen draws it.

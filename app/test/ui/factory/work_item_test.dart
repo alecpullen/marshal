@@ -16,7 +16,8 @@ import 'package:marshal_app/src/ui/kit/kit.dart';
 
 import '../../model/support.dart';
 import '../../support/kit.dart';
-import '../../support/screens.dart' show reviewingBesideChecksItem;
+import '../../support/screens.dart'
+    show resumedWorkerItem, reviewingBesideChecksItem;
 
 /// A work item's thread (F6 decisions 4–6): its strip, its activity, and its
 /// five tabs, each read without a bridge.
@@ -262,6 +263,15 @@ void main() {
     // default.
     expect(find.text('Finished'), findsOneWidget);
     expect(find.text('Working'), findsNothing);
+  });
+
+  testWidgets('the Agents tab calls a resumed worker Working', (tester) async {
+    await pump(tester, resumedWorkerItem());
+    await openTab(tester, 'Agents');
+    // The state is the newest effect of the worker's role, not the spawn that
+    // completed long ago (resumed-worker-transcript).
+    expect(find.text('Working'), findsOneWidget);
+    expect(find.text('Finished'), findsNothing);
   });
 
   testWidgets('the Checks tab shows the observed checks and the review', (

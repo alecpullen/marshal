@@ -123,6 +123,44 @@ void main() {
       },
     );
 
+    test('choosing connect drops the hosts a daemon found, and only then', () async {
+      // Leaving *run here* says this machine runs no daemon (native apps D3),
+      // so the hosts reached down its socket are not ones the app can reach:
+      // they go, and the addresses the person added stay — which is why the
+      // drop is the registry's own question rather than a list emptied here.
+      final store = AppModeStore(null)..choose(AppMode.runHere);
+      var dropped = 0;
+      final model = GeneralModel.fixture(
+        preferences: GeneralPreferences(),
+        mode: store,
+        dropDaemonHosts: () => dropped++,
+      );
+
+      await model.persist(
+        model.items.firstWhere((s) => s.id == 'mode').chosen('connect'),
+      );
+
+      expect(store.mode, AppMode.connect);
+      expect(
+        dropped,
+        1,
+        reason: 'connect is what makes the sockets unreachable',
+      );
+
+      // Returning to run here drops nothing: the daemon's hosts come back with
+      // the next discovery, and the list is left as it stands.
+      await model.persist(
+        model.items.firstWhere((s) => s.id == 'mode').chosen('runHere'),
+      );
+
+      expect(store.mode, AppMode.runHere);
+      expect(
+        dropped,
+        1,
+        reason: 'a return to run here keeps the list as it is',
+      );
+    });
+
     test(
       'connecting and stopping it stops the daemon, and only then',
       () async {

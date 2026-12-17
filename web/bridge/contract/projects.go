@@ -12,6 +12,12 @@ const (
 
 // ProjectStatus is one project as GET /api/projects reports it.
 type ProjectStatus struct {
+	// ID is the daemon's opaque project id: the key every project-scoped
+	// route that cannot take a path uses, `PUT /api/marshal/access/default`
+	// among them. It is empty for a root the daemon has not minted one for,
+	// which is what lets a client tell "no id yet" from an id it did not
+	// expect.
+	ID        string     `json:"id,omitempty"`
 	Root      string     `json:"root"`
 	Available bool       `json:"available"`
 	Error     string     `json:"error,omitempty"`

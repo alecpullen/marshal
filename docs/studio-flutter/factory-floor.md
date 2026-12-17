@@ -279,7 +279,9 @@ lanes as rows and groups free lane numbers on one line that wraps on
 narrow screens. **Order graph** opens the dependency view on demand.
 The selection and scroll position are kept separately for each view
 while the Floor stays open. Opening a queue item uses the same inspector
-as opening an item in List. Queue counts appear after the host answers.
+as opening an item in List. On a phone a linked row goes straight to its
+chain, with an Open action on the node. The graph also has a direct item
+picker. Queue counts appear after the host answers.
 
 An approval card owns the drafts it can open. Those drafts appear once,
 including while the initial scheduler status is loading. A saved

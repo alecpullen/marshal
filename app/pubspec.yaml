@@ -26,6 +26,10 @@ dependencies:
   re_highlight: ^0.0.3
   xterm: 4.0.0
   file_selector: ^1.1.0
+  # The phone's own writable directory: Android has no `~/.config`, so the
+  # Studio's preferences (`studio.json`, and the hosts added by address in it)
+  # are kept in the app's own support directory there (native apps D6).
+  path_provider: ^2.1.5
 
 dev_dependencies:
   flutter_test:

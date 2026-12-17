@@ -28,6 +28,8 @@ class FloorQueue extends StatelessWidget {
     this.onOpenOrder,
     required this.onShowList,
     required this.onShowWaiting,
+    this.chainItem,
+    this.onSelectChainItem,
   });
 
   final FloorModel model;
@@ -71,6 +73,10 @@ class FloorQueue extends StatelessWidget {
   final VoidCallback onShowList;
   final VoidCallback onShowWaiting;
 
+  /// The selected dependency chain, held across Queue views by the Floor.
+  final String? chainItem;
+  final ValueChanged<String?>? onSelectChainItem;
+
   @override
   Widget build(BuildContext context) {
     final state = this.state;
@@ -109,7 +115,9 @@ class FloorQueue extends StatelessWidget {
     final host = model.queueHost ?? '';
     final section = switch (view) {
       FloorQueueView.waiting =>
-        model.queue.isEmpty ? _empty(context) : _allQueued(model.queue),
+        model.queue.isEmpty
+            ? _empty(context)
+            : _allQueued(context, model.queue),
       FloorQueueView.next =>
         next == null
             ? _emptyView('This host does not report what starts next.')
@@ -124,7 +132,7 @@ class FloorQueue extends StatelessWidget {
         model.lanes.isEmpty
             ? _emptyView('No lanes are available.')
             : _lanes(context, model.lanes),
-      FloorQueueView.graph => _orderGraph(model.queueNodes),
+      FloorQueueView.graph => _orderGraph(context),
     };
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -249,9 +257,7 @@ class FloorQueue extends StatelessWidget {
 
   Widget _nextRow(BuildContext context, FloorQueueNextRow row, String host) {
     final e = Ember.of(context);
-    final open = onOpenOrder == null
-        ? null
-        : () => onOpenOrder!(host, row.itemID);
+    final open = _rowTap(context, host, row.itemID);
     return _row(
       context,
       onTap: open,
@@ -319,9 +325,7 @@ class FloorQueue extends StatelessWidget {
 
   Widget _blockedRow(BuildContext context, FloorQueueBlocked row, String host) {
     final e = Ember.of(context);
-    final open = onOpenOrder == null
-        ? null
-        : () => onOpenOrder!(host, row.itemID);
+    final open = _rowTap(context, host, row.itemID);
     return _row(
       context,
       onTap: open,
@@ -357,7 +361,7 @@ class FloorQueue extends StatelessWidget {
   }
 
   /// Waiting work in scheduler rank order, with each row's own controls.
-  Widget _allQueued(List<FloorQueueRow> waiting) {
+  Widget _allQueued(BuildContext context, List<FloorQueueRow> waiting) {
     final canMenu =
         onSetPriority != null || onMoveToTop != null || onMoveToBottom != null;
     return RankedList(
@@ -398,9 +402,7 @@ class FloorQueue extends StatelessWidget {
                     ],
                   )
                 : (row.priority.isNotable ? PriorityPill(row.priority) : null),
-            onTap: onOpenOrder != null
-                ? () => onOpenOrder!(model.queueHost ?? '', row.itemID)
-                : null,
+            onTap: _rowTap(context, model.queueHost ?? '', row.itemID),
           ),
       ],
       onMove: onMove == null ? null : _moved,
@@ -409,35 +411,107 @@ class FloorQueue extends StatelessWidget {
     );
   }
 
-  Widget _orderGraph(List<FloorQueueNode> nodes) {
+  VoidCallback? _rowTap(BuildContext context, String host, String itemID) {
+    final select = onSelectChainItem;
+    if (select != null &&
+        MediaQuery.sizeOf(context).width < Layout.narrow &&
+        model.queueNodes.any((node) => node.itemID == itemID)) {
+      return () => select(itemID);
+    }
+    final open = onOpenOrder;
+    return open == null ? null : () => open(host, itemID);
+  }
+
+  Widget _orderGraph(BuildContext context) {
+    final nodes = model.queueNodes;
+    final isolated = model.queueIsolated;
+    if (nodes.isEmpty && isolated.isEmpty) {
+      return _emptyView('No queue dependencies to show.');
+    }
     final ids = {for (final node in nodes) node.itemID};
-    return DagCanvas(
-      nodes: [
-        for (final node in nodes)
-          DagNodeData(
-            id: node.itemID,
-            badge: node.code,
-            title: node.title,
-            status: _status(node.status),
-            layer: node.layer,
-            index: node.index,
-            workerLabel: node.workerLabel,
-            metricLabel: node.metricLabel,
-            onTap: onOpenOrder != null
-                ? () => onOpenOrder!(model.queueHost ?? '', node.itemID)
-                : null,
+    final host = model.queueHost ?? '';
+    final select = onSelectChainItem;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (select != null &&
+            nodes.isNotEmpty &&
+            MediaQuery.sizeOf(context).width < Layout.narrow) ...[
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Menu(
+              choices: [
+                for (final node in nodes)
+                  MenuChoice(
+                    node.title,
+                    node.statusWord,
+                    onSelect: () => select(node.itemID),
+                  ),
+              ],
+              anchor: (context, toggle) => Btn(
+                'Choose a work item',
+                icon: Glyphs.chevron_down,
+                onTap: toggle,
+              ),
+            ),
+          ),
+          const SizedBox(height: Space.s12),
+        ],
+        if (isolated.isNotEmpty) ...[
+          Label('Not linked to anything', count: isolated.length),
+          const SizedBox(height: Space.s8),
+          Wrap(
+            spacing: Space.s6,
+            runSpacing: Space.s4,
+            children: [
+              for (final chip in isolated)
+                Btn(
+                  chip.title,
+                  onTap: onOpenOrder == null
+                      ? null
+                      : () => onOpenOrder!(host, chip.itemID),
+                ),
+            ],
+          ),
+          if (nodes.isNotEmpty) const SizedBox(height: Space.s16),
+        ],
+        if (nodes.isNotEmpty)
+          DagCanvas(
+            nodes: [
+              for (final node in nodes)
+                DagNodeData(
+                  id: node.itemID,
+                  badge: node.code,
+                  title: node.title,
+                  status: _status(node.status),
+                  layer: node.layer,
+                  index: node.index,
+                  workerLabel: node.workerLabel,
+                  metricLabel: node.metricLabel,
+                  statusWord: node.statusWord.isEmpty ? null : node.statusWord,
+                  chain: node.chain,
+                  onOpen: onOpenOrder == null
+                      ? null
+                      : () => onOpenOrder!(host, node.itemID),
+                ),
+            ],
+            edges: [
+              for (final edge in model.queueEdges)
+                if (ids.contains(edge.from) && ids.contains(edge.to))
+                  DagEdgeData(
+                    from: edge.from,
+                    to: edge.to,
+                    status: edge.notAlongside ? Status.idle : Status.ready,
+                    tracks: edge.tracks,
+                  ),
+            ],
+            gaps: model.queueGaps,
+            selected: chainItem,
+            onSelected: onSelectChainItem,
+            empty: 'Nothing is queued',
           ),
       ],
-      edges: [
-        for (final edge in model.queueEdges)
-          if (ids.contains(edge.from) && ids.contains(edge.to))
-            DagEdgeData(
-              from: edge.from,
-              to: edge.to,
-              status: edge.notAlongside ? Status.idle : Status.ready,
-            ),
-      ],
-      empty: 'Nothing is queued',
     );
   }
 

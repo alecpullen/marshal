@@ -47,6 +47,7 @@ type VerificationProfileDescriptor struct {
 	Digest              string   `json:"digest"`
 	Available           bool     `json:"available"`
 	Reason              string   `json:"reason,omitempty"`
+	Cases               []string `json:"cases,omitempty"`
 }
 
 // VerificationCapability reports what the host can actually enforce for a

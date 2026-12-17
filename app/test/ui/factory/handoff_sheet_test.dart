@@ -1243,6 +1243,120 @@ void main() {
       expect(find.text('Discard this work'), findsNothing);
     });
   });
+
+  group('Open Code Review', () {
+    // The one offered profile: the destination a shadow run would send the
+    // change to, as the host describes it on a settings read.
+    const offered = OcrProfile(
+      alias: 'local',
+      digest: 'a1',
+      origin: 'http://127.0.0.1:11434',
+      model: 'qwen3-coder',
+      version: '0.1.0',
+      available: true,
+    );
+
+    testWidgets('off is drawn and sends nothing', (tester) async {
+      final model = _handoff(
+        defaults: const ProjectDefaults(
+          repoID: 'repo-1',
+          maxRounds: 3,
+          expectedChecks: _checks,
+        ),
+      );
+      addTearDown(model.dispose);
+      await tester.pumpWidget(_sheet(model));
+      await tester.pump();
+
+      expect(find.text(HandoffField.ocr), findsOneWidget);
+      expect(model.words(HandoffField.ocr), 'Off');
+      expect(model.ocrDisclosure, isEmpty);
+      expect(model.ocrBlocker, isNull);
+      // A project that keeps OCR off is not blocked by it.
+      expect(model.canApprove, isTrue);
+      expect(model.draft.config.ocr, isNull);
+    });
+
+    testWidgets('shadow shows the destination and what leaves the machine', (
+      tester,
+    ) async {
+      final model = _handoff(
+        defaults: const ProjectDefaults(
+          repoID: 'repo-1',
+          maxRounds: 3,
+          expectedChecks: _checks,
+          ocrMode: 'shadow',
+          ocrProfile: 'local',
+          ocrProfiles: [offered],
+        ),
+      );
+      addTearDown(model.dispose);
+      await tester.pumpWidget(_sheet(model));
+      await tester.pump();
+
+      // The destination is shown before the person approves: the origin, the
+      // model, and what leaves the machine.
+      expect(model.words(HandoffField.ocr), 'Shadow \u00b7 local');
+      expect(find.textContaining('http://127.0.0.1:11434'), findsWidgets);
+      expect(find.textContaining('qwen3-coder'), findsWidgets);
+      expect(find.textContaining('nothing leaves this machine'), findsNothing);
+      expect(model.ocrDisclosure, contains('http://127.0.0.1:11434'));
+      expect(model.ocrBlocker, isNull);
+      expect(model.canApprove, isTrue);
+      // The draft carries the alias alone: the host resolves the descriptor.
+      expect(model.draft.config.ocr?.toJson(), {
+        'mode': 'shadow',
+        'profile': 'local',
+      });
+    });
+
+    testWidgets('a profile the host no longer offers stops approval', (
+      tester,
+    ) async {
+      final model = _handoff(
+        defaults: const ProjectDefaults(
+          repoID: 'repo-1',
+          maxRounds: 3,
+          expectedChecks: _checks,
+          ocrMode: 'shadow',
+          ocrProfile: 'gone',
+          ocrProfiles: [offered],
+        ),
+      );
+      addTearDown(model.dispose);
+      await tester.pumpWidget(_sheet(model));
+      await tester.pump();
+
+      // The saved name stays shown and is never silently switched to the
+      // profile the host still offers (factory OCR D2).
+      expect(model.words(HandoffField.ocr), 'Shadow \u00b7 gone');
+      expect(model.ocrProfile, isNull);
+      expect(model.ocrBlocker, contains('gon'));
+      expect(model.blockers.join(' '), contains('gone'));
+      expect(tester.widget<Btn>(_action).onTap, isNull);
+    });
+
+    testWidgets('a host offering no profile keeps the handoff approvable', (
+      tester,
+    ) async {
+      final model = _handoff(
+        defaults: const ProjectDefaults(
+          repoID: 'repo-1',
+          maxRounds: 3,
+          expectedChecks: _checks,
+        ),
+      );
+      addTearDown(model.dispose);
+      await tester.pumpWidget(_sheet(model));
+      await tester.pump();
+
+      // An older host offers no profile at all: OCR stays off and nothing is
+      // blocked by it.
+      expect(model.ocrBlocker, isNull);
+      expect(model.canApprove, isTrue);
+      expect(find.text(HandoffField.ocr), findsOneWidget);
+    });
+  });
 }
 
 /// A drafts store that records every write and holds one editing draft, so the

@@ -211,6 +211,7 @@ func (s *Server) identity(w http.ResponseWriter, r *http.Request) {
 		Configured: s.webIdentity.Configured(),
 		Trusted:    trusted,
 		Reason:     reason,
+		Header:     strings.TrimSpace(s.webIdentity.Header),
 	})
 }
 

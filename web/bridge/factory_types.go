@@ -14,6 +14,13 @@ import (
 // decision 1). Each name below is an alias, so bridge code is unchanged and
 // the journal's bytes stay exactly as they were — the declarations preserve
 // field order, tags and the approval marshaller.
+
+// The acceptance criterion vocabulary is contract's.
+const (
+	FactoryAcceptanceModeObserve  = contract.FactoryAcceptanceModeObserve
+	FactoryAcceptanceModeRequired = contract.FactoryAcceptanceModeRequired
+	FactoryAcceptanceMaxCriteria  = contract.FactoryAcceptanceMaxCriteria
+)
 type (
 	// FactorySubagentOverrides is contract.FactorySubagentOverrides.
 	FactorySubagentOverrides = contract.FactorySubagentOverrides
@@ -45,6 +52,21 @@ type (
 	FactoryPrePublishProfile = contract.FactoryPrePublishProfile
 	// FactoryVerificationEvidence is contract.FactoryVerificationEvidence.
 	FactoryVerificationEvidence = contract.FactoryVerificationEvidence
+	// FactoryAcceptanceCriterion is contract.FactoryAcceptanceCriterion: one
+	// structured acceptance criterion a draft declares.
+	FactoryAcceptanceCriterion = contract.FactoryAcceptanceCriterion
+	// FactoryResolvedAcceptanceCriterion is
+	// contract.FactoryResolvedAcceptanceCriterion: a criterion with the profile
+	// descriptor digest an approval froze.
+	FactoryResolvedAcceptanceCriterion = contract.FactoryResolvedAcceptanceCriterion
+	// FactoryDryRunAcceptanceCriterion is
+	// contract.FactoryDryRunAcceptanceCriterion: resolved dry-run evidence for
+	// one criterion.
+	FactoryDryRunAcceptanceCriterion = contract.FactoryDryRunAcceptanceCriterion
+	// FactoryVerificationProfileView is
+	// contract.FactoryVerificationProfileView: one host-advertised profile a
+	// draft or revision may select, without its command or path.
+	FactoryVerificationProfileView = contract.FactoryVerificationProfileView
 	// FactoryCreate is contract.FactoryCreate.
 	FactoryCreate = contract.FactoryCreate
 	// FactoryApproval is contract.FactoryApproval.

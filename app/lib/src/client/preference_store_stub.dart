@@ -4,4 +4,4 @@ import 'preference_store.dart';
 // is written, so a test sees the section's defaults.
 
 /// A build with no store of its own keeps no preferences.
-PreferenceStore? openPreferenceStore() => null;
+Future<PreferenceStore?> openPreferenceStore() async => null;

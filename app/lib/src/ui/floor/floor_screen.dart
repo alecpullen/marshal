@@ -54,6 +54,7 @@ class FloorScreen extends StatefulWidget {
     this.groups,
     this.grouping = FloorGrouping.waitingOn,
     this.foldOverrides,
+    this.queueChainItem,
     this.health = const FloorHealthLine(
       scheduler: 'unknown',
       lostNow: 0,
@@ -82,6 +83,7 @@ class FloorScreen extends StatefulWidget {
     this.onRetryTimeline,
     this.onViewChanged,
     this.onQueueViewChanged,
+    this.onQueueChainChanged,
   });
 
   final FloorModel model;
@@ -170,6 +172,11 @@ class FloorScreen extends StatefulWidget {
   /// group. Only the groups they touched are kept.
   final void Function(Map<String, bool> overrides)? onFolded;
 
+  /// The item whose chain the queue page's order graph highlights (wide) or
+  /// draws (narrow), or null for none (factory queue page D3). A fixture
+  /// seeds it; a person sets it by tapping a node or, on a phone, a queue row.
+  final String? queueChainItem;
+
   /// The queue read's own state: loading, empty, stale, error, unavailable or
   /// unauthorized. Null draws it.
   final StateKind? queueState;
@@ -235,6 +242,7 @@ class FloorScreen extends StatefulWidget {
   /// while they are shown (D8) and stop when they leave.
   final void Function(FloorView view)? onViewChanged;
   final ValueChanged<FloorQueueView>? onQueueViewChanged;
+  final ValueChanged<String?>? onQueueChainChanged;
 
   /// The workers whose children start open, by `host/agentId`. Empty draws
   /// every card closed, which is the screen's own default: a caller that knows
@@ -251,6 +259,7 @@ class _FloorScreenState extends State<FloorScreen> {
       ? FloorView.queue
       : (widget.showTimeline ? FloorView.timeline : FloorView.list);
   late FloorQueueView _queueView = widget.initialQueueView;
+  late String? _queueChainItem = widget.queueChainItem;
 
   /// Which workers' children are open, by host and agent id. It is the
   /// screen's state, not the card's, so a disclosure stays open across the
@@ -1358,9 +1367,17 @@ class _FloorScreenState extends State<FloorScreen> {
     widget.onQueueViewChanged?.call(view);
   }
 
+  void _selectChainItem(String? id) {
+    setState(() => _queueChainItem = id);
+    widget.onQueueChainChanged?.call(id);
+    if (id != null) _showQueueView(FloorQueueView.graph);
+  }
+
   Widget _queueSection(FloorModel model) => FloorQueue(
     model: model,
     view: _queueView,
+    chainItem: _queueChainItem,
+    onSelectChainItem: _selectChainItem,
     state: widget.queueState,
     stateDetail: widget.queueDetail,
     staleAge: widget.queueStaleAge ?? widget.staleAge,

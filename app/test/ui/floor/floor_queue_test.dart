@@ -272,10 +272,12 @@ void main() {
     );
 
     final canvas = tester.widget<DagCanvas>(find.byType(DagCanvas));
+    // Column order (factory queue page D3): the root and its not-alongside
+    // partner share the first column; the order that needs it comes next.
     expect(canvas.nodes.map((node) => node.id), [
       needed.id,
-      dependent.id,
       apart.id,
+      dependent.id,
     ]);
     // A need runs from the order needed to the order waiting on it, and it is
     // drawn solid; a not-alongside pair is the faint line.
@@ -503,7 +505,7 @@ void main() {
     final held = order('wo-1', title: 'Held order', state: 'implementing');
     final needed = order('wo-2', title: 'Native apps 1', state: 'ready');
     final queued = order('wo-3', title: 'Queued order');
-    final blocked = order('wo-4', title: 'Blocked order');
+    final blocked = order('wo-4', title: 'Blocked order', needs: [needed.id]);
     final model = floor(
       rows: [
         row(held, rank: 'a0', lane: true),
@@ -754,11 +756,17 @@ void main() {
       lanes: 25,
       held: 0,
       rows: [
-        for (var i = 0; i < 21; i++)
+        row(
+          order('wo-0', title: 'Order 0'),
+          rank: 'a0',
+          waiting: 'lane',
+        ),
+        for (var i = 1; i < 21; i++)
           row(
-            order('wo-$i', title: 'Order $i'),
+            order('wo-$i', title: 'Order $i', needs: ['wo-0']),
             rank: 'a$i',
-            waiting: 'lane',
+            waiting: 'need',
+            on: ['wo-0'],
           ),
       ],
       queueNext: const [],
@@ -782,5 +790,186 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(tester.getTopLeft(waypoint).dy, closeTo(before, 1));
+  });
+
+  testWidgets('orders linked to nothing are chips above the graph', (
+    tester,
+  ) async {
+    final opened = <(String, String)>[];
+    final needed = order('wo-1', title: 'Base order', state: 'ready');
+    final dependent = order('wo-2', title: 'Stacked order', needs: [needed.id]);
+    final lonely = order('wo-3', title: 'Standalone order');
+    final model = floor(
+      rows: [
+        row(needed, rank: 'a0', lane: true),
+        row(dependent, rank: 'a1', waiting: 'need', on: [needed.id]),
+        row(lonely, rank: 'a2', waiting: 'lane'),
+      ],
+    );
+
+    await pumpKit(
+      tester,
+      screen(
+        model,
+        view: FloorQueueView.graph,
+        onOpenOrder: (host, id) => opened.add((host, id)),
+      ),
+      width: 1440,
+      height: 1400,
+    );
+
+    // The order with no needs and no dependents is not a node: it is a chip
+    // under "Not linked to anything", and the chip opens its item.
+    expect(find.text('NOT LINKED TO ANYTHING'), findsOneWidget);
+    final canvas = tester.widget<DagCanvas>(find.byType(DagCanvas));
+    expect(canvas.nodes.map((node) => node.id), [needed.id, dependent.id]);
+    expect(canvas.nodes.map((node) => node.statusWord), ['Running', 'Blocked']);
+
+    await tester.tap(find.widgetWithText(Btn, 'Standalone order'));
+    await tester.pump();
+    expect(opened, [('studio-box', lonely.id)]);
+  });
+
+  testWidgets('a phone row picks the chain; wide it opens the item', (
+    tester,
+  ) async {
+    final opened = <(String, String)>[];
+    final base = order('wo-1', title: 'Base order', state: 'ready');
+    final stacked = order('wo-2', title: 'Stacked order', needs: [base.id]);
+    final model = floor(
+      rows: [
+        row(base, rank: 'a0', lane: true),
+        row(stacked, rank: 'a1', waiting: 'need', on: [base.id]),
+      ],
+      queueNext: [nextEntry(stacked.id)],
+      queueFree: 1,
+    );
+
+    await pumpKit(
+      tester,
+      screen(model, onOpenOrder: (host, id) => opened.add((host, id))),
+      width: Layout.phone,
+      height: 2400,
+    );
+
+    await tester.tap(find.text('Order graph'));
+    await tester.pump();
+    expect(find.text('Pick an item to see its chain'), findsOneWidget);
+    expect(find.text('Choose a work item'), findsOneWidget);
+
+    // A linked row in Up next takes a phone straight to its chain.
+    await tester.tap(find.text('Up next'));
+    await tester.pump();
+    await tester.tap(find.text('Stacked order').first);
+    await tester.pump();
+    expect(opened, isEmpty);
+    expect(find.text('Pick an item to see its chain'), findsNothing);
+    final canvas = tester.widget<DagCanvas>(find.byType(DagCanvas));
+    expect(canvas.selected, stacked.id);
+    expect(canvas.nodes.singleWhere((n) => n.id == stacked.id).chain, {
+      base.id,
+      stacked.id,
+    });
+
+    // On a wider screen the same row opens its item.
+    await tester.pumpWidget(const SizedBox.shrink());
+    await pumpKit(
+      tester,
+      screen(model, onOpenOrder: (host, id) => opened.add((host, id))),
+      width: 1440,
+      height: 900,
+    );
+    await tester.tap(find.text('Stacked order').first);
+    await tester.pump();
+    expect(opened, [('studio-box', stacked.id)]);
+
+    // In the band just above Layout.narrow the row opens its item and the
+    // canvas is wide, so the two never disagree about which one is narrow.
+    await tester.pumpWidget(const SizedBox.shrink());
+    await pumpKit(
+      tester,
+      screen(model, onOpenOrder: (host, id) => opened.add((host, id))),
+      width: 780,
+      height: 1200,
+    );
+    expect(find.text('Pick an item to see its chain'), findsNothing);
+    await tester.tap(find.text('Stacked order').first);
+    await tester.pump();
+    expect(opened, [('studio-box', stacked.id), ('studio-box', stacked.id)]);
+  });
+
+  testWidgets('a phone pick opens a chain in a large Order graph', (
+    tester,
+  ) async {
+    final opened = <(String, String)>[];
+    final model = floor(
+      lanes: 25,
+      held: 0,
+      rows: [
+        row(
+          order('wo-0', title: 'Order 0'),
+          rank: 'a0',
+          waiting: 'lane',
+        ),
+        for (var i = 1; i < 21; i++)
+          row(
+            order('wo-$i', title: 'Order $i', needs: ['wo-0']),
+            rank: 'a$i',
+            waiting: 'need',
+            on: ['wo-0'],
+          ),
+      ],
+      queueNext: const [],
+      queueFree: 25,
+    );
+
+    await pumpKit(
+      tester,
+      screen(model, onOpenOrder: (host, id) => opened.add((host, id))),
+      width: Layout.phone,
+      height: 900,
+    );
+    expect(find.byType(DagCanvas), findsNothing);
+
+    // Picking a row leaves the waiting list and shows its chain.
+    await tester.scrollUntilVisible(
+      find.text('Order 20').first,
+      400,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.text('Order 20').first);
+    await tester.pump();
+    expect(opened, isEmpty);
+    expect(find.byType(DagCanvas), findsOneWidget);
+    final canvas = tester.widget<DagCanvas>(find.byType(DagCanvas));
+    expect(canvas.selected, 'wo-20');
+  });
+
+  testWidgets('a phone tap on an item linked to nothing opens it', (
+    tester,
+  ) async {
+    final opened = <(String, String)>[];
+    final base = order('wo-1', title: 'Base order', state: 'ready');
+    final stacked = order('wo-2', title: 'Stacked order', needs: [base.id]);
+    final lonely = order('wo-3', title: 'Standalone order');
+    final model = floor(
+      rows: [
+        row(base, rank: 'a0', lane: true),
+        row(stacked, rank: 'a1', waiting: 'need', on: [base.id]),
+        row(lonely, rank: 'a2', waiting: 'lane'),
+      ],
+    );
+
+    await pumpKit(
+      tester,
+      screen(model, onOpenOrder: (host, id) => opened.add((host, id))),
+      width: Layout.phone,
+      height: 2400,
+    );
+    // The isolated item has no node to draw a chain from, so its row opens
+    // it, as its chip does.
+    await tester.tap(find.text('Standalone order').first);
+    await tester.pump();
+    expect(opened, [('studio-box', lonely.id)]);
   });
 }

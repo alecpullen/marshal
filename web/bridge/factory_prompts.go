@@ -1050,6 +1050,12 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 		b.WriteString("Write a clear plain-markdown engineering report for the pull request description. Cover the issue and the proposed solution (the issue and approach are required), the existing behaviour the change alters, the alternatives and trade-offs you considered, the implementation choice you made, how you verified it (the commands and tests you ran and their outcomes), and the change's limitations — naming every subagent you discarded, if you delegated. Short code excerpts are welcome, each under its repository-relative file path.\n")
 		b.WriteString(factoryImplementerDelegationSection(a.ImplementerSubagents))
 		b.WriteString(factoryPrePushSection(item, effect))
+		if agentID, ok := factoryRestartCutOffWorker(item, effect); ok {
+			// The previous turn on this item was cut off by a daemon restart,
+			// so this one continues it from the checkout it kept rather than
+			// diagnosing a failure no review ever found.
+			b.WriteString(factoryRestartCutOffSection(agentID))
+		}
 		at := factoryEffectAt(item, effect.ID)
 		causes := factoryRoundCausesOf(item, effect.Round, at)
 		if _, continues := factoryRoundContinuesAt(item, effect.Round, at); continues {

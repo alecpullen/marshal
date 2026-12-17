@@ -40,6 +40,7 @@ type factoryVerificationProfileWire struct {
 	Digest              string   `json:"digest"`
 	Available           bool     `json:"available"`
 	Reason              string   `json:"reason,omitempty"`
+	Cases               []string `json:"cases,omitempty"`
 }
 
 type factoryVerificationCapabilityWire struct {
@@ -174,6 +175,7 @@ func (a *factoryAPI) factoryResolvePrePublish(ctx context.Context, root, name st
 		Digest:              found.Digest,
 		Available:           found.Available,
 		Reason:              found.Reason,
+		Cases:               append([]string(nil), found.Cases...),
 	}, nil
 }
 
@@ -235,7 +237,132 @@ func factoryClonePrePublish(p *FactoryPrePublishProfile) *FactoryPrePublishProfi
 	cp := *p
 	cp.Argv = append([]string(nil), p.Argv...)
 	cp.Projects = append([]string(nil), p.Projects...)
+	cp.Cases = append([]string(nil), p.Cases...)
 	return &cp
+}
+
+// factoryResolveAcceptanceCriteria resolves a draft's or an approval's
+// structured criteria against the host's allowed profile descriptors. It
+// refuses an unknown or disallowed profile, a profile the host reports
+// unavailable, a case ID the profile does not declare, and — when approving,
+// or when a draft selects required mode — a host that cannot run profiles.
+//
+// The returned resolved list is what an approval freezes; the evidence list is
+// what a dry run reports. Neither carries a host path, executable or command,
+// and a refusal never embeds one, so redaction holds at both boundaries.
+func (a *factoryAPI) factoryResolveAcceptanceCriteria(ctx context.Context, root string, criteria []FactoryAcceptanceCriterion, approving bool) ([]FactoryResolvedAcceptanceCriterion, []FactoryDryRunAcceptanceCriterion, error) {
+	if len(criteria) == 0 {
+		return nil, nil, nil
+	}
+	// Shape first, so a malformed criterion is refused by the same rules a
+	// create and a journal replay use.
+	if err := factoryNormalizeAcceptanceCriteria(criteria); err != nil {
+		return nil, nil, err
+	}
+	res, err := a.factoryVerificationProfiles(ctx, root)
+	if err != nil {
+		return nil, nil, err
+	}
+	canonical, err := factoryCanonicalRoot(root)
+	if err != nil {
+		return nil, nil, factoryConfigRefusal("acceptanceCriteria", "project root is not usable", err)
+	}
+	resolved := make([]FactoryResolvedAcceptanceCriterion, 0, len(criteria))
+	evidence := make([]FactoryDryRunAcceptanceCriterion, 0, len(criteria))
+	for n, c := range criteria {
+		field := fmt.Sprintf("acceptanceCriteria[%d]", n)
+		var found *factoryVerificationProfileWire
+		for i := range res.Profiles {
+			p := &res.Profiles[i]
+			if p.Name != c.Profile {
+				continue
+			}
+			allowed := false
+			for _, project := range p.Projects {
+				if canon, err := factoryCanonicalRoot(project); err == nil && canon == canonical {
+					allowed = true
+					break
+				}
+			}
+			if allowed {
+				found = p
+			}
+			break
+		}
+		if found == nil {
+			return nil, nil, factoryConfigRefusal(field+".profile",
+				fmt.Sprintf("verification profile %q is not in the user config catalog for this project", c.Profile), nil)
+		}
+		if !found.Available {
+			return nil, nil, factoryConfigRefusal(field+".profile",
+				fmt.Sprintf("verification profile %q is unavailable on this host", c.Profile), nil)
+		}
+		if strings.TrimSpace(found.Digest) == "" {
+			return nil, nil, factoryConfigRefusal(field+".profile",
+				fmt.Sprintf("verification profile %q has no resolved descriptor digest", c.Profile), nil)
+		}
+		declared := false
+		for _, caseID := range found.Cases {
+			if caseID == c.CaseID {
+				declared = true
+				break
+			}
+		}
+		if !declared {
+			return nil, nil, factoryConfigRefusal(field+".caseId",
+				fmt.Sprintf("case %q is not defined by verification profile %q", c.CaseID, c.Profile), nil)
+		}
+		capable := res.Capability.Available && (found.WorkspaceCapability == "" ||
+			res.Capability.Name == "" || found.WorkspaceCapability == res.Capability.Name)
+		if approving && !capable {
+			return nil, nil, factoryConfigRefusal(field+".mode",
+				fmt.Sprintf("criterion %q cannot run: the host cannot run verification profiles", c.ID), nil)
+		}
+		if c.Mode == FactoryAcceptanceModeRequired && !capable {
+			return nil, nil, factoryConfigRefusal(field+".mode",
+				fmt.Sprintf("required criterion %q cannot run on this host; select observe until execution is available", c.ID), nil)
+		}
+		assertion := strings.TrimSpace(c.Assertion)
+		resolved = append(resolved, FactoryResolvedAcceptanceCriterion{
+			ID: c.ID, Assertion: assertion, Profile: c.Profile,
+			ProfileDigest: found.Digest, CaseID: c.CaseID, Mode: c.Mode,
+		})
+		ev := FactoryDryRunAcceptanceCriterion{
+			ID: c.ID, Assertion: assertion, Profile: c.Profile,
+			ProfileDigest: found.Digest, WorkspaceCapability: found.WorkspaceCapability,
+			CaseID: c.CaseID, Mode: c.Mode, Runnable: capable,
+		}
+		if !capable {
+			ev.Reason = "the host cannot run verification profiles"
+		}
+		evidence = append(evidence, ev)
+	}
+	return resolved, evidence, nil
+}
+
+// factoryValidateAcceptanceCriteria is the validation half of the resolver: a
+// draft or approval is refused with the same field and reason a dry run would
+// answer.
+func (a *factoryAPI) factoryValidateAcceptanceCriteria(ctx context.Context, root string, criteria []FactoryAcceptanceCriterion, approving bool) error {
+	_, _, err := a.factoryResolveAcceptanceCriteria(ctx, root, criteria, approving)
+	return err
+}
+
+// DryRunAcceptanceCriteria resolves one draft's criteria into the evidence a
+// dry run reports. It is the read-only half of factoryResolveAcceptanceCriteria.
+func (a *factoryAPI) DryRunAcceptanceCriteria(root string, criteria []FactoryAcceptanceCriterion) ([]FactoryDryRunAcceptanceCriterion, error) {
+	_, evidence, err := a.factoryResolveAcceptanceCriteria(context.Background(), root, criteria, false)
+	return evidence, err
+}
+
+// factoryFreezeAcceptanceCriteria resolves criteria for an approval outside the
+// journal's lock and returns the frozen list and the digest that binds it.
+func (a *factoryAPI) factoryFreezeAcceptanceCriteria(ctx context.Context, root string, criteria []FactoryAcceptanceCriterion) ([]FactoryResolvedAcceptanceCriterion, string, error) {
+	resolved, _, err := a.factoryResolveAcceptanceCriteria(ctx, root, criteria, true)
+	if err != nil {
+		return nil, "", err
+	}
+	return resolved, factoryAcceptanceCriteriaDigest(resolved), nil
 }
 
 // factoryVerificationRunWire is the result session/verification_run returns.

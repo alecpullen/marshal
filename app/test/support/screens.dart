@@ -21,6 +21,9 @@ import 'package:marshal_app/src/client/contract.g.dart'
         EnvSetup,
         EnvWorkspace,
         FactoryItem,
+        FactoryProviderBudget,
+        FactoryProviderPool,
+        FactoryProviderPoolRoute,
         FileEntry,
         GateResult,
         ModelOverride,
@@ -1882,6 +1885,34 @@ final _auditRecords = <contract.AuditRecord>[
     project: '/srv/widgets',
     status: 201,
   ),
+  // A settings write whose changed fields are on the allowlist: each carries
+  // its new value (D8).
+  const contract.AuditRecord(
+    ts: '2026-11-17T03:05:00Z',
+    actor: contract.Actor(kind: 'person', name: 'alice'),
+    surface: 'web',
+    method: 'PUT',
+    route: 'PUT /api/factory/host-settings',
+    changes: [
+      contract.AuditChange(field: 'lanes', value: '16'),
+      contract.AuditChange(field: 'checkoutGrace', value: '5m'),
+    ],
+    status: 200,
+  ),
+  // A settings write whose changed fields are not on the allowlist: the field's
+  // name alone is recorded (D8).
+  const contract.AuditRecord(
+    ts: '2026-11-17T03:04:00Z',
+    actor: contract.Actor(kind: 'person', name: 'bob'),
+    surface: 'web',
+    method: 'PUT',
+    route: 'PUT /api/factory/host-settings',
+    changes: [
+      contract.AuditChange(field: 'maxRounds'),
+      contract.AuditChange(field: 'attempts'),
+    ],
+    status: 200,
+  ),
 ];
 
 /// A log whose newest record is a refusal the transport answered 200: a
@@ -2104,8 +2135,35 @@ Widget _settings({
     daemon: _daemonInfo,
     now: () => shellNow,
   );
-  // The lanes this host runs, against the eight agent slots it has.
-  final factoryLanes = FactorySettingsModel.fixture(lanes: 3, slotLimit: 8);
+  // The lanes this host runs, against the eight agent slots it has, and the
+  // provider pool and caps the pilot host configures (factory provider pools
+  // design).
+  final factoryLanes = FactorySettingsModel.fixture(
+    lanes: 3,
+    slotLimit: 8,
+    providerPools: const [
+      FactoryProviderPool(
+        name: 'pilot',
+        routes: [
+          FactoryProviderPoolRoute(
+            model: 'openscale/deepseek/deepseek-v4.1-flash',
+            thinking: 'high',
+          ),
+          FactoryProviderPoolRoute(
+            model: 'ollama-cloud/deepseek-v4.1-flash:1214',
+          ),
+        ],
+      ),
+    ],
+    providerBudgets: const {
+      'openscale': FactoryProviderBudget(
+        turns: 8,
+        requests: 8,
+        capacityErrorCodes: ['plan_slots_busy'],
+      ),
+      'ollama-cloud': FactoryProviderBudget(turns: 4),
+    },
+  );
   final connections = ConnectionsModel.fixture(
     repos: const [
       Repo(

@@ -155,7 +155,12 @@ How it is built:
   `CoordinatorPeerFactoryRequest` and `CoordinatorPeerFactoryReceipt`; its
   receipt is written before the operation runs, in a store beside the peer
   store (`coordinator_peer_factory_store.go`). `observe` is read-only and
-  keyless, and so are the other reads and idempotent controls.
+  keyless, and so are the other reads and the controls that are idempotent
+  under their own identity (`stop`, `cancel`, `cancel-children`).
+  `reattach` and `settle-lost` write no receipt either, but they change
+  the host: they are serialized by their item, and each ignores a state
+  that already satisfies it — reattach a worker whose runtime is live or
+  that is parked, and settle-lost a worker that is already parked.
 - Bundles travel on two streamed routes of the same family
   (`coordinator_peer_factory_bundle.go`): `receive-bundle` uploads to the
   host's mirror, and `produce-result` downloads a worker's result. Each
@@ -163,21 +168,31 @@ How it is built:
   the bundle's bytes in the same stream; the host's `bundleLimit` bounds
   the transfer and the time bound is scaled to it. A partial transfer fails
   the length or checksum check and fetches nothing, and a retry starts
-  from the start.
+  from the start. Both sides bound the header line while it is read and
+  close the bundle on every exit, so an aborted transfer leaves no
+  temporary file and a stream that never ends its line is refused before
+  it is buffered.
 - On the host, the operations run on the host's own fleet behind the host
   seam (`factoryLocalHost`), so the host's trust, sandbox, workspaces and
   slot limit apply; the grant's project ID resolves the project root and
   repository, and the approval the home sent carries its routes and
   subagent snapshot. The host's agents carry the origin
-  (`Agent.FactoryOrigin`), so its own Studio shows whose work they are.
-  Revoking the grant stops the origin's running workers and marks their
-  receipts revoked, and a release pass after `checkoutGrace` reclaims their
-  checkouts.
+  (`Agent.FactoryOrigin`), so its own Studio shows whose work they are,
+  and the spawn-recovery scan matches both the origin and the host id the
+  item names.
+  Revoking the grant stops the origin's running workers in the grant's
+  project and marks their receipts revoked, and a release pass after
+  `checkoutGrace` reclaims their checkouts. Another project of the same
+  home keeps running: both sweeps are scoped by the items the project's
+  receipts name, because a factory worker's record holds its checkout.
 - On the home, `web/bridge/factory_host_peer.go` implements `factoryHost`
   by calling the family through the host's tunnel socket with the
   credential the home's private store holds. A dial that never opened is
   `ErrFactoryUnreachable`, a refusal is a refusal, and an answer that was
   lost is `ErrFactoryUncertain`, reconciled by repeating the same key.
+  The streamed bundle transfers classify the same way, and a host's
+  `no_slot` refusal stays in the error chain so the receipt records the
+  machine-readable reason rather than `refused`.
 
 ### H5. Placement
 

@@ -13,6 +13,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -294,4 +295,44 @@ func TestResultDownloadIsVerifiedAtHome(t *testing.T) {
 	if got := gitText(t, homeMirror, "rev-parse", "refs/heads/"+item.Branch); got != head {
 		t.Fatalf("a refused result moved the item's branch to %s, want %s", got, head)
 	}
+
+	// A download whose connection breaks partway still closes the bundle the
+	// host made: its Close removes the temporary file, so none is left in the
+	// host's state directory.
+	reqBody, err := json.Marshal(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	broken := httptest.NewRequest(http.MethodPost, contract.CoordinatorPeerFactoryPrefix+"produce-result", bytes.NewReader(reqBody))
+	broken.Host = "localhost"
+	broken.Header.Set("Content-Type", "application/json")
+	broken.Header.Set(contract.CoordinatorPeerTokenHeader, token)
+	host.srv.SocketHandler().ServeHTTP(&factoryBrokenResponse{}, broken)
+	if left, _ := filepath.Glob(filepath.Join(host.f.stateDir, factoryBundleTempPrefix+"*")); len(left) != 0 {
+		t.Fatalf("an aborted download left %d temporary bundles: %v", len(left), left)
+	}
+}
+
+// factoryBrokenResponse is a download whose connection breaks after its first
+// write: a transfer cut short, as a broken pipe or an aborted download is.
+type factoryBrokenResponse struct {
+	header http.Header
+	wrote  int
+}
+
+func (w *factoryBrokenResponse) Header() http.Header {
+	if w.header == nil {
+		w.header = http.Header{}
+	}
+	return w.header
+}
+
+func (w *factoryBrokenResponse) WriteHeader(int) {}
+
+func (w *factoryBrokenResponse) Write(p []byte) (int, error) {
+	if w.wrote > 0 {
+		return 0, errors.New("the connection broke")
+	}
+	w.wrote += len(p)
+	return len(p), nil
 }

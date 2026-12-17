@@ -35,10 +35,18 @@ package bridge
 //   - each request is keyed by (origin, item, effect) and fingerprinted, and
 //     its receipt is written before the operation has any side effect, in a
 //     store beside the peer store (coordinator_peer_factory_store.go);
-//     "observe" is read-only and keyless;
+//     "observe" is read-only and keyless, and so are the other reads and the
+//     controls idempotent under their own identity; "reattach" and
+//     "settle-lost" are serialized by their item and ignore a state that
+//     already satisfies them;
 //   - a bundle uploaded to the host's mirror and a worker's result
 //     downloaded from it are two streamed routes with the host's bundleLimit
-//     and a time bound scaled to it, rather than the ten-second call bound.
+//     and a time bound scaled to it, rather than the ten-second call bound;
+//     both bound the header line while it is read and close the bundle on
+//     every exit;
+//   - a revocation sweep is scoped by the grant's project, and a host's
+//     refusal keeps its classification so a full host's receipt says
+//     no_slot.
 
 import (
 	"bytes"

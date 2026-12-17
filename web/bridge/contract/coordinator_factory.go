@@ -21,10 +21,6 @@ import (
 // second time, and a changed payload under one key is a conflict. Observe is
 // read-only and keyless.
 
-// CapabilityCoordinatorFactory is the additive capability a daemon that serves
-// the factory family advertises on its hello and its grant list.
-const CapabilityCoordinatorFactory = "coordinatorFactory"
-
 // CoordinatorPeerFactoryPrefix is the factory family's path prefix on the
 // daemon's socket: one route per factoryHost operation is registered under it.
 const CoordinatorPeerFactoryPrefix = "/api/coordinator/peers/factory/"

@@ -119,6 +119,42 @@ func (h *factoryPeerHost) factoryPeerEndpointToken(ctx context.Context) (coordin
 	return endpoint, token, nil
 }
 
+// coordinatorPeerFactoryCallError classifies a request that got no answer: a
+// dial that never opened sent nothing, so the host is unreachable; anything
+// else was sent and its answer was lost, so the outcome is uncertain.
+func coordinatorPeerFactoryCallError(err error) error {
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Op == "dial" || errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%w: %v", ErrFactoryUnreachable, err)
+	}
+	return fmt.Errorf("%w: %v", ErrFactoryUncertain, err)
+}
+
+// coordinatorPeerFactoryUncertainStatus reports whether the host's answer
+// status leaves its operation's outcome unknown: it did not finish an answer,
+// so nothing it says proves the operation did not run. A gateway timeout is
+// in the set for the same reason as the others.
+func coordinatorPeerFactoryUncertainStatus(code int) bool {
+	switch code {
+	case http.StatusRequestTimeout, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	}
+	return false
+}
+
+// coordinatorPeerFactoryStatusError classifies a non-200 answer the host gave.
+func coordinatorPeerFactoryStatusError(op string, code int, data []byte) error {
+	if coordinatorPeerFactoryUncertainStatus(code) {
+		return fmt.Errorf("%w: status %d", ErrFactoryUncertain, code)
+	}
+	var refusal struct {
+		Error string `json:"error"`
+	}
+	_ = json.Unmarshal(data, &refusal)
+	return fmt.Errorf("%w: the host refused %s: %s",
+		ErrFactoryRefused, op, firstNonEmpty(refusal.Error, fmt.Sprintf("status %d", code)))
+}
+
 // coordinatorPeerFactoryRequest sends one factory JSON request to the host
 // named by its instance and project, with the credential the home's private
 // store holds, and answers the receipt the host wrote.
@@ -150,30 +186,15 @@ func (s *Server) coordinatorPeerFactoryRequest(ctx context.Context, instanceID, 
 	client := &http.Client{Transport: s.hostTransport(endpoint.Socket)}
 	resp, err := client.Do(httpReq)
 	if err != nil {
-		var opErr *net.OpError
-		if errors.As(err, &opErr) && opErr.Op == "dial" || errors.Is(err, os.ErrNotExist) {
-			return contract.CoordinatorPeerFactoryReceipt{}, fmt.Errorf("%w: %v", ErrFactoryUnreachable, err)
-		}
-		return contract.CoordinatorPeerFactoryReceipt{}, fmt.Errorf("%w: %v", ErrFactoryUncertain, err)
+		return contract.CoordinatorPeerFactoryReceipt{}, coordinatorPeerFactoryCallError(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, coordinatorPeerFactoryResponseLimit))
 	if err != nil {
 		return contract.CoordinatorPeerFactoryReceipt{}, fmt.Errorf("%w: %v", ErrFactoryUncertain, err)
 	}
-	switch resp.StatusCode {
-	case http.StatusOK:
-	case http.StatusRequestTimeout, http.StatusBadGateway, http.StatusServiceUnavailable:
-		// The host did not finish its answer: nothing it says proves the
-		// operation did not run, so it is uncertain rather than refused.
-		return contract.CoordinatorPeerFactoryReceipt{}, fmt.Errorf("%w: status %d", ErrFactoryUncertain, resp.StatusCode)
-	default:
-		var refusal struct {
-			Error string `json:"error"`
-		}
-		_ = json.Unmarshal(data, &refusal)
-		return contract.CoordinatorPeerFactoryReceipt{}, fmt.Errorf("%w: the host refused %s: %s",
-			ErrFactoryRefused, op, firstNonEmpty(refusal.Error, fmt.Sprintf("status %d", resp.StatusCode)))
+	if resp.StatusCode != http.StatusOK {
+		return contract.CoordinatorPeerFactoryReceipt{}, coordinatorPeerFactoryStatusError(op, resp.StatusCode, data)
 	}
 	var receipt contract.CoordinatorPeerFactoryReceipt
 	if err := json.Unmarshal(data, &receipt); err != nil {

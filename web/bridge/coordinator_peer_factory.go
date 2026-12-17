@@ -46,7 +46,9 @@ const (
 
 // coordinatorPeerFactoryKeyless are the operations that write no receipt:
 // Observe is read-only and keyless (design H4, decision 2), and so are the
-// other reads and the controls that are idempotent under their own identity.
+// other reads — checkout-state, worker-live, mirror-tips, live-worker-runtimes
+// and continuation-evidence — and the controls that are idempotent under
+// their own identity: stop, cancel and cancel-children.
 var coordinatorPeerFactoryKeyless = map[string]bool{
 	"observe":               true,
 	"observe-workers":       true,
@@ -59,8 +61,23 @@ var coordinatorPeerFactoryKeyless = map[string]bool{
 	"stop":                  true,
 	"cancel":                true,
 	"cancel-children":       true,
-	"settle-lost":           true,
-	"reattach":              true,
+}
+
+// coordinatorPeerFactorySerialized are the keyless controls that change this
+// host: reattach and settle-lost. They write no receipt, so two of them at
+// once are serialized by their item rather than by a key, and each ignores
+// a state that already satisfies it — reattach a worker whose runtime is
+// live or that is parked, and settle-lost a worker that is already parked.
+var coordinatorPeerFactorySerialized = map[string]bool{
+	"reattach":    true,
+	"settle-lost": true,
+}
+
+// coordinatorPeerFactoryControlKey is the lock one serialized control holds:
+// the origin, the item and the operation, so a repeated request waits for
+// the first rather than racing it.
+func coordinatorPeerFactoryControlKey(origin, itemID, op string) string {
+	return strings.Join([]string{"control", origin, itemID, op}, "\x00")
 }
 
 // coordinatorPeerFactoryService is the bridge's factory family: its durable
@@ -177,6 +194,13 @@ func (s *Server) coordinatorPeerFactoryCall(ctx context.Context, op string, req 
 	if coordinatorPeerFactoryKeyless[op] {
 		// Read-only or idempotent control: nothing is keyed and no receipt is
 		// written, so the operation never has a side effect to record.
+		if coordinatorPeerFactorySerialized[op] {
+			// A control that changes this host is serialized by its item, so
+			// two of them at once never both run: the second reads the state
+			// the first satisfied and ignores it.
+			release := svc.lock(coordinatorPeerFactoryControlKey(req.Origin, req.ItemID, op))
+			defer release()
+		}
 		result, err := s.coordinatorPeerFactoryRun(ctx, op, grant, req)
 		if err != nil {
 			return contract.CoordinatorPeerFactoryReceipt{}, err
@@ -384,7 +408,7 @@ func (s *Server) coordinatorPeerFactoryRun(ctx context.Context, op string, grant
 		}
 		w, err := host.Spawn(ctx, item, args.Role, req.EffectID)
 		if err != nil {
-			return nil, fmt.Errorf("%w: spawn: %v", ErrFactoryRefused, err)
+			return nil, factoryPeerFactoryRefusal(fmt.Errorf("spawn: %w", err))
 		}
 		return coordinatorPeerFactoryResult(struct {
 			Worker FactoryWorker `json:"worker"`
@@ -500,11 +524,21 @@ func (s *Server) coordinatorPeerFactoryRun(ctx context.Context, op string, grant
 				Worker FactoryWorker `json:"worker"`
 			}{w})
 		case "settle-lost":
+			// A worker already parked here is settled: a repeated request
+			// changes nothing, so no second settlement runs.
+			if a, ok := s.fleet.ws.Agent(args.Worker.AgentID); ok && a.FactoryParked {
+				return nil, nil
+			}
 			if err := host.SettleLost(ctx, item, *args.Worker); err != nil {
 				return nil, factoryPeerFactoryRefusal(err)
 			}
 			return nil, nil
 		case "reattach":
+			// A worker whose runtime is already live is reattached: a
+			// repeated request changes nothing, so no second runtime starts.
+			if host.WorkerLive(ctx, item, *args.Worker) {
+				return nil, nil
+			}
 			if err := host.Reattach(ctx, item, *args.Worker); err != nil {
 				return nil, factoryPeerFactoryRefusal(err)
 			}
@@ -710,8 +744,16 @@ func (s *Server) coordinatorPeerFactoryRevoked(ctx context.Context, grant contra
 			add(rec.Receipt.ItemID, *out.Worker)
 		}
 	}
+	// A grant covers one origin and one project: another project of the same
+	// origin keeps running. The project is identified by the items its
+	// receipts name, because a factory worker's record holds its checkout,
+	// not the project root.
+	items := svc.store.Items(grant.Origin, grant.ProjectID)
 	for _, a := range s.fleet.ws.Agents() {
 		if a.FactoryOrigin != grant.Origin || a.FactoryItemID == "" || a.FactoryParked {
+			continue
+		}
+		if !items[a.FactoryItemID] {
 			continue
 		}
 		add(a.FactoryItemID, FactoryWorker{
@@ -744,25 +786,33 @@ func (s *Server) coordinatorPeerFactoryReleaseRevoked(ctx context.Context, now t
 	if err != nil {
 		return
 	}
-	revokedOrigins := map[string]bool{}
+	type revokedProject struct {
+		origin string
+		itemID string
+	}
+	revoked := map[revokedProject]bool{}
 	for _, g := range grants {
 		if !g.FactoryWorker || !g.Revoked {
 			continue
 		}
-		at := s.coordinatorPeers.store.RevokedAt(g.ID)
-		if at.IsZero() {
-			at = now
-		}
-		if now.Before(at.Add(grace)) {
+		// A grant revoked before its time was recorded is past its grace: the
+		// pass has nothing left to wait for.
+		if at := s.coordinatorPeers.store.RevokedAt(g.ID); !at.IsZero() && now.Before(at.Add(grace)) {
 			continue
 		}
-		revokedOrigins[g.Origin] = true
+		// The project is carried into the release by the items its receipts
+		// name: a factory worker's record holds its checkout, not the project
+		// root, and a revoked grant for one project never releases another
+		// project's checkout.
+		for itemID := range s.coordinatorPeers.factory.store.Items(g.Origin, g.ProjectID) {
+			revoked[revokedProject{g.Origin, itemID}] = true
+		}
 	}
-	if len(revokedOrigins) == 0 {
+	if len(revoked) == 0 {
 		return
 	}
 	for _, a := range s.fleet.ws.Agents() {
-		if a.FactoryItemID == "" || !revokedOrigins[a.FactoryOrigin] {
+		if a.FactoryItemID == "" || !revoked[revokedProject{a.FactoryOrigin, a.FactoryItemID}] {
 			continue
 		}
 		item := FactoryItem{ID: a.FactoryItemID, State: "closed"}
@@ -781,5 +831,8 @@ func factoryPeerFactoryRefusal(err error) error {
 	if errors.Is(err, ErrFactoryUncertain) {
 		return err
 	}
-	return fmt.Errorf("%w: %v", ErrFactoryRefused, err)
+	// The inner error stays in the chain: a refusal that found no free slot
+	// keeps ErrFactoryNoSlot, so the receipt records no_slot rather than
+	// refused.
+	return fmt.Errorf("%w: %w", ErrFactoryRefused, err)
 }

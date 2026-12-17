@@ -13,9 +13,11 @@ package bridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -97,12 +99,12 @@ func TestFactoryFamilyRefusesAGrantWithoutIt(t *testing.T) {
 	origin.reach(t, "box", dest)
 
 	_, token := dest.issueGrant(t, origin.instanceID(), dest.projectA, contract.CoordinatorPeerGrantRequest{CreateWorker: true})
-	if _, err := dest.srv.coordinatorPeers.store.AuthorizeFactory(dest.instanceID(), token, origin.instanceID(), dest.projectA); err == nil {
-		t.Fatal("the factory family admitted a grant without the FactoryWorker authority")
+	if _, err := dest.srv.coordinatorPeers.store.AuthorizeFactory(dest.instanceID(), token, origin.instanceID(), dest.projectA); !errors.Is(err, errCoordinatorPeerNoGrant) {
+		t.Fatalf("the factory family admitted a grant without the FactoryWorker authority: %v", err)
 	}
 	// And with no credential at all there is no grant to read.
-	if _, err := dest.srv.coordinatorPeers.store.AuthorizeFactory(dest.instanceID(), "", origin.instanceID(), dest.projectA); err == nil {
-		t.Fatal("the factory family admitted a request with no credential")
+	if _, err := dest.srv.coordinatorPeers.store.AuthorizeFactory(dest.instanceID(), "", origin.instanceID(), dest.projectA); !errors.Is(err, errCoordinatorPeerNoGrant) {
+		t.Fatalf("the factory family admitted a request with no credential: %v", err)
 	}
 }
 
@@ -415,6 +417,18 @@ func TestRevocationStopsTheOriginsWorkers(t *testing.T) {
 		t.Fatalf("the worker has no runtime before the revocation: %v", err)
 	}
 
+	// A grant covers one project: another project of the same home keeps its
+	// worker when this project's grant is revoked.
+	_, tokenB := host.issueGrant(t, home.instanceID(), host.projectB, contract.CoordinatorPeerGrantRequest{FactoryWorker: true})
+	itemB := factoryPeerItem(host, "item-2")
+	reqB := factoryPeerSpawnRequest(t, home, host, itemB, "spawn-1", "implementer")
+	reqB.ProjectID = host.projectB
+	spawnedB, rec := factoryPeerCall(t, host, "spawn", tokenB, reqB)
+	if rec.Code != http.StatusOK || spawnedB.State != contract.CoordinatorPeerFactoryDone {
+		t.Fatalf("the other project's spawn = %d %s (%s)", rec.Code, rec.Body, spawnedB.State)
+	}
+	workerB := factoryPeerWorker(t, spawnedB)
+
 	// Revoking the grant stops the origin's worker on the host.
 	revokeRec := doSocketReq(t, host.srv, http.MethodDelete, coordinatorPeerGrantsPath+"/"+grant.ID, nil, nil)
 	if revokeRec.Code != http.StatusOK {
@@ -422,6 +436,9 @@ func TestRevocationStopsTheOriginsWorkers(t *testing.T) {
 	}
 	if _, err := host.f.runtimeForAgent(worker.AgentID); err == nil {
 		t.Fatal("a revoked grant left the origin's worker running")
+	}
+	if _, err := host.f.runtimeForAgent(workerB.AgentID); err != nil {
+		t.Fatal("revoking one project's grant stopped another project's worker")
 	}
 	// The receipt says revoked, so a repeated request reads that rather than
 	// running again, and the worker's checkout is kept until the grace.
@@ -432,6 +449,16 @@ func TestRevocationStopsTheOriginsWorkers(t *testing.T) {
 	if !rec2.Receipt.Revoked || rec2.Receipt.State != contract.CoordinatorPeerFactoryRevoked {
 		t.Fatalf("the receipt = %s, revoked=%v; want revoked", rec2.Receipt.State, rec2.Receipt.Revoked)
 	}
+	// The revocation is durable: a store reopened from disk reads the same
+	// receipt revoked.
+	reopened, err := openCoordinatorPeerFactoryStore(filepath.Join(host.f.stateDir, coordinatorPeerFactoryStateSubpath), nil)
+	if err != nil {
+		t.Fatalf("reopen the factory store: %v", err)
+	}
+	persisted, held, err := reopened.Receipt(home.instanceID(), item.ID, "spawn-1", "spawn")
+	if err != nil || !held || !persisted.Receipt.Revoked || persisted.Receipt.State != contract.CoordinatorPeerFactoryRevoked {
+		t.Fatalf("the reopened store reads %+v, %v, %v; want the receipt revoked", persisted.Receipt, held, err)
+	}
 	agent, ok := host.ws.Agent(worker.AgentID)
 	if !ok || !agent.FactoryParked {
 		t.Fatalf("the stopped worker's record = %+v, want it parked with its checkout kept", agent)
@@ -441,6 +468,9 @@ func TestRevocationStopsTheOriginsWorkers(t *testing.T) {
 	host.srv.coordinatorPeerFactoryReleaseRevoked(context.Background(), time.Now().Add(factoryDefaultCheckoutGrace+time.Hour))
 	if _, ok := host.ws.Agent(worker.AgentID); ok {
 		t.Fatal("the release pass kept a revoked origin's checkout after the grace")
+	}
+	if _, ok := host.ws.Agent(workerB.AgentID); !ok {
+		t.Fatal("the release pass reclaimed another project's worker")
 	}
 }
 

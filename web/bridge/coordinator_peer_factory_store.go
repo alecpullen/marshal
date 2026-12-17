@@ -50,6 +50,10 @@ const (
 type coordinatorPeerFactoryReceiptRecord struct {
 	Receipt     contract.CoordinatorPeerFactoryReceipt `json:"receipt"`
 	Fingerprint string                                 `json:"fingerprint"`
+	// PriorState is the state the receipt stood in before a revocation marked
+	// it revoked, so a finished operation and one a revocation stopped stay
+	// distinguishable on disk.
+	PriorState string `json:"priorState,omitempty"`
 }
 
 // coordinatorPeerFactoryDocument is the store's file.
@@ -180,9 +184,12 @@ func (s *coordinatorPeerFactoryStore) Receipt(origin, itemID, effectID, operatio
 	if err != nil {
 		return coordinatorPeerFactoryReceiptRecord{}, false, err
 	}
+	if s == nil {
+		return coordinatorPeerFactoryReceiptRecord{}, false, ErrCoordinatorUnavailable
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s == nil || s.closed {
+	if s.closed {
 		return coordinatorPeerFactoryReceiptRecord{}, false, ErrCoordinatorUnavailable
 	}
 	rec, held := s.receipts[key]
@@ -200,6 +207,9 @@ func (s *coordinatorPeerFactoryStore) BeginReceipt(rec coordinatorPeerFactoryRec
 	key, err := coordinatorPeerFactoryKey(rec.Receipt.Origin, rec.Receipt.ItemID, rec.Receipt.EffectID, rec.Receipt.Operation)
 	if err != nil {
 		return coordinatorPeerFactoryReceiptRecord{}, false, err
+	}
+	if s == nil {
+		return coordinatorPeerFactoryReceiptRecord{}, false, ErrCoordinatorUnavailable
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -230,6 +240,9 @@ func (s *coordinatorPeerFactoryStore) UpdateReceipt(origin, itemID, effectID, op
 	key, err := coordinatorPeerFactoryKey(origin, itemID, effectID, operation)
 	if err != nil {
 		return coordinatorPeerFactoryReceiptRecord{}, err
+	}
+	if s == nil {
+		return coordinatorPeerFactoryReceiptRecord{}, ErrCoordinatorUnavailable
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -272,49 +285,58 @@ func sameFactoryReceipt(rec contract.CoordinatorPeerFactoryReceipt, origin, item
 func (s *coordinatorPeerFactoryStore) Revoke(origin, projectID string) ([]coordinatorPeerFactoryReceiptRecord, error) {
 	origin = strings.TrimSpace(origin)
 	projectID = strings.TrimSpace(projectID)
+	if s == nil {
+		return nil, ErrCoordinatorUnavailable
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.writable(); err != nil {
 		return nil, err
 	}
+	now := s.now().UTC()
 	var revoked []coordinatorPeerFactoryReceiptRecord
-	var changedKeys []string
+	changed := map[string]coordinatorPeerFactoryReceiptRecord{}
 	for key, rec := range s.receipts {
 		if rec.Receipt.Origin != origin || rec.Receipt.ProjectID != projectID || rec.Receipt.Revoked {
 			continue
 		}
+		// The state the receipt stood in is kept beside Revoked, so a
+		// finished operation stays distinguishable from one a revocation
+		// stopped.
+		if rec.PriorState == "" {
+			rec.PriorState = rec.Receipt.State
+		}
 		rec.Receipt.Revoked = true
 		rec.Receipt.State = contract.CoordinatorPeerFactoryRevoked
-		rec.Receipt.UpdatedAt = s.now().UTC()
+		rec.Receipt.UpdatedAt = now
+		changed[key] = rec
 		revoked = append(revoked, rec)
-		changedKeys = append(changedKeys, key)
 	}
 	if len(revoked) == 0 {
 		return nil, nil
 	}
 	if err := s.persistLocked(func(doc *coordinatorPeerFactoryDocument) bool {
+		// The document written carries the mutated records, not the ones the
+		// store held before: the copies above are the ones that are durable.
 		for n := range doc.Receipts {
-			if !sameFactoryProject(doc.Receipts[n].Receipt, origin, projectID) || doc.Receipts[n].Receipt.Revoked {
+			rec := doc.Receipts[n].Receipt
+			if !sameFactoryProject(rec, origin, projectID) {
 				continue
 			}
-			doc.Receipts[n] = s.receipts[changedKeys[0]]
-			for _, key := range changedKeys {
-				if rec, ok := s.receipts[key]; ok && sameFactoryReceipt(doc.Receipts[n].Receipt, rec.Receipt.Origin, rec.Receipt.ItemID, rec.Receipt.EffectID, rec.Receipt.Operation) {
-					doc.Receipts[n] = rec
-					break
-				}
+			key, err := coordinatorPeerFactoryKey(rec.Origin, rec.ItemID, rec.EffectID, rec.Operation)
+			if err != nil {
+				continue
+			}
+			if updated, ok := changed[key]; ok {
+				doc.Receipts[n] = updated
 			}
 		}
 		return true
 	}); err != nil {
 		return nil, err
 	}
-	for _, key := range changedKeys {
-		if rec, ok := s.receipts[key]; ok {
-			rec.Receipt.Revoked, rec.Receipt.State = true, contract.CoordinatorPeerFactoryRevoked
-			rec.Receipt.UpdatedAt = s.now().UTC()
-			s.receipts[key] = rec
-		}
+	for key, rec := range changed {
+		s.receipts[key] = rec
 	}
 	sort.Slice(revoked, func(i, j int) bool {
 		if revoked[i].Receipt.ItemID != revoked[j].Receipt.ItemID {
@@ -323,6 +345,30 @@ func (s *coordinatorPeerFactoryStore) Revoke(origin, projectID string) ([]coordi
 		return revoked[i].Receipt.EffectID < revoked[j].Receipt.EffectID
 	})
 	return revoked, nil
+}
+
+// Items answers the item IDs one origin holds receipts for in one project, so a
+// revocation sweep is scoped by the grant's project: a worker this host started
+// has its receipt written before the spawn's side effect, so the receipt names
+// the project its item belongs to even when the receipt never recorded the
+// worker itself.
+func (s *coordinatorPeerFactoryStore) Items(origin, projectID string) map[string]bool {
+	origin, projectID = strings.TrimSpace(origin), strings.TrimSpace(projectID)
+	items := map[string]bool{}
+	if s == nil {
+		return items
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return items
+	}
+	for _, rec := range s.receipts {
+		if rec.Receipt.Origin == origin && rec.Receipt.ProjectID == projectID {
+			items[rec.Receipt.ItemID] = true
+		}
+	}
+	return items
 }
 
 // sameFactoryProject reports whether one stored receipt belongs to a project's

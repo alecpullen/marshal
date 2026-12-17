@@ -113,22 +113,40 @@ func coordinatorPeerFactoryWriteStream(w io.Writer, header contract.CoordinatorP
 
 // coordinatorPeerFactoryReadStream reads one bundle transfer's header and
 // answers the stream of its bytes. The header line is bounded by the family's
-// own bound: a stream that never ends its line is refused rather than read
-// whole.
+// own bound: a stream that never ends its line is refused while it is read
+// rather than buffered whole.
 func coordinatorPeerFactoryReadStream(r io.Reader) (contract.CoordinatorPeerFactoryBundle, io.Reader, error) {
 	var header contract.CoordinatorPeerFactoryBundle
 	br := bufio.NewReaderSize(r, 64<<10)
-	line, err := br.ReadBytes('\n')
+	line, err := coordinatorPeerFactoryReadHeaderLine(br)
 	if err != nil {
-		return header, nil, fmt.Errorf("%w: the bundle header is not readable", ErrCoordinatorInput)
-	}
-	if len(line) > coordinatorPeerFactoryBodyLimit {
-		return header, nil, fmt.Errorf("%w: the bundle header exceeds %d bytes", ErrCoordinatorInput, coordinatorPeerFactoryBodyLimit)
+		return header, nil, err
 	}
 	if err := json.Unmarshal(line, &header); err != nil {
 		return header, nil, fmt.Errorf("%w: the bundle header is not readable", ErrCoordinatorInput)
 	}
 	return header, br, nil
+}
+
+// coordinatorPeerFactoryReadHeaderLine reads one bundle transfer's header line
+// a chunk at a time, refusing a line that grows past limit without ever
+// buffering it whole.
+func coordinatorPeerFactoryReadHeaderLine(br *bufio.Reader) ([]byte, error) {
+	var line []byte
+	for {
+		chunk, err := br.ReadSlice('\n')
+		if len(line)+len(chunk) > coordinatorPeerFactoryBodyLimit {
+			return nil, fmt.Errorf("%w: the bundle header exceeds %d bytes", ErrCoordinatorInput, coordinatorPeerFactoryBodyLimit)
+		}
+		line = append(line, chunk...)
+		if err == nil {
+			return line, nil
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		return nil, fmt.Errorf("%w: the bundle header is not readable", ErrCoordinatorInput)
+	}
 }
 
 // coordinatorPeerFactoryStreamBody is the reading half of a streamed response:
@@ -265,6 +283,9 @@ func (s *Server) coordinatorPeerFactoryProduceResultRoute(w http.ResponseWriter,
 		writeCoordinatorPeerError(w, err)
 		return
 	}
+	// The bundle is closed however the transfer ends: its Close removes the
+	// temporary file, so a broken pipe or an aborted download leaves none.
+	defer func() { _ = body.Close() }()
 	w.Header().Set("Content-Type", "application/x-marshal-factory-bundle")
 	w.WriteHeader(http.StatusOK)
 	if err := coordinatorPeerFactoryWriteStream(w, header, body); err != nil {
@@ -272,7 +293,6 @@ func (s *Server) coordinatorPeerFactoryProduceResultRoute(w http.ResponseWriter,
 		// partial bundle, which the home refuses and retries from the start.
 		return
 	}
-	_ = body.Close()
 }
 
 // coordinatorPeerFactoryProduceResult owns one result download: it
@@ -374,30 +394,28 @@ func (s *Server) coordinatorPeerFactoryUploadBundle(ctx context.Context, endpoin
 	client := &http.Client{Transport: s.hostTransport(endpoint.Socket)}
 	resp, err := client.Do(req)
 	if err != nil {
-		return contract.CoordinatorPeerFactoryReceipt{}, err
+		return contract.CoordinatorPeerFactoryReceipt{}, coordinatorPeerFactoryCallError(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, coordinatorPeerFactoryResponseLimit))
 	if err != nil {
-		return contract.CoordinatorPeerFactoryReceipt{}, err
+		return contract.CoordinatorPeerFactoryReceipt{}, fmt.Errorf("%w: %v", ErrFactoryUncertain, err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		var refusal struct {
-			Error string `json:"error"`
-		}
-		if json.Unmarshal(data, &refusal) == nil && refusal.Error != "" {
-			return contract.CoordinatorPeerFactoryReceipt{}, errors.New("the destination refused the bundle: " + refusal.Error)
-		}
-		return contract.CoordinatorPeerFactoryReceipt{}, fmt.Errorf("the destination refused the bundle: status %d", resp.StatusCode)
+		return contract.CoordinatorPeerFactoryReceipt{}, coordinatorPeerFactoryStatusError("the bundle", resp.StatusCode, data)
 	}
 	var receipt contract.CoordinatorPeerFactoryReceipt
 	if err := json.Unmarshal(data, &receipt); err != nil {
-		return contract.CoordinatorPeerFactoryReceipt{}, fmt.Errorf("decode the bundle receipt: %w", err)
+		return contract.CoordinatorPeerFactoryReceipt{}, fmt.Errorf("%w: decode the bundle receipt: %v", ErrFactoryUncertain, err)
 	}
-	if receipt.State != contract.CoordinatorPeerFactoryDone {
-		return receipt, fmt.Errorf("the destination refused the bundle: %s", firstNonEmpty(receipt.Failure, receipt.State))
+	switch receipt.State {
+	case contract.CoordinatorPeerFactoryDone:
+		return receipt, nil
+	case contract.CoordinatorPeerFactoryRefused, contract.CoordinatorPeerFactoryRevoked:
+		return receipt, fmt.Errorf("%w: the destination refused the bundle: %s", ErrFactoryRefused, firstNonEmpty(receipt.Failure, receipt.State))
+	default:
+		return receipt, fmt.Errorf("%w: the destination's answer is %s", ErrFactoryUncertain, firstNonEmpty(receipt.Failure, receipt.State))
 	}
-	return receipt, nil
 }
 
 // coordinatorPeerFactoryDownloadResult reads one worker's result from a host
@@ -426,28 +444,25 @@ func (s *Server) coordinatorPeerFactoryDownloadResult(ctx context.Context, endpo
 	client := &http.Client{Transport: s.hostTransport(endpoint.Socket)}
 	resp, err := client.Do(httpReq)
 	if err != nil {
-		return out, err
+		return out, coordinatorPeerFactoryCallError(err)
 	}
 	if resp.StatusCode != http.StatusOK {
 		defer func() { _ = resp.Body.Close() }()
 		data, _ := io.ReadAll(io.LimitReader(resp.Body, coordinatorPeerFactoryResponseLimit))
-		var refusal struct {
-			Error string `json:"error"`
-		}
-		if json.Unmarshal(data, &refusal) == nil && refusal.Error != "" {
-			return out, errors.New("the destination refused the result: " + refusal.Error)
-		}
-		return out, fmt.Errorf("the destination refused the result: status %d", resp.StatusCode)
+		return out, coordinatorPeerFactoryStatusError("the result", resp.StatusCode, data)
 	}
-	header, stream, err := coordinatorPeerFactoryReadStream(resp.Body)
+	// The whole answer is bounded: the header line the family allows plus
+	// the bundle the host's limit admits, so a hostile host cannot stream
+	// past both.
+	header, stream, err := coordinatorPeerFactoryReadStream(io.LimitReader(resp.Body, limit+coordinatorPeerFactoryBodyLimit+1))
 	if err != nil {
 		_ = resp.Body.Close()
-		return out, err
+		return out, fmt.Errorf("%w: %v", ErrFactoryUncertain, err)
 	}
 	offer, err := coordinatorPeerFactoryParseOffer(header.Offer)
 	if err != nil {
 		_ = resp.Body.Close()
-		return out, err
+		return out, fmt.Errorf("%w: %v", ErrFactoryUncertain, err)
 	}
 	out.HeadSHA, out.TreeSHA = header.HeadSHA, header.TreeSHA
 	out.Bundle = &factoryBundleResult{Offer: offer, Size: header.Size, SHA256: header.SHA256,

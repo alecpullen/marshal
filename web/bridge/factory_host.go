@@ -194,14 +194,23 @@ func (h *factoryLocalHost) Observe(ctx context.Context, item FactoryItem) (Facto
 	}
 	// A spawn response can be lost before the worker is copied into the
 	// item. The persisted agent tag is the only acceptable recovery match.
+	// The origin is part of the match: a host serving two homes must not
+	// adopt another origin's worker as its own, and the worker carries the
+	// host id the item names, which is the peer's id as the home journals
+	// it (design H4, decision 4).
+	host := item.HostID
+	if host == "" {
+		host = factoryHostLocal
+	}
 	for _, e := range item.Effects {
 		if e.Kind != "spawn" || (e.Status != "dispatched" && e.Status != "uncertain") {
 			continue
 		}
 		for _, a := range h.fleet.ws.Agents() {
-			if a.FactoryItemID == item.ID && a.FactorySpawnEffectID == e.ID && a.FactoryRole == e.WorkerRole {
-				o.Workers = append(o.Workers, FactoryWorker{AgentID: a.ID, SessionID: a.SessionID, Role: a.FactoryRole, SpawnEffectID: e.ID, Parked: a.FactoryParked, Host: factoryHostLocal})
+			if a.FactoryOrigin != h.origin || a.FactoryItemID != item.ID || a.FactorySpawnEffectID != e.ID || a.FactoryRole != e.WorkerRole {
+				continue
 			}
+			o.Workers = append(o.Workers, FactoryWorker{AgentID: a.ID, SessionID: a.SessionID, Role: a.FactoryRole, SpawnEffectID: e.ID, Parked: a.FactoryParked, Host: host})
 		}
 	}
 	return o, nil

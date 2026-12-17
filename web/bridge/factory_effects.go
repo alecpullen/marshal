@@ -213,7 +213,7 @@ func (f *factoryEffects) sendHostBundle(ctx context.Context, host factoryHost, i
 	}
 	tips, err := host.MirrorTips(ctx, item)
 	if err != nil {
-		return fmt.Errorf("%w: host mirror tips: %v", ErrFactoryRefused, err)
+		return factoryHostBundleError(fmt.Errorf("host mirror tips: %w", err))
 	}
 	mirror := f.fleet.mirrorDirForSource(item.RepoID)
 	// The home's mirror is shared with every fetch, push and other bundle, so
@@ -240,9 +240,20 @@ func (f *factoryEffects) sendHostBundle(ctx context.Context, host factoryHost, i
 	}
 	defer func() { _ = res.Body.Close() }()
 	if err := host.ReceiveBundle(ctx, item, res); err != nil {
-		return fmt.Errorf("%w: host refused the bundle: %v", ErrFactoryRefused, err)
+		return factoryHostBundleError(fmt.Errorf("host refused the bundle: %w", err))
 	}
 	return nil
+}
+
+// factoryHostBundleError classifies a host bundle call's error: a host that
+// could not be reached, and an outcome the answer left unknown, stay what
+// they are, because the controller settles those through recovery; a plain
+// refusal is a refusal.
+func factoryHostBundleError(err error) error {
+	if errors.Is(err, ErrFactoryUncertain) || errors.Is(err, ErrFactoryUnreachable) {
+		return err
+	}
+	return fmt.Errorf("%w: %v", ErrFactoryRefused, err)
 }
 
 // drainAccount is the fleet whose drain account this adapter's launches reserve

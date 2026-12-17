@@ -1407,6 +1407,14 @@ func TestCoordinatorPeerRoutesAreOffTheBrowserSurface(t *testing.T) {
 		{http.MethodDelete, coordinatorPeerGrantsPath + "/grant"},
 		{http.MethodGet, coordinatorPeerCredentialsPath},
 		{http.MethodPost, coordinatorPeerCredentialsPath},
+		// The factory family is the socket's own too: one route per
+		// factoryHost operation, under its prefix inside the peer
+		// interface's.
+		{http.MethodPost, contract.CoordinatorPeerFactoryPrefix + "spawn"},
+		{http.MethodPost, contract.CoordinatorPeerFactoryPrefix + "observe"},
+		{http.MethodPost, contract.CoordinatorPeerFactoryPrefix + "release"},
+		{http.MethodPost, contract.CoordinatorPeerFactoryPrefix + "receive-bundle"},
+		{http.MethodPost, contract.CoordinatorPeerFactoryPrefix + "produce-result"},
 	}
 	for _, route := range routes {
 		// The network listener is the browser's surface: the route is not there.

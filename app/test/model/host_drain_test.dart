@@ -816,4 +816,68 @@ void main() {
       expect(model.drainFor('box').conflict, isNull);
     },
   );
+
+  // Fast restart R5/R8: *Pause running work now* is the operator's ask, sent
+  // once with the drain it names, and the row says the operation is pausing
+  // until the host itself reports the yield.
+  test('a pause sends the drain ID once and says pausing until the host reports it', () async {
+    final box = _HostBridge(
+      _daemonDocument(
+        instance: 'daemon-a',
+        drain: _drainStatus(instance: 'daemon-a', operation: 'op-a'),
+      ),
+    );
+    final model = _model({'box': box});
+    await model.observeDrain('box');
+
+    expect(model.drainFor('box').pausing, isFalse);
+    expect(model.drainFor('box').yielded, isFalse);
+
+    await model.pauseRunningWork('box');
+
+    expect(box.posts, hasLength(1));
+    expect(box.posts.single.path, '/api/daemon/update/yield');
+    expect(box.posts.single.body, {
+      'instanceId': 'daemon-a',
+      'drainId': 'op-a',
+    });
+    // The answer does not carry the yield yet: the row keeps saying so.
+    expect(model.drainFor('box').pausing, isTrue);
+
+    // A second press is not a second request while the yield is unconfirmed.
+    await model.pauseRunningWork('box');
+    expect(box.posts, hasLength(1));
+
+    // The host reports it: the operation is yielding and nothing is pausing.
+    box.document = _daemonDocument(
+      instance: 'daemon-a',
+      drain: {
+        ..._drainStatus(instance: 'daemon-a', operation: 'op-a', revision: 5),
+        'yield': true,
+      },
+    );
+    await model.observeDrain('box');
+    expect(model.drainFor('box').pausing, isFalse);
+    expect(model.drainFor('box').yielded, isTrue);
+
+    // And it is not asked again once the host reports it.
+    await model.pauseRunningWork('box');
+    expect(box.posts, hasLength(1));
+  });
+
+  test('a host without Studio drain control is never sent a pause', () async {
+    final box = _HostBridge(
+      _daemonDocument(
+        instance: 'daemon-a',
+        capabilities: const ['durableRestartDrain'],
+        drain: _drainStatus(instance: 'daemon-a', operation: 'op-a'),
+      ),
+    );
+    final model = _model({'box': box});
+    await model.observeDrain('box');
+
+    await model.pauseRunningWork('box');
+    expect(box.posts, isEmpty);
+    expect(model.drainFor('box').control, HostDrainControl.readOnly);
+  });
 }

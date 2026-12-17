@@ -792,7 +792,7 @@ func (c *FactoryController) collectWorkerEffect(item FactoryItem, e FactoryEffec
 		// its own rather than the pass's — but not one no shutdown can close:
 		// Quiesce cancels it, Collect reports the cancellation, and the effect
 		// stays dispatched for the next boot to collect.
-		out, err := host.CollectTurn(collectCtx, item, e)
+		out, err := host.CollectTurn(withFactoryEffect(collectCtx, e.ID), item, e)
 		c.applyCollected(item, e, out, err)
 	}()
 	return item, true

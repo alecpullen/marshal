@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 	"time"
 
@@ -440,5 +441,56 @@ func TestRevocationStopsTheOriginsWorkers(t *testing.T) {
 	host.srv.coordinatorPeerFactoryReleaseRevoked(context.Background(), time.Now().Add(factoryDefaultCheckoutGrace+time.Hour))
 	if _, ok := host.ws.Agent(worker.AgentID); ok {
 		t.Fatal("the release pass kept a revoked origin's checkout after the grace")
+	}
+}
+
+// TestRetirementReleasesOnThePeer pins decision 6 and decision 7: a finished
+// item's retirement on the home is a release call to the host that holds the
+// checkout, made over the family with the home's credential. The host stops the
+// worker and reclaims its checkout through the ordinary path.
+func TestRetirementReleasesOnThePeer(t *testing.T) {
+	prev := stopGrace
+	stopGrace = 20 * time.Millisecond
+	t.Cleanup(func() { stopGrace = prev })
+
+	home, host := newFactoryPeerFixture(t), newFactoryPeerFixture(t)
+	home.reach(t, "box", host.coordinatorPeerFixture)
+	_, token := host.issueGrant(t, home.instanceID(), host.projectA, contract.CoordinatorPeerGrantRequest{FactoryWorker: true})
+	home.recordCredential(t, host.instanceID(), host.projectA, token)
+	item := factoryPeerItem(host, "item-1")
+	spawned, rec := factoryPeerCall(t, host, "spawn", token, factoryPeerSpawnRequest(t, home, host, item, "spawn-1", "implementer"))
+	if rec.Code != http.StatusOK || spawned.State != contract.CoordinatorPeerFactoryDone {
+		t.Fatalf("the spawn = %d %s (%s)", rec.Code, rec.Body, spawned.State)
+	}
+	worker := factoryPeerWorker(t, spawned)
+	if worker.Host != "peer-a" {
+		t.Fatalf("the worker names host %q, want the home's own host id", worker.Host)
+	}
+	agent, ok := host.ws.Agent(worker.AgentID)
+	if !ok {
+		t.Fatalf("the host holds no worker %s", worker.AgentID)
+	}
+	checkout := agent.Project
+
+	// The home's factory runs on its own effects adapter, with the host named
+	// by the test: the credential is the home's private one and the tunnel is
+	// the one its enrollment keeps.
+	effects := NewFactoryEffects(home.f).(*factoryEffects)
+	effects.SetPeerHost(home.srv, "peer-a", host.instanceID(), host.projectA)
+
+	// The item is finished, and its retirement reclaims the host's checkout.
+	item.State = "closed"
+	effect := FactoryEffect{ID: "retire-1", Kind: factoryRetireKind, Status: "prepared", WorkerRole: "implementer", Worker: &worker}
+	if _, err := effects.Execute(context.Background(), item, effect); err != nil {
+		t.Fatalf("the retirement was refused: %v", err)
+	}
+	if _, ok := host.ws.Agent(worker.AgentID); ok {
+		t.Fatal("the retirement kept the host's worker record")
+	}
+	if _, err := host.f.runtimeForAgent(worker.AgentID); err == nil {
+		t.Fatal("the retirement left the host's worker running")
+	}
+	if _, err := os.Stat(checkout); !os.IsNotExist(err) {
+		t.Fatalf("the retirement kept the host's checkout at %s: %v", checkout, err)
 	}
 }

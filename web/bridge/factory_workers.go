@@ -1312,7 +1312,7 @@ func (f *factoryEffects) Continue(ctx context.Context, item FactoryItem, effect 
 	if err != nil {
 		return FactoryOutcome{EffectID: effect.ID}, err
 	}
-	return host.ContinueTurn(ctx, item, effect)
+	return host.ContinueTurn(withFactoryEffect(ctx, effect.ID), item, effect)
 }
 
 // ObserveChildren reads one delegated turn's session projection. It costs one
@@ -1357,7 +1357,7 @@ func (f *factoryEffects) ContinuationEvidence(ctx context.Context, item FactoryI
 	if err != nil {
 		return factoryContinuationEvidence{}, err
 	}
-	return host.ContinuationEvidence(ctx, item, effect)
+	return host.ContinuationEvidence(withFactoryEffect(ctx, effect.ID), item, effect)
 }
 
 // Continue is the worker-turn half of a continuation. Nothing is sent until the

@@ -234,7 +234,10 @@ func (f *Fleet) RetireOriginFactoryWorker(ctx context.Context, item FactoryItem,
 	if err := f.ws.RemoveAgent(a.ID); err != nil {
 		return err
 	}
-	f.invalidateDisk()
+	// The tree is the revoked grant's, not this daemon's own factory
+	// controller's, so releaseAgent kept it: the origin's checkout is
+	// reclaimed here through the ordinary path.
+	f.removeRetiredCheckout(a.ID)
 	return nil
 }
 

@@ -736,6 +736,9 @@ func (f *factoryEffects) repoCred(ctx context.Context, item FactoryItem) (Repo, 
 }
 
 func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e FactoryEffect) (FactoryOutcome, error) {
+	// The effect's identity travels with the context, so a peer host keys its
+	// request by (origin, item, effect) (multi-host factory design H4).
+	ctx = withFactoryEffect(ctx, e.ID)
 	out := FactoryOutcome{EffectID: e.ID}
 	if f.fleet == nil && f.openForge == nil {
 		return out, fmt.Errorf("%w: fleet unavailable", ErrFactoryRefused)

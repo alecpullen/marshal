@@ -477,5 +477,11 @@ func (h *factoryLocalHost) Release(ctx context.Context, item FactoryItem, worker
 	if h.fleet == nil {
 		return fmt.Errorf("%w: fleet unavailable", ErrFactoryRefused)
 	}
+	if h.origin != "" {
+		// A worker another daemon's factory ran here belongs to that origin's
+		// grant, not to this daemon's own factory: the origin's retirement
+		// and its revoked grant are the authority it has.
+		return h.fleet.RetireOriginFactoryWorker(ctx, item, worker)
+	}
 	return h.fleet.RetireFactoryWorker(ctx, item, worker)
 }

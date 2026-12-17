@@ -63,6 +63,10 @@ type factoryEffects struct {
 	// previewSource reads the preview-environment report a description
 	// renders. It is a seam so a test can state the report without a forge.
 	previewSource func(context.Context, Repo, PreviewFilter) (*PreviewReport, error)
+	// freshTree reads the tree of a head a fresh run's means pushed, which
+	// no worker checkout holds (design D6, fresh-ci-run). Nil uses the home's
+	// own git; a test states the tree through this seam.
+	freshTree func(ctx context.Context, item FactoryItem, head string) (string, error)
 	// prePublish runs one approved verification profile before a push. Nil uses
 	// session/verification_run on the worker's own session; a test states the
 	// typed evidence through this seam.
@@ -126,15 +130,119 @@ func (f *factoryEffects) hostForWorker(item FactoryItem, worker *FactoryWorker) 
 }
 
 // pushResult is the home's half of a publication: the host produced the
-// result, and the home pushes it (design H2, decision 2).
-func (f *factoryEffects) pushResult(ctx context.Context, item FactoryItem, worker FactoryWorker, head, tree, expectedRemote string, lease bool) (string, string, error) {
+// result, and the home pushes it (design H2, decision 2). Locally the result
+// is read in place and pushed from the checkout exactly as it always was
+// (design H3, decision 3); from a peer it arrives as a bundle the home
+// verifies and pushes from its own mirror (design H3, decision 2).
+func (f *factoryEffects) pushResult(ctx context.Context, item FactoryItem, worker FactoryWorker, res factoryHostResult, base, expectedRemote string, lease bool) (string, string, error) {
 	if f.publishResult != nil {
-		return f.publishResult(ctx, item, worker, head, tree, expectedRemote, lease)
+		return f.publishResult(ctx, item, worker, res.HeadSHA, res.TreeSHA, expectedRemote, lease)
 	}
 	if f.git == nil {
 		return "", "", fmt.Errorf("factory: git unavailable")
 	}
-	return f.git.pushResult(ctx, item, worker, head, tree, expectedRemote, lease)
+	if res.Bundle != nil {
+		return f.git.pushHostResult(ctx, item, worker, res, base, expectedRemote, lease)
+	}
+	// Nothing travels from the local host (design H3, decision 3): a worker on
+	// any other host must send its result as a bundle.
+	if host := factoryWorkerHost(worker); host != factoryHostLocal {
+		return "", "", fmt.Errorf("factory: host %s produced no result bundle", host)
+	}
+	return f.git.pushResult(ctx, item, worker, res.HeadSHA, res.TreeSHA, expectedRemote, lease)
+}
+
+// ensureHostMirror makes sure a host's mirror of the item's repository holds
+// the commits an operation is about to need, before the home asks the host to
+// spawn or resume against them (design H3, decision 1). Nothing travels to the
+// local host: its mirror is the home's own, and the home's own fetch already
+// makes the commit visible where a checkout is cut (decision 3).
+func (f *factoryEffects) ensureHostMirror(ctx context.Context, hostID string, item FactoryItem, wanted ...string) error {
+	if hostID == "" || hostID == factoryHostLocal || f.fleet == nil || f.fleet.git == nil {
+		return nil
+	}
+	host, err := f.hostFor(hostID)
+	if err != nil {
+		return err
+	}
+	return f.sendHostBundle(ctx, host, item, wanted)
+}
+
+// factoryHostWantedCommits names the commits a spawn or resume on a host may
+// start from: the item's base, every round's base and head, and the head of
+// each published pull request. A host's mirror must hold them before it is
+// asked to start or restart a worker on any of them (design H3, decision 1).
+func factoryHostWantedCommits(item FactoryItem) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(sha string) {
+		if !factoryCommitPattern.MatchString(sha) || seen[sha] {
+			return
+		}
+		seen[sha] = true
+		out = append(out, sha)
+	}
+	add(item.BaseSHA)
+	for _, r := range item.Rounds {
+		add(r.BaseSHA)
+		add(r.HeadSHA)
+	}
+	for _, pr := range item.PRs {
+		add(pr.HeadSHA)
+	}
+	return out
+}
+
+// sendHostBundle asks the host what tips its mirror holds, makes one bundle of
+// what it lacks for the wanted commits, and hands it to the host, which
+// verifies and fetches it (design H3, decision 1). A host that already holds
+// every wanted commit gets no bundle at all.
+func (f *factoryEffects) sendHostBundle(ctx context.Context, host factoryHost, item FactoryItem, wanted []string) error {
+	if item.RepoID == "" {
+		return nil
+	}
+	wants := map[string]string{}
+	for _, sha := range wanted {
+		if !factoryCommitPattern.MatchString(sha) {
+			continue
+		}
+		wants["refs/marshal/factory/want/"+sha] = sha
+	}
+	if len(wants) == 0 {
+		return nil
+	}
+	tips, err := host.MirrorTips(ctx, item)
+	if err != nil {
+		return fmt.Errorf("%w: host mirror tips: %v", ErrFactoryRefused, err)
+	}
+	mirror := f.fleet.mirrorDirForSource(item.RepoID)
+	// The home's mirror is shared with every fetch, push and other bundle, so
+	// the offer's reads of it and the temporary refs the bundle is made from
+	// are held under its lock, as receiving a result holds its own.
+	offer, res, err := func() (factoryBundleOffer, factoryBundleResult, error) {
+		mu := f.fleet.git.mirrorMutex(mirror)
+		mu.Lock()
+		defer mu.Unlock()
+		// The limit is the host's own bundleLimit setting. In plan 3 the host's
+		// settings are this daemon's; a peer sends its own with its tips in plan 4.
+		offer, err := factoryOfferBundle(ctx, f.fleet.git, mirror, tips, wants, f.fleet.factoryBundleLimit())
+		if err != nil || offer.empty() {
+			return offer, factoryBundleResult{}, err
+		}
+		res, err := factoryWriteBundle(ctx, f.fleet.git, mirror, offer, f.fleet.stateDir)
+		return offer, res, err
+	}()
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrFactoryRefused, err)
+	}
+	if offer.empty() {
+		return nil
+	}
+	defer func() { _ = res.Body.Close() }()
+	if err := host.ReceiveBundle(ctx, item, res); err != nil {
+		return fmt.Errorf("%w: host refused the bundle: %v", ErrFactoryRefused, err)
+	}
+	return nil
 }
 
 // drainAccount is the fleet whose drain account this adapter's launches reserve
@@ -193,6 +301,7 @@ var factoryBridgeEffects = map[string]bool{
 	"restack":   true,
 	"update":    true,
 	"rerun":     true,
+	"freshrun":  true,
 }
 
 // admitDispatch reserves one Factory effect before the journal turns it from
@@ -344,6 +453,9 @@ func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (Factory
 	}
 	if _, rerr := FactoryCheckRerunnerFor(baseForge); rerr == nil {
 		o.CheckReRunnable = true
+	}
+	if _, ferr := FactoryCheckFreshRunnerFor(baseForge); ferr == nil {
+		o.CheckFreshRunnable = true
 	}
 	if item.Branch != "" && o.RemoteHead == "" && f.fleet.git != nil {
 		gitRepo, ok := f.fleet.ws.Repo(item.RepoID)
@@ -634,6 +746,15 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		if err != nil {
 			return out, err
 		}
+		hostID := item.HostID
+		if hostID == "" {
+			hostID = factoryHostLocal
+		}
+		// The host's mirror holds the commits the worker will start on before
+		// it is asked to start (design H3, decision 1).
+		if err := f.ensureHostMirror(ctx, hostID, item, factoryHostWantedCommits(item)...); err != nil {
+			return out, err
+		}
 		w, err := host.Spawn(ctx, item, e.WorkerRole, e.ID)
 		if err != nil {
 			return out, factorySpawnFailure(err)
@@ -764,11 +885,11 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 			out.Confirmed = true
 			return out, nil
 		}
-		res, err := host.ProduceResult(ctx, item, *e.Worker)
+		res, err := host.ProduceResult(ctx, item, *e.Worker, newBase)
 		if err != nil {
 			return out, fmt.Errorf("%w: restack publish: %v", ErrFactoryUncertain, err)
 		}
-		if head, tree, err = f.pushResult(ctx, item, *e.Worker, res.HeadSHA, res.TreeSHA, oldHead, true); err != nil {
+		if head, tree, err = f.pushResult(ctx, item, *e.Worker, res, newBase, oldHead, true); err != nil {
 			return out, fmt.Errorf("%w: restack publish: %v", ErrFactoryUncertain, err)
 		}
 		out.HeadSHA, out.TreeSHA, out.BaseSHA = head, tree, newBase
@@ -851,6 +972,8 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		}
 		out.Confirmed = true
 		return out, nil
+	case "freshrun":
+		return f.freshRun(ctx, item, e)
 	case "update":
 		return f.update(ctx, item, e)
 	case "implement", "review", "describe":
@@ -894,6 +1017,15 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		}
 		host, err := f.hostForWorker(item, e.Worker)
 		if err != nil {
+			return out, err
+		}
+		hostID := e.Worker.Host
+		if hostID == "" {
+			hostID = item.HostID
+		}
+		// A resumed worker restarts on a commit its host must hold, whichever
+		// runtime it comes back in (design H3, decision 1).
+		if err := f.ensureHostMirror(ctx, hostID, item, factoryHostWantedCommits(item)...); err != nil {
 			return out, err
 		}
 		if factoryFreshResume(item, e) {
@@ -1014,6 +1146,102 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 	return out, nil
 }
 
+// freshRun asks the forge for a fresh CI run of the item's head — a new
+// pull_request event for the same head, which tests the item's head merged
+// with the target branch as it is now (design D6, fresh-ci-run). A re-run would
+// test the merge the forge made when the failed run was created, which is the
+// older target the failure was seen on, so the confirmation never re-runs that
+// report in place.
+//
+// The head the means pushed is journalled like any push: it is the item's new
+// head, the round stands on it, and the item waits for its checks. A forge that
+// cannot ask for a fresh run, or whose branch already had the target in it and
+// so pushed nothing, records the check as skipped, so the item goes back as it
+// always did: with no fresh run asked for, a later pass must not ask again.
+func (f *factoryEffects) freshRun(ctx context.Context, item FactoryItem, e FactoryEffect) (FactoryOutcome, error) {
+	out := FactoryOutcome{EffectID: e.ID}
+	repo, baseForge, _, cred, err := f.forge(ctx, item)
+	if err != nil {
+		return out, fmt.Errorf("%w: %v", ErrFactoryRefused, err)
+	}
+	runner, err := FactoryCheckFreshRunnerFor(baseForge)
+	if err != nil {
+		return out, fmt.Errorf("%w: %v", ErrFactoryRefused, err)
+	}
+	if len(item.Rounds) == 0 || len(item.PRs) == 0 {
+		return out, fmt.Errorf("%w: fresh run without a round", ErrFactoryRefused)
+	}
+	r := item.Rounds[len(item.Rounds)-1]
+	failed := factoryRoundFailedChecks(r)
+	if len(failed) == 0 {
+		return out, fmt.Errorf("%w: fresh run without a failed check", ErrFactoryRefused)
+	}
+	// One fresh run tests the item's head as a whole, so one request serves
+	// every failed check of the round.
+	check := CheckInfo{}
+	for _, c := range failed {
+		if _, ok := factoryRoundRerun(r, c.Key); ok {
+			continue
+		}
+		check = CheckInfo{Name: c.Key.Name, Conclusion: c.Conclusion, URL: c.URL, Ref: c.SHA}
+		break
+	}
+	pr := item.PRs[len(item.PRs)-1]
+	run, err := runner.FreshFactoryCheck(ctx, repo, pr, check, cred)
+	if err != nil {
+		if errors.Is(err, ErrFactoryCheckFreshUnsupported) {
+			// The forge cannot ask for a fresh run of this branch: the item
+			// goes back as it always did, and the check is recorded so it is
+			// not asked for again (design D6).
+			freshRunSkipped(&out, r, failed)
+			out.Confirmed = true
+			return out, nil
+		}
+		return out, fmt.Errorf("%w: fresh run %s: %v", ErrFactoryUncertain, check.Name, err)
+	}
+	if run.HeadSHA == "" {
+		// The branch already had the target in it: the means pushed nothing
+		// and asked for no fresh run, so the check is recorded as skipped, as
+		// a forge that cannot ask for one is. Nothing else would stop the
+		// next pass asking for the same fresh run again (design D6).
+		freshRunSkipped(&out, r, failed)
+		out.Confirmed = true
+		return out, nil
+	}
+	out.HeadSHA, out.BaseSHA = run.HeadSHA, run.BaseSHA
+	// The head the means pushed is the item's new head, and the journal
+	// records its tree as it does any push's. A head with no tree the bridge
+	// could read is not a push the journal can stand the round on: it is left
+	// uncertain rather than confirmed with no evidence, which would drop the
+	// moved head and ask for the fresh run all over again.
+	read := f.freshTree
+	if read == nil {
+		read = f.git.TreeOf
+	}
+	tree, err := read(ctx, item, run.HeadSHA)
+	if err != nil {
+		return out, fmt.Errorf("%w: fresh run tree: %v", ErrFactoryUncertain, err)
+	}
+	if tree == "" {
+		return out, fmt.Errorf("%w: fresh run tree is empty", ErrFactoryUncertain)
+	}
+	out.TreeSHA = tree
+	out.Confirmed = true
+	return out, nil
+}
+
+// freshRunSkipped records every failed check of the round that has no re-run
+// asked for yet as skipped, so D6's confirmation does not ask for a fresh run
+// of it again and the item goes back for repair as it always did.
+func freshRunSkipped(out *FactoryOutcome, r FactoryRound, failed []FactoryCheck) {
+	for _, c := range failed {
+		if _, ok := factoryRoundRerun(r, c.Key); ok {
+			continue
+		}
+		out.Reruns = append(out.Reruns, FactoryCheckRerun{Key: c.Key, FailedID: c.ID, FailedURL: c.URL, Skipped: true})
+	}
+}
+
 // Cancel sends the existing ACP turn cancellation after the stop command is durable.
 func (f *factoryEffects) Cancel(ctx context.Context, item FactoryItem) error {
 	host, err := f.hostForItem(item)
@@ -1113,11 +1341,11 @@ func (f *factoryEffects) executePublish(ctx context.Context, item FactoryItem, e
 			return out, nil
 		}
 	}
-	res, err := host.ProduceResult(ctx, item, *e.Worker)
+	res, err := host.ProduceResult(ctx, item, *e.Worker, factoryRoundBase(item))
 	if err != nil {
 		return out, fmt.Errorf("%w: publish: %v", ErrFactoryUncertain, err)
 	}
-	head, tree, err := f.pushResult(ctx, item, *e.Worker, res.HeadSHA, res.TreeSHA, factoryPublishExpected(item), false)
+	head, tree, err := f.pushResult(ctx, item, *e.Worker, res, factoryRoundBase(item), factoryPublishExpected(item), false)
 	if err != nil {
 		return out, fmt.Errorf("%w: publish: %v", ErrFactoryUncertain, err)
 	}

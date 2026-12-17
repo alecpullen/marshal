@@ -4,6 +4,7 @@ import 'package:marshal_app/src/client/host.dart';
 import 'package:marshal_app/src/model/age.dart';
 import 'package:marshal_app/src/model/factory_priority.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
+import 'package:marshal_app/src/model/hosts_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
 import 'package:marshal_app/src/model/provider_words.dart';
 import 'package:marshal_app/src/model/queue_model.dart';
@@ -439,6 +440,31 @@ void main() {
       expect(order.priority.inheritedFromTitle, 'Fix the sign-in redirect');
     });
 
+    test('an item status shows a scheduler wait without a queue snapshot', () {
+      final item = queued('item-1', state: 'reviewing');
+      final model = buildFloorModel(
+        items: [(host: 'local', item: item)],
+        independentAgents: const [],
+        hosts: [_host('local')],
+        needsYouCount: 0,
+        readyPullCount: 0,
+        statuses: {
+          ('local', item.id): FactoryItemStatus.fromJson({
+            'itemId': item.id,
+            'retryNeedsRounds': false,
+            'unpushed': 0,
+            'unpushedKnown': false,
+            'observedAt': '2026-12-12T12:00:00Z',
+            'waitingOn': 'provider',
+            'waitingSince': '',
+          }),
+        },
+      );
+
+      expect(model.allOrders.single.status, ThreadStatus.idle);
+      expect(attentionLine(model.allOrders), isNot(contains('running')));
+    });
+
     test('lanes fill the rack, and the ones nothing holds are empty', () {
       final held = queued('item-1', title: 'Held order');
       final model = project(
@@ -677,10 +703,13 @@ void main() {
         row(apart, rank: 'a2', waiting: 'not_alongside', on: ['item-1']),
       ], held: 1);
 
+      // Columns come first (factory queue page D3): the root and the order
+      // that is not alongside it share the first column, the order that
+      // needs it the next.
       expect(model.queueNodes.map((node) => node.itemID), [
         'item-1',
-        'item-2',
         'item-3',
+        'item-2',
       ]);
       // What an order needs is drawn before it, so the conduit runs forward.
       final base1 = model.queueNodes.firstWhere((n) => n.itemID == 'item-1');
@@ -838,8 +867,10 @@ void main() {
       String waitingFor = '',
       String refused = '',
       List<FactoryProviderPause>? providerPauses,
+      List<FactoryProviderPoolStatus>? providerPools,
     }) => FactoryHealth(
       providerPauses: providerPauses,
+      providerPools: providerPools,
       scheduler: scheduler,
       lastPassAt: '2026-11-17T09:55:00Z',
       passStartedAt: passStartedAt,
@@ -1023,6 +1054,158 @@ void main() {
         );
       },
     );
+
+    // A capped or pooled provider profile: reservations against the turns
+    // cap, the requests in flight read from the shared slot lease state, and
+    // when a temporary capacity wait lifts (factory provider pools design).
+    test('a full provider profile says its turns and requests', () {
+      final rows = factoryHealthRows(
+        'local',
+        health(
+          providerPools: [
+            const FactoryProviderPoolStatus(
+              provider: 'openscale',
+              turns: 8,
+              reserved: 8,
+              requests: 8,
+              inFlight: 3,
+              inFlightKnown: true,
+            ),
+          ],
+        ),
+        now,
+      );
+      expect(rows, hasLength(1));
+      expect(rows.single.name, 'Openscale');
+      expect(
+        rows.single.description,
+        '8 of 8 turns reserved · 3 of 8 requests in flight',
+      );
+      expect(rows.single.value, 'full');
+    });
+
+    // The live count is read from the slot lease state: when that state
+    // cannot be read the row says so rather than reporting zero in flight.
+    test('an unreadable request count is named, never zero', () {
+      final rows = factoryHealthRows(
+        'local',
+        health(
+          providerPools: [
+            const FactoryProviderPoolStatus(
+              provider: 'ollama-cloud',
+              turns: 4,
+              reserved: 1,
+              requests: 4,
+              inFlight: 0,
+              inFlightKnown: false,
+            ),
+          ],
+        ),
+        now,
+      );
+      expect(rows, hasLength(1));
+      expect(rows.single.name, 'Ollama Cloud');
+      expect(
+        rows.single.description,
+        '1 of 4 turns reserved · requests in flight unreadable',
+      );
+      expect(rows.single.value, isNull);
+    });
+
+    test('fewer active requests than the cap is not full', () {
+      final rows = factoryHealthRows(
+        'local',
+        health(
+          providerPools: [
+            const FactoryProviderPoolStatus(
+              provider: 'openscale',
+              turns: 8,
+              reserved: 2,
+              requests: 8,
+              inFlight: 1,
+              inFlightKnown: true,
+            ),
+          ],
+        ),
+        now,
+      );
+      expect(rows, hasLength(1));
+      expect(
+        rows.single.description,
+        '2 of 8 turns reserved · 1 of 8 requests in flight',
+      );
+      expect(rows.single.value, isNull);
+    });
+
+    // Both providers waiting on their own capacity: each says when its route
+    // is available again, and a wait that has lifted says nothing.
+    test('a capacity wait names when it lifts and fades when it passes', () {
+      final retry = now.add(const Duration(minutes: 12));
+      final rows = factoryHealthRows(
+        'local',
+        health(
+          providerPools: [
+            FactoryProviderPoolStatus(
+              provider: 'openscale',
+              turns: 8,
+              reserved: 8,
+              requests: 8,
+              inFlight: 8,
+              inFlightKnown: true,
+              retryAt: retry.toIso8601String(),
+            ),
+            FactoryProviderPoolStatus(
+              provider: 'ollama-cloud',
+              turns: 4,
+              reserved: 4,
+              inFlight: 0,
+              inFlightKnown: true,
+              retryAt: now
+                  .subtract(const Duration(minutes: 1))
+                  .toIso8601String(),
+            ),
+          ],
+        ),
+        now,
+      );
+      expect(rows, hasLength(2));
+      expect(rows[0].name, 'Openscale');
+      expect(rows[0].description, endsWith('Turns wait until ${hhmm(retry)}'));
+      expect(rows[0].value, 'waiting');
+      expect(rows[1].name, 'Ollama Cloud');
+      expect(rows[1].description, isNot(contains('wait until')));
+      expect(rows[1].value, 'full');
+    });
+
+    test('a pausing provider and a pool row are both drawn', () {
+      final until = now.add(const Duration(minutes: 70));
+      final rows = factoryHealthRows(
+        'local',
+        health(
+          providerPauses: [
+            FactoryProviderPause(
+              provider: 'acme',
+              until: until.toIso8601String(),
+              reason: 'HTTP 429: limit',
+            ),
+          ],
+          providerPools: [
+            const FactoryProviderPoolStatus(
+              provider: 'openscale',
+              turns: 8,
+              reserved: 8,
+              requests: 8,
+              inFlight: 8,
+              inFlightKnown: true,
+            ),
+          ],
+        ),
+        now,
+      );
+      expect(rows.map((row) => row.name), ['Acme', 'Openscale']);
+      expect(rows[0].value, 'paused');
+      expect(rows[1].value, 'full');
+    });
 
     test('a pending restart names the command and what it waits for', () {
       final rows = factoryHealthRows(
@@ -1225,6 +1408,290 @@ void main() {
         departureWords('item-8', null),
         'item-8 is no longer on the floor',
       );
+    });
+  });
+
+  // Fast restart R8: the Floor says a restart is under way, in the operator's
+  // terms, and offers to pause the turns a full drain is waiting on.
+  group('the Floor says a restart is going on', () {
+    final now = DateTime.utc(2026, 12, 12, 10);
+
+    FactoryHealth healthy() => FactoryHealth(
+      scheduler: 'running',
+      lastPassAt: '2026-12-12T09:55:00Z',
+      failures: 0,
+      lastErrorAt: '2026-12-12T09:56:00Z',
+      forgePausedTil: '',
+      failingItems: 0,
+      idleItems: 0,
+    );
+
+    HostDrain drain({
+      String kind = 'handover',
+      DrainPhase phase = DrainPhase.drainPhaseDraining,
+      String? fullReason,
+      List<DrainBlocker> blockers = const [],
+      String? operationID = 'op-1',
+      String? targetVersion = '0.9.2',
+      int? requestedAt,
+      HostDrainControl control = HostDrainControl.permitted,
+      bool yieldAsked = false,
+      bool? yielded = false,
+    }) => HostDrain(
+      host: 'studio',
+      instanceId: 'i-1',
+      control: control,
+      yieldAsked: yieldAsked,
+      status: DrainStatus(
+        instanceID: 'i-1',
+        operationID: operationID,
+        revision: 3,
+        phase: phase,
+        target: targetVersion == null
+            ? null
+            : DrainPair(id: 'pair-1', version: targetVersion),
+        observedAt: now.millisecondsSinceEpoch,
+        requestedAt: requestedAt,
+        kind: kind,
+        fullReason: fullReason,
+        yield: yielded,
+        blockers: blockers,
+      ),
+    );
+
+    // A Factory worker's turn holds its agent's own owner, as the bridge names
+    // it (fast restart, R5): the prefix the daemon's `drainOwnerAgentPrefix`
+    // gives, so the row can tell a worker's turn from a fleet agent's.
+    const workers = {'worker-a', 'worker-b'};
+    DrainBlocker turn(String owner, {int running = 1}) =>
+        DrainBlocker(owner: 'agent:$owner', name: owner, running: running);
+
+    test('restart row names the build, kind and time waiting', () {
+      final rows = factoryHealthRows(
+        'studio',
+        healthy(),
+        now,
+        drain: drain(
+          requestedAt: now
+              .subtract(const Duration(minutes: 4))
+              .millisecondsSinceEpoch,
+        ),
+      );
+      expect(rows, hasLength(1));
+      expect(rows.single.name, 'Daemon');
+      expect(rows.single.description, contains('Restarting to 0.9.2'));
+      expect(rows.single.description, contains('agents keep running'));
+      expect(rows.single.value, '4m');
+      expect(rows.single.host, 'studio');
+    });
+
+    test('a full drain row names its reason', () {
+      final rows = factoryHealthRows(
+        'studio',
+        healthy(),
+        now,
+        drain: drain(
+          kind: 'full',
+          fullReason: 'the staged pair names no daemon–agent control level',
+          blockers: [turn('worker-a'), turn('worker-b')],
+        ),
+      );
+      expect(rows, hasLength(1));
+      expect(rows.single.description, contains('waiting for 2 running turns'));
+      expect(
+        rows.single.description,
+        contains('the staged pair names no daemon–agent control level'),
+      );
+    });
+
+    test('an older daemon keeps today\'s daemon row', () {
+      // A daemon older than the kind field reports no kind: today's row stands
+      // and nothing is offered.
+      final rows = factoryHealthRows(
+        'studio',
+        FactoryHealth(
+          scheduler: 'running',
+          lastPassAt: '2026-12-12T09:55:00Z',
+          failures: 0,
+          lastErrorAt: '2026-12-12T09:56:00Z',
+          forgePausedTil: '',
+          failingItems: 0,
+          idleItems: 0,
+          restart: const DaemonRestart(
+            reasons: ['new build'],
+            waitingFor: 'a running turn',
+          ),
+        ),
+        now,
+        drain: drain(kind: ''),
+      );
+      expect(rows, hasLength(1));
+      expect(rows.single.name, 'Daemon');
+      expect(
+        rows.single.description,
+        contains('A new build is waiting to load'),
+      );
+      expect(rows.single.pause, isNull);
+      expect(rows.single.host, isNull);
+    });
+
+    test('pause appears only for a full drain with worker turns and the opt-in', () {
+      // All of them hold: a full drain on a host that lets this Studio ask.
+      final offered = factoryHealthRows(
+        'studio',
+        healthy(),
+        now,
+        drain: drain(kind: 'full', blockers: [turn('worker-a')]),
+        workerAgents: workers,
+      );
+      expect(offered.single.pause, isNotNull);
+      expect(offered.single.pause!.turns, 1);
+      expect(offered.single.pause!.permitted, isTrue);
+
+      // A drain held by a fleet agent, a project child or a bridge
+      // reservation stops no worker turn: yielding stops nothing the sheet
+      // promises, so nothing is offered and the row says what holds it.
+      final fleet = factoryHealthRows(
+        'studio',
+        healthy(),
+        now,
+        drain: drain(
+          kind: 'full',
+          blockers: [
+            DrainBlocker(owner: 'agent:fleet-1', name: 'tidy-up', running: 2),
+            DrainBlocker(owner: 'project:/src/app', name: 'app', running: 1),
+            DrainBlocker(
+              owner: 'res-1',
+              name: 'admission reservation',
+              running: 0,
+            ),
+          ],
+        ),
+        workerAgents: workers,
+      );
+      expect(fleet.single.pause, isNull);
+      expect(fleet.single.description, contains('waiting for 3 running turns'));
+      // A worker's turns beside another owner's are counted as the sheet names
+      // them, and the row still says what the whole drain waits for.
+      final mixed = factoryHealthRows(
+        'studio',
+        healthy(),
+        now,
+        drain: drain(
+          kind: 'full',
+          blockers: [
+            DrainBlocker(owner: 'agent:fleet-1', name: 'tidy-up', running: 1),
+            turn('worker-a', running: 2),
+          ],
+        ),
+        workerAgents: workers,
+      );
+      expect(mixed.single.pause, isNotNull);
+      expect(mixed.single.pause!.turns, 2);
+      expect(mixed.single.description, contains('waiting for 3 running turns'));
+
+      // A hand-over keeps the agents running: there is nothing to pause.
+      expect(
+        factoryHealthRows(
+          'studio',
+          healthy(),
+          now,
+          drain: drain(kind: 'handover', blockers: [turn('worker-a')]),
+          workerAgents: workers,
+        ).single.pause,
+        isNull,
+      );
+      // No running turns to pause.
+      expect(
+        factoryHealthRows(
+          'studio',
+          healthy(),
+          now,
+          drain: drain(kind: 'full'),
+          workerAgents: workers,
+        ).single.pause,
+        isNull,
+      );
+      // It has already asked for a yield.
+      expect(
+        factoryHealthRows(
+          'studio',
+          healthy(),
+          now,
+          drain: drain(
+            kind: 'full',
+            blockers: [turn('worker-a')],
+            yielded: true,
+          ),
+          workerAgents: workers,
+        ).single.pause,
+        isNull,
+      );
+      // A host that advertises nothing at all offers nothing.
+      expect(
+        factoryHealthRows(
+          'studio',
+          healthy(),
+          now,
+          drain: drain(
+            kind: 'full',
+            blockers: [turn('worker-a')],
+            control: HostDrainControl.unavailable,
+          ),
+          workerAgents: workers,
+        ).single.pause,
+        isNull,
+      );
+      // A host that reports its update without letting Studio ask is shown
+      // the command to run instead of an action.
+      final readOnly = factoryHealthRows(
+        'studio',
+        healthy(),
+        now,
+        drain: drain(
+          kind: 'full',
+          blockers: [turn('worker-a')],
+          control: HostDrainControl.readOnly,
+        ),
+        workerAgents: workers,
+      );
+      expect(readOnly.single.pause, isNotNull);
+      expect(readOnly.single.pause!.permitted, isFalse);
+    });
+
+    test('the row says it is pausing until the host reports the yield', () {
+      final asked = factoryHealthRows(
+        'studio',
+        healthy(),
+        now,
+        drain: drain(
+          kind: 'full',
+          blockers: [turn('worker-a'), turn('worker-b')],
+          yieldAsked: true,
+          yielded: false,
+        ),
+        workerAgents: workers,
+      );
+      expect(asked.single.description, contains('pausing 2 turns'));
+      expect(asked.single.pause, isNull);
+
+      final reported = factoryHealthRows(
+        'studio',
+        healthy(),
+        now,
+        drain: drain(
+          kind: 'full',
+          blockers: [turn('worker-a'), turn('worker-b')],
+          yieldAsked: true,
+          yielded: true,
+        ),
+        workerAgents: workers,
+      );
+      expect(
+        reported.single.description,
+        contains('waiting for 2 running turns'),
+      );
+      expect(reported.single.pause, isNull);
     });
   });
 }

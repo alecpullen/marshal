@@ -45,7 +45,39 @@ type hoistResult struct {
 // Best-effort at the call site: on a write error the mirrors are left
 // unpersisted as far as possible and the error is returned; the merged
 // in-memory config the caller already built is unaffected either way.
+//
+// The user file is a read-modify-write of the whole document, so the hoist
+// holds the same user-config lock every other user-config writer takes
+// (saveUserConfigValueMu in-process, lockUserConfigFile across processes)
+// and re-reads the file under it: another marshal process's create or save
+// landing between LoadLayers' read and this write would otherwise be lost.
 func hoistProjectGlobals(userPath, projectPath string, userFile, projectFile *configFile) (hoistResult, error) {
+	if len(projectFile.Providers) == 0 && (projectFile.Models == nil ||
+		(len(projectFile.Models.Overrides) == 0 && len(projectFile.Models.Presets) == 0)) {
+		return hoistResult{}, nil
+	}
+
+	saveUserConfigValueMu.Lock()
+	defer saveUserConfigValueMu.Unlock()
+
+	unlock, err := lockUserConfigFile(userPath)
+	if err != nil {
+		return hoistResult{}, fmt.Errorf("lock user config: %w", err)
+	}
+	defer unlock()
+
+	// Re-read the user file under the lock: the mirror LoadLayers loaded
+	// may predate what another process has since written. The fresh copy
+	// replaces the caller's mirror as the function returns, so later reads
+	// of that mirror see the file the hoist actually worked on.
+	fresh, err := loadFile(userPath)
+	if err != nil {
+		return hoistResult{}, fmt.Errorf("load user config: %w", err)
+	}
+	callerUser := userFile
+	userFile = &fresh
+	defer func() { *callerUser = fresh }()
+
 	var res hoistResult
 	var userChanged, projectChanged bool
 
@@ -200,7 +232,8 @@ func providerFieldsEqual(a, b ProviderConfig) bool {
 		a.ToolCalling == b.ToolCalling && a.KeepAlive == b.KeepAlive &&
 		a.ThinkingBudget == b.ThinkingBudget && a.ReasoningSummary == b.ReasoningSummary &&
 		a.ReasoningField == b.ReasoningField &&
-		a.StructuredOutput == b.StructuredOutput && a.TemperatureLocked == b.TemperatureLocked
+		a.StructuredOutput == b.StructuredOutput && a.TemperatureLocked == b.TemperatureLocked &&
+		reflect.DeepEqual(a.Headers, b.Headers)
 }
 
 // hoistNormalizedPreset derives the preset's identity from its map key the

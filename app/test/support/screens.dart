@@ -21,6 +21,9 @@ import 'package:marshal_app/src/client/contract.g.dart'
         EnvSetup,
         EnvWorkspace,
         FactoryItem,
+        FactoryProviderBudget,
+        FactoryProviderPool,
+        FactoryProviderPoolRoute,
         FileEntry,
         GateResult,
         ModelOverride,
@@ -133,8 +136,7 @@ import 'package:marshal_app/src/ui/debug/connection_check.dart';
 import 'package:marshal_app/src/ui/first_run/first_run_screen.dart';
 import 'package:marshal_app/src/ui/fleet/recovery_panel.dart';
 import 'package:marshal_app/src/ui/floor/floor_item_view.dart';
-import 'package:marshal_app/src/ui/floor/floor_queue.dart'
-    show floorQueueGraphKey;
+import 'package:marshal_app/src/ui/floor/floor_queue.dart' show FloorQueueView;
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/floor/parked_transcript_body.dart';
 import 'package:marshal_app/src/ui/gallery/gallery.dart';
@@ -169,6 +171,7 @@ import 'package:marshal_app/src/ui/inspector/preview_tab.dart';
 import 'package:marshal_app/src/ui/inspector/terminal_tab.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/overview/overview.dart';
+import 'package:marshal_app/src/model/marshal_access_model.dart';
 import 'package:marshal_app/src/ui/project/project_page.dart';
 import 'package:marshal_app/src/ui/pulls/pulls_place.dart';
 import 'package:marshal_app/src/ui/shell/first_run.dart';
@@ -176,6 +179,7 @@ import 'package:marshal_app/src/ui/shell/placeholder.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
 import 'package:marshal_app/src/ui/thread/command_result.dart';
 import 'package:marshal_app/src/ui/factory/approve_together_sheet.dart';
+import 'package:marshal_app/src/ui/factory/checks_tab.dart';
 import 'package:marshal_app/src/ui/factory/convergence_card.dart'
     show acceptLabel;
 import 'package:marshal_app/src/ui/factory/edges_sheet.dart';
@@ -209,13 +213,16 @@ import '../model/support.dart'
         agent,
         factoryCheck,
         factoryCI,
+        factoryEffect,
         factoryItem,
+        factoryOcrRun,
         factoryRound,
         factoryWorker;
 import '../ui/floor/rack_fixture.dart'
     show busyRackFloor, manyParkedRackFloor, partnerWaitFloor;
 import 'floor_list.dart'
     show factoryStatusOf, floorGroupsOf, floorItemBuilder, floorItemFor;
+import 'queue_fixture.dart';
 
 /// One screen the enforcement tests pump: its ready state with fixture data,
 /// and one case for each §7 state it handles.
@@ -951,12 +958,40 @@ Widget _library({StateKind? state, int tab = 0}) {
       contract.SessionSummary(sessionID: 'sess_1', title: 'A session'),
     ],
   );
+  // One memory model per project, as `_Library` keeps: choosing another
+  // project in the Memory tab lists, and writes, that project's own memory.
+  unawaited(memory.load());
+  final memories = <String, MemoryModel>{'/home/u/marshal': memory};
+  MemoryModel memoryFor(String root) => memories.putIfAbsent(root, () {
+    final model = MemoryModel.fixture(const [
+      MemoryEntry(
+        id: 8,
+        kind: 'fact',
+        content: 'The studio builds on Flutter 3.50',
+        confidence: 'confirmed',
+        createdAt: '2026-11-17T03:00:00Z',
+        updatedAt: '2026-11-17T03:05:00Z',
+        scope: 'project',
+        learnedAgent: 'a-1',
+        learnedProjectRoot: '/home/u/other',
+      ),
+    ], project: root);
+    unawaited(model.load());
+    return model;
+  });
   return LibraryPlace(
     skills: (tabs, state) => SkillsTab(model: skills, tabs: tabs, state: state),
     plugins: (tabs, state) =>
         PluginsTab(model: plugins, tabs: tabs, state: state),
     mcp: (tabs, state) => McpTab(model: clients, tabs: tabs, state: state),
-    memory: (tabs, state) => MemoryTab(model: memory, tabs: tabs, state: state),
+    memory: (tabs, state) => MemoryTab(
+      model: memory,
+      tabs: tabs,
+      state: state,
+      project: '/home/u/marshal',
+      projects: const ['/home/u/marshal', '/home/u/other'],
+      modelFor: memoryFor,
+    ),
     sessions: (tabs, state) =>
         SessionsTab(model: sessions, tabs: tabs, state: state),
     tab: tab,
@@ -1447,7 +1482,9 @@ Map<String, dynamic> _drainDocument({
   String phase = 'draining',
   String running = '1.8.2',
   String? staged = '1.9.0',
+  String? kind,
   List<Map<String, dynamic>> blockers = const [],
+  List<Map<String, dynamic>>? rolling,
   String? reason,
   String? action,
   Map<String, dynamic>? restart,
@@ -1479,9 +1516,11 @@ Map<String, dynamic> _drainDocument({
           .millisecondsSinceEpoch,
       'reason': ?reason,
       'action': ?action,
+      'kind': ?kind,
       if (blockers.isNotEmpty) 'blockers': blockers,
     },
   'restart': ?restart,
+  'rolling': ?rolling,
 };
 
 /// One owner holding a restart (contract.DrainBlocker), with the session a
@@ -1600,6 +1639,34 @@ Widget _hostsStagedAfterUpdate() => _hostsUpdate(
     running: '1.9.0',
     staged: '2.0.0',
     blockers: const [],
+  ),
+);
+
+/// A hand-over that has activated, with two agents still on the old build: the
+/// daemon's rolling list (fast restart, R4 decision 5), headed by the build
+/// they move to, each with what holds its roll back.
+Widget _hostsRolling() => _hostsUpdate(
+  document: _drainDocument(
+    phase: 'active',
+    operation: 'op-4711',
+    running: '1.9.0',
+    staged: '1.9.0',
+    kind: 'handover',
+    blockers: const [],
+    rolling: const [
+      {
+        'agentId': 'agent-7',
+        'projectRoot': '/home/u/projects/alpha',
+        'build': '1.8.2',
+        'waiting': 'a viewer is typing',
+      },
+      {
+        'agentId': 'agent-9',
+        'projectRoot': '/home/u/projects/beta',
+        'build': '1.8.2',
+        'waiting': 'a turn is running',
+      },
+    ],
   ),
 );
 
@@ -1851,6 +1918,34 @@ final _auditRecords = <contract.AuditRecord>[
     project: '/srv/widgets',
     status: 201,
   ),
+  // A settings write whose changed fields are on the allowlist: each carries
+  // its new value (D8).
+  const contract.AuditRecord(
+    ts: '2026-11-17T03:05:00Z',
+    actor: contract.Actor(kind: 'person', name: 'alice'),
+    surface: 'web',
+    method: 'PUT',
+    route: 'PUT /api/factory/host-settings',
+    changes: [
+      contract.AuditChange(field: 'lanes', value: '16'),
+      contract.AuditChange(field: 'checkoutGrace', value: '5m'),
+    ],
+    status: 200,
+  ),
+  // A settings write whose changed fields are not on the allowlist: the field's
+  // name alone is recorded (D8).
+  const contract.AuditRecord(
+    ts: '2026-11-17T03:04:00Z',
+    actor: contract.Actor(kind: 'person', name: 'bob'),
+    surface: 'web',
+    method: 'PUT',
+    route: 'PUT /api/factory/host-settings',
+    changes: [
+      contract.AuditChange(field: 'maxRounds'),
+      contract.AuditChange(field: 'attempts'),
+    ],
+    status: 200,
+  ),
 ];
 
 /// A log whose newest record is a refusal the transport answered 200: a
@@ -2043,6 +2138,7 @@ Widget _settings({
   PlanUsageModel? plans,
   contract.CallerIdentity? identity = _signedInAsAlice,
   AuditLogModel? auditLog,
+  ModelsConfig modelsConfig = _settingsModels,
 }) {
   final preferences = GeneralPreferences();
   final hosts = HostsModel.fixture(
@@ -2073,8 +2169,35 @@ Widget _settings({
     daemon: _daemonInfo,
     now: () => shellNow,
   );
-  // The lanes this host runs, against the eight agent slots it has.
-  final factoryLanes = FactorySettingsModel.fixture(lanes: 3, slotLimit: 8);
+  // The lanes this host runs, against the eight agent slots it has, and the
+  // provider pool and caps the pilot host configures (factory provider pools
+  // design).
+  final factoryLanes = FactorySettingsModel.fixture(
+    lanes: 3,
+    slotLimit: 8,
+    providerPools: const [
+      FactoryProviderPool(
+        name: 'pilot',
+        routes: [
+          FactoryProviderPoolRoute(
+            model: 'openscale/deepseek/deepseek-v4.1-flash',
+            thinking: 'high',
+          ),
+          FactoryProviderPoolRoute(
+            model: 'ollama-cloud/deepseek-v4.1-flash:1214',
+          ),
+        ],
+      ),
+    ],
+    providerBudgets: const {
+      'openscale': FactoryProviderBudget(
+        turns: 8,
+        requests: 8,
+        capacityErrorCodes: ['plan_slots_busy'],
+      ),
+      'ollama-cloud': FactoryProviderBudget(turns: 4),
+    },
+  );
   final connections = ConnectionsModel.fixture(
     repos: const [
       Repo(
@@ -2127,7 +2250,7 @@ Widget _settings({
         set: true,
       ),
     ],
-    models: _settingsModels,
+    models: modelsConfig,
     capabilities: const {
       'acme-gitea-widgets': ForgeCapabilityReport(
         forge: 'forgejo',
@@ -2169,7 +2292,7 @@ Widget _settings({
       ),
     },
   );
-  final models = ModelsModel.fixture(_settingsModels);
+  final models = ModelsModel.fixture(modelsConfig);
   final environments = EnvironmentsModel.fixture(
     items: const [
       EnvListItem(
@@ -2431,8 +2554,12 @@ Widget _settings({
         host: 'local',
         plans: plans,
       ),
-      SettingsSectionKind.models: (state) =>
-          ModelsSection(model: models, state: state),
+      SettingsSectionKind.models: (state) => ModelsSection(
+        model: models,
+        state: state,
+        host: 'local',
+        onAddProvider: (context) async {},
+      ),
       SettingsSectionKind.agents: (state) => AgentsSection(
         model: agents,
         state: state,
@@ -2545,6 +2672,22 @@ const _settingsModels = ModelsConfig(
   ),
 );
 
+/// The global models config with no provider at all: the first-run Models
+/// state, where the empty slots still make rows and Add provider is offered.
+const _settingsNoProvider = ModelsConfig(
+  providers: {},
+  models: ModelSlots(),
+  overrides: {},
+  discovered: {},
+  customAgents: [],
+  budgets: Budgets(
+    dailyUSD: 0,
+    perAgentUSD: 0,
+    onDailyCap: 'warn',
+    onAgentCap: 'warn',
+  ),
+);
+
 /// The daemon document General's fixture reports.
 final _daemonInfo = DaemonInfo(
   version: '1.4.0',
@@ -2598,6 +2741,19 @@ const _identityNotTrusted = contract.CallerIdentity(
   reason:
       'the web listener is a loopback address and no proxy secret is set '
       '([daemon] web_proxy_secret)',
+);
+
+/// A loopback listener whose identity header is Tailscale's, with no proxy
+/// secret: the listener cannot trust it, so Access suggests the unix web
+/// listener tailscale serve can publish (who-did-what D9).
+const _tailscaleNotTrusted = contract.CallerIdentity(
+  actor: contract.Actor(kind: 'unidentified'),
+  configured: true,
+  trusted: false,
+  reason:
+      'the web listener is a loopback address and no proxy secret is set '
+      '([daemon] web_proxy_secret)',
+  header: 'Tailscale-User-Login',
 );
 
 /// The registry of screens. F0 has one, the gallery; each later phase adds
@@ -2670,6 +2826,14 @@ final screens = <ScreenCase>[
     ready: () => _marshalPlace(),
     states: {
       for (final kind in requiredStates) kind: () => _marshalPlace(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'marshal · factory access',
+    ready: () => _marshalAccessPlace(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _marshalAccessPlace(state: kind),
     },
   ),
   ScreenCase(
@@ -2825,7 +2989,7 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
-    name: 'factory floor queue · graph collapsed',
+    name: 'factory floor queue · waiting',
     ready: () => _floorQueueGraph(folded: true),
     states: {
       for (final kind in requiredStates)
@@ -2833,11 +2997,38 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
-    name: 'factory floor queue · graph open',
+    name: 'factory floor queue · order graph',
     ready: () => _floorQueueGraph(folded: false),
     states: {
       for (final kind in requiredStates)
         kind: () => _floorQueueGraph(state: kind, folded: false),
+    },
+  ),
+  // The readable order graph (factory queue page D3): a 45-item queue with 25
+  // roots, 11 of them linked to nothing. The graph open as it starts, the
+  // same queue with one chain focused, and with a chain selected on a phone.
+  ScreenCase(
+    name: 'factory floor queue · 45 items',
+    ready: () => _floorQueueLarge(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorQueueLarge(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'factory floor queue · one chain focused',
+    ready: () => _floorQueueLarge(chainItem: 'wo-37'),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorQueueLarge(state: kind, chainItem: 'wo-37'),
+    },
+  ),
+  ScreenCase(
+    name: 'factory floor queue · a chain on a phone',
+    ready: () => _floorQueueLarge(chainItem: 'wo-38'),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorQueueLarge(state: kind, chainItem: 'wo-38'),
     },
   ),
   // The strix incident of 13 December: an order whose review finished waits
@@ -2923,6 +3114,17 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _floorAttention(state: kind),
+    },
+  ),
+  // A worker turn the factory collected after a restart (fast restart, R2
+  // decision 6): the row draws the bridge's reason under Running, the item
+  // carries no decision, and Needs you does not count it.
+  ScreenCase(
+    name: 'floor · collecting a live turn',
+    ready: () => _floorCollecting(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorCollecting(state: kind),
     },
   ),
   // The Ready to merge group above Waiting on you, with an item stacked on
@@ -3020,6 +3222,18 @@ final screens = <ScreenCase>[
       for (final kind in requiredStates) kind: () => _floorUnwell(state: kind),
     },
   ),
+  // A restart on its way (fast restart, R8): the Floor's health block says
+  // what build it is moving to, how it ends and what it waits on, and offers
+  // to pause the turns a full drain is waiting for.
+  for (final drain in _floorDrainStates)
+    ScreenCase(
+      name: 'floor · restarting (${drain.name})',
+      ready: () => _floorRestarting(drain),
+      states: {
+        for (final kind in requiredStates)
+          kind: () => _floorRestarting(drain, state: kind),
+      },
+    ),
   // One scheduling pass has not returned (factory reliability finding 2): the
   // scheduler is inside it, so no work is being started, and the Floor says so
   // past the threshold the bridge warns at.
@@ -3076,6 +3290,26 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _workItemScreen(state: kind),
+    },
+  ),
+  // An implementer that was parked and then resumed and is working: its spawn
+  // completed long ago, so the Studio reads its newest effect
+  // (resumed-worker-transcript).
+  ScreenCase(
+    name: 'work item · a resumed worker',
+    ready: () => _workItemScreen(
+      itemState: 'implementing',
+      decisionKind: null,
+      resumedWorker: true,
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workItemScreen(
+          state: kind,
+          itemState: 'implementing',
+          decisionKind: null,
+          resumedWorker: true,
+        ),
     },
   ),
   // The steps a worker could not do and left for a person (design D4): the
@@ -3699,8 +3933,45 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
-    name: 'project · defaults',
+    name: 'project · defaults · marshal access',
     ready: () => _projectScreen(tab: 3),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _projectScreen(tab: 3, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'project · defaults · marshal access stale',
+    ready: () =>
+        _projectScreen(tab: 3, access: MarshalAccessModel.fixture(stale: true)),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _projectScreen(tab: 3, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'project · defaults · marshal access read-only',
+    ready: () => _projectScreen(
+      tab: 3,
+      access: MarshalAccessModel.fixture(
+        view: marshalAccessFixture(editable: false),
+      ),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _projectScreen(tab: 3, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'project · defaults · marshal access without id',
+    ready: () => _projectScreen(
+      tab: 3,
+      access: MarshalAccessModel(
+        projectId: '',
+        read: () async => marshalAccessFixture(),
+        write: (_) async => marshalAccessFixture(),
+      ),
+    ),
     states: {
       for (final kind in requiredStates)
         kind: () => _projectScreen(tab: 3, state: kind),
@@ -3937,6 +4208,14 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'settings · hosts · update rolling agents',
+    ready: () => _hostsRolling(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 0, state: kind),
+    },
+  ),
+  ScreenCase(
     name: 'settings · environment designer',
     ready: () => _designer(),
     states: {
@@ -3992,6 +4271,20 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _settings(section: 3, state: kind),
+    },
+  ),
+  // The first-run Models state: no provider configured, so the slots make the
+  // list nonempty and the page says why they are empty and offers setup.
+  ScreenCase(
+    name: 'settings · models · no provider',
+    ready: () => _settings(section: 3, modelsConfig: _settingsNoProvider),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(
+          section: 3,
+          state: kind,
+          modelsConfig: _settingsNoProvider,
+        ),
     },
   ),
   ScreenCase(
@@ -4121,6 +4414,15 @@ final screens = <ScreenCase>[
       for (final kind in requiredStates)
         kind: () =>
             _settings(section: 9, state: kind, identity: _identityNotTrusted),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · access · Tailscale header not trusted',
+    ready: () => _settings(section: 9, identity: _tailscaleNotTrusted),
+    states: {
+      for (final kind in requiredStates)
+        kind: () =>
+            _settings(section: 9, state: kind, identity: _tailscaleNotTrusted),
     },
   ),
   ScreenCase(
@@ -4460,6 +4762,15 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => ChangesTab(model: _changesModel(), state: kind),
+    },
+  ),
+  // A work item's Checks tab beside the reviewer's verdict (factory OCR D4):
+  // the Open Code Review shadow section, its coverage and its findings.
+  ScreenCase(
+    name: 'work item checks · open code review',
+    ready: () => _ocrChecksTab(),
+    states: {
+      for (final kind in requiredStates) kind: () => _ocrChecksTab(state: kind),
     },
   ),
   ScreenCase(
@@ -5137,6 +5448,54 @@ Widget _marshalPlace({StateKind? state, MarshalModel? model}) {
   );
 }
 
+/// The Marshal destination on a task whose factory access can be read: the
+/// task's Factory access row (access findings 1-2, decision 2).
+Widget _marshalAccessPlace({StateKind? state}) {
+  final task = MarshalTask(
+    id: 't-1',
+    sessionId: 'sess-1',
+    title: 'Which project needs a decision?',
+    state: MarshalTaskState.open,
+    updatedAt: shellNow.subtract(const Duration(minutes: 4)),
+    host: 'local',
+    scope: const [MarshalTarget(host: 'local', projectId: 'p-alpha')],
+  );
+  return _marshalPlace(
+    state: state,
+    model: MarshalModel.seeded(
+      host: 'local',
+      tasks: [task],
+      task: task,
+      read: _marshalRead(),
+      readAt: shellNow,
+      now: () => shellNow,
+      access: ({required projectId, sessionId}) async =>
+          contract.MarshalAccessView(
+            state: 'connected',
+            projectID: projectId,
+            default_: contract.MarshalAccessLayer(
+              access: const contract.MarshalFactoryAccess(
+                read: true,
+                createDraft: true,
+              ),
+              version: 'v1',
+            ),
+            override: contract.MarshalAccessLayer(
+              access: const contract.MarshalFactoryAccess(editDraft: true),
+              version: 'v2',
+            ),
+            effective: const contract.MarshalFactoryAccess(
+              read: true,
+              createDraft: true,
+              editDraft: true,
+              approvalAuthority: 'user_directed',
+            ),
+            editable: true,
+          ),
+    ),
+  );
+}
+
 /// One work item as the enforcement tests pump it: a decision pending, one
 /// worker, a round with a passing check and a review finding, and its history.
 ///
@@ -5189,9 +5548,16 @@ contract.FactoryItem _workItem({
   // Whether the history names who did each thing, as a journal written after
   // actors existed does (who-did-what D3).
   bool named = false,
+  // Whether the implementer was parked and then resumed and is working now: its
+  // spawn completed long ago, and the step it resumed into is dispatched
+  // (resumed-worker-transcript).
+  bool resumedWorker = false,
   // The plan changes the journal holds for this item (plan change review plan,
   // task 2): one proposal each, in the shape the bridge writes them.
   List<Map<String, Object?>> proposals = const [],
+  // The newest round's Open Code Review shadow evidence (factory OCR D4): the
+  // Checks tab draws it beside the verdict, and the legacy fixture carries none.
+  contract.FactoryOCRRun? ocrRun,
 }) => contract.FactoryItem.fromJson({
   'id': id,
   'title': title,
@@ -5293,6 +5659,7 @@ contract.FactoryItem _workItem({
             },
       'startedAt': '2026-11-17T03:50:00Z',
       'finishedAt': '2026-11-17T04:00:00Z',
+      'ocrRun': ?ocrRun?.toJson(),
     },
   ],
   'workers': <Object?>[
@@ -5321,6 +5688,59 @@ contract.FactoryItem _workItem({
         ]
       : <Object?>[],
   'effects': <Object?>[
+    // A worker that was parked and then resumed and is working: its spawn
+    // completed long ago, and the newest effect of its role is the step it
+    // resumed into, dispatched (resumed-worker-transcript).
+    if (resumedWorker) ...[
+      {
+        'id': 'effect-implementer',
+        'kind': 'spawn',
+        'status': 'completed',
+        'workerRole': 'implementer',
+        'round': 1,
+        'approvalRevision': 1,
+        'worker': null,
+        'expectedHead': 'head-1',
+        'expectedBase': 'base-1',
+        'createdAt': '2026-11-17T03:50:00Z',
+      },
+      {
+        'id': 'effect-park',
+        'kind': 'park',
+        'status': 'completed',
+        'workerRole': 'implementer',
+        'round': 1,
+        'approvalRevision': 1,
+        'worker': null,
+        'expectedHead': 'head-1',
+        'expectedBase': 'base-1',
+        'createdAt': '2026-11-17T03:55:00Z',
+      },
+      {
+        'id': 'effect-resume',
+        'kind': 'resume',
+        'status': 'completed',
+        'workerRole': 'implementer',
+        'round': 1,
+        'approvalRevision': 1,
+        'worker': null,
+        'expectedHead': 'head-1',
+        'expectedBase': 'base-1',
+        'createdAt': '2026-11-17T04:00:00Z',
+      },
+      {
+        'id': 'effect-working',
+        'kind': 'implement',
+        'status': 'dispatched',
+        'workerRole': 'implementer',
+        'round': 1,
+        'approvalRevision': 1,
+        'worker': null,
+        'expectedHead': 'head-2',
+        'expectedBase': 'base-1',
+        'createdAt': '2026-11-17T04:10:00Z',
+      },
+    ],
     if (legible)
       {
         'id': 'effect-implementer',
@@ -5472,6 +5892,16 @@ contract.FactoryItem _workItem({
 contract.FactoryItem reviewingBesideChecksItem() =>
     _workItem(reviewingBesideChecks: true);
 
+/// A work item whose implementer was parked and then resumed and is working:
+/// its spawn completed long ago and the step it resumed into is dispatched, so
+/// the Studio reads its newest effect, not its spawn
+/// (resumed-worker-transcript).
+contract.FactoryItem resumedWorkerItem() => _workItem(
+  itemState: 'implementing',
+  decisionKind: null,
+  resumedWorker: true,
+);
+
 /// The steps a worker could not do and left for a person (design D4): a
 /// release tag, a machine and a registry token it has no access for.
 const List<String> leftForPersonSteps = [
@@ -5615,6 +6045,47 @@ Widget _discardSheet() => discardSheetFor(
   ],
 );
 
+/// The work item's Checks tab with an Open Code Review shadow run (factory OCR
+/// D4): the separate section a person reads beside the reviewer's verdict. It
+/// sits in a scroll view because the page the tab lives on scrolls, so a long
+/// coverage list at a large text scale grows rather than overflowing.
+Widget _ocrChecksTab({StateKind? state}) => SingleChildScrollView(
+  padding: const EdgeInsets.all(Space.s16),
+  child: ChecksTab(
+    item: wmodel.WorkItemView.of(
+      'local',
+      _workItem(
+        itemState: 'checking',
+        ocrRun: factoryOcrRun(
+          state: 'complete',
+          selected: 3,
+          completed: 2,
+          reused: 1,
+          elapsedMs: 48000,
+          usage: const {
+            'inputTokens': 1200,
+            'outputTokens': 400,
+            'totalTokens': 1600,
+          },
+          findings: const [
+            {
+              'id': 'f1',
+              'severity': 'high',
+              'category': 'correctness',
+              'path': 'app/lib/src/a.dart',
+              'startLine': 12,
+              'endLine': 18,
+              'explanation': 'The change reads a field before checking it.',
+            },
+          ],
+        ),
+      ),
+    ),
+    state: state,
+    onOpenOcrLocation: (_) {},
+  ),
+);
+
 /// The work item's thread, or one of its §7 states.
 ///
 /// [adoptHead] is the host's adoption: a host that cannot adopt draws none, so
@@ -5658,6 +6129,7 @@ Widget _workItemScreen({
   List<DiscardDependent> dependents = const [],
   String? discardedReason,
   bool named = false,
+  bool resumedWorker = false,
   List<WorkerAskView> workerAsk = const [],
   List<String> leftForPerson = const [],
   List<Map<String, Object?>> proposals = const [],
@@ -5685,6 +6157,7 @@ Widget _workItemScreen({
       discardedReason: discardedReason,
       leftForPerson: leftForPerson,
       named: named,
+      resumedWorker: resumedWorker,
       proposals: proposals,
     ),
     items: items.isNotEmpty
@@ -6784,11 +7257,17 @@ ProjectModel _projectModel() => ProjectModel(
         'reviewerInstructions': 'Look for missing tests.',
       },
       'automations': {
-        'reviewBot': {'enabled': true, 'repoId': 'repo-1', 'autoPost': false},
+        'reviewBot': {
+          'enabled': true,
+          'repoId': 'repo-1',
+          'skipDrafts': false,
+          'autoPost': false,
+        },
         'ciFixer': {
           'enabled': false,
           'repoId': 'repo-1',
           'branches': ['main'],
+          'push': false,
         },
       },
     }),
@@ -6913,9 +7392,14 @@ BacklogModel _backlogModel() => BacklogModel(
 );
 
 /// The project's page, or one of its §7 states, on one tab.
-Widget _projectScreen({int tab = 0, StateKind? state}) => ProjectPage(
+Widget _projectScreen({
+  int tab = 0,
+  StateKind? state,
+  MarshalAccessModel? access,
+}) => ProjectPage(
   model: _projectModel(),
   backlog: _backlogModel(),
+  access: access ?? MarshalAccessModel.fixture(),
   items: [
     for (final item in [
       factoryItem(id: 'item-1', title: 'Draft the intake', state: 'queued'),
@@ -7584,6 +8068,68 @@ Widget _floorAttention({StateKind? state, bool withReady = false}) {
   );
 }
 
+/// A worker turn that kept running through a restart (fast restart, R2 decision
+/// 6): the recovery pass is collecting it, so the bridge's status says the item
+/// waits on its worker with a reason, and the row draws that under Running
+/// rather than the worker's last activity. The item carries no decision, so it is
+/// not counted as needing the person.
+Widget _floorCollecting({StateKind? state}) {
+  final item = factoryItem(
+    id: 'wo-collecting',
+    title: 'Collect the live turn',
+    state: 'implementing',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+    effects: [factoryEffect('implement')],
+  );
+  final statuses = {
+    ('strix', 'wo-collecting'): factoryStatusOf(
+      'wo-collecting',
+      waitingOn: 'worker',
+      waitingReason: 'the turn kept running through a restart; collecting it',
+      since: shellNow.subtract(const Duration(minutes: 2)),
+    ),
+  };
+  final model = buildFloorModel(
+    items: [(host: 'strix', item: item)],
+    independentAgents: const [],
+    hosts: const <HostCapacity>[],
+    needsYouCount: 0,
+    readyPullCount: 0,
+    lanes: 3,
+    held: 1,
+    queueHost: 'strix',
+    statuses: statuses,
+    now: shellNow,
+  );
+  return FloorScreen(
+    model: model,
+    now: shellNow,
+    state: state,
+    staleAge: state == StateKind.stale ? '4m' : null,
+    groups: floorListGroups(
+      model.allOrders,
+      statuses,
+      FloorGrouping.waitingOn,
+      shellNow,
+    ),
+    health: const FloorHealthLine(
+      scheduler: 'running',
+      lostNow: 0,
+      lanesBusy: 1,
+      lanes: 3,
+      lostRecent: Duration.zero,
+    ),
+    onRetry: () {},
+    onNewWorkOrder: () {},
+    onSelectOrder: (_, _) {},
+    onSelectProject: (_) {},
+    onSelectHost: (_) {},
+    onAttachTui: (_) {},
+    onOpenTranscript: (_, _) {},
+  );
+}
+
 /// "Factory reliability 2" (PR #444) with its reviewer parked on a request for
 /// the person, as the bridge's queue reports it: the attention list's row says
 /// what is asked, and the item's panel draws the request as an ask card with its
@@ -8159,34 +8705,40 @@ Widget _floorQueue({StateKind? state}) => _queuePage(
 
 /// One queue page fixture, wrapped in the Floor's queue view with the state a
 /// case asks for.
-Widget _queuePage(FloorModel model, {StateKind? state, bool? graphFolded}) =>
-    FloorScreen(
-      model: model,
-      now: shellNow,
-      showQueue: true,
-      foldOverrides: graphFolded == null
-          ? null
-          : {floorQueueGraphKey: graphFolded},
-      queueState: state,
-      queueDetail: switch (state) {
-        StateKind.error => 'The queue could not be read.',
-        StateKind.empty => 'Nothing is queued',
-        _ => null,
-      },
-      queueStaleAge: state == StateKind.stale ? '2m' : null,
-      onRetry: () {},
-      onRetryQueue: () {},
-      onNewWorkOrder: () {},
-      onSelectOrder: (_, _) {},
-      onSelectProject: (_) {},
-      onSelectHost: (_) {},
-      onAttachTui: (_) {},
-      onOpenTranscript: (_, _) {},
-      onMoveQueueRow: (_, {before, after}) {},
-      onSetQueuePriority: (_, _) {},
-      onMoveQueueRowTop: (_) {},
-      onMoveQueueRowBottom: (_) {},
-    );
+Widget _queuePage(
+  FloorModel model, {
+  StateKind? state,
+  FloorQueueView view = FloorQueueView.waiting,
+  String? chainItem,
+}) => FloorScreen(
+  // Each tab derives its empty message from its own rows or lanes.
+  model: state == StateKind.empty
+      ? _queuePageModel(items: const [], rows: const [], lanes: 0, held: 0)
+      : model,
+  now: shellNow,
+  showQueue: true,
+  initialQueueView: view,
+  queueChainItem: chainItem,
+  queueState: state,
+  queueDetail: switch (state) {
+    StateKind.error => 'The queue could not be read.',
+    StateKind.empty => 'Nothing is queued',
+    _ => null,
+  },
+  queueStaleAge: state == StateKind.stale ? '2m' : null,
+  onRetry: () {},
+  onRetryQueue: () {},
+  onNewWorkOrder: () {},
+  onSelectOrder: (_, _) {},
+  onSelectProject: (_) {},
+  onSelectHost: (_) {},
+  onAttachTui: (_) {},
+  onOpenTranscript: (_, _) {},
+  onMoveQueueRow: (_, {before, after}) {},
+  onSetQueuePriority: (_, _) {},
+  onMoveQueueRowTop: (_) {},
+  onMoveQueueRowBottom: (_) {},
+);
 
 /// One queue entry for the section fixtures.
 QueueRow _queueRow(
@@ -8330,7 +8882,7 @@ Widget _floorQueueBusy({StateKind? state}) {
       ),
     },
   );
-  return _queuePage(model, state: state);
+  return _queuePage(model, state: state, view: FloorQueueView.lanes);
 }
 
 /// The queue page with free lanes: one held, two free, and the first two
@@ -8406,7 +8958,7 @@ Widget _floorQueueFreeLanes({StateKind? state}) {
       ),
     },
   );
-  return _queuePage(model, state: state);
+  return _queuePage(model, state: state, view: FloorQueueView.lanes);
 }
 
 /// The queue page with a Blocked list naming every blocking reason.
@@ -8509,7 +9061,7 @@ Widget _floorQueueBlocked({StateKind? state}) {
       }),
     ],
   );
-  return _queuePage(model, state: state);
+  return _queuePage(model, state: state, view: FloorQueueView.blocked);
 }
 
 /// The queue page from a daemon that serves no claim order: Up next is left
@@ -8530,7 +9082,7 @@ Widget _floorQueueOldDaemon({StateKind? state}) {
     free: 2,
     next: null,
   );
-  return _queuePage(model, state: state);
+  return _queuePage(model, state: state, view: FloorQueueView.next);
 }
 
 /// A small queue page with an edge between two orders, for the Order graph
@@ -8581,7 +9133,78 @@ Widget _floorQueueGraph({StateKind? state, required bool folded}) {
       }),
     ],
   );
-  return _queuePage(model, state: state, graphFolded: folded);
+  return _queuePage(
+    model,
+    state: state,
+    view: folded ? FloorQueueView.waiting : FloorQueueView.graph,
+  );
+}
+
+/// The 45-item queue, shaped like strix's queue on 14 December (factory queue
+/// page D3): 25 roots, 11 of them linked to nothing, and 20 orders standing
+/// on the rest in three columns, with the order graph open.
+Widget _floorQueueLarge({StateKind? state, String? chainItem}) {
+  final orders = strixQueueFixture();
+  final items = [
+    for (final order in orders)
+      factoryItem(
+        id: order.id,
+        title: order.title,
+        state: order.state,
+        project: '/home/u/marshal',
+        repo: 'acme/marshal',
+        needs: order.needs,
+        notAlongside: order.notAlongside,
+      ),
+  ];
+  final rows = [
+    for (final (i, order) in orders.indexed)
+      _queueRow(
+        items[i],
+        rank: 'a${i.toString().padLeft(2, '0')}',
+        lane: order.lane,
+        waiting: order.waiting,
+        on: order.on,
+      ),
+  ];
+  final waitingLane = [
+    for (final order in orders)
+      if (!order.lane && order.waiting == 'lane') order,
+  ];
+  final model = _queuePageModel(
+    items: [for (final item in items) (host: 'studio-box', item: item)],
+    rows: rows,
+    lanes: 2,
+    held: 2,
+    free: 0,
+    next: [
+      for (final (i, order) in waitingLane.take(6).indexed)
+        contract.FactoryQueueNext.fromJson({
+          'itemId': order.id,
+          'step': i.isEven ? 'spawn_implementer' : 'resume_reviewer',
+          'started': i.isOdd,
+          'effectivePriority': i == 0 ? 'high' : 'normal',
+        }),
+    ],
+    statuses: {
+      ('studio-box', 'wo-01'): factoryStatusOf(
+        'wo-01',
+        waitingOn: 'worker',
+        since: shellNow.subtract(const Duration(minutes: 12)),
+      ),
+      ('studio-box', 'wo-15'): factoryStatusOf(
+        'wo-15',
+        waitingOn: 'worker',
+        since: shellNow.subtract(const Duration(minutes: 40)),
+      ),
+    },
+  );
+  return _queuePage(
+    model,
+    state: state,
+    view: FloorQueueView.graph,
+    chainItem: chainItem,
+  );
 }
 
 /// The Floor with the factory itself unwell (legibility plan 4): a stopped
@@ -8612,6 +9235,150 @@ Widget _floorUnwell({StateKind? state}) => FloorScreen(
   onAttachTui: (_) {},
   onOpenTranscript: (_, _) {},
 );
+
+/// One drain state the Floor can draw a restart row for (fast restart, R8):
+/// its name for the gallery, and the drain the row is built from.
+class _FloorDrainCase {
+  const _FloorDrainCase(this.name, this.drain);
+  final String name;
+  final HostDrain drain;
+}
+
+/// The drain states the Floor's restart row is drawn for: installing, a
+/// hand-over draining, a full drain waiting on turns, one asked to yield,
+/// activating, and an older daemon reporting no kind.
+final _floorDrainStates = <_FloorDrainCase>[
+  _FloorDrainCase(
+    'installing',
+    _floorDrain(kind: 'handover', phase: 'installing'),
+  ),
+  _FloorDrainCase('handover draining', _floorDrain(kind: 'handover')),
+  _FloorDrainCase(
+    'full draining',
+    _floorDrain(
+      kind: 'full',
+      fullReason: 'these agents are not socket-served',
+      blockers: [
+        contract.DrainBlocker(
+          owner: 'agent:worker-a',
+          name: 'worker-a',
+          running: 2,
+        ),
+      ],
+    ),
+  ),
+  _FloorDrainCase(
+    'yield requested',
+    _floorDrain(
+      kind: 'full',
+      blockers: [
+        contract.DrainBlocker(
+          owner: 'agent:worker-a',
+          name: 'worker-a',
+          running: 2,
+        ),
+      ],
+      yieldAsked: true,
+    ),
+  ),
+  _FloorDrainCase(
+    'activating',
+    _floorDrain(kind: 'handover', phase: 'activating'),
+  ),
+  _FloorDrainCase(
+    'active with rolling agents',
+    _floorDrain(
+      kind: 'handover',
+      phase: 'active',
+      staged: null,
+      version: '1.1.0',
+      rolling: [
+        contract.DaemonRolling(
+          agentID: 'agent-7',
+          projectRoot: '/home/u/projects/alpha',
+          build: '1.0.0',
+          waiting: 'a viewer is typing',
+        ),
+      ],
+    ),
+  ),
+  _FloorDrainCase('older daemon', _floorDrain(kind: '')),
+];
+
+/// One host's daemon update as the Floor reads it, four minutes into a
+/// restart. The timing is [shellNow]'s, so the row's trailing value is "4m".
+HostDrain _floorDrain({
+  required String kind,
+  String phase = 'draining',
+  String? fullReason,
+  List<contract.DrainBlocker> blockers = const [],
+  bool yieldAsked = false,
+  HostDrainControl control = HostDrainControl.permitted,
+  String version = '1.1.0',
+  String? staged = '1.1.0',
+  List<contract.DaemonRolling> rolling = const [],
+}) => HostDrain(
+  host: 'studio-box',
+  instanceId: 'instance-1',
+  control: control,
+  yieldAsked: yieldAsked,
+  confirmedAt: shellNow,
+  reachable: true,
+  version: version,
+  rolling: rolling,
+  status: contract.DrainStatus(
+    instanceID: 'instance-1',
+    operationID: kind.isEmpty ? null : 'op-1',
+    revision: 4,
+    phase: contract.DrainPhase.fromWire(phase),
+    running: const contract.DrainPair(id: 'pair-0', version: '1.0.0'),
+    target: const contract.DrainPair(id: 'pair-1', version: '1.1.0'),
+    observedAt: shellNow.millisecondsSinceEpoch,
+    requestedAt: shellNow
+        .subtract(const Duration(minutes: 4))
+        .millisecondsSinceEpoch,
+    kind: kind,
+    fullReason: fullReason,
+    yield: false,
+    blockers: blockers.isEmpty ? null : blockers,
+  ),
+);
+
+/// The Floor while a host's daemon restarts (fast restart, R8): the health
+/// block draws the restart row from a real [HostDrain] through
+/// [factoryHealthRows], so the row cannot drift from what the Floor draws.
+Widget _floorRestarting(_FloorDrainCase drain, {StateKind? state}) =>
+    FloorScreen(
+      model: _floorModel(
+        health: factoryHealthRows(
+          'studio-box',
+          contract.FactoryHealth(
+            scheduler: 'running',
+            lastPassAt: shellNow.toIso8601String(),
+            failures: 0,
+            lastErrorAt: '',
+            forgePausedTil: '',
+            failingItems: 0,
+            idleItems: 0,
+          ),
+          shellNow,
+          drain: drain.drain,
+          workerAgents: const {'worker-a'},
+        ),
+      ),
+      now: shellNow,
+      state: state,
+      staleAge: state == StateKind.stale ? '4m' : null,
+      onRetry: () {},
+      onOpenHostUpdate: (_) {},
+      onPauseRunningWork: (_) async {},
+      onNewWorkOrder: () {},
+      onSelectOrder: (_, _) {},
+      onSelectProject: (_) {},
+      onSelectHost: (_) {},
+      onAttachTui: (_) {},
+      onOpenTranscript: (_, _) {},
+    );
 
 /// The Floor while one scheduling pass has run far past the time a pass takes
 /// (factory reliability finding 2): the scheduler is inside that pass, so no

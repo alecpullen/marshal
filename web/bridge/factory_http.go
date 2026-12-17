@@ -264,6 +264,9 @@ func (a *factoryAPI) createFrom(p *factoryPrincipal, req FactoryCreate) (Factory
 	if err = a.preflight(context.Background(), resolved.Config, req.RequestID); err != nil {
 		return FactoryItem{}, err
 	}
+	if err = a.factoryValidateAcceptanceCriteria(context.Background(), resolved.Config.ProjectRoot, resolved.AcceptanceCriteria, false); err != nil {
+		return FactoryItem{}, err
+	}
 	return a.store.CreateResolvedFrom(req, resolved, p, time.Now().UTC())
 }
 
@@ -422,6 +425,19 @@ func (a *factoryAPI) factorySettingsVersionOf(ctx context.Context, root string, 
 	if digest := a.factoryVerificationCatalogDigest(ctx); digest != "" {
 		version += ":verify=" + digest
 	}
+	// A host that defines provider pools or budgets joins the version through
+	// its settings ETag: the approval freezes the ordered routes a pool
+	// resolved to, so a host edit between review and approval must be refused
+	// as settings changed rather than freezing a route order nobody reviewed. A
+	// host without pools or budgets adds nothing, so an older host keeps the
+	// exact version it had.
+	if a.store != nil {
+		if settings, hostETag, herr := a.store.HostSettings(); herr == nil {
+			if len(settings.ProviderPools) > 0 || len(settings.ProviderBudgets) > 0 {
+				version += ":host=" + hostETag
+			}
+		}
+	}
 	return version, nil
 }
 
@@ -511,6 +527,9 @@ func (a *factoryAPI) prepareDraftWithSources(req FactoryCreate) (FactoryCreate, 
 		return FactoryCreate{}, nil, factoryInputError(err)
 	}
 	if err = a.preflight(context.Background(), resolved.Config, req.RequestID); err != nil {
+		return FactoryCreate{}, nil, err
+	}
+	if err = a.factoryValidateAcceptanceCriteria(context.Background(), resolved.Config.ProjectRoot, resolved.AcceptanceCriteria, false); err != nil {
 		return FactoryCreate{}, nil, err
 	}
 	return resolved, sources, nil
@@ -712,6 +731,15 @@ func (a *factoryAPI) CommandAuthorized(ctx context.Context, id string, cmd Facto
 			return FactoryItem{}, err
 		}
 		cmd.PrePublishFreeze = profile
+		criteria := item.Draft.AcceptanceCriteria
+		if cmd.Kind == "retry" {
+			criteria = cmd.Replacement.AcceptanceCriteria
+		}
+		frozenCriteria, _, err := a.factoryFreezeAcceptanceCriteria(ctx, conf.ProjectRoot, criteria)
+		if err != nil {
+			return FactoryItem{}, err
+		}
+		cmd.AcceptanceCriteriaFreeze = frozenCriteria
 	}
 	return a.controller.CommandAuthorized(ctx, id, cmd, p)
 }
@@ -737,6 +765,9 @@ func (a *factoryAPI) CreateFrozen(req, resolved FactoryCreate) (FactoryItem, err
 		return FactoryItem{}, factoryInputError(err)
 	}
 	if err := a.preflight(context.Background(), resolved.Config, req.RequestID); err != nil {
+		return FactoryItem{}, err
+	}
+	if err := a.factoryValidateAcceptanceCriteria(context.Background(), resolved.Config.ProjectRoot, resolved.AcceptanceCriteria, false); err != nil {
 		return FactoryItem{}, err
 	}
 	return a.store.CreateResolved(req, resolved, time.Now().UTC())
@@ -786,6 +817,39 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 	if err != nil {
 		return FactoryItem{}, err
 	}
+	if cmd.Kind == "revision_propose" && cmd.Revision != nil && cmd.Revision.AcceptanceCriteria != nil {
+		root := item.ProjectRoot
+		if root == "" && len(item.Approvals) > 0 {
+			root = item.Approvals[len(item.Approvals)-1].Config.ProjectRoot
+		}
+		resolved, _, err := a.factoryResolveAcceptanceCriteria(ctx, root, cmd.Revision.AcceptanceCriteria, false)
+		if err != nil {
+			return FactoryItem{}, err
+		}
+		digest := factoryAcceptanceCriteriaDigest(resolved)
+		if strings.TrimSpace(cmd.Revision.AcceptanceCriteriaDigest) != "" && cmd.Revision.AcceptanceCriteriaDigest != digest {
+			return FactoryItem{}, fmt.Errorf("%w: acceptanceCriteriaDigest does not bind the proposed criteria", ErrFactoryConflict)
+		}
+		cmd.AcceptanceCriteriaFreeze = resolved
+	}
+	if cmd.Kind == "revision_authorize" && cmd.Revision != nil {
+		if n, ok := factoryRevisionProposalByID(item, cmd.Revision.ProposalID); ok {
+			proposal := item.Proposals[n]
+			if len(proposal.AcceptanceCriteria) > 0 {
+				root := item.ProjectRoot
+				if root == "" && len(item.Approvals) > 0 {
+					root = item.Approvals[len(item.Approvals)-1].Config.ProjectRoot
+				}
+				resolved, _, err := a.factoryResolveAcceptanceCriteria(ctx, root, factoryResolvedCriteriaInput(proposal.AcceptanceCriteria), true)
+				if err != nil {
+					return FactoryItem{}, err
+				}
+				if digest := factoryAcceptanceCriteriaDigest(resolved); digest != proposal.AcceptanceCriteriaDigest {
+					return FactoryItem{}, fmt.Errorf("%w: the verification profile changed since the criteria were proposed", ErrFactoryConflict)
+				}
+			}
+		}
+	}
 	if cmd.Kind == "approve" {
 		if len(item.Draft.Config.ExpectedChecks) == 0 && !item.Draft.Config.NoRequiredCIAcknowledged {
 			return FactoryItem{}, fmt.Errorf("%w: select expected CI checks or acknowledge none are required", errFactoryConfig)
@@ -820,6 +884,19 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 			return FactoryItem{}, err
 		}
 		cmd.PrePublishFreeze = profile
+		// The ordered routes a pool selection resolves to are frozen on the
+		// approval, so a later host edit cannot change an approved item's route
+		// order or add a provider to it.
+		poolRoutes, err := a.factoryFreezeProviderPool(ctx, item.Draft.Config)
+		if err != nil {
+			return FactoryItem{}, err
+		}
+		cmd.ImplementerPoolFreeze = poolRoutes
+		frozenCriteria, _, err := a.factoryFreezeAcceptanceCriteria(ctx, item.Draft.Config.ProjectRoot, item.Draft.AcceptanceCriteria)
+		if err != nil {
+			return FactoryItem{}, err
+		}
+		cmd.AcceptanceCriteriaFreeze = frozenCriteria
 	}
 	if cmd.Kind == "retry" {
 		if cmd.Replacement != nil {
@@ -876,6 +953,16 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 				return FactoryItem{}, err
 			}
 			cmd.PrePublishFreeze = profile
+			poolRoutes, err := a.factoryFreezeProviderPool(ctx, cmd.Replacement.Config)
+			if err != nil {
+				return FactoryItem{}, err
+			}
+			cmd.ImplementerPoolFreeze = poolRoutes
+			frozenCriteria, _, err := a.factoryFreezeAcceptanceCriteria(ctx, cmd.Replacement.Config.ProjectRoot, cmd.Replacement.AcceptanceCriteria)
+			if err != nil {
+				return FactoryItem{}, err
+			}
+			cmd.AcceptanceCriteriaFreeze = frozenCriteria
 		}
 	}
 	if cmd.Kind == "set_route" {
@@ -908,6 +995,9 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 			return FactoryItem{}, err
 		}
 		if err := a.preflight(ctx, candidate.Config, cmd.RequestID); err != nil {
+			return FactoryItem{}, err
+		}
+		if err := a.factoryValidateAcceptanceCriteria(ctx, candidate.Config.ProjectRoot, candidate.AcceptanceCriteria, false); err != nil {
 			return FactoryItem{}, err
 		}
 	}
@@ -1576,7 +1666,10 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 			return
 		}
 		ifMatch := strings.Trim(strings.TrimSpace(r.Header.Get("If-Match")), `"`)
-		settings, etag, err := concrete.store.PutHostSettings(body, ifMatch)
+		// The write returns the settings it replaced, read under the same lock
+		// that wrote them, so the record names the fields this write changed
+		// (D8) and not one another writer could race.
+		prev, settings, etag, err := concrete.store.putHostSettings(body, ifMatch)
 		if err != nil {
 			if errors.Is(err, ErrFactoryConflict) {
 				// A stale If-Match is the caller's read having moved on. It
@@ -1590,6 +1683,7 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 			factoryWriteError(w, err, "", 0)
 			return
 		}
+		noteRequestChanges(r, settingsChanges("PUT /api/factory/host-settings", prev, settings))
 		var controller *FactoryController
 		if concrete.controller != nil {
 			controller = concrete.controller

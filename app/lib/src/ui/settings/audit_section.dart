@@ -59,9 +59,7 @@ class AuditSection extends StatelessWidget {
           // The sentence a person reads, with the route behind it so a row
           // names itself exactly as well as it reads at a glance.
           name: '${row.who} ${row.what}',
-          description: row.refused
-              ? '${row.surface} · ${row.detail} — refused: ${row.reason}'
-              : '${row.surface} · ${row.detail}',
+          description: _rowDescription(row),
           value: row.age,
           onTap: onTap,
         ),
@@ -74,6 +72,16 @@ class AuditSection extends StatelessWidget {
       ),
     );
   }
+}
+
+/// A row's one line under its name: where it arrived, its route and, for a
+/// settings write, a short form of what changed (D2).
+String _rowDescription(AuditRow row) {
+  final where = row.refused
+      ? '${row.surface} · ${row.detail} — refused: ${row.reason}'
+      : '${row.surface} · ${row.detail}';
+  final changes = auditChangesShort(row.changes);
+  return changes.isEmpty ? where : '$where · $changes';
 }
 
 /// The four filters, as the kit's popover menus. Every one offers the choice
@@ -277,6 +285,22 @@ class _RecordDetail extends StatelessWidget {
             ],
           ),
         ),
+        if (row.changes.isNotEmpty) ...[
+          const SizedBox(height: Space.s12),
+          Box(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Label('What changed'),
+                const SizedBox(height: Space.s8),
+                for (var i = 0; i < row.changes.length; i++) ...[
+                  if (i > 0) const SizedBox(height: Space.s6),
+                  Text(row.changes[i].line, style: e.mono),
+                ],
+              ],
+            ),
+          ),
+        ],
         if (open != null) ...[
           const SizedBox(height: Space.s16),
           Align(

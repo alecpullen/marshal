@@ -131,6 +131,7 @@ func NewOpenAICodex(opts CodexOptions) (*OpenAICodex, error) {
 	if hc == nil {
 		hc = defaultHTTPClient()
 	}
+	hc = withStaticHeaders(hc, opts.BaseURL, opts.ProviderConfig.Headers)
 	caps := DefaultCapabilities()
 	if opts.Capabilities != nil {
 		caps = *opts.Capabilities

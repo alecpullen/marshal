@@ -33,11 +33,14 @@ type factoryCheckoutState struct {
 }
 
 // factoryHostResult is what a host produces for the home to publish: the head
-// and tree of a worker's result, and in plan 3 a bundle of the commits the
-// home lacks.
+// and tree of a worker's result, and from a peer a bundle of the commits from
+// the base the home named up to that head (design H3). A local host leaves
+// Bundle nil: its checkout is the home's own, and its result is read in place
+// (design H3, decision 3).
 type factoryHostResult struct {
 	HeadSHA string
 	TreeSHA string
+	Bundle  *factoryBundleResult
 }
 
 // factoryPrePushRun is the result of running the item's configured pre-push
@@ -123,8 +126,21 @@ type factoryHost interface {
 	// UndoTargetMerge puts the checkout back after a merge the factory will not
 	// push.
 	UndoTargetMerge(ctx context.Context, item FactoryItem, worker FactoryWorker, head string) error
-	// ProduceResult reads the worker's result for the home to push.
-	ProduceResult(ctx context.Context, item FactoryItem, worker FactoryWorker) (factoryHostResult, error)
+	// ProduceResult reads the worker's result for the home to push, and from a
+	// peer a bundle of the commits from the base the home named up to its head
+	// (design H3, decision 2). The base is the commit the home named for the
+	// operation: the round's base for a publish, the new base for a restack,
+	// the target for an update.
+	ProduceResult(ctx context.Context, item FactoryItem, worker FactoryWorker, base string) (factoryHostResult, error)
+	// MirrorTips reports the commits the host's mirror of the item's
+	// repository holds, so the home sends only what it lacks (design H3,
+	// decision 1). A host with no mirror reports none.
+	MirrorTips(ctx context.Context, item FactoryItem) (factoryMirrorTips, error)
+	// ReceiveBundle verifies a bundle the home sent and fetches it into the
+	// host's mirror. Nothing is fetched when it fails verification or its
+	// checksum, and nothing of the host's mirror changes (design H3,
+	// decision 1).
+	ReceiveBundle(ctx context.Context, item FactoryItem, bundle factoryBundleResult) error
 	// Release removes a finished item's worker and its checkout.
 	Release(ctx context.Context, item FactoryItem, worker FactoryWorker) error
 }
@@ -409,7 +425,7 @@ func (h *factoryLocalHost) UndoTargetMerge(ctx context.Context, item FactoryItem
 	return h.git.UndoTargetMerge(ctx, item, worker, head)
 }
 
-func (h *factoryLocalHost) ProduceResult(ctx context.Context, item FactoryItem, worker FactoryWorker) (factoryHostResult, error) {
+func (h *factoryLocalHost) ProduceResult(ctx context.Context, item FactoryItem, worker FactoryWorker, _ string) (factoryHostResult, error) {
 	if h.git == nil {
 		return factoryHostResult{}, fmt.Errorf("factory: git unavailable")
 	}
@@ -427,7 +443,27 @@ func (h *factoryLocalHost) ProduceResult(ctx context.Context, item FactoryItem, 
 	if branch != item.Branch || dirty {
 		return factoryHostResult{}, fmt.Errorf("factory: publication requires clean owned branch")
 	}
+	// Nothing travels from the local host (design H3, decision 3): its checkout
+	// is the home's own, and the home reads the result in place. The base the
+	// home named changes nothing here, and no bundle is made.
 	return factoryHostResult{HeadSHA: head, TreeSHA: tree}, nil
+}
+
+// MirrorTips reports the home's own mirror of the item's repository. The local
+// host's mirror is the home's mirror, so the home never has to send it
+// anything; the answer is still truthful for a caller that asks.
+func (h *factoryLocalHost) MirrorTips(ctx context.Context, item FactoryItem) (factoryMirrorTips, error) {
+	if h.fleet == nil || h.fleet.git == nil || item.RepoID == "" {
+		return factoryMirrorTips{RepoID: item.RepoID, Refs: map[string]string{}}, nil
+	}
+	return factoryMirrorTipsAt(ctx, h.fleet.git, item.RepoID, h.fleet.mirrorDirForSource(item.RepoID))
+}
+
+// ReceiveBundle refuses on the local host: its mirror is the home's mirror, so
+// a bundle to it is a bundle to the repository the home already holds. The
+// home never sends one (design H3, decision 3).
+func (h *factoryLocalHost) ReceiveBundle(context.Context, FactoryItem, factoryBundleResult) error {
+	return fmt.Errorf("%w: the local host shares the home's mirror; nothing travels to it", ErrFactoryRefused)
 }
 
 func (h *factoryLocalHost) Release(ctx context.Context, item FactoryItem, worker FactoryWorker) error {

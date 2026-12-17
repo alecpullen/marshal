@@ -79,6 +79,9 @@ const Map<String, String> clientCalls = {
   'createProject':
       'requests only: a clone runs git against a remote the fixture does not '
       'serve',
+  'createProvider':
+      'requests only: a create adds a user-global provider the fixture never '
+      'has, and the setup sheet covers the write',
   'createStatusLink': 'live/settings_test.dart',
   'createWatch': 'live/automations_test.dart',
   'createWorkingDraft': 'live/factory_test.dart',
@@ -143,6 +146,10 @@ const Map<String, String> clientCalls = {
   'factoryHostSettings':
       'requests only: a host settings read needs a factory host the fixture '
       'does not publish',
+  'factoryDefaults':
+      'requests only: the Studio reads host-advertised verification profiles '
+      'through the handoff and revision models, which the live fixture does '
+      'not open',
   'factoryItem': 'live/factory_test.dart',
   'factoryItems': 'live/factory_test.dart',
   'factoryItemStatus':
@@ -436,4 +443,7 @@ const Map<String, String> clientCalls = {
       'requests only: withdrawing needs a drain the daemon recorded',
   'workingDraft': 'live/factory_test.dart',
   'workingDrafts': 'live/factory_test.dart',
+  'yieldDrain':
+      'requests only: yielding needs a drain the daemon recorded '
+      '(fast restart, R5)',
 };

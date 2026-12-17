@@ -25,6 +25,7 @@ import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_view_state.dart' show Density;
 import 'package:marshal_app/src/ui/floor/floor_item_view.dart';
 import 'package:marshal_app/src/ui/floor/floor_list.dart';
+import 'package:marshal_app/src/ui/floor/floor_queue.dart';
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/thread/thread_screen.dart';
 import 'package:marshal_app/src/ui/thread/transcript.dart';
@@ -2456,6 +2457,7 @@ void main() {
       WidgetTester tester, {
       List<String>? clipboard,
       bool parked = false,
+      List<FactoryEffect> effects = const [],
       ParkedTranscriptStore Function(String host, String agentId)?
       parkedTranscriptFor,
       List<String>? sessionReads,
@@ -2494,6 +2496,7 @@ void main() {
             parked: parked,
           ),
         ],
+        effects: effects,
       );
       final started = await tester.runAsync(
         () => ModelFixture.start([
@@ -2723,6 +2726,110 @@ void main() {
       expect(asked, 0);
       expect(sessionReads, isNotEmpty);
     });
+
+    testWidgets(
+      'a worker the record calls finished but the route calls live shows '
+      'the live body',
+      (tester) async {
+        final sessionReads = <String>[];
+        var asked = 0;
+        await pumpFloorStudio(
+          tester,
+          effects: [
+            factoryEffect(
+              'spawn',
+              id: 'effect-implementer',
+              status: 'completed',
+            ),
+          ],
+          sessionReads: sessionReads,
+          parkedTranscriptFor: (host, agentId) {
+            asked++;
+            return ParkedTranscriptStore(
+              () async =>
+                  FactoryWorkerTranscript(agentID: agentId, state: 'live'),
+            );
+          },
+        );
+
+        await tester.tap(
+          find.descendant(
+            of: find.byType(WorkerRack),
+            matching: find.text('Implementer'),
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 30)),
+        );
+        await tester.pump();
+
+        expect(asked, 1);
+        expect(find.byType(Transcript), findsOneWidget);
+        expect(find.text('Parked — not live'), findsNothing);
+        expect(sessionReads, isNotEmpty);
+      },
+    );
+
+    testWidgets(
+      'a resumed worker\u2019s status words say running, and its session is '
+      'read',
+      (tester) async {
+        final sessionReads = <String>[];
+        await pumpFloorStudio(
+          tester,
+          effects: [
+            factoryEffect(
+              'spawn',
+              id: 'effect-implementer',
+              status: 'completed',
+            ),
+            factoryEffect('park', id: 'effect-park', status: 'completed'),
+            factoryEffect('resume', id: 'effect-resume', status: 'completed'),
+            factoryEffect(
+              'implement',
+              id: 'effect-working',
+              status: 'dispatched',
+            ),
+          ],
+          sessionReads: sessionReads,
+        );
+
+        await tester.tap(
+          find.descendant(
+            of: find.byType(WorkerRack),
+            matching: find.text('Implementer'),
+          ),
+        );
+        await tester.pump();
+
+        // The status word is Running, from the step the worker resumed into,
+        // not ready from the spawn that completed long ago.
+        expect(find.byType(RunningBar), findsOneWidget);
+        expect(find.byType(Transcript), findsOneWidget);
+        expect(find.text('Parked — not live'), findsNothing);
+        expect(sessionReads, isNotEmpty);
+      },
+    );
+  });
+
+  testWidgets('the selected Queue view survives resizing the Studio', (
+    tester,
+  ) async {
+    await _pumpQuietStudio(tester, startPage: const StartPlace(Place.floor()));
+    await tester.tap(find.text('Queue'));
+    await tester.pump();
+    await tester.tap(find.text('Blocked'));
+    await tester.pump();
+
+    tester.view.physicalSize = const Size(390, 844);
+    await tester.pump();
+
+    final queue = tester.widget<FloorQueue>(find.byType(FloorQueue));
+    expect(queue.view, FloorQueueView.blocked);
+    expect(find.text('No work is blocked.'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('opening an item writes the link without pushing history', (
@@ -2791,7 +2898,9 @@ void main() {
     Tabs viewTabs() => tester.widget<Tabs>(
       find.descendant(
         of: find.byType(FloorScreen),
-        matching: find.byType(Tabs),
+        matching: find.byWidgetPredicate(
+          (widget) => widget is Tabs && widget.tabs.first.label == 'List',
+        ),
       ),
     );
 

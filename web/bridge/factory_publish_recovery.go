@@ -176,8 +176,7 @@ func (g *factoryGit) inspectPublishRecovery(ctx context.Context, item FactoryIte
 	if rt.root != co.dir || rt.reg == nil || rt.child == nil {
 		return co, true, errors.New("the implementer runtime does not match the owned checkout")
 	}
-	info, ok := rt.reg.lookup(e.Worker.SessionID)
-	if !ok || info.Busy || rt.reg.Pending(e.Worker.SessionID) != "" {
+	if _, ok := rt.reg.lookup(e.Worker.SessionID); !ok || g.fleet.workerRunning(ctx, rt, e.Worker.SessionID) || rt.reg.Pending(e.Worker.SessionID) != "" {
 		return co, true, errors.New("the implementer's turn could not be verified idle")
 	}
 	raw, err := rt.child.Request(ctx, "session/end_work", map[string]any{"sessionId": e.Worker.SessionID})

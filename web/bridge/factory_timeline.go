@@ -36,12 +36,13 @@ var factoryTimelineDecisionKinds = map[string]bool{
 	"worker_failed":  true,
 	"invalid_result": true,
 	"exhausted":      true,
+	"merge_cap":      true,
 	"no_progress":    true,
 	"not_converging": true,
 	// nothing_to_repair: the round was granted but the journal owes nothing it
 	// could repair, so no implementer is sent (design D4).
-	"nothing_to_repair":    true,
-	"conflict":             true,
+	"nothing_to_repair": true,
+	"conflict":          true,
 	// ready_refused: the ready step refused before dispatch for a cause that is not
 	// the pull request's identity, branch, base or head — a round with nothing to
 	// describe it, a forge that would not open — and it says so under its own kind
@@ -78,6 +79,7 @@ var factoryTimelineStepKinds = map[string]string{
 	"resume":    contract.FactorySpanWorking,
 	"restack":   contract.FactorySpanWorking,
 	"update":    contract.FactorySpanWorking,
+	"freshrun":  contract.FactorySpanWorking,
 	"seed":      contract.FactorySpanWorking,
 	"publish":   contract.FactorySpanWorking,
 	"create_pr": contract.FactorySpanWorking,

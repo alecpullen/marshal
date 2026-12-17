@@ -49,6 +49,59 @@ func factoryUsageDriver(item FactoryItem, effect FactoryEffect, phase string) *U
 
 func newFactoryWorkers(fleet *Fleet) *factoryWorkers { return &factoryWorkers{fleet: fleet} }
 
+// factoryWorkerTurnRoute is the route this worker turn runs on: the route its
+// approval's provider pool admitted the turn on, as the ACP turn routing
+// parameter, or nil for a turn outside a pool. The turn runs on that route
+// while its session keeps the route it recorded (factory provider pools
+// design).
+func factoryWorkerTurnRoute(effect FactoryEffect) json.RawMessage {
+	if effect.PoolRoute == nil || strings.TrimSpace(effect.PoolRoute.Model) == "" {
+		return nil
+	}
+	raw, err := json.Marshal(map[string]string{"model": effect.PoolRoute.Model, "thinking": effect.PoolRoute.Thinking})
+	if err != nil {
+		return nil
+	}
+	return raw
+}
+
+// providerBudgets is the host's provider budgets, or nil when no controller
+// stands behind this adapter: a test double names no profile, so nothing is
+// classified by a configured capacity code.
+func (w *factoryWorkers) providerBudgets() map[string]FactoryProviderBudget {
+	if w == nil || w.fleet == nil || w.fleet.factory == nil {
+		return nil
+	}
+	return w.fleet.factory.factoryHostProviderBudgets()
+}
+
+// factoryProviderTurnProgressed reports whether the turn a provider refused
+// did anything before the refusal: the transcript stack after the failure
+// holds more nodes than the pre-turn read. A stack that cannot be read is
+// treated as progressed, which is the conservative direction: the existing
+// recovery handling is preserved rather than replaying a prompt that may have
+// done tool work.
+func factoryProviderTurnProgressed(before, after json.RawMessage, err error) bool {
+	if err != nil {
+		return true
+	}
+	count := func(raw json.RawMessage) (int, bool) {
+		var tree struct {
+			Nodes []json.RawMessage `json:"nodes"`
+		}
+		if json.Unmarshal(raw, &tree) != nil {
+			return 0, false
+		}
+		return len(tree.Nodes), true
+	}
+	a, ok := count(before)
+	b, ok2 := count(after)
+	if !ok || !ok2 {
+		return true
+	}
+	return b > a
+}
+
 // ErrFactoryUnsupported reports the one thing that makes an approved snapshot
 // unenforceable: a runtime that cannot bind a session's child settings. The
 // worker is refused before it starts rather than run under the runtime's
@@ -530,7 +583,7 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	result = FactoryOutcome{EffectID: effect.ID}
 	dispatched := false
 	defer func() {
-		if err != nil && !errors.Is(err, ErrFactoryRefused) && !errors.Is(err, ErrFactoryNotStarted) && !errors.Is(err, ErrFactoryUncertain) && !errors.Is(err, ErrFactoryInvalidResult) && !errors.Is(err, ErrFactoryWorkerFailed) && !errors.Is(err, ErrFactoryYielded) && !isFactoryWorkerRestarted(err) && !isFactoryProviderLimited(err) {
+		if err != nil && !errors.Is(err, ErrFactoryRefused) && !errors.Is(err, ErrFactoryNotStarted) && !errors.Is(err, ErrFactoryUncertain) && !errors.Is(err, ErrFactoryInvalidResult) && !errors.Is(err, ErrFactoryWorkerFailed) && !errors.Is(err, ErrFactoryYielded) && !isFactoryWorkerRestarted(err) && !isFactoryProviderLimited(err) && !isFactoryProviderCapacity(err) {
 			if dispatched {
 				err = fmt.Errorf("%w: %v", ErrFactoryUncertain, err)
 			} else {
@@ -624,7 +677,7 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	oldFinal, _, _ := factoryFinal(before)
 	dispatched = true
 	driver := factoryUsageDriver(item, effect, factoryRolePhase(worker.Role))
-	h, err := rt.reg.StartPromptAttributed(ctx, worker.SessionID, prompt, driver)
+	h, err := rt.reg.StartPromptRouted(ctx, worker.SessionID, prompt, driver, factoryWorkerTurnRoute(effect))
 	if err != nil {
 		return result, err
 	}
@@ -641,6 +694,15 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 			// The owner's gate refused the turn before it admitted anything, so
 			// nothing started: this is not an unknown outcome.
 			return result, fmt.Errorf("%w: %v", ErrFactoryNotStarted, err)
+		}
+		if capacity := factoryProviderCapacityOf(err, w.providerBudgets()); capacity != nil {
+			// The provider's profile refused the turn with one of the capacity
+			// codes the operator configured for it: the route is temporarily
+			// unavailable, not the provider paused. Whether the turn did
+			// anything decides how it is sent again.
+			after, aerr := rt.reg.Stack(ctx, worker.SessionID, 0)
+			capacity.Progressed = factoryProviderTurnProgressed(before, after, aerr)
+			return result, capacity
 		}
 		if limited := factoryProviderLimitOf(err); limited != nil {
 			// The agent ended the turn because its model provider refused it
@@ -1348,7 +1410,7 @@ func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect 
 	result = FactoryOutcome{EffectID: effect.ID}
 	dispatched := false
 	defer func() {
-		if err != nil && !errors.Is(err, ErrFactoryRefused) && !errors.Is(err, ErrFactoryNotStarted) && !errors.Is(err, ErrFactoryUncertain) && !errors.Is(err, ErrFactoryInvalidResult) && !errors.Is(err, ErrFactoryWorkerFailed) && !errors.Is(err, ErrFactoryYielded) && !isFactoryProviderLimited(err) {
+		if err != nil && !errors.Is(err, ErrFactoryRefused) && !errors.Is(err, ErrFactoryNotStarted) && !errors.Is(err, ErrFactoryUncertain) && !errors.Is(err, ErrFactoryInvalidResult) && !errors.Is(err, ErrFactoryWorkerFailed) && !errors.Is(err, ErrFactoryYielded) && !isFactoryProviderLimited(err) && !isFactoryProviderCapacity(err) {
 			if dispatched {
 				err = fmt.Errorf("%w: %v", ErrFactoryUncertain, err)
 			} else {
@@ -1397,7 +1459,7 @@ func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect 
 	// phase and attribution; a replacement worker is dispatched through the
 	// same path with the same effect identity.
 	driver := factoryUsageDriver(item, effect, factoryRolePhase(worker.Role))
-	h, err := rt.reg.StartPromptAttributed(ctx, worker.SessionID, prompt, driver)
+	h, err := rt.reg.StartPromptRouted(ctx, worker.SessionID, prompt, driver, factoryWorkerTurnRoute(effect))
 	if err != nil {
 		return result, err
 	}
@@ -1412,6 +1474,14 @@ func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect 
 			// The owner's gate refused the turn before it admitted anything, so
 			// nothing started: this is not an unknown outcome.
 			return result, fmt.Errorf("%w: %v", ErrFactoryNotStarted, err)
+		}
+		if capacity := factoryProviderCapacityOf(err, w.providerBudgets()); capacity != nil {
+			// The provider's profile refused the continuation with one of the
+			// capacity codes the operator configured for it: the route is
+			// temporarily unavailable, not the provider paused.
+			after, aerr := rt.reg.Stack(ctx, worker.SessionID, 0)
+			capacity.Progressed = factoryProviderTurnProgressed(before, after, aerr)
+			return result, capacity
 		}
 		if limited := factoryProviderLimitOf(err); limited != nil {
 			// The agent ended the turn because its model provider refused it
@@ -1738,8 +1808,12 @@ func (w *factoryWorkers) Observe(ctx context.Context, item FactoryItem) (Factory
 		if w.fleet.agentStaleAt(rt) {
 			obs.StaleWorkers = append(obs.StaleWorkers, worker.AgentID)
 		}
-		if info, ok := rt.reg.lookup(worker.SessionID); ok {
-			obs.TurnIdle = !info.Busy && rt.reg.Pending(worker.SessionID) == ""
+		if _, ok := rt.reg.lookup(worker.SessionID); ok {
+			// A cached "running" unchanged for longer than the stale bound
+			// is confirmed with the agent itself: an agent that answers
+			// idle, or whose recorded process is gone, is treated as idle
+			// and the record corrected, so the item is not held by it.
+			obs.TurnIdle = !w.fleet.workerRunning(ctx, rt, worker.SessionID) && rt.reg.Pending(worker.SessionID) == ""
 		}
 		if raw, err := rt.child.Request(ctx, "session/end_work", map[string]any{"sessionId": worker.SessionID}); err == nil {
 			obs.ActiveWorkKnown, obs.WorkIdle = decodeFactoryWork(raw)
@@ -1861,8 +1935,8 @@ func (f *Fleet) ParkFactoryWorker(ctx context.Context, worker FactoryWorker) err
 // for an answer, work whose state cannot be read and work that is not idle are
 // all refused, so a stop never ends a turn on a guess.
 func (f *Fleet) confirmFactoryRuntimeIdle(ctx context.Context, rt *agentRuntime, worker FactoryWorker) error {
-	info, ok := rt.reg.lookup(worker.SessionID)
-	if !ok || info.Busy || rt.reg.Pending(worker.SessionID) != "" {
+	_, ok := rt.reg.lookup(worker.SessionID)
+	if !ok || f.workerRunning(ctx, rt, worker.SessionID) || rt.reg.Pending(worker.SessionID) != "" {
 		return fmt.Errorf("factory: turn is not confirmed idle")
 	}
 	raw, err := rt.child.Request(ctx, "session/end_work", map[string]any{"sessionId": worker.SessionID})

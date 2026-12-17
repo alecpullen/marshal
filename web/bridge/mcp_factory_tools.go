@@ -1176,7 +1176,7 @@ func (s *Server) factoryToolCreateDraft(w http.ResponseWriter, c MCPClient, id j
 		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "requestId is required"})
 		return
 	}
-	req, err := s.factoryToolProposal(a.ProjectID, a.RequestID, a.Title, a.Plan, a.Spec, a.PlanSource, a.SpecSource, a.Config, a.Needs, a.NotAlongside)
+	req, err := s.factoryToolProposal(a.ProjectID, a.RequestID, a.Title, a.Plan, a.Spec, a.PlanSource, a.SpecSource, a.Config, a.Needs, a.NotAlongside, a.AcceptanceCriteria)
 	if err != nil {
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
 		return
@@ -1645,7 +1645,7 @@ func (s *Server) factoryToolSubmissionPlan(work *factoryToolSubmissionWork, a fa
 	// The plan's request identity is the call's and its key, so a repeat of the
 	// call names the drafts the first attempt wrote (plan 6, finding 2).
 	req, err := s.factoryToolProposal(a.ProjectID, factorySubmissionPlanRequest(a.RequestID, key),
-		plan.Title, plan.Plan, planSpec, plan.PlanSource, planSpecSource, config, plan.Needs, plan.NotAlongside)
+		plan.Title, plan.Plan, planSpec, plan.PlanSource, planSpecSource, config, plan.Needs, plan.NotAlongside, plan.AcceptanceCriteria)
 	if err != nil {
 		return factoryToolSubmissionPrepared{}, factorySubmissionRefusalField(err, at, plan.Config, a.Defaults)
 	}
@@ -1763,7 +1763,18 @@ func (s *Server) factoryToolDryRunSubmit(w http.ResponseWriter, id json.RawMessa
 		// The plan's edges are answered as sent: a "key:" edge names a plan of
 		// this submission, and nothing has been written that could give it an
 		// id (spec 2 D4).
-		result.Items = append(result.Items, factoryDryRunItem(prepared.Plan.Key, prepared.Plan.Resolved, prepared.Sources))
+		item := factoryDryRunItem(prepared.Plan.Key, prepared.Plan.Resolved, prepared.Sources)
+		if len(prepared.Plan.Resolved.AcceptanceCriteria) > 0 {
+			evidence, evidenceErr := dry.DryRunAcceptanceCriteria(prepared.Plan.Resolved.Config.ProjectRoot, prepared.Plan.Resolved.AcceptanceCriteria)
+			if evidenceErr != nil {
+				refused := factoryDryRunItemOfArgs(strings.TrimSpace(plan.Key), plan)
+				refused.Refusal = factoryRefusalViewOf(evidenceErr)
+				result.Items = append(result.Items, refused)
+				continue
+			}
+			item.AcceptanceCriteria = evidence
+		}
+		result.Items = append(result.Items, item)
 	}
 	if len(resolved) > 0 {
 		if _, err := s.factoryToolSubmissionPrincipal(c, a.ProjectID, resolved); err != nil {
@@ -1976,7 +1987,7 @@ func (s *Server) factoryToolUpdateDraft(w http.ResponseWriter, c MCPClient, id j
 		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "expectedVersion is required"})
 		return
 	}
-	req, err := s.factoryToolProposal(a.ProjectID, a.RequestID, a.Title, a.Plan, a.Spec, a.PlanSource, a.SpecSource, a.Config, a.Needs, a.NotAlongside)
+	req, err := s.factoryToolProposal(a.ProjectID, a.RequestID, a.Title, a.Plan, a.Spec, a.PlanSource, a.SpecSource, a.Config, a.Needs, a.NotAlongside, a.AcceptanceCriteria)
 	if err != nil {
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
 		return
@@ -3218,7 +3229,7 @@ func (s *Server) factoryToolAct(w http.ResponseWriter, r *http.Request, c MCPCli
 	// makes, because those are what the person is agreeing to.
 	summaryArgs := factorySummaryArgs{}
 	if len(a.Items) == 1 {
-		summaryArgs = factorySummaryArgs{Rounds: a.Items[0].Rounds, Head: a.Items[0].Head, Choice: a.Items[0].Choice}
+		summaryArgs = factorySummaryArgs{Rounds: a.Items[0].Rounds, Merges: a.Items[0].Merges, Head: a.Items[0].Head, Choice: a.Items[0].Choice}
 	}
 	summaryArgs.Routes = factoryRouteWords(routes)
 	summary := factoryActSummary(action, items, summaryArgs)
@@ -3393,6 +3404,12 @@ func factoryActArgsRefusal(action string, entry factoryToolActItemArg, item Fact
 	if action != "retry" && entry.Rounds != 0 {
 		return refuse("rounds", "rounds is the argument a retry takes")
 	}
+	if entry.Merges < 0 {
+		return refuse("merges", "merges cannot be negative")
+	}
+	if action != "retry" && entry.Merges != 0 {
+		return refuse("merges", "merges is the argument a retry takes")
+	}
 	if action != "drop_need" && strings.TrimSpace(entry.NeedID) != "" {
 		return refuse("needId", "needId is the argument a drop_need takes")
 	}
@@ -3452,6 +3469,7 @@ func factoryActCommand(action string, entry factoryToolActItemArg, item FactoryI
 	switch action {
 	case "retry":
 		cmd.AdditionalRounds = entry.Rounds
+		cmd.AdditionalMerges = entry.Merges
 		cmd.Reason = factoryActReason(reason, action)
 	case "adopt_head":
 		// The head the person confirmed travels with the command, so the apply
@@ -3503,12 +3521,13 @@ func factoryActRequestID(callRequestID, itemID string) string {
 // rounds is no evidence for five, nor for another head, so the arguments the
 // confirmation words are the arguments the receipt covers (design D5).
 func factoryActTargetArguments(action string, a factoryToolActArgs) []string {
-	out := make([]string, 0, 5+5*len(a.Items))
+	out := make([]string, 0, 6+6*len(a.Items))
 	out = append(out, action, strings.TrimSpace(a.Reason),
 		string(bytes.TrimSpace(a.ImplementerRouting)), string(bytes.TrimSpace(a.ReviewerRouting)), string(bytes.TrimSpace(a.FollowUpReviewerRouting)))
 	for _, entry := range a.Items {
 		out = append(out,
 			strconv.Itoa(entry.Rounds),
+			strconv.Itoa(entry.Merges),
 			strings.TrimSpace(entry.NeedID),
 			strings.TrimSpace(entry.Head),
 			strings.TrimSpace(entry.Choice),
@@ -3762,7 +3781,7 @@ func (s *Server) factoryToolMutationRoot(projectID string) (string, error) {
 // included: they ride the same FactoryCreate the store checks and writes. The
 // sources are request options the same record carries, so the bridge reads them
 // once, outside the policy lock, exactly as it reads the text.
-func (s *Server) factoryToolProposal(projectID, requestID, title, plan, spec string, planSource, specSource *FactorySourceRef, rawConfig json.RawMessage, needs, notAlongside []string) (FactoryCreate, error) {
+func (s *Server) factoryToolProposal(projectID, requestID, title, plan, spec string, planSource, specSource *FactorySourceRef, rawConfig json.RawMessage, needs, notAlongside []string, criteria []FactoryAcceptanceCriterion) (FactoryCreate, error) {
 	root, err := s.factoryToolMutationRoot(projectID)
 	if err != nil {
 		return FactoryCreate{}, err
@@ -3776,6 +3795,7 @@ func (s *Server) factoryToolProposal(projectID, requestID, title, plan, spec str
 		RequestID: requestID, Title: title, Plan: plan, Spec: spec, Config: config,
 		PlanSource: planSource, SpecSource: specSource,
 		Needs: needs, NotAlongside: notAlongside,
+		AcceptanceCriteria: criteria,
 	}, nil
 }
 
@@ -4777,6 +4797,10 @@ type factoryToolCreateArgs struct {
 	// member (spec 4 D5). It is optional and, unlike an update's, part of the
 	// request: the draft a create makes is the one that call described.
 	SubmissionID string `json:"submissionId,omitempty"`
+	// AcceptanceCriteria are the draft's structured acceptance criteria (design
+	// D4). They are optional, so a prose-only plan is exactly the request it
+	// always was.
+	AcceptanceCriteria []FactoryAcceptanceCriterion `json:"acceptanceCriteria,omitempty"`
 }
 
 type factoryToolUpdateArgs struct {
@@ -4814,6 +4838,10 @@ type factoryToolUpdateArgs struct {
 	// is a pointer because those three are different requests, and it is a request
 	// option outside the replacement's hashed content (decision 4).
 	SubmissionID *string `json:"submissionId,omitempty"`
+	// AcceptanceCriteria replaces the draft's structured criteria (design D4).
+	// An absent list leaves the draft with none, as a replacement restates the
+	// draft it writes.
+	AcceptanceCriteria []FactoryAcceptanceCriterion `json:"acceptanceCriteria,omitempty"`
 }
 
 type factoryToolRankArgs struct {
@@ -4893,6 +4921,7 @@ type factoryToolActItemArg struct {
 	ItemID          string `json:"itemId"`
 	ExpectedVersion uint64 `json:"expectedVersion"`
 	Rounds          int    `json:"rounds"`
+	Merges          int    `json:"merges"`
 	NeedID          string `json:"needId"`
 	Head            string `json:"head"`
 	Choice          string `json:"choice"`
@@ -5001,6 +5030,9 @@ type factoryToolSubmitPlanArgs struct {
 	Needs          []string          `json:"needs"`
 	NotAlongside   []string          `json:"notAlongside"`
 	BacklogEntryID string            `json:"backlogEntryId"`
+	// AcceptanceCriteria are this plan's structured acceptance criteria (design
+	// D4), optional like a create's.
+	AcceptanceCriteria []FactoryAcceptanceCriterion `json:"acceptanceCriteria,omitempty"`
 }
 
 // factoryToolSubmitApprove is the approval a submission asks for. The authority
@@ -5505,6 +5537,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 				"expectedChecks":           map[string]any{"type": "array", "items": map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"kind": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"}, "appId": map[string]any{"type": "integer"}}, "required": []string{"kind", "name"}}},
 				"noRequiredCiAcknowledged": map[string]any{"type": "boolean"},
 				"maxRounds":                map[string]any{"type": "integer", "minimum": 0},
+				"maxMerges":                map[string]any{"type": "integer", "minimum": 0},
 				"ciPollSeconds":            map[string]any{"type": "integer", "minimum": 0},
 				"ciWaitSeconds":            map[string]any{"type": "integer", "minimum": 0},
 			},
@@ -5987,6 +6020,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 								"itemId":          itemID,
 								"expectedVersion": expectedVersion,
 								"rounds":          map[string]any{"type": "integer", "minimum": 0, "description": "Additional retry rounds a retry grants"},
+								"merges":          map[string]any{"type": "integer", "minimum": 0, "description": "Additional conflict merges a retry grants past the merge cap"},
 								"needId":          map[string]any{"type": "string", "description": "The need a drop_need drops; omit for the one the decision names"},
 								"head":            map[string]any{"type": "string", "description": "The head an adopt_head adopts: the call is refused if the pull request's head is no longer this one"},
 								"choice":          map[string]any{"type": "string", "enum": factoryDeliveryChoices, "description": "The delivery choice a delivery_choice makes: finish ends the run where the merged pull request left it, new_pr continues it in a new pull request, hand_over moves its work to a new draft"},

@@ -31,7 +31,14 @@ void main() {
         if (byMethod != 0) return byMethod;
         final byHttp = (a['http'] as String).compareTo(b['http'] as String);
         if (byHttp != 0) return byHttp;
-        return (a['path'] as String).compareTo(b['path'] as String);
+        final byPath = (a['path'] as String).compareTo(b['path'] as String);
+        if (byPath != 0) return byPath;
+        // A method can send more than one shape that ties on all three —
+        // `factoryClosedItems` with and without a cursor. List.sort is not
+        // stable, and where it puts a tie depends on the list's length, so a
+        // method added elsewhere reorders them. Compare the whole record
+        // instead: equal records are the same request in either order.
+        return jsonEncode(a).compareTo(jsonEncode(b));
       });
     final encoded = '${const JsonEncoder.withIndent('  ').convert(records)}\n';
 
@@ -361,6 +368,7 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   await r.call('daemon', c.daemon);
   await r.call('startDrain', () => c.startDrain('inst-1', 'target-1', 1));
   await r.call('withdrawDrain', () => c.withdrawDrain('inst-1', 'drain-1'));
+  await r.call('yieldDrain', () => c.yieldDrain('inst-1', 'drain-1'));
   await r.call('hosts', c.hosts);
   await r.call(
     'addHost',
@@ -686,6 +694,19 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   await r.call('providerTemplates', c.providerTemplates);
   await r.call('providerUsage', c.providerUsage);
   await r.call(
+    'createProvider',
+    () => c.createProvider(
+      const ProviderCreate(
+        name: 'provider-1',
+        type: 'openai_compatible',
+        baseURL: 'https://example.invalid/v1',
+        apiKey: 'sk-secret',
+        toolCalling: true,
+        headers: {'X-Wait-For-Slot': 'slot-1'},
+      ),
+    ),
+  );
+  await r.call(
     'setProviders',
     () => c.setProviders(const ProvidersUpdate(providers: {})),
   );
@@ -1005,6 +1026,7 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
     () => c.startBacklogEntry('entry-1', 'request-1', 1),
   );
   await r.call('factorySettingsVersion', () => c.factorySettingsVersion(root));
+  await r.call('factoryDefaults', () => c.factoryDefaults(root));
   await r.call('projectSettings', () => c.projectSettings(root));
   await r.call(
     'putProjectSettings',

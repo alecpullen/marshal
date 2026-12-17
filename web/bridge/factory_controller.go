@@ -172,6 +172,50 @@ func factoryRoundCheckPassed(r FactoryRound, key FactoryCheckKey) bool {
 	return passed
 }
 
+// factoryRoundHeadsMoved journals a head the factory moved its round and its
+// delivery pull request onto: the merge of a target an update made, and the
+// merge a fresh run pushed (design D6, fresh-ci-run).
+//
+//   - The target the merge is the commit the round now stands on and the base
+//     the delivery pull request records: pushing the merge makes the forge
+//     report that commit, exactly as it does after a conflict repair, so the
+//     next observation reads the factory's own base move
+//     (factoryRoundMovedOffBase). The item's planned base is not moved, which
+//     is what marks the round as moved off it.
+//   - The checks of the old head ran against the old target: the item waits
+//     for the forge to report on this one, so the evidence, the re-runs and the
+//     target wait of the old head go.
+//   - The project's check ran on the merged tree before it was pushed, so the
+//     round says so exactly as it does after a publish (design C4, decision
+//     6), and the review the round had describes the item's own patches still
+//     when the merge left them as they were (as a restack's carried review
+//     does, spec §4.3).
+func factoryRoundHeadsMoved(i *FactoryItem, outcome FactoryOutcome, now time.Time, effectID, message string) {
+	if len(i.PRs) > 0 {
+		i.PRs[len(i.PRs)-1].HeadSHA = outcome.HeadSHA
+		i.PRs[len(i.PRs)-1].BaseSHA = outcome.BaseSHA
+	}
+	if len(i.Rounds) > 0 {
+		r := &i.Rounds[len(i.Rounds)-1]
+		r.BaseSHA = outcome.BaseSHA
+		r.HeadSHA = outcome.HeadSHA
+		r.TreeSHA = outcome.TreeSHA
+		r.CI = nil
+		r.Reruns = nil
+		r.TargetWait = nil
+		r.CarriedReviewFrom = ""
+		factoryRoundPrePushPassed(i, now, effectID, outcome)
+		if outcome.Report != nil && outcome.Report.HeadSHA != "" {
+			r.CarriedReviewFrom = outcome.Report.HeadSHA
+		}
+		if !factoryRoundAcceptanceApplies(*i, *r) {
+			r.Acceptance = nil
+		}
+	}
+	i.State = "checking"
+	i.History = append(i.History, FactoryEvent{At: now, Kind: factoryEventChecksStarted, Message: message})
+}
+
 // factoryRoundAdoptCI copies freshly observed CI evidence onto the round and
 // records a re-run that passed as flaky, with the failed run's link (design D6).
 func factoryRoundAdoptCI(r *FactoryRound, ci *FactoryCI) {
@@ -269,13 +313,23 @@ func factoryRerunPending(rr FactoryCheckRerun, c FactoryCheck, conf FactoryConfi
 
 // factoryRoundConfirmFailedCI decides what to do about the failed checks on the
 // round's head before the item is sent back for them (design D6). wait means the
-// item waits for a re-run's result or on the target branch; rerun means the pass
-// derives the re-run step. Neither means the item is sent back as before.
-func factoryRoundConfirmFailedCI(i *FactoryItem, r *FactoryRound, observed FactoryObservation, now time.Time) (wait, rerun bool) {
+// item waits for a re-run's, a fresh run's or the target branch's result; step
+// is the confirmation step the pass derives — "rerun" for a check whose run is
+// on the target as it is now, and "freshrun" for one whose run merged an
+// older target, which is never re-run in place (design D6, fresh-ci-run).
+// Neither means the item is sent back as before.
+//
+// The target branch's head the factory read is recorded on the round, so the
+// repair this pass opens, and the round it costs, can say whether the failing
+// checks ran against the target as it is now (factoryRoundChecksStale).
+func factoryRoundConfirmFailedCI(i *FactoryItem, r *FactoryRound, observed FactoryObservation, now time.Time) (wait bool, step string) {
 	failed := factoryRoundFailedChecks(*r)
 	if len(failed) == 0 {
 		factoryRoundClearTargetWait(i, r, now, "the round's checks no longer fail; the wait on the target ends")
-		return false, false
+		return false, ""
+	}
+	if observed.TargetCheckHead != "" {
+		r.TargetHead = observed.TargetCheckHead
 	}
 	// A failure the target branch's current head also has, in the same check,
 	// is the target's: the item waits on the target, as it waits on a need, and
@@ -292,14 +346,14 @@ func factoryRoundConfirmFailedCI(i *FactoryItem, r *FactoryRound, observed Facto
 			}
 		}
 		i.State = "checking"
-		return true, false
+		return true, ""
 	}
 	if r.TargetWait != nil {
 		if !observed.TargetChecked {
 			// This pass carries no answer about the target — a status
 			// derivation, or a caller with no observation — so the wait stands.
 			i.State = "checking"
-			return true, false
+			return true, ""
 		}
 		factoryRoundClearTargetWait(i, r, now, "the target branch's head no longer fails the check, or the forge could not say; the item carries on")
 	}
@@ -310,7 +364,7 @@ func factoryRoundConfirmFailedCI(i *FactoryItem, r *FactoryRound, observed Facto
 	for _, c := range failed {
 		if rr, ok := factoryRoundRerun(*r, c.Key); ok && factoryRerunPending(rr, c, conf, now) {
 			i.State = "checking"
-			return true, false
+			return true, ""
 		}
 	}
 	var need []FactoryCheck
@@ -323,8 +377,37 @@ func factoryRoundConfirmFailedCI(i *FactoryItem, r *FactoryRound, observed Facto
 		}
 		need = append(need, c)
 	}
-	if len(need) == 0 || !observed.CheckReRunnable {
-		return false, false
+	if len(need) == 0 {
+		return false, ""
+	}
+	// A failed check whose run merged with a target that is no longer the
+	// target branch's head is never re-run in place: the re-run would test that
+	// old merge again. D6's confirmation asks for a fresh run instead (design
+	// D6, fresh-ci-run), and a forge that cannot say what the run merged
+	// with is treated the same.
+	fresh := false
+	for _, c := range need {
+		if factoryCheckStale(c, observed.TargetCheckHead) {
+			fresh = true
+			break
+		}
+	}
+	if fresh {
+		if !observed.CheckFreshRunnable {
+			return false, ""
+		}
+		if factoryRoundChecksRunning(*r) {
+			i.State = "checking"
+			factoryNoteChecksWait(i, *r, conf, now)
+			return true, ""
+		}
+		if factoryRerunDeferredOut(*i) {
+			return false, ""
+		}
+		return false, "freshrun"
+	}
+	if !observed.CheckReRunnable {
+		return false, ""
 	}
 	// The forge refuses to re-run a workflow that is still running, so the
 	// failed check is re-run once the run's other jobs have finished. A forge
@@ -332,12 +415,51 @@ func factoryRoundConfirmFailedCI(i *FactoryItem, r *FactoryRound, observed Facto
 	if factoryRoundChecksRunning(*r) {
 		i.State = "checking"
 		factoryNoteChecksWait(i, *r, conf, now)
-		return true, false
+		return true, ""
 	}
 	if factoryRerunDeferredOut(*i) {
-		return false, false
+		return false, ""
 	}
-	return false, true
+	return false, "rerun"
+}
+
+// factoryCheckStale reports whether the failed check c ran against an older
+// target than the target branch's head the factory read as target (design D6,
+// fresh-ci-run). A check whose run merged with the target as it is now is not
+// stale; one whose base the forge could not say, or a target head the factory
+// could not read, is treated as stale, because nothing says the run tested the
+// target it has now.
+func factoryCheckStale(c FactoryCheck, target string) bool {
+	return c.RunBase == "" || target == "" || c.RunBase != target
+}
+
+// factoryRoundChecksStale reports whether every failed check on the round ran
+// against an older target than the one the factory read when it confirmed them
+// (design D6, fresh-ci-run). A round whose checks the forge could not place,
+// or whose target head was never read, is not known to be stale, so the round
+// costs its allowance as it always did.
+//
+// The unknown base differs from factoryCheckStale on purpose: there, nothing
+// says the run tested the target it has now, so D6's confirmation asks for a
+// fresh run (a fresh run is "skipped" when the forge cannot ask for one, and
+// the item goes back as it always did). Here, decision 4 costs no allowance
+// only for a round whose checks "ran against an older target": an unknown
+// base does not say that, so a forge that cannot place a run leaves the round
+// costing its allowance and the item repair as it always did.
+func factoryRoundChecksStale(r FactoryRound) bool {
+	if r.TargetHead == "" {
+		return false
+	}
+	failed := factoryRoundFailedChecks(r)
+	if len(failed) == 0 {
+		return false
+	}
+	for _, c := range failed {
+		if c.RunBase == "" || c.RunBase == r.TargetHead {
+			return false
+		}
+	}
+	return true
 }
 func factoryAllowance(i FactoryItem) int {
 	n := 0
@@ -407,6 +529,19 @@ func factoryRoundOpensRepair(i FactoryItem, round, at int) bool {
 		}
 	}
 	return factoryRoundSpends(factoryRoundCauseNames(i, round, at))
+}
+
+// factoryRoundOpensConflict reports whether the implement round the pass would
+// open is a new round with the conflict cause — a merge of the target or of a
+// need. The merge cap counts these, whether the merge runs alone or rides with
+// a repair (design D1, D3).
+func factoryRoundOpensConflict(i FactoryItem, round, at int) bool {
+	for _, r := range i.Rounds {
+		if r.Number == round {
+			return false
+		}
+	}
+	return factoryCauseNamed(factoryRoundCauseNames(i, round, at), contract.FactoryRoundCauseConflict)
 }
 
 // factoryRoundNumbered is the round numbered round, and whether the journal
@@ -827,6 +962,24 @@ func factoryResumeTo(i FactoryItem, now time.Time) string {
 				AdditionalRounds: need,
 				At:               at,
 			})
+		case "merge_cap":
+			// A merge-cap stop is cleared by a grant for merges, not rounds: the
+			// simulated grant is what a valid retry would carry, so the status
+			// names the step the retry continues into instead of the same stop.
+			at := now
+			for _, r := range cleared.Rounds {
+				if !at.After(r.FinishedAt) {
+					at = r.FinishedAt.Add(time.Nanosecond)
+				}
+			}
+			if len(cleared.Grants) == 0 {
+				cleared.Grants = append(cleared.Grants, FactoryGrant{ID: "synthetic-initial"})
+			}
+			cleared.Grants = append(cleared.Grants, FactoryGrant{
+				ID:               "synthetic-retry",
+				AdditionalMerges: factoryRetryMergesNeeded(cleared),
+				At:               at,
+			})
 		case factoryDecisionRepeatedFailure:
 			// A retry of a repeated failure sends the step again and journals the
 			// floor the count starts from (journal-size design J3). Simulate that
@@ -1167,8 +1320,17 @@ func factoryNextBased(i *FactoryItem, kind, role string, round int, base string,
 		i.State = "checking"
 	case "spawn", "seed", "create_pr":
 		i.State = "preparing"
-	case "rerun":
+	case "rerun", "freshrun":
 		i.State = "checking"
+	case "resume":
+		// The resume runs the step the handed-over worker resumes into: the
+		// item reads as waiting on the factory for the whole hand-over, and
+		// never on a person in between.
+		if role == "reviewer" {
+			i.State = "reviewing"
+		} else {
+			i.State = "implementing"
+		}
 	case "restack", "update":
 		// The item holds its place while its commits are replayed onto the base
 		// its needs moved to, or the target that moved is merged into them; the
@@ -1544,6 +1706,10 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 		// the one the journal recorded, so a pull request somebody else pushed to
 		// is still a change outside the factory's ownership.
 		if target := factoryReadyConflictTarget(i, observed); target != "" && factoryPRMatches(i, *observed.PR) && observed.PR.HeadSHA == i.PRs[len(i.PRs)-1].HeadSHA && factoryReadyNeedsMet(view, i) {
+			if factoryConflictCapSpent(i) {
+				factoryDecision(&i, "merge_cap", factoryConflictCapReason(i), now)
+				return i, nil, nil
+			}
 			e := factoryNext(&i, "set_draft", "", 0, now)
 			i.State = "checking"
 			i.History = append(i.History, FactoryEvent{At: now, Kind: factoryEventReadyConflicting, EffectID: e.ID, Message: fmt.Sprintf("delivery PR #%d conflicts with %s; returning it to draft so the implementer can merge %s", observed.PR.Number, factoryTargetBranch(i), target)})
@@ -1995,10 +2161,13 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				kind = "implement"
 				role = "implementer"
 			}
-		case "park", "rerun":
+		case "park", "rerun", "freshrun":
 			// A completed re-run waits on the same join the reviewer's park
 			// does: the round's checks are read again, and a pass clears the
 			// failure while a second failure sends the item back (design D6).
+			// A fresh run waits the same way: a forge that could not ask for
+			// one is recorded skipped, and the round's checks are read again
+			// (design D6, fresh-ci-run).
 			if last.ResumeTo != "" && last.ResumeTo != "park" && last.ResumeTo != "resume" {
 				// A park that handed the item to the person: the step it was
 				// waiting for is the step it continues into once the decision
@@ -2052,8 +2221,10 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				// workflow run from the forge, so what the factory is waiting
 				// for would never come. That is checked before the wait, and
 				// before the wait's timeout, which is a question for a person
-				// the repair can answer.
-				conflictTarget := factoryConflictTarget(i, observed)
+				// the repair can answer. A conflict seen while a review or a
+				// check result for the current head is in flight is recorded
+				// and waits; the next round carries the merge (design D3).
+				conflictTarget := factoryConflictResumeTarget(i, observed)
 				evidence := r.CI != nil && r.CI.HeadSHA == r.HeadSHA
 				if !evidence && conflictTarget == "" {
 					i.State = "checking"
@@ -2073,6 +2244,19 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 					// that failed on the new base: those are a reviewer's to
 					// read and a repair's to answer, as on any other head.
 					if ciState == "passed" && (factoryReviewCarried(i) || factoryRoundReviewed(i, *r)) {
+						if conflictTarget != "" {
+							// The review the restack carried is clean and describes
+							// this head: with nothing in flight, the conflict is the
+							// merge-only round (design D3).
+							if factoryConflictCapSpent(i) {
+								factoryDecision(&i, "merge_cap", factoryConflictCapReason(i), now)
+								return i, nil, nil
+							}
+							kind = "resume"
+							role = "implementer"
+							conflictRepair = conflictTarget
+							break
+						}
 						// The restack replayed the reviewed patches onto the new
 						// base, so the review the item already had describes this
 						// head (spec §4.3); the same holds after a describe step
@@ -2081,6 +2265,11 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 						kind = "set_ready"
 						role = ""
 						break
+					}
+					if conflictTarget != "" {
+						// The checks have answered and a review is about to run:
+						// the conflict is recorded and waits for it (design D3).
+						factoryRecordPendingConflict(&i, conflictTarget, now)
 					}
 					if ciState == "failed" {
 						// A clear Go test failure on this head is the approved
@@ -2099,7 +2288,18 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 					kind = "spawn"
 					role = "reviewer"
 				case "waiting":
+					if conflictTarget != "" && factoryCIPendingForHead(r.CI, r.HeadSHA) {
+						// A check on this head is still running: hold the conflict
+						// resume for its result, record it, and let the next round
+						// carry it (design D3).
+						factoryRecordPendingConflict(&i, conflictTarget, now)
+						conflictTarget = ""
+					}
 					if conflictTarget != "" {
+						if factoryConflictCapSpent(i) {
+							factoryDecision(&i, "merge_cap", factoryConflictCapReason(i), now)
+							return i, nil, nil
+						}
 						kind = "resume"
 						role = "implementer"
 						conflictRepair = conflictTarget
@@ -2188,8 +2388,22 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				// from the forge, so the checks this join waits for would never
 				// come: the repair that merges the target is derived here, exactly
 				// as it is before the reviewer runs (spec §4.3). It is the one
-				// repair, and it carries the review's findings too.
-				if conflictTarget := factoryConflictTarget(i, observed); conflictTarget != "" {
+				// repair, and it carries the review's findings too. A conflict
+				// seen while a check for the current head is still running waits
+				// for its result; the journal records it so the next round
+				// carries the merge (design D3).
+				conflictTarget := factoryConflictResumeTarget(i, observed)
+				if conflictTarget != "" && ciState == "waiting" && factoryCIPendingForHead(r.CI, r.HeadSHA) {
+					factoryRecordPendingConflict(&i, conflictTarget, now)
+					i.State = "checking"
+					factoryNoteChecksWait(&i, *r, conf, now)
+					return i, nil, nil
+				}
+				if conflictTarget != "" {
+					if factoryConflictCapSpent(i) {
+						factoryDecision(&i, "merge_cap", factoryConflictCapReason(i), now)
+						return i, nil, nil
+					}
 					kind = "resume"
 					role = "implementer"
 					conflictRepair = conflictTarget
@@ -2217,15 +2431,15 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 						return i, nil, nil
 					}
 					if ciState == "failed" {
-						wait, rerun := factoryRoundConfirmFailedCI(&i, r, observed, now)
+						wait, step := factoryRoundConfirmFailedCI(&i, r, observed, now)
 						if wait {
 							return i, nil, nil
 						}
-						if rerun {
-							kind, role = "rerun", ""
+						if step != "" {
+							kind, role = step, ""
 						}
 					}
-					if kind != "rerun" {
+					if kind != "rerun" && kind != "freshrun" {
 						switch {
 						case ciState == "passed" && factoryRoundReviewed(i, *r):
 							// Both clear on the head the round stands on: nothing is left
@@ -2317,6 +2531,10 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				target := strings.TrimSpace(observed.TargetHead)
 				if observed.PR == nil || observed.PR.State != "open" || observed.Error != "" || target == "" {
 					i.State = "checking"
+					return i, nil, nil
+				}
+				if factoryConflictCapSpent(i) {
+					factoryDecision(&i, "merge_cap", factoryConflictCapReason(i), now)
 					return i, nil, nil
 				}
 				kind = "resume"
@@ -2530,6 +2748,13 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				return i, nil, nil
 			}
 		}
+		if kind == "implement" && factoryRoundOpensConflict(i, round, len(i.Effects)) && factoryConflictCapSpent(i) {
+			// Conflict merges are free of the repair allowance but carry a cap
+			// of their own (design D3). Past it the person decides whether main
+			// is moving faster than the work can follow.
+			factoryDecision(&i, "merge_cap", factoryConflictCapReason(i), now)
+			return i, nil, nil
+		}
 		if kind == "implement" && factoryRoundOpensRepair(i, round, len(i.Effects)) && factoryRepairRounds(i)+1 > factoryAllowance(i) && !factoryRestackRepair(last) && factoryRestackRepairPending(i) == nil {
 			reason := "implementation round allowance exhausted"
 			// A conflict the journal still owes a merge of is what the round
@@ -2566,6 +2791,13 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				// that restack moved the item to.
 				base = repair.Outcome.BaseSHA
 			}
+		}
+	}
+	if kind == "review" || (kind == "spawn" && role == "reviewer") || (kind == "park" && role == "reviewer") {
+		// A conflict seen while the review is running is recorded and waits for
+		// the review's result; the next round carries the merge (design D3).
+		if target := factoryConflictTarget(i, observed); target != "" {
+			factoryRecordPendingConflict(&i, target, now)
 		}
 	}
 	if kind == "set_ready" {
@@ -2685,7 +2917,11 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 		// repair to stand on, and the event is what marks it a conflict repair.
 		i.Effects[len(i.Effects)-1].ExpectedBase = conflictRepair
 		e.ExpectedBase = conflictRepair
-		i.History = append(i.History, FactoryEvent{At: now, Kind: "pr_conflicting", EffectID: e.ID, Message: fmt.Sprintf("delivery PR #%d conflicts with %s; resuming the implementer to merge %s", observed.PR.Number, factoryTargetBranch(i), conflictRepair)})
+		number := 0
+		if len(i.PRs) > 0 {
+			number = i.PRs[len(i.PRs)-1].Number
+		}
+		i.History = append(i.History, FactoryEvent{At: now, Kind: "pr_conflicting", EffectID: e.ID, TargetSHA: conflictRepair, Message: fmt.Sprintf("delivery PR #%d conflicts with %s; resuming the implementer to merge %s", number, factoryTargetBranch(i), conflictRepair)})
 	}
 	if kind == "resume" && last != nil && last.Kind == "park" && last.ResumeTo != "" {
 		// The resume that follows a park is journalled as such, so the wait's
@@ -2753,12 +2989,18 @@ func factoryRestackRepair(e *FactoryEffect) bool {
 
 // factoryRoundCalledForRepair reports whether r produced a review finding that
 // sends the item back or a failed CI run that the following round was expected
-// to repair.
+// to repair. A round whose failing checks all ran against an older target did
+// not call for a repair: the failure was only the old merge's, which costs no
+// allowance and from which no no_progress stop follows (design D6,
+// fresh-ci-run).
 func factoryRoundCalledForRepair(i FactoryItem, r FactoryRound) bool {
 	if r.Review != nil && factoryRoundReviewSendsBack(i, r) {
 		return true
 	}
-	return factoryRoundCIState(i, r) == "failed"
+	if factoryRoundCIState(i, r) != "failed" {
+		return false
+	}
+	return !factoryRoundChecksStale(r)
 }
 
 // factoryRoundRepairsNothing reports whether the repair round the pass would
@@ -3429,43 +3671,26 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 		if outcome.BaseSHA == "" || outcome.HeadSHA == "" || outcome.TreeSHA == "" {
 			return item, fmt.Errorf("factory: missing update evidence")
 		}
-		// The target the update merged is the commit the round now stands on
-		// and the base the delivery pull request records: pushing the merge
-		// makes the forge report that commit, exactly as it does after a
-		// conflict repair, so the next observation reads the factory's own
-		// base move (factoryRoundMovedOffBase). The item's planned base is not
-		// moved, which is what marks the round as moved off it.
-		if len(i.PRs) > 0 {
-			i.PRs[len(i.PRs)-1].HeadSHA = outcome.HeadSHA
-			i.PRs[len(i.PRs)-1].BaseSHA = outcome.BaseSHA
-		}
-		if len(i.Rounds) > 0 {
+		factoryRoundHeadsMoved(&i, outcome, now, effectID, "the update merged the target branch's head and pushed it; the item waits on its checks")
+	case "freshrun":
+		if outcome.HeadSHA == "" || outcome.TreeSHA == "" || outcome.BaseSHA == "" {
+			// The forge could not ask for a fresh run: the check is recorded
+			// as skipped and the item goes back as it always did (design D6,
+			// fresh-ci-run).
+			if len(i.Rounds) == 0 {
+				return item, fmt.Errorf("factory: missing round")
+			}
 			r := &i.Rounds[len(i.Rounds)-1]
-			r.BaseSHA = outcome.BaseSHA
-			r.HeadSHA = outcome.HeadSHA
-			r.TreeSHA = outcome.TreeSHA
-			// The checks of the old head ran against the old target: the item
-			// waits for the forge to report on this one.
-			r.CI = nil
-			r.Reruns = nil
-			r.TargetWait = nil
-			r.CarriedReviewFrom = ""
-			// The project's check ran on the merged tree before it was pushed,
-			// so the round says so exactly as it does after a publish
-			// (design C4, decision 6).
-			factoryRoundPrePushPassed(&i, now, effectID, outcome)
-			if outcome.Report != nil && outcome.Report.HeadSHA != "" {
-				// The merge left the item's own patches as they were, so the
-				// review the round had describes them still (as a restack's
-				// carried review does, spec §4.3).
-				r.CarriedReviewFrom = outcome.Report.HeadSHA
+			for _, rr := range outcome.Reruns {
+				if _, ok := factoryRoundRerun(*r, rr.Key); ok {
+					continue
+				}
+				r.Reruns = append(r.Reruns, rr)
 			}
-			if !factoryRoundAcceptanceApplies(i, *r) {
-				r.Acceptance = nil
-			}
+			i.State = "checking"
+			break
 		}
-		i.State = "checking"
-		i.History = append(i.History, FactoryEvent{At: now, Kind: factoryEventChecksStarted, Message: "the update merged the target branch's head and pushed it; the item waits on its checks"})
+		factoryRoundHeadsMoved(&i, outcome, now, effectID, "the fresh run merged the target branch's head and pushed it; the item waits on its checks")
 	case "create_pr":
 		if outcome.PR == nil || outcome.PR.Number <= 0 || !outcome.PR.Draft {
 			return item, fmt.Errorf("factory: missing draft PR")
@@ -3706,21 +3931,28 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 
 // FactoryController owns scheduling after Task 5 explicitly opens its recovery gate.
 type FactoryController struct {
-	store       *FactoryStore
-	effects     FactoryEffects
-	hosts       map[string]factoryHost
-	now         func() time.Time
-	mu          sync.Mutex
-	ready       bool
-	closing     bool
-	active      sync.WaitGroup
+	store   *FactoryStore
+	effects FactoryEffects
+	hosts   map[string]factoryHost
+	now     func() time.Time
+	mu      sync.Mutex
+	ready   bool
+	closing bool
+	active  sync.WaitGroup
+	// collectors counts the collections a recovery pass handed to a background
+	// goroutine (fast restart, R2 decision 6). Quiesce waits for them for a
+	// bounded time and logs the ones still running by item and effect, so a
+	// collector that ignores its context cannot hold a shutdown open forever.
+	// They are counted apart from active, which holds the dispatch goroutines.
+	collectors  sync.WaitGroup
 	execCancels map[string]context.CancelFunc
-	// collectCancels holds the lifetime of each collection a recovery pass
-	// handed to a background goroutine (fast restart, R2 decision 6). Quiesce
-	// cancels it with execCancels: a collected turn still running must not hold
-	// a graceful shutdown open for its length. The effect stays dispatched, so
-	// the next boot collects it again.
-	collectCancels map[string]context.CancelFunc
+	// collectCancels holds each collection a recovery pass handed to a
+	// background goroutine, keyed by effect (fast restart, R2 decision 6). One
+	// collector runs per effect: a pass that finds the effect already being
+	// collected leaves it alone. Quiesce cancels it with execCancels: a collected
+	// turn still running must not hold a graceful shutdown open for its length.
+	// The effect stays dispatched, so the next boot collects it again.
+	collectCancels map[string]*factoryCollector
 	// Tests may pause after durable dispatch and before execution admission.
 	beforeExecute func()
 	// Tests may pause an admitted goroutine before its adapter call.
@@ -3800,6 +4032,11 @@ type FactoryController struct {
 	// guarded by obsMu. Nil answers nothing.
 	workerRequest func(agentID string) (FactoryWorkerRequest, bool)
 	workerRefuse  func(sessionID, requestID string) error
+	// providerSlotProbe reads how many requests a capped provider profile
+	// holds now from the shared slot lease state, and false when it cannot be
+	// read here (factory_provider_pool_schedule.go). It is guarded by obsMu.
+	// Nil serves no count rather than zero.
+	providerSlotProbe func(provider string, slots int) (int, bool)
 }
 
 func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func() time.Time) *FactoryController {
@@ -3825,7 +4062,7 @@ func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func(
 			hosts[factoryHostLocal] = newFactoryLocalHost(nil, nil, nil)
 		}
 	}
-	return &FactoryController{store: store, effects: effects, hosts: hosts, now: now, execCancels: map[string]context.CancelFunc{}, collectCancels: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, passWatchAfter: time.After, diskSpace: defaultDiskSpace()}
+	return &FactoryController{store: store, effects: effects, hosts: hosts, now: now, execCancels: map[string]context.CancelFunc{}, collectCancels: map[string]*factoryCollector{}, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, passWatchAfter: time.After, diskSpace: defaultDiskSpace()}
 }
 
 // hostFor resolves one host by id, defaulting an item from before placement to
@@ -4222,6 +4459,38 @@ func (c *FactoryController) isReady() bool {
 	return c.ready && !c.closing
 }
 
+// factoryCollectShutdownWait is how long Quiesce waits for the turn collectors
+// it cancelled before it logs the ones still running by item and effect and lets
+// the shutdown continue. It is a var so a test can shorten the bound instead of
+// waiting it out.
+var factoryCollectShutdownWait = 5 * time.Second
+
+// waitCollectors waits for the collections Quiesce cancelled, up to
+// factoryCollectShutdownWait. A collector still running after that is logged by
+// item and effect, and the shutdown continues: the effect stays dispatched for
+// the next boot to collect, and a collector that ignores its context must not
+// hold the shutdown open forever.
+func (c *FactoryController) waitCollectors() {
+	done := make(chan struct{})
+	go func() {
+		c.collectors.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(factoryCollectShutdownWait):
+		c.mu.Lock()
+		stragglers := make(map[string]*factoryCollector, len(c.collectCancels))
+		for effectID, collector := range c.collectCancels {
+			stragglers[effectID] = collector
+		}
+		c.mu.Unlock()
+		for effectID, collector := range stragglers {
+			slog.Default().Warn("webbridge: factory turn collector still running after shutdown", "item", collector.itemID, "effect", effectID)
+		}
+	}
+}
+
 // Quiesce closes dispatch admission and journals unresolved effect outcomes
 // before the owning process releases the factory store.
 func (c *FactoryController) Quiesce() error {
@@ -4233,11 +4502,13 @@ func (c *FactoryController) Quiesce() error {
 	// A collection waits on a turn the agent is still running. Cancelling it
 	// closes the wait rather than making the shutdown wait out the turn; the
 	// effect stays dispatched, so the next boot collects it again (fast
-	// restart, R2 decision 6).
-	for _, cancel := range c.collectCancels {
-		cancel()
+	// restart, R2 decision 6). The wait is bounded: a collector that ignores
+	// its context is logged and left for the next boot to collect.
+	for _, collector := range c.collectCancels {
+		collector.cancel()
 	}
 	c.mu.Unlock()
+	c.waitCollectors()
 	c.active.Wait()
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -4258,6 +4529,14 @@ func (c *FactoryController) Quiesce() error {
 				// journal records it, but no prompt has been sent, so a restart
 				// re-dispatches it rather than trading auto-continuity for a
 				// decision.
+				break
+			}
+			if factoryCollectableTurn(item.Effects[len(item.Effects)-1]) {
+				// A worker turn the next image can collect stays dispatched:
+				// the agent kept the turn running across the restart, and the
+				// next boot collects its outcome from the turn the journal
+				// names (fast restart, R2 decision 6). Marking it uncertain
+				// would ask a person to settle a step the factory can read.
 				break
 			}
 			_, err = c.internalUpdate(item, "shutdown_uncertain", func(dst *FactoryItem) error {
@@ -5912,6 +6191,31 @@ func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e Facto
 		c.mu.Unlock()
 		return nil
 	}
+	// An implementer turn of an approved implementer pool takes the first
+	// route whose profile has a reservation free and is not temporarily
+	// unavailable (factory provider pools design). The selection and the
+	// journal write are both under c.mu, and the reservations are derived
+	// from the journal's unresolved effects, so two scheduler paths cannot
+	// oversubscribe one profile. When no route has room the turn stays
+	// prepared and the next pass after a route settles or its wait lifts
+	// chooses again.
+	var poolRoute *FactoryProviderPoolRoute
+	if e.Kind == "implement" && e.PoolRoute == nil {
+		if routes := factoryApprovedPoolRoutes(i); len(routes) > 0 {
+			settings, _, serr := c.store.HostSettings()
+			if serr != nil {
+				settings = FactoryHostSettings{}
+			}
+			capacity := c.factoryPoolCapacityFor(routes, c.store.List(), settings, c.now())
+			route, ok := factorySelectPoolRoute(routes, capacity, c.now())
+			if !ok {
+				c.mu.Unlock()
+				c.notePoolWant(i, e.Kind, e.WorkerRole)
+				return nil
+			}
+			poolRoute = &route
+		}
+	}
 	// Reserve before prepared → dispatched. A drain that is installing or draining
 	// refuses here, and the effect is left exactly as the journal has it.
 	release, err := c.reserveDispatch(i, e, "dispatch")
@@ -5922,6 +6226,13 @@ func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e Facto
 	dispatched, err := c.internalUpdate(i, "dispatch", func(dst *FactoryItem) error {
 		last := &dst.Effects[len(dst.Effects)-1]
 		last.Status = "dispatched"
+		// The selected route rides the same append that dispatches the turn,
+		// so a restart asks the agent for the turn on the route it was
+		// admitted on, and the reservation it holds is the route's.
+		if poolRoute != nil && last.PoolRoute == nil {
+			route := *poolRoute
+			last.PoolRoute = &route
+		}
 		// The process generation that sent this effect, so a later boot can
 		// prove a restart, and not the step itself, left it in flight (design
 		// D1). It is recorded once, when the effect is first sent: a
@@ -5941,6 +6252,12 @@ func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e Facto
 	if err != nil {
 		release()
 		return err
+	}
+	if n := len(dispatched.Effects); n > 0 && dispatched.Effects[n-1].ID == e.ID {
+		// The effect as the journal holds it now: the append that dispatched
+		// the turn also recorded the route it was admitted on, and the turn
+		// must run on that route rather than the prepared one handed in.
+		e = dispatched.Effects[n-1]
 	}
 	if c.beforeExecute != nil {
 		c.beforeExecute()
@@ -6482,6 +6799,13 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 			// the worker is parked, and the same step resumes on the new build
 			// in the same round (R5 decision 4).
 			return c.settleYielded(dispatched, e)
+		}
+		if capacity := factoryProviderCapacityOf(runErr, c.factoryHostProviderBudgets()); capacity != nil && (e.Kind == "implement" || e.Kind == "describe" || e.Kind == "review") {
+			// The worker's model provider profile refused the turn with a
+			// capacity code the operator configured. The route is temporarily
+			// unavailable, not the provider paused: the turn is sent again,
+			// on overflow when it did nothing (factory_provider_pool_schedule.go).
+			return c.settleProviderCapacity(dispatched, e, capacity)
 		}
 		if limited := factoryProviderLimitOf(runErr); limited != nil && (e.Kind == "implement" || e.Kind == "describe" || e.Kind == "review") {
 			// The worker's model provider refused the turn with a rate, usage
@@ -7025,13 +7349,19 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		if i.State != "draft" {
 			return fmt.Errorf("%w: the item is %s, and only a draft can be approved", ErrFactoryConflict, i.State)
 		}
-		a := FactoryApproval{Revision: uint64(len(i.Approvals) + 1), Plan: i.Draft.Plan, Spec: i.Draft.Spec, PlanFrom: factoryCloneSource(i.Draft.PlanFrom), SpecFrom: factoryCloneSource(i.Draft.SpecFrom), PlanHash: factoryApprovalHash(i.Draft.Plan, i.Draft.Spec, i.Draft.EditSnapshot), Config: factoryCloneConfig(i.Draft.Config), EditSnapshot: factoryCloneSnapshot(i.Draft.EditSnapshot), ApprovedAt: now}
+		if len(i.Draft.AcceptanceCriteria) > 0 && len(c.AcceptanceCriteriaFreeze) == 0 {
+			return fmt.Errorf("%w: acceptance criteria must be resolved against the profile catalog before approval", ErrFactoryConflict)
+		}
+		criteria := factoryCloneResolvedCriteria(c.AcceptanceCriteriaFreeze)
+		criteriaDigest := factoryAcceptanceCriteriaDigest(criteria)
+		a := FactoryApproval{Revision: uint64(len(i.Approvals) + 1), Plan: i.Draft.Plan, Spec: i.Draft.Spec, PlanFrom: factoryCloneSource(i.Draft.PlanFrom), SpecFrom: factoryCloneSource(i.Draft.SpecFrom), PlanHash: factoryApprovalHashWithCriteria(i.Draft.Plan, i.Draft.Spec, i.Draft.EditSnapshot, criteriaDigest), Config: factoryCloneConfig(i.Draft.Config), EditSnapshot: factoryCloneSnapshot(i.Draft.EditSnapshot), AcceptanceCriteria: criteria, AcceptanceCriteriaDigest: criteriaDigest, ApprovedAt: now}
 		if c.ImplementerFreeze != nil && c.ReviewerFreeze != nil {
 			// The resolved pair this revision freezes rides the same append as
 			// the approval, so a later default change cannot reach it.
 			a.ImplementerSubagents, a.ReviewerSubagents = *c.ImplementerFreeze, *c.ReviewerFreeze
 		}
 		a.PrePublish = factoryClonePrePublish(c.PrePublishFreeze)
+		a.ImplementerPoolRoutes = factoryClonePoolRoutes(c.ImplementerPoolFreeze)
 		i.Approvals = append(i.Approvals, a)
 		i.Grants = append(i.Grants, FactoryGrant{ID: c.RequestID, Reason: "initial approval", AdditionalRounds: a.Config.MaxRounds, At: now})
 		i.State = "queued"
@@ -7107,11 +7437,17 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		if c.AdditionalRounds < 0 {
 			return fmt.Errorf("%w: additional rounds cannot be negative", ErrFactoryConflict)
 		}
+		if c.AdditionalMerges < 0 {
+			return fmt.Errorf("%w: additional merges cannot be negative", ErrFactoryConflict)
+		}
 		if strings.TrimSpace(c.Reason) == "" {
 			return fmt.Errorf("%w: a retry needs the person's reason", ErrFactoryConflict)
 		}
 		if c.AdditionalRounds == 0 && factoryRetryNeedsRounds(*i, factoryResumeTo(*i, now)) {
 			return fmt.Errorf("%w: the round allowance is spent; grant rounds to retry", ErrFactoryConflict)
+		}
+		if c.AdditionalMerges == 0 && factoryRetryNeedsMerges(*i, factoryResumeTo(*i, now)) {
+			return fmt.Errorf("%w: the merge cap is spent; grant merges to retry", ErrFactoryConflict)
 		}
 		if n, pending := factoryRevisionActivationPending(*i); pending {
 			// An authorized amendment is waiting for its safe boundary. A
@@ -7127,7 +7463,13 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 				return fmt.Errorf("%w: proposal %s is authorized and waits for a safe boundary; retry it after it activates or supersede it first", ErrFactoryConflict, i.Proposals[n].ID)
 			}
 		}
-		i.Grants = append(i.Grants, FactoryGrant{ID: c.RequestID, Reason: c.Reason, AdditionalRounds: c.AdditionalRounds, At: now})
+		// The merge-cap decision's grant extends the merge cap, never the repair
+		// allowance (design D3): a retry of merge_cap records only merges.
+		rounds := c.AdditionalRounds
+		if i.Decision.Kind == "merge_cap" {
+			rounds = 0
+		}
+		i.Grants = append(i.Grants, FactoryGrant{ID: c.RequestID, Reason: c.Reason, AdditionalRounds: rounds, AdditionalMerges: c.AdditionalMerges, At: now})
 		if c.Replacement != nil {
 			r := *c.Replacement
 			if err := factoryNormalize(&r); err != nil {
@@ -7137,11 +7479,17 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 			// omits the snapshot drops the selection, because the caller said
 			// what this draft is now made of. The record of where the text came
 			// from is taken the same way, for the same reason.
-			a := FactoryApproval{Revision: uint64(len(i.Approvals) + 1), Plan: r.Plan, Spec: r.Spec, PlanFrom: factoryCloneSource(r.PlanFrom), SpecFrom: factoryCloneSource(r.SpecFrom), PlanHash: factoryApprovalHash(r.Plan, r.Spec, r.EditSnapshot), Config: factoryCloneConfig(r.Config), EditSnapshot: factoryCloneSnapshot(r.EditSnapshot), ApprovedAt: now}
+			if len(r.AcceptanceCriteria) > 0 && len(c.AcceptanceCriteriaFreeze) == 0 {
+				return fmt.Errorf("%w: acceptance criteria must be resolved against the profile catalog before approval", ErrFactoryConflict)
+			}
+			criteria := factoryCloneResolvedCriteria(c.AcceptanceCriteriaFreeze)
+			criteriaDigest := factoryAcceptanceCriteriaDigest(criteria)
+			a := FactoryApproval{Revision: uint64(len(i.Approvals) + 1), Plan: r.Plan, Spec: r.Spec, PlanFrom: factoryCloneSource(r.PlanFrom), SpecFrom: factoryCloneSource(r.SpecFrom), PlanHash: factoryApprovalHashWithCriteria(r.Plan, r.Spec, r.EditSnapshot, criteriaDigest), Config: factoryCloneConfig(r.Config), EditSnapshot: factoryCloneSnapshot(r.EditSnapshot), AcceptanceCriteria: criteria, AcceptanceCriteriaDigest: criteriaDigest, ApprovedAt: now}
 			if c.ImplementerFreeze != nil && c.ReviewerFreeze != nil {
 				a.ImplementerSubagents, a.ReviewerSubagents = *c.ImplementerFreeze, *c.ReviewerFreeze
 			}
 			a.PrePublish = factoryClonePrePublish(c.PrePublishFreeze)
+			a.ImplementerPoolRoutes = factoryClonePoolRoutes(c.ImplementerPoolFreeze)
 			i.Approvals = append(i.Approvals, a)
 		} else {
 			// A route-only retry: the plan and the specification are carried
@@ -7374,20 +7722,43 @@ func factoryApplyRevisionPropose(i *FactoryItem, c FactoryCommand, p *factoryPri
 	if p != nil && p.ClientID != "" {
 		createdBy = p.ClientID
 	}
+	// The criteria this proposal would freeze: an explicit list is resolved
+	// and frozen by the caller outside the journal's lock, while an omitted
+	// list inherits the active approval's criteria unchanged. A proposal can
+	// therefore never lower or change approved criteria without naming them,
+	// and a criteria-only change still needs explicit authorization.
+	var criteria []FactoryResolvedAcceptanceCriterion
+	if r.AcceptanceCriteria != nil {
+		if err := factoryNormalizeAcceptanceCriteria(r.AcceptanceCriteria); err != nil {
+			return err
+		}
+		if len(c.AcceptanceCriteriaFreeze) == 0 {
+			return fmt.Errorf("%w: acceptance criteria must be resolved against the profile catalog before proposing", ErrFactoryConflict)
+		}
+		criteria = factoryCloneResolvedCriteria(c.AcceptanceCriteriaFreeze)
+	} else {
+		criteria = factoryCloneResolvedCriteria(active.AcceptanceCriteria)
+	}
+	criteriaDigest := factoryAcceptanceCriteriaDigest(criteria)
+	if r.AcceptanceCriteriaDigest != "" && r.AcceptanceCriteriaDigest != criteriaDigest {
+		return fmt.Errorf("%w: acceptanceCriteriaDigest does not bind the proposed criteria", ErrFactoryConflict)
+	}
 	proposal := FactoryRevisionProposal{
-		ID:              factoryRevisionProposalID(i.ID, c.RequestID),
-		Version:         1,
-		BaseRevision:    active.Revision,
-		BaseHash:        active.PlanHash,
-		Plan:            r.Plan,
-		Spec:            r.Spec,
-		CandidateHash:   r.CandidateHash,
-		CreatedBy:       createdBy,
-		AutoAssess:      autoAssess,
-		Status:          "proposed",
-		AssessmentState: "not_requested",
-		CreatedAt:       now,
-		UpdatedAt:       now,
+		ID:                       factoryRevisionProposalID(i.ID, c.RequestID),
+		Version:                  1,
+		BaseRevision:             active.Revision,
+		BaseHash:                 active.PlanHash,
+		Plan:                     r.Plan,
+		Spec:                     r.Spec,
+		CandidateHash:            r.CandidateHash,
+		AcceptanceCriteria:       criteria,
+		AcceptanceCriteriaDigest: criteriaDigest,
+		CreatedBy:                createdBy,
+		AutoAssess:               autoAssess,
+		Status:                   "proposed",
+		AssessmentState:          "not_requested",
+		CreatedAt:                now,
+		UpdatedAt:                now,
 	}
 	if autoAssess {
 		// The intent is journalled with the proposal, in the same append: a

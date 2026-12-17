@@ -4,10 +4,12 @@ import '../client/contract.g.dart';
 import 'age.dart';
 import 'dag_model.dart';
 import 'factory_priority.dart';
+import 'hosts_model.dart' show HostDrain, HostDrainControl;
 import 'nav_model.dart' show projectName;
 import 'overview_model.dart' show HostCapacity, SpendSummary;
 import 'plan_progress.dart' show PlanTaskProgress;
 import 'provider_words.dart';
+import 'queue_graph_layout.dart';
 import 'queue_model.dart' show QueueRow;
 import 'rack_model.dart';
 import 'thread_ref.dart';
@@ -31,6 +33,7 @@ class FloorOrderSummary {
     required this.dag,
     this.held = false,
     this.hold,
+    this.handover = false,
     this.workerAsk,
     this.priority = const PriorityInfo.normal(),
   });
@@ -59,6 +62,10 @@ class FloorOrderSummary {
   /// Whether a hold keeps the order's next step from starting: it is waiting,
   /// and nothing is running for it.
   final bool held;
+
+  /// Whether the daemon update holding it is a hand-over, so its worker goes on
+  /// running in the next daemon rather than finishing first (fast restart, R3).
+  final bool handover;
 
   /// What holds it, when something does: a daemon update, or a model provider's
   /// plan window with the provider and the time it resets (subscription usage
@@ -275,16 +282,30 @@ class FloorQueueNode {
     required this.index,
     required this.workerLabel,
     required this.metricLabel,
+    this.statusWord = '',
+    this.chain = const {},
   });
 
   final String itemID;
   final String code;
   final String title;
   final ThreadStatus status;
+
+  /// The column it sits in and its row there, ordered to cross fewer lines
+  /// (factory queue page D3).
   final int layer;
   final int index;
   final String workerLabel;
   final String metricLabel;
+
+  /// Its status in the queue's words: "Running", "Waiting for a lane",
+  /// "Waiting for you", "Blocked", "Ready" or "Needs you" (factory queue
+  /// page D3).
+  final String statusWord;
+
+  /// The ids of its chain: itself, its transitive needs and its transitive
+  /// dependents (factory queue page D3).
+  final Set<String> chain;
 }
 
 /// One edge between two orders (queue spec §5.1): a need, or two orders that
@@ -295,11 +316,33 @@ class FloorQueueEdge {
     required this.from,
     required this.to,
     required this.notAlongside,
+    this.tracks = const [],
   });
 
   final String from;
   final String to;
   final bool notAlongside;
+
+  /// The track the edge takes in each gap it crosses, from the gap after
+  /// [from]'s column (factory queue page D3).
+  final List<int> tracks;
+}
+
+/// One order with no edge in the queue's order graph: drawn as a chip above
+/// the graph rather than as a node (factory queue page D3).
+@immutable
+class FloorQueueIsolated {
+  const FloorQueueIsolated({
+    required this.itemID,
+    required this.code,
+    required this.title,
+    required this.status,
+  });
+
+  final String itemID;
+  final String code;
+  final String title;
+  final ThreadStatus status;
 }
 
 /// One line of the Floor's Factory health block (legibility spec D8): a part of
@@ -307,7 +350,13 @@ class FloorQueueEdge {
 /// value.
 @immutable
 class HealthRow {
-  const HealthRow(this.name, this.description, {this.value});
+  const HealthRow(
+    this.name,
+    this.description, {
+    this.value,
+    this.host,
+    this.pause,
+  });
 
   /// Which part of the factory the row is about: "Scheduler", "Forge" or
   /// "Daemon".
@@ -319,6 +368,48 @@ class HealthRow {
   /// A short trailing value — an age or "paused" — or null when the sentence
   /// says it all.
   final String? value;
+
+  /// The host the row is about, when it offers to open that host's Daemon
+  /// update — the restart row does (fast restart, R8). Null on every other
+  /// row, which has no host to open.
+  final String? host;
+
+  /// The one thing the row offers to do, when it offers anything: pausing the
+  /// Factory worker turns a full drain is waiting for (fast restart, R5).
+  final HealthPause? pause;
+}
+
+/// What the restart row offers: asking the host's drain to pause the running
+/// Factory worker turns at a safe point rather than wait for them (fast
+/// restart, R5/R8).
+///
+/// It is shown only while the drain is full, waits on worker turns, has not
+/// already asked for a yield, and the host reports a drain control this Studio
+/// may use. [permitted] says whether the host lets this Studio ask: a host
+/// that only reports its update is shown the command to run instead.
+@immutable
+class HealthPause {
+  const HealthPause({
+    required this.host,
+    required this.drainId,
+    required this.turns,
+    required this.permitted,
+  });
+
+  /// The host whose drain would pause.
+  final String host;
+
+  /// The operation the yield is recorded on: the route names the drain, never
+  /// "whatever is in flight".
+  final String drainId;
+
+  /// How many Factory worker turns the drain is waiting on, which the sheet
+  /// names.
+  final int turns;
+
+  /// Whether the host lets this Studio ask. False means the sheet shows the
+  /// command to run on the host instead.
+  final bool permitted;
 }
 
 /// How long one scheduling pass may run before the Floor calls the scheduler
@@ -342,15 +433,33 @@ const factoryPassStuckAfter = Duration(minutes: 5);
 ///
 /// [now] is the clock the rows are aged against, so a caller that pins it pins
 /// the relative ages with it.
+///
+/// [workerAgents] names the agents the Factory runs workers on when the caller
+/// knows them, so the restart row offers only the turns a yield stops: an agent
+/// no item holds is a fleet agent's, which a drain hands over rather than
+/// pauses (fast restart, R5). Absent it, no blocker is a worker's turn.
 List<HealthRow> factoryHealthRows(
   String host,
   FactoryHealth? health,
-  DateTime now,
-) {
-  if (health == null) return const [];
+  DateTime now, {
+  HostDrain? drain,
+  Set<String> workerAgents = const {},
+}) {
+  if (health == null && drain == null) return const [];
   final rows = <HealthRow>[];
 
-  if (health.scheduler == 'stopped') {
+  // A restart on its way (fast restart, R8): the row says what the drain is
+  // moving to, how it ends, what it waits on and for how long, and offers the
+  // one thing the Floor may ask it — pausing the worker turns it waits on. It
+  // stands in for the rows about a daemon restart, because it says the same in
+  // the operator's terms and adds what the others cannot.
+  final restartRow = _restartRow(host, drain, now, workerAgents);
+  // A bridge that serves no health route says nothing about the scheduler, and
+  // a restart under way is all there is to draw.
+  if (health == null) {
+    return restartRow == null ? const [] : List.unmodifiable([restartRow]);
+  }
+  if (restartRow == null && health.scheduler == 'stopped') {
     rows.add(
       HealthRow(
         'Scheduler',
@@ -433,8 +542,56 @@ List<HealthRow> factoryHealthRows(
     );
   }
 
+  // A capped or pooled provider profile: the implementer turns it has
+  // reserved against the cap the operator set, the inference requests in
+  // flight read from the shared slot lease state — never inferred from turns —
+  // and when a temporary capacity wait on its route lifts (factory provider
+  // pools design). The bridge serves only a profile it caps, pools, or has work
+  // reserved on or in flight.
+  for (final pool
+      in health.providerPools ?? const <FactoryProviderPoolStatus>[]) {
+    final turns = pool.turns ?? 0;
+    final requests = pool.requests ?? 0;
+    final retry = DateTime.tryParse(pool.retryAt ?? '');
+    final waiting = retry != null && retry.isAfter(now);
+    final parts = <String>[
+      if (turns > 0)
+        '${pool.reserved} of $turns ${turns == 1 ? 'turn' : 'turns'} reserved'
+      else if (pool.reserved > 0)
+        '${pool.reserved} ${pool.reserved == 1 ? 'turn' : 'turns'} reserved',
+      if (requests > 0)
+        pool.inFlightKnown
+            ? '${pool.inFlight} of $requests '
+                  '${requests == 1 ? 'request' : 'requests'} in flight'
+            : 'requests in flight unreadable'
+      else if (pool.inFlightKnown && pool.inFlight > 0)
+        '${pool.inFlight} ${pool.inFlight == 1 ? 'request' : 'requests'} in '
+            'flight',
+      if (waiting) 'Turns wait until ${localClockLabel(retry, now)}',
+    ];
+    if (parts.isEmpty) continue;
+    // A profile whose turns or requests are all used holds the next turn
+    // back: the row says so rather than leaving the person to compare the
+    // counts, and a wait names the time it lifts instead.
+    final full =
+        (turns > 0 && pool.reserved >= turns) ||
+        (requests > 0 && pool.inFlightKnown && pool.inFlight >= requests);
+    rows.add(
+      HealthRow(
+        providerDisplayName(pool.provider),
+        parts.join(' · '),
+        value: waiting ? 'waiting' : (full ? 'full' : null),
+      ),
+    );
+  }
+
+  // A daemon that reports no kind draws today's row (fast restart, R8). While
+  // a drain is under way its own row says the same and more, so the legacy row
+  // is not drawn beside it.
   final restart = health.restart;
-  if (restart != null) {
+  if (restartRow != null) {
+    rows.add(restartRow);
+  } else if (restart != null) {
     final refused = (restart.refused ?? '').trim();
     final String description;
     if (refused.isNotEmpty) {
@@ -451,6 +608,145 @@ List<HealthRow> factoryHealthRows(
 
   return List.unmodifiable(rows);
 }
+
+/// The prefix the bridge names an agent's own owner with
+/// (`drainOwnerAgentPrefix`, `web/bridge/fleet.go`): the owner a Factory
+/// worker's turn holds while it runs.
+const _agentOwnerPrefix = 'agent:';
+
+/// The Factory worker turns [drain] is waiting on: the blockers that are a
+/// worker's own agent, as [workerAgents] names the Factory's workers (fast
+/// restart, R5). Every other blocker — a fleet agent, a project child, a
+/// bridge reservation — is not work a yield stops, so the offer counts and
+/// names only these.
+int _workerTurns(HostDrain drain, Set<String> workerAgents) {
+  var turns = 0;
+  for (final blocker in drain.blockers) {
+    final owner = blocker.owner;
+    if (!owner.startsWith(_agentOwnerPrefix)) continue;
+    final id = owner.substring(_agentOwnerPrefix.length);
+    if (!workerAgents.contains(id)) continue;
+    turns += blocker.running;
+  }
+  return turns;
+}
+
+/// The Floor's restart row while [host]'s drain is installing, draining or
+/// activating (fast restart, R8): one "Daemon" row that says what build it is
+/// moving to, how the restart ends, what it waits on and for how long, and
+/// offers *Pause running work now* when the drain is a full one held by
+/// Factory worker turns on a host that lets this Studio ask.
+///
+/// It is null when nothing is under way, and on a daemon that reports no
+/// [DrainStatus.kind] — an older daemon keeps today's row and offers no
+/// button. A drain whose phase is not one of the three is settled, and the
+/// rows about a settled outcome are today's.
+HealthRow? _restartRow(
+  String host,
+  HostDrain? drain,
+  DateTime now,
+  Set<String> workerAgents,
+) {
+  final status = drain?.status;
+  if (drain == null || status == null) return null;
+  final kind = (status.kind ?? '').trim();
+  if (kind.isEmpty) return null;
+  final underWay = switch (status.phase) {
+    DrainPhase.drainPhaseInstalling ||
+    DrainPhase.drainPhaseDraining ||
+    DrainPhase.drainPhaseActivating => true,
+    _ => false,
+  };
+  if (!underWay) return null;
+
+  final version = (status.target?.version ?? status.staged?.version ?? '')
+      .trim();
+  final to = version.isEmpty ? 'a new build' : version;
+  final handover = kind == _drainKindHandover;
+  final turns = drain.runningTurns;
+  // The turns this Studio may pause are the Factory workers' own: a drain held
+  // by another owner's agents is said in the same sentence and offered
+  // nothing, because a yield stops no fleet agent (fast restart, R5).
+  final pauseTurns = _workerTurns(drain, workerAgents);
+  final reason = (status.fullReason ?? '').trim();
+
+  final String what;
+  if (drain.pausing && (pauseTurns > 0 || workerAgents.isEmpty)) {
+    // A yield stops only the Factory's worker turns, so the count names those
+    // when the caller knows its workers: a fleet agent's turn is not said to
+    // be pausing. A caller that knows no worker is shown every running turn
+    // rather than a zero.
+    final n = workerAgents.isEmpty ? turns : pauseTurns;
+    what = 'pausing $n turn${n == 1 ? '' : 's'}';
+  } else if (handover) {
+    what = 'agents keep running';
+  } else if (turns > 0) {
+    what = 'waiting for $turns running turn${turns == 1 ? '' : 's'}';
+  } else if (drain.blockers.isNotEmpty) {
+    final name = (drain.blockers.first.name ?? '').trim();
+    what = 'waiting for ${name.isEmpty ? drain.blockers.first.owner : name}';
+  } else {
+    what = 'waiting for the bridge\'s own work';
+  }
+
+  // The full reason is the daemon's own words for why this one could not hand
+  // over, and it is shown on the row so the person does not have to open the
+  // host to learn why agents are not simply keeping on.
+  final explanation = !handover && reason.isNotEmpty ? ' ($reason)' : '';
+  final description = 'Restarting to $to — $what$explanation.';
+
+  final requestedAt = status.requestedAt;
+  final value = requestedAt == null || requestedAt <= 0
+      ? null
+      : relativeAge(
+          DateTime.fromMillisecondsSinceEpoch(requestedAt, isUtc: true),
+          now,
+        );
+
+  // *Pause running work now* is offered only when every one of its conditions
+  // holds: a full drain, not already yielding, Factory worker turns to pause,
+  // and a host that lets this Studio ask.
+  final pause = _restartPause(drain, handover: handover, turns: pauseTurns);
+
+  return HealthRow(
+    'Daemon',
+    description,
+    value: value,
+    host: host,
+    pause: pause,
+  );
+}
+
+/// The one action the restart row offers, or null when it offers none (fast
+/// restart, R5/R8): *Pause running work now* is for a full drain that has not
+/// asked for a yield yet, waits on Factory worker turns, and runs on a host
+/// that enables Studio drain control.
+HealthPause? _restartPause(
+  HostDrain drain, {
+  required bool handover,
+  required int turns,
+}) {
+  if (handover) return null;
+  final status = drain.status;
+  if (status == null) return null;
+  if (status.yield == true || drain.pausing) return null;
+  if (turns <= 0) return null;
+  final drainId = (status.operationID ?? '').trim();
+  if (drainId.isEmpty) return null;
+  // A host that advertises nothing gets nothing; one that only reports its
+  // update is shown the command to run there instead (as the Daemon update
+  // panel does today).
+  if (drain.control == HostDrainControl.unavailable) return null;
+  return HealthPause(
+    host: drain.host,
+    drainId: drainId,
+    turns: turns,
+    permitted: drain.control == HostDrainControl.permitted,
+  );
+}
+
+/// The kind a drain that leaves the agents running reports (fast restart, R3).
+const _drainKindHandover = 'handover';
 
 /// How far back the Floor's Timeline view can look: its widest range (3 d,
 /// floor-attention D8).
@@ -514,6 +810,8 @@ class FloorModel {
     required this.queueEdges,
     this.queueNext,
     this.queueBlocked = const [],
+    this.queueIsolated = const [],
+    this.queueGaps = const [],
     required this.hosts,
     required this.projects,
     required this.projectFilter,
@@ -578,6 +876,14 @@ class FloorModel {
 
   /// The edges between those orders.
   final List<FloorQueueEdge> queueEdges;
+
+  /// The queued orders with no edge in the graph: chips above it, never
+  /// nodes (factory queue page D3).
+  final List<FloorQueueIsolated> queueIsolated;
+
+  /// The gap to the right of each column of the order graph, in logical
+  /// pixels (factory queue page D3).
+  final List<double> queueGaps;
 
   final List<HostCapacity> hosts;
   final List<String> projects;
@@ -687,6 +993,7 @@ FloorModel buildFloorModel({
   Map<(String, String), PlanTaskProgress> planProgress = const {},
   List<HealthRow> health = const [],
   Set<(String, String)> heldItems = const {},
+  Set<String> handoverHosts = const {},
   Map<(String, String), FactoryHold> holds = const {},
   List<FloorUnreadableRow> unreadable = const [],
   Map<(String, String), FactoryItemStatus> statuses = const {},
@@ -785,6 +1092,7 @@ FloorModel buildFloorModel({
         entry.item,
         held: heldItems.contains((entry.host, entry.item.id)),
         hold: holds[(entry.host, entry.item.id)],
+        handover: handoverHosts.contains(entry.host),
         // A wait reason is the queue's own rule for an id, read from the host
         // that served the queue: an item on another host, or a Floor with no
         // queue at all, gets no wait words rather than another host's. With no
@@ -858,6 +1166,8 @@ FloorModel buildFloorModel({
     queueBlocked: queueProjection.blocked,
     queueNodes: queueProjection.nodes,
     queueEdges: queueProjection.edges,
+    queueIsolated: queueProjection.isolated,
+    queueGaps: queueProjection.gaps,
     hosts: List<HostCapacity>.unmodifiable(hosts),
     projects: List<String>.unmodifiable(projects),
     projectFilter: activeFilter,
@@ -884,6 +1194,8 @@ typedef _QueueProjection = ({
   List<FloorQueueBlocked> blocked,
   List<FloorQueueNode> nodes,
   List<FloorQueueEdge> edges,
+  List<FloorQueueIsolated> isolated,
+  List<double> gaps,
 });
 
 _QueueProjection _projectQueue(
@@ -996,65 +1308,73 @@ _QueueProjection _projectQueue(
   ];
 
   // The nodes are the orders the scheduler is working on now: the ones
-  // holding a lane and the ones waiting for one.
+  // holding a lane and the ones waiting for one. The layout orders each
+  // column to cross fewer lines, sizes the gaps by their lines and gives
+  // every edge its track; an order with no edge at all leaves the graph for
+  // the chips above it (factory queue page D3).
   final shown = [
     for (final row in rows)
       if (row.lane || (row.waiting ?? '').trim().isNotEmpty) row,
   ];
   final inGraph = {for (final row in shown) row.itemID};
-  final layers = _queueLayers(shown, inGraph);
-  final layerCounts = <int, int>{};
-  final nodes = <FloorQueueNode>[];
+  final rowOf = {for (final row in shown) row.itemID: row};
+  final layout = layoutQueueGraph([
+    for (final row in shown)
+      QueueGraphItem(
+        id: row.itemID,
+        needs: [
+          for (final need in row.needs)
+            if (inGraph.contains(need)) need,
+        ],
+        notAlongside: [
+          for (final other in row.notAlongside)
+            if (inGraph.contains(other)) other,
+        ],
+      ),
+  ]);
   final laneOf = <String, int>{
     for (final (index, row) in holding.indexed) row.itemID: index + 1,
   };
-  for (final row in shown) {
-    final layer = layers[row.itemID] ?? 0;
-    final index = layerCounts[layer] ?? 0;
-    layerCounts[layer] = index + 1;
-    nodes.add(
-      FloorQueueNode(
-        itemID: row.itemID,
-        code: _orderCode(row.itemID),
-        title: row.title,
-        status: _queueStatus(row),
-        layer: layer,
-        index: index,
-        workerLabel: row.lane ? 'lane ${laneOf[row.itemID]}' : 'waiting',
-        metricLabel: '',
+  final nodes = <FloorQueueNode>[];
+  for (var layer = 0; layer < layout.columns.length; layer++) {
+    for (final (index, id) in layout.columns[layer].indexed) {
+      final row = rowOf[id];
+      if (row == null) continue;
+      nodes.add(
+        FloorQueueNode(
+          itemID: id,
+          code: _orderCode(id),
+          title: row.title,
+          status: _queueNodeStatus(row),
+          layer: layer,
+          index: index,
+          workerLabel: row.lane ? 'lane ${laneOf[id]}' : 'waiting',
+          metricLabel: '',
+          statusWord: _queueNodeStatusWord(row),
+          chain: layout.chainOf(id).all,
+        ),
+      );
+    }
+  }
+  final isolated = <FloorQueueIsolated>[
+    for (final id in layout.isolated)
+      if (rowOf[id] case final row?)
+        FloorQueueIsolated(
+          itemID: id,
+          code: _orderCode(id),
+          title: row.title,
+          status: _queueStatus(row),
+        ),
+  ];
+  final edges = <FloorQueueEdge>[
+    for (final route in layout.routes)
+      FloorQueueEdge(
+        from: route.from,
+        to: route.to,
+        notAlongside: route.notAlongside,
+        tracks: route.tracks,
       ),
-    );
-  }
-
-  final edges = <FloorQueueEdge>[];
-  final seen = <String>{};
-  for (final row in shown) {
-    for (final need in row.needs) {
-      if (!inGraph.contains(need)) continue;
-      // The order it needs comes first, so the conduit runs need -> order.
-      if (seen.add('need:$need>${row.itemID}')) {
-        edges.add(
-          FloorQueueEdge(from: need, to: row.itemID, notAlongside: false),
-        );
-      }
-    }
-  }
-  for (final row in shown) {
-    for (final other in row.notAlongside) {
-      if (!inGraph.contains(other)) continue;
-      // A not-alongside pair has no direction: draw it once, from the earlier
-      // of the two in queue order, so it is one conduit and not two.
-      final (
-        from,
-        to,
-      ) = _queueOrderOf(shown, row.itemID) <= _queueOrderOf(shown, other)
-          ? (row.itemID, other)
-          : (other, row.itemID);
-      if (seen.add('alongside:$from>$to')) {
-        edges.add(FloorQueueEdge(from: from, to: to, notAlongside: true));
-      }
-    }
-  }
+  ];
 
   return (
     lanes: List<FloorLaneSlot>.unmodifiable(laneSlots),
@@ -1065,7 +1385,36 @@ _QueueProjection _projectQueue(
     blocked: List<FloorQueueBlocked>.unmodifiable(blocked),
     nodes: List<FloorQueueNode>.unmodifiable(nodes),
     edges: List<FloorQueueEdge>.unmodifiable(edges),
+    isolated: List<FloorQueueIsolated>.unmodifiable(isolated),
+    gaps: List<double>.unmodifiable(layout.gaps),
   );
+}
+
+/// What a node's dot shows (factory queue page D3): running while it holds a
+/// lane, needs-you while its worker agent is parked on a request, blocked
+/// (`err`, Ember's colour for a blocked thing) while it waits on anything but
+/// a lane or a person, and idle while it waits for a lane.
+ThreadStatus _queueNodeStatus(QueueRow row) {
+  final status = _queueStatus(row);
+  if (status != ThreadStatus.idle) return status;
+  final waiting = (row.waiting ?? '').trim();
+  if (waiting.isEmpty || waiting == 'lane' || waiting == 'person') {
+    return ThreadStatus.idle;
+  }
+  return ThreadStatus.failed;
+}
+
+/// A node's status in the queue's words (factory queue page D3): running,
+/// waiting for a lane, blocked, ready, needs you.
+String _queueNodeStatusWord(QueueRow row) {
+  if (row.lane) return 'Running';
+  if (waitsOnPerson(row.waiting) && row.ask != null) return 'Needs you';
+  return switch ((row.waiting ?? '').trim()) {
+    '' => 'Ready',
+    'lane' => 'Waiting for a lane',
+    'person' => 'Waiting for you',
+    _ => 'Blocked',
+  };
 }
 
 /// One lane's slot, with the holder's step in words and how long it has held
@@ -1206,13 +1555,6 @@ DateTime? _queueTimeOf(String? raw) {
   return at;
 }
 
-int _queueOrderOf(List<QueueRow> rows, String itemID) {
-  for (final (index, row) in rows.indexed) {
-    if (row.itemID == itemID) return index;
-  }
-  return rows.length;
-}
-
 /// Why a waiting order waits, in words: "Waiting for a lane", "Waiting for
 /// *title*", "Waiting for *title* to finish (not run alongside)", "Waiting for
 /// disk", "Waiting for an agent slot", "Waiting for CI", "Waiting for you".
@@ -1267,37 +1609,6 @@ String workerAskReason(FactoryWorkerAsk? ask) {
   return text.isEmpty ? 'Waiting for you' : 'Waiting for you: $text';
 }
 
-/// The dependency layer of each order: one past the deepest thing it needs.
-///
-/// It walks the needs of the orders that are in the graph and nothing else, so
-/// a need outside it does not move anything. A cycle — which the bridge
-/// refuses — cannot spin here: an order already being walked counts as layer
-/// zero for that walk.
-Map<String, int> _queueLayers(List<QueueRow> rows, Set<String> inGraph) {
-  final byID = {for (final row in rows) row.itemID: row};
-  final memo = <String, int>{};
-  int layerOf(String id, Set<String> visiting) {
-    final known = memo[id];
-    if (known != null) return known;
-    final row = byID[id];
-    if (row == null || !visiting.add(id)) return 0;
-    var deepest = 0;
-    for (final need in row.needs) {
-      if (!inGraph.contains(need)) continue;
-      final needLayer = layerOf(need, visiting) + 1;
-      if (needLayer > deepest) deepest = needLayer;
-    }
-    visiting.remove(id);
-    memo[id] = deepest;
-    return deepest;
-  }
-
-  for (final row in rows) {
-    layerOf(row.itemID, <String>{});
-  }
-  return memo;
-}
-
 /// One order's card. [wait] is the queue's row for it when the queue says it
 /// waits on the scheduler: nothing runs for it then, so it is idle however its
 /// state reads, and its summary says what it waits for in words. [title] names
@@ -1308,12 +1619,13 @@ FloorOrderSummary _summarize(
   FactoryItem item, {
   required bool held,
   FactoryHold? hold,
+  bool handover = false,
   QueueRow? wait,
   FactoryItemStatus? itemStatus,
   required String Function(String) title,
 }) {
   final stage = stageOf(item);
-  final waiting = wait?.waiting;
+  final waiting = wait?.waiting ?? itemStatus?.waitingOn;
   final status = statusOfItem(item, held: held, waiting: waiting);
   final dag = buildItemDag(item, held: held, waiting: waiting);
   final doneSteps = dag.nodes
@@ -1352,6 +1664,7 @@ FloorOrderSummary _summarize(
     dag: dag,
     held: held,
     hold: hold,
+    handover: handover,
     workerAsk: waitsOnPerson(waiting) ? wait?.ask : null,
     priority: _priorityOf(
       own: itemStatus?.priority ?? item.priority,

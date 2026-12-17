@@ -2132,6 +2132,7 @@ class FactoryStore extends ChangeNotifier {
     required int baseRevision,
     required String baseHash,
     bool autoAssess = true,
+    List<FactoryAcceptanceCriterion>? acceptanceCriteria,
   }) => command(
     host,
     id,
@@ -2143,9 +2144,30 @@ class FactoryStore extends ChangeNotifier {
         'baseRevision': baseRevision,
         'baseHash': baseHash,
         'autoAssess': autoAssess,
+        if (acceptanceCriteria != null)
+          'acceptanceCriteria': [
+            for (final criterion in acceptanceCriteria) criterion.toJson(),
+          ],
       },
     }),
   );
+
+  /// The host-advertised verification profiles for [projectRoot] on [host], as
+  /// the defaults view serves them. A host that cannot be read, or one that
+  /// serves no catalog, answers an empty list rather than blocking the sheet.
+  Future<List<FactoryVerificationProfileView>> verificationProfiles(
+    String host,
+    String projectRoot,
+  ) async {
+    final owner = _ownerOf(host);
+    if (owner == null) return const [];
+    try {
+      final view = await owner.client.factoryDefaults(projectRoot);
+      return view.verificationProfiles ?? const [];
+    } catch (_) {
+      return const [];
+    }
+  }
 
   /// Says the work counts as done.
   Future<FactoryItem> complete(String host, String id) =>

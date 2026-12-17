@@ -42,6 +42,7 @@ import 'src/model/hosts_model.dart';
 import 'src/model/inbox_model.dart';
 import 'src/model/inspector_state.dart';
 import 'src/model/library_model.dart';
+import 'src/model/marshal_access_model.dart';
 import 'src/model/marshal_model.dart';
 import 'src/model/models_model.dart';
 import 'src/model/network_model.dart';
@@ -95,6 +96,8 @@ import 'src/ui/library/skills_tab.dart';
 import 'src/ui/settings/access_section.dart';
 import 'src/ui/settings/agents_section.dart';
 import 'src/ui/settings/audit_section.dart';
+import 'src/ui/settings/connection_forms.dart'
+    show providerSetupWritable, showProviderSheet;
 import 'src/ui/settings/connections_section.dart';
 import 'src/ui/settings/environment_designer.dart';
 import 'src/ui/settings/environments_section.dart';
@@ -200,6 +203,15 @@ Future<void> main() async {
     PullsStore(hosts, store),
     client: (name) => _clientFor(hosts, name),
   );
+
+  // Each host's daemon update, read through that host's own client (fast
+  // restart, R8): the Floor's restart row says what the drain is moving to and
+  // what it waits on, and offers *Pause running work now* while it waits.
+  final drains = HostsModel(
+    () => store.hosts,
+    fleet: store,
+    drainClient: (host) => _clientNamed(hosts, host),
+  );
   // The one question a first start asks (native apps D3): a machine with no
   // choice saved and no daemon already answering is offered the two ways in
   // before anything else. A saved choice, or a daemon already answering here,
@@ -250,6 +262,7 @@ Future<void> main() async {
     factory: factory,
     preferences: preferences,
     signals: signals,
+    memory: memory,
     plans: planUsage,
     urlHosts: urlHosts,
     // The mode row — and the question behind it — is a build that runs
@@ -325,6 +338,13 @@ Future<void> main() async {
                   inbox: inbox,
                   pulls: pulls,
                   factory: factory,
+                  drainFor: drains.drainFor,
+                  observeDrain: drains.observeDrain,
+                  pauseRunningWork: drains.pauseRunningWork,
+                  // The Floor follows the drain model, so a host's answered
+                  // status rebuilds the restart row it draws (fast restart,
+                  // R8).
+                  drainUpdates: drains,
                   // The Floor's queue, one per host (queue spec §8): its lanes, the
                   // ranked waiting list and the edges the view draws and its ranking
                   // and approval actions write. The shell keeps the model for the
@@ -655,9 +675,10 @@ Future<void> main() async {
                           version = null;
                         }
                         // What the host offers a handoff: its repositories, the
-                        // credentials they are reached with and the profiles it
-                        // serves, read together because each is a shape the choices
-                        // join the others to. A read that fails still opens the sheet,
+                        // credentials they are reached with, the profiles it
+                        // serves and the implementer pools it defines, read
+                        // together because each is a shape the choices join the
+                        // others to. A read that fails still opens the sheet,
                         // which says what could not be read and blocks approval: a
                         // review that refuses to open states nothing.
                         HandoffChoices choices;
@@ -666,11 +687,30 @@ Future<void> main() async {
                             client.repos(),
                             client.credentials(),
                             client.models(),
+                            client.factoryHostSettings(),
                           ]);
+                          final host = answers[3] as FactoryHostSettingsState;
+                          var profiles =
+                              const <FactoryVerificationProfileView>[];
+                          try {
+                            final defaultsView = await client.factoryDefaults(
+                              project,
+                            );
+                            profiles =
+                                defaultsView.verificationProfiles ?? const [];
+                          } catch (_) {
+                            // A host that serves no catalog (or could not be
+                            // read) still opens the sheet; it simply offers no
+                            // profile.
+                          }
                           choices = HandoffChoices.of(
                             repos: answers[0] as List<Repo>,
                             credentials: answers[1] as List<Credential>,
                             models: answers[2] as ModelsConfig,
+                            pools:
+                                host.settings.providerPools ??
+                                const <FactoryProviderPool>[],
+                            verificationProfiles: profiles,
                           );
                         } catch (error) {
                           choices = HandoffChoices(
@@ -799,6 +839,20 @@ Future<void> main() async {
                   // plan yet, read and written through the same host's client.
                   backlogFor: (host, root) =>
                       BacklogModel(_clientFor(hosts, host), projectRoot: root),
+                  // What Marshal's own session may do in one project's factory
+                  // (access findings 1-4): the project's default layer, keyed by the
+                  // daemon's opaque id rather than by the path. A project whose id the
+                  // host has not reported yet is built with none, so its section says
+                  // so instead of reading a route it cannot name.
+                  marshalAccessFor: (host, root) {
+                    final client = _clientFor(hosts, host);
+                    final id = store.projectId(host, root) ?? '';
+                    return MarshalAccessModel(
+                      projectId: id,
+                      read: () => client.marshalAccess(projectId: id),
+                      write: client.putMarshalAccessDefault,
+                    );
+                  },
                 ),
               ),
       ),
@@ -1138,6 +1192,7 @@ class _Sections {
     required this.factory,
     required this.preferences,
     required this.signals,
+    this.memory,
     required this.plans,
     required this.urlHosts,
     required this.mode,
@@ -1192,6 +1247,11 @@ class _Sections {
   final FactoryStore factory;
 
   final GeneralPreferences preferences;
+
+  /// Where this window remembers the project a person was last in, per host.
+  /// Library's Memory opens on that project rather than on whichever the host
+  /// happens to list first (access finding 6).
+  final ProjectMemory? memory;
 
   /// The hosts this device reaches at an address of their own, kept in its
   /// preferences (native apps D1). One store under every host, as the fleet's
@@ -1361,12 +1421,15 @@ class _Sections {
     return false;
   }
 
-  /// The project a section that is scoped to one starts at: [host]'s first, in
-  /// the order the fleet lists them, and none where it lists none.
-  String _projectFor(String host) {
-    final projects = store.projects(host: host);
-    return projects.isEmpty ? '' : projects.first.root;
-  }
+  /// The project a section that is scoped to one starts at: the one this
+  /// window last opened on [host], when the host still lists it, and [host]'s
+  /// first otherwise — in the order the fleet lists them, and none where it
+  /// lists none.
+  String _projectFor(String host) => projectForHost(
+    store.projects(host: host),
+    host: host,
+    last: memory?.lastProject,
+  );
 
   /// The three places, each built for [host] — the host the Studio's switcher
   /// names, or the first live host under "All hosts" (spec D1).
@@ -1428,7 +1491,8 @@ class _Sections {
     final client = _clientFor(host);
     if (client == null) return null;
     final models = _library.of(host);
-    final memory = models.memory.of(_projectFor(host));
+    final project = _projectFor(host);
+    final memory = models.memory.of(project);
     return LibraryPlace(
       skills: (tabs, state) =>
           SkillsTab(model: models.skills, tabs: tabs, state: state),
@@ -1443,7 +1507,16 @@ class _Sections {
                   'Memory is kept per project, and this fleet lists none yet.',
               tabs: tabs,
             )
-          : MemoryTab(model: memory, tabs: tabs, state: state),
+          : MemoryTab(
+              model: memory,
+              tabs: tabs,
+              state: state,
+              projects: [
+                for (final listed in store.projects(host: host)) listed.root,
+              ],
+              project: project,
+              modelFor: models.memory.of,
+            ),
       sessions: (tabs, state) =>
           SessionsTab(model: models.sessions, tabs: tabs, state: state),
       tab: section,
@@ -1485,10 +1558,33 @@ class _Sections {
             state: state,
             host: host,
             plans: plans,
+            onChanged: () => unawaited(models.models.load()),
           ),
         ),
-        SettingsSectionKind.models: (state) =>
-            ModelsSection(model: models.models, state: state),
+        // The one setup sheet both sections open, on this host's shared
+        // Connections model: the Connections section opens it from there, and
+        // Models and routing is handed the same action here, on the same host's
+        // models. Creating or discovering reads the Models rows again, so the
+        // key row and the discovered models appear on this host alone, and
+        // the pickers (the model sheet, the Factory handoff) read the host's
+        // config anew rather than a stale copy.
+        SettingsSectionKind.models: (state) => ModelsSection(
+          model: models.models,
+          state: state,
+          host: host,
+          onAddProvider: (context) async {
+            await showProviderSheet(
+              context,
+              models.connections,
+              host: host,
+              enabled: providerSetupWritable(
+                canWrite: models.models.canWrite,
+                state: state,
+              ),
+              onChanged: () => unawaited(models.models.load()),
+            );
+          },
+        ),
         SettingsSectionKind.agents: (state) => AgentsSection(
           model: models.agents,
           // The registry this host installs from, which its one sheet reads
@@ -1646,7 +1742,7 @@ class _Settings {
          urlHosts: urlHosts,
        ),
        environments = EnvironmentsModel(client),
-       connections = ConnectionsModel(client),
+       connections = ConnectionsModel(client, host: host),
        models = ModelsModel(client),
        secrets = SecretsModel(client),
        network = NetworkModel(client),

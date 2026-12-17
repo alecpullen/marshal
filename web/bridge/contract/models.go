@@ -27,23 +27,56 @@ type ProviderView struct {
 	// where from: config, env or none.
 	HasKey    bool   `json:"hasKey"`
 	KeySource string `json:"keySource"`
+	// HeaderNames are the static request headers configured for this
+	// provider. Only the names travel: header values are write-only.
+	HeaderNames []string `json:"headerNames,omitempty"`
 }
 
 // ProviderWrite is one provider as PUT /api/models/providers takes it: the
-// same record without the read-only credential facts.
+// same record without the read-only credential facts, plus the static request
+// headers. An omitted headers map keeps the stored one.
 type ProviderWrite struct {
-	Type              string `json:"type"`
-	BaseURL           string `json:"baseUrl"`
-	APIKeyEnv         string `json:"apiKeyEnv,omitempty"`
-	ToolCalling       bool   `json:"toolCalling"`
-	Template          string `json:"template,omitempty"`
-	Auth              string `json:"auth,omitempty"`
-	KeepAlive         string `json:"keepAlive,omitempty"`
-	ThinkingBudget    int    `json:"thinkingBudget,omitempty"`
-	ReasoningSummary  bool   `json:"reasoningSummary,omitempty"`
-	ReasoningField    string `json:"reasoningField,omitempty"`
-	StructuredOutput  bool   `json:"structuredOutput,omitempty"`
-	TemperatureLocked bool   `json:"temperatureLocked,omitempty"`
+	Type              string            `json:"type"`
+	BaseURL           string            `json:"baseUrl"`
+	APIKeyEnv         string            `json:"apiKeyEnv,omitempty"`
+	Headers           map[string]string `json:"headers,omitempty"`
+	ToolCalling       bool              `json:"toolCalling"`
+	Template          string            `json:"template,omitempty"`
+	Auth              string            `json:"auth,omitempty"`
+	KeepAlive         string            `json:"keepAlive,omitempty"`
+	ThinkingBudget    int               `json:"thinkingBudget,omitempty"`
+	ReasoningSummary  bool              `json:"reasoningSummary,omitempty"`
+	ReasoningField    string            `json:"reasoningField,omitempty"`
+	StructuredOutput  bool              `json:"structuredOutput,omitempty"`
+	TemperatureLocked bool              `json:"temperatureLocked,omitempty"`
+}
+
+// ProviderCreate is POST /api/models/providers' body: one provider created in
+// one request, credentials and static headers included. A duplicate name is a
+// 409 conflict and leaves the existing provider untouched.
+type ProviderCreate struct {
+	Name              string            `json:"name"`
+	Type              string            `json:"type,omitempty"`
+	BaseURL           string            `json:"baseUrl,omitempty"`
+	APIKey            string            `json:"apiKey,omitempty"`
+	APIKeyEnv         string            `json:"apiKeyEnv,omitempty"`
+	Headers           map[string]string `json:"headers,omitempty"`
+	ToolCalling       bool              `json:"toolCalling,omitempty"`
+	Template          string            `json:"template,omitempty"`
+	Auth              string            `json:"auth,omitempty"`
+	KeepAlive         string            `json:"keepAlive,omitempty"`
+	ThinkingBudget    int               `json:"thinkingBudget,omitempty"`
+	ReasoningSummary  bool              `json:"reasoningSummary,omitempty"`
+	ReasoningField    string            `json:"reasoningField,omitempty"`
+	StructuredOutput  bool              `json:"structuredOutput,omitempty"`
+	TemperatureLocked bool              `json:"temperatureLocked,omitempty"`
+}
+
+// ProviderCreated is POST /api/models/providers' answer: the provider's name
+// and its sanitized view. Neither the key nor header values are included.
+type ProviderCreated struct {
+	Name     string       `json:"name"`
+	Provider ProviderView `json:"provider"`
 }
 
 // ProvidersUpdate is PUT /api/models/providers' body. A null provider is

@@ -152,6 +152,7 @@ type VerificationProfileConfig struct {
 	TimeoutSeconds int      `toml:"timeout_seconds,omitempty"`
 	Capability     string   `toml:"capability,omitempty"`
 	Image          string   `toml:"image,omitempty"`
+	Cases          []string `toml:"cases,omitempty"`
 }
 
 // BudgetsConfig holds spend caps. It is user-global only (project configs
@@ -947,6 +948,10 @@ type ProviderConfig struct {
 	APIKeyEnv   string `toml:"api_key_env"`        // env var name to resolve at provider-construction time (NOT resolved here)
 	ToolCalling bool   `toml:"tool_calling"`       // provider advertises native tool-calling support
 	Template    string `toml:"template,omitempty"` // optional template ID this provider was created from
+	// Headers are optional static request headers sent on every request to
+	// this provider (e.g. X-Wait-For-Slot). Names and values are validated;
+	// authentication, framing and hop-by-hop headers are refused.
+	Headers map[string]string `toml:"headers,omitempty"`
 	// Auth is the authentication mode: "" (default, api_key/api_key_env) or
 	// "oauth" (subscription login; tokens live in the OS keyring under
 	// marshal:provider:<name>). "oauth" is only meaningful for the

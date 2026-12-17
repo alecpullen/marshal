@@ -3,6 +3,7 @@ import 'dart:async';
 import '../../model/drafts_model.dart';
 import '../../model/expected_checks.dart';
 import '../../model/factory_priority.dart';
+import '../../model/handoff_choices.dart';
 import '../../model/handoff_model.dart';
 import '../../model/model_choices.dart';
 import '../automations/confirm_action.dart';
@@ -212,6 +213,28 @@ class _HandoffFormState extends State<HandoffForm> {
     ),
   };
 
+  /// One assertion controller per criterion, created and disposed as criteria
+  /// are added and removed.
+  final Map<String, TextEditingController> _criterionControllers = {};
+
+  void _syncCriterionControllers() {
+    final criteria = widget.model.acceptanceCriteria;
+    final ids = {for (final criterion in criteria) criterion.id};
+    for (final id in _criterionControllers.keys.toList(growable: false)) {
+      if (!ids.contains(id)) _criterionControllers.remove(id)?.dispose();
+    }
+    for (final criterion in criteria) {
+      final existing = _criterionControllers[criterion.id];
+      if (existing == null) {
+        _criterionControllers[criterion.id] = TextEditingController(
+          text: criterion.assertion,
+        );
+      } else if (existing.text != criterion.assertion) {
+        existing.text = criterion.assertion;
+      }
+    }
+  }
+
   /// The text a field's controller holds.
   ///
   /// The expected checks are shown as the person typed them — text the parser
@@ -236,6 +259,7 @@ class _HandoffFormState extends State<HandoffForm> {
   @override
   void initState() {
     super.initState();
+    _syncCriterionControllers();
     widget.model.addListener(_changed);
     // The settings a review is bound to move without this page reloading, so
     // the version is read here and read again at approval: an approval that
@@ -252,6 +276,9 @@ class _HandoffFormState extends State<HandoffForm> {
     for (final controller in _controllers.values) {
       controller.dispose();
     }
+    for (final controller in _criterionControllers.values) {
+      controller.dispose();
+    }
     super.dispose();
   }
 
@@ -262,6 +289,7 @@ class _HandoffFormState extends State<HandoffForm> {
       final next = _text(entry.key);
       if (entry.value.text != next) entry.value.text = next;
     }
+    _syncCriterionControllers();
     setState(() {});
   }
 
@@ -338,6 +366,8 @@ class _HandoffFormState extends State<HandoffForm> {
             ],
           ),
         ),
+        const SizedBox(height: Space.s16),
+        _criteriaSection(context),
         if (model.blockers.isNotEmpty) ...[
           const SizedBox(height: Space.s12),
           Label('What stops approval', count: model.blockers.length),
@@ -528,23 +558,292 @@ class _HandoffFormState extends State<HandoffForm> {
   /// the rest is a control the person can change — the repository and both
   /// passes' models and thinking levels from what the host offers, the branch
   /// and the allowance typed.
-  Map<String, Widget> _fields(BuildContext context) => {
-    HandoffField.repository: _repositories(),
-    HandoffField.branch: _field(HandoffField.branch, hint: 'main'),
-    HandoffField.environment: _environment(),
-    HandoffField.implementer: _modelField(HandoffField.implementer),
-    HandoffField.implementerThinking: _thinkingField(
-      HandoffField.implementer,
-      HandoffField.implementerThinking,
-    ),
-    HandoffField.reviewer: _modelField(HandoffField.reviewer),
-    HandoffField.reviewerThinking: _thinkingField(
-      HandoffField.reviewer,
-      HandoffField.reviewerThinking,
-    ),
-    HandoffField.checks: _checksField(context),
-    HandoffField.rounds: _field(HandoffField.rounds, hint: '3'),
-  };
+  ///
+  /// A host that defines implementer pools offers one here (factory provider
+  /// pools design): a selected pool chooses the implementer's route at each
+  /// admitted turn, so the model controls are replaced by the routes the pool
+  /// will try in order. A bridge that omits pool support draws neither the
+  /// pool row nor the pool's routes, and the model row stays as it was.
+  Map<String, Widget> _fields(BuildContext context) {
+    final model = widget.model;
+    final pools = model.choices.providerPools;
+    final pooled = model.implementerPool.isNotEmpty;
+    return {
+      HandoffField.repository: _repositories(),
+      HandoffField.branch: _field(HandoffField.branch, hint: 'main'),
+      HandoffField.environment: _environment(),
+      if (pools.isNotEmpty) HandoffField.implementerPool: _poolField(),
+      HandoffField.implementer: pooled
+          ? _poolRoutes(context)
+          : _modelField(HandoffField.implementer),
+      if (!pooled)
+        HandoffField.implementerThinking: _thinkingField(
+          HandoffField.implementer,
+          HandoffField.implementerThinking,
+        ),
+      HandoffField.reviewer: _modelField(HandoffField.reviewer),
+      HandoffField.reviewerThinking: _thinkingField(
+        HandoffField.reviewer,
+        HandoffField.reviewerThinking,
+      ),
+      HandoffField.checks: _checksField(context),
+      HandoffField.rounds: _field(HandoffField.rounds, hint: '3'),
+      HandoffField.ocr: _ocrField(context),
+    };
+  }
+
+  /// The host's implementer pools, as a menu: each offers its name and, under
+  /// it, the ordered routes it will try, the primary first and the overflow
+  /// after it.
+  ///
+  /// "No pool" leaves the implementer on the model chosen below it, which is
+  /// what a host that defines no pool always did.
+  Widget _poolField() {
+    final choices = widget.model.choices;
+    return _menu(HandoffField.implementerPool, [
+      MenuChoice(
+        'No pool — choose a model',
+        'The implementer runs on the model below',
+        onSelect: () => widget.model.set(HandoffField.implementerPool, ''),
+      ),
+      for (final pool in choices.providerPools)
+        MenuChoice(
+          pool.name,
+          pool.routes.isEmpty
+              ? 'This pool has no routes'
+              : 'Then: ${poolRoutesWords(pool.routes)}',
+          onSelect: () =>
+              widget.model.set(HandoffField.implementerPool, pool.name),
+        ),
+    ]);
+  }
+
+  /// The routes a selected pool will try, in order: the sheet names them
+  /// rather than offering a model menu the pool would ignore.
+  Widget _poolRoutes(BuildContext context) {
+    final e = Ember.of(context);
+    final model = widget.model;
+    final pool = model.choices.pool(model.implementerPool);
+    final routes = pool?.routes ?? const [];
+    if (routes.isEmpty) {
+      return Text(
+        'The host defines no routes for ${model.implementerPool}.',
+        style: e.small.tint(e.err),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          'The pool chooses the first route with room: the primary first, '
+          'then the overflow.',
+          style: e.small.tint(e.muted),
+        ),
+        for (final route in routes) ...[
+          const SizedBox(height: Space.s4),
+          Text(poolRouteWords(route), style: e.body),
+        ],
+      ],
+    );
+  }
+
+  /// The Open Code Review destination this handoff would send the change to
+  /// (factory OCR D1-D4): the project's choice, shown with what leaves the
+  /// machine before the person approves. The sheet states it rather than
+  /// choosing it: a project names a profile, the host resolves the
+  /// destination, and a working draft carries no OCR setting of its own.
+  Widget _ocrField(BuildContext context) {
+    final e = Ember.of(context);
+    final model = widget.model;
+    final profile = model.ocrProfile;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(model.words(HandoffField.ocr), style: e.body),
+        if (profile != null && profile.usable) ...[
+          const SizedBox(height: Space.s4),
+          Text(
+            'Sends the change to ${profile.origin} with ${profile.model}',
+            style: e.small.tint(e.muted),
+          ),
+        ],
+        if (model.ocrDisclosure.isNotEmpty) ...[
+          const SizedBox(height: Space.s4),
+          Text(model.ocrDisclosure, style: e.small.tint(e.muted)),
+        ],
+      ],
+    );
+  }
+
+  /// The structured acceptance criteria (design D4): each row shows the
+  /// criterion's assertion and the host-advertised profile, stable case and
+  /// mode it selects. A host with no profile declaring a case says so instead
+  /// of offering a button that can add nothing.
+  Widget _criteriaSection(BuildContext context) {
+    final e = Ember.of(context);
+    final model = widget.model;
+    final criteria = model.acceptanceCriteria;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Label(
+                'Acceptance criteria',
+                count: criteria.isEmpty ? null : criteria.length,
+              ),
+            ),
+            if (model.canAddCriterion)
+              Btn('Add criterion', onTap: _locked ? null : model.addCriterion),
+          ],
+        ),
+        const SizedBox(height: Space.s4),
+        if (criteria.isEmpty)
+          Text(
+            'No structured criteria: this plan stays prose-only. A profile the '
+            'host advertises can add one.',
+            style: e.small.tint(e.muted),
+          )
+        else ...[
+          Text(
+            'Observe records evidence only; required must pass before the work '
+            'is ready. A criterion names a host profile, one of its cases and '
+            'a mode.',
+            style: e.small.tint(e.muted),
+          ),
+          const SizedBox(height: Space.s8),
+          for (final criterion in criteria) ...[
+            _criterionCard(context, criterion),
+            const SizedBox(height: Space.s8),
+          ],
+        ],
+      ],
+    );
+  }
+
+  Widget _criterionCard(
+    BuildContext context,
+    FactoryAcceptanceCriterion criterion,
+  ) {
+    final e = Ember.of(context);
+    final model = widget.model;
+    final profile = model.profileNamed(criterion.profile);
+    final cases = profile?.cases ?? const <String>[];
+    return Box.flush(
+      child: Padding(
+        padding: const EdgeInsets.all(Space.s12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Field(
+              label: 'Assertion',
+              controller: _criterionControllers[criterion.id],
+              hint: 'What must be observably true',
+              enabled: !_locked,
+              onChanged: (text) =>
+                  model.updateCriterion(criterion.id, assertion: text),
+            ),
+            const SizedBox(height: Space.s8),
+            Wrap(
+              spacing: Space.s8,
+              runSpacing: Space.s8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                _criterionMenu(context, 'Profile: ${criterion.profile}', [
+                  for (final choice in model.verificationProfiles)
+                    MenuChoice(
+                      choice.name,
+                      choice.available
+                          ? '${(choice.cases ?? const <String>[]).length} '
+                                '${(choice.cases ?? const <String>[]).length == 1 ? 'case' : 'cases'} declared'
+                          : 'Unavailable on this host',
+                      onSelect: () => model.updateCriterion(
+                        criterion.id,
+                        profile: choice.name,
+                      ),
+                    ),
+                ]),
+                _criterionMenu(context, 'Case: ${criterion.caseID}', [
+                  for (final caseID in cases)
+                    MenuChoice(
+                      caseID,
+                      caseID == criterion.caseID
+                          ? 'The case in force'
+                          : 'Select $caseID',
+                      onSelect: () =>
+                          model.updateCriterion(criterion.id, caseID: caseID),
+                    ),
+                ]),
+                _criterionMenu(
+                  context,
+                  'Mode: ${_criterionModeWord(criterion.mode)}',
+                  [
+                    MenuChoice(
+                      'Observe',
+                      criterion.mode == 'observe'
+                          ? 'The mode in force'
+                          : 'Record evidence only; never blocks readiness',
+                      onSelect: () =>
+                          model.updateCriterion(criterion.id, mode: 'observe'),
+                    ),
+                    if (model.canUseRequiredMode(criterion.profile))
+                      MenuChoice(
+                        'Required',
+                        criterion.mode == 'required'
+                            ? 'The mode in force'
+                            : 'Must pass before the work is ready',
+                        onSelect: () => model.updateCriterion(
+                          criterion.id,
+                          mode: 'required',
+                        ),
+                      ),
+                  ],
+                ),
+                Btn(
+                  'Remove',
+                  onTap: _locked
+                      ? null
+                      : () => model.removeCriterion(criterion.id),
+                ),
+              ],
+            ),
+            if (profile != null && !profile.available) ...[
+              const SizedBox(height: Space.s4),
+              Text(
+                'This profile is unavailable on this host; only observe is '
+                'accepted in a draft.',
+                style: e.small.tint(e.muted),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// A criterion's small menu; a single choice is shown as its value rather
+  /// than a menu that opens on nothing.
+  Widget _criterionMenu(
+    BuildContext context,
+    String label,
+    List<MenuChoice> choices,
+  ) {
+    if (choices.isEmpty) {
+      return Text(label, style: Ember.of(context).body);
+    }
+    return Menu(
+      choices: choices,
+      anchor: (context, toggle) => Btn(
+        label,
+        icon: choices.length > 1 ? Glyphs.chevron_down : null,
+        onTap: _locked || choices.length < 2 ? null : toggle,
+      ),
+    );
+  }
+
+  static String _criterionModeWord(String mode) =>
+      mode == 'required' ? 'Required' : 'Observe';
 
   /// The host's repositories, as a menu: each offers the id it is registered
   /// as and, underneath, what choosing it means — why the factory cannot use
@@ -711,6 +1010,7 @@ class _HandoffFormState extends State<HandoffForm> {
     'config.repoId' => HandoffField.repository,
     'config.targetBranch' => HandoffField.branch,
     'config.workspace' => HandoffField.environment,
+    'config.implementerPool' => HandoffField.implementerPool,
     'config.expectedChecks' => HandoffField.checks,
     'config.implementerRouting' => HandoffField.implementer,
     'config.reviewerRouting' => HandoffField.reviewer,

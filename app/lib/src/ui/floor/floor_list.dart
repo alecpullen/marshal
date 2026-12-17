@@ -3,9 +3,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 
 import '../../model/floor_list_model.dart';
-import '../../model/floor_model.dart'
-    show FloorOrderSummary, FloorUnreadableRow;
-import '../../model/thread_ref.dart';
+import '../../model/floor_model.dart' show FloorUnreadableRow;
 import '../../model/work_item_model.dart' show exactTimeLabel;
 import '../factory/priority_control.dart';
 import '../kit/kit.dart';
@@ -14,9 +12,6 @@ import 'floor_wait.dart';
 /// The key the narrow list gives the group that holds the worker rack, so a
 /// folded Workers group stays folded like any other.
 const floorWorkersGroupKey = 'workers';
-
-/// The stages a row's strip draws, in the assembly line's order.
-const _stageLabels = ['Plan', 'Implement', 'Checks', 'Review', 'Ready'];
 
 /// The Floor's attention list (floor-attention spec D1, D3, D4, D9, D10): a
 /// heading per group, a table line per item at and above `Layout.narrow`, and
@@ -36,6 +31,7 @@ class FloorList extends StatelessWidget {
     required this.onGrouping,
     required this.onToggleGroup,
     this.showHosts = false,
+    this.rowKey,
     this.workers,
   });
 
@@ -52,6 +48,8 @@ class FloorList extends StatelessWidget {
   /// whose project roots read the same, so a floor showing more than one host
   /// says which one each row is about (remote-studio F06).
   final bool showHosts;
+
+  final Key Function(FloorListRow row)? rowKey;
 
   /// Opens the item a row is about.
   final void Function(FloorListRow row) onOpen;
@@ -133,6 +131,7 @@ class FloorList extends StatelessWidget {
     final isFolded = folded.contains(group.key);
     final programme = group.key.startsWith(programmeKeyPrefix);
     return Column(
+      key: ValueKey(group.key),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -146,9 +145,14 @@ class FloorList extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               for (final row in group.rows)
-                narrow
-                    ? _narrowRow(context, row)
-                    : _wideRow(context, row, wide: wide),
+                KeyedSubtree(
+                  key:
+                      rowKey?.call(row) ??
+                      ValueKey((row.order.host, row.order.item.id)),
+                  child: narrow
+                      ? _narrowRow(context, row)
+                      : _wideRow(context, row, wide: wide),
+                ),
               for (final row in group.unreadable) _unreadableRow(context, row),
             ],
           ),
@@ -312,6 +316,7 @@ class FloorList extends StatelessWidget {
   }) {
     final e = Ember.of(context);
     final order = row.order;
+    final showStatusWord = grouping != FloorGrouping.waitingOn;
     final title = order.item.title.trim().isEmpty
         ? order.item.id
         : order.item.title.trim();
@@ -340,16 +345,13 @@ class FloorList extends StatelessWidget {
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              Dot(_statusOf(order.status)),
-              const SizedBox(width: Space.s8),
-              Text(
-                _statusOf(order.status).word,
-                maxLines: 1,
-                style: e.small.tint(e.muted),
-              ),
+              if (showStatusWord)
+                Expanded(flex: 3, child: FloorWaitLabel(row.group))
+              else
+                FloorWaitLabel(row.group, showWord: false),
               const SizedBox(width: Space.s8),
               Expanded(
-                flex: wide ? 5 : 6,
+                flex: 10,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
@@ -374,28 +376,37 @@ class FloorList extends StatelessWidget {
                     // Medium folds the stage column in under the title (D10).
                     if (!wide) ...[
                       const SizedBox(height: Space.s6),
-                      _strip(context, order, compact: false),
+                      _strip(context, row, compact: false),
                     ],
                   ],
                 ),
               ),
               const SizedBox(width: Space.s12),
               if (wide) ...[
-                Expanded(
-                  flex: 3,
-                  child: _strip(context, order, compact: false),
-                ),
+                Expanded(flex: 6, child: _strip(context, row, compact: false)),
                 const SizedBox(width: Space.s12),
               ],
-              _forLabel(context, row),
+              Expanded(
+                flex: 2,
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: _forLabel(context, row),
+                ),
+              ),
               const SizedBox(width: Space.s12),
-              you
-                  ? Btn(row.action ?? 'Open', onTap: () => onAct(row))
-                  : IconBtn(
-                      Glyphs.chevron_right,
-                      tooltip: 'Open $title',
-                      onTap: () => onOpen(row),
-                    ),
+              Expanded(
+                flex: 3,
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: you
+                      ? Btn(row.action ?? 'Open', onTap: () => onAct(row))
+                      : IconBtn(
+                          Glyphs.chevron_right,
+                          tooltip: 'Open $title',
+                          onTap: () => onOpen(row),
+                        ),
+                ),
+              ),
             ],
           ),
         ),
@@ -409,6 +420,7 @@ class FloorList extends StatelessWidget {
   Widget _narrowRow(BuildContext context, FloorListRow row) {
     final e = Ember.of(context);
     final order = row.order;
+    final showStatusWord = grouping != FloorGrouping.waitingOn;
     final title = order.item.title.trim().isEmpty
         ? order.item.id
         : order.item.title.trim();
@@ -431,21 +443,34 @@ class FloorList extends StatelessWidget {
           children: [
             Row(
               children: [
-                Dot(_statusOf(order.status)),
-                const SizedBox(width: Space.s6),
                 Expanded(
-                  child: Text(
-                    _statusOf(order.status).word,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: e.small.tint(e.muted),
-                  ),
+                  child: showStatusWord
+                      ? FloorWaitLabel(row.group)
+                      : Row(
+                          children: [
+                            FloorWaitLabel(row.group, showWord: false),
+                            const SizedBox(width: Space.s6),
+                            Expanded(
+                              child: _titleLine(
+                                context,
+                                row,
+                                title,
+                                maxLines: 2,
+                              ),
+                            ),
+                          ],
+                        ),
                 ),
-                _forLabel(context, row),
+                if (row.forLabel.isNotEmpty) ...[
+                  const SizedBox(width: Space.s8),
+                  _forLabel(context, row),
+                ],
               ],
             ),
-            const SizedBox(height: Space.s8),
-            _titleLine(context, row, title, maxLines: 2),
+            if (showStatusWord) ...[
+              const SizedBox(height: Space.s8),
+              _titleLine(context, row, title, maxLines: 2),
+            ],
             if (secondary.isNotEmpty) ...[
               const SizedBox(height: Space.s4),
               Text(
@@ -463,15 +488,18 @@ class FloorList extends StatelessWidget {
               style: e.reading.tint(e.muted),
             ),
             const SizedBox(height: Space.s8),
-            _strip(context, order, compact: true),
+            _strip(context, row, compact: true),
             if (you) ...[
               const SizedBox(height: Space.s12),
               // Drawn full width at the 44 touch height, not merely given a 44
               // tap area around a 28-tall control (D10).
-              Btn.primary(
-                row.action ?? 'Open',
-                onTap: () => onAct(row),
-                expand: true,
+              ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: Sizes.touch),
+                child: Btn(
+                  row.action ?? 'Open',
+                  onTap: () => onAct(row),
+                  expand: true,
+                ),
               ),
             ],
           ],
@@ -576,23 +604,27 @@ class FloorList extends StatelessWidget {
   /// without breaking mid-word (D10). Everywhere else it is the full strip.
   Widget _strip(
     BuildContext context,
-    FloorOrderSummary order, {
+    FloorListRow row, {
     required bool compact,
   }) {
-    final status = _statusOf(order.status);
-    final current = order.stage.index;
+    final status = waitStatus(row.group);
+    final current = row.order.stage.index;
     if (!compact) {
-      return StageStrip(labels: _stageLabels, current: current, status: status);
+      return StageStrip(
+        labels: floorStageLabels,
+        current: current,
+        status: status,
+      );
     }
     final e = Ember.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Segments(done: current, total: _stageLabels.length, status: status),
+        Segments(done: current, total: floorStageLabels.length, status: status),
         const SizedBox(height: Space.s6),
         Text(
-          _stageLabels[current],
+          floorStageLabels[current],
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: e.small.tint(e.muted),
@@ -691,15 +723,6 @@ class FloorHealthBar extends StatelessWidget {
         _ => (Status.idle, 'Unknown'),
       };
 }
-
-/// The thread's status in the kit's vocabulary.
-Status _statusOf(ThreadStatus status) => switch (status) {
-  ThreadStatus.needsYou => Status.needsYou,
-  ThreadStatus.running => Status.running,
-  ThreadStatus.ready => Status.ready,
-  ThreadStatus.failed => Status.failed,
-  ThreadStatus.idle => Status.idle,
-};
 
 /// A duration as the design system words one: "45m", "8h 23m", "2d 3h".
 String _durationLabel(Duration d) {

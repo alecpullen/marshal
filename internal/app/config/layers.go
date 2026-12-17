@@ -759,6 +759,12 @@ func SaveUserConfigValue(path, dottedPath string, value any) error {
 	saveUserConfigValueMu.Lock()
 	defer saveUserConfigValueMu.Unlock()
 
+	unlock, err := lockUserConfigFile(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
 	file, err := loadFile(path)
 	if err != nil {
 		return fmt.Errorf("load user config: %w", err)

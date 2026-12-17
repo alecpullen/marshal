@@ -111,6 +111,95 @@ void main() {
     );
   }
 
+  testWidgets('an authoritative empty list does not restore fallback rows', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      FloorScreen(model: sampleFloor(), now: now, groups: const []),
+      width: 1440,
+      height: 1000,
+    );
+
+    expect(find.text('Agents working'), findsNothing);
+    expect(find.text('Stacked PR DAG & conduits'), findsNothing);
+  });
+
+  testWidgets('the queue tab only counts a queue that has answered', (
+    tester,
+  ) async {
+    Widget floor(StateKind state) => FloorScreen(
+      model: sampleFloor(),
+      now: now,
+      queueState: state,
+      showQueue: true,
+    );
+    for (final state in [StateKind.loading, StateKind.error, StateKind.empty]) {
+      await pumpKit(tester, floor(state), width: 1440, height: 1000);
+      final tabs = tester.widget<Tabs>(
+        find.byWidgetPredicate(
+          (widget) => widget is Tabs && widget.tabs.first.label == 'Waiting',
+        ),
+      );
+      expect(tabs.tabs.first.count, state == StateKind.empty ? 0 : null);
+    }
+  });
+
+  testWidgets('live row insertion preserves the visible row and its offset', (
+    tester,
+  ) async {
+    final items = List.generate(
+      22,
+      (i) => factoryItem(
+        id: 'work-${i.toString().padLeft(2, '0')}',
+        title: 'Active item ${i.toString().padLeft(2, '0')}',
+        state: 'implementing',
+      ),
+    );
+    final incoming = ValueNotifier<List<FactoryItem>>(items);
+    addTearDown(incoming.dispose);
+    await pumpKit(
+      tester,
+      ValueListenableBuilder<List<FactoryItem>>(
+        valueListenable: incoming,
+        builder: (context, entries, _) {
+          final model = buildFloorModel(
+            items: [for (final item in entries) (host: 'strix', item: item)],
+            independentAgents: const [],
+            hosts: const [],
+            needsYouCount: 0,
+            readyPullCount: 0,
+          );
+          return FloorScreen(
+            model: model,
+            now: now,
+            groups: floorListGroups(
+              model.allOrders,
+              const {},
+              FloorGrouping.waitingOn,
+              now,
+            ),
+          );
+        },
+      ),
+      width: 1440,
+      height: 600,
+    );
+
+    final reference = find.text('Active item 10');
+    await tester.ensureVisible(reference);
+    await tester.pump();
+    final before = tester.getTopLeft(reference).dy;
+    incoming.value = [
+      factoryItem(id: 'new-priority', title: 'New pause', state: 'needs_input'),
+      ...items,
+    ];
+    await tester.pump();
+    await tester.pump();
+
+    expect(tester.getTopLeft(reference).dy, closeTo(before, 1));
+  });
+
   testWidgets('renders the attention list, worker rack and the three views', (
     tester,
   ) async {
@@ -1212,6 +1301,8 @@ void main() {
     );
 
     expect(find.text('Reliable capture: 2 plans to approve'), findsOneWidget);
+    expect(find.text('First plan'), findsNothing);
+    expect(find.text('Second plan'), findsNothing);
     await tester.tap(find.text('Review the plans'));
     await tester.pump();
 
@@ -1588,6 +1679,89 @@ void main() {
           .where((row) => row.order.item.id == 'wo-impl'),
       hasLength(1),
     );
+  });
+  // Fast restart R5/R8: the restart row's *Pause running work now*, and the
+  // sheet that says what it does — or shows the command on a host that does
+  // not let this Studio ask.
+  testWidgets('the pause sheet names the turns and asks once', (tester) async {
+    var asked = 0;
+    await pumpKit(
+      tester,
+      FloorScreen(
+        model: sampleFloor(
+          health: const [
+            HealthRow(
+              'Daemon',
+              'Restarting to 1.1.0 — waiting for 2 running turns.',
+              pause: HealthPause(
+                host: 'studio-box',
+                drainId: 'op-1',
+                turns: 2,
+                permitted: true,
+              ),
+            ),
+          ],
+        ),
+        now: now,
+        onPauseRunningWork: (_) async => asked++,
+      ),
+      width: 1440,
+      height: 900,
+    );
+
+    await tester.tap(find.widgetWithText(Btn, 'Pause running work now'));
+    // The Floor's pulse never settles, so the sheet's own entrance is waited
+    // out rather than pumped until quiet.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(
+      find.textContaining(
+        'Each of the 2 worker turns stops after its current '
+        'tool call',
+      ),
+      findsOneWidget,
+    );
+    expect(asked, 0, reason: 'a sheet asks first; nothing is sent yet');
+
+    await tester.tap(find.widgetWithText(Btn, 'Pause 2 turns'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(asked, 1);
+  });
+
+  testWidgets('without the opt-in the sheet shows the command', (tester) async {
+    await pumpKit(
+      tester,
+      FloorScreen(
+        model: sampleFloor(
+          health: const [
+            HealthRow(
+              'Daemon',
+              'Restarting to 1.1.0 — waiting for 1 running turn.',
+              pause: HealthPause(
+                host: 'studio-box',
+                drainId: 'op-1',
+                turns: 1,
+                permitted: false,
+              ),
+            ),
+          ],
+        ),
+        now: now,
+        onPauseRunningWork: (_) async {},
+      ),
+      width: 1440,
+      height: 900,
+    );
+
+    await tester.tap(find.widgetWithText(Btn, 'Pause running work now'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(
+      find.text('marshal daemon restart --yield-drain op-1'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('does not let this Studio ask'), findsOneWidget);
   });
 }
 

@@ -17,6 +17,8 @@ import '../../model/floor_list_model.dart';
 import '../../model/floor_model.dart';
 import '../../model/floor_timeline_model.dart';
 import '../../model/handoff_model.dart';
+import '../../model/hosts_model.dart' show HostDrain;
+import '../../model/marshal_access_model.dart';
 import '../../model/marshal_model.dart';
 import '../../model/model_choices.dart';
 import '../../model/new_project_model.dart';
@@ -64,6 +66,7 @@ import '../../model/work_item_model.dart'
         threadOfItem,
         workerStateOf;
 import '../floor/floor_item_view.dart';
+import '../floor/floor_queue.dart' show FloorQueueView;
 import '../floor/floor_screen.dart';
 import '../floor/parked_transcript_body.dart';
 import '../floor/transcript_modal.dart';
@@ -989,6 +992,10 @@ class Studio extends StatefulWidget {
     required this.inbox,
     this.pulls,
     this.factory,
+    this.drainFor,
+    this.observeDrain,
+    this.pauseRunningWork,
+    this.drainUpdates,
     this.queueFor,
     this.read,
     this.readAudit,
@@ -1015,6 +1022,7 @@ class Studio extends StatefulWidget {
     this.rosterFor,
     this.ownerFor,
     this.projectFor,
+    this.marshalAccessFor,
     this.backlogFor,
     this.automationsFor,
     this.libraryFor,
@@ -1044,6 +1052,25 @@ class Studio extends StatefulWidget {
   /// 13 and 14). Null leaves a work item's place unbuilt rather than drawing
   /// an empty thread.
   final FactoryStore? factory;
+
+  /// Each host's daemon update as the Studio last read it (fast restart, R8):
+  /// the Floor's restart row says what the host's drain is moving to, how it
+  /// ends and what it waits on. Null leaves the Floor drawing today's rows.
+  final HostDrain Function(String host)? drainFor;
+
+  /// Reads [host]'s daemon update, so the restart row is what the host says
+  /// now rather than what it said last. Null reads nothing.
+  final Future<void> Function(String host)? observeDrain;
+
+  /// Asks [host]'s drain to pause the running Factory worker turns it waits
+  /// for (fast restart, R5). Null leaves the restart row without the offer.
+  final Future<void> Function(String host)? pauseRunningWork;
+
+  /// What tells the Studio each host's daemon update was read again (fast
+  /// restart, R8): the model that holds them announces every answer, and the
+  /// Floor draws the row from what it last answered. Null leaves the Floor
+  /// showing the snapshot it was built with until something else rebuilds it.
+  final Listenable? drainUpdates;
 
   /// Builds one host's queue: the lanes, the ranked waiting list and the edges
   /// the Floor's Queue view draws and its ranking and approval actions write
@@ -1211,6 +1238,12 @@ class Studio extends StatefulWidget {
   /// never draws an editor that cannot save.
   final ProjectModel Function(String host, String root)? projectFor;
 
+  /// Builds what Marshal's own session may do in one project's factory, for
+  /// the Defaults tab's section of that name. Null leaves the section out, so
+  /// a host that wires no access never draws controls whose read could only
+  /// fail.
+  final MarshalAccessModel Function(String host, String root)? marshalAccessFor;
+
   /// Builds a project's backlog for one host and root (queue spec §8). Null
   /// leaves the Backlog tab saying the bridge holds none, so a host that wires
   /// no backlog never draws a list whose read could only fail.
@@ -1348,6 +1381,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// Timeline reads every shown item's timeline (D8), so the reads follow this
   /// rather than running on every poll for every row.
   FloorView _floorView = FloorView.list;
+  FloorQueueView _floorQueueView = FloorQueueView.waiting;
+  String? _floorQueueChain;
 
   /// The host scope the shell's switcher names, or null for every host: what
   /// the fleet-wide reads are scoped to (remote-studio F06). It is kept here
@@ -1476,6 +1511,51 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       scheduleMicrotask(() => unawaited(queue.refresh()));
     }
     return queue;
+  }
+
+  /// How often the Floor reads a host's daemon update again while it shows it
+  /// (fast restart, R8). The model's own watch polls a pending operation at
+  /// the same cadence; this is what lets the Floor see a restart the host
+  /// began after its first read, which one read per host never would.
+  static const _drainRefreshEvery = Duration(seconds: 15);
+
+  /// When the Floor last read each host's daemon update, by host name. The
+  /// read is kicked after the frame and again once the answer it holds is a
+  /// refresh old, and never while a read is still out.
+  final _drainKickedAt = <String, DateTime>{};
+
+  /// Wakes the Floor once the hosts it shows are due a read again. The host's
+  /// own answer is what moves the row: nothing is inferred here.
+  Timer? _drainReread;
+
+  /// [host]'s daemon update as the Studio last read it, kicking a read when
+  /// nothing has been read for it or the last answer is a refresh old. Null in
+  /// a build that cannot reach a host's drain.
+  HostDrain? _drainOf(String host) {
+    final observe = widget.observeDrain;
+    final drain = widget.drainFor?.call(host);
+    if (observe == null) return drain;
+    final now = widget.store.now;
+    final kicked = _drainKickedAt[host];
+    if ((kicked == null || now.difference(kicked) >= _drainRefreshEvery) &&
+        drain?.reading != true) {
+      _drainKickedAt[host] = now;
+      scheduleMicrotask(() => unawaited(observe(host)));
+      _armDrainReread();
+    }
+    return drain;
+  }
+
+  /// Sets one wake-up for [_drainRefreshEvery] from now, so the hosts the
+  /// Floor shows are read again even when nothing else tells it: a daemon that
+  /// begins a restart says nothing to this app until it is asked.
+  void _armDrainReread() {
+    if (_drainReread != null || _drainKickedAt.isEmpty) return;
+    _drainReread = Timer(_drainRefreshEvery, () {
+      _drainReread = null;
+      if (!mounted) return;
+      setState(() {});
+    });
   }
 
   /// What the Floor's queue view says about its read, in the design system's
@@ -1771,6 +1851,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     widget.store.removeListener(_pruneQueues);
     _tuiNoticeTimer?.cancel();
+    _drainReread?.cancel();
     _unsaved.dispose();
     _searchFocus.dispose();
     _queues.dispose();
@@ -1869,8 +1950,16 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     _rereadReports();
   }
 
-  /// Forgets the queue of every host the fleet no longer lists.
+  /// Forgets the queue of every host the fleet no longer lists, and when its
+  /// daemon update was last read: a host that left the fleet is read for
+  /// nothing.
   void _pruneQueues() {
+    if (_drainKickedAt.isNotEmpty) {
+      final live = {for (final host in widget.store.hosts) host.name};
+      for (final name in _drainKickedAt.keys.toList(growable: false)) {
+        if (!live.contains(name)) _drainKickedAt.remove(name);
+      }
+    }
     if (_queueReads.isEmpty) return;
     final live = {for (final host in widget.store.hosts) host.name};
     for (final name in _queueReads.toList(growable: false)) {
@@ -1968,6 +2057,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         widget.inbox,
         if (widget.factory != null) widget.factory!,
         if (widget.pulls != null) widget.pulls!,
+        // Each host's daemon update is read and answered on the model, so the
+        // Floor's restart row is drawn from what the host said last rather
+        // than from what it said when the screen was built (fast restart, R8).
+        if (widget.drainUpdates != null) widget.drainUpdates!,
         if (_place.kind == PlaceKind.overview && widget.signals != null)
           widget.signals!,
         // The Overview's warnings are read out of the plan readings, and the
@@ -2622,6 +2715,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         root: root,
         host: host,
         build: build,
+        marshalAccess: widget.marshalAccessFor,
         backlog: widget.backlogFor,
         factory: widget.factory,
         store: widget.store,
@@ -3541,12 +3635,18 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           name,
           widget.factory?.healthOf(name),
           store.now,
+          drain: _drainOf(name),
+          // The Factory's own workers, so the restart row offers to pause only
+          // the turns a yield stops (fast restart, R5).
+          workerAgents: widget.factory?.workerAgentIds ?? const {},
         ))
           healthHosts.length > 1
               ? HealthRow(
                   '$name · ${row.name}',
                   row.description,
                   value: row.value,
+                  host: row.host,
+                  pause: row.pause,
                 )
               : row,
     ];
@@ -3587,6 +3687,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         health: health,
         now: store.now,
         heldItems: widget.factory?.heldItems ?? const {},
+        // The hosts whose restart is a hand-over: the items they hold say the
+        // restart will not interrupt their worker (fast restart, R3/R8).
+        handoverHosts: {
+          for (final name in healthHosts)
+            if (_drainOf(name)?.status?.kind == 'handover') name,
+        },
         holds: widget.factory?.holds ?? const {},
         unreadable: unreadable,
         statuses: statuses,
@@ -3617,6 +3723,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       return FloorScreen(
         model: floorModel,
         now: store.now,
+        showQueue: _floorView == FloorView.queue,
+        showTimeline: _floorView == FloorView.timeline,
+        initialQueueView: _floorQueueView,
+        queueChainItem: _floorQueueChain,
+        onQueueChainChanged: (id) => _floorQueueChain = id,
+        onQueueViewChanged: (view) => _floorQueueView = view,
         state: state,
         stateDetail: detail,
         staleAge: state == StateKind.stale ? _floorStaleAge(store) : null,
@@ -3679,6 +3791,13 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           unawaited(_reread());
           if (detail != null) unawaited(widget.factory?.refresh(hostFilter));
         },
+        // The restart row is a link to the host's Daemon update, and the
+        // pause it offers is the host's own route (fast restart, R5/R8).
+        onOpenHostUpdate: (host) =>
+            _go(Place(PlaceKind.settings, section: 'hosts', host: host)),
+        onPauseRunningWork: widget.pauseRunningWork == null
+            ? null
+            : (pause) => widget.pauseRunningWork!(pause.host),
         queueState: _queueStateOf(queue, store, queueHost),
         queueDetail: _queueDetailOf(queue),
         onMoveQueueRow: queue == null
@@ -5740,11 +5859,18 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
     WorkItemView view, {
     String? proposed,
   }) async {
+    final profiles = await widget.factory.verificationProfiles(
+      host,
+      view.projectRoot,
+    );
+    if (!context.mounted) return;
     final model = RevisionModel(
       approved: view.plan,
       spec: view.spec,
       baseRevision: view.revision,
       baseHash: view.baseHash,
+      activeCriteria: view.acceptanceCriteria,
+      profiles: profiles,
       submit: (plan) async {
         await widget.factory.proposeRevision(
           host,
@@ -5753,6 +5879,17 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
           spec: view.spec,
           baseRevision: view.revision,
           baseHash: view.baseHash,
+        );
+      },
+      submitWithCriteria: (plan, criteria) async {
+        await widget.factory.proposeRevision(
+          host,
+          view.id,
+          plan: plan,
+          spec: view.spec,
+          baseRevision: view.revision,
+          baseHash: view.baseHash,
+          acceptanceCriteria: criteria,
         );
       },
     );
@@ -5878,6 +6015,7 @@ class _ProjectPlace extends StatefulWidget {
     required this.host,
     required this.build,
     required this.store,
+    this.marshalAccess,
     this.backlog,
     this.factory,
     this.guard,
@@ -5894,6 +6032,10 @@ class _ProjectPlace extends StatefulWidget {
   final String root;
   final String host;
   final ProjectModel Function(String host, String root) build;
+
+  /// Builds what Marshal's own session may do in this project's factory. Null
+  /// leaves the Defaults tab's section of that name out.
+  final MarshalAccessModel Function(String host, String root)? marshalAccess;
 
   /// Builds the project's backlog (queue spec §8). Null leaves the Backlog tab
   /// saying the bridge holds none.
@@ -5931,6 +6073,15 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
     widget.root,
   );
 
+  /// What Marshal may do in this project's factory, built with the page and
+  /// rebuilt when the id its host reports for the project changes.
+  ///
+  /// The route is keyed by that id, and a host can answer the projects list
+  /// after the page is built (or mint the id later), so a model built with
+  /// none would say "no id yet" for the page's whole life.
+  MarshalAccessModel? _access;
+  String _accessId = '';
+
   /// The repository the evidence beside the editor was last read for.
   String _repo = '';
 
@@ -5942,6 +6093,7 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
     // The project's own settings are where its intake repository is, and that
     // is what the evidence offered beside the editor is filtered by.
     _model.addListener(_repositoryChanged);
+    _syncAccess();
   }
 
   @override
@@ -5950,8 +6102,22 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
     widget.factory?.removeListener(_changed);
     _model.removeListener(_repositoryChanged);
     _backlog?.dispose();
+    _access?.dispose();
     _model.dispose();
     super.dispose();
+  }
+
+  /// Builds the access model with the project's id as the store holds it now,
+  /// and rebuilds it when that id changes.
+  void _syncAccess() {
+    final build = widget.marshalAccess;
+    if (build == null) return;
+    final id = widget.store.projectId(widget.host, widget.root) ?? '';
+    if (_access != null && id == _accessId) return;
+    final held = _access;
+    _access = build(widget.host, widget.root);
+    _accessId = id;
+    held?.dispose();
   }
 
   /// Rebuilds when the project names another repository.
@@ -5968,7 +6134,9 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
   }
 
   void _changed() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    _syncAccess();
+    setState(() {});
   }
 
   @override
@@ -6012,6 +6180,7 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
       ),
       onNewWork: widget.onNewWork,
       backlog: _backlog,
+      access: _access,
       onOpenDraft: widget.onOpenDraft,
       observedChecks:
           factory?.observedChecks(
@@ -6384,11 +6553,15 @@ class _FloorItemHostState extends State<_FloorItemHost> {
   ) async {
     final store = widget.factory;
     if (store == null) return;
+    final profiles = await store.verificationProfiles(host, view.projectRoot);
+    if (!context.mounted) return;
     final model = RevisionModel(
       approved: view.plan,
       spec: view.spec,
       baseRevision: view.revision,
       baseHash: view.baseHash,
+      activeCriteria: view.acceptanceCriteria,
+      profiles: profiles,
       submit: (plan) async {
         await store.proposeRevision(
           host,
@@ -6397,6 +6570,17 @@ class _FloorItemHostState extends State<_FloorItemHost> {
           spec: view.spec,
           baseRevision: view.revision,
           baseHash: view.baseHash,
+        );
+      },
+      submitWithCriteria: (plan, criteria) async {
+        await store.proposeRevision(
+          host,
+          view.id,
+          plan: plan,
+          spec: view.spec,
+          baseRevision: view.revision,
+          baseHash: view.baseHash,
+          acceptanceCriteria: criteria,
         );
       },
     );

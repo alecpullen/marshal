@@ -129,9 +129,16 @@ func TestFactoryStoreExclusiveOwner(t *testing.T) {
 	if _, e = OpenFactoryStore(dir); !errors.Is(e, ErrFactoryLocked) {
 		t.Fatal(e)
 	}
-	s.Close()
-	os.WriteFile(filepath.Join(dir, "owner.lock"), []byte("stale"), 0600)
-	if _, e = OpenFactoryStore(dir); !errors.Is(e, ErrFactoryLocked) {
+	if e = s.Close(); e != nil {
+		t.Fatal(e)
+	}
+	// Closing released the lock, so the next opener takes the store: a lock
+	// file with no holder is the unlocked state.
+	s, e = OpenFactoryStore(dir)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = s.Close(); e != nil {
 		t.Fatal(e)
 	}
 	dir = t.TempDir()
@@ -397,6 +404,30 @@ func TestFactoryHostSettingsRefusesAStaleETag(t *testing.T) {
 	}
 	if now, _, err := s.HostSettings(); err != nil || now.Lanes != 4 {
 		t.Fatalf("settings after the refused zero = %+v %v", now, err)
+	}
+}
+
+// TestFactoryHostSettingsBundleLimit pins bundleLimit as a host setting (design
+// H3): absent is the 2 GiB default, a stored value is kept, and a negative one
+// — not a size any transfer could be held to — is refused.
+func TestFactoryHostSettingsBundleLimit(t *testing.T) {
+	if got := factoryBundleLimitFor(factoryDefaultHostSettings); got != int64(2)<<30 {
+		t.Fatalf("default bundle limit = %d, want the 2 GiB default %d", got, factoryBundleLimitDefault)
+	}
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, _, err := s.PutHostSettings(FactoryHostSettings{Lanes: 1, BundleLimit: -1}, ""); err == nil {
+		t.Fatal("accepted a negative bundle limit")
+	}
+	stored, _, err := s.PutHostSettings(FactoryHostSettings{Lanes: 1, BundleLimit: 64 << 20}, "")
+	if err != nil {
+		t.Fatalf("store a bundle limit: %v", err)
+	}
+	if got := factoryBundleLimitFor(stored); got != int64(64)<<20 {
+		t.Fatalf("stored bundle limit reads as %d, want %d", got, int64(64)<<20)
 	}
 }
 

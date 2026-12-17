@@ -120,6 +120,7 @@ func descriptorWire(d verification.Descriptor) acpwire.VerificationProfileDescri
 		Digest:              d.Digest,
 		Available:           d.Available,
 		Reason:              d.Reason,
+		Cases:               append([]string(nil), d.Cases...),
 	}
 }
 

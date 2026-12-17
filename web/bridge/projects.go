@@ -141,24 +141,26 @@ func (f *Fleet) registeredProject(root string) error {
 // PutProjectSettings validates and stores a project's settings, mirrors
 // the intake label onto the registered repo's watcher, and audits it.
 func (f *Fleet) PutProjectSettings(root string, ps ProjectSettings) error {
-	_, err := f.putProjectSettings(root, ps)
+	_, _, err := f.putProjectSettings(root, ps)
 	return err
 }
 
-// putProjectSettings is PutProjectSettings returning the settings as stored,
-// which is the validated form: the same value the workspace holds, so a
-// caller's ETag names what was written rather than a later racing read.
-func (f *Fleet) putProjectSettings(root string, ps ProjectSettings) (ProjectSettings, error) {
+// putProjectSettings is PutProjectSettings returning the settings the write
+// replaced and the settings as stored, which is the validated form: the same
+// value the workspace holds, so a caller's ETag names what was written rather
+// than a later racing read. The replaced value is read under the workspace's
+// own lock, so the fields a record names are this write's own (D8).
+func (f *Fleet) putProjectSettings(root string, ps ProjectSettings) (ProjectSettings, ProjectSettings, error) {
 	ps, repo, err := f.validateProjectSettings(root, ps)
 	if err != nil {
-		return ProjectSettings{}, err
+		return ProjectSettings{}, ProjectSettings{}, err
 	}
-	prev := f.ws.ProjectSettingsFor(root)
-	if err := f.ws.PutProjectSettings(root, ps); err != nil {
-		return ProjectSettings{}, err
+	prev, err := f.ws.putProjectSettings(root, ps)
+	if err != nil {
+		return ProjectSettings{}, ProjectSettings{}, err
 	}
 	f.applyProjectSettings(root, ps, prev, repo)
-	return ps, nil
+	return prev, ps, nil
 }
 
 // putProjectSettingsIfMatch is the conditional form. It evaluates the
@@ -171,32 +173,36 @@ func (f *Fleet) putProjectSettings(root string, ps ProjectSettings) (ProjectSett
 // a racing writer, and neither the intake watcher nor the audit record is
 // touched unless that write lands.
 //
-// On a mismatch it returns the settings it saw, which is what the caller's
-// ETag is compared against, so the 412 can name the value that won.
-func (f *Fleet) putProjectSettingsIfMatch(root string, ps ProjectSettings, expected string) (ProjectSettings, bool, error) {
+// On a mismatch it returns the settings it saw in both the replaced and the
+// stored slot, which is what the caller's ETag is compared against, so the 412
+// can name the value that won. On a write it returns the settings the write
+// replaced and the settings as stored, the replaced value read under the lock
+// the store wrote under, so the fields a record names are that write's own (D8).
+func (f *Fleet) putProjectSettingsIfMatch(root string, ps ProjectSettings, expected string) (ProjectSettings, ProjectSettings, bool, error) {
 	if err := f.registeredProject(root); err != nil {
-		return ProjectSettings{}, false, err
+		return ProjectSettings{}, ProjectSettings{}, false, err
 	}
 	current, err := f.ws.ProjectSettingsETag(root)
 	if err != nil {
-		return ProjectSettings{}, false, err
+		return ProjectSettings{}, ProjectSettings{}, false, err
 	}
 	if current != expected {
-		return f.ws.ProjectSettingsFor(root), false, nil
+		stored := f.ws.ProjectSettingsFor(root)
+		return stored, stored, false, nil
 	}
 	ps, repo, err := f.validateProjectSettings(root, ps)
 	if err != nil {
-		return ProjectSettings{}, false, err
+		return ProjectSettings{}, ProjectSettings{}, false, err
 	}
 	ok, prev, err := f.ws.PutProjectSettingsIfMatch(root, ps, expected)
 	if err != nil {
-		return ProjectSettings{}, false, err
+		return ProjectSettings{}, ProjectSettings{}, false, err
 	}
 	if !ok {
-		return prev, false, nil
+		return prev, prev, false, nil
 	}
 	f.applyProjectSettings(root, ps, prev, repo)
-	return ps, true, nil
+	return prev, ps, true, nil
 }
 
 // validateProjectSettings checks and canonicalizes one settings write. Both the
@@ -547,11 +553,14 @@ func (s *Server) putProjectSettings(w http.ResponseWriter, r *http.Request) {
 	// simpler than deciding, per field, whether this write is the policy one.
 	policy := s.factoryAuth
 	if conditional {
-		var stored ProjectSettings
+		var prev, stored ProjectSettings
 		var ok bool
 		if err := policy.withPolicy(func() error {
 			var perr error
-			stored, ok, perr = s.fleet.putProjectSettingsIfMatch(root, ps, expected)
+			// The store returns the settings it replaced, read under the lock
+			// that wrote them, so the record names this write's own fields
+			// (who-did-what D8).
+			prev, stored, ok, perr = s.fleet.putProjectSettingsIfMatch(root, ps, expected)
 			return perr
 		}); err != nil {
 			writeErr(w, err)
@@ -565,18 +574,20 @@ func (s *Server) putProjectSettings(w http.ResponseWriter, r *http.Request) {
 			writeStale(w, stored)
 			return
 		}
+		noteRequestChanges(r, settingsChanges("PUT /api/projects/settings", prev, stored))
 		writeSettings(w, http.StatusOK, stored)
 		return
 	}
-	var stored ProjectSettings
+	var prev, stored ProjectSettings
 	if err := policy.withPolicy(func() error {
 		var perr error
-		stored, perr = s.fleet.putProjectSettings(root, ps)
+		prev, stored, perr = s.fleet.putProjectSettings(root, ps)
 		return perr
 	}); err != nil {
 		writeErr(w, err)
 		return
 	}
+	noteRequestChanges(r, settingsChanges("PUT /api/projects/settings", prev, stored))
 	writeSettings(w, http.StatusOK, stored)
 }
 

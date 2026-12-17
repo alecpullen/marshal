@@ -3659,21 +3659,28 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 
 // FactoryController owns scheduling after Task 5 explicitly opens its recovery gate.
 type FactoryController struct {
-	store       *FactoryStore
-	effects     FactoryEffects
-	hosts       map[string]factoryHost
-	now         func() time.Time
-	mu          sync.Mutex
-	ready       bool
-	closing     bool
-	active      sync.WaitGroup
+	store   *FactoryStore
+	effects FactoryEffects
+	hosts   map[string]factoryHost
+	now     func() time.Time
+	mu      sync.Mutex
+	ready   bool
+	closing bool
+	active  sync.WaitGroup
+	// collectors counts the collections a recovery pass handed to a background
+	// goroutine (fast restart, R2 decision 6). Quiesce waits for them for a
+	// bounded time and logs the ones still running by item and effect, so a
+	// collector that ignores its context cannot hold a shutdown open forever.
+	// They are counted apart from active, which holds the dispatch goroutines.
+	collectors  sync.WaitGroup
 	execCancels map[string]context.CancelFunc
-	// collectCancels holds the lifetime of each collection a recovery pass
-	// handed to a background goroutine (fast restart, R2 decision 6). Quiesce
-	// cancels it with execCancels: a collected turn still running must not hold
-	// a graceful shutdown open for its length. The effect stays dispatched, so
-	// the next boot collects it again.
-	collectCancels map[string]context.CancelFunc
+	// collectCancels holds each collection a recovery pass handed to a
+	// background goroutine, keyed by effect (fast restart, R2 decision 6). One
+	// collector runs per effect: a pass that finds the effect already being
+	// collected leaves it alone. Quiesce cancels it with execCancels: a collected
+	// turn still running must not hold a graceful shutdown open for its length.
+	// The effect stays dispatched, so the next boot collects it again.
+	collectCancels map[string]*factoryCollector
 	// Tests may pause after durable dispatch and before execution admission.
 	beforeExecute func()
 	// Tests may pause an admitted goroutine before its adapter call.
@@ -3753,6 +3760,11 @@ type FactoryController struct {
 	// guarded by obsMu. Nil answers nothing.
 	workerRequest func(agentID string) (FactoryWorkerRequest, bool)
 	workerRefuse  func(sessionID, requestID string) error
+	// providerSlotProbe reads how many requests a capped provider profile
+	// holds now from the shared slot lease state, and false when it cannot be
+	// read here (factory_provider_pool_schedule.go). It is guarded by obsMu.
+	// Nil serves no count rather than zero.
+	providerSlotProbe func(provider string, slots int) (int, bool)
 }
 
 func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func() time.Time) *FactoryController {
@@ -3778,7 +3790,7 @@ func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func(
 			hosts[factoryHostLocal] = newFactoryLocalHost(nil, nil, nil)
 		}
 	}
-	return &FactoryController{store: store, effects: effects, hosts: hosts, now: now, execCancels: map[string]context.CancelFunc{}, collectCancels: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, passWatchAfter: time.After, diskSpace: defaultDiskSpace()}
+	return &FactoryController{store: store, effects: effects, hosts: hosts, now: now, execCancels: map[string]context.CancelFunc{}, collectCancels: map[string]*factoryCollector{}, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, passWatchAfter: time.After, diskSpace: defaultDiskSpace()}
 }
 
 // hostFor resolves one host by id, defaulting an item from before placement to
@@ -4175,6 +4187,38 @@ func (c *FactoryController) isReady() bool {
 	return c.ready && !c.closing
 }
 
+// factoryCollectShutdownWait is how long Quiesce waits for the turn collectors
+// it cancelled before it logs the ones still running by item and effect and lets
+// the shutdown continue. It is a var so a test can shorten the bound instead of
+// waiting it out.
+var factoryCollectShutdownWait = 5 * time.Second
+
+// waitCollectors waits for the collections Quiesce cancelled, up to
+// factoryCollectShutdownWait. A collector still running after that is logged by
+// item and effect, and the shutdown continues: the effect stays dispatched for
+// the next boot to collect, and a collector that ignores its context must not
+// hold the shutdown open forever.
+func (c *FactoryController) waitCollectors() {
+	done := make(chan struct{})
+	go func() {
+		c.collectors.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(factoryCollectShutdownWait):
+		c.mu.Lock()
+		stragglers := make(map[string]*factoryCollector, len(c.collectCancels))
+		for effectID, collector := range c.collectCancels {
+			stragglers[effectID] = collector
+		}
+		c.mu.Unlock()
+		for effectID, collector := range stragglers {
+			slog.Default().Warn("webbridge: factory turn collector still running after shutdown", "item", collector.itemID, "effect", effectID)
+		}
+	}
+}
+
 // Quiesce closes dispatch admission and journals unresolved effect outcomes
 // before the owning process releases the factory store.
 func (c *FactoryController) Quiesce() error {
@@ -4186,11 +4230,13 @@ func (c *FactoryController) Quiesce() error {
 	// A collection waits on a turn the agent is still running. Cancelling it
 	// closes the wait rather than making the shutdown wait out the turn; the
 	// effect stays dispatched, so the next boot collects it again (fast
-	// restart, R2 decision 6).
-	for _, cancel := range c.collectCancels {
-		cancel()
+	// restart, R2 decision 6). The wait is bounded: a collector that ignores
+	// its context is logged and left for the next boot to collect.
+	for _, collector := range c.collectCancels {
+		collector.cancel()
 	}
 	c.mu.Unlock()
+	c.waitCollectors()
 	c.active.Wait()
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -4211,6 +4257,14 @@ func (c *FactoryController) Quiesce() error {
 				// journal records it, but no prompt has been sent, so a restart
 				// re-dispatches it rather than trading auto-continuity for a
 				// decision.
+				break
+			}
+			if factoryCollectableTurn(item.Effects[len(item.Effects)-1]) {
+				// A worker turn the next image can collect stays dispatched:
+				// the agent kept the turn running across the restart, and the
+				// next boot collects its outcome from the turn the journal
+				// names (fast restart, R2 decision 6). Marking it uncertain
+				// would ask a person to settle a step the factory can read.
 				break
 			}
 			_, err = c.internalUpdate(item, "shutdown_uncertain", func(dst *FactoryItem) error {
@@ -5865,6 +5919,31 @@ func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e Facto
 		c.mu.Unlock()
 		return nil
 	}
+	// An implementer turn of an approved implementer pool takes the first
+	// route whose profile has a reservation free and is not temporarily
+	// unavailable (factory provider pools design). The selection and the
+	// journal write are both under c.mu, and the reservations are derived
+	// from the journal's unresolved effects, so two scheduler paths cannot
+	// oversubscribe one profile. When no route has room the turn stays
+	// prepared and the next pass after a route settles or its wait lifts
+	// chooses again.
+	var poolRoute *FactoryProviderPoolRoute
+	if e.Kind == "implement" && e.PoolRoute == nil {
+		if routes := factoryApprovedPoolRoutes(i); len(routes) > 0 {
+			settings, _, serr := c.store.HostSettings()
+			if serr != nil {
+				settings = FactoryHostSettings{}
+			}
+			capacity := c.factoryPoolCapacityFor(routes, c.store.List(), settings, c.now())
+			route, ok := factorySelectPoolRoute(routes, capacity, c.now())
+			if !ok {
+				c.mu.Unlock()
+				c.notePoolWant(i, e.Kind, e.WorkerRole)
+				return nil
+			}
+			poolRoute = &route
+		}
+	}
 	// Reserve before prepared → dispatched. A drain that is installing or draining
 	// refuses here, and the effect is left exactly as the journal has it.
 	release, err := c.reserveDispatch(i, e, "dispatch")
@@ -5875,6 +5954,13 @@ func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e Facto
 	dispatched, err := c.internalUpdate(i, "dispatch", func(dst *FactoryItem) error {
 		last := &dst.Effects[len(dst.Effects)-1]
 		last.Status = "dispatched"
+		// The selected route rides the same append that dispatches the turn,
+		// so a restart asks the agent for the turn on the route it was
+		// admitted on, and the reservation it holds is the route's.
+		if poolRoute != nil && last.PoolRoute == nil {
+			route := *poolRoute
+			last.PoolRoute = &route
+		}
 		// The process generation that sent this effect, so a later boot can
 		// prove a restart, and not the step itself, left it in flight (design
 		// D1). It is recorded once, when the effect is first sent: a
@@ -5894,6 +5980,12 @@ func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e Facto
 	if err != nil {
 		release()
 		return err
+	}
+	if n := len(dispatched.Effects); n > 0 && dispatched.Effects[n-1].ID == e.ID {
+		// The effect as the journal holds it now: the append that dispatched
+		// the turn also recorded the route it was admitted on, and the turn
+		// must run on that route rather than the prepared one handed in.
+		e = dispatched.Effects[n-1]
 	}
 	if c.beforeExecute != nil {
 		c.beforeExecute()
@@ -6435,6 +6527,13 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 			// the worker is parked, and the same step resumes on the new build
 			// in the same round (R5 decision 4).
 			return c.settleYielded(dispatched, e)
+		}
+		if capacity := factoryProviderCapacityOf(runErr, c.factoryHostProviderBudgets()); capacity != nil && (e.Kind == "implement" || e.Kind == "review") {
+			// The worker's model provider profile refused the turn with a
+			// capacity code the operator configured. The route is temporarily
+			// unavailable, not the provider paused: the turn is sent again,
+			// on overflow when it did nothing (factory_provider_pool_schedule.go).
+			return c.settleProviderCapacity(dispatched, e, capacity)
 		}
 		if limited := factoryProviderLimitOf(runErr); limited != nil && (e.Kind == "implement" || e.Kind == "review") {
 			// The worker's model provider refused the turn with a rate, usage
@@ -6990,6 +7089,7 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 			a.ImplementerSubagents, a.ReviewerSubagents = *c.ImplementerFreeze, *c.ReviewerFreeze
 		}
 		a.PrePublish = factoryClonePrePublish(c.PrePublishFreeze)
+		a.ImplementerPoolRoutes = factoryClonePoolRoutes(c.ImplementerPoolFreeze)
 		i.Approvals = append(i.Approvals, a)
 		i.Grants = append(i.Grants, FactoryGrant{ID: c.RequestID, Reason: "initial approval", AdditionalRounds: a.Config.MaxRounds, At: now})
 		i.State = "queued"
@@ -7105,6 +7205,7 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 				a.ImplementerSubagents, a.ReviewerSubagents = *c.ImplementerFreeze, *c.ReviewerFreeze
 			}
 			a.PrePublish = factoryClonePrePublish(c.PrePublishFreeze)
+			a.ImplementerPoolRoutes = factoryClonePoolRoutes(c.ImplementerPoolFreeze)
 			i.Approvals = append(i.Approvals, a)
 		} else {
 			// A route-only retry: the plan and the specification are carried

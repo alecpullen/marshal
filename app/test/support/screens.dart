@@ -21,6 +21,9 @@ import 'package:marshal_app/src/client/contract.g.dart'
         EnvSetup,
         EnvWorkspace,
         FactoryItem,
+        FactoryProviderBudget,
+        FactoryProviderPool,
+        FactoryProviderPoolRoute,
         FileEntry,
         GateResult,
         ModelOverride,
@@ -177,6 +180,7 @@ import 'package:marshal_app/src/ui/shell/placeholder.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
 import 'package:marshal_app/src/ui/thread/command_result.dart';
 import 'package:marshal_app/src/ui/factory/approve_together_sheet.dart';
+import 'package:marshal_app/src/ui/factory/checks_tab.dart';
 import 'package:marshal_app/src/ui/factory/convergence_card.dart'
     show acceptLabel;
 import 'package:marshal_app/src/ui/factory/edges_sheet.dart';
@@ -211,6 +215,7 @@ import '../model/support.dart'
         factoryCheck,
         factoryCI,
         factoryItem,
+        factoryOcrRun,
         factoryRound,
         factoryWorker;
 import '../ui/floor/rack_fixture.dart'
@@ -1913,6 +1918,34 @@ final _auditRecords = <contract.AuditRecord>[
     project: '/srv/widgets',
     status: 201,
   ),
+  // A settings write whose changed fields are on the allowlist: each carries
+  // its new value (D8).
+  const contract.AuditRecord(
+    ts: '2026-11-17T03:05:00Z',
+    actor: contract.Actor(kind: 'person', name: 'alice'),
+    surface: 'web',
+    method: 'PUT',
+    route: 'PUT /api/factory/host-settings',
+    changes: [
+      contract.AuditChange(field: 'lanes', value: '16'),
+      contract.AuditChange(field: 'checkoutGrace', value: '5m'),
+    ],
+    status: 200,
+  ),
+  // A settings write whose changed fields are not on the allowlist: the field's
+  // name alone is recorded (D8).
+  const contract.AuditRecord(
+    ts: '2026-11-17T03:04:00Z',
+    actor: contract.Actor(kind: 'person', name: 'bob'),
+    surface: 'web',
+    method: 'PUT',
+    route: 'PUT /api/factory/host-settings',
+    changes: [
+      contract.AuditChange(field: 'maxRounds'),
+      contract.AuditChange(field: 'attempts'),
+    ],
+    status: 200,
+  ),
 ];
 
 /// A log whose newest record is a refusal the transport answered 200: a
@@ -2135,8 +2168,35 @@ Widget _settings({
     daemon: _daemonInfo,
     now: () => shellNow,
   );
-  // The lanes this host runs, against the eight agent slots it has.
-  final factoryLanes = FactorySettingsModel.fixture(lanes: 3, slotLimit: 8);
+  // The lanes this host runs, against the eight agent slots it has, and the
+  // provider pool and caps the pilot host configures (factory provider pools
+  // design).
+  final factoryLanes = FactorySettingsModel.fixture(
+    lanes: 3,
+    slotLimit: 8,
+    providerPools: const [
+      FactoryProviderPool(
+        name: 'pilot',
+        routes: [
+          FactoryProviderPoolRoute(
+            model: 'openscale/deepseek/deepseek-v4.1-flash',
+            thinking: 'high',
+          ),
+          FactoryProviderPoolRoute(
+            model: 'ollama-cloud/deepseek-v4.1-flash:1214',
+          ),
+        ],
+      ),
+    ],
+    providerBudgets: const {
+      'openscale': FactoryProviderBudget(
+        turns: 8,
+        requests: 8,
+        capacityErrorCodes: ['plan_slots_busy'],
+      ),
+      'ollama-cloud': FactoryProviderBudget(turns: 4),
+    },
+  );
   final connections = ConnectionsModel.fixture(
     repos: const [
       Repo(
@@ -3198,6 +3258,26 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _workItemScreen(state: kind),
+    },
+  ),
+  // An implementer that was parked and then resumed and is working: its spawn
+  // completed long ago, so the Studio reads its newest effect
+  // (resumed-worker-transcript).
+  ScreenCase(
+    name: 'work item · a resumed worker',
+    ready: () => _workItemScreen(
+      itemState: 'implementing',
+      decisionKind: null,
+      resumedWorker: true,
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workItemScreen(
+          state: kind,
+          itemState: 'implementing',
+          decisionKind: null,
+          resumedWorker: true,
+        ),
     },
   ),
   // The steps a worker could not do and left for a person (design D4): the
@@ -4638,6 +4718,15 @@ final screens = <ScreenCase>[
         kind: () => ChangesTab(model: _changesModel(), state: kind),
     },
   ),
+  // A work item's Checks tab beside the reviewer's verdict (factory OCR D4):
+  // the Open Code Review shadow section, its coverage and its findings.
+  ScreenCase(
+    name: 'work item checks · open code review',
+    ready: () => _ocrChecksTab(),
+    states: {
+      for (final kind in requiredStates) kind: () => _ocrChecksTab(state: kind),
+    },
+  ),
   ScreenCase(
     name: 'fleet recovery',
     ready: () => _recoveryPanel(),
@@ -5413,9 +5502,16 @@ contract.FactoryItem _workItem({
   // Whether the history names who did each thing, as a journal written after
   // actors existed does (who-did-what D3).
   bool named = false,
+  // Whether the implementer was parked and then resumed and is working now: its
+  // spawn completed long ago, and the step it resumed into is dispatched
+  // (resumed-worker-transcript).
+  bool resumedWorker = false,
   // The plan changes the journal holds for this item (plan change review plan,
   // task 2): one proposal each, in the shape the bridge writes them.
   List<Map<String, Object?>> proposals = const [],
+  // The newest round's Open Code Review shadow evidence (factory OCR D4): the
+  // Checks tab draws it beside the verdict, and the legacy fixture carries none.
+  contract.FactoryOCRRun? ocrRun,
 }) => contract.FactoryItem.fromJson({
   'id': id,
   'title': title,
@@ -5517,6 +5613,7 @@ contract.FactoryItem _workItem({
             },
       'startedAt': '2026-11-17T03:50:00Z',
       'finishedAt': '2026-11-17T04:00:00Z',
+      'ocrRun': ?ocrRun?.toJson(),
     },
   ],
   'workers': <Object?>[
@@ -5545,6 +5642,59 @@ contract.FactoryItem _workItem({
         ]
       : <Object?>[],
   'effects': <Object?>[
+    // A worker that was parked and then resumed and is working: its spawn
+    // completed long ago, and the newest effect of its role is the step it
+    // resumed into, dispatched (resumed-worker-transcript).
+    if (resumedWorker) ...[
+      {
+        'id': 'effect-implementer',
+        'kind': 'spawn',
+        'status': 'completed',
+        'workerRole': 'implementer',
+        'round': 1,
+        'approvalRevision': 1,
+        'worker': null,
+        'expectedHead': 'head-1',
+        'expectedBase': 'base-1',
+        'createdAt': '2026-11-17T03:50:00Z',
+      },
+      {
+        'id': 'effect-park',
+        'kind': 'park',
+        'status': 'completed',
+        'workerRole': 'implementer',
+        'round': 1,
+        'approvalRevision': 1,
+        'worker': null,
+        'expectedHead': 'head-1',
+        'expectedBase': 'base-1',
+        'createdAt': '2026-11-17T03:55:00Z',
+      },
+      {
+        'id': 'effect-resume',
+        'kind': 'resume',
+        'status': 'completed',
+        'workerRole': 'implementer',
+        'round': 1,
+        'approvalRevision': 1,
+        'worker': null,
+        'expectedHead': 'head-1',
+        'expectedBase': 'base-1',
+        'createdAt': '2026-11-17T04:00:00Z',
+      },
+      {
+        'id': 'effect-working',
+        'kind': 'implement',
+        'status': 'dispatched',
+        'workerRole': 'implementer',
+        'round': 1,
+        'approvalRevision': 1,
+        'worker': null,
+        'expectedHead': 'head-2',
+        'expectedBase': 'base-1',
+        'createdAt': '2026-11-17T04:10:00Z',
+      },
+    ],
     if (legible)
       {
         'id': 'effect-implementer',
@@ -5696,6 +5846,16 @@ contract.FactoryItem _workItem({
 contract.FactoryItem reviewingBesideChecksItem() =>
     _workItem(reviewingBesideChecks: true);
 
+/// A work item whose implementer was parked and then resumed and is working:
+/// its spawn completed long ago and the step it resumed into is dispatched, so
+/// the Studio reads its newest effect, not its spawn
+/// (resumed-worker-transcript).
+contract.FactoryItem resumedWorkerItem() => _workItem(
+  itemState: 'implementing',
+  decisionKind: null,
+  resumedWorker: true,
+);
+
 /// The steps a worker could not do and left for a person (design D4): a
 /// release tag, a machine and a registry token it has no access for.
 const List<String> leftForPersonSteps = [
@@ -5839,6 +5999,47 @@ Widget _discardSheet() => discardSheetFor(
   ],
 );
 
+/// The work item's Checks tab with an Open Code Review shadow run (factory OCR
+/// D4): the separate section a person reads beside the reviewer's verdict. It
+/// sits in a scroll view because the page the tab lives on scrolls, so a long
+/// coverage list at a large text scale grows rather than overflowing.
+Widget _ocrChecksTab({StateKind? state}) => SingleChildScrollView(
+  padding: const EdgeInsets.all(Space.s16),
+  child: ChecksTab(
+    item: wmodel.WorkItemView.of(
+      'local',
+      _workItem(
+        itemState: 'checking',
+        ocrRun: factoryOcrRun(
+          state: 'complete',
+          selected: 3,
+          completed: 2,
+          reused: 1,
+          elapsedMs: 48000,
+          usage: const {
+            'inputTokens': 1200,
+            'outputTokens': 400,
+            'totalTokens': 1600,
+          },
+          findings: const [
+            {
+              'id': 'f1',
+              'severity': 'high',
+              'category': 'correctness',
+              'path': 'app/lib/src/a.dart',
+              'startLine': 12,
+              'endLine': 18,
+              'explanation': 'The change reads a field before checking it.',
+            },
+          ],
+        ),
+      ),
+    ),
+    state: state,
+    onOpenOcrLocation: (_) {},
+  ),
+);
+
 /// The work item's thread, or one of its §7 states.
 ///
 /// [adoptHead] is the host's adoption: a host that cannot adopt draws none, so
@@ -5882,6 +6083,7 @@ Widget _workItemScreen({
   List<DiscardDependent> dependents = const [],
   String? discardedReason,
   bool named = false,
+  bool resumedWorker = false,
   List<WorkerAskView> workerAsk = const [],
   List<String> leftForPerson = const [],
   List<Map<String, Object?>> proposals = const [],
@@ -5909,6 +6111,7 @@ Widget _workItemScreen({
       discardedReason: discardedReason,
       leftForPerson: leftForPerson,
       named: named,
+      resumedWorker: resumedWorker,
       proposals: proposals,
     ),
     items: items.isNotEmpty

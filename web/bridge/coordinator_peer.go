@@ -317,6 +317,9 @@ func (s *Server) coordinatorPeerGrantListRoute(w http.ResponseWriter, r *http.Re
 		writeCoordinatorPeerError(w, err)
 		return
 	}
+	// A read of the grants is also when checkouts whose grant was revoked
+	// and whose grace has passed are released (design H4, decision 6).
+	s.coordinatorPeerFactoryReleaseRevoked(r.Context(), svc.now())
 	grants, err := svc.store.Grants()
 	if err != nil {
 		writeCoordinatorPeerError(w, err)
@@ -345,6 +348,12 @@ func (s *Server) coordinatorPeerGrantRevokeRoute(w http.ResponseWriter, r *http.
 	if !held {
 		writeCoordinatorPeerError(w, ErrCoordinatorNotFound)
 		return
+	}
+	// Revoking a grant with the FactoryWorker authority stops that origin's
+	// running factory workers for the project, and their receipts say revoked
+	// (multi-host factory design H4, decision 5).
+	if grant.FactoryWorker {
+		s.coordinatorPeerFactoryRevoked(r.Context(), grant)
 	}
 	writeJSON(w, http.StatusOK, grant)
 }

@@ -204,6 +204,40 @@ func completeRetirement(i FactoryItem, e FactoryEffect, effectID string, outcome
 	return i, nil
 }
 
+// RetireOriginFactoryWorker is RetireFactoryWorker for a worker another
+// daemon's factory ran on this host (multi-host factory design H4, decisions
+// 5 and 6). The worker's ownership is that home's grant, which was revoked,
+// so this host's own factory controller does not own it and its ownership
+// guard does not apply here. Everything else is the same: the runtime is
+// stopped, the record removed, and the tree reclaimed through the ordinary
+// path. An agent whose record is already gone is a success.
+func (f *Fleet) RetireOriginFactoryWorker(ctx context.Context, item FactoryItem, w FactoryWorker) error {
+	if w.AgentID == "" {
+		return nil
+	}
+	a, ok := f.ws.Agent(w.AgentID)
+	if !ok {
+		f.removeRetiredCheckout(w.AgentID)
+		return nil
+	}
+	if a.FactoryItemID != item.ID || a.FactoryOrigin == "" {
+		return fmt.Errorf("%w: agent %s is not a peer origin's worker of item %s", ErrFactoryConflict, w.AgentID, item.ID)
+	}
+	release, err := f.beginLifecycle(ctx, a.ID)
+	if err != nil {
+		return err
+	}
+	defer release()
+	f.dequeueRecovery(a.ID)
+	f.setRecovery(a.ID, RecoveryNone)
+	f.stopAgent(a.ID)
+	if err := f.ws.RemoveAgent(a.ID); err != nil {
+		return err
+	}
+	f.invalidateDisk()
+	return nil
+}
+
 // RetireFactoryWorker reclaims one finished item's worker: it stops the agent if
 // it is somehow still running, removes its checkout through the ordinary path,
 // and drops its record. An agent whose record is already gone is a success, so

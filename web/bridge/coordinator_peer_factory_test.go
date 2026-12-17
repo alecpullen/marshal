@@ -11,6 +11,7 @@ package bridge
 // provider call is involved.
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -352,5 +353,92 @@ func TestTwoHomesReusingAnItemIDDoNotCollide(t *testing.T) {
 	}
 	if workers := append(factoryPeers(host, home1.instanceID()), factoryPeers(host, home2.instanceID())...); len(workers) != 2 {
 		t.Fatalf("the repeats left %d workers, want 2", len(workers))
+	}
+}
+
+// TestPeerSpawnRunsUnderTheHostsTrust pins the host's own trust on a peer
+// spawn (design H4, decision 4): a project with its own config that the host
+// does not trust refuses the spawn, and one it trusts starts the worker.
+func TestPeerSpawnRunsUnderTheHostsTrust(t *testing.T) {
+	home, host := newFactoryPeerFixture(t), newFactoryPeerFixture(t)
+	home.reach(t, "box", host.coordinatorPeerFixture)
+	_, token := host.issueGrant(t, home.instanceID(), host.projectA, contract.CoordinatorPeerGrantRequest{FactoryWorker: true})
+	item := factoryPeerItem(host, "item-1")
+
+	// The host does not trust the project: the spawn is refused, and nothing
+	// is started on the host. The decision is read when the child answers, so
+	// the one child sees a project's trust flip between the two requests.
+	trusted := false
+	scriptedTrust(host.f, func(string) bool { return trusted })
+	refused, rec := factoryPeerCall(t, host, "spawn", token, factoryPeerSpawnRequest(t, home, host, item, "spawn-1", "implementer"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("the untrusted spawn = %d %s", rec.Code, rec.Body)
+	}
+	if refused.State != contract.CoordinatorPeerFactoryRefused {
+		t.Fatalf("the untrusted spawn's receipt = %s, want refused", refused.State)
+	}
+	if workers := factoryPeers(host, home.instanceID()); len(workers) != 0 {
+		t.Fatalf("an untrusted project started %d workers", len(workers))
+	}
+
+	// The host trusts it: the spawn starts the worker there.
+	trusted = true
+	started, rec := factoryPeerCall(t, host, "spawn", token, factoryPeerSpawnRequest(t, home, host, item, "spawn-2", "implementer"))
+	if rec.Code != http.StatusOK || started.State != contract.CoordinatorPeerFactoryDone {
+		t.Fatalf("the trusted spawn = %d %s (%s)", rec.Code, rec.Body, started.State)
+	}
+	if workers := factoryPeers(host, home.instanceID()); len(workers) != 1 {
+		t.Fatalf("a trusted project started %d workers, want 1", len(workers))
+	}
+}
+
+// TestRevocationStopsTheOriginsWorkers pins decision 5: revoking a grant with
+// the FactoryWorker authority stops that origin's running factory workers for
+// the project on the host, their receipts say revoked, and their checkouts
+// follow the release rule (they are kept until the release pass).
+func TestRevocationStopsTheOriginsWorkers(t *testing.T) {
+	prev := stopGrace
+	stopGrace = 20 * time.Millisecond
+	t.Cleanup(func() { stopGrace = prev })
+
+	home, host := newFactoryPeerFixture(t), newFactoryPeerFixture(t)
+	home.reach(t, "box", host.coordinatorPeerFixture)
+	grant, token := host.issueGrant(t, home.instanceID(), host.projectA, contract.CoordinatorPeerGrantRequest{FactoryWorker: true})
+	item := factoryPeerItem(host, "item-1")
+	spawned, rec := factoryPeerCall(t, host, "spawn", token, factoryPeerSpawnRequest(t, home, host, item, "spawn-1", "implementer"))
+	if rec.Code != http.StatusOK || spawned.State != contract.CoordinatorPeerFactoryDone {
+		t.Fatalf("the spawn = %d %s (%s)", rec.Code, rec.Body, spawned.State)
+	}
+	worker := factoryPeerWorker(t, spawned)
+	if _, err := host.f.runtimeForAgent(worker.AgentID); err != nil {
+		t.Fatalf("the worker has no runtime before the revocation: %v", err)
+	}
+
+	// Revoking the grant stops the origin's worker on the host.
+	revokeRec := doSocketReq(t, host.srv, http.MethodDelete, coordinatorPeerGrantsPath+"/"+grant.ID, nil, nil)
+	if revokeRec.Code != http.StatusOK {
+		t.Fatalf("revoke = %d %s", revokeRec.Code, revokeRec.Body)
+	}
+	if _, err := host.f.runtimeForAgent(worker.AgentID); err == nil {
+		t.Fatal("a revoked grant left the origin's worker running")
+	}
+	// The receipt says revoked, so a repeated request reads that rather than
+	// running again, and the worker's checkout is kept until the grace.
+	rec2, held, err := host.srv.coordinatorPeers.factory.store.Receipt(home.instanceID(), item.ID, "spawn-1")
+	if err != nil || !held {
+		t.Fatalf("the receipt = %+v, %v, %v", rec2, held, err)
+	}
+	if !rec2.Receipt.Revoked || rec2.Receipt.State != contract.CoordinatorPeerFactoryRevoked {
+		t.Fatalf("the receipt = %s, revoked=%v; want revoked", rec2.Receipt.State, rec2.Receipt.Revoked)
+	}
+	agent, ok := host.ws.Agent(worker.AgentID)
+	if !ok || !agent.FactoryParked {
+		t.Fatalf("the stopped worker's record = %+v, want it parked with its checkout kept", agent)
+	}
+	// The checkouts are released once the grace has passed, by the release
+	// pass (design H4, decision 6).
+	host.srv.coordinatorPeerFactoryReleaseRevoked(context.Background(), time.Now().Add(factoryDefaultCheckoutGrace+time.Hour))
+	if _, ok := host.ws.Agent(worker.AgentID); ok {
+		t.Fatal("the release pass kept a revoked origin's checkout after the grace")
 	}
 }

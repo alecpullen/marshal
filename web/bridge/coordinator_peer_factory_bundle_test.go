@@ -106,7 +106,7 @@ func TestBundleUploadPartialLeavesNothing(t *testing.T) {
 
 	// A partial transfer: the header arrives whole and the bundle stops short,
 	// as a connection cut mid-transfer does.
-	cut := append(append([]byte(nil), full[:len(full)-len(res.bytes)/2]...))
+	cut := append([]byte(nil), full[:len(full)-len(res.bytes)/2]...)
 	rec := factoryRawReq(t, host.srv, http.MethodPost, contract.CoordinatorPeerFactoryPrefix+"receive-bundle", cut, hostHeaders)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("the partial upload = %d %s", rec.Code, rec.Body)

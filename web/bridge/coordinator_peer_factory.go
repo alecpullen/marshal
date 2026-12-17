@@ -25,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -374,6 +375,16 @@ func (s *Server) coordinatorPeerFactoryRun(ctx context.Context, op string, grant
 		// A repeated request never starts a second worker: a worker this host
 		// already holds under the item and the effect is the one the first
 		// request started.
+		// The host's own trust decides, as it does for a draft created here:
+		// a project that has its own config and is not trusted refuses the
+		// spawn (multi-host factory design H4, decision 4).
+		trust, terr := s.fleet.projectTrustStatus(ctx, item.ProjectRoot)
+		if terr != nil {
+			return nil, fmt.Errorf("%w: the project's trust could not be obtained: %v", ErrFactoryRefused, terr)
+		}
+		if trust.HasConfig && !trust.Trusted {
+			return nil, fmt.Errorf("%w: trusted registered project required", ErrFactoryRefused)
+		}
 		if w, ok := coordinatorPeerFactorySpawnWorker(s.fleet, item, args.Role, req.EffectID, origin); ok {
 			return coordinatorPeerFactoryResult(struct {
 				Worker FactoryWorker `json:"worker"`
@@ -670,6 +681,105 @@ func (s *Server) coordinatorPeerFactoryRun(ctx context.Context, op string, grant
 		}{tips})
 	}
 	return nil, fmt.Errorf("%w: unsupported operation %q", ErrCoordinatorInput, op)
+}
+
+// coordinatorPeerFactoryRevoked stops the origin's running factory workers for
+// the project a revoked grant covered, and their receipts say revoked (design
+// H4, decision 5). Every unparked agent on this host carrying the origin is
+// stopped as well, so a worker whose receipt never recorded it is not left
+// running; its checkout stays for the release pass that follows the grace.
+func (s *Server) coordinatorPeerFactoryRevoked(ctx context.Context, grant contract.CoordinatorPeerGrant) {
+	svc, err := s.coordinatorPeerFactoryAvailable()
+	if err != nil {
+		return
+	}
+	// The receipts say revoked first: that is durable, and a read shows it
+	// whatever the workers' stop does.
+	revoked, err := svc.store.Revoke(grant.Origin, grant.ProjectID)
+	if err != nil {
+		slog.Default().Warn("webbridge: revoked factory receipts could not be marked",
+			"grant", grant.ID, "err", err)
+	}
+	workers := map[string][]FactoryWorker{}
+	seen := map[string]bool{}
+	add := func(itemID string, w FactoryWorker) {
+		key := itemID + "\x00" + w.AgentID
+		if itemID == "" || w.AgentID == "" || seen[key] {
+			return
+		}
+		seen[key] = true
+		workers[itemID] = append(workers[itemID], w)
+	}
+	for _, rec := range revoked {
+		var out struct {
+			Worker *FactoryWorker `json:"worker"`
+		}
+		if json.Unmarshal(rec.Receipt.Result, &out) == nil && out.Worker != nil {
+			add(rec.Receipt.ItemID, *out.Worker)
+		}
+	}
+	for _, a := range s.fleet.ws.Agents() {
+		if a.FactoryOrigin != grant.Origin || a.FactoryItemID == "" || a.FactoryParked {
+			continue
+		}
+		add(a.FactoryItemID, FactoryWorker{
+			AgentID: a.ID, SessionID: a.SessionID, Role: a.FactoryRole,
+			SpawnEffectID: a.FactorySpawnEffectID, Parked: a.FactoryParked,
+		})
+	}
+	for itemID, list := range workers {
+		item := FactoryItem{ID: itemID, Workers: list}
+		if _, err := s.fleet.StopFactoryWorkerRuntimes(ctx, item); err != nil {
+			slog.Default().Warn("webbridge: a revoked factory worker could not be stopped",
+				"grant", grant.ID, "item", itemID, "err", err)
+		}
+	}
+}
+
+// coordinatorPeerFactoryReleaseRevoked releases, after checkoutGrace, every
+// factory checkout on this host whose grant was revoked (design H6 on a peer,
+// decision 6). The checkout stays after revocation so a person can still look,
+// and this pass reclaims it once the grace has passed.
+func (s *Server) coordinatorPeerFactoryReleaseRevoked(ctx context.Context, now time.Time) {
+	if s == nil || s.fleet == nil || s.coordinatorPeers == nil || s.coordinatorPeers.store == nil {
+		return
+	}
+	grace := factoryDefaultCheckoutGrace
+	if c := s.fleet.factory; c != nil {
+		grace = c.factoryCheckoutGrace()
+	}
+	grants, err := s.coordinatorPeers.store.Grants()
+	if err != nil {
+		return
+	}
+	revokedOrigins := map[string]bool{}
+	for _, g := range grants {
+		if !g.FactoryWorker || !g.Revoked {
+			continue
+		}
+		at := s.coordinatorPeers.store.RevokedAt(g.ID)
+		if at.IsZero() {
+			at = now
+		}
+		if now.Before(at.Add(grace)) {
+			continue
+		}
+		revokedOrigins[g.Origin] = true
+	}
+	if len(revokedOrigins) == 0 {
+		return
+	}
+	for _, a := range s.fleet.ws.Agents() {
+		if a.FactoryItemID == "" || !revokedOrigins[a.FactoryOrigin] {
+			continue
+		}
+		item := FactoryItem{ID: a.FactoryItemID, State: "closed"}
+		worker := FactoryWorker{AgentID: a.ID, SessionID: a.SessionID, Role: a.FactoryRole, SpawnEffectID: a.FactorySpawnEffectID}
+		if err := s.fleet.RetireOriginFactoryWorker(ctx, item, worker); err != nil {
+			slog.Default().Warn("webbridge: a revoked factory checkout could not be released",
+				"agent", a.ID, "item", a.FactoryItemID, "err", err)
+		}
+	}
 }
 
 // factoryPeerFactoryRefusal classifies a host operation's error for the receipt:

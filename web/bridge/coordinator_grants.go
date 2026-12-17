@@ -87,6 +87,10 @@ type coordinatorPeerGrantRecord struct {
 	// TokenHash is the hash of the credential; the credential itself is shown
 	// once, when the grant is issued, and stored only by the origin.
 	TokenHash string `json:"tokenHash"`
+	// RevokedAt is when the destination's owner revoked the grant, which the
+	// release pass after the checkout grace measures from. A grant revoked
+	// before it was recorded carries none.
+	RevokedAt time.Time `json:"revokedAt,omitempty"`
 }
 
 // coordinatorPeerReceiptRecord is one owned assignment as the destination holds
@@ -380,6 +384,7 @@ func (s *coordinatorPeerStore) RevokeGrant(id string) (contract.CoordinatorPeerG
 	}
 	if !rec.Grant.Revoked {
 		rec.Grant.Revoked = true
+		rec.RevokedAt = s.now().UTC()
 		if err := s.persistLocked(func(doc *coordinatorPeerDocument) bool {
 			for n := range doc.Grants {
 				if doc.Grants[n].Grant.ID == id {
@@ -396,7 +401,22 @@ func (s *coordinatorPeerStore) RevokeGrant(id string) (contract.CoordinatorPeerG
 	return rec.Grant, true, nil
 }
 
-// Grant resolves the live grant one presented credential names, without saying
+// RevokedAt answers when one grant was revoked, or the zero time when it was
+// not revoked (or was revoked before its time was recorded).
+func (s *coordinatorPeerStore) RevokedAt(id string) time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return time.Time{}
+	}
+	rec, held := s.grants[id]
+	if !held || !rec.Grant.Revoked {
+		return time.Time{}
+	}
+	return rec.RevokedAt
+}
+
+// Grant resolves the live grant one credentialed credential names, without saying
 // anything about what it is used for. It is how a detail read — one receipt the
 // grant's origin already owns — is authenticated, and it never admits a revoked
 // grant.

@@ -1,0 +1,5 @@
+Bug report, 17 December 2026 (operator, strix): after a merged item's worker cancel failed (unknown agent), the factory's pass never returned for five and a half hours: no merges, starts or steps, three authorized merges unattempted, and the health and item status routes never answered, until the operator sent SIGQUIT. The goroutine dump showed tick's deferred clean-up and observeFor blocked on obsMu, which logItemError left held when it panicked on a nil error.
+
+From factory_controller.go's own rule for this path: a cancellation the item's destination did not acknowledge is this item's trouble; it is journalled against the item, the stop settles from the next observation, and the rest of the factory is still visited.
+
+Expected: a failed cancel is journalled and logged and the pass carries on; no panic in a pass can freeze the factory.

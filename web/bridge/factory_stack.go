@@ -410,11 +410,14 @@ func factoryRestackDue(view factoryItemView, i FactoryItem, o FactoryObservation
 
 // factoryRestackRepairBefore returns the restack whose conflict the effects
 // before index n still owe a repair: the newest restack in them, when git could
-// not apply its rebase and no publish has completed since, so no round has
-// recorded that the branch stands on the base that restack moved the item to. A
-// restack that was refused before it touched anything (no base, an error) is
-// passed over, since it changed nothing. Anything else between — a refused or
-// failed repair turn, a park, a resume — leaves the repair owed.
+// not apply its rebase and neither a publish nor an adoption has recorded the
+// branch since, so no round has recorded that the branch stands on the base
+// that restack moved the item to. A head adopted after the restack is the same
+// record as a publish (factoryHeadAdoptedAfter): the branch moved off the head
+// the restack could not rebase, by a push the factory or a person took as the
+// item's own. A restack that was refused before it touched anything (no base,
+// an error) is passed over, since it changed nothing. Anything else between — a
+// refused or failed repair turn, a park, a resume — leaves the repair owed.
 func factoryRestackRepairBefore(i FactoryItem, n int) *FactoryEffect {
 	if n > len(i.Effects) {
 		n = len(i.Effects)
@@ -428,6 +431,9 @@ func factoryRestackRepairBefore(i FactoryItem, n int) *FactoryEffect {
 			}
 		case "restack":
 			if factoryRestackRepair(&e) {
+				if factoryHeadAdoptedAfter(i, e.ID) {
+					return nil
+				}
 				return &e
 			}
 			if e.Outcome != nil && e.Outcome.Error != "" && e.Outcome.BaseSHA == "" {
@@ -443,6 +449,33 @@ func factoryRestackRepairBefore(i FactoryItem, n int) *FactoryEffect {
 // journal: the restack whose conflict the item's next work is the repair of.
 func factoryRestackRepairPending(i FactoryItem) *FactoryEffect {
 	return factoryRestackRepairBefore(i, len(i.Effects))
+}
+
+// factoryHeadAdoptedAfter reports whether the journal records a head adopted
+// after the restack effectID conflicted. The restack's own entry in the history
+// is what an adoption must follow to say anything about it: the conflict is
+// journalled when the restack completes, and a `pr_head_adopted` entry after it
+// — the factory's own adoption of a head git proved descends from the recorded
+// one (factoryAdoptForwardHead), or a person's adopt_head — is the record that
+// the branch moved off the head the restack could not rebase. An adoption
+// journalled before the restack, and a restack whose conflict left no entry to
+// order an adoption by, pay nothing.
+func factoryHeadAdoptedAfter(i FactoryItem, effectID string) bool {
+	conflicted := -1
+	for n, ev := range i.History {
+		if ev.Kind == "restack_conflict" && ev.EffectID == effectID {
+			conflicted = n
+		}
+	}
+	if conflicted < 0 {
+		return false
+	}
+	for n := conflicted + 1; n < len(i.History); n++ {
+		if i.History[n].Kind == "pr_head_adopted" {
+			return true
+		}
+	}
+	return false
 }
 
 // factoryRoundAwaitsAnswer reports whether the newest round is one whose
@@ -641,11 +674,24 @@ func (c *FactoryController) stackQueued(ctx context.Context, i FactoryItem, view
 // stands on. Nothing in the factory's rules rebases or merges again, so the
 // conflict is the person's to resolve, and the item says so rather than waiting
 // for checks the forge will not run on a conflicting pull request.
+//
+// A target that has moved on from the base the item stands on is not a base
+// the item stands on: the restack onto it is what the factory owes next, so the
+// conflict is raised only once the item is on that head.
 func factoryStackedConflictPersists(i FactoryItem, o FactoryObservation) bool {
 	if i.Stack == nil || o.Error != "" || o.PR == nil || o.PR.State != "open" || o.PR.Mergeable != "conflicting" {
 		return false
 	}
 	if factoryRestackRepair(factoryLastEffect(i)) {
+		return false
+	}
+	// The repair is paid and the target has moved on from the base the item
+	// stands on: a restack onto the target's head is owed instead
+	// (factoryRestackDue derives it at the next boundary, which is the one
+	// after the adoption when an adoption is what paid the repair). While the
+	// repair is still owed the stop stays, and so it does where the target's
+	// head could not be read.
+	if factoryRestackRepairPending(i) == nil && i.Stack.State == factoryStackStacked && i.Stack.Kind == factoryStackTarget && o.TargetHead != "" && o.TargetHead != i.BaseSHA {
 		return false
 	}
 	for _, e := range i.Effects {

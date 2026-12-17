@@ -743,3 +743,59 @@ func TestDrainBlockerFollowsTheAgentsOwnGateNotACachedStatus(t *testing.T) {
 		t.Fatalf("the drain did not follow the agent's own gate: blocker=%+v present=%v", b, ok)
 	}
 }
+
+// TestAgentRestoredAfterReexecClearsTheInterruptedMarker: a daemon image
+// marks every record interrupted at startup before it reattaches to the agents
+// that survived the swap (cmd/webbridge/main.go), and a reattached agent whose
+// saved session is restored runs again. Its record must stop reporting its last
+// turn as interrupted, or GET /api/agents keeps answering interrupted: true
+// for an agent that is running (stale-worker status, decision 1's cause).
+func TestAgentRestoredAfterReexecClearsTheInterruptedMarker(t *testing.T) {
+	stateDir := shortStateDir(t)
+	dir := t.TempDir()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	ws := NewWorkspace(filepath.Join(t.TempDir(), "fleet.json"))
+	if _, err := ws.Load(); err != nil {
+		t.Fatal(err)
+	}
+	a := Agent{ID: "worker-interrupted", Project: t.TempDir(), OwnerID: "test", Origin: "test",
+		SessionID: "sess-1", Workspace: &AgentWorkspace{Name: "w"}}
+	if err := ws.PutAgent(a); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.MarkAllInterrupted(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "turn-running"), []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := turnStatusFleet(t, ws, stateDir, dir)
+	if errs := f.ReattachAll(ctx); len(errs) != 0 {
+		t.Fatalf("ReattachAll: %v", errs)
+	}
+	rec, err := readAgentRecord(agentRecordPath(stateDir, a.ID))
+	if err != nil {
+		t.Fatalf("the agent's record: %v", err)
+	}
+	t.Cleanup(func() {
+		// The helper may have been respawned after this fleet's generation:
+		// the record names the process that serves the socket now.
+		if cur, err := readAgentRecord(agentRecordPath(stateDir, a.ID)); err == nil {
+			_ = killProcessGroup(cur.PID)
+		}
+		_ = killProcessGroup(rec.PID)
+	})
+
+	waitStatus(t, f, a.ID, "running")
+	st, ok := agentStatusFor(f, a.ID)
+	if !ok {
+		t.Fatal("the fleet has no record for the restored agent")
+	}
+	if st.Interrupted {
+		t.Fatal("the record kept reporting its last turn as interrupted after the reattach")
+	}
+	f.SetCloseDetaches(true)
+	f.Close()
+}

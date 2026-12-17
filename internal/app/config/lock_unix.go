@@ -10,8 +10,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// lockUserConfigFile takes the cross-process lock provider writes share, so a
-// create-only check and its write are one step across marshal processes. The
+// lockUserConfigFile takes the cross-process lock every user-config writer
+// shares, so a create-only check and its write are one step across marshal
+// processes, and no writer can read-modify-write over another's section. The
 // lock is an exclusive flock on <path>.lock, released by the returned func.
 //
 // In-process writers already serialize on saveUserConfigValueMu; this closes

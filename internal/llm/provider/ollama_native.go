@@ -27,7 +27,6 @@ type OllamaNative struct {
 	capabilities   schema.ProviderCapabilities
 	keepAlive      string
 	replayThinking bool
-	headers        map[string]string
 
 	capsMu    sync.Mutex
 	capsCache map[string]ollamaModelCaps
@@ -76,7 +75,6 @@ func NewOllamaNative(opts Options) (*OllamaNative, error) {
 		capabilities:   caps,
 		keepAlive:      opts.KeepAlive,
 		replayThinking: opts.ReasoningField != ReasoningFieldOff,
-		headers:        cloneVendorHeaders(opts.Headers),
 		capsCache:      make(map[string]ollamaModelCaps),
 	}, nil
 }

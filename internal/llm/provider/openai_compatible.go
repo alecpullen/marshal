@@ -102,7 +102,7 @@ func withStaticHeaders(client *http.Client, baseURL string, headers map[string]s
 		base = http.DefaultTransport
 	}
 	clone := *client
-	clone.Transport = &staticHeadersTransport{base: base, origin: origin, headers: headers}
+	clone.Transport = &staticHeadersTransport{base: base, origin: origin, headers: cloneVendorHeaders(headers)}
 	return &clone
 }
 
@@ -129,7 +129,6 @@ type OpenAICompatible struct {
 	replayField      string
 	replayRejected   atomic.Bool
 	sessionID        string
-	headers          map[string]string
 }
 
 func NewOpenAICompatible(opts Options) (*OpenAICompatible, error) {
@@ -162,7 +161,6 @@ func NewOpenAICompatible(opts Options) (*OpenAICompatible, error) {
 		replayField:      resolveReplayField(opts.ReasoningField),
 		thinkingLookup:   opts.ThinkingLookup,
 		sessionID:        opts.SessionID,
-		headers:          cloneVendorHeaders(opts.Headers),
 	}, nil
 }
 
@@ -177,25 +175,6 @@ func cloneVendorHeaders(headers map[string]string) map[string]string {
 		out[name] = value
 	}
 	return out
-}
-
-// applyVendorHeaders sets a provider profile's operator-configured headers on a
-// request: vendor behavior such as OpenScale's "X-Wait-For-Slot: false"
-// (factory provider pools design). Applied after the adapter's own headers so
-// an operator can override a vendor default. Sorted, so the wire order of a
-// request is deterministic.
-func applyVendorHeaders(req *http.Request, headers map[string]string) {
-	if len(headers) == 0 {
-		return
-	}
-	names := make([]string, 0, len(headers))
-	for name := range headers {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		req.Header.Set(name, headers[name])
-	}
 }
 
 // DefaultCapabilities returns the baseline capability set for an

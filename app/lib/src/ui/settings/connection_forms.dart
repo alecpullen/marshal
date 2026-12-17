@@ -648,30 +648,18 @@ class _ProviderFormState extends State<ProviderForm> with _Submitting {
     setState(() {});
   }
 
-  /// The host identity check: the host-bound model captured when the sheet
-  /// opened is the one for the host the sheet names. A host switch behind the
-  /// sheet leaves this input on the sheet's own host and never moves it.
-  bool get _ownHost => widget.model.host == widget.host;
-
   /// Saves and discovers in one request: the whole profile — name, protocol,
   /// base URL, authentication, tool calling and headers — is one create, and
   /// the host is discovered afterwards. Submitting twice is one create.
+  ///
+  /// This input stays on the host the sheet opened on: every write and probe
+  /// goes through the captured host-bound [ProviderForm.model], so a host
+  /// switch behind the sheet never sends it to another host.
   Future<void> _save() async {
     if (busy || _discovering || _saved != null || _taken != null) return;
     final name = _name.text.trim();
     final baseURL = _url.text.trim();
     if (name.isEmpty || baseURL.isEmpty || !widget.enabled) return;
-    // The host identity check: the host-bound model captured when the sheet
-    // opened is the one for the host it names. Unfinished input is never
-    // sent to another host.
-    if (!_ownHost) {
-      setState(
-        () => failure =
-            'This sheet was opened on ${widget.host}. Close it and add the '
-            'provider again on ${widget.model.host}.',
-      );
-      return;
-    }
     final headers = <String, String>{};
     for (final (name, value) in _headers) {
       final header = name.text.trim();

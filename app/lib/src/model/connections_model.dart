@@ -692,21 +692,34 @@ class ConnectionsModel extends SectionModel<Connection> {
       if (error.code == 'provider_exists' || error.status == 409) {
         throw ProviderNameTaken(request.name);
       }
+      // A failure that arrived as a refusal can still be an answer that was
+      // lost on the way back (a gateway 5xx, a timeout, a proxy's page):
+      // the host's own list says whether the profile landed.
+      if (await _reconcileLostCreate(request.name)) {
+        throw ProviderNameTaken(request.name);
+      }
       rethrow;
     } catch (error) {
-      var landed = false;
-      try {
-        landed = await reconcileProvider(request.name);
-      } catch (_) {
-        // A list that cannot be read says nothing either way: the create's
-        // own failure is what the person is shown.
+      if (await _reconcileLostCreate(request.name)) {
+        throw ProviderNameTaken(request.name);
       }
-      if (landed) throw ProviderNameTaken(request.name);
       rethrow;
     }
     _probes.remove(request.name);
     await _refresh();
     return created;
+  }
+
+  /// Whether a create whose answer never arrived landed: the host's own list
+  /// says so, not the failure that arrived. A list that cannot be read says
+  /// nothing either way, so the create's own failure is what the person is
+  /// shown.
+  Future<bool> _reconcileLostCreate(String name) async {
+    try {
+      return await reconcileProvider(name);
+    } catch (_) {
+      return false;
+    }
   }
 
   /// Reads the host's providers again and answers whether [name] exists now:

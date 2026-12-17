@@ -43,7 +43,7 @@ func SaveProjectConfig(path string, cfg Config, layers Layers) error {
 		if err := validateProviderBaseURL(p.BaseURL); err != nil {
 			return fmt.Errorf("provider %q: %w", name, err)
 		}
-		if err := validateProviderHeaders(p.Headers); err != nil {
+		if err := ValidateProviderHeaders(p.Headers); err != nil {
 			return fmt.Errorf("provider %q: %w", name, err)
 		}
 	}
@@ -198,7 +198,7 @@ func SaveUserConfigSection(path string, cfg Config, baseline ...Config) error {
 		if err := validateProviderBaseURL(p.BaseURL); err != nil {
 			return fmt.Errorf("provider %q: %w", name, err)
 		}
-		if err := validateProviderHeaders(p.Headers); err != nil {
+		if err := ValidateProviderHeaders(p.Headers); err != nil {
 			return fmt.Errorf("provider %q: %w", name, err)
 		}
 	}
@@ -994,6 +994,9 @@ func SaveUserConfigProviderAPIKey(path, providerName string, pc ProviderConfig) 
 		// A full definition that omits headers keeps the stored map: an
 		// older client does not model them. An explicit empty map clears.
 		if in.Headers != nil {
+			if err := ValidateProviderHeaders(in.Headers); err != nil {
+				return fmt.Errorf("provider %q: %w", providerName, err)
+			}
 			merged.Headers = in.Headers
 		}
 	} else {
@@ -1098,6 +1101,12 @@ func SaveUserConfigModelOverrides(path string, overrides map[string]routing.Mode
 	saveUserConfigValueMu.Lock()
 	defer saveUserConfigValueMu.Unlock()
 
+	unlock, err := lockUserConfigFile(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
 	file, err := loadFile(path)
 	if err != nil {
 		return fmt.Errorf("load user config: %w", err)
@@ -1139,6 +1148,12 @@ func SaveUserConfigModelOverrides(path string, overrides map[string]routing.Mode
 func SaveUserConfigModels(path string, models ModelsConfig, embeddingModel string, baseline ...map[string]routing.ModelOverride) error {
 	saveUserConfigValueMu.Lock()
 	defer saveUserConfigValueMu.Unlock()
+
+	unlock, err := lockUserConfigFile(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 
 	file, err := loadFile(path)
 	if err != nil {
@@ -1237,6 +1252,12 @@ func SaveUserConfigExternalAgents(path string, agents map[string]ExternalAgentCo
 	saveUserConfigValueMu.Lock()
 	defer saveUserConfigValueMu.Unlock()
 
+	unlock, err := lockUserConfigFile(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
 	file, err := loadFile(path)
 	if err != nil {
 		return fmt.Errorf("load user config: %w", err)
@@ -1334,12 +1355,6 @@ var staticHeaderRefused = map[string]bool{
 	"content-length":      true,
 	"host":                true,
 	"expect":              true,
-}
-
-// validateProviderHeaders is the factory provider-pools name for the same
-// check as ValidateProviderHeaders.
-func validateProviderHeaders(headers map[string]string) error {
-	return ValidateProviderHeaders(headers)
 }
 
 // ValidateProviderHeaders returns an error if a static provider request
@@ -1469,6 +1484,12 @@ func SaveUserConfigCreateProvider(path, name string, pc ProviderConfig) error {
 func SaveUserConfigRule(path string, rule PermissionRule) error {
 	saveUserConfigValueMu.Lock()
 	defer saveUserConfigValueMu.Unlock()
+
+	unlock, err := lockUserConfigFile(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 
 	file, err := loadFile(path)
 	if err != nil {

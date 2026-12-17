@@ -38,7 +38,6 @@ type Anthropic struct {
 	capabilities         schema.ProviderCapabilities
 	thinkingBudget       int
 	thinkingBudgetMargin int
-	headers              map[string]string
 }
 
 func NewAnthropic(opts Options) (*Anthropic, error) {
@@ -75,7 +74,6 @@ func NewAnthropic(opts Options) (*Anthropic, error) {
 		capabilities:         caps,
 		thinkingBudget:       opts.ThinkingBudget,
 		thinkingBudgetMargin: opts.ThinkingBudgetMargin,
-		headers:              cloneVendorHeaders(opts.Headers),
 	}, nil
 }
 

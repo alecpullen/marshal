@@ -2904,10 +2904,21 @@ func (f *Fleet) workerRunning(ctx context.Context, rt *agentRuntime, sessionID s
 		return false
 	}
 	state, err := rt.reg.Turn(ctx, sessionID)
-	if err != nil || state.Running == nil {
+	if err != nil {
+		// An error is not an answer that no turn is running — a transport
+		// hiccup, a timeout, or an older agent that does not know
+		// session/turn. The cached running status stands (decision 2):
+		// only the agent's own answer, or its process being gone, corrects
+		// the record.
+		return true
+	}
+	if state.Running == nil {
 		rt.reg.correctIdle(sessionID)
 		return false
 	}
+	// The agent confirmed the turn runs: refresh the stamp so a long turn
+	// is asked again once per stale interval, not on every observation.
+	rt.reg.noteRunning(sessionID)
 	return true
 }
 

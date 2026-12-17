@@ -686,7 +686,10 @@ func TestCollectionAsksTheAgentForAStaleCachedRunningWorker(t *testing.T) {
 	if next.ID != i.ID || next.Effects[len(next.Effects)-1].Status != "dispatched" {
 		t.Fatalf("the dispatched effect was not left in flight to collect: %+v", next.Effects)
 	}
-	c.active.Wait()
+	// The collection runs on a goroutine of its own, which a newer image
+	// counts apart from the controller's active WaitGroup: wait for its
+	// journal rather than a WaitGroup that may no longer hold it.
+	got := waitCollectedItem(t, s, i.ID)
 
 	tr.mu.Lock()
 	asked := false
@@ -699,13 +702,114 @@ func TestCollectionAsksTheAgentForAStaleCachedRunningWorker(t *testing.T) {
 	if !asked {
 		t.Fatal("collecting the turn trusted the cached running status; the agent was not asked session/turn")
 	}
-	got, err := s.Get(i.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
 	last := got.Effects[len(got.Effects)-1]
 	if last.Status != "uncertain" || got.Decision == nil || got.Decision.Kind != "recovery" {
 		t.Fatalf("the collection did not journal the agent's answer: effect=%+v decision=%+v", last, got.Decision)
+	}
+}
+
+// waitCollectedItem waits until the item's newest effect is no longer
+// dispatched: the collection journals its answer on a goroutine of its own.
+func waitCollectedItem(t *testing.T, s *FactoryStore, id string) FactoryItem {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		item, err := s.Get(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(item.Effects) > 0 && item.Effects[len(item.Effects)-1].Status != "dispatched" {
+			return item
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the collection did not journal the agent's answer within the bound: %+v", item.Effects)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestStaleRunningStatusTurnErrorLeavesTheCacheStanding: a session/turn error
+// is not the agent answering idle, so the cached running status stands
+// (decision 2); only an idle answer or a gone process corrects the record.
+func TestStaleRunningStatusTurnErrorLeavesTheCacheStanding(t *testing.T) {
+	old := statusStaleAfter
+	statusStaleAfter = 20 * time.Millisecond
+	t.Cleanup(func() { statusStaleAfter = old })
+
+	ctx := context.Background()
+	f := testFleet(t)
+	tr := &captureTransport{
+		results: map[string]json.RawMessage{"session/end_work": json.RawMessage(`{}`)},
+		errs:    map[string]*rpcError{"session/turn": {Code: -32603, Message: "internal error"}},
+	}
+	child := &Child{Transport: tr}
+	reg := NewRegistry(child)
+	if err := child.Start(); err != nil {
+		t.Fatalf("start the child: %v", err)
+	}
+	t.Cleanup(child.Stop)
+	rt := &agentRuntime{id: "a1", root: "/p", child: child, reg: reg}
+	f.mu.Lock()
+	f.runtimes["a1"] = rt
+	f.mu.Unlock()
+	w := FactoryWorker{AgentID: "a1", SessionID: "s1", Role: "implementer", SpawnEffectID: "spawn-1"}
+	reg.track("s1", "/p")
+	reg.setBusy("s1", true)
+	reg.mu.Lock()
+	reg.sessions["s1"].busySince = time.Now().Add(-2 * statusStaleAfter)
+	reg.mu.Unlock()
+
+	if !f.workerRunning(ctx, rt, w.SessionID) {
+		t.Fatal("a session/turn error was treated as the agent answering idle")
+	}
+	if info, _ := reg.lookup(w.SessionID); !info.Busy {
+		t.Fatal("the cached running status was corrected from an error that never answered idle")
+	}
+	if info, _ := reg.lookup(w.SessionID); info.busySince.IsZero() {
+		t.Fatal("the cached running status lost its stale timestamp on an error")
+	}
+}
+
+// TestReserveTurnStampsAndReleaseTurnClearsBusySince: a reservation claims
+// the turn with a timestamp, so a reservation whose dispatch never ran ages out
+// and is confirmed with the agent; releasing it clears that timestamp too.
+func TestReserveTurnStampsAndReleaseTurnClearsBusySince(t *testing.T) {
+	child := &Child{Transport: &captureTransport{}}
+	reg := NewRegistry(child)
+	reg.track("s1", "/p")
+	if err := reg.reserveTurn("s1"); err != nil {
+		t.Fatal(err)
+	}
+	info, _ := reg.lookup("s1")
+	if !info.Busy || info.busySince.IsZero() {
+		t.Fatalf("the reservation claimed the turn with no timestamp: busy=%v since=%v", info.Busy, info.busySince)
+	}
+	reg.releaseTurn("s1")
+	info, _ = reg.lookup("s1")
+	if info.Busy || !info.busySince.IsZero() {
+		t.Fatalf("the released reservation kept busy or its timestamp: busy=%v since=%v", info.Busy, info.busySince)
+	}
+}
+
+// TestStaleRunningStatusRefreshesTheCacheFromAConfirmedTurn: an agent that
+// confirms its turn runs refreshes the cached status's timestamp, so a long
+// turn is asked once per stale interval rather than on every observation.
+func TestStaleRunningStatusRefreshesTheCacheFromAConfirmedTurn(t *testing.T) {
+	old := statusStaleAfter
+	statusStaleAfter = 20 * time.Millisecond
+	t.Cleanup(func() { statusStaleAfter = old })
+
+	ctx := context.Background()
+	f, reg, rt, w := staleStatusFleet(t)
+	tr := rt.child.Transport.(*captureTransport)
+	tr.results["session/turn"] = json.RawMessage(`{"running":{"turnId":"turn-1"}}`)
+	before := time.Now()
+	if !f.workerRunning(ctx, rt, w.SessionID) {
+		t.Fatal("workerRunning did not trust the agent's answer that the turn runs")
+	}
+	info, _ := reg.lookup(w.SessionID)
+	if !info.Busy || info.busySince.Before(before) {
+		t.Fatalf("the confirmed turn did not refresh the cached status's timestamp: busy=%v since=%v", info.Busy, info.busySince)
 	}
 }
 

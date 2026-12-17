@@ -2068,6 +2068,18 @@ func (r *Registry) setBusy(id string, busy bool) {
 	}
 }
 
+// noteRunning refreshes the cached running status's timestamp after the
+// agent itself confirmed the turn is still running (stale-worker status,
+// decision 2). The confirmation is fresh evidence, so the record is trusted
+// for another stale interval instead of being asked on every observation.
+func (r *Registry) noteRunning(id string) {
+	r.mu.Lock()
+	if info, ok := r.sessions[id]; ok && info.Busy {
+		info.busySince = time.Now()
+	}
+	r.mu.Unlock()
+}
+
 // correctIdle records that the agent itself says no turn is running for id,
 // when the fleet's cached status still said it was: the busy flag is cleared
 // so a stale "running" the agent contradicted stops holding the factory's

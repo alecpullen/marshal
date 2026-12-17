@@ -688,8 +688,12 @@ func (s *Server) dispatchPrompt(reg *Registry, sessionID, requestID string, body
 		// it again.
 		mark(contract.SendRefused, err.Error(), "")
 	default:
-		// The connection failed: whether the agent took the send, and what it
-		// did with it, cannot be proved from here.
+		// The connection failed, or the prompt was refused before the runtime
+		// could start a turn (promptBlocks refused a mention, for one):
+		// whether the agent took the send cannot be proved from here. The
+		// reservation the admission took is given back, so the session does
+		// not stay busy with no timestamp to age out.
+		reg.releaseTurn(sessionID)
 		mark(contract.SendUnknown, err.Error(), "")
 	}
 }
@@ -747,6 +751,7 @@ func (r *Registry) reserveTurn(id string) error {
 	}
 	info.accepting = true
 	info.Busy = true
+	info.busySince = time.Now()
 	info.ownTurn = true
 	return nil
 }
@@ -757,9 +762,10 @@ func (r *Registry) reserveTurn(id string) error {
 func (r *Registry) releaseTurn(id string) {
 	r.mu.Lock()
 	info, ok := r.sessions[id]
-	if ok {
+	if ok && info.followedRun == "" {
 		info.accepting = false
 		info.Busy = false
+		info.busySince = time.Time{}
 		info.ownTurn = false
 	}
 	r.mu.Unlock()

@@ -66,6 +66,7 @@ import '../../model/work_item_model.dart'
         threadOfItem,
         workerStateOf;
 import '../floor/floor_item_view.dart';
+import '../floor/floor_queue.dart' show FloorQueueView;
 import '../floor/floor_screen.dart';
 import '../floor/parked_transcript_body.dart';
 import '../floor/transcript_modal.dart';
@@ -1380,6 +1381,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// Timeline reads every shown item's timeline (D8), so the reads follow this
   /// rather than running on every poll for every row.
   FloorView _floorView = FloorView.list;
+  FloorQueueView _floorQueueView = FloorQueueView.waiting;
+  String? _floorQueueChain;
 
   /// The host scope the shell's switcher names, or null for every host: what
   /// the fleet-wide reads are scoped to (remote-studio F06). It is kept here
@@ -3720,6 +3723,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       return FloorScreen(
         model: floorModel,
         now: store.now,
+        showQueue: _floorView == FloorView.queue,
+        showTimeline: _floorView == FloorView.timeline,
+        initialQueueView: _floorQueueView,
+        queueChainItem: _floorQueueChain,
+        onQueueChainChanged: (id) => _floorQueueChain = id,
+        onQueueViewChanged: (view) => _floorQueueView = view,
         state: state,
         stateDetail: detail,
         staleAge: state == StateKind.stale ? _floorStaleAge(store) : null,

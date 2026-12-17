@@ -174,6 +174,129 @@ void main() {
       ]);
     });
 
+    test('queued work and checks stay put when scheduler status arrives', () {
+      final orders = ordersOf([
+        itemWaiting('item-queued', state: 'queued'),
+        itemWaiting('item-checks', state: 'checking'),
+        itemWaiting('item-running', state: 'implementing'),
+      ]);
+      List<(String, String)> placement(
+        Map<(String, String), FactoryItemStatus> statuses,
+      ) => [
+        for (final group in floorListGroups(
+          orders,
+          statuses,
+          FloorGrouping.waitingOn,
+          now,
+        ))
+          for (final row in group.rows) (group.key, row.order.item.id),
+      ];
+
+      final before = placement(const {});
+      final after = placement({
+        ('strix', 'item-queued'): statusOf(waitingOn: 'lane'),
+        ('strix', 'item-checks'): statusOf(waitingOn: 'checks'),
+        ('strix', 'item-running'): statusOf(waitingOn: 'worker'),
+      });
+
+      expect(before, [
+        ('working', 'item-running'),
+        ('checks', 'item-checks'),
+        ('queued', 'item-queued'),
+      ]);
+      expect(after, before);
+      expect(
+        attentionLine(orders),
+        '1 waiting on checks · 1 running · 1 queued',
+      );
+    });
+
+    test('a queued row moves once its worker has been prepared', () {
+      final statuses = {('strix', 'item-1'): statusOf(waitingOn: 'worker')};
+      String groupAt(String state) => floorListGroups(
+        ordersOf([itemWaiting('item-1', state: state)]),
+        statuses,
+        FloorGrouping.waitingOn,
+        now,
+      ).single.key;
+
+      expect(groupAt('queued'), 'queued');
+      expect(groupAt('preparing'), 'working');
+    });
+
+    test('decision timestamps keep the initial order when wait ages load', () {
+      FactoryDecision datedQuestion(String at) => FactoryDecision.fromJson({
+        ...question('Answer this').toJson(),
+        'createdAt': at,
+      });
+      const early = '2026-12-12T01:00:00Z';
+      const late = '2026-12-12T02:00:00Z';
+      final orders = ordersOf([
+        itemWaiting('alphabetically-first', decision: datedQuestion(late)),
+        itemWaiting('alphabetically-last', decision: datedQuestion(early)),
+      ]);
+      List<FloorListRow> rows(
+        Map<(String, String), FactoryItemStatus> statuses,
+      ) => floorListGroups(
+        orders,
+        statuses,
+        FloorGrouping.waitingOn,
+        now,
+      ).single.rows;
+      final initial = rows(const {});
+      final later = rows({
+        ('strix', 'alphabetically-first'): statusOf(
+          waitingOn: 'person',
+          waitingSince: late,
+        ),
+        ('strix', 'alphabetically-last'): statusOf(
+          waitingOn: 'person',
+          waitingSince: early,
+        ),
+      });
+
+      expect(
+        initial.map((row) => row.order.item.id),
+        later.map((row) => row.order.item.id),
+      );
+      expect(initial.map((row) => row.forLabel), everyElement(isEmpty));
+    });
+
+    test('active rows keep their journal order when wait ages load', () {
+      const early = '2026-12-12T01:00:00Z';
+      const late = '2026-12-12T02:00:00Z';
+      FactoryEffect dispatchAt(String at) => FactoryEffect.fromJson({
+        ...factoryEffect('implement').toJson(),
+        'createdAt': at,
+      });
+      final orders = ordersOf([
+        itemWaiting('alphabetically-first', effects: [dispatchAt(late)]),
+        itemWaiting('alphabetically-last', effects: [dispatchAt(early)]),
+      ]);
+      List<String> ids(Map<(String, String), FactoryItemStatus> statuses) =>
+          floorListGroups(
+            orders,
+            statuses,
+            FloorGrouping.waitingOn,
+            now,
+          ).single.rows.map((row) => row.order.item.id).toList();
+
+      expect(ids(const {}), ['alphabetically-last', 'alphabetically-first']);
+      expect(
+        ids({
+          ('strix', 'alphabetically-first'): statusOf(
+            waitingOn: 'worker',
+            waitingSince: late,
+          ),
+          ('strix', 'alphabetically-last'): statusOf(
+            waitingOn: 'worker',
+            waitingSince: early,
+          ),
+        }),
+        ids(const {}),
+      );
+    });
+
     test('the longest wait comes first', () {
       final orders = ordersOf([
         itemWaiting(

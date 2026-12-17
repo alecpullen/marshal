@@ -15475,6 +15475,8 @@ class FactoryHostCapacity {
 class FactoryHostSettings {
   const FactoryHostSettings({
     required this.lanes,
+    this.hostLanes,
+    this.memoryFloor,
     this.checkoutGrace,
     this.diskFloor,
     this.providerLimitPercent,
@@ -15484,6 +15486,17 @@ class FactoryHostSettings {
   });
 
   final int lanes;
+  /// HostLanes is the lanes value stored for each host (multi-host factory
+  /// design H5, decision 2). The factory's total is their sum. A host with
+  /// no entry falls back to the legacy Lanes value when it is the local
+  /// host, and has no lanes when it is any other host. It is omitted when
+  /// empty, so a host that never wrote per-host lanes keeps its bytes.
+  final Map<String, int>? hostLanes;
+  /// MemoryFloor is the least memory available for this host to run lanes:
+  /// a byte count, where 0 is the default of one gibibyte. A host under
+  /// its memory floor has zero effective lanes (multi-host factory design
+  /// H5, decision 2). It is omitted when zero.
+  final int? memoryFloor;
   /// CheckoutGrace is how long a closed or discarded item keeps its workers'
   /// checkouts before they are reclaimed, in seconds. It is a pointer because
   /// the two answers a host can give are different ones: absent is the
@@ -15525,6 +15538,11 @@ class FactoryHostSettings {
   factory FactoryHostSettings.fromJson(Map<String, dynamic> json) {
     return FactoryHostSettings(
       lanes: (json['lanes'] as num).toInt(),
+      hostLanes: _mapOrNull(
+        json['hostLanes'],
+        (value) => (value as num).toInt(),
+      ),
+      memoryFloor: (json['memoryFloor'] as num?)?.toInt(),
       checkoutGrace: (json['checkoutGrace'] as num?)?.toInt(),
       diskFloor: json['diskFloor'] as String?,
       providerLimitPercent: (json['providerLimitPercent'] as num?)?.toInt(),
@@ -15543,6 +15561,12 @@ class FactoryHostSettings {
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
     json['lanes'] = lanes;
+    if (hostLanes != null) {
+      json['hostLanes'] = hostLanes!;
+    }
+    if (memoryFloor != null) {
+      json['memoryFloor'] = memoryFloor;
+    }
     if (checkoutGrace != null) {
       json['checkoutGrace'] = checkoutGrace;
     }

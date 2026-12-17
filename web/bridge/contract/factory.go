@@ -2038,6 +2038,17 @@ type FactoryHostCapacity struct {
 // stop starting new workers.
 type FactoryHostSettings struct {
 	Lanes int `json:"lanes"`
+	// HostLanes is the lanes value stored for each host (multi-host factory
+	// design H5, decision 2). The factory's total is their sum. A host with
+	// no entry falls back to the legacy Lanes value when it is the local
+	// host, and has no lanes when it is any other host. It is omitted when
+	// empty, so a host that never wrote per-host lanes keeps its bytes.
+	HostLanes map[string]int `json:"hostLanes,omitempty"`
+	// MemoryFloor is the least memory available for this host to run lanes:
+	// a byte count, where 0 is the default of one gibibyte. A host under
+	// its memory floor has zero effective lanes (multi-host factory design
+	// H5, decision 2). It is omitted when zero.
+	MemoryFloor int64 `json:"memoryFloor,omitempty"`
 	// CheckoutGrace is how long a closed or discarded item keeps its workers'
 	// checkouts before they are reclaimed, in seconds. It is a pointer because
 	// the two answers a host can give are different ones: absent is the

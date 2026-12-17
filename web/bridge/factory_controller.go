@@ -4060,6 +4060,10 @@ type FactoryController struct {
 	// memoryAvailable reads the host's available memory, or false when its
 	// platform cannot say (factory_memory.go). Nil is the platform probe.
 	memoryAvailable func() (int64, bool)
+	// hostGranted, when set, answers whether a grant covers an item's project
+	// on a peer host. It is a seam for tests; nil treats every configured
+	// peer host as a grant that governs the project it was registered for.
+	hostGranted func(hostID, projectRoot string) bool
 	// diskSpace measures the free and total bytes of the filesystem holding a
 	// path (factory_disk.go). It is a seam so a test can state a host's room
 	// without filling a disk, and so a platform that cannot answer reports
@@ -4302,13 +4306,14 @@ func factoryLanesCapReason(stored, effective, slots int) string {
 // why they are fewer than the stored count when they are.
 func (c *FactoryController) factoryHostSettingsState(settings FactoryHostSettings, etag string) FactoryHostSettingsState {
 	slots := c.slotLimitNow()
-	effective := c.effectiveLanes(settings.Lanes)
+	localSetting := factoryHostLaneSetting(settings, factoryHostLocal)
+	effective := c.effectiveLanes(localSetting)
 	return FactoryHostSettingsState{
 		Settings:        settings,
 		SlotLimit:       slots,
 		Effective:       effective,
 		LaneCeiling:     factoryLanesCeiling(slots),
-		EffectiveReason: factoryLanesCapReason(settings.Lanes, effective, slots),
+		EffectiveReason: factoryLanesCapReason(localSetting, effective, slots),
 		ETag:            etag,
 	}
 }
@@ -4918,7 +4923,18 @@ func factoryScheduleOrder(items []FactoryItem) []FactoryItem {
 // factoryLanesNow is how many lanes this factory may run: the host setting
 // stored beside the journal, capped at the host's agent-slot limit. A setting
 // that cannot be read is the documented default of one lane.
+//
+// With per-host lanes (or more than one host) it is the sum of each host's
+// effective lanes (multi-host factory design H5, decision 2); with one local
+// host and one setting it is exactly what it always was (decision 6).
 func (c *FactoryController) factoryLanesNow() int {
+	if c != nil && c.factoryLanesPerHost() {
+		total := 0
+		for _, lanes := range c.factoryHostLanesNow() {
+			total += lanes
+		}
+		return total
+	}
 	lanes := factoryDefaultHostSettings.Lanes
 	if c != nil && c.store != nil {
 		if stored, _, err := c.store.HostSettings(); err == nil {

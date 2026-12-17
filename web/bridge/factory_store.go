@@ -1406,8 +1406,22 @@ var factoryDefaultHostSettings = FactoryHostSettings{Lanes: 1}
 // have to reinterpret, and on the way out of a hand-edited file, so corruption
 // is named where it is read.
 func factoryValidateHostSettings(v FactoryHostSettings) error {
-	if v.Lanes < 1 {
+	if v.Lanes < 0 {
 		return fmt.Errorf("host settings lanes %d", v.Lanes)
+	}
+	if v.Lanes < 1 && len(v.HostLanes) == 0 {
+		return fmt.Errorf("host settings lanes %d", v.Lanes)
+	}
+	for host, lanes := range v.HostLanes {
+		if strings.TrimSpace(host) == "" {
+			return fmt.Errorf("host settings hostLanes names no host")
+		}
+		if lanes < 1 {
+			return fmt.Errorf("host settings hostLanes[%s] lanes %d", host, lanes)
+		}
+	}
+	if v.MemoryFloor < 0 {
+		return fmt.Errorf("host settings memory floor %d", v.MemoryFloor)
 	}
 	if v.CheckoutGrace != nil && *v.CheckoutGrace < 0 {
 		return fmt.Errorf("host settings checkout grace %d", *v.CheckoutGrace)
@@ -1498,7 +1512,7 @@ func (s *FactoryStore) PutHostSettings(v FactoryHostSettings, ifMatch string) (F
 // the written one, so the fields a record names are the write's own and not a
 // prior read another writer could race (who-did-what D8).
 func (s *FactoryStore) putHostSettings(v FactoryHostSettings, ifMatch string) (FactoryHostSettings, FactoryHostSettings, string, error) {
-	if v.Lanes < 1 {
+	if v.Lanes < 1 && len(v.HostLanes) == 0 {
 		return FactoryHostSettings{}, FactoryHostSettings{}, "", fmt.Errorf("%w: host settings need at least one lane", errFactoryInput)
 	}
 	if e := factoryValidateHostSettings(v); e != nil {

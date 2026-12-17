@@ -12,6 +12,10 @@ import (
 // until a placement names another (design H1, H2).
 const factoryHostLocal = "local"
 
+// factoryHostAny is the approval preference that lets placement choose a host
+// (multi-host factory design H5, decision 4).
+const factoryHostAny = "any"
+
 // factoryWorkerHost is the host a worker runs on. A worker journalled before
 // the host was recorded carries none, and reads as the local host.
 func factoryWorkerHost(w FactoryWorker) string {

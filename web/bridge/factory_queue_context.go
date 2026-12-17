@@ -35,6 +35,10 @@ type factoryQueueContext struct {
 	lanesTaken bool
 	lanes      int
 
+	hostLanesTaken bool
+	lanesByHost    map[string]int
+	heldByHost     map[string]int
+
 	diskTaken  bool
 	diskAllows bool
 
@@ -244,31 +248,124 @@ func (q *factoryQueueContext) partnerWaited(i FactoryItem) bool {
 	return ok && q.c.factoryLaneWantStands(w, i, q.now, q.pauseUntil)
 }
 
-// laneFree reports whether the item may take a lane now: the lanes every other
-// item holds leave room for it, and for every item of higher priority that is
-// waiting for one too (spec §3.1).
-func (q *factoryQueueContext) laneFree(itemID string) bool {
-	if q == nil || q.c == nil || q.c.store == nil {
-		return 0 < q.lanesNow()
+// hostLanes is each host's effective lanes and the lanes the items hold on
+// each host, derived once per read. An item placed on a host holds its lane
+// there; one that is not placed yet holds none there, and a lane it holds
+// before placement is counted on the local host.
+func (q *factoryQueueContext) hostLanes() map[string]int {
+	if !q.hostLanesTaken {
+		q.hostLanesTaken = true
+		q.lanesByHost = map[string]int{}
+		q.heldByHost = map[string]int{}
+		if q.c != nil {
+			for host, lanes := range q.c.factoryHostLanesNow() {
+				q.lanesByHost[host] = lanes
+			}
+		}
+		for _, i := range q.items {
+			if !q.lanesH[i.ID] {
+				continue
+			}
+			host := factoryPlacedHost(i)
+			if host == "" {
+				host = factoryHostLocal
+			}
+			q.heldByHost[host]++
+		}
 	}
+	return q.lanesByHost
+}
+
+// eligibleFor reports whether item may be placed on host.
+func (q *factoryQueueContext) eligibleFor(i FactoryItem, host string) bool {
+	if q.c == nil {
+		return host == factoryHostLocal
+	}
+	return q.c.factoryHostEligible(i, host)
+}
+
+// hostLaneFree reports whether item may take a lane on host now: the host's
+// effective lanes less the lanes items placed there hold leave room for it, and
+// for every item placed there or eligible for it with higher priority.
+func (q *factoryQueueContext) hostLaneFree(itemID, host string) bool {
+	lanes := q.hostLanes()
+	held := q.heldByHost[host]
 	self, found := q.item(itemID)
-	held := 0
-	for _, other := range q.items {
-		if other.ID == itemID {
-			continue
+	if found && q.lanesH[itemID] {
+		// The item asking is left out of the count, exactly as the single
+		// pool always left it: it is the spawn or resume it waits to
+		// dispatch that would otherwise be counted against itself.
+		selfHost := factoryPlacedHost(self)
+		if selfHost == "" {
+			selfHost = factoryHostLocal
 		}
-		if q.lanesH[other.ID] {
-			held++
+		if selfHost == host {
+			held--
 		}
 	}
-	free := q.lanesNow() - held
+	free := lanes[host] - held
 	if free <= 0 {
 		return false
 	}
 	if !found || q.lanesH[itemID] {
 		return true
 	}
-	return free > q.laneWaitersAhead(self)
+	return free > q.laneWaitersAheadHost(self, host)
+}
+
+// laneWaitersAheadHost counts the items that hold no lane, are eligible for
+// host, wait for a lane there and have priority over self — by the lane gate's
+// own comparator, so the count and the order it hands lanes out in agree.
+func (q *factoryQueueContext) laneWaitersAheadHost(self FactoryItem, host string) int {
+	eff := q.priorities()
+	ahead := 0
+	for _, claim := range q.laneClaimants() {
+		if claim.item.ID == self.ID {
+			continue
+		}
+		if !q.eligibleFor(claim.item, host) {
+			continue
+		}
+		if factoryLaneBefore(claim.item, self, eff) {
+			ahead++
+		}
+	}
+	return ahead
+}
+
+// laneFree reports whether the item may take a lane now: on its placed host,
+// the lanes every other item there holds leave room for it, and for every item
+// placed there or eligible for it with higher priority that is waiting for one
+// too (spec §3.1; multi-host factory design H5, decision 2). An item not
+// placed yet may take a lane on any eligible host that has room for it.
+//
+// With one local host and one lanes setting this is exactly the single pool
+// decision 6 keeps unchanged.
+func (q *factoryQueueContext) laneFree(itemID string) bool {
+	if q == nil || q.c == nil || q.c.store == nil {
+		return 0 < q.lanesNow()
+	}
+	self, found := q.item(itemID)
+	if found {
+		if host := factoryPlacedHost(self); host != "" {
+			return q.hostLaneFree(itemID, host)
+		}
+	}
+	if !q.c.factoryLanesPerHost() {
+		return q.hostLaneFree(itemID, factoryHostLocal)
+	}
+	for host, lanes := range q.hostLanes() {
+		if lanes <= 0 {
+			continue
+		}
+		if found && !q.eligibleFor(self, host) {
+			continue
+		}
+		if q.hostLaneFree(itemID, host) {
+			return true
+		}
+	}
+	return false
 }
 
 // priorities is every item's own and effective tier, derived once per read from

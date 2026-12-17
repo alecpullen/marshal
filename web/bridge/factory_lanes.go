@@ -90,6 +90,17 @@ const (
 	factoryWaitPool = "pool"
 )
 
+// factoryPlacedHost is the host an item is placed on, or empty when it is not
+// placed yet (multi-host factory design H5, decision 3). A placement names the
+// host; before placement, an approval pinned to a host name or the local host
+// places the item there, and "any" leaves placement to choose.
+func factoryPlacedHost(i FactoryItem) string {
+	if i.HostID == "" || i.HostID == factoryHostAny {
+		return ""
+	}
+	return i.HostID
+}
+
 // factoryLaneStarted reports whether the item has already started: it has a
 // worker, a round or a pull request of its own, or it is past the queued state.
 // A queued item with none of those starts fresh, whatever bookkeeping effects

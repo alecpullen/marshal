@@ -1353,7 +1353,7 @@ class _FloorScreenState extends State<FloorScreen> {
         TabItem('Up next', count: unread ? null : model.queueNext?.length),
         TabItem('Blocked', count: unread ? null : model.queueBlocked.length),
         const TabItem('Lanes'),
-        const TabItem('Order graph'),
+        const TabItem('Graph'),
       ],
       onChanged: (index) => _showQueueView(FloorQueueView.values[index]),
     );

@@ -431,13 +431,34 @@ class FloorQueue extends StatelessWidget {
     final ids = {for (final node in nodes) node.itemID};
     final host = model.queueHost ?? '';
     final select = onSelectChainItem;
+    final narrow = MediaQuery.sizeOf(context).width < Layout.narrow;
+    final unlinked = isolated.isEmpty
+        ? null
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Label('Not linked to anything', count: isolated.length),
+              const SizedBox(height: Space.s8),
+              Wrap(
+                spacing: Space.s6,
+                runSpacing: Space.s4,
+                children: [
+                  for (final chip in isolated)
+                    Btn(
+                      chip.title,
+                      onTap: onOpenOrder == null
+                          ? null
+                          : () => onOpenOrder!(host, chip.itemID),
+                    ),
+                ],
+              ),
+            ],
+          );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (select != null &&
-            nodes.isNotEmpty &&
-            MediaQuery.sizeOf(context).width < Layout.narrow) ...[
+        if (select != null && nodes.isNotEmpty && narrow) ...[
           Align(
             alignment: Alignment.centerLeft,
             child: Menu(
@@ -458,22 +479,8 @@ class FloorQueue extends StatelessWidget {
           ),
           const SizedBox(height: Space.s12),
         ],
-        if (isolated.isNotEmpty) ...[
-          Label('Not linked to anything', count: isolated.length),
-          const SizedBox(height: Space.s8),
-          Wrap(
-            spacing: Space.s6,
-            runSpacing: Space.s4,
-            children: [
-              for (final chip in isolated)
-                Btn(
-                  chip.title,
-                  onTap: onOpenOrder == null
-                      ? null
-                      : () => onOpenOrder!(host, chip.itemID),
-                ),
-            ],
-          ),
+        if (!narrow && unlinked != null) ...[
+          unlinked,
           if (nodes.isNotEmpty) const SizedBox(height: Space.s16),
         ],
         if (nodes.isNotEmpty)
@@ -511,6 +518,10 @@ class FloorQueue extends StatelessWidget {
             onSelected: onSelectChainItem,
             empty: 'Nothing is queued',
           ),
+        if (narrow && unlinked != null) ...[
+          if (nodes.isNotEmpty) const SizedBox(height: Space.s16),
+          unlinked,
+        ],
       ],
     );
   }

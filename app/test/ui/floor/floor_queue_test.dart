@@ -536,7 +536,7 @@ void main() {
     await tester.pump();
     expect(find.text('Held order'), findsOneWidget);
 
-    await tester.tap(find.text('Order graph'));
+    await tester.tap(find.text('Graph'));
     await tester.pump();
     expect(find.byType(DagCanvas), findsOneWidget);
 
@@ -780,9 +780,9 @@ void main() {
     await tester.ensureVisible(waypoint);
     await tester.pump();
     final before = tester.getTopLeft(waypoint).dy;
-    expect(find.text('Order graph').hitTestable(), findsOneWidget);
+    expect(find.text('Graph').hitTestable(), findsOneWidget);
 
-    await tester.tap(find.text('Order graph'));
+    await tester.tap(find.text('Graph'));
     await tester.pump();
     expect(find.byType(DagCanvas), findsOneWidget);
 
@@ -828,6 +828,13 @@ void main() {
     await tester.tap(find.widgetWithText(Btn, 'Standalone order'));
     await tester.pump();
     expect(opened, [('studio-box', lonely.id)]);
+
+    tester.view.physicalSize = const Size(Layout.phone, 844);
+    await tester.pump();
+    expect(
+      tester.getTopLeft(find.byType(DagCanvas)).dy,
+      lessThan(tester.getTopLeft(find.text('NOT LINKED TO ANYTHING')).dy),
+    );
   });
 
   testWidgets('a phone row picks the chain; wide it opens the item', (
@@ -852,7 +859,7 @@ void main() {
       height: 2400,
     );
 
-    await tester.tap(find.text('Order graph'));
+    await tester.tap(find.text('Graph'));
     await tester.pump();
     expect(find.text('Pick an item to see its chain'), findsOneWidget);
     expect(find.text('Choose a work item'), findsOneWidget);

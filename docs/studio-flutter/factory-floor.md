@@ -276,12 +276,13 @@ The Floor's view controls stay above the scrollable content. The Queue
 opens on ranked waiting work and keeps its own section controls visible. **Up next** shows the daemon's claim order.
 **Blocked** explains what each item waits for. **Lanes** shows occupied
 lanes as rows and groups free lane numbers on one line that wraps on
-narrow screens. **Order graph** opens the dependency view on demand.
+narrow screens. **Graph** opens the dependency view on demand.
 The selection and scroll position are kept separately for each view
 while the Floor stays open. Opening a queue item uses the same inspector
 as opening an item in List. On a phone a linked row goes straight to its
-chain, with an Open action on the node. The graph also has a direct item
-picker. Queue counts appear after the host answers.
+chain, with an Open action on the node. Its item picker and chain sit
+above the unlinked items on a phone. Queue counts appear after the host
+answers.
 
 An approval card owns the drafts it can open. Those drafts appear once,
 including while the initial scheduler status is loading. A saved

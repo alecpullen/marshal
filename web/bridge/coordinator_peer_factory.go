@@ -17,7 +17,9 @@ package bridge
 // fingerprinted: its receipt is written before the side effect, so a repeated
 // or reconciled request reads the receipt rather than running it a second time,
 // and a changed payload under one key is a conflict. Observe is read-only and
-// keyless, and so are the reads and the idempotent controls beside it.
+// keyless, and so are the reads and the idempotent controls beside it. Two
+// keyless controls — reattach and settle-lost — change this host, so they take
+// no receipt but are serialized by their item.
 
 import (
 	"context"
@@ -64,10 +66,12 @@ var coordinatorPeerFactoryKeyless = map[string]bool{
 }
 
 // coordinatorPeerFactorySerialized are the keyless controls that change this
-// host: reattach and settle-lost. They write no receipt, so two of them at
-// once are serialized by their item rather than by a key, and each ignores
-// a state that already satisfies it — reattach a worker whose runtime is
-// live or that is parked, and settle-lost a worker that is already parked.
+// host: reattach and settle-lost. They write no receipt either, so they are
+// serialized by their item rather than by a key (coordinatorPeerFactoryControlKey),
+// and each ignores a state that already satisfies it — reattach a worker whose
+// runtime is live or that is parked, and settle-lost a worker that is already
+// parked. They are keyless, so they are also listed here rather than only in
+// coordinatorPeerFactoryKeyless.
 var coordinatorPeerFactorySerialized = map[string]bool{
 	"reattach":    true,
 	"settle-lost": true,
@@ -191,16 +195,17 @@ func (s *Server) coordinatorPeerFactoryCall(ctx context.Context, op string, req 
 		ItemID: req.ItemID, EffectID: req.EffectID, Operation: op,
 		State: contract.CoordinatorPeerFactoryDispatched, CreatedAt: now, UpdatedAt: now,
 	}
-	if coordinatorPeerFactoryKeyless[op] {
+	if coordinatorPeerFactorySerialized[op] {
+		// A control that changes this host is keyless — no receipt is written
+		// — so it is serialized by its item instead: two of them at once
+		// never both run, and the second reads the state the first satisfied
+		// and ignores it.
+		release := svc.lock(coordinatorPeerFactoryControlKey(req.Origin, req.ItemID, op))
+		defer release()
+	}
+	if coordinatorPeerFactoryKeyless[op] || coordinatorPeerFactorySerialized[op] {
 		// Read-only or idempotent control: nothing is keyed and no receipt is
 		// written, so the operation never has a side effect to record.
-		if coordinatorPeerFactorySerialized[op] {
-			// A control that changes this host is serialized by its item, so
-			// two of them at once never both run: the second reads the state
-			// the first satisfied and ignores it.
-			release := svc.lock(coordinatorPeerFactoryControlKey(req.Origin, req.ItemID, op))
-			defer release()
-		}
 		result, err := s.coordinatorPeerFactoryRun(ctx, op, grant, req)
 		if err != nil {
 			return contract.CoordinatorPeerFactoryReceipt{}, err
@@ -711,9 +716,12 @@ func (s *Server) coordinatorPeerFactoryRun(ctx context.Context, op string, grant
 
 // coordinatorPeerFactoryRevoked stops the origin's running factory workers for
 // the project a revoked grant covered, and their receipts say revoked (design
-// H4, decision 5). Every unparked agent on this host carrying the origin is
-// stopped as well, so a worker whose receipt never recorded it is not left
-// running; its checkout stays for the release pass that follows the grace.
+// H4, decision 5). The sweep covers the project's receipted items, plus the
+// unparked agents on this host that carry the origin and one of those items,
+// so a worker whose receipt never recorded it is not left running; its
+// checkout stays for the release pass that follows the grace. An unparked
+// agent of the same origin whose item this project's receipts do not name is
+// left alone: another project of the origin keeps running.
 func (s *Server) coordinatorPeerFactoryRevoked(ctx context.Context, grant contract.CoordinatorPeerGrant) {
 	svc, err := s.coordinatorPeerFactoryAvailable()
 	if err != nil {

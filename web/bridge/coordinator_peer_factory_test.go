@@ -524,3 +524,74 @@ func TestRetirementReleasesOnThePeer(t *testing.T) {
 		t.Fatalf("the retirement kept the host's checkout at %s: %v", checkout, err)
 	}
 }
+
+// TestSerializedControlsOverTheFamily pins the two keyless controls that
+// change the host: reattach and settle-lost. The home sends neither an effect
+// identity (both call workerCall, and nothing on those paths attaches one), so
+// each is admitted without a key and serialized by its item rather than
+// refused for a missing effect identity, and a repeated request is satisfied
+// by the state the first left.
+func TestSerializedControlsOverTheFamily(t *testing.T) {
+	home, host := newFactoryPeerFixture(t), newFactoryPeerFixture(t)
+	home.reach(t, "box", host.coordinatorPeerFixture)
+	_, token := host.issueGrant(t, home.instanceID(), host.projectA, contract.CoordinatorPeerGrantRequest{FactoryWorker: true})
+	item := factoryPeerItem(host, "item-1")
+	spawned, rec := factoryPeerCall(t, host, "spawn", token, factoryPeerSpawnRequest(t, home, host, item, "spawn-1", "implementer"))
+	if rec.Code != http.StatusOK || spawned.State != contract.CoordinatorPeerFactoryDone {
+		t.Fatalf("the spawn = %d %s (%s)", rec.Code, rec.Body, spawned.State)
+	}
+	worker := factoryPeerWorker(t, spawned)
+
+	// The request the home sends for either control: the worker, and no
+	// effect identity.
+	control := func(op string) contract.CoordinatorPeerFactoryRequest {
+		payload, err := json.Marshal(struct {
+			Worker *FactoryWorker `json:"worker"`
+		}{&worker})
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(item)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return contract.CoordinatorPeerFactoryRequest{
+			Origin: home.instanceID(), Host: host.instanceID(), ProjectID: host.projectA,
+			ItemID: item.ID, Operation: op, Item: raw, Payload: payload,
+		}
+	}
+
+	// reattach on a live worker is admitted, not a 400 for a missing effect
+	// identity, and it changes nothing.
+	reattached, rec := factoryPeerCall(t, host, "reattach", token, control("reattach"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reattach = %d %s, want 200", rec.Code, rec.Body)
+	}
+	if reattached.State != contract.CoordinatorPeerFactoryDone {
+		t.Fatalf("reattach's receipt = %s (%s), want done", reattached.State, reattached.Failure)
+	}
+	if _, err := host.f.runtimeForAgent(worker.AgentID); err != nil {
+		t.Fatalf("reattach stopped a live worker: %v", err)
+	}
+
+	// settle-lost parks the live worker, and a repeated settle-lost is
+	// satisfied by the parked worker and changes nothing.
+	settled, rec := factoryPeerCall(t, host, "settle-lost", token, control("settle-lost"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("settle-lost = %d %s, want 200", rec.Code, rec.Body)
+	}
+	if settled.State != contract.CoordinatorPeerFactoryDone {
+		t.Fatalf("settle-lost's receipt = %s (%s), want done", settled.State, settled.Failure)
+	}
+	if _, err := host.f.runtimeForAgent(worker.AgentID); err == nil {
+		t.Fatal("settle-lost left the worker's runtime running")
+	}
+	a, ok := host.ws.Agent(worker.AgentID)
+	if !ok || !a.FactoryParked {
+		t.Fatalf("settle-lost's worker record = %+v, want it parked", a)
+	}
+	again, rec := factoryPeerCall(t, host, "settle-lost", token, control("settle-lost"))
+	if rec.Code != http.StatusOK || again.State != contract.CoordinatorPeerFactoryDone {
+		t.Fatalf("the repeated settle-lost = %d %s (%s)", rec.Code, rec.Body, again.State)
+	}
+}

@@ -788,17 +788,9 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     2 => ChecksTab(item: widget.item, onAddToBacklog: widget.onAddToBacklog),
     3 =>
       widget.changes ??
-          StateMessage.unavailable(
-            host: widget.item.host,
-            lastSeen: 'now',
-            // Only when there is a read to retry: a control that would do
-            // nothing is not drawn (§7).
-            action: widget.onRetry == null
-                ? null
-                : StateAction(
-                    'Read the item again',
-                    onTap: () => widget.onRetry?.call(),
-                  ),
+          const StateMessage.planned(
+            name: 'The change',
+            note: 'This Studio does not read a work item’s branch yet.',
           ),
     _ => PullsTab(
       pulls: widget.pulls,
@@ -870,13 +862,17 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
         message: 'The work item could not be read.',
         retry: retry,
       ),
-      StateKind.unauthorized => const StateMessage.unauthorized(),
+      StateKind.unauthorized => StateMessage.unauthorized(
+        host: widget.item.host,
+      ),
       StateKind.unavailable => StateMessage.unavailable(
         host: widget.item.host,
-        lastSeen: 'now',
+        lastSeen: relativeAge(widget.item.lastActive, _now),
         action: retry,
       ),
-      StateKind.stale => const StateMessage.stale(age: 'now'),
+      StateKind.stale => StateMessage.stale(
+        age: relativeAge(widget.item.lastActive, _now),
+      ),
       StateKind.planned => StateMessage.planned(
         name: 'Work item',
         note: 'Not built yet',

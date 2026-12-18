@@ -217,6 +217,25 @@ func factoryStackNeedOf(stack FactoryStack, head string) string {
 	return factorySeedShortSHA(head)
 }
 
+// factoryStackConflictNeedIDs names the needs whose heads could not share one
+// base, in the order the conflict names them. A head the stack does not record
+// is left out: the reason still names it by its short id.
+func factoryStackConflictNeedIDs(i FactoryItem, heads []string) []string {
+	if i.Stack == nil {
+		return nil
+	}
+	var ids []string
+	for _, head := range heads {
+		for _, need := range i.Stack.Needs {
+			if need.HeadSHA == head {
+				ids = append(ids, need.ItemID)
+				break
+			}
+		}
+	}
+	return ids
+}
+
 // The kinds of need a plan cannot build on. They tell the decision that raises
 // the block which sentence to write; the plan's own wrapped errors are unchanged.
 const (

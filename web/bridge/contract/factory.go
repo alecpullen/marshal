@@ -1225,7 +1225,11 @@ type FactoryDecision struct {
 	// Reason, so a client does not parse prose to find it. It is optional and
 	// empty for every other kind, so a decision journalled before it existed
 	// replays unchanged, and a reader that meets one falls back to Reason.
-	NeedID    string    `json:"needId,omitempty"`
+	NeedID string `json:"needId,omitempty"`
+	// NeedIDs names every need a `need_conflict` decision is about, so the
+	// bridge accepts `drop_need` for any of them. A decision of another kind,
+	// or one journalled before this field existed, carries none.
+	NeedIDs   []string  `json:"needIds,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
 	// Choices is the asking report's choice list, copied here for a `question`
 	// decision (design C3). It is empty for every other kind, and for every

@@ -3562,6 +3562,7 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			i.PRs[len(i.PRs)-1] = *outcome.PR
 		}
 		kind := "worker_failed"
+		conflictNeeds := []string{}
 		if e.Kind == "set_ready" {
 			// A ready step that refused before dispatch says what it was. The pull
 			// request's identity, branch, base or head moving outside factory
@@ -3579,6 +3580,7 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			// that conflict. Nothing was pushed, so the plan goes with it and
 			// the item plans again once the person answers (spec §4.2).
 			kind = "need_conflict"
+			conflictNeeds = factoryStackConflictNeedIDs(i, outcome.StackConflict)
 			i.Stack = nil
 		}
 		if e.Kind == "restack" {
@@ -3619,6 +3621,13 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			return i, nil
 		}
 		factoryDecision(&i, kind, outcome.Error, now)
+		if kind == "need_conflict" && i.Decision != nil && len(conflictNeeds) > 0 {
+			// The needs are named structurally as well as in the reason, so a
+			// client offers `drop_need` for one of them and the bridge accepts
+			// it for any (factory-polish R2, D2).
+			i.Decision.NeedIDs = conflictNeeds
+			i.Decision.NeedID = conflictNeeds[0]
+		}
 		return i, nil
 	}
 	switch e.Kind {

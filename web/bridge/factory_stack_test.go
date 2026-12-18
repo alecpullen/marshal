@@ -397,6 +397,46 @@ func TestAnsweredNeedConflictStacksAgainOnceItsNeedsMerge(t *testing.T) {
 	}
 }
 
+// TestDropNeedAnswersANeedConflictDecision: the decision a conflicting stack
+// raises names its needs, and dropping one of them answers it — the item
+// returns to the queue on its remaining need and is stacked on it
+// (factory-polish R2).
+func TestDropNeedAnswersANeedConflictDecision(t *testing.T) {
+	f := newStackFixture(t)
+	first := f.queue("first")
+	second := f.queue("second")
+	dependent := f.queue("dependent", first.ID, second.ID)
+	first = f.ready(first, f.branch(first, "docs/notes.md", "the first need\n"))
+	second = f.ready(second, f.branch(second, "docs/notes.md", "the second need\n"))
+	asked := f.schedule(dependent)
+	if asked.Decision == nil || asked.Decision.Kind != "need_conflict" {
+		t.Fatalf("conflicting needs raised no need_conflict decision: %+v", asked.Decision)
+	}
+	if asked.Decision.NeedID != first.ID && asked.Decision.NeedID != second.ID {
+		t.Fatalf("the decision's needId %q names neither need", asked.Decision.NeedID)
+	}
+	if len(asked.Decision.NeedIDs) != 2 {
+		t.Fatalf("the decision does not name both needs: %+v", asked.Decision.NeedIDs)
+	}
+	for _, need := range []FactoryItem{first, second} {
+		if asked.Decision.NeedIDs[0] != need.ID && asked.Decision.NeedIDs[1] != need.ID {
+			t.Fatalf("the decision's needIds %v do not name %s", asked.Decision.NeedIDs, need.ID)
+		}
+	}
+
+	dropped, err := f.ctrl.Command(context.Background(), asked.ID, FactoryCommand{Kind: "drop_need", RequestID: "drop-first", ExpectedVersion: asked.Version, DecisionID: asked.Decision.ID, Queue: &FactoryQueueCommand{ItemID: first.ID}})
+	if err != nil {
+		t.Fatalf("drop_need was refused for the decision it answers: %v", err)
+	}
+	if dropped.Decision != nil || dropped.State != "queued" || len(dropped.Needs) != 1 || dropped.Needs[0] != second.ID {
+		t.Fatalf("the item did not return to the queue on its remaining need: state=%s decision=%+v needs=%v", dropped.State, dropped.Decision, dropped.Needs)
+	}
+	restacked := f.schedule(dropped)
+	if restacked.Stack == nil || restacked.Stack.Kind != factoryStackNeed || restacked.Stack.BaseBranch != factoryNeedBranch(second) || restacked.BaseSHA == "" {
+		t.Fatalf("the item was not stacked on its remaining need: stack=%+v base=%q", restacked.Stack, restacked.BaseSHA)
+	}
+}
+
 // TestFactoryMergedNeedsStartFromTheTarget proves an item whose needs have all
 // merged starts on the target branch's head, as an item with no needs does
 // (spec §4.2).

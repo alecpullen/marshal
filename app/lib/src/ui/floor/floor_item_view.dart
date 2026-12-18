@@ -8,6 +8,7 @@ import '../../model/model_choices.dart';
 import '../../model/work_item_model.dart';
 import '../factory/activity_block.dart';
 import '../factory/item_asks.dart';
+import '../factory/plan_change_card.dart';
 import '../factory/priority_control.dart';
 import '../factory/recovery_form.dart' show RecoveryChoice;
 import '../inbox/answerable_ask.dart';
@@ -123,6 +124,10 @@ class FloorItemView extends StatefulWidget {
     this.onMergeAndComplete,
     this.onReopen,
     this.onProposeChange,
+    this.onAuthorizePlanChange,
+    this.onRejectPlanChange,
+    this.onWithdrawPlanChange,
+    this.onReproposePlanChange,
     this.onDropNeed,
     this.onSetPriority,
     this.onOpenTranscript,
@@ -210,6 +215,16 @@ class FloorItemView extends StatefulWidget {
   final Future<void> Function(String runChoice)? onMergeAndComplete;
   final Future<void> Function()? onReopen;
   final VoidCallback? onProposeChange;
+
+  /// The plan change waiting for the person (studio polish 4, R18): the same
+  /// four callbacks the work item page gives its card, so the Floor's item
+  /// answers the same change with the same commands. Each null leaves its
+  /// control off the card.
+  final Future<void> Function(String routing, String strategy)?
+  onAuthorizePlanChange;
+  final Future<void> Function()? onRejectPlanChange;
+  final Future<void> Function()? onWithdrawPlanChange;
+  final Future<void> Function()? onReproposePlanChange;
   final Future<void> Function(String needID)? onDropNeed;
 
   /// Sets the item's own priority (factory queue priority D5, D8). Null leaves
@@ -486,13 +501,16 @@ class _FloorItemViewState extends State<FloorItemView> {
     final workerAsk = widget.workerAsk;
     final outcome = widget.outcome;
     final conflict = widget.conflict;
+    final planChange = item?.planChange;
     final showItem =
         item != null &&
         (item.asks.isNotEmpty ||
             item.completionReceipt != null ||
             (conflict?.isNotEmpty ?? false) ||
             (outcome?.isNotEmpty ?? false));
-    if (workerAsk == null && !showItem) return const [];
+    if (workerAsk == null && !showItem && planChange == null) {
+      return const [];
+    }
     return [
       Column(
         key: _askKey,
@@ -501,6 +519,28 @@ class _FloorItemViewState extends State<FloorItemView> {
         children: [
           if (workerAsk != null) ...[
             _workerAskCard(workerAsk),
+            const SizedBox(height: Space.s16),
+          ],
+          // The plan change waiting for the person comes before the item's
+          // other asks: it decides what the work is, so nothing else on the
+          // item is worth answering first (studio polish 4, R18) — the same
+          // order the work item page draws it in.
+          if (planChange != null) ...[
+            PlanChangeCard(
+              change: planChange,
+              now: widget.now,
+              itemStopped:
+                  (item?.asks.isNotEmpty ?? false) ||
+                  (item?.decisionKind.isNotEmpty ?? false),
+              onAuthorize: widget.onAuthorizePlanChange,
+              onReject: widget.onRejectPlanChange,
+              onWithdraw: widget.onWithdrawPlanChange,
+              onRepropose: widget.onReproposePlanChange,
+              onRetry: item?.planChange?.authorizedNotApplied == true &&
+                      widget.onRetryWork != null
+                  ? () => widget.onRetryWork!(const RecoveryChoice())
+                  : null,
+            ),
             const SizedBox(height: Space.s16),
           ],
           if (showItem)

@@ -192,6 +192,22 @@ func factoryStackHasMerged(stack FactoryStack) bool {
 	return false
 }
 
+// factoryEveryNeedMerged reports whether every need an item names has merged
+// its delivery pull request. Their work is then only in the target branch, and
+// no two of their heads remain that could fail to share a base.
+func factoryEveryNeedMerged(view factoryItemView, i FactoryItem) bool {
+	if len(i.Needs) == 0 {
+		return false
+	}
+	for _, id := range i.Needs {
+		need, ok := factoryEdgeTarget(view, id)
+		if !ok || !factoryNeedMerged(need) {
+			return false
+		}
+	}
+	return true
+}
+
 // factoryStackHeads answers the heads a stack's base was made from, in the order
 // the plan recorded them: the unmerged needs' heads. It is what an integration
 // merge replays, and a merged need has none.

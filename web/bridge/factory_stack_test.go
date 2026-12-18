@@ -437,6 +437,38 @@ func TestDropNeedAnswersANeedConflictDecision(t *testing.T) {
 	}
 }
 
+// TestANeedConflictResolvesItselfOnceEveryNeedMerges: a need_conflict question
+// waits while any need it is about is unmerged, and once every one has merged
+// the factory withdraws it, journals why, and stacks the item on the target
+// (factory-polish R3).
+func TestANeedConflictResolvesItselfOnceEveryNeedMerges(t *testing.T) {
+	f := newStackFixture(t)
+	first := f.queue("first")
+	second := f.queue("second")
+	dependent := f.queue("dependent", first.ID, second.ID)
+	first = f.ready(first, f.branch(first, "docs/notes.md", "the first need\n"))
+	second = f.ready(second, f.branch(second, "docs/notes.md", "the second need\n"))
+	asked := f.schedule(dependent)
+	if asked.Decision == nil || asked.Decision.Kind != "need_conflict" {
+		t.Fatalf("conflicting needs raised no need_conflict decision: %+v", asked.Decision)
+	}
+
+	first = f.merged(first, first.PRs[0].HeadSHA)
+	if waiting := f.schedule(asked); waiting.Decision == nil || waiting.Decision.Kind != "need_conflict" || historyHas(waiting, "need_conflict_resolved") {
+		t.Fatalf("the question was withdrawn while one need is unmerged: decision=%+v history=%+v", waiting.Decision, waiting.History)
+	}
+
+	second = f.merged(second, second.PRs[0].HeadSHA)
+	resolved := f.schedule(asked)
+	if resolved.Decision != nil || resolved.State != "queued" || !historyHas(resolved, "need_conflict_resolved") {
+		t.Fatalf("the question was not withdrawn once every need merged: state=%s decision=%+v history=%+v", resolved.State, resolved.Decision, resolved.History)
+	}
+	restacked := f.schedule(resolved)
+	if restacked.Stack == nil || restacked.Stack.Kind != factoryStackTarget || restacked.BaseSHA != f.base {
+		t.Fatalf("the item was not stacked on the target: stack=%+v base=%q want %q", restacked.Stack, restacked.BaseSHA, f.base)
+	}
+}
+
 // TestFactoryMergedNeedsStartFromTheTarget proves an item whose needs have all
 // merged starts on the target branch's head, as an item with no needs does
 // (spec §4.2).

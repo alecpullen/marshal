@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -521,5 +522,168 @@ func TestPlacedItemReportsWhatItsHostLacks(t *testing.T) {
 	entry = r.queueEntryOf(item.ID)
 	if entry.Waiting != factoryWaitLane {
 		t.Fatalf("a placed item on a host with no free lane reports %q, want %q", entry.Waiting, factoryWaitLane)
+	}
+}
+
+// TestOneHostPlacedItemWaitsForItsLane is the repair: with one local host
+// and one lanes setting no capacity report is read, so an item already placed
+// on the local host waits for its lane — never for its host with a capacity
+// the home never read (multi-host factory design H5, decision 6).
+func TestOneHostPlacedItemWaitsForItsLane(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	if _, _, err := s.PutHostSettings(FactoryHostSettings{Lanes: 1}, ""); err != nil {
+		t.Fatalf("host settings: %v", err)
+	}
+	loop := &loopEffects{store: s, observation: FactoryObservation{BaseSHA: "base"}}
+	localHost := &recordingFactoryHost{}
+	effects := &hostLaneEffects{
+		loopEffects: loop,
+		hosts:       map[string]factoryHost{factoryHostLocal: localHost},
+	}
+	clock := &scheduleClock{at: time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)}
+	c := NewFactoryController(s, effects, clock.now)
+	t.Cleanup(func() { _ = c.Quiesce() })
+	c.admitAfterRecovery()
+	reads := 0
+	c.capacitySource = func(_ context.Context, hostID string, _ FactoryItem) (FactoryHostCapacity, error) {
+		reads++
+		available := int64(8 << 30)
+		return FactoryHostCapacity{
+			Host: hostID, InstanceID: "local-inst", SlotLimit: 8, FreeSlots: 4,
+			DiskKnown: true, FreeDisk: 50 << 30, MemoryAvailable: &available,
+		}, nil
+	}
+	c.diskSpace = func(string) (int64, int64, bool) { return 500 << 30, 1000 << 30, true }
+
+	first := queueItem(t, c, s, "first", clock.advance(time.Minute))
+	second := queueItem(t, c, s, "second", clock.advance(time.Minute))
+	// Both items were placed on the local host before the operator dropped
+	// the peer hosts, so they keep their placement.
+	for _, item := range []FactoryItem{first, second} {
+		if _, err := s.Update(item.ID, "place-"+item.ID, item.Version, json.RawMessage(`{"place":true}`), func(dst *FactoryItem) error {
+			dst.Placement = &FactoryPlacement{InstanceID: "local-inst", Name: factoryHostLocal, At: clock.advance(time.Second)}
+			return nil
+		}, clock.at); err != nil {
+			t.Fatalf("place %s: %v", item.Title, err)
+		}
+	}
+	if err := c.tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if reads != 0 {
+		t.Fatalf("capacity reads = %d, want 0 in a one-host factory with one lanes setting", reads)
+	}
+	for _, id := range []string{first.ID, second.ID} {
+		cur, err := s.Get(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if lacks := c.factoryPlacedHostLacks(cur); len(lacks) != 0 {
+			t.Fatalf("a placed item's host lacks %v, want nothing named while no report is read", lacks)
+		}
+	}
+	waiting := ""
+	for _, entry := range c.Queue().Items {
+		if entry.ItemID != second.ID {
+			continue
+		}
+		waiting = entry.Waiting
+		if len(entry.Lacks) != 0 {
+			t.Fatalf("the placed item's queue entry lacks %v, want none", entry.Lacks)
+		}
+	}
+	if waiting != factoryWaitLane {
+		t.Fatalf("a placed item in a one-host factory reports %q, want %q", waiting, factoryWaitLane)
+	}
+}
+
+// TestPeerWithNoReportLacksOnlyCapacity is the repair: a peer host
+// registered under a grant that has never answered a capacity read names the
+// capacity the home does not know, never the grant its registration carries;
+// a peer registered under no grant names the grant beside it (multi-host
+// factory design H5, decision 3).
+func TestPeerWithNoReportLacksOnlyCapacity(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	if _, _, err := s.PutHostSettings(FactoryHostSettings{Lanes: 1, HostLanes: map[string]int{factoryHostLocal: 2, "box": 2}}, ""); err != nil {
+		t.Fatalf("host lanes: %v", err)
+	}
+	loop := &loopEffects{store: s, observation: FactoryObservation{BaseSHA: "base"}}
+	localHost := &recordingFactoryHost{}
+	effects := &hostLaneEffects{
+		loopEffects: loop,
+		hosts: map[string]factoryHost{
+			factoryHostLocal: localHost,
+			"box":            newFactoryPeerHost(nil, "box", "box-inst", "box-project"),
+			"nogrant":        newFactoryPeerHost(nil, "nogrant", "nogrant-inst", ""),
+		},
+	}
+	clock := &scheduleClock{at: time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)}
+	c := NewFactoryController(s, effects, clock.now)
+	t.Cleanup(func() { _ = c.Quiesce() })
+	c.admitAfterRecovery()
+	root := t.TempDir()
+	available := int64(8 << 30)
+	reports := map[string]FactoryHostCapacity{
+		factoryHostLocal: {
+			Host: factoryHostLocal, InstanceID: "local-inst", SlotLimit: 8, FreeSlots: 4,
+			DiskKnown: true, FreeDisk: 50 << 30, MemoryAvailable: &available,
+			Projects: []string{root},
+		},
+	}
+	c.capacitySource = func(_ context.Context, hostID string, _ FactoryItem) (FactoryHostCapacity, error) {
+		if report, ok := reports[hostID]; ok {
+			return report, nil
+		}
+		// box and nogrant have never answered a capacity read.
+		return FactoryHostCapacity{}, ErrFactoryUnreachable
+	}
+	c.diskSpace = func(string) (int64, int64, bool) { return 500 << 30, 1000 << 30, true }
+
+	req := factoryReq()
+	req.RequestID, req.Title = "create-pinned", "pinned"
+	req.Config.ProjectRoot, req.Config.HostID = root, "box"
+	draft, err := s.Create(req, clock.advance(time.Minute))
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	item, err := c.Command(context.Background(), draft.ID, FactoryCommand{
+		RequestID: "approve-pinned", Kind: "approve", ExpectedVersion: draft.Version,
+	})
+	if err != nil {
+		t.Fatalf("approve: %v", err)
+	}
+	clock.advance(factoryCapacityPollEvery)
+	if err := c.refreshCapacities(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	if lacks := c.factoryHostLacks(item, "box"); len(lacks) != 1 || lacks[0] != "capacity" {
+		t.Fatalf("a peer host that never answered lacks %v, want [capacity] alone: its grant is registered", lacks)
+	}
+	if lacks := c.factoryHostLacks(item, "nogrant"); len(lacks) != 2 || lacks[0] != "grant" || lacks[1] != "capacity" {
+		t.Fatalf("a peer host registered under no grant lacks %v, want [grant capacity]", lacks)
+	}
+	if err := c.tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	entry := FactoryQueueEntry{}
+	for _, candidate := range c.Queue().Items {
+		if candidate.ItemID == item.ID {
+			entry = candidate
+		}
+	}
+	if entry.Waiting != factoryWaitHost {
+		t.Fatalf("the pinned item reports %q, want %q", entry.Waiting, factoryWaitHost)
+	}
+	if lacks := entry.Lacks["box"]; len(lacks) != 1 || lacks[0] != "capacity" {
+		t.Fatalf("the pinned item's box lacks %v, want [capacity] alone", lacks)
 	}
 }

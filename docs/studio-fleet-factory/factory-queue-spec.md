@@ -123,10 +123,17 @@ lane and says why: the queue entry's `waiting` is `host` and `lacks` names
 what each host lacks — the project, the grant, the workspace, its capacity
 report, its floors or a free lane; a stale or unknown report is `capacity`
 beside whatever the home can still state statically (the grant, and the project
-and workspace the host's last answer named). An item placed on a host that no
-longer admits it waits on its host the same way — `waiting` is `host` and
-`lacks` names that host's lacks — while a placed host with no free lane, and
-no other lack, leaves the item waiting for a `lane` there. An operator can `move` an item
+and workspace the host's last answer named). A peer host that has never
+answered is not reported as lacking the grant: it was registered under the
+grant its owner issued, so its wait names only `capacity` until its first
+answer says which of the home's projects that grant is for, and only a peer
+host registered under no grant lacks the grant beside it. An item placed on a
+host that no longer admits it waits on its host the same way — `waiting` is
+`host` and `lacks` names that host's lacks — while a placed host with no free
+lane, and no other lack, leaves the item waiting for a `lane` there. This is
+so only when lanes are counted per host: with one host and no `hostLanes`, no
+capacity report is read, and a placed item there waits for its lane, never for
+its host. An operator can `move` an item
 between rounds, only when its latest round is published and no worker is
 running: the target must admit the item (its project registered there, a grant
 covering it, the approved workspace available, a capacity report naming it), so

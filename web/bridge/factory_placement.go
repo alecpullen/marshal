@@ -210,22 +210,24 @@ func (c *FactoryController) factoryHostGrantCovers(host, projectRoot string) boo
 	if h == nil {
 		return false
 	}
-	if _, peer := h.(*factoryPeerHost); !peer {
+	peer, isPeer := h.(*factoryPeerHost)
+	if !isPeer {
 		return true
 	}
-	cap, ok := c.hostCapacityLast(host)
-	if !ok {
-		// The host never answered, so the home knows no project its grant
-		// covers: it places nothing new there either way, and the wait
-		// names the grant beside the unknown capacity.
+	if cap, heard := c.hostCapacityLast(host); heard {
+		for _, project := range cap.Projects {
+			if project == projectRoot {
+				return true
+			}
+		}
 		return false
 	}
-	for _, project := range cap.Projects {
-		if project == projectRoot {
-			return true
-		}
-	}
-	return false
+	// The host never answered, so the home cannot yet name the project root
+	// its registered grant is for: the grant itself is statically there
+	// (SetPeerHost registers a peer host under the grant its owner issued),
+	// so the wait names the host's unknown capacity and only a host
+	// registered under no grant lacks the grant (design H5, decision 3).
+	return peer.projectID != ""
 }
 
 // factoryPlacedHostLacks names what an item's placed host lacks now: its
@@ -233,7 +235,14 @@ func (c *FactoryController) factoryHostGrantCovers(host, projectRoot string) boo
 // floor (multi-host factory design H5, decisions 1-3). A free lane is left
 // out: a placed item waits for a lane on its own host, never for a host
 // (design H6).
+//
+// With one local host and one lanes setting, nothing is read and lanes behave
+// exactly as before (design H5, decision 6): no capacity report is ever read,
+// so a placed item there waits for its lane, never for its host.
 func (c *FactoryController) factoryPlacedHostLacks(i FactoryItem) []string {
+	if c == nil || !c.factoryLanesPerHost() {
+		return nil
+	}
 	host := factoryPlacedHost(i)
 	if host == "" {
 		return nil

@@ -3639,6 +3639,7 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			i.PRs[len(i.PRs)-1] = *outcome.PR
 		}
 		kind := "worker_failed"
+		conflictNeeds := []string{}
 		if e.Kind == "set_ready" {
 			// A ready step that refused before dispatch says what it was. The pull
 			// request's identity, branch, base or head moving outside factory
@@ -3656,6 +3657,7 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			// that conflict. Nothing was pushed, so the plan goes with it and
 			// the item plans again once the person answers (spec §4.2).
 			kind = "need_conflict"
+			conflictNeeds = factoryStackConflictNeedIDs(i, outcome.StackConflict)
 			i.Stack = nil
 		}
 		if e.Kind == "restack" {
@@ -3696,6 +3698,13 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			return i, nil
 		}
 		factoryDecision(&i, kind, outcome.Error, now)
+		if kind == "need_conflict" && i.Decision != nil && len(conflictNeeds) > 0 {
+			// The needs are named structurally as well as in the reason, so a
+			// client offers `drop_need` for one of them and the bridge accepts
+			// it for any (factory-polish R2, D2).
+			i.Decision.NeedIDs = conflictNeeds
+			i.Decision.NeedID = conflictNeeds[0]
+		}
 		return i, nil
 	}
 	switch e.Kind {
@@ -5879,6 +5888,46 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 		// factory does not own has nothing left to advance.
 		return nil
 	}
+	if i.State == "needs_input" && i.Decision != nil && i.Decision.Kind == "need_conflict" && i.Stack == nil && factoryStackNeverMade(i) && factoryEveryNeedMerged(c.factoryNeedView(), i) {
+		// Every need the conflict was about has merged since the question was
+		// raised, so no heads remain that could fail to share a base: the needs
+		// have answered the question themselves. It is withdrawn with a
+		// journalled event and the item returns to the queue, where the gate
+		// below stacks it on the target (factory-polish R3, D3). Only a
+		// pending question is withdrawn, never a stop the person asked for:
+		// a stopping item keeps its stop.
+		if _, err := c.internalUpdate(i, "need_conflict_resolved", func(dst *FactoryItem) error {
+			if dst.Decision == nil || dst.Decision.ID != i.Decision.ID || dst.State != i.State {
+				return ErrFactoryConflict
+			}
+			dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "need_conflict_resolved", Message: "every need the conflict was about has merged; the item is queued to be stacked again"})
+			dst.Decision = nil
+			dst.State = "queued"
+			return nil
+		}); err != nil && !errors.Is(err, ErrFactoryConflict) {
+			return err
+		}
+		return nil
+	}
+	if i.State == "repairing" && i.Stack == nil && len(i.Needs) > 0 && i.Decision == nil && factoryStackNeverMade(i) {
+		// The item's needs could not share a base, the question about it has
+		// been answered, and nothing else has run on the item: it returns to
+		// the queue with a journalled event, and the gate below stacks it again
+		// the way it stacks any queued item (factory-polish R1, D1). The write
+		// is this pass's whole work, so the stack is journalled from the record
+		// this pass did not change.
+		if _, err := c.internalUpdate(i, "need_conflict_answered", func(dst *FactoryItem) error {
+			if dst.Decision != nil || dst.State != i.State {
+				return ErrFactoryConflict
+			}
+			dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "need_conflict_answered", Message: "the need conflict was answered; the item is queued to be stacked again"})
+			dst.State = "queued"
+			return nil
+		}); err != nil && !errors.Is(err, ErrFactoryConflict) {
+			return err
+		}
+		return nil
+	}
 	if i.State == "queued" && len(i.Needs) > 0 {
 		// A queued item starts only when every need is met (spec §4.1). A need
 		// that is still waiting is simply not this item's turn; a need that
@@ -5911,10 +5960,11 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 			}
 			return nil
 		}
-		if i.Stack == nil && len(i.Effects) == 0 {
+		if i.Stack == nil && factoryStackNeverMade(i) {
 			// The base is fixed once, before anything runs on the item
 			// (spec §4.2): one effect records it, and makes the merge commit
-			// several needs have to share.
+			// several needs have to share. An item whose earlier stack made no
+			// base is stacked the same way again (factory-polish R1).
 			return c.stackQueued(ctx, i, view)
 		}
 	}

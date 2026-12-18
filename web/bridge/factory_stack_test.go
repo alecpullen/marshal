@@ -349,6 +349,171 @@ func TestFactoryConflictingNeedsAskThePerson(t *testing.T) {
 	}
 }
 
+// TestAnsweredNeedConflictStacksAgainOnceItsNeedsMerge is the live box's
+// stuck item: two needs could not share a base, the person answered the
+// need_conflict with a retry, and nothing stacked the item again although
+// both needs have since merged. The first pass returns the item to the
+// queue, the second stacks it on the target branch, and the third starts it
+// there (factory-polish R1).
+func TestAnsweredNeedConflictStacksAgainOnceItsNeedsMerge(t *testing.T) {
+	f := newStackFixture(t)
+	first := f.queue("first")
+	second := f.queue("second")
+	dependent := f.queue("dependent", first.ID, second.ID)
+	first = f.ready(first, f.branch(first, "docs/notes.md", "the first need\n"))
+	second = f.ready(second, f.branch(second, "docs/notes.md", "the second need\n"))
+	asked := f.schedule(dependent)
+	if asked.Decision == nil || asked.Decision.Kind != "need_conflict" {
+		t.Fatalf("conflicting needs raised no need_conflict decision: %+v", asked.Decision)
+	}
+
+	first = f.merged(first, first.PRs[0].HeadSHA)
+	second = f.merged(second, second.PRs[0].HeadSHA)
+	retried, err := f.ctrl.Command(context.Background(), asked.ID, FactoryCommand{Kind: "retry", RequestID: "retry-conflict", ExpectedVersion: asked.Version, DecisionID: asked.Decision.ID, AdditionalRounds: 1, Reason: "both needs have merged; stack the item again"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if retried.State != "repairing" || retried.Decision != nil {
+		t.Fatalf("retry: state=%s decision=%+v", retried.State, retried.Decision)
+	}
+
+	queued := f.schedule(retried)
+	if queued.State != "queued" || queued.Decision != nil || len(queued.Effects) != 1 || !historyHas(queued, "need_conflict_answered") {
+		t.Fatalf("the answered conflict did not return the item to the queue: state=%s decision=%+v effects=%+v history=%+v", queued.State, queued.Decision, queued.Effects, queued.History)
+	}
+	restacked := f.schedule(queued)
+	stacks := 0
+	for _, e := range restacked.Effects {
+		if e.Kind == "stack" {
+			stacks++
+		}
+	}
+	if stacks != 2 || restacked.Stack == nil || restacked.Stack.Kind != factoryStackTarget || restacked.Stack.BaseBranch != "main" || restacked.BaseSHA != f.base {
+		t.Fatalf("the item was not stacked on the target: stacks=%d stack=%+v base=%q want %q effects=%+v", stacks, restacked.Stack, restacked.BaseSHA, f.base, restacked.Effects)
+	}
+	spawned := f.schedule(restacked)
+	if len(spawned.Effects) != 3 || spawned.Effects[2].Kind != "spawn" || spawned.Effects[2].ExpectedBase != f.base {
+		t.Fatalf("the item did not start on its new base: %+v", spawned.Effects)
+	}
+}
+
+// TestDropNeedAnswersANeedConflictDecision: the decision a conflicting stack
+// raises names its needs, and dropping one of them answers it — the item
+// returns to the queue on its remaining need and is stacked on it
+// (factory-polish R2).
+func TestDropNeedAnswersANeedConflictDecision(t *testing.T) {
+	f := newStackFixture(t)
+	first := f.queue("first")
+	second := f.queue("second")
+	dependent := f.queue("dependent", first.ID, second.ID)
+	first = f.ready(first, f.branch(first, "docs/notes.md", "the first need\n"))
+	second = f.ready(second, f.branch(second, "docs/notes.md", "the second need\n"))
+	asked := f.schedule(dependent)
+	if asked.Decision == nil || asked.Decision.Kind != "need_conflict" {
+		t.Fatalf("conflicting needs raised no need_conflict decision: %+v", asked.Decision)
+	}
+	if asked.Decision.NeedID != first.ID && asked.Decision.NeedID != second.ID {
+		t.Fatalf("the decision's needId %q names neither need", asked.Decision.NeedID)
+	}
+	if len(asked.Decision.NeedIDs) != 2 {
+		t.Fatalf("the decision does not name both needs: %+v", asked.Decision.NeedIDs)
+	}
+	for _, need := range []FactoryItem{first, second} {
+		if asked.Decision.NeedIDs[0] != need.ID && asked.Decision.NeedIDs[1] != need.ID {
+			t.Fatalf("the decision's needIds %v do not name %s", asked.Decision.NeedIDs, need.ID)
+		}
+	}
+
+	dropped, err := f.ctrl.Command(context.Background(), asked.ID, FactoryCommand{Kind: "drop_need", RequestID: "drop-first", ExpectedVersion: asked.Version, DecisionID: asked.Decision.ID, Queue: &FactoryQueueCommand{ItemID: first.ID}})
+	if err != nil {
+		t.Fatalf("drop_need was refused for the decision it answers: %v", err)
+	}
+	if dropped.Decision != nil || dropped.State != "queued" || len(dropped.Needs) != 1 || dropped.Needs[0] != second.ID {
+		t.Fatalf("the item did not return to the queue on its remaining need: state=%s decision=%+v needs=%v", dropped.State, dropped.Decision, dropped.Needs)
+	}
+	restacked := f.schedule(dropped)
+	if restacked.Stack == nil || restacked.Stack.Kind != factoryStackNeed || restacked.Stack.BaseBranch != factoryNeedBranch(second) || restacked.BaseSHA == "" {
+		t.Fatalf("the item was not stacked on its remaining need: stack=%+v base=%q", restacked.Stack, restacked.BaseSHA)
+	}
+}
+
+// TestANeedConflictResolvesItselfOnceEveryNeedMerges: a need_conflict question
+// waits while any need it is about is unmerged, and once every one has merged
+// the factory withdraws it, journals why, and stacks the item on the target
+// (factory-polish R3).
+func TestANeedConflictResolvesItselfOnceEveryNeedMerges(t *testing.T) {
+	f := newStackFixture(t)
+	first := f.queue("first")
+	second := f.queue("second")
+	dependent := f.queue("dependent", first.ID, second.ID)
+	first = f.ready(first, f.branch(first, "docs/notes.md", "the first need\n"))
+	second = f.ready(second, f.branch(second, "docs/notes.md", "the second need\n"))
+	asked := f.schedule(dependent)
+	if asked.Decision == nil || asked.Decision.Kind != "need_conflict" {
+		t.Fatalf("conflicting needs raised no need_conflict decision: %+v", asked.Decision)
+	}
+
+	first = f.merged(first, first.PRs[0].HeadSHA)
+	if waiting := f.schedule(asked); waiting.Decision == nil || waiting.Decision.Kind != "need_conflict" || historyHas(waiting, "need_conflict_resolved") {
+		t.Fatalf("the question was withdrawn while one need is unmerged: decision=%+v history=%+v", waiting.Decision, waiting.History)
+	}
+
+	second = f.merged(second, second.PRs[0].HeadSHA)
+	resolved := f.schedule(asked)
+	if resolved.Decision != nil || resolved.State != "queued" || !historyHas(resolved, "need_conflict_resolved") {
+		t.Fatalf("the question was not withdrawn once every need merged: state=%s decision=%+v history=%+v", resolved.State, resolved.Decision, resolved.History)
+	}
+	restacked := f.schedule(resolved)
+	if restacked.Stack == nil || restacked.Stack.Kind != factoryStackTarget || restacked.BaseSHA != f.base {
+		t.Fatalf("the item was not stacked on the target: stack=%+v base=%q want %q", restacked.Stack, restacked.BaseSHA, f.base)
+	}
+}
+
+// TestStoppingAnItemIsNotUndoneByTheConflictItAnswered: a person pressed Stop
+// on an item whose need_conflict question the merged needs have since answered.
+// The stop owns the item, so the scheduler neither withdraws the question nor
+// stacks the item again: the item stops with no base made (factory-polish R1,
+// R3).
+func TestStoppingAnItemIsNotUndoneByTheConflictItAnswered(t *testing.T) {
+	f := newStackFixture(t)
+	first := f.queue("first")
+	second := f.queue("second")
+	dependent := f.queue("dependent", first.ID, second.ID)
+	first = f.ready(first, f.branch(first, "docs/notes.md", "the first need\n"))
+	second = f.ready(second, f.branch(second, "docs/notes.md", "the second need\n"))
+	asked := f.schedule(dependent)
+	if asked.Decision == nil || asked.Decision.Kind != "need_conflict" {
+		t.Fatalf("conflicting needs raised no need_conflict decision: %+v", asked.Decision)
+	}
+
+	first = f.merged(first, first.PRs[0].HeadSHA)
+	second = f.merged(second, second.PRs[0].HeadSHA)
+	stopped, err := f.ctrl.Command(context.Background(), asked.ID, FactoryCommand{Kind: "stop", RequestID: "stop-conflict", ExpectedVersion: asked.Version})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stopped.State != "stopping" {
+		t.Fatalf("stop: state=%s", stopped.State)
+	}
+
+	waited := f.schedule(stopped)
+	if waited.State == "queued" || historyHas(waited, "need_conflict_resolved") || historyHas(waited, "need_conflict_answered") {
+		t.Fatalf("the scheduler undid the stop: state=%s decision=%+v history=%+v", waited.State, waited.Decision, waited.History)
+	}
+	if waited.BaseSHA != "" || waited.Stack != nil {
+		t.Fatalf("the stopped item was given base %q and stack %+v", waited.BaseSHA, waited.Stack)
+	}
+	stacks := 0
+	for _, e := range waited.Effects {
+		if e.Kind == "stack" {
+			stacks++
+		}
+	}
+	if stacks != 1 {
+		t.Fatalf("the stopped item was stacked again: %+v", waited.Effects)
+	}
+}
+
 // TestFactoryMergedNeedsStartFromTheTarget proves an item whose needs have all
 // merged starts on the target branch's head, as an item with no needs does
 // (spec §4.2).

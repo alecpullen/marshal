@@ -487,6 +487,20 @@ func factoryNeedsMet(view factoryItemView, i FactoryItem) (met bool, failed, wai
 // which is also the text the person reads — and is read that way, so an item
 // an earlier release parked can still be dropped.
 func factoryDecisionNamesNeed(d *FactoryDecision, id string) bool {
+	if d != nil && d.Kind == "need_conflict" {
+		// A conflict names its needs structurally (factory-polish R2): the first
+		// in NeedID, which the Studio's action reads, and all of them in
+		// NeedIDs. A conflict journalled before those fields carries neither.
+		if d.NeedID == id {
+			return true
+		}
+		for _, named := range d.NeedIDs {
+			if named == id {
+				return true
+			}
+		}
+		return false
+	}
 	if d == nil || d.Kind != "need_failed" {
 		return false
 	}
@@ -557,18 +571,27 @@ func factoryApplyDropNeed(i *FactoryItem, c FactoryCommand, now time.Time) error
 	i.Needs = factoryEdges(kept)
 	if factoryDecisionNamesNeed(i.Decision, id) {
 		i.Decision = nil
-		if len(i.Effects) == 0 {
-			i.State = "queued"
-		} else if last := factoryLastEffect(*i); last != nil {
-			// A started item goes back to the state its last completed effect
-			// implies, never queued: the scheduler's queued gate would strand a
-			// live worker while a remaining need is not failed (factory-polish D3).
-			i.State = factoryStateAfterRecovery(*last)
-			if i.State == "queued" {
-				i.State = "checking"
+		if i.State != "stopping" {
+			// A stopping item keeps its stop: the person already asked for it,
+			// and dropping a need answers the question without cancelling the
+			// stop in flight (factory-polish R2).
+			if len(i.Effects) == 0 || factoryStackNeverMade(*i) {
+				// An item with no effects, or whose only effects are stack
+				// attempts that made no base, never started: it returns to the
+				// queue, where the scheduler stacks it on its remaining need
+				// (factory-polish R1/R2).
+				i.State = "queued"
+			} else if last := factoryLastEffect(*i); last != nil {
+				// A started item goes back to the state its last completed effect
+				// implies, never queued: the scheduler's queued gate would strand a
+				// live worker while a remaining need is not failed (factory-polish D3).
+				i.State = factoryStateAfterRecovery(*last)
+				if i.State == "queued" {
+					i.State = "checking"
+				}
+			} else {
+				i.State = "queued"
 			}
-		} else {
-			i.State = "queued"
 		}
 	}
 	i.History = append(i.History, FactoryEvent{At: now, Kind: "need_dropped", Message: id})

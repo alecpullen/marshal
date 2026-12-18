@@ -13245,6 +13245,7 @@ class FactoryDecision {
     required this.reason,
     required this.effectID,
     this.needID,
+    this.needIDs,
     required this.createdAt,
     this.choices,
     this.personOnly,
@@ -13261,6 +13262,10 @@ class FactoryDecision {
   /// empty for every other kind, so a decision journalled before it existed
   /// replays unchanged, and a reader that meets one falls back to Reason.
   final String? needID;
+  /// NeedIDs names every need a `need_conflict` decision is about, so the
+  /// bridge accepts `drop_need` for any of them. A decision of another kind,
+  /// or one journalled before this field existed, carries none.
+  final List<String>? needIDs;
   final String createdAt;
   /// Choices is the asking report's choice list, copied here for a `question`
   /// decision (design C3). It is empty for every other kind, and for every
@@ -13282,6 +13287,10 @@ class FactoryDecision {
       reason: json['reason'] as String,
       effectID: json['effectId'] as String,
       needID: json['needId'] as String?,
+      needIDs: _listOrNull(
+        json['needIds'],
+        (value) => value as String,
+      ),
       createdAt: json['createdAt'] as String,
       choices: _listOrNull(
         json['choices'],
@@ -13300,6 +13309,9 @@ class FactoryDecision {
     json['effectId'] = effectID;
     if (needID != null) {
       json['needId'] = needID;
+    }
+    if (needIDs != null) {
+      json['needIds'] = needIDs!;
     }
     json['createdAt'] = createdAt;
     if (choices != null) {

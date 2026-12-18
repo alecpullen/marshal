@@ -61,4 +61,38 @@ void main() {
       });
     }
   }
+
+  testWidgets('StageStrip truncates a long stage name on one line', (
+    tester,
+  ) async {
+    const labels = ['Plan', 'Implement', 'Checks', 'Review', 'Ready'];
+    await pumpKit(
+      tester,
+      const SizedBox(
+        width: 342,
+        child: StageStrip(labels: labels, current: 1, status: Status.running),
+      ),
+    );
+
+    // Every label is one line, truncated rather than broken mid-word
+    // (design-system.md §3, studio polish 4 R19): at the pinned panel's
+    // width "Implement" used to wrap as "Implemen / t".
+    final texts = <Text>[
+      for (final label in labels)
+        tester.widget<Text>(find.text(label, skipOffstage: false)),
+    ];
+    expect(texts, hasLength(labels.length));
+    for (final text in texts) {
+      expect(text.maxLines, 1, reason: text.data);
+      expect(text.overflow, TextOverflow.ellipsis, reason: text.data);
+    }
+
+    // And the row is one line tall: a wrapped label would double its height
+    // and take the strip with it.
+    final row = tester.getSize(find.text('Implement'));
+    final tallest = labels
+        .map((label) => tester.getSize(find.text(label)).height)
+        .reduce((a, b) => a > b ? a : b);
+    expect(row.height, moreOrLessEquals(tallest));
+  });
 }

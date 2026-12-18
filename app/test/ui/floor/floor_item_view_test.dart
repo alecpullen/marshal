@@ -7,6 +7,7 @@ import 'package:marshal_app/src/model/floor_list_model.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
 import 'package:marshal_app/src/model/work_item_model.dart';
+import 'package:marshal_app/src/ui/factory/plan_change_card.dart';
 import 'package:marshal_app/src/ui/floor/floor_item_view.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 
@@ -37,6 +38,24 @@ void main() {
     factoryEvent(3, 'spawned', 'The implementer started'),
   ];
 
+  /// One plan change waiting for the person, as the journal holds it: the
+  /// proposal the Floor's item view draws its card for (studio polish 4, R18).
+  FactoryRevisionProposal proposal() => FactoryRevisionProposal.fromJson({
+    'id': 'rev-1',
+    'version': 3,
+    'baseRevision': 1,
+    'baseHash': 'hash-1',
+    'plan': '## Task 1\nRead the item.\n## Task 2\nShip it later.\n',
+    'spec': 'Restack the capture branch.',
+    'candidateHash': 'candidate-rev-1',
+    'createdBy': 'studio',
+    'autoAssess': true,
+    'status': 'awaiting_authorization',
+    'assessmentState': 'unavailable',
+    'createdAt': '2026-12-12T09:00:00Z',
+    'updatedAt': '2026-12-12T09:00:00Z',
+  });
+
   FactoryItem item({
     String id = 'wo-answer',
     String title = 'Restack the capture branch',
@@ -45,6 +64,7 @@ void main() {
     List<String> needs = const [],
     List<FactoryPR> prs = const [],
     FactoryDecision? decision,
+    List<FactoryRevisionProposal> proposals = const [],
     DateTime? updatedAt,
   }) => factoryItem(
     id: id,
@@ -56,6 +76,7 @@ void main() {
     needs: needs,
     prs: prs,
     decision: decision,
+    proposals: proposals,
     history: history(),
     priority: priority,
     updatedAt: updatedAt,
@@ -423,5 +444,34 @@ void main() {
       ),
       findsOneWidget,
     );
+  });
+
+  testWidgets('FloorItemView draws the plan-change card', (tester) async {
+    await pumpKit(
+      tester,
+      view([
+        item(proposals: [proposal()]),
+      ]),
+      width: 1000,
+      height: 2000,
+    );
+
+    // The Floor's item view (pinned panel, modal and phone sheet) draws the
+    // plan change the work item page draws, with the same title and the same
+    // commands (studio polish 4, R18).
+    expect(find.byType(PlanChangeCard), findsOneWidget);
+    expect(find.text(planChangeWaitingLabel), findsOneWidget);
+    expect(find.text('Authorize'), findsOneWidget);
+  });
+
+  testWidgets('FloorItemView draws no plan-change card without a change', (
+    tester,
+  ) async {
+    await pumpKit(tester, view([item()]), width: 1000, height: 2000);
+
+    // Without a proposal the item draws no card at all: the early-out in
+    // `_asks` is unchanged for every other ask.
+    expect(find.byType(PlanChangeCard), findsNothing);
+    expect(find.text(planChangeWaitingLabel), findsNothing);
   });
 }

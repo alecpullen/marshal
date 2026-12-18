@@ -191,6 +191,8 @@ class _ChecksTabState extends State<ChecksTab> {
         ),
       if (ocr.elapsedWords.isNotEmpty)
         (name: 'Elapsed', value: ocr.elapsedWords),
+      if (ocr.repairRange.isNotEmpty)
+        (name: 'Repair range', value: ocr.repairRange),
     ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -299,6 +301,36 @@ class _ChecksTabState extends State<ChecksTab> {
                       },
               ),
           ]),
+        ],
+        if (ocr.comparison case final comparison?) ...[
+          const SizedBox(height: Space.s8),
+          Text('Comparison', style: e.bodyStrong),
+          const SizedBox(height: Space.s4),
+          if (!comparison.available)
+            Text(comparison.unavailableWords, style: e.small.tint(e.muted))
+          else ...[
+            Text(comparison.words, style: e.small.tint(e.muted)),
+            for (final (label, findings) in [
+              ('New', comparison.fresh),
+              ('Persisting', comparison.persisting),
+              ('Resolved', comparison.resolved),
+              ('Not reviewed', comparison.notReviewed),
+            ])
+              if (findings.isNotEmpty) ...[
+                const SizedBox(height: Space.s6),
+                Text('$label (${findings.length})', style: e.small),
+                Rows([
+                  for (final finding in findings)
+                    RowItem(
+                      name: finding.category.isEmpty
+                          ? finding.severity
+                          : '${finding.severity} · ${finding.category}',
+                      description: finding.words,
+                      mono: finding.hasLocation,
+                    ),
+                ]),
+              ],
+          ],
         ],
       ],
     );

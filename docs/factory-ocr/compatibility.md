@@ -235,3 +235,37 @@ It reads `MARSHAL_OCR_ROOT`, `MARSHAL_OCR_BASE`, `MARSHAL_OCR_HEAD`, optional
 `MARSHAL_OCR_SECRET`, plus optional `MARSHAL_OCR_RULE` /
 `MARSHAL_OCR_RULE_SHA256`. Use a local fixture provider and a disposable
 repository; do not point it at a shared checkout or production endpoint.
+
+## Opt-in two-checkout compatibility check (D6)
+
+Session history is scoped by the canonical trusted project root, the item, the
+approval revision and the profile digest. Two checkouts — two worktrees of one
+repository, a clone at another path, or a renamed directory — are different
+scopes: a session retained in one is never restored or compared in the other, and
+its recorded checkout is never relabelled.
+
+The ordinary unit coverage is `TestOCRHistory` (`internal/ocr/history_test.go`),
+which uses fake sessions for two projects, multiple worktrees and a rename. To
+check a real build with two disposable checkouts, opt in explicitly
+(`MARSHAL_OCR_LIVE_TEST=1`) and use only local fixture providers and disposable
+repositories:
+
+1. Prepare two clean checkouts A and B of the same disposable repository, each
+   with a base and head commit, and two trusted profiles that allow only their
+   own canonical project root with the same frozen digest.
+2. Run a review in A, then a repair round in A: its session is retained in A's
+   private history and restored into A's isolated `OCR_HOME` for
+   `ocr session compare --json`. Both session ids identify the two runs compared.
+3. Run a review of the same item and approval in B, then a round that asks for a
+   comparison. B's history has no previous session for its own scope, so the
+   comparison is reported unavailable (`no_session`); B never reads A's session.
+4. Rename A's checkout and retain another session. The session's recorded
+   checkout no longer names the canonical root, so history refuses it as
+   incompatible (`identity_mismatch`) and the comparison is unavailable. No
+   recorded checkout or session id is rewritten to make it match.
+5. Delete the retained sessions through the sweep (expiry, the last-two bound or
+   removed state) and confirm no session, logs or credentials are committed.
+
+Do not share one checkout between the two runs and do not relabel repository
+identities: a missing file, expired session or incomplete run never proves a
+finding resolved.

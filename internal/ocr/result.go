@@ -156,6 +156,13 @@ type Request struct {
 	MergeBase  string
 	Background string
 	Profile    Profile
+	// History, when non-nil, retains this run's OCR session in private agent
+	// state and restores the previous compatible session so the two can be
+	// compared with `ocr session compare --json` (factory OCR D6). Scope is
+	// the trusted scope the history is keyed under; an incomplete scope
+	// retains and compares nothing.
+	History *History
+	Scope   HistoryScope
 }
 
 // Usage records the actual token usage reported by OCR.
@@ -215,6 +222,10 @@ type Result struct {
 	Usage         Usage
 	Findings      []Finding
 	Truncated     bool
+	// Comparison is the bounded comparison of this session with the previous
+	// compatible retained session (factory OCR D6). It is nil when no
+	// comparison was attempted.
+	Comparison *Comparison
 }
 
 type rawEnvelope struct {

@@ -12361,6 +12361,9 @@ class FactoryOCRRun {
     this.usage,
     this.findings,
     this.truncated,
+    this.ocrBaseSHA,
+    this.ocrHeadSHA,
+    this.comparison,
   });
 
   final String effectID;
@@ -12381,6 +12384,20 @@ class FactoryOCRRun {
   final FactoryOCRUsage? usage;
   final List<FactoryOCRFinding>? findings;
   final bool? truncated;
+  /// OCRBaseSHA and OCRHeadSHA are the range the OCR run reviewed when it
+  /// differs from the approved range (factory OCR D6): a repair round reviews
+  /// from the previous complete review head of the same approval, only when
+  /// that head is an ancestor of HeadSHA. They are omitted when the run
+  /// reviewed the approved range, so a run journalled before them replays
+  /// unchanged.
+  final String? ocrBaseSHA;
+  final String? ocrHeadSHA;
+  /// Comparison is the bounded comparison of this session with the previous
+  /// compatible retained session (factory OCR D6). It is evidence only: it
+  /// never changes the report, the repair gate, convergence or acceptance.
+  /// It is omitted when no comparison was recorded, so a run journalled
+  /// before it existed replays unchanged.
+  final FactoryOCRComparison? comparison;
 
   factory FactoryOCRRun.fromJson(Map<String, dynamic> json) {
     return FactoryOCRRun(
@@ -12411,6 +12428,12 @@ class FactoryOCRRun {
         (value) => _object(value, FactoryOCRFinding.fromJson),
       ),
       truncated: json['truncated'] as bool?,
+      ocrBaseSHA: json['ocrBaseSha'] as String?,
+      ocrHeadSHA: json['ocrHeadSha'] as String?,
+      comparison: _objectOrNull(
+        json['comparison'],
+        FactoryOCRComparison.fromJson,
+      ),
     );
   }
 
@@ -12461,6 +12484,157 @@ class FactoryOCRRun {
     }
     if (truncated != null) {
       json['truncated'] = truncated;
+    }
+    if (ocrBaseSHA != null) {
+      json['ocrBaseSha'] = ocrBaseSHA;
+    }
+    if (ocrHeadSHA != null) {
+      json['ocrHeadSha'] = ocrHeadSHA;
+    }
+    if (comparison != null) {
+      json['comparison'] = comparison!.toJson();
+    }
+    return json;
+  }
+}
+
+/// FactoryOCRComparisonFinding is one bounded finding of the comparison: a
+/// repository-relative path, its category and severity (unknown kept explicit),
+/// an optional line range and its bounded explanation.
+class FactoryOCRComparisonFinding {
+  const FactoryOCRComparisonFinding({
+    this.path,
+    this.category,
+    this.severity,
+    this.startLine,
+    this.endLine,
+    this.explanation,
+  });
+
+  final String? path;
+  final String? category;
+  final String? severity;
+  final int? startLine;
+  final int? endLine;
+  final String? explanation;
+
+  factory FactoryOCRComparisonFinding.fromJson(Map<String, dynamic> json) {
+    return FactoryOCRComparisonFinding(
+      path: json['path'] as String?,
+      category: json['category'] as String?,
+      severity: json['severity'] as String?,
+      startLine: (json['startLine'] as num?)?.toInt(),
+      endLine: (json['endLine'] as num?)?.toInt(),
+      explanation: json['explanation'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (path != null) {
+      json['path'] = path;
+    }
+    if (category != null) {
+      json['category'] = category;
+    }
+    if (severity != null) {
+      json['severity'] = severity;
+    }
+    if (startLine != null) {
+      json['startLine'] = startLine;
+    }
+    if (endLine != null) {
+      json['endLine'] = endLine;
+    }
+    if (explanation != null) {
+      json['explanation'] = explanation;
+    }
+    return json;
+  }
+}
+
+/// FactoryOCRComparison is the bounded comparison of two compatible OCR
+/// sessions: both session identities and the four advisory categories. Resolved
+/// is present only when the run's actual reviewed coverage proves the earlier
+/// findings were re-checked; otherwise those findings are NotReviewed or the
+/// comparison is unavailable.
+class FactoryOCRComparison {
+  const FactoryOCRComparison({
+    required this.state,
+    this.reasonCode,
+    this.beforeSessionID,
+    this.afterSessionID,
+    this.new_,
+    this.persisting,
+    this.resolved,
+    this.notReviewed,
+  });
+
+  final String state;
+  final String? reasonCode;
+  final String? beforeSessionID;
+  final String? afterSessionID;
+  final List<FactoryOCRComparisonFinding>? new_;
+  final List<FactoryOCRComparisonFinding>? persisting;
+  final List<FactoryOCRComparisonFinding>? resolved;
+  final List<FactoryOCRComparisonFinding>? notReviewed;
+
+  factory FactoryOCRComparison.fromJson(Map<String, dynamic> json) {
+    return FactoryOCRComparison(
+      state: json['state'] as String,
+      reasonCode: json['reasonCode'] as String?,
+      beforeSessionID: json['beforeSessionId'] as String?,
+      afterSessionID: json['afterSessionId'] as String?,
+      new_: _listOrNull(
+        json['new'],
+        (value) => _object(value, FactoryOCRComparisonFinding.fromJson),
+      ),
+      persisting: _listOrNull(
+        json['persisting'],
+        (value) => _object(value, FactoryOCRComparisonFinding.fromJson),
+      ),
+      resolved: _listOrNull(
+        json['resolved'],
+        (value) => _object(value, FactoryOCRComparisonFinding.fromJson),
+      ),
+      notReviewed: _listOrNull(
+        json['notReviewed'],
+        (value) => _object(value, FactoryOCRComparisonFinding.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['state'] = state;
+    if (reasonCode != null) {
+      json['reasonCode'] = reasonCode;
+    }
+    if (beforeSessionID != null) {
+      json['beforeSessionId'] = beforeSessionID;
+    }
+    if (afterSessionID != null) {
+      json['afterSessionId'] = afterSessionID;
+    }
+    if (new_ != null) {
+      json['new'] = [
+        for (final value in new_!) value.toJson(),
+      ];
+    }
+    if (persisting != null) {
+      json['persisting'] = [
+        for (final value in persisting!) value.toJson(),
+      ];
+    }
+    if (resolved != null) {
+      json['resolved'] = [
+        for (final value in resolved!) value.toJson(),
+      ];
+    }
+    if (notReviewed != null) {
+      json['notReviewed'] = [
+        for (final value in notReviewed!) value.toJson(),
+      ];
     }
     return json;
   }

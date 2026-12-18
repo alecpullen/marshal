@@ -814,6 +814,32 @@ func factoryPreviousReviewHead(item FactoryItem, effect FactoryEffect) string {
 	return ""
 }
 
+// factoryOCRAncestor reports whether base is an ancestor of head in the
+// reviewer worker's checkout (factory OCR D6). A repair reviews from the head
+// the previous complete review read only when it is an ancestor: a rebased head
+// would otherwise widen OCR's merge-base diff silently. A base the checkout does
+// not hold, or a git query it cannot answer, is not proven ancestry and marks
+// the run unavailable rather than assuming it.
+func (w *factoryWorkers) factoryOCRAncestor(ctx context.Context, project, base, head string) (bool, string) {
+	if w == nil || w.fleet == nil || w.fleet.git == nil || project == "" || base == "" || head == "" {
+		return false, "base_unavailable"
+	}
+	cctx, cancel := context.WithTimeout(ctx, factoryProgressTimeout)
+	defer cancel()
+	out, err := w.fleet.git.runCtx(cctx, project, Credential{}, "merge-base", base, head)
+	if err != nil {
+		return false, "base_unavailable"
+	}
+	mb := strings.TrimSpace(string(out))
+	if !factoryCommitPattern.MatchString(mb) {
+		return false, "base_unavailable"
+	}
+	if mb != base {
+		return false, "not_ancestor"
+	}
+	return true, ""
+}
+
 // reviewChangedPaths lists the repository-relative paths a repair changed
 // between the head the item's previous complete review under this approval saw
 // and the head this review read. It answers nil when there is no previous

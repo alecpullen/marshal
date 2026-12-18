@@ -52,6 +52,12 @@ type OCRReviewParams struct {
 	Base       string `json:"base"`
 	Head       string `json:"head"`
 	Background string `json:"background,omitempty"`
+	// ItemID and ApprovalRevision scope the private OCR session history
+	// (factory OCR D6). They are trusted control metadata the bridge sends
+	// beside the review effect, never read from a session artifact, and they
+	// are optional so an older bridge's request keeps its fields.
+	ItemID           string `json:"itemId,omitempty"`
+	ApprovalRevision uint64 `json:"approvalRevision,omitempty"`
 }
 
 // OCRReviewCoverage mirrors the bounded coverage of one OCR run (D3): counts,
@@ -112,4 +118,36 @@ type OCRReviewResult struct {
 	Usage         OCRReviewUsage     `json:"usage"`
 	Findings      []OCRReviewFinding `json:"findings,omitempty"`
 	Truncated     bool               `json:"truncated,omitempty"`
+	// Comparison is the bounded comparison of this run's session with the
+	// previous compatible retained session (factory OCR D6), appended last and
+	// omitted when none was attempted, so an older worker's result replays
+	// unchanged.
+	Comparison *OCRReviewComparison `json:"comparison,omitempty"`
+}
+
+// OCRReviewComparisonFinding is one bounded comparison finding: a relative
+// path, its category and severity (unknown kept explicit), an optional line
+// range and its bounded explanation.
+type OCRReviewComparisonFinding struct {
+	Path        string `json:"path,omitempty"`
+	Category    string `json:"category,omitempty"`
+	Severity    string `json:"severity,omitempty"`
+	StartLine   int    `json:"startLine,omitempty"`
+	EndLine     int    `json:"endLine,omitempty"`
+	Explanation string `json:"explanation,omitempty"`
+}
+
+// OCRReviewComparison is the bounded comparison of two compatible OCR
+// sessions (factory OCR D6). Both session ids identify the runs compared, and
+// the four categories are advisory: resolved is present only when the after
+// run's actual reviewed coverage proves the findings were re-checked.
+type OCRReviewComparison struct {
+	State           string                       `json:"state"`
+	ReasonCode      string                       `json:"reasonCode,omitempty"`
+	BeforeSessionID string                       `json:"beforeSessionId,omitempty"`
+	AfterSessionID  string                       `json:"afterSessionId,omitempty"`
+	New             []OCRReviewComparisonFinding `json:"new,omitempty"`
+	Persisting      []OCRReviewComparisonFinding `json:"persisting,omitempty"`
+	Resolved        []OCRReviewComparisonFinding `json:"resolved,omitempty"`
+	NotReviewed     []OCRReviewComparisonFinding `json:"notReviewed,omitempty"`
 }

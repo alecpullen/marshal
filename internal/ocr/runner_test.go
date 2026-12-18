@@ -581,6 +581,45 @@ func TestRun(t *testing.T) {
 	})
 }
 
+// TestRunRetainsSessionWhenComparisonRestoreFails covers a bad retained
+// artifact: the comparison is unavailable with the refusal's own reason code,
+// and the current session is still retained so history heals.
+func TestRunRetainsSessionWhenComparisonRestoreFails(t *testing.T) {
+	root := historyRoot(t)
+	clock := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	h := &History{Dir: t.TempDir(), Now: func() time.Time { return clock }}
+	scope := historyScope(root, "item-1", 1, 'a')
+	scopeDir, _, err := h.scopeDir(scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(scopeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "outside.jsonl")
+	if err := os.WriteFile(outside, []byte(secretLine(root, "sess-link")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(scopeDir, "sess-link.jsonl")); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+	home := t.TempDir()
+	writeHistorySession(t, home, root, "sess-new", root)
+	req := Request{History: h, Scope: scope}
+	res := Result{State: StateComplete, SessionID: "sess-new"}
+	inv := &invocation{ocrHomeDir: home, root: root}
+	(&Runner{}).retainAndCompare(context.Background(), req, inv, &res)
+	if res.Comparison == nil || res.Comparison.State != "unavailable" || res.Comparison.ReasonCode != "unsafe_path" {
+		t.Fatalf("comparison = %+v, want unavailable unsafe_path", res.Comparison)
+	}
+	if st, err := os.Stat(filepath.Join(scopeDir, "sess-new.jsonl")); err != nil || !st.Mode().IsRegular() {
+		t.Fatalf("current session was not retained: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(scopeDir, "sess-link.jsonl")); !os.IsNotExist(err) {
+		t.Fatalf("bad retained artifact survived retention: %v", err)
+	}
+}
+
 // TestRunLiveCompatibility is opt-in. It drives a real OCR build against a
 // disposable repository and a local fixture provider; ordinary tests skip it
 // unless MARSHAL_OCR_LIVE_TEST=1 (see docs/factory-ocr/compatibility.md).

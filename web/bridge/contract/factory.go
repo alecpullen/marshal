@@ -986,6 +986,48 @@ type FactoryOCRRun struct {
 	Usage            *FactoryOCRUsage    `json:"usage,omitempty"`
 	Findings         []FactoryOCRFinding `json:"findings,omitempty"`
 	Truncated        bool                `json:"truncated,omitempty"`
+	// OCRBaseSHA and OCRHeadSHA are the range the OCR run reviewed when it
+	// differs from the approved range (factory OCR D6): a repair round reviews
+	// from the previous complete review head of the same approval, only when
+	// that head is an ancestor of HeadSHA. They are omitted when the run
+	// reviewed the approved range, so a run journalled before them replays
+	// unchanged.
+	OCRBaseSHA string `json:"ocrBaseSha,omitempty"`
+	OCRHeadSHA string `json:"ocrHeadSha,omitempty"`
+	// Comparison is the bounded comparison of this session with the previous
+	// compatible retained session (factory OCR D6). It is evidence only: it
+	// never changes the report, the repair gate, convergence or acceptance.
+	// It is omitted when no comparison was recorded, so a run journalled
+	// before it existed replays unchanged.
+	Comparison *FactoryOCRComparison `json:"comparison,omitempty"`
+}
+
+// FactoryOCRComparisonFinding is one bounded finding of the comparison: a
+// repository-relative path, its category and severity (unknown kept explicit),
+// an optional line range and its bounded explanation.
+type FactoryOCRComparisonFinding struct {
+	Path        string `json:"path,omitempty"`
+	Category    string `json:"category,omitempty"`
+	Severity    string `json:"severity,omitempty"`
+	StartLine   int    `json:"startLine,omitempty"`
+	EndLine     int    `json:"endLine,omitempty"`
+	Explanation string `json:"explanation,omitempty"`
+}
+
+// FactoryOCRComparison is the bounded comparison of two compatible OCR
+// sessions: both session identities and the four advisory categories. Resolved
+// is present only when the run's actual reviewed coverage proves the earlier
+// findings were re-checked; otherwise those findings are NotReviewed or the
+// comparison is unavailable.
+type FactoryOCRComparison struct {
+	State           string                        `json:"state"`
+	ReasonCode      string                        `json:"reasonCode,omitempty"`
+	BeforeSessionID string                        `json:"beforeSessionId,omitempty"`
+	AfterSessionID  string                        `json:"afterSessionId,omitempty"`
+	New             []FactoryOCRComparisonFinding `json:"new,omitempty"`
+	Persisting      []FactoryOCRComparisonFinding `json:"persisting,omitempty"`
+	Resolved        []FactoryOCRComparisonFinding `json:"resolved,omitempty"`
+	NotReviewed     []FactoryOCRComparisonFinding `json:"notReviewed,omitempty"`
 }
 
 // FactoryDelegatedTurn is one worker turn's delegated child work: the children

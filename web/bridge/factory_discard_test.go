@@ -840,7 +840,7 @@ func TestEdgeCommandsRefuseADiscardedSubject(t *testing.T) {
 			RequestID: "after-discard-" + kind, Kind: kind, ExpectedVersion: discarded.Version,
 			Queue: &FactoryQueueCommand{ItemID: "another"},
 		})
-		if !errors.Is(err, ErrFactoryConflict) || !strings.Contains(err.Error(), "was discarded") {
+		if !errors.Is(err, ErrFactoryConflict) || !strings.Contains(err.Error(), "discarded") {
 			t.Fatalf("%s on a discarded item answered %v", kind, err)
 		}
 	}

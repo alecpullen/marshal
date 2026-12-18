@@ -332,7 +332,7 @@ func TestFactoryEdgeRefusesAnUnknownItem(t *testing.T) {
 // TestFactoryDropNeedOnAStartedItemNeedsItsDecision pins decision 19's limit: a
 // started item keeps its needs, so drop_need is refused there unless the item's
 // own decision names that need — which is how a dependent whose need failed or
-// conflicts returns to the queue.
+// conflicts returns to a started state of its own (factory-polish R3).
 func TestFactoryDropNeedOnAStartedItemNeedsItsDecision(t *testing.T) {
 	s, err := OpenFactoryStore(t.TempDir())
 	if err != nil {
@@ -367,7 +367,8 @@ func TestFactoryDropNeedOnAStartedItemNeedsItsDecision(t *testing.T) {
 	}
 
 	// The decision the failed need raised names it, so that drop is allowed and
-	// the item queues again.
+	// the started item takes the state its last completed effect implies, never
+	// `queued` (factory-polish R3).
 	asked, err := s.Update(started.ID, "need-failed", current.Version, json.RawMessage(`{"need_failed":true}`), func(dst *FactoryItem) error {
 		dst.State = "needs_input"
 		dst.Decision = &FactoryDecision{ID: "decision-" + dst.ID, Kind: "need_failed", Reason: "need " + need.ID + " was stopped; drop the need or stop this item to go on", NeedID: need.ID, CreatedAt: now}
@@ -383,8 +384,82 @@ func TestFactoryDropNeedOnAStartedItemNeedsItsDecision(t *testing.T) {
 	if err != nil {
 		t.Fatalf("drop_need for the decision that names the need: %v", err)
 	}
-	if len(dropped.Needs) != 0 || dropped.Decision != nil || dropped.State != "queued" {
-		t.Fatalf("drop_need left needs %v, decision %+v and state %q, want none, none and queued", dropped.Needs, dropped.Decision, dropped.State)
+	if len(dropped.Needs) != 0 || dropped.Decision != nil || dropped.State != "implementing" {
+		t.Fatalf("drop_need left needs %v, decision %+v and state %q, want none, none and implementing", dropped.Needs, dropped.Decision, dropped.State)
+	}
+}
+
+// TestFactoryDroppedNeedOnAStartedItemKeepsItStarted is factory-polish R3: a
+// dropped need on an item that already started leaves it in a started state,
+// never `queued` — where the scheduler's queued gate would strand its live
+// worker while a remaining need is not failed.
+func TestFactoryDroppedNeedOnAStartedItemKeepsItStarted(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC)
+	f := &loopEffects{store: s, observation: FactoryObservation{BaseSHA: "base"}}
+	c := NewFactoryController(s, f, func() time.Time { return now })
+	defer c.Quiesce()
+	need := queueItem(t, c, s, "need", now)
+	waiting := queueItem(t, c, s, "waiting", now)
+	dependent := needsDependent(t, c, s, "dependent", need.ID, now.Add(time.Minute))
+	edged, err := factoryEdgesOf(t, c, s, dependent.ID, "edges-dependent-second", []string{need.ID, waiting.ID}, nil)
+	if err != nil {
+		t.Fatalf("give dependent its second need: %v", err)
+	}
+	dependent = edged
+	// Started: an effect of its own and a live worker that holds its lane.
+	started, err := s.Update(dependent.ID, "start-dependent", dependent.Version, json.RawMessage(`{"start":true}`), func(dst *FactoryItem) error {
+		dst.State = "implementing"
+		dst.Workers = []FactoryWorker{{AgentID: "agent-" + dst.ID, SessionID: "session-" + dst.ID, Role: "implementer"}}
+		dst.Effects = []FactoryEffect{{ID: "op-" + dst.ID, Kind: "implement", Status: "completed", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1}}
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !factoryHoldsLane(started) {
+		t.Fatal("the fixture's live worker does not hold its lane")
+	}
+
+	// The failed need raised the decision the person answers with drop_need.
+	shapeNeed(t, s, need, "stopped", "", now)
+	asked, err := s.Update(started.ID, "need-failed", started.Version, json.RawMessage(`{"need_failed":true}`), func(dst *FactoryItem) error {
+		dst.State = "needs_input"
+		dst.Decision = &FactoryDecision{ID: "decision-" + dst.ID, Kind: "need_failed", Reason: "need " + need.ID + " was stopped; drop the need or stop this item to go on", NeedID: need.ID, CreatedAt: now}
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dropped, err := c.Command(context.Background(), asked.ID, FactoryCommand{
+		RequestID: "drop-for-decision", Kind: "drop_need", ExpectedVersion: asked.Version,
+		Queue: &FactoryQueueCommand{ItemID: need.ID},
+	})
+	if err != nil {
+		t.Fatalf("drop_need for the decision that names the need: %v", err)
+	}
+	if dropped.State == "queued" {
+		t.Fatalf("dropping a need on a started item made it queued: %+v", dropped)
+	}
+	if dropped.State != "implementing" {
+		t.Fatalf("the started item is %q, want the state its last completed effect implies", dropped.State)
+	}
+	if len(dropped.Needs) != 1 || dropped.Needs[0] != waiting.ID {
+		t.Fatalf("the remaining needs are %v, want [%s]", dropped.Needs, waiting.ID)
+	}
+
+	// The remaining (waiting, not failed) need does not strand the item: the
+	// scheduler derives its next step rather than returning at the queued gate.
+	scheduled := startScheduled(t, c, s, dropped.ID)
+	if scheduled.State == "queued" {
+		t.Fatalf("the started item fell back to queued: %+v", scheduled)
+	}
+	if len(scheduled.Effects) <= len(dropped.Effects) && factoryHoldsLane(scheduled) {
+		t.Fatalf("the remaining need stranded the item: state %q effects %d and a held lane", scheduled.State, len(scheduled.Effects))
 	}
 }
 

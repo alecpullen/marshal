@@ -79,9 +79,12 @@ class MarshalReference {
     if (!_validId(projectId, required: kind != MarshalReferenceKind.host)) {
       return false;
     }
-    if (!_validId(resourceId, required: true)) return false;
-    if (kind == MarshalReferenceKind.host && projectId.isNotEmpty) return false;
-    return true;
+    if (kind == MarshalReferenceKind.host) {
+      if (!_validId(resourceId, required: false)) return false;
+      if (host.trim().isEmpty && resourceId.trim().isEmpty) return false;
+      return projectId.isEmpty;
+    }
+    return _validId(resourceId, required: true);
   }
 
   /// The typed identity: the kind, the owning instance, the project and the
@@ -94,10 +97,15 @@ class MarshalReference {
   ].join('|');
 
   /// What a chip shows: the display name, or the canonical id when the
-  /// daemon wrote none. Newlines and credentials are never drawn.
+  /// daemon wrote none — and for a host reference its host, whose identity
+  /// is not repeated as a resource id. Newlines and credentials are never
+  /// drawn.
   String get label {
     final shown = safeMarshalReferenceName(name);
-    return shown.isEmpty ? resourceId : shown;
+    if (shown.isNotEmpty) return shown;
+    final id = resourceId.trim();
+    if (id.isNotEmpty) return id;
+    return kind == MarshalReferenceKind.host ? host.trim() : '';
   }
 
   /// What a chip's tooltip or a row's description says: the kind, the owner
@@ -117,7 +125,7 @@ class MarshalReference {
     final ids = <String>[
       if (host.trim().isNotEmpty) 'host=${_quote(host.trim())}',
       if (projectId.trim().isNotEmpty) 'project=${_quote(projectId.trim())}',
-      'id=${_quote(resourceId.trim())}',
+      if (resourceId.trim().isNotEmpty) 'id=${_quote(resourceId.trim())}',
     ];
     final shown = safeMarshalReferenceName(name);
     final label = shown.isEmpty ? '' : ' "$shown"';
@@ -147,7 +155,7 @@ class MarshalReference {
   }
 
   static String _quote(String value) => value.contains(RegExp(r'\s'))
-      ? '"${value.replaceAll('"', r'\"')}"'
+      ? '"${value.replaceAll('\\', r'\\').replaceAll('"', r'\"')}"'
       : value;
 
   /// The longest stable identifier the block keeps: a daemon only ever mints

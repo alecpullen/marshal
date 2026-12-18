@@ -5,6 +5,7 @@ import '../../model/fleet_store.dart' show describeFailure;
 import '../../model/marshal_access_model.dart'
     show marshalAccessFields, marshalAuthorityField;
 import '../../model/marshal_model.dart';
+import '../../model/marshal_reference.dart';
 import '../../model/place.dart';
 import '../../model/thread_view_state.dart';
 import '../kit/kit.dart';
@@ -35,6 +36,7 @@ class MarshalPlace extends StatefulWidget {
     this.now,
     this.transcript,
     this.composer,
+    this.more,
     this.onOpen,
     this.onRetry,
     this.onStop,
@@ -63,6 +65,11 @@ class MarshalPlace extends StatefulWidget {
   /// The open task's composer, built by the shell: the thread's composer,
   /// driving the coordinator session. Null when no task is open.
   final Widget? composer;
+
+  /// Further already-authorized references the screen read from other
+  /// sources: the host's pending intake submissions and the pull requests'
+  /// checks (supervisor design D3). Null offers only the model's own.
+  final List<MarshalReference> Function()? more;
 
   /// Opens a place: an attention entry's source, a recent task, the task a
   /// draft became.
@@ -520,7 +527,10 @@ class _MarshalPlaceState extends State<MarshalPlace> {
             host: widget.host,
             draftId: draft,
             onStarted: _started,
-            referenceSlot: MarshalReferenceBar(model: widget.model),
+            referenceSlot: MarshalReferenceBar(
+              model: widget.model,
+              more: widget.more,
+            ),
           )
         : (task != null ? widget.composer : null);
     if (field == null) return const SizedBox.shrink();

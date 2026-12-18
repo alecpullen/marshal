@@ -163,4 +163,28 @@ void main() {
     expect(message, '$text\n\n$block');
     expect('wo-1'.allMatches(message).length, 1);
   });
+
+  test('a host reference names its host once', () {
+    const reference = MarshalReference(
+      kind: MarshalReferenceKind.host,
+      host: 'local',
+      resourceId: '',
+    );
+    expect(reference.isValid, isTrue);
+    expect(reference.label, 'local');
+    expect(reference.blockLine, '- host [host=local]');
+    expect(reference.blockLine, isNot(contains('id=')));
+    expect(marshalReferenceBlock([reference]), contains('host=local'));
+  });
+
+  test('a quoted identifier escapes a backslash as well as a quote', () {
+    const reference = MarshalReference(
+      kind: MarshalReferenceKind.item,
+      host: 'local host',
+      projectId: 'p-alpha',
+      resourceId: 'a\\ b"',
+    );
+    expect(reference.isValid, isTrue);
+    expect(reference.blockLine, contains(r'id="a\\ b\""'));
+  });
 }

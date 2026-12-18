@@ -2327,6 +2327,21 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     return '';
   }
 
+  /// The canonical project id of the project whose registered repo is
+  /// [repoID] on [host], from the fleet's own project status, or empty
+  /// when no project names that repo: a repo id is not a canonical project
+  /// id, and a reference without one is refused rather than made up.
+  String _canonicalProjectIdForRepo(String host, String repoID) {
+    final repo = repoID.trim();
+    if (repo.isEmpty) return '';
+    for (final project in widget.store.projects(host: host)) {
+      if ((project.repoID ?? '').trim() != repo) continue;
+      final id = SessionAccessModel.factoryId(project);
+      if (id != null && id.trim().isNotEmpty) return id.trim();
+    }
+    return '';
+  }
+
   /// Opens Marshal about one reference: a conversation already open on that
   /// host is used as it is (its scope is checked by the region, which opens
   /// a new draft when the reference is outside it), and otherwise a new draft
@@ -3303,7 +3318,64 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       composerFor: widget.composerFor,
       navigation: navigation,
       now: widget.store.now,
+      more: _marshalMoreReferences,
     );
+  }
+
+  /// The further references the picker offers from the authorized reads
+  /// this screen already holds: the host's pending intake submissions,
+  /// resolved through the project whose registered repo they name, and the
+  /// pull requests' checks on the host that holds each pull request
+  /// (supervisor design D3). The picker still offers only references the
+  /// conversation's scope already allows; nothing here fetches, grants or
+  /// widens a scope.
+  List<MarshalReference> _marshalMoreReferences() {
+    final references = <MarshalReference>[];
+    for (final host in widget.store.hosts) {
+      for (final item in widget.store.inbox(host: host.name)) {
+        final submission = item.submission;
+        if (submission == null) continue;
+        final id = submission.id.trim();
+        if (id.isEmpty) continue;
+        final projectId = _canonicalProjectIdForRepo(
+          host.name,
+          submission.repoID,
+        );
+        if (projectId.isEmpty) continue;
+        references.add(
+          MarshalReference(
+            kind: MarshalReferenceKind.submission,
+            host: host.name,
+            projectId: projectId,
+            resourceId: id,
+            name: submission.title,
+          ),
+        );
+      }
+    }
+    // A check is named by its pull request's record id and the check's own
+    // name: two pull requests in one project can carry the same check name,
+    // so the record id keeps their typed identities apart.
+    for (final pull in widget.pulls?.views ?? const <PullView>[]) {
+      final host = pull.thread?.host ?? _soleHostOf(pull.projectRoot);
+      if (host == null) continue;
+      final projectId = _canonicalProjectId(host, pull.projectRoot);
+      if (projectId.isEmpty) continue;
+      for (final check in pull.checks) {
+        final name = check.name.trim();
+        if (name.isEmpty) continue;
+        references.add(
+          MarshalReference(
+            kind: MarshalReferenceKind.check,
+            host: host,
+            projectId: projectId,
+            resourceId: '${pull.id}/$name',
+            name: '#${pull.number} $name',
+          ),
+        );
+      }
+    }
+    return references;
   }
 
   /// A project's conversation (agent-first Studio, task 2): the composer for
@@ -5237,6 +5309,7 @@ class _MarshalRegion extends StatefulWidget {
     this.about,
     this.reference,
     this.now,
+    this.more,
   });
 
   final String host;
@@ -5260,6 +5333,11 @@ class _MarshalRegion extends StatefulWidget {
   final MarshalReference? reference;
 
   final MarshalModel Function(String host) build;
+
+  /// Further already-authorized references the screen read from other
+  /// sources: the host's pending intake submissions and the pull requests'
+  /// checks (supervisor design D3). Null offers only the model's own.
+  final List<MarshalReference> Function()? more;
 
   final PlaceNavigation navigation;
 
@@ -5541,6 +5619,7 @@ class _MarshalRegionState extends State<_MarshalRegion> {
         host: widget.host,
         state: _stateKind,
         now: widget.now,
+        more: widget.more,
         // The thread's transcript, when the shell may build one; the screen
         // says which state it is in when it may not.
         transcript: store == null || view == null
@@ -5557,7 +5636,10 @@ class _MarshalRegionState extends State<_MarshalRegion> {
                 // The reference slot: visible removable chips and the exact
                 // bounded block a send carries, cleared only after it is
                 // acknowledged.
-                referenceSlot: MarshalReferenceBar(model: _model),
+                referenceSlot: MarshalReferenceBar(
+                  model: _model,
+                  more: widget.more,
+                ),
                 referenceBlock: () => _model.referencePreview,
                 onReferenceSent: _model.clearReferences,
               ),

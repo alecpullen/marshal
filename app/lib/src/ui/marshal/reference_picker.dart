@@ -192,9 +192,15 @@ Future<MarshalReference?> showReferencePicker(
 /// Attaching sends nothing: it stores a chip only. A target outside the
 /// conversation's scope is refused and the previous draft is left as it was.
 class MarshalReferenceBar extends StatefulWidget {
-  const MarshalReferenceBar({super.key, required this.model});
+  const MarshalReferenceBar({super.key, required this.model, this.more});
 
   final MarshalModel model;
+
+  /// Further already-authorized references the screen read from other sources:
+  /// the host's pending intake submissions and the pull requests' checks
+  /// (supervisor design D3). The picker still offers only what the
+  /// conversation's scope already allows; null offers only the model's own.
+  final List<MarshalReference> Function()? more;
 
   @override
   State<MarshalReferenceBar> createState() => _MarshalReferenceBarState();
@@ -205,13 +211,15 @@ class _MarshalReferenceBarState extends State<MarshalReferenceBar> {
 
   /// The already authorized references this conversation may name, read from
   /// the host's own catalogue when it was not read yet: the host-qualified
-  /// projects the catalogue offers, the serving host, and the worker/session
-  /// links of the open task's assignments. Only the references the current
-  /// scope already allows are offered.
+  /// projects the catalogue offers, the serving host, the worker/session
+  /// links of the open task's assignments, and any further references the
+  /// screen already read — the host's pending intake submissions and the
+  /// pull requests' checks (supervisor design D3). Only the references the
+  /// current scope already allows are offered, and each typed identity is
+  /// offered once.
   ///
   /// Items and pull requests arrive from the Floor's *Ask Marshal* and from
-  /// *Discuss with Marshal*. Submissions and checks have no authorized read
-  /// to enumerate them yet, so they are not offered here until one exists.
+  /// *Discuss with Marshal*.
   Future<List<MarshalReference>> _candidates() async {
     final model = widget.model;
     if (model.offersTargets &&
@@ -232,7 +240,9 @@ class _MarshalReferenceBarState extends State<MarshalReferenceBar> {
         MarshalReference(
           kind: MarshalReferenceKind.host,
           host: model.host.trim(),
-          resourceId: model.host.trim(),
+          // The host is the identity; an empty resource id keeps the host
+          // from repeating itself in the block line.
+          resourceId: '',
         ),
       for (final row in model.assignments)
         if (row.threadId != null && row.threadId!.trim().isNotEmpty)
@@ -242,10 +252,13 @@ class _MarshalReferenceBarState extends State<MarshalReferenceBar> {
             projectId: row.projectId,
             resourceId: row.threadId!.trim(),
           ),
+      ...?widget.more?.call(),
     ];
+    final offered = <String>{};
     return [
       for (final candidate in candidates)
-        if (model.allowsReference(candidate)) candidate,
+        if (model.allowsReference(candidate) && offered.add(candidate.key))
+          candidate,
     ];
   }
 

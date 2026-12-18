@@ -6,6 +6,7 @@ import 'package:marshal_app/src/model/floor_list_model.dart'
     show floorFoldedPreference, floorFoldedValue;
 import 'package:marshal_app/src/model/inbox_model.dart';
 import 'package:marshal_app/src/model/marshal_model.dart';
+import 'package:marshal_app/src/model/marshal_reference.dart';
 import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/queue_model.dart';
 import 'package:marshal_app/src/model/route_translation.dart';
@@ -76,7 +77,10 @@ void main() {
   /// The Studio on a two-host fleet with the item on `strix`, and `alpha`
   /// first and live — so "all hosts" resolves the sidebar's scope to a host
   /// that does not hold the item. Every place the shell writes is collected.
-  Future<List<String>> pumpStudio(WidgetTester tester) async {
+  Future<List<String>> pumpStudio(
+    WidgetTester tester, {
+    List<MarshalModel>? models,
+  }) async {
     tester.view.physicalSize = const Size(1440, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -98,7 +102,14 @@ void main() {
 
     final fixture = (await tester.runAsync(
       () => ModelFixture.start([
-        FixtureHost(name: 'alpha', projects: [project('/home/u/alpha')]),
+        // The fleet lists one agent, so a non-Floor place draws its content
+        // (under the stale banner while no host stream is live) rather than
+        // the unavailable state that replaces it.
+        FixtureHost(
+          name: 'alpha',
+          projects: [project('/home/u/alpha')],
+          agents: [agent(id: 'a-1', project: '/home/u/alpha')],
+        ),
         FixtureHost(
           name: 'strix',
           projects: [project('/home/u/fleet')],
@@ -152,7 +163,11 @@ void main() {
           ),
           // The destination exists, which is what offers the action; the
           // conversation itself is never read by this test.
-          marshalFor: conversation,
+          marshalFor: (host) {
+            final made = conversation(host);
+            models?.add(made);
+            return made;
+          },
           // The session may read the item's project, so the action is offered.
           canAskMarshal: (host, root) async => true,
           // An address, so the navigation writes the place it opens.
@@ -191,5 +206,41 @@ void main() {
       isNot('alpha'),
       reason: 'the conversation opened on the sidebar scope, not the item host',
     );
+  });
+
+  testWidgets('ask marshal attaches the item reference and previews it once', (
+    tester,
+  ) async {
+    final models = <MarshalModel>[];
+    final addresses = await pumpStudio(tester, models: models);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(FloorItemView),
+        matching: find.text(askMarshalLabel),
+      ),
+    );
+    await settle(tester);
+
+    expect(models, isNotEmpty, reason: 'addresses: $addresses');
+    final model = models.last;
+    final reference = model.references.single;
+    expect(reference.kind, MarshalReferenceKind.item);
+    expect(reference.host, 'strix');
+    expect(reference.projectId, '/home/u/fleet');
+    expect(reference.resourceId, 'wo-answer');
+    expect(reference.name, 'Restack the capture branch');
+    // The verified source link opens the Floor item, never a guessed URL.
+    expect(reference.source?.floorItem?.id, 'wo-answer');
+
+    final place = parsePlace(addresses.last);
+    final text = model
+        .viewFor(MarshalModel.viewKeyForDraft(place.draft!))
+        .draft;
+    expect(text, contains('About *Restack the capture branch*'));
+    final block = model.referencePreview;
+    expect(block, contains('id=wo-answer'));
+    expect(block, contains('host=strix'));
+    expect('id=wo-answer'.allMatches(block).length, 1);
+    expect(block, isNot(contains('/floor?item=')));
   });
 }

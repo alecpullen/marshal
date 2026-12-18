@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import '../../model/child_thread_model.dart';
+import '../../model/marshal_reference.dart';
 import '../../model/composer_model.dart';
 import '../../model/place.dart';
 import '../../model/thread_view_state.dart';
@@ -45,10 +46,26 @@ class ThreadComposer extends StatefulWidget {
     this.onMode,
     this.onModel,
     this.onOpenHost,
+    this.referenceSlot,
+    this.referenceBlock,
+    this.onReferenceSent,
   });
 
   final ComposerModel model;
   final ThreadViewState view;
+
+  /// The reference slot above the field: removable chips and the exact block
+  /// a send carries (supervisor design D3). Null leaves the composer as it
+  /// was before references existed.
+  final Widget? referenceSlot;
+
+  /// The bounded plain-text reference block the next send carries, or null
+  /// when this composer carries none.
+  final String Function()? referenceBlock;
+
+  /// Called once a send carrying the reference block was acknowledged, so
+  /// the chips are cleared only then and never on a failure.
+  final VoidCallback? onReferenceSent;
 
   /// Who the next turn is addressed to, named above the field. Null draws no
   /// name, which is what a host that does not know the recipient leaves.
@@ -124,6 +141,30 @@ class _ThreadComposerState extends State<ThreadComposer> {
     widget.view.draft = _text.text;
   }
 
+  /// Sends the draft through the existing message path with the reference
+  /// block appended once, and clears the field and the reference chips only
+  /// after the bridge acknowledged the send.
+  ///
+  /// A failed send keeps both the text and the chips, and the retry carries
+  /// the identical block, because the block is built from the chips still
+  /// attached and nothing else.
+  Future<void> _send() async {
+    final model = widget.model;
+    if (model.readOnly) return;
+    final text = _text.text;
+    final block = widget.referenceBlock?.call().trim() ?? '';
+    final message = block.isEmpty
+        ? text
+        : withMarshalReferenceBlock(text, block);
+    await model.send(message);
+    if (model.failure != null) return;
+    if (block.isEmpty) return;
+    // The composer did not clear the field, because the acknowledged message
+    // carried the block too: the field still shows what the person typed.
+    if (widget.view.draft.trim() == text.trim()) widget.view.draft = '';
+    widget.onReferenceSent?.call();
+  }
+
   @override
   Widget build(BuildContext context) {
     // An on-screen keyboard takes the bottom of the window, so the composer
@@ -161,6 +202,11 @@ class _ThreadComposerState extends State<ThreadComposer> {
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
+              if (widget.referenceSlot != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: Space.s8),
+                  child: widget.referenceSlot!,
+                ),
               Composer(
                 controller: _text,
                 hint: model.running
@@ -171,7 +217,7 @@ class _ThreadComposerState extends State<ThreadComposer> {
                 readOnlyReason: model.readOnlyReason,
                 mode: model.permissionMode,
                 model: model.model,
-                onSend: model.readOnly ? null : () => model.send(_text.text),
+                onSend: model.readOnly ? null : () => unawaited(_send()),
                 onStop: model.running ? model.stop : null,
                 onMode: widget.onMode,
                 onModel: widget.onModel,
@@ -189,7 +235,7 @@ class _ThreadComposerState extends State<ThreadComposer> {
                     // typed, so it runs it rather than being swallowed by a
                     // menu with no rows.
                     model.dismissSuggestions();
-                    if (!model.readOnly) unawaited(model.send(_text.text));
+                    if (!model.readOnly) unawaited(_send());
                     return;
                   }
                   unawaited(model.chooseSuggestion(menu.selected));

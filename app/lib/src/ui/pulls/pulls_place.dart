@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import '../../model/pulls_model.dart';
 import '../kit/kit.dart';
 import 'pull_facts.dart';
@@ -15,6 +17,8 @@ class PullsPlace extends StatelessWidget {
     required this.groups,
     required this.now,
     this.actionsFor,
+    this.canDiscuss,
+    this.onDiscuss,
     this.state,
     this.onRetry,
   });
@@ -28,6 +32,15 @@ class PullsPlace extends StatelessWidget {
   /// What each card's buttons do. Null draws them disabled, which is how the
   /// enforcement tests pump the place without a bridge.
   final PrActions Function(BuildContext context, PullView pull)? actionsFor;
+
+  /// Whether the session may read a pull request's source (supervisor design
+  /// D3/D4): *Discuss with Marshal* is offered only for a readable source.
+  /// Null leaves [onDiscuss] to decide without a further read.
+  final Future<bool> Function(PullView pull)? canDiscuss;
+
+  /// What *Discuss with Marshal* does: opens the conversation with the pull
+  /// request as a reference and sends nothing. Null draws no control.
+  final void Function(BuildContext context, PullView pull)? onDiscuss;
 
   /// The fleet's data state, when it is not ready (§7).
   final StateKind? state;
@@ -86,9 +99,19 @@ class PullsPlace extends StatelessWidget {
       for (final view in views)
         Padding(
           padding: const EdgeInsets.only(bottom: Space.s12),
-          child: PrCard(
-            pull: pullFactsOf(view, now: now),
-            actions: actionsFor?.call(context, view) ?? const PrActions(),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              PrCard(
+                pull: pullFactsOf(view, now: now),
+                actions: actionsFor?.call(context, view) ?? const PrActions(),
+              ),
+              _DiscussAction(
+                pull: view,
+                canDiscuss: canDiscuss,
+                onDiscuss: onDiscuss,
+              ),
+            ],
           ),
         ),
       const SizedBox(height: Space.s8),
@@ -146,5 +169,86 @@ class PullsPlace extends StatelessWidget {
         note: 'Not built yet',
       ),
     };
+  }
+}
+
+/// *Discuss with Marshal* under one pull request's card (supervisor design
+/// D3): offered only once the session's read on the pull request's source is
+/// known, so a source that cannot be read offers no control.
+///
+/// It sends nothing by opening the conversation: the reference is context,
+/// never consent.
+class _DiscussAction extends StatefulWidget {
+  const _DiscussAction({required this.pull, this.canDiscuss, this.onDiscuss});
+
+  final PullView pull;
+  final Future<bool> Function(PullView pull)? canDiscuss;
+  final void Function(BuildContext context, PullView pull)? onDiscuss;
+
+  @override
+  State<_DiscussAction> createState() => _DiscussActionState();
+}
+
+class _DiscussActionState extends State<_DiscussAction> {
+  bool _readable = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _ask();
+  }
+
+  @override
+  void didUpdateWidget(_DiscussAction old) {
+    super.didUpdateWidget(old);
+    if (old.pull.id != widget.pull.id ||
+        old.canDiscuss != widget.canDiscuss ||
+        old.onDiscuss != widget.onDiscuss) {
+      _ask();
+    }
+  }
+
+  void _ask() {
+    final onDiscuss = widget.onDiscuss;
+    final canDiscuss = widget.canDiscuss;
+    final id = widget.pull.id;
+    if (onDiscuss == null) {
+      _readable = false;
+      return;
+    }
+    if (canDiscuss == null) {
+      _readable = true;
+      return;
+    }
+    _readable = false;
+    unawaited(
+      canDiscuss(widget.pull).then(
+        (allowed) {
+          if (!mounted || widget.pull.id != id) return;
+          setState(() => _readable = allowed);
+        },
+        onError: (Object _) {
+          if (!mounted || widget.pull.id != id) return;
+          setState(() => _readable = false);
+        },
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final onDiscuss = widget.onDiscuss;
+    if (!_readable || onDiscuss == null) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: Space.s8),
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: Btn(
+          'Discuss with Marshal',
+          icon: Glyphs.text_bubble,
+          onTap: () => onDiscuss(context, widget.pull),
+        ),
+      ),
+    );
   }
 }

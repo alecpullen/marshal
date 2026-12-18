@@ -9,6 +9,7 @@ import '../../model/place.dart';
 import '../../model/thread_view_state.dart';
 import '../kit/kit.dart';
 import 'marshal_entry.dart';
+import 'reference_picker.dart';
 import 'supervisor_panel.dart';
 
 /// Marshal's destination (agent-first Studio, task 5): the host-local
@@ -519,6 +520,7 @@ class _MarshalPlaceState extends State<MarshalPlace> {
             host: widget.host,
             draftId: draft,
             onStarted: _started,
+            referenceSlot: MarshalReferenceBar(model: widget.model),
           )
         : (task != null ? widget.composer : null);
     if (field == null) return const SizedBox.shrink();
@@ -865,6 +867,7 @@ class MarshalDraftComposer extends StatefulWidget {
     required this.host,
     required this.draftId,
     this.onStarted,
+    this.referenceSlot,
   });
 
   final MarshalModel model;
@@ -873,6 +876,11 @@ class MarshalDraftComposer extends StatefulWidget {
 
   /// What the draft became: the first send created the task.
   final void Function(MarshalTask task)? onStarted;
+
+  /// The reference slot above the field: removable chips, the exact block
+  /// the first send carries and the picker of authorized resources. Null
+  /// leaves the draft composer as it was before references existed.
+  final Widget? referenceSlot;
 
   @override
   State<MarshalDraftComposer> createState() => _MarshalDraftComposerState();
@@ -954,6 +962,11 @@ class _MarshalDraftComposerState extends State<MarshalDraftComposer> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            if (widget.referenceSlot != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: Space.s8),
+                child: widget.referenceSlot!,
+              ),
             Composer(
               controller: _text,
               hint: 'Ask Marshal what needs you…',

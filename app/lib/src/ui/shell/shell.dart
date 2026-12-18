@@ -20,6 +20,7 @@ import '../../model/handoff_model.dart';
 import '../../model/hosts_model.dart' show HostDrain;
 import '../../model/marshal_access_model.dart';
 import '../../model/marshal_model.dart';
+import '../../model/marshal_reference.dart';
 import '../../model/model_choices.dart';
 import '../../model/new_project_model.dart';
 import '../../model/new_work_model.dart';
@@ -81,6 +82,7 @@ import '../factory/stop_confirm.dart';
 import '../factory/work_item_screen.dart';
 import '../kit/kit.dart';
 import '../marshal/marshal_place.dart';
+import '../marshal/reference_picker.dart';
 import '../overview/overview.dart' show Overview;
 import '../project/project_page.dart';
 import '../shared/plan_usage.dart' show PlanUsageScope;
@@ -1368,6 +1370,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// it to its own model and sends nothing.
   final _marshalAbout = <String, String>{};
 
+  /// The typed reference *Ask Marshal* or *Discuss with Marshal* attaches
+  /// with that draft or task (supervisor design D3). It is context, never
+  /// consent: the region attaches it to the model at attach and send, and
+  /// nothing here is sent by opening a conversation.
+  final _marshalReferences = <String, MarshalReference>{};
+
   /// How many drafts *Ask Marshal* has opened, so each has its own id: a reused
   /// draft id would replay whatever task it first created.
   int _askMarshalDrafts = 0;
@@ -2290,25 +2298,83 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     final title = order.item.title.trim().isEmpty
         ? order.code
         : order.item.title.trim();
-    final text = MarshalModel.askAboutText(
-      title: title,
-      link: formatPlace(Place.floorWithItem(host, order.item.id)),
+    final link = formatPlace(Place.floorWithItem(host, order.item.id));
+    final text = MarshalModel.askAboutText(title: title, link: link);
+    // The item is the typed reference: host-qualified, with the canonical
+    // project id and the verified Floor link that opens it.
+    final reference = MarshalReference(
+      kind: MarshalReferenceKind.item,
+      host: host,
+      projectId: _canonicalProjectId(host, order.item.projectRoot),
+      resourceId: order.item.id,
+      name: title,
+      source: Place.floorWithItem(host, order.item.id),
     );
+    _openMarshalAbout(host: host, text: text, reference: reference);
+  }
+
+  /// The canonical project id of [root] on [host], from the fleet's own
+  /// project status, or the root itself when no project names one.
+  String _canonicalProjectId(String host, String root) {
+    for (final project in widget.store.projects(host: host)) {
+      if (project.root != root) continue;
+      final id = project.mcpProjectID ?? project.id;
+      if (id != null && id.trim().isNotEmpty) return id.trim();
+    }
+    return root;
+  }
+
+  /// Opens Marshal about one reference: a conversation already open on that
+  /// host is used as it is (its scope is checked by the region, which opens
+  /// a new draft when the reference is outside it), and otherwise a new draft
+  /// starts on the item's host.
+  ///
+  /// The text and the reference are kept here and handed to the region,
+  /// which applies them to the composer the place names and sends nothing.
+  void _openMarshalAbout({
+    required String host,
+    required String text,
+    required MarshalReference reference,
+  }) {
     final open = _place.kind == PlaceKind.marshal && _place.host == host
         ? _place.id
         : null;
     if (open != null) {
       _marshalAbout[open] = text;
+      _marshalReferences[open] = reference;
       _go(Place.marshal(host: host, id: open));
       return;
     }
     final draft = 'marshal-about-${++_askMarshalDrafts}';
     _marshalAbout[draft] = text;
+    _marshalReferences[draft] = reference;
     // The item's host travels with the draft: on a fleet-wide Floor the
     // selected scope (or the first live host) is not necessarily the host
     // that holds the item, and a conversation opened on the wrong daemon
     // could not answer for it (factory-manager D10).
     _go(Place.marshalDraft(draft, host: host));
+  }
+
+  /// Opens Marshal about one pull request: *Discuss with Marshal* offers it
+  /// only for a source the session may read, and it sends nothing by itself.
+  Future<void> _discussPull(PullView pull) async {
+    if (widget.marshalFor == null) return;
+    final host = pull.thread?.host ?? _soleHostOf(pull.projectRoot);
+    if (host == null) return;
+    final canAsk = widget.canAskMarshal;
+    if (canAsk != null && !await canAsk(host, pull.projectRoot)) return;
+    final title = '#${pull.number} ${pull.title}';
+    final link = formatPlace(const Place(PlaceKind.pulls));
+    final text = MarshalModel.askAboutText(title: title, link: link);
+    final reference = MarshalReference(
+      kind: MarshalReferenceKind.pullRequest,
+      host: host,
+      projectId: _canonicalProjectId(host, pull.projectRoot),
+      resourceId: pull.id,
+      name: title,
+      source: const Place(PlaceKind.pulls),
+    );
+    _openMarshalAbout(host: host, text: text, reference: reference);
   }
 
   /// Reads every shown item's timeline for the Floor's Timeline view (D8),
@@ -2683,6 +2749,19 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           review: _openThread(navigation, pull),
           openSource: _openThread(navigation, pull),
         ),
+        // Discuss with Marshal is offered only once the session's read on the
+        // pull request's project is known, so a source that cannot be read
+        // offers no action.
+        canDiscuss: widget.marshalFor == null || widget.canAskMarshal == null
+            ? null
+            : (pull) async {
+                final host = pull.thread?.host ?? _soleHostOf(pull.projectRoot);
+                if (host == null) return false;
+                return widget.canAskMarshal!(host, pull.projectRoot);
+              },
+        onDiscuss: widget.marshalFor == null
+            ? null
+            : (context, pull) => unawaited(_discussPull(pull)),
       );
     }
     if (place.kind == PlaceKind.project && place.conversation) {
@@ -3214,6 +3293,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       taskId: place.id,
       draft: place.draft,
       about: _marshalAbout[place.draft ?? place.id],
+      reference: _marshalReferences[place.draft ?? place.id],
       build: build,
       threadStore: widget.threadStore,
       composerFor: widget.composerFor,
@@ -5151,6 +5231,7 @@ class _MarshalRegion extends StatefulWidget {
     this.threadStore,
     this.composerFor,
     this.about,
+    this.reference,
     this.now,
   });
 
@@ -5166,6 +5247,13 @@ class _MarshalRegion extends StatefulWidget {
   /// the Floor's *Ask Marshal* asks about an item, and puts the item in the
   /// box (factory-manager design D10). Null is an ordinary open.
   final String? about;
+
+  /// The typed reference *Ask Marshal* or *Discuss with Marshal* attaches
+  /// with that text (supervisor design D3). It is checked against the open
+  /// task's scope, or the draft's picked targets: a compatible conversation
+  /// receives it, and an incompatible scope opens a new draft on this daemon
+  /// and leaves the previous draft intact.
+  final MarshalReference? reference;
 
   final MarshalModel Function(String host) build;
 
@@ -5212,23 +5300,83 @@ class _MarshalRegionState extends State<_MarshalRegion> {
     super.didUpdateWidget(old);
     if (old.taskId != widget.taskId || old.draft != widget.draft) _follow();
     if (old.about != widget.about ||
+        old.reference != widget.reference ||
         old.taskId != widget.taskId ||
         old.draft != widget.draft) {
       _applyAbout();
     }
   }
 
-  /// Puts the text the place was opened with in the composer it names, with the
-  /// cursor after it, and sends nothing (factory-manager design D10): a
-  /// person's question is the first turn Marshal sees, not this.
+  /// Puts the text and the typed reference the place was opened with in the
+  /// composer it names, with the cursor after it, and sends nothing
+  /// (factory-manager design D10, supervisor design D3): a person's question
+  /// is the first turn Marshal sees, not this.
   void _applyAbout() {
     final about = widget.about;
-    if (about == null || about.isEmpty) return;
-    _model.prefillComposer(
-      text: about,
-      taskId: widget.taskId,
-      draft: widget.draft,
-    );
+    final reference = widget.reference;
+    if ((about == null || about.isEmpty) && reference == null) return;
+    if (widget.draft != null) {
+      _applyAboutNow();
+      return;
+    }
+    final id = widget.taskId;
+    if (id == null || _model.task?.id == id) {
+      _applyAboutNow();
+      return;
+    }
+    // A task's recorded scope decides whether the reference is compatible,
+    // so it is checked once the task itself has loaded.
+    unawaited(_whenTask(id));
+  }
+
+  Future<void> _whenTask(String id) async {
+    if (_model.task?.id != id) await _model.open(taskId: id);
+    if (!mounted || widget.taskId != id) return;
+    _applyAboutNow();
+  }
+
+  void _applyAboutNow() {
+    final about = widget.about;
+    final reference = widget.reference;
+    if ((about == null || about.isEmpty) && reference == null) return;
+    if (reference != null && !_model.allowsReference(reference)) {
+      _newDraftFor(reference, about);
+      return;
+    }
+    if (about != null && about.isNotEmpty) {
+      _model.prefillComposer(
+        text: about,
+        taskId: widget.taskId,
+        draft: widget.draft,
+      );
+    }
+    if (reference != null) _model.attachReference(reference);
+  }
+
+  /// A reference the open task's recorded scope does not allow: a new draft
+  /// is offered on this daemon, carrying the reference's target, and the
+  /// previous conversation's text and chips stay exactly as they were.
+  void _newDraftFor(MarshalReference reference, String? about) {
+    final host = reference.host.trim().isEmpty
+        ? widget.host
+        : reference.host.trim();
+    final draft = _model.newDraft();
+    if (reference.kind != MarshalReferenceKind.host &&
+        reference.projectId.isNotEmpty) {
+      _model.retainTargets([
+        MarshalTarget(
+          host: host == widget.host ? '' : host,
+          projectId: reference.projectId,
+          projectName: reference.name,
+        ),
+      ]);
+    }
+    _model.open(draft: draft);
+    if (about != null && about.isNotEmpty) {
+      _model.prefillComposer(text: about, draft: draft);
+    }
+    _model.attachReference(reference);
+    widget.navigation.go(Place.marshalDraft(draft, host: host));
   }
 
   @override
@@ -5378,6 +5526,12 @@ class _MarshalRegionState extends State<_MarshalRegion> {
                 // The receipt names the host the task's composer posts to, and
                 // opens that host's update (durable restart, plan 6 task 3).
                 onOpenHost: widget.navigation.go,
+                // The reference slot: visible removable chips and the exact
+                // bounded block a send carries, cleared only after it is
+                // acknowledged.
+                referenceSlot: MarshalReferenceBar(model: _model),
+                referenceBlock: () => _model.referencePreview,
+                onReferenceSent: _model.clearReferences,
               ),
         onOpen: widget.navigation.go,
         onRetry: () => unawaited(_model.refresh()),

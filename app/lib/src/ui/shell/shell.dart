@@ -5328,14 +5328,29 @@ class _MarshalRegionState extends State<_MarshalRegion> {
   /// The destination's data state, in §7's vocabulary. A read this build could
   /// not refresh is stale rather than failed: the last answer is still what the
   /// screen shows, marked with its age.
-  StateKind? get _stateKind => switch (_model.status) {
-    MarshalStatus.loading => StateKind.loading,
-    MarshalStatus.empty => StateKind.empty,
-    MarshalStatus.unauthorized => StateKind.unauthorized,
-    MarshalStatus.unavailable => StateKind.unavailable,
-    MarshalStatus.error => StateKind.error,
-    MarshalStatus.ready => null,
-  };
+  ///
+  /// A task or draft keeps its conversation area when an auxiliary read —
+  /// the attention result, the assignments or the permissions — fails: the
+  /// failure is said in the panel or header, and the transcript and draft
+  /// stay readable and usable.
+  StateKind? get _stateKind {
+    final kind = switch (_model.status) {
+      MarshalStatus.loading => StateKind.loading,
+      MarshalStatus.empty => StateKind.empty,
+      MarshalStatus.unauthorized => StateKind.unauthorized,
+      MarshalStatus.unavailable => StateKind.unavailable,
+      MarshalStatus.error => StateKind.error,
+      MarshalStatus.ready => null,
+    };
+    if (_model.task != null || _model.draftId != null) {
+      if (kind == StateKind.error ||
+          kind == StateKind.unavailable ||
+          kind == StateKind.unauthorized) {
+        return null;
+      }
+    }
+    return kind;
+  }
 
   @override
   Widget build(BuildContext context) {

@@ -912,6 +912,24 @@ class MarshalModel extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Retains [targets] as the scope a new draft starts with, by the owner and
+  /// the project: two daemons can hold the same project id, so the host is
+  /// half of the identity, and the same target picked twice is kept once.
+  ///
+  /// It is what an explicit new conversation copies from a task's recorded
+  /// scope. Nothing is dispatched here: the daemon only hears this when the
+  /// new draft's first send carries it.
+  void retainTargets(Iterable<MarshalTarget> targets) {
+    final kept = <String, MarshalTarget>{};
+    for (final target in targets) {
+      kept[target.key] = target;
+    }
+    _chosenTargets
+      ..clear()
+      ..addAll(kept.values);
+    notifyListeners();
+  }
+
   /// The open task's handoff as its transcript and this destination draw it, or
   /// null when no task is open or no route read one.
   ///
@@ -1025,7 +1043,19 @@ class MarshalModel extends ChangeNotifier {
   /// It is the app's id and the daemon never sees it as a task — it becomes
   /// the first send's request id, so an id is minted per draft and never
   /// reused: a reused one would replay whatever task it first created.
-  String newDraft() => 'marshal-${_now().millisecondsSinceEpoch}-${++_drafts}';
+  String newDraft() {
+    // The entry is the draft New opens, so a project picked on the empty
+    // destination is the scope the new draft's first send carries, and
+    // minting the draft keeps it. Leaving a task or a draft for a new one
+    // drops the scope that belonged to it: those picks are not a decision
+    // re-made in a new conversation. Only an explicit retainTargets
+    // (changing a recorded scope) carries a task's scope into a draft.
+    if ((_task != null || _draft != null) && _chosenTargets.isNotEmpty) {
+      _chosenTargets.clear();
+      notifyListeners();
+    }
+    return 'marshal-${_now().millisecondsSinceEpoch}-${++_drafts}';
+  }
 
   /// The composer text the Floor's *Ask Marshal* opens with (factory-manager
   /// design D10): the item's title in emphasis and, in brackets, the link that
@@ -1106,6 +1136,10 @@ class MarshalModel extends ChangeNotifier {
       // is the honest place rather than a link that cannot open.
       _save?.call(taskKey(host), '');
     }
+    // A task the route opened is this host's last task, so a reload resumes it
+    // rather than the one the host held before. An invalid route keeps the
+    // memory it had: it names no task this host holds, so nothing is stored.
+    if (chosen != null) _save?.call(taskKey(host), chosen.id);
     _draft = null;
     _adoptTask(chosen);
     notifyListeners();
@@ -1186,6 +1220,9 @@ class MarshalModel extends ChangeNotifier {
       _leaveTask();
       _adoptTask(created);
       _draft = null;
+      // The picked scope belonged to the draft: the task carries it now, and
+      // the next draft starts host-local rather than inheriting it.
+      _chosenTargets.clear();
       _save?.call(taskKey(host), created.id);
       notifyListeners();
       await _readAttentionFor(created);
@@ -1595,6 +1632,8 @@ HandoffView handoffViewOf({
         failure: row.failure,
         reason: row.reason,
         updatedAt: row.updatedAt,
+        host: row.host,
+        recovery: row.recoveryWords,
       ),
   ],
   result: result,

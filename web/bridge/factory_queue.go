@@ -487,6 +487,20 @@ func factoryNeedsMet(view factoryItemView, i FactoryItem) (met bool, failed, wai
 // which is also the text the person reads — and is read that way, so an item
 // an earlier release parked can still be dropped.
 func factoryDecisionNamesNeed(d *FactoryDecision, id string) bool {
+	if d != nil && d.Kind == "need_conflict" {
+		// A conflict names its needs structurally (factory-polish R2): the first
+		// in NeedID, which the Studio's action reads, and all of them in
+		// NeedIDs. A conflict journalled before those fields carries neither.
+		if d.NeedID == id {
+			return true
+		}
+		for _, named := range d.NeedIDs {
+			if named == id {
+				return true
+			}
+		}
+		return false
+	}
 	if d == nil || d.Kind != "need_failed" {
 		return false
 	}
@@ -554,7 +568,12 @@ func factoryApplyDropNeed(i *FactoryItem, c FactoryCommand, now time.Time) error
 	i.Needs = factoryEdges(kept)
 	if factoryDecisionNamesNeed(i.Decision, id) {
 		i.Decision = nil
-		i.State = "queued"
+		if i.State != "stopping" {
+			// A stopping item keeps its stop: the person already asked for it,
+			// and dropping a need answers the question without cancelling the
+			// stop in flight (factory-polish R2).
+			i.State = "queued"
+		}
 	}
 	i.History = append(i.History, FactoryEvent{At: now, Kind: "need_dropped", Message: id})
 	return nil

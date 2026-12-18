@@ -192,6 +192,22 @@ func factoryStackHasMerged(stack FactoryStack) bool {
 	return false
 }
 
+// factoryEveryNeedMerged reports whether every need an item names has merged
+// its delivery pull request. Their work is then only in the target branch, and
+// no two of their heads remain that could fail to share a base.
+func factoryEveryNeedMerged(view factoryItemView, i FactoryItem) bool {
+	if len(i.Needs) == 0 {
+		return false
+	}
+	for _, id := range i.Needs {
+		need, ok := factoryEdgeTarget(view, id)
+		if !ok || !factoryNeedMerged(need) {
+			return false
+		}
+	}
+	return true
+}
+
 // factoryStackHeads answers the heads a stack's base was made from, in the order
 // the plan recorded them: the unmerged needs' heads. It is what an integration
 // merge replays, and a merged need has none.
@@ -215,6 +231,25 @@ func factoryStackNeedOf(stack FactoryStack, head string) string {
 		}
 	}
 	return factorySeedShortSHA(head)
+}
+
+// factoryStackConflictNeedIDs names the needs whose heads could not share one
+// base, in the order the conflict names them. A head the stack does not record
+// is left out: the reason still names it by its short id.
+func factoryStackConflictNeedIDs(i FactoryItem, heads []string) []string {
+	if i.Stack == nil {
+		return nil
+	}
+	var ids []string
+	for _, head := range heads {
+		for _, need := range i.Stack.Needs {
+			if need.HeadSHA == head {
+				ids = append(ids, need.ItemID)
+				break
+			}
+		}
+	}
+	return ids
 }
 
 // The kinds of need a plan cannot build on. They tell the decision that raises
@@ -639,6 +674,19 @@ func factoryAcceptRetarget(i *FactoryItem, view factoryItemView, observed Factor
 		i.PRs[len(i.PRs)-1].BaseSHA = observed.BaseSHA
 	}
 	i.History = append(i.History, FactoryEvent{At: now, Kind: "pr_retargeted", Message: fmt.Sprintf("pull request #%d moved from %s to %s", observed.Number, previous, observed.BaseRef)})
+}
+
+// factoryStackNeverMade reports whether an item with needs has never had a
+// base made: it holds no effect, or every effect it holds is a completed
+// `stack` that made no base — a need conflict. Such an item is stacked again
+// by the scheduler once nothing is asked of a person (factory-polish R1, D1).
+func factoryStackNeverMade(i FactoryItem) bool {
+	for _, e := range i.Effects {
+		if e.Kind != "stack" || e.Status != "completed" || e.Outcome == nil || e.Outcome.Error == "" || e.Outcome.BaseSHA != "" {
+			return false
+		}
+	}
+	return true
 }
 
 // stackQueued journals and dispatches the `stack` effect that fixes a queued

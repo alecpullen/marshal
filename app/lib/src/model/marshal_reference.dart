@@ -143,7 +143,9 @@ class MarshalReference {
   String toString() => 'MarshalReference(${kind.name}, $resourceId)';
 
   /// Whether one id is usable as a stable identifier: present when [required],
-  /// and never holding a control character or a line break.
+  /// and never holding a control character, a line break, a link or a
+  /// credential shape. An id is carried into the plain-text block, so a
+  /// hidden URL or a secret in it is refused rather than repeated.
   static bool _validId(String value, {required bool required}) {
     final trimmed = value.trim();
     if (trimmed.isEmpty) return !required;
@@ -151,6 +153,8 @@ class MarshalReference {
     for (final rune in trimmed.runes) {
       if (rune < 0x20 || rune == 0x7F) return false;
     }
+    if (_linkShape.hasMatch(trimmed)) return false;
+    if (_secretValueShape.hasMatch(trimmed)) return false;
     return true;
   }
 
@@ -165,6 +169,27 @@ class MarshalReference {
   /// The longest display name one block line carries.
   static const int nameLimit = 60;
 }
+
+/// A hidden link or a credential shape: it is omitted from a display name and
+/// refused in an identifier the block carries.
+final RegExp _linkShape = RegExp(
+  r'\b[a-z][a-z0-9+.-]*://\S+',
+  caseSensitive: false,
+);
+
+/// A credential-shaped word, with or without a value, in a display name.
+final RegExp _secretShape = RegExp(
+  r'\b(?:token|secret|password|passwd|bearer|authorization|api[_-]?key)\s*[:=]?\s*\S*',
+  caseSensitive: false,
+);
+
+/// A credential with an explicit value in an identifier: refused rather than
+/// repeated into a block line. A sanitized placeholder such as
+/// `[secret omitted]` carries no `:` or `=` and stays usable.
+final RegExp _secretValueShape = RegExp(
+  r'\b(?:token|secret|password|passwd|bearer|authorization|api[_-]?key)\s*[:=]\s*\S+',
+  caseSensitive: false,
+);
 
 /// A display name made safe for one line of plain text: line breaks are
 /// escaped rather than started over, control characters are dropped, hidden
@@ -181,17 +206,8 @@ String safeMarshalReferenceName(
       .replaceAll('\t', r'\t');
   text = text.replaceAll(RegExp(r'[\x00-\x1F\x7F]'), ' ');
   // A hidden link or a credential in a title is never repeated into a prompt.
-  text = text.replaceAll(
-    RegExp(r'\b[a-z][a-z0-9+.-]*://\S+', caseSensitive: false),
-    '[link omitted]',
-  );
-  text = text.replaceAll(
-    RegExp(
-      r'\b(?:token|secret|password|passwd|bearer|authorization|api[_-]?key)\s*[:=]?\s*\S*',
-      caseSensitive: false,
-    ),
-    '[secret omitted]',
-  );
+  text = text.replaceAll(_linkShape, '[link omitted]');
+  text = text.replaceAll(_secretShape, '[secret omitted]');
   text = text.replaceAll(RegExp(r'\s+'), ' ').trim();
   if (text.length <= limit) return text;
   return '${text.substring(0, limit - 1)}…';

@@ -137,6 +137,34 @@ void main() {
     expect(marshalReferenceBlock([item('')]), isEmpty);
   });
 
+  test('a link or a credential shape in an id is refused', () {
+    final link = item('wo-1 https://ci.example/log?token=abc');
+    expect(
+      link.isValid,
+      isFalse,
+      reason: 'a hidden link in an id is never repeated into the block',
+    );
+    final secret = item('token=hunter2');
+    expect(
+      secret.isValid,
+      isFalse,
+      reason: 'a credential in an id is never repeated into the block',
+    );
+    expect(marshalReferenceBlock([link, secret]), isEmpty);
+    // A sanitized placeholder carries no `:` or `=` and stays usable.
+    final shown = MarshalReference(
+      kind: MarshalReferenceKind.check,
+      host: 'strix',
+      projectId: 'p-alpha',
+      resourceId: 'repo#12/unit [secret omitted]',
+      name: '#12 unit [secret omitted]',
+    );
+    expect(shown.isValid, isTrue);
+    final block = marshalReferenceBlock([shown]);
+    expect(block, contains('repo#12/unit [secret omitted]'));
+    expect(block, isNot(contains('hunter2')));
+  });
+
   test('the block is bounded in count and characters', () {
     final many = [for (var i = 0; i < 40; i++) item('wo-$i')];
     final block = marshalReferenceBlock(many);

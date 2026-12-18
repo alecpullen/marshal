@@ -402,4 +402,84 @@ void main() {
       expect(model.referencePreview, contains('"#12 unit"'));
     },
   );
+
+  testWidgets(
+    'a check name with a link or a credential is made safe in the id',
+    (tester) async {
+      final models = <MarshalModel>[];
+      final addresses = await pumpStudio(
+        tester,
+        models: models,
+        pullRecords: [
+          pullView(
+            number: 12,
+            title: 'Quiet capture mode',
+            projectRoot: '/home/u/fleet',
+            checks: const [
+              PullCheckView(
+                'unit https://ci.example/log?token=abc',
+                PullCheckState.failed,
+              ),
+              PullCheckView('token=hunter2', PullCheckState.failed),
+            ],
+          ).record,
+        ],
+      );
+      await tester.tap(
+        find.descendant(
+          of: find.byType(FloorItemView),
+          matching: find.text(askMarshalLabel),
+        ),
+      );
+      await settle(tester);
+
+      expect(models, isNotEmpty, reason: 'addresses: $addresses');
+      final model = models.last;
+
+      await tester.tap(find.text('Attach a reference'));
+      await tester.pumpAndSettle();
+      final picker = find.byType(ReferencePicker);
+      expect(
+        find.descendant(
+          of: picker,
+          matching: find.text('#12 unit [link omitted]'),
+        ),
+        findsOneWidget,
+        reason: 'the check is offered with its link omitted',
+      );
+      expect(
+        find.descendant(
+          of: picker,
+          matching: find.text('#12 [secret omitted]'),
+        ),
+        findsOneWidget,
+        reason: 'the check is offered with its credential omitted',
+      );
+
+      await tester.tap(
+        find.descendant(
+          of: picker,
+          matching: find.text('#12 unit [link omitted]'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final block = model.referencePreview;
+      expect(block, contains('id="acme/widgets#12/unit [link omitted]"'));
+      expect(block, isNot(contains('ci.example')));
+      expect(block, isNot(contains('token=abc')));
+
+      await tester.tap(find.text('Attach a reference'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.byType(ReferencePicker),
+          matching: find.text('#12 [secret omitted]'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final both = model.referencePreview;
+      expect(both, contains('acme/widgets#12/[secret omitted]'));
+      expect(both, isNot(contains('hunter2')));
+    },
+  );
 }

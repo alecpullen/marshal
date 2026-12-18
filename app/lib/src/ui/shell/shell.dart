@@ -3364,12 +3364,17 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       for (final check in pull.checks) {
         final name = check.name.trim();
         if (name.isEmpty) continue;
+        // A check name is arbitrary forge text, not a daemon-minted id, so it
+        // is made safe before it becomes part of the identifier: a hidden
+        // link or a credential is omitted, exactly as it is in the label.
+        final shown = safeMarshalReferenceName(name);
+        if (shown.isEmpty) continue;
         references.add(
           MarshalReference(
             kind: MarshalReferenceKind.check,
             host: host,
             projectId: projectId,
-            resourceId: '${pull.id}/$name',
+            resourceId: '${pull.id}/$shown',
             name: '#${pull.number} $name',
           ),
         );

@@ -60,8 +60,7 @@ class _ChecksTabState extends State<ChecksTab> {
 
   /// Each finding's last add, by its key: whether it is in flight, where it
   /// went, and why it did not go.
-  final Map<String, ({bool adding, String? note, String? failure})> _sends =
-      {};
+  final Map<String, ({bool adding, String? note, String? failure})> _sends = {};
 
   @override
   Widget build(BuildContext context) {

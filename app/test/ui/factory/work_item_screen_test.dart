@@ -140,12 +140,7 @@ void main() {
   testWidgets('changes tab without a changes widget says it is not read', (
     tester,
   ) async {
-    await pumpKit(
-      tester,
-      screen(item()),
-      width: 1000,
-      height: 2400,
-    );
+    await pumpKit(tester, screen(item()), width: 1000, height: 2400);
 
     await tester.tap(find.text('Changes'));
     await tester.pumpAndSettle();

@@ -32,8 +32,9 @@ void main() {
     ),
   );
 
-  Future<({String words, bool ok})> Function(WorkItemFinding, int)
-  toBacklog(List<String> added) => (finding, index) async {
+  Future<({String words, bool ok})> Function(WorkItemFinding, int) toBacklog(
+    List<String> added,
+  ) => (finding, index) async {
     added.add(finding.title);
     return (words: 'In the backlog', ok: true);
   };

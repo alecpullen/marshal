@@ -1693,6 +1693,20 @@ type FactoryCommand struct {
 	// the journal's lock and never serialised. Nil means the candidate states
 	// no criteria.
 	AcceptanceCriteriaFreeze []FactoryResolvedAcceptanceCriterion `json:"-"`
+	// Move is the structured payload of the `move` command: the host an
+	// operator moves the item to between rounds (multi-host factory design
+	// H5, decision 5). Every other kind leaves it nil, so a command those
+	// kinds do not carry marshals as it always did.
+	Move *FactoryMoveCommand `json:"move,omitempty"`
+}
+
+// FactoryMoveCommand is the payload of an operator's `move` command (design
+// H5, decision 5): the host the item's next placement names. A move is
+// admitted only when the item's latest round is published and no worker is
+// running; it records the new placement, asks the old host to release, and
+// the next spawn on the new host starts fresh from the published head.
+type FactoryMoveCommand struct {
+	Host string `json:"host"`
 }
 
 // FactoryDeliveryChoice is the structured payload of the `delivery_choice`

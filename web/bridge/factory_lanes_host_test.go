@@ -26,6 +26,7 @@ type hostLaneRig struct {
 	c     *FactoryController
 	clock *scheduleClock
 	caps  map[string]FactoryHostCapacity
+	hosts map[string]*recordingFactoryHost
 }
 
 func newHostLaneRig(t *testing.T, lanes map[string]int) *hostLaneRig {
@@ -39,18 +40,22 @@ func newHostLaneRig(t *testing.T, lanes map[string]int) *hostLaneRig {
 		t.Fatalf("host lanes: %v", err)
 	}
 	loop := &loopEffects{store: s, observation: FactoryObservation{BaseSHA: "base"}}
+	localHost, boxHost := &recordingFactoryHost{}, &recordingFactoryHost{}
 	effects := &hostLaneEffects{
 		loopEffects: loop,
 		hosts: map[string]factoryHost{
-			factoryHostLocal: &recordingFactoryHost{},
-			"box":            &recordingFactoryHost{},
+			factoryHostLocal: localHost,
+			"box":            boxHost,
 		},
 	}
 	clock := &scheduleClock{at: time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)}
 	c := NewFactoryController(s, effects, clock.now)
 	t.Cleanup(func() { _ = c.Quiesce() })
 	c.admitAfterRecovery()
-	r := &hostLaneRig{t: t, s: s, f: effects, c: c, clock: clock, caps: map[string]FactoryHostCapacity{}}
+	r := &hostLaneRig{
+		t: t, s: s, f: effects, c: c, clock: clock, caps: map[string]FactoryHostCapacity{},
+		hosts: map[string]*recordingFactoryHost{factoryHostLocal: localHost, "box": boxHost},
+	}
 	c.capacitySource = func(_ context.Context, hostID string, _ FactoryItem) (FactoryHostCapacity, error) {
 		if report, ok := r.caps[hostID]; ok {
 			return report, nil

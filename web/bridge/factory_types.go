@@ -176,6 +176,9 @@ type (
 	FactoryPlacement = contract.FactoryPlacement
 	// FactoryCommand is contract.FactoryCommand.
 	FactoryCommand = contract.FactoryCommand
+	// FactoryMoveCommand is contract.FactoryMoveCommand: the payload of an
+	// operator's move command.
+	FactoryMoveCommand = contract.FactoryMoveCommand
 	// FactoryHostSettings is contract.FactoryHostSettings.
 	FactoryHostSettings = contract.FactoryHostSettings
 	// FactoryHostCapacity is contract.FactoryHostCapacity: one host's answer

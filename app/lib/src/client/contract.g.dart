@@ -14250,6 +14250,7 @@ class FactoryCommand {
     this.settingsVersion,
     this.head,
     this.followUpReviewerRouting,
+    this.move,
   });
 
   final String requestID;
@@ -14308,6 +14309,11 @@ class FactoryCommand {
   /// retry. Every other kind leaves it nil, so commands that do not carry it
   /// marshal as they always did.
   final Object? followUpReviewerRouting;
+  /// Move is the structured payload of the `move` command: the host an
+  /// operator moves the item to between rounds (multi-host factory design
+  /// H5, decision 5). Every other kind leaves it nil, so a command those
+  /// kinds do not carry marshals as it always did.
+  final FactoryMoveCommand? move;
 
   factory FactoryCommand.fromJson(Map<String, dynamic> json) {
     return FactoryCommand(
@@ -14345,6 +14351,10 @@ class FactoryCommand {
       settingsVersion: json['settingsVersion'] as String?,
       head: json['head'] as String?,
       followUpReviewerRouting: json['followUpReviewerRouting'],
+      move: _objectOrNull(
+        json['move'],
+        FactoryMoveCommand.fromJson,
+      ),
     );
   }
 
@@ -14385,6 +14395,34 @@ class FactoryCommand {
     if (followUpReviewerRouting != null) {
       json['followUpReviewerRouting'] = followUpReviewerRouting;
     }
+    if (move != null) {
+      json['move'] = move!.toJson();
+    }
+    return json;
+  }
+}
+
+/// FactoryMoveCommand is the payload of an operator's `move` command (design
+/// H5, decision 5): the host the item's next placement names. A move is
+/// admitted only when the item's latest round is published and no worker is
+/// running; it records the new placement, asks the old host to release, and
+/// the next spawn on the new host starts fresh from the published head.
+class FactoryMoveCommand {
+  const FactoryMoveCommand({
+    required this.host,
+  });
+
+  final String host;
+
+  factory FactoryMoveCommand.fromJson(Map<String, dynamic> json) {
+    return FactoryMoveCommand(
+      host: json['host'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['host'] = host;
     return json;
   }
 }

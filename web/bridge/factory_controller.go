@@ -7285,6 +7285,9 @@ func (c *FactoryController) command(ctx context.Context, itemID string, cmd Fact
 	if cmd.Kind == "stop_worker" {
 		return c.stopWorker(ctx, itemID, cmd, p)
 	}
+	if cmd.Kind == "move" {
+		return c.moveItem(ctx, itemID, cmd, p)
+	}
 	if cmd.Kind == "reconcile" || cmd.Kind == "recover" {
 		before, err := c.store.Get(itemID)
 		if err != nil {
@@ -7770,7 +7773,7 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		return factoryApplyAdoptHead(i, c, p, evidence, now)
 	case "delivery_choice":
 		return factoryApplyDeliveryChoice(i, c, p, evidence, now)
-	case "reconcile", "recover", "stop_worker":
+	case "reconcile", "recover", "stop_worker", "move":
 		return fmt.Errorf("%w: %s is handled before the journal's apply and is not applied to an item", ErrFactoryConflict, c.Kind)
 	case "revision_propose":
 		return factoryApplyRevisionPropose(i, c, p, autoAssess, now)

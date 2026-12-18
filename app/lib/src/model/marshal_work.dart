@@ -805,8 +805,8 @@ Future<MarshalWork> buildMarshalWork({
         }
         continue;
       }
-      if (needs.contains(need)) continue;
-      needs.add(need);
+      // The unresolved need is kept apart: `needs` names only targets present
+      // in this projection on the same owner and project.
       final external = MarshalWorkUnresolvedNeed(
         itemId: item.id,
         needId: need,
@@ -1007,7 +1007,14 @@ Future<MarshalWork> buildMarshalWork({
     // journal, and a summary may carry its tail. A creation event is the one
     // the journal writes when the draft is made.
     for (final member in members) {
-      if (!_createdBy(member.item, sessionId, member.projectId)) continue;
+      if (!_createdBy(
+        member.item,
+        sessionId,
+        member.projectId,
+        member.instance,
+      )) {
+        continue;
+      }
       byProvenance = true;
       break;
     }
@@ -1238,7 +1245,12 @@ bool _preferRecord(_ItemRecord candidate, _ItemRecord existing) {
 /// prove a creation it does not carry. The provenance's project must be the
 /// item's own project when both name one, and its daemon instance must be
 /// the item's when it names one.
-bool _createdBy(FactoryItem item, String sessionId, String projectId) {
+bool _createdBy(
+  FactoryItem item,
+  String sessionId,
+  String projectId,
+  String instance,
+) {
   final session = sessionId.trim();
   if (session.isEmpty) return false;
   for (final event in item.history) {
@@ -1251,6 +1263,13 @@ bool _createdBy(FactoryItem item, String sessionId, String projectId) {
     if (provenanceProject.isNotEmpty &&
         project.isNotEmpty &&
         provenanceProject != project) {
+      continue;
+    }
+    final provenanceInstance = (provenance.instanceID ?? '').trim();
+    final owner = instance.trim();
+    if (provenanceInstance.isNotEmpty &&
+        owner.isNotEmpty &&
+        provenanceInstance != owner) {
       continue;
     }
     return true;
@@ -1329,19 +1348,18 @@ MarshalReadiness _readinessOf(
     final waiting = (row.waiting ?? '').trim();
     if (waiting.isNotEmpty) return MarshalReadiness.queued;
     if (row.lane) return MarshalReadiness.runnable;
-    if (item.state == 'queued') return MarshalReadiness.queued;
-    return MarshalReadiness.runnable;
+    // The scheduler holds the item out of a lane for a reason this read does
+    // not name, so it is queued rather than predicted runnable.
+    return MarshalReadiness.queued;
   }
   if (item.state == 'draft' && !hasNeeds && !hasApproval) {
     return MarshalReadiness.noDependencies;
   }
   if (item.state == 'queued') return MarshalReadiness.queued;
   if (hasApproval) return MarshalReadiness.approved;
-  if (queueRead) {
-    // The queue was read and does not name this item: the scheduler's next
-    // move is not known, so an active item stays unknown.
-    return MarshalReadiness.unknown;
-  }
+  // Whether the queue was read and does not name this item or was not read at
+  // all, the scheduler's next move is not known: an active item is never
+  // predicted from its needs.
   return MarshalReadiness.unknown;
 }
 

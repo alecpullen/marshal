@@ -175,17 +175,21 @@ void main() {
   );
 
   /// A `create` event whose provenance names a session, when one made it.
-  FactoryEvent createEvent({String session = 's-1', String project = 'p-a'}) =>
-      FactoryEvent.fromJson({
-        ...factoryEvent(1, 'create', 'draft created').toJson(),
-        'provenance': {
-          'clientId': 'c-1',
-          'projectId': project,
-          'action': 'createDraft',
-          'requestId': 'r-1',
-          'sessionId': session,
-        },
-      });
+  FactoryEvent createEvent({
+    String session = 's-1',
+    String project = 'p-a',
+    String? instance,
+  }) => FactoryEvent.fromJson({
+    ...factoryEvent(1, 'create', 'draft created').toJson(),
+    'provenance': {
+      'clientId': 'c-1',
+      'projectId': project,
+      'action': 'createDraft',
+      'requestId': 'r-1',
+      'sessionId': session,
+      'instanceId': ?instance,
+    },
+  });
 
   /// A worker started under one approval revision.
   FactoryWorker workerOf({
@@ -482,8 +486,10 @@ void main() {
         expect(work.submissions, hasLength(2));
 
         // The need on d-a never resolves to d-b's item: it stays an
-        // unresolved external need rather than joining across daemons.
+        // unresolved external need rather than joining across daemons, and it
+        // is not reported as an in-scope need.
         expect(work.needs, isEmpty);
+        expect(first.needs, isEmpty);
         expect(work.unresolvedNeeds, hasLength(1));
         expect(work.unresolvedNeeds.single.itemId, 'w-1');
         expect(work.unresolvedNeeds.single.needId, 'w-2');
@@ -510,7 +516,12 @@ void main() {
           submission: submissionOf('sub-3'),
           history: [factoryEvent(1, 'create', 'draft created')],
         ),
-        itemOf(id: '04'),
+        itemOf(
+          id: '04',
+          submission: submissionOf('sub-4'),
+          history: [createEvent(session: 's-1', instance: 'd-b')],
+        ),
+        itemOf(id: '05'),
       ];
 
       final work = await buildMarshalWork(
@@ -525,6 +536,7 @@ void main() {
       expect(work.otherSubmissions.map((submission) => submission.id), [
         'sub-2',
         'sub-3',
+        'sub-4',
       ]);
       expect(
         work.itemOf('d-a', '01')!.ownership,
@@ -538,8 +550,14 @@ void main() {
         work.itemOf('d-a', '03')!.ownership,
         MarshalWorkOwnership.otherSubmission,
       );
-      expect(work.itemOf('d-a', '04')!.ownership, MarshalWorkOwnership.single);
-      expect(work.singleItems.map((item) => item.id), ['04']);
+      // A `create` event on another daemon reusing this session id never
+      // verifies the submission as this conversation's.
+      expect(
+        work.itemOf('d-a', '04')!.ownership,
+        MarshalWorkOwnership.otherSubmission,
+      );
+      expect(work.itemOf('d-a', '05')!.ownership, MarshalWorkOwnership.single);
+      expect(work.singleItems.map((item) => item.id), ['05']);
       expect(
         work.submissionOf('d-a', 'sub-2', projectId: 'p-a')!.unverifiedReason,
         isNotNull,
@@ -742,6 +760,11 @@ void main() {
           id: '03',
           submission: submissionOf('sub-1', position: 3, size: 3),
         );
+        final heldItem = itemOf(
+          id: '04',
+          state: 'implementing',
+          submission: submissionOf('sub-1', position: 4, size: 4),
+        );
         final snapshot = snapshotOf(
           entries: [entryOf()],
           hosts: [
@@ -754,6 +777,9 @@ void main() {
                 rows: [
                   queueRowOf(queuedItem, waiting: 'lane'),
                   queueRowOf(runnableItem, lane: true),
+                  // The scheduler holds this item out of a lane without a
+                  // waiting reason: it is queued, never predicted runnable.
+                  queueRowOf(heldItem),
                 ],
               ),
             ),
@@ -762,7 +788,7 @@ void main() {
 
         final work = await buildMarshalWork(
           snapshot: snapshot,
-          summaries: [queuedItem, runnableItem, draftItem],
+          summaries: [queuedItem, runnableItem, draftItem, heldItem],
           linked: const [
             MarshalSubmissionLink(
               instance: 'd-a',
@@ -778,13 +804,15 @@ void main() {
           work.itemOf('d-a', '03')!.readiness,
           MarshalReadiness.noDependencies,
         );
+        expect(work.itemOf('d-a', '04')!.readiness, MarshalReadiness.queued);
         final ready = work.filter(MarshalWorkFilter.ready);
         expect(ready.map((item) => item.id), containsAll(['02', '03']));
         expect(ready.map((item) => item.id), isNot(contains('01')));
+        expect(ready.map((item) => item.id), isNot(contains('04')));
         final waiting = work.filter(MarshalWorkFilter.waiting);
-        expect(waiting.map((item) => item.id), ['01']);
+        expect(waiting.map((item) => item.id), containsAll(['01', '04']));
         // A filter narrows only the displayed list: the projection keeps all.
-        expect(work.items, hasLength(3));
+        expect(work.items, hasLength(4));
       },
     );
   });

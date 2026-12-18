@@ -830,9 +830,7 @@ void main() {
     expect(find.text('Resolved (1)'), findsNothing);
   });
 
-  testWidgets('invalid comparison identities stay unavailable', (
-    tester,
-  ) async {
+  testWidgets('invalid comparison identities stay unavailable', (tester) async {
     final item = view(
       ocrRun: factoryOcrRun(
         selected: 1,

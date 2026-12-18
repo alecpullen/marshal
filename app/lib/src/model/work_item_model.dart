@@ -3038,10 +3038,7 @@ WorkItemOcrComparison? _ocrComparison(
     persisting: bucket(c.persisting),
     // Actual reviewed coverage is required before displaying resolved.
     resolved: reviewed ? resolved : const [],
-    notReviewed: [
-      ...bucket(c.notReviewed),
-      if (!reviewed) ...resolved,
-    ],
+    notReviewed: [...bucket(c.notReviewed), if (!reviewed) ...resolved],
   );
 }
 
@@ -3127,7 +3124,9 @@ class WorkItemOcrComparison {
 
   String get unavailableWords {
     final why = reason.trim();
-    if (why.isEmpty) return 'Comparison with the previous session is unavailable.';
+    if (why.isEmpty) {
+      return 'Comparison with the previous session is unavailable.';
+    }
     return 'Comparison with the previous session is unavailable ($why).';
   }
 }

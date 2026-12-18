@@ -627,6 +627,10 @@ class ThreadViewState extends ChangeNotifier {
 
   /// Expands the group starting at [firstId] without collapsing it. An
   /// already expanded group changes nothing.
+  ///
+  /// A transcript search that lands on a node inside a collapsed group calls
+  /// this; the thread has no search path of its own yet, so no UI calls it
+  /// today and the group expands as the search lands.
   void expandGroup(String firstId) {
     if (!_expandedGroups.add(firstId)) return;
     notifyListeners();

@@ -78,6 +78,31 @@ WireNode _launch(String id, String parent, int child) => WireNode(
   ),
 );
 
+WireNode _backgroundCommand(
+  String id,
+  String parent, {
+  String job = 'job-3',
+  String target = 'scripts/test.sh',
+  int? durationMs = 10,
+}) => WireNode(
+  id: id,
+  kind: 'tool',
+  parent: parent,
+  tool: WireTool(
+    name: 'shell.run',
+    display: 'Run command',
+    verb: 'shell',
+    calls: [
+      WireCall(
+        callID: 'call-$id',
+        target: target,
+        durationMs: durationMs,
+        jobID: job,
+      ),
+    ],
+  ),
+);
+
 WireNode _step(String id, String turn, List<String> children) => WireNode(
   id: id,
   kind: 'step',
@@ -391,6 +416,67 @@ void main() {
     expect(launches.childIds, {7});
     expect(groups[2].childIds, {8});
     expect(groups[2].count, 1);
+    expect(flattenActivity(groups), ids);
+
+    store.dispose();
+  });
+
+  test('a background job call is a command, not a launch', () {
+    final store = _store([
+      WireNode(
+        id: 'step:1',
+        kind: 'step',
+        parent: 'turn:1',
+        step: const WireStep(headline: 'Did one thing'),
+      ),
+      _command('tool:1', 'step:1'),
+      _backgroundCommand('tool:2', 'step:1', job: 'job-3'),
+      _command('tool:3', 'step:1'),
+    ]);
+    final ids = ['step:1', 'tool:1', 'tool:2', 'tool:3'];
+    final groups = projectActivity(store, ids);
+
+    // The background call is a command of the same kind: it neither splits
+    // the run nor becomes a launch with no child ID.
+    expect(groups.map((g) => g.kind), [
+      ActivityKind.single,
+      ActivityKind.commands,
+    ]);
+    final commands = groups.last;
+    expect(commands.ids, ['tool:1', 'tool:2', 'tool:3']);
+    expect(commands.count, 3);
+    expect(commands.jobIds, {'job-3'});
+    expect(commands.childIds, isEmpty);
+    expect(flattenActivity(groups), ids);
+
+    store.dispose();
+  });
+
+  test('two background job calls with one job ID group by kind', () {
+    final store = _store([
+      WireNode(
+        id: 'step:1',
+        kind: 'step',
+        parent: 'turn:1',
+        step: const WireStep(headline: 'Did one thing'),
+      ),
+      _backgroundCommand('tool:1', 'step:1', job: 'job-4'),
+      _backgroundCommand('tool:2', 'step:1', job: 'job-4'),
+    ]);
+    final ids = ['step:1', 'tool:1', 'tool:2'];
+    final groups = projectActivity(store, ids);
+
+    // The two background calls aggregate as commands and carry the job ID
+    // distinctly from a subagent child ID.
+    expect(groups.map((g) => g.kind), [
+      ActivityKind.single,
+      ActivityKind.commands,
+    ]);
+    final commands = groups.last;
+    expect(commands.ids, ['tool:1', 'tool:2']);
+    expect(commands.count, 2);
+    expect(commands.jobIds, {'job-4'});
+    expect(commands.childIds, isEmpty);
     expect(flattenActivity(groups), ids);
 
     store.dispose();

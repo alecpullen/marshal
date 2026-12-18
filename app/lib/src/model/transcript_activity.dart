@@ -254,10 +254,11 @@ String? _toolActivity(WireNode node) {
   if (tool == null) return null;
   final name = tool.name.trim().toLowerCase();
   final verb = (tool.verb ?? '').trim().toLowerCase();
-  final calls = tool.calls ?? const <WireCall>[];
-  if ((tool.subagentID ?? 0) > 0 ||
-      name == 'agent.run' ||
-      calls.any((call) => (call.jobID ?? '').trim().isNotEmpty)) {
+  // A launch is a subagent launch, grouped by its stable child ID. A call
+  // that started a background job is a command of the same kind as a
+  // foreground one: its job ID is carried on the group beside the calls, never
+  // read as a child ID.
+  if ((tool.subagentID ?? 0) > 0 || name == 'agent.run') {
     return 'launch';
   }
   if (verb == 'read' ||
@@ -368,10 +369,6 @@ bool _roleChanged(String previous, String next) =>
 Set<int> _childIds(WireTool tool) {
   final ids = <int>{};
   if ((tool.subagentID ?? 0) > 0) ids.add(tool.subagentID!);
-  for (final call in tool.calls ?? const <WireCall>[]) {
-    final job = int.tryParse((call.jobID ?? '').trim());
-    if (job != null && job > 0) return ids;
-  }
   return ids;
 }
 

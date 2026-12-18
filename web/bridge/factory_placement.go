@@ -1,0 +1,342 @@
+package bridge
+
+import (
+	"fmt"
+	"time"
+)
+
+// factoryLegacyHostID is the value the legacy HostID field carries for a
+// config hostId (multi-host factory design H5, decision 4): "any" keeps
+// "local" so a journal and existing tests read the same value as before,
+// while the preference itself lives in the approval's configuration.
+func factoryLegacyHostID(host string) string {
+	if host == "" || host == factoryHostAny {
+		return factoryHostLocal
+	}
+	return host
+}
+
+// validateHostKnown refuses a config hostId that names no host the home knows
+// (multi-host factory design H5, decision 4). "any" and "local" are always
+// known; a peer host is known when a grant covers it. The caller holds no
+// store lock the resolver needs.
+func (s *FactoryStore) validateHostKnown(host string) error {
+	if host == "" || host == factoryHostAny || host == factoryHostLocal {
+		return nil
+	}
+	if s.hostKnown != nil && s.hostKnown(host) {
+		return nil
+	}
+	return fmt.Errorf("%w: config.hostId names unknown host %q", errFactoryInput, host)
+}
+
+// factoryHostPreference is the hostId an item's approval in force (or draft,
+// before approval) names: "any", "local" or a host name. A legacy item with
+// no config preference falls back to its recorded HostID.
+func factoryHostPreference(i FactoryItem) string {
+	conf := factoryItemConfig(i)
+	if conf.HostID != "" {
+		return conf.HostID
+	}
+	return i.HostID
+}
+
+// factoryPinnedHost is the host an approval pins an item to, or empty when the
+// approval prefers "any" and lets placement choose (multi-host factory design
+// H5, decision 4). "local" and a host name are both pins.
+func factoryPinnedHost(i FactoryItem) string {
+	pref := factoryHostPreference(i)
+	if pref == "" || pref == factoryHostAny {
+		return ""
+	}
+	return pref
+}
+
+// factoryItemHost is the host an item's effects and workers run on: its
+// placement, a pinned approval host, else the local host fallback for a legacy
+// item or a single-host factory (design H5, decision 6).
+func factoryItemHost(i FactoryItem) string {
+	if i.Placement != nil && i.Placement.Name != "" {
+		return i.Placement.Name
+	}
+	if pin := factoryPinnedHost(i); pin != "" {
+		return pin
+	}
+	return factoryHostLocal
+}
+
+// factoryHostFreeLanes is host's effective lanes less the lanes items placed
+// there hold now, excluding the item asking.
+func (c *FactoryController) factoryHostFreeLanes(host, excludeID string) int {
+	settings := c.factoryHostSettingsNow()
+	lanes := c.hostEffectiveLanes(host, settings)
+	held := 0
+	if c.store != nil {
+		for _, other := range c.store.List() {
+			if other.ID == excludeID {
+				continue
+			}
+			if factoryHoldsLane(other) && factoryPlacedHost(other) == host {
+				held++
+			}
+		}
+	}
+	free := lanes - held
+	if free < 0 {
+		return 0
+	}
+	return free
+}
+
+// factoryHostHoldsCheckout reports whether host already holds the item's or a
+// need's checkout (design H5, choice order 1): a worker of the item or of one
+// of its needs recorded there, or a need placed there.
+func (c *FactoryController) factoryHostHoldsCheckout(i FactoryItem, host string) bool {
+	for _, w := range i.Workers {
+		if factoryWorkerHost(w) == host {
+			return true
+		}
+	}
+	if c == nil || c.store == nil {
+		return false
+	}
+	for _, id := range i.Needs {
+		need, err := c.store.Get(id)
+		if err != nil {
+			continue
+		}
+		if need.Placement != nil && need.Placement.Name == host {
+			return true
+		}
+		for _, w := range need.Workers {
+			if factoryWorkerHost(w) == host {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func factoryHostLackName(names []string, name string) bool {
+	for _, n := range names {
+		if n == name {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryHostLacks names what host lacks for item: its project is not
+// registered, no grant covers it, its approved workspace is unavailable, its
+// capacity report is stale or unknown, or the host is below its disk or memory
+// floor or has no free lane (multi-host factory design H5, decisions 1-3).
+func (c *FactoryController) factoryHostLacks(i FactoryItem, host string) []string {
+	cap, ok := c.hostCapacity(host)
+	if !ok {
+		return []string{"capacity"}
+	}
+	var lacks []string
+	foundProject := false
+	for _, project := range cap.Projects {
+		if project == i.ProjectRoot {
+			foundProject = true
+		}
+	}
+	if i.ProjectRoot != "" {
+		if !foundProject {
+			lacks = append(lacks, "project")
+		}
+	} else if len(cap.Projects) == 0 {
+		lacks = append(lacks, "project")
+	}
+	if host != factoryHostLocal {
+		if c.hostGranted != nil {
+			if !c.hostGranted(host, i.ProjectRoot) {
+				lacks = append(lacks, "grant")
+			}
+		} else if c.hosts[host] == nil {
+			lacks = append(lacks, "grant")
+		}
+	}
+	conf := factoryItemConfig(i)
+	if !conf.Native && conf.Workspace != "" {
+		found := false
+		for _, workspace := range cap.Workspaces {
+			if workspace == conf.Workspace {
+				found = true
+			}
+		}
+		if !found {
+			lacks = append(lacks, "workspace")
+		}
+	}
+	if cap.DiskKnown && cap.FreeDisk < 0 {
+		lacks = append(lacks, "disk")
+	}
+	floor := c.factoryHostSettingsNow().MemoryFloor
+	if floor <= 0 {
+		floor = factoryDefaultMemoryFloor
+	}
+	if cap.MemoryAvailable != nil && *cap.MemoryAvailable < floor {
+		lacks = append(lacks, "memory")
+	}
+	if !factoryHostLackName(lacks, "disk") && !factoryHostLackName(lacks, "memory") &&
+		c.factoryHostFreeLanes(host, i.ID) <= 0 {
+		lacks = append(lacks, "lanes")
+	}
+	return lacks
+}
+
+// factoryPlaceBefore reports whether a is chosen ahead of b among eligible
+// hosts, in the design's order (design H5): a host already holding the item's
+// or a need's checkout, then the most free lanes, then the host the operator
+// listed first.
+func (c *FactoryController) factoryPlaceBefore(i FactoryItem, a, b string) bool {
+	ca, cb := c.factoryHostHoldsCheckout(i, a), c.factoryHostHoldsCheckout(i, b)
+	if ca != cb {
+		return ca
+	}
+	fa, fb := c.factoryHostFreeLanes(a, i.ID), c.factoryHostFreeLanes(b, i.ID)
+	if fa != fb {
+		return fa > fb
+	}
+	for _, host := range c.factoryHostNames() {
+		if host == a {
+			return true
+		}
+		if host == b {
+			return false
+		}
+	}
+	return a < b
+}
+
+// factoryPlaceHost picks the host for an item's first spawn (design H5,
+// decision 3): a pinned approval only considers its pinned host, and an
+// unpinned one considers every known host. It answers the chosen host, the
+// host's instance identity, and what each host lacked when none was eligible.
+func (c *FactoryController) factoryPlaceHost(i FactoryItem) (string, string, map[string][]string, bool) {
+	hosts := c.factoryHostNames()
+	if pin := factoryPinnedHost(i); pin != "" {
+		hosts = []string{pin}
+	}
+	lacks := map[string][]string{}
+	var eligible []string
+	for _, host := range hosts {
+		if host != factoryHostLocal && c.hosts[host] == nil {
+			lacks[host] = []string{"grant"}
+			continue
+		}
+		if l := c.factoryHostLacks(i, host); len(l) > 0 {
+			lacks[host] = l
+			continue
+		}
+		eligible = append(eligible, host)
+	}
+	if len(eligible) == 0 {
+		return "", "", lacks, false
+	}
+	best := eligible[0]
+	for _, host := range eligible[1:] {
+		if c.factoryPlaceBefore(i, host, best) {
+			best = host
+		}
+	}
+	instanceID := ""
+	if cap, ok := c.hostCapacity(best); ok {
+		instanceID = cap.InstanceID
+	}
+	if instanceID == "" {
+		instanceID = best
+	}
+	return best, instanceID, lacks, true
+}
+
+// factoryHostLaneFree reports whether item may take a lane on host now, with
+// the host's per-host lanes and priority waiters.
+func (c *FactoryController) factoryHostLaneFree(itemID, host string) bool {
+	return c.newQueueContext().hostLaneFree(itemID, host)
+}
+
+// placeItem journals the item's placement at its first spawn (design H5,
+// decision 3): the host's instance identity, the host name, and a `place`
+// record in the history.
+func (c *FactoryController) placeItem(i FactoryItem, host, instanceID string, now time.Time) (FactoryItem, error) {
+	return c.internalUpdate(i, "place", func(dst *FactoryItem) error {
+		if dst.Placement != nil {
+			return ErrFactoryConflict
+		}
+		dst.Placement = &FactoryPlacement{InstanceID: instanceID, Name: host, At: now}
+		dst.History = append(dst.History, FactoryEvent{At: now, Kind: "place", Message: fmt.Sprintf("host %s (%s)", host, instanceID)})
+		return nil
+	})
+}
+
+// factoryWaitHost is the queue reason of an item placed on no host: its first
+// spawn found no eligible host and the entry's Lacks names what each host
+// lacks (design H5, decision 3).
+const factoryWaitHost = "host"
+
+// factoryHostWait is one item's remembered no-eligible-host wait. It is the
+// lane want's twin: memory, not journal, and it stands only while the item is
+// unplaced, in the same state, with no decision and nothing in flight.
+type factoryHostWait struct {
+	state string
+	at    time.Time
+	lacks map[string][]string
+}
+
+func (c *FactoryController) noteHostWait(i, next FactoryItem, lacks map[string][]string) {
+	state := i.State
+	if factoryLaneStarted(i) {
+		state = next.State
+	}
+	now := c.now()
+	copied := map[string][]string{}
+	for host, l := range lacks {
+		copied[host] = append([]string(nil), l...)
+	}
+	c.hostWaitsMu.Lock()
+	defer c.hostWaitsMu.Unlock()
+	if c.hostWaits == nil {
+		c.hostWaits = map[string]factoryHostWait{}
+	}
+	c.hostWaits[i.ID] = factoryHostWait{state: state, at: now, lacks: copied}
+}
+
+func (c *FactoryController) clearHostWait(id string) {
+	c.hostWaitsMu.Lock()
+	defer c.hostWaitsMu.Unlock()
+	delete(c.hostWaits, id)
+}
+
+func (c *FactoryController) factoryHostWaitsSnapshot() map[string]factoryHostWait {
+	out := map[string]factoryHostWait{}
+	if c == nil {
+		return out
+	}
+	c.hostWaitsMu.Lock()
+	defer c.hostWaitsMu.Unlock()
+	for id, w := range c.hostWaits {
+		copied := map[string][]string{}
+		for host, l := range w.lacks {
+			copied[host] = append([]string(nil), l...)
+		}
+		out[id] = factoryHostWait{state: w.state, at: w.at, lacks: copied}
+	}
+	return out
+}
+
+func (c *FactoryController) factoryHostWantStands(w factoryHostWait, i FactoryItem, now time.Time, pauseUntil time.Time) bool {
+	if i.Placement != nil || !factoryOwnsState(i.State) || i.Decision != nil || i.State != w.state {
+		return false
+	}
+	if factoryHoldsLane(i) || factoryEffectInFlight(i) {
+		return false
+	}
+	last := w.at
+	if pauseUntil.After(last) {
+		last = pauseUntil
+	}
+	return now.Before(last.Add(c.factoryLaneWantTTL(i)))
+}

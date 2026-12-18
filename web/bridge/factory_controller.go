@@ -4064,6 +4064,10 @@ type FactoryController struct {
 	// on a peer host. It is a seam for tests; nil treats every configured
 	// peer host as a grant that governs the project it was registered for.
 	hostGranted func(hostID, projectRoot string) bool
+	// hostWaitsMu guards hostWaits, the no-eligible-host wait each item was
+	// last found in (factory_placement.go). It is memory, not journal.
+	hostWaitsMu sync.Mutex
+	hostWaits   map[string]factoryHostWait
 	// diskSpace measures the free and total bytes of the filesystem holding a
 	// path (factory_disk.go). It is a seam so a test can state a host's room
 	// without filling a disk, and so a platform that cannot answer reports
@@ -4117,7 +4121,17 @@ func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func(
 			hosts[factoryHostLocal] = newFactoryLocalHost(nil, nil, nil)
 		}
 	}
-	return &FactoryController{store: store, effects: effects, hosts: hosts, now: now, execCancels: map[string]context.CancelFunc{}, collectCancels: map[string]*factoryCollector{}, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, passWatchAfter: time.After, diskSpace: defaultDiskSpace(), capacities: map[string]factoryHostCapacityReport{}, memoryAvailable: factoryMemoryAvailable}
+	c := &FactoryController{store: store, effects: effects, hosts: hosts, now: now, execCancels: map[string]context.CancelFunc{}, collectCancels: map[string]*factoryCollector{}, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, passWatchAfter: time.After, diskSpace: defaultDiskSpace(), capacities: map[string]factoryHostCapacityReport{}, memoryAvailable: factoryMemoryAvailable, hostWaits: map[string]factoryHostWait{}}
+	if store != nil {
+		store.hostKnown = func(name string) bool {
+			if name == factoryHostLocal {
+				return true
+			}
+			_, ok := c.hosts[name]
+			return ok
+		}
+	}
+	return c
 }
 
 // hostFor resolves one host by id, defaulting an item from before placement to
@@ -4145,7 +4159,7 @@ func (c *FactoryController) hostForWorker(item FactoryItem, worker *FactoryWorke
 	if worker != nil && worker.Host != "" {
 		return c.hostFor(worker.Host)
 	}
-	return c.hostFor(item.HostID)
+	return c.hostFor(factoryItemHost(item))
 }
 
 // SetPullRecorder installs the recorder the controller calls when it first
@@ -4991,6 +5005,9 @@ func (c *FactoryController) Queue() FactoryQueueStatus {
 			status.Held++
 		}
 		entry.Waiting, entry.On = queue.waiting(i)
+		if entry.Waiting == factoryWaitHost {
+			entry.Lacks = queue.hostLacks(i)
+		}
 		switch entry.Waiting {
 		case "provider":
 			if provider, until, ok := c.factoryProviderHold(i); ok {
@@ -6146,16 +6163,23 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 	// (factory_disk.go, design H8). The gate is asked only when the derivation
 	// reaches such a step, and it remembers why it refused: a full lane count,
 	// a partner holding a lane, or the host's disk floor.
-	var gated, countBlocked, partnerBlocked, diskBlocked bool
+	var gated, countBlocked, partnerBlocked, diskBlocked, hostBlocked bool
 	// gatedKind and gatedRole name the step the gate refused, so the want the
 	// pass remembers says what the item would run (factory queue page design
 	// D1).
 	var gatedKind, gatedRole string
+	// The placement at an item's first spawn (multi-host factory design H5,
+	// decision 3). The chosen host is journalled with the prepared spawn
+	// effect, and its own host's lanes gate the step.
+	var placeHost, placeInstance string
+	var placeLacks map[string][]string
+	placeTried := false
 	stepGate := func(kind, role string) bool {
 		// The host's disk floor refuses a spawn whatever the lanes say, and
 		// never a resume: the resume reloads a checkout that already exists
-		// rather than making one.
-		diskBlocked = kind == "spawn" && !c.factoryDiskAllowsSpawn()
+		// rather than making one. With more than one host the capacity
+		// report's per-host floor and lanes are what placement reads.
+		diskBlocked = kind == "spawn" && !c.factoryMultiHost() && !c.factoryDiskAllowsSpawn()
 		// A step whose provider's plan is too full to start a turn on is refused
 		// before the lane is taken, so the item holds none while it waits
 		// (factory_provider_usage.go, plan 4 decision 2).
@@ -6164,7 +6188,22 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 			gatedKind, gatedRole = kind, role
 			return false
 		}
-		free := c.factoryLaneFree(i.ID)
+		if kind == "spawn" && i.Placement == nil && c.factoryMultiHost() && !placeTried {
+			placeTried = true
+			host, instance, lacks, ok := c.factoryPlaceHost(i)
+			if !ok {
+				hostBlocked, placeLacks = true, lacks
+				gated, gatedKind, gatedRole = true, kind, role
+				return false
+			}
+			placeHost, placeInstance = host, instance
+		}
+		var free bool
+		if kind == "spawn" && placeHost != "" {
+			free = c.factoryHostLaneFree(i.ID, placeHost)
+		} else {
+			free = c.factoryLaneFree(i.ID)
+		}
 		partner := c.factoryNotAlongsideLaneHeld(i.ID) != ""
 		if free && !partner && !diskBlocked {
 			return true
@@ -6178,6 +6217,34 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 		return err
 	}
 	if gated {
+		if hostBlocked {
+			// No eligible host admits the first spawn: the item is placed on
+			// no host and waits, saying what each host lacks (design H5,
+			// decision 3). Nothing is journalled, and the wait is the
+			// scheduler's memory, not a journal entry.
+			c.clearLaneWant(i.ID)
+			c.clearPartnerWait(i.ID)
+			c.noteHostWait(i, next, placeLacks)
+			return nil
+		}
+		if placeHost != "" {
+			// A placement was chosen but the step stayed prepared for a lane
+			// (a higher-priority waiter or a partner): the placement is
+			// journalled now, and the item waits on its placed host's lane.
+			placed, err := c.placeItem(i, placeHost, placeInstance, c.now())
+			if err != nil {
+				return err
+			}
+			c.clearHostWait(i.ID)
+			c.clearLaneWant(i.ID)
+			c.clearPartnerWait(i.ID)
+			if partnerBlocked {
+				c.notePartnerWait(placed, next)
+			} else {
+				c.noteLaneWant(placed, next, gatedKind, gatedRole)
+			}
+			return nil
+		}
 		// The step this pass derived has no lane to run on, or the host has no
 		// room for another checkout. The effect is not journalled: prepared, it
 		// would count as holding a lane, so two items waiting for a lane would
@@ -6216,6 +6283,7 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 	}
 	c.clearLaneWant(i.ID)
 	c.clearPartnerWait(i.ID)
+	c.clearHostWait(i.ID)
 	if e == nil && reflect.DeepEqual(next, i) {
 		return nil
 	}
@@ -6223,6 +6291,14 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 		// A partner took a lane between the gate and here: the same rule.
 		c.notePartnerWait(i, next)
 		return nil
+	}
+	if placeHost != "" && e != nil && e.Kind == "spawn" {
+		// The first spawn's placement is journalled with the prepared effect
+		// (design H5, decision 3): the host's instance identity, the host
+		// name, and a `place` record in the history.
+		now := c.now()
+		next.Placement = &FactoryPlacement{InstanceID: placeInstance, Name: placeHost, At: now}
+		next.History = append(next.History, FactoryEvent{At: now, Kind: "place", Message: fmt.Sprintf("host %s (%s)", placeHost, placeInstance)})
 	}
 	next, err = c.internalUpdate(i, "advance", func(dst *FactoryItem) error { *dst = next; dst.Version = i.Version; return nil })
 	if err != nil {

@@ -257,10 +257,7 @@ func (h *factoryLocalHost) Observe(ctx context.Context, item FactoryItem) (Facto
 	// adopt another origin's worker as its own, and the worker carries the
 	// host id the item names, which is the peer's id as the home journals
 	// it (design H4, decision 4).
-	host := item.HostID
-	if host == "" {
-		host = factoryHostLocal
-	}
+	host := factoryItemHost(item)
 	for _, e := range item.Effects {
 		if e.Kind != "spawn" || (e.Status != "dispatched" && e.Status != "uncertain") {
 			continue

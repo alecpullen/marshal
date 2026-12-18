@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 )
@@ -60,7 +61,94 @@ func newHostLaneRig(t *testing.T, lanes map[string]int) *hostLaneRig {
 			MemoryAvailable: &available,
 		}, nil
 	}
+	c.diskSpace = func(string) (int64, int64, bool) { return 500 << 30, 1000 << 30, true }
 	return r
+}
+
+// report states one host's full capacity report, including the projects,
+// workspaces and instance identity placement reads.
+func (r *hostLaneRig) report(host string, freeSlots int, projects, workspaces []string, instanceID string) {
+	r.t.Helper()
+	available := int64(8 << 30)
+	r.caps[host] = FactoryHostCapacity{
+		Host: host, InstanceID: instanceID, SlotLimit: 8, FreeSlots: freeSlots,
+		DiskKnown: true, FreeDisk: 50 << 30, MemoryAvailable: &available,
+		Projects: projects, Workspaces: workspaces,
+	}
+}
+
+// draft creates a draft with the given project, host preference, needs, native
+// mode and workspace.
+func (r *hostLaneRig) draft(name, root, hostPref string, needs []string, native bool, workspace string) FactoryItem {
+	r.t.Helper()
+	req := factoryReq()
+	req.RequestID = "create-" + name
+	req.Title = name
+	req.Config = FactoryConfig{
+		RepoID: "repo", ProjectRoot: root, HostID: hostPref, TargetBranch: "main",
+		Native: native, Workspace: workspace, NoRequiredCIAcknowledged: true, MaxRounds: 5,
+	}
+	req.Needs = needs
+	draft, err := r.s.Create(req, r.clock.advance(time.Minute))
+	if err != nil {
+		r.t.Fatalf("create %s: %v", name, err)
+	}
+	return draft
+}
+
+// approve approves a draft through the controller's command path.
+func (r *hostLaneRig) approve(item FactoryItem) FactoryItem {
+	r.t.Helper()
+	approved, err := r.c.Command(context.Background(), item.ID, FactoryCommand{
+		RequestID: "approve-" + item.ID, Kind: "approve", ExpectedVersion: item.Version,
+	})
+	if err != nil {
+		r.t.Fatalf("approve %s: %v", item.Title, err)
+	}
+	return approved
+}
+
+// shape updates an item in the journal through the store.
+func (r *hostLaneRig) shape(id, event string, mutate func(*FactoryItem)) FactoryItem {
+	r.t.Helper()
+	cur := r.get(id)
+	saved, err := r.s.Update(id, event, cur.Version, json.RawMessage(`{"shape":true}`), func(dst *FactoryItem) error {
+		mutate(dst)
+		return nil
+	}, r.clock.advance(time.Second))
+	if err != nil {
+		r.t.Fatalf("shape %s: %v", id, err)
+	}
+	return saved
+}
+
+// queueEntryOf returns one item's entry in the queue status.
+func (r *hostLaneRig) queueEntryOf(id string) FactoryQueueEntry {
+	r.t.Helper()
+	for _, entry := range r.c.Queue().Items {
+		if entry.ItemID == id {
+			return entry
+		}
+	}
+	r.t.Fatalf("item %s missing from the queue", id)
+	return FactoryQueueEntry{}
+}
+
+// placeEventCount counts the item's `place` records and checks each names the
+// host instance identity.
+func (r *hostLaneRig) placeEvents(id, instanceID string) int {
+	r.t.Helper()
+	count := 0
+	for _, ev := range r.get(id).History {
+		if ev.Kind != "place" {
+			continue
+		}
+		count++
+		if instanceID != "" && !strings.Contains(ev.Message, instanceID) {
+			r.t.Fatalf("place record %q names no instance %q", ev.Message, instanceID)
+		}
+	}
+	return count
 }
 
 // capacity states one host's capacity report.
@@ -76,7 +164,7 @@ func (r *hostLaneRig) capacity(host string, freeSlots int, freeDisk int64, memor
 func (r *hostLaneRig) place(item FactoryItem, host string) FactoryItem {
 	r.t.Helper()
 	saved, err := r.s.Update(item.ID, "place-"+item.ID+"-"+host, item.Version, json.RawMessage(`{"place":true}`), func(dst *FactoryItem) error {
-		dst.HostID = host
+		dst.Placement = &FactoryPlacement{InstanceID: "instance-" + host, Name: host, At: r.clock.at}
 		return nil
 	}, r.clock.advance(time.Second))
 	if err != nil {

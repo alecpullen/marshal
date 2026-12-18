@@ -282,44 +282,14 @@ func factoryItemConfig(i FactoryItem) FactoryConfig {
 // approved workspace or native mode is available, and the host's capacity
 // report admits one more lane.
 func (c *FactoryController) factoryHostEligible(i FactoryItem, host string) bool {
+	if !c.factoryMultiHost() {
+		// One local host is unchanged (design H5, decision 6): placement
+		// always chooses the local host and lanes behave as before, so no
+		// capacity report is consulted.
+		return host == factoryHostLocal
+	}
 	if placed := factoryPlacedHost(i); placed != "" {
 		return placed == host
 	}
-	cap, ok := c.hostCapacity(host)
-	if !ok {
-		return false
-	}
-	if len(cap.Projects) > 0 && i.ProjectRoot != "" {
-		found := false
-		for _, project := range cap.Projects {
-			if project == i.ProjectRoot {
-				found = true
-				break
-			}
-		}
-		if !found {
-			return false
-		}
-	}
-	conf := factoryItemConfig(i)
-	if !conf.Native && conf.Workspace != "" && len(cap.Workspaces) > 0 {
-		found := false
-		for _, workspace := range cap.Workspaces {
-			if workspace == conf.Workspace {
-				found = true
-				break
-			}
-		}
-		if !found {
-			return false
-		}
-	}
-	settings := c.factoryHostSettingsNow()
-	if c.hostEffectiveLanes(host, settings) <= 0 {
-		return false
-	}
-	if host != factoryHostLocal && c.hostGranted != nil && !c.hostGranted(host, i.ProjectRoot) {
-		return false
-	}
-	return true
+	return len(c.factoryHostLacks(i, host)) == 0
 }

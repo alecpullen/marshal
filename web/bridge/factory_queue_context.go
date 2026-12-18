@@ -49,6 +49,7 @@ type factoryQueueContext struct {
 	laneWants    map[string]factoryLaneWant
 	partnerWaits map[string]factoryLaneWant
 	poolWants    map[string]factoryLaneWant
+	hostWants    map[string]factoryHostWait
 	pauseUntil   time.Time
 
 	effTaken bool
@@ -180,6 +181,7 @@ func (q *factoryQueueContext) snapshotObs() *factoryQueueContext {
 		}
 		q.pauseUntil = q.c.obs.pauseUntil
 	})
+	q.hostWants = q.c.factoryHostWaitsSnapshot()
 	return q
 }
 
@@ -235,6 +237,42 @@ func (q *factoryQueueContext) poolWanted(i FactoryItem) bool {
 // its approved provider pool.
 func (q *factoryQueueContext) poolBlocked(i FactoryItem) bool {
 	return q.poolWanted(i)
+}
+
+// hostWant answers the item's remembered no-eligible-host wait when one stands.
+func (q *factoryQueueContext) hostWant(i FactoryItem) (factoryHostWait, bool) {
+	if q == nil || q.c == nil {
+		return factoryHostWait{}, false
+	}
+	q.snapshotObs()
+	w, ok := q.hostWants[i.ID]
+	if !ok || !q.c.factoryHostWantStands(w, i, q.now, q.pauseUntil) {
+		return factoryHostWait{}, false
+	}
+	return w, true
+}
+
+// hostBlocked reports whether the item placed on no host is waiting for a
+// lane because its first spawn found no eligible host.
+func (q *factoryQueueContext) hostBlocked(i FactoryItem) bool {
+	if i.Placement != nil {
+		return false
+	}
+	_, ok := q.hostWant(i)
+	return ok
+}
+
+// hostLacks names what each host lacked when the item placed on no host.
+func (q *factoryQueueContext) hostLacks(i FactoryItem) map[string][]string {
+	w, ok := q.hostWant(i)
+	if !ok {
+		return nil
+	}
+	out := map[string][]string{}
+	for host, lacks := range w.lacks {
+		out[host] = append([]string(nil), lacks...)
+	}
+	return out
 }
 
 // partnerWaited reports whether the item is known to be waiting for a
@@ -699,6 +737,11 @@ func (q *factoryQueueContext) waiting(i FactoryItem) (string, []string) {
 	if q.slotBlocked(i) {
 		return "slot", nil
 	}
+	// An item placed on no host waits for a lane, saying why: its first
+	// spawn found no eligible host (design H5, decision 3).
+	if q.hostBlocked(i) {
+		return factoryWaitHost, nil
+	}
 	// A item that holds a lane is running, so it is not waiting for CI even
 	// while it is checking: spec §3.1 has a waiting item hold no lane.
 	//
@@ -805,6 +848,8 @@ func (q *factoryQueueContext) waitingOn(i FactoryItem, now time.Time) (string, t
 		return contract.FactoryWaitingDisk, since
 	case "slot":
 		return contract.FactoryWaitingSlot, since
+	case "host":
+		return contract.FactoryWaitingHost, since
 	case "lane":
 		return contract.FactoryWaitingLane, since
 	}

@@ -13432,6 +13432,7 @@ class FactoryItem {
     required this.repoID,
     required this.projectRoot,
     required this.hostID,
+    this.placement,
     required this.branch,
     required this.baseSHA,
     required this.version,
@@ -13475,6 +13476,13 @@ class FactoryItem {
   final String repoID;
   final String projectRoot;
   final String hostID;
+  /// Placement is the host the home placed the item on at its first spawn
+  /// (multi-host factory design H5, decision 3): the host's instance
+  /// identity, the host name it is reached by, and when the home placed it.
+  /// Every later effect for the item goes to that host. It is omitted when
+  /// empty, so an item journalled before placement existed replays
+  /// unchanged.
+  final FactoryPlacement? placement;
   final String branch;
   final String baseSHA;
   final int version;
@@ -13566,6 +13574,10 @@ class FactoryItem {
       repoID: json['repoId'] as String,
       projectRoot: json['projectRoot'] as String,
       hostID: json['hostId'] as String,
+      placement: _objectOrNull(
+        json['placement'],
+        FactoryPlacement.fromJson,
+      ),
       branch: json['branch'] as String,
       baseSHA: json['baseSha'] as String,
       version: (json['version'] as num).toInt(),
@@ -13663,6 +13675,9 @@ class FactoryItem {
     json['repoId'] = repoID;
     json['projectRoot'] = projectRoot;
     json['hostId'] = hostID;
+    if (placement != null) {
+      json['placement'] = placement!.toJson();
+    }
     json['branch'] = branch;
     json['baseSha'] = baseSHA;
     json['version'] = version;
@@ -13735,6 +13750,41 @@ class FactoryItem {
         for (final value in verification!) value.toJson(),
       ];
     }
+    return json;
+  }
+}
+
+/// FactoryPlacement is the host the home placed an item on at its first spawn
+/// (multi-host factory design H5, decision 3): the host's instance identity,
+/// the host name it is reached by, and when the home placed it. It is
+/// journalled once and never moves except by an operator's `move` command
+/// (design H5, decision 5).
+class FactoryPlacement {
+  const FactoryPlacement({
+    required this.instanceID,
+    this.name,
+    required this.at,
+  });
+
+  final String instanceID;
+  final String? name;
+  final String at;
+
+  factory FactoryPlacement.fromJson(Map<String, dynamic> json) {
+    return FactoryPlacement(
+      instanceID: json['instanceId'] as String,
+      name: json['name'] as String?,
+      at: json['at'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['instanceId'] = instanceID;
+    if (name != null) {
+      json['name'] = name;
+    }
+    json['at'] = at;
     return json;
   }
 }
@@ -15898,6 +15948,7 @@ class FactoryQueueEntry {
     required this.lane,
     this.waiting,
     this.on,
+    this.lacks,
     this.provider,
     this.until,
     this.ask,
@@ -15909,10 +15960,15 @@ class FactoryQueueEntry {
   final String itemID;
   final String? rank;
   final bool lane;
-  /// lane | disk | need | not_alongside | target | provider | slot | ci | person
+  /// lane | disk | need | not_alongside | target | provider | slot | host | ci | person
   final String? waiting;
   /// the items a need or not_alongside wait names
   final List<String>? on;
+  /// Lacks names what each host lacks when the item is placed on no host: a
+  /// host wait names every eligible candidate host and what it lacks
+  /// (multi-host factory design H5, decision 3). It is omitted for every
+  /// other wait.
+  final Map<String, List<String>>? lacks;
   /// the paused provider a provider wait names
   final String? provider;
   /// when that provider's pause lifts
@@ -15939,6 +15995,10 @@ class FactoryQueueEntry {
         json['on'],
         (value) => value as String,
       ),
+      lacks: _mapOrNull(
+        json['lacks'],
+        (value) => _list(value, (value) => value as String),
+      ),
       provider: json['provider'] as String?,
       until: json['until'] as String?,
       ask: _objectOrNull(
@@ -15963,6 +16023,9 @@ class FactoryQueueEntry {
     }
     if (on != null) {
       json['on'] = on!;
+    }
+    if (lacks != null) {
+      json['lacks'] = lacks!;
     }
     if (provider != null) {
       json['provider'] = provider;

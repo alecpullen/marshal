@@ -171,6 +171,9 @@ type (
 	FactoryEvent = contract.FactoryEvent
 	// FactoryItem is contract.FactoryItem.
 	FactoryItem = contract.FactoryItem
+	// FactoryPlacement is contract.FactoryPlacement: the host the home
+	// placed an item on at its first spawn.
+	FactoryPlacement = contract.FactoryPlacement
 	// FactoryCommand is contract.FactoryCommand.
 	FactoryCommand = contract.FactoryCommand
 	// FactoryHostSettings is contract.FactoryHostSettings.

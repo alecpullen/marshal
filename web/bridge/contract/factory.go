@@ -1340,16 +1340,23 @@ type FactoryItem struct {
 	// resolve, but it is in no list, no queue and no Floor grouping. It is
 	// deliberately not `closed`, which means its pull request closed or
 	// merged and carries the delivery evidence that implies.
-	State       string            `json:"state"`
-	Stage       string            `json:"stage"`
-	RepoID      string            `json:"repoId"`
-	ProjectRoot string            `json:"projectRoot"`
-	HostID      string            `json:"hostId"`
-	Branch      string            `json:"branch"`
-	BaseSHA     string            `json:"baseSha"`
-	Version     uint64            `json:"version"`
-	Draft       FactoryCreate     `json:"draft"`
-	Approvals   []FactoryApproval `json:"approvals"`
+	State       string `json:"state"`
+	Stage       string `json:"stage"`
+	RepoID      string `json:"repoId"`
+	ProjectRoot string `json:"projectRoot"`
+	HostID      string `json:"hostId"`
+	// Placement is the host the home placed the item on at its first spawn
+	// (multi-host factory design H5, decision 3): the host's instance
+	// identity, the host name it is reached by, and when the home placed it.
+	// Every later effect for the item goes to that host. It is omitted when
+	// empty, so an item journalled before placement existed replays
+	// unchanged.
+	Placement *FactoryPlacement `json:"placement,omitempty"`
+	Branch    string            `json:"branch"`
+	BaseSHA   string            `json:"baseSha"`
+	Version   uint64            `json:"version"`
+	Draft     FactoryCreate     `json:"draft"`
+	Approvals []FactoryApproval `json:"approvals"`
 	// Proposals is the append-only history of plan/specification revisions
 	// proposed against this item. It is optional, so an item journalled
 	// before proposals existed replays unchanged.
@@ -1426,6 +1433,17 @@ type FactoryItem struct {
 	// counting as the current candidate's pass. It is appended last and omitted
 	// when empty, so an item journalled before criteria ran keeps its bytes.
 	Verification []FactoryCriterionEvidence `json:"verification,omitempty"`
+}
+
+// FactoryPlacement is the host the home placed an item on at its first spawn
+// (multi-host factory design H5, decision 3): the host's instance identity,
+// the host name it is reached by, and when the home placed it. It is
+// journalled once and never moves except by an operator's `move` command
+// (design H5, decision 5).
+type FactoryPlacement struct {
+	InstanceID string    `json:"instanceId"`
+	Name       string    `json:"name,omitempty"`
+	At         time.Time `json:"at"`
 }
 
 // FactoryRoundCauseCounts counts an item's rounds by what each was for, as the
@@ -2208,14 +2226,19 @@ type FactoryQueueNext struct {
 // is what the person is being asked and which agent holds the request, so a
 // client can say it and answer it where the agent's own request is answered.
 type FactoryQueueEntry struct {
-	ItemID   string            `json:"itemId"`
-	Rank     string            `json:"rank,omitempty"`
-	Lane     bool              `json:"lane"`
-	Waiting  string            `json:"waiting,omitempty"`  // lane | disk | need | not_alongside | target | provider | slot | ci | person
-	On       []string          `json:"on,omitempty"`       // the items a need or not_alongside wait names
-	Provider string            `json:"provider,omitempty"` // the paused provider a provider wait names
-	Until    *time.Time        `json:"until,omitempty"`    // when that provider's pause lifts
-	Ask      *FactoryWorkerAsk `json:"ask,omitempty"`      // the worker's pending request a person wait carries
+	ItemID  string   `json:"itemId"`
+	Rank    string   `json:"rank,omitempty"`
+	Lane    bool     `json:"lane"`
+	Waiting string   `json:"waiting,omitempty"` // lane | disk | need | not_alongside | target | provider | slot | host | ci | person
+	On      []string `json:"on,omitempty"`      // the items a need or not_alongside wait names
+	// Lacks names what each host lacks when the item is placed on no host: a
+	// host wait names every eligible candidate host and what it lacks
+	// (multi-host factory design H5, decision 3). It is omitted for every
+	// other wait.
+	Lacks    map[string][]string `json:"lacks,omitempty"`
+	Provider string              `json:"provider,omitempty"` // the paused provider a provider wait names
+	Until    *time.Time          `json:"until,omitempty"`    // when that provider's pause lifts
+	Ask      *FactoryWorkerAsk   `json:"ask,omitempty"`      // the worker's pending request a person wait carries
 	// Priority is the item's own tier, EffectivePriority the tier the
 	// scheduler actually uses — the better of its own and every live item that
 	// needs it — and InheritedFrom the item whose priority raised it, or "" when

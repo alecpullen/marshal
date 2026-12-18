@@ -120,7 +120,7 @@ func (f *factoryEffects) hostFor(hostID string) (factoryHost, error) {
 }
 
 func (f *factoryEffects) hostForItem(item FactoryItem) (factoryHost, error) {
-	return f.hostFor(item.HostID)
+	return f.hostFor(factoryItemHost(item))
 }
 
 // hostForWorker resolves the host a worker runs on: its own recorded host when
@@ -769,10 +769,7 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		if err != nil {
 			return out, err
 		}
-		hostID := item.HostID
-		if hostID == "" {
-			hostID = factoryHostLocal
-		}
+		hostID := factoryItemHost(item)
 		// The host's mirror holds the commits the worker will start on before
 		// it is asked to start (design H3, decision 1).
 		if err := f.ensureHostMirror(ctx, hostID, item, factoryHostWantedCommits(item)...); err != nil {
@@ -1044,7 +1041,7 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		}
 		hostID := e.Worker.Host
 		if hostID == "" {
-			hostID = item.HostID
+			hostID = factoryItemHost(item)
 		}
 		// A resumed worker restarts on a commit its host must hold, whichever
 		// runtime it comes back in (design H3, decision 1).

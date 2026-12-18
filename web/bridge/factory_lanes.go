@@ -95,10 +95,10 @@ const (
 // host; before placement, an approval pinned to a host name or the local host
 // places the item there, and "any" leaves placement to choose.
 func factoryPlacedHost(i FactoryItem) string {
-	if i.HostID == "" || i.HostID == factoryHostAny {
-		return ""
+	if i.Placement != nil && i.Placement.Name != "" {
+		return i.Placement.Name
 	}
-	return i.HostID
+	return factoryPinnedHost(i)
 }
 
 // factoryLaneStarted reports whether the item has already started: it has a

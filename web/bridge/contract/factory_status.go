@@ -137,6 +137,12 @@ const (
 	// the state directory's filesystem is below the host's disk floor, so no
 	// new checkout is made until it is above it again.
 	FactoryWaitingDisk = "disk"
+	// FactoryWaitingHost is an item whose first spawn found no eligible host:
+	// it waits for a lane, and the queue entry's Lacks names what each host
+	// lacks — its project is not registered, no grant covers it, its approved
+	// workspace is unavailable, or its capacity admits no lane (multi-host
+	// factory design H5, decision 3).
+	FactoryWaitingHost = "host"
 	// FactoryWaitingProvider is an item the scheduler holds back because the
 	// model provider its next turn runs on is paused after a usage, rate or
 	// quota limit. Nobody has to act: the pause lifts by itself.

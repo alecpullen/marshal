@@ -155,6 +155,10 @@ type FactoryStore struct {
 	items    map[string]FactoryItem
 	requests map[string]factoryRequestEntry
 	seq      uint64
+	// hostKnown answers whether a host name is one the home knows (its local
+	// host or a peer host a grant covers). A nil resolver accepts only the
+	// local host and "any" (multi-host factory design H5, decision 4).
+	hostKnown func(name string) bool
 	// itemSeq is the last sequence that touched each item, so a cursor read
 	// answers which items changed since without re-reading the journal
 	// (factory-manager design D9). It is derived on replay and on every append,
@@ -1606,10 +1610,10 @@ func factoryNormalize(r *FactoryCreate) error {
 		return factoryInputRefusal("config.workspace", "native and workspace are mutually exclusive")
 	}
 	if c.HostID == "" {
-		c.HostID = "local"
+		c.HostID = factoryHostAny
 	}
-	if c.HostID != "local" {
-		return factoryInputRefusal("config.hostId", "factory requires local host")
+	if strings.TrimSpace(c.HostID) == "" {
+		return factoryInputRefusal("config.hostId", "config.hostId must be any, local or a host name")
 	}
 	// The limits are refused one at a time, so the answer names the limit the
 	// request set below zero rather than a fixed first one of the three.
@@ -2402,10 +2406,13 @@ func (s *FactoryStore) CreateHandOver(req FactoryCreate, id, requestID string, p
 // request index binds the request to.
 func (s *FactoryStore) appendDraft(req, resolved FactoryCreate, id, hash string, p *factoryPrincipal, now time.Time) (FactoryItem, error) {
 	now = now.UTC()
+	if e := s.validateHostKnown(resolved.Config.HostID); e != nil {
+		return FactoryItem{}, e
+	}
 	// The journal keeps the request-only source fields out of the draft: what a
 	// draft holds is the text they named and the record of where it came from.
 	draft := factoryStoredDraft(resolved)
-	i := FactoryItem{ID: id, Title: resolved.Title, State: "draft", Version: 1, Draft: draft, RepoID: resolved.Config.RepoID, ProjectRoot: resolved.Config.ProjectRoot, HostID: resolved.Config.HostID, Branch: "marshal/factory/" + id, CreatedAt: now, UpdatedAt: now}
+	i := FactoryItem{ID: id, Title: resolved.Title, State: "draft", Version: 1, Draft: draft, RepoID: resolved.Config.RepoID, ProjectRoot: resolved.Config.ProjectRoot, HostID: factoryLegacyHostID(resolved.Config.HostID), Branch: "marshal/factory/" + id, CreatedAt: now, UpdatedAt: now}
 	// The drafted tier is copied onto the item: the draft is what the authoring
 	// surface edits, the item is what the scheduler reads, and the two are one
 	// value reported twice.
@@ -2640,6 +2647,9 @@ func (s *FactoryStore) ReplaceDraft(id, requestID string, expectedVersion uint64
 		if e := factoryNormalize(&c); e != nil {
 			return e
 		}
+		if e := s.validateHostKnown(c.Config.HostID); e != nil {
+			return e
+		}
 		// The request-only source fields stay out of the journal, exactly as a
 		// create's do: the replacement stores the text and the record of where
 		// it came from.
@@ -2654,7 +2664,7 @@ func (s *FactoryStore) ReplaceDraft(id, requestID string, expectedVersion uint64
 		}
 		// What the work item is about, and which project and repository it
 		// belongs to, cannot move: an edit replaces the content of one draft.
-		if c.Config.RepoID != i.RepoID || c.Config.ProjectRoot != i.ProjectRoot || c.Config.HostID != i.HostID {
+		if c.Config.RepoID != i.RepoID || c.Config.ProjectRoot != i.ProjectRoot || factoryLegacyHostID(c.Config.HostID) != i.HostID {
 			return fmt.Errorf("%w: an edit cannot move a draft to another host, project or repository", ErrFactoryConflict)
 		}
 		// The replacement states the draft's edges, so they are checked against

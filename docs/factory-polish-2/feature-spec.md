@@ -16,6 +16,7 @@ written here. Six plans under `plans/` implement the requirements:
 - `2026-12-18-factory-polish-6-http-surface-plan.md` (R10–R13)
 - `2026-12-18-studio-polish-3-work-item-states-plan.md` (R14–R17)
 - `2026-12-18-studio-polish-4-floor-plan-change-plan.md` (R18–R19)
+- `2026-12-18-factory-polish-7-stale-reviewer-checkout-plan.md` (R20)
 
 The two earlier plans (factory-polish 1 and 2) were approved and their draft
 sources are on `docs/factory-polish-plans`; they are not merged into `main`
@@ -239,6 +240,34 @@ sheet and then `await widget.onDiscard?.call(ids, reason)` without setting
 `_running`; the button's guard is only `_running || _discardTargets.isEmpty`
 (555–560) and `_running` is only ever set by `_run` (363–417).
 
+**F21. A re-review of a head the round moved onto runs in the reviewer whose
+checkout still stands on the replaced head.** `factoryRoundReviewOfAnOlderHead`
+(`factory_controller.go:3288–3305`) is reached in the reviewer-parked join at
+2458–2472: `case factoryRoundReviewOfAnOlderHead(i, *r): kind = "review"; role
+= "reviewer"`. At 2901–2911 a `review` on a parked reviewer becomes `resume` of
+that reviewer (`kind, role, round = "resume", "reviewer", 0`), and the review
+effect then carries `ExpectedHead = r.HeadSHA` (`factoryNextBased`, 1263). A
+forward head adoption moves the round head: `factoryAdoptForwardHead`
+(`factory_adopt_head.go:171–177`, derived at `factory_controller.go:1801`) →
+`factoryHeadAdopted` (148–157) → `factoryRoundAdoptsHead` (121–133). A reviewer
+worker's checkout is cut at the round head only when it is spawned
+(`factory_workers.go:228–235`, `SpawnOptions.Ref`): `fleet.resume`
+(`fleet.go:3685–3780`) restores the runtime on the retained checkout without
+moving it, and `resetReviewerCheckout` (`factory_workers.go:953–`) resets only
+a dirty checkout back to `effect.ExpectedHead`. So the resumed reviewer's
+checkout still stands on the replaced head, and `completeWorkerTurn` refuses
+the finished review: `factory_workers.go:448–449` (`factory: reviewer checkout
+head changed`), wrapped `ErrFactoryUncertain` by `Execute`'s defer (598–604),
+so the effect completes uncertain and the item stops in a recovery decision.
+The ready-item adopted-head path already avoids this: after the draft it
+derives `kind, role = "spawn", "reviewer"` (2624, 2639) — a fresh reviewer cut
+at the adopted head. Evidence: Factory polish 2 item `757d30071914…` —
+`pr_head_adopted` 6e231b5a replacing eccbc9e3 at 03:17:25Z, resume `-19`
+(reviewer `86540d4cf2…`) 03:26:16Z, review `-20` 03:26:47Z, recovery decision
+`factory: reviewer checkout head changed` 03:32:43Z, re-raised 06:11:31Z after
+the turn was collected; Multi-host factory 5 item `82e0d1360ec0…` hit the same
+refusal at 03:48:58Z after `pr_head_adopted` 27eb00e0 at 03:34:21Z.
+
 ### Checked and found sound (so they are not re-audited)
 
 - `factoryStackPlan` kind/branch selection, `restackHave` fetch of both bases,
@@ -331,6 +360,11 @@ sheet and then `await widget.onDiscard?.call(ids, reason)` without setting
   change, wired from the shell the way `WorkItemScreen` wires it.
 - **R19.** `StageStrip` labels never break mid-word: they truncate with an
   ellipsis on one line at every width.
+- **R20.** A review the factory derives for a round head that is not the head
+  its existing reviewer worker's checkout stands on — a forward head adoption
+  (`pr_head_adopted` / `adopt_head`), or a restack that carried no review —
+  is run by a fresh reviewer spawned at the round's head, never by a `review`
+  or `resume` of the reviewer that read the replaced head.
 
 ## Decisions
 
@@ -364,6 +398,13 @@ sheet and then `await widget.onDiscard?.call(ids, reason)` without setting
   existing `onRetryWork` retry; the shell's `_FloorItemHostState._inspector`
   wires the same store calls as `WorkItemScreen`'s wiring at
   `shell.dart:5679–5720`.
+- **D9 (R20).** The derivation compares the round's head (`r.HeadSHA`) with the
+  head the reviewer worker's checkout was cut at, recorded as the `ExpectedHead`
+  of the effect named by that worker's `SpawnEffectID`; when they differ a
+  `review` derived for role reviewer becomes `kind, role = "spawn", "reviewer"`
+  (a fresh checkout at the round's head), mirroring the adopted-head draft
+  path. The existing reviewer row stays as it is (parked). Missing spawn-effect
+  evidence keeps today's behaviour.
 
 ## Non-goals
 

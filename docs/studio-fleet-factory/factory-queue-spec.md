@@ -60,6 +60,19 @@ agent-slot limit, default 1. It is kept by the factory store beside its journal
 `If-Match`. A missing file is the default. A stored value above the slot limit
 is honoured as the slot limit and reported as such.
 
+`hostLanes` gives each host its own lanes value (multi-host factory design H5,
+decision 2); the factory's total is their sum, and a host with no entry uses the
+single `lanes` value on the local host and none on every other host.
+`memoryFloor` is the least memory a host must leave available for lanes
+(1 GiB by default). A host's effective lanes are the smaller of its setting
+and its free slots from its capacity report, and zero while it is below its disk
+floor or under its memory floor. `config.hostId` is a preference or a pin: a
+host name or `local` pins the item there, and `any` (the default for a draft)
+lets placement choose. The store accepts a known host or `any` and refuses an
+unknown host. An existing approval with `local` keeps meaning `local`. With only
+`local` configured, placement always chooses `local` and lanes behave exactly as
+before.
+
 ## 3. Scheduling
 
 ### 3.1 Lanes
@@ -73,6 +86,27 @@ effect stays prepared and is dispatched on a later tick, and the item records
 nothing new. No other effect needs a lane: it runs on a worker that already
 holds one, or on none (`seed` and `publish` use the parked checkout through the
 worker that holds the lane; `create_pr`, `set_ready` and `set_draft` use none).
+
+With more than one host, each host answers a read-only capacity report (its slot
+limit and free slots, free disk above its floor, available memory or unknown,
+and the projects and workspaces it can run for the home). The home reads the
+reports on its scheduling cadence, and treats a stale report as a reachable host
+with unknown capacity: it places nothing new there. Lanes are counted per host;
+an item placed on a host competes only on that host, and a queued item takes a
+lane on any eligible host. #356's priority rule holds within each host, so a
+started item never waits behind a queued one on the host it is placed on.
+
+At an item's first spawn the home places it on one eligible host (project
+registered, grant covering it, workspace or native mode available, capacity
+admitting a lane), choosing a host already holding the item's or a need's
+checkout, then the most free lanes, then the host the operator listed first.
+It journals a `place` record with the host's instance identity, and every later
+effect goes to that host. An item placed on no host waits for a lane and says
+why: the queue entry's `waiting` is `host` and `lacks` names what each host
+lacks. An operator can `move` an item between rounds, only when its latest
+round is published and no worker is running: the move records the new
+placement, asks the old host to release, and the next spawn on the new host
+starts fresh from the published head.
 
 At one lane this differs from today in one way, on purpose: an item waiting
 for CI, at ready or waiting on the person no longer stops the next item from

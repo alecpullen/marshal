@@ -163,6 +163,16 @@ void main() {
     );
   });
 
+  testWidgets('empty without an action draws no button', (tester) async {
+    await pump(tester, const StateMessage.empty(message: 'Nothing here.'));
+    expect(find.text('Nothing here.'), findsOneWidget);
+    expect(
+      find.byType(Btn),
+      findsNothing,
+      reason: 'a screen with no action offers none rather than a no-op',
+    );
+  });
+
   testWidgets('every kind has a constructor', (tester) async {
     final kinds = {
       const StateMessage.loading().kind,

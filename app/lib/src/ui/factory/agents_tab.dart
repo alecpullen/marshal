@@ -24,7 +24,6 @@ class AgentsTab extends StatelessWidget {
       return StateMessage.empty(
         message:
             'No worker yet: the factory starts one when the plan is approved.',
-        action: StateAction('Nothing to do', onTap: () {}),
       );
     }
     return Column(

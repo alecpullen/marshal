@@ -455,7 +455,8 @@ Each screen that shows data handles all of these with `StateMessage`, and a
 test covers each:
 
 - **Loading** — the layout with quiet placeholders; no spinner page.
-- **Empty** — one sentence saying what would appear here and one action.
+- **Empty** — one sentence saying what would appear here, and one action
+  when the screen has one.
 - **Stale** — the last data, plainly marked with its age. Never present old
   data as current, and never infer failure from a lost connection.
 - **Error** — what failed, in plain words, and one action to retry.

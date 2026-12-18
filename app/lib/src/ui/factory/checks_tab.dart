@@ -72,7 +72,6 @@ class _ChecksTabState extends State<ChecksTab> {
     if (!item.hasRound) {
       return StateMessage.empty(
         message: 'No check yet: they are observed once the first round runs.',
-        action: StateAction('Nothing to do', onTap: () {}),
       );
     }
     final checks = [for (final check in item.checks) _check(check)];
@@ -355,7 +354,6 @@ class _ChecksTabState extends State<ChecksTab> {
     StateKind.loading => const StateMessage.loading(lines: 6),
     StateKind.empty => StateMessage.empty(
       message: 'No check yet: they are observed once the first round runs.',
-      action: StateAction('Nothing to do', onTap: () {}),
     ),
     StateKind.stale => const StateMessage.stale(
       age: '4m',

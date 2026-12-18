@@ -695,7 +695,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
           FactoryUsageKind.empty => StateMessage.empty(
             message: 'No usage has been recorded for this item yet.',
             action: widget.onRetryUsage == null
-                ? StateAction('Nothing to do', onTap: () {})
+                ? null
                 : StateAction('Read the usage again', onTap: retry),
           ),
           FactoryUsageKind.stale || FactoryUsageKind.ready => Column(

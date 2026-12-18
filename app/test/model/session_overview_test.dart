@@ -163,7 +163,8 @@ WireNode _completionNode(WireCompletion completion, {String? key}) => WireNode(
 
 WireNode _launchNode(
   int id, {
-  int startedAt = 1000,
+  int at = 4000,
+  int? runningStartedAt,
   String display = 'agent.run',
 }) => WireNode(
   id: 'tool:launch:$id',
@@ -178,9 +179,12 @@ WireNode _launchNode(
         callID: 'call-$id',
         target: 'the child',
         summaryLine: 'started as subagent $id',
-        at: startedAt,
+        at: at,
       ),
     ],
+    running: runningStartedAt == null
+        ? null
+        : WireRunning(startedAt: runningStartedAt),
   ),
 );
 
@@ -1083,7 +1087,7 @@ void main() {
 
     test('a launch row alone never says the child is running', () {
       final store = StackStore.seeded(
-        _stack(extra: [_launchNode(9, startedAt: 4000)]),
+        _stack(extra: [_launchNode(9, at: 4000)]),
       );
 
       final overview = _overview(store);
@@ -1096,17 +1100,39 @@ void main() {
       expect(overview.runningCount, 0);
       expect(
         child.startedAt,
-        DateTime.fromMillisecondsSinceEpoch(4000, isUtc: true),
+        isNull,
+        reason: 'a finished call\'s at is its end, not the child\'s start',
       );
       expect(child.label, 'agent.run');
       store.dispose();
+    });
+
+    test('a launch row uses only a documented running start timestamp', () {
+      final live = StackStore.seeded(
+        _stack(extra: [_launchNode(9, at: 4000, runningStartedAt: 1500)]),
+      );
+      final started = _overview(live).children.single;
+      expect(
+        started.startedAt,
+        DateTime.fromMillisecondsSinceEpoch(1500, isUtc: true),
+        reason: 'running.startedAt is a documented start timestamp',
+      );
+      live.dispose();
+
+      // The finished call's at (its end) never stands in for a start, even
+      // when no running timestamp is present.
+      final endedOnly = StackStore.seeded(
+        _stack(extra: [_launchNode(9, at: 4000)]),
+      );
+      expect(_overview(endedOnly).children.single.startedAt, isNull);
+      endedOnly.dispose();
     });
 
     test('an old stack reconciles launch and completion by subagent id', () {
       final store = StackStore.seeded(
         _stack(
           extra: [
-            _launchNode(7, startedAt: 1000),
+            _launchNode(7, at: 1000),
             _completionNode(
               _completion(
                 id: 7,
@@ -1164,6 +1190,133 @@ void main() {
       expect(overview.children[0].failed, isFalse);
       expect(overview.children[1].done, isTrue);
       expect(overview.children[2].failed, isTrue);
+      expect(overview.runningCount, 0);
+      store.dispose();
+    });
+
+    test('failed true never overrides the explicit outcome word', () {
+      // On the wire the producer sets failed = outcome != done, so stopped,
+      // lost and unknown all arrive with failed: true alongside the word.
+      final store = StackStore.seeded(
+        _stack(
+          band: _band(
+            children: const [
+              WireChildSummary(id: 1, status: 'running', label: 'Stopped'),
+              WireChildSummary(id: 2, status: 'running', label: 'Lost'),
+              WireChildSummary(id: 3, status: 'running', label: 'Silent'),
+            ],
+          ),
+          extra: [
+            _completionNode(
+              _completion(
+                id: 1,
+                outcome: 'stopped',
+                failed: true,
+                endedAt: 1000,
+              ),
+              key: 'completion:sub:1',
+            ),
+            _completionNode(
+              _completion(id: 2, outcome: 'lost', failed: true, endedAt: 1000),
+              key: 'completion:sub:2',
+            ),
+            _completionNode(
+              _completion(
+                id: 3,
+                outcome: 'unknown',
+                failed: true,
+                endedAt: 1000,
+              ),
+              key: 'completion:sub:3',
+            ),
+          ],
+        ),
+      );
+
+      final overview = _overview(store);
+
+      expect(overview.children, hasLength(3));
+      final stopped = overview.children[0];
+      expect(
+        stopped.status,
+        'stopped',
+        reason: 'failed: true accompanies stopped and does not override it',
+      );
+      expect(stopped.failed, isFalse);
+      expect(stopped.running, isFalse);
+      final lost = overview.children[1];
+      expect(lost.status, 'lost');
+      expect(lost.failed, isFalse);
+      final silent = overview.children[2];
+      expect(
+        silent.status,
+        'running',
+        reason:
+            'an unknown outcome is silence, not a failure; the roster stands',
+      );
+      expect(
+        silent.failed,
+        isFalse,
+        reason: 'unknown with failed: true is not an explicit failure',
+      );
+      expect(overview.runningCount, 1);
+      store.dispose();
+    });
+
+    test('failed true resolves a contradicted explicit done', () {
+      final store = StackStore.seeded(
+        _stack(
+          extra: [
+            _completionNode(
+              _completion(id: 1, outcome: 'done', failed: true, endedAt: 1000),
+            ),
+          ],
+        ),
+      );
+
+      final child = _overview(store).children.single;
+      expect(
+        child.status,
+        'failed',
+        reason: 'failed resolves an explicit done vs another terminal word',
+      );
+      expect(child.failed, isTrue);
+      store.dispose();
+    });
+
+    test('an unknown outcome word is reported as unknown, never running', () {
+      final store = StackStore.seeded(
+        _stack(
+          band: _band(
+            children: const [
+              WireChildSummary(id: 1, status: 'running', label: 'Paused'),
+            ],
+          ),
+          extra: [
+            _completionNode(
+              _completion(
+                id: 1,
+                outcome: 'running',
+                failed: true,
+                endedAt: 1000,
+              ),
+              key: 'completion:sub:1',
+            ),
+          ],
+        ),
+      );
+
+      final overview = _overview(store);
+
+      final child = overview.children.single;
+      expect(
+        child.status,
+        'unknown',
+        reason: 'an outcome word this build does not know is never running',
+      );
+      expect(child.running, isFalse);
+      expect(child.done, isFalse);
+      expect(child.failed, isFalse);
       expect(overview.runningCount, 0);
       store.dispose();
     });

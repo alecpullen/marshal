@@ -568,17 +568,20 @@ _StackIndex _indexOf(StackStore store, {required String host}) {
 }
 
 /// A completion's explicit terminal status, or null when it reports none
-/// (an empty or unknown outcome without a failure): silence is not an
-/// outcome.
+/// (an empty or unknown outcome): silence is not an outcome.
+///
+/// The outcome word is authoritative. The producer derives `failed` as
+/// `outcome != done`, so `failed: true` accompanies `stopped`, `lost` and
+/// `unknown` too and must never override them. It is read at most to
+/// resolve an explicit `done` the completion itself contradicts.
 String? _terminalStatus(WireCompletion completion) {
-  if (completion.failed == true) return _failed;
   final outcome = completion.outcome.trim();
   switch (outcome) {
     case '':
     case _unknown:
       return null;
     case _done:
-      return _done;
+      return completion.failed == true ? _failed : _done;
     case _failed:
       return _failed;
     case 'stopped':
@@ -591,9 +594,10 @@ String? _terminalStatus(WireCompletion completion) {
     final code = int.tryParse(outcome.substring('exit '.length).trim());
     if (code != null) return code == 0 ? _done : _failed;
   }
-  // An outcome this build does not know is still reported: kept as it is,
-  // it is not running and not counted as done.
-  return outcome;
+  // An outcome word this build does not know is reported as unknown:
+  // whatever it says, a finished completion is never running and is never
+  // counted as done.
+  return _unknown;
 }
 
 /// Whether [candidate] is the terminal result to keep over [held].
@@ -821,15 +825,12 @@ SessionChild _reconcile(
   );
 }
 
-/// When a launch row started the child: its call's recorded time, never the
-/// row's liveness.
+/// When a launch row started the child: only a documented start timestamp
+/// (`running.startedAt`) says so. A finished call's `at` is when the call
+/// completed, not when the child started, so it never stands in for one.
 DateTime? _launchStarted(WireNode? node) {
   final tool = node?.tool;
   if (tool == null) return null;
-  for (final call in tool.calls ?? const <WireCall>[]) {
-    final at = _timestamp(call.at);
-    if (at != null) return at;
-  }
   return _timestamp(tool.running?.startedAt);
 }
 

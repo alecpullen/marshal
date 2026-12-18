@@ -2063,6 +2063,29 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 						role = "implementer"
 						break
 					}
+					if i.Stack == nil {
+						// The base could not be made and the plan went with it:
+						// re-plan from the needs the journal holds now
+						// (factory-polish D5).
+						plan, _, err := factoryStackPlan(view, i)
+						switch {
+						case errors.Is(err, errFactoryNeedPending):
+							i.State = "checking"
+							return i, nil, nil
+						case err != nil && view == nil:
+							return i, nil, nil
+						case err != nil:
+							factoryDecision(&i, "need_conflict", factoryNeedBlockReason(view, err), now)
+							return i, nil, nil
+						default:
+							plan.State = factoryStackRestacking
+							i.Stack = &plan
+							kind, role = "restack", "implementer"
+						}
+					}
+					if kind == "restack" {
+						break
+					}
 					// The needs could not share a base: the decision the effect
 					// raised is the person's to answer.
 					return i, nil, nil
@@ -3584,8 +3607,15 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 		if e.Kind == "restack" {
 			if outcome.BaseSHA == "" {
 				// The new base itself could not be made: that is the person's
-				// question, and the item plans again once it is answered.
+				// question, and the item plans again once it is answered
+				// (factory-polish D5). The plan goes with the base it cannot
+				// make, so the derivation re-plans from the current needs.
+				needs := factoryRestackConflictNeedIDs(i, outcome.StackConflict)
+				i.Stack = nil
 				factoryDecision(&i, "need_conflict", outcome.Error, now)
+				if i.Decision != nil && len(needs) > 0 {
+					i.Decision.NeedID = needs[0]
+				}
 				return i, nil
 			}
 			// A rebase git could not apply is not a failure: the checkout is back

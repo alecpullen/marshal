@@ -217,6 +217,25 @@ func factoryStackNeedOf(stack FactoryStack, head string) string {
 	return factorySeedShortSHA(head)
 }
 
+// factoryRestackConflictNeedIDs names the needs whose recorded heads are the
+// conflicting ones, in the order the stack records them.
+func factoryRestackConflictNeedIDs(i FactoryItem, heads []string) []string {
+	if i.Stack == nil || len(heads) == 0 {
+		return nil
+	}
+	conflicting := make(map[string]bool, len(heads))
+	for _, head := range heads {
+		conflicting[head] = true
+	}
+	names := make([]string, 0, len(heads))
+	for _, need := range i.Stack.Needs {
+		if need.HeadSHA != "" && conflicting[need.HeadSHA] {
+			names = append(names, need.ItemID)
+		}
+	}
+	return names
+}
+
 // The kinds of need a plan cannot build on. They tell the decision that raises
 // the block which sentence to write; the plan's own wrapped errors are unchanged.
 const (

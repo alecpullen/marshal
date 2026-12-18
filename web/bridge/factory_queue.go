@@ -487,7 +487,7 @@ func factoryNeedsMet(view factoryItemView, i FactoryItem) (met bool, failed, wai
 // which is also the text the person reads — and is read that way, so an item
 // an earlier release parked can still be dropped.
 func factoryDecisionNamesNeed(d *FactoryDecision, id string) bool {
-	if d == nil || d.Kind != "need_failed" {
+	if d == nil || (d.Kind != "need_failed" && d.Kind != "need_conflict") {
 		return false
 	}
 	if d.NeedID != "" {

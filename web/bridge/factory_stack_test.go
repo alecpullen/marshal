@@ -492,3 +492,128 @@ func TestFactoryLegacyItemNeverStacks(t *testing.T) {
 		t.Fatalf("the item does not replay byte for byte:\n%s\n%s", b, again)
 	}
 }
+
+// TestRestackBaseFailureRePlansAndNamesNeeds proves a restack whose new base
+// could not be made does not freeze the plan (factory-polish D5): the effect
+// clears the plan, names the conflicting needs on the need_conflict decision,
+// drop_need answers that decision, and the derivation re-plans the restack from
+// the needs the journal holds now.
+func TestRestackBaseFailureRePlansAndNamesNeeds(t *testing.T) {
+	f := newStackFixture(t)
+	first := f.queue("first")
+	second := f.queue("second")
+	dependent := f.queue("dependent", first.ID, second.ID)
+	firstHead := f.branch(first, "docs/notes.md", "the first need\n")
+	secondHead := f.branch(second, "docs/notes.md", "the second need\n")
+	first = f.ready(first, firstHead)
+	second = f.ready(second, secondHead)
+
+	worker := FactoryWorker{AgentID: "agent-dep", SessionID: "session-dep", Role: "implementer", SpawnEffectID: "spawn-dep"}
+	stacked, err := f.store.Update(dependent.ID, "stacked", dependent.Version, json.RawMessage(`{"stacked":true}`), func(dst *FactoryItem) error {
+		dst.State = "checking"
+		dst.BaseSHA = "old-base"
+		dst.Needs = []string{first.ID, second.ID}
+		dst.Stack = &FactoryStack{
+			BaseBranch: factoryIntegrationBranch(dst.ID), Kind: factoryStackIntegration, State: factoryStackRestacking,
+			Needs: []FactoryStackNeed{{ItemID: first.ID, HeadSHA: firstHead}, {ItemID: second.ID, HeadSHA: secondHead}},
+		}
+		dst.PRs = []FactoryPR{{Number: 2, NodeID: "node-dep", HeadRef: dst.Branch, BaseRef: factoryIntegrationBranch(dst.ID), HeadSHA: "head", BaseSHA: "old-base", State: "open", Draft: true}}
+		dst.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, BaseSHA: "old-base", HeadSHA: "head", TreeSHA: "tree", StartedAt: f.now}}
+		dst.Workers = []FactoryWorker{worker}
+		dst.Effects = []FactoryEffect{
+			{ID: "spawn-dep", Kind: "spawn", Status: "completed", WorkerRole: "implementer", ApprovalRevision: 1, Outcome: &FactoryOutcome{EffectID: "spawn-dep", Confirmed: true, Worker: &worker}},
+			{ID: "implement-1", Kind: "implement", Status: "completed", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1, Outcome: &FactoryOutcome{EffectID: "implement-1", Confirmed: true}},
+			{ID: "publish-1", Kind: "publish", Status: "completed", WorkerRole: "implementer", ApprovalRevision: 1, Outcome: &FactoryOutcome{EffectID: "publish-1", Confirmed: true, HeadSHA: "head", TreeSHA: "tree"}},
+			{ID: "park-1", Kind: "park", Status: "completed", WorkerRole: "implementer", ApprovalRevision: 1, Worker: &worker, Outcome: &FactoryOutcome{EffectID: "park-1", Confirmed: true}},
+		}
+		return nil
+	}, f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view := func(id string) (FactoryItem, bool) {
+		for _, item := range f.store.List() {
+			if item.ID == id {
+				return item, true
+			}
+		}
+		return FactoryItem{}, false
+	}
+	obs := FactoryObservation{BaseSHA: f.base, RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true}
+	got, e, err := advanceFactory(view, stacked, obs, f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e == nil || e.Kind != "restack" {
+		t.Fatalf("a restacking item derived %+v (decision %+v), want a restack", e, got.Decision)
+	}
+
+	// The base could not be made: the two heads conflict and no base is named.
+	failed, err := CompleteFactoryEffect(got, e.ID, FactoryOutcome{EffectID: e.ID, Confirmed: true, Error: "conflict", StackConflict: []string{firstHead, secondHead}}, f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if failed.Stack != nil {
+		t.Fatalf("the failed restack left the plan %+v, want none", failed.Stack)
+	}
+	if failed.Decision == nil || failed.Decision.Kind != "need_conflict" {
+		t.Fatalf("the failed restack raised %+v, want a need_conflict decision", failed.Decision)
+	}
+	named := failed.Decision.NeedID
+	if named != first.ID && named != second.ID {
+		t.Fatalf("the decision names need %q, want one of %s or %s", named, first.ID, second.ID)
+	}
+	// The journal holds what the effect completed with, as the scheduler would
+	// have written it.
+	failed, err = f.store.Update(failed.ID, "restack-failed", failed.Version, json.RawMessage(`{"restack_failed":true}`), func(dst *FactoryItem) error {
+		*dst = failed
+		return nil
+	}, f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dropped, err := f.ctrl.Command(context.Background(), failed.ID, FactoryCommand{
+		RequestID: "drop-named", Kind: "drop_need", ExpectedVersion: failed.Version,
+		Queue: &FactoryQueueCommand{ItemID: named},
+	})
+	if err != nil {
+		t.Fatalf("drop_need for the named need: %v", err)
+	}
+	if dropped.Decision != nil {
+		t.Fatalf("drop_need left the decision %+v", dropped.Decision)
+	}
+	if dropped.State != "queued" {
+		t.Fatalf("drop_need left the item %q, want queued", dropped.State)
+	}
+	remaining := second
+	if named == second.ID {
+		remaining = first
+	}
+
+	// The item re-plans from the needs the journal holds now: a restack whose
+	// plan names the remaining need alone.
+	again, e2, err := advanceFactory(view, dropped, obs, f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e2 == nil || e2.Kind != "restack" {
+		t.Fatalf("after dropping the conflicting need the item derived %+v (decision %+v), want a restack onto the remaining need", e2, again.Decision)
+	}
+	if again.Stack == nil || again.Stack.Kind != factoryStackNeed || len(again.Stack.Needs) != 1 || again.Stack.Needs[0].ItemID != remaining.ID || again.Stack.State != factoryStackRestacking {
+		t.Fatalf("the re-planned stack is %+v, want a restack onto %s alone", again.Stack, remaining.ID)
+	}
+
+	// The needs still conflict: the same failure raises the decision again,
+	// naming the only remaining need, rather than looping silently.
+	failedAgain, err := CompleteFactoryEffect(again, e2.ID, FactoryOutcome{EffectID: e2.ID, Confirmed: true, Error: "conflict", StackConflict: []string{firstHead, secondHead}}, f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if failedAgain.Stack != nil {
+		t.Fatalf("the repeated failure left the plan %+v, want none", failedAgain.Stack)
+	}
+	if failedAgain.Decision == nil || failedAgain.Decision.Kind != "need_conflict" || failedAgain.Decision.NeedID != remaining.ID {
+		t.Fatalf("the repeated conflicting needs raised %+v, want need_conflict naming %s", failedAgain.Decision, remaining.ID)
+	}
+}

@@ -733,6 +733,7 @@ func factoryReviewerStandsAt(i FactoryItem, w *FactoryWorker, head string) bool 
 	}
 	return true
 }
+
 func factoryApprovalConfigForRevision(i FactoryItem, rev uint64) (FactoryConfig, bool) {
 	if len(i.Approvals) < 2 {
 		return FactoryConfig{}, false
@@ -2921,11 +2922,15 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				head = i.Rounds[n-1].HeadSHA
 			}
 			switch {
-			case !factoryReviewerStandsAt(i, w, head):
-				// The reviewer's retained checkout stands on a head the round has
-				// left (a forward head adoption, or a restack that carried no
-				// review): review the head the round stands on with a fresh
-				// reviewer cut at it (D9), as the adopted-head draft path does.
+			case w.Parked && !factoryReviewerStandsAt(i, w, head):
+				// The parked reviewer's retained checkout stands on a head the
+				// round has left (a forward head adoption, or a restack that
+				// carried no review): review the head the round stands on with
+				// a fresh reviewer cut at it (D9), as the adopted-head draft
+				// path does. A live reviewer is left alone: a spawn appends a
+				// row without parking it, so replacing a worker still holding
+				// its lane would leak the lane, and today's refusal stays the
+				// guard for a head that moved mid-turn.
 				kind, role, round = "spawn", "reviewer", 0
 			case w.Parked && len(i.Approvals) > 0 && w.ApprovalRevision != i.Approvals[len(i.Approvals)-1].Revision && factoryReviewerRouteChanged(i, w.ApprovalRevision):
 				// A parked reviewer resumes into review unless its route changed

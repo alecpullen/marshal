@@ -342,6 +342,10 @@ func TestAdoptedHeadReviewSpawnsFreshReviewer(t *testing.T) {
 func TestReviewOfAHeadTheReviewerStandsOnResumes(t *testing.T) {
 	i, published := parkedDeliveryItem(60)
 	reviewParked(t, &i, published)
+	// Only the spawn head and the round head have to agree for the control:
+	// both are newhead. The round's report describes the older head it left
+	// before the reviewer was spawned at newhead and parked, which is what
+	// makes the derivation resume that same reviewer for the new head.
 	i.Workers = append(i.Workers, FactoryWorker{AgentID: "reviewer-agent", SessionID: "reviewer-session", Role: "reviewer", SpawnEffectID: "spawn-reviewer", Parked: true})
 	i.Effects = append(i.Effects, FactoryEffect{ID: "spawn-reviewer", Kind: "spawn", Status: "completed", WorkerRole: "reviewer", ExpectedHead: "newhead", CreatedAt: published})
 	r := &i.Rounds[len(i.Rounds)-1]
@@ -363,5 +367,90 @@ func TestReviewOfAHeadTheReviewerStandsOnResumes(t *testing.T) {
 	}
 	if e.Kind != "review" && !(e.Kind == "resume" && e.WorkerRole == "reviewer") {
 		t.Fatalf("a review of the head the reviewer stands on derived %+v, want the review resumed", e)
+	}
+}
+
+// TestReviewerWithoutSpawnEvidenceKeepsTheReview: missing evidence about the
+// head the reviewer's checkout was cut at keeps today's behaviour (D9). A spawn
+// effect the journal does not hold, a worker naming no spawn effect, and a
+// spawn effect that recorded no head all leave the parked reviewer resumed
+// through the join, never spawned afresh.
+func TestReviewerWithoutSpawnEvidenceKeepsTheReview(t *testing.T) {
+	for name, tc := range map[string]struct {
+		worker FactoryWorker
+		effect *FactoryEffect
+	}{
+		"a spawn effect the journal does not hold": {
+			worker: FactoryWorker{AgentID: "reviewer-agent", SessionID: "reviewer-session", Role: "reviewer", SpawnEffectID: "spawn-absent", Parked: true},
+		},
+		"a worker naming no spawn effect": {
+			worker: FactoryWorker{AgentID: "reviewer-agent", SessionID: "reviewer-session", Role: "reviewer", Parked: true},
+		},
+		"a spawn effect that recorded no head": {
+			worker: FactoryWorker{AgentID: "reviewer-agent", SessionID: "reviewer-session", Role: "reviewer", SpawnEffectID: "spawn-reviewer", Parked: true},
+			effect: &FactoryEffect{ID: "spawn-reviewer", Kind: "spawn", Status: "completed", WorkerRole: "reviewer"},
+		},
+	} {
+		i, published := parkedDeliveryItem(60)
+		reviewParked(t, &i, published)
+		i.Workers = append(i.Workers, tc.worker)
+		if tc.effect != nil {
+			ev := *tc.effect
+			ev.CreatedAt = published
+			i.Effects = append(i.Effects, ev)
+		}
+		r := &i.Rounds[len(i.Rounds)-1]
+		r.Review = &FactoryReport{Outcome: "complete", InputsAccessible: true, BaseSHA: r.BaseSHA, HeadSHA: "oldhead", Findings: []ReviewFinding{}}
+		r.CarriedReviewFrom = ""
+		r.HeadSHA = "newhead"
+		r.CI = nil
+		i.PRs[len(i.PRs)-1].HeadSHA = "newhead"
+
+		passing := waitingObservation(i, "clean", "")
+		passing.CI = &FactoryCI{HeadSHA: "newhead", Complete: true, Checks: []FactoryCheck{{Key: conflictCheck, SHA: "newhead", Status: "completed", Conclusion: "success"}}}
+
+		got, e, err := AdvanceFactory(i, passing, published.Add(time.Minute))
+		if err != nil || e == nil || got.Decision != nil {
+			t.Fatalf("%s: effect=%+v decision=%+v err=%v", name, e, got.Decision, err)
+		}
+		if e.Kind == "spawn" {
+			t.Fatalf("%s: a reviewer with no spawn-head evidence was spawned afresh: %+v", name, e)
+		}
+		if e.Kind != "review" && !(e.Kind == "resume" && e.WorkerRole == "reviewer") {
+			t.Fatalf("%s: derived %+v, want the review kept", name, e)
+		}
+	}
+}
+
+// TestLiveReviewerOnAnOlderCheckoutKeepsTheReview: a reviewer that is not
+// parked with a checkout on an older head keeps today's behaviour instead of
+// being replaced by a fresh spawn. A completed spawn only appends a row, so
+// spawning a fresh reviewer over a live one would leave the live worker
+// holding its lane for good; the review is derived on that live reviewer, as it
+// was before D9, and the checkout refusal stays the recovery guard.
+func TestLiveReviewerOnAnOlderCheckoutKeepsTheReview(t *testing.T) {
+	i, published := parkedDeliveryItem(60)
+	reviewParked(t, &i, published)
+	i.Workers = append(i.Workers, FactoryWorker{AgentID: "reviewer-agent", SessionID: "reviewer-session", Role: "reviewer", SpawnEffectID: "spawn-reviewer", Parked: false})
+	i.Effects = append(i.Effects, FactoryEffect{ID: "spawn-reviewer", Kind: "spawn", Status: "completed", WorkerRole: "reviewer", ExpectedHead: "oldhead", CreatedAt: published})
+	r := &i.Rounds[len(i.Rounds)-1]
+	r.Review = &FactoryReport{Outcome: "complete", InputsAccessible: true, BaseSHA: r.BaseSHA, HeadSHA: "oldhead", Findings: []ReviewFinding{}}
+	r.CarriedReviewFrom = ""
+	r.HeadSHA = "newhead"
+	r.CI = nil
+	i.PRs[len(i.PRs)-1].HeadSHA = "newhead"
+
+	passing := waitingObservation(i, "clean", "")
+	passing.CI = &FactoryCI{HeadSHA: "newhead", Complete: true, Checks: []FactoryCheck{{Key: conflictCheck, SHA: "newhead", Status: "completed", Conclusion: "success"}}}
+
+	got, e, err := AdvanceFactory(i, passing, published.Add(time.Minute))
+	if err != nil || e == nil || got.Decision != nil {
+		t.Fatalf("a live reviewer on an older checkout: effect=%+v decision=%+v err=%v", e, got.Decision, err)
+	}
+	if e.Kind == "spawn" {
+		t.Fatalf("a live reviewer on an older checkout was replaced by a fresh spawn: %+v", e)
+	}
+	if e.Kind != "review" && !(e.Kind == "resume" && e.WorkerRole == "reviewer") {
+		t.Fatalf("a live reviewer on an older checkout derived %+v, want today's review", e)
 	}
 }

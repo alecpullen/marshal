@@ -2,11 +2,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart' hide CheckState;
 import 'package:marshal_app/src/model/factory_store.dart';
 import 'package:marshal_app/src/model/floor_list_model.dart'
-    show floorFoldedPreference, floorFoldedValue;
+    show floorFoldedPreference, floorFoldedValue, planChangeWaitingLabel;
 import 'package:marshal_app/src/model/inbox_model.dart';
 import 'package:marshal_app/src/model/queue_model.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/work_item_model.dart' show stopLabel;
+import 'package:marshal_app/src/ui/factory/plan_change_card.dart';
 import 'package:marshal_app/src/ui/factory/stop_confirm.dart';
 import 'package:marshal_app/src/ui/floor/floor_item_view.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
@@ -74,7 +75,39 @@ void main() {
     needs: ['wo-a'],
   );
 
-  Future<ModelFixture> pumpStudio(WidgetTester tester) async {
+  /// One plan change waiting for the person, as the journal holds it: what the
+  /// Floor's item view draws its card for (studio polish 4, R18).
+  FactoryRevisionProposal planProposal() => FactoryRevisionProposal.fromJson({
+    'id': 'rev-1',
+    'version': 3,
+    'baseRevision': 1,
+    'baseHash': 'hash-1',
+    'plan': '## Task 1\nRead the item.\n## Task 2\nShip it later.\n',
+    'spec': 'Ship the worker rack slots.',
+    'candidateHash': 'candidate-rev-1',
+    'createdBy': 'studio',
+    'autoAssess': true,
+    'status': 'awaiting_authorization',
+    'assessmentState': 'unavailable',
+    'createdAt': '2026-11-17T09:40:00Z',
+    'updatedAt': '2026-11-17T09:40:00Z',
+  });
+
+  /// An item whose plan change waits for the person: the same item the work
+  /// item page draws its card for.
+  FactoryItem planChangeItem() => factoryItem(
+    id: 'wo-c',
+    title: 'Change the plan of the rack slots',
+    state: 'needs_input',
+    project: '/home/u/marshal',
+    decision: stopDecision(),
+    proposals: [planProposal()],
+  );
+
+  Future<ModelFixture> pumpStudio(
+    WidgetTester tester, {
+    List<FactoryItem>? items,
+  }) async {
     tester.view.physicalSize = const Size(1440, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -84,7 +117,7 @@ void main() {
         FixtureHost(
           name: 'local',
           projects: [project('/home/u/marshal')],
-          factoryItems: [stoppedItem(), dependentItem()],
+          factoryItems: items ?? [stoppedItem(), dependentItem()],
         ),
       ], now: now),
     ))!;
@@ -215,5 +248,52 @@ void main() {
         .toList();
     expect(posts, isNotEmpty);
     expect(posts.first.uri, contains('wo-a'));
+  });
+
+  testWidgets('the Floor\'s item view is wired to the plan change', (
+    tester,
+  ) async {
+    final fixture = await pumpStudio(tester, items: [planChangeItem()]);
+
+    final panel = find.byType(FloorItemView);
+    expect(panel, findsOneWidget);
+
+    // The card the work item page draws is drawn here too, with the same
+    // title, and the shell wired its commands to the same store calls
+    // (studio polish 4, R18).
+    expect(
+      find.descendant(of: panel, matching: find.byType(PlanChangeCard)),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: panel, matching: find.text(planChangeWaitingLabel)),
+      findsOneWidget,
+    );
+    expect(
+      tester.widget<FloorItemView>(panel).onAuthorizePlanChange,
+      isNotNull,
+    );
+
+    // Authorizing from the card sends the item's own revision command, naming
+    // the exact proposal, version and candidate the person read.
+    final reads = fixture.requests('local').length;
+    final authorize = find.descendant(
+      of: find.byType(PlanChangeCard),
+      matching: find.text('Authorize'),
+    );
+    await tester.ensureVisible(authorize);
+    await tester.tap(authorize);
+    await settle(tester);
+    await tester.tap(find.text('Authorize').last);
+    await settle(tester);
+
+    final posts = fixture
+        .requests('local')
+        .skip(reads)
+        .where((request) => request.method == 'POST')
+        .toList();
+    expect(posts, isNotEmpty);
+    expect(posts.first.uri, contains('wo-c'));
+    expect(posts.first.body, contains('revision_authorize'));
   });
 }

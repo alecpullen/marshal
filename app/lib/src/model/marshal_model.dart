@@ -1043,7 +1043,16 @@ class MarshalModel extends ChangeNotifier {
   /// It is the app's id and the daemon never sees it as a task — it becomes
   /// the first send's request id, so an id is minted per draft and never
   /// reused: a reused one would replay whatever task it first created.
-  String newDraft() => 'marshal-${_now().millisecondsSinceEpoch}-${++_drafts}';
+  String newDraft() {
+    // A blank draft starts host-local: the projects picked for the task a
+    // person left are not a decision they re-made here. Only an explicit
+    // retainTargets (changing a recorded scope) carries a scope into a draft.
+    if (_chosenTargets.isNotEmpty) {
+      _chosenTargets.clear();
+      notifyListeners();
+    }
+    return 'marshal-${_now().millisecondsSinceEpoch}-${++_drafts}';
+  }
 
   /// The composer text the Floor's *Ask Marshal* opens with (factory-manager
   /// design D10): the item's title in emphasis and, in brackets, the link that
@@ -1208,6 +1217,9 @@ class MarshalModel extends ChangeNotifier {
       _leaveTask();
       _adoptTask(created);
       _draft = null;
+      // The picked scope belonged to the draft: the task carries it now, and
+      // the next draft starts host-local rather than inheriting it.
+      _chosenTargets.clear();
       _save?.call(taskKey(host), created.id);
       notifyListeners();
       await _readAttentionFor(created);

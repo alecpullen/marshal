@@ -127,7 +127,9 @@ class _MarshalPlaceState extends State<MarshalPlace> {
             model: widget.model,
             host: widget.host,
             now: widget.now,
-            onOpen: widget.onOpen,
+            // A place opened from the sheet dismisses it first, so the
+            // conversation or work it opens is not left behind the sheet.
+            onOpen: widget.onOpen == null ? null : _openFromSheet,
             onRetry: widget.onRetry,
           ),
         ),
@@ -136,6 +138,15 @@ class _MarshalPlaceState extends State<MarshalPlace> {
         if (mounted) setState(() {});
       }),
     );
+  }
+
+  /// Opens [place] from the phone sheet: the sheet is dismissed before the
+  /// destination changes, and the initiating control, draft and reading anchor
+  /// are restored.
+  void _openFromSheet(Place place) {
+    final navigator = Navigator.of(context, rootNavigator: true);
+    if (navigator.canPop()) navigator.pop();
+    widget.onOpen?.call(place);
   }
 
   /// New always reaches a blank draft: a fresh id, no text, nothing sent.
@@ -149,8 +160,10 @@ class _MarshalPlaceState extends State<MarshalPlace> {
   /// task itself keeps the scope the daemon recorded.
   void _newDraftForScope() {
     final task = widget.model.task;
-    if (task != null) widget.model.retainTargets(task.scope);
+    // Minting the draft clears the picked scope, so what an explicit change
+    // carries is retained after it.
     final draft = widget.model.newDraft();
+    if (task != null) widget.model.retainTargets(task.scope);
     widget.onOpen?.call(Place.marshalDraft(draft, host: widget.host));
   }
 
@@ -288,7 +301,11 @@ class _MarshalPlaceState extends State<MarshalPlace> {
               Text(
                 _connectionWords(model.status),
                 style: e.small.tint(
-                  model.status == MarshalStatus.ready ? e.muted : e.muted,
+                  model.status == MarshalStatus.ready ||
+                          model.status == MarshalStatus.empty ||
+                          model.status == MarshalStatus.loading
+                      ? e.muted
+                      : e.err,
                 ),
               ),
               Text(scopeSummary, style: e.small.tint(e.muted)),

@@ -295,7 +295,7 @@ class _SupervisorPanelState extends State<SupervisorPanel> {
       if (model.cachedOnly) ...[
         const SizedBox(height: Space.s8),
         Text(
-          'Read ${_age()} ago; ${widget.host} could not be reached to read '
+          'Read ${_age()}; ${widget.host} could not be reached to read '
           'it again, so this answer may be out of date.',
           style: e.small.tint(e.muted),
         ),
@@ -417,9 +417,9 @@ class _SupervisorPanelState extends State<SupervisorPanel> {
         if (assignment.recoveryWords != null)
           'Evidence: ${assignment.recoveryWords}',
         if (assignment.threadId != null) 'Thread: ${assignment.threadId}',
-        'Changed ${relativeAge(at, now)} ago',
+        'Changed ${_ago(at, now)}',
         if (assignment.observedAt != null)
-          'Observed ${relativeAge(assignment.observedAt!, now)} ago',
+          'Observed ${_ago(assignment.observedAt!, now)}',
       ];
       final thread = assignment.threadId;
       events.add(
@@ -445,10 +445,7 @@ class _SupervisorPanelState extends State<SupervisorPanel> {
           at: resultAt,
           title: 'Result reported',
           description: 'The task reported its result back into its thread',
-          lines: [
-            'Result: $result',
-            'Reported ${relativeAge(resultAt, now)} ago',
-          ],
+          lines: ['Result: $result', 'Reported ${_ago(resultAt, now)}'],
         ),
       );
     }
@@ -456,9 +453,16 @@ class _SupervisorPanelState extends State<SupervisorPanel> {
     return events;
   }
 
+  /// How old a timestamp is, in the panel's words: "just now" rather than
+  /// "now ago".
+  static String _ago(DateTime at, DateTime now) {
+    final age = relativeAge(at, now);
+    return age == 'now' ? 'just now' : '$age ago';
+  }
+
   String _age() {
     final age = widget.model.cachedAge ?? Duration.zero;
-    return relativeAge(_now.subtract(age), _now);
+    return _ago(_now.subtract(age), _now);
   }
 
   /// Where an entry opens, in the words the place is named by.

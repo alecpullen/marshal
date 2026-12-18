@@ -1171,7 +1171,7 @@ void main() {
     expect(dispatches, 0, reason: 'changing scope dispatches nothing');
 
     // A starter opens a draft with the prompt as editable text: nothing is
-    // sent and nothing is created.
+    // sent and nothing is created, and the pick does not carry into it.
     await tester.ensureVisible(find.text('Briefing'));
     await tester.tap(find.text('Briefing'));
     await tester.pump();
@@ -1183,6 +1183,11 @@ void main() {
       marshalStarters.first.prompt,
     );
     expect(dispatches, 0, reason: 'a starter prefills text only');
+    expect(
+      model.chosenTargets,
+      isEmpty,
+      reason: 'a starter opens a host-local draft',
+    );
 
     // New always reaches a blank draft with its own id.
     final prefilled = opened!.draft;
@@ -1194,7 +1199,57 @@ void main() {
       model.viewFor(MarshalModel.viewKeyForDraft(opened!.draft!)).draft,
       isEmpty,
     );
+    expect(model.chosenTargets, isEmpty, reason: 'New opens a blank draft');
     expect(dispatches, 0);
+  });
+
+  testWidgets('New after a pick starts a host-local draft', (tester) async {
+    tester.view.physicalSize = const Size(1280, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final model = MarshalModel(
+      host: 'local',
+      tasks: () async => CoordinatorTaskList(tasks: [task('a')]),
+      attention: (id) async => attention(taskID: id),
+      create: (request) async => throw StateError('this test creates nothing'),
+      targets: () async => const [
+        MarshalTarget(host: 'box', projectId: 'p-beta', projectName: 'beta'),
+      ],
+      now: () => now,
+    );
+    addTearDown(model.dispose);
+    await model.load();
+    await model.readTargets();
+
+    Place? opened;
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: MarshalPlace(
+          model: model,
+          host: 'local',
+          now: now,
+          onOpen: (place) => opened = place,
+          onRetry: () {},
+        ),
+      ),
+    );
+    await tester.pump();
+
+    await tester.ensureVisible(find.text('beta'));
+    await tester.tap(find.text('beta'));
+    await tester.pump();
+    expect(model.chosenTargets, hasLength(1));
+
+    await tester.tap(find.text('New conversation').first);
+    await tester.pump();
+    expect(opened?.draft, isNotNull);
+    expect(
+      model.chosenTargets,
+      isEmpty,
+      reason: 'New reaches a blank, host-local draft',
+    );
   });
 
   testWidgets('changing a recorded scope is an explicit new draft', (
@@ -1387,6 +1442,53 @@ void main() {
     await tester.tap(find.byIcon(Glyphs.xmark));
     await tester.pumpAndSettle();
     expect(find.text('Overview'), findsNothing);
+    expect(find.text('Panel'), findsOneWidget);
+  });
+
+  testWidgets('a place opened from the phone sheet dismisses it', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final model = panelModel();
+    addTearDown(model.dispose);
+    Place? opened;
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: MarshalPlace(
+          model: model,
+          host: 'local',
+          now: now,
+          onOpen: (place) => opened = place,
+        ),
+      ),
+    );
+    await tester.pump();
+
+    // An attention row opens its thread in front of the conversation, not
+    // behind the sheet.
+    await tester.tap(find.text('Panel'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Recover the session'));
+    await tester.pumpAndSettle();
+    expect(opened, const Place(PlaceKind.thread, host: 'local', id: 'a-1'));
+    expect(find.text('Overview'), findsNothing);
+    expect(find.text('Panel'), findsOneWidget);
+
+    // A link on the Work tab dismisses the sheet as well.
+    opened = null;
+    await tester.tap(find.text('Panel'));
+    await tester.pumpAndSettle();
+    expect(find.text('Overview'), findsOneWidget);
+    await tester.tap(find.text('Work'));
+    await tester.pump();
+    await tester.tap(find.text('Open Marshal task'));
+    await tester.pumpAndSettle();
+    expect(opened, const Place.marshal(host: 'local', id: 'a'));
+    expect(find.text('HANDOFF'), findsNothing);
     expect(find.text('Panel'), findsOneWidget);
   });
 

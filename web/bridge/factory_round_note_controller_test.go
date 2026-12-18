@@ -43,6 +43,8 @@ func TestFactoryLaterRoundCompleteReportWithoutRoundNoteIsAccepted(t *testing.T)
 // report with no roundNote field is accepted, and the bridge never invents one.
 func TestFactoryLegacyLaterRoundCompleteReportWithoutRoundNoteIsAccepted(t *testing.T) {
 	fx := newSynthFixture(t, "s1")
+	base, _, _ := delegatedRepo(t, fx.dw)
+	fx.dw.item.BaseSHA = base
 	fx.answer = func(factorySynthRequest) (factorySynthResponse, error) {
 		return factorySynthResponse{}, ErrUnsupported{Feature: "synthesize_report"}
 	}
@@ -59,7 +61,7 @@ func TestFactoryLegacyLaterRoundCompleteReportWithoutRoundNoteIsAccepted(t *test
 		synthTurnStack(t, "turn:2", "do the work", nil, legacy),
 		nil)
 	worker := fx.dw.workers[0]
-	effect := FactoryEffect{ID: "op1", Kind: "implement", Round: 2, Worker: &worker}
+	effect := FactoryEffect{ID: "op1", Kind: "implement", Round: 2, Worker: &worker, ExpectedBase: base}
 	out, err := fx.workers.Execute(context.Background(), fx.dw.item, effect)
 	if err != nil {
 		t.Fatalf("a legacy complete later-round report without a round note was refused: %v", err)

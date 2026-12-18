@@ -168,6 +168,9 @@ void main() {
     expect(find.text('Edit file'), findsOneWidget);
     expect(find.text('This detail may be behind.'), findsOneWidget);
     expect(find.text('Try again'), findsOneWidget);
+    // The stale banner reports the last good read's age, never "now ago".
+    expect(find.text('Last updated now ago'), findsNothing);
+    expect(find.textContaining('Last updated'), findsOneWidget);
     // The technical detail waits behind Details.
     expect(find.textContaining('HTTP 502'), findsNothing);
     await tester.tap(find.text('Details'));
@@ -218,7 +221,7 @@ void main() {
     tester,
   ) async {
     final model = await _selected();
-    model.modelRequest = 'No model request is recorded for a subagent.';
+    model.modelRequest = 'The session’s request is not shown for a subagent.';
     await pumpKit(
       tester,
       SizedBox(width: 400, height: 800, child: InspectTab(model: model)),
@@ -230,7 +233,7 @@ void main() {
     await tester.tap(find.text('Model request'));
     await tester.pumpAndSettle();
     expect(
-      find.text('No model request is recorded for a subagent.'),
+      find.text('The session’s request is not shown for a subagent.'),
       findsOneWidget,
     );
   });

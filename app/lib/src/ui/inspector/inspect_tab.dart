@@ -113,8 +113,8 @@ class _InspectTabState extends State<InspectTab> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (kind == StateKind.stale)
-          const StateMessage.stale(
-            age: 'now',
+          StateMessage.stale(
+            age: widget.model.staleAge ?? 'unknown',
             detail: 'This detail may be behind.',
           )
         else

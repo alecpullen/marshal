@@ -609,13 +609,14 @@ Future<void> main() async {
                   // A session's Inspect reopens it before reading again, as its
                   // transcript does: the bridge answers a node only for a session it
                   // tracks (P7 decision 5).
-                  inspectorFor: (host, thread) {
+                  inspectorFor: (host, thread, subagentId) {
                     final client = _clientFor(hosts, host);
                     final models = ThreadInspectorModels(
                       client,
                       agentId: thread.id,
                       sessionId: thread.id,
                       root: thread.project,
+                      subagentId: subagentId,
                       opener: thread.kind == threads.ThreadKind.session
                           ? () => sessionOpens.open(
                               thread.host,

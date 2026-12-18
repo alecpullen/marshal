@@ -184,7 +184,9 @@ class StateMessage extends StatelessWidget {
         e,
         Glyphs.clock,
         e.muted,
-        'Last updated $message ago',
+        message == 'now'
+            ? 'Last updated just now'
+            : 'Last updated $message ago',
         detail,
       ),
       StateKind.error => _line(

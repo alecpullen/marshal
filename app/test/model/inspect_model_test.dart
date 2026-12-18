@@ -588,6 +588,9 @@ void main() {
     expect(model.error, 'the bridge faulted');
     expect(model.technical, contains('HTTP 502'));
 
+    // The stale detail carries the age of the read that last answered: a
+    // failed retry says how old the last good detail is.
+
     // Another selection fails: the old selection's data is not kept.
     bridge.reply(
       'GET',
@@ -609,6 +612,43 @@ void main() {
     expect(model.error, isNull);
     expect(model.technical, isNull);
     expect(model.facts.title, 'Run the bridge suite');
+  });
+
+  test('a stale detail keeps the age of its last good read', () async {
+    final node = NodeDetailResponse(
+      node: WireNode(
+        id: 'n1',
+        kind: 'step',
+        step: WireStep(headline: 'Run the bridge suite'),
+      ),
+      detail: const NodeDetail(),
+    );
+    final path = '/api/sessions/s-1/nodes/n1';
+    bridge.reply('GET', path, _json(node.toJson()));
+    var now = DateTime.utc(2026, 11, 17, 12);
+    final model = InspectModel(client, sessionId: 's-1', now: () => now);
+
+    await model.select('n1');
+    expect(model.staleAge, isNull);
+
+    // The retry fails four minutes after the last read answered: the stale
+    // detail reports the age of that read, not "now".
+    bridge.reply('GET', path, _json({'error': 'the bridge faulted'}, 502));
+    now = now.add(const Duration(minutes: 4));
+    await model.select('n1');
+
+    expect(model.stale, isTrue);
+    expect(model.staleAge, '4m');
+
+    // Another selection clears the age with the facts it belonged to.
+    bridge.reply(
+      'GET',
+      '/api/sessions/s-1/nodes/n2',
+      _json({'error': 'the bridge faulted'}, 502),
+    );
+    await model.select('n2');
+
+    expect(model.staleAge, isNull);
   });
 
   test('a node read names the correct child identity', () async {
@@ -643,7 +683,10 @@ void main() {
       isEmpty,
       reason: 'the last request is the session’s, with no scope for a child',
     );
-    expect(model.modelRequest, 'No model request is recorded for a subagent.');
+    expect(
+      model.modelRequest,
+      'The session’s request is not shown for a subagent.',
+    );
   });
 }
 

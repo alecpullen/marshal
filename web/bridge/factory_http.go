@@ -90,6 +90,13 @@ type factoryPrioritySetter interface {
 	SetPriorityBatch(FactorySetPriorityRequest, time.Time) ([]FactoryItem, error)
 }
 
+// factoryActorPrioritySetter is the priority setter for a transport that knows
+// the caller (factory-polish R10). It is optional, like factorySourceRefresher,
+// so a narrow fake that only knows the actorless form keeps compiling.
+type factoryActorPrioritySetter interface {
+	SetPriorityBatchFor(FactorySetPriorityRequest, *factoryPrincipal, time.Time) ([]FactoryItem, error)
+}
+
 // SetPriorityBatch moves a whole selection into one queue tier (design D5). It
 // is the Studio's batch control and the shape the MCP tool will take: a person
 // marks a programme high or low in one call, and the members keep their order.
@@ -98,6 +105,17 @@ func (a *factoryAPI) SetPriorityBatch(req FactorySetPriorityRequest, now time.Ti
 		return nil, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable)
 	}
 	return a.store.SetPriorityBatch(req, nil, now)
+}
+
+// SetPriorityBatchFor is the batch priority move as the Studio route takes it
+// (factory-polish R10): the same all-or-nothing store call, journalled under
+// the Studio principal so the priority_changed event carries its actor, like the
+// discard and sources/refresh routes already do.
+func (a *factoryAPI) SetPriorityBatchFor(req FactorySetPriorityRequest, p *factoryPrincipal, now time.Time) ([]FactoryItem, error) {
+	if a == nil || a.store == nil {
+		return nil, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable)
+	}
+	return a.store.SetPriorityBatch(req, p, now)
 }
 
 // SetPriorityAuthorized is the batch priority move as an authenticated MCP
@@ -1246,7 +1264,12 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 		if !factoryDecode(w, r, &body) {
 			return
 		}
-		items, err := setter.SetPriorityBatch(body, time.Now().UTC())
+		items, err := func() ([]FactoryItem, error) {
+			if actor, ok := api.(factoryActorPrioritySetter); ok {
+				return actor.SetPriorityBatchFor(body, studioPrincipal(r.Context()), time.Now().UTC())
+			}
+			return setter.SetPriorityBatch(body, time.Now().UTC())
+		}()
 		if err != nil {
 			// A refusal about one item names it, beside the version it is at
 			// now, so a client can say which one to read again instead of

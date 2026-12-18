@@ -218,8 +218,9 @@ class FloorItemView extends StatefulWidget {
 
   /// The plan change waiting for the person (studio polish 4, R18): the same
   /// four callbacks the work item page gives its card, so the Floor's item
-  /// answers the same change with the same commands. Each null leaves its
-  /// control off the card.
+  /// answers the same change with the same commands. A null Reject, Withdraw
+  /// or Repropose leaves that control off the card; a null Authorize draws it
+  /// disabled, as [PlanChangeCard] does.
   final Future<void> Function(String routing, String strategy)?
   onAuthorizePlanChange;
   final Future<void> Function()? onRejectPlanChange;
@@ -536,7 +537,8 @@ class _FloorItemViewState extends State<FloorItemView> {
               onReject: widget.onRejectPlanChange,
               onWithdraw: widget.onWithdrawPlanChange,
               onRepropose: widget.onReproposePlanChange,
-              onRetry: item?.planChange?.authorizedNotApplied == true &&
+              onRetry:
+                  item?.planChange?.authorizedNotApplied == true &&
                       widget.onRetryWork != null
                   ? () => widget.onRetryWork!(const RecoveryChoice())
                   : null,

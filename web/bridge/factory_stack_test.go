@@ -469,6 +469,51 @@ func TestANeedConflictResolvesItselfOnceEveryNeedMerges(t *testing.T) {
 	}
 }
 
+// TestStoppingAnItemIsNotUndoneByTheConflictItAnswered: a person pressed Stop
+// on an item whose need_conflict question the merged needs have since answered.
+// The stop owns the item, so the scheduler neither withdraws the question nor
+// stacks the item again: the item stops with no base made (factory-polish R1,
+// R3).
+func TestStoppingAnItemIsNotUndoneByTheConflictItAnswered(t *testing.T) {
+	f := newStackFixture(t)
+	first := f.queue("first")
+	second := f.queue("second")
+	dependent := f.queue("dependent", first.ID, second.ID)
+	first = f.ready(first, f.branch(first, "docs/notes.md", "the first need\n"))
+	second = f.ready(second, f.branch(second, "docs/notes.md", "the second need\n"))
+	asked := f.schedule(dependent)
+	if asked.Decision == nil || asked.Decision.Kind != "need_conflict" {
+		t.Fatalf("conflicting needs raised no need_conflict decision: %+v", asked.Decision)
+	}
+
+	first = f.merged(first, first.PRs[0].HeadSHA)
+	second = f.merged(second, second.PRs[0].HeadSHA)
+	stopped, err := f.ctrl.Command(context.Background(), asked.ID, FactoryCommand{Kind: "stop", RequestID: "stop-conflict", ExpectedVersion: asked.Version})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stopped.State != "stopping" {
+		t.Fatalf("stop: state=%s", stopped.State)
+	}
+
+	waited := f.schedule(stopped)
+	if waited.State == "queued" || historyHas(waited, "need_conflict_resolved") || historyHas(waited, "need_conflict_answered") {
+		t.Fatalf("the scheduler undid the stop: state=%s decision=%+v history=%+v", waited.State, waited.Decision, waited.History)
+	}
+	if waited.BaseSHA != "" || waited.Stack != nil {
+		t.Fatalf("the stopped item was given base %q and stack %+v", waited.BaseSHA, waited.Stack)
+	}
+	stacks := 0
+	for _, e := range waited.Effects {
+		if e.Kind == "stack" {
+			stacks++
+		}
+	}
+	if stacks != 1 {
+		t.Fatalf("the stopped item was stacked again: %+v", waited.Effects)
+	}
+}
+
 // TestFactoryMergedNeedsStartFromTheTarget proves an item whose needs have all
 // merged starts on the target branch's head, as an item with no needs does
 // (spec §4.2).

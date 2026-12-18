@@ -568,7 +568,12 @@ func factoryApplyDropNeed(i *FactoryItem, c FactoryCommand, now time.Time) error
 	i.Needs = factoryEdges(kept)
 	if factoryDecisionNamesNeed(i.Decision, id) {
 		i.Decision = nil
-		i.State = "queued"
+		if i.State != "stopping" {
+			// A stopping item keeps its stop: the person already asked for it,
+			// and dropping a need answers the question without cancelling the
+			// stop in flight (factory-polish R2).
+			i.State = "queued"
+		}
 	}
 	i.History = append(i.History, FactoryEvent{At: now, Kind: "need_dropped", Message: id})
 	return nil

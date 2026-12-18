@@ -5811,14 +5811,16 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 		// factory does not own has nothing left to advance.
 		return nil
 	}
-	if i.Decision != nil && i.Decision.Kind == "need_conflict" && i.Stack == nil && factoryStackNeverMade(i) && factoryEveryNeedMerged(c.factoryNeedView(), i) {
+	if i.State == "needs_input" && i.Decision != nil && i.Decision.Kind == "need_conflict" && i.Stack == nil && factoryStackNeverMade(i) && factoryEveryNeedMerged(c.factoryNeedView(), i) {
 		// Every need the conflict was about has merged since the question was
 		// raised, so no heads remain that could fail to share a base: the needs
 		// have answered the question themselves. It is withdrawn with a
 		// journalled event and the item returns to the queue, where the gate
-		// below stacks it on the target (factory-polish R3, D3).
+		// below stacks it on the target (factory-polish R3, D3). Only a
+		// pending question is withdrawn, never a stop the person asked for:
+		// a stopping item keeps its stop.
 		if _, err := c.internalUpdate(i, "need_conflict_resolved", func(dst *FactoryItem) error {
-			if dst.Decision == nil || dst.Decision.ID != i.Decision.ID {
+			if dst.Decision == nil || dst.Decision.ID != i.Decision.ID || dst.State != i.State {
 				return ErrFactoryConflict
 			}
 			dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "need_conflict_resolved", Message: "every need the conflict was about has merged; the item is queued to be stacked again"})
@@ -5830,7 +5832,7 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 		}
 		return nil
 	}
-	if i.Stack == nil && len(i.Needs) > 0 && i.Decision == nil && i.State != "queued" && factoryStackNeverMade(i) {
+	if i.State == "repairing" && i.Stack == nil && len(i.Needs) > 0 && i.Decision == nil && factoryStackNeverMade(i) {
 		// The item's needs could not share a base, the question about it has
 		// been answered, and nothing else has run on the item: it returns to
 		// the queue with a journalled event, and the gate below stacks it again

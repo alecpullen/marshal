@@ -1695,6 +1695,8 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				// the restack follow the completed draft.
 				e := factoryNext(&i, "set_draft", "", 0, now)
 				i.State = "checking"
+				i.History = append(i.History, FactoryEvent{At: now, Kind: factoryEventReadyEvidence, EffectID: e.ID,
+					Message: "the ready pull request went back to draft to be retargeted onto the base a need moved to"})
 				return i, e, nil
 			}
 			return i, nil, nil

@@ -48,6 +48,8 @@ class HandoffAssignmentRow {
     this.failure,
     this.reason,
     this.updatedAt,
+    this.host = '',
+    this.recovery,
   });
 
   /// The assignment's identity: what a scoped retry names.
@@ -78,6 +80,18 @@ class HandoffAssignmentRow {
 
   /// When the daemon last changed this assignment: what a row's age counts from.
   final DateTime? updatedAt;
+
+  /// The host that owns the target project and runs this work, when it is not
+  /// the daemon serving the read. Empty says this host.
+  final String host;
+
+  /// What the row says about how current its evidence is, or null when it is
+  /// current or the surface that built the row does not carry it.
+  final String? recovery;
+
+  /// Whether this row's work runs on another daemon than the one serving the
+  /// read, which is what makes its host worth naming on the row.
+  bool get remote => host.trim().isNotEmpty;
 
   /// Whether this assignment is waiting on a person: a submission nobody has
   /// confirmed yet.

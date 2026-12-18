@@ -58,12 +58,19 @@ AgentStatus agent({
 );
 
 /// One project as a test writes one.
-ProjectStatus project(String root, {String? id}) => ProjectStatus(
+ProjectStatus project(
+  String root, {
+  String? id,
+  String? mcpProjectID,
+  String? repoID,
+}) => ProjectStatus(
   id: id,
   root: root,
   available: true,
   trust: TrustState.trustTrusted,
   isolation: 'available',
+  mcpProjectID: mcpProjectID,
+  repoID: repoID,
 );
 
 /// One host the fixture serves, and what its bridge answers with.

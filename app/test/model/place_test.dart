@@ -80,6 +80,35 @@ void main() {
     );
   });
 
+  test('a task and a draft route round trip with their host', () {
+    const tasks = [
+      Place.marshal(),
+      Place.marshal(id: 'a-1'),
+      Place.marshal(host: 'local', id: 'a-1'),
+      Place.marshalDraft('d-1'),
+      Place.marshalDraft('d-1', host: 'local'),
+      Place.marshalDraft('d-1', host: 'strix'),
+    ];
+    for (final place in tasks) {
+      final path = formatPlace(place);
+      expect(parsePlace(path), place, reason: path);
+    }
+    expect(
+      formatPlace(const Place.marshal(host: 'local', id: 'a-1')),
+      '/marshal/local/a-1',
+    );
+    expect(
+      formatPlace(Place.marshalDraft('d-1', host: 'strix')),
+      '/marshal/strix/new/d-1',
+    );
+    // A direct task route names its host, so the same id on another daemon
+    // is a different task rather than a guess.
+    expect(
+      parsePlace('/marshal/box/a-1'),
+      const Place.marshal(host: 'box', id: 'a-1'),
+    );
+  });
+
   test('unknown path is floor', () {
     for (final path in const [
       '/nothing',

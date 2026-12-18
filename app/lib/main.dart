@@ -143,6 +143,10 @@ Future<void> main() async {
       mode: appMode.runsHere ? AppMode.runHere : AppMode.connect,
     ),
   );
+  // One in-flight open per session binding: a cold open that races the
+  // stack's own read sends one `openSession`, and a later one starts again
+  // once the first has settled.
+  final sessionOpens = _SessionOpens();
   final store = FleetStore(
     hosts,
     setupMemory: SetupMemory(
@@ -404,7 +408,11 @@ Future<void> main() async {
                       client,
                       thread.id,
                       opener: thread.kind == threads.ThreadKind.session
-                          ? () => client.openSession(thread.id)
+                          ? () => sessionOpens.open(
+                              thread.host,
+                              thread.id,
+                              () => client.openSession(thread.id),
+                            )
                           : null,
                     );
                   },
@@ -601,15 +609,20 @@ Future<void> main() async {
                   // A session's Inspect reopens it before reading again, as its
                   // transcript does: the bridge answers a node only for a session it
                   // tracks (P7 decision 5).
-                  inspectorFor: (host, thread) {
+                  inspectorFor: (host, thread, subagentId) {
                     final client = _clientFor(hosts, host);
                     final models = ThreadInspectorModels(
                       client,
                       agentId: thread.id,
                       sessionId: thread.id,
                       root: thread.project,
+                      subagentId: subagentId,
                       opener: thread.kind == threads.ThreadKind.session
-                          ? () => client.openSession(thread.id)
+                          ? () => sessionOpens.open(
+                              thread.host,
+                              thread.id,
+                              () => client.openSession(thread.id),
+                            )
                           : null,
                     );
                     return ThreadInspector(
@@ -934,6 +947,30 @@ BridgeClient? _maybeClientFor(HostRegistry hosts, String name) {
     if (host.name == name) return host.client;
   }
   return null;
+}
+
+/// One in-flight open per session binding: a cold open that races the stack's
+/// own read sends one `openSession`, and a later one starts again once the
+/// first has settled. A failed open is the caller's answer, as it was before.
+class _SessionOpens {
+  final _inflight = <String, Future<void>>{};
+
+  Future<void> open(
+    String host,
+    String sessionID,
+    Future<void> Function() open,
+  ) {
+    final key = '$host\u0000$sessionID';
+    final pending = _inflight[key];
+    if (pending != null) return pending;
+    final started = Future<void>.sync(open);
+    late final Future<void> shared;
+    shared = started.whenComplete(() {
+      if (identical(_inflight[key], shared)) _inflight.remove(key);
+    });
+    _inflight[key] = shared;
+    return shared;
+  }
 }
 
 /// The transport of a host this app cannot reach: every request fails with the

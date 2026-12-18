@@ -118,6 +118,35 @@ void main() {
     );
   });
 
+  testWidgets('the permission disclosure closes and reads again', (
+    tester,
+  ) async {
+    var reads = 0;
+    await tester.pumpWidget(
+      show(
+        model(
+          access: ({required projectId, sessionId}) async {
+            reads++;
+            return view();
+          },
+        ),
+      ),
+    );
+    await open(tester);
+    expect(find.text('Read the factory'), findsOneWidget);
+
+    // The disclosure closes and drops its rows; opening it again reads the
+    // permissions afresh rather than reusing a stale answer.
+    await tester.tap(find.text('Factory access'));
+    await tester.pumpAndSettle();
+    expect(find.text('Read the factory'), findsNothing);
+    expect(reads, 1);
+    await tester.tap(find.text('Factory access'));
+    await tester.pumpAndSettle();
+    expect(find.text('Read the factory'), findsOneWidget);
+    expect(reads, 2);
+  });
+
   testWidgets('an unreadable access leaves the task drawn', (tester) async {
     await tester.pumpWidget(
       show(

@@ -609,6 +609,11 @@ class _HandoffBandState extends State<HandoffBand> {
   /// own words.
   static String _description(HandoffAssignmentRow row) {
     final parts = <String>[row.stateWords];
+    if (row.remote) parts.add('on ${row.host.trim()}');
+    final recovery = row.recovery;
+    if (recovery != null && recovery.trim().isNotEmpty) {
+      parts.add(recovery.trim());
+    }
     if (row.threadTitle.trim().isNotEmpty) {
       parts.add('thread: ${row.threadTitle.trim()}');
     }

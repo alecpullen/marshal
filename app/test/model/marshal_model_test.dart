@@ -808,6 +808,142 @@ void main() {
     expect(second.assignments.single.remote, isTrue);
     second.dispose();
   });
+
+  test('a missing remembered task is cleared, and the entry stands', () async {
+    final saved = <String, String?>{'marshal.task.local': 'gone'};
+    final model = MarshalModel(
+      host: 'local',
+      tasks: () async => CoordinatorTaskList(tasks: [task('a')]),
+      attention: (taskId) async => attention(taskId, taskId),
+      create: (request) async => throw StateError('this test creates nothing'),
+      read: (key) => saved[key],
+      save: (key, value) => saved[key] = value,
+      now: () => DateTime(2026, 11, 21, 10),
+    );
+    await model.load();
+    // Nothing is open for a task this host no longer holds, and the memory
+    // names nothing rather than a link that could not open.
+    expect(model.task, isNull);
+    expect(model.draftId, isNull);
+    expect(saved['marshal.task.local'], '');
+    expect(model.status, MarshalStatus.ready);
+    expect(model.tasks.single.id, 'a');
+    model.dispose();
+  });
+
+  test(
+    'two hosts remember their own task, and a direct route selects one',
+    () async {
+      final saved = <String, String?>{};
+      MarshalModel hostModel(String host, List<CoordinatorTask> tasks) =>
+          MarshalModel(
+            host: host,
+            tasks: () async => CoordinatorTaskList(tasks: tasks, host: host),
+            attention: (taskId) async => attention(taskId, taskId),
+            create: (request) async =>
+                throw StateError('this test creates nothing'),
+            read: (key) => saved[key],
+            save: (key, value) => saved[key] = value,
+            now: () => DateTime(2026, 11, 21, 10),
+          );
+
+      final local = hostModel('local', [task('a')]);
+      await local.open(taskId: 'a');
+      final box = hostModel('box', [task('b')]);
+      await box.open(taskId: 'b');
+      expect(saved['marshal.task.local'], 'a');
+      expect(saved[MarshalModel.taskKey('box')], 'b');
+      local.dispose();
+      box.dispose();
+
+      // Each host restores its own last task; the same id elsewhere is a
+      // different task.
+      final resumedLocal = hostModel('local', [task('a')]);
+      await resumedLocal.load();
+      expect(resumedLocal.task!.id, 'a');
+      final resumedBox = hostModel('box', [task('b')]);
+      await resumedBox.load();
+      expect(resumedBox.task!.id, 'b');
+      resumedLocal.dispose();
+      resumedBox.dispose();
+
+      // A history row resumes its own task through the same memory.
+      final history = hostModel('local', [task('a'), task('b')]);
+      await history.load();
+      expect(history.task!.id, 'a');
+      await history.selectTask('b');
+      expect(history.task!.id, 'b');
+      expect(saved['marshal.task.local'], 'b');
+      history.dispose();
+
+      // A direct task route selects what it names, even when another task is
+      // remembered, and the history selection is remembered in turn.
+      final direct = hostModel('local', [task('a'), task('b')]);
+      await direct.open(taskId: 'a');
+      expect(direct.task!.id, 'a');
+      expect(saved['marshal.task.local'], 'a');
+      direct.dispose();
+    },
+  );
+
+  test(
+    'picked targets stay by owner and project, and nothing dispatches',
+    () async {
+      final routes = _Routes();
+      final model = routes.model(
+        targets: const [
+          MarshalTarget(host: 'box', projectId: 'p-1', projectName: 'same'),
+          MarshalTarget(host: 'local', projectId: 'p-1', projectName: 'same'),
+          MarshalTarget(host: 'box', projectId: 'p-2', projectName: 'other'),
+        ],
+      );
+      await model.open(draft: 'd-1');
+      await model.readTargets();
+      expect(model.availableTargets, hasLength(3));
+
+      // The same project id on two hosts is two targets, not one.
+      model.toggleTarget(model.availableTargets[0]);
+      model.toggleTarget(model.availableTargets[1]);
+      expect(model.chosenTargets, hasLength(2));
+      expect(
+        model.chosenTargets.first.key,
+        isNot(model.chosenTargets.last.key),
+      );
+      expect(model.scopeSpansHosts, isTrue);
+      expect(routes.creates, isEmpty, reason: 'picking dispatches nothing');
+
+      // Retaining a recorded scope keeps each owner and project once, and
+      // changing scope dispatches nothing: it only prepares the next draft.
+      model.retainTargets([
+        model.availableTargets[0],
+        model.availableTargets[0],
+        model.availableTargets[2],
+      ]);
+      expect(model.chosenTargets, hasLength(2));
+      expect(model.chosenTargets.map((t) => t.key).toSet(), {
+        model.availableTargets[0].key,
+        model.availableTargets[2].key,
+      });
+      expect(
+        routes.creates,
+        isEmpty,
+        reason: 'changing scope dispatches nothing',
+      );
+
+      // A first send carries the retained targets by owner and project.
+      final first = model.start('d-1', 'Coordinate the flange fix');
+      expect(routes.creates.single.scope, hasLength(2));
+      expect(routes.creates.single.scope!.first.host, 'box');
+      expect(routes.creates.single.scope!.last.projectID, 'p-2');
+      routes.createJobs.single.complete(
+        CoordinatorCreateResult(task: task('t-1'), created: true),
+      );
+      await pumpEventQueue();
+      routes.attentionJobs.single.complete(attention('t-1', 't-1'));
+      await first;
+      model.dispose();
+    },
+  );
 }
 
 /// One handoff read with a worker on another daemon, and the result the task

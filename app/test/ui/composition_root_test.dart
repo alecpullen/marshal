@@ -306,6 +306,10 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
 
+    // The scope is a header disclosure: opening it shows the projects the
+    // draft can name, each with its owning host.
+    await tester.tap(find.text('Scope'));
+    await tester.pump();
     expect(find.text('PROJECTS IN THIS TASK'), findsOneWidget);
     expect(find.text('alpha'), findsOneWidget);
     expect(find.text('beta'), findsOneWidget);

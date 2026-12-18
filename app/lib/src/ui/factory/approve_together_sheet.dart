@@ -189,6 +189,10 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
   List<String>? _ran;
 
   bool _running = false;
+
+  /// Whether a discard is in flight: the sheet is about to close, so its
+  /// buttons wait for the bridge's answer rather than sending it twice.
+  bool _discarding = false;
   String? _error;
 
   /// Each submission's priority refusal, by submission id, shown under its
@@ -298,7 +302,7 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
   /// The reason is optional, so the sheet's primary is never disabled and an
   /// empty note is sent as itself.
   Future<void> _discard(List<String> ids) async {
-    if (_running || ids.isEmpty) return;
+    if (_running || _discarding || ids.isEmpty) return;
     final count = ids.length;
     final reason = await Sheet.show<String>(
       context,
@@ -314,7 +318,10 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
     // null is the sheet being closed; '' is a discard the person gave no note
     // for, which is allowed.
     if (reason == null || !mounted) return;
-    setState(() => _error = null);
+    setState(() {
+      _discarding = true;
+      _error = null;
+    });
     try {
       await widget.onDiscard?.call(ids, reason);
       if (!mounted) return;
@@ -323,6 +330,8 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
       // The refusal is the row's to show, in the bridge's own words, and the
       // drafts stay where they are so the person can act again.
       if (mounted) setState(() => _error = describeFailure(error));
+    } finally {
+      if (mounted) setState(() => _discarding = false);
     }
   }
 
@@ -334,7 +343,11 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
     FactoryPriority priority,
   ) async {
     final set = widget.onSetSubmissionPriority;
-    if (set == null || ids.isEmpty || _settingPriority.contains(submissionID)) {
+    if (set == null ||
+        ids.isEmpty ||
+        _running ||
+        _discarding ||
+        _settingPriority.contains(submissionID)) {
       return;
     }
     setState(() {
@@ -360,7 +373,7 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
 
   /// Runs the programme: one step per order as the bridge decides it.
   Future<void> _run(List<String> ids) async {
-    if (_running || ids.isEmpty) return;
+    if (_running || _discarding || ids.isEmpty) return;
     final plan = List.of(ids);
     setState(() {
       _running = true;
@@ -420,7 +433,7 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
 
   Future<void> _editEdges(ApproveDraft draft) async {
     final edit = widget.onEditEdges;
-    if (edit == null || _running) return;
+    if (edit == null || _running || _discarding) return;
     final changed = await edit(draft.id);
     if (!mounted || changed == null) return;
     setState(() {
@@ -540,11 +553,13 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
                   : (selected.isEmpty
                         ? 'Approve the selected'
                         : 'Approve the ${selected.length} selected'),
-              onTap: _running || selected.isEmpty ? null : () => _run(selected),
+              onTap: _running || _discarding || selected.isEmpty
+                  ? null
+                  : () => _run(selected),
             ),
             Btn(
               'Approve all',
-              onTap: _running || unapproved.isEmpty
+              onTap: _running || _discarding || unapproved.isEmpty
                   ? null
                   : () => _run(unapproved),
             ),
@@ -553,14 +568,16 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
               // instead: a submission that went wrong together goes together
               // (factory-authoring 1 §4.3).
               Btn(
-                discardTogetherLabel,
-                onTap: _running || _discardTargets.isEmpty
+                _discarding ? 'Discarding…' : discardTogetherLabel,
+                onTap: _running || _discarding || _discardTargets.isEmpty
                     ? null
                     : () => _discard(_discardTargets),
               ),
             Btn(
               'Close',
-              onTap: _running ? null : () => Navigator.of(context).maybePop(),
+              onTap: _running || _discarding
+                  ? null
+                  : () => Navigator.of(context).maybePop(),
             ),
           ],
         ),
@@ -625,7 +642,7 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
             const SizedBox(height: Space.s8),
             Btn(
               'Approve the rest',
-              onTap: _running ? null : () => _run(retryIds),
+              onTap: _running || _discarding ? null : () => _run(retryIds),
             ),
           ],
         ],
@@ -724,6 +741,7 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
                       icon: Glyphs.chevron_down,
                       onTap:
                           _running ||
+                              _discarding ||
                               groupUnapproved.isEmpty ||
                               _settingPriority.contains(submission.id)
                           ? null
@@ -734,7 +752,7 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
               if (multiGroup)
                 Btn(
                   'Approve group',
-                  onTap: _running || groupUnapproved.isEmpty
+                  onTap: _running || _discarding || groupUnapproved.isEmpty
                       ? null
                       : () => _run(groupUnapproved),
                 ),
@@ -780,7 +798,7 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
                 Btn(
                   chosen ? 'Selected' : 'Select',
                   icon: chosen ? Glyphs.checkmark : null,
-                  onTap: _running
+                  onTap: _running || _discarding
                       ? null
                       : () => setState(() {
                           if (!_selected.remove(draft.id)) {
@@ -827,7 +845,9 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
                   const SizedBox(width: Space.s8),
                   Btn(
                     'Edges',
-                    onTap: _running ? null : () => _editEdges(draft),
+                    onTap: _running || _discarding
+                        ? null
+                        : () => _editEdges(draft),
                   ),
                 ],
               ],

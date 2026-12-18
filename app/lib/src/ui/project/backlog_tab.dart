@@ -195,7 +195,6 @@ class _BacklogTabState extends State<BacklogTab> {
       return [
         StateMessage.empty(
           message: 'Nothing in the backlog. Add what you want done later.',
-          action: StateAction('Nothing to do', onTap: () {}),
         ),
       ];
     }

@@ -48,7 +48,6 @@ class PullsTab extends StatelessWidget {
       return StateMessage.empty(
         message:
             'No pull request yet: one appears once the work reaches a push.',
-        action: StateAction('Nothing to do', onTap: () {}),
       );
     }
     return Column(

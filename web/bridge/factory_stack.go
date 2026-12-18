@@ -381,23 +381,17 @@ func factoryRestackDue(view factoryItemView, i FactoryItem, o FactoryObservation
 	}
 	if o.PR.Mergeable == "conflicting" {
 		// A rebase git could not apply is answered by the implementer's turn,
-		// not by the same rebase again: the forge goes on saying the pull
-		// request conflicts until that turn publishes, so the word alone would
-		// restack the same conflict on every tick. The conflict is attempted
-		// again only once the branch or the base has changed, which is a head
-		// the repair published (the effect that follows the restack is no longer
-		// the restack) or a need that moved (the journal check below).
+		// not by the same rebase again (unchanged).
 		if factoryRestackRepair(factoryLastEffect(i)) {
 			return factoryRestackNeeded(view, i, o.PR.BaseSHA, nil)
 		}
-		// A stack onto the target branch stands on that branch's head. The
-		// forge's word is news about the base only while the base is not the
-		// one the item already stands on: rebasing onto the head it is on
-		// would repeat itself and change nothing.
-		if i.Stack.Kind == factoryStackTarget && o.TargetHead != "" && o.TargetHead == i.BaseSHA {
-			return factoryRestackNeeded(view, i, o.PR.BaseSHA, nil)
+		// The forge's word says the merge conflicts, not that the base moved.
+		// A target stack stands on that branch's head, so a readable target
+		// head that differs is news; everything else rests on the journal.
+		if i.Stack.Kind == factoryStackTarget && o.TargetHead != "" && o.TargetHead != i.BaseSHA {
+			return true
 		}
-		return true
+		return factoryRestackNeeded(view, i, o.PR.BaseSHA, nil)
 	}
 	// The journal is the evidence, not the forge. A forge reports a pull
 	// request's base as the branch stood when it was opened and never moves it

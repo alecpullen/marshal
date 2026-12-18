@@ -37,6 +37,130 @@ func advanceUnparked(t *testing.T, i FactoryItem, obs FactoryObservation, now ti
 	return got, e
 }
 
+// conflictingStackItem builds a stacked item of one kind in the state a
+// conflicting delivery pull request leaves it: the stack records its needs at the
+// heads the journal observed, and the view holds those needs at the recorded
+// heads. moved is the same view once one need (or, for a target stack, the
+// target head) has moved on: newBase and targetHead are what the item then
+// stands on and what the forge reports.
+func conflictingStackItem(kind string) (item FactoryItem, view, moved factoryItemView, targetHead, newBase string) {
+	now := time.Date(2026, 12, 4, 11, 0, 0, 0, time.UTC)
+	readyNeed := func(id, head string) FactoryItem {
+		return FactoryItem{
+			ID: id, Title: id, Branch: "marshal/factory/" + id, State: "ready",
+			PRs: []FactoryPR{{Number: 1, NodeID: "node-" + id, HeadRef: "marshal/factory/" + id, BaseRef: "main", HeadSHA: head, BaseSHA: "main-base", State: "open"}},
+		}
+	}
+	mergedNeed := func(id, head string) FactoryItem {
+		return FactoryItem{
+			ID: id, Title: id, Branch: "marshal/factory/" + id, State: "closed",
+			PRs: []FactoryPR{{Number: 1, NodeID: "node-" + id, HeadRef: "marshal/factory/" + id, BaseRef: "main", HeadSHA: head, BaseSHA: "main-base", State: "merged"}},
+		}
+	}
+	viewOf := func(items ...FactoryItem) factoryItemView {
+		return func(id string) (FactoryItem, bool) {
+			for _, it := range items {
+				if it.ID == id {
+					return it, true
+				}
+			}
+			return FactoryItem{}, false
+		}
+	}
+	first, second, merged := readyNeed("need-one", "need-one-head-1"), readyNeed("need-two", "need-two-head-1"), mergedNeed("need-three", "need-three-head-1")
+	movedFirst := readyNeed("need-one", "need-one-head-2")
+	var stack FactoryStack
+	var needs []string
+	var recorded []FactoryStackNeed
+	var base string
+	switch kind {
+	case factoryStackNeed:
+		stack = FactoryStack{BaseBranch: first.Branch, Kind: factoryStackNeed, State: factoryStackStacked,
+			Needs: []FactoryStackNeed{{ItemID: first.ID, HeadSHA: "need-one-head-1"}}}
+		needs, recorded, base = []string{first.ID}, []FactoryStackNeed{stack.Needs[0]}, "need-one-head-1"
+		view, moved, newBase = viewOf(first), viewOf(movedFirst), "need-one-head-2"
+	case factoryStackIntegration:
+		branch := factoryIntegrationBranch("dependent")
+		stack = FactoryStack{BaseBranch: branch, Kind: factoryStackIntegration, State: factoryStackStacked,
+			Needs: []FactoryStackNeed{{ItemID: first.ID, HeadSHA: "need-one-head-1"}, {ItemID: second.ID, HeadSHA: "need-two-head-1"}}}
+		needs, recorded, base = []string{first.ID, second.ID}, stack.Needs, "integration-base"
+		view, moved, newBase = viewOf(first, second), viewOf(movedFirst, second), "need-one-head-2"
+	case factoryStackTarget:
+		stack = FactoryStack{BaseBranch: "main", Kind: factoryStackTarget, State: factoryStackStacked,
+			Needs: []FactoryStackNeed{{ItemID: merged.ID, Merged: true}}}
+		needs, recorded, base = []string{merged.ID}, stack.Needs, "old-main"
+		view, moved, newBase = viewOf(merged), viewOf(merged), "old-main"
+		targetHead = "new-main"
+	}
+	item = FactoryItem{
+		ID: "dependent", Title: "dependent", RepoID: "repo", Branch: "marshal/factory/dependent",
+		State: "checking", BaseSHA: base, Needs: needs, Stack: &stack,
+		Approvals: []FactoryApproval{{Revision: 1, Config: FactoryConfig{TargetBranch: "main"}}},
+		PRs:       []FactoryPR{{Number: 2, NodeID: "node-dependent", HeadRef: "marshal/factory/dependent", BaseRef: stack.BaseBranch, HeadSHA: "head", BaseSHA: base, State: "open", Draft: true}},
+		Rounds:    []FactoryRound{{Number: 1, ApprovalRevision: 1, BaseSHA: base, HeadSHA: "head", TreeSHA: "tree", StartedAt: now.Add(-time.Hour)}},
+		Effects: []FactoryEffect{
+			{ID: "implement", Kind: "implement", Status: "completed", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1},
+			{ID: "publish", Kind: "publish", Status: "completed", WorkerRole: "implementer"},
+			{ID: "park", Kind: "park", Status: "completed", WorkerRole: "implementer"},
+		},
+	}
+	stack.Needs = recorded
+	item.Stack = &stack
+	return item, view, moved, targetHead, newBase
+}
+
+// TestFactoryConflictingWordRestacksOnlyAMovedBase proves the forge's word that
+// a delivery pull request conflicts is not by itself news that its base moved
+// (spec §4.3, R4): a stack of any kind whose recorded need heads are still
+// the current heads keeps its base, and only a moved need head or a readable
+// target head that differs from the item's base derives a restack.
+func TestFactoryConflictingWordRestacksOnlyAMovedBase(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	for _, kind := range []string{factoryStackNeed, factoryStackIntegration, factoryStackTarget} {
+		t.Run(kind, func(t *testing.T) {
+			item, view, moved, targetHead, newBase := conflictingStackItem(kind)
+			if factoryRestackDue(view, item, waitingObservation(item, "conflicting", "")) {
+				t.Fatal("an unchanged base under a conflicting pull request derived a restack")
+			}
+			if kind == factoryStackTarget && factoryRestackDue(view, item, waitingObservation(item, "conflicting", item.BaseSHA)) {
+				t.Fatal("a target head the item already stands on derived a restack")
+			}
+			obs := waitingObservation(item, "conflicting", targetHead)
+			if !factoryRestackDue(moved, item, obs) {
+				t.Fatalf("a moved base (target head %q) under a conflicting pull request derived no restack", targetHead)
+			}
+
+			got, e, err := advanceFactory(moved, item, obs, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if e == nil || e.Kind != "restack" {
+				t.Fatalf("the moved base derived %+v (decision %+v), want a restack", e, got.Decision)
+			}
+			// The restack completes on the new base and returns the item's head
+			// unchanged; the forge still says the pull request conflicts.
+			completed, err := CompleteFactoryEffect(got, e.ID, FactoryOutcome{EffectID: e.ID, Confirmed: true, HeadSHA: "head", TreeSHA: "tree", BaseSHA: newBase}, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if completed.Decision != nil {
+				t.Fatalf("the completed restack raised %+v", completed.Decision)
+			}
+			second := waitingObservation(completed, "conflicting", targetHead)
+			if kind == factoryStackTarget {
+				second.TargetHead = newBase
+			}
+			next, again, err := advanceFactory(moved, completed, second, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if again != nil && again.Kind == "restack" {
+				t.Fatalf("the unchanged head was restacked again (decision %+v)", next.Decision)
+			}
+		})
+	}
+}
+
 func restackConflictOutcome(e *FactoryEffect, base string) FactoryOutcome {
 	return FactoryOutcome{EffectID: e.ID, Confirmed: true, BaseSHA: base, Error: factoryRestackConflictReason(base, []string{"app/floor.dart"})}
 }
@@ -47,50 +171,60 @@ func restackConflictOutcome(e *FactoryEffect, base string) FactoryOutcome {
 // every tick. The conflicted restack must instead become the implementer's
 // turn, and the same conflict is not attempted again.
 func TestFactoryRestackConflictIsNotRetriedInATightLoop(t *testing.T) {
-	// The target head is read on every observation of a conflicting pull request,
-	// but a read that failed leaves it empty: the loop must stop either way.
-	for _, target := range []string{"new-main", ""} {
-		t.Run("target head "+target, func(t *testing.T) {
-			i, published := stackedOnMergedNeed()
-			now := published.Add(time.Hour)
-			obs := waitingObservation(i, "conflicting", target)
+	t.Run("moved target head", func(t *testing.T) {
+		i, published := stackedOnMergedNeed()
+		now := published.Add(time.Hour)
+		obs := waitingObservation(i, "conflicting", "new-main")
 
-			got, e := advanceUnparked(t, i, obs, now)
-			if e == nil || e.Kind != "restack" {
-				t.Fatalf("a conflicting stacked PR derived %+v (decision %+v), want a restack", e, got.Decision)
+		got, e := advanceUnparked(t, i, obs, now)
+		if e == nil || e.Kind != "restack" {
+			t.Fatalf("a conflicting stacked PR derived %+v (decision %+v), want a restack", e, got.Decision)
+		}
+		got, err := CompleteFactoryEffect(got, e.ID, restackConflictOutcome(e, "new-main"), now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Decision != nil {
+			t.Fatalf("the conflicted restack raised %+v", got.Decision)
+		}
+
+		// The forge goes on saying the pull request conflicts: the same word
+		// must not restack it again, however many times it is read. Each
+		// pass is a tick that reads the same journal again.
+		for n := 0; n < 3; n++ {
+			obs = waitingObservation(got, "conflicting", "new-main")
+			next, e := advanceUnparked(t, got, obs, now)
+			if e == nil || e.Kind != "implement" {
+				t.Fatalf("pass %d: the conflicted restack derived %+v (decision %+v), want the implementer's turn", n, e, next.Decision)
 			}
-			got, err := CompleteFactoryEffect(got, e.ID, restackConflictOutcome(e, "new-main"), now)
+			if !factoryHistoryHas(next, "restack_conflict") {
+				t.Fatalf("pass %d: the conflict was not journalled", n)
+			}
+			prompt, err := BuildFactoryPrompt(next, *e)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got.Decision != nil {
-				t.Fatalf("the conflicted restack raised %+v", got.Decision)
-			}
-
-			// The forge goes on saying the pull request conflicts: the same word
-			// must not restack it again, however many times it is read. Each
-			// pass is a tick that reads the same journal again.
-			for n := 0; n < 3; n++ {
-				obs = waitingObservation(got, "conflicting", target)
-				next, e := advanceUnparked(t, got, obs, now)
-				if e == nil || e.Kind != "implement" {
-					t.Fatalf("pass %d: the conflicted restack derived %+v (decision %+v), want the implementer's turn", n, e, next.Decision)
-				}
-				if !factoryHistoryHas(next, "restack_conflict") {
-					t.Fatalf("pass %d: the conflict was not journalled", n)
-				}
-				prompt, err := BuildFactoryPrompt(next, *e)
-				if err != nil {
-					t.Fatal(err)
-				}
-				for _, want := range []string{"new-main", "app/floor.dart", "git merge new-main"} {
-					if !strings.Contains(prompt, want) {
-						t.Fatalf("the turn's prompt lacks %q:\n%s", want, prompt)
-					}
+			for _, want := range []string{"new-main", "app/floor.dart", "git merge new-main"} {
+				if !strings.Contains(prompt, want) {
+					t.Fatalf("the turn's prompt lacks %q:\n%s", want, prompt)
 				}
 			}
-		})
-	}
+		}
+	})
+	// A target head that could not be read is not news that the base moved:
+	// the forge's word alone leaves the item on the base it stands on, and the
+	// ordinary next step is derived instead of a restack repeating every tick.
+	t.Run("unreadable target head", func(t *testing.T) {
+		i, published := stackedOnMergedNeed()
+		now := published.Add(time.Hour)
+		got, e := advanceUnparked(t, i, waitingObservation(i, "conflicting", ""), now)
+		if e == nil || e.Kind == "restack" {
+			t.Fatalf("a conflicting PR with no readable target head derived %+v (decision %+v), want no restack", e, got.Decision)
+		}
+		if got.Decision != nil {
+			t.Fatalf("a conflicting PR with no readable target head raised %+v", got.Decision)
+		}
+	})
 }
 
 // TestFactoryRestackConflictNotRestackedOntoTheHeadItStandsOn proves the forge's

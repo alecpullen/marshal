@@ -1171,7 +1171,8 @@ void main() {
     expect(dispatches, 0, reason: 'changing scope dispatches nothing');
 
     // A starter opens a draft with the prompt as editable text: nothing is
-    // sent and nothing is created, and the pick does not carry into it.
+    // sent and nothing is created. The pick made on the entry is the scope the
+    // new draft's first send carries, so it is retained into the draft.
     await tester.ensureVisible(find.text('Briefing'));
     await tester.tap(find.text('Briefing'));
     await tester.pump();
@@ -1184,12 +1185,17 @@ void main() {
     );
     expect(dispatches, 0, reason: 'a starter prefills text only');
     expect(
-      model.chosenTargets,
-      isEmpty,
-      reason: 'a starter opens a host-local draft',
+      model.chosenTargets.single.key,
+      const MarshalTarget(
+        host: 'box',
+        projectId: 'p-beta',
+        projectName: 'beta',
+      ).key,
+      reason: 'the entry’s pick reaches the starter’s draft',
     );
 
-    // New always reaches a blank draft with its own id.
+    // New always reaches a blank draft with its own id, carrying the pick
+    // made on the entry: the entry is the draft New opens.
     final prefilled = opened!.draft;
     await tester.tap(find.text('New conversation').first);
     await tester.pump();
@@ -1199,11 +1205,21 @@ void main() {
       model.viewFor(MarshalModel.viewKeyForDraft(opened!.draft!)).draft,
       isEmpty,
     );
-    expect(model.chosenTargets, isEmpty, reason: 'New opens a blank draft');
+    expect(
+      model.chosenTargets.single.key,
+      const MarshalTarget(
+        host: 'box',
+        projectId: 'p-beta',
+        projectName: 'beta',
+      ).key,
+      reason: 'New after an entry pick carries it into the draft',
+    );
     expect(dispatches, 0);
   });
 
-  testWidgets('New after a pick starts a host-local draft', (tester) async {
+  testWidgets('New after a pick on the entry keeps the picked scope', (
+    tester,
+  ) async {
     tester.view.physicalSize = const Size(1280, 1400);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -1246,9 +1262,13 @@ void main() {
     await tester.pump();
     expect(opened?.draft, isNotNull);
     expect(
-      model.chosenTargets,
-      isEmpty,
-      reason: 'New reaches a blank, host-local draft',
+      model.chosenTargets.single.key,
+      const MarshalTarget(
+        host: 'box',
+        projectId: 'p-beta',
+        projectName: 'beta',
+      ).key,
+      reason: 'New after an entry pick carries it into the draft',
     );
   });
 

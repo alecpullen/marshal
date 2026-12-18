@@ -559,8 +559,75 @@ void main() {
       routes.attentionJobs.single.complete(attention('t-1', 't-1'));
       await first;
       expect(model.task!.id, 't-1');
+      // The task carries the picked scope now: the next draft starts
+      // host-local rather than inheriting a decision the task holds.
+      expect(model.chosenTargets, isEmpty);
     },
   );
+
+  test('New keeps the entry’s pick and drops a draft’s', () async {
+    final routes = _Routes();
+    final model = routes.model(
+      targets: const [
+        MarshalTarget(host: 'box', projectId: 'p-beta', projectName: 'beta'),
+      ],
+    );
+    await model.readTargets();
+    // The entry is the draft New opens: the pick made there is the scope
+    // the new draft's first send carries.
+    model.toggleTarget(model.availableTargets.single);
+    final fromEntry = model.newDraft();
+    expect(model.chosenTargets.single.projectId, 'p-beta');
+    expect(
+      MarshalModel.viewKeyForDraft(fromEntry),
+      isNot(MarshalModel.viewKeyForDraft('')),
+    );
+
+    // A draft's pick was not sent: leaving it for a new conversation drops
+    // the scope that belonged to it, so the next draft starts host-local.
+    await model.open(draft: fromEntry);
+    expect(model.chosenTargets, hasLength(1));
+    final fromDraft = model.newDraft();
+    expect(fromDraft, isNot(fromEntry));
+    expect(model.chosenTargets, isEmpty);
+    expect(model.scopeSpansHosts, isFalse);
+    expect(routes.creates, isEmpty, reason: 'minting dispatches nothing');
+    model.dispose();
+  });
+
+  test('a failed first send keeps the picked scope to retry with', () async {
+    final routes = _Routes();
+    final model = routes.model(
+      targets: const [
+        MarshalTarget(host: 'box', projectId: 'p-beta', projectName: 'beta'),
+      ],
+    );
+    await model.open(draft: 'd-1');
+    await model.readTargets();
+    model.toggleTarget(model.availableTargets.single);
+
+    final failed = model.start('d-1', 'Coordinate the flange fix');
+    routes.createJobs.single.completeError(StateError('offline'));
+    await failed;
+    expect(model.task, isNull);
+    // The draft and its picked scope are still the person's: the retry under
+    // the same request id carries the same scope.
+    expect(model.chosenTargets.single.projectId, 'p-beta');
+
+    final retry = model.start('d-1', 'Coordinate the flange fix');
+    expect(routes.creates, hasLength(2));
+    expect(routes.creates.last.requestID, 'd-1');
+    expect(routes.creates.last.scope!.single.projectID, 'p-beta');
+    routes.createJobs.last.complete(
+      CoordinatorCreateResult(task: task('t-1'), created: true),
+    );
+    await pumpEventQueue();
+    routes.attentionJobs.last.complete(attention('t-1', 't-1'));
+    await retry;
+    expect(model.task!.id, 't-1');
+    expect(model.chosenTargets, isEmpty);
+    model.dispose();
+  });
 
   test('a host-local first send carries no scope at all', () async {
     final routes = _Routes();

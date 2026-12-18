@@ -160,8 +160,8 @@ class _MarshalPlaceState extends State<MarshalPlace> {
   /// task itself keeps the scope the daemon recorded.
   void _newDraftForScope() {
     final task = widget.model.task;
-    // Minting the draft clears the picked scope, so what an explicit change
-    // carries is retained after it.
+    // The new draft carries the recorded scope, retained after minting, and
+    // the task keeps the scope the daemon recorded.
     final draft = widget.model.newDraft();
     if (task != null) widget.model.retainTargets(task.scope);
     widget.onOpen?.call(Place.marshalDraft(draft, host: widget.host));

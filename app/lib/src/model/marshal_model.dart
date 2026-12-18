@@ -1044,10 +1044,13 @@ class MarshalModel extends ChangeNotifier {
   /// the first send's request id, so an id is minted per draft and never
   /// reused: a reused one would replay whatever task it first created.
   String newDraft() {
-    // A blank draft starts host-local: the projects picked for the task a
-    // person left are not a decision they re-made here. Only an explicit
-    // retainTargets (changing a recorded scope) carries a scope into a draft.
-    if (_chosenTargets.isNotEmpty) {
+    // The entry is the draft New opens, so a project picked on the empty
+    // destination is the scope the new draft's first send carries, and
+    // minting the draft keeps it. Leaving a task or a draft for a new one
+    // drops the scope that belonged to it: those picks are not a decision
+    // re-made in a new conversation. Only an explicit retainTargets
+    // (changing a recorded scope) carries a task's scope into a draft.
+    if ((_task != null || _draft != null) && _chosenTargets.isNotEmpty) {
       _chosenTargets.clear();
       notifyListeners();
     }

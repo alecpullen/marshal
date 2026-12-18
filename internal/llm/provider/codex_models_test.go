@@ -188,6 +188,135 @@ func TestCodexModelsWarnsOnLegacyCatalog(t *testing.T) {
 	}
 }
 
+func TestCodexModelsEscalatesPastLegacyCatalog(t *testing.T) {
+	// A stale seed client_version gets a legacy catalog, while a newer one
+	// still gets the current catalog. The fetch must retry rather than serve
+	// the legacy list until someone bumps the constant.
+	var seen []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		version := r.URL.Query().Get("client_version")
+		seen = append(seen, version)
+		w.Header().Set("Content-Type", "application/json")
+		if version == codexModelsClientVersion {
+			_, _ = w.Write([]byte(`{"models":[{"slug":"gpt-5.6-luna","visibility":"list","supported_in_api":true,"priority":1}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(codexCatalogJSON))
+	}))
+	defer server.Close()
+
+	engine, _ := codexTestEngine(t, codexTestToken("acct-abc"))
+	p := newTestCodex(t, server.URL, engine)
+
+	models, err := p.Models(t.Context())
+	if err != nil {
+		t.Fatalf("Models: %v", err)
+	}
+	if len(models) != 5 || models[0].ID != "gpt-6-astra" {
+		t.Fatalf("got %v, want the current catalog after escalating", modelIDs(models))
+	}
+	if len(seen) != 2 {
+		t.Fatalf("requested client_version %v, want the seed then one escalation", seen)
+	}
+	if seen[0] != codexModelsClientVersion {
+		t.Errorf("first client_version = %q, want the seed %q", seen[0], codexModelsClientVersion)
+	}
+	if seen[1] == codexModelsClientVersion {
+		t.Errorf("escalated client_version = %q, want a newer version", seen[1])
+	}
+}
+
+func TestCodexModelsSavesNegotiatedVersion(t *testing.T) {
+	dir := t.TempDir()
+	pc := config.ProviderConfig{Type: "openai_codex", BaseURL: "https://chatgpt.com/backend-api"}
+
+	var seen []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		version := r.URL.Query().Get("client_version")
+		seen = append(seen, version)
+		w.Header().Set("Content-Type", "application/json")
+		if version == codexModelsClientVersion {
+			_, _ = w.Write([]byte(`{"models":[{"slug":"gpt-5.6-luna","visibility":"list","supported_in_api":true,"priority":1}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(codexCatalogJSON))
+	}))
+	defer server.Close()
+
+	engine, _ := codexTestEngine(t, codexTestToken("acct-abc"))
+	p, err := NewOpenAICodex(CodexOptions{
+		Name:           "codex",
+		BaseURL:        server.URL,
+		Engine:         engine,
+		StaticModels:   []string{"gpt-5.6-luna"},
+		DataDir:        dir,
+		ProviderConfig: pc,
+	})
+	if err != nil {
+		t.Fatalf("NewOpenAICodex: %v", err)
+	}
+
+	if _, err := p.Models(t.Context()); err != nil {
+		t.Fatalf("Models: %v", err)
+	}
+	if len(seen) != 2 {
+		t.Fatalf("requested client_version %v, want the seed then one escalation", seen)
+	}
+	c := modelcache.Load(dir)
+	entry, ok := c.Providers["codex"]
+	if !ok {
+		t.Fatal("live fetch did not write a cache entry")
+	}
+	if entry.ClientVersion != seen[1] {
+		t.Errorf("cached client_version = %q, want the negotiated %q", entry.ClientVersion, seen[1])
+	}
+}
+
+func TestCodexModelsReusesNegotiatedVersion(t *testing.T) {
+	dir := t.TempDir()
+	pc := config.ProviderConfig{Type: "openai_codex", BaseURL: "https://chatgpt.com/backend-api"}
+
+	// Seed the cache with a version an earlier fetch negotiated.
+	c := modelcache.Load(dir)
+	c.Providers["codex"] = modelcache.Entry{
+		ConfigHash:    modelcache.HashProvider(pc),
+		Models:        []schema.ModelInfo{{ID: "old-cached-model"}},
+		ClientVersion: "0.900.0",
+		FetchedAt:     time.Now(),
+	}
+	if err := modelcache.Save(dir, c); err != nil {
+		t.Fatalf("seed cache: %v", err)
+	}
+
+	var seen []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.URL.Query().Get("client_version"))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(codexCatalogJSON))
+	}))
+	defer server.Close()
+
+	engine, _ := codexTestEngine(t, codexTestToken("acct-abc"))
+	p, err := NewOpenAICodex(CodexOptions{
+		Name:           "codex",
+		BaseURL:        server.URL,
+		Engine:         engine,
+		StaticModels:   []string{"gpt-5.6-luna"},
+		DataDir:        dir,
+		ProviderConfig: pc,
+	})
+	if err != nil {
+		t.Fatalf("NewOpenAICodex: %v", err)
+	}
+
+	if _, err := p.Models(t.Context()); err != nil {
+		t.Fatalf("Models: %v", err)
+	}
+	if len(seen) != 1 || seen[0] != "0.900.0" {
+		t.Fatalf("requested client_version %v, want the remembered version alone", seen)
+	}
+}
+
 func TestCodexModelsNoLegacyWarningOnCurrentCatalog(t *testing.T) {
 	buf := captureWarnLogs(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -1512,7 +1512,8 @@ func (g *factoryGit) publishIntegrationBase(ctx context.Context, dir string, ite
 	case item.BaseSHA != "" && item.BaseSHA == remote:
 		_, err = g.fleet.git.PushLease(dir, branch, item.BaseSHA, cred)
 	default:
-		_, err = g.fleet.git.PushLease(dir, branch, remote, cred)
+		return fmt.Errorf("factory: integration branch %s was moved outside the factory: remote is %s, the recorded base is %s",
+			branch, factorySeedShortSHA(remote), factorySeedShortSHA(item.BaseSHA))
 	}
 	return err
 }

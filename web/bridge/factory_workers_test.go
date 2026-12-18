@@ -1291,3 +1291,86 @@ func TestFactoryReplacementImplementerOwnsDeliveryBranch(t *testing.T) {
 		})
 	}
 }
+
+// staleReviewerFixture is a reviewer with a real checkout and a live runtime:
+// the checkout stands at one head and the review effect was dispatched for
+// another. The worker row is owned and its session matches, so the head the
+// checkout stands on is the only difference.
+func staleReviewerFixture(t *testing.T, expected string) (*Fleet, *captureTransport, FactoryItem, FactoryEffect, *factoryWorkers) {
+	t.Helper()
+	root := t.TempDir()
+	mustGit(t, root, "init", "--initial-branch=main")
+	mustGit(t, root, "config", "user.email", "test@example.com")
+	mustGit(t, root, "config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("seed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, root, "add", "-A")
+	mustGitAt(t, root, "2026-01-01T00:00:00Z", "commit", "-m", "seed")
+	worker := FactoryWorker{AgentID: "rev-1", SessionID: "s-rev", Role: "reviewer", SpawnEffectID: "spawn-1", ApprovalRevision: 1}
+	ws := NewWorkspace(filepath.Join(t.TempDir(), "fleet.json"))
+	a := Agent{ID: worker.AgentID, Project: root, SessionID: worker.SessionID, SourceKind: "local",
+		FactoryItemID: "item-1", FactoryRole: worker.Role, FactorySpawnEffectID: worker.SpawnEffectID}
+	if err := ws.PutAgent(a); err != nil {
+		t.Fatal(err)
+	}
+	f := NewFleet(ws, "", nil, t.TempDir(), Limits{MaxConcurrent: 1}, "")
+	t.Cleanup(f.Close)
+	tr := &captureTransport{stackResult: turnStack(t, "turn-0", "the previous turn"), results: map[string]json.RawMessage{
+		"session/prompt":   json.RawMessage(`{"stopReason":"end_turn"}`),
+		"session/end_work": json.RawMessage(`{"items":[]}`),
+	}}
+	tr.onRequest = func(method string) error {
+		if method == "session/prompt" {
+			tr.stackResult = turnStack(t, "turn-1", "the report")
+		}
+		return nil
+	}
+	child := &Child{Transport: tr}
+	reg := NewRegistry(child)
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(child.Stop)
+	reg.track(worker.SessionID, AgentPath(root))
+	f.runtimes[worker.AgentID] = &agentRuntime{id: worker.AgentID, root: root, sessionID: worker.SessionID, child: child, reg: reg}
+	f.sessionAgent[worker.SessionID] = worker.AgentID
+	if err := f.slots.acquire(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	item := FactoryItem{ID: "item-1", State: "reviewing",
+		Approvals: []FactoryApproval{{Revision: 1, Plan: "plan", Spec: "spec"}},
+		Rounds:    []FactoryRound{{Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-now"}},
+		Workers:   []FactoryWorker{worker}}
+	effect := FactoryEffect{ID: "review-1", Kind: "review", Status: "dispatched", WorkerRole: "reviewer",
+		Round: 1, ApprovalRevision: 1, Worker: &worker, ExpectedBase: "base", ExpectedHead: expected}
+	w := newFactoryWorkers(f)
+	accessible := true
+	w.synthesize = func(context.Context, factorySynthRequest) (factorySynthResponse, error) {
+		return factorySynthResponse{Outcome: "complete", Summary: "looks fine",
+			InputsAccessible: &accessible, Findings: []factorySynthFinding{}}, nil
+	}
+	return f, tr, item, effect, w
+}
+
+// TestFactoryCompletedReviewOnWrongCheckoutIsDefinitive proves that a review
+// whose own turn completed with the exact reviewer owned and idle, its checkout
+// readable and off the head the review was dispatched for, is a definite invalid
+// review and not an unknown outcome (factory stop recovery F2, R2, R3). The
+// report is discarded as evidence no one can use.
+func TestFactoryCompletedReviewOnWrongCheckoutIsDefinitive(t *testing.T) {
+	_, _, item, effect, w := staleReviewerFixture(t, "expected-head")
+	out, err := w.Execute(context.Background(), item, effect)
+	if err == nil {
+		t.Fatalf("a review on the wrong checkout completed: %+v", out)
+	}
+	if !errors.Is(err, ErrFactoryInvalidResult) {
+		t.Fatalf("the mismatch was not a definite invalid review: %v", err)
+	}
+	if errors.Is(err, ErrFactoryUncertain) {
+		t.Fatalf("the mismatch was classified as an unknown outcome: %v", err)
+	}
+	if out.Report != nil {
+		t.Fatalf("the stale report was kept: %+v", out.Report)
+	}
+}

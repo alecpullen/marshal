@@ -254,6 +254,7 @@ func (a *factoryAPI) createFrom(p *factoryPrincipal, req FactoryCreate) (Factory
 	if err != nil {
 		return FactoryItem{}, err
 	}
+	a.factoryDefaultDraftHost(&resolved.Config)
 	resolved.Config, err = a.factoryResolveOCRConfig(context.Background(), resolved.Config)
 	if err != nil {
 		return FactoryItem{}, err
@@ -519,6 +520,7 @@ func (a *factoryAPI) prepareDraftWithSources(req FactoryCreate) (FactoryCreate, 
 	if err != nil {
 		return FactoryCreate{}, nil, err
 	}
+	a.factoryDefaultDraftHost(&resolved.Config)
 	resolved.Config, err = a.factoryResolveOCRConfig(context.Background(), resolved.Config)
 	if err != nil {
 		return FactoryCreate{}, nil, err
@@ -533,6 +535,20 @@ func (a *factoryAPI) prepareDraftWithSources(req FactoryCreate) (FactoryCreate, 
 		return FactoryCreate{}, nil, err
 	}
 	return resolved, sources, nil
+}
+
+// factoryDefaultDraftHost fills the local host when the home knows only one
+// host and the request named none: with one host configured the factory is
+// unchanged (multi-host factory design H5, decision 6), while a multi-host
+// factory defaults a draft to "any" and lets placement choose (decision 4).
+func (a *factoryAPI) factoryDefaultDraftHost(cfg *FactoryConfig) {
+	if cfg.HostID != "" {
+		return
+	}
+	if a != nil && a.controller != nil && a.controller.factoryMultiHost() {
+		return
+	}
+	cfg.HostID = factoryHostLocal
 }
 
 // CreateDraftAuthorized journals a draft an authenticated MCP client proposed.

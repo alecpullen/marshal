@@ -78,6 +78,12 @@ var factoryCommandSurfaces = map[string]factorySurface{
 	// set_route changes an approved item's routes without a retry, so it
 	// is a run control too, offered wherever the item is not over.
 	"set_route": {Tool: factoryToolAct},
+	// move changes which host an item runs on between rounds: it is an
+	// operator's placement decision made from the Studio's Floor, not a client's
+	// action over a run it was granted (multi-host factory design H5).
+	"move": {
+		StudioOnly: "moving an item between hosts is an operator's placement decision made from the Studio's Floor; no client capability covers moving it",
+	},
 
 	// The queue's order and its edges. Two commands a person makes about how
 	// work is ordered, each with the tool named for it.

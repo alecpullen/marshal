@@ -27,7 +27,7 @@ func (s *FactoryStore) validateHostKnown(host string) error {
 	if s.hostKnown != nil && s.hostKnown(host) {
 		return nil
 	}
-	return fmt.Errorf("%w: config.hostId names unknown host %q", errFactoryInput, host)
+	return fmt.Errorf("%w: config.hostId names unknown host %q; the factory requires local host, any, or a host a grant covers", errFactoryInput, host)
 }
 
 // factoryHostPreference is the hostId an item's approval in force (or draft,

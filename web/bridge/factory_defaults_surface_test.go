@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -111,6 +112,28 @@ func TestDefaultsRouteAnswersTheView(t *testing.T) {
 	rec = doReq(t, f.srv, http.MethodGet, "/api/factory/defaults?projectRoot=relative/path", nil, f.headers())
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("a relative root answered %d, want 400", rec.Code)
+	}
+}
+
+// TestFactoryDefaultsRefusesAnUnregisteredProjectRoot proves both
+// project-scoped factory reads refuse an absolute root the fleet does not know
+// with 404 not_found, while the registered root still answers 200
+// (factory-polish R13).
+func TestFactoryDefaultsRefusesAnUnregisteredProjectRoot(t *testing.T) {
+	f := newFactoryDefaultsFixture(t)
+	unregistered := filepath.Join(t.TempDir(), "not-a-marshal-project")
+	for _, path := range []string{"/api/factory/settings-version", "/api/factory/defaults"} {
+		rec := doReq(t, f.srv, http.MethodGet, path+"?projectRoot="+url.QueryEscape(unregistered), nil, f.headers())
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("%s for an unregistered root answered %d, body %s, want 404", path, rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), `"code":"not_found"`) {
+			t.Fatalf("%s for an unregistered root answered %s, want code not_found", path, rec.Body.String())
+		}
+		rec = doReq(t, f.srv, http.MethodGet, path+"?projectRoot="+url.QueryEscape(f.root), nil, f.headers())
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s for the registered root answered %d, body %s", path, rec.Code, rec.Body.String())
+		}
 	}
 }
 

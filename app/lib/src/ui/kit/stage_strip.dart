@@ -15,6 +15,9 @@ import 'vocabulary.dart';
 /// The strip has no fifth stage. An item that is ending says so in [endWord],
 /// beneath it, because stopping, stopped and closed are states of the work
 /// rather than stages of it.
+///
+/// A stage name longer than its segment truncates with an ellipsis rather than
+/// wrapping (design-system.md §3), so "Implement" is never broken mid-word.
 class StageStrip extends StatelessWidget {
   const StageStrip({
     super.key,
@@ -54,6 +57,9 @@ class StageStrip extends StatelessWidget {
               Expanded(
                 child: Text(
                   label,
+                  maxLines: 1,
+                  softWrap: false,
+                  overflow: TextOverflow.ellipsis,
                   style: index == current
                       ? e.bodyStrong
                       : e.small.tint(e.faint),

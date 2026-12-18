@@ -44,6 +44,10 @@ type factoryAPI struct {
 var errFactoryConfig = errors.New("factory configuration or capability unsupported")
 var errFactoryInput = errors.New("invalid factory input")
 
+// errFactoryTooLarge is a factory request body past factoryRequestLimit, the
+// 413 too_large class the sibling decoders answer (factory-polish R12).
+var errFactoryTooLarge = errors.New("factory request body too large")
+
 // factoryStudioRevisionActor is the identity a Studio plan-revision command is
 // journalled under. It is derived here, on the server side of the transport:
 // FactoryCommand and FactoryRevisionCommand carry no field that could name an
@@ -1728,8 +1732,14 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 }
 func factoryDecode(w http.ResponseWriter, r *http.Request, dst any) bool {
 	raw, err := io.ReadAll(io.LimitReader(r.Body, factoryRequestLimit+1))
-	if err != nil || len(raw) > factoryRequestLimit {
-		factoryWriteError(w, fmt.Errorf("%w: body exceeds 2 MiB", errFactoryInput), "", 0)
+	if len(raw) > factoryRequestLimit {
+		factoryWriteError(w, fmt.Errorf("%w: body exceeds 2 MiB", errFactoryTooLarge), "", 0)
+		return false
+	}
+	if err != nil {
+		// A read failure is not the body being over the limit: the old
+		// decoder reported both as "body exceeds 2 MiB" (factory-polish R12).
+		factoryWriteError(w, fmt.Errorf("%w: the request body could not be read", errFactoryInput), "", 0)
 		return false
 	}
 	dec := json.NewDecoder(strings.NewReader(string(raw)))
@@ -1752,6 +1762,8 @@ func factoryWriteError(w http.ResponseWriter, err error, id string, expected uin
 		status, code = 404, "not_found"
 	case errors.Is(err, ErrFactoryConflict):
 		status, code = 409, "conflict"
+	case errors.Is(err, errFactoryTooLarge):
+		status, code = http.StatusRequestEntityTooLarge, "too_large"
 	case errors.Is(err, errFactoryConfig), errors.Is(err, ErrFactoryForgeUnsupported):
 		status, code = 422, "unsupported"
 	case errors.Is(err, ErrFactoryUnavailable), errors.Is(err, ErrFactoryLocked), errors.Is(err, ErrFactoryCorrupt):

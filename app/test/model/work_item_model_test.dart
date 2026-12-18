@@ -1689,6 +1689,46 @@ void main() {
     expect(WorkItemView.of('local', factoryItem()).workerID, isEmpty);
   });
 
+  test('the view names the worker the unconfirmed effect names', () {
+    final implementer = factoryWorker(agentId: 'agent-1', role: 'implementer');
+    final reviewer = factoryWorker(
+      agentId: 'agent-2',
+      role: 'reviewer',
+      spawnEffectId: 'effect-reviewer',
+    );
+    final view = WorkItemView.of(
+      'local',
+      factoryItem(
+        state: 'recovering',
+        decision: decisionOf('recovery'),
+        workers: [implementer, reviewer],
+        effects: [
+          factoryEffect('implement', status: 'uncertain', worker: implementer),
+        ],
+      ),
+    );
+    expect(
+      view.workerID,
+      'agent-1',
+      reason: 'the worker whose turn nobody can read',
+    );
+
+    // With every effect completed, the attestation falls back to the last
+    // worker.
+    final settled = WorkItemView.of(
+      'local',
+      factoryItem(
+        state: 'recovering',
+        decision: decisionOf('recovery'),
+        workers: [implementer, reviewer],
+        effects: [
+          factoryEffect('implement', status: 'completed', worker: implementer),
+        ],
+      ),
+    );
+    expect(settled.workerID, 'agent-2');
+  });
+
   test(
     'the view carries the bridge\u2019s priority and whether it is set-able',
     () {

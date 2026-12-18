@@ -168,11 +168,7 @@ func (c *FactoryController) stopWorker(ctx context.Context, itemID string, cmd F
 	// The attestation is about the worker whose effect is unconfirmed when the
 	// last effect names one, and about the item's last worker otherwise — the
 	// worker the settled path below attests (factory-polish R4).
-	named := saved.Workers[len(saved.Workers)-1]
-	if last := factoryLastEffect(saved); last != nil && (last.Status == "dispatched" || last.Status == "uncertain") {
-		named = factoryAttestedWorker(saved, last)
-	}
-	reason := factoryStopWorkerReason(named, stopped, cmd.Reason)
+	reason := factoryStopWorkerReason(factoryAttestationWorker(saved), stopped, cmd.Reason)
 	// With every effect settled there is no effect for the reconcile pass to
 	// attest on, and the worker the stop parked on the agent record would read
 	// as settled there: the attestation is recorded here, as recover records it

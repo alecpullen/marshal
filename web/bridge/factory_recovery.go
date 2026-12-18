@@ -1307,6 +1307,23 @@ func factoryAttestedWorker(item FactoryItem, e *FactoryEffect) FactoryWorker {
 	return item.Workers[len(item.Workers)-1]
 }
 
+// factoryAttestationWorker is the worker an attestation on item is about when
+// it is chosen from the item alone: the worker the item's last effect names
+// while that effect is still dispatched or uncertain, and the item's last
+// worker otherwise. The command's pre-check, stopWorker and the person's
+// recover all choose it, so a reason that names the worker the refusal
+// demands is never refused by the pre-check for naming another (factory-polish
+// R4).
+func factoryAttestationWorker(item FactoryItem) FactoryWorker {
+	if last := factoryLastEffect(item); last != nil && (last.Status == "dispatched" || last.Status == "uncertain") {
+		return factoryAttestedWorker(item, last)
+	}
+	if len(item.Workers) == 0 {
+		return FactoryWorker{}
+	}
+	return item.Workers[len(item.Workers)-1]
+}
+
 // factoryAttestationRefusal says why an operator's attestation that the
 // previous worker stopped cannot settle effect e, or "" when it can. The
 // attestation stands in for evidence the bridge cannot read, so it is refused

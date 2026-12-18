@@ -643,9 +643,17 @@ func floorKindActions(item contract.FactoryItem, kind, note string) []floorAskAc
 	return []floorAskAction{{Label: "Retry", Kind: "retry", Note: note}}
 }
 
-// floorWorkerIDOf is the last worker's agent id, or "": the worker that was
-// running is the one an attestation names (work_item_model.dart's workerIDOf).
+// floorWorkerIDOf is the worker an attestation on item names, or "": the worker
+// its last effect names while that effect is still dispatched or uncertain,
+// and the item's last worker otherwise (work_item_model.dart's workerIDOf;
+// web/bridge/factory_recovery.go's factoryAttestationWorker, factory-polish
+// R4).
 func floorWorkerIDOf(item contract.FactoryItem) string {
+	if n := len(item.Effects); n > 0 {
+		if last := item.Effects[n-1]; (last.Status == "dispatched" || last.Status == "uncertain") && last.Worker != nil {
+			return last.Worker.AgentID
+		}
+	}
 	if len(item.Workers) == 0 {
 		return ""
 	}

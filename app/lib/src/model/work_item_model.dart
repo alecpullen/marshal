@@ -877,10 +877,19 @@ String roleWords(String role) => switch (role) {
 bool offersStopWorker(FactoryItemStatus? status) =>
     status?.actions?.contains('stop_worker') ?? false;
 
-/// The last worker's agent id, or "": what an attestation names, because the
-/// worker that was running is the one a person says has stopped.
-String workerIDOf(FactoryItem item) =>
-    item.workers.isEmpty ? '' : item.workers.last.agentID;
+/// The worker an attestation names, or "": the worker the item's last effect
+/// names while that effect is still dispatched or uncertain, and the item's
+/// last worker otherwise, because the worker whose turn nobody can read is the
+/// one a person says has stopped (factory-polish R4).
+String workerIDOf(FactoryItem item) {
+  final last = item.effects.isEmpty ? null : item.effects.last;
+  if (last != null &&
+      (last.status == 'dispatched' || last.status == 'uncertain') &&
+      last.worker != null) {
+    return last.worker!.agentID;
+  }
+  return item.workers.isEmpty ? '' : item.workers.last.agentID;
+}
 
 /// The models [client]'s host serves, for a retry's picker: the discovery
 /// cache unioned with the refs its config names, read once when an item's

@@ -7187,7 +7187,7 @@ func (c *FactoryController) command(ctx context.Context, itemID string, cmd Fact
 			if len(before.Workers) == 0 {
 				return FactoryItem{}, fmt.Errorf("%w: the item has no worker whose stop could be confirmed", ErrFactoryConflict)
 			}
-			if worker := before.Workers[len(before.Workers)-1].AgentID; !strings.Contains(cmd.Reason, worker) {
+			if worker := factoryAttestationWorker(before).AgentID; !strings.Contains(cmd.Reason, worker) {
 				return FactoryItem{}, fmt.Errorf("%w: the reason must name the worker %s that is confirmed stopped", ErrFactoryConflict, worker)
 			}
 		}

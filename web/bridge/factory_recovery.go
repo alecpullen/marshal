@@ -320,13 +320,15 @@ func (c *FactoryController) executing(id string) bool {
 // worker. A spawn persists its ownership tag before any runtime can begin work,
 // and the tag is the only evidence recovery accepts for it (Observe), so an
 // observation that read cleanly and found no agent carrying this effect's tag
-// proves nothing was started.
+// proves nothing was started. A tagged agent the spawn never gave a session to
+// (a startRuntime or session/new that failed after the tag was written) is not
+// a worker the spawn made, so it does not count as one here.
 func factorySpawnDidNotRun(e FactoryEffect, o FactoryObservation) bool {
 	if o.Error != "" {
 		return false
 	}
 	for _, w := range o.Workers {
-		if w.SpawnEffectID == e.ID {
+		if w.SpawnEffectID == e.ID && w.SessionID != "" {
 			return false
 		}
 	}

@@ -11,6 +11,7 @@ import '../client/bridge_client.dart';
 import '../client/contract.g.dart';
 import '../client/transport.dart';
 import 'fleet_store.dart' show describeFailure;
+import 'marshal_reference.dart';
 import 'place.dart';
 import 'thread_view_state.dart';
 
@@ -680,6 +681,12 @@ class MarshalModel extends ChangeNotifier {
   /// or two drafts.
   final _views = <String, ThreadViewState>{};
 
+  /// The reference chips per serving host and per draft or task (supervisor
+  /// design D3). A draft and a task each keep their own chips: switching
+  /// between two conversations never moves one's reference into another, and
+  /// the same view key on two hosts is two lists.
+  final _referenceRows = <String, List<MarshalReference>>{};
+
   List<MarshalTask> _list = const [];
   MarshalTask? _task;
   String? _draft;
@@ -1028,6 +1035,124 @@ class MarshalModel extends ChangeNotifier {
   /// The key a draft's view is kept under.
   static String viewKeyForDraft(String id) => 'draft:$id';
 
+  /// The key a reference's chips are kept under: the serving host and the
+  /// draft's or task's view key. The host is half of the identity because
+  /// two daemons can hold one task id.
+  static String referenceKey(String host, String viewKey) =>
+      '$host\u0000$viewKey';
+
+  /// The reference chips of the open task or draft, in the order they were
+  /// attached.
+  List<MarshalReference> get references {
+    if (viewKey == 'entry') return const [];
+    return List.unmodifiable(
+      _referenceRows[referenceKey(host, viewKey)] ?? const [],
+    );
+  }
+
+  /// The reference chips of [viewKey] on this host.
+  List<MarshalReference> referencesFor(String viewKey) => List.unmodifiable(
+    _referenceRows[referenceKey(host, viewKey)] ?? const [],
+  );
+
+  /// Whether [reference] is inside this conversation's scope: the task's
+  /// recorded scope, or the draft's picked targets, or the host-local scope
+  /// when nothing is picked.
+  ///
+  /// It is validation only: a reference is context, never consent, so nothing
+  /// here adds a target or widens a scope.
+  bool allowsReference(MarshalReference reference) {
+    if (!reference.isValid) return false;
+    final task = _task;
+    final targets = task != null ? task.scope : _chosenTargets;
+    final refHost = reference.host.trim().isEmpty
+        ? host
+        : reference.host.trim();
+    if (targets.isEmpty) {
+      // Host-local scope: this daemon's own projects only. An empty scope
+      // never expands to an enrolled remote host.
+      return refHost == host;
+    }
+    return targets.any((target) {
+      final targetHost = target.host.trim().isEmpty ? host : target.host.trim();
+      if (targetHost != refHost) return false;
+      if (reference.kind == MarshalReferenceKind.host) return true;
+      return target.projectId == reference.projectId;
+    });
+  }
+
+  /// Attaches [reference] to the open task or draft, at its scope.
+  ///
+  /// Returns false when the reference is malformed or outside the scope, and
+  /// mutates nothing then. A reference already attached by its typed identity
+  /// is kept once. Attaching sends nothing, grants nothing and leaves the
+  /// draft's text alone. Nothing is mutated while attaching but the chips.
+  bool attachReference(MarshalReference reference) {
+    if (viewKey == 'entry' || !allowsReference(reference)) return false;
+    final key = referenceKey(host, viewKey);
+    final rows = _referenceRows.putIfAbsent(key, () => []);
+    if (rows.any((row) => row.key == reference.key)) return true;
+    rows.add(reference);
+    notifyListeners();
+    return true;
+  }
+
+  /// Removes one reference chip by its typed identity.
+  void removeReference(MarshalReference reference) {
+    final rows = _referenceRows[referenceKey(host, viewKey)];
+    if (rows == null) return;
+    final before = rows.length;
+    rows.removeWhere((row) => row.key == reference.key);
+    if (rows.length == before) return;
+    notifyListeners();
+  }
+
+  /// The bounded plain-text reference block the next send carries: exactly
+  /// what is sent, and nothing when the scope no longer allows a chip.
+  String get referencePreview =>
+      marshalReferenceBlock(references.where(allowsReference));
+
+  /// Clears the open task's or draft's reference chips once a send that
+  /// carried them was acknowledged.
+  void clearReferences() {
+    if (viewKey == 'entry') return;
+    if (_referenceRows.remove(referenceKey(host, viewKey)) == null) return;
+    notifyListeners();
+  }
+
+  /// The references of [key] still inside its scope: a target the person
+  /// revoked since attaching is not sent.
+  List<MarshalReference> _referencesSent(String key) {
+    final rows = _referenceRows[key] ?? const <MarshalReference>[];
+    if (rows.isEmpty) return const [];
+    return [
+      for (final reference in rows)
+        if (_allowsIn(key, reference)) reference,
+    ];
+  }
+
+  bool _allowsIn(String key, MarshalReference reference) {
+    if (key.contains('\u0000draft:')) {
+      return _allowsTargets(_chosenTargets, reference);
+    }
+    if (key == referenceKey(host, viewKey)) return allowsReference(reference);
+    return true;
+  }
+
+  bool _allowsTargets(List<MarshalTarget> targets, MarshalReference reference) {
+    if (!reference.isValid) return false;
+    final refHost = reference.host.trim().isEmpty
+        ? host
+        : reference.host.trim();
+    if (targets.isEmpty) return refHost == host;
+    return targets.any((target) {
+      final targetHost = target.host.trim().isEmpty ? host : target.host.trim();
+      if (targetHost != refHost) return false;
+      if (reference.kind == MarshalReferenceKind.host) return true;
+      return target.projectId == reference.projectId;
+    });
+  }
+
   /// The key the destination is drawn under, which is what its transcript and
   /// composer read: the open task's, the open draft's, or the entry's.
   String get viewKey {
@@ -1184,6 +1309,12 @@ class MarshalModel extends ChangeNotifier {
   Future<MarshalTask?> start(String draft, String text) async {
     if (_starting) return null;
     final message = text.trim();
+    // The chips are the draft's own, and the scope is checked again at send:
+    // a target revoked since attaching is not sent. The block is built once
+    // before the request, so a retry of the same draft sends the same bytes.
+    final draftKey = referenceKey(host, viewKeyForDraft(draft));
+    final block = marshalReferenceBlock(_referencesSent(draftKey));
+    final outgoing = outgoingTitle(message, block);
     _starting = true;
     _readFailure = null;
     _readError = null;
@@ -1192,7 +1323,7 @@ class MarshalModel extends ChangeNotifier {
       final result = await _create(
         CoordinatorCreateRequest(
           requestID: draft,
-          title: titleOf(message),
+          title: outgoing,
           // The scope the person picked, host-qualified. An empty pick is the
           // host-local scope — the daemon's own projects — which is exactly
           // what a create with no scope means, so nothing here needs to name
@@ -1214,6 +1345,17 @@ class MarshalModel extends ChangeNotifier {
         _list = List.unmodifiable([created, ..._list]);
       }
       _starting = false;
+      // The send was acknowledged: its draft's chips are cleared now, and
+      // only that draft's — a receipt for an older draft never clears the
+      // chips of the conversation a person moved to.
+      final stillOurs = _draft == null || _draft == draft;
+      _referenceRows.remove(draftKey);
+      if (!stillOurs) {
+        // The person is in another draft: that draft keeps its text, its
+        // scope and its chips, and the created task waits in the list.
+        notifyListeners();
+        return created;
+      }
       // The draft has become a task: the task a person came from keeps its
       // reads to itself, and whatever is still in flight cannot land under
       // the new one's name.
@@ -1243,6 +1385,27 @@ class MarshalModel extends ChangeNotifier {
     if (line.isEmpty) return '';
     return line.length <= 72 ? line : '${line.substring(0, 71)}…';
   }
+
+  /// The outgoing title a first send carries: its title and, when references
+  /// are attached, their bounded plain-text block.
+  ///
+  /// The task's title is the message path the daemon receives, so the block
+  /// rides it rather than a second route. The whole stays inside the daemon's
+  /// title limit; without references it is exactly [titleOf].
+  static String outgoingTitle(String text, String block) {
+    final title = titleOf(text);
+    final trimmed = block.trim();
+    if (trimmed.isEmpty) return title;
+    final room = titleLimit - title.length - 2;
+    if (room <= 0) return title;
+    final bounded = trimmed.length <= room
+        ? trimmed
+        : '${trimmed.substring(0, room - 1)}…';
+    return '$title\n\n$bounded';
+  }
+
+  /// The daemon's own title limit (coordinatorTitleLimit in the bridge).
+  static const int titleLimit = 200;
 
   /// Bumps both read generations: the destination has moved to another task,
   /// or to the entry or a draft, so a read still in flight for the one a

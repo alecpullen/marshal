@@ -469,7 +469,7 @@ func TestFactoryHTTP(t *testing.T) {
 	if got := request("POST", "/api/factory/items", `{"requestId":"x","title":"x","plan":"p","config":{"repoId":"missing"}}`, "secret"); got.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("repo %d: %s", got.Code, got.Body.String())
 	}
-	if got := request("POST", "/api/factory/items", strings.Repeat("x", factoryRequestLimit+1), "secret"); got.Code != http.StatusBadRequest {
+	if got := request("POST", "/api/factory/items", strings.Repeat("x", factoryRequestLimit+1), "secret"); got.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("body limit %d", got.Code)
 	}
 	var list struct {

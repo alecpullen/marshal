@@ -225,3 +225,46 @@ func TestFactoryPriorityRouteReplaysOnARepeatedRequestID(t *testing.T) {
 		t.Fatalf("same id for a different move: status %d, body %v, want 409", code, body)
 	}
 }
+
+// TestFactoryPriorityCarriesTheStudioActor proves the batch priority route
+// journals its priority_changed event under the Studio actor, like the discard
+// and sources/refresh routes already do (factory-polish R10).
+func TestFactoryPriorityCarriesTheStudioActor(t *testing.T) {
+	const header = "X-authentik-username"
+	f, c := priorityHTTPFixture(t)
+	// A unix web listener is one the identity header can be trusted on, so the
+	// name in the header is the name the journal records.
+	f.srv.SetWebIdentity(WebIdentity{Network: "unix", Header: header})
+	clock := &scheduleClock{at: time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)}
+	item := queueItem(t, c, f.store, "actor", clock.advance(time.Minute))
+
+	headers := f.headers()
+	headers[header] = "alice"
+	rec := doReq(t, f.srv, http.MethodPost, "/api/factory/priority", FactorySetPriorityRequest{
+		RequestID: "mark-with-actor",
+		Priority:  contract.FactoryPriorityHigh,
+		Items:     []FactorySetPriorityItem{{ID: item.ID, ExpectedVersion: item.Version}},
+	}, headers)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("priority route: status %d, body %s", rec.Code, rec.Body.String())
+	}
+
+	saved, err := f.store.Get(item.ID)
+	if err != nil {
+		t.Fatalf("read the moved item: %v", err)
+	}
+	for at := len(saved.History) - 1; at >= 0; at-- {
+		event := saved.History[at]
+		if event.Kind != "priority_changed" {
+			continue
+		}
+		if event.Provenance == nil || event.Provenance.Actor == nil {
+			t.Fatalf("the priority move names nobody: %+v", event)
+		}
+		if got := *event.Provenance.Actor; got.Kind != ActorPerson || got.Name != "alice" {
+			t.Fatalf("the priority move is attributed to %+v, want person:alice", got)
+		}
+		return
+	}
+	t.Fatalf("the priority move journalled no priority_changed event: %+v", saved.History)
+}

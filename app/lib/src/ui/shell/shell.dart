@@ -6551,8 +6551,9 @@ class _FloorItemHostState extends State<_FloorItemHost> {
   Future<void> _propose(
     BuildContext context,
     String host,
-    WorkItemView view,
-  ) async {
+    WorkItemView view, {
+    String? proposed,
+  }) async {
     final store = widget.factory;
     if (store == null) return;
     final profiles = await store.verificationProfiles(host, view.projectRoot);
@@ -6586,6 +6587,11 @@ class _FloorItemHostState extends State<_FloorItemHost> {
         );
       },
     );
+    // The same change carried again, as the work item page's propose does: a
+    // proposal written against a revision that has moved is proposed again
+    // against the revision approved now rather than silently rebased
+    // (studio polish 4, R18).
+    if (proposed != null) model.change(proposed);
     await showRevisionSheet(context, model);
     model.dispose();
   }
@@ -6775,6 +6781,49 @@ class _FloorItemHostState extends State<_FloorItemHost> {
       onProposeChange: store == null
           ? null
           : () => unawaited(_propose(context, host, view)),
+      // The plan change waiting for the person (studio polish 4, R18): the
+      // same four commands the work item page wires to its card, each naming
+      // the exact proposal, version and candidate the person read so a stale
+      // one is refused and the card says so in the bridge's words.
+      onAuthorizePlanChange: store == null || view.planChange == null
+          ? null
+          : (routing, strategy) => store.authorizeRevision(
+              host,
+              item.id,
+              proposalId: view.planChange!.id,
+              proposalVersion: view.planChange!.version,
+              baseRevision: view.planChange!.baseRevision,
+              baseHash: view.planChange!.baseHash,
+              candidateHash: view.planChange!.candidateHash,
+              routing: routing,
+              strategy: strategy,
+            ),
+      onRejectPlanChange: store == null || view.planChange == null
+          ? null
+          : () => store.rejectRevision(
+              host,
+              item.id,
+              proposalId: view.planChange!.id,
+              proposalVersion: view.planChange!.version,
+            ),
+      onWithdrawPlanChange: store == null || view.planChange == null
+          ? null
+          : () => store.withdrawRevision(
+              host,
+              item.id,
+              proposalId: view.planChange!.id,
+              proposalVersion: view.planChange!.version,
+            ),
+      // A proposal written against a revision that has moved is proposed again
+      // against the revision approved now, carrying the same text.
+      onReproposePlanChange: store == null || view.planChange == null
+          ? null
+          : () => _propose(
+              context,
+              host,
+              view,
+              proposed: view.planChange!.proposed,
+            ),
     );
   }
 

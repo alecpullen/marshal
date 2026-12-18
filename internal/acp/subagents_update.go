@@ -62,6 +62,11 @@ func (f *turnForwarder) sendSubagents() {
 	}
 	f.lastSubagents, f.subagentsSent = encoded, true
 	f.subagentsMu.Unlock()
+	// The band's child roster is part of the parent stack, so an actual
+	// change to the summary marks the parent stack dirty here, outside the
+	// list lock: the next flush sends the new roster through the existing
+	// dirty path. A repeated summary is not a change and marks nothing.
+	f.m.markStackDirty(f.sessionID)
 	if err := f.m.notify("session/update", SessionUpdateParams{
 		SessionID: f.sessionID,
 		Update:    update,

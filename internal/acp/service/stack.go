@@ -27,6 +27,7 @@ func (s *Session) Stack(subagentID int64, busy bool) acpwire.StackSnapshot {
 		}
 	}
 
+	ev := BandEvidenceOf(src)
 	s.stackMu.Lock()
 	memo := &s.mainMemo
 	if subagentID != 0 {
@@ -39,6 +40,7 @@ func (s *Session) Stack(subagentID int64, busy bool) acpwire.StackSnapshot {
 		memo = &s.subMemo
 	}
 	tree := memo.ProjectState(src, busy, src.Now()).Tree
+	ApplyBandEvidence(&tree, ev)
 	s.stackMu.Unlock()
 
 	return acpwire.StackSnapshot{

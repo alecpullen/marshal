@@ -139,6 +139,7 @@ func TestStackResetsTheSubagentMemoForAnotherChild(t *testing.T) {
 			t.Errorf("SubagentID = %d, want %d", got.SubagentID, id)
 		}
 		want := viewmodel.ProjectState(src, false, src.Now()).Tree
+		ApplyBandEvidence(&want, BandEvidenceOf(src))
 		if !reflect.DeepEqual(got.Roots, want.Roots) {
 			t.Errorf("Stack(%d) Roots =\n%v\nwant\n%v", id, got.Roots, want.Roots)
 		}

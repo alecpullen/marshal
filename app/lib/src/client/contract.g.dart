@@ -29370,6 +29370,11 @@ class WireBand {
     this.next,
     this.tasks,
     this.entities,
+    this.children,
+    this.model,
+    this.provider,
+    this.estimatedTokens,
+    this.maxTokens,
   });
 
   final bool? todos;
@@ -29386,6 +29391,19 @@ class WireBand {
   /// has a list, idle or not.
   final List<WireTask>? tasks;
   final List<WireBandEntity>? entities;
+  /// Children is the selected source's live roster as supervision
+  /// summaries. It is a pointer so an explicit empty roster ("children": [])
+  /// differs from absent: a client must not mistake "no children reported"
+  /// for "confirmed none".
+  final List<WireChildSummary>? children;
+  /// Model and Provider name the source's resolved route; both are omitted
+  /// when the route is unknown.
+  final String? model;
+  final String? provider;
+  /// EstimatedTokens and MaxTokens are the source's context-pack token
+  /// usage; nil when the capacity is unknown.
+  final int? estimatedTokens;
+  final int? maxTokens;
 
   factory WireBand.fromJson(Map<String, dynamic> json) {
     return WireBand(
@@ -29408,6 +29426,14 @@ class WireBand {
         json['entities'],
         (value) => _object(value, WireBandEntity.fromJson),
       ),
+      children: _listOrNull(
+        json['children'],
+        (value) => _object(value, WireChildSummary.fromJson),
+      ),
+      model: json['model'] as String?,
+      provider: json['provider'] as String?,
+      estimatedTokens: (json['estimatedTokens'] as num?)?.toInt(),
+      maxTokens: (json['maxTokens'] as num?)?.toInt(),
     );
   }
 
@@ -29442,6 +29468,79 @@ class WireBand {
       json['entities'] = [
         for (final value in entities!) value.toJson(),
       ];
+    }
+    if (children != null) {
+      json['children'] = [
+        for (final value in children!) value.toJson(),
+      ];
+    }
+    if (model != null) {
+      json['model'] = model;
+    }
+    if (provider != null) {
+      json['provider'] = provider;
+    }
+    if (estimatedTokens != null) {
+      json['estimatedTokens'] = estimatedTokens;
+    }
+    if (maxTokens != null) {
+      json['maxTokens'] = maxTokens;
+    }
+    return json;
+  }
+}
+
+/// WireChildSummary is one child the band lists: its numeric identity and
+/// status, the text a row shows, its route, and whether it can be opened.
+class WireChildSummary {
+  const WireChildSummary({
+    required this.id,
+    required this.status,
+    this.label,
+    this.headline,
+    this.model,
+    this.provider,
+    this.drillable,
+  });
+
+  final int id;
+  final String status;
+  final String? label;
+  final String? headline;
+  final String? model;
+  final String? provider;
+  final bool? drillable;
+
+  factory WireChildSummary.fromJson(Map<String, dynamic> json) {
+    return WireChildSummary(
+      id: (json['id'] as num).toInt(),
+      status: json['status'] as String,
+      label: json['label'] as String?,
+      headline: json['headline'] as String?,
+      model: json['model'] as String?,
+      provider: json['provider'] as String?,
+      drillable: json['drillable'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['status'] = status;
+    if (label != null) {
+      json['label'] = label;
+    }
+    if (headline != null) {
+      json['headline'] = headline;
+    }
+    if (model != null) {
+      json['model'] = model;
+    }
+    if (provider != null) {
+      json['provider'] = provider;
+    }
+    if (drillable != null) {
+      json['drillable'] = drillable;
     }
     return json;
   }

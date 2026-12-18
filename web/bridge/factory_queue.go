@@ -479,8 +479,9 @@ func factoryNeedsMet(view factoryItemView, i FactoryItem) (met bool, failed, wai
 	return len(failed) == 0 && len(waiting) == 0, failed, waiting
 }
 
-// factoryDecisionNamesNeed reports whether d is the question a failed need
-// raised, and names that need.
+// factoryDecisionNamesNeed reports whether d is a question a need raised —
+// `need_failed`, or `need_conflict` for needs that cannot share one base —
+// and names that need.
 //
 // The need is the decision's own field, so nothing is read out of prose. A
 // decision journalled before that field existed names it only in its reason —
@@ -490,7 +491,9 @@ func factoryDecisionNamesNeed(d *FactoryDecision, id string) bool {
 	if d != nil && d.Kind == "need_conflict" {
 		// A conflict names its needs structurally (factory-polish R2): the first
 		// in NeedID, which the Studio's action reads, and all of them in
-		// NeedIDs. A conflict journalled before those fields carries neither.
+		// NeedIDs. A conflict journalled before those fields existed carries
+		// neither, and is read from the reason text the person also reads, so an
+		// item an earlier release parked can still be dropped.
 		if d.NeedID == id {
 			return true
 		}
@@ -499,7 +502,7 @@ func factoryDecisionNamesNeed(d *FactoryDecision, id string) bool {
 				return true
 			}
 		}
-		return false
+		return strings.Contains(d.Reason, id)
 	}
 	if d == nil || d.Kind != "need_failed" {
 		return false

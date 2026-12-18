@@ -1497,3 +1497,148 @@ func TestPendingRequestCarriesWhenItWasParked(t *testing.T) {
 		}
 	})
 }
+
+// routedResponse is one detail route's status and body, kept apart from the
+// recorder so the test compares the answers without naming httptest.
+type routedResponse struct {
+	code int
+	body string
+}
+
+// TestInspectSessionResolution: the stack, node detail and last-request routes
+// resolve a session through the one rule, so a client session on a project child
+// reaches that child on all three with its own id, a tracked session with no
+// last request answers one, a missing node is the child's own refusal, and an
+// unknown session is the same distinct 404 on all three.
+func TestInspectSessionResolution(t *testing.T) {
+	root := t.TempDir()
+	f, fakeFor := projectFleetWith(t, func(fake *fakeProjectChild) {
+		fake.fakeAgent.mu.Lock()
+		fake.results["session/new"] = map[string]any{"sessionId": "client-attached"}
+		fake.fakeAgent.mu.Unlock()
+		fake.handler = func(method string, params json.RawMessage) (any, *rpcError, bool) {
+			switch method {
+			case "session/stack":
+				return map[string]any{"roots": []string{}, "nodes": []any{}}, nil, true
+			case "session/last_request":
+				return map[string]any{"request": nil}, nil, true
+			case "session/stack_node":
+				var p struct {
+					NodeID string `json:"nodeId"`
+				}
+				_ = json.Unmarshal(params, &p)
+				if p.NodeID == "n-missing" {
+					return nil, &rpcError{Code: rpcInvalidParams, Message: "unknown node: " + p.NodeID}, true
+				}
+				return map[string]any{"node": map[string]any{"id": p.NodeID}}, nil, true
+			}
+			return nil, nil, false
+		}
+	})
+	ctx := ctlContext(t)
+	pc, err := f.projectChildFor(ctx, root)
+	if err != nil {
+		t.Fatalf("projectChildFor: %v", err)
+	}
+	// A terminal attach with no session opens a client session on the project
+	// child, which the child tracks like any other client's.
+	attached, err := pc.reg.New(ctx, AgentPath(root), "")
+	if err != nil {
+		t.Fatalf("session/new: %v", err)
+	}
+	if attached != "client-attached" {
+		t.Fatalf("session/new = %q, want client-attached", attached)
+	}
+	// A session tracked with no turn of its own has no last request to tell.
+	pc.reg.track("client-tracked", AgentPath(root))
+	fake := fakeFor(pc.root)
+	if fake == nil {
+		t.Fatal("no fake was built for the root")
+	}
+	srv := NewServer(f)
+
+	read := func(id, nodeID string) (stack, node, lastRequest routedResponse) {
+		t.Helper()
+		base := "/api/sessions/" + id
+		rec := doReq(t, srv, http.MethodGet, base+"/stack", nil, nil)
+		stack = routedResponse{code: rec.Code, body: strings.TrimSpace(rec.Body.String())}
+		rec = doReq(t, srv, http.MethodGet, base+"/nodes/"+nodeID, nil, nil)
+		node = routedResponse{code: rec.Code, body: strings.TrimSpace(rec.Body.String())}
+		rec = doReq(t, srv, http.MethodGet, base+"/last-request", nil, nil)
+		lastRequest = routedResponse{code: rec.Code, body: strings.TrimSpace(rec.Body.String())}
+		return stack, node, lastRequest
+	}
+	// sessionSeen is the session id the child was asked about on method: a
+	// route that resolved another session, or none, differs here first.
+	sessionSeen := func(method, id string) bool {
+		t.Helper()
+		for _, raw := range fake.calls(method) {
+			if paramsOf(t, raw)["sessionId"] == id {
+				return true
+			}
+		}
+		return false
+	}
+
+	for _, id := range []string{attached, "client-tracked"} {
+		stack, node, lastRequest := read(id, "n-1")
+		if stack.code != http.StatusOK || node.code != http.StatusOK || lastRequest.code != http.StatusOK {
+			t.Fatalf("%s: stack %d, node %d, last-request %d, want 200 each",
+				id, stack.code, node.code, lastRequest.code)
+		}
+		if node.body != `{"node":{"id":"n-1"}}` {
+			t.Fatalf("%s node body = %s", id, node.body)
+		}
+		if lastRequest.body != `{"request":null}` {
+			t.Fatalf("%s last-request body = %s, want a null request", id, lastRequest.body)
+		}
+		// Identical host and session on every route: each names the session's
+		// own id on the project child, preserving its child id.
+		for _, method := range []string{"session/stack", "session/stack_node", "session/last_request"} {
+			if !sessionSeen(method, id) {
+				t.Fatalf("%s: the child was not asked %s with session %q", id, method, id)
+			}
+		}
+	}
+
+	// A missing node is the child's own refusal, distinct from an unknown
+	// session, and leaves the session's other routes answering.
+	missingStack, missingNode, missingLast := read(attached, "n-missing")
+	if missingNode.code != http.StatusBadRequest {
+		t.Fatalf("missing node = %d, want 400 (body %s)", missingNode.code, missingNode.body)
+	}
+	if !strings.Contains(missingNode.body, "unknown node: n-missing") {
+		t.Fatalf("missing node body = %s, want the child's own words", missingNode.body)
+	}
+	if missingStack.code != http.StatusOK || missingLast.code != http.StatusOK {
+		t.Fatalf("a missing node changed the session: stack %d, last-request %d",
+			missingStack.code, missingLast.code)
+	}
+
+	// An unknown session is the same distinct 404 on all three routes.
+	unknownStack, unknownNode, unknownLast := read("no-such-session", "n-1")
+	for name, got := range map[string]routedResponse{
+		"stack": unknownStack, "node": unknownNode, "last-request": unknownLast,
+	} {
+		if got.code != http.StatusNotFound {
+			t.Fatalf("%s of an unknown session = %d, want 404 (body %s)", name, got.code, got.body)
+		}
+		if got.body != `{"error":"bridge: unknown session"}` {
+			t.Fatalf("%s of an unknown session = %s, want the bridge's unknown session", name, got.body)
+		}
+	}
+	if strings.Contains(unknownNode.body, "unknown node") {
+		t.Fatalf("an unknown session is reported as a missing node: %s", unknownNode.body)
+	}
+
+	// No refusal opened or resumed a session, and no other project's child was
+	// started: the unknown session belongs to no project.
+	for _, method := range []string{"session/load", "session/resume"} {
+		if calls := fake.calls(method); len(calls) != 0 {
+			t.Fatalf("a refused read asked the child %s: %v", method, calls)
+		}
+	}
+	if children := f.projectChildSnapshot(); len(children) != 1 {
+		t.Fatalf("the fleet holds %d project children, want only %s", len(children), root)
+	}
+}

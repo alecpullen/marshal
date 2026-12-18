@@ -38,11 +38,12 @@ class StateMessage extends StatelessWidget {
       detail = null,
       action = null;
 
-  /// One sentence saying what would appear here, and one action.
+  /// One sentence saying what would appear here, and one action when the
+  /// screen has one to offer (design-system.md §7).
   const StateMessage.empty({
     super.key,
     required String this.message,
-    required StateAction this.action,
+    this.action,
   }) : kind = StateKind.empty,
        hostUp = false,
        detail = null,
@@ -175,8 +176,10 @@ class StateMessage extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(message!, style: e.body.tint(e.muted)),
-            const SizedBox(height: Space.s12),
-            Btn(action!.label, onTap: action!.onTap),
+            if (action case final a?) ...[
+              const SizedBox(height: Space.s12),
+              Btn(a.label, onTap: a.onTap),
+            ],
           ],
         ),
       ),
@@ -184,7 +187,9 @@ class StateMessage extends StatelessWidget {
         e,
         Glyphs.clock,
         e.muted,
-        'Last updated $message ago',
+        message == 'now'
+            ? 'Last updated just now'
+            : 'Last updated $message ago',
         detail,
       ),
       StateKind.error => _line(

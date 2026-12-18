@@ -183,6 +183,7 @@ class ThreadInspector {
 typedef InspectorBuilder = ThreadInspector Function(
   String host,
   model.ThreadRef thread,
+  int subagentId,
 );
 
 /// Builds a subagent's own model for the screen that shows it (agent control,
@@ -4835,6 +4836,7 @@ class _ThreadPlaceState extends State<_ThreadPlace> {
   late final ThreadInspector? _inspector = widget.inspectorFor?.call(
     widget.thread.host,
     widget.thread,
+    widget.subagent ?? 0,
   );
   ComposerModel? _composer;
   ShareModel? _share;

@@ -22,6 +22,31 @@ package bridge
 // The credential travels in contract.CoordinatorPeerTokenHeader, never in a URL:
 // a link carries addresses, and an address that carries a credential ends up in
 // a log, a history and a screenshot.
+//
+// The factory family sits beside the assignment family under the same prefix
+// (coordinator_peer_factory.go, coordinator_peer_factory_bundle.go):
+//
+//   - one route per factoryHost operation, under
+//     contract.CoordinatorPeerFactoryPrefix, so the same boundary holds: the
+//     network listener answers 404, the browser forwarding surface refuses
+//     the prefix and no container viewer may call it;
+//   - the authority is the grant's FactoryWorker, independent of the three
+//     assignment authorities (Web bridge's coordinator_grants.go);
+//   - each request is keyed by (origin, item, effect) and fingerprinted, and
+//     its receipt is written before the operation has any side effect, in a
+//     store beside the peer store (coordinator_peer_factory_store.go);
+//     "observe" is read-only and keyless, and so are the other reads and the
+//     controls idempotent under their own identity; "reattach" and
+//     "settle-lost" are serialized by their item and ignore a state that
+//     already satisfies them;
+//   - a bundle uploaded to the host's mirror and a worker's result
+//     downloaded from it are two streamed routes with the host's bundleLimit
+//     and a time bound scaled to it, rather than the ten-second call bound;
+//     both bound the header line while it is read and close the bundle on
+//     every exit;
+//   - a revocation sweep is scoped by the grant's project, and a host's
+//     refusal keeps its classification so a full host's receipt says
+//     no_slot.
 
 import (
 	"bytes"
@@ -59,6 +84,10 @@ const (
 	coordinatorPeerTimeout = 10 * time.Second
 	// coordinatorPeerBodyLimit bounds a peer answer this build will read.
 	coordinatorPeerBodyLimit = 1 << 20
+	// coordinatorPeerFactoryRoutePrefix is the factory family's prefix on the
+	// daemon's socket, under the assignment interface's own: the two together
+	// are what socketOnly refuses on the browser's forwarding surface.
+	coordinatorPeerFactoryRoutePrefix = coordinatorPeerPrefix + "factory/"
 )
 
 // coordinatorPeerService is the bridge's peer half: the durable store and the
@@ -75,6 +104,12 @@ type coordinatorPeerService struct {
 	// resolves once and the second reads the receipt the first wrote.
 	dispatchMu    sync.Mutex
 	dispatchLocks map[string]*sync.Mutex
+	// factory is the factory family's half: the durable receipts for the
+	// host operations a home runs here (coordinator_peer_factory.go).
+	factory *coordinatorPeerFactoryService
+	// fleet is the daemon's own, which the factory family's operations run
+	// on, under its trust, sandbox, workspaces and slot limit.
+	fleet *Fleet
 }
 
 // lock serializes one owned assignment's resolution and returns the release.
@@ -103,7 +138,7 @@ func (s *Server) coordinatorPeerSetup(fleet *Fleet) {
 	if fleet == nil || fleet.stateDir == "" {
 		return
 	}
-	svc := &coordinatorPeerService{mux: http.NewServeMux(), dispatchLocks: map[string]*sync.Mutex{}}
+	svc := &coordinatorPeerService{mux: http.NewServeMux(), dispatchLocks: map[string]*sync.Mutex{}, fleet: fleet}
 	svc.now = fleet.now
 	if svc.now == nil {
 		svc.now = time.Now
@@ -116,6 +151,16 @@ func (s *Server) coordinatorPeerSetup(fleet *Fleet) {
 	} else {
 		svc.store = store
 	}
+	// The factory family's receipts are a store beside the peer store: one
+	// location per operation, written before its side effect (design H4).
+	factory := &coordinatorPeerFactoryService{now: svc.now, fleet: fleet, byKey: map[string]*sync.Mutex{}}
+	factoryStore, ferr := openCoordinatorPeerFactoryStore(filepath.Join(fleet.stateDir, coordinatorPeerFactoryStateSubpath), svc.now)
+	if ferr != nil {
+		factory.openErr = ferr
+	} else {
+		factory.store = factoryStore
+	}
+	svc.factory = factory
 	s.coordinatorPeerRoutes(svc)
 	s.coordinatorPeers = svc
 }
@@ -132,6 +177,45 @@ func (s *Server) coordinatorPeerRoutes(svc *coordinatorPeerService) {
 	svc.mux.HandleFunc("GET "+coordinatorPeerGrantsPath, s.coordinatorPeerGrantListRoute)
 	svc.mux.HandleFunc("POST "+coordinatorPeerGrantsPath, s.coordinatorPeerGrantIssueRoute)
 	svc.mux.HandleFunc("DELETE "+coordinatorPeerGrantsPath+"/{id}", s.coordinatorPeerGrantRevokeRoute)
+	// The factory family: one route per factoryHost operation, under its own
+	// prefix inside the peer interface's (coordinator_peer_factory.go). The
+	// family's prefix is inside coordinatorPeerPrefix, so socketOnly refuses it
+	// on the browser's forwarding surface and no container viewer names it.
+	// Each is written out, as every other route here is, so the audit trail's
+	// walk reads the pattern a registration names.
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"spawn", s.coordinatorPeerFactoryRoute("spawn"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"observe", s.coordinatorPeerFactoryRoute("observe"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"observe-workers", s.coordinatorPeerFactoryRoute("observe-workers"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"execute-turn", s.coordinatorPeerFactoryRoute("execute-turn"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"continue-turn", s.coordinatorPeerFactoryRoute("continue-turn"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"collect-turn", s.coordinatorPeerFactoryRoute("collect-turn"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"observe-children", s.coordinatorPeerFactoryRoute("observe-children"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"cancel-children", s.coordinatorPeerFactoryRoute("cancel-children"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"continuation-evidence", s.coordinatorPeerFactoryRoute("continuation-evidence"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"park", s.coordinatorPeerFactoryRoute("park"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"resume", s.coordinatorPeerFactoryRoute("resume"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"resume-fresh", s.coordinatorPeerFactoryRoute("resume-fresh"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"stop", s.coordinatorPeerFactoryRoute("stop"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"live-worker-runtimes", s.coordinatorPeerFactoryRoute("live-worker-runtimes"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"cancel", s.coordinatorPeerFactoryRoute("cancel"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"settle-lost", s.coordinatorPeerFactoryRoute("settle-lost"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"reattach", s.coordinatorPeerFactoryRoute("reattach"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"worker-live", s.coordinatorPeerFactoryRoute("worker-live"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"seed", s.coordinatorPeerFactoryRoute("seed"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"commit-session", s.coordinatorPeerFactoryRoute("commit-session"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"checkout-state", s.coordinatorPeerFactoryRoute("checkout-state"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"pre-push", s.coordinatorPeerFactoryRoute("pre-push"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"restack", s.coordinatorPeerFactoryRoute("restack"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"review-carried", s.coordinatorPeerFactoryRoute("review-carried"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"merge-target", s.coordinatorPeerFactoryRoute("merge-target"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"undo-target-merge", s.coordinatorPeerFactoryRoute("undo-target-merge"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"mirror-tips", s.coordinatorPeerFactoryRoute("mirror-tips"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"release", s.coordinatorPeerFactoryRoute("release"))
+	// The two streamed bundle transfers are routes of their own, for the same
+	// operations: their bodies carry a bundle rather than one JSON answer
+	// (coordinator_peer_factory_bundle.go, design H4, decision 3).
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"receive-bundle", s.coordinatorPeerFactoryReceiveBundleRoute)
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"produce-result", s.coordinatorPeerFactoryProduceResultRoute)
 	svc.mux.HandleFunc("GET "+coordinatorPeerCredentialsPath, s.coordinatorPeerCredentialListRoute)
 	svc.mux.HandleFunc("POST "+coordinatorPeerCredentialsPath, s.coordinatorPeerCredentialPutRoute)
 	svc.mux.HandleFunc("DELETE "+coordinatorPeerCredentialsPath+"/{host}/{project}", s.coordinatorPeerCredentialDeleteRoute)
@@ -289,6 +373,9 @@ func (s *Server) coordinatorPeerGrantListRoute(w http.ResponseWriter, r *http.Re
 		writeCoordinatorPeerError(w, err)
 		return
 	}
+	// A read of the grants is also when checkouts whose grant was revoked
+	// and whose grace has passed are released (design H4, decision 6).
+	s.coordinatorPeerFactoryReleaseRevoked(r.Context(), svc.now())
 	grants, err := svc.store.Grants()
 	if err != nil {
 		writeCoordinatorPeerError(w, err)
@@ -317,6 +404,12 @@ func (s *Server) coordinatorPeerGrantRevokeRoute(w http.ResponseWriter, r *http.
 	if !held {
 		writeCoordinatorPeerError(w, ErrCoordinatorNotFound)
 		return
+	}
+	// Revoking a grant with the FactoryWorker authority stops that origin's
+	// running factory workers for the project, and their receipts say revoked
+	// (multi-host factory design H4, decision 5).
+	if grant.FactoryWorker {
+		s.coordinatorPeerFactoryRevoked(r.Context(), grant)
 	}
 	writeJSON(w, http.StatusOK, grant)
 }

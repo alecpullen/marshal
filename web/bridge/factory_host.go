@@ -158,6 +158,10 @@ type factoryLocalHost struct {
 	// bound when the host belongs to one; a bare host (no adapter behind it)
 	// runs the legacy command check alone.
 	runPrePush func(ctx context.Context, item FactoryItem, effect FactoryEffect, worker FactoryWorker, dir, base, head, tree string, out *FactoryOutcome) bool
+	// origin is the home's instance identity, when another daemon's factory
+	// runs a worker on this daemon: its agents carry it (multi-host factory
+	// design H4, decision 4). Empty for this daemon's own factory.
+	origin string
 }
 
 func newFactoryLocalHost(fleet *Fleet, workers *factoryWorkers, git *factoryGit) *factoryLocalHost {
@@ -174,6 +178,9 @@ func (h *factoryLocalHost) Spawn(ctx context.Context, item FactoryItem, role, ef
 	if h.fleet == nil {
 		return FactoryWorker{}, fmt.Errorf("%w: fleet unavailable", ErrFactoryRefused)
 	}
+	if h.origin != "" {
+		return h.fleet.SpawnFactoryWorkerFrom(ctx, item, role, effectID, h.origin)
+	}
 	return h.fleet.SpawnFactoryWorker(ctx, item, role, effectID)
 }
 
@@ -187,14 +194,23 @@ func (h *factoryLocalHost) Observe(ctx context.Context, item FactoryItem) (Facto
 	}
 	// A spawn response can be lost before the worker is copied into the
 	// item. The persisted agent tag is the only acceptable recovery match.
+	// The origin is part of the match: a host serving two homes must not
+	// adopt another origin's worker as its own, and the worker carries the
+	// host id the item names, which is the peer's id as the home journals
+	// it (design H4, decision 4).
+	host := item.HostID
+	if host == "" {
+		host = factoryHostLocal
+	}
 	for _, e := range item.Effects {
 		if e.Kind != "spawn" || (e.Status != "dispatched" && e.Status != "uncertain") {
 			continue
 		}
 		for _, a := range h.fleet.ws.Agents() {
-			if a.FactoryItemID == item.ID && a.FactorySpawnEffectID == e.ID && a.FactoryRole == e.WorkerRole {
-				o.Workers = append(o.Workers, FactoryWorker{AgentID: a.ID, SessionID: a.SessionID, Role: a.FactoryRole, SpawnEffectID: e.ID, Parked: a.FactoryParked, Host: factoryHostLocal})
+			if a.FactoryOrigin != h.origin || a.FactoryItemID != item.ID || a.FactorySpawnEffectID != e.ID || a.FactoryRole != e.WorkerRole {
+				continue
 			}
+			o.Workers = append(o.Workers, FactoryWorker{AgentID: a.ID, SessionID: a.SessionID, Role: a.FactoryRole, SpawnEffectID: e.ID, Parked: a.FactoryParked, Host: host})
 		}
 	}
 	return o, nil
@@ -469,6 +485,12 @@ func (h *factoryLocalHost) ReceiveBundle(context.Context, FactoryItem, factoryBu
 func (h *factoryLocalHost) Release(ctx context.Context, item FactoryItem, worker FactoryWorker) error {
 	if h.fleet == nil {
 		return fmt.Errorf("%w: fleet unavailable", ErrFactoryRefused)
+	}
+	if h.origin != "" {
+		// A worker another daemon's factory ran here belongs to that origin's
+		// grant, not to this daemon's own factory: the origin's retirement
+		// and its revoked grant are the authority it has.
+		return h.fleet.RetireOriginFactoryWorker(ctx, item, worker)
 	}
 	return h.fleet.RetireFactoryWorker(ctx, item, worker)
 }

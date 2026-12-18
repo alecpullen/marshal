@@ -1999,6 +1999,9 @@ type factorySpawnTag struct {
 	itemID, role, effectID string
 	native                 bool
 	branch                 string
+	// origin is the home's instance identity, when another daemon's factory
+	// runs this worker on this host.
+	origin string
 }
 
 // agentTitleOrName names the agent a stored spawn runs on. A resumed spawn
@@ -2064,6 +2067,7 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 	}
 	if tag != nil {
 		a.FactoryItemID, a.FactoryRole, a.FactorySpawnEffectID = tag.itemID, tag.role, tag.effectID
+		a.FactoryOrigin = tag.origin
 	}
 	a.SourceKind = src.kind
 	a.SourceRef = src.ref

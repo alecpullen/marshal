@@ -87,6 +87,10 @@ type coordinatorPeerGrantRecord struct {
 	// TokenHash is the hash of the credential; the credential itself is shown
 	// once, when the grant is issued, and stored only by the origin.
 	TokenHash string `json:"tokenHash"`
+	// RevokedAt is when the destination's owner revoked the grant, which the
+	// release pass after the checkout grace measures from. A grant revoked
+	// before it was recorded carries none.
+	RevokedAt time.Time `json:"revokedAt,omitempty"`
 }
 
 // coordinatorPeerReceiptRecord is one owned assignment as the destination holds
@@ -326,6 +330,7 @@ func (s *coordinatorPeerStore) IssueGrant(host string, req contract.CoordinatorP
 		CreateWorker:      req.CreateWorker,
 		LinkThread:        req.LinkThread,
 		SteerThread:       req.SteerThread,
+		FactoryWorker:     req.FactoryWorker,
 		ApprovalAuthority: req.ApprovalAuthority,
 		CreatedAt:         s.now().UTC(),
 	}
@@ -379,6 +384,7 @@ func (s *coordinatorPeerStore) RevokeGrant(id string) (contract.CoordinatorPeerG
 	}
 	if !rec.Grant.Revoked {
 		rec.Grant.Revoked = true
+		rec.RevokedAt = s.now().UTC()
 		if err := s.persistLocked(func(doc *coordinatorPeerDocument) bool {
 			for n := range doc.Grants {
 				if doc.Grants[n].Grant.ID == id {
@@ -395,7 +401,22 @@ func (s *coordinatorPeerStore) RevokeGrant(id string) (contract.CoordinatorPeerG
 	return rec.Grant, true, nil
 }
 
-// Grant resolves the live grant one presented credential names, without saying
+// RevokedAt answers when one grant was revoked, or the zero time when it was
+// not revoked (or was revoked before its time was recorded).
+func (s *coordinatorPeerStore) RevokedAt(id string) time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return time.Time{}
+	}
+	rec, held := s.grants[id]
+	if !held || !rec.Grant.Revoked {
+		return time.Time{}
+	}
+	return rec.RevokedAt
+}
+
+// Grant resolves the live grant one credentialed credential names, without saying
 // anything about what it is used for. It is how a detail read — one receipt the
 // grant's origin already owns — is authenticated, and it never admits a revoked
 // grant.
@@ -443,6 +464,25 @@ func (s *coordinatorPeerStore) Authorize(host, presented, origin, projectID stri
 		return contract.CoordinatorPeerGrant{}, errCoordinatorPeerNoGrant
 	}
 	return found, nil
+}
+
+// AuthorizeFactory resolves the live grant one presented credential names, for
+// one destination and one project, and requires the FactoryWorker authority
+// (multi-host factory design H4). The authority is independent of the three
+// assignment authorities: a grant that carries CreateWorker, LinkThread or
+// SteerThread alone admits no factory work, and one that carries FactoryWorker
+// alone admits nothing of the assignment interface. The refusal is the same
+// opaque refusal as a missing grant, so it never says which authority was
+// missing.
+func (s *coordinatorPeerStore) AuthorizeFactory(host, presented, origin, projectID string) (contract.CoordinatorPeerGrant, error) {
+	grant, err := s.Authorize(host, presented, origin, projectID)
+	if err != nil {
+		return contract.CoordinatorPeerGrant{}, err
+	}
+	if !grant.FactoryWorker {
+		return contract.CoordinatorPeerGrant{}, errCoordinatorPeerNoGrant
+	}
+	return grant, nil
 }
 
 // Receipt returns one owned assignment's receipt as the store holds it.

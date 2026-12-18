@@ -1,12 +1,12 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/selection.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_view_state.dart';
+import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/thread/selection_layer.dart';
 
 import 'support.dart';
@@ -480,6 +480,87 @@ void main() {
     expect(_clipboard, contains('The parser is the first stop.'));
     expect(_clipboard, contains('The fixtures it reads matter more'));
     expect(_clipboard, startsWith('Thinking'));
+
+    store.dispose();
+    view.dispose();
+  });
+
+  testWidgets('copy keeps every original node in a collapsed group', (
+    tester,
+  ) async {
+    _captureClipboard();
+    final store = StackStore.seeded(
+      StackSnapshot(
+        sessionID: 's-1',
+        rev: 1,
+        roots: const ['turn:1'],
+        nodes: const [
+          WireNode(id: 'turn:1', kind: 'turn', children: ['msg:1', 'step:1']),
+          WireNode(
+            id: 'msg:1',
+            kind: 'message',
+            parent: 'turn:1',
+            message: WireMessage(
+              role: 'user',
+              content: 'Clean up the fixtures',
+            ),
+          ),
+          WireNode(
+            id: 'step:1',
+            kind: 'step',
+            parent: 'turn:1',
+            children: ['tool:1', 'tool:2'],
+            step: WireStep(headline: 'Mapped the fixtures'),
+          ),
+          WireNode(
+            id: 'tool:1',
+            kind: 'tool',
+            parent: 'step:1',
+            tool: WireTool(
+              name: 'file.read',
+              display: 'Read file',
+              verb: 'read',
+              calls: [
+                WireCall(
+                  callID: 'c1',
+                  target: 'a.go',
+                  summaryLine: '148 lines',
+                ),
+              ],
+            ),
+          ),
+          WireNode(
+            id: 'tool:2',
+            kind: 'tool',
+            parent: 'step:1',
+            tool: WireTool(
+              name: 'file.read',
+              display: 'Read file',
+              verb: 'read',
+              calls: [
+                WireCall(callID: 'c2', target: 'b.go', summaryLine: '96 lines'),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+    final view = ThreadViewState();
+    await pumpThread(tester, store: store, view: view);
+
+    // The group is collapsed on screen, and select all still copies every
+    // original node's text, not just the compact summary.
+    expect(find.byType(ToolRow), findsOneWidget);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+    await tester.pump();
+    await _copy(tester);
+
+    expect(_clipboard, contains('a.go'));
+    expect(_clipboard, contains('b.go'));
+    expect(_clipboard, contains('148 lines'));
+    expect(_clipboard, contains('96 lines'));
 
     store.dispose();
     view.dispose();

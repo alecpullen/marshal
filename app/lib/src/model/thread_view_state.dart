@@ -8,15 +8,36 @@ import '../client/transport.dart';
 import 'place.dart';
 
 /// How much of each row the transcript draws (design-system.md §5).
+///
+/// The enum's names are the saved values; the words a person sees are
+/// Conversation, Activity and Detailed (see [DensityWords]).
 enum Density {
-  /// Headlines only: a step's first line, a tool row's name.
+  /// Conversation: messages, decisions, reports, outcomes and risks; routine
+  /// activity is left out.
   outline,
 
-  /// The default: headlines and their one-line context.
+  /// Activity (the default): the conversation with activity in collapsible
+  /// groups.
   comfortable,
 
-  /// Everything a row carries: narration, output, arguments.
+  /// Detailed: every recorded operation and timing.
   full,
+}
+
+extension DensityWords on Density {
+  /// The label the header control and the settings show for this level.
+  String get words => switch (this) {
+    Density.outline => 'Conversation',
+    Density.comfortable => 'Activity',
+    Density.full => 'Detailed',
+  };
+
+  /// What choosing this level shows, in one line.
+  String get about => switch (this) {
+    Density.outline => 'Messages, outcomes and risks; routine calls left out',
+    Density.comfortable => 'Activity in collapsible groups',
+    Density.full => 'Every recorded operation and timing',
+  };
 }
 
 /// Where one handoff assignment stands (contract `CoordinatorAssignment.state`).
@@ -497,6 +518,7 @@ class ThreadViewState extends ChangeNotifier {
   String _draft = '';
   PendingSend? _pendingSend;
   final _folded = <String>{};
+  final _expandedGroups = <String>{};
   HandoffView? _handoff;
 
   /// How much of each row to draw.
@@ -591,6 +613,29 @@ class ThreadViewState extends ChangeNotifier {
     if (!_folded.remove(nodeId)) _folded.add(nodeId);
     notifyListeners();
   }
+
+  /// Whether the activity group starting at [firstId] is expanded. Groups
+  /// start collapsed, so activity defaults to collapsible groups.
+  bool groupExpanded(String firstId) => _expandedGroups.contains(firstId);
+
+  /// Expands or collapses the group starting at [firstId], remembering the
+  /// choice across refreshes and mode changes.
+  void toggleGroup(String firstId) {
+    if (!_expandedGroups.remove(firstId)) _expandedGroups.add(firstId);
+    notifyListeners();
+  }
+
+  /// Expands the group starting at [firstId] without collapsing it. An
+  /// already expanded group changes nothing.
+  void expandGroup(String firstId) {
+    if (!_expandedGroups.add(firstId)) return;
+    notifyListeners();
+  }
+
+  /// Expands the group starting at [firstId] without notifying listeners,
+  /// for a transcript already rebuilding around a cursor move or mode change.
+  /// Answers whether the group was collapsed before.
+  bool revealGroup(String firstId) => _expandedGroups.add(firstId);
 
   // ---------------------------------------------------------------------
   // The daemon's copy of this thread's draft (remote Studio plan 3 task 2).

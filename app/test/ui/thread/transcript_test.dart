@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
@@ -10,6 +11,7 @@ import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_ref.dart' as model;
 import 'package:marshal_app/src/model/thread_view_state.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
+import 'package:marshal_app/src/ui/thread/thread_screen.dart';
 import 'package:marshal_app/src/ui/thread/transcript.dart';
 
 import 'support.dart';
@@ -227,9 +229,8 @@ void main() {
     view.dispose();
   });
 
-  testWidgets('outline is headlines only; full adds the output', (
-    tester,
-  ) async {
+  testWidgets('Conversation keeps prose; Activity shows steps; Detailed adds '
+      'output', (tester) async {
     final store = StackStore.seeded(
       StackSnapshot(
         sessionID: 's-1',
@@ -250,19 +251,466 @@ void main() {
             id: 'step:1',
             kind: 'step',
             parent: 'turn:1',
+            children: ['tool:1'],
             step: WireStep(headline: 'Mapped the fixtures'),
+          ),
+          WireNode(
+            id: 'tool:1',
+            kind: 'tool',
+            parent: 'turn:1',
+            tool: WireTool(
+              name: 'file.read',
+              display: 'Read file',
+              verb: 'read',
+              calls: [
+                WireCall(callID: 'c1', target: 'a.go', output: 'the output'),
+              ],
+            ),
           ),
         ],
       ),
     );
     final view = ThreadViewState()..density = Density.outline;
     await pumpThread(tester, store: store, view: view);
-    expect(find.text('There are 96 files'), findsNothing);
-    expect(find.text('Mapped the fixtures'), findsOneWidget);
 
+    // Conversation keeps the agent's prose, not a numbered step row, and
+    // leaves the routine tool and its output out.
+    expect(find.text('There are 96 files'), findsOneWidget);
+    expect(find.text('Mapped the fixtures'), findsOneWidget);
+    expect(find.byType(StepHeader), findsNothing);
+    expect(find.byType(ToolRow), findsNothing);
+    expect(find.textContaining('the output'), findsNothing);
+
+    // Activity shows the step header and its tool row, still without output.
     view.density = Density.comfortable;
     await tester.pumpAndSettle();
     expect(find.text('There are 96 files'), findsOneWidget);
+    expect(find.byType(StepHeader), findsOneWidget);
+    expect(find.byType(ToolRow), findsOneWidget);
+    expect(find.byType(OutputBlock), findsNothing);
+    expect(find.textContaining('the output'), findsNothing);
+
+    // Detailed renders every event and its output.
+    view.density = Density.full;
+    await tester.pumpAndSettle();
+    expect(find.byType(StepHeader), findsOneWidget);
+    expect(find.byType(OutputBlock), findsOneWidget);
+    expect(find.text('the output'), findsOneWidget);
+
+    store.dispose();
+    view.dispose();
+  });
+
+  testWidgets('Activity expands a group in place with exact calls and '
+      'results', (tester) async {
+    final store = StackStore.seeded(
+      StackSnapshot(
+        sessionID: 's-1',
+        rev: 1,
+        roots: const ['turn:1'],
+        nodes: const [
+          WireNode(id: 'turn:1', kind: 'turn', children: ['step:1']),
+          WireNode(
+            id: 'step:1',
+            kind: 'step',
+            parent: 'turn:1',
+            children: ['tool:1', 'tool:2'],
+            step: WireStep(headline: 'Read two files'),
+          ),
+          WireNode(
+            id: 'tool:1',
+            kind: 'tool',
+            parent: 'step:1',
+            tool: WireTool(
+              name: 'file.read',
+              display: 'Read file',
+              verb: 'read',
+              calls: [
+                WireCall(
+                  callID: 'c1',
+                  target: 'a.go',
+                  summaryLine: '148 lines',
+                ),
+              ],
+            ),
+          ),
+          WireNode(
+            id: 'tool:2',
+            kind: 'tool',
+            parent: 'step:1',
+            tool: WireTool(
+              name: 'file.read',
+              display: 'Read file',
+              verb: 'read',
+              calls: [
+                WireCall(callID: 'c2', target: 'b.go', summaryLine: '96 lines'),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+    final view = ThreadViewState();
+    await pumpThread(tester, store: store, view: view);
+
+    // Activity groups the two reads: a compact summary, not the exact calls.
+    expect(find.byType(ToolRow), findsOneWidget);
+    expect(find.text('b.go'), findsNothing);
+    expect(find.textContaining('×2'), findsOneWidget);
+
+    // Tap expands the group in place: its summary and exact calls with
+    // their results.
+    await tester.tap(find.textContaining('×2'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ToolRow), findsNWidgets(3));
+    expect(find.text('a.go'), findsNWidgets(2));
+    expect(find.text('b.go'), findsOneWidget);
+    expect(find.text('148 lines'), findsOneWidget);
+    expect(find.text('96 lines'), findsOneWidget);
+    // Chronology stays the recorded order: the first call above the second.
+    expect(
+      tester.getTopLeft(find.text('a.go').last).dy,
+      lessThan(tester.getTopLeft(find.text('b.go')).dy),
+    );
+
+    // Detailed renders every call on its own as well.
+    view.density = Density.full;
+    await tester.pumpAndSettle();
+    expect(find.byType(ToolRow), findsNWidgets(2));
+    expect(find.text('a.go'), findsOneWidget);
+    expect(find.text('b.go'), findsOneWidget);
+
+    store.dispose();
+    view.dispose();
+  });
+
+  testWidgets('Conversation keeps outcomes, approvals and risks', (
+    tester,
+  ) async {
+    final store = StackStore.seeded(
+      StackSnapshot(
+        sessionID: 's-1',
+        rev: 1,
+        roots: const ['turn:1'],
+        nodes: const [
+          WireNode(id: 'turn:1', kind: 'turn', children: ['step:1', 'done:1']),
+          WireNode(
+            id: 'step:1',
+            kind: 'step',
+            parent: 'turn:1',
+            children: ['tool:1', 'tool:2'],
+            step: WireStep(headline: 'Did the work'),
+          ),
+          WireNode(
+            id: 'tool:1',
+            kind: 'tool',
+            parent: 'step:1',
+            tool: WireTool(
+              name: 'shell.run',
+              display: 'Run command',
+              verb: 'shell',
+              calls: [
+                WireCall(
+                  callID: 'c1',
+                  target: 'go test ./...',
+                  summaryLine: 'ok',
+                  exitCode: 0,
+                ),
+              ],
+            ),
+          ),
+          WireNode(
+            id: 'tool:2',
+            kind: 'tool',
+            parent: 'step:1',
+            tool: WireTool(
+              name: 'shell.run',
+              display: 'Run command',
+              verb: 'shell',
+              calls: [
+                WireCall(
+                  callID: 'c2',
+                  target: 'rm -rf build',
+                  risk: 'destructive',
+                  approval: 'pending',
+                ),
+              ],
+            ),
+          ),
+          WireNode(
+            id: 'done:1',
+            kind: 'completion',
+            parent: 'turn:1',
+            completion: WireCompletion(
+              source: 'job',
+              id: 'job-1',
+              label: 'shell.run',
+              outcome: 'done',
+            ),
+          ),
+        ],
+      ),
+    );
+    final view = ThreadViewState()..density = Density.outline;
+    await pumpThread(tester, store: store, view: view);
+
+    // The routine command is left out, and the risky approval and the
+    // outcome stay.
+    expect(find.text('go test ./...'), findsNothing);
+    expect(find.text('rm -rf build'), findsOneWidget);
+    expect(find.text('shell.run done'), findsOneWidget);
+
+    store.dispose();
+    view.dispose();
+  });
+
+  testWidgets('a steer is signed apart and drawn neutrally, not as failure', (
+    tester,
+  ) async {
+    final store = StackStore.seeded(
+      StackSnapshot(
+        sessionID: 's-1',
+        rev: 1,
+        roots: const ['turn:1'],
+        nodes: const [
+          WireNode(
+            id: 'turn:1',
+            kind: 'turn',
+            children: ['msg:1', 'msg:2', 'msg:3'],
+          ),
+          WireNode(
+            id: 'msg:1',
+            kind: 'message',
+            parent: 'turn:1',
+            message: WireMessage(role: 'user', content: 'Do the thing'),
+          ),
+          WireNode(
+            id: 'msg:2',
+            kind: 'message',
+            parent: 'turn:1',
+            message: WireMessage(
+              role: 'user',
+              content: 'stop and check the callers first',
+              contentType: 'steering',
+            ),
+          ),
+          WireNode(
+            id: 'msg:3',
+            kind: 'message',
+            parent: 'turn:1',
+            message: WireMessage(
+              role: 'assistant',
+              content: 'Checking the callers',
+            ),
+          ),
+        ],
+      ),
+    );
+    final view = ThreadViewState();
+    await pumpThread(tester, store: store, view: view);
+
+    // The user's own prompt is a TurnPrompt, the steer is signed apart from
+    // it, and the agent's prose is a Narration.
+    expect(find.byType(TurnPrompt), findsOneWidget);
+    expect(find.text('You steered'), findsOneWidget);
+    expect(find.text('stop and check the callers first'), findsOneWidget);
+    expect(find.byType(Narration), findsOneWidget);
+    // The steering is not a failure: no err-coloured text.
+    final style = tester
+        .widget<Text>(find.text('stop and check the callers first'))
+        .style!;
+    expect(
+      style.color,
+      isNot(Ember.of(tester.element(find.text('You steered'))).err),
+    );
+
+    store.dispose();
+    view.dispose();
+  });
+
+  testWidgets('a user interruption is drawn neutrally, not as a failure', (
+    tester,
+  ) async {
+    final store = StackStore.seeded(
+      StackSnapshot(
+        sessionID: 's-1',
+        rev: 1,
+        roots: const ['turn:1'],
+        nodes: const [
+          WireNode(id: 'turn:1', kind: 'turn', children: ['done:1', 'done:2']),
+          WireNode(
+            id: 'done:1',
+            kind: 'completion',
+            parent: 'turn:1',
+            completion: WireCompletion(
+              source: 'turn',
+              id: 'turn-1',
+              label: 'Turn',
+              outcome: 'cancelled',
+              failed: true,
+              stopCause: 'user',
+              error: 'cancelled by user',
+            ),
+          ),
+          WireNode(
+            id: 'done:2',
+            kind: 'completion',
+            parent: 'turn:1',
+            completion: WireCompletion(
+              source: 'job',
+              id: 'job-2',
+              label: 'shell.run',
+              outcome: 'failed',
+              failed: true,
+              error: 'the suite failed',
+            ),
+          ),
+        ],
+      ),
+    );
+    final view = ThreadViewState();
+    await pumpThread(tester, store: store, view: view);
+
+    final notices = [
+      for (final element in find.byType(Notice).evaluate())
+        (element.widget as Notice).text,
+    ];
+    expect(notices.first.split('\n'), ['Turn interrupted']);
+    expect(notices.last.split('\n'), ['shell.run failed', 'the suite failed']);
+
+    store.dispose();
+    view.dispose();
+  });
+
+  testWidgets('the compact child link opens the subagent', (tester) async {
+    final opened = <int>[];
+    final store = StackStore.seeded(
+      StackSnapshot(
+        sessionID: 's-1',
+        rev: 1,
+        roots: const ['turn:1'],
+        nodes: const [
+          WireNode(id: 'turn:1', kind: 'turn', children: ['step:1']),
+          WireNode(
+            id: 'step:1',
+            kind: 'step',
+            parent: 'turn:1',
+            children: ['tool:1'],
+            step: WireStep(headline: 'Fanned out'),
+          ),
+          WireNode(
+            id: 'tool:1',
+            kind: 'tool',
+            parent: 'step:1',
+            tool: WireTool(
+              name: 'agent.run',
+              display: 'Subagent',
+              verb: 'ran',
+              subagentID: 7,
+              calls: [WireCall(callID: 'c1', target: 'the scan')],
+            ),
+          ),
+        ],
+      ),
+    );
+    final view = ThreadViewState();
+    tester.view.physicalSize = const Size(900, 700);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    await tester.pumpWidget(
+      EmberApp(
+        home: Transcript(store: store, view: view, onOpenSubagent: opened.add),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // A compact child link, not a generic Open card.
+    expect(find.text('Open'), findsNothing);
+    final tip = tester.widget<Tip>(
+      find.ancestor(of: find.text('Subagent #7'), matching: find.byType(Tip)),
+    );
+    expect(tip.message, 'Open this subagent’s conversation');
+
+    await tester.tap(find.text('Subagent #7'));
+    await tester.pump();
+    expect(opened, [7]);
+
+    store.dispose();
+    view.dispose();
+  });
+
+  testWidgets('a selected node stays visible across a mode change', (
+    tester,
+  ) async {
+    final store = fixtureStore(steps: 40);
+    final view = ThreadViewState()
+      ..cursor = 'step:40'
+      ..following = false;
+    await pumpThread(tester, store: store, view: view);
+
+    // Switching to Conversation scrolls the selected node into the window.
+    view.density = Density.outline;
+    await tester.pumpAndSettle();
+    expect(find.text('Step number 40 mapped the fixtures'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    view.density = Density.comfortable;
+    await tester.pumpAndSettle();
+    expect(find.text('Step number 40 mapped the fixtures'), findsOneWidget);
+
+    store.dispose();
+    view.dispose();
+  });
+
+  testWidgets('a cursor inside a collapsed group expands it', (tester) async {
+    final store = StackStore.seeded(
+      StackSnapshot(
+        sessionID: 's-1',
+        rev: 1,
+        roots: const ['turn:1'],
+        nodes: const [
+          WireNode(id: 'turn:1', kind: 'turn', children: ['step:1']),
+          WireNode(
+            id: 'step:1',
+            kind: 'step',
+            parent: 'turn:1',
+            children: ['tool:1', 'tool:2'],
+            step: WireStep(headline: 'Read two files'),
+          ),
+          WireNode(
+            id: 'tool:1',
+            kind: 'tool',
+            parent: 'step:1',
+            tool: WireTool(
+              name: 'file.read',
+              display: 'Read file',
+              verb: 'read',
+              calls: [WireCall(callID: 'c1', target: 'a.go')],
+            ),
+          ),
+          WireNode(
+            id: 'tool:2',
+            kind: 'tool',
+            parent: 'step:1',
+            tool: WireTool(
+              name: 'file.read',
+              display: 'Read file',
+              verb: 'read',
+              calls: [WireCall(callID: 'c2', target: 'b.go')],
+            ),
+          ),
+        ],
+      ),
+    );
+    final view = ThreadViewState()..cursor = 'tool:2';
+    await pumpThread(tester, store: store, view: view);
+
+    // The cursor on a node inside the group expands the group in place.
+    expect(find.byType(ToolRow), findsNWidgets(3));
+    expect(find.text('b.go'), findsOneWidget);
 
     store.dispose();
     view.dispose();
@@ -327,7 +775,7 @@ void main() {
     final elided = tester.widgetList<Text>(
       find.descendant(of: find.byType(Tip), matching: find.byType(Text)),
     );
-    expect(elided, hasLength(2));
+    expect(elided, hasLength(3));
     for (final text in elided) {
       expect(text.maxLines, 1);
       expect(text.overflow, TextOverflow.ellipsis);
@@ -649,11 +1097,16 @@ void main() {
     final view = ThreadViewState();
     await pumpThread(tester, store: store, view: view);
 
-    // The harness speaks in the notice's own voice, not the agent's.
+    // The harness speaks in the notice's own voice, not the agent's, and the
+    // loss of rollback protection stays visible on its first line.
     expect(find.byType(TurnPrompt), findsOneWidget);
     expect(find.byType(Narration), findsOneWidget);
     expect(find.byType(Notice), findsOneWidget);
-    expect(find.textContaining('No rollback snapshot'), findsNothing);
+    expect(find.textContaining('No rollback snapshot'), findsOneWidget);
+
+    await tester.tap(find.text('Details'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Snapshot not recorded'), findsOneWidget);
 
     store.dispose();
     view.dispose();
@@ -775,6 +1228,148 @@ void main() {
     expect(find.byType(Transcript), findsNothing);
     expect(find.textContaining('is unreachable'), findsOneWidget);
     expect(tester.takeException(), isNull);
+
+    store.dispose();
+    view.dispose();
+  });
+
+  testWidgets('z folds and unfolds the cursor activity group', (tester) async {
+    final store = StackStore.seeded(
+      StackSnapshot(
+        sessionID: 's-1',
+        rev: 1,
+        roots: const ['turn:1'],
+        nodes: const [
+          WireNode(id: 'turn:1', kind: 'turn', children: ['step:1']),
+          WireNode(
+            id: 'step:1',
+            kind: 'step',
+            parent: 'turn:1',
+            children: ['tool:1', 'tool:2'],
+            step: WireStep(headline: 'Read two files'),
+          ),
+          WireNode(
+            id: 'tool:1',
+            kind: 'tool',
+            parent: 'step:1',
+            tool: WireTool(
+              name: 'file.read',
+              display: 'Read file',
+              verb: 'read',
+              calls: [WireCall(callID: 'c1', target: 'a.go')],
+            ),
+          ),
+          WireNode(
+            id: 'tool:2',
+            kind: 'tool',
+            parent: 'step:1',
+            tool: WireTool(
+              name: 'file.read',
+              display: 'Read file',
+              verb: 'read',
+              calls: [WireCall(callID: 'c2', target: 'b.go')],
+            ),
+          ),
+        ],
+      ),
+    );
+    final view = ThreadViewState()..cursor = 'tool:1';
+    await pumpThread(tester, store: store, view: view);
+    expect(find.byType(ToolRow), findsNWidgets(3));
+
+    // z collapses the group in place; z again unfolds it.
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+    await tester.pump();
+    expect(view.groupExpanded('tool:1'), isFalse);
+    expect(find.byType(ToolRow), findsOneWidget);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+    await tester.pump();
+    expect(view.groupExpanded('tool:1'), isTrue);
+    expect(find.byType(ToolRow), findsNWidgets(3));
+
+    store.dispose();
+    view.dispose();
+  });
+
+  testWidgets('tapping an exact call inspects its original node', (
+    tester,
+  ) async {
+    final opened = <String>[];
+    final store = StackStore.seeded(
+      StackSnapshot(
+        sessionID: 's-1',
+        rev: 1,
+        roots: const ['turn:1'],
+        nodes: const [
+          WireNode(id: 'turn:1', kind: 'turn', children: ['step:1']),
+          WireNode(
+            id: 'step:1',
+            kind: 'step',
+            parent: 'turn:1',
+            children: ['tool:1', 'tool:2'],
+            step: WireStep(headline: 'Read two files'),
+          ),
+          WireNode(
+            id: 'tool:1',
+            kind: 'tool',
+            parent: 'step:1',
+            tool: WireTool(
+              name: 'file.read',
+              display: 'Read file',
+              verb: 'read',
+              calls: [WireCall(callID: 'c1', target: 'a.go')],
+            ),
+          ),
+          WireNode(
+            id: 'tool:2',
+            kind: 'tool',
+            parent: 'step:1',
+            tool: WireTool(
+              name: 'file.read',
+              display: 'Read file',
+              verb: 'read',
+              calls: [WireCall(callID: 'c2', target: 'b.go')],
+            ),
+          ),
+        ],
+      ),
+    );
+    final view = ThreadViewState()..cursor = 'tool:1';
+    await pumpThread(tester, store: store, view: view, onOpenNode: opened.add);
+
+    // The exact calls are expanded in place, and a tap inspects the
+    // original node ID, never a group key.
+    await tester.tap(find.text('b.go'));
+    await tester.pump();
+    expect(opened, ['tool:2']);
+
+    store.dispose();
+    view.dispose();
+  });
+
+  testWidgets('the header control switches the mode at ThreadScreen', (
+    tester,
+  ) async {
+    final store = fixtureStore();
+    final view = ThreadViewState();
+    await pumpThread(tester, store: store, view: view);
+
+    // The header shows the visible label in force and switches the view.
+    expect(find.text('Activity'), findsOneWidget);
+    await tester.tap(find.text('Activity'));
+    await tester.pump();
+    await tester.pump();
+    await tester.tap(find.text('Conversation'));
+    await tester.pumpAndSettle();
+
+    expect(view.density, Density.outline);
+    expect(find.text('Conversation'), findsOneWidget);
+    // The Enter help string names the same three visible labels.
+    expect(
+      threadKeys.firstWhere((entry) => entry.key == 'Enter').description,
+      'Cycle Conversation, Activity and Detailed',
+    );
 
     store.dispose();
     view.dispose();

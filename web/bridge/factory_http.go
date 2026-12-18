@@ -1622,6 +1622,9 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 			factoryWriteError(w, fmt.Errorf("%w: projectRoot must be an absolute path", errFactoryInput), "", 0)
 			return
 		}
+		if !s.factoryRequireRegisteredProject(w, root) {
+			return
+		}
 		version, err := concrete.factorySettingsVersion(r.Context(), root)
 		if err != nil {
 			factoryWriteError(w, err, "", 0)
@@ -1646,6 +1649,9 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 		root := strings.TrimSpace(r.URL.Query().Get("projectRoot"))
 		if root == "" || !filepath.IsAbs(root) {
 			factoryWriteError(w, fmt.Errorf("%w: projectRoot must be an absolute path", errFactoryInput), "", 0)
+			return
+		}
+		if !s.factoryRequireRegisteredProject(w, root) {
 			return
 		}
 		view, err := reader.Defaults(r.Context(), root, nil)
@@ -1730,6 +1736,22 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 		writeJSON(w, 200, controller.factoryHostSettingsState(settings, etag))
 	})
 }
+
+// factoryRequireRegisteredProject refuses a project root the fleet does not know,
+// the same way the sibling project-scoped routes scope their reads
+// (factory-polish R13). It is called only after the root is known to be an
+// absolute path.
+func (s *Server) factoryRequireRegisteredProject(w http.ResponseWriter, root string) bool {
+	if s.fleet == nil || s.fleet.ws == nil {
+		return true
+	}
+	if err := s.fleet.registeredProject(root); err != nil {
+		factoryWriteError(w, fmt.Errorf("%w: project is not registered", ErrFactoryNotFound), "", 0)
+		return false
+	}
+	return true
+}
+
 func factoryDecode(w http.ResponseWriter, r *http.Request, dst any) bool {
 	raw, err := io.ReadAll(io.LimitReader(r.Body, factoryRequestLimit+1))
 	if len(raw) > factoryRequestLimit {

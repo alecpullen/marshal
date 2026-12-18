@@ -148,6 +148,10 @@ func TestRepairPromptCarriesBothReviewAndCI(t *testing.T) {
 func TestReviewOfAnOlderHeadDoesNotClearTheNewHead(t *testing.T) {
 	i, published := parkedDeliveryItem(60)
 	reviewParked(t, &i, published)
+	// The reviewer was spawned at the head it read (D9): its retained checkout
+	// stands on the old head, not the one the round has since moved onto.
+	i.Workers = append(i.Workers, FactoryWorker{AgentID: "reviewer-agent", SessionID: "reviewer-session", Role: "reviewer", SpawnEffectID: "spawn-reviewer", Parked: true})
+	i.Effects = append(i.Effects, FactoryEffect{ID: "spawn-reviewer", Kind: "spawn", Status: "completed", WorkerRole: "reviewer", ExpectedHead: "oldhead", CreatedAt: published})
 	r := &i.Rounds[len(i.Rounds)-1]
 	r.Review = &FactoryReport{Outcome: "complete", InputsAccessible: true, BaseSHA: r.BaseSHA, HeadSHA: "oldhead", Findings: []ReviewFinding{}}
 	r.CarriedReviewFrom = ""
@@ -168,8 +172,8 @@ func TestReviewOfAnOlderHeadDoesNotClearTheNewHead(t *testing.T) {
 	if e.Kind == "set_ready" {
 		t.Fatalf("a review of an older head cleared the new one: %+v", e)
 	}
-	if e.Kind != "review" && !(e.Kind == "resume" && e.WorkerRole == "reviewer") {
-		t.Fatalf("a review of an older head derived %+v, want the head the round stands on reviewed", e)
+	if e.Kind != "spawn" || e.WorkerRole != "reviewer" || e.ExpectedHead != "newhead" {
+		t.Fatalf("a review of an older head derived %+v, want a fresh reviewer on the head the round stands on", e)
 	}
 	if got.State == "ready" {
 		t.Fatalf("the item went ready on a review of the head it left: %+v", got)

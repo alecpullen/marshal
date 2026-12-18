@@ -717,6 +717,22 @@ func factoryWorker(i FactoryItem, role string) *FactoryWorker {
 	}
 	return nil
 }
+
+// factoryReviewerStandsAt reports whether the item's newest reviewer worker's
+// checkout stands on head: the head its spawn effect recorded.
+func factoryReviewerStandsAt(i FactoryItem, w *FactoryWorker, head string) bool {
+	if w == nil || w.SpawnEffectID == "" || head == "" {
+		return true
+	}
+	for n := len(i.Effects) - 1; n >= 0; n-- {
+		e := i.Effects[n]
+		if e.ID != w.SpawnEffectID {
+			continue
+		}
+		return e.ExpectedHead == "" || e.ExpectedHead == head
+	}
+	return true
+}
 func factoryApprovalConfigForRevision(i FactoryItem, rev uint64) (FactoryConfig, bool) {
 	if len(i.Approvals) < 2 {
 		return FactoryConfig{}, false
@@ -2899,13 +2915,24 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 		}
 	}
 	if kind == "review" {
-		if w := factoryWorker(i, "reviewer"); w != nil && w.Parked {
-			// A parked reviewer resumes into review unless its route changed
-			// under a newer approval revision, which spawns a fresh reviewer
-			// on the new route instead.
-			if len(i.Approvals) > 0 && w.ApprovalRevision != i.Approvals[len(i.Approvals)-1].Revision && factoryReviewerRouteChanged(i, w.ApprovalRevision) {
+		if w := factoryWorker(i, "reviewer"); w != nil {
+			head := ""
+			if n := len(i.Rounds); n > 0 {
+				head = i.Rounds[n-1].HeadSHA
+			}
+			switch {
+			case !factoryReviewerStandsAt(i, w, head):
+				// The reviewer's retained checkout stands on a head the round has
+				// left (a forward head adoption, or a restack that carried no
+				// review): review the head the round stands on with a fresh
+				// reviewer cut at it (D9), as the adopted-head draft path does.
 				kind, role, round = "spawn", "reviewer", 0
-			} else {
+			case w.Parked && len(i.Approvals) > 0 && w.ApprovalRevision != i.Approvals[len(i.Approvals)-1].Revision && factoryReviewerRouteChanged(i, w.ApprovalRevision):
+				// A parked reviewer resumes into review unless its route changed
+				// under a newer approval revision, which spawns a fresh reviewer
+				// on the new route instead.
+				kind, role, round = "spawn", "reviewer", 0
+			case w.Parked:
 				kind, role, round = "resume", "reviewer", 0
 			}
 		}

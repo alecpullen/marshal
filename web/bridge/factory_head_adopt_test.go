@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // forwardHead is what the factory reads of a delivery PR whose branch had a
@@ -309,5 +310,58 @@ func TestFactoryObserveAncestryGatesAskOnlyWhereTheAnswerCanBeUsed(t *testing.T)
 	rewrittenBase.BaseSHA = rewritten
 	if adv, unproven := f.baseAdvance(ctx, item, rewrittenBase, recorded); adv != nil || unproven {
 		t.Fatalf("a rewritten base answered %+v unproven=%v, want neither", adv, unproven)
+	}
+}
+
+// TestAdoptedHeadReviewSpawnsFreshReviewer: a forward head adoption moves the
+// round onto a head the existing reviewer's checkout does not stand on. Its
+// spawn effect recorded the pre-adoption head, so the head the round now stands
+// on is reviewed by a fresh reviewer spawned at it rather than by a review or
+// resume of the reviewer that read the replaced head (D9, R20).
+func TestAdoptedHeadReviewSpawnsFreshReviewer(t *testing.T) {
+	d := adoptReadyDriver(t)
+	d.i.Workers = append(d.i.Workers, FactoryWorker{AgentID: "reviewer-agent", SessionID: "reviewer-session", Role: "reviewer", SpawnEffectID: "spawn-reviewer", Parked: true})
+	d.i.Effects = append(d.i.Effects, FactoryEffect{ID: "spawn-reviewer", Kind: "spawn", Status: "completed", WorkerRole: "reviewer", ExpectedHead: "head", CreatedAt: d.now})
+
+	obs := forwardHead(d, "forward-head")
+	got, e, err := AdvanceFactory(d.i, obs, d.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Decision != nil {
+		t.Fatalf("adopting a forward head over a parked reviewer raised %+v", got.Decision)
+	}
+	if e == nil || e.Kind != "spawn" || e.WorkerRole != "reviewer" || e.ExpectedHead != "forward-head" {
+		t.Fatalf("the adopted head derived %+v, want a fresh reviewer spawned at the adopted head", e)
+	}
+}
+
+// TestReviewOfAHeadTheReviewerStandsOnResumes: the same-head control. A parked
+// reviewer whose spawn effect recorded the round's own head is still the one
+// that reviews it, resumed through the join rather than a fresh spawn (D9).
+func TestReviewOfAHeadTheReviewerStandsOnResumes(t *testing.T) {
+	i, published := parkedDeliveryItem(60)
+	reviewParked(t, &i, published)
+	i.Workers = append(i.Workers, FactoryWorker{AgentID: "reviewer-agent", SessionID: "reviewer-session", Role: "reviewer", SpawnEffectID: "spawn-reviewer", Parked: true})
+	i.Effects = append(i.Effects, FactoryEffect{ID: "spawn-reviewer", Kind: "spawn", Status: "completed", WorkerRole: "reviewer", ExpectedHead: "newhead", CreatedAt: published})
+	r := &i.Rounds[len(i.Rounds)-1]
+	r.Review = &FactoryReport{Outcome: "complete", InputsAccessible: true, BaseSHA: r.BaseSHA, HeadSHA: "oldhead", Findings: []ReviewFinding{}}
+	r.CarriedReviewFrom = ""
+	r.HeadSHA = "newhead"
+	r.CI = nil
+	i.PRs[len(i.PRs)-1].HeadSHA = "newhead"
+
+	passing := waitingObservation(i, "clean", "")
+	passing.CI = &FactoryCI{HeadSHA: "newhead", Complete: true, Checks: []FactoryCheck{{Key: conflictCheck, SHA: "newhead", Status: "completed", Conclusion: "success"}}}
+
+	got, e, err := AdvanceFactory(i, passing, published.Add(time.Minute))
+	if err != nil || e == nil || got.Decision != nil {
+		t.Fatalf("a review of the head the reviewer stands on: effect=%+v decision=%+v err=%v", e, got.Decision, err)
+	}
+	if e.Kind == "spawn" {
+		t.Fatalf("a reviewer standing on the round's head was spawned afresh: %+v", e)
+	}
+	if e.Kind != "review" && !(e.Kind == "resume" && e.WorkerRole == "reviewer") {
+		t.Fatalf("a review of the head the reviewer stands on derived %+v, want the review resumed", e)
 	}
 }

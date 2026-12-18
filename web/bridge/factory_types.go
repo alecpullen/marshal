@@ -44,6 +44,10 @@ type (
 	FactoryOCRFinding = contract.FactoryOCRFinding
 	// FactoryOCRRun is contract.FactoryOCRRun.
 	FactoryOCRRun = contract.FactoryOCRRun
+	// FactoryOCRComparison is contract.FactoryOCRComparison.
+	FactoryOCRComparison = contract.FactoryOCRComparison
+	// FactoryOCRComparisonFinding is contract.FactoryOCRComparisonFinding.
+	FactoryOCRComparisonFinding = contract.FactoryOCRComparisonFinding
 	// FactoryOCRDisposition is contract.FactoryOCRDisposition.
 	FactoryOCRDisposition = contract.FactoryOCRDisposition
 	// FactoryPrePushCheck is contract.FactoryPrePushCheck.

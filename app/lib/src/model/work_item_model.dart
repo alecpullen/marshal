@@ -2648,6 +2648,8 @@ class WorkItemOcr {
     this.assisted = false,
     this.stale = false,
     this.carriedFrom = '',
+    this.repairRange = '',
+    this.comparison,
   });
 
   final OcrRunState state;
@@ -2725,6 +2727,16 @@ class WorkItemOcr {
   /// The head the evidence belongs to when the review on this round was
   /// carried from it: a carried review keeps its original provenance.
   final String carriedFrom;
+
+  /// The range OCR actually reviewed when it differs from the approved range
+  /// (a repair round), in words, or "" when they are the same. It is drawn
+  /// beside the comparison, separately from the verdict.
+  final String repairRange;
+
+  /// The bounded comparison with the previous compatible retained session
+  /// (factory OCR D6), or null when none was recorded. It is advisory
+  /// evidence beside the verdict and never changes the gate.
+  final WorkItemOcrComparison? comparison;
 
   /// The state in one word.
   String get stateWord => switch (state) {
@@ -2877,6 +2889,13 @@ WorkItemOcr? ocrOfRound(FactoryRound? round, {String mode = ''}) {
       run.baseSHA == round.baseSHA &&
       run.headSHA == round.headSHA &&
       run.approvalRevision == round.approvalRevision;
+  final reviewedCoverage =
+      run.state.trim().toLowerCase() == 'complete' &&
+      (coverage?.failed ?? 0) == 0 &&
+      (coverage?.waived ?? 0) == 0 &&
+      (coverage?.selected ?? 0) > 0 &&
+      (coverage?.completed ?? 0) + (coverage?.reused ?? 0) >=
+          (coverage?.selected ?? 0);
   final carried =
       !matches && carriedFrom.isNotEmpty && run.headSHA == carriedFrom;
   final findings = <WorkItemOcrFinding>[
@@ -2960,7 +2979,157 @@ WorkItemOcr? ocrOfRound(FactoryRound? round, {String mode = ''}) {
     assisted: mode.trim().toLowerCase() == 'assisted',
     stale: !matches,
     carriedFrom: carried ? carriedFrom : '',
+    repairRange: _ocrRepairRange(run),
+    comparison: _ocrComparison(
+      run.comparison,
+      reviewed: reviewedCoverage,
+      after: (run.sessionID ?? '').trim(),
+    ),
   );
+}
+
+String _ocrRepairRange(FactoryOCRRun run) {
+  final base = (run.ocrBaseSHA ?? '').trim();
+  final head = (run.ocrHeadSHA ?? '').trim();
+  if (base.isEmpty || head.isEmpty) return '';
+  String short(String s) => s.length > 7 ? s.substring(0, 7) : s;
+  return '${short(base)}..${short(head)}';
+}
+
+WorkItemOcrComparison? _ocrComparison(
+  FactoryOCRComparison? c, {
+  required bool reviewed,
+  required String after,
+}) {
+  if (c == null) return null;
+  final state = c.state.trim().toLowerCase();
+  final beforeID = (c.beforeSessionID ?? '').trim();
+  final afterID = (c.afterSessionID ?? '').trim();
+  if (state != 'available' ||
+      beforeID.isEmpty ||
+      afterID.isEmpty ||
+      after.isEmpty ||
+      afterID != after) {
+    return WorkItemOcrComparison.unavailable(
+      reason: (c.reasonCode ?? '').trim(),
+    );
+  }
+  List<WorkItemOcrComparisonFinding> bucket(
+    List<FactoryOCRComparisonFinding>? items,
+  ) => [
+    for (final f in items ?? const <FactoryOCRComparisonFinding>[])
+      WorkItemOcrComparisonFinding(
+        path: (f.path ?? '').trim(),
+        category: (f.category ?? '').trim(),
+        severity: (f.severity ?? '').trim().isEmpty
+            ? 'unknown'
+            : f.severity!.trim(),
+        startLine: f.startLine ?? 0,
+        endLine: f.endLine ?? 0,
+        explanation: (f.explanation ?? '').trim(),
+      ),
+  ];
+  final resolved = bucket(c.resolved);
+  return WorkItemOcrComparison(
+    available: true,
+    beforeSessionID: beforeID,
+    afterSessionID: afterID,
+    fresh: bucket(c.new_),
+    persisting: bucket(c.persisting),
+    // Actual reviewed coverage is required before displaying resolved.
+    resolved: reviewed ? resolved : const [],
+    notReviewed: [
+      ...bucket(c.notReviewed),
+      if (!reviewed) ...resolved,
+    ],
+  );
+}
+
+/// One comparison finding as the Checks tab draws it (factory OCR D6). Its
+/// location is exposed as a link only when it is a verified repository-
+/// relative path and line; otherwise it is a fact alone.
+class WorkItemOcrComparisonFinding {
+  const WorkItemOcrComparisonFinding({
+    this.path = '',
+    this.category = '',
+    required this.severity,
+    this.startLine = 0,
+    this.endLine = 0,
+    this.explanation = '',
+  });
+
+  final String path;
+  final String category;
+  final String severity;
+  final int startLine;
+  final int endLine;
+  final String explanation;
+
+  bool get hasLocation =>
+      _relativeOcrPath(path) &&
+      startLine >= 1 &&
+      (endLine == 0 || endLine >= startLine);
+
+  String get locationWords {
+    if (!hasLocation) return '';
+    if (endLine > startLine) return '$path:$startLine-$endLine';
+    return '$path:$startLine';
+  }
+
+  String get words => [
+    if (hasLocation) locationWords,
+    if (explanation.isNotEmpty) explanation,
+  ].join(' — ');
+}
+
+/// The bounded comparison of this OCR session with the previous compatible
+/// retained session, as the Checks tab draws it (factory OCR D6).
+class WorkItemOcrComparison {
+  const WorkItemOcrComparison({
+    required this.available,
+    this.reason = '',
+    this.beforeSessionID = '',
+    this.afterSessionID = '',
+    this.fresh = const [],
+    this.persisting = const [],
+    this.resolved = const [],
+    this.notReviewed = const [],
+  });
+
+  const WorkItemOcrComparison.unavailable({this.reason = ''})
+    : available = false,
+      beforeSessionID = '',
+      afterSessionID = '',
+      fresh = const [],
+      persisting = const [],
+      resolved = const [],
+      notReviewed = const [];
+
+  final bool available;
+  final String reason;
+  final String beforeSessionID;
+  final String afterSessionID;
+  final List<WorkItemOcrComparisonFinding> fresh;
+  final List<WorkItemOcrComparisonFinding> persisting;
+  final List<WorkItemOcrComparisonFinding> resolved;
+  final List<WorkItemOcrComparisonFinding> notReviewed;
+
+  String get words {
+    if (!available) return unavailableWords;
+    final count = (int n, String noun) => '$n $noun';
+    return [
+      count(fresh.length, 'new'),
+      count(persisting.length, 'persisting'),
+      count(resolved.length, 'resolved'),
+      count(notReviewed.length, 'not reviewed'),
+    ].join(' · ');
+  }
+
+  String get unavailableWords {
+    final why = reason.trim();
+    if (why.isEmpty) return 'Comparison with the previous session is unavailable.';
+    return 'Comparison with the previous session is unavailable ($why).';
+  }
 }
 
 /// One finding of the review a stopped item's card lists (design C5): its

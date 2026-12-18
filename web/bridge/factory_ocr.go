@@ -374,6 +374,8 @@ const (
 	factoryOCRMaxCategoryBytes = 64
 	factoryOCRMaxSessionBytes  = 256
 	factoryOCRMaxKeyBytes      = 256
+
+	factoryOCRComparisonAvailable = "available"
 )
 
 // factoryOCRTerminalState reports whether state is one a settled run records.
@@ -649,9 +651,12 @@ func factoryOCRRunValidate(run *FactoryOCRRun) error {
 		}
 	}
 	if run.State == factoryOCRStateRunning {
-		if run.Coverage != nil || len(run.Findings) != 0 || run.Truncated {
+		if run.Coverage != nil || len(run.Findings) != 0 || run.Truncated || run.Comparison != nil {
 			return fmt.Errorf("a running ocr run carries no terminal evidence")
 		}
+	}
+	if err := factoryOCRComparisonValidate(run); err != nil {
+		return err
 	}
 	return nil
 }
@@ -732,18 +737,19 @@ func factoryOCREvidenceFindings(run *FactoryOCRRun) ([]FactoryOCRFinding, bool) 
 // factoryOCRReviewWire is the wire shape session/ocr_review answers with,
 // decoded here because web/ is standard-library-only.
 type factoryOCRReviewWire struct {
-	State         string              `json:"state"`
-	ReasonCode    string              `json:"reasonCode"`
-	RunID         string              `json:"runId"`
-	EngineVersion string              `json:"engineVersion"`
-	Provider      string              `json:"provider"`
-	Model         string              `json:"model"`
-	OCRSessionID  string              `json:"ocrSessionId"`
-	Coverage      *FactoryOCRCoverage `json:"coverage"`
-	ElapsedMS     int64               `json:"elapsedMs"`
-	Usage         *FactoryOCRUsage    `json:"usage"`
-	Findings      []FactoryOCRFinding `json:"findings"`
-	Truncated     bool                `json:"truncated"`
+	State         string                `json:"state"`
+	ReasonCode    string                `json:"reasonCode"`
+	RunID         string                `json:"runId"`
+	EngineVersion string                `json:"engineVersion"`
+	Provider      string                `json:"provider"`
+	Model         string                `json:"model"`
+	OCRSessionID  string                `json:"ocrSessionId"`
+	Coverage      *FactoryOCRCoverage   `json:"coverage"`
+	ElapsedMS     int64                 `json:"elapsedMs"`
+	Usage         *FactoryOCRUsage      `json:"usage"`
+	Findings      []FactoryOCRFinding   `json:"findings"`
+	Truncated     bool                  `json:"truncated"`
+	Comparison    *FactoryOCRComparison `json:"comparison"`
 }
 
 // factoryOCRReviewDecode turns one session/ocr_review answer into the bounded
@@ -764,6 +770,7 @@ func factoryOCRReviewDecode(base FactoryOCRRun, raw []byte) (FactoryOCRRun, erro
 	run.ElapsedMS = 0
 	run.Usage = nil
 	run.Findings = nil
+	run.Comparison = nil
 	run.Truncated = false
 	if len(raw) > factoryOCRMaxWireBytes {
 		run.ReasonCode = "payload_too_large"
@@ -909,6 +916,11 @@ func factoryOCRReviewDecode(base FactoryOCRRun, raw []byte) (FactoryOCRRun, erro
 			})
 		}
 	}
+	if wire.Comparison != nil {
+		comp, cut := factoryOCRComparisonSanitize(wire.Comparison, factoryOCRComparisonCoverageReviewed(&run))
+		truncated = truncated || cut
+		run.Comparison = factoryOCRComparisonIdentity(comp, run.SessionID)
+	}
 	if run.State == factoryOCRStateComplete {
 		if truncated {
 			run.State = factoryOCRStatePartial
@@ -932,10 +944,203 @@ func factoryOCRReviewDecode(base FactoryOCRRun, raw []byte) (FactoryOCRRun, erro
 		run.Findings = nil
 		run.Coverage = nil
 		run.Usage = nil
+		run.Comparison = nil
 		run.Truncated = false
 		return run, nil
 	}
 	return run, nil
+}
+
+// factoryOCRComparisonCoverageReviewed reports whether the after run actually
+// reviewed the coverage it claims. Only that proves an earlier finding was
+// re-checked: a partial, failed or incomplete run never does.
+func factoryOCRComparisonCoverageReviewed(run *FactoryOCRRun) bool {
+	return run != nil && run.State == factoryOCRStateComplete && run.Coverage != nil &&
+		run.Coverage.Selected > 0 && run.Coverage.Failed == 0 && run.Coverage.Waived == 0 &&
+		run.Coverage.Completed+run.Coverage.Reused >= run.Coverage.Selected
+}
+
+// factoryOCRComparisonSanitize bounds one comparison: paths are relative,
+// severities keep unknown explicit, explanations are clipped to 64 KiB in total
+// and each bucket to 40 findings. Resolved findings are kept only when the run's
+// actual reviewed coverage proves them; otherwise they are unreviewed.
+func factoryOCRComparisonSanitize(in *FactoryOCRComparison, reviewed bool) (*FactoryOCRComparison, bool) {
+	if in == nil {
+		return nil, false
+	}
+	truncated := false
+	clip := func(s string, max int) string {
+		out, cut := factoryOCRClipString(s, max)
+		truncated = truncated || cut
+		return out
+	}
+	state := strings.ToLower(strings.TrimSpace(in.State))
+	if state != factoryOCRComparisonAvailable && state != factoryOCRStateUnavailable {
+		state = factoryOCRStateUnavailable
+	}
+	out := &FactoryOCRComparison{
+		State:           state,
+		ReasonCode:      clip(strings.TrimSpace(in.ReasonCode), factoryOCRMaxRunIDBytes),
+		BeforeSessionID: clip(strings.TrimSpace(in.BeforeSessionID), factoryOCRMaxSessionBytes),
+		AfterSessionID:  clip(strings.TrimSpace(in.AfterSessionID), factoryOCRMaxSessionBytes),
+	}
+	budget := factoryOCRMaxEvidenceBytes
+	decode := func(items []FactoryOCRComparisonFinding) []FactoryOCRComparisonFinding {
+		var out []FactoryOCRComparisonFinding
+		for _, f := range items {
+			if len(out) >= factoryOCRMaxFindings {
+				truncated = true
+				break
+			}
+			path := strings.TrimSpace(clip(strings.TrimSpace(f.Path), factoryOCRMaxPathBytes))
+			if path == "" || factorySnapshotPathProblem(path) != "" {
+				continue
+			}
+			if budget <= 0 {
+				truncated = true
+				break
+			}
+			explanation := clip(f.Explanation, budget)
+			budget -= len(explanation)
+			if budget < 0 {
+				budget = 0
+			}
+			start, end := f.StartLine, f.EndLine
+			if start < 0 {
+				start = 0
+			}
+			if end < 0 {
+				end = 0
+			}
+			if start > 0 && end == 0 {
+				end = start
+			}
+			if end > 0 && start == 0 {
+				start = end
+			}
+			if start > 0 && end > 0 && end < start {
+				start, end = end, start
+			}
+			out = append(out, FactoryOCRComparisonFinding{
+				Path:        path,
+				Category:    clip(strings.TrimSpace(f.Category), factoryOCRMaxCategoryBytes),
+				Severity:    factoryOCRSeverity(f.Severity),
+				StartLine:   start,
+				EndLine:     end,
+				Explanation: explanation,
+			})
+		}
+		return out
+	}
+	out.New = decode(in.New)
+	out.Persisting = decode(in.Persisting)
+	resolved := decode(in.Resolved)
+	out.NotReviewed = decode(in.NotReviewed)
+	if reviewed {
+		out.Resolved = resolved
+	} else {
+		// Actual reviewed coverage is required before displaying resolved;
+		// otherwise the earlier findings are unreviewed, never resolved.
+		for _, f := range resolved {
+			if len(out.NotReviewed) >= factoryOCRMaxFindings {
+				truncated = true
+				break
+			}
+			out.NotReviewed = append(out.NotReviewed, f)
+		}
+	}
+	return out, truncated
+}
+
+// factoryOCRComparisonIdentity requires both run identities on an available
+// comparison and discards every bucket of an unavailable one.
+func factoryOCRComparisonIdentity(c *FactoryOCRComparison, session string) *FactoryOCRComparison {
+	if c == nil {
+		return nil
+	}
+	if c.State != factoryOCRComparisonAvailable {
+		c.New, c.Persisting, c.Resolved, c.NotReviewed = nil, nil, nil, nil
+		if c.ReasonCode == "" {
+			c.ReasonCode = "unavailable"
+		}
+		return c
+	}
+	if session == "" || c.BeforeSessionID == "" || c.AfterSessionID == "" || c.AfterSessionID != session {
+		return &FactoryOCRComparison{
+			State:          factoryOCRStateUnavailable,
+			ReasonCode:     "identity_mismatch",
+			AfterSessionID: c.AfterSessionID,
+		}
+	}
+	return c
+}
+
+// factoryOCRComparisonValidate checks a persisted comparison's state, both run
+// identities, bounds and paths, and that resolved findings are present only
+// with actual reviewed coverage.
+func factoryOCRComparisonValidate(run *FactoryOCRRun) error {
+	c := run.Comparison
+	if c == nil {
+		return nil
+	}
+	if c.State != factoryOCRComparisonAvailable && c.State != factoryOCRStateUnavailable {
+		return fmt.Errorf("ocr comparison state %q is invalid", c.State)
+	}
+	if problem := factoryOCRTextProblem(c.ReasonCode, factoryOCRMaxRunIDBytes, false); problem != "" {
+		return fmt.Errorf("ocr comparison reasonCode %s", problem)
+	}
+	if problem := factoryOCRTextProblem(c.BeforeSessionID, factoryOCRMaxSessionBytes, false); problem != "" {
+		return fmt.Errorf("ocr comparison before session %s", problem)
+	}
+	if problem := factoryOCRTextProblem(c.AfterSessionID, factoryOCRMaxSessionBytes, false); problem != "" {
+		return fmt.Errorf("ocr comparison after session %s", problem)
+	}
+	if c.State == factoryOCRComparisonAvailable && (c.BeforeSessionID == "" || c.AfterSessionID == "") {
+		return fmt.Errorf("an available comparison requires both run identities")
+	}
+	evidence := 0
+	for _, bucket := range []struct {
+		name  string
+		items []FactoryOCRComparisonFinding
+	}{
+		{"new", c.New}, {"persisting", c.Persisting}, {"resolved", c.Resolved}, {"notReviewed", c.NotReviewed},
+	} {
+		if len(bucket.items) > factoryOCRMaxFindings {
+			return fmt.Errorf("ocr comparison %s has too many findings", bucket.name)
+		}
+		for _, f := range bucket.items {
+			if f.Path == "" || factorySnapshotPathProblem(f.Path) != "" {
+				return fmt.Errorf("ocr comparison %s names an unsafe path", bucket.name)
+			}
+			if problem := factoryOCRTextProblem(f.Path, factoryOCRMaxPathBytes, false); problem != "" {
+				return fmt.Errorf("ocr comparison path %s", problem)
+			}
+			if problem := factoryOCRTextProblem(f.Category, factoryOCRMaxCategoryBytes, false); problem != "" {
+				return fmt.Errorf("ocr comparison category %s", problem)
+			}
+			if problem := factoryOCRTextProblem(f.Severity, factoryOCRMaxCategoryBytes, false); problem != "" {
+				return fmt.Errorf("ocr comparison severity %s", problem)
+			}
+			if problem := factoryOCRTextProblem(f.Explanation, factoryOCRMaxEvidenceBytes, true); problem != "" {
+				return fmt.Errorf("ocr comparison explanation %s", problem)
+			}
+			evidence += len(f.Explanation)
+			if evidence > factoryOCRMaxEvidenceBytes {
+				return fmt.Errorf("ocr comparison evidence exceeds bound")
+			}
+			if f.StartLine < 0 || f.EndLine < 0 {
+				return fmt.Errorf("ocr comparison line is negative")
+			}
+		}
+	}
+	if c.State != factoryOCRComparisonAvailable &&
+		(len(c.New) > 0 || len(c.Persisting) > 0 || len(c.Resolved) > 0 || len(c.NotReviewed) > 0) {
+		return fmt.Errorf("an unavailable comparison carries findings")
+	}
+	if len(c.Resolved) > 0 && !factoryOCRComparisonCoverageReviewed(run) {
+		return fmt.Errorf("resolved comparison findings require actual reviewed coverage")
+	}
+	return nil
 }
 
 // factoryOCRRunSameKey reports whether two runs describe the same approved

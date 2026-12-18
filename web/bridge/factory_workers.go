@@ -491,14 +491,19 @@ func (w *factoryWorkers) completeWorkerTurn(ctx context.Context, result FactoryO
 	}
 	if worker.Role == "reviewer" && obs.HeadSHA != effect.ExpectedHead {
 		result.Report = nil
-		result.FailureCode = factoryFailureReviewCheckoutChanged
 		if factoryReviewerIdleStale(obs, effect) {
 			// The exact reviewer is owned and idle and its checkout stands on a
 			// head other than the one the review was dispatched for: a definite
 			// invalid review, not an unknown outcome (factory stop recovery
 			// F2, R2). The report is discarded as evidence no one can use.
+			result.FailureCode = factoryFailureReviewCheckoutChanged
 			return result, &factoryReviewCheckoutChangedError{Expected: effect.ExpectedHead, Head: obs.HeadSHA}
 		}
+		// Without the idle proof the recovery decision stands, so the outcome
+		// is the one the bridge cannot confirm — never the replacement the
+		// copy for a proved stale checkout promises (factory stop recovery
+		// R2, R3, D2).
+		result.FailureCode = factoryFailureOutcomeUnconfirmed
 		return result, &factoryReviewCheckoutStaleError{Expected: effect.ExpectedHead, Head: obs.HeadSHA}
 	}
 	if effect.Kind == "describe" && (effect.ExpectedHead == "" || obs.HeadSHA != effect.ExpectedHead) {
@@ -1644,14 +1649,18 @@ func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect 
 	}
 	if worker.Role == "reviewer" && obs.HeadSHA != effect.ExpectedHead {
 		result.Report = nil
-		result.FailureCode = factoryFailureReviewCheckoutChanged
 		if factoryReviewerIdleStale(obs, effect) {
 			// The exact reviewer is owned and idle and its checkout stands on a
 			// head other than the one the review was dispatched for: a definite
 			// invalid review, not an unknown outcome (factory stop recovery
 			// F2, R2). The report is discarded as evidence no one can use.
+			result.FailureCode = factoryFailureReviewCheckoutChanged
 			return result, &factoryReviewCheckoutChangedError{Expected: effect.ExpectedHead, Head: obs.HeadSHA}
 		}
+		// Without the idle proof the continuation's recovery decision stands:
+		// the outcome is unconfirmed, never the replacement a proved stale
+		// checkout promises (factory stop recovery R2, R3, D2).
+		result.FailureCode = factoryFailureOutcomeUnconfirmed
 		return result, &factoryReviewCheckoutStaleError{Expected: effect.ExpectedHead, Head: obs.HeadSHA}
 	}
 	if effect.Kind == "describe" && (effect.ExpectedHead == "" || obs.HeadSHA != effect.ExpectedHead) {

@@ -1184,9 +1184,10 @@ func occurrenceFactoryWords(i FactoryItem) string {
 		switch factoryStopCause(i) {
 		case factoryCauseReviewCheckoutChanged:
 			words = "The review was on an older checkout; the Factory is replacing it"
-		case factoryCauseOutcomeUnconfirmed:
-			words = "The Factory can't confirm the " + occurrenceStepWords(i) + " finished"
 		default:
+			// The outcome the bridge cannot confirm — whether the code names
+			// it or a legacy decision carries none — names the step and
+			// never claims the Factory lost a worker (R3, R4, D4).
 			words = "The Factory can't confirm the " + occurrenceStepWords(i) + " finished"
 		}
 	case "question":

@@ -7168,7 +7168,11 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 		case errors.As(runErr, &checkoutChanged):
 			out.FailureCode = factoryFailureReviewCheckoutChanged
 		case errors.As(runErr, &staleCheckout):
-			out.FailureCode = factoryFailureReviewCheckoutChanged
+			// The mismatch proved nothing about the reviewer being idle, so
+			// the outcome stays unconfirmed and the recovery decision stands:
+			// the copy never claims a replacement the bridge cannot promise
+			// (factory stop recovery R2, R3).
+			out.FailureCode = factoryFailureOutcomeUnconfirmed
 		}
 		if errors.Is(runErr, ErrFactoryInvalidResult) || errors.Is(runErr, ErrFactoryWorkerFailed) {
 			out.Confirmed = true

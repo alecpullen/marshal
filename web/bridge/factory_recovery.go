@@ -411,7 +411,10 @@ func settleStaleReview(i FactoryItem, e *FactoryEffect, o FactoryOutcome, effect
 	last.ResumeTo = "review"
 	last.Outcome = &FactoryOutcome{EffectID: last.ID, Confirmed: true}
 	for n := range i.Workers {
-		if e.Worker != nil && i.Workers[n].AgentID == e.Worker.AgentID && i.Workers[n].Role == "reviewer" {
+		// The park matches the exact reviewer the proof authorised: the same
+		// agent, session, role and spawn effect factoryStaleReviewerProved
+		// required, so no other reviewer row can be released.
+		if e.Worker != nil && i.Workers[n].AgentID == e.Worker.AgentID && i.Workers[n].SessionID == e.Worker.SessionID && i.Workers[n].Role == e.Worker.Role && i.Workers[n].SpawnEffectID == e.Worker.SpawnEffectID {
 			i.Workers[n].Parked = true
 		}
 	}
@@ -1232,10 +1235,12 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 				if last.Status == "dispatched" || last.Status == "uncertain" {
 					if last.Kind == "review" && obs.HeadSHA != "" && obs.HeadSHA != last.ExpectedHead {
 						// The checkout the review finished on is readable and off
-						// the head the review was dispatched for: the recovery
-						// decision stands for want of idle proof, but the cause
-						// says it is the checkout mismatch (R3, R4).
-						last.FailureCode = factoryFailureReviewCheckoutChanged
+						// the head the review was dispatched for, but the idle
+						// proof that would settle it is missing, so recoveryOutcome
+						// refused: the recovery decision stands and its cause is
+						// the outcome the bridge cannot confirm, never the
+						// replacement a proved stale checkout promises (R3, R4).
+						last.FailureCode = factoryFailureOutcomeUnconfirmed
 					} else if (last.Kind == "implement" || last.Kind == "describe" || last.Kind == "review") && last.FailureCode == "" {
 						last.FailureCode = factoryFailureOutcomeUnconfirmed
 					}

@@ -1824,6 +1824,13 @@ func TestFactoryStaleReviewSettlementNeedsExactIdleEvidence(t *testing.T) {
 			if got.Effects[1].Status != "uncertain" {
 				t.Fatalf("incomplete evidence settled the review: %+v", got.Effects[1])
 			}
+			if got.Effects[1].FailureCode != factoryFailureOutcomeUnconfirmed {
+				// The recovery decision stands for want of idle proof, so the
+				// persisted cause is the outcome the bridge cannot confirm —
+				// never the replacement a proved stale checkout promises
+				// (factory stop recovery R2, R3, D2).
+				t.Fatalf("incomplete evidence recorded %q, want %q", got.Effects[1].FailureCode, factoryFailureOutcomeUnconfirmed)
+			}
 			if got.Rounds[0].Review != nil || len(got.Rounds) != 1 {
 				t.Fatalf("incomplete evidence changed the round: %+v", got.Rounds)
 			}

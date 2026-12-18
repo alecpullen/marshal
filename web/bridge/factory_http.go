@@ -1330,6 +1330,17 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 			factoryWriteError(w, fmt.Errorf("%w: the draft records no source, so there is nothing to refresh", errFactoryInput), id, item.Version)
 			return
 		}
+		// The caller's version is checked before the repository is read: a
+		// stale read is refused with the version the item is at now (factory
+		// polish R11), whether or not the recorded file moved, so a stale
+		// request never costs a fetch and never answers 200 on an unchanged
+		// file. A retry of a refresh that already succeeded is the same call
+		// again and replays the append it made, so it is not stale.
+		if body.ExpectedVersion != item.Version &&
+			!concrete.store.RefreshDraftSourcesReplays(id, body.RequestID, body.ExpectedVersion) {
+			factoryWriteError(w, &factoryStaleError{current: item.Version, expected: body.ExpectedVersion}, id, item.Version)
+			return
+		}
 		refresher, ok := api.(factorySourceRefresher)
 		if !ok {
 			factoryWriteError(w, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable), id, 0)

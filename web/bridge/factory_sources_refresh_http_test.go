@@ -256,3 +256,76 @@ func TestSourcesRefreshReplaysItsOwnRequest(t *testing.T) {
 		t.Fatalf("the stale refusal is %s, want it to say stale", stale.Body.String())
 	}
 }
+
+// advanceSourcedDraftVersion moves a sourced draft's version without changing
+// its state or its recorded file, so a refresh made against the version read
+// before it is stale. set_priority is one command a draft accepts that keeps it
+// a draft and appends an event.
+func advanceSourcedDraftVersion(t *testing.T, fx *sourceCreateFixture, item FactoryItem) FactoryItem {
+	t.Helper()
+	rec := doReq(t, fx.srv, http.MethodPost, "/api/factory/items/"+item.ID+"/commands",
+		FactoryCommand{
+			RequestID:       "advance-" + item.ID,
+			ExpectedVersion: item.Version,
+			Kind:            "set_priority",
+			Queue:           &FactoryQueueCommand{Priority: "high"},
+		}, fx.headers())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("advance the draft version: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Item FactoryItem `json:"item"`
+	}
+	decodeBody(t, rec, &body)
+	if body.Item.Version <= item.Version {
+		t.Fatalf("set_priority left the version at %d, want it advanced", body.Item.Version)
+	}
+	if body.Item.State != "draft" {
+		t.Fatalf("the version advance left the item %s, want draft", body.Item.State)
+	}
+	return body.Item
+}
+
+// TestFactorySourcesRefreshRefusesAStaleVersionWhenNothingChanged proves a
+// stale expectedVersion is refused before the repository is read, even when the
+// file did not move (factory-polish R11).
+func TestFactorySourcesRefreshRefusesAStaleVersionWhenNothingChanged(t *testing.T) {
+	fx := newSourceCreateFixture(t)
+	fx.remote.commit(t, "docs/x", map[string]string{"docs/plan.md": "the plan\n"})
+	item := fx.sourcedDraft(t, "sourced-1", "docs/x", "docs/plan.md")
+	advanceSourcedDraftVersion(t, fx, item)
+
+	rec := doReq(t, fx.srv, http.MethodPost, "/api/factory/items/"+item.ID+"/sources/refresh",
+		FactorySourcesRefreshRequest{RequestID: "refresh-stale-unchanged", ExpectedVersion: item.Version}, fx.headers())
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("a stale refresh with an unchanged file answered %d, body %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"code":"conflict"`) {
+		t.Fatalf("the stale refusal is %s, want code conflict", rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"stale":true`) {
+		t.Fatalf("the stale refusal is %s, want it to say stale", rec.Body.String())
+	}
+}
+
+// TestFactorySourcesRefreshRefusesAStaleVersionWhenTheFileMoved proves the
+// moved-file case is refused in the same class (factory-polish R11).
+func TestFactorySourcesRefreshRefusesAStaleVersionWhenTheFileMoved(t *testing.T) {
+	fx := newSourceCreateFixture(t)
+	fx.remote.commit(t, "docs/x", map[string]string{"docs/plan.md": "the first plan\n"})
+	item := fx.sourcedDraft(t, "sourced-1", "docs/x", "docs/plan.md")
+	advanceSourcedDraftVersion(t, fx, item)
+	fx.remote.commit(t, "docs/x", map[string]string{"docs/plan.md": "the second plan\n"})
+
+	rec := doReq(t, fx.srv, http.MethodPost, "/api/factory/items/"+item.ID+"/sources/refresh",
+		FactorySourcesRefreshRequest{RequestID: "refresh-stale-moved", ExpectedVersion: item.Version}, fx.headers())
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("a stale refresh with a moved file answered %d, body %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"code":"conflict"`) {
+		t.Fatalf("the stale refusal is %s, want code conflict", rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"stale":true`) {
+		t.Fatalf("the stale refusal is %s, want it to say stale", rec.Body.String())
+	}
+}

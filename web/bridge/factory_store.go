@@ -2729,6 +2729,42 @@ func (s *FactoryStore) RefreshDraftSources(id, requestID string, expectedVersion
 	}, now)
 }
 
+// RefreshDraftSourcesReplays reports whether requestID already names this
+// refresh — the same item and the same expected version — so a retry reaches
+// the store and replays the append instead of being refused as stale by the
+// route. The route's stale precondition runs before the repository is read,
+// and a retry of a refresh that already succeeded is not stale: it is the same
+// call again (factory-polish R11).
+func (s *FactoryStore) RefreshDraftSourcesReplays(id, requestID string, expectedVersion uint64) bool {
+	command, err := json.Marshal(struct {
+		Kind    string
+		Version uint64
+	}{Kind: "sources_refresh", Version: expectedVersion})
+	if err != nil {
+		return false
+	}
+	canonical, err := factoryCanonical(command)
+	if err != nil {
+		return false
+	}
+	identity, err := json.Marshal(struct {
+		ID      string
+		Version uint64
+		Command json.RawMessage
+	}{id, expectedVersion, canonical})
+	if err != nil {
+		return false
+	}
+	hash := factoryDigest(identity)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry, ok := s.requests[requestID]
+	if !ok {
+		return false
+	}
+	return entry.ItemID == id && entry.CommandHash == hash
+}
+
 func (s *FactoryStore) append(request, hash string, i FactoryItem) (FactoryItem, error) {
 	// The journal holds exactly what the store will hold: a log bounded here
 	// is the same after the copy below, so replay never meets one it refuses,

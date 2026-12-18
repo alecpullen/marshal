@@ -82,10 +82,12 @@ func factoryStopWorkerRefusal(i FactoryItem, c FactoryCommand) error {
 }
 
 // factoryStopWorkerReason is the reason the attestation that follows the stop
-// records. It names the item's last worker, which is what the attestation
-// demands, and says the factory ended the runtime itself.
-func factoryStopWorkerReason(i FactoryItem, stopped []string, said string) string {
-	worker := i.Workers[len(i.Workers)-1].AgentID
+// records. It names the worker w, which is what the attestation demands, and
+// says the factory ended the runtime itself. The worker is the one the
+// attestation is about, which is not always the item's last
+// (factory-polish R4).
+func factoryStopWorkerReason(w FactoryWorker, stopped []string, said string) string {
+	worker := w.AgentID
 	reason := "The worker " + worker + " has stopped: the factory ended its runtime at the person's request"
 	if len(stopped) > 0 {
 		reason += " (" + strings.Join(stopped, ", ") + ")"
@@ -163,7 +165,14 @@ func (c *FactoryController) stopWorker(ctx context.Context, itemID string, cmd F
 	if err != nil {
 		return saved, err
 	}
-	reason := factoryStopWorkerReason(saved, stopped, cmd.Reason)
+	// The attestation is about the worker whose effect is unconfirmed when the
+	// last effect names one, and about the item's last worker otherwise — the
+	// worker the settled path below attests (factory-polish R4).
+	named := saved.Workers[len(saved.Workers)-1]
+	if last := factoryLastEffect(saved); last != nil && (last.Status == "dispatched" || last.Status == "uncertain") {
+		named = factoryAttestedWorker(saved, last)
+	}
+	reason := factoryStopWorkerReason(named, stopped, cmd.Reason)
 	// With every effect settled there is no effect for the reconcile pass to
 	// attest on, and the worker the stop parked on the agent record would read
 	// as settled there: the attestation is recorded here, as recover records it

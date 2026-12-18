@@ -214,6 +214,57 @@ func TestFactoryStopWorkerAttestsATurnItCannotRead(t *testing.T) {
 	sw.assertKept(t)
 }
 
+// TestFactoryStopWorkerAttestsTheWorkerWhoseTurnItCannotRead is the live box's
+// record: the implementer's turn was unconfirmed and a reviewer had been spawned
+// after it, so the item's last worker was the reviewer. stop_worker ended the
+// implementer's runtime — the only one live — and the attestation must name,
+// park and settle that implementer; no record may name the reviewer.
+func TestFactoryStopWorkerAttestsTheWorkerWhoseTurnItCannotRead(t *testing.T) {
+	ctx := context.Background()
+	sw := newStuckWorker(t, json.RawMessage(`{}`), stuckTurn, "implementer")
+	reviewer := FactoryWorker{AgentID: "later-reviewer", SessionID: "review-session", Role: "reviewer", SpawnEffectID: "spawn-reviewer"}
+	updated, err := sw.s.Update(sw.item.ID, "later-reviewer", sw.item.Version, json.RawMessage(`{"kind":"spawn"}`), func(dst *FactoryItem) error {
+		dst.Workers = append(dst.Workers, reviewer)
+		return nil
+	}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sw.item = updated
+
+	got, err := sw.c.Command(ctx, sw.item.ID, sw.stopCommand("stop", sw.item.Decision.ID, sw.item.Version))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sw.live() {
+		t.Fatal("the implementer's runtime is still live")
+	}
+	last := got.Effects[len(got.Effects)-1]
+	if !factoryLastAttested(got) || last.Worker == nil || last.Worker.AgentID != sw.w.AgentID {
+		t.Fatalf("the attestation does not settle the implementer's turn: %+v", last)
+	}
+	if !strings.Contains(last.Outcome.Error, sw.w.AgentID) || strings.Contains(last.Outcome.Error, reviewer.AgentID) {
+		t.Fatalf("the attestation names the wrong worker: %q", last.Outcome.Error)
+	}
+	for _, kind := range []string{"worker_runtime_stopped", "operator_attestation"} {
+		for _, h := range got.History {
+			if h.Kind != kind {
+				continue
+			}
+			if !strings.Contains(h.Message, sw.w.AgentID) {
+				t.Fatalf("the %s record does not name the implementer: %q", kind, h.Message)
+			}
+			if strings.Contains(h.Message, reviewer.AgentID) {
+				t.Fatalf("the %s record names the reviewer: %q", kind, h.Message)
+			}
+		}
+	}
+	if len(got.Workers) != 2 || !got.Workers[0].Parked || got.Workers[1].Parked {
+		t.Fatalf("the wrong worker was parked: %+v", got.Workers)
+	}
+	sw.assertKept(t)
+}
+
 // TestFactoryStopWorkerAttestsASettledWorker covers an item whose effects have
 // all completed: nothing is in flight for the reconcile pass to attest on.
 func TestFactoryStopWorkerAttestsASettledWorker(t *testing.T) {

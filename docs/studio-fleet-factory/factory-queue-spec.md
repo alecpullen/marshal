@@ -62,7 +62,12 @@ is honoured as the slot limit and reported as such.
 
 `hostLanes` gives each host its own lanes value (multi-host factory design H5,
 decision 2); the factory's total is their sum, and a host with no entry uses the
-single `lanes` value on the local host and none on every other host.
+single `lanes` value on the local host and none on every other host. A
+one-host factory whose settings name `hostLanes` counts lanes per host too:
+its local host answers a capacity report and runs the smaller of its setting
+and the report's free slots, so host settings with `hostLanes` never report a
+count the scheduler does not use. With one host and no `hostLanes`, lanes
+behave exactly as before.
 `memoryFloor` is the least memory a host must leave available for lanes
 (1 GiB by default). A host's effective lanes are the smaller of its setting
 and its free slots from its capacity report, and zero while it is below its disk
@@ -70,8 +75,8 @@ floor or under its memory floor. `config.hostId` is a preference or a pin: a
 host name or `local` pins the item there, and `any` (the default for a draft)
 lets placement choose. The store accepts a known host or `any` and refuses an
 unknown host. An existing approval with `local` keeps meaning `local`. With only
-`local` configured, placement always chooses `local` and lanes behave exactly as
-before.
+`local` configured and no `hostLanes`, placement always chooses `local` and
+lanes behave exactly as before.
 
 ## 3. Scheduling
 
@@ -87,26 +92,38 @@ nothing new. No other effect needs a lane: it runs on a worker that already
 holds one, or on none (`seed` and `publish` use the parked checkout through the
 worker that holds the lane; `create_pr`, `set_ready` and `set_draft` use none).
 
-With more than one host, each host answers a read-only capacity report (its slot
-limit and free slots, free disk above its floor, available memory or unknown,
-and the projects and workspaces it can run for the home). The home reads the
-reports on its scheduling cadence, and treats a stale report as a reachable host
-with unknown capacity: it places nothing new there. Lanes are counted per host;
-an item placed on a host competes only on that host, and a queued item takes a
-lane on any eligible host. #356's priority rule holds within each host, so a
-started item never waits behind a queued one on the host it is placed on.
+When lanes are counted per host — more than one host, or `hostLanes` set — each
+host answers a read-only capacity report (its slot limit and free slots, free
+disk above its floor, available memory or unknown, and the projects and
+workspaces it can run for the home). The home reads the reports on its
+scheduling cadence, and treats a stale report as a reachable host with unknown
+capacity: it places nothing new there. Lanes are counted per host; an item
+placed on a host competes only on that host, and a queued item takes a lane on
+any eligible host. #356's priority rule holds within each host, so a started
+item never waits behind a queued one on the host it is placed on.
 
 At an item's first spawn the home places it on one eligible host (project
 registered, grant covering it, workspace or native mode available, capacity
 admitting a lane), choosing a host already holding the item's or a need's
-checkout, then the most free lanes, then the host the operator listed first.
-It journals a `place` record with the host's instance identity, and every later
-effect goes to that host. An item placed on no host waits for a lane and says
-why: the queue entry's `waiting` is `host` and `lacks` names what each host
-lacks. An operator can `move` an item between rounds, only when its latest
-round is published and no worker is running: the move records the new
-placement, asks the old host to release, and the next spawn on the new host
-starts fresh from the published head.
+checkout, then the most free lanes, then the host the operator listed first:
+the order the home's adapter registered its peer hosts (the local host comes
+first), and a host map with no recorded order is read local first and then by
+name. It journals a `place` record with the host's instance identity, and
+every later effect goes to that host. An item placed on no host waits for a
+lane and says why: the queue entry's `waiting` is `host` and `lacks` names
+what each host lacks — the project, the grant, the workspace, its capacity
+report, its floors or a free lane; a stale or unknown report is `capacity`
+beside whatever the home can still state statically (the grant, and the project
+and workspace the host's last answer named). An operator can `move` an item
+between rounds, only when its latest round is published and no worker is
+running: the target must admit the item (its project registered there, a grant
+covering it, the approved workspace available, a capacity report naming it), so
+a move to a host lacking any of them is refused, naming what it lacks, and a
+target that lacks only a free lane is admitted and the item waits for a lane
+there. The move records the new placement, asks the old host to release, and
+the next spawn on the new host starts fresh from the published head. A list
+read of the item names its placed host, with the host's instance identity and
+when it was placed.
 
 At one lane this differs from today in one way, on purpose: an item waiting
 for CI, at ready or waiting on the person no longer stops the next item from

@@ -56,6 +56,10 @@ type factoryEffects struct {
 	workers *factoryWorkers
 	git     *factoryGit
 	hosts   map[string]factoryHost
+	// hostOrder is the peer hosts in the order SetPeerHost registered them:
+	// the order the operator listed them in, which placement's last tie-break
+	// reads (multi-host factory design H5, choice order 3).
+	hostOrder []string
 	// publishResult is the home's push of a result a host produced. Nil uses
 	// the home's own git; it is a seam so a test can observe the split.
 	publishResult func(ctx context.Context, item FactoryItem, worker FactoryWorker, head, tree, expectedRemote string, lease bool) (string, string, error)
@@ -102,6 +106,16 @@ func (f *factoryEffects) factoryHosts() map[string]factoryHost {
 		return f.hosts
 	}
 	return map[string]factoryHost{factoryHostLocal: f.localHost()}
+}
+
+// factoryHostOrder answers the order the operator listed the home's peer hosts
+// in, as SetPeerHost registered them (multi-host factory design H5, choice
+// order 3). The local host is always read first, so it is not listed.
+func (f *factoryEffects) factoryHostOrder() []string {
+	if f == nil {
+		return nil
+	}
+	return append([]string(nil), f.hostOrder...)
 }
 
 // hostFor resolves one host by id, defaulting an item from before placement to

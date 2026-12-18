@@ -548,10 +548,12 @@ func (h *factoryPeerHost) Capacity(ctx context.Context, item FactoryItem) (Facto
 // records, and the destination daemon's instance identity and the project its
 // owner granted (multi-host factory design H4). A home reaches it through the
 // tunnel socket its instance is enrolled on, with the credential its private
-// store holds.
+// store holds. The call order is kept as the order the operator listed the
+// hosts in, which placement's last tie-break reads (design H5, choice order 3).
 func (f *factoryEffects) SetPeerHost(srv *Server, hostID, instanceID, projectID string) {
 	if f.hosts == nil {
 		f.hosts = map[string]factoryHost{factoryHostLocal: f.localHost()}
 	}
 	f.hosts[hostID] = newFactoryPeerHost(srv, hostID, instanceID, projectID)
+	f.hostOrder = factoryHostOrderAppend(f.hostOrder, hostID)
 }

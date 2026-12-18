@@ -13922,6 +13922,7 @@ class FactoryItemSummary {
     required this.repoID,
     required this.projectRoot,
     required this.hostID,
+    this.placement,
     required this.branch,
     required this.baseSHA,
     required this.version,
@@ -13958,7 +13959,16 @@ class FactoryItemSummary {
   final String stage;
   final String repoID;
   final String projectRoot;
+  /// HostID is the host the item's work runs on: its placement's host, a
+  /// pinned approval host, or the local host when it has neither. The
+  /// journal's legacy HostID field stays as before; this is the one a list
+  /// reads the host from.
   final String hostID;
+  /// Placement is the host the item was placed on at its first spawn, with
+  /// the host's instance identity and when it was placed (multi-host factory
+  /// design H5, decision 3). It is absent for an item placed on no host yet,
+  /// and for a journal written before placement existed.
+  final FactoryPlacement? placement;
   final String branch;
   final String baseSHA;
   final int version;
@@ -14020,6 +14030,10 @@ class FactoryItemSummary {
       repoID: json['repoId'] as String,
       projectRoot: json['projectRoot'] as String,
       hostID: json['hostId'] as String,
+      placement: _objectOrNull(
+        json['placement'],
+        FactoryPlacement.fromJson,
+      ),
       branch: json['branch'] as String,
       baseSHA: json['baseSha'] as String,
       version: (json['version'] as num).toInt(),
@@ -14111,6 +14125,9 @@ class FactoryItemSummary {
     json['repoId'] = repoID;
     json['projectRoot'] = projectRoot;
     json['hostId'] = hostID;
+    if (placement != null) {
+      json['placement'] = placement!.toJson();
+    }
     json['branch'] = branch;
     json['baseSha'] = baseSHA;
     json['version'] = version;

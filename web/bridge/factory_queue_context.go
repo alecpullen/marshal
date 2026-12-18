@@ -304,11 +304,7 @@ func (q *factoryQueueContext) hostLanes() map[string]int {
 			if !q.lanesH[i.ID] {
 				continue
 			}
-			host := factoryPlacedHost(i)
-			if host == "" {
-				host = factoryHostLocal
-			}
-			q.heldByHost[host]++
+			q.heldByHost[factoryLaneHost(i)]++
 		}
 	}
 	return q.lanesByHost
@@ -333,11 +329,7 @@ func (q *factoryQueueContext) hostLaneFree(itemID, host string) bool {
 		// The item asking is left out of the count, exactly as the single
 		// pool always left it: it is the spawn or resume it waits to
 		// dispatch that would otherwise be counted against itself.
-		selfHost := factoryPlacedHost(self)
-		if selfHost == "" {
-			selfHost = factoryHostLocal
-		}
-		if selfHost == host {
+		if factoryLaneHost(self) == host {
 			held--
 		}
 	}

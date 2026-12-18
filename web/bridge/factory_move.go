@@ -67,6 +67,23 @@ func (c *FactoryController) moveItem(ctx context.Context, itemID string, cmd Fac
 	if factoryMoveBlockedByWorker(current) {
 		return FactoryItem{}, fmt.Errorf("%w: a worker is running, so the item cannot be moved", ErrFactoryConflict)
 	}
+	if c.factoryMultiHost() {
+		// The target must admit the item (design H5): the project registered
+		// there, a grant covering it, the approved workspace available and a
+		// capacity report that names it. A target that lacks only a free lane
+		// is eligible and busy: the item is placed there and waits for a lane
+		// on its new host.
+		var lacks []string
+		for _, lack := range c.factoryHostLacks(current, target) {
+			if lack == "lanes" {
+				continue
+			}
+			lacks = append(lacks, lack)
+		}
+		if len(lacks) > 0 {
+			return FactoryItem{}, fmt.Errorf("%w: move target %q does not admit the item: it lacks %s", ErrFactoryConflict, target, strings.Join(lacks, ", "))
+		}
+	}
 	oldHost := current.Placement.Name
 	oldWorkers := append([]FactoryWorker(nil), current.Workers...)
 	instanceID := target

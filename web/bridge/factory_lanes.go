@@ -101,6 +101,17 @@ func factoryPlacedHost(i FactoryItem) string {
 	return factoryPinnedHost(i)
 }
 
+// factoryLaneHost is the host whose lanes an item holding a lane occupies: its
+// placed host, or the local host for an item with no placement and no pin. A
+// lane held before placement is counted on the local host by the queue context
+// and the placement's free-lane count alike (multi-host factory design H6).
+func factoryLaneHost(i FactoryItem) string {
+	if host := factoryPlacedHost(i); host != "" {
+		return host
+	}
+	return factoryHostLocal
+}
+
 // factoryLaneStarted reports whether the item has already started: it has a
 // worker, a round or a pull request of its own, or it is past the queued state.
 // A queued item with none of those starts fresh, whatever bookkeeping effects

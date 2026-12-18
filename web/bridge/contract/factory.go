@@ -1544,10 +1544,19 @@ type FactoryItemSummary struct {
 	Stage       string `json:"stage"`
 	RepoID      string `json:"repoId"`
 	ProjectRoot string `json:"projectRoot"`
-	HostID      string `json:"hostId"`
-	Branch      string `json:"branch"`
-	BaseSHA     string `json:"baseSha"`
-	Version     uint64 `json:"version"`
+	// HostID is the host the item's work runs on: its placement's host, a
+	// pinned approval host, or the local host when it has neither. The
+	// journal's legacy HostID field stays as before; this is the one a list
+	// reads the host from.
+	HostID string `json:"hostId"`
+	// Placement is the host the item was placed on at its first spawn, with
+	// the host's instance identity and when it was placed (multi-host factory
+	// design H5, decision 3). It is absent for an item placed on no host yet,
+	// and for a journal written before placement existed.
+	Placement *FactoryPlacement `json:"placement,omitempty"`
+	Branch    string            `json:"branch"`
+	BaseSHA   string            `json:"baseSha"`
+	Version   uint64            `json:"version"`
 	// Priority is the item's own tier, as FactoryItem carries it: urgent, high,
 	// normal or low, and "" for an item authored before priorities existed. A
 	// list read can arrive before the status route has answered for the item,

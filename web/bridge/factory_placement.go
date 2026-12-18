@@ -27,7 +27,7 @@ func (s *FactoryStore) validateHostKnown(host string) error {
 	if s.hostKnown != nil && s.hostKnown(host) {
 		return nil
 	}
-	return fmt.Errorf("%w: config.hostId names unknown host %q; the factory requires local host, any, or a host a grant covers", errFactoryInput, host)
+	return fmt.Errorf("%w: config.hostId names unknown host %q; the factory accepts local host, any, or a host a grant covers", errFactoryInput, host)
 }
 
 // factoryHostPreference is the hostId an item's approval in force (or draft,
@@ -76,7 +76,7 @@ func (c *FactoryController) factoryHostFreeLanes(host, excludeID string) int {
 			if other.ID == excludeID {
 				continue
 			}
-			if factoryHoldsLane(other) && factoryPlacedHost(other) == host {
+			if factoryHoldsLane(other) && factoryLaneHost(other) == host {
 				held++
 			}
 		}
@@ -130,24 +130,32 @@ func factoryHostLackName(names []string, name string) bool {
 // registered, no grant covers it, its approved workspace is unavailable, its
 // capacity report is stale or unknown, or the host is below its disk or memory
 // floor or has no free lane (multi-host factory design H5, decisions 1-3).
+//
+// A stale or failed report is unknown capacity, so the host admits nothing
+// new; the lacks the home can state without it are still named beside
+// "capacity": the grant, and the project and workspace its last answer named
+// (design H5, decision 3).
 func (c *FactoryController) factoryHostLacks(i FactoryItem, host string) []string {
 	cap, ok := c.hostCapacity(host)
-	if !ok {
-		return []string{"capacity"}
+	known := ok
+	if !known {
+		cap, known = c.hostCapacityLast(host)
 	}
 	var lacks []string
-	foundProject := false
-	for _, project := range cap.Projects {
-		if project == i.ProjectRoot {
-			foundProject = true
+	if known {
+		foundProject := false
+		for _, project := range cap.Projects {
+			if project == i.ProjectRoot {
+				foundProject = true
+			}
 		}
-	}
-	if i.ProjectRoot != "" {
-		if !foundProject {
+		if i.ProjectRoot != "" {
+			if !foundProject {
+				lacks = append(lacks, "project")
+			}
+		} else if len(cap.Projects) == 0 {
 			lacks = append(lacks, "project")
 		}
-	} else if len(cap.Projects) == 0 {
-		lacks = append(lacks, "project")
 	}
 	if host != factoryHostLocal {
 		if c.hostGranted != nil {
@@ -159,7 +167,7 @@ func (c *FactoryController) factoryHostLacks(i FactoryItem, host string) []strin
 		}
 	}
 	conf := factoryItemConfig(i)
-	if !conf.Native && conf.Workspace != "" {
+	if known && !conf.Native && conf.Workspace != "" {
 		found := false
 		for _, workspace := range cap.Workspaces {
 			if workspace == conf.Workspace {
@@ -169,6 +177,9 @@ func (c *FactoryController) factoryHostLacks(i FactoryItem, host string) []strin
 		if !found {
 			lacks = append(lacks, "workspace")
 		}
+	}
+	if !ok {
+		return append(lacks, "capacity")
 	}
 	if cap.DiskKnown && cap.FreeDisk < 0 {
 		lacks = append(lacks, "disk")

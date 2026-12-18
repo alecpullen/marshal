@@ -4053,6 +4053,11 @@ type FactoryController struct {
 	// journal's.
 	capacityMu sync.Mutex
 	capacities map[string]factoryHostCapacityReport
+	// hostOrder is the peer hosts in the order the operator listed them, as
+	// the adapter that registered them recorded it (factoryHostOrder). A host
+	// no order names is read by name after these, and the local host comes
+	// first (multi-host factory design H5, choice order 3).
+	hostOrder []string
 	// capacitySource, when set, answers a host's capacity report instead of
 	// calling the host seam. It is a seam for tests that state a host's
 	// capacity without a daemon.
@@ -4121,7 +4126,16 @@ func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func(
 			hosts[factoryHostLocal] = newFactoryLocalHost(nil, nil, nil)
 		}
 	}
-	c := &FactoryController{store: store, effects: effects, hosts: hosts, now: now, execCancels: map[string]context.CancelFunc{}, collectCancels: map[string]*factoryCollector{}, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, passWatchAfter: time.After, diskSpace: defaultDiskSpace(), capacities: map[string]factoryHostCapacityReport{}, memoryAvailable: factoryMemoryAvailable, hostWaits: map[string]factoryHostWait{}}
+	order := []string(nil)
+	if provider, ok := effects.(interface{ factoryHostOrder() []string }); ok {
+		for _, id := range provider.factoryHostOrder() {
+			if id == factoryHostLocal || hosts[id] == nil {
+				continue
+			}
+			order = factoryHostOrderAppend(order, id)
+		}
+	}
+	c := &FactoryController{store: store, effects: effects, hosts: hosts, hostOrder: order, now: now, execCancels: map[string]context.CancelFunc{}, collectCancels: map[string]*factoryCollector{}, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, passWatchAfter: time.After, diskSpace: defaultDiskSpace(), capacities: map[string]factoryHostCapacityReport{}, memoryAvailable: factoryMemoryAvailable, hostWaits: map[string]factoryHostWait{}}
 	if store != nil {
 		store.hostKnown = func(name string) bool {
 			if name == factoryHostLocal {
@@ -4318,16 +4332,30 @@ func factoryLanesCapReason(stored, effective, slots int) string {
 // factoryHostSettingsState is the answer both host-settings routes send: the
 // stored settings, the host's agent-slot limit, the lanes actually in use, and
 // why they are fewer than the stored count when they are.
+//
+// With lanes counted per host (hostLanes set, or more than one host) the
+// effective lanes are the local host's own, exactly what the scheduler counts:
+// capped by its fresh capacity report and its floors as well as its slots
+// (multi-host factory design H6). With one host and one lanes setting it is
+// the single-pool cap, unchanged (decision 6).
 func (c *FactoryController) factoryHostSettingsState(settings FactoryHostSettings, etag string) FactoryHostSettingsState {
 	slots := c.slotLimitNow()
 	localSetting := factoryHostLaneSetting(settings, factoryHostLocal)
 	effective := c.effectiveLanes(localSetting)
+	reason := factoryLanesCapReason(localSetting, effective, slots)
+	if c.factoryLanesPerHost() {
+		perHost := c.hostEffectiveLanes(factoryHostLocal, settings)
+		if perHost != effective {
+			effective = perHost
+			reason = c.factoryHostLanesCapReason(settings, factoryHostLocal, localSetting, effective, slots)
+		}
+	}
 	return FactoryHostSettingsState{
 		Settings:        settings,
 		SlotLimit:       slots,
 		Effective:       effective,
 		LaneCeiling:     factoryLanesCeiling(slots),
-		EffectiveReason: factoryLanesCapReason(localSetting, effective, slots),
+		EffectiveReason: reason,
 		ETag:            etag,
 	}
 }

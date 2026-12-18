@@ -7531,6 +7531,17 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 	// A person's decision about the item revokes a merge the batch carries
 	// forward on its own (factory_merge_target.go).
 	factoryCancelCarriedMerge(i, c.Kind, now)
+	// An item that is stopping, stopped, closed or discarded takes no decision
+	// answer (factory-polish D2): a stop clears the decision in the same apply,
+	// and this guard covers journals written before it did, so a `stopping` item
+	// cannot answer a decision it no longer asks and undo its own stop.
+	switch c.Kind {
+	case "retry", "answer", "accept", "drop_need", "adopt_head":
+		switch i.State {
+		case "stopping", "stopped", "closed", "discarded":
+			return fmt.Errorf("%w: the item is %s and takes no decision answer", ErrFactoryConflict, i.State)
+		}
+	}
 	switch c.Kind {
 	case "approve":
 		if i.State != "draft" {
@@ -7598,6 +7609,10 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 			e.Outcome = &FactoryOutcome{EffectID: e.ID, Error: "stopped before dispatch", Confirmed: true}
 		}
 		i.State = "stopping"
+		// A stop is two-phase: the action sets `stopping` and clears the
+		// decision it was answering (factory-polish D2), so the item stops
+		// asking a question the person has ended and admits no answer to it.
+		i.Decision = nil
 	case "rank":
 		return factoryApplyRank(i, c, items, p, now)
 	case "set_priority":

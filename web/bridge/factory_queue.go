@@ -531,8 +531,11 @@ func factoryNeedFailedReason(view factoryItemView, id string) string {
 // factoryApplyDropNeed removes one of an item's needs (spec §4.1). It is how a
 // person resolves a `need_failed` decision: the dependent no longer waits for
 // the item that failed, so the edge goes, and a decision raised for that need
-// goes with it and the item queues again. Nothing else about the item changes:
-// it is not started, stopped or re-approved here.
+// goes with it. An item that never started queues again; one that started
+// takes the state its last completed effect implies, never `queued`, so the
+// scheduler's queued gate cannot strand a live worker while a remaining need is
+// not failed (factory-polish D3). Nothing else about the item changes: it is
+// not started, stopped or re-approved here.
 func factoryApplyDropNeed(i *FactoryItem, c FactoryCommand, now time.Time) error {
 	if c.Queue == nil {
 		return fmt.Errorf("%w: queue payload required", errFactoryInput)
@@ -572,7 +575,23 @@ func factoryApplyDropNeed(i *FactoryItem, c FactoryCommand, now time.Time) error
 			// A stopping item keeps its stop: the person already asked for it,
 			// and dropping a need answers the question without cancelling the
 			// stop in flight (factory-polish R2).
-			i.State = "queued"
+			if len(i.Effects) == 0 || factoryStackNeverMade(*i) {
+				// An item with no effects, or whose only effects are stack
+				// attempts that made no base, never started: it returns to the
+				// queue, where the scheduler stacks it on its remaining need
+				// (factory-polish R1/R2).
+				i.State = "queued"
+			} else if last := factoryLastEffect(*i); last != nil {
+				// A started item goes back to the state its last completed effect
+				// implies, never queued: the scheduler's queued gate would strand a
+				// live worker while a remaining need is not failed (factory-polish D3).
+				i.State = factoryStateAfterRecovery(*last)
+				if i.State == "queued" {
+					i.State = "checking"
+				}
+			} else {
+				i.State = "queued"
+			}
 		}
 	}
 	i.History = append(i.History, FactoryEvent{At: now, Kind: "need_dropped", Message: id})

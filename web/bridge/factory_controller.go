@@ -1695,6 +1695,8 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				// the restack follow the completed draft.
 				e := factoryNext(&i, "set_draft", "", 0, now)
 				i.State = "checking"
+				i.History = append(i.History, FactoryEvent{At: now, Kind: factoryEventReadyEvidence, EffectID: e.ID,
+					Message: "the ready pull request went back to draft to be retargeted onto the base a need moved to"})
 				return i, e, nil
 			}
 			return i, nil, nil
@@ -1744,6 +1746,8 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			if i.State == "ready" {
 				e := factoryNext(&i, "set_draft", "", 0, now)
 				i.State = "checking"
+				i.History = append(i.History, FactoryEvent{At: now, Kind: factoryEventReadyEvidence, EffectID: e.ID,
+					Message: "the ready pull request went back to draft because the observation could not be read: " + observed.Error})
 				return i, e, nil
 			}
 			factoryDecision(&i, "ci_unavailable", "PR or remote evidence unavailable: "+observed.Error, now)
@@ -1875,6 +1879,8 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 		if observed.PR == nil || observed.CI == nil {
 			e := factoryNext(&i, "set_draft", "", 0, now)
 			i.State = "checking"
+			i.History = append(i.History, FactoryEvent{At: now, Kind: factoryEventReadyEvidence, EffectID: e.ID,
+				Message: "the ready pull request went back to draft because the observation carried no pull request or no checks"})
 			return i, e, nil
 		}
 		conf := i.Approvals[len(i.Approvals)-1].Config
@@ -1882,6 +1888,8 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 		if observed.CI.HeadSHA != i.PRs[len(i.PRs)-1].HeadSHA || ciState != "passed" {
 			e := factoryNext(&i, "set_draft", "", 0, now)
 			i.State = "checking"
+			i.History = append(i.History, FactoryEvent{At: now, Kind: factoryEventReadyEvidence, EffectID: e.ID,
+				Message: fmt.Sprintf("the ready pull request went back to draft because its checks are %s on head %s", ciState, factorySeedShortSHA(observed.CI.HeadSHA))})
 			return i, e, nil
 		}
 		return i, nil, nil
@@ -2667,6 +2675,51 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				// dispatch ever picks up again.
 				return i, nil, nil
 			}
+			if factoryDraftForReadyEvidence(i, last.ID) && last.Outcome != nil && last.Outcome.Confirmed && last.Outcome.Error == "" {
+				// The ready pull request lost its readiness evidence and was
+				// returned to draft: the decision that raised is answered, so
+				// re-read the round's CI and derive what the evidence now says
+				// (factory-polish D1).
+				if len(i.Rounds) == 0 {
+					i.State = "checking"
+					return i, nil, nil
+				}
+				r := &i.Rounds[len(i.Rounds)-1]
+				if observed.CI != nil && observed.CI.HeadSHA == r.HeadSHA {
+					c := factoryCopy(*observed.CI)
+					r.CI = &c
+				}
+				if r.CI == nil || r.CI.HeadSHA != r.HeadSHA {
+					// The round's checks have not been read on its head yet: the
+					// item waits for them, as it does after a publish.
+					i.State = "checking"
+					return i, nil, nil
+				}
+				conf := i.Approvals[len(i.Approvals)-1].Config
+				ciState, _ := EvaluateFactoryCI(*r.CI, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged)
+				switch ciState {
+				case "passed":
+					if factoryRoundReviewed(i, *r) || factoryReviewCarried(i) {
+						kind, role = "set_ready", ""
+						break
+					}
+					kind, role = "spawn", "reviewer"
+				case "failed":
+					if payload, ok := factoryDirectCIRepairFor(i, *r, observed, conf); ok {
+						kind, role, directCI = "implement", "implementer", payload
+						break
+					}
+					kind, role = "spawn", "reviewer"
+				case "waiting":
+					factoryNoteChecksWait(&i, *r, conf, now)
+					i.State = "checking"
+					return i, nil, nil
+				default:
+					factoryDecision(&i, "ci_unavailable", factoryChecksBlockedReason, now)
+					return i, nil, nil
+				}
+				break
+			}
 			i.State = "needs_input"
 			return i, nil, nil
 		case factoryRetireKind:
@@ -3417,6 +3470,30 @@ func factoryNeedsPendingMessage(view factoryItemView, i FactoryItem) string {
 		return "its needs are no longer met"
 	}
 	return strings.Join(ids, ", ")
+}
+
+// factoryEventReadyEvidence marks the set_draft a ready item derives because its
+// readiness evidence changed: the observation could not be read, the pull request
+// or its checks are missing, or the checks are not passed on the head (F1).
+// Unlike the other drafts this one is a revocation — its completion raises
+// `readiness_revoked` — so the marker is what lets a retried decision re-read
+// the round's CI instead of dead-ending in a decisionless `needs_input`
+// (factory-polish D1).
+const factoryEventReadyEvidence = "ready_evidence_changed"
+
+// factoryDraftForReadyEvidence reports whether the draft last effect effectID
+// was the ready pull request returned to draft because its readiness evidence
+// changed (F1): the round's CI is re-read once the decision is answered.
+func factoryDraftForReadyEvidence(i FactoryItem, effectID string) bool {
+	if effectID == "" {
+		return false
+	}
+	for _, ev := range i.History {
+		if ev.Kind == factoryEventReadyEvidence && ev.EffectID == effectID {
+			return true
+		}
+	}
+	return false
 }
 
 // factoryDraftForNeeds reports whether effectID is the set_draft a ready item
@@ -7506,6 +7583,17 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 	// A person's decision about the item revokes a merge the batch carries
 	// forward on its own (factory_merge_target.go).
 	factoryCancelCarriedMerge(i, c.Kind, now)
+	// An item that is stopping, stopped, closed or discarded takes no decision
+	// answer (factory-polish D2): a stop clears the decision in the same apply,
+	// and this guard covers journals written before it did, so a `stopping` item
+	// cannot answer a decision it no longer asks and undo its own stop.
+	switch c.Kind {
+	case "retry", "answer", "accept", "drop_need", "adopt_head":
+		switch i.State {
+		case "stopping", "stopped", "closed", "discarded":
+			return fmt.Errorf("%w: the item is %s and takes no decision answer", ErrFactoryConflict, i.State)
+		}
+	}
 	switch c.Kind {
 	case "approve":
 		if i.State != "draft" {
@@ -7573,6 +7661,10 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 			e.Outcome = &FactoryOutcome{EffectID: e.ID, Error: "stopped before dispatch", Confirmed: true}
 		}
 		i.State = "stopping"
+		// A stop is two-phase: the action sets `stopping` and clears the
+		// decision it was answering (factory-polish D2), so the item stops
+		// asking a question the person has ended and admits no answer to it.
+		i.Decision = nil
 	case "rank":
 		return factoryApplyRank(i, c, items, p, now)
 	case "set_priority":

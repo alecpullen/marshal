@@ -1,7 +1,11 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/model/marshal_supervisor.dart';
+import 'package:marshal_app/src/model/marshal_work.dart';
 import 'package:marshal_app/src/model/queue_graph_layout.dart';
 
 import '../support/queue_fixture.dart';
+import 'support.dart';
 
 /// The readable order graph's layout (factory queue page D3): isolated items,
 /// ordered columns, gap widths, tracks and the chain query.
@@ -231,5 +235,109 @@ void main() {
     ]);
     expect(apart.chainOf('x').needs, isEmpty);
     expect(apart.chainOf('x').dependents, {'z'});
+  });
+
+  test('the nine-plan submission graph lays out three dependency-free '
+      'drafts, then 03, 05 and the chain', () async {
+    final now = DateTime.utc(2026, 11, 17, 4);
+    final needs = <String, List<String>>{
+      '01': const [],
+      '02': const [],
+      '03': const ['01'],
+      '04': const [],
+      '05': const ['02', '03', '04'],
+      '06': const ['05'],
+      '07': const ['06'],
+      '08': const ['07'],
+      '09': const ['08'],
+    };
+    final items = [
+      for (var i = 1; i <= 9; i++)
+        () {
+          final id = i.toString().padLeft(2, '0');
+          final json = factoryItem(
+            id: id,
+            submission: FactorySubmissionRef(
+              id: 'sub-1',
+              title: 'Submission',
+              position: i,
+              size: 9,
+            ),
+            needs: needs[id]!,
+          ).toJson();
+          json['hostId'] = 'alpha';
+          return FactoryItem.fromJson(json);
+        }(),
+    ];
+    final snapshot = SupervisorSnapshot(
+      scope: const MarshalScope(
+        servingHost: 'alpha',
+        servingInstance: 'd-a',
+        kind: MarshalScopeKind.task,
+        taskId: 't-1',
+        hostLocal: false,
+        entries: [
+          MarshalScopeEntry(
+            instance: 'd-a',
+            host: 'alpha',
+            projectId: 'p-a',
+            projectRoot: '/home/u/alpha',
+          ),
+        ],
+        unresolved: [],
+      ),
+      observedAt: now,
+      readAt: now,
+      age: Duration.zero,
+      attention: const [],
+      sources: const [],
+      hosts: const [],
+      assignments: const [],
+      assignmentsAt: now,
+      assignmentsFailure: null,
+      totals: const SupervisorFactoryTotals(
+        running: 0,
+        queued: 0,
+        waiting: 0,
+        blocked: 0,
+        inReview: 0,
+      ),
+      capacity: const SupervisorCapacity(
+        occupied: 0,
+        known: 0,
+        hostWide: false,
+        owners: [],
+      ),
+      allClear: false,
+      partial: false,
+      limited: false,
+      cachedOnly: false,
+      readFailure: null,
+    );
+
+    final work = await buildMarshalWork(
+      snapshot: snapshot,
+      summaries: items,
+      linked: const [
+        MarshalSubmissionLink(instance: 'd-a', projectId: 'p-a', id: 'sub-1'),
+      ],
+    );
+    final submission = work.submissions.single;
+    final layout = layoutQueueGraph(submission.graphItems);
+
+    expect(layout.isolated, isEmpty);
+    expect(layout.columns.first, ['01', '02', '04']);
+    expect(layout.columns[1], ['03']);
+    expect(layout.columns[2], ['05']);
+    expect(layout.columns[3], ['06']);
+    expect(layout.columns[4], ['07']);
+    expect(layout.columns[5], ['08']);
+    expect(layout.columns[6], ['09']);
+    expect(layout.layers['01'], 0);
+    expect(layout.layers['05'], 2);
+    expect(
+      submission.members.singleWhere((member) => member.id == '05').needs,
+      ['02', '03', '04'],
+    );
   });
 }

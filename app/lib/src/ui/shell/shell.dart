@@ -43,6 +43,7 @@ import '../../model/project_model.dart';
 import '../../model/queue_model.dart';
 import '../../model/route_translation.dart';
 import '../../model/selection.dart' show ProjectMemory, SharedPlace;
+import '../../model/session_access_model.dart';
 import '../../model/signals_store.dart';
 import '../../model/source_state.dart';
 import '../../model/pulls_model.dart';
@@ -2314,14 +2315,16 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   }
 
   /// The canonical project id of [root] on [host], from the fleet's own
-  /// project status, or the root itself when no project names one.
+  /// project status, or empty when no project names one: a filesystem path
+  /// is never a canonical project id, and a reference without one is refused
+  /// rather than made up.
   String _canonicalProjectId(String host, String root) {
     for (final project in widget.store.projects(host: host)) {
       if (project.root != root) continue;
-      final id = project.mcpProjectID ?? project.id;
+      final id = SessionAccessModel.factoryId(project);
       if (id != null && id.trim().isNotEmpty) return id.trim();
     }
-    return root;
+    return '';
   }
 
   /// Opens Marshal about one reference: a conversation already open on that
@@ -2364,15 +2367,16 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     final canAsk = widget.canAskMarshal;
     if (canAsk != null && !await canAsk(host, pull.projectRoot)) return;
     final title = '#${pull.number} ${pull.title}';
-    final link = formatPlace(const Place(PlaceKind.pulls));
-    final text = MarshalModel.askAboutText(title: title, link: link);
+    // There is no per-pull-request place to link to, so the title names the
+    // pull request by its number and no list link is passed off as its
+    // source.
+    final text = MarshalModel.askAboutText(title: title);
     final reference = MarshalReference(
       kind: MarshalReferenceKind.pullRequest,
       host: host,
       projectId: _canonicalProjectId(host, pull.projectRoot),
       resourceId: pull.id,
       name: title,
-      source: const Place(PlaceKind.pulls),
     );
     _openMarshalAbout(host: host, text: text, reference: reference);
   }
@@ -5339,7 +5343,11 @@ class _MarshalRegionState extends State<_MarshalRegion> {
     final about = widget.about;
     final reference = widget.reference;
     if ((about == null || about.isEmpty) && reference == null) return;
-    if (reference != null && !_model.allowsReference(reference)) {
+    // A reference without a canonical project id is malformed: the attach is
+    // refused, and the text still opens the conversation without a chip.
+    if (reference != null &&
+        reference.isValid &&
+        !_model.allowsReference(reference)) {
       _newDraftFor(reference, about);
       return;
     }
@@ -5350,12 +5358,18 @@ class _MarshalRegionState extends State<_MarshalRegion> {
         draft: widget.draft,
       );
     }
-    if (reference != null) _model.attachReference(reference);
+    if (reference != null && reference.isValid) {
+      _model.attachReference(reference);
+    }
   }
 
   /// A reference the open task's recorded scope does not allow: a new draft
   /// is offered on this daemon, carrying the reference's target, and the
   /// previous conversation's text and chips stay exactly as they were.
+  ///
+  /// The target is named by its canonical project id, and its display name
+  /// comes from the catalogue when the fleet already listed it — never the
+  /// reference's own name, which is an item's or pull request's title.
   void _newDraftFor(MarshalReference reference, String? about) {
     final host = reference.host.trim().isEmpty
         ? widget.host
@@ -5367,7 +5381,7 @@ class _MarshalRegionState extends State<_MarshalRegion> {
         MarshalTarget(
           host: host == widget.host ? '' : host,
           projectId: reference.projectId,
-          projectName: reference.name,
+          projectName: _projectNameFor(host, reference.projectId),
         ),
       ]);
     }
@@ -5377,6 +5391,20 @@ class _MarshalRegionState extends State<_MarshalRegion> {
     }
     _model.attachReference(reference);
     widget.navigation.go(Place.marshalDraft(draft, host: host));
+  }
+
+  /// What the fleet's catalogue calls [projectId] on [host], or empty when
+  /// it names none: the target then shows its canonical id rather than an
+  /// unrelated title.
+  String _projectNameFor(String host, String projectId) {
+    for (final target in _model.availableTargets) {
+      final owner = target.host.trim().isEmpty
+          ? widget.host
+          : target.host.trim();
+      if (owner != host || target.projectId != projectId) continue;
+      return target.projectName;
+    }
+    return '';
   }
 
   @override

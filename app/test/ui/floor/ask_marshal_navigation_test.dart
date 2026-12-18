@@ -80,6 +80,7 @@ void main() {
   Future<List<String>> pumpStudio(
     WidgetTester tester, {
     List<MarshalModel>? models,
+    String? mcpProjectID = 'p-fleet',
   }) async {
     tester.view.physicalSize = const Size(1440, 900);
     tester.view.devicePixelRatio = 1;
@@ -112,7 +113,7 @@ void main() {
         ),
         FixtureHost(
           name: 'strix',
-          projects: [project('/home/u/fleet')],
+          projects: [project('/home/u/fleet', mcpProjectID: mcpProjectID)],
           factoryItems: [item()],
         ),
       ], now: now),
@@ -226,7 +227,9 @@ void main() {
     final reference = model.references.single;
     expect(reference.kind, MarshalReferenceKind.item);
     expect(reference.host, 'strix');
-    expect(reference.projectId, '/home/u/fleet');
+    // The canonical project id, never the project root path.
+    expect(reference.projectId, 'p-fleet');
+    expect(reference.projectId, isNot('/home/u/fleet'));
     expect(reference.resourceId, 'wo-answer');
     expect(reference.name, 'Restack the capture branch');
     // The verified source link opens the Floor item, never a guessed URL.
@@ -240,7 +243,39 @@ void main() {
     final block = model.referencePreview;
     expect(block, contains('id=wo-answer'));
     expect(block, contains('host=strix'));
+    expect(block, contains('project=p-fleet'));
     expect('id=wo-answer'.allMatches(block).length, 1);
     expect(block, isNot(contains('/floor?item=')));
+  });
+
+  testWidgets('ask marshal refuses the attach without a canonical project id', (
+    tester,
+  ) async {
+    final models = <MarshalModel>[];
+    final addresses = await pumpStudio(
+      tester,
+      models: models,
+      mcpProjectID: null,
+    );
+    await tester.tap(
+      find.descendant(
+        of: find.byType(FloorItemView),
+        matching: find.text(askMarshalLabel),
+      ),
+    );
+    await settle(tester);
+
+    expect(models, isNotEmpty, reason: 'addresses: $addresses');
+    final model = models.last;
+    expect(
+      model.references,
+      isEmpty,
+      reason: 'a project root path is never a canonical project id',
+    );
+    final place = parsePlace(addresses.last);
+    final text = model
+        .viewFor(MarshalModel.viewKeyForDraft(place.draft!))
+        .draft;
+    expect(text, contains('About *Restack the capture branch*'));
   });
 }

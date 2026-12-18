@@ -187,7 +187,7 @@ Future<MarshalReference?> showReferencePicker(
 
 /// The reference slot over a Marshal conversation's model: the chips of the
 /// open task or draft, the preview of the block it will send and the picker
-/// of the projects the catalogue already offers.
+/// of the references the conversation may already name.
 ///
 /// Attaching sends nothing: it stores a chip only. A target outside the
 /// conversation's scope is refused and the previous draft is left as it was.
@@ -203,9 +203,15 @@ class MarshalReferenceBar extends StatefulWidget {
 class _MarshalReferenceBarState extends State<MarshalReferenceBar> {
   String? _failure;
 
-  /// The already authorized projects this conversation may name, read from the
-  /// host's own catalogue when it was not read yet. Only the references the
-  /// current scope already allows are offered.
+  /// The already authorized references this conversation may name, read from
+  /// the host's own catalogue when it was not read yet: the host-qualified
+  /// projects the catalogue offers, the serving host, and the worker/session
+  /// links of the open task's assignments. Only the references the current
+  /// scope already allows are offered.
+  ///
+  /// Items and pull requests arrive from the Floor's *Ask Marshal* and from
+  /// *Discuss with Marshal*. Submissions and checks have no authorized read
+  /// to enumerate them yet, so they are not offered here until one exists.
   Future<List<MarshalReference>> _candidates() async {
     final model = widget.model;
     if (model.offersTargets &&
@@ -222,6 +228,20 @@ class _MarshalReferenceBarState extends State<MarshalReferenceBar> {
           resourceId: target.projectId,
           name: target.name,
         ),
+      if (model.host.trim().isNotEmpty)
+        MarshalReference(
+          kind: MarshalReferenceKind.host,
+          host: model.host.trim(),
+          resourceId: model.host.trim(),
+        ),
+      for (final row in model.assignments)
+        if (row.threadId != null && row.threadId!.trim().isNotEmpty)
+          MarshalReference(
+            kind: MarshalReferenceKind.workerSession,
+            host: row.host.trim().isEmpty ? model.host : row.host.trim(),
+            projectId: row.projectId,
+            resourceId: row.threadId!.trim(),
+          ),
     ];
     return [
       for (final candidate in candidates)

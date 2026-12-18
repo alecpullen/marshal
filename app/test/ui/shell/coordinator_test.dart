@@ -10,6 +10,7 @@ import 'package:marshal_app/src/model/thread_view_state.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/marshal/marshal_entry.dart';
 import 'package:marshal_app/src/ui/marshal/marshal_place.dart';
+import 'package:marshal_app/src/ui/marshal/reference_picker.dart';
 
 /// Task 5 of the agent-first Studio plan: Marshal's destination.
 ///
@@ -1885,6 +1886,69 @@ void main() {
         model.viewFor(MarshalModel.viewKeyForDraft('d-1')).draft,
         'Unsent words',
       );
+    },
+  );
+
+  testWidgets(
+    'the picker offers the serving host and the task\'s worker links',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final model = MarshalModel.seeded(
+        host: 'local',
+        draft: 'd-1',
+        assignments: const [
+          MarshalAssignment(
+            id: 'asg-1',
+            projectId: 'p-beta',
+            projectName: 'beta',
+            state: MarshalAssignmentState.running,
+            threadId: 'a-worker',
+          ),
+        ],
+        now: () => now,
+      );
+      addTearDown(model.dispose);
+
+      await tester.pumpWidget(
+        EmberApp(
+          brightness: Brightness.light,
+          home: MarshalPlace(
+            model: model,
+            host: 'local',
+            now: now,
+            onOpen: (_) {},
+            onRetry: () {},
+          ),
+        ),
+      );
+      await tester.pump();
+
+      await tester.tap(find.text('Attach a reference'));
+      await tester.pumpAndSettle();
+      final picker = find.byType(ReferencePicker);
+      expect(
+        find.descendant(of: picker, matching: find.text('local')),
+        findsOneWidget,
+        reason: 'the serving host is offered',
+      );
+      expect(
+        find.descendant(of: picker, matching: find.text('a-worker')),
+        findsOneWidget,
+        reason: 'the worker/session link is offered',
+      );
+
+      await tester.tap(
+        find.descendant(of: picker, matching: find.text('a-worker')),
+      );
+      await tester.pumpAndSettle();
+      expect(model.references.single.kind, MarshalReferenceKind.workerSession);
+      expect(model.references.single.host, 'local');
+      expect(model.references.single.projectId, 'p-beta');
+      expect(model.references.single.resourceId, 'a-worker');
+      expect(model.referencePreview, contains('id=a-worker'));
     },
   );
 

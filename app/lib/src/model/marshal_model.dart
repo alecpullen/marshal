@@ -1184,12 +1184,15 @@ class MarshalModel extends ChangeNotifier {
 
   /// The composer text the Floor's *Ask Marshal* opens with (factory-manager
   /// design D10): the item's title in emphasis and, in brackets, the link that
-  /// opens it on the Floor, followed by the colon that asks for the rest.
+  /// opens it on the Floor when one exists, followed by the colon that asks
+  /// for the rest.
   ///
   /// It is text and nothing else: the call that opens Marshal sends no turn, so
   /// a person's question is the one that arrives.
-  static String askAboutText({required String title, required String link}) =>
-      'About *$title* ($link): ';
+  static String askAboutText({required String title, String? link}) {
+    final trimmed = link?.trim() ?? '';
+    return trimmed.isEmpty ? 'About *$title*: ' : 'About *$title* ($trimmed): ';
+  }
 
   /// Puts [text] in the composer of [taskId], or of [draft] when no task is
   /// named, with the cursor after it. It sends nothing.

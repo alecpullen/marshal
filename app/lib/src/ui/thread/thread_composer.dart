@@ -141,28 +141,39 @@ class _ThreadComposerState extends State<ThreadComposer> {
     widget.view.draft = _text.text;
   }
 
+  /// Whether a send is already in flight: a second Send or Enter while the
+  /// first is unacknowledged is a duplicate, not a send, so it must not clear
+  /// the chips the first send still carries.
+  bool _sending = false;
+
   /// Sends the draft through the existing message path with the reference
   /// block appended once, and clears the field and the reference chips only
   /// after the bridge acknowledged the send.
   ///
   /// A failed send keeps both the text and the chips, and the retry carries
   /// the identical block, because the block is built from the chips still
-  /// attached and nothing else.
+  /// attached and nothing else. A second send while one is in flight returns
+  /// without sending or clearing anything.
   Future<void> _send() async {
     final model = widget.model;
-    if (model.readOnly) return;
+    if (model.readOnly || _sending) return;
     final text = _text.text;
     final block = widget.referenceBlock?.call().trim() ?? '';
     final message = block.isEmpty
         ? text
         : withMarshalReferenceBlock(text, block);
-    await model.send(message);
-    if (model.failure != null) return;
-    if (block.isEmpty) return;
-    // The composer did not clear the field, because the acknowledged message
-    // carried the block too: the field still shows what the person typed.
-    if (widget.view.draft.trim() == text.trim()) widget.view.draft = '';
-    widget.onReferenceSent?.call();
+    _sending = true;
+    try {
+      await model.send(message);
+      if (model.failure != null) return;
+      if (block.isEmpty) return;
+      // The composer did not clear the field, because the acknowledged message
+      // carried the block too: the field still shows what the person typed.
+      if (widget.view.draft.trim() == text.trim()) widget.view.draft = '';
+      widget.onReferenceSent?.call();
+    } finally {
+      _sending = false;
+    }
   }
 
   @override

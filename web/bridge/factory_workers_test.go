@@ -1373,4 +1373,7 @@ func TestFactoryCompletedReviewOnWrongCheckoutIsDefinitive(t *testing.T) {
 	if out.Report != nil {
 		t.Fatalf("the stale report was kept: %+v", out.Report)
 	}
+	if out.FailureCode != factoryFailureReviewCheckoutChanged {
+		t.Fatalf("failure code = %q, want %q", out.FailureCode, factoryFailureReviewCheckoutChanged)
+	}
 }

@@ -1177,7 +1177,18 @@ func occurrenceFactoryWords(i FactoryItem) string {
 	case "nothing_to_repair":
 		words = "The round has nothing to repair"
 	case "recovery":
-		words = "The factory lost track of the worker"
+		// The effect's own failure code refines a recovery stop where the
+		// bridge recorded one: a review on an older checkout is replaced by
+		// the factory, and a worker outcome it cannot confirm names the step
+		// rather than a catch-all recovery (factory stop recovery R3, R4).
+		switch factoryStopCause(i) {
+		case factoryCauseReviewCheckoutChanged:
+			words = "The review was on an older checkout; the Factory is replacing it"
+		case factoryCauseOutcomeUnconfirmed:
+			words = "The Factory can't confirm the " + occurrenceStepWords(i) + " finished"
+		default:
+			words = "The Factory can't confirm the " + occurrenceStepWords(i) + " finished"
+		}
 	case "question":
 		words = "The worker has a question"
 	case "delivery_decision":
@@ -1190,6 +1201,24 @@ func occurrenceFactoryWords(i FactoryItem) string {
 		return title + ": " + words
 	}
 	return words
+}
+
+// occurrenceStepWords names the step one worker effect ran, for the words of a
+// recovery stop that could not confirm its outcome (factory stop recovery R4).
+func occurrenceStepWords(i FactoryItem) string {
+	last := factoryLastNonParkEffect(i)
+	if last == nil {
+		return "worker step"
+	}
+	switch last.Kind {
+	case "implement":
+		return "implementation"
+	case "review":
+		return "review"
+	case "describe":
+		return "description"
+	}
+	return last.Kind + " step"
 }
 
 // occurrenceClip bounds one line of an ask's words: one line, no control

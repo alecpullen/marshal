@@ -872,7 +872,7 @@ void main() {
     ).single;
     expect(ask.kind, AskKind.recovery);
     expect(ask.id, 'item-1:recovery');
-    expect(ask.title, 'The factory lost track of the worker');
+    expect(ask.title, "The factory can't confirm whether the implementation finished");
     expect(
       ask.body,
       contains('agent-1'),
@@ -1534,7 +1534,7 @@ void main() {
       ),
       status: statusOf(cause: 'recovery', next: 'publish'),
     ).single;
-    expect(ask.title, 'The factory lost track of the worker');
+    expect(ask.title, "The factory can't confirm whether the implementation finished");
     expect(ask.actions, [
       const AskAction(checkAgainLabel, primary: true),
       const AskAction(workerStoppedLabel),
@@ -2181,7 +2181,10 @@ void main() {
     });
 
     test('recovery names the agent on a worker turn', () {
-      for (final step in ['implement', 'review']) {
+      for (final (step, words) in [
+        ('implement', 'the implementation'),
+        ('review', 'the review'),
+      ]) {
         final named = stopCopyOf(
           'recovery',
           'recovery',
@@ -2190,16 +2193,49 @@ void main() {
         );
         expect(
           named.title,
-          'The factory lost track of the worker',
+          "The factory can't confirm whether $words finished",
           reason: step,
         );
         expect(named.explanation, contains('agent-2'), reason: step);
+        expect(named.explanation, contains('Check again'), reason: step);
       }
       expect(
         stopCopyOf('recovery', 'recovery', step: 'implement').explanation,
         contains('the worker'),
         reason: 'an item that names no agent still says who may be running',
       );
+    });
+
+    test('the structured cause names the stale checkout and the unconfirmed step', () {
+      final stale = stopCopyOf(
+        'recovery',
+        'review_checkout_changed',
+        step: 'review',
+        agent: 'agent-2',
+      );
+      expect(stale.title, 'The review was on an older checkout');
+      expect(stale.explanation, contains('replacing it'));
+
+      final unconfirmed = stopCopyOf(
+        'recovery',
+        'outcome_unconfirmed',
+        step: 'review',
+        agent: 'agent-2',
+      );
+      expect(
+        unconfirmed.title,
+        "The factory can't confirm whether the review finished",
+      );
+      expect(unconfirmed.explanation, contains('agent-2'));
+      expect(unconfirmed.explanation, contains('Check again'));
+      expect(unconfirmed.explanation, contains('has stopped'));
+
+      for (final copy in [stale, unconfirmed]) {
+        expect(
+          (copy.title + copy.explanation).toLowerCase(),
+          isNot(contains('lost track')),
+        );
+      }
     });
 
     test('a recovery at a bridge step names the step, not the worker', () {

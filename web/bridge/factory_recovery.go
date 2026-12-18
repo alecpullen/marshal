@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // factoryContinuationEvidence is what a worker session's own transcript proves
@@ -350,6 +351,75 @@ func recoveryStopConfirmed(item FactoryItem, obs FactoryObservation) bool {
 	return true
 }
 
+// factoryStaleReviewerProved reports whether the item and observation prove the
+// exact reviewer one review effect names is owned, its runtime, turn and active
+// work idle, and its checkout head readable and other than the one the review
+// was dispatched for (factory stop recovery F2, R2). Any unknown reading is no
+// proof, so the recovery decision stands.
+func factoryStaleReviewerProved(i FactoryItem, e FactoryEffect, o FactoryObservation) bool {
+	if e.Kind != "review" || e.Worker == nil || e.Worker.Role != "reviewer" || e.Worker.SessionID == "" {
+		return false
+	}
+	if !o.RuntimeKnown || !o.TurnIdle || !o.ActiveWorkKnown || !o.WorkIdle {
+		return false
+	}
+	if o.HeadSHA == "" || o.HeadSHA == e.ExpectedHead {
+		return false
+	}
+	owned := false
+	for _, w := range i.Workers {
+		if w.AgentID == e.Worker.AgentID && w.SessionID == e.Worker.SessionID && w.Role == e.Worker.Role && w.SpawnEffectID == e.Worker.SpawnEffectID {
+			owned = !w.Parked
+		}
+	}
+	if !owned {
+		return false
+	}
+	for _, w := range o.Workers {
+		if w.AgentID == e.Worker.AgentID && w.SessionID == e.Worker.SessionID && w.Role == e.Worker.Role && w.SpawnEffectID == e.Worker.SpawnEffectID {
+			return !w.Parked
+		}
+	}
+	return false
+}
+
+// settleStaleReview completes a review whose checkout head differed from the
+// one it was dispatched for, once the exact idle reviewer proved it (factory
+// stop recovery F2, R2, R3). The stale report is discarded as evidence no
+// one can use, the reviewer is parked through the normal park effect, and the
+// machine-readable failure code is recorded on the effect. The next derivation
+// starts a fresh reviewer at the round's head, spending no repair round and
+// asking nothing of a person.
+func settleStaleReview(i FactoryItem, e *FactoryEffect, o FactoryOutcome, effectID string, now time.Time) (FactoryItem, error) {
+	out := factoryCopy(o)
+	out.EffectID = effectID
+	out.Confirmed = true
+	out.Report = nil
+	e.Status = "completed"
+	e.Outcome = &out
+	e.FailureCode = factoryFailureReviewCheckoutChanged
+	// The obsolete reviewer is parked through the normal park effect, which
+	// records the reviewer it releases and the step the item resumes into: the
+	// round's current review, which the #577 head check turns into a fresh
+	// reviewer at the round's head.
+	park := factoryNext(&i, "park", "reviewer", 0, now)
+	park.Worker = e.Worker
+	park.ResumeTo = "review"
+	last := &i.Effects[len(i.Effects)-1]
+	last.Status = "completed"
+	last.Worker = e.Worker
+	last.ResumeTo = "review"
+	last.Outcome = &FactoryOutcome{EffectID: last.ID, Confirmed: true}
+	for n := range i.Workers {
+		if e.Worker != nil && i.Workers[n].AgentID == e.Worker.AgentID && i.Workers[n].Role == "reviewer" {
+			i.Workers[n].Parked = true
+		}
+	}
+	i.History = append(i.History, FactoryEvent{At: now, Kind: "stale_review_settled", EffectID: effectID,
+		Message: fmt.Sprintf("the review's checkout stood at a head other than %s; the stale report was discarded and the reviewer parked for a fresh review at the round's head", e.ExpectedHead)})
+	return i, nil
+}
+
 // recoveryOutcome accepts only evidence that identifies the exact effect.
 // There is no ACP completion receipt for an interrupted model prompt. A
 // continuation is accepted only on the proof its own session's transcript
@@ -421,12 +491,24 @@ func (c *FactoryController) recoveryOutcome(ctx context.Context, item FactoryIte
 		}
 		out.PR = o.PR
 	case "implement", "describe", "review":
-		if e.Delegated == nil {
-			// An ordinary worker prompt has no completion receipt: its report
-			// reached the journal or it did not.
-			return out, false
+		if e.Delegated != nil {
+			return c.recoveryContinuationOutcome(ctx, item, e, o, proof)
 		}
-		return c.recoveryContinuationOutcome(ctx, item, e, o, proof)
+		if factoryStaleReviewerProved(item, e, o) {
+			// The exact reviewer is owned and idle and its checkout head is
+			// readable and off the one the review was dispatched for: a
+			// definite invalid review, not an unknown outcome (factory stop
+			// recovery F2, R2). Its findings are discarded and the reviewer
+			// parks for a fresh review at the round's head.
+			out.Confirmed = true
+			out.Error = (&factoryReviewCheckoutChangedError{Expected: e.ExpectedHead, Head: o.HeadSHA}).Error()
+			out.FailureCode = factoryFailureReviewCheckoutChanged
+			out.HeadSHA, out.TreeSHA = o.HeadSHA, o.TreeSHA
+			return out, true
+		}
+		// An ordinary worker prompt has no completion receipt: its report
+		// reached the journal or it did not.
+		return out, false
 	default:
 		return out, false
 	}
@@ -1145,6 +1227,18 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 				}
 				if refused != "" {
 					msg += "; attestation refused: " + refused
+				}
+				last := &dst.Effects[len(dst.Effects)-1]
+				if last.Status == "dispatched" || last.Status == "uncertain" {
+					if last.Kind == "review" && obs.HeadSHA != "" && obs.HeadSHA != last.ExpectedHead {
+						// The checkout the review finished on is readable and off
+						// the head the review was dispatched for: the recovery
+						// decision stands for want of idle proof, but the cause
+						// says it is the checkout mismatch (R3, R4).
+						last.FailureCode = factoryFailureReviewCheckoutChanged
+					} else if (last.Kind == "implement" || last.Kind == "describe" || last.Kind == "review") && last.FailureCode == "" {
+						last.FailureCode = factoryFailureOutcomeUnconfirmed
+					}
 				}
 				factoryDecision(dst, "recovery", msg, c.now())
 				if stopping {

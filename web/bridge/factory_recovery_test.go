@@ -1744,6 +1744,9 @@ func TestFactoryStaleReviewSettlementReconciles(t *testing.T) {
 	if review.Status != "completed" || review.Outcome == nil || review.Outcome.Error == "" || review.Outcome.Report != nil {
 		t.Fatalf("the stale review did not settle without its report: %+v", review)
 	}
+	if review.FailureCode != factoryFailureReviewCheckoutChanged {
+		t.Fatalf("failure code = %q, want %q", review.FailureCode, factoryFailureReviewCheckoutChanged)
+	}
 	if !got.Workers[0].Parked {
 		t.Fatalf("the obsolete reviewer was not parked: %+v", got.Workers[0])
 	}
@@ -1788,9 +1791,15 @@ func TestFactoryStaleReviewSettlementNeedsExactIdleEvidence(t *testing.T) {
 		{"unreadable active work", func(o *FactoryObservation, _ *FactoryWorker) { o.ActiveWorkKnown, o.WorkIdle = false, false }},
 		{"turn still running", func(o *FactoryObservation, _ *FactoryWorker) { o.TurnIdle = false }},
 		{"unreadable checkout", func(o *FactoryObservation, _ *FactoryWorker) { o.HeadSHA, o.TreeSHA = "", "" }},
-		{"different agent", func(o *FactoryObservation, w *FactoryWorker) { o.Workers = []FactoryWorker{{AgentID: "rev-2", SessionID: w.SessionID, Role: w.Role, SpawnEffectID: w.SpawnEffectID}} }},
-		{"different session", func(o *FactoryObservation, w *FactoryWorker) { o.Workers = []FactoryWorker{{AgentID: w.AgentID, SessionID: "s-other", Role: w.Role, SpawnEffectID: w.SpawnEffectID}} }},
-		{"different spawn", func(o *FactoryObservation, w *FactoryWorker) { o.Workers = []FactoryWorker{{AgentID: w.AgentID, SessionID: w.SessionID, Role: w.Role, SpawnEffectID: "spawn-other"}} }},
+		{"different agent", func(o *FactoryObservation, w *FactoryWorker) {
+			o.Workers = []FactoryWorker{{AgentID: "rev-2", SessionID: w.SessionID, Role: w.Role, SpawnEffectID: w.SpawnEffectID}}
+		}},
+		{"different session", func(o *FactoryObservation, w *FactoryWorker) {
+			o.Workers = []FactoryWorker{{AgentID: w.AgentID, SessionID: "s-other", Role: w.Role, SpawnEffectID: w.SpawnEffectID}}
+		}},
+		{"different spawn", func(o *FactoryObservation, w *FactoryWorker) {
+			o.Workers = []FactoryWorker{{AgentID: w.AgentID, SessionID: w.SessionID, Role: w.Role, SpawnEffectID: "spawn-other"}}
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, err := OpenFactoryStore(t.TempDir())

@@ -140,6 +140,29 @@ func validateSynthesizeParams(p acpwire.SynthesizeReportParams) error {
 	default:
 		return errors.New(`"role" must be "implementer" or "reviewer"`)
 	}
+	if p.OCRContext != nil {
+		if strings.TrimSpace(p.Role) != acpwire.SynthesizeRoleReviewer {
+			return errors.New(`"ocrContext" is only for a reviewer: assisted OCR evidence belongs to a review`)
+		}
+		if strings.TrimSpace(p.OCRContext.RunID) == "" {
+			return errors.New(`"ocrContext" requires a non-empty "runId"`)
+		}
+		if len([]byte(p.OCRContext.RunID)) > 256 {
+			return errors.New(`"ocrContext.runId" exceeds its bound`)
+		}
+		if len(p.OCRContext.EvidenceIDs) > 40 {
+			return errors.New(`"ocrContext.evidenceIds" names too many supplied ids`)
+		}
+		for _, id := range p.OCRContext.EvidenceIDs {
+			id = strings.TrimSpace(id)
+			if id == "" {
+				return errors.New(`"ocrContext.evidenceIds" carries an empty id`)
+			}
+			if len([]byte(id)) > 64 {
+				return errors.New(`"ocrContext.evidenceIds" carries an id past its bound`)
+			}
+		}
+	}
 	if strings.TrimSpace(p.FinalMessage) != "" {
 		return nil
 	}

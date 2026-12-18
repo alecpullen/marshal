@@ -148,7 +148,7 @@ func TestFactoryOCRConfig(t *testing.T) {
 	t.Run("unsupported mode refused", func(t *testing.T) {
 		f := newFactoryDefaultsFixture(t)
 		setFactoryOCRProfiles(f, factoryOCRTestProfile("local", d1, true))
-		for _, mode := range []string{"assisted", "enforce", "bogus"} {
+		for _, mode := range []string{"enforce", "bogus"} {
 			req := factoryOCRHandoff(f, "ocr-mode-"+mode)
 			req.Config.OCR = &FactoryOCRConfig{Mode: mode, Profile: "local"}
 			if _, err := f.api.Create(req); err == nil {

@@ -247,7 +247,7 @@ func (f *Fleet) spawnFactoryWorkerFrom(ctx context.Context, item FactoryItem, ro
 		return FactoryWorker{}, err
 	}
 	opts := SpawnOptions{Name: "Factory " + role + " " + item.ID, Mode: mode, Auto: &auto, Verify: verify, RepoID: conf.RepoID, Ref: ref, Routing: factoryWorkerRoute(routing, role), Subagents: snapshot, Workspace: conf.Workspace, NoSlotWait: true}
-	if role == "reviewer" && conf.OCR != nil && conf.OCR.Mode == factoryOCRModeShadow {
+	if role == "reviewer" && conf.OCR != nil && factoryOCRModeActive(conf.OCR.Mode) {
 		opts.OCRWorker = &factoryOCRWorkerBinding{
 			Project: conf.ProjectRoot,
 			Worker:  role + ":" + effectID,
@@ -676,6 +676,15 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	if effect.Kind == "review" {
 		if err := w.factoryOCRShadowPass(ctx, item, effect, worker, rt); err != nil {
 			return result, err
+		}
+	}
+	if factoryOCRPromptAssisted(item, effect) && w.fleet.factory != nil && w.fleet.factory.store != nil {
+		// The assisted pass has just persisted matching evidence on the round;
+		// the reviewer prompt and the synthesis both read the latest journal
+		// record so they carry the same quoted evidence ids (D5). Shadow never
+		// renders or adjudicates evidence, so its item stays exactly as it was.
+		if latest, getErr := w.fleet.factory.store.Get(item.ID); getErr == nil {
+			item = latest
 		}
 	}
 	prompt, err := buildFactoryPrompt(item, effect, unintegrated, builtOn, factoryResumedFromYield(item, effect), describeDiff)

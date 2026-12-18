@@ -53,6 +53,11 @@ const (
 	// It mirrors the bridge's own factoryChoiceMax: the caller keeps the first
 	// few anyway, and a bound here keeps a runaway answer small.
 	synthesizeMaxChoices = 4
+	// synthesizeMaxOCRDispositions bounds how many OCR evidence ids one
+	// assisted review adjudicates; it mirrors the bridge's bound of 40.
+	synthesizeMaxOCRDispositions = 40
+	// synthesizeMaxOCRReasonRunes bounds one disposition's reason.
+	synthesizeMaxOCRReasonRunes = 512
 	// synthesizeToolName is the synthetic tool a Tier 2 provider is required to
 	// call, for backends that ignore ResponseFormat but honour ToolChoice.
 	synthesizeToolName = "emit_factory_report"
@@ -127,7 +132,7 @@ const synthesizeImplementerSchema = `{
 const synthesizeReviewerSchema = `{
   "type": "object",
   "additionalProperties": false,
-  "required": ["outcome", "summary", "question", "reason", "choices", "personOnly", "inputsAccessible", "findings", "findingAnswers"],
+  "required": ["outcome", "summary", "question", "reason", "choices", "personOnly", "inputsAccessible", "findings", "findingAnswers", "ocrDispositions"],
   "properties": {
     "outcome": {"type": "string", "enum": ["complete", "needs_input", "incomplete"]},
     "summary": {"type": "string"},
@@ -173,6 +178,21 @@ const synthesizeReviewerSchema = `{
         "properties": {
           "id": {"type": "string"},
           "fixed": {"type": "boolean"}
+        }
+      }
+    },
+    "ocrDispositions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["runId", "evidenceId", "status", "reason", "finding"],
+        "properties": {
+          "runId": {"type": "string"},
+          "evidenceId": {"type": "string"},
+          "status": {"type": "string", "enum": ["confirmed", "duplicate", "dismissed", "unverified"]},
+          "reason": {"type": "string"},
+          "finding": {"type": "integer", "minimum": 0}
         }
       }
     }
@@ -228,7 +248,7 @@ func SynthesizeFactoryReport(ctx context.Context, p provider.Provider, model str
 		}
 
 		raw := out.jsonBytes()
-		res, verr := synthesizeParse(raw, role)
+		res, verr := synthesizeParse(raw, role, params.OCRContext)
 		if verr == nil {
 			res.Attempts = attempt
 			res.Usage = meter.snapshot()
@@ -554,7 +574,7 @@ func synthesizeExtractJSON(text string) []byte {
 // synthesizeParse unmarshals and normalizes one answer, returning the report or
 // the exact reason it is not usable. The reason is what the repair turn is told
 // and what a caller sees after the retry, so it names the field that is wrong.
-func synthesizeParse(raw []byte, role string) (acpwire.SynthesizeReportResult, error) {
+func synthesizeParse(raw []byte, role string, ocr *acpwire.SynthesizeOCRContext) (acpwire.SynthesizeReportResult, error) {
 	var res acpwire.SynthesizeReportResult
 	if len(raw) == 0 {
 		return res, errors.New("the answer carried no JSON object")
@@ -616,7 +636,7 @@ func synthesizeParse(raw []byte, role string) (acpwire.SynthesizeReportResult, e
 	}
 
 	if role == acpwire.SynthesizeRoleReviewer {
-		if err := synthesizeNormalizeReview(&res, outcome); err != nil {
+		if err := synthesizeNormalizeReview(&res, outcome, ocr); err != nil {
 			return res, err
 		}
 	} else {
@@ -697,6 +717,10 @@ func synthesizeDropForeignFields(res *acpwire.SynthesizeReportResult, role, outc
 		res.Findings = nil
 		res.FindingAnswers = nil
 		res.InputsAccessible = nil
+		res.OCRDispositions = nil
+	}
+	if role != acpwire.SynthesizeRoleReviewer || outcome != acpwire.SynthesizeOutcomeComplete {
+		res.OCRDispositions = nil
 	}
 	if outcome != acpwire.SynthesizeOutcomePartial {
 		res.Remaining = nil
@@ -739,7 +763,7 @@ func synthesizeNormalizeNarration(res *acpwire.SynthesizeReportResult, outcome s
 // dropped for being inconvenient: a nameless nit is dropped because it says
 // nothing, but a blocking or should-fix finding with no text at all rejects the
 // report, since silently losing it would let the change pass unreviewed.
-func synthesizeNormalizeReview(res *acpwire.SynthesizeReportResult, outcome string) error {
+func synthesizeNormalizeReview(res *acpwire.SynthesizeReportResult, outcome string, ocr *acpwire.SynthesizeOCRContext) error {
 	if outcome != acpwire.SynthesizeOutcomeComplete {
 		return nil
 	}
@@ -753,7 +777,13 @@ func synthesizeNormalizeReview(res *acpwire.SynthesizeReportResult, outcome stri
 		return nil
 	}
 	kept := make([]acpwire.SynthesizeFinding, 0, len(res.Findings))
-	for _, finding := range res.Findings {
+	// retained maps each 1-based position in the reviewer's original findings
+	// to its 1-based position among the retained findings, or 0 when it was
+	// dropped (a nameless nit). A disposition's finding reference names the
+	// original list, so it must be remapped here, before the answer leaves the
+	// host, or it would resolve against the wrong finding in the bridge.
+	retained := make(map[int]int, len(res.Findings))
+	for n, finding := range res.Findings {
 		finding.Severity = strings.TrimSpace(finding.Severity)
 		finding.Title = strings.TrimSpace(finding.Title)
 		finding.Path = strings.TrimSpace(finding.Path)
@@ -762,6 +792,7 @@ func synthesizeNormalizeReview(res *acpwire.SynthesizeReportResult, outcome stri
 		}
 		if finding.Title == "" {
 			if finding.Severity == acpwire.FindingNit {
+				retained[n+1] = 0
 				continue
 			}
 			return fmt.Errorf("a %q finding needs a title, or a body to take one from", finding.Severity)
@@ -772,6 +803,7 @@ func synthesizeNormalizeReview(res *acpwire.SynthesizeReportResult, outcome stri
 			return fmt.Errorf("finding severity %q is not one of %q, %q or %q", finding.Severity, acpwire.FindingBlocking, acpwire.FindingShouldFix, acpwire.FindingNit)
 		}
 		kept = append(kept, finding)
+		retained[n+1] = len(kept)
 	}
 	// A completed review genuinely found nothing: the empty slice says so, and a
 	// consumer can tell it from "there was no review".
@@ -788,7 +820,110 @@ func synthesizeNormalizeReview(res *acpwire.SynthesizeReportResult, outcome stri
 		answers = nil
 	}
 	res.FindingAnswers = answers
+	synthesizeNormalizeOCRDispositions(res, ocr, retained)
 	return nil
+}
+
+// synthesizeNormalizeOCRDispositions normalizes a reviewer's OCR adjudications
+// against the supplied evidence ids (factory OCR D5). Only a supplied id is
+// kept; a malformed or conflicting entry becomes visibly unverified; a
+// confirmed or duplicate entry without a retained finding reference is
+// unverified; and a supplied id with no adjudication is recorded as unverified
+// rather than silently dropped. retained maps the reviewer's original 1-based
+// finding positions to the retained findings' positions, so a dropped nameless
+// nit never shifts a reference. No OCR severity is copied onto a finding.
+func synthesizeNormalizeOCRDispositions(res *acpwire.SynthesizeReportResult, ocr *acpwire.SynthesizeOCRContext, retained map[int]int) {
+	if ocr == nil {
+		res.OCRDispositions = nil
+		return
+	}
+	runID := strings.TrimSpace(ocr.RunID)
+	var order []string
+	allowed := map[string]bool{}
+	for _, id := range ocr.EvidenceIDs {
+		id = strings.TrimSpace(id)
+		if id == "" || allowed[id] {
+			continue
+		}
+		if len(order) >= synthesizeMaxOCRDispositions {
+			break
+		}
+		allowed[id] = true
+		order = append(order, id)
+	}
+	if len(order) == 0 {
+		res.OCRDispositions = nil
+		return
+	}
+	type normalized struct {
+		disposition acpwire.SynthesizeOCRDisposition
+		conflict    bool
+	}
+	byID := map[string]*normalized{}
+	for _, d := range res.OCRDispositions {
+		d.RunID = strings.TrimSpace(d.RunID)
+		d.EvidenceID = strings.TrimSpace(d.EvidenceID)
+		d.Status = strings.ToLower(strings.TrimSpace(d.Status))
+		d.Reason = synthesizeTruncateRunes(strings.TrimSpace(d.Reason), synthesizeMaxOCRReasonRunes)
+		if d.EvidenceID == "" || !allowed[d.EvidenceID] {
+			// The synthesis may name only a supplied evidence id.
+			continue
+		}
+		if d.RunID == "" {
+			d.RunID = runID
+		}
+		switch d.Status {
+		case "confirmed", "duplicate", "dismissed", "unverified":
+		default:
+			d.Status = "unverified"
+			d.Finding = 0
+		}
+		if runID != "" && d.RunID != runID {
+			d.Status = "unverified"
+			d.Finding = 0
+		}
+		if d.Status == "dismissed" || d.Status == "unverified" {
+			d.Finding = 0
+		} else if retainedIndex, ok := retained[d.Finding]; d.Finding <= 0 || !ok || retainedIndex <= 0 {
+			// A confirmed or duplicate adjudication must reference a retained
+			// finding; a dropped nit or an out-of-range reference is visibly
+			// unverified.
+			d.Status = "unverified"
+			d.Finding = 0
+		} else {
+			d.Finding = retainedIndex
+		}
+		existing, ok := byID[d.EvidenceID]
+		if !ok {
+			byID[d.EvidenceID] = &normalized{disposition: d}
+			continue
+		}
+		if existing.disposition.RunID == d.RunID && existing.disposition.Status == d.Status &&
+			existing.disposition.Reason == d.Reason && existing.disposition.Finding == d.Finding {
+			continue
+		}
+		// Two different adjudications of one evidence id conflict: the id is
+		// visibly unverified rather than attributed either way.
+		existing.conflict = true
+		existing.disposition.Status = "unverified"
+		existing.disposition.Finding = 0
+	}
+	out := make([]acpwire.SynthesizeOCRDisposition, 0, len(order))
+	for _, id := range order {
+		if n, ok := byID[id]; ok {
+			d := n.disposition
+			if n.conflict {
+				d.Status = "unverified"
+				d.Finding = 0
+			}
+			out = append(out, d)
+			continue
+		}
+		out = append(out, acpwire.SynthesizeOCRDisposition{
+			RunID: runID, EvidenceID: id, Status: "unverified", Reason: "no disposition recorded",
+		})
+	}
+	res.OCRDispositions = out
 }
 
 // synthesizeClampNarration applies the fixed bounds to a narration in place: it
@@ -1083,6 +1218,18 @@ func synthesizeUserPrompt(params acpwire.SynthesizeReportParams) string {
 				}
 			}
 		}
+	}
+
+	if ocr := params.OCRContext; ocr != nil && len(ocr.EvidenceIDs) > 0 {
+		b.WriteString("\n## OCR evidence supplied to this review (assisted mode)\n")
+		b.WriteString("The reviewer was supplied this OCR evidence as quoted data and adjudicated it. Transcribe its disposition for each supplied evidence id below into ocrDispositions, naming only these ids — never invent an evidence id:\n")
+		for _, id := range ocr.EvidenceIDs {
+			if id = strings.TrimSpace(id); id != "" {
+				fmt.Fprintf(&b, "- %s\n", id)
+			}
+		}
+		fmt.Fprintf(&b, "Run id: %s\n", orNone(ocr.RunID))
+		b.WriteString("For each evidence id write {runId, evidenceId, status, reason, finding}: status is \"confirmed\", \"duplicate\", \"dismissed\" or \"unverified\" with the reviewer's reason; for \"confirmed\" or \"duplicate\" give the 1-based position of the final report finding it maps to as \"finding\", and 0 otherwise. A supplied id with no disposition is recorded as unverified. Keep each finding's own Marshal severity (blocking, should-fix or nit): never map an OCR severity (critical, high, medium, low) onto a finding's severity. Leave ocrDispositions empty when no ids are listed.\n")
 	}
 
 	if plan := strings.TrimSpace(params.Plan); plan != "" {

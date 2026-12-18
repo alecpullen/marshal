@@ -440,3 +440,78 @@ func TestHostSynthesizeReportStaysOffTheContainerList(t *testing.T) {
 		}
 	}
 }
+
+// TestOCRAttribution pins the supplied OCR evidence context a reviewer
+// synthesis may carry (factory OCR D5): a reviewer names a run and its
+// evidence ids, an implementer carries none, and an empty or oversized id is
+// refused as invalid params.
+func TestOCRAttribution(t *testing.T) {
+	base := acpwire.SynthesizeReportParams{Role: acpwire.SynthesizeRoleReviewer, FinalMessage: "reviewed"}
+	with := func(ctx *acpwire.SynthesizeOCRContext) acpwire.SynthesizeReportParams {
+		p := base
+		p.OCRContext = ctx
+		return p
+	}
+	cases := []struct {
+		name   string
+		params acpwire.SynthesizeReportParams
+		want   string
+	}{
+		{
+			name:   "reviewer with supplied ids",
+			params: with(&acpwire.SynthesizeOCRContext{RunID: "run-1", EvidenceIDs: []string{"f1", "f2"}}),
+		},
+		{
+			name: "implementer carries none",
+			params: func() acpwire.SynthesizeReportParams {
+				p := acpwire.SynthesizeReportParams{Role: acpwire.SynthesizeRoleImplementer, FinalMessage: "done"}
+				p.OCRContext = &acpwire.SynthesizeOCRContext{RunID: "run-1", EvidenceIDs: []string{"f1"}}
+				return p
+			}(),
+			want: `"ocrContext" is only for a reviewer`,
+		},
+		{
+			name:   "empty run id",
+			params: with(&acpwire.SynthesizeOCRContext{EvidenceIDs: []string{"f1"}}),
+			want:   `"runId"`,
+		},
+		{
+			name:   "empty evidence id",
+			params: with(&acpwire.SynthesizeOCRContext{RunID: "run-1", EvidenceIDs: []string{" "}}),
+			want:   `empty id`,
+		},
+		{
+			name:   "oversized evidence id",
+			params: with(&acpwire.SynthesizeOCRContext{RunID: "run-1", EvidenceIDs: []string{strings.Repeat("x", 65)}}),
+			want:   `past its bound`,
+		},
+		{
+			name: "too many supplied ids",
+			params: with(&acpwire.SynthesizeOCRContext{RunID: "run-1", EvidenceIDs: func() []string {
+				ids := make([]string, 41)
+				for n := range ids {
+					ids[n] = "f" + strings.Repeat("x", n%3)
+				}
+				return ids
+			}()}),
+			want: `too many supplied ids`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateSynthesizeParams(tc.params)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("valid params refused: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("params accepted, want error naming %q", tc.want)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want it to mention %q", err, tc.want)
+			}
+		})
+	}
+}

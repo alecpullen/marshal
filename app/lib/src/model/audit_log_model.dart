@@ -511,7 +511,7 @@ class AuditLogModel extends SectionModel<AuditRow> {
     for (final row in items) {
       if (row.project.isEmpty) continue;
       seen[row.project] =
-          _titles.project(row.project) ?? _projectName(row.project);
+          _titles.project(row.project) ?? _auditProjectName(row.project);
     }
     final keys = seen.keys.toList()..sort();
     return [for (final key in keys) (key, seen[key]!)];
@@ -681,128 +681,146 @@ class AuditLogModel extends SectionModel<AuditRow> {
   List<AuditRow> _rows() => [for (final record in _records) _row(record)];
 
   /// One record, worded.
-  AuditRow _row(AuditRecord record) {
-    final at = DateTime.tryParse(record.ts)?.toLocal() ?? _now();
-    final route = record.route ?? '';
-    final wording = auditWording[route];
-    final word = _verb(record, wording);
-    final (subject, subjectId) = _subject(record, wording);
-    // An MCP call names the tool it called rather than an id: its route is the
-    // endpoint, and the tool is the thing the record is about (D3).
-    final tool = record.tool?.trim() ?? '';
-    final name = tool.isNotEmpty ? tool : _nameOf(subject, subjectId);
-    final reason = record.reason?.trim() ?? '';
-    // The daemon's summary wins (D1): it words a record this Studio's table
-    // cannot, and the table stays for records written before summaries
-    // existed.
-    final summary = record.summary?.trim() ?? '';
-    final worded = name.isEmpty ? word : '$word $name';
-    // A refusal is not only a status a route answered with: a JSON-RPC tool
-    // call refused on /mcp is an HTTP 200 that carries an error, and the
-    // recorder writes its reason for it (contract AuditRecord). A record with
-    // a reason was refused, whatever status the transport answered with.
-    final refused = record.status >= 400 || reason.isNotEmpty;
-    return AuditRow(
-      id: '${record.ts}|$route',
-      who: auditActorWords(record.actor),
-      person: auditActorValue(record.actor),
-      what: summary.isNotEmpty ? summary : worded,
-      detail: route.isEmpty
-          ? [
-              record.method ?? '',
-              record.route ?? '',
-            ].where((s) => s.isNotEmpty).join(' ')
-          : route,
-      at: at,
-      age: relativeAge(at, _now()),
-      surface: auditSurfaceWord(record.surface),
-      refused: refused,
-      reason: reason,
-      subject: subject,
-      subjectId: subjectId,
-      project: record.project ?? '',
-      changes: [
-        for (final change in record.changes ?? const <AuditChange>[])
-          AuditFieldChange(change.field, value: change.value),
-      ],
-    );
-  }
+  AuditRow _row(AuditRecord record) =>
+      auditRowOf(record, titles: _titles, now: _now);
+}
 
-  /// What a record of this route did, from the wording table and the command's
-  /// kind; a route the table does not name still reads.
-  String _verb(AuditRecord record, AuditWording? wording) {
-    if (wording == null) {
-      // A change the table does not name reads as one, rather than as a blank
-      // row: the route template in the detail says exactly what it was.
-      return _fallbackVerb(record.method ?? '');
-    }
-    final kind = record.kind?.trim() ?? '';
-    return wording.byKind[kind] ?? wording.verb;
-  }
+/// One audit record, worded for a person, with the titles the Studio already
+/// holds.
+///
+/// It is the wording [AuditLogModel] uses, shared with the supervisor's
+/// Activity projection so a record reads the same in both places.
+AuditRow auditRowOf(
+  AuditRecord record, {
+  AuditTitles titles = const ShortIds(),
+  DateTime Function()? now,
+}) {
+  final clock = now ?? DateTime.now;
+  final at = DateTime.tryParse(record.ts)?.toLocal() ?? clock();
+  final route = record.route ?? '';
+  final wording = auditWording[route];
+  final word = _auditVerb(record, wording);
+  final (subject, subjectId) = _auditSubject(record, wording);
+  // An MCP call names the tool it called rather than an id: its route is the
+  // endpoint, and the tool is the thing the record is about (D3).
+  final tool = record.tool?.trim() ?? '';
+  final name = tool.isNotEmpty
+      ? tool
+      : _auditNameOf(titles, subject, subjectId);
+  final reason = record.reason?.trim() ?? '';
+  // The daemon's summary wins (D1): it words a record this Studio's table
+  // cannot, and the table stays for records written before summaries
+  // existed.
+  final summary = record.summary?.trim() ?? '';
+  final worded = name.isEmpty ? word : '$word $name';
+  // A refusal is not only a status a route answered with: a JSON-RPC tool
+  // call refused on /mcp is an HTTP 200 that carries an error, and the
+  // recorder writes its reason for it (contract AuditRecord). A record with
+  // a reason was refused, whatever status the transport answered with.
+  final refused = record.status >= 400 || reason.isNotEmpty;
+  return AuditRow(
+    id: '${record.ts}|$route',
+    who: auditActorWords(record.actor),
+    person: auditActorValue(record.actor),
+    what: summary.isNotEmpty ? summary : worded,
+    detail: route.isEmpty
+        ? [
+            record.method ?? '',
+            record.route ?? '',
+          ].where((s) => s.isNotEmpty).join(' ')
+        : route,
+    at: at,
+    age: relativeAge(at, clock()),
+    surface: auditSurfaceWord(record.surface),
+    refused: refused,
+    reason: reason,
+    subject: subject,
+    subjectId: subjectId,
+    project: record.project ?? '',
+    changes: [
+      for (final change in record.changes ?? const <AuditChange>[])
+        AuditFieldChange(change.field, value: change.value),
+    ],
+  );
+}
 
-  /// What a change reads as when the table has no entry for its route: the
-  /// method's own plain word.
-  static String _fallbackVerb(String method) => switch (method) {
-    'POST' => 'changed something',
-    'PUT' => 'changed something',
-    'PATCH' => 'changed something',
-    'DELETE' => 'removed something',
-    _ => 'changed something',
+/// What a record of this route did, from the wording table and the command's
+/// kind; a route the table does not name still reads.
+String _auditVerb(AuditRecord record, AuditWording? wording) {
+  if (wording == null) {
+    // A change the table does not name reads as one, rather than as a blank
+    // row: the route template in the detail says exactly what it was.
+    return _auditFallbackVerb(record.method ?? '');
+  }
+  final kind = record.kind?.trim() ?? '';
+  return wording.byKind[kind] ?? wording.verb;
+}
+
+/// What a change reads as when the table has no entry for its route: the
+/// method's own plain word.
+String _auditFallbackVerb(String method) => switch (method) {
+  'POST' => 'changed something',
+  'PUT' => 'changed something',
+  'PATCH' => 'changed something',
+  'DELETE' => 'removed something',
+  _ => 'changed something',
+};
+
+/// What a record names, and its id.
+(AuditSubject, String) _auditSubject(
+  AuditRecord record,
+  AuditWording? wording,
+) {
+  final ids = record.iDs ?? const <String, String>{};
+  final kind = wording?.subject ?? AuditSubject.none;
+  return switch (kind) {
+    AuditSubject.none => (AuditSubject.none, ''),
+    AuditSubject.item => (
+      AuditSubject.item,
+      _auditFirst([record.item, ids['id']]),
+    ),
+    AuditSubject.project => (
+      AuditSubject.project,
+      _auditFirst([record.project, ids['project'], ids['projectId']]),
+    ),
+    AuditSubject.session => (AuditSubject.session, _auditFirst([ids['id']])),
+    AuditSubject.agent => (AuditSubject.agent, _auditFirst([ids['id']])),
+    AuditSubject.host => (
+      AuditSubject.host,
+      _auditFirst([ids['name'], ids['id']]),
+    ),
   };
+}
 
-  /// What a record names, and its id.
-  (AuditSubject, String) _subject(AuditRecord record, AuditWording? wording) {
-    final ids = record.iDs ?? const <String, String>{};
-    final kind = wording?.subject ?? AuditSubject.none;
-    return switch (kind) {
-      AuditSubject.none => (AuditSubject.none, ''),
-      AuditSubject.item => (
-        AuditSubject.item,
-        _first([record.item, ids['id']]),
-      ),
-      AuditSubject.project => (
-        AuditSubject.project,
-        _first([record.project, ids['project'], ids['projectId']]),
-      ),
-      AuditSubject.session => (AuditSubject.session, _first([ids['id']])),
-      AuditSubject.agent => (AuditSubject.agent, _first([ids['id']])),
-      AuditSubject.host => (
-        AuditSubject.host,
-        _first([ids['name'], ids['id']]),
-      ),
-    };
+/// The first non-empty value, or empty.
+String _auditFirst(List<String?> values) {
+  for (final value in values) {
+    final trimmed = value?.trim() ?? '';
+    if (trimmed.isNotEmpty) return trimmed;
   }
+  return '';
+}
 
-  /// The first non-empty value, or empty.
-  static String _first(List<String?> values) {
-    for (final value in values) {
-      final trimmed = value?.trim() ?? '';
-      if (trimmed.isNotEmpty) return trimmed;
-    }
-    return '';
-  }
+/// What a thing is called: the title the Studio holds, or a short id.
+String _auditNameOf(AuditTitles titles, AuditSubject subject, String id) {
+  if (id.isEmpty) return '';
+  return switch (subject) {
+    AuditSubject.none => '',
+    AuditSubject.item => titles.item(id) ?? shortItemID(id),
+    AuditSubject.project => titles.project(id) ?? _auditProjectName(id),
+    AuditSubject.session => titles.session(id) ?? shortItemID(id),
+    AuditSubject.agent => shortItemID(id),
+    // A host is named by the name it was enrolled under, which is its id.
+    AuditSubject.host => id,
+  };
+}
 
-  /// What a thing is called: the title the Studio holds, or a short id.
-  String _nameOf(AuditSubject subject, String id) {
-    if (id.isEmpty) return '';
-    return switch (subject) {
-      AuditSubject.none => '',
-      AuditSubject.item => _titles.item(id) ?? shortItemID(id),
-      AuditSubject.project => _titles.project(id) ?? _projectName(id),
-      AuditSubject.session => _titles.session(id) ?? shortItemID(id),
-      AuditSubject.agent => shortItemID(id),
-      // A host is named by the name it was enrolled under, which is its id.
-      AuditSubject.host => id,
-    };
-  }
-
-  /// What a project is called when the Studio holds no title for it: its last
-  /// path segment, which is its name in every list that shows one.
-  static String _projectName(String root) {
-    final trimmed = root.endsWith('/')
-        ? root.substring(0, root.length - 1)
-        : root;
-    final slash = trimmed.lastIndexOf('/');
-    return slash < 0 ? trimmed : trimmed.substring(slash + 1);
-  }
+/// What a project is called when the Studio holds no title for it: its last
+/// path segment, which is its name in every list that shows one.
+String _auditProjectName(String root) {
+  final trimmed = root.endsWith('/')
+      ? root.substring(0, root.length - 1)
+      : root;
+  final slash = trimmed.lastIndexOf('/');
+  return slash < 0 ? trimmed : trimmed.substring(slash + 1);
 }

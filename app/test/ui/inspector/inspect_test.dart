@@ -1,4 +1,9 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:marshal_app/src/client/bridge_client.dart';
+import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/inspect_model.dart';
 import 'package:marshal_app/src/ui/inspector/inspect_tab.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
@@ -112,4 +117,147 @@ void main() {
     expect(find.text('Select a step to inspect it.'), findsOneWidget);
     expect(find.text('Actor'), findsNothing);
   });
+
+  testWidgets('a failed retry keeps the last good detail as stale', (
+    tester,
+  ) async {
+    final node = NodeDetailResponse(
+      node: const WireNode(
+        id: 'n1',
+        kind: 'tool',
+        tool: WireTool(
+          name: 'file.edit',
+          display: 'Edit file',
+          calls: [WireCall(callID: 'call_8f21c0', durationMs: 300)],
+        ),
+      ),
+      detail: const NodeDetail(
+        step: StepDetail(owner: 'agent', why: 'Drop the dead entries'),
+        calls: [
+          CallDetail(
+            callID: 'call_8f21c0',
+            toolName: 'file.edit',
+            output: 'Applied 1 edit.',
+          ),
+        ],
+      ),
+    );
+    final path = '/api/sessions/s-1/nodes/n1';
+    final transport = _Scripted({'GET $path': _answer(node)});
+    final model = InspectModel(BridgeClient(transport), sessionId: 's-1');
+
+    await model.select('n1');
+    expect(model.stale, isFalse);
+
+    // The retry fails: the facts shown last stay, marked stale.
+    transport.answers['GET $path'] = const Response(
+      status: 502,
+      body: '{"error":"the bridge faulted"}',
+    );
+    await model.select('n1');
+    expect(model.stale, isTrue);
+
+    await pumpKit(
+      tester,
+      SizedBox(width: 400, height: 800, child: InspectTab(model: model)),
+      width: 500,
+      height: 900,
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Edit file'), findsOneWidget);
+    expect(find.text('This detail may be behind.'), findsOneWidget);
+    expect(find.text('Try again'), findsOneWidget);
+    // The technical detail waits behind Details.
+    expect(find.textContaining('HTTP 502'), findsNothing);
+    await tester.tap(find.text('Details'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('HTTP 502'), findsOneWidget);
+
+    // Retrying once the bridge answers again refreshes the detail.
+    transport.answers['GET $path'] = _answer(node);
+    await tester.tap(find.text('Try again'));
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pumpAndSettle();
+
+    expect(model.stale, isFalse);
+    expect(find.text('This detail may be behind.'), findsNothing);
+    expect(find.text('Edit file'), findsOneWidget);
+  });
+
+  testWidgets('a failed read says so, with retry and technical details', (
+    tester,
+  ) async {
+    final transport = _Scripted({
+      'GET /api/sessions/s-1/nodes/n1': const Response(
+        status: 502,
+        body: '{"error":"the bridge faulted"}',
+      ),
+    });
+    final model = InspectModel(BridgeClient(transport), sessionId: 's-1');
+    await model.select('n1');
+    expect(model.stale, isFalse);
+
+    await pumpKit(
+      tester,
+      SizedBox(width: 400, height: 800, child: InspectTab(model: model)),
+      width: 500,
+      height: 900,
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('the bridge faulted'), findsOneWidget);
+    expect(find.text('Try again'), findsOneWidget);
+    expect(find.textContaining('HTTP 502'), findsNothing);
+    await tester.tap(find.text('Details'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('HTTP 502'), findsOneWidget);
+  });
+
+  testWidgets('a child’s Inspect keeps the parent’s request out', (
+    tester,
+  ) async {
+    final model = await _selected();
+    model.modelRequest = 'No model request is recorded for a subagent.';
+    await pumpKit(
+      tester,
+      SizedBox(width: 400, height: 800, child: InspectTab(model: model)),
+      width: 500,
+      height: 900,
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Model request'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('No model request is recorded for a subagent.'),
+      findsOneWidget,
+    );
+  });
+}
+
+Response _answer(NodeDetailResponse node) => Response(
+  status: 200,
+  headers: const {'content-type': 'application/json'},
+  body: jsonEncode(node.toJson()),
+);
+
+/// A transport answering the routes a test canned, so a widget test reaches
+/// the model's failure and recovery without a socket.
+class _Scripted implements Transport {
+  _Scripted(this.answers);
+
+  final Map<String, Response> answers;
+
+  @override
+  Future<Response> send(Request request) async {
+    final response = answers['${request.method} ${request.path}'];
+    if (response == null) {
+      return const Response(status: 404, body: '{"error":"no canned route"}');
+    }
+    return response;
+  }
+
+  @override
+  Stream<String> lines(Request request) => const Stream.empty();
 }

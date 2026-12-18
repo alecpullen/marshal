@@ -67,7 +67,6 @@ class _InspectTabState extends State<InspectTab> {
   });
 
   Widget _body(BuildContext context) {
-    final e = Ember.of(context);
     final facts = widget.model.facts;
     if (widget.model.nodeId == null) {
       return TabMessage(
@@ -81,17 +80,63 @@ class _InspectTabState extends State<InspectTab> {
       return const TabMessage(StateMessage.loading(lines: 5));
     }
     final error = widget.model.error;
-    if (error != null) {
-      return TabMessage(
-        StateMessage.error(
-          message: error,
-          retry: StateAction(
-            'Try again',
-            onTap: () => unawaited(widget.model.select(widget.model.nodeId)),
-          ),
-        ),
-      );
+    if (error != null && !widget.model.stale) {
+      return TabMessage(_failure(StateKind.error, error));
     }
+    final content = _facts(context, facts);
+    if (error == null) return content;
+    // The last good detail of this selection stays on screen, marked stale:
+    // the retry and the failed read's technical details sit above it.
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.all(Space.s16),
+          child: _failure(StateKind.stale, error),
+        ),
+        Expanded(child: content),
+      ],
+    );
+  }
+
+  /// A failed read: the retry, and the bridge's technical detail folded
+  /// behind *Details*. Stale shows the facts below, so it says so in plain
+  /// words and offers the retry as a button; the error state carries the
+  /// retry itself.
+  Widget _failure(StateKind kind, String message) {
+    final retry = StateAction(
+      'Try again',
+      onTap: () => unawaited(widget.model.select(widget.model.nodeId)),
+    );
+    final technical = widget.model.technical;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (kind == StateKind.stale)
+          const StateMessage.stale(
+            age: 'now',
+            detail: 'This detail may be behind.',
+          )
+        else
+          StateMessage.error(message: message, retry: retry),
+        if (kind == StateKind.stale) ...[
+          const SizedBox(height: Space.s8),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Btn(retry.label, onTap: retry.onTap),
+          ),
+        ],
+        if (technical != null) ...[
+          const SizedBox(height: Space.s8),
+          Notice(text: 'Technical details\n$technical'),
+        ],
+      ],
+    );
+  }
+
+  /// The node's facts and the tabs its call filled.
+  Widget _facts(BuildContext context, InspectFacts facts) {
+    final e = Ember.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [

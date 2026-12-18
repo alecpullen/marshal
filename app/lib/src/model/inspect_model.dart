@@ -78,11 +78,32 @@ class InspectModel extends ChangeNotifier {
 
   InspectFacts _facts = const InspectFacts();
 
+  /// The node whose detail [facts] holds, or null before one was read and
+  /// while the facts belong to no selection.
+  String? _factsNode;
+
+  /// The technical detail of the failed read, or null while none failed.
+  String? _technical;
+
+  /// The open in flight for this session binding: every read waiting on it
+  /// shares one open, so a cold open that races the stack posts once.
+  Future<void>? _opening;
+
   /// The newest model request, in words, once it has been asked for.
   String? modelRequest;
   String? _nodeId;
   bool _loading = false;
   String? _error;
+
+  /// The technical detail of the last failed read, for the fold beside the
+  /// retry; null when no read failed.
+  String? get technical => _technical;
+
+  /// Whether the facts shown are the last good detail of the selected node:
+  /// a later read of the same node failed after it was read. Data of another
+  /// selection is never kept, so it is never shown as this one's.
+  bool get stale =>
+      _error != null && _factsNode != null && _factsNode == _nodeId;
 
   /// Whether the thread that owned this model closed it: a read still in
   /// flight when the place closes answers into nothing rather than into a
@@ -106,10 +127,19 @@ class InspectModel extends ChangeNotifier {
   /// Inspects [nodeId]: reads its detail. Null clears the tab.
   Future<void> select(String? nodeId) async {
     final seq = ++_selectSeq;
+    // Prior data belongs to the selection it was read for: a read for another
+    // node keeps none of it, while a retry of the same node keeps its last
+    // good detail, marked stale if the retry fails.
+    if (_nodeId != null && _nodeId != nodeId) {
+      _facts = const InspectFacts();
+      _factsNode = null;
+    }
     _nodeId = nodeId;
     modelRequest = null;
+    _technical = null;
     if (nodeId == null) {
       _facts = const InspectFacts();
+      _factsNode = null;
       // A read for the previous node may still be in flight. Its guarded
       // `finally` will skip this selection's seq, so the spinner it set must
       // be cleared here — otherwise clearing the tab leaves it spinning.
@@ -133,9 +163,11 @@ class InspectModel extends ChangeNotifier {
       );
       if (_disposed || seq != _selectSeq) return;
       _facts = _factsOf(answer);
+      _factsNode = nodeId;
     } catch (error) {
       if (_disposed || seq != _selectSeq) return;
       _error = describeFailure(error);
+      _technical = _technicalOf(error);
     } finally {
       if (!_disposed && seq == _selectSeq) {
         _loading = false;
@@ -148,6 +180,13 @@ class InspectModel extends ChangeNotifier {
   Future<void> loadRequest() async {
     final client = _client;
     if (client == null || modelRequest != null) return;
+    if (subagentId != 0) {
+      // The newest request belongs to the session: a child's Inspect has no
+      // scope on it, so the session's request is never shown as its own.
+      modelRequest = 'No model request is recorded for a subagent.';
+      _notify();
+      return;
+    }
     _loadingRequest = true;
     _notify();
     try {
@@ -169,17 +208,49 @@ class InspectModel extends ChangeNotifier {
   }
 
   /// Runs [read], and when the bridge says it does not know the session, opens
-  /// the session and runs it once more. Any other failure, and a second
-  /// refusal, is the read's answer.
+  /// the session and runs it once more. Any other failure — a denial, an
+  /// unreachable daemon — and a second refusal, is the read's answer. One
+  /// retry is the whole recovery: a read never loops on a missing binding.
   Future<T> _reopening<T>(Future<T> Function() read) async {
     try {
       return await read();
     } on BridgeFailure catch (error) {
-      final open = opener;
-      if (open == null || error.status != 404) rethrow;
-      await open();
+      if (opener == null || error.status != 404) rethrow;
+      await _open();
       return read();
     }
+  }
+
+  /// Opens the session once for every read that races the open: an open
+  /// already in flight is awaited, not sent again, and a later read after it
+  /// settles starts its own. A failed open is the caller's answer.
+  Future<void> _open() {
+    final open = opener;
+    if (open == null) return Future<void>.value();
+    final inflight = _opening;
+    if (inflight != null) return inflight;
+    final started = Future<void>.sync(open);
+    late final Future<void> shared;
+    shared = started.whenComplete(() {
+      if (identical(_opening, shared)) _opening = null;
+    });
+    _opening = shared;
+    return shared;
+  }
+
+  /// The failed read's technical detail, for the fold beside the retry: the
+  /// bridge's status, code and words, never a guess.
+  static String _technicalOf(Object error) {
+    final words = describeFailure(error);
+    if (error is BridgeFailure) {
+      return [
+        'HTTP ${error.status}',
+        if (error.code != null) 'code: ${error.code}',
+        if (error.field != null) 'field: ${error.field}',
+        words,
+      ].join('\n');
+    }
+    return words;
   }
 
   /// Notifies the tab, unless the thread that owned this model has closed

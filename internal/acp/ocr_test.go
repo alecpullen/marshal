@@ -599,3 +599,105 @@ func TestOCRLeaseHostCapacity(t *testing.T) {
 		t.Fatalf("fresh review runner calls = %d, want 1", second.runs.Load())
 	}
 }
+
+// TestOCRHistory covers the agent side of the private session history (factory
+// OCR D6): the review request carries the trusted scope and private history,
+// the bounded comparison is mirrored to the bridge with both run identities, and
+// a request with half a scope or an ordinary session never invokes the runner.
+func TestOCRHistory(t *testing.T) {
+	t.Run("the review carries the trusted scope and mirrors the comparison", func(t *testing.T) {
+		f := newOCRFixture(t)
+		h := newOCRTestHarness(t, f.cfg, f.project, false)
+		f.addSession(t, h, f.sessionID, f.checkout, interaction.ModeAsk, true)
+		h.runReply = ocr.Result{
+			State:     ocr.StateComplete,
+			RunID:     "run-2",
+			SessionID: "ocr-session-2",
+			Coverage:  ocr.Coverage{Selected: 1, Completed: 1, CompletedPaths: []string{"a.go"}},
+			Comparison: &ocr.Comparison{
+				State:           "available",
+				BeforeSessionID: "ocr-session-1",
+				AfterSessionID:  "ocr-session-2",
+				Persisting: []ocr.ComparisonFinding{{
+					Path: "a.go", Category: "bug", Severity: "high",
+					StartLine: 4, EndLine: 4, Explanation: "still open",
+				}},
+			},
+		}
+		p := f.reviewParams(f.sessionID)
+		p.ItemID = "item-1"
+		p.ApprovalRevision = 1
+		out, err := h.driver[acpwire.MethodSessionOCRReview](context.Background(), ocrReviewParamsJSON(t, p))
+		if err != nil {
+			t.Fatalf("session/ocr_review: %v", err)
+		}
+		res, ok := out.(acpwire.OCRReviewResult)
+		if !ok {
+			t.Fatalf("result = %T, want acpwire.OCRReviewResult", out)
+		}
+		if res.Comparison == nil || res.Comparison.State != "available" ||
+			res.Comparison.BeforeSessionID != "ocr-session-1" || res.Comparison.AfterSessionID != "ocr-session-2" {
+			t.Fatalf("comparison = %+v", res.Comparison)
+		}
+		if len(res.Comparison.Persisting) != 1 || res.Comparison.Persisting[0].Path != "a.go" ||
+			res.Comparison.Persisting[0].Explanation != "still open" {
+			t.Fatalf("persisting = %+v", res.Comparison.Persisting)
+		}
+		req := h.lastReq
+		if req.History == nil {
+			t.Fatal("the runner received no private history")
+		}
+		if req.Scope.Project != f.project || req.Scope.Item != "item-1" ||
+			req.Scope.Approval != 1 || req.Scope.Digest != f.digest {
+			t.Fatalf("history scope = %+v, want the trusted project, item, approval and digest", req.Scope)
+		}
+		if req.MergeBase != f.base {
+			t.Fatalf("runner merge base = %q, want the requested base %q", req.MergeBase, f.base)
+		}
+	})
+
+	t.Run("a request without a full scope retains nothing", func(t *testing.T) {
+		f := newOCRFixture(t)
+		h := newOCRTestHarness(t, f.cfg, f.project, false)
+		f.addSession(t, h, f.sessionID, f.checkout, interaction.ModeAsk, true)
+		h.runReply = ocr.Result{State: ocr.StateComplete, SessionID: "ocr-session-2"}
+		p := f.reviewParams(f.sessionID)
+		p.ItemID = "item-1"
+		if _, err := h.driver[acpwire.MethodSessionOCRReview](context.Background(), ocrReviewParamsJSON(t, p)); err == nil {
+			t.Fatal("a half history scope was accepted")
+		}
+		if h.runs.Load() != 0 {
+			t.Fatalf("runner invoked %d times for a half scope", h.runs.Load())
+		}
+		if h.lastReq.History != nil {
+			// The previous valid request left a zero request here; nothing ran.
+			t.Fatal("a half scope produced a history")
+		}
+	})
+
+	t.Run("an unavailable comparison stays unavailable", func(t *testing.T) {
+		f := newOCRFixture(t)
+		h := newOCRTestHarness(t, f.cfg, f.project, false)
+		f.addSession(t, h, f.sessionID, f.checkout, interaction.ModeAsk, true)
+		h.runReply = ocr.Result{
+			State:     ocr.StateComplete,
+			SessionID: "ocr-session-2",
+			Coverage:  ocr.Coverage{Selected: 1, Completed: 1},
+			Comparison: &ocr.Comparison{
+				State: "unavailable", ReasonCode: "no_session", AfterSessionID: "ocr-session-2",
+			},
+		}
+		p := f.reviewParams(f.sessionID)
+		p.ItemID = "item-1"
+		p.ApprovalRevision = 1
+		out, err := h.driver[acpwire.MethodSessionOCRReview](context.Background(), ocrReviewParamsJSON(t, p))
+		if err != nil {
+			t.Fatalf("session/ocr_review: %v", err)
+		}
+		res := out.(acpwire.OCRReviewResult)
+		if res.Comparison == nil || res.Comparison.State != "unavailable" ||
+			res.Comparison.ReasonCode != "no_session" || len(res.Comparison.Resolved) != 0 {
+			t.Fatalf("unavailable comparison = %+v", res.Comparison)
+		}
+	})
+}

@@ -327,6 +327,20 @@ func (h *ocrHost) Review(ctx context.Context, params json.RawMessage) (any, erro
 	}
 	defer func() { _ = lease.Release() }()
 
+	// The private history is scoped by the trusted project, item, approval and
+	// frozen digest (factory OCR D6). A request without all of them retains
+	// nothing, so no session is kept under a half scope.
+	var history *ocr.History
+	var scope ocr.HistoryScope
+	if h.dataDir != "" && strings.TrimSpace(p.ItemID) != "" && p.ApprovalRevision != 0 {
+		history = &ocr.History{Dir: filepath.Join(h.dataDir, "ocr-history")}
+		scope = ocr.HistoryScope{
+			Project:  binding.Project,
+			Item:     p.ItemID,
+			Approval: p.ApprovalRevision,
+			Digest:   p.Digest,
+		}
+	}
 	// The worker verifies ancestry: the requested base must be the merge base
 	// of the range, so a rebased head can never silently widen the diff. The
 	// returned manifest's resolved_base must equal that base exactly.
@@ -337,6 +351,8 @@ func (h *ocrHost) Review(ctx context.Context, params json.RawMessage) (any, erro
 		MergeBase:  p.Base,
 		Background: p.Background,
 		Profile:    grant.Profile,
+		History:    history,
+		Scope:      scope,
 	})
 	out := ocrReviewResult(res)
 	if out.State == "" {
@@ -403,6 +419,14 @@ func validateOCRReviewParams(p *acpwire.OCRReviewParams) error {
 	}
 	if len(p.Background) > ocr.MaxBackgroundBytes || !utf8.ValidString(p.Background) {
 		return fmt.Errorf("background must be bounded UTF-8 (at most %d bytes)", ocr.MaxBackgroundBytes)
+	}
+	if (strings.TrimSpace(p.ItemID) == "") != (p.ApprovalRevision == 0) {
+		return errors.New("itemId and approvalRevision must be given together")
+	}
+	if p.ItemID != "" {
+		if len(p.ItemID) > 256 || hasControlChars(p.ItemID) || strings.ContainsAny(p.ItemID, `/\`) {
+			return errors.New("itemId must be bounded and name no path")
+		}
 	}
 	return nil
 }
@@ -513,6 +537,33 @@ func ocrReviewResult(res ocr.Result) acpwire.OCRReviewResult {
 			Classification: fi.Classification,
 			Reason:         fi.Reason,
 		})
+	}
+	if res.Comparison != nil {
+		c := res.Comparison
+		out.Comparison = &acpwire.OCRReviewComparison{
+			State:           c.State,
+			ReasonCode:      c.ReasonCode,
+			BeforeSessionID: c.BeforeSessionID,
+			AfterSessionID:  c.AfterSessionID,
+		}
+		convert := func(items []ocr.ComparisonFinding) []acpwire.OCRReviewComparisonFinding {
+			var arrow []acpwire.OCRReviewComparisonFinding
+			for _, f := range items {
+				arrow = append(arrow, acpwire.OCRReviewComparisonFinding{
+					Path:        f.Path,
+					Category:    f.Category,
+					Severity:    f.Severity,
+					StartLine:   f.StartLine,
+					EndLine:     f.EndLine,
+					Explanation: f.Explanation,
+				})
+			}
+			return arrow
+		}
+		out.Comparison.New = convert(c.New)
+		out.Comparison.Persisting = convert(c.Persisting)
+		out.Comparison.Resolved = convert(c.Resolved)
+		out.Comparison.NotReviewed = convert(c.NotReviewed)
 	}
 	for _, f := range res.Findings {
 		out.Findings = append(out.Findings, acpwire.OCRReviewFinding{

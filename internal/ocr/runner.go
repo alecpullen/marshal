@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -95,6 +96,7 @@ func (r *Runner) Run(ctx context.Context, req Request) (Result, error) {
 
 	res, derr := DecodeRange(out.stdout, expected, out.exitCode)
 	if derr == nil {
+		r.retainAndCompare(ctx, req, inv, &res)
 		return res, nil
 	}
 	code := errCode(derr)
@@ -111,6 +113,116 @@ type invocationOutcome struct {
 	stderr   []byte // bounded and sanitized; never persisted or returned to callers
 	exitCode int
 	code     Code
+}
+
+// comparisonTimeout bounds the local `ocr session compare --json` invocation.
+// It contacts no provider: it reads the two sessions the comparison names.
+const comparisonTimeout = time.Minute
+
+// limitedBuffer keeps at most limit bytes of a child's stream and records that
+// anything past the bound was dropped.
+type limitedBuffer struct {
+	buf      []byte
+	limit    int
+	overflow bool
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if !b.overflow {
+		if len(b.buf)+len(p) > b.limit {
+			if room := b.limit - len(b.buf); room > 0 {
+				b.buf = append(b.buf, p[:room]...)
+			}
+			b.overflow = true
+		} else {
+			b.buf = append(b.buf, p...)
+		}
+	}
+	return len(p), nil
+}
+
+// retainAndCompare compares a successful session with the previous compatible
+// session retained in private agent state (factory OCR D6). Neither an
+// unavailable history nor a failed comparison changes the review: the
+// comparison is evidence only, and no paid work is repeated.
+func (r *Runner) retainAndCompare(ctx context.Context, req Request, inv *invocation, res *Result) {
+	if req.History == nil || res.SessionID == "" || !validHistorySessionID(res.SessionID) {
+		return
+	}
+	if req.Scope.Item == "" || req.Scope.Approval == 0 || req.Scope.Digest == "" {
+		return
+	}
+	if res.State != StateComplete && res.State != StatePartial {
+		return
+	}
+	restored, err := req.History.Restore(req.Scope, inv.ocrHomeDir, inv.root, res.SessionID)
+	if err != nil {
+		res.Comparison = &Comparison{
+			State: "unavailable", ReasonCode: "incompatible",
+			AfterSessionID: res.SessionID,
+		}
+		return
+	}
+	if restored.SessionID == "" {
+		res.Comparison = &Comparison{
+			State: "unavailable", ReasonCode: "no_session",
+			AfterSessionID: res.SessionID,
+		}
+	} else if raw, err := runComparison(ctx, inv, restored.SessionID, res.SessionID); err != nil {
+		reason := "unavailable"
+		switch CodeOf(err) {
+		case CodeOutputLimit:
+			reason = "output_limit"
+		case CodeTimeout:
+			reason = "deadline"
+		case CodeCancelled:
+			reason = "cancelled"
+		case CodeExitFailure:
+			reason = "failed"
+		}
+		res.Comparison = &Comparison{
+			State: "unavailable", ReasonCode: reason,
+			BeforeSessionID: restored.SessionID, AfterSessionID: res.SessionID,
+		}
+	} else {
+		res.Comparison = DecodeComparison(raw, restored.SessionID, res.SessionID, *res, req.Profile.SecretRef)
+	}
+	// Retain this session for the next repair round. A failed retention
+	// never changes the review.
+	_ = req.History.Retain(req.Scope, inv.ocrHomeDir, inv.root, res.SessionID)
+}
+
+// runComparison invokes `ocr session compare --json` in the same isolated
+// environment the review ran in, bounded in time and output.
+func runComparison(parent context.Context, inv *invocation, before, after string) ([]byte, error) {
+	runCtx, cancel := context.WithTimeout(parent, comparisonTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, filepath.Clean(inv.argv[0]),
+		"session", "compare", "--json", "--repo", inv.root, before, after)
+	cmd.Dir = inv.root
+	cmd.Env = inv.env
+	configureProcessGroup(cmd)
+	stdout := &limitedBuffer{limit: MaxStdoutBytes}
+	stderr := &limitedBuffer{limit: MaxStderrBytes}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	err := cmd.Run()
+	if stdout.overflow {
+		killProcessGroup(cmd)
+		return nil, errorWith(CodeOutputLimit)
+	}
+	if parent.Err() != nil {
+		killProcessGroup(cmd)
+		return nil, errorWith(CodeCancelled)
+	}
+	if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+		killProcessGroup(cmd)
+		return nil, errorWith(CodeTimeout)
+	}
+	if err != nil {
+		return nil, errorWith(CodeExitFailure)
+	}
+	return stdout.buf, nil
 }
 
 func runInvocation(parent context.Context, inv *invocation, deadline time.Duration, stdoutLimit, stderrLimit int) invocationOutcome {

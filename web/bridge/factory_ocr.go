@@ -1452,12 +1452,14 @@ func (w *factoryWorkers) factoryOCRShadowPass(ctx context.Context, item FactoryI
 	runCtx, cancel := context.WithTimeout(ctx, factoryOCRShadowDeadline)
 	defer cancel()
 	params := map[string]any{
-		"effectId":   effect.ID,
-		"profile":    ocr.Profile,
-		"digest":     ocr.Digest,
-		"base":       ocrBase,
-		"head":       ocrHead,
-		"background": background,
+		"effectId":         effect.ID,
+		"profile":          ocr.Profile,
+		"digest":           ocr.Digest,
+		"base":             ocrBase,
+		"head":             ocrHead,
+		"background":       background,
+		"itemId":           item.ID,
+		"approvalRevision": approval.Revision,
 	}
 	raw, callErr := rt.reg.call(runCtx, worker.SessionID, factoryOCRReviewMethod, "ocr_review", params)
 	finish := func(run FactoryOCRRun) {

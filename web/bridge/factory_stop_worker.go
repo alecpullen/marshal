@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -164,20 +165,43 @@ func (c *FactoryController) stopWorker(ctx context.Context, itemID string, cmd F
 		return saved, err
 	}
 	reason := factoryStopWorkerReason(saved, stopped, cmd.Reason)
+	var result FactoryItem
 	// With every effect settled there is no effect for the reconcile pass to
 	// attest on, and the worker the stop parked on the agent record would read
 	// as settled there: the attestation is recorded here, as recover records it
 	// for such an item (attestSettledWorker).
 	if last := saved.Workers[len(saved.Workers)-1]; !last.Parked && factoryAttestable(saved, last) {
-		result, err := c.attestSettledWorker(saved, last, reason)
-		if err == nil {
-			c.Wake()
-		}
+		result, err = c.attestSettledWorker(saved, last, reason)
+	} else {
+		result, err = c.reconcile(ctx, saved, true, reason)
+	}
+	if err != nil {
 		return result, err
 	}
-	result, err := c.reconcile(ctx, saved, true, reason)
-	if err == nil {
-		c.Wake()
+	// The attestation and the reconcile pass park only the worker they settled
+	// on, while StopFactoryWorkerRuntimes ended every live runtime of the
+	// item. Every other row whose runtime this stop ended is parked here too,
+	// so the item holds no lane for a worker the fleet already records parked
+	// and no unparked stopped row drives a park the fleet refuses.
+	unparked := false
+	for _, w := range result.Workers {
+		if !w.Parked && slices.Contains(stopped, w.AgentID) {
+			unparked = true
+		}
 	}
-	return result, err
+	if unparked {
+		result, err = c.internalUpdate(result, "worker_rows_parked", func(dst *FactoryItem) error {
+			for n := range dst.Workers {
+				if slices.Contains(stopped, dst.Workers[n].AgentID) {
+					dst.Workers[n].Parked = true
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return result, err
+		}
+	}
+	c.Wake()
+	return result, nil
 }

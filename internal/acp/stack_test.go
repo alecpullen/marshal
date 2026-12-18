@@ -15,6 +15,8 @@ import (
 	"marshal/internal/acpwire"
 	"marshal/internal/app/config"
 	"marshal/internal/app/session"
+	"marshal/internal/contextpack"
+	"marshal/internal/db"
 	"marshal/internal/progress"
 	"marshal/internal/pubsub"
 	"marshal/internal/tools/registry"
@@ -129,6 +131,300 @@ func TestStackSnapshotCarriesTheBand(t *testing.T) {
 	}
 }
 
+// legacyBand is a client's band from before the supervision evidence: it
+// decodes the same payload and ignores the fields it does not know.
+type legacyBand struct {
+	Todos    bool                     `json:"todos,omitempty"`
+	Done     int                      `json:"done"`
+	Total    int                      `json:"total"`
+	Active   string                   `json:"active,omitempty"`
+	Stale    bool                     `json:"stale,omitempty"`
+	Next     []string                 `json:"next,omitempty"`
+	Tasks    []acpwire.WireTask       `json:"tasks,omitempty"`
+	Entities []acpwire.WireBandEntity `json:"entities,omitempty"`
+}
+
+// stackPatches returns every stack_patch update seen, in order.
+func stackPatches(t *testing.T, notices []stackNotice) []acpwire.StackPatch {
+	t.Helper()
+	var out []acpwire.StackPatch
+	for _, n := range notices {
+		if n.params.Update["kind"] == acpwire.UpdateStackPatch {
+			out = append(out, stackPatchFromNotice(t, n))
+		}
+	}
+	return out
+}
+
+// TestStackSessionEvidence pins the band's optional supervision evidence on
+// the initial read and through a patch, for a parent, a drilled child, a
+// confirmed empty roster, an unknown route and capacity, and an unchanged
+// revision. The child evidence comes from the selected source state alone.
+func TestStackSessionEvidence(t *testing.T) {
+	t.Run("parent", func(t *testing.T) {
+		m, st, _ := newStackTestManager(t)
+		st.AddMessage(session.RoleUser, "parent prompt", session.ContentTypePlain)
+		child := session.New(config.Default(), t.TempDir(), time.Now(), session.Persistence{})
+		child.AddMessage(session.RoleUser, "child prompt", session.ContentTypePlain)
+		child.AddMessage(session.RoleAssistant, "Reading the config. Then the tests.", session.ContentTypeNarration)
+		v := st.RegisterSubagentWithMeta("scout", child, session.SubagentMeta{Provider: "ollama", Model: "qwen3-coder"})
+		st.SetActiveRoute(session.RouteInfo{Preset: "default", Provider: "ollama", Model: "qwen3-coder"})
+		st.SetContextPack(contextpack.Pack{TokenUsage: contextpack.TokenUsage{EstimatedTokens: 3400, MaxTokens: 12000}})
+
+		snap := takeStack(t, m)
+		band := bandNode(t, snap).Band
+		if band == nil {
+			t.Fatal("no band payload")
+		}
+		if band.Children == nil || len(*band.Children) != 1 {
+			t.Fatalf("children = %v, want one summary", band.Children)
+		}
+		c := (*band.Children)[0]
+		if c.ID != v.ID || c.Status != acpwire.SubagentRunning || c.Label != "scout" {
+			t.Fatalf("child summary = %+v, want the running %d/scout", c, v.ID)
+		}
+		if c.Headline != "Reading the config." || c.Model != "qwen3-coder" || c.Provider != "ollama" || !c.Drillable {
+			t.Fatalf("child summary = %+v, want headline, route and drill", c)
+		}
+		if band.Model != "qwen3-coder" || band.Provider != "ollama" {
+			t.Fatalf("band route = %q/%q, want qwen3-coder/ollama", band.Model, band.Provider)
+		}
+		if band.EstimatedTokens == nil || *band.EstimatedTokens != 3400 ||
+			band.MaxTokens == nil || *band.MaxTokens != 12000 {
+			t.Fatalf("band capacity = %v/%v, want 3400/12000", band.EstimatedTokens, band.MaxTokens)
+		}
+	})
+
+	t.Run("child", func(t *testing.T) {
+		m, st, _ := newStackTestManager(t)
+		st.AddMessage(session.RoleUser, "parent prompt", session.ContentTypePlain)
+		st.SetActiveRoute(session.RouteInfo{Provider: "parent-provider", Model: "parent-model"})
+		st.SetContextPack(contextpack.Pack{TokenUsage: contextpack.TokenUsage{EstimatedTokens: 1, MaxTokens: 2}})
+		child := session.New(config.Default(), t.TempDir(), time.Now(), session.Persistence{})
+		child.AddMessage(session.RoleUser, "child prompt", session.ContentTypePlain)
+		child.SetActiveRoute(session.RouteInfo{Provider: "child-provider", Model: "child-model"})
+		child.SetContextPack(contextpack.Pack{TokenUsage: contextpack.TokenUsage{EstimatedTokens: 300, MaxTokens: 600}})
+		grandchild := session.New(config.Default(), t.TempDir(), time.Now(), session.Persistence{})
+		grandchild.AddMessage(session.RoleUser, "grandchild prompt", session.ContentTypePlain)
+		grand := child.RegisterSubagent("grand", grandchild)
+		v := st.RegisterSubagent("scout", child)
+
+		params, _ := json.Marshal(StackParams{SessionID: "s1", SubagentID: v.ID})
+		got, err := m.Stack(context.Background(), params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		band := bandNode(t, got.(acpwire.StackSnapshot)).Band
+		if band == nil {
+			t.Fatal("no band payload")
+		}
+		if band.Model != "child-model" || band.Provider != "child-provider" {
+			t.Fatalf("band route = %q/%q, want the child's", band.Model, band.Provider)
+		}
+		if band.EstimatedTokens == nil || *band.EstimatedTokens != 300 ||
+			band.MaxTokens == nil || *band.MaxTokens != 600 {
+			t.Fatalf("band capacity = %v/%v, want the child's 300/600", band.EstimatedTokens, band.MaxTokens)
+		}
+		if band.Children == nil || len(*band.Children) != 1 || (*band.Children)[0].ID != grand.ID {
+			t.Fatalf("band children = %v, want the child's own child %d", band.Children, grand.ID)
+		}
+	})
+
+	t.Run("cleared children", func(t *testing.T) {
+		m, st, _ := newStackTestManager(t)
+		st.AddMessage(session.RoleUser, "hello", session.ContentTypePlain)
+		snap := takeStack(t, m)
+		band := bandNode(t, snap).Band
+		if band.Children == nil || len(*band.Children) != 0 {
+			t.Fatalf("children = %v, want a confirmed empty roster", band.Children)
+		}
+		data, err := json.Marshal(snap)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(data), `"children":[]`) {
+			t.Fatalf("snapshot %s carries no explicit empty roster", data)
+		}
+	})
+
+	t.Run("unknown capacity", func(t *testing.T) {
+		m, st, _ := newStackTestManager(t)
+		st.AddMessage(session.RoleUser, "hello", session.ContentTypePlain)
+		snap := takeStack(t, m)
+		band := bandNode(t, snap).Band
+		if band.Model != "" || band.Provider != "" || band.EstimatedTokens != nil || band.MaxTokens != nil {
+			t.Fatalf("band evidence = %+v, want the unknown route and capacity omitted", band)
+		}
+		data, err := json.Marshal(band)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, key := range []string{`"model"`, `"provider"`, `"estimatedTokens"`, `"maxTokens"`} {
+			if strings.Contains(string(data), key) {
+				t.Fatalf("band JSON %s carries unknown %s", data, key)
+			}
+		}
+	})
+
+	t.Run("unchanged revision", func(t *testing.T) {
+		m, st, notices := newStackTestManager(t)
+		st.AddMessage(session.RoleUser, "hello", session.ContentTypePlain)
+		child := session.New(config.Default(), t.TempDir(), time.Now(), session.Persistence{})
+		child.AddMessage(session.RoleUser, "child", session.ContentTypePlain)
+		st.RegisterSubagent("scout", child)
+		st.SetActiveRoute(session.RouteInfo{Provider: "ollama", Model: "qwen3-coder"})
+		st.SetContextPack(contextpack.Pack{TokenUsage: contextpack.TokenUsage{EstimatedTokens: 10, MaxTokens: 20}})
+
+		first := takeStack(t, m)
+		m.flushStack("s1", st, false)
+		if len(*notices) != 0 {
+			t.Fatalf("an unchanged revision sent %d updates", len(*notices))
+		}
+		second := takeStack(t, m)
+		if second.Rev != first.Rev {
+			t.Fatalf("revision = %d, want the unchanged %d", second.Rev, first.Rev)
+		}
+		if !reflect.DeepEqual(bandNode(t, first).Band, bandNode(t, second).Band) {
+			t.Fatalf("band evidence changed across an unchanged revision: %+v then %+v",
+				bandNode(t, first).Band, bandNode(t, second).Band)
+		}
+	})
+
+	t.Run("legacy decoder", func(t *testing.T) {
+		m, st, _ := newStackTestManager(t)
+		st.AddMessage(session.RoleUser, "hello", session.ContentTypePlain)
+		if err := st.SetTodos([]db.TodoItem{
+			{ID: "1", Content: "read", Status: "completed"},
+			{ID: "2", Content: "write", Status: "in_progress"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		child := session.New(config.Default(), t.TempDir(), time.Now(), session.Persistence{})
+		child.AddMessage(session.RoleUser, "child", session.ContentTypePlain)
+		st.RegisterSubagent("scout", child)
+		st.SetActiveRoute(session.RouteInfo{Provider: "ollama", Model: "qwen3-coder"})
+		st.SetContextPack(contextpack.Pack{TokenUsage: contextpack.TokenUsage{EstimatedTokens: 50, MaxTokens: 100}})
+
+		band := bandNode(t, takeStack(t, m)).Band
+		data, err := json.Marshal(band)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var legacy legacyBand
+		if err := json.Unmarshal(data, &legacy); err != nil {
+			t.Fatalf("a legacy decoder rejects the band %s: %v", data, err)
+		}
+		if legacy.Done != band.Done || legacy.Total != band.Total || legacy.Active != band.Active || legacy.Todos != band.Todos {
+			t.Fatalf("legacy decoded %+v, want the band's old fields", legacy)
+		}
+		if len(legacy.Tasks) != len(band.Tasks) || len(legacy.Entities) != len(band.Entities) {
+			t.Fatalf("legacy decoded %d tasks and %d entities, want %d and %d",
+				len(legacy.Tasks), len(legacy.Entities), len(band.Tasks), len(band.Entities))
+		}
+		if band.EstimatedTokens == nil || band.Children == nil || len(*band.Children) != 1 {
+			t.Fatalf("fixture lacks the added evidence: %+v", band)
+		}
+	})
+}
+
+// TestStackBandFollowsAChildHeadlineChange pins that sendSubagents marks
+// the parent stack dirty on an actual summary change, outside the list lock:
+// with a quiet parent transcript, a headline-only change sends one patch that
+// upserts only the band, a release sends one for the finished child, and a
+// repeated flush sends neither again.
+func TestStackBandFollowsAChildHeadlineChange(t *testing.T) {
+	m, st, notices := newStackTestManager(t)
+	st.AddMessage(session.RoleUser, "parent prompt", session.ContentTypePlain)
+	child := session.New(config.Default(), t.TempDir(), time.Now(), session.Persistence{})
+	child.AddMessage(session.RoleUser, "child prompt", session.ContentTypePlain)
+	v := st.RegisterSubagent("scout", child)
+	takeStack(t, m)
+	fwd := m.newTurnForwarder(context.Background(), "s1", &TurnRuntime{SessionID: "s1", State: st}, forwarderOptions{})
+
+	child.AddMessage(session.RoleAssistant, "Reading the config.", session.ContentTypeNarration)
+	fwd.sendSubagents()
+	m.flushDirtyStack("s1", st)
+	patches := stackPatches(t, *notices)
+	if len(patches) != 1 {
+		t.Fatalf("headline change sent %d patches, want 1", len(patches))
+	}
+	if len(patches[0].Upsert) != 1 || patches[0].Upsert[0].Band == nil {
+		t.Fatalf("headline change upsert = %+v, want the band alone", patches[0].Upsert)
+	}
+	band := patches[0].Upsert[0].Band
+	if band.Children == nil || len(*band.Children) != 1 || (*band.Children)[0].Headline != "Reading the config." {
+		t.Fatalf("band children = %v, want the child's new headline", band.Children)
+	}
+	m.flushDirtyStack("s1", st)
+	if got := stackPatches(t, *notices); len(got) != 1 {
+		t.Fatalf("a repeated flush sent %d patches, want none", len(got)-1)
+	}
+
+	// A release changes the summary once: one patch for the finished
+	// child, then no repeated patch.
+	st.FinishSubagent(v.ID, "done", nil)
+	fwd.sendSubagents()
+	m.flushDirtyStack("s1", st)
+	patches = stackPatches(t, *notices)
+	if len(patches) != 2 {
+		t.Fatalf("the release sent %d patches, want 2 total", len(patches))
+	}
+	var releaseBand *acpwire.WireBand
+	for i := range patches[1].Upsert {
+		if n := &patches[1].Upsert[i]; n.Band != nil {
+			releaseBand = n.Band
+		}
+	}
+	if releaseBand == nil {
+		t.Fatalf("release upsert = %+v, want the band", patches[1].Upsert)
+	}
+	band = releaseBand
+	if band.Children == nil || len(*band.Children) != 1 || (*band.Children)[0].Status != acpwire.SubagentDone {
+		t.Fatalf("released band children = %v, want the finished child", band.Children)
+	}
+	m.flushDirtyStack("s1", st)
+	if got := stackPatches(t, *notices); len(got) != 2 {
+		t.Fatalf("a flush after the release sent %d patches, want none", len(got)-2)
+	}
+}
+
+// TestStackBandTokensFollowTelemetryRefresh pins that a token-only change
+// reaches the client through the existing dirty path: a telemetry refresh
+// marks the stack dirty and one dirty flush carries the new tokens, while an
+// idle dirty flush marks and sends nothing.
+func TestStackBandTokensFollowTelemetryRefresh(t *testing.T) {
+	m, st, notices := newStackTestManager(t)
+	st.AddMessage(session.RoleUser, "hello", session.ContentTypePlain)
+	takeStack(t, m)
+	rt := &TurnRuntime{SessionID: "s1", State: st}
+
+	st.SetContextPack(contextpack.Pack{TokenUsage: contextpack.TokenUsage{EstimatedTokens: 120, MaxTokens: 2000}})
+	m.flushDirtyStack("s1", st)
+	if got := stackPatches(t, *notices); len(got) != 0 {
+		t.Fatalf("a dirty flush before the refresh sent %d patches, want none", len(got))
+	}
+
+	m.sendTelemetry("s1", rt)
+	m.flushDirtyStack("s1", st)
+	patches := stackPatches(t, *notices)
+	if len(patches) != 1 {
+		t.Fatalf("the refresh sent %d patches, want 1", len(patches))
+	}
+	if len(patches[0].Upsert) != 1 || patches[0].Upsert[0].Band == nil {
+		t.Fatalf("refresh upsert = %+v, want the band alone", patches[0].Upsert)
+	}
+	band := patches[0].Upsert[0].Band
+	if band.EstimatedTokens == nil || *band.EstimatedTokens != 120 ||
+		band.MaxTokens == nil || *band.MaxTokens != 2000 {
+		t.Fatalf("band tokens = %v/%v, want 120/2000", band.EstimatedTokens, band.MaxTokens)
+	}
+
+	m.flushDirtyStack("s1", st)
+	if got := stackPatches(t, *notices); len(got) != 1 {
+		t.Fatalf("a flush after the refresh sent %d patches, want none", len(got)-1)
+	}
+}
+
 func TestStackUnknownSession(t *testing.T) {
 	m, _, _ := newStackTestManager(t)
 	for _, id := range []string{"missing", "s1"} {
@@ -188,7 +484,9 @@ func TestStackPatchDecodesAsTheWireType(t *testing.T) {
 	p.mu.Unlock()
 
 	st.AddMessage(session.RoleUser, "hello", session.ContentTypePlain)
-	want, changed := before.diff(viewmodel.ProjectState(st, false, time.Now()).Tree)
+	tree := viewmodel.ProjectState(st, false, time.Now()).Tree
+	applyBandEvidence(&tree, bandEvidenceOf(st))
+	want, changed := before.diff(tree)
 	if !changed {
 		t.Fatal("the change produced no patch")
 	}

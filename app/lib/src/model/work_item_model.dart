@@ -3116,7 +3116,7 @@ class WorkItemOcrComparison {
 
   String get words {
     if (!available) return unavailableWords;
-    final count = (int n, String noun) => '$n $noun';
+    String count(int n, String noun) => '$n $noun';
     return [
       count(fresh.length, 'new'),
       count(persisting.length, 'persisting'),

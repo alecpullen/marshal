@@ -296,6 +296,51 @@ func TestOCRHistory(t *testing.T) {
 		}
 	})
 
+	t.Run("a bad retained artifact never blocks new retention", func(t *testing.T) {
+		root := historyRoot(t)
+		clock := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+		h := &History{Dir: t.TempDir(), Now: func() time.Time { return clock }}
+		home := t.TempDir()
+		scope := historyScope(root, "item-1", 1, 'a')
+		writeHistorySession(t, home, root, "sess-1", root)
+		if err := h.Retain(scope, home, root, "sess-1"); err != nil {
+			t.Fatalf("retain: %v", err)
+		}
+		dir, _, err := h.scopeDir(scope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		outside := filepath.Join(t.TempDir(), "outside.jsonl")
+		if err := os.WriteFile(outside, []byte(secretLine(root, "sess-link")), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(dir, "sess-link.jsonl")); err != nil {
+			t.Skipf("symlinks unsupported: %v", err)
+		}
+		big := filepath.Join(dir, "sess-huge.jsonl")
+		if err := os.WriteFile(big, []byte(secretLine(root, "sess-huge")), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Truncate(big, historyMaxBytes+1); err != nil {
+			t.Fatal(err)
+		}
+		clock = clock.Add(time.Minute)
+		writeHistorySession(t, home, root, "sess-2", root)
+		if err := h.Retain(scope, home, root, "sess-2"); err != nil {
+			t.Fatalf("retain beside a bad artifact: %v", err)
+		}
+		if _, err := os.Lstat(filepath.Join(dir, "sess-link.jsonl")); !os.IsNotExist(err) {
+			t.Fatalf("symlinked retained artifact survived retention: %v", err)
+		}
+		if _, err := os.Lstat(big); !os.IsNotExist(err) {
+			t.Fatalf("oversized retained artifact survived retention: %v", err)
+		}
+		got, err := h.Restore(scope, t.TempDir(), root, "sess-new")
+		if err != nil || got.SessionID != "sess-2" {
+			t.Fatalf("restore after retention = %+v, %v, want sess-2", got, err)
+		}
+	})
+
 	t.Run("keeps only the last two sessions", func(t *testing.T) {
 		root := historyRoot(t)
 		clock := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)

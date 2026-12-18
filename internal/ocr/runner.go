@@ -157,10 +157,27 @@ func (r *Runner) retainAndCompare(ctx context.Context, req Request, inv *invocat
 	}
 	restored, err := req.History.Restore(req.Scope, inv.ocrHomeDir, inv.root, res.SessionID)
 	if err != nil {
+		reason := "incompatible"
+		switch CodeOf(err) {
+		case CodeUnsafePath:
+			reason = "unsafe_path"
+		case CodeOutputLimit:
+			reason = "output_limit"
+		case CodeSetupFailed:
+			reason = "setup_failed"
+		case CodeIdentityMismatch:
+			reason = "identity_mismatch"
+		case CodeInvalidRequest:
+			reason = "invalid_request"
+		}
 		res.Comparison = &Comparison{
-			State: "unavailable", ReasonCode: "incompatible",
+			State: "unavailable", ReasonCode: reason,
 			AfterSessionID: res.SessionID,
 		}
+		// Retain this session even when the previous one cannot be compared:
+		// one bad retained artifact must not stop new sessions being kept
+		// (factory OCR D6). A failed retention never changes the review.
+		_ = req.History.Retain(req.Scope, inv.ocrHomeDir, inv.root, res.SessionID)
 		return
 	}
 	if restored.SessionID == "" {

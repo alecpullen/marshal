@@ -936,8 +936,24 @@ func factoryOCRReviewDecode(base FactoryOCRRun, raw []byte) (FactoryOCRRun, erro
 	}
 	if factoryOCRTerminalState(run.State) && run.State != factoryOCRStateComplete && run.State != factoryOCRStatePartial {
 		run.Findings = nil
+		if run.Comparison != nil {
+			// A failed, skipped or unavailable run reviewed nothing: its
+			// comparison keeps no findings and reads unavailable, never
+			// available evidence (factory OCR D3, D4). The session
+			// identities stay for the explanation.
+			run.Comparison = &FactoryOCRComparison{
+				State:           factoryOCRStateUnavailable,
+				ReasonCode:      "run_" + run.State,
+				BeforeSessionID: run.Comparison.BeforeSessionID,
+				AfterSessionID:  run.Comparison.AfterSessionID,
+			}
+		}
 	}
 	run.Truncated = truncated
+	// A partial run — truncated evidence included — never proves an earlier
+	// finding was re-checked: resolved comparison findings are shown as
+	// unreviewed, never resolved (factory OCR D3, D6).
+	factoryOCRComparisonUnreview(&run)
 	if err := factoryOCRRunValidate(&run); err != nil {
 		run.State = factoryOCRStateUnavailable
 		run.ReasonCode = "invalid_result"
@@ -958,6 +974,30 @@ func factoryOCRComparisonCoverageReviewed(run *FactoryOCRRun) bool {
 	return run != nil && run.State == factoryOCRStateComplete && run.Coverage != nil &&
 		run.Coverage.Selected > 0 && run.Coverage.Failed == 0 && run.Coverage.Waived == 0 &&
 		run.Coverage.Completed+run.Coverage.Reused >= run.Coverage.Selected
+}
+
+// factoryOCRComparisonUnreview moves resolved comparison findings to
+// notReviewed whenever the run can no longer prove they were re-checked: only
+// a complete run with actual reviewed coverage displays resolved findings
+// (factory OCR D3, D6). The moved findings stay bounded by the finding cap;
+// anything past it is dropped and the run marked truncated.
+func factoryOCRComparisonUnreview(run *FactoryOCRRun) {
+	if run == nil || run.Comparison == nil || run.Comparison.State != factoryOCRComparisonAvailable ||
+		run.State == factoryOCRStateComplete || len(run.Comparison.Resolved) == 0 {
+		return
+	}
+	c := run.Comparison
+	room := factoryOCRMaxFindings - len(c.NotReviewed)
+	if room < 0 {
+		room = 0
+	}
+	if len(c.Resolved) > room {
+		c.NotReviewed = append(c.NotReviewed, c.Resolved[:room]...)
+		run.Truncated = true
+	} else {
+		c.NotReviewed = append(c.NotReviewed, c.Resolved...)
+	}
+	c.Resolved = nil
 }
 
 // factoryOCRComparisonSanitize bounds one comparison: paths are relative,
@@ -1569,10 +1609,10 @@ func (w *factoryWorkers) factoryOCRCheckoutAtHead(ctx context.Context, project, 
 }
 
 // factoryOCRShadowPass runs the opt-in shadow OCR review before the reviewer
-// prompt. It is evidence only: only a parent cancellation or a checkout drift
-// leaves this function with an error, following the existing stop and
-// integrity paths. Every other OCR failure is journaled as unavailable and the
-// review goes on unchanged (factory OCR D4).
+// prompt. It is evidence only: a parent cancellation, a checkout drift or a
+// journal that rejects the result leaves this function with an error,
+// following the existing stop and integrity paths. Every other OCR failure is
+// journaled as unavailable and the review goes on unchanged (factory OCR D4).
 func (w *factoryWorkers) factoryOCRShadowPass(ctx context.Context, item FactoryItem, effect FactoryEffect, worker FactoryWorker, rt *agentRuntime) error {
 	if w == nil || w.fleet == nil || effect.Kind != "review" {
 		return nil
@@ -1667,15 +1707,36 @@ func (w *factoryWorkers) factoryOCRShadowPass(ctx context.Context, item FactoryI
 		"approvalRevision": approval.Revision,
 	}
 	raw, callErr := rt.reg.call(runCtx, worker.SessionID, factoryOCRReviewMethod, "ocr_review", params)
-	finish := func(run FactoryOCRRun) {
-		_, _ = controller.factoryOCRRunFinish(item.ID, effect.ID, run)
+	finish := func(run FactoryOCRRun) error {
+		if _, err := controller.factoryOCRRunFinish(item.ID, effect.ID, run); err != nil {
+			// A rejected finish must not leave the round's run running: try
+			// to settle it as unavailable under the same guarded journal,
+			// and surface the rejection when that cannot land either.
+			if run.State != factoryOCRStateUnavailable {
+				settled := run
+				settled.State = factoryOCRStateUnavailable
+				settled.ReasonCode = "finish_rejected"
+				settled.Coverage = nil
+				settled.Findings = nil
+				settled.Usage = nil
+				settled.Comparison = nil
+				settled.Truncated = false
+				if _, retryErr := controller.factoryOCRRunFinish(item.ID, effect.ID, settled); retryErr == nil {
+					return nil
+				}
+			}
+			return err
+		}
+		return nil
 	}
 	if callErr != nil {
 		run := want
 		run.State = factoryOCRStateUnavailable
 		if ctx.Err() != nil {
 			run.ReasonCode = "cancelled"
-			finish(run)
+			if ferr := finish(run); ferr != nil {
+				return errors.Join(ctx.Err(), ferr)
+			}
 			return ctx.Err()
 		}
 		if runCtx.Err() == context.DeadlineExceeded || errors.Is(callErr, context.DeadlineExceeded) {
@@ -1683,14 +1744,15 @@ func (w *factoryWorkers) factoryOCRShadowPass(ctx context.Context, item FactoryI
 		} else {
 			run.ReasonCode = factoryOCRReasonCode(callErr)
 		}
-		finish(run)
-		return nil
+		return finish(run)
 	}
 	if err := ctx.Err(); err != nil {
 		run := want
 		run.State = factoryOCRStateUnavailable
 		run.ReasonCode = "cancelled"
-		finish(run)
+		if ferr := finish(run); ferr != nil {
+			return errors.Join(err, ferr)
+		}
 		return err
 	}
 	afterProject, err := w.factoryOCRWorkerCheck(item, effect, worker, rt)
@@ -1698,7 +1760,9 @@ func (w *factoryWorkers) factoryOCRShadowPass(ctx context.Context, item FactoryI
 		run := want
 		run.State = factoryOCRStateUnavailable
 		run.ReasonCode = "checkout_drift"
-		finish(run)
+		if ferr := finish(run); ferr != nil {
+			return ferr
+		}
 		if err != nil {
 			return fmt.Errorf("factory: %v", err)
 		}
@@ -1708,7 +1772,9 @@ func (w *factoryWorkers) factoryOCRShadowPass(ctx context.Context, item FactoryI
 		run := want
 		run.State = factoryOCRStateUnavailable
 		run.ReasonCode = "checkout_drift"
-		finish(run)
+		if ferr := finish(run); ferr != nil {
+			return ferr
+		}
 		return fmt.Errorf("factory: reviewer checkout head changed during ocr")
 	}
 	run, decodeErr := factoryOCRReviewDecode(want, raw)
@@ -1724,8 +1790,7 @@ func (w *factoryWorkers) factoryOCRShadowPass(ctx context.Context, item FactoryI
 		run.State = factoryOCRStateUnavailable
 		run.ReasonCode = "profile_mismatch"
 	}
-	// A conflict here is a stale completion after the item moved; it is
-	// discarded and never changes the review.
-	finish(run)
-	return nil
+	// A rejected finish is surfaced: the item moved on while OCR ran, so the
+	// review does not proceed on stale evidence.
+	return finish(run)
 }

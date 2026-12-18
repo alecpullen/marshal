@@ -332,8 +332,11 @@ func writeHistoryAtomic(src, dstDir, name string, limit int64) error {
 }
 
 // sweep removes interrupted writes, expired sessions and every session past the
-// last two, before the caller uses the history.
-func (h *History) sweep(scopeDir string, now time.Time) {
+// last two, before the caller uses the history. A retention sweep
+// (removeUnusable) also removes retained artifacts no restore could accept —
+// symlinks, oversized files and invalid session names — so one bad entry never
+// wedges history; Restore still refuses those entries.
+func (h *History) sweep(scopeDir string, now time.Time, removeUnusable bool) {
 	entries, err := os.ReadDir(scopeDir)
 	if err != nil {
 		return
@@ -357,13 +360,28 @@ func (h *History) sweep(scopeDir string, now time.Time) {
 		}
 		id := strings.TrimSuffix(name, ".jsonl")
 		if !validHistorySessionID(id) {
+			if removeUnusable {
+				_ = os.Remove(path)
+			}
 			continue
 		}
 		st, err := os.Lstat(path)
-		if err != nil || st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
+		if err != nil {
+			continue
+		}
+		if st.Mode()&os.ModeSymlink != 0 {
+			if removeUnusable {
+				_ = os.Remove(path)
+			}
+			continue
+		}
+		if !st.Mode().IsRegular() {
 			continue
 		}
 		if st.Size() > historyMaxBytes {
+			if removeUnusable {
+				_ = os.Remove(path)
+			}
 			continue
 		}
 		if now.Sub(st.ModTime()) > historyTTL {
@@ -421,7 +439,7 @@ func (h *History) Retain(scope HistoryScope, ocrHome, root, sessionID string) er
 		return err
 	}
 	now := h.now()
-	h.sweep(scopeDir, now)
+	h.sweep(scopeDir, now, false)
 	dest := filepath.Join(scopeDir, sessionID+".jsonl")
 	if st, err := os.Lstat(dest); err == nil && st.Mode()&os.ModeSymlink != 0 {
 		return errorWith(CodeUnsafePath)
@@ -430,7 +448,7 @@ func (h *History) Retain(scope HistoryScope, ocrHome, root, sessionID string) er
 		return err
 	}
 	_ = os.Chtimes(dest, now, now)
-	h.sweep(scopeDir, now)
+	h.sweep(scopeDir, now, true)
 	return nil
 }
 
@@ -461,7 +479,7 @@ func (h *History) Restore(scope HistoryScope, ocrHome, root, current string) (Re
 		return RestoredSession{}, err
 	}
 	now := h.now()
-	h.sweep(scopeDir, now)
+	h.sweep(scopeDir, now, false)
 	entries, err := os.ReadDir(scopeDir)
 	if err != nil {
 		return RestoredSession{}, errorWith(CodeSetupFailed)

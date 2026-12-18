@@ -1790,6 +1790,13 @@ func (w *factoryWorkers) Observe(ctx context.Context, item FactoryItem) (Factory
 		}
 	}
 	gitRole := ""
+	// The four idle flags are the conjunction over every live (matched,
+	// unparked) worker: the item is idle only when each live worker has a
+	// readable runtime, a known idle turn and known idle active work, and
+	// unknown is never idle. Parked workers contribute nothing, so a fully
+	// parked item keeps the shortcut's true values above.
+	runtimeKnown, turnIdle, activeKnown, workIdle := true, true, true, true
+	liveWorkers := 0
 	for _, worker := range item.Workers {
 		a, ok := w.fleet.ws.Agent(worker.AgentID)
 		if !ok || a.FactoryItemID != item.ID || a.FactoryRole != worker.Role || a.FactorySpawnEffectID != worker.SpawnEffectID {
@@ -1839,14 +1846,17 @@ func (w *factoryWorkers) Observe(ctx context.Context, item FactoryItem) (Factory
 				}
 			}
 		}
+		liveWorkers++
 		rt, err := w.fleet.runtimeForAgent(worker.AgentID)
 		if err != nil {
 			if errors.Is(err, ErrUnknownAgent) && a.Interrupted && a.SessionID != "" {
 				obs.AbsentWorkers = append(obs.AbsentWorkers, worker.AgentID)
 			}
+			// A live worker whose runtime cannot be read contributes an
+			// unknown, and unknown is never idle.
+			runtimeKnown, turnIdle, activeKnown, workIdle = false, false, false, false
 			continue
 		}
-		obs.RuntimeKnown = true
 		// A worker whose agent runs an older marshal than the daemon's moves to
 		// the current build at its next step boundary (fast restart, R4
 		// decision 2): the controller reads this beside the idle flags it
@@ -1860,15 +1870,24 @@ func (w *factoryWorkers) Observe(ctx context.Context, item FactoryItem) (Factory
 			// is confirmed with the agent itself: an agent that answers
 			// idle, or whose recorded process is gone, is treated as idle
 			// and the record corrected, so the item is not held by it.
-			obs.TurnIdle = !w.fleet.workerRunning(ctx, rt, worker.SessionID) && rt.reg.Pending(worker.SessionID) == ""
+			turnIdle = turnIdle && !w.fleet.workerRunning(ctx, rt, worker.SessionID) && rt.reg.Pending(worker.SessionID) == ""
+		} else {
+			turnIdle = false
 		}
 		if raw, err := rt.child.Request(ctx, "session/end_work", map[string]any{"sessionId": worker.SessionID}); err == nil {
-			obs.ActiveWorkKnown, obs.WorkIdle = decodeFactoryWork(raw)
+			known, idle := decodeFactoryWork(raw)
+			activeKnown = activeKnown && known
+			workIdle = workIdle && known && idle
+		} else {
+			activeKnown, workIdle = false, false
 		}
 		// The children are a separate projection from the work snapshot above:
 		// end_work's boolean idle says nothing about which children a turn
 		// started, so every live session contributes its own child list.
 		obs.Children = append(obs.Children, w.sessionChildren(ctx, rt, worker.SessionID))
+	}
+	if liveWorkers > 0 {
+		obs.RuntimeKnown, obs.TurnIdle, obs.ActiveWorkKnown, obs.WorkIdle = runtimeKnown, turnIdle, activeKnown, workIdle
 	}
 	return obs, nil
 }

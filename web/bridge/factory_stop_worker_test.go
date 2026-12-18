@@ -470,3 +470,76 @@ func TestFactoryStopWorkerIsOneOfTheRunControls(t *testing.T) {
 		t.Fatalf("summary: %q", got)
 	}
 }
+
+// addLiveWorker adds a second live worker to a stuck item: its own agent
+// record, its own runtime and registry, and its own row in the journal.
+func (sw *stuckWorker) addLiveWorker(t *testing.T, agentID, sessionID, role string) FactoryWorker {
+	t.Helper()
+	second := FactoryWorker{AgentID: agentID, SessionID: sessionID, Role: role, SpawnEffectID: "e-" + agentID}
+	if err := sw.f.ws.PutAgent(Agent{
+		ID: second.AgentID, Project: sw.root, SessionID: second.SessionID, SourceKind: "git",
+		FactoryItemID: sw.item.ID, FactoryRole: role, FactorySpawnEffectID: second.SpawnEffectID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tr := &captureTransport{results: map[string]json.RawMessage{"session/end_work": json.RawMessage(`{}`)}}
+	c := &Child{Transport: tr}
+	r := NewRegistry(c)
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Stop)
+	r.track(second.SessionID, AgentPath(sw.root))
+	sw.f.mu.Lock()
+	sw.f.runtimes[second.AgentID] = &agentRuntime{id: second.AgentID, root: sw.root, sessionID: second.SessionID, child: c, reg: r}
+	sw.f.sessionAgent[second.SessionID] = second.AgentID
+	sw.f.mu.Unlock()
+	// The fixture's fleet admits one worker; the second takes a slot beside it.
+	sw.f.slots.limit = 2
+	if err := sw.f.slots.acquire(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	item, err := sw.s.Update(sw.item.ID, "second-live-worker", sw.item.Version, json.RawMessage(`{"kind":"second-live-worker"}`), func(dst *FactoryItem) error {
+		dst.Workers = append(dst.Workers, second)
+		return nil
+	}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sw.item = item
+	return second
+}
+
+// TestFactoryStopWorkerParksEveryWorkerItStopped pins that a stop ends every
+// live runtime of the item and parks every journal row whose runtime it ended:
+// the row the attestation settles on is not the only one left unparked, which
+// kept the item holding a lane for a worker the fleet already records parked.
+func TestFactoryStopWorkerParksEveryWorkerItStopped(t *testing.T) {
+	ctx := context.Background()
+	sw := newStuckWorker(t, json.RawMessage(`{}`), stuckTurn, "implementer")
+	second := sw.addLiveWorker(t, "a2", "s2", "reviewer")
+
+	got, err := sw.c.Command(ctx, sw.item.ID, sw.stopCommand("stop", sw.item.Decision.ID, sw.item.Version))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sw.live() {
+		t.Fatal("the fixture's runtime is still live")
+	}
+	if _, err := sw.f.runtimeForAgent(second.AgentID); err == nil {
+		t.Fatal("the second worker's runtime is still live")
+	}
+	stopped := map[string]bool{sw.w.AgentID: true, second.AgentID: true}
+	for _, w := range got.Workers {
+		if !stopped[w.AgentID] {
+			continue
+		}
+		if !w.Parked {
+			t.Fatalf("worker %s was stopped and left unparked: %+v", w.AgentID, got.Workers)
+		}
+	}
+	if factoryHoldsLane(got) {
+		t.Fatalf("the item still holds a lane after the stop: %+v", got)
+	}
+	sw.assertKept(t)
+}

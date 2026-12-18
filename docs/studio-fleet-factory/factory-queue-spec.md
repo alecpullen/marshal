@@ -102,6 +102,15 @@ placed on a host competes only on that host, and a queued item takes a lane on
 any eligible host. #356's priority rule holds within each host, so a started
 item never waits behind a queued one on the host it is placed on.
 
+A host's effective lanes are the smallest of its stored setting, its report's
+free slots and its slot ceiling: a lane is one work item and an item can hold
+two workers at once, so a host with four slots runs at most two lanes — the
+`laneCeiling` the host settings report, and a one-host factory with `hostLanes`
+set counts them the same way, reading its local host's report. A peer host is
+registered under one grant for one project, which the host's own capacity
+report names for the home, so an item of another project has no grant covering
+it there.
+
 At an item's first spawn the home places it on one eligible host (project
 registered, grant covering it, workspace or native mode available, capacity
 admitting a lane), choosing a host already holding the item's or a need's
@@ -114,7 +123,10 @@ lane and says why: the queue entry's `waiting` is `host` and `lacks` names
 what each host lacks — the project, the grant, the workspace, its capacity
 report, its floors or a free lane; a stale or unknown report is `capacity`
 beside whatever the home can still state statically (the grant, and the project
-and workspace the host's last answer named). An operator can `move` an item
+and workspace the host's last answer named). An item placed on a host that no
+longer admits it waits on its host the same way — `waiting` is `host` and
+`lacks` names that host's lacks — while a placed host with no free lane, and
+no other lack, leaves the item waiting for a `lane` there. An operator can `move` an item
 between rounds, only when its latest round is published and no worker is
 running: the target must admit the item (its project registered there, a grant
 covering it, the approved workspace available, a capacity report naming it), so

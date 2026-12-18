@@ -252,18 +252,47 @@ func (q *factoryQueueContext) hostWant(i FactoryItem) (factoryHostWait, bool) {
 	return w, true
 }
 
-// hostBlocked reports whether the item placed on no host is waiting for a
-// lane because its first spawn found no eligible host.
+// factoryItemPlaced reports whether the item was placed on a host (design H5,
+// decision 3): a placement names the host.
+func factoryItemPlaced(i FactoryItem) bool {
+	return i.Placement != nil && i.Placement.Name != ""
+}
+
+// hostBlocked reports whether the item waits on a host rather than a lane: an
+// item placed on no host whose first spawn found no eligible host, or an item
+// placed on a host that no longer admits it — its project gone from the host's
+// answer, no grant covering it, its workspace unavailable, its report stale or
+// unknown, or the host below a floor (multi-host factory design H5,
+// decision 3). A placed host with no free lane leaves the item waiting for a
+// lane there, never for a host (design H6).
 func (q *factoryQueueContext) hostBlocked(i FactoryItem) bool {
-	if i.Placement != nil {
-		return false
+	if factoryItemPlaced(i) {
+		return len(q.placedHostLacks(i)) > 0
 	}
 	_, ok := q.hostWant(i)
 	return ok
 }
 
-// hostLacks names what each host lacked when the item placed on no host.
+// placedHostLacks names what the item's placed host lacks now, or nil when it
+// admits the item.
+func (q *factoryQueueContext) placedHostLacks(i FactoryItem) []string {
+	if q == nil || q.c == nil {
+		return nil
+	}
+	return q.c.factoryPlacedHostLacks(i)
+}
+
+// hostLacks names what each host lacks: the lacks of the host the item is
+// placed on, or what each host lacked when the item placed on no host found
+// no eligible host.
 func (q *factoryQueueContext) hostLacks(i FactoryItem) map[string][]string {
+	if factoryItemPlaced(i) {
+		lacks := q.placedHostLacks(i)
+		if len(lacks) == 0 {
+			return nil
+		}
+		return map[string][]string{factoryPlacedHost(i): lacks}
+	}
 	w, ok := q.hostWant(i)
 	if !ok {
 		return nil

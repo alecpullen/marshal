@@ -158,11 +158,7 @@ func (c *FactoryController) factoryHostLacks(i FactoryItem, host string) []strin
 		}
 	}
 	if host != factoryHostLocal {
-		if c.hostGranted != nil {
-			if !c.hostGranted(host, i.ProjectRoot) {
-				lacks = append(lacks, "grant")
-			}
-		} else if c.hosts[host] == nil {
+		if !c.factoryHostGrantCovers(host, i.ProjectRoot) {
 			lacks = append(lacks, "grant")
 		}
 	}
@@ -194,6 +190,60 @@ func (c *FactoryController) factoryHostLacks(i FactoryItem, host string) []strin
 	if !factoryHostLackName(lacks, "disk") && !factoryHostLackName(lacks, "memory") &&
 		c.factoryHostFreeLanes(host, i.ID) <= 0 {
 		lacks = append(lacks, "lanes")
+	}
+	return lacks
+}
+
+// factoryHostGrantCovers reports whether a grant covers an item's project on
+// host (multi-host factory design H4, H5): the seam a test injects when it
+// states one, else the grant the adapter registered the host under.
+//
+// A peer host is registered under one grant — the one project its owner
+// granted, which the host's own capacity report names for the home — so an
+// item of another project has no grant covering it. A host the home registered
+// itself (the adapter's own host, and the tests' hosts) is admitted as before.
+func (c *FactoryController) factoryHostGrantCovers(host, projectRoot string) bool {
+	if c.hostGranted != nil {
+		return c.hostGranted(host, projectRoot)
+	}
+	h := c.hosts[host]
+	if h == nil {
+		return false
+	}
+	if _, peer := h.(*factoryPeerHost); !peer {
+		return true
+	}
+	cap, ok := c.hostCapacityLast(host)
+	if !ok {
+		// The host never answered, so the home knows no project its grant
+		// covers: it places nothing new there either way, and the wait
+		// names the grant beside the unknown capacity.
+		return false
+	}
+	for _, project := range cap.Projects {
+		if project == projectRoot {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryPlacedHostLacks names what an item's placed host lacks now: its
+// project, a grant, the workspace, its capacity report, or its disk or memory
+// floor (multi-host factory design H5, decisions 1-3). A free lane is left
+// out: a placed item waits for a lane on its own host, never for a host
+// (design H6).
+func (c *FactoryController) factoryPlacedHostLacks(i FactoryItem) []string {
+	host := factoryPlacedHost(i)
+	if host == "" {
+		return nil
+	}
+	var lacks []string
+	for _, lack := range c.factoryHostLacks(i, host) {
+		if lack == "lanes" {
+			continue
+		}
+		lacks = append(lacks, lack)
 	}
 	return lacks
 }

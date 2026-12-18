@@ -156,12 +156,16 @@ func (r *hostLaneRig) placeEvents(id, instanceID string) int {
 	return count
 }
 
-// capacity states one host's capacity report.
+// capacity states one host's capacity report. The rig's items carry no project
+// root (queueItem and scheduleFixture leave it empty), so the report names
+// that project: a host whose report names none has no project registered
+// there, and an item placed on it waits on its host naming that (multi-host
+// factory design H5, decision 3).
 func (r *hostLaneRig) capacity(host string, freeSlots int, freeDisk int64, memory *int64) {
 	r.t.Helper()
 	r.caps[host] = FactoryHostCapacity{
 		Host: host, SlotLimit: 8, FreeSlots: freeSlots, DiskKnown: true, FreeDisk: freeDisk,
-		MemoryAvailable: memory,
+		MemoryAvailable: memory, Projects: []string{""},
 	}
 }
 

@@ -266,9 +266,15 @@ func (c *FactoryController) factoryLanesPerHost() bool {
 }
 
 // hostEffectiveLanes is one host's effective lanes (multi-host factory design
-// H5, decision 2): the smaller of its stored setting and its free slots from a
-// fresh capacity report, and zero while the report is stale or unknown, while
-// it is below its disk floor, or while it is under its memory floor.
+// H6, decision 2): the smaller of its stored setting, its free slots from a
+// fresh capacity report and the host's slot ceiling — a lane can hold two
+// workers at once, so a host with four slots runs at most two lanes — and zero
+// while the report is stale or unknown, while it is below its disk floor, or
+// while it is under its memory floor.
+//
+// The local host's slot ceiling is the controller's own slot limit, which is
+// the ceiling the host-settings state reports as LaneCeiling; a peer host's is
+// the slot limit its capacity report names.
 func (c *FactoryController) hostEffectiveLanes(hostID string, settings FactoryHostSettings) int {
 	setting := factoryHostLaneSetting(settings, hostID)
 	if setting <= 0 {
@@ -279,7 +285,14 @@ func (c *FactoryController) hostEffectiveLanes(hostID string, settings FactoryHo
 		// Stale or unknown capacity: the home places nothing new there.
 		return 0
 	}
+	slots := cap.SlotLimit
+	if hostID == factoryHostLocal || slots < 1 {
+		slots = c.slotLimitNow()
+	}
 	lanes := setting
+	if ceiling := factoryLanesCeiling(slots); lanes > ceiling {
+		lanes = ceiling
+	}
 	if cap.FreeSlots < lanes {
 		lanes = cap.FreeSlots
 	}

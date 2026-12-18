@@ -12361,6 +12361,8 @@ class FactoryOCRRun {
     this.usage,
     this.findings,
     this.truncated,
+    this.ocrBaseSHA,
+    this.ocrHeadSHA,
   });
 
   final String effectID;
@@ -12381,6 +12383,14 @@ class FactoryOCRRun {
   final FactoryOCRUsage? usage;
   final List<FactoryOCRFinding>? findings;
   final bool? truncated;
+  /// OCRBaseSHA and OCRHeadSHA are the range the OCR run reviewed when it
+  /// differs from the approved range (factory OCR D6): a repair round reviews
+  /// from the previous complete review head of the same approval, only when
+  /// that head is an ancestor of HeadSHA. They are omitted when the run
+  /// reviewed the approved range, so a run journalled before them replays
+  /// unchanged.
+  final String? ocrBaseSHA;
+  final String? ocrHeadSHA;
 
   factory FactoryOCRRun.fromJson(Map<String, dynamic> json) {
     return FactoryOCRRun(
@@ -12411,6 +12421,8 @@ class FactoryOCRRun {
         (value) => _object(value, FactoryOCRFinding.fromJson),
       ),
       truncated: json['truncated'] as bool?,
+      ocrBaseSHA: json['ocrBaseSha'] as String?,
+      ocrHeadSHA: json['ocrHeadSha'] as String?,
     );
   }
 
@@ -12461,6 +12473,12 @@ class FactoryOCRRun {
     }
     if (truncated != null) {
       json['truncated'] = truncated;
+    }
+    if (ocrBaseSHA != null) {
+      json['ocrBaseSha'] = ocrBaseSHA;
+    }
+    if (ocrHeadSHA != null) {
+      json['ocrHeadSha'] = ocrHeadSHA;
     }
     return json;
   }

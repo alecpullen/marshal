@@ -986,6 +986,14 @@ type FactoryOCRRun struct {
 	Usage            *FactoryOCRUsage    `json:"usage,omitempty"`
 	Findings         []FactoryOCRFinding `json:"findings,omitempty"`
 	Truncated        bool                `json:"truncated,omitempty"`
+	// OCRBaseSHA and OCRHeadSHA are the range the OCR run reviewed when it
+	// differs from the approved range (factory OCR D6): a repair round reviews
+	// from the previous complete review head of the same approval, only when
+	// that head is an ancestor of HeadSHA. They are omitted when the run
+	// reviewed the approved range, so a run journalled before them replays
+	// unchanged.
+	OCRBaseSHA string `json:"ocrBaseSha,omitempty"`
+	OCRHeadSHA string `json:"ocrHeadSha,omitempty"`
 }
 
 // FactoryDelegatedTurn is one worker turn's delegated child work: the children

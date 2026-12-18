@@ -327,10 +327,14 @@ func (h *ocrHost) Review(ctx context.Context, params json.RawMessage) (any, erro
 	}
 	defer func() { _ = lease.Release() }()
 
+	// The worker verifies ancestry: the requested base must be the merge base
+	// of the range, so a rebased head can never silently widen the diff. The
+	// returned manifest's resolved_base must equal that base exactly.
 	res, runErr := h.run(ctx, ocr.Request{
 		Root:       checkout,
 		Base:       p.Base,
 		Head:       p.Head,
+		MergeBase:  p.Base,
 		Background: p.Background,
 		Profile:    grant.Profile,
 	})

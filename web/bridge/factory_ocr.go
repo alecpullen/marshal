@@ -560,6 +560,17 @@ func factoryOCRRunValidate(run *FactoryOCRRun) error {
 	if run.ElapsedMS < 0 {
 		return fmt.Errorf("ocr run elapsed time is negative")
 	}
+	if (run.OCRBaseSHA == "") != (run.OCRHeadSHA == "") {
+		return fmt.Errorf("ocr run names half a reviewed range")
+	}
+	if run.OCRBaseSHA != "" {
+		if !factoryCommitPattern.MatchString(run.OCRBaseSHA) || !factoryCommitPattern.MatchString(run.OCRHeadSHA) {
+			return fmt.Errorf("ocr run reviewed range is not a pair of commit names")
+		}
+		if run.OCRHeadSHA != run.HeadSHA || run.OCRBaseSHA == run.OCRHeadSHA {
+			return fmt.Errorf("ocr run reviewed range must end at the approved head and name a repair")
+		}
+	}
 	if run.Coverage != nil {
 		cov := run.Coverage
 		if _, _, err := factoryOCRCoverageSanitize(*cov); err != nil {
@@ -945,7 +956,9 @@ func factoryOCRRunReusable(run *FactoryOCRRun, want FactoryOCRRun) bool {
 	if run == nil || run.State == factoryOCRStateRunning {
 		return false
 	}
-	return factoryOCRRunSameKey(*run, want)
+	return factoryOCRRunSameKey(*run, want) &&
+		run.OCRBaseSHA == want.OCRBaseSHA &&
+		run.OCRHeadSHA == want.OCRHeadSHA
 }
 
 // factoryOCRPendingReviewRound checks that effectID is the newest effect, a
@@ -1130,6 +1143,19 @@ func (c *FactoryController) factoryOCRRunFinish(itemID, effectID string, run Fac
 	return c.factoryOCRRunMutate(itemID, effectID, "finish", func(dst *FactoryItem) error {
 		return factoryOCRFinishGuard(dst, effectID, run)
 	})
+}
+
+// factoryOCRSetAside journals a run whose outcome was decided before launch
+// (factory OCR D6): an empty repair delta is skipped, and a repair base that
+// is not an ancestor of the head is unavailable. It records the start and the
+// terminal result like every run, and never invokes OCR.
+func (c *FactoryController) factoryOCRSetAside(itemID, effectID string, run FactoryOCRRun, state, reason string) {
+	run.State = state
+	run.ReasonCode = reason
+	if _, err := c.factoryOCRRunStart(itemID, effectID, run); err != nil {
+		return
+	}
+	_, _ = c.factoryOCRRunFinish(itemID, effectID, run)
 }
 
 // factoryOCRHasRunning reports whether any round carries a running run.
@@ -1370,6 +1396,14 @@ func (w *factoryWorkers) factoryOCRShadowPass(ctx context.Context, item FactoryI
 	if base == "" || head == "" {
 		return nil
 	}
+	// A repair round reviews the delta from the head its previous complete
+	// review under this approval read, when that head is an ancestor of the
+	// head (factory OCR D6). Every other round reviews the approved range.
+	ocrBase, ocrHead := base, head
+	repair := factoryPreviousReviewHead(item, effect)
+	if repair != "" {
+		ocrBase = repair
+	}
 	want := FactoryOCRRun{
 		EffectID:         effect.ID,
 		ApprovalRevision: approval.Revision,
@@ -1377,6 +1411,11 @@ func (w *factoryWorkers) factoryOCRShadowPass(ctx context.Context, item FactoryI
 		HeadSHA:          head,
 		Profile:          ocr.Profile,
 		Digest:           ocr.Digest,
+	}
+	if repair != "" && repair != head && (ocrBase != base || ocrHead != head) {
+		// The approved range and the OCR range are distinct: record both, so
+		// the repair range never reads as the approved one.
+		want.OCRBaseSHA, want.OCRHeadSHA = ocrBase, ocrHead
 	}
 	// Reuse matching evidence already recorded on the round for this approved
 	// range: a continuation or recovery never repeats the paid run.
@@ -1392,6 +1431,18 @@ func (w *factoryWorkers) factoryOCRShadowPass(ctx context.Context, item FactoryI
 	if err != nil {
 		return fmt.Errorf("factory: %v", err)
 	}
+	if repair == head {
+		// Identical heads leave an empty delta: the incremental run is skipped
+		// and explained, never read as a clean run (factory OCR D6).
+		controller.factoryOCRSetAside(item.ID, effect.ID, want, factoryOCRStateSkipped, "empty_delta")
+		return nil
+	}
+	if repair != "" {
+		if ok, reason := w.factoryOCRAncestor(ctx, project, repair, head); !ok {
+			controller.factoryOCRSetAside(item.ID, effect.ID, want, factoryOCRStateUnavailable, reason)
+			return nil
+		}
+	}
 	if _, err := controller.factoryOCRRunStart(item.ID, effect.ID, want); err != nil {
 		// A guard refusal (the item moved, stopped, or was re-approved under the
 		// pass) discards the shadow attempt without touching the review.
@@ -1404,8 +1455,8 @@ func (w *factoryWorkers) factoryOCRShadowPass(ctx context.Context, item FactoryI
 		"effectId":   effect.ID,
 		"profile":    ocr.Profile,
 		"digest":     ocr.Digest,
-		"base":       base,
-		"head":       head,
+		"base":       ocrBase,
+		"head":       ocrHead,
 		"background": background,
 	}
 	raw, callErr := rt.reg.call(runCtx, worker.SessionID, factoryOCRReviewMethod, "ocr_review", params)

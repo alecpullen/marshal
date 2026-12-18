@@ -1659,6 +1659,50 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 	// again. The base the forge reports moved because that need moved it, so a
 	// moved base below is that wait, not a change outside factory ownership.
 	needPending := false
+	if factoryRestackRePlanOwed(i) && factoryRestackRepairBefore(i, len(i.Effects)-1) == nil {
+		// The base the restack was to make could not be made and the person
+		// has answered the question it raised: the plan goes with the base it
+		// could not make, so it is planned again from the needs the journal
+		// holds now (factory-polish D5). The derivation re-plans here, before
+		// the ownership check below, because the plan that failed is what the
+		// delivery pull request's recorded base is read from.
+		plan, _, err := factoryStackPlan(view, i)
+		switch {
+		case errors.Is(err, errFactoryNeedPending):
+			// A need is not ready again: the item waits in checking, and the
+			// plan is made once the need is (spec §4.3).
+			i.State = "checking"
+			return i, nil, nil
+		case err != nil && view == nil:
+			// A caller with no view cannot plan: the scheduler plans with the
+			// journal's view, on its own pass.
+			return i, nil, nil
+		case err != nil:
+			// A need the item builds on is no longer one it can build on: the
+			// person's question, raised as the first stack raises it.
+			factoryDecision(&i, "need_conflict", factoryNeedBlockReason(view, err), now)
+			return i, nil, nil
+		case plan.BaseBranch != i.Stack.BaseBranch:
+			// The base the item has to stand on is another branch now: the
+			// controller retargets the pull request first, and the restack onto
+			// that base follows the retarget (spec §4.5). The plan that failed
+			// stays on the item until then, so the branch the pull request
+			// records is still the one it is read against.
+			if i.State == "ready" {
+				// A ready pull request is never rewritten under its reviewer or
+				// its checks: it returns to draft first, and the retarget and
+				// the restack follow the completed draft.
+				e := factoryNext(&i, "set_draft", "", 0, now)
+				i.State = "checking"
+				return i, e, nil
+			}
+			return i, nil, nil
+		default:
+			plan.State = factoryStackRestacking
+			i.Stack = &plan
+			restack = true
+		}
+	}
 	if restack && i.Stack.State != factoryStackRestacking {
 		plan, _, err := factoryStackPlan(view, i)
 		switch {
@@ -2063,31 +2107,12 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 						role = "implementer"
 						break
 					}
-					if i.Stack == nil {
-						// The base could not be made and the plan went with it:
-						// re-plan from the needs the journal holds now
-						// (factory-polish D5).
-						plan, _, err := factoryStackPlan(view, i)
-						switch {
-						case errors.Is(err, errFactoryNeedPending):
-							i.State = "checking"
-							return i, nil, nil
-						case err != nil && view == nil:
-							return i, nil, nil
-						case err != nil:
-							factoryDecision(&i, "need_conflict", factoryNeedBlockReason(view, err), now)
-							return i, nil, nil
-						default:
-							plan.State = factoryStackRestacking
-							i.Stack = &plan
-							kind, role = "restack", "implementer"
-						}
-					}
-					if kind == "restack" {
-						break
-					}
-					// The needs could not share a base: the decision the effect
-					// raised is the person's to answer.
+					// The base could not be made: the derivation re-plans the
+					// stack before the ownership check, off the plan the
+					// failed restack kept (factoryRestackRePlanOwed), so a
+					// pass that reaches this one has no plan to re-plan from.
+					// The decision the effect raised is the person's to
+					// answer.
 					return i, nil, nil
 				}
 				// A rebase that git could not apply is the implementer's turn,
@@ -3608,10 +3633,12 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			if outcome.BaseSHA == "" {
 				// The new base itself could not be made: that is the person's
 				// question, and the item plans again once it is answered
-				// (factory-polish D5). The plan goes with the base it cannot
-				// make, so the derivation re-plans from the current needs.
+				// (factory-polish D5). The plan that failed stays on the item
+				// until the derivation re-plans it (factoryRestackRePlanOwed):
+				// the delivery pull request's recorded base is read from it, so
+				// a need or integration stack is not conflicted for the base
+				// the plan it just lost used to name.
 				needs := factoryRestackConflictNeedIDs(i, outcome.StackConflict)
-				i.Stack = nil
 				factoryDecision(&i, "need_conflict", outcome.Error, now)
 				if i.Decision != nil && len(needs) > 0 {
 					i.Decision.NeedID = needs[0]

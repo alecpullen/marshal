@@ -479,8 +479,9 @@ func factoryNeedsMet(view factoryItemView, i FactoryItem) (met bool, failed, wai
 	return len(failed) == 0 && len(waiting) == 0, failed, waiting
 }
 
-// factoryDecisionNamesNeed reports whether d is the question a failed need
-// raised, and names that need.
+// factoryDecisionNamesNeed reports whether d is a question a need raised —
+// `need_failed`, or `need_conflict` for needs that cannot share one base —
+// and names that need.
 //
 // The need is the decision's own field, so nothing is read out of prose. A
 // decision journalled before that field existed names it only in its reason —

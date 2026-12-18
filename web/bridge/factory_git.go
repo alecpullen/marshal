@@ -1495,10 +1495,10 @@ func (g *factoryGit) MakeIntegrationBase(ctx context.Context, item FactoryItem, 
 // branch. The branch is the item's own, and a restack makes a commit that does
 // not descend from the one it published before, so a plain push is refused as a
 // non-fast-forward — which is not a question for a person (spec §4.3). The
-// publish is therefore leased: on the base the stack recorded while the branch
-// still holds it, and on the head just read otherwise, so a branch someone else
-// moved is refused rather than overwritten and the branch this item published
-// is replaced.
+// publish is therefore leased on the base the stack recorded while the branch
+// still holds it, and a plain push makes the branch when it is new. A remote
+// that holds any other commit was moved outside the factory, so it is refused
+// rather than overwritten; reading the head again would make that lease pass.
 func (g *factoryGit) publishIntegrationBase(ctx context.Context, dir string, item FactoryItem, branch, sha string, cred Credential) error {
 	remote, err := g.remoteHead(ctx, dir, branch, cred)
 	if err != nil {

@@ -553,8 +553,8 @@ func TestRestackBaseFailureRePlansAndNamesNeeds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if failed.Stack != nil {
-		t.Fatalf("the failed restack left the plan %+v, want none", failed.Stack)
+	if failed.Stack == nil || failed.Stack.BaseBranch != factoryIntegrationBranch(failed.ID) {
+		t.Fatalf("the failed restack left the plan %+v, want the plan it could not make, on the integration branch", failed.Stack)
 	}
 	if failed.Decision == nil || failed.Decision.Kind != "need_conflict" {
 		t.Fatalf("the failed restack raised %+v, want a need_conflict decision", failed.Decision)
@@ -583,22 +583,45 @@ func TestRestackBaseFailureRePlansAndNamesNeeds(t *testing.T) {
 	if dropped.Decision != nil {
 		t.Fatalf("drop_need left the decision %+v", dropped.Decision)
 	}
-	if dropped.State != "queued" {
-		t.Fatalf("drop_need left the item %q, want queued", dropped.State)
-	}
 	remaining := second
 	if named == second.ID {
 		remaining = first
 	}
 
-	// The item re-plans from the needs the journal holds now: a restack whose
-	// plan names the remaining need alone.
-	again, e2, err := advanceFactory(view, dropped, obs, f.now)
+	// The item re-plans from the needs the journal holds now: its new plan
+	// names the remaining need alone, which is another base branch than the
+	// integration branch the delivery pull request records, so the restack
+	// follows the retarget the controller's pass makes (spec §4.5).
+	deferred, e, err := advanceFactory(view, dropped, obs, f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deferred.Decision != nil || e != nil {
+		t.Fatalf("after dropping the conflicting need the item raised %+v and derived %+v, want the retarget it owes", deferred.Decision, e)
+	}
+	plan, _, err := factoryStackPlan(view, dropped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Kind != factoryStackNeed || len(plan.Needs) != 1 || plan.Needs[0].ItemID != remaining.ID || plan.BaseBranch != remaining.Branch {
+		t.Fatalf("the re-planned plan is %+v, want a restack onto %s alone", plan, remaining.ID)
+	}
+	retargeted, err := f.store.Update(dropped.ID, "retarget", dropped.Version, json.RawMessage(`{"retargeted":true}`), func(dst *FactoryItem) error {
+		plan.State = factoryStackRestacking
+		dst.Stack = &plan
+		dst.PRs[len(dst.PRs)-1].BaseRef = plan.BaseBranch
+		return nil
+	}, f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	again, e2, err := advanceFactory(view, retargeted, obs, f.now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if e2 == nil || e2.Kind != "restack" {
-		t.Fatalf("after dropping the conflicting need the item derived %+v (decision %+v), want a restack onto the remaining need", e2, again.Decision)
+		t.Fatalf("after the retarget the item derived %+v (decision %+v), want a restack onto the remaining need", e2, again.Decision)
 	}
 	if again.Stack == nil || again.Stack.Kind != factoryStackNeed || len(again.Stack.Needs) != 1 || again.Stack.Needs[0].ItemID != remaining.ID || again.Stack.State != factoryStackRestacking {
 		t.Fatalf("the re-planned stack is %+v, want a restack onto %s alone", again.Stack, remaining.ID)
@@ -610,10 +633,166 @@ func TestRestackBaseFailureRePlansAndNamesNeeds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if failedAgain.Stack != nil {
-		t.Fatalf("the repeated failure left the plan %+v, want none", failedAgain.Stack)
+	if failedAgain.Stack == nil || failedAgain.Stack.BaseBranch != remaining.Branch {
+		t.Fatalf("the repeated failure left the plan %+v, want the plan it could not make, on %s", failedAgain.Stack, remaining.Branch)
 	}
 	if failedAgain.Decision == nil || failedAgain.Decision.Kind != "need_conflict" || failedAgain.Decision.NeedID != remaining.ID {
 		t.Fatalf("the repeated conflicting needs raised %+v, want need_conflict naming %s", failedAgain.Decision, remaining.ID)
+	}
+}
+
+// TestRestackBaseFailureRePlansWithALiveDeliveryPR proves the re-plan of a
+// restack that could not make its base reaches an integration stack and a need
+// stack whose delivery pull request the scheduler observes (factory-polish D5).
+// The plan that failed keeps the pull request's recorded base readable through
+// the ownership check; the question it raised names the conflicting need;
+// drop_need answers it; and the next pass derives no conflict outside factory
+// ownership, because the new plan stands on another base branch and the restack
+// follows the retarget that moves the pull request onto it.
+func TestRestackBaseFailureRePlansWithALiveDeliveryPR(t *testing.T) {
+	for _, kind := range []string{factoryStackIntegration, factoryStackNeed} {
+		t.Run(kind, func(t *testing.T) {
+			f := newStackFixture(t)
+			first := f.queue("first")
+			second := f.queue("second")
+			firstHead := f.branch(first, "docs/notes.md", "the first need\n")
+			secondHead := f.branch(second, "docs/notes.md", "the second need\n")
+			first = f.ready(first, firstHead)
+			second = f.ready(second, secondHead)
+
+			needs := []string{first.ID, second.ID}
+			conflict := []string{firstHead, secondHead}
+			recorded := []FactoryStackNeed{{ItemID: first.ID, HeadSHA: firstHead}, {ItemID: second.ID, HeadSHA: secondHead}}
+			baseBranch, stackKind := factoryIntegrationBranch("dependent"), factoryStackIntegration
+			if kind == factoryStackNeed {
+				needs, conflict, recorded = needs[:1], conflict[:1], recorded[:1]
+				baseBranch, stackKind = first.Branch, factoryStackNeed
+			}
+			dependent := f.queue("dependent", needs...)
+			worker := FactoryWorker{AgentID: "agent-dep", SessionID: "session-dep", Role: "implementer", SpawnEffectID: "spawn-dep"}
+			stacked, err := f.store.Update(dependent.ID, "stacked", dependent.Version, json.RawMessage(`{"stacked":true}`), func(dst *FactoryItem) error {
+				dst.State = "checking"
+				dst.BaseSHA = "old-base"
+				dst.Needs = needs
+				dst.Stack = &FactoryStack{BaseBranch: baseBranch, Kind: stackKind, State: factoryStackRestacking, Needs: recorded}
+				dst.PRs = []FactoryPR{{Number: 2, NodeID: "node-dep", HeadRef: dst.Branch, BaseRef: baseBranch, HeadSHA: "head", BaseSHA: "old-base", State: "open", Draft: true}}
+				dst.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, BaseSHA: "old-base", HeadSHA: "head", TreeSHA: "tree", StartedAt: f.now}}
+				dst.Workers = []FactoryWorker{worker}
+				dst.Effects = []FactoryEffect{
+					{ID: "spawn-dep", Kind: "spawn", Status: "completed", WorkerRole: "implementer", ApprovalRevision: 1, Outcome: &FactoryOutcome{EffectID: "spawn-dep", Confirmed: true, Worker: &worker}},
+					{ID: "implement-1", Kind: "implement", Status: "completed", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1, Outcome: &FactoryOutcome{EffectID: "implement-1", Confirmed: true}},
+					{ID: "publish-1", Kind: "publish", Status: "completed", WorkerRole: "implementer", ApprovalRevision: 1, Outcome: &FactoryOutcome{EffectID: "publish-1", Confirmed: true, HeadSHA: "head", TreeSHA: "tree"}},
+					{ID: "park-1", Kind: "park", Status: "completed", WorkerRole: "implementer", ApprovalRevision: 1, Worker: &worker, Outcome: &FactoryOutcome{EffectID: "park-1", Confirmed: true}},
+				}
+				return nil
+			}, f.now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			view := func(id string) (FactoryItem, bool) {
+				for _, item := range f.store.List() {
+					if item.ID == id {
+						return item, true
+					}
+				}
+				return FactoryItem{}, false
+			}
+			pr := stacked.PRs[len(stacked.PRs)-1]
+			obs := FactoryObservation{
+				BaseSHA: f.base, RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true,
+				PR: &pr, CI: &FactoryCI{HeadSHA: "head", Complete: true},
+			}
+
+			got, e, err := advanceFactory(view, stacked, obs, f.now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if e == nil || e.Kind != "restack" {
+				t.Fatalf("a restacking item derived %+v (decision %+v), want a restack", e, got.Decision)
+			}
+
+			// The base could not be made: the heads conflict and no base is named.
+			failed, err := CompleteFactoryEffect(got, e.ID, FactoryOutcome{EffectID: e.ID, Confirmed: true, Error: "conflict", StackConflict: conflict}, f.now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if failed.Stack == nil || failed.Stack.BaseBranch != baseBranch {
+				t.Fatalf("the failed restack left the plan %+v, want the plan it could not make, on %s", failed.Stack, baseBranch)
+			}
+			if failed.Decision == nil || failed.Decision.Kind != "need_conflict" {
+				t.Fatalf("the failed restack raised %+v, want a need_conflict decision", failed.Decision)
+			}
+			named := failed.Decision.NeedID
+			if named != first.ID && (kind != factoryStackIntegration || named != second.ID) {
+				t.Fatalf("the decision names need %q, want one of the conflicting needs", named)
+			}
+			failed, err = f.store.Update(failed.ID, "restack-failed", failed.Version, json.RawMessage(`{"restack_failed":true}`), func(dst *FactoryItem) error {
+				*dst = failed
+				return nil
+			}, f.now)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			dropped, err := f.ctrl.Command(context.Background(), failed.ID, FactoryCommand{
+				RequestID: "drop-named", Kind: "drop_need", ExpectedVersion: failed.Version,
+				Queue: &FactoryQueueCommand{ItemID: named},
+			})
+			if err != nil {
+				t.Fatalf("drop_need for the named need: %v", err)
+			}
+			if dropped.Decision != nil {
+				t.Fatalf("drop_need left the decision %+v", dropped.Decision)
+			}
+
+			// The scheduler observes the delivery pull request: the item must not
+			// stop on a change outside factory ownership. Its new plan stands on
+			// another base branch, so the restack follows the retarget.
+			next, e2, err := advanceFactory(view, dropped, obs, f.now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if next.Decision != nil {
+				t.Fatalf("after dropping the named need the item raised %+v, want the retarget it owes", next.Decision)
+			}
+			if e2 != nil {
+				t.Fatalf("after dropping the named need the item derived %+v, want nothing until its pull request is retargeted", e2)
+			}
+
+			// The controller's retarget pass moves the pull request onto the
+			// base branch the new plan names and journals the plan it stands on
+			// (retargetDependent).
+			plan, _, err := factoryStackPlan(view, dropped)
+			if err != nil {
+				t.Fatal(err)
+			}
+			retargeted, err := f.store.Update(dropped.ID, "retarget", dropped.Version, json.RawMessage(`{"retargeted":true}`), func(dst *FactoryItem) error {
+				plan.State = factoryStackRestacking
+				dst.Stack = &plan
+				dst.PRs[len(dst.PRs)-1].BaseRef = plan.BaseBranch
+				return nil
+			}, f.now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			retargetObs := obs
+			moved := retargeted.PRs[len(retargeted.PRs)-1]
+			retargetObs.PR = &moved
+
+			restacking, e3, err := advanceFactory(view, retargeted, retargetObs, f.now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if e3 == nil || e3.Kind != "restack" {
+				t.Fatalf("after the retarget the item derived %+v (decision %+v), want a restack onto the remaining plan", e3, restacking.Decision)
+			}
+			wantKind, wantBase := factoryStackNeed, second.Branch
+			if kind == factoryStackNeed {
+				wantKind, wantBase = factoryStackTarget, "main"
+			}
+			if restacking.Stack == nil || restacking.Stack.Kind != wantKind || restacking.Stack.BaseBranch != wantBase || restacking.Stack.State != factoryStackRestacking {
+				t.Fatalf("the re-planned stack is %+v, want a %s stack on %s", restacking.Stack, wantKind, wantBase)
+			}
+		})
 	}
 }

@@ -377,8 +377,10 @@ func factoryRestackNeeded(view factoryItemView, i FactoryItem, observedBase stri
 // factoryRestackDue reports whether the item's next boundary is a restack: a
 // restack the journal already owes (the stack says so, and the draft or the
 // resume in between carried that state), or a base its needs have moved under
-// it. The forge's word that the pull request conflicts with its base counts too,
-// because a stacked item never merges its base: it rebases onto it (spec §4.3).
+// it. The forge's word that the pull request conflicts with its base is not that
+// news by itself: a stacked item never merges its base, it rebases onto it
+// (spec §4.3), so the word restacks only a base the journal — or, for a target
+// stack, a readable target head — says has moved.
 func factoryRestackDue(view factoryItemView, i FactoryItem, o FactoryObservation) bool {
 	if i.Stack == nil {
 		return false
@@ -419,6 +421,25 @@ func factoryRestackDue(view factoryItemView, i FactoryItem, o FactoryObservation
 	// record of each need's head is what says the need moved, and a need that
 	// merged since is the same news (spec §4.3).
 	return factoryRestackNeeded(view, i, o.PR.BaseSHA, nil)
+}
+
+// factoryRestackRePlanOwed reports whether the item's stack names a base a
+// restack could not make and the question that raised has been answered: the
+// last effect was a restack that completed with no base, the plan that failed is
+// still on the item, and no decision stands. The plan goes with the base it
+// could not make, so the derivation plans again from the needs the journal
+// holds now (factory-polish D5).
+//
+// The failed plan is kept until the derivation reads it again: the delivery
+// pull request's recorded base is asked of it (factoryPRBase), so a need or an
+// integration stack is not conflicted for the base the plan it lost named.
+func factoryRestackRePlanOwed(i FactoryItem) bool {
+	if i.Stack == nil || i.Decision != nil {
+		return false
+	}
+	last := factoryLastEffect(i)
+	return last != nil && last.Kind == "restack" && last.Status == "completed" && last.Outcome != nil &&
+		last.Outcome.Error != "" && last.Outcome.BaseSHA == ""
 }
 
 // factoryRestackRepairBefore returns the restack whose conflict the effects

@@ -3631,23 +3631,18 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			conflictNeeds = factoryStackConflictNeedIDs(i, outcome.StackConflict)
 			i.Stack = nil
 		}
-		if e.Kind == "restack" {
-			if outcome.BaseSHA == "" {
-				// The new base itself could not be made: that is the person's
-				// question, and the item plans again once it is answered
-				// (factory-polish D5). The plan that failed stays on the item
-				// until the derivation re-plans it (factoryRestackRePlanOwed):
-				// the delivery pull request's recorded base is read from it, so
-				// a need or integration stack is not conflicted for the base
-				// the plan it just lost used to name.
-				needs := factoryStackConflictNeedIDs(i, outcome.StackConflict)
-				factoryDecision(&i, "need_conflict", outcome.Error, now)
-				if i.Decision != nil && len(needs) > 0 {
-					i.Decision.NeedIDs = needs
-					i.Decision.NeedID = needs[0]
-				}
-				return i, nil
-			}
+		if e.Kind == "restack" && outcome.BaseSHA == "" {
+			// The new base itself could not be made: that is the person's
+			// question, and the item plans again once it is answered
+			// (factory-polish D5). The plan that failed stays on the item
+			// until the derivation re-plans it (factoryRestackRePlanOwed):
+			// the delivery pull request's recorded base is read from it, so
+			// a need or integration stack is not conflicted for the base
+			// the plan it just lost used to name.
+			kind = "need_conflict"
+			conflictNeeds = factoryStackConflictNeedIDs(i, outcome.StackConflict)
+		}
+		if e.Kind == "restack" && outcome.BaseSHA != "" {
 			// A rebase git could not apply is not a failure: the checkout is back
 			// where it was, the base is the one the item now stands on, and the
 			// paths are the implementer's next turn to resolve (spec §4.3). No

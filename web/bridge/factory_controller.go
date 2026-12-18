@@ -5802,6 +5802,25 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 		// factory does not own has nothing left to advance.
 		return nil
 	}
+	if i.Stack == nil && len(i.Needs) > 0 && i.Decision == nil && i.State != "queued" && factoryStackNeverMade(i) {
+		// The item's needs could not share a base, the question about it has
+		// been answered, and nothing else has run on the item: it returns to
+		// the queue with a journalled event, and the gate below stacks it again
+		// the way it stacks any queued item (factory-polish R1, D1). The write
+		// is this pass's whole work, so the stack is journalled from the record
+		// this pass did not change.
+		if _, err := c.internalUpdate(i, "need_conflict_answered", func(dst *FactoryItem) error {
+			if dst.Decision != nil || dst.State != i.State {
+				return ErrFactoryConflict
+			}
+			dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "need_conflict_answered", Message: "the need conflict was answered; the item is queued to be stacked again"})
+			dst.State = "queued"
+			return nil
+		}); err != nil && !errors.Is(err, ErrFactoryConflict) {
+			return err
+		}
+		return nil
+	}
 	if i.State == "queued" && len(i.Needs) > 0 {
 		// A queued item starts only when every need is met (spec §4.1). A need
 		// that is still waiting is simply not this item's turn; a need that
@@ -5834,10 +5853,11 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 			}
 			return nil
 		}
-		if i.Stack == nil && len(i.Effects) == 0 {
+		if i.Stack == nil && factoryStackNeverMade(i) {
 			// The base is fixed once, before anything runs on the item
 			// (spec §4.2): one effect records it, and makes the merge commit
-			// several needs have to share.
+			// several needs have to share. An item whose earlier stack made no
+			// base is stacked the same way again (factory-polish R1).
 			return c.stackQueued(ctx, i, view)
 		}
 	}

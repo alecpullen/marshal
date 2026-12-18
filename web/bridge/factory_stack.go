@@ -641,6 +641,19 @@ func factoryAcceptRetarget(i *FactoryItem, view factoryItemView, observed Factor
 	i.History = append(i.History, FactoryEvent{At: now, Kind: "pr_retargeted", Message: fmt.Sprintf("pull request #%d moved from %s to %s", observed.Number, previous, observed.BaseRef)})
 }
 
+// factoryStackNeverMade reports whether an item with needs has never had a
+// base made: it holds no effect, or every effect it holds is a completed
+// `stack` that made no base — a need conflict. Such an item is stacked again
+// by the scheduler once nothing is asked of a person (factory-polish R1, D1).
+func factoryStackNeverMade(i FactoryItem) bool {
+	for _, e := range i.Effects {
+		if e.Kind != "stack" || e.Status != "completed" || e.Outcome == nil || e.Outcome.Error == "" || e.Outcome.BaseSHA != "" {
+			return false
+		}
+	}
+	return true
+}
+
 // stackQueued journals and dispatches the `stack` effect that fixes a queued
 // item's base before anything runs on it (spec §4.2). The plan is journalled
 // waiting with the effect, so the effect makes exactly the base the journal

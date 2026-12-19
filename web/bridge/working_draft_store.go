@@ -135,22 +135,41 @@ func workingDraftDigest(operation, id, requestID string, payload []byte) string 
 	return factoryDigest(b.Bytes())
 }
 
-// workingDraftContentBytes validates one editor input and returns its canonical
-// encoding. Only the store's own limits apply here; the complete factory
-// configuration is validated by conversion, never by saving.
-func workingDraftContentBytes(c WorkingDraftContent) ([]byte, error) {
+// workingDraftNormalizeContent validates one editor input and answers the
+// content the store writes for it: the queue's priority vocabulary is closed,
+// so a tier outside it is refused naming the field here, where it was written,
+// rather than at conversion, and the stored tier is canonical — normal stores
+// as "", so a draft authored at normal keeps the bytes it always had. Only the
+// store's own limits apply here; the complete factory configuration is
+// validated by conversion, never by saving.
+func workingDraftNormalizeContent(c WorkingDraftContent) (WorkingDraftContent, error) {
 	if len(c.Plan)+len(c.Spec) > factoryImportLimit {
-		return nil, fmt.Errorf("working draft plan and spec exceed 1 MiB")
+		return WorkingDraftContent{}, fmt.Errorf("working draft plan and spec exceed 1 MiB")
+	}
+	stored, _, err := factoryNormalizePriority(c.Priority)
+	if err != nil {
+		return WorkingDraftContent{}, factoryInputRefusal("priority", err.Error())
+	}
+	c.Priority = stored
+	return c, nil
+}
+
+// workingDraftContentBytes validates one editor input, answers the content the
+// store writes for it and its canonical encoding.
+func workingDraftContentBytes(c WorkingDraftContent) (WorkingDraftContent, []byte, error) {
+	c, err := workingDraftNormalizeContent(c)
+	if err != nil {
+		return WorkingDraftContent{}, nil, err
 	}
 	raw, err := json.Marshal(c)
 	if err != nil {
-		return nil, err
+		return WorkingDraftContent{}, nil, err
 	}
 	canonical, err := factoryCanonical(raw)
 	if err != nil {
-		return nil, fmt.Errorf("working draft content: %w", err)
+		return WorkingDraftContent{}, nil, fmt.Errorf("working draft content: %w", err)
 	}
-	return canonical, nil
+	return c, canonical, nil
 }
 
 func workingDraftConversionBytes(request json.RawMessage, settingsVersion string) []byte {
@@ -287,7 +306,8 @@ func (s *WorkingDraftStore) apply(p workingDraftPayload) error {
 	if d.ID == "" || d.ProjectRoot == "" {
 		return errWorkingDraftCorrupt
 	}
-	if _, e := workingDraftContentBytes(d.Content); e != nil {
+	// The stored tier is canonical: normal is stored as "", never as "normal".
+	if normalized, e := workingDraftNormalizeContent(d.Content); e != nil || normalized.Priority != d.Content.Priority {
 		return errWorkingDraftCorrupt
 	}
 	old, exists := s.drafts[d.ID]
@@ -459,7 +479,8 @@ func (s *WorkingDraftStore) create(projectRoot, requestID string, content Workin
 	if strings.TrimSpace(projectRoot) == "" {
 		return WorkingDraft{}, false, fmt.Errorf("project root required")
 	}
-	if _, e := workingDraftContentBytes(content); e != nil {
+	content, _, e := workingDraftContentBytes(content)
+	if e != nil {
 		return WorkingDraft{}, false, e
 	}
 	// The project is part of the create payload: the same request ID cannot
@@ -494,7 +515,7 @@ func (s *WorkingDraftStore) Save(id, requestID string, expectedVersion uint64, c
 	if strings.TrimSpace(requestID) == "" {
 		return WorkingDraft{}, fmt.Errorf("requestId required")
 	}
-	raw, e := workingDraftContentBytes(content)
+	content, raw, e := workingDraftContentBytes(content)
 	if e != nil {
 		return WorkingDraft{}, e
 	}

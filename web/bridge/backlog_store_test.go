@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"marshal/web/bridge/contract"
 )
 
 var backlogTestTime = time.Date(2026, 12, 4, 9, 30, 0, 0, time.UTC)
@@ -652,5 +654,99 @@ func TestBacklogStoreFactorySourceRoundTrips(t *testing.T) {
 	}
 	if err := backlogCheckSource(BacklogSource{Kind: "reviewer"}); err == nil {
 		t.Fatal("an unknown source kind was accepted")
+	}
+}
+
+// TestBacklogStoreStoresPriority: an entry carries the priority a work item
+// does, normalised the same way (normal stores as empty, so an entry without a
+// priority — including every record a journal written before priorities existed
+// holds — replays byte for byte), and its rank, not its priority, is still what
+// orders the list.
+func TestBacklogStoreStoresPriority(t *testing.T) {
+	s, dir := openBacklogStore(t)
+	first, err := s.Create(BacklogEntryCreate{
+		RequestID: "priority-1", ProjectRoot: backlogTestRoot, Title: "first", Priority: contract.FactoryPriorityHigh,
+	}, backlogTestPerson)
+	if err != nil {
+		t.Fatalf("create at high: %v", err)
+	}
+	if first.Priority != contract.FactoryPriorityHigh {
+		t.Fatalf("created priority = %q, want %q", first.Priority, contract.FactoryPriorityHigh)
+	}
+	second, err := s.Create(BacklogEntryCreate{
+		RequestID: "priority-2", ProjectRoot: backlogTestRoot, Title: "second", Priority: contract.FactoryPriorityNormal,
+	}, backlogTestPerson)
+	if err != nil {
+		t.Fatalf("create at normal: %v", err)
+	}
+	if second.Priority != "" {
+		t.Fatalf("normal priority stored as %q, want empty", second.Priority)
+	}
+	// Normal is omitted from the journal record, so an entry created without
+	// one keeps the bytes a pre-priority entry has.
+	lines := backlogTestJournalLines(t, dir)
+	if len(lines) != 2 {
+		t.Fatalf("journal has %d records, want 2", len(lines))
+	}
+	if bytes.Contains(lines[1], []byte(`"priority"`)) {
+		t.Fatalf("a normal entry wrote a priority field: %s", lines[1])
+	}
+
+	// An edit sets the priority and another edit back to normal clears it.
+	low := contract.FactoryPriorityLow
+	edited, err := s.Update(first.ID, BacklogEntryUpdate{RequestID: "priority-3", ExpectedVersion: 1, Priority: &low})
+	if err != nil {
+		t.Fatalf("edit to low: %v", err)
+	}
+	if edited.Priority != contract.FactoryPriorityLow {
+		t.Fatalf("edited priority = %q, want low", edited.Priority)
+	}
+	normal := contract.FactoryPriorityNormal
+	cleared, err := s.Update(first.ID, BacklogEntryUpdate{RequestID: "priority-4", ExpectedVersion: 2, Priority: &normal})
+	if err != nil {
+		t.Fatalf("edit back to normal: %v", err)
+	}
+	if cleared.Priority != "" {
+		t.Fatalf("normal edit stored %q, want empty", cleared.Priority)
+	}
+
+	// An unknown value is refused naming the field, and writes nothing.
+	bad := "whenever"
+	if _, err := s.Update(first.ID, BacklogEntryUpdate{RequestID: "priority-5", ExpectedVersion: 3, Priority: &bad}); err == nil {
+		t.Fatal("an edit to an unknown priority was accepted")
+	}
+	if got, err := s.Get(first.ID); err != nil || got.Priority != "" || got.Version != 3 {
+		t.Fatalf("a refused priority edit wrote: %v %+v", err, got)
+	}
+	if _, err := s.Create(BacklogEntryCreate{
+		RequestID: "priority-6", ProjectRoot: backlogTestRoot, Title: "third", Priority: "whenever",
+	}, backlogTestPerson); err == nil || !strings.Contains(err.Error(), "priority") {
+		t.Fatalf("create at an unknown priority = %v, want a refusal naming priority", err)
+	}
+
+	// The order is still the rank's: an urgent entry added last is last.
+	if _, err := s.Create(BacklogEntryCreate{
+		RequestID: "priority-7", ProjectRoot: backlogTestRoot, Title: "urgent last",
+		Priority: contract.FactoryPriorityUrgent,
+	}, backlogTestPerson); err != nil {
+		t.Fatalf("create at urgent: %v", err)
+	}
+	backlogTestWantTitles(t, backlogTestTitles(t, s, backlogTestRoot), []string{"first", "second", "urgent last"})
+
+	// The priority survives a restart from the journal.
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := OpenBacklogStore(dir, backlogTestClock())
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer reopened.Close()
+	list, err := reopened.List(backlogTestRoot)
+	if err != nil {
+		t.Fatalf("list after restart: %v", err)
+	}
+	if len(list) != 3 || list[2].Priority != contract.FactoryPriorityUrgent {
+		t.Fatalf("priorities after restart = %+v, want urgent last", list)
 	}
 }

@@ -76,6 +76,16 @@ const (
 	backlogDeleted = "deleted"
 )
 
+// The priority tiers an entry may carry are the queue's own (factory queue
+// priority D1): an entry reuses the vocabulary and normalisation rather than
+// keeping a second copy of them.
+const (
+	backlogPriorityUrgent = contract.FactoryPriorityUrgent
+	backlogPriorityHigh   = contract.FactoryPriorityHigh
+	backlogPriorityNormal = contract.FactoryPriorityNormal
+	backlogPriorityLow    = contract.FactoryPriorityLow
+)
+
 // Entry sources (spec §6.1): the person, an MCP client by its id, or the
 // bridge filing a review finding it will not act on.
 const (
@@ -259,12 +269,29 @@ func backlogCheckSource(source BacklogSource) error {
 	}
 }
 
+// backlogNormalizePriority answers the value an entry stores for a priority,
+// with the queue's own vocabulary and normalisation: an empty priority and
+// "normal" both mean normal and store as "", so an entry written before
+// priorities existed keeps its bytes, and anything outside the four tiers is
+// refused naming the field.
+func backlogNormalizePriority(raw string) (string, error) {
+	stored, _, err := factoryNormalizePriority(raw)
+	if err != nil {
+		return "", factoryInputRefusal("priority", err.Error())
+	}
+	return stored, nil
+}
+
 // backlogCheckEntry validates a whole stored entry, both on replay and after a
 // mutation. It is what keeps a journal record from meaning something this
 // version would never have written.
 func backlogCheckEntry(e BacklogEntry) error {
 	if err := backlogCheckContent(e.Title, e.Notes, e.Tags, e.Links); err != nil {
 		return err
+	}
+	// The stored tier is canonical: normal is stored as "", never as "normal".
+	if stored, _, err := factoryNormalizePriority(e.Priority); err != nil || stored != e.Priority {
+		return fmt.Errorf("backlog entry priority %q is not one of urgent, high, normal or low, or not normalised", e.Priority)
 	}
 	if err := backlogCheckSource(e.Source); err != nil {
 		return err
@@ -601,6 +628,10 @@ func (s *BacklogStore) Create(c BacklogEntryCreate, source BacklogSource) (Backl
 	if e != nil {
 		return BacklogEntry{}, e
 	}
+	priority, e := backlogNormalizePriority(c.Priority)
+	if e != nil {
+		return BacklogEntry{}, e
+	}
 	if e = backlogCheckSource(source); e != nil {
 		return BacklogEntry{}, e
 	}
@@ -610,8 +641,9 @@ func (s *BacklogStore) Create(c BacklogEntryCreate, source BacklogSource) (Backl
 	identity, e := json.Marshal(struct {
 		ProjectRoot string          `json:"projectRoot"`
 		Content     json.RawMessage `json:"content"`
+		Priority    string          `json:"priority"`
 		Source      BacklogSource   `json:"source"`
-	}{c.ProjectRoot, raw, source})
+	}{c.ProjectRoot, raw, priority, source})
 	if e != nil {
 		return BacklogEntry{}, e
 	}
@@ -631,7 +663,7 @@ func (s *BacklogStore) Create(c BacklogEntryCreate, source BacklogSource) (Backl
 	entry := BacklogEntry{
 		ID: hex.EncodeToString(idBytes), ProjectRoot: c.ProjectRoot,
 		Title: c.Title, Notes: c.Notes, Tags: c.Tags, Links: c.Links,
-		Rank: rank, State: backlogOpen, Source: source,
+		Rank: rank, Priority: priority, State: backlogOpen, Source: source,
 		Version: 1, CreatedAt: now, UpdatedAt: now,
 	}
 	return s.append(backlogPayload{Operation: backlogOpCreate, RequestID: c.RequestID, Digest: digest, Entry: entry})
@@ -670,15 +702,21 @@ func (s *BacklogStore) Update(id string, u BacklogEntryUpdate) (BacklogEntry, er
 	if u.Before != "" && u.Before == u.After {
 		return BacklogEntry{}, fmt.Errorf("backlog move names %q as both before and after", u.Before)
 	}
+	if u.Priority != nil {
+		if _, e := backlogNormalizePriority(*u.Priority); e != nil {
+			return BacklogEntry{}, e
+		}
+	}
 	raw, e := json.Marshal(struct {
-		Title  *string        `json:"title,omitempty"`
-		Notes  *string        `json:"notes,omitempty"`
-		Tags   *[]string      `json:"tags,omitempty"`
-		Links  *[]BacklogLink `json:"links,omitempty"`
-		State  string         `json:"state,omitempty"`
-		Before string         `json:"before,omitempty"`
-		After  string         `json:"after,omitempty"`
-	}{u.Title, u.Notes, u.Tags, u.Links, u.State, u.Before, u.After})
+		Title    *string        `json:"title,omitempty"`
+		Notes    *string        `json:"notes,omitempty"`
+		Tags     *[]string      `json:"tags,omitempty"`
+		Links    *[]BacklogLink `json:"links,omitempty"`
+		State    string         `json:"state,omitempty"`
+		Before   string         `json:"before,omitempty"`
+		After    string         `json:"after,omitempty"`
+		Priority *string        `json:"priority,omitempty"`
+	}{u.Title, u.Notes, u.Tags, u.Links, u.State, u.Before, u.After, u.Priority})
 	if e != nil {
 		return BacklogEntry{}, e
 	}
@@ -711,6 +749,13 @@ func (s *BacklogStore) Update(id string, u BacklogEntryUpdate) (BacklogEntry, er
 	}
 	if u.Links != nil {
 		entry.Links = factoryCopy(*u.Links)
+	}
+	if u.Priority != nil {
+		priority, e := backlogNormalizePriority(*u.Priority)
+		if e != nil {
+			return BacklogEntry{}, e
+		}
+		entry.Priority = priority
 	}
 	if u.State != "" {
 		entry.State = u.State

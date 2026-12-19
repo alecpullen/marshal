@@ -355,7 +355,19 @@ func (s *Server) backlogStart(w http.ResponseWriter, r *http.Request, store *Bac
 			backlogWriteError(w, err, nil)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"entry": started, "draft": draft})
+		// The existing draft this replay re-attaches carries the entry's
+		// priority too, so a draft started before priorities existed — or one
+		// whose entry was reprioritised since — hands off at the entry's tier
+		// without the person having to pick it again. A draft that left editing
+		// is skipped inside, so a save that fails here is a real conflict or
+		// outage and is answered as one: the start is already recorded, and a
+		// retry replays it and tries the draft again.
+		recorded, err := backlogRecordDraftPriority(drafts, draft, entry.Priority)
+		if err != nil {
+			backlogWriteError(w, err, &started)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"entry": started, "draft": recorded})
 		return
 	}
 	// A stale version is refused before the draft exists, so a start that cannot
@@ -395,13 +407,29 @@ func backlogDraftRequestID(requestID string) string {
 	return "backlog-start:" + requestID
 }
 
+// backlogRecordDraftPriority records the entry's priority on an existing editing
+// draft when it differs, and answers the draft it reached. A draft that is gone
+// from editing — converting or converted — is left alone: the priority is the
+// hand-off's to author then, not the start replay's.
+func backlogRecordDraftPriority(drafts *WorkingDraftStore, draft WorkingDraft, priority string) (WorkingDraft, error) {
+	if drafts == nil || draft.State != workingDraftEditing || draft.Content.Priority == priority {
+		return draft, nil
+	}
+	content := draft.Content
+	content.Priority = priority
+	return drafts.Save(draft.ID, "backlog-priority:"+draft.ID+":"+priority, draft.Version, content)
+}
+
 // backlogDraftContent is the draft a start makes: the entry's title and, as its
 // plan, its notes followed by its links as a list, so the draft begins as the
 // entry did and the person plans on from there. It carries the entry's id, so
 // the conversion puts it on the item and the entry follows its work
 // (backlog_reconcile.go).
 func backlogDraftContent(entry BacklogEntry) WorkingDraftContent {
-	return WorkingDraftContent{Title: entry.Title, Plan: backlogDraftPlan(entry), BacklogEntryID: entry.ID}
+	return WorkingDraftContent{
+		Title: entry.Title, Plan: backlogDraftPlan(entry), BacklogEntryID: entry.ID,
+		Priority: entry.Priority,
+	}
 }
 
 // backlogDraftPlan renders an entry's notes followed by its links, one per line,

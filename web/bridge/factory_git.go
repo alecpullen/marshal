@@ -142,6 +142,11 @@ func (g *factoryGit) releaseWorkerWIPRefs(ctx context.Context, item FactoryItem,
 	if g == nil || g.fleet == nil || g.fleet.git == nil || !factorySafeID.MatchString(item.ID) {
 		return
 	}
+	if item.State != "closed" {
+		// A discarded or running item keeps its WIP refs readable: only a
+		// closed item releases them.
+		return
+	}
 	prefix := "refs/marshal/factory-wip/" + item.ID + "/"
 	out, err := g.git(ctx, dir, "for-each-ref", "--format=%(refname)", prefix)
 	if err != nil || out == "" {

@@ -67,21 +67,21 @@ func TestLaterRoundReportRequiresRoundNote(t *testing.T) {
 		Summary:  "implemented",
 		Narration: &factorySynthNarration{Issue: "issue", Approach: "approach"},
 	}
-	_, err := factoryReportFromSynthesis(res, effect, "implementer")
+	_, err := factoryReportFromSynthesis(res, effect, "implementer", "")
 	if err == nil || !strings.Contains(err.Error(), "round note") {
 		t.Fatalf("err=%v, want a missing round note rejection", err)
 	}
 
 	// Round 1 needs none.
 	effect.Round = 1
-	if _, err := factoryReportFromSynthesis(res, effect, "implementer"); err != nil {
+	if _, err := factoryReportFromSynthesis(res, effect, "implementer", ""); err != nil {
 		t.Fatalf("round 1 report refused for a missing round note: %v", err)
 	}
 
 	// A later round with a note is accepted and records it.
 	effect.Round = 2
 	res.RoundNote = "Resolved the merge conflict with main."
-	report, err := factoryReportFromSynthesis(res, effect, "implementer")
+	report, err := factoryReportFromSynthesis(res, effect, "implementer", "")
 	if err != nil {
 		t.Fatalf("later round with round note refused: %v", err)
 	}

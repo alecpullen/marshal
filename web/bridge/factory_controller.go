@@ -3635,6 +3635,12 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 	e.Status = "completed"
 	o := factoryCopy(outcome)
 	e.Outcome = &o
+	if strings.TrimSpace(o.Error) == "" {
+		// A turn that completed cleanly has no transport stall left to name:
+		// a retry that succeeded clears a previous attempt's StallCause, so a
+		// later synthesis does not report a stall for a turn that ended clean.
+		e.StallCause = ""
+	}
 	if len(o.Verification) > 0 {
 		// The criterion evidence a verification effect recorded is kept on the
 		// item; older entries stay as historical evidence (design D4).
@@ -7054,10 +7060,12 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 	}
 	stallCause, stalled := factoryStreamStalled(runErr)
 	checkpoint := ""
-	if stalled && e.Worker != nil {
-		// The stalled turn's uncommitted worktree is checkpointed to a WIP ref
-		// before the retry is journalled, so the work is preserved if the
-		// retry stalls again or the item is discarded.
+	if stalled && e.Worker != nil && e.Kind == "implement" {
+		// The stalled implementer turn's uncommitted worktree is checkpointed
+		// to a WIP ref before the retry is journalled, so the work is
+		// preserved if the retry stalls again or the item is discarded. A
+		// review or describe turn is not checkpointed: it must not move the
+		// head, so its writes are never committed to a WIP ref.
 		if cp, ok := c.effects.(factoryWorktreeCheckpointer); ok {
 			if head, cerr := cp.CheckpointWorkerWorktree(ctx, dispatched, *e.Worker, e); cerr == nil {
 				checkpoint = head
@@ -7269,20 +7277,37 @@ func (c *FactoryController) settleStreamStalled(item FactoryItem, e FactoryEffec
 		if last.ID != e.ID || last.Status != "dispatched" {
 			return ErrFactoryConflict
 		}
-		if checkpoint != "" {
-			last.Checkpoint = checkpoint
-		}
+		// A stall that found nothing to preserve clears an earlier retry's
+		// checkpoint: the worktree was clean, so the retry's own commits are
+		// already where a later retry continues from, and a stale checkpoint
+		// would reset the branch back off them.
+		last.Checkpoint = checkpoint
 		if last.StallRetries < factoryStallRetryLimit {
 			last.StallRetries++
 			last.StallCause = cause
-			last.Status = "prepared"
+			if d := last.Delegated; d != nil && d.State == factoryDelegatedDispatched {
+				// A delegated continuation resumes only from prepared: the same
+				// transition the other settle paths apply, so the scheduler
+				// advances the stalled continuation and it is not stuck in
+				// flight.
+				next := *d
+				next.State = factoryDelegatedPrepared
+				last.Delegated = &next
+			} else {
+				last.Status = "prepared"
+			}
 			dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "stall_retry", EffectID: e.ID, Message: cause})
 			return nil
 		}
-		last.Status = "completed"
-		last.Outcome = &FactoryOutcome{EffectID: e.ID, Error: cause, Confirmed: true}
-		dst.Stage = last.Kind
-		factoryDecision(dst, "worker_failed", cause, c.now())
+		// Past the budget the turn is confirmed a worker failure through the
+		// normal completion path, so the criterion evidence, the history event
+		// and the prefixed reason the status projection reads are the same as
+		// any other completed worker effect's.
+		next, err := CompleteFactoryEffect(*dst, e.ID, FactoryOutcome{EffectID: e.ID, Error: cause, Confirmed: true}, c.now())
+		if err != nil {
+			return err
+		}
+		*dst = next
 		return nil
 	})
 	if err == nil {

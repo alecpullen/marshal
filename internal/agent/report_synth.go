@@ -77,7 +77,7 @@ const synthesizeImplementerSchema = `{
     "outcome": {"type": "string", "enum": ["complete", "needs_input", "incomplete", "partial"]},
     "summary": {"type": "string"},
     "question": {"type": "string"},
-    "reason": {"type": "string"},
+    "reason": {"type": "string", "description": "Why the turn did not finish; required when outcome is incomplete or needs_input."},
     "roundNote": {"type": "string"},
     "choices": {
       "type": "array",
@@ -137,7 +137,7 @@ const synthesizeReviewerSchema = `{
     "outcome": {"type": "string", "enum": ["complete", "needs_input", "incomplete"]},
     "summary": {"type": "string"},
     "question": {"type": "string"},
-    "reason": {"type": "string"},
+    "reason": {"type": "string", "description": "Why the turn did not finish; required when outcome is incomplete or needs_input."},
     "choices": {
       "type": "array",
       "items": {
@@ -1146,7 +1146,7 @@ Rules:
 - Use outcome "complete" only when the turn finished the task. It needs a summary of what changed and a narration: issue (the problem the change solves) and approach (what the change does about it), plus existingBehaviour, alternatives, tradeoffs, choice, verification and limitations wherever the turn shows them.
 - If the turn wrote a separate short note on what this round did and why (a round note, beside the whole-change narration), copy it into roundNote in the turn's own words; otherwise leave roundNote empty. Never invent one for a round that wrote none.
 - Use outcome "partial" when the turn handed work back on purpose: it finished part of the plan, committed that work, and said what is left. It needs a non-empty summary of what it finished and a non-empty "remaining" list, one entry per piece of plan work still to do, in the turn's own words. "I stopped at task 2; tasks 2b and 3 remain" is partial. Say what remains as work, not as an apology.
-- Use outcome "incomplete" when the turn did not reach a state it chose: it was cut off, its output stopped mid-sentence or ran out of room, it stopped without saying why, or its output cannot be read. That is a turn with no usable account of itself, and a person has to look at it.
+- Use outcome "incomplete" with a non-empty reason saying why the turn did not finish when the turn did not reach a state it chose: it was cut off, its output stopped mid-sentence or ran out of room, it stopped without saying why, or its output cannot be read. That is a turn with no usable account of itself, and a person has to look at it. The reason is required: an incomplete answer with an empty reason is refused and costs the one repair retry.
 - These two are not interchangeable. A hand-back names what is left and can be resumed exactly where it stopped; a cut-off turn cannot be resumed, because nothing in it says what is missing. When the turn names what remains, answer "partial". When you cannot tell what it did or what is left, answer "incomplete". Never answer "complete" for either, and never answer "partial" for a turn you could not read.
 - Use "needs_input" with a non-empty question and reason when the turn ended by asking the person something or waiting on a decision.
 - Put every step the turn could not do — a push, a token, a machine, a live service, a release tag it has no access for — into leftForPerson, one entry per step with what it needs, in the turn's own words. The turn still finished: leftForPerson is not a question, and a complete outcome that carries a list is still complete. Leave it empty when the turn left nothing for a person.

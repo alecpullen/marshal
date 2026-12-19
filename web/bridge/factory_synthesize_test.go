@@ -529,14 +529,14 @@ func TestParsedPartialReportIsAccepted(t *testing.T) {
 // an empty list would be a round that cannot know what to change.
 func TestPartialWithoutRemainingIsInvalid(t *testing.T) {
 	effect := FactoryEffect{ID: "op1", Kind: "implement", ExpectedBase: "base1"}
-	if _, err := factoryReportFromSynthesis(factorySynthResponse{Outcome: "partial", Summary: "did some"}, effect, "implementer"); err == nil || !strings.Contains(err.Error(), "remaining") {
+	if _, err := factoryReportFromSynthesis(factorySynthResponse{Outcome: "partial", Summary: "did some"}, effect, "implementer", ""); err == nil || !strings.Contains(err.Error(), "remaining") {
 		t.Fatalf("err = %v, want the missing remaining list to be refused", err)
 	}
-	if _, err := factoryReportFromSynthesis(factorySynthResponse{Outcome: "partial", Summary: "did some", Remaining: []string{"  "}}, effect, "implementer"); err == nil || !strings.Contains(err.Error(), "remaining") {
+	if _, err := factoryReportFromSynthesis(factorySynthResponse{Outcome: "partial", Summary: "did some", Remaining: []string{"  "}}, effect, "implementer", ""); err == nil || !strings.Contains(err.Error(), "remaining") {
 		t.Fatalf("err = %v, want a blank remaining list to be refused", err)
 	}
 	// A review is never partial, whatever list it volunteers.
-	if _, err := factoryReportFromSynthesis(factorySynthResponse{Outcome: "partial", Summary: "read half", Remaining: []string{"the rest"}}, effect, "reviewer"); err == nil || !strings.Contains(err.Error(), "never partial") {
+	if _, err := factoryReportFromSynthesis(factorySynthResponse{Outcome: "partial", Summary: "read half", Remaining: []string{"the rest"}}, effect, "reviewer", ""); err == nil || !strings.Contains(err.Error(), "never partial") {
 		t.Fatalf("err = %v, want a partial review to be refused", err)
 	}
 
@@ -550,7 +550,7 @@ func TestPartialWithoutRemainingIsInvalid(t *testing.T) {
 // turn that was cut off still stops for a person rather than resuming anything.
 func TestIncompleteStillStopsForAPerson(t *testing.T) {
 	effect := FactoryEffect{ID: "op1", Kind: "implement", ExpectedBase: "base1"}
-	report, err := factoryReportFromSynthesis(factorySynthResponse{Outcome: "incomplete", Reason: "the turn was cut off mid-edit"}, effect, "implementer")
+	report, err := factoryReportFromSynthesis(factorySynthResponse{Outcome: "incomplete", Reason: "the turn was cut off mid-edit"}, effect, "implementer", "")
 	if err == nil {
 		t.Fatalf("an incomplete turn completed the effect: %+v", report)
 	}
@@ -1145,10 +1145,36 @@ func TestFactorySynthesizeNeverTrustsTheModelForIdentity(t *testing.T) {
 	}
 }
 
-// The synthesis request carries the worker turn's error — the last stream stall
-// kept on the effect — so an incomplete answer can name the transport cause
-// rather than a generic sentence. The bridge refuses an incomplete answer that
-// names no reason instead of substituting one.
+// synthTurnStackWithNotice is synthTurnStack with the agent loop's mid-turn
+// recovery notice added to the turn, as the loop writes it to the transcript
+// when it salvages a stalled stream.
+func synthTurnStackWithNotice(t *testing.T, turn, final, notice string) json.RawMessage {
+	t.Helper()
+	base := synthTurnStack(t, turn, "do the work", nil, final)
+	var tree struct {
+		Roots []string `json:"roots"`
+		Nodes []any    `json:"nodes"`
+	}
+	if err := json.Unmarshal(base, &tree); err != nil {
+		t.Fatal(err)
+	}
+	tree.Nodes = append(tree.Nodes, map[string]any{
+		"id": turn + ":system:0", "kind": "message", "parent": turn,
+		"message": map[string]any{"role": "system", "content": notice},
+	})
+	raw, err := json.Marshal(map[string]any{"roots": tree.Roots, "nodes": tree.Nodes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+// The synthesis request carries the worker turn's error, read from the turn
+// evidence — the system recovery notice the loop wrote mid-turn — so an
+// incomplete answer can name the transport cause even while Execute still holds
+// the dispatched effect (its settlement fields are not written yet). The bridge
+// refuses an incomplete answer that names no reason instead of substituting
+// one, and the refusal names the worker's turn error too.
 func TestFactorySynthRequestCarriesTurnError(t *testing.T) {
 	fx := newSynthFixture(t, "s1")
 	base, _, _ := delegatedRepo(t, fx.dw)
@@ -1162,12 +1188,15 @@ func TestFactorySynthRequestCarriesTurnError(t *testing.T) {
 			Reason:  "the turn was cut off mid-edit",
 		}, nil
 	}
+	stall := "no stream activity from deepseek/deepseek-v4.1-flash for 5m0s; reconnect budget of 2m0s exhausted"
+	notice := "Recovered from a provider stream error mid-turn (" + stall + "); continuing with the response received so far."
 	fx.dw.script(t, 0,
 		synthTurnStack(t, "turn:1", "do the work", nil, ""),
-		synthTurnStack(t, "turn:2", "do the work", nil, "I started editing files."),
+		synthTurnStackWithNotice(t, "turn:2", "I started editing files.", notice),
 		nil)
-	stall := "no stream activity from deepseek/deepseek-v4.1-flash for 5m0s; reconnect budget of 2m0s exhausted"
-	effect := FactoryEffect{ID: "op1", Kind: "implement", Worker: &fx.dw.workers[0], ExpectedBase: base, StallCause: stall}
+	// The effect is the dispatched record: it carries no settlement error
+	// while Execute runs, so the turn's error must come from the evidence.
+	effect := FactoryEffect{ID: "op1", Kind: "implement", Worker: &fx.dw.workers[0], ExpectedBase: base}
 	_, err := fx.workers.Execute(context.Background(), fx.dw.item, effect)
 	if err == nil {
 		t.Fatal("an incomplete turn was completed")
@@ -1178,7 +1207,18 @@ func TestFactorySynthRequestCarriesTurnError(t *testing.T) {
 	if req := fx.lastRequest(t); req.TurnError != stall {
 		t.Fatalf("synthesis request turnError = %q, want %q", req.TurnError, stall)
 	}
-	if _, err := factoryReportFromSynthesis(factorySynthResponse{Outcome: "incomplete"}, effect, "implementer"); err == nil || !strings.Contains(err.Error(), "reason") {
-		t.Fatalf("err = %v, want an incomplete answer without a reason refused", err)
+	// The empty-reason refusal names the worker's turn error too.
+	_, err = factoryReportFromSynthesis(factorySynthResponse{Outcome: "incomplete"}, effect, "implementer", stall)
+	if err == nil || !strings.Contains(err.Error(), "reason") || !strings.Contains(err.Error(), stall) {
+		t.Fatalf("err = %v, want the missing reason refused with the worker's turn error", err)
+	}
+	// A turn that ended cleanly carries no turn error.
+	clean := synthTurnStack(t, "turn:3", "do the work", nil, "I implemented the change and the tests pass.")
+	turn := factoryTurnEvidence(synthTurnsStack(t, synthTurnStack(t, "turn:1", "do the work", nil, ""), clean), "final:turn:1")
+	if turn.TurnError != "" {
+		t.Fatalf("a clean turn's evidence named a turn error %q", turn.TurnError)
+	}
+	if got := factoryTurnErrorFor(turn, FactoryEffect{}); got != "" {
+		t.Fatalf("factoryTurnErrorFor(clean) = %q, want none", got)
 	}
 }

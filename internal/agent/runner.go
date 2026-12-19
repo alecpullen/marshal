@@ -2295,6 +2295,14 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 			salvaged := 0
 			r.withStats(func(s *turnStats) { salvaged = s.m.StreamRecoveries })
 			if salvaged > 0 || (len(res.ToolCalls) == 0 && strings.TrimSpace(res.Text) == lastWireAssistantMessage(messages)) {
+				// The partial text is real output the user paid for, so it is
+				// preserved before the turn fails, exactly as the interrupted
+				// branch above preserves it: with one salvage per turn, this
+				// second stalled partial would otherwise vanish.
+				if strings.TrimSpace(res.Text) != "" {
+					r.State.AddMessageSalvaged(session.RoleAssistant, res.Text,
+						session.ContentTypeMarkdown, string(reasonInterrupted))
+				}
 				return task, r.failTurn(task, err)
 			}
 			r.withStats(func(s *turnStats) { s.m.StreamRecoveries++ })

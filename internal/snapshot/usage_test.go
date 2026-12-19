@@ -91,7 +91,14 @@ func TestMeasureSharedStoreManyGenerations(t *testing.T) {
 		}
 	}
 	original := m.allocatedSize
+	sawNewFile := false
 	m.allocatedSize = func(path string, info os.FileInfo) (int64, error) {
+		if path == filepath.Join(firstDir, "new-file") {
+			// The fresh re-measure of the changed generation is what walks
+			// this file at all: the first walk recorded the directory
+			// before the file existed.
+			sawNewFile = true
+		}
 		out, err := original(path, info)
 		if err != nil {
 			return out, err
@@ -109,6 +116,9 @@ func TestMeasureSharedStoreManyGenerations(t *testing.T) {
 	usage, err := m.UsageContext(context.Background())
 	if err != nil {
 		t.Fatalf("a shared store of %d generations under one workspace did not measure: %v", generations, err)
+	}
+	if !sawNewFile {
+		t.Fatal("the changed generation was not re-measured fresh; the change went unmeasured")
 	}
 	gens := usage.Generations[cat.Workspace()]
 	if gens == nil {
@@ -153,14 +163,21 @@ func TestReclaimForAdmissionReportsUsageCause(t *testing.T) {
 		t.Fatalf("err = %v, want the underlying UsageContext error carried beside the refusal", err)
 	}
 
-	// The same store measures and reclaims nothing once accounting works: the
-	// refusal only happened because the measurement failed.
+	// The same store measures once accounting works: the refusal only happened
+	// because the measurement failed. Under enormous pressure with no eligible
+	// generation (the only one is active) it answers no error and nothing
+	// reclaimed, so a refusal here would mean the measurement failed, not that
+	// the store was within its limits.
 	m.allocatedSize = original
-	reclaimed, err := m.ReclaimForAdmission(context.Background(), cat, 1, "")
+	usage, err := m.UsageContext(context.Background())
+	if err != nil || usage.GlobalAllocated <= 0 {
+		t.Fatalf("a measurable store measured %+v, %v, want a positive measurement", usage, err)
+	}
+	reclaimed, err := m.ReclaimForAdmission(context.Background(), cat, 1<<30, "")
 	if err != nil {
 		t.Fatalf("a measurable store was refused: %v", err)
 	}
 	if len(reclaimed) != 0 {
-		t.Fatalf("reclaimed %v on a store within its limits, want nothing", reclaimed)
+		t.Fatalf("reclaimed %v with no eligible generation, want nothing", reclaimed)
 	}
 }

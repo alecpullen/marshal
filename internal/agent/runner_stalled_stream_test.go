@@ -91,6 +91,25 @@ func TestRepeatedNarrationSalvageFailsTurn(t *testing.T) {
 	if n := p.requestCount(); n != 2 {
 		t.Fatalf("the loop sent %d requests, want 2 (one salvage, then the repeated narration fails the turn)", n)
 	}
+	// The second stalled partial is real output the user paid for: it is
+	// preserved as a salvaged fragment rather than dropped when the turn fails.
+	state := r.State
+	found := false
+	for _, m := range state.Messages() {
+		if !strings.Contains(m.Content, narration) {
+			continue
+		}
+		found = true
+		if !m.Salvaged {
+			t.Error("the stalled partial was not marked salvaged; it must not read as a finished answer")
+		}
+		if m.SalvageReason != string(reasonInterrupted) {
+			t.Errorf("SalvageReason = %q, want %q", m.SalvageReason, reasonInterrupted)
+		}
+	}
+	if !found {
+		t.Fatal("the second stalled partial was dropped instead of preserved")
+	}
 }
 
 // salvagedEnvelopeProvider emits an envelope tool call and then fails the

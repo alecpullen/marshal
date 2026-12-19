@@ -56,23 +56,22 @@ func newFactoryWorkers(fleet *Fleet) *factoryWorkers { return &factoryWorkers{fl
 const factoryStallRetryLimit = 2
 
 // factoryStreamStalled reports the transport cause of a worker result its model
-// provider's stream cut off: the error wraps ErrFactoryInvalidResult or
-// ErrFactoryWorkerFailed and its text carries the stream timeout the agent
-// raises (silence past the idle bound, the reconnect budget, a deadline, or
-// failTurn's interrupted response).
+// provider's stream cut off. The worker turn's transport error reaches the
+// bridge either wrapped in a factory sentinel (a synthesis refusal) or raw, as
+// the agent's ACP session/prompt error ("turn failed: <err>") that wraps no
+// factory sentinel, so the agent's own stall wording is what classifies it:
+// silence past the idle bound, the reconnect budget, or failTurn's
+// interrupted response. Generic deadline text is not matched on its own, so an
+// unrelated timeout is not retried as a stall.
 func factoryStreamStalled(err error) (string, bool) {
 	if err == nil {
-		return "", false
-	}
-	if !errors.Is(err, ErrFactoryInvalidResult) && !errors.Is(err, ErrFactoryWorkerFailed) {
 		return "", false
 	}
 	text := err.Error()
 	for _, marker := range []string{
 		"no stream activity from",
 		"reconnect budget of",
-		"context deadline exceeded",
-		"read stream:",
+		"read stream: context deadline exceeded",
 		"the provider's response was interrupted before it finished",
 	} {
 		if strings.Contains(text, marker) {
@@ -84,27 +83,47 @@ func factoryStreamStalled(err error) (string, bool) {
 
 // resumeCheckpoint resets the worker's checkout to the checkpoint head a
 // stalled turn recorded, so the retry continues from the committed work rather
-// than from an uncommitted worktree.
+// than from an uncommitted worktree. The checkout is resolved and verified
+// through factoryGit.checkout, the same ownership check a checkpoint takes, and
+// git runs through factoryGit.git so both the item ownership and
+// --no-replace-objects are enforced here too.
 func (w *factoryWorkers) resumeCheckpoint(ctx context.Context, item FactoryItem, worker FactoryWorker, effect FactoryEffect) error {
 	if w == nil || w.fleet == nil || w.fleet.git == nil {
+		return fmt.Errorf("factory: git unavailable")
+	}
+	return newFactoryGit(w.fleet).resumeCheckpoint(ctx, item, worker, effect)
+}
+
+// resumeCheckpoint is factoryWorkers.resumeCheckpoint's implementation over
+// one factory git. A checkpoint that names no commit is refused, and a
+// checkpoint that is not a descendant of the checkout head is refused too: a
+// reset to a stale checkpoint would move the branch back off a later retry's
+// commits, and the normal resume moves the branch forward to the checkpoint
+// the stalled turn committed its work from.
+func (g *factoryGit) resumeCheckpoint(ctx context.Context, item FactoryItem, worker FactoryWorker, effect FactoryEffect) error {
+	checkpoint := strings.TrimSpace(effect.Checkpoint)
+	if checkpoint == "" {
 		return nil
 	}
-	a, ok := w.fleet.ws.Agent(worker.AgentID)
-	if !ok || a.Project == "" {
-		return fmt.Errorf("factory: checkpointed checkout unavailable")
-	}
-	checkpoint := strings.TrimSpace(effect.Checkpoint)
-	if _, err := w.fleet.git.runCtx(ctx, a.Project, Credential{}, "cat-file", "-e", checkpoint+"^{commit}"); err != nil {
-		return fmt.Errorf("factory: checkpoint %s is not a commit", checkpoint)
-	}
-	head, err := w.fleet.git.runCtx(ctx, a.Project, Credential{}, "rev-parse", "HEAD")
+	a, _, err := g.checkout(item, worker)
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(string(head)) == checkpoint {
+	dir := a.Project
+	if _, err := g.git(ctx, dir, "cat-file", "-e", checkpoint+"^{commit}"); err != nil {
+		return fmt.Errorf("factory: checkpoint %s is not a commit", checkpoint)
+	}
+	head, err := g.git(ctx, dir, "rev-parse", "HEAD")
+	if err != nil {
+		return err
+	}
+	if head == checkpoint {
 		return nil
 	}
-	if _, err := w.fleet.git.runCtx(ctx, a.Project, Credential{}, "reset", "--hard", checkpoint); err != nil {
+	if _, err := g.git(ctx, dir, "merge-base", "--is-ancestor", head, checkpoint); err != nil {
+		return fmt.Errorf("factory: checkpoint %s is not a descendant of the checkout head", checkpoint)
+	}
+	if _, err := g.git(ctx, dir, "reset", "--hard", checkpoint); err != nil {
 		return err
 	}
 	return nil

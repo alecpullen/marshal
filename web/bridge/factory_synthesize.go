@@ -213,12 +213,33 @@ func (w *factoryWorkers) synthesizeRecoveredReport(ctx context.Context, item Fac
 
 // factoryTurnOutput is what one finished turn contributes to synthesis: the new
 // final node's identity and text, the turn it belongs to, and — when the final
-// message is a stub — the turn's own assistant messages.
+// message is a stub — the turn's own assistant messages. TurnError is the
+// transport stall the agent's loop recovered from mid-turn, read from the turn
+// evidence rather than from the effect's settlement fields, which are written
+// only after the turn returns.
 type factoryTurnOutput struct {
 	FinalID      string
 	TurnID       string
 	FinalMessage string
 	Recent       []string
+	TurnError    string
+}
+
+// factoryTurnRecoveredError extracts the provider error from the system notice
+// the agent loop added to the transcript when it salvaged a stalled stream
+// mid-turn. It returns "" for any other message.
+func factoryTurnRecoveredError(content string) string {
+	for _, s := range []struct{ prefix, suffix string }{
+		{"Recovered from a provider stream error mid-turn (", "); continuing with the response received so far."},
+		{"Recovered the partial response received before the provider rejected a later attempt as too long (", "); continuing with it."},
+	} {
+		if rest, ok := strings.CutPrefix(content, s.prefix); ok {
+			if body, ok := strings.CutSuffix(rest, s.suffix); ok {
+				return strings.TrimSpace(body)
+			}
+		}
+	}
+	return ""
 }
 
 // factoryTurnEvidence extracts a turn's output from the post-turn stack: the
@@ -270,6 +291,20 @@ func factoryTurnEvidence(afterStack json.RawMessage, oldFinalID string) factoryT
 	}
 	if out.FinalID == "" {
 		return out
+	}
+	// A stream stall the loop recovered from mid-turn is recorded as a system
+	// notice in the same turn. Reading it here is what lets synthesis name the
+	// transport cause: the effect's settlement fields are not written yet while
+	// Execute is still running.
+	for i := len(tree.Nodes) - 1; i >= 0; i-- {
+		node := tree.Nodes[i]
+		if node.Kind != "message" || node.Parent != out.TurnID || node.Message == nil || node.Message.Role != "system" {
+			continue
+		}
+		if errText := factoryTurnRecoveredError(strings.TrimSpace(node.Message.Content)); errText != "" {
+			out.TurnError = errText
+			break
+		}
 	}
 	if len([]rune(strings.TrimSpace(out.FinalMessage))) >= factorySynthShortFinalRunes {
 		return out
@@ -362,7 +397,7 @@ func (w *factoryWorkers) synthesizeReport(ctx context.Context, item FactoryItem,
 	if w.fleet != nil {
 		w.fleet.recordSynthesisUsage(item, effect, worker, res)
 	}
-	return factoryReportFromSynthesisOCR(res, effect, worker.Role, req.OCRContext, factoryReviewRequiredAnswerIDs(item, effect)...)
+	return factoryReportFromSynthesisOCR(res, effect, worker.Role, req.TurnError, req.OCRContext, factoryReviewRequiredAnswerIDs(item, effect)...)
 }
 
 // synthesizeFactoryReport is the production synthesizer: one stateless request
@@ -415,7 +450,7 @@ func ResolveSynthesizedReportOCR(raw json.RawMessage, effect FactoryEffect, role
 	if len(evidenceIDs) > 0 {
 		ocr = &factorySynthOCRContext{RunID: runID, EvidenceIDs: evidenceIDs}
 	}
-	return factoryReportFromSynthesisOCR(res, effect, role, ocr, requiredAnswers...)
+	return factoryReportFromSynthesisOCR(res, effect, role, factoryEffectTurnError(effect), ocr, requiredAnswers...)
 }
 
 // factorySynthParams renders a request as the params object controlCall sends.
@@ -442,7 +477,7 @@ func (w *factoryWorkers) factorySynthRequest(ctx context.Context, item FactoryIt
 		Driver:                  factoryUsageDriver(item, effect, UsagePhaseSynthesis),
 		TaskTitle:               item.Title,
 		FinalMessage:            turn.FinalMessage,
-		TurnError:               factoryEffectTurnError(effect),
+		TurnError:               factoryTurnErrorFor(turn, effect),
 		RecentAssistantMessages: turn.Recent,
 	}
 	if approval, ok := factorySynthApprovalOf(item, effect); ok {
@@ -620,6 +655,18 @@ func factoryEffectTurnError(effect FactoryEffect) string {
 	return strings.TrimSpace(effect.StallCause)
 }
 
+// factoryTurnErrorFor names the worker turn's error for synthesis: the stall
+// the turn evidence recorded, or else the effect's settlement error when one
+// was kept. The evidence wins because the effect is still the dispatched
+// record while Execute runs: its Outcome and StallCause are settlement fields
+// written only after the turn returns.
+func factoryTurnErrorFor(turn factoryTurnOutput, effect FactoryEffect) string {
+	if text := strings.TrimSpace(turn.TurnError); text != "" {
+		return text
+	}
+	return factoryEffectTurnError(effect)
+}
+
 // factoryReviewInputsQuestion is what a person is asked when a reviewer could
 // not read an input its review needs. It is the same question a parsed report's
 // inputsAccessible false produces, so a synthesized review asks it identically.
@@ -630,19 +677,28 @@ const factoryReviewInputsQuestion = "The reviewer could not read an input it nee
 // invariants, and validates the fields a downstream reader depends on. An
 // incomplete answer is never coerced into a finished one, and a hand-back is
 // never coerced into either.
-func factoryReportFromSynthesis(res factorySynthResponse, effect FactoryEffect, role string, requiredAnswers ...string) (FactoryReport, error) {
+func factoryReportFromSynthesis(res factorySynthResponse, effect FactoryEffect, role, turnError string, requiredAnswers ...string) (FactoryReport, error) {
 	report := FactoryReport{OperationID: effect.ID, Summary: res.Summary, Question: res.Question, Reason: res.Reason}
 	switch res.Outcome {
 	case "incomplete":
 		reason := strings.TrimSpace(res.Reason)
+		turnErr := strings.TrimSpace(turnError)
+		if turnErr == "" {
+			turnErr = factoryEffectTurnError(effect)
+		}
 		if reason == "" {
 			// An incomplete answer names why the turn did not finish; without
 			// it the decision and the Studio's stop card can only show a
-			// generic sentence. It is refused rather than substituted.
-			return FactoryReport{}, fmt.Errorf("factory: synthesizer reported an incomplete turn without a reason")
+			// generic sentence. It is refused rather than substituted, and the
+			// worker's own turn error is named beside the refusal.
+			msg := "factory: synthesizer reported an incomplete turn without a reason"
+			if turnErr != "" {
+				msg = fmt.Sprintf("%s (the worker's turn ended: %s)", msg, turnErr)
+			}
+			return FactoryReport{}, errors.New(msg)
 		}
 		msg := fmt.Sprintf("factory: synthesizer reported an incomplete turn: %s", reason)
-		if turnErr := factoryEffectTurnError(effect); turnErr != "" && !strings.Contains(reason, turnErr) {
+		if turnErr != "" && !strings.Contains(reason, turnErr) {
 			// The worker's own turn error is the transport cause the person
 			// needs: the decision and the stop card name it beside the
 			// synthesizer's reason.
@@ -782,8 +838,8 @@ func factoryReportFromSynthesis(res factorySynthResponse, effect FactoryEffect, 
 // OCR D5). The dispositions are resolved only after the report's findings
 // have been validated and retained, so a dropped empty nit never shifts a
 // finding's index, and every finding keeps its own Marshal severity.
-func factoryReportFromSynthesisOCR(res factorySynthResponse, effect FactoryEffect, role string, ocr *factorySynthOCRContext, requiredAnswers ...string) (FactoryReport, error) {
-	report, err := factoryReportFromSynthesis(res, effect, role, requiredAnswers...)
+func factoryReportFromSynthesisOCR(res factorySynthResponse, effect FactoryEffect, role, turnError string, ocr *factorySynthOCRContext, requiredAnswers ...string) (FactoryReport, error) {
+	report, err := factoryReportFromSynthesis(res, effect, role, turnError, requiredAnswers...)
 	if err != nil {
 		return FactoryReport{}, err
 	}

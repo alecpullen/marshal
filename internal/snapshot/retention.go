@@ -125,12 +125,20 @@ func (m *Manager) ReclaimForAdmission(ctx context.Context, cat *Catalog, needed 
 		},
 	}, state)
 	if uerr != nil {
+		if errors.Is(uerr, context.Canceled) || errors.Is(uerr, context.DeadlineExceeded) {
+			// A cancellation or deadline is an expected interruption, not a
+			// defect: it is returned without the measurement refusal so the
+			// caller does not suppress every capture for the window, and the
+			// generations already reclaimed stay reported.
+			return workspace, uerr
+		}
 		// The store could not be measured, so nothing is known about what
 		// could be freed. Failing closed means the caller refuses rather than
 		// growing a store whose accounting is unknown, and the underlying
 		// measurement error is carried beside the refusal so the caller logs
-		// the real cause rather than "could not be measured".
-		return nil, errors.Join(m.storeErrorf(ReasonUnreadableFile, cat.Root(),
+		// the real cause rather than "could not be measured". The partial list
+		// of generations already reclaimed goes with it.
+		return workspace, errors.Join(m.storeErrorf(ReasonUnreadableFile, cat.Root(),
 			"the snapshot store could not be measured, so no generation can be reclaimed"), uerr)
 	}
 	if len(workspace) == 0 && !state.workspaceShort {
@@ -161,7 +169,13 @@ func (m *Manager) ReclaimForAdmission(ctx context.Context, cat *Catalog, needed 
 		sealInactive:     true,
 	}, state)
 	if uerr != nil {
-		return nil, errors.Join(m.storeErrorf(ReasonUnreadableFile, m.Root(),
+		if errors.Is(uerr, context.Canceled) || errors.Is(uerr, context.DeadlineExceeded) {
+			// A cancellation or deadline is an expected interruption, not a
+			// measurement failure: returned without the refusal, with the
+			// generations already reclaimed.
+			return append(workspace, global...), uerr
+		}
+		return append(workspace, global...), errors.Join(m.storeErrorf(ReasonUnreadableFile, m.Root(),
 			"the snapshot store could not be measured, so no generation can be reclaimed"), uerr)
 	}
 	return append(workspace, global...), nil
@@ -222,11 +236,11 @@ func (m *Manager) reclaimUntil(ctx context.Context, scope reclaimScope, state *r
 	reclaimed := []string{}
 	for i := 0; i < maxReclaimIterations; i++ {
 		if err := ctx.Err(); err != nil {
-			return reclaimed, err
+			return reclaimed, interruptedCapture(err)
 		}
 		usage, err := m.UsageContext(ctx)
 		if err != nil {
-			return nil, err
+			return reclaimed, err
 		}
 		if !scopeNeedsReclaim(scope, usage) {
 			return reclaimed, nil
@@ -255,7 +269,7 @@ func (m *Manager) reclaimUntil(ctx context.Context, scope reclaimScope, state *r
 		removed := false
 		for _, cand := range candidates {
 			if err := ctx.Err(); err != nil {
-				return reclaimed, err
+				return reclaimed, interruptedCapture(err)
 			}
 			state.attempted[cand.workspace+"\x00"+cand.id] = true
 			if removeErr := m.reclaimGeneration(ctx, cand); removeErr != nil {

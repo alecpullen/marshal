@@ -98,6 +98,23 @@ func actionCarriesToolWork(action ModelAction) bool {
 	return action.Type == ActionToolCall || action.Type == ActionPatch || len(action.Actions) > 0
 }
 
+// lastWireAssistantMessage returns the content of the newest assistant message
+// already on the turn's wire transcript, or "" when it holds none. It is what a
+// salvaged partial is compared with: a partial that repeats the last assistant
+// message with no tool call adds nothing and is not progress.
+func lastWireAssistantMessage(messages []schema.ChatMessage) string {
+	for i := len(messages) - 1; i >= 0; i-- {
+		m := messages[i]
+		if m.Role != schema.RoleAssistant {
+			continue
+		}
+		if content := strings.TrimSpace(m.Content); content != "" {
+			return content
+		}
+	}
+	return ""
+}
+
 // actionToolNames names the tools an action would have run, for the
 // truncation refusal message. A batch names every entry; JSON-mode
 // providers need no per-call replies.
@@ -2267,6 +2284,17 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 			// the user paid for, so only user-initiated cancellation
 			// discards it.
 			if strings.TrimSpace(res.Text) == "" {
+				return task, r.failTurn(task, err)
+			}
+			// A stream the provider cut off is salvage-eligible once per
+			// turn, and only when the partial adds something: a second
+			// salvage, or one with no tool call that repeats the last
+			// assistant message already in the transcript, is not progress.
+			// The dead stream is not continued on narration that adds
+			// nothing: the turn fails with the transport error instead.
+			salvaged := 0
+			r.withStats(func(s *turnStats) { salvaged = s.m.StreamRecoveries })
+			if salvaged > 0 || (len(res.ToolCalls) == 0 && strings.TrimSpace(res.Text) == lastWireAssistantMessage(messages)) {
 				return task, r.failTurn(task, err)
 			}
 			r.withStats(func(s *turnStats) { s.m.StreamRecoveries++ })

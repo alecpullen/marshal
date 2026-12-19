@@ -4283,6 +4283,16 @@ type FactoryController struct {
 	// read here (factory_provider_pool_schedule.go). It is guarded by obsMu.
 	// Nil serves no count rather than zero.
 	providerSlotProbe func(provider string, slots int) (int, bool)
+	// hostReachMu guards reach, each host's reachability as the home last
+	// knew it (multi-host factory design H7, decision 1): a host is
+	// unreachable when its tunnel is down, or its capacity call has failed
+	// for two consecutive reads. It is scheduler memory, never the journal's.
+	hostReachMu sync.Mutex
+	reach       map[string]factoryHostReach
+	// hostTunnel, when set, answers a host's tunnel state: since when it is
+	// down, and false when it is live. It is wired from the daemon's tunnel
+	// helper report, and nil reads every host's tunnel as live.
+	hostTunnel func(hostID string) (since time.Time, down bool)
 }
 
 func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func() time.Time) *FactoryController {
@@ -4317,7 +4327,7 @@ func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func(
 			order = factoryHostOrderAppend(order, id)
 		}
 	}
-	c := &FactoryController{store: store, effects: effects, hosts: hosts, hostOrder: order, now: now, execCancels: map[string]context.CancelFunc{}, collectCancels: map[string]*factoryCollector{}, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, passWatchAfter: time.After, diskSpace: defaultDiskSpace(), capacities: map[string]factoryHostCapacityReport{}, memoryAvailable: factoryMemoryAvailable, hostWaits: map[string]factoryHostWait{}}
+	c := &FactoryController{store: store, effects: effects, hosts: hosts, hostOrder: order, now: now, execCancels: map[string]context.CancelFunc{}, collectCancels: map[string]*factoryCollector{}, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, passWatchAfter: time.After, diskSpace: defaultDiskSpace(), capacities: map[string]factoryHostCapacityReport{}, memoryAvailable: factoryMemoryAvailable, hostWaits: map[string]factoryHostWait{}, reach: map[string]factoryHostReach{}}
 	if store != nil {
 		store.hostKnown = func(name string) bool {
 			if name == factoryHostLocal {
@@ -5210,6 +5220,7 @@ func (c *FactoryController) Queue() FactoryQueueStatus {
 			Priority:          priority.Own,
 			EffectivePriority: priority.Effective,
 			InheritedFrom:     priority.InheritedFrom,
+			HostReach:         queue.hostReach(i),
 		}
 		if entry.Lane {
 			status.Held++
@@ -5410,7 +5421,18 @@ func (c *FactoryController) tick(ctx context.Context) error {
 	// before anything is placed on a host (multi-host factory design H5,
 	// decision 1). Only a configured multi-host factory reads one; with one
 	// local host nothing changes.
+	now := c.now()
+	c.refreshHostReach(now)
 	_ = c.refreshCapacities(ctx)
+	if err := c.releaseReturnedHosts(ctx, now); err != nil {
+		return err
+	}
+	if err := c.advanceHostLosses(ctx, now); err != nil {
+		return err
+	}
+	if err := c.reconcileHosts(ctx); err != nil {
+		return err
+	}
 	// A durable follow-up intent and an authorized amendment settle at the
 	// same safe boundary the scheduler uses. Neither dispatches anything here:
 	// a ready PR's return to draft is an ordinary journaled effect the
@@ -6057,6 +6079,14 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 		// for it, and it does not hold up the items behind it.
 		return nil
 	}
+	if host := factoryPlacedHost(i); host != "" {
+		if _, unreachable := c.hostUnreachable(host); unreachable {
+			// The host is unreachable: its items keep their placement and
+			// wait, and no effect is sent to it (multi-host factory
+			// design H7, decision 1).
+			return nil
+		}
+	}
 	if !factoryOwnsState(i.State) || factoryRevisionWorkPaused(i) {
 		// A paused item is not dispatchable work: the scheduler starts nothing
 		// for it until a user explicitly resumes the paused worker. An item the
@@ -6630,6 +6660,17 @@ func (c *FactoryController) reserveDispatch(item FactoryItem, e FactoryEffect, w
 }
 
 func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e FactoryEffect) error {
+	hostID := factoryEffectHost(i, e)
+	if _, unreachable := c.hostUnreachable(hostID); unreachable {
+		// No effect is sent to an unreachable host: the item keeps its
+		// placement and waits (multi-host factory design H7, decision 1).
+		return nil
+	}
+	if placed := factoryPlacedHost(i); placed != "" && hostID != placed {
+		// An effect for an item placed elsewhere is refused on the home's
+		// side and never sent (multi-host factory design H7, decision 5).
+		return c.refuseEffectElsewhere(i, e, placed, hostID)
+	}
 	if e.Status == "prepared" && factoryLaneEffects[e.Kind] && !c.factorySlotFree() {
 		// No agent slot is free, so there is nothing to dispatch. A pass must
 		// never wait for one: it dispatches its effects synchronously, and the

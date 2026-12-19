@@ -13451,6 +13451,7 @@ class FactoryEvent {
     required this.effectID,
     this.provenance,
     this.targetSHA,
+    this.hostLoss,
   });
 
   final int sequence;
@@ -13467,6 +13468,11 @@ class FactoryEvent {
   /// and no resume effect carries it yet (design D3, D4). It is omitted when
   /// empty, so every earlier record keeps its bytes.
   final String? targetSHA;
+  /// HostLoss is the record a `host_lost` history event carries: the host
+  /// the home recorded lost, its workers recorded lost with the reason, and
+  /// what was unpublished (multi-host factory design H7, decision 3). It is
+  /// omitted on every other event, so an earlier record keeps its bytes.
+  final FactoryHostLoss? hostLoss;
 
   factory FactoryEvent.fromJson(Map<String, dynamic> json) {
     return FactoryEvent(
@@ -13480,6 +13486,10 @@ class FactoryEvent {
         FactoryProvenance.fromJson,
       ),
       targetSHA: json['targetSha'] as String?,
+      hostLoss: _objectOrNull(
+        json['hostLoss'],
+        FactoryHostLoss.fromJson,
+      ),
     );
   }
 
@@ -13495,6 +13505,126 @@ class FactoryEvent {
     }
     if (targetSHA != null) {
       json['targetSha'] = targetSHA;
+    }
+    if (hostLoss != null) {
+      json['hostLoss'] = hostLoss!.toJson();
+    }
+    return json;
+  }
+}
+
+/// FactoryUnpublished is what a lost host had produced and the home had not
+/// published: the last result a worker produced, if any, against the head the
+/// home had published (multi-host factory design H7, decision 3).
+class FactoryUnpublished {
+  const FactoryUnpublished({
+    this.worker,
+    this.headSHA,
+    this.treeSHA,
+    this.published,
+  });
+
+  final FactoryWorker? worker;
+  final String? headSHA;
+  final String? treeSHA;
+  final String? published;
+
+  factory FactoryUnpublished.fromJson(Map<String, dynamic> json) {
+    return FactoryUnpublished(
+      worker: _objectOrNull(
+        json['worker'],
+        FactoryWorker.fromJson,
+      ),
+      headSHA: json['headSha'] as String?,
+      treeSHA: json['treeSha'] as String?,
+      published: json['published'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (worker != null) {
+      json['worker'] = worker!.toJson();
+    }
+    if (headSHA != null) {
+      json['headSha'] = headSHA;
+    }
+    if (treeSHA != null) {
+      json['treeSha'] = treeSHA;
+    }
+    if (published != null) {
+      json['published'] = published;
+    }
+    return json;
+  }
+}
+
+/// FactoryHostLoss is the record a `host_lost` history event carries (multi-host
+/// factory design H7, decision 3): the host the home recorded lost, its instance
+/// identity, the loss's key, the reason, the item's workers on that host now
+/// lost, and what was unpublished. A returning host's release is keyed by Key
+/// (decision 4).
+class FactoryHostLoss {
+  const FactoryHostLoss({
+    required this.host,
+    this.instanceID,
+    required this.key,
+    this.reason,
+    this.workers,
+    this.unpublished,
+    this.revoked,
+  });
+
+  final String host;
+  final String? instanceID;
+  final String key;
+  final String? reason;
+  final List<FactoryWorker>? workers;
+  final FactoryUnpublished? unpublished;
+  /// Revoked is true when a revoked grant made the loss: the host has
+  /// already stopped the workers, so no release is sent when it answers
+  /// (multi-host factory design H7, decision 6). It is omitted after the
+  /// grace.
+  final bool? revoked;
+
+  factory FactoryHostLoss.fromJson(Map<String, dynamic> json) {
+    return FactoryHostLoss(
+      host: json['host'] as String,
+      instanceID: json['instanceId'] as String?,
+      key: json['key'] as String,
+      reason: json['reason'] as String?,
+      workers: _listOrNull(
+        json['workers'],
+        (value) => _object(value, FactoryWorker.fromJson),
+      ),
+      unpublished: _objectOrNull(
+        json['unpublished'],
+        FactoryUnpublished.fromJson,
+      ),
+      revoked: json['revoked'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['host'] = host;
+    if (instanceID != null) {
+      json['instanceId'] = instanceID;
+    }
+    json['key'] = key;
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    if (workers != null) {
+      json['workers'] = [
+        for (final value in workers!) value.toJson(),
+      ];
+    }
+    if (unpublished != null) {
+      json['unpublished'] = unpublished!.toJson();
+    }
+    if (revoked != null) {
+      json['revoked'] = revoked;
     }
     return json;
   }
@@ -15782,6 +15912,7 @@ class FactoryHostSettings {
     this.hostLanes,
     this.memoryFloor,
     this.checkoutGrace,
+    this.hostLossGrace,
     this.diskFloor,
     this.providerLimitPercent,
     this.bundleLimit,
@@ -15807,6 +15938,13 @@ class FactoryHostSettings {
   /// default — one day, so a person can still look at what a finished item
   /// left behind — and 0 retires at once.
   final int? checkoutGrace;
+  /// HostLossGrace is how long the home waits after a host becomes
+  /// unreachable before it records the host's items lost and places them
+  /// again, in seconds. It is a pointer like CheckoutGrace: absent is the
+  /// default, 30 minutes; too odd a negative value is refused, and -1 is
+  /// "never", where the home waits for a lost host to return instead
+  /// (multi-host factory design H7, decision 3).
+  final int? hostLossGrace;
   /// DiskFloor is the free space below which no new factory worker starts: a
   /// byte count, or a percentage of the state directory's filesystem such as
   /// "10%". Empty is the default, the larger of a tenth of that filesystem and
@@ -15848,6 +15986,7 @@ class FactoryHostSettings {
       ),
       memoryFloor: (json['memoryFloor'] as num?)?.toInt(),
       checkoutGrace: (json['checkoutGrace'] as num?)?.toInt(),
+      hostLossGrace: (json['hostLossGrace'] as num?)?.toInt(),
       diskFloor: json['diskFloor'] as String?,
       providerLimitPercent: (json['providerLimitPercent'] as num?)?.toInt(),
       bundleLimit: (json['bundleLimit'] as num?)?.toInt(),
@@ -15873,6 +16012,9 @@ class FactoryHostSettings {
     }
     if (checkoutGrace != null) {
       json['checkoutGrace'] = checkoutGrace;
+    }
+    if (hostLossGrace != null) {
+      json['hostLossGrace'] = hostLossGrace;
     }
     if (diskFloor != null) {
       json['diskFloor'] = diskFloor;
@@ -16209,6 +16351,7 @@ class FactoryQueueEntry {
     this.priority,
     this.effectivePriority,
     this.inheritedFrom,
+    this.hostReach,
   });
 
   final String itemID;
@@ -16238,6 +16381,10 @@ class FactoryQueueEntry {
   final String? priority;
   final String? effectivePriority;
   final String? inheritedFrom;
+  /// HostReach is the item's placed host when the home cannot reach it
+  /// (multi-host factory design H7, decision 1): the item keeps its
+  /// placement and waits, and no effect is sent to it.
+  final FactoryHostReach? hostReach;
 
   factory FactoryQueueEntry.fromJson(Map<String, dynamic> json) {
     return FactoryQueueEntry(
@@ -16262,6 +16409,10 @@ class FactoryQueueEntry {
       priority: json['priority'] as String?,
       effectivePriority: json['effectivePriority'] as String?,
       inheritedFrom: json['inheritedFrom'] as String?,
+      hostReach: _objectOrNull(
+        json['hostReach'],
+        FactoryHostReach.fromJson,
+      ),
     );
   }
 
@@ -16298,6 +16449,9 @@ class FactoryQueueEntry {
     }
     if (inheritedFrom != null) {
       json['inheritedFrom'] = inheritedFrom;
+    }
+    if (hostReach != null) {
+      json['hostReach'] = hostReach!.toJson();
     }
     return json;
   }
@@ -17882,6 +18036,35 @@ class FactoryWorkerProgress {
   }
 }
 
+/// FactoryHostReach is one host's reachability as the home last knew it
+/// (multi-host factory design H7, decision 1): the host an item is placed on
+/// when the home cannot reach it, and since when. A host is unreachable when
+/// its tunnel is down, or its capacity call has failed for two consecutive
+/// reads.
+class FactoryHostReach {
+  const FactoryHostReach({
+    required this.host,
+    required this.since,
+  });
+
+  final String host;
+  final String since;
+
+  factory FactoryHostReach.fromJson(Map<String, dynamic> json) {
+    return FactoryHostReach(
+      host: json['host'] as String,
+      since: json['since'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['host'] = host;
+    json['since'] = since;
+    return json;
+  }
+}
+
 /// FactoryItemStatus is what the bridge derives about one factory item when it
 /// is asked: why it stopped, what it continues into, and what its worker and
 /// retained checkout hold. It is served beside the journal record, never stored.
@@ -17915,6 +18098,7 @@ class FactoryItemStatus {
     this.priority,
     this.effectivePriority,
     this.inheritedFrom,
+    this.hostReach,
   });
 
   /// ItemID is the item this status describes.
@@ -18019,6 +18203,10 @@ class FactoryItemStatus {
   final String? priority;
   final String? effectivePriority;
   final String? inheritedFrom;
+  /// HostReach is the item's placed host when the home cannot reach it
+  /// (multi-host factory design H7, decision 1): the item keeps its
+  /// placement and waits, and no effect is sent to it.
+  final FactoryHostReach? hostReach;
 
   factory FactoryItemStatus.fromJson(Map<String, dynamic> json) {
     return FactoryItemStatus(
@@ -18064,6 +18252,10 @@ class FactoryItemStatus {
       priority: json['priority'] as String?,
       effectivePriority: json['effectivePriority'] as String?,
       inheritedFrom: json['inheritedFrom'] as String?,
+      hostReach: _objectOrNull(
+        json['hostReach'],
+        FactoryHostReach.fromJson,
+      ),
     );
   }
 
@@ -18130,6 +18322,9 @@ class FactoryItemStatus {
     }
     if (inheritedFrom != null) {
       json['inheritedFrom'] = inheritedFrom;
+    }
+    if (hostReach != null) {
+      json['hostReach'] = hostReach!.toJson();
     }
     return json;
   }

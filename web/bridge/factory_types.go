@@ -178,6 +178,15 @@ type (
 	// FactoryPlacement is contract.FactoryPlacement: the host the home
 	// placed an item on at its first spawn.
 	FactoryPlacement = contract.FactoryPlacement
+	// FactoryHostReach is contract.FactoryHostReach: one host's reachability
+	// as the home last knew it.
+	FactoryHostReach = contract.FactoryHostReach
+	// FactoryHostLoss is contract.FactoryHostLoss: the record a host_lost
+	// history event carries.
+	FactoryHostLoss = contract.FactoryHostLoss
+	// FactoryUnpublished is contract.FactoryUnpublished: what a lost host
+	// produced and the home had not published.
+	FactoryUnpublished = contract.FactoryUnpublished
 	// FactoryCommand is contract.FactoryCommand.
 	FactoryCommand = contract.FactoryCommand
 	// FactoryMoveCommand is contract.FactoryMoveCommand: the payload of an

@@ -26,14 +26,17 @@ import (
 const CoordinatorPeerFactoryPrefix = "/api/coordinator/peers/factory/"
 
 // The states a factory receipt can stand in. Dispatched is written before the
-// operation's side effect; done, refused and uncertain are written after it;
-// revoked is set when the grant that admitted the operation was revoked.
+// operation's side effect; done, refused, uncertain and abandoned are written
+// after it; revoked is set when the grant that admitted the operation was
+// revoked. Abandoned is a returning host's release of a worker the home
+// recorded lost (multi-host factory design H7, decision 4).
 const (
 	CoordinatorPeerFactoryDispatched = "dispatched"
 	CoordinatorPeerFactoryDone       = "done"
 	CoordinatorPeerFactoryRefused    = "refused"
 	CoordinatorPeerFactoryUncertain  = "uncertain"
 	CoordinatorPeerFactoryRevoked    = "revoked"
+	CoordinatorPeerFactoryAbandoned  = "abandoned"
 )
 
 // CoordinatorPeerFactoryRequest is one factory host operation the home asks a

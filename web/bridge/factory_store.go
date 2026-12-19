@@ -1430,6 +1430,11 @@ func factoryValidateHostSettings(v FactoryHostSettings) error {
 	if v.CheckoutGrace != nil && *v.CheckoutGrace < 0 {
 		return fmt.Errorf("host settings checkout grace %d", *v.CheckoutGrace)
 	}
+	// Absent is the default of 30 minutes, and -1 is "never" (multi-host
+	// factory design H7, decision 3). A lesser negative is no answer at all.
+	if v.HostLossGrace != nil && *v.HostLossGrace < 0 && *v.HostLossGrace != factoryHostLossNever {
+		return fmt.Errorf("host settings host loss grace %d", *v.HostLossGrace)
+	}
 	if _, err := factoryParseDiskFloor(v.DiskFloor); err != nil {
 		return fmt.Errorf("host settings disk floor %q: %w", v.DiskFloor, err)
 	}

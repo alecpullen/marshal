@@ -2229,6 +2229,7 @@ void main() {
     test('recovery names the agent on a worker turn', () {
       for (final (step, words) in [
         ('implement', 'the implementation'),
+        ('describe', 'the description'),
         ('review', 'the review'),
       ]) {
         final named = stopCopyOf(

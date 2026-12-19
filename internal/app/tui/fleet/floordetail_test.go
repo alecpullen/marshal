@@ -776,6 +776,18 @@ func TestTheStopCopyKeepsTheStudiosWords(t *testing.T) {
 		t.Errorf("the recovery copy still says it lost track: %q %q", title, body)
 	}
 
+	title, body = floorStopCopy("recovery", "outcome_unconfirmed", "implementer", "describe", "agent-7")
+	if title != "The factory can't confirm whether the description finished" {
+		t.Errorf("the description outcome's title is %q", title)
+	}
+	if !strings.Contains(body, "agent-7 is still running") ||
+		!strings.Contains(body, "say it has stopped only if you know it isn't running.") {
+		t.Errorf("the description outcome does not keep the Studio's caution: %q", body)
+	}
+	if strings.Contains(body, "No worker is involved") || strings.Contains(body, "retrying") {
+		t.Errorf("the description outcome reads as a bridge step: %q", body)
+	}
+
 	item := floorItemOfSummary(contract.FactoryItemSummary{ID: "item-merge"})
 	item.Completion = &contract.FactoryCompletion{Batch: &contract.FactoryMergeBatch{
 		State: "stopped",

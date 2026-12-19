@@ -968,7 +968,9 @@ func floorStopCopy(kind, cause, role, step, agent string) (title, explanation st
 // check-again action, and keeps the warning not to attest that a worker
 // stopped unless the person knows it is not running (factory stop recovery R4).
 func floorUnconfirmedCopy(step, agent string) (title, explanation string) {
-	if step == "implement" || step == "review" {
+	// implement, describe and review are worker turns (factory stop recovery
+	// R4): only those can leave a worker running.
+	if step == "implement" || step == "describe" || step == "review" {
 		name := strings.TrimSpace(agent)
 		if name == "" {
 			name = "the worker"
@@ -1137,6 +1139,8 @@ func floorStepWords(kind string) string {
 		return "parking the worker"
 	case "review":
 		return "the review"
+	case "describe":
+		return "the description"
 	case "set_ready":
 		return "marking the pull request ready"
 	case "set_draft":

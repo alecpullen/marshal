@@ -1204,6 +1204,7 @@ String stepWords(String kind) => switch (kind) {
   'create_pr' => 'opening the pull request',
   'park' => 'parking the worker',
   'review' => 'the review',
+  'describe' => 'the description',
   'set_ready' => 'marking the pull request ready',
   'set_draft' => 'returning the pull request to draft',
   'restack' => 'moving the work onto its new base',
@@ -1340,7 +1341,11 @@ StopCopy stopCopyOf(
 /// it is not running (factory stop recovery R4).
 StopCopy _unconfirmedCopy(String step, String agent) {
   final uncertain = step.trim();
-  if (uncertain == 'implement' || uncertain == 'review') {
+  // `implement`, `describe` and `review` are worker turns (factory stop
+  // recovery R4); only those can leave a worker running.
+  if (uncertain == 'implement' ||
+      uncertain == 'describe' ||
+      uncertain == 'review') {
     final name = agent.trim().isEmpty ? 'the worker' : agent.trim();
     return StopCopy(
       "The factory can't confirm whether ${_recoveryStepWords(uncertain)} finished",

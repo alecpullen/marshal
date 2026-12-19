@@ -9,11 +9,13 @@ import '../../model/inspector_state.dart';
 import '../../model/place.dart';
 import '../../model/pulls_model.dart';
 import '../../model/selection.dart';
+import '../../model/session_overview.dart';
 import '../../model/stack_store.dart';
 import '../../model/thread_ref.dart' as model;
 import '../../model/thread_view_state.dart';
 import '../../model/transcript_activity.dart';
 import '../inspector/inspector.dart';
+import '../inspector/session_overview.dart';
 import '../inbox/answerable_ask.dart';
 import '../kit/kit.dart';
 import '../pulls/pull_facts.dart';
@@ -21,6 +23,7 @@ import 'review_head.dart';
 import 'thread_composer.dart';
 import 'thread_header.dart';
 import 'transcript.dart';
+import 'work_plan.dart';
 
 /// One browse key: what it does, and the words its tooltip uses.
 @immutable
@@ -305,9 +308,14 @@ class _ThreadScreenState extends State<ThreadScreen> {
   /// (agent control, decision 6), or null.
   String? _holdFailure;
 
+  /// Whether the inspector sheet is open below the medium breakpoint: the
+  /// compact strip keeps its plan but leaves the running count to the panel.
+  bool _sheetOpen = false;
+
   @override
   void initState() {
     super.initState();
+    _normalizeInspector();
     // The place's screen owns the keyboard (F9 decision 6). The shell's
     // shortcut anchor autofocuses too, and a scope grants focus to the first
     // autofocus it registered, so ask for it once this screen is mounted —
@@ -321,6 +329,22 @@ class _ThreadScreenState extends State<ThreadScreen> {
       }
       _focus.requestFocus();
     });
+  }
+
+  /// Keeps the inspector on a tab this thread kind has (D1): a work item
+  /// opens on Changes, every other kind on Overview, while an explicit tab,
+  /// pin, selection and width are kept.
+  void _normalizeInspector() {
+    widget.inspector?.normalizeFor(widget.thread.kind);
+  }
+
+  @override
+  void didUpdateWidget(ThreadScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.inspector, widget.inspector) ||
+        oldWidget.thread.kind != widget.thread.kind) {
+      widget.inspector?.normalizeFor(widget.thread.kind, notify: false);
+    }
   }
 
   @override
@@ -431,6 +455,9 @@ class _ThreadScreenState extends State<ThreadScreen> {
         !control &&
         (key == LogicalKeyboardKey.enter ||
             key == LogicalKeyboardKey.numpadEnter)) {
+      // A focused control takes Enter itself — a button, or a plan step the
+      // keyboard opens — and leaves the screen's density key alone.
+      if (_controlTakesEnter) return KeyEventResult.ignored;
       widget.view.cycleDensity();
       return KeyEventResult.handled;
     }
@@ -501,6 +528,22 @@ class _ThreadScreenState extends State<ThreadScreen> {
         retry: StateAction('Reopen', onTap: store.reopen),
       );
     }
+    // When the wide dock is collapsed the running count and a path to the
+    // subagents list move into the header (D3): the panel that carries
+    // them is not visible.
+    final inspector = widget.inspector;
+    final collapsed =
+        inspector != null &&
+        inspector.width == InspectorWidth.collapsed &&
+        MediaQuery.sizeOf(context).width >= Layout.medium;
+    final runningCount =
+        collapsed && _inspectorTabs.contains(InspectorTab.overview)
+        ? SessionOverview.fromStack(
+            store,
+            thread: widget.thread,
+            historical: widget.thread.closed,
+          ).runningCount
+        : null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -510,6 +553,8 @@ class _ThreadScreenState extends State<ThreadScreen> {
             thread: widget.thread,
             branch: widget.branch,
             environment: widget.environment,
+            runningCount: runningCount,
+            onShowSubagents: runningCount == null ? null : _showSubagents,
             density: widget.view.density,
             onDensityChanged: (level) => widget.view.density = level,
             onShare: widget.onShare,
@@ -637,6 +682,16 @@ class _ThreadScreenState extends State<ThreadScreen> {
     }
     if (widget.onHandToFactory == null) return 'This host has no factory';
     return null;
+  }
+
+  /// Whether the focused control takes Enter itself — a button or a plan
+  /// step pressed with the keyboard — so the screen's density key leaves it
+  /// alone.
+  bool get _controlTakesEnter {
+    final focused = FocusManager.instance.primaryFocus?.context;
+    final control = focused
+        ?.findAncestorWidgetOfExactType<FocusableActionDetector>();
+    return control?.actions?.containsKey(ActivateIntent) ?? false;
   }
 
   /// Whether the inspector is a sheet below the medium breakpoint.
@@ -801,6 +856,9 @@ class _ThreadScreenState extends State<ThreadScreen> {
                   onOpenSubagent: widget.onOpenSubagent,
                 ),
         ),
+        // On phones the compact plan remains in the parent page while the
+        // inspector's sheet is closed, above the composer (§5, D2).
+        _planStrip(context, store),
         // An agent stopped at its budget says why its next prompt would be
         // refused, above the field it would be typed in (agent control,
         // decision 4).
@@ -1152,13 +1210,157 @@ class _ThreadScreenState extends State<ThreadScreen> {
 
   /// What an inspector tab draws: the host's, or the placeholder that says
   /// which task brings it (§7).
+  ///
+  /// The Overview is the exception: it is projected from this screen's own
+  /// stack and thread, so it never waits for a host's Inspect request.
   Widget _inspectorBodyFor(InspectorTab tab) {
+    if (tab == InspectorTab.overview) return _overviewPanel();
     final build = widget.inspectorBody;
     if (build != null) return build(tab);
     return StateMessage.planned(
       name: Inspector.labelFor(tab),
       note: 'This tab arrives in a later task of F4',
     );
+  }
+
+  /// The Overview built from this screen's current stack and thread.
+  ///
+  /// A child's Overview reads the child's own state: its labelled status is
+  /// the child's, and the parent's status or attached state is never shown
+  /// as the child's (D1, D3, D5).
+  Widget _overviewPanel() {
+    final child = widget.child;
+    if (child == null) return _overviewPanelFor(null);
+    return AnimatedBuilder(
+      animation: child,
+      builder: (context, _) => _overviewPanelFor(child),
+    );
+  }
+
+  Widget _overviewPanelFor(ChildThreadModel? child) => SessionOverviewPanel(
+    overview: SessionOverview.fromStack(
+      widget.store,
+      thread: widget.thread,
+      historical: widget.thread.closed,
+    ),
+    session: (widget.store.sessionId, widget.store.subagentId),
+    status: child == null ? widget.thread.status : null,
+    childState: child?.state,
+    terminal: child != null
+        ? null
+        : widget.thread.kind == model.ThreadKind.session
+        ? (widget.thread.headline.trim().isEmpty
+              ? null
+              : widget.thread.headline.trim())
+        : null,
+    onOpenTask: _jumpToTask,
+    onOpenSubagent: widget.onOpenSubagent,
+    now: widget.now,
+  );
+
+  /// The compact work plan above the composer, on phones while the
+  /// inspector's sheet is closed. It is independent of the sheet's overview.
+  ///
+  /// The running count and the path to the subagents list stay here even
+  /// when the dock is closed (D3), and the active step and count stay at
+  /// 390 px even when descriptions truncate (D1).
+  Widget _planStrip(BuildContext context, StackStore store) {
+    if (widget.inspector == null || _inspectorTabs.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    if (MediaQuery.sizeOf(context).width >= Layout.medium) {
+      return const SizedBox.shrink();
+    }
+    final overview = SessionOverview.fromStack(
+      store,
+      thread: widget.thread,
+      historical: widget.thread.closed,
+    );
+    final hasPlan = overview.total > 0;
+    final hasList = _inspectorTabs.contains(InspectorTab.overview);
+    if (!hasPlan && !hasList) return const SizedBox.shrink();
+    final showCount = hasList && !_sheetOpen;
+    // Without a plan the strip is nothing but the running count, so nothing
+    // stays in the parent page while the sheet shows the count itself.
+    if (!hasPlan && !showCount) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        Layout.pageSide,
+        Space.s8,
+        Layout.pageSide,
+        0,
+      ),
+      child: Align(
+        alignment: Alignment.topCenter,
+        heightFactor: 1,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: Layout.reading),
+          child: hasPlan
+              // The running count shares the plan's footer row, so the
+              // compact strip adds no height of its own over the plan.
+              ? WorkPlan(
+                  overview: overview,
+                  session: (store.sessionId, store.subagentId),
+                  onOpenTask: _jumpToTask,
+                  runningCount: showCount ? overview.runningCount : null,
+                  onShowSubagents: showCount ? _showSubagents : null,
+                )
+              : Align(
+                  alignment: Alignment.centerLeft,
+                  child: Tip(
+                    message: 'Show the subagents',
+                    child: Btn(
+                      '${overview.runningCount} running',
+                      onTap: _showSubagents,
+                    ),
+                  ),
+                ),
+        ),
+      ),
+    );
+  }
+
+  /// Shows the subagents list: chooses Overview and opens the docked column
+  /// when it is collapsed, or the sheet when the window is narrow (D3). It
+  /// is the path the running count offers while the panel is not visible.
+  void _showSubagents() {
+    final inspector = widget.inspector;
+    if (inspector == null) return;
+    if (!_inspectorTabs.contains(InspectorTab.overview)) return;
+    inspector.chooseTab(InspectorTab.overview);
+    if (inspector.width == InspectorWidth.collapsed) {
+      inspector.setWidth(InspectorWidth.docked);
+    }
+    if (_inspectorBelowBreakpoint) unawaited(_openInspector());
+  }
+
+  /// Moves the browse cursor to a plan step's first recorded beat, unfolding
+  /// any ancestor the person folded away. It uses the transcript's existing
+  /// cursor and folds, and never opens the node's detail or changes the tab.
+  void _jumpToTask(String ref) {
+    if (widget.store.node(ref) == null) return;
+    bool unfoldTo(String parentId) {
+      final node = widget.store.node(parentId);
+      if (node == null) return false;
+      final children = node.children ?? const <String>[];
+      if (children.contains(ref)) {
+        if (widget.view.folded(parentId)) widget.view.toggleFold(parentId);
+        return true;
+      }
+      for (final child in children) {
+        if (unfoldTo(child)) {
+          if (widget.view.folded(parentId)) widget.view.toggleFold(parentId);
+          return true;
+        }
+      }
+      return false;
+    }
+
+    for (final root in widget.store.roots) {
+      if (root == ref) break;
+      if (unfoldTo(root)) break;
+    }
+    widget.view.cursor = ref;
   }
 
   /// The name of the node the inspector is following, or null while it
@@ -1186,18 +1388,25 @@ class _ThreadScreenState extends State<ThreadScreen> {
 
   /// Opens the inspector over the conversation, below the medium breakpoint.
   Future<void> _openInspector() async {
-    if (widget.inspector == null || _inspectorTabs.isEmpty) return;
-    await Sheet.show<void>(
-      context,
-      Sheet(
-        title: 'Inspector',
-        child: SizedBox(
-          width: Layout.inspector,
-          height: Layout.inspector,
-          child: _panel(context),
+    if (widget.inspector == null || _inspectorTabs.isEmpty || _sheetOpen) {
+      return;
+    }
+    setState(() => _sheetOpen = true);
+    try {
+      await Sheet.show<void>(
+        context,
+        Sheet(
+          title: 'Inspector',
+          child: SizedBox(
+            width: Layout.inspector,
+            height: Layout.inspector,
+            child: _panel(context),
+          ),
         ),
-      ),
-    );
+      );
+    } finally {
+      if (mounted) setState(() => _sheetOpen = false);
+    }
   }
 
   List<TranscriptRow> _rowsOf(StackStore store) =>

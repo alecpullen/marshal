@@ -22,6 +22,7 @@ export '../client/contract.g.dart'
         WireReceipt,
         WireRunEvent,
         WireStep,
+        WireTask,
         WireThinking,
         WireTool;
 

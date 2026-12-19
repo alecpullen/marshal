@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/model/inspector_state.dart';
 import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
+import 'package:marshal_app/src/model/thread_ref.dart' as model;
 import 'package:marshal_app/src/model/thread_view_state.dart';
 import 'package:marshal_app/src/ui/inspector/inspector.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
@@ -89,12 +90,15 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(Sheet), findsOneWidget);
     expect(find.byType(Inspector), findsOneWidget);
+    expect(find.text('SUBAGENTS'), findsOneWidget);
   });
 
   testWidgets('selection switches to the node', (tester) async {
     final state = InspectorState();
     await pumpInspector(tester, state: state);
-    expect(find.text('body changes'), findsOneWidget);
+    // A new agent conversation opens on Overview, projected from its stack.
+    expect(state.tab, InspectorTab.overview);
+    expect(find.text('SUBAGENTS'), findsOneWidget);
 
     state.select('step:2');
     await tester.pumpAndSettle();
@@ -153,5 +157,33 @@ void main() {
     await pumpInspector(tester, state: restored);
     expect(find.text('body preview'), findsOneWidget);
     expect(find.text('Step number 1 mapped the fixtures'), findsWidgets);
+  });
+
+  test('a work item link keeps Changes, never Overview', () {
+    const place = Place(PlaceKind.thread, host: 'local', id: 'a-1');
+    final state = InspectorState(
+      tab: InspectorTab.overview,
+      kind: model.ThreadKind.workItem,
+    );
+
+    // A work item's set has no Overview, so its tab resolves to Changes.
+    expect(state.tab, InspectorTab.changes);
+    final path = formatPlace(state.applyTo(place));
+    expect(path, '/thread/local/a-1?t=changes&w=docked');
+
+    final restored = InspectorState.fromPlace(
+      parsePlace(path),
+      kind: model.ThreadKind.workItem,
+    );
+    expect(restored.tab, InspectorTab.changes);
+    expect(restored.width, InspectorWidth.docked);
+
+    // A linked tab the kind does not have is never carried back.
+    final stale = InspectorState.fromPlace(
+      parsePlace('/thread/local/a-1?t=overview&w=expanded'),
+      kind: model.ThreadKind.workItem,
+    );
+    expect(stale.tab, InspectorTab.changes);
+    expect(stale.width, InspectorWidth.expanded);
   });
 }

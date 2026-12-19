@@ -1,9 +1,11 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/child_thread_model.dart';
+import 'package:marshal_app/src/model/inspector_state.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_ref.dart' as model;
 import 'package:marshal_app/src/model/thread_view_state.dart';
+import 'package:marshal_app/src/ui/inspector/session_overview.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/thread/thread_screen.dart';
 
@@ -319,5 +321,54 @@ void main() {
     // The acknowledgement is not the end: the child is stopping until its own
     // completion names it.
     expect(find.text('Stopping'), findsOneWidget);
+  });
+
+  testWidgets('a child’s overview shows its own status, not its parent’s', (
+    tester,
+  ) async {
+    final parent = model.ThreadRef(
+      host: 'local',
+      id: 'a-1',
+      project: '/home/u/marshal',
+      title: 'Clean up the fixtures',
+      kind: model.ThreadKind.session,
+      status: model.ThreadStatus.idle,
+      headline: 'A terminal is attached',
+      lastActive: DateTime.utc(2026, 11, 17, 4, 10),
+    );
+    await pump(
+      tester,
+      ThreadScreen(
+        thread: parent,
+        store: StackStore.seeded(childSnapshot()),
+        view: ThreadViewState(),
+        inspector: InspectorState(tab: InspectorTab.overview),
+        child: childModel(),
+        parentTitle: 'Clean up the fixtures',
+        onBack: () {},
+        onOpenSubagent: (_) {},
+      ),
+    );
+
+    final panel = find.byType(SessionOverviewPanel);
+    expect(panel, findsOneWidget);
+    // The child's own Running status is shown in the Session facts.
+    expect(
+      find.descendant(of: panel, matching: find.text('Running')),
+      findsOneWidget,
+    );
+    // The parent's Idle status and attached headline are never borrowed.
+    expect(
+      find.descendant(of: panel, matching: find.text('Idle')),
+      findsNothing,
+    );
+    expect(
+      find.descendant(of: panel, matching: find.text('Attached')),
+      findsNothing,
+    );
+    expect(
+      find.descendant(of: panel, matching: find.text('A terminal is attached')),
+      findsNothing,
+    );
   });
 }

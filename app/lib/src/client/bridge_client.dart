@@ -2662,6 +2662,38 @@ class BridgeClient {
     CoordinatorAttention.fromJson,
   );
 
+  /// GET /api/coordinator/peers/grants: the grants this daemon's owner has
+  /// issued to origins — per origin and project, whether factory work is
+  /// granted among the authorities (multi-host factory design H4, H9). The
+  /// credentials are never served: only their hashes are.
+  Future<CoordinatorPeerGrantList> coordinatorPeerGrants() => _objectOf(
+    '/api/coordinator/peers/grants',
+    CoordinatorPeerGrantList.fromJson,
+  );
+
+  /// POST /api/coordinator/peers/grants: grants one origin authority over
+  /// one project on this daemon, with the authorities the request carries.
+  /// The credential is shown once and the answer is never read back from a
+  /// list.
+  Future<CoordinatorPeerGrantIssued> issueCoordinatorPeerGrant(
+    CoordinatorPeerGrantRequest request,
+  ) => _objectOf(
+    '/api/coordinator/peers/grants',
+    CoordinatorPeerGrantIssued.fromJson,
+    method: 'POST',
+    body: request,
+  );
+
+  /// DELETE /api/coordinator/peers/grants/{id}: revokes one grant. Revoking
+  /// stops the origin's new work and stops its running factory workers on
+  /// this daemon (multi-host factory design H4, decision 5).
+  Future<CoordinatorPeerGrant> revokeCoordinatorPeerGrant(String id) =>
+      _objectOf(
+        '/api/coordinator/peers/grants/${Uri.encodeComponent(id)}',
+        CoordinatorPeerGrant.fromJson,
+        method: 'DELETE',
+      );
+
   /// GET /api/coordinator/tasks/{id}/assignments: the task's assignments, each
   /// reconciled against what the daemon holds, and the newest result the task
   /// delivered to its source thread.

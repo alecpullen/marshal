@@ -38,6 +38,7 @@ import 'src/model/handoff_choices.dart';
 import 'src/model/handoff_model.dart';
 import 'src/model/composer_model.dart';
 import 'src/model/drafts_model.dart';
+import 'src/model/host_grants_model.dart';
 import 'src/model/hosts_model.dart';
 import 'src/model/inbox_model.dart';
 import 'src/model/inspector_state.dart';
@@ -1651,7 +1652,11 @@ class _Sections {
         SettingsSectionKind.access: (state) =>
             AccessSection(model: models.access, state: state),
         SettingsSectionKind.factory: (state) =>
-            FactorySection(model: models.factory, state: state),
+            FactorySection(
+              model: models.factory,
+              state: state,
+              grants: models.hostGrants,
+            ),
         SettingsSectionKind.audit: (state) => AuditSection(
           model: models.audit,
           state: state,
@@ -1778,6 +1783,7 @@ class _Settings {
          client: client,
          urlHosts: urlHosts,
        ),
+       hostGrants = HostGrantsModel(client),
        environments = EnvironmentsModel(client),
        connections = ConnectionsModel(client, host: host),
        models = ModelsModel(client),
@@ -1841,11 +1847,18 @@ class _Settings {
     // The lanes are one setting, not a list of rows, so they load beside the
     // sections rather than in their loop.
     unawaited(factory.load());
+    // The factory work this host's owner grants other homes is its own read
+    // too, beside the sections (multi-host factory design H9, decision 4).
+    unawaited(hostGrants.load());
   }
 
   final FleetStore store;
   final GeneralPreferences preferences;
   final HostsModel hosts;
+
+  /// The factory work this host's owner grants other homes, per origin and
+  /// project (multi-host factory design H4, H9).
+  final HostGrantsModel hostGrants;
   final EnvironmentsModel environments;
   final ConnectionsModel connections;
   final ModelsModel models;
@@ -1896,6 +1909,7 @@ class _Settings {
     }
     agentRegistry.dispose();
     factory.dispose();
+    hostGrants.dispose();
   }
 }
 

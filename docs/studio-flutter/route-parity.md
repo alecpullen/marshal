@@ -77,6 +77,9 @@ issues, and so does a route the client issues that has no row.
 | POST | `/api/coordinator/tasks/X/assignments/X/retry` | retryCoordinatorAssignment |  |
 | GET | `/api/coordinator/sources/X/X` | coordinatorSourceView |  |
 | POST | `/api/coordinator/tasks/X/stop` | stopCoordinatorTask |  |
+| GET | `/api/coordinator/peers/grants` | coordinatorPeerGrants | the grants this daemon's owner issued, for Settings › Factory |
+| POST | `/api/coordinator/peers/grants` | issueCoordinatorPeerGrant | grants factory work to one origin for one project |
+| DELETE | `/api/coordinator/peers/grants/X` | revokeCoordinatorPeerGrant | revocation stops the origin's running factory workers on this host |
 | GET | `/api/daemon` | daemon |  |
 | GET | `/api/disk` | disk |  |
 | GET | `/api/events` | fleetEvents | sessionEvents streams it too |

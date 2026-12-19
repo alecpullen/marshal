@@ -1,5 +1,7 @@
 import '../../model/factory_settings_model.dart';
+import '../../model/host_grants_model.dart';
 import '../kit/kit.dart';
+import 'host_grants_block.dart';
 
 /// Settings' Factory section (F7 decision 7, queue plan 5): how many work items
 /// this host works on at once — its lanes — as a stepper from one lane to the
@@ -8,13 +10,26 @@ import '../kit/kit.dart';
 /// A lane is one work item being worked on at a time. The host runs as many at
 /// once as it has lanes and never more than it has agent slots, so the count
 /// stops at the limit the bridge reports, which is written beside it.
+///
+/// It is the host's own Settings, so its owner also sees there the factory
+/// work other homes are granted on this host, per origin and project, and can
+/// grant it or revoke it (multi-host factory design H9, decision 4).
 class FactorySection extends StatelessWidget {
-  const FactorySection({super.key, required this.model, this.state});
+  const FactorySection({
+    super.key,
+    required this.model,
+    this.state,
+    this.grants,
+  });
 
   final FactorySettingsModel model;
 
   /// The state the shell knows, when it knows more than the model does.
   final StateKind? state;
+
+  /// The factory work this host's owner grants other homes, or null in a
+  /// build that hands the section none.
+  final HostGrantsModel? grants;
 
   @override
   Widget build(BuildContext context) {
@@ -25,7 +40,13 @@ class FactorySection extends StatelessWidget {
         subtitle: 'How many work items this host works on at once',
         width: PageWidth.list,
         actions: const [],
-        children: _content(context),
+        children: [
+          ..._content(context),
+          if (grants case final grants?) ...[
+            const SizedBox(height: Space.s24),
+            HostGrantsBlock(model: grants, state: state),
+          ],
+        ],
       ),
     );
   }

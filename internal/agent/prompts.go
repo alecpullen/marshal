@@ -651,10 +651,11 @@ type SystemPromptOptions struct {
 	Narration bool
 }
 
-// narrationAddendum asks the model to open each tool-calling response with one
-// sentence saying what it is about to do, so the transcript can show that
-// sentence as the step's headline.
-const narrationAddendum = `When you call tools, begin that same response with one short sentence saying what you are about to do and why — for example: "Reading the parser to find where empty input is handled." Never send that sentence on its own without the tool calls. Do not add it to your final answer.`
+// narrationAddendum asks the model to narrate meaningful milestones while
+// letting tool activity show routine progress.
+const narrationAddendum = `Narrate milestones, not tool calls. Give a brief update when starting substantial work, changing direction based on a finding, hitting a blocker, or starting a long check. Use one short sentence to explain what matters and why, rather than repeating what the tools show.
+Skip narration for routine reads, searches, and quick checks. Don't restate an update for the next tool batch. A quick task may go straight to the answer.
+When an update accompanies tools, put it before the tool calls in the same response. If a blocker requires user input or stops the work, explain it directly instead of calling a tool just to attach narration. Don't repeat progress updates in the final answer.`
 
 func BuildSystemPrompt(role AgentRole, tools []registry.Tool, skillIndex *skills.Index, activeSkills []string, nativeTools bool) schema.ChatMessage {
 	return buildSystemPrompt(SystemPromptOptions{

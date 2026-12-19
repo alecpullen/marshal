@@ -353,13 +353,14 @@ func TestNarrationDirectiveInPrompt(t *testing.T) {
 			Role: RoleGeneral, NativeTools: native, Narration: narration, Access: defaultInteractionAccess(),
 		}).Content
 	}
-	if !strings.Contains(build(true, true), "begin that same response with one short sentence") {
-		t.Error("native prompt with narration on must carry the directive")
+	const milestoneGuidance = "Narrate milestones, not tool calls."
+	if prompt := build(true, true); !strings.Contains(prompt, milestoneGuidance) || !strings.Contains(prompt, "Skip narration for routine reads, searches, and quick checks.") {
+		t.Error("native prompt with narration on must encourage milestone updates and skip routine narration")
 	}
-	if strings.Contains(build(true, false), "begin that same response with one short sentence") {
+	if strings.Contains(build(true, false), milestoneGuidance) {
 		t.Error("narration_prompt = false must remove the directive")
 	}
-	if strings.Contains(build(false, true), "begin that same response with one short sentence") {
+	if strings.Contains(build(false, true), milestoneGuidance) {
 		t.Error("envelope mode must never carry the directive")
 	}
 }

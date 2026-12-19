@@ -70,7 +70,7 @@ func agentFrame(s *state) *frame {
 				SetBool:  func(v bool) { s.cfg.Agent.PlanFirst = v }},
 			{ID: "agent.narration_prompt", Title: "Narration prompt", Kind: kindToggle,
 				TomlPath: "agent.narration_prompt",
-				Desc:     "ask the model to say what it is about to do before each tool call (native tools); shown as the step headline",
+				Desc:     "ask for brief updates at meaningful milestones, not routine tool calls (native tools)",
 				GetBool:  func() bool { return s.cfg.Agent.NarrationPrompt },
 				SetBool:  func(v bool) { s.cfg.Agent.NarrationPrompt = v }},
 			{ID: "agent.intent_nudge", Title: "Intent nudge", Kind: kindToggle,

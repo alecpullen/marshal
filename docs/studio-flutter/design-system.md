@@ -216,7 +216,7 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `CheckStrip` | One block per CI check | Order is the forge's order; tooltip names each check |
 | `DiffView` | A unified diff | One row per line, in `mono`; a removed line is filled `diffRemoved` and an added one `diffAdded`; the gutter shows the line's number and, on a removed or added line, takes a comment. Unified only: there is no split view |
 | `GateList` | The gate's checks | One row per check: the state's icon in the state's colour, the check's name, its detail in mono at the right. The order is the gate's own |
-| `Rows` | A list of name, description, value, and optionally a day's `Spark` | Every settings-style list |
+| `Rows` | A list of name, description, value, and optionally a day's `Spark` or a row-local `trailing` control | Every settings-style list |
 | `RankedList` | A ranked list of work, with a drag handle and Move up/Move down on each row | The only list whose order a person sets. A row is its rank, its title and why it sits there in words; the list never re-sorts itself, and a move is reported to its caller as `from`/`to`. Dragging is never the only way: every row's arrows move it one place, so ranking works without a pointer. A row may name a `group` — a quiet `Label` separates it from a different neighbour's group, while one index space still spans every row — and may carry a `trailing` control, which sits beside the arrows on a wide row and under the title below `Layout.narrow`. Not for a list whose order someone else owns — that is `Rows` |
 | `NavRow` | A row of the sidebar | An icon, a label, an optional count; a project's row has a disclosure chevron instead of an icon. Only threads carry a status, in a `ThreadRow` |
 | `PageBody` | Title, subtitle, actions, content | Every page that is not a thread |
@@ -328,7 +328,9 @@ by line, never prose. Added for provider setup: `Field.secret`, the field whose
 text is drawn as dots, for a key or a token and never for text a person reads.
 Added for the visual fixes: `Field.search`, the one field
 without a label above it — the sidebar's search, which a leading magnifying
-glass names.
+glass names. Added for the backlog's priority: `RowItem.trailing`, a row-local
+control drawn under the description, such as a backlog entry's `PriorityPill`;
+null draws nothing, so a row without one is unchanged.
 
 Added in F5: `PrCard`'s **checks unavailable** state — the checks cannot be
 read, and the card says why in its own line. It is never drawn as passing and

@@ -27,7 +27,6 @@ FactoryItem _placed(String id, String host) => FactoryItem.fromJson({
 
 QueueRow _row(
   FactoryItem item, {
-  String hostID = 'home',
   bool lane = false,
   String? waiting,
 }) => QueueRow(

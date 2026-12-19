@@ -131,6 +131,10 @@ class _HostGrantsBlockState extends State<HostGrantsBlock> {
         style: e.body.tint(e.muted),
       ),
       const SizedBox(height: Space.s12),
+      if (switchState == StateKind.stale) ...[
+        const StateMessage.stale(age: 'a minute'),
+        const SizedBox(height: Space.s12),
+      ],
       body,
       if (loaded && !unavailable) ...[
         const SizedBox(height: Space.s20),

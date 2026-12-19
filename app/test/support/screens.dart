@@ -89,6 +89,7 @@ import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/floor_timeline_model.dart';
 import 'package:marshal_app/src/model/plan_progress.dart';
 import 'package:marshal_app/src/model/general_model.dart';
+import 'package:marshal_app/src/model/host_grants_model.dart';
 import 'package:marshal_app/src/model/hosts_model.dart';
 import 'package:marshal_app/src/model/library_model.dart';
 import 'package:marshal_app/src/model/marshal_model.dart';
@@ -151,6 +152,7 @@ import 'package:marshal_app/src/ui/settings/environment_designer.dart';
 import 'package:marshal_app/src/ui/settings/environments_section.dart';
 import 'package:marshal_app/src/ui/settings/factory_section.dart';
 import 'package:marshal_app/src/ui/settings/general_section.dart';
+import 'package:marshal_app/src/ui/settings/host_grants_block.dart';
 import 'package:marshal_app/src/ui/settings/hosts_section.dart';
 import 'package:marshal_app/src/ui/settings/models_section.dart';
 import 'package:marshal_app/src/ui/settings/network_section.dart';
@@ -3269,6 +3271,61 @@ final screens = <ScreenCase>[
           _parkedTranscript(ParkedTranscriptStatus.unavailable),
       StateKind.unauthorized: () =>
           _parkedTranscript(ParkedTranscriptStatus.unauthorized),
+    },
+  ),
+  // A worker's session on a host the home cannot reach: the last transcript
+  // the home can read, marked stale, and each state it can be in
+  // (multi-host factory design H9, decision 3).
+  ScreenCase(
+    name: 'parked worker transcript · unreachable host',
+    ready: () => _parkedTranscript(
+      ParkedTranscriptStatus.ready,
+      unreachableHost: 'strix',
+    ),
+    states: {
+      StateKind.loading: () => _parkedTranscript(
+        ParkedTranscriptStatus.loading,
+        unreachableHost: 'strix',
+      ),
+      StateKind.empty: () => _parkedTranscript(
+        ParkedTranscriptStatus.empty,
+        unreachableHost: 'strix',
+      ),
+      StateKind.stale: () => _parkedTranscript(
+        ParkedTranscriptStatus.stale,
+        unreachableHost: 'strix',
+      ),
+      StateKind.error: () => _parkedTranscript(
+        ParkedTranscriptStatus.error,
+        unreachableHost: 'strix',
+      ),
+      StateKind.unavailable: () => _parkedTranscript(
+        ParkedTranscriptStatus.unavailable,
+        unreachableHost: 'strix',
+      ),
+      StateKind.unauthorized: () => _parkedTranscript(
+        ParkedTranscriptStatus.unauthorized,
+        unreachableHost: 'strix',
+      ),
+    },
+  ),
+  // Settings › Factory's grants: the factory work this host's owner grants
+  // other homes, per origin and project (multi-host factory design H4, H9).
+  ScreenCase(
+    name: 'host grants',
+    ready: () => _hostGrants(),
+    states: {
+      for (final kind in requiredStates) kind: () => _hostGrants(state: kind),
+    },
+  ),
+  // The Floor's rack with two hosts, one of them unreachable (multi-host
+  // factory design H9, decision 1).
+  ScreenCase(
+    name: 'factory floor queue · by host',
+    ready: () => _floorQueueHosts(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorQueueHosts(state: kind),
     },
   ),
   ScreenCase(
@@ -9593,7 +9650,14 @@ Widget _floorPassStuck({StateKind? state}) => FloorScreen(
 
 /// The parked-worker transcript in [status]. A held transcript is the thread
 /// fixture's, read 4m before the screen's clock.
-Widget _parkedTranscript(ParkedTranscriptStatus status) {
+///
+/// [unreachableHost] names the host the home cannot reach, when that is why
+/// the saved transcript is shown: it is marked stale and says so
+/// (multi-host factory design H9, decision 3).
+Widget _parkedTranscript(
+  ParkedTranscriptStatus status, {
+  String? unreachableHost,
+}) {
   final held =
       status == ParkedTranscriptStatus.ready ||
       status == ParkedTranscriptStatus.stale;
@@ -9616,9 +9680,160 @@ Widget _parkedTranscript(ParkedTranscriptStatus status) {
       density: Density.comfortable,
       now: DateTime.utc(2026, 12, 10, 9, 30),
       host: 'studio-box',
+      unreachableHost: unreachableHost,
       live: () => const SizedBox.shrink(),
     ),
   );
+}
+
+/// Settings › Factory's grants (multi-host factory design H4, H9): the factory
+/// work this host's owner grants other homes, per origin and project, in each
+/// state a screen shows.
+Widget _hostGrants({StateKind? state}) {
+  final loading = state == StateKind.loading;
+  final error = state == StateKind.error;
+  final unavailable = state == StateKind.unavailable;
+  final unauthorized = state == StateKind.unauthorized;
+  final empty = state == StateKind.empty;
+  final noRows = loading || empty || error || unavailable || unauthorized;
+  final model = HostGrantsModel.fixture(
+    rows: noRows
+        ? const []
+        : const [
+            HostGrantRow(
+              id: 'g-1',
+              origin: 'home-instance',
+              projectID: '/home/u/alpha',
+              factoryWorker: true,
+              revoked: false,
+            ),
+            HostGrantRow(
+              id: 'g-2',
+              origin: 'other-home',
+              projectID: '/home/u/alpha',
+              factoryWorker: true,
+              revoked: true,
+            ),
+          ],
+    loaded: !(loading || error || unavailable || unauthorized),
+    unavailable: unavailable,
+    error: error ? 'The grants could not be read.' : null,
+  );
+  return SingleChildScrollView(
+    child: SizedBox(
+      width: 720,
+      child: HostGrantsBlock(model: model, state: state),
+    ),
+  );
+}
+
+/// The Floor's rack with two hosts, one of them unreachable (multi-host
+/// factory design H9): the lanes are grouped by host, each group is headed by
+/// its host's name, reachability and capacity, and the unreachable host's
+/// items wait.
+Widget _floorQueueHosts({StateKind? state}) {
+  FactoryItem placed(String id, String host, String title) =>
+      FactoryItem.fromJson({
+        ...factoryItem(
+          id: id,
+          title: title,
+          state: 'implementing',
+        ).toJson(),
+        'placement': {
+          'instanceId': 'inst-$host',
+          'name': host,
+          'at': '2026-12-20T09:00:00Z',
+        },
+      });
+  final strix = placed('wo-41', 'strix', 'Strix order');
+  final mac = placed('wo-42', 'mac', 'Mac order');
+  final model = buildFloorModel(
+    items: [
+      (host: 'studio-box', item: strix),
+      (host: 'studio-box', item: mac),
+    ],
+    independentAgents: const [],
+    hosts: [
+      HostCapacity(
+        host: 'studio-box',
+        reach: HostReach.live,
+        lastContact: shellNow,
+        threads: 2,
+        needsYou: 0,
+      ),
+      HostCapacity(
+        host: 'strix',
+        reach: HostReach.live,
+        lastContact: shellNow,
+        threads: 1,
+        needsYou: 0,
+      ),
+      HostCapacity(
+        host: 'mac',
+        reach: HostReach.unreachable,
+        lastContact: shellNow,
+        threads: 1,
+        needsYou: 0,
+      ),
+    ],
+    needsYouCount: 0,
+    readyPullCount: 0,
+    queueRows: [
+      QueueRow(
+        entry: contract.FactoryQueueEntry.fromJson({
+          'itemId': 'wo-41',
+          'rank': 'a0',
+          'lane': true,
+        }),
+        item: strix,
+        on: const [],
+      ),
+      QueueRow(
+        entry: contract.FactoryQueueEntry.fromJson({
+          'itemId': 'wo-42',
+          'rank': 'a1',
+          'lane': false,
+          'waiting': 'unreachable',
+          'hostReach': {
+            'host': 'mac',
+            'since': '2026-12-20T11:00:00Z',
+          },
+        }),
+        item: mac,
+        on: const [],
+      ),
+    ],
+    lanes: 3,
+    held: 1,
+    queueHost: 'studio-box',
+    hostLanes: const {'strix': 1, 'mac': 2},
+    hostCapacities: [
+      contract.FactoryHostCapacity.fromJson({
+        'host': 'strix',
+        'instanceId': 'inst-strix',
+        'slotLimit': 4,
+        'freeSlots': 2,
+        'freeDisk': 12 * 1024 * 1024 * 1024,
+        'diskKnown': true,
+        'memoryAvailable': 8 * 1024 * 1024 * 1024,
+        'observedAt': '2026-12-20T10:00:00Z',
+      }),
+    ],
+    statuses: {
+      ('studio-box', 'wo-42'): contract.FactoryItemStatus.fromJson({
+        'itemId': 'wo-42',
+        'waitingOn': 'unreachable',
+        'waitingSince': '2026-12-20T11:00:00Z',
+        'retryNeedsRounds': false,
+        'unpushed': 0,
+        'unpushedKnown': false,
+        'observedAt': '2026-12-20T11:00:00Z',
+        'hostReach': {'host': 'mac', 'since': '2026-12-20T11:00:00Z'},
+      }),
+    },
+    now: shellNow,
+  );
+  return _queuePage(model, state: state, view: FloorQueueView.lanes);
 }
 
 /// The edges sheet's fixture: a draft setting its needs among the other orders

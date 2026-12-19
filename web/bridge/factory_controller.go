@@ -4770,7 +4770,7 @@ func (c *FactoryController) Quiesce() error {
 					next.State = factoryDelegatedUncertain
 					last.Delegated = &next
 				}
-				factoryDecision(dst, "recovery", "bridge shut down before effect outcome was confirmed", c.now())
+				factoryDecision(dst, "recovery", factoryShutdownUnconfirmed, c.now())
 				return nil
 			})
 			if errors.Is(err, ErrFactoryConflict) {

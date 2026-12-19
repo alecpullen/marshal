@@ -1,0 +1,307 @@
+package bridge
+
+// A cancellation or a bridge shutdown that interrupts an effect leaves it
+// journalled uncertain with a recovery decision a person cannot clear: a retry
+// refuses an uncertain effect, a check finds no outcome to read, and an
+// attestation is refused while the worker's runtime is live. The recovery pass
+// now classifies a cancelled effect from the observation it already reads, so a
+// worker proven idle or absent is settled without asking anyone, and only a
+// genuine ambiguity reaches a person (factory cancel reconciliation).
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+)
+
+// cancelReason is the sentence a dispatch the caller's context cancelled
+// journalled: the bridge's rendering of the context's error inside the
+// uncertain outcome (the shape strix's journal holds 31 times).
+const cancelReason = "factory effect outcome uncertain: context canceled"
+
+// cancelReconcileEffects observes one fixed reading: what the recovery pass
+// reads about an item's workers and its repository.
+type cancelReconcileEffects struct {
+	observation FactoryObservation
+	observes    int
+}
+
+func (f *cancelReconcileEffects) Observe(context.Context, FactoryItem) (FactoryObservation, error) {
+	f.observes++
+	return f.observation, nil
+}
+
+func (f *cancelReconcileEffects) Execute(context.Context, FactoryItem, FactoryEffect) (FactoryOutcome, error) {
+	return FactoryOutcome{}, ErrFactoryRefused
+}
+
+// cancelIdleObservation is a worker that is proven to be running nothing: the
+// runtime is known, its turn is idle, and its active work is known and idle.
+func cancelIdleObservation() FactoryObservation {
+	return FactoryObservation{BaseSHA: "base", RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true}
+}
+
+// cancelReconcileItem journals one item whose newest effect is journalled
+// uncertain by a cancellation: the recovery event no older than the effect
+// records the reason the effect was left uncertain, exactly as a cancelled
+// dispatch or a bridge shutdown writes it.
+func cancelReconcileItem(t *testing.T, s *FactoryStore, effect FactoryEffect, reason string, shape func(*FactoryItem)) FactoryItem {
+	t.Helper()
+	req := factoryReq()
+	req.RequestID, req.Title = "cancel-"+effect.ID, "cancel "+effect.Kind
+	req.Config.TargetBranch = "main"
+	created, err := s.Create(req, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 17, 7, 24, 19, 0, time.UTC)
+	w := FactoryWorker{AgentID: "impl", SessionID: "s1", Role: "implementer", SpawnEffectID: "spawn"}
+	if effect.Worker == nil {
+		effect.Worker = &w
+	}
+	if effect.Status == "" {
+		effect.Status = "uncertain"
+	}
+	if effect.CreatedAt.IsZero() {
+		effect.CreatedAt = at
+	}
+	saved, err := s.Update(created.ID, "cancel-reconcile", created.Version, json.RawMessage(`{"cancelReconcile":true}`), func(dst *FactoryItem) error {
+		dst.State = "recovering"
+		dst.Branch = "marshal/factory/" + created.ID
+		dst.BaseSHA = "base"
+		dst.Approvals = []FactoryApproval{{Revision: 1, Plan: req.Plan, Spec: req.Spec, PlanHash: FactoryPlanHash(req.Plan, req.Spec), Config: req.Config, ApprovedAt: at}}
+		dst.Grants = []FactoryGrant{{ID: "initial", AdditionalRounds: 5}}
+		dst.Workers = []FactoryWorker{w}
+		dst.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, ImplementEffectID: effect.ID, BaseSHA: "base"}}
+		dst.Effects = []FactoryEffect{
+			{ID: "spawn", Kind: "spawn", Status: "completed", WorkerRole: "implementer", Outcome: &FactoryOutcome{EffectID: "spawn", Confirmed: true, Worker: &w}},
+			effect,
+		}
+		factoryDecision(dst, "recovery", reason, effect.CreatedAt.Add(time.Second))
+		if shape != nil {
+			shape(dst)
+		}
+		return nil
+	}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return saved
+}
+
+// cancelReconcileIn runs one recovery pass over an item journalled in s, so a
+// test can read the item the same store now holds.
+func cancelReconcileIn(t *testing.T, s *FactoryStore, item FactoryItem, obs FactoryObservation) (FactoryItem, *cancelReconcileEffects) {
+	t.Helper()
+	fx := &cancelReconcileEffects{observation: obs}
+	c := NewFactoryController(s, fx, func() time.Time { return item.Effects[len(item.Effects)-1].CreatedAt.Add(time.Hour) })
+	if _, err := c.reconcile(context.Background(), item, false, ""); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	got, err := s.Get(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got, fx
+}
+
+// cancelHistoryEvent reports the newest history entry of kind for the effect.
+func cancelHistoryEvent(item FactoryItem, kind, effectID string) (FactoryEvent, bool) {
+	for n := len(item.History) - 1; n >= 0; n-- {
+		if h := item.History[n]; h.Kind == kind && h.EffectID == effectID {
+			return h, true
+		}
+	}
+	return FactoryEvent{}, false
+}
+
+// TestCancelReconcileResumesIdleOrAbsent covers the lifecycle effects a
+// cancellation interrupted (D1): a park completes on a worker that is gone or
+// proven parked and is sent again otherwise, and a resume completes on a live
+// runtime of the session it reloads and is sent again when the worker was taken
+// by a restart. Neither raises a decision and neither sends anything twice.
+func TestCancelReconcileResumesIdleOrAbsent(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		kind        string
+		observation FactoryObservation
+		wantStatus  string
+		wantParked  bool
+		wantState   string
+	}{
+		{
+			name:        "a park whose worker a restart took completes",
+			kind:        "park",
+			observation: FactoryObservation{BaseSHA: "base", AbsentWorkers: []string{"impl"}},
+			wantStatus:  "completed",
+			wantParked:  true,
+			wantState:   "queued",
+		},
+		{
+			name:        "a park of an idle worker is sent again",
+			kind:        "park",
+			observation: cancelIdleObservation(),
+			wantStatus:  "prepared",
+			wantState:   "queued",
+		},
+		{
+			name: "a resume whose worker is live on its session completes",
+			kind: "resume",
+			observation: FactoryObservation{BaseSHA: "base", RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true,
+				LiveRuntimes: []string{"impl"},
+				Workers:      []FactoryWorker{{AgentID: "impl", SessionID: "s1", Role: "implementer", SpawnEffectID: "spawn", Parked: true}}},
+			wantStatus: "completed",
+			wantState:  "implementing",
+		},
+		{
+			name:        "a resume whose worker a restart took is sent again",
+			kind:        "resume",
+			observation: FactoryObservation{BaseSHA: "base", AbsentWorkers: []string{"impl"}},
+			wantStatus:  "prepared",
+			wantState:   "implementing",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := OpenFactoryStore(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			item := cancelReconcileItem(t, s, FactoryEffect{ID: tc.kind + "-1", Kind: tc.kind, WorkerRole: "implementer"}, cancelReason, nil)
+			got, _ := cancelReconcileIn(t, s, item, tc.observation)
+
+			last := got.Effects[len(got.Effects)-1]
+			if last.Status != tc.wantStatus {
+				t.Fatalf("the %s is %q, want %q: %+v", tc.kind, last.Status, tc.wantStatus, last)
+			}
+			if got.Decision != nil {
+				t.Fatalf("a cancelled %s raised a decision for a person: %+v", tc.kind, got.Decision)
+			}
+			if got.State != tc.wantState {
+				t.Fatalf("state = %q, want %q", got.State, tc.wantState)
+			}
+			if tc.wantStatus == "completed" {
+				if last.Outcome == nil || !last.Outcome.Confirmed {
+					t.Fatalf("the settled %s carries outcome %+v, want a confirmed one", tc.kind, last.Outcome)
+				}
+				if tc.kind == "resume" && (last.Outcome.Worker == nil || last.Outcome.Worker.AgentID != "impl") {
+					t.Fatalf("the settled resume carries worker %+v, want the live runtime's", last.Outcome.Worker)
+				}
+			}
+			if tc.wantParked && !got.Workers[0].Parked {
+				t.Fatalf("the worker the park settled was not parked: %+v", got.Workers[0])
+			}
+			event, ok := cancelHistoryEvent(got, factoryCancelReconciledEvent, last.ID)
+			if !ok {
+				t.Fatalf("no cancel_reconciled entry was journalled: %+v", got.History)
+			}
+			if tc.wantStatus == "prepared" && !strings.Contains(event.Message, "sent again") {
+				t.Fatalf("the cancel_reconciled entry = %q, want it to say the step is sent again", event.Message)
+			}
+			if tc.wantStatus == "completed" && !strings.Contains(event.Message, "settled") {
+				t.Fatalf("the cancel_reconciled entry = %q, want it to say the step settled", event.Message)
+			}
+		})
+	}
+}
+
+// TestCancelReconcileLeavesExecutingEffectAlone covers the guard a cancelled
+// effect shares with a drain refusal: an execution still in flight in this
+// process is never settled and never sent again, so recovery leaves it as it
+// stands for the pass that is running it.
+func TestCancelReconcileLeavesExecutingEffectAlone(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	item := cancelReconcileItem(t, s, FactoryEffect{ID: "park-1", Kind: "park", WorkerRole: "implementer"}, cancelReason, nil)
+	obs := FactoryObservation{BaseSHA: "base", AbsentWorkers: []string{"impl"}}
+	c := NewFactoryController(s, &cancelReconcileEffects{observation: obs}, time.Now)
+	c.execCancels["park-1"] = func() {}
+	if _, err := c.reconcile(context.Background(), item, false, ""); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Get(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last := got.Effects[len(got.Effects)-1]; last.Status != "uncertain" || last.Outcome != nil {
+		t.Fatalf("an effect still executing in this process was settled: %+v", last)
+	}
+	if _, ok := cancelHistoryEvent(got, factoryCancelReconciledEvent, "park-1"); ok {
+		t.Fatalf("an executing effect was reconciled: %+v", got.History)
+	}
+	if got.Workers[0].Parked {
+		t.Fatal("an executing effect's worker was marked parked")
+	}
+}
+
+// TestCancelReconcileDefersToCollectWhenTurnNamed covers the worker turn whose
+// turn the journal named: collecting the turn is the proof of what the step did,
+// so the cancellation classifies nothing and never sends a turn that may have
+// run a second time.
+func TestCancelReconcileDefersToCollectWhenTurnNamed(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	item := cancelReconcileItem(t, s, FactoryEffect{
+		ID: "implement-1", Kind: "implement", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1,
+		TurnID: "turn-1", PreTurn: &FactoryPreTurn{OldFinalID: "final:turn-0", StackIndex: 1},
+	}, cancelReason, nil)
+	got, _ := cancelReconcileIn(t, s, item, cancelIdleObservation())
+
+	last := got.Effects[len(got.Effects)-1]
+	if last.Status != "uncertain" || last.Outcome != nil {
+		t.Fatalf("a turn the journal named was settled by the cancellation: %+v", last)
+	}
+	if _, ok := cancelHistoryEvent(got, factoryCancelReconciledEvent, "implement-1"); ok {
+		t.Fatalf("a turn the journal named was reconciled as a cancellation: %+v", got.History)
+	}
+	if len(got.Effects) != 2 {
+		t.Fatalf("a turn the journal named was dispatched a second time: %d effects", len(got.Effects))
+	}
+}
+
+// TestCancelReconcileEscalatesUnknownRemoteMutation covers a mutating effect
+// whose observation proves nothing: a cancelled publish that neither landed nor
+// stayed unchanged stays the person's question, and the decision now names the
+// fact the observation lacks rather than a generic sentence (D2).
+func TestCancelReconcileEscalatesUnknownRemoteMutation(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	item := cancelReconcileItem(t, s, FactoryEffect{
+		ID: "publish-1", Kind: "publish", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1,
+		ExpectedHead: "expected",
+	}, cancelReason, func(i *FactoryItem) {
+		i.PRs = []FactoryPR{{Number: 1, NodeID: "node-1", HeadRef: i.Branch, BaseRef: "main", State: "open", Draft: true, HeadSHA: "expected", BaseSHA: "base"}}
+	})
+	// A dirty checkout is neither clean nor a remote at the recorded head, so
+	// nothing proves whether the push landed.
+	obs := cancelIdleObservation()
+	obs.Dirty = true
+	obs.HeadSHA = "other"
+	obs.RemoteHead = "elsewhere"
+	got, _ := cancelReconcileIn(t, s, item, obs)
+
+	last := got.Effects[len(got.Effects)-1]
+	if last.Status != "uncertain" {
+		t.Fatalf("an unproved publish was settled: %q %+v", last.Status, last)
+	}
+	if got.Decision == nil || got.Decision.Kind != "recovery" {
+		t.Fatalf("decision = %+v, want the recovery question to stand", got.Decision)
+	}
+	if got.Workers[0].Parked {
+		t.Fatal("an unproved publish's worker was parked")
+	}
+	if len(got.Effects) != 2 {
+		t.Fatalf("an unproved publish was derived a second time: %d effects", len(got.Effects))
+	}
+}

@@ -12759,6 +12759,7 @@ class FactoryEffect {
     this.stallRetries,
     this.stallCause,
     this.checkpoint,
+    this.failureCode,
   });
 
   /// Outcome retains accepted stop reasons and confirmed adapter evidence.
@@ -12839,6 +12840,14 @@ class FactoryEffect {
   /// recorded head, PR or round head, and omitted when empty, so a record
   /// journalled before it keeps its bytes.
   final String? checkpoint;
+  /// FailureCode is the machine-readable reason a worker effect's result was
+  /// refused, in the closed vocabulary below: review_checkout_changed for a
+  /// review whose checkout head moved off the head the effect was dispatched
+  /// for, and outcome_unconfirmed for an outcome the bridge could not confirm
+  /// (factory stop recovery R3, D3). It is optional and omitted when empty,
+  /// so a record journalled before it existed keeps its bytes and a client
+  /// falls back to the decision's own prose.
+  final String? failureCode;
 
   factory FactoryEffect.fromJson(Map<String, dynamic> json) {
     return FactoryEffect(
@@ -12886,6 +12895,7 @@ class FactoryEffect {
       stallRetries: (json['stallRetries'] as num?)?.toInt(),
       stallCause: json['stallCause'] as String?,
       checkpoint: json['checkpoint'] as String?,
+      failureCode: json['failureCode'] as String?,
     );
   }
 
@@ -12937,6 +12947,9 @@ class FactoryEffect {
     }
     if (checkpoint != null) {
       json['checkpoint'] = checkpoint;
+    }
+    if (failureCode != null) {
+      json['failureCode'] = failureCode;
     }
     return json;
   }

@@ -4000,3 +4000,33 @@ func TestAdvanceFactoryRetriesFailedReviewInsteadOfImplementing(t *testing.T) {
 		t.Fatalf("role %q, want the reviewer", e.WorkerRole)
 	}
 }
+
+// TestFactoryParkedStaleReviewerSpawnsFreshReviewer pins #577's preflight beside
+// the stale-review settlement: a parked reviewer whose spawn head differs from
+// the round's head still derives a fresh reviewer at the round's head, without
+// the round number or the approval revision advancing.
+func TestFactoryParkedStaleReviewerSpawnsFreshReviewer(t *testing.T) {
+	now := time.Now().UTC()
+	i := loopItem()
+	i.State = "reviewing"
+	i.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-now"}}
+	reviewer := FactoryWorker{AgentID: "rev-1", SessionID: "s-rev", Role: "reviewer", SpawnEffectID: "spawn-1", Parked: true}
+	i.Workers = []FactoryWorker{reviewer}
+	i.Effects = []FactoryEffect{
+		{ID: "spawn-1", Kind: "spawn", Status: "completed", WorkerRole: "reviewer", Worker: &reviewer, ExpectedHead: "head-old"},
+		{ID: "park-1", Kind: "park", Status: "completed", WorkerRole: "reviewer", Worker: &reviewer, ResumeTo: "review"},
+	}
+	got, e, err := AdvanceFactory(i, FactoryObservation{RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e == nil || e.Kind != "spawn" || e.WorkerRole != "reviewer" {
+		t.Fatalf("a parked stale reviewer derived %+v, want a fresh reviewer", e)
+	}
+	if e.ExpectedHead != "head-now" {
+		t.Fatalf("the fresh reviewer expects %q, want the round's head", e.ExpectedHead)
+	}
+	if e.ApprovalRevision != 1 || len(got.Rounds) != 1 || got.Rounds[0].Number != 1 {
+		t.Fatalf("the fresh reviewer advanced the round or approval revision: %+v", got.Rounds)
+	}
+}

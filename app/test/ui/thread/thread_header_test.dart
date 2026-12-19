@@ -1,6 +1,7 @@
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/model/thread_ref.dart' as model;
+import 'package:marshal_app/src/model/thread_view_state.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/thread/thread_header.dart';
 
@@ -32,6 +33,8 @@ void main() {
     WidgetTester tester,
     model.ThreadRef threadRef, {
     double width = 1200,
+    Density density = Density.comfortable,
+    void Function(Density)? onDensityChanged,
   }) async {
     tester.view.physicalSize = Size(width, 200);
     tester.view.devicePixelRatio = 1;
@@ -39,7 +42,11 @@ void main() {
     await tester.pumpWidget(
       EmberApp(
         brightness: Brightness.light,
-        home: ThreadHeader(thread: threadRef),
+        home: ThreadHeader(
+          thread: threadRef,
+          density: density,
+          onDensityChanged: onDensityChanged,
+        ),
       ),
     );
   }
@@ -141,6 +148,34 @@ void main() {
           'the title needs ${drawn.getMaxIntrinsicWidth(double.infinity)} '
           'but was given ${drawn.size.width}',
     );
+  });
+
+  testWidgets('the header control offers Conversation, Activity and Detailed', (
+    tester,
+  ) async {
+    final chosen = <Density>[];
+    await pumpHeader(
+      tester,
+      thread(),
+      density: Density.comfortable,
+      onDensityChanged: chosen.add,
+    );
+
+    // The visible label in force is the current level's word.
+    expect(find.text('Activity'), findsOneWidget);
+
+    await tester.tap(find.text('Activity'));
+    await tester.pump();
+    await tester.pump();
+
+    // All three visible labels are offered.
+    expect(find.text('Conversation'), findsOneWidget);
+    expect(find.text('Detailed'), findsOneWidget);
+
+    await tester.tap(find.text('Detailed'));
+    await tester.pump();
+    await tester.pump();
+    expect(chosen, [Density.full]);
   });
 
   testWidgets('a narrow planning thread hands off only when nothing stands in '

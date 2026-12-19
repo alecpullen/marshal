@@ -3714,6 +3714,17 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 		return i, nil
 	}
 	if outcome.Error != "" {
+		if e.Kind == "review" && outcome.FailureCode == factoryFailureReviewCheckoutChanged {
+			// A review whose checkout head differed from the one it was
+			// dispatched for, proved by the idle exact reviewer, is a definite
+			// invalid review: its stale report is discarded as evidence no one
+			// can use, the reviewer is parked through the normal park effect,
+			// and the machine-readable failure code is recorded on the effect.
+			// The next derivation starts a fresh reviewer at the round's head,
+			// spending no repair round and asking nothing of a person (factory
+			// stop recovery F2, R2, R3).
+			return settleStaleReview(i, e, outcome, effectID, now)
+		}
 		// The check is evidence about the round whether or not the push that
 		// followed it worked. A round whose check passed and whose push then
 		// failed was still checked, and the round says so rather than reading as
@@ -7184,11 +7195,31 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 		}
 		out.Error = runErr.Error()
 		out.EffectID = e.ID
+		var checkoutChanged *factoryReviewCheckoutChangedError
+		var staleCheckout *factoryReviewCheckoutStaleError
+		switch {
+		case errors.As(runErr, &checkoutChanged):
+			out.FailureCode = factoryFailureReviewCheckoutChanged
+		case errors.As(runErr, &staleCheckout):
+			// The mismatch proved nothing about the reviewer being idle, so
+			// the outcome stays unconfirmed and the recovery decision stands:
+			// the copy never claims a replacement the bridge cannot promise
+			// (factory stop recovery R2, R3).
+			out.FailureCode = factoryFailureOutcomeUnconfirmed
+		}
 		if errors.Is(runErr, ErrFactoryInvalidResult) || errors.Is(runErr, ErrFactoryWorkerFailed) {
 			out.Confirmed = true
 		} else if !errors.Is(runErr, ErrFactoryRefused) {
 			_, _ = c.internalUpdate(dispatched, "uncertain", func(dst *FactoryItem) error {
-				dst.Effects[len(dst.Effects)-1].Status = "uncertain"
+				last := &dst.Effects[len(dst.Effects)-1]
+				last.Status = "uncertain"
+				last.FailureCode = out.FailureCode
+				if last.FailureCode == "" && (last.Kind == "implement" || last.Kind == "describe" || last.Kind == "review") {
+					// The step's outcome could not be confirmed: the cause
+					// names the step rather than falling back to a catch-all
+					// recovery (factory stop recovery R3, R4).
+					last.FailureCode = factoryFailureOutcomeUnconfirmed
+				}
 				factoryDecision(dst, "recovery", runErr.Error(), c.now())
 				return nil
 			})

@@ -9,7 +9,7 @@ import '../client/contract.g.dart' show DaemonInfo;
 import 'age.dart';
 import 'fleet_store.dart' show describeFailure;
 import 'section_model.dart';
-import 'thread_view_state.dart' show Density;
+import 'thread_view_state.dart';
 
 /// How the window is coloured: as the system is, or as the person chose
 /// (design-system.md §2).
@@ -70,11 +70,7 @@ class GeneralPreferences extends ChangeNotifier {
   };
 
   /// The density's name, as the thread screen names it.
-  String get densityWords => switch (_density) {
-    Density.outline => 'Outline',
-    Density.comfortable => 'Comfortable',
-    Density.full => 'Full',
-  };
+  String get densityWords => _density.words;
 
   void setAppearance(Appearance next) {
     if (next == _appearance) return;
@@ -405,18 +401,18 @@ class GeneralModel extends SectionModel<GeneralSetting> {
       choices: const [
         GeneralChoice(
           value: 'outline',
-          label: 'Outline',
-          about: 'Headlines only: a step’s first line, a tool’s name',
+          label: 'Conversation',
+          about: 'Messages, outcomes and risks; routine calls left out',
         ),
         GeneralChoice(
           value: 'comfortable',
-          label: 'Comfortable',
-          about: 'Headlines and their one line of context',
+          label: 'Activity',
+          about: 'Activity in collapsible groups',
         ),
         GeneralChoice(
           value: 'full',
-          label: 'Full',
-          about: 'Everything a row carries',
+          label: 'Detailed',
+          about: 'Every recorded operation and timing',
         ),
       ],
       note:

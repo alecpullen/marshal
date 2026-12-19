@@ -145,14 +145,16 @@ void main() {
       ),
     );
 
-    // The affordance names what it does, and its tooltip says so too.
-    expect(find.text('Open'), findsOneWidget);
+    // A compact child link names the child, and its tooltip says what it
+    // does; it is never the generic Open card.
+    expect(find.text('Open'), findsNothing);
+    expect(find.text('Subagent #7'), findsOneWidget);
     final tip = tester.widget<Tip>(
-      find.ancestor(of: find.text('Open'), matching: find.byType(Tip)),
+      find.ancestor(of: find.text('Subagent #7'), matching: find.byType(Tip)),
     );
     expect(tip.message, 'Open this subagent’s conversation');
 
-    await tester.tap(find.text('Open'));
+    await tester.tap(find.text('Subagent #7'));
     await tester.pump();
 
     expect(opened, [7]);

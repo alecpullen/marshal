@@ -132,9 +132,11 @@ func factoryHostLackName(names []string, name string) bool {
 // floor or has no free lane (multi-host factory design H5, decisions 1-3).
 //
 // A stale or failed report is unknown capacity, so the host admits nothing
-// new; the lacks the home can state without it are still named beside
-// "capacity": the grant, and the project and workspace its last answer named
-// (design H5, decision 3).
+// new; the lacks the home can still state beside "capacity" are the project
+// and workspace the host's last answer named, and the grant where the home
+// can state it statically: a peer host registered under no grant lacks it,
+// while one registered under a grant that has never answered names only
+// "capacity" (design H5, decision 3).
 func (c *FactoryController) factoryHostLacks(i FactoryItem, host string) []string {
 	cap, ok := c.hostCapacity(host)
 	known := ok

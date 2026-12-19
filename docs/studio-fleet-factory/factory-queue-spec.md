@@ -64,10 +64,10 @@ is honoured as the slot limit and reported as such.
 decision 2); the factory's total is their sum, and a host with no entry uses the
 single `lanes` value on the local host and none on every other host. A
 one-host factory whose settings name `hostLanes` counts lanes per host too:
-its local host answers a capacity report and runs the smaller of its setting
-and the report's free slots, so host settings with `hostLanes` never report a
-count the scheduler does not use. With one host and no `hostLanes`, lanes
-behave exactly as before.
+its local host answers a capacity report and runs the smaller of its setting,
+the report's free slots and its `laneCeiling` (§3.1), so host settings with
+`hostLanes` never report a count the scheduler does not use. With one host and
+no `hostLanes`, lanes behave exactly as before.
 `memoryFloor` is the least memory a host must leave available for lanes
 (1 GiB by default). A host's effective lanes are the smaller of its setting
 and its free slots from its capacity report, and zero while it is below its disk
@@ -122,13 +122,14 @@ every later effect goes to that host. An item placed on no host waits for a
 lane and says why: the queue entry's `waiting` is `host` and `lacks` names
 what each host lacks — the project, the grant, the workspace, its capacity
 report, its floors or a free lane; a stale or unknown report is `capacity`
-beside whatever the home can still state statically (the grant, and the project
-and workspace the host's last answer named). A peer host that has never
-answered is not reported as lacking the grant: it was registered under the
-grant its owner issued, so its wait names only `capacity` until its first
-answer says which of the home's projects that grant is for, and only a peer
-host registered under no grant lacks the grant beside it. An item placed on a
-host that no longer admits it waits on its host the same way — `waiting` is
+beside whatever the home can still state statically (the project and workspace
+the host's last answer named, and the grant where the home states it
+statically). A peer host that has never answered is not reported as lacking
+the grant: it was registered under the grant its owner issued, so its wait
+names only `capacity` until its first answer says which of the home's
+projects that grant is for, and only a peer host registered under no grant
+lacks the grant beside it. An item placed on a host that no longer admits it
+waits on its host the same way — `waiting` is
 `host` and `lacks` names that host's lacks — while a placed host with no free
 lane, and no other lack, leaves the item waiting for a `lane` there. This is
 so only when lanes are counted per host: with one host and no `hostLanes`, no

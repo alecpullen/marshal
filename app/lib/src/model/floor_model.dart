@@ -147,6 +147,86 @@ class FloorLaneSlot {
   bool get filled => itemID != null;
 }
 
+/// One host's lanes on the Floor's rack (multi-host factory design H9,
+/// decision 1): the host's name, whether the home can reach it, what its last
+/// capacity report said it can run, and its lanes in the host's own numbering.
+@immutable
+class FloorHostRack {
+  const FloorHostRack({
+    required this.host,
+    required this.lanes,
+    required this.held,
+    this.unreachableSince,
+    this.capacity,
+  });
+
+  /// The host's name, as the home names it in an item's placement.
+  final String host;
+
+  /// One slot per lane the host runs, in the host's own 1-based numbering.
+  final List<FloorLaneSlot> lanes;
+
+  /// How many of its lanes an order holds now.
+  final int held;
+
+  /// When the home last knew this host unreachable, or null when it is
+  /// reachable or the home has not said.
+  final DateTime? unreachableSince;
+
+  /// The host's last capacity report, or null when the host never answered.
+  final FactoryHostCapacity? capacity;
+
+  /// Whether the home cannot reach the host now.
+  bool get unreachable => unreachableSince != null;
+
+  /// How many of the host's lanes are free now.
+  int get free => lanes.where((lane) => !lane.filled).length;
+
+  /// Whether the home reports how many lanes it runs here: a host whose lanes
+  /// it has not set runs none, and the rack says so rather than drawing an
+  /// empty host as a host with nothing to run.
+  bool get hasLanes => lanes.isNotEmpty;
+
+  /// What the host's last report says it can run, in words: its free agent
+  /// slots, the disk above its floor and the memory it has. Each part the
+  /// host could not measure is left out, and a host that never answered says
+  /// it reported no capacity.
+  String get capacityWords => hostCapacityWords(capacity);
+}
+
+/// The words one host's capacity report is shown in: its free agent slots,
+/// the free disk above its floor and the memory available. Each part the host
+/// could not measure is left out rather than read as zero, and a host that
+/// never answered says so.
+String hostCapacityWords(FactoryHostCapacity? cap) {
+  if (cap == null) return 'no capacity reported';
+  final parts = <String>[
+    cap.freeSlots == 1 ? '1 free slot' : '${cap.freeSlots} free slots',
+    if (cap.diskKnown ?? true)
+      cap.freeDisk != null && cap.freeDisk! < 0
+          ? 'below its disk floor'
+          : '${hostBytesWords(cap.freeDisk ?? 0)} above its disk floor',
+    if (cap.memoryAvailable != null)
+      '${hostBytesWords(cap.memoryAvailable!)} memory',
+  ];
+  return parts.join(' · ');
+}
+
+/// A byte count in the largest unit that keeps it whole: GiB, MiB or KiB, and
+/// bytes below a kibibyte.
+String hostBytesWords(int bytes) {
+  final size = bytes.abs();
+  final sign = bytes < 0 ? '-' : '';
+  if (size >= 1024 * 1024 * 1024) {
+    return '$sign${(size / (1024 * 1024 * 1024)).toStringAsFixed(1)} GiB';
+  }
+  if (size >= 1024 * 1024) {
+    return '$sign${(size / (1024 * 1024)).ceil()} MiB';
+  }
+  if (size >= 1024) return '$sign${(size / 1024).ceil()} KiB';
+  return '$sign$size B';
+}
+
 /// One row of the queue page's Up next section: a place in the bridge's claim
 /// order, the step it would run there, and whether it starts on the next pass.
 @immutable
@@ -812,6 +892,7 @@ class FloorModel {
     this.queueBlocked = const [],
     this.queueIsolated = const [],
     this.queueGaps = const [],
+    this.hostRacks = const [],
     required this.hosts,
     required this.projects,
     required this.projectFilter,
@@ -853,6 +934,13 @@ class FloorModel {
 
   /// One slot per lane the host runs, filled or empty, in lane order.
   final List<FloorLaneSlot> lanes;
+
+  /// The rack grouped by host, one group per host a multi-host factory runs
+  /// lanes on: the host's name, its reachability, what its last capacity
+  /// report said and its lanes in the host's own numbering (multi-host
+  /// factory design H9, decision 1). It is empty for a single-host factory,
+  /// whose rack is drawn exactly as it was, with no group heading.
+  final List<FloorHostRack> hostRacks;
 
   /// How many lanes an order holds now.
   final int held;
@@ -997,6 +1085,9 @@ FloorModel buildFloorModel({
   Map<(String, String), FactoryHold> holds = const {},
   List<FloorUnreadableRow> unreadable = const [],
   Map<(String, String), FactoryItemStatus> statuses = const {},
+  List<FactoryHostCapacity> hostCapacities = const [],
+  Map<String, int> hostLanes = const {},
+  Map<String, DateTime> hostUnreachable = const {},
   DateTime? now,
 }) {
   final activeItems = [
@@ -1159,6 +1250,18 @@ FloorModel buildFloorModel({
       planProgress: planProgress,
     ),
     lanes: queueProjection.lanes,
+    hostRacks: _buildHostRacks(
+      items: items,
+      queueRows: queueRows,
+      lanes: lanes,
+      queueHost: queueHost,
+      hostCapacities: hostCapacities,
+      hostLanes: hostLanes,
+      hostUnreachable: hostUnreachable,
+      statuses: statuses,
+      heldItems: heldItems,
+      now: clock,
+    ),
     held: held,
     queueHost: queueHost,
     queue: queueProjection.waiting,
@@ -1182,6 +1285,112 @@ FloorModel buildFloorModel({
     },
     unreadable: List.unmodifiable(unreadable),
   );
+}
+
+/// Groups the Floor's lanes by host (multi-host factory design H9, decision
+/// 1): one group per host a multi-host factory runs, headed by the host's
+/// name, its reachability and what its last capacity report says it can run.
+///
+/// A single-host factory has no groups: its rack is drawn exactly as it was.
+/// The hosts are ordered as the home reads them — the hosts it reports
+/// capacity for, then the hosts the operator gave lanes to, then the hosts
+/// items are placed on.
+List<FloorHostRack> _buildHostRacks({
+  required List<({String host, FactoryItem item})> items,
+  required List<QueueRow> queueRows,
+  required int lanes,
+  required String? queueHost,
+  required List<FactoryHostCapacity> hostCapacities,
+  required Map<String, int> hostLanes,
+  required Map<String, DateTime> hostUnreachable,
+  required Map<(String, String), FactoryItemStatus> statuses,
+  required Set<(String, String)> heldItems,
+  required DateTime now,
+}) {
+  // The host each item is placed on, as the home journalled it.
+  final placed = <String, String>{
+    for (final entry in items)
+      if ((entry.item.placement?.name ?? '').trim().isNotEmpty)
+        entry.item.id: entry.item.placement!.name!.trim(),
+  };
+  final order = <String>[];
+  void add(String name) {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty || order.contains(trimmed)) return;
+    order.add(trimmed);
+  }
+
+  final capacityOf = <String, FactoryHostCapacity>{
+    for (final cap in hostCapacities)
+      if ((cap.host ?? '').trim().isNotEmpty) cap.host!.trim(): cap,
+  };
+  for (final name in capacityOf.keys) {
+    add(name);
+  }
+  for (final name in hostLanes.keys) {
+    add(name);
+  }
+  for (final name in placed.values) {
+    add(name);
+  }
+  // One host is today's rack: no group heading is drawn for it.
+  if (order.length < 2) return const <FloorHostRack>[];
+
+  DateTime? unreachableSince(String host) {
+    final known = hostUnreachable[host];
+    if (known != null) return known;
+    for (final status in statuses.values) {
+      final reach = status.hostReach;
+      if (reach == null || reach.host != host) continue;
+      final since = DateTime.tryParse(reach.since);
+      if (since != null) return since;
+    }
+    for (final row in queueRows) {
+      final reach = row.entry.hostReach;
+      if (reach == null || reach.host != host) continue;
+      final since = DateTime.tryParse(reach.since);
+      if (since != null) return since;
+    }
+    return null;
+  }
+
+  // The daemon that served the queue holds the statuses and the held set, and
+  // the item's placement names the host the work runs on.
+  final serving = queueHost ?? '';
+  String hostOfRow(QueueRow row) => placed[row.itemID] ?? serving;
+
+  return List<FloorHostRack>.unmodifiable(<FloorHostRack>[
+    for (final host in order)
+      () {
+        final count = hostLanes[host] ?? (host == serving ? lanes : 0);
+        final holding = [
+          for (final row in queueRows)
+            if (row.lane && hostOfRow(row) == host) row,
+        ];
+        return FloorHostRack(
+          host: host,
+          held: holding.length,
+          unreachableSince: unreachableSince(host),
+          capacity: capacityOf[host],
+          lanes: List<FloorLaneSlot>.unmodifiable(<FloorLaneSlot>[
+            for (var i = 0; i < count; i++)
+              if (i < holding.length)
+                _laneSlot(
+                  holding[i],
+                  number: i + 1,
+                  host: host,
+                  status: heldItems.contains((serving, holding[i].itemID))
+                      ? ThreadStatus.idle
+                      : ThreadStatus.running,
+                  statusOf: statuses[(serving, holding[i].itemID)],
+                  now: now,
+                )
+              else
+                FloorLaneSlot(number: i + 1, host: host),
+          ]),
+        );
+      }(),
+  ]);
 }
 
 /// What the Floor's queue view draws: the rack's lanes, the waiting orders

@@ -3858,6 +3858,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         holds: widget.factory?.holds ?? const {},
         unreadable: unreadable,
         statuses: statuses,
+        // The lanes the home stores per host and each host's last capacity
+        // report: the Floor's rack groups by host when the factory runs
+        // more than one (multi-host factory design H9, decision 1).
+        hostCapacities: widget.factory?.hostCapacities ?? const [],
+        hostLanes: widget.factory?.hostLanes ?? const {},
       );
       final (state, detail) = _floorState(
         store,

@@ -2343,6 +2343,27 @@ class BridgeClient {
     FactoryHostSettingsState.fromJson,
   );
 
+  /// GET /api/factory/hosts/capacity: each host's last capacity report the
+  /// home holds, in the order placement reads the hosts — the free slots, disk
+  /// above its floor and memory the Floor's group says of it (multi-host
+  /// factory design H9). A host that never answered is absent, never a host
+  /// with no room.
+  Future<List<FactoryHostCapacity>> factoryHostCapacities() async {
+    final body = await _objectOf<Map<String, dynamic>>(
+      '/api/factory/hosts/capacity',
+      (json) => json,
+    );
+    final raw = body['hosts'];
+    if (raw is! List) return const <FactoryHostCapacity>[];
+    return [
+      for (final value in raw)
+        if (value is Map<String, dynamic>)
+          FactoryHostCapacity.fromJson(value)
+        else if (value is Map)
+          FactoryHostCapacity.fromJson(Map<String, dynamic>.from(value)),
+    ];
+  }
+
   /// PUT /api/factory/host-settings: writes the settings over the version
   /// [etag] names. A stale write is refused with 412 and changes nothing, so
   /// the caller reads again rather than overwriting a choice it has not seen.

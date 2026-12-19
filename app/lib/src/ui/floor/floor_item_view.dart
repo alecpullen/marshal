@@ -138,6 +138,8 @@ class FloorItemView extends StatefulWidget {
     this.onSteerWorker,
     this.onAskMarshal,
     this.attachCommand,
+    this.moveTargets = const [],
+    this.onMove,
   });
 
   final FloorOrderSummary order;
@@ -262,6 +264,15 @@ class FloorItemView extends StatefulWidget {
   /// The `marshal attach` command for the item's worker, when it has one.
   final String? attachCommand;
 
+  /// The hosts the item may move to now (multi-host factory design H5,
+  /// decision 5, H9): empty when it cannot move — its latest round is not
+  /// published, a worker is running, or no other host admits it.
+  final List<String> moveTargets;
+
+  /// Moves the item to another host. Null leaves the move action off, and it
+  /// is offered only when [moveTargets] names a host.
+  final Future<void> Function(String host)? onMove;
+
   @override
   State<FloorItemView> createState() => _FloorItemViewState();
 }
@@ -355,10 +366,25 @@ class _FloorItemViewState extends State<FloorItemView> {
     final e = Ember.of(context);
     final pin = widget.onTogglePin;
     final close = widget.onClose;
+    final move = widget.onMove;
     final programme = floorProgrammeLine(widget.order);
     final title = widget.order.item.title.trim().isEmpty
         ? widget.order.code
         : widget.order.item.title.trim();
+    // The host the item's work runs on, and — for a host the home recorded
+    // lost — what was lost with it and what stayed unpublished
+    // (multi-host factory design H9, decision 2; H7, decision 3).
+    final placed = widget.order.placedHost;
+    final loss = widget.order.hostLoss;
+    final lost = loss != null && loss.host.trim() == placed;
+    final unreachable = widget.order.unreachableSince;
+    final hostLine = <String>[
+      if (placed.isNotEmpty) 'Runs on $placed',
+      if (lost)
+        hostLossWords(loss)
+      else if (unreachable != null && placed.isNotEmpty)
+        'Unreachable since ${exactTimeLabel(unreachable)}: its items wait',
+    ].join(' · ');
     return [
       // D5's header: the status word in its colour, the title, and the
       // programme line under it. In a sheet the title is the sheet's own, so
@@ -390,9 +416,38 @@ class _FloorItemViewState extends State<FloorItemView> {
                     style: e.small.tint(e.faint),
                   ),
                 ],
+                if (hostLine.isNotEmpty) ...[
+                  const SizedBox(height: Space.s4),
+                  Text(
+                    hostLine,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: e.small.tint(
+                      widget.order.hostLoss != null ? e.err : e.muted,
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
+          // Moving an item between hosts is the home's operator's decision,
+          // offered only when the item can move and another host admits it
+          // (multi-host factory design H5, decision 5, H9).
+          if (move case final move? when widget.moveTargets.isNotEmpty) ...[
+            const SizedBox(width: Space.s8),
+            Menu(
+              choices: [
+                for (final target in widget.moveTargets)
+                  MenuChoice(
+                    target,
+                    'Moves the item to $target between rounds',
+                    onSelect: () => unawaited(move(target)),
+                  ),
+              ],
+              anchor: (context, toggle) =>
+                  Btn('Move to…', icon: Glyphs.chevron_down, onTap: toggle),
+            ),
+          ],
           if (pin != null) ...[
             const SizedBox(width: Space.s8),
             FloorPinButton(pinned: widget.pinned, onTap: pin),

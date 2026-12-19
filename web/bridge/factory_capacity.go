@@ -385,6 +385,36 @@ func (c *FactoryController) factoryHostLanesNow() map[string]int {
 	return out
 }
 
+// HostCapacities answers each host's last capacity report the home holds, in
+// the order placement reads the hosts (multi-host factory design H5): the
+// local host first, then the peer hosts in the order the operator listed
+// them. A host that never answered is left out, and one whose last read
+// failed keeps the answer it last gave, because the report is the host's own
+// and the home never reads a missing answer as a host with no room
+// (multi-host factory design H5, decision 1).
+//
+// It is the Floor's read (multi-host factory design H9): each host's group is
+// headed by what its host said it can run, never by a number this daemon
+// measured for it.
+func (c *FactoryController) HostCapacities() []FactoryHostCapacity {
+	if c == nil {
+		return nil
+	}
+	names := c.factoryHostNames()
+	out := make([]FactoryHostCapacity, 0, len(names))
+	for _, hostID := range names {
+		cap, ok := c.hostCapacityLast(hostID)
+		if !ok {
+			continue
+		}
+		if cap.Host == "" {
+			cap.Host = hostID
+		}
+		out = append(out, cap)
+	}
+	return out
+}
+
 // factoryItemConfig is the configuration an item's approval in force (or its
 // draft, before approval) names.
 func factoryItemConfig(i FactoryItem) FactoryConfig {

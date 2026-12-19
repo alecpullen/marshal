@@ -36,6 +36,9 @@ class FloorOrderSummary {
     this.handover = false,
     this.workerAsk,
     this.priority = const PriorityInfo.normal(),
+    this.placedHost = '',
+    this.unreachableSince,
+    this.hostLoss,
   });
 
   final String host;
@@ -77,6 +80,25 @@ class FloorOrderSummary {
   /// or a question, as the bridge's queue reported it. Null otherwise — the
   /// Floor never guesses a worker's ask from anything but that answer.
   final FactoryWorkerAsk? workerAsk;
+
+  /// The host the item's work runs on, as the home placed it (multi-host
+  /// factory design H5, decision 3), or empty when it is placed on no host
+  /// yet.
+  final String placedHost;
+
+  /// When the home last knew the item's placed host unreachable (multi-host
+  /// factory design H7, decision 1), or null when it is reachable or the home
+  /// has not said.
+  final DateTime? unreachableSince;
+
+  /// The record of the host this item's work was lost with, from its journal's
+  /// latest `host_lost` event (multi-host factory design H7, decision 3), or
+  /// null when no host was recorded lost for it.
+  final FactoryHostLoss? hostLoss;
+
+  /// The host the order's row and modal name: the host its work runs on when
+  /// the home placed it on one, else the daemon this Studio read it from.
+  String get workHost => placedHost.isEmpty ? host : placedHost;
 }
 
 /// One item a host listed that this Studio could not decode (self-resolving
@@ -145,6 +167,182 @@ class FloorLaneSlot {
 
   /// Whether an order holds this lane.
   bool get filled => itemID != null;
+}
+
+/// One host's lanes on the Floor's rack (multi-host factory design H9,
+/// decision 1): the host's name, whether the home can reach it, what its last
+/// capacity report said it can run, and its lanes in the host's own numbering.
+@immutable
+class FloorHostRack {
+  const FloorHostRack({
+    required this.host,
+    required this.lanes,
+    required this.held,
+    this.unreachableSince,
+    this.capacity,
+  });
+
+  /// The host's name, as the home names it in an item's placement.
+  final String host;
+
+  /// One slot per lane the host runs, in the host's own 1-based numbering.
+  final List<FloorLaneSlot> lanes;
+
+  /// How many of its lanes an order holds now.
+  final int held;
+
+  /// When the home last knew this host unreachable, or null when it is
+  /// reachable or the home has not said.
+  final DateTime? unreachableSince;
+
+  /// The host's last capacity report, or null when the host never answered.
+  final FactoryHostCapacity? capacity;
+
+  /// Whether the home cannot reach the host now.
+  bool get unreachable => unreachableSince != null;
+
+  /// How many of the host's lanes are free now.
+  int get free => lanes.where((lane) => !lane.filled).length;
+
+  /// Whether the home reports how many lanes it runs here: a host whose lanes
+  /// it has not set runs none, and the rack says so rather than drawing an
+  /// empty host as a host with nothing to run.
+  bool get hasLanes => lanes.isNotEmpty;
+
+  /// What the host's last report says it can run, in words: its free agent
+  /// slots, the disk above its floor and the memory it has. Each part the
+  /// host could not measure is left out, and a host that never answered says
+  /// it reported no capacity.
+  String get capacityWords => hostCapacityWords(capacity);
+}
+
+/// The words one host's capacity report is shown in: its free agent slots,
+/// the free disk above its floor and the memory available. Each part the host
+/// could not measure is left out rather than read as zero, and a host that
+/// never answered says so.
+String hostCapacityWords(FactoryHostCapacity? cap) {
+  if (cap == null) return 'no capacity reported';
+  final parts = <String>[
+    cap.freeSlots == 1 ? '1 free slot' : '${cap.freeSlots} free slots',
+    // The wire omits `diskKnown` and `freeDisk` together on a host that
+    // cannot measure its room, so neither being absent is read as zero space
+    // above the floor.
+    if (cap.diskKnown == true && cap.freeDisk != null)
+      cap.freeDisk! < 0
+          ? 'below its disk floor'
+          : '${hostBytesWords(cap.freeDisk!)} above its disk floor',
+    if (cap.memoryAvailable != null)
+      '${hostBytesWords(cap.memoryAvailable!)} memory',
+  ];
+  return parts.join(' · ');
+}
+
+/// A byte count in the largest unit that keeps it whole: GiB, MiB or KiB, and
+/// bytes below a kibibyte.
+String hostBytesWords(int bytes) {
+  final size = bytes.abs();
+  final sign = bytes < 0 ? '-' : '';
+  if (size >= 1024 * 1024 * 1024) {
+    return '$sign${(size / (1024 * 1024 * 1024)).toStringAsFixed(1)} GiB';
+  }
+  if (size >= 1024 * 1024) {
+    return '$sign${(size / (1024 * 1024)).ceil()} MiB';
+  }
+  if (size >= 1024) return '$sign${(size / 1024).ceil()} KiB';
+  return '$sign$size B';
+}
+
+/// Whether an item can be moved to another host (multi-host factory design
+/// H5, decision 5): it is placed on a host, its latest round is published and
+/// no worker is running — a parked worker stopped its runtime — and no step is
+/// in flight.
+bool factoryItemCanMove(FactoryItem item) {
+  if ((item.placement?.name ?? '').trim().isEmpty) return false;
+  if (item.rounds.isEmpty) return false;
+  if (item.rounds.last.headSHA.trim().isEmpty) return false;
+  for (final effect in item.effects) {
+    if (effect.status == 'prepared' ||
+        effect.status == 'dispatched' ||
+        effect.status == 'uncertain') {
+      return false;
+    }
+  }
+  for (final worker in item.workers) {
+    if (!worker.parked) return false;
+  }
+  return true;
+}
+
+/// How long a host's capacity report stays fresh (multi-host factory design
+/// H5, decision 1): the bridge's own cadence, after which the report is
+/// unknown capacity and the host admits nothing new.
+const factoryCapacityTTL = Duration(seconds: 30);
+
+/// The least memory a host must leave available to run lanes when the home
+/// names no floor (multi-host factory design H5, decision 2): one gibibyte.
+const factoryDefaultMemoryFloor = 1 << 30;
+
+/// The hosts an item may move to (multi-host factory design H5, decision 5,
+/// H9): the hosts the home last reported capacity for that admit the item —
+/// its project named there, its approved workspace available, a report the home
+/// has read within its cadence, and room above its disk and memory floors —
+/// other than the host it is placed on and any host the home cannot reach.
+///
+/// It mirrors the bridge's own admission (`factoryHostLacks`), so a target the
+/// home would refuse is not offered. A target that lacks only a free lane is
+/// offered and busy: the bridge places the item there to wait for a lane. A
+/// host that never answered is left out rather than offered, and the home's
+/// grant for a peer host is its report's projects, which the project check
+/// already reads: the Studio is not shown the home's grants per host.
+List<String> factoryMoveTargets({
+  required FactoryItem item,
+  required List<FactoryHostCapacity> hostCapacities,
+  Map<String, DateTime> hostUnreachable = const {},
+  DateTime? now,
+  int memoryFloor = 0,
+}) {
+  final current = (item.placement?.name ?? '').trim();
+  final config = item.approvals.isNotEmpty
+      ? item.approvals.last.config
+      : item.draft.config;
+  final floor = memoryFloor <= 0 ? factoryDefaultMemoryFloor : memoryFloor;
+  final out = <String>[];
+  for (final cap in hostCapacities) {
+    final host = (cap.host ?? '').trim();
+    if (host.isEmpty || host == current) continue;
+    if (out.contains(host)) continue;
+    // A host the home cannot reach admits nothing new (design H7).
+    if (hostUnreachable.containsKey(host)) continue;
+    // A report the home has not read within its cadence is unknown
+    // capacity, so the host admits nothing new (design H5).
+    if (now != null) {
+      final seen = DateTime.tryParse(cap.observedAt);
+      if (seen == null ||
+          now.toUtc().difference(seen.toUtc()) > factoryCapacityTTL) {
+        continue;
+      }
+    }
+    final projects = cap.projects ?? const <String>[];
+    if (item.projectRoot.isNotEmpty) {
+      if (!projects.contains(item.projectRoot)) continue;
+    } else if (projects.isEmpty) {
+      continue;
+    }
+    if (!config.native && config.workspace.isNotEmpty) {
+      final workspaces = cap.workspaces ?? const <String>[];
+      if (!workspaces.contains(config.workspace)) continue;
+    }
+    // Below its disk or memory floor a host runs no lane, so the bridge
+    // refuses a move there (design H6).
+    if (cap.diskKnown == true && cap.freeDisk != null && cap.freeDisk! < 0) {
+      continue;
+    }
+    if (cap.memoryAvailable != null && cap.memoryAvailable! < floor) {
+      continue;
+    }
+    out.add(host);
+  }
+  return out;
 }
 
 /// One row of the queue page's Up next section: a place in the bridge's claim
@@ -812,6 +1010,7 @@ class FloorModel {
     this.queueBlocked = const [],
     this.queueIsolated = const [],
     this.queueGaps = const [],
+    this.hostRacks = const [],
     required this.hosts,
     required this.projects,
     required this.projectFilter,
@@ -853,6 +1052,13 @@ class FloorModel {
 
   /// One slot per lane the host runs, filled or empty, in lane order.
   final List<FloorLaneSlot> lanes;
+
+  /// The rack grouped by host, one group per host a multi-host factory runs
+  /// lanes on: the host's name, its reachability, what its last capacity
+  /// report said and its lanes in the host's own numbering (multi-host
+  /// factory design H9, decision 1). It is empty for a single-host factory,
+  /// whose rack is drawn exactly as it was, with no group heading.
+  final List<FloorHostRack> hostRacks;
 
   /// How many lanes an order holds now.
   final int held;
@@ -997,6 +1203,9 @@ FloorModel buildFloorModel({
   Map<(String, String), FactoryHold> holds = const {},
   List<FloorUnreadableRow> unreadable = const [],
   Map<(String, String), FactoryItemStatus> statuses = const {},
+  List<FactoryHostCapacity> hostCapacities = const [],
+  Map<String, int> hostLanes = const {},
+  Map<String, DateTime> hostUnreachable = const {},
   DateTime? now,
 }) {
   final activeItems = [
@@ -1159,6 +1368,18 @@ FloorModel buildFloorModel({
       planProgress: planProgress,
     ),
     lanes: queueProjection.lanes,
+    hostRacks: _buildHostRacks(
+      items: items,
+      queueRows: queueRows,
+      lanes: lanes,
+      queueHost: queueHost,
+      hostCapacities: hostCapacities,
+      hostLanes: hostLanes,
+      hostUnreachable: hostUnreachable,
+      statuses: statuses,
+      heldItems: heldItems,
+      now: clock,
+    ),
     held: held,
     queueHost: queueHost,
     queue: queueProjection.waiting,
@@ -1182,6 +1403,112 @@ FloorModel buildFloorModel({
     },
     unreadable: List.unmodifiable(unreadable),
   );
+}
+
+/// Groups the Floor's lanes by host (multi-host factory design H9, decision
+/// 1): one group per host a multi-host factory runs, headed by the host's
+/// name, its reachability and what its last capacity report says it can run.
+///
+/// A single-host factory has no groups: its rack is drawn exactly as it was.
+/// The hosts are ordered as the home reads them — the hosts it reports
+/// capacity for, then the hosts the operator gave lanes to, then the hosts
+/// items are placed on.
+List<FloorHostRack> _buildHostRacks({
+  required List<({String host, FactoryItem item})> items,
+  required List<QueueRow> queueRows,
+  required int lanes,
+  required String? queueHost,
+  required List<FactoryHostCapacity> hostCapacities,
+  required Map<String, int> hostLanes,
+  required Map<String, DateTime> hostUnreachable,
+  required Map<(String, String), FactoryItemStatus> statuses,
+  required Set<(String, String)> heldItems,
+  required DateTime now,
+}) {
+  // The host each item is placed on, as the home journalled it.
+  final placed = <String, String>{
+    for (final entry in items)
+      if ((entry.item.placement?.name ?? '').trim().isNotEmpty)
+        entry.item.id: entry.item.placement!.name!.trim(),
+  };
+  final order = <String>[];
+  void add(String name) {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty || order.contains(trimmed)) return;
+    order.add(trimmed);
+  }
+
+  final capacityOf = <String, FactoryHostCapacity>{
+    for (final cap in hostCapacities)
+      if ((cap.host ?? '').trim().isNotEmpty) cap.host!.trim(): cap,
+  };
+  for (final name in capacityOf.keys) {
+    add(name);
+  }
+  for (final name in hostLanes.keys) {
+    add(name);
+  }
+  for (final name in placed.values) {
+    add(name);
+  }
+  // One host is today's rack: no group heading is drawn for it.
+  if (order.length < 2) return const <FloorHostRack>[];
+
+  DateTime? unreachableSince(String host) {
+    final known = hostUnreachable[host];
+    if (known != null) return known;
+    for (final status in statuses.values) {
+      final reach = status.hostReach;
+      if (reach == null || reach.host != host) continue;
+      final since = DateTime.tryParse(reach.since);
+      if (since != null) return since;
+    }
+    for (final row in queueRows) {
+      final reach = row.entry.hostReach;
+      if (reach == null || reach.host != host) continue;
+      final since = DateTime.tryParse(reach.since);
+      if (since != null) return since;
+    }
+    return null;
+  }
+
+  // The daemon that served the queue holds the statuses and the held set, and
+  // the item's placement names the host the work runs on.
+  final serving = queueHost ?? '';
+  String hostOfRow(QueueRow row) => placed[row.itemID] ?? serving;
+
+  return List<FloorHostRack>.unmodifiable(<FloorHostRack>[
+    for (final host in order)
+      () {
+        final count = hostLanes[host] ?? (host == serving ? lanes : 0);
+        final holding = [
+          for (final row in queueRows)
+            if (row.lane && hostOfRow(row) == host) row,
+        ];
+        return FloorHostRack(
+          host: host,
+          held: holding.length,
+          unreachableSince: unreachableSince(host),
+          capacity: capacityOf[host],
+          lanes: List<FloorLaneSlot>.unmodifiable(<FloorLaneSlot>[
+            for (var i = 0; i < count; i++)
+              if (i < holding.length)
+                _laneSlot(
+                  holding[i],
+                  number: i + 1,
+                  host: host,
+                  status: heldItems.contains((serving, holding[i].itemID))
+                      ? ThreadStatus.idle
+                      : ThreadStatus.running,
+                  statusOf: statuses[(serving, holding[i].itemID)],
+                  now: now,
+                )
+              else
+                FloorLaneSlot(number: i + 1, host: host),
+          ]),
+        );
+      }(),
+  ]);
 }
 
 /// What the Floor's queue view draws: the rack's lanes, the waiting orders
@@ -1572,6 +1899,8 @@ String _queueReason(QueueRow row, String Function(String) title) {
           : 'Waiting for ${names.join(', ')} to finish (not run alongside)',
     'disk' => 'Waiting for disk',
     'slot' => 'Waiting for an agent slot',
+    'host' => _noEligibleHostReason(row.entry),
+    'unreachable' => _unreachableHostReason(row.entry),
     'provider' => _providerReason(row.entry),
     'ci' => 'Waiting for CI',
     'person' => workerAskReason(row.ask),
@@ -1600,6 +1929,29 @@ String _providerReason(FactoryQueueEntry entry) {
   return until == null
       ? 'Waiting for $who'
       : 'Waiting for $who, paused until ${localClockLabel(until, until)}';
+}
+
+/// Why an order waits with no eligible host: the item's first spawn found no
+/// host to place it on, so the words name what each host lacked (multi-host
+/// factory design H5, decision 3).
+String _noEligibleHostReason(FactoryQueueEntry entry) {
+  final lacks = entry.lacks ?? const <String, List<String>>{};
+  if (lacks.isEmpty) return 'Waiting for an eligible host';
+  final parts = <String>[
+    for (final host in lacks.keys)
+      '$host lacks ${hostLacksWords(lacks[host] ?? const [])}',
+  ];
+  return 'No eligible host: ${parts.join('; ')}';
+}
+
+/// Why an order whose placed host the home cannot reach waits: it keeps its
+/// placement and waits, and no effect is sent to it (multi-host factory
+/// design H7, decision 1).
+String _unreachableHostReason(FactoryQueueEntry entry) {
+  final host = (entry.hostReach?.host ?? '').trim();
+  return host.isEmpty
+      ? 'Waiting for its host to answer'
+      : 'Waiting for $host, which is unreachable';
 }
 
 /// A person wait in words: what the item's worker agent is asking, when it is
@@ -1672,7 +2024,75 @@ FloorOrderSummary _summarize(
       inheritedFrom: itemStatus?.inheritedFrom,
       title: title,
     ),
+    placedHost: (item.placement?.name ?? '').trim(),
+    unreachableSince: _queueTimeOf(itemStatus?.hostReach?.since),
+    hostLoss: _hostLossOf(item),
   );
+}
+
+/// The latest host loss the item's journal records, or null when no host was
+/// recorded lost for it (multi-host factory design H7, decision 3).
+FactoryHostLoss? _hostLossOf(FactoryItem item) {
+  for (final event in item.history.reversed) {
+    if (event.kind != 'host_lost') continue;
+    final loss = event.hostLoss;
+    if (loss != null) return loss;
+  }
+  return null;
+}
+
+/// What one host lacks, in words, from the host-lacks vocabulary the bridge
+/// serves when an item is placed on no host (multi-host factory design H5,
+/// decision 3).
+String hostLacksWords(List<String> lacks) {
+  if (lacks.isEmpty) return 'nothing the item needs';
+  return <String>[
+    for (final lack in lacks)
+      switch (lack.trim()) {
+        'unreachable' => 'reachability',
+        'capacity' => 'capacity',
+        'lanes' => 'a free lane',
+        'grant' => 'a grant',
+        'project' => 'the project',
+        'workspace' => 'the workspace',
+        'disk' => 'disk above its floor',
+        'memory' => 'memory above its floor',
+        final other when other.isNotEmpty => other.replaceAll('_', ' '),
+        _ => 'capacity',
+      },
+  ].join(', ');
+}
+
+/// What a lost host's item lost, in words (multi-host factory design H7,
+/// decision 3): the host the home recorded lost and why, the workers it lost
+/// there, and what their work left unpublished.
+String hostLossWords(FactoryHostLoss loss) {
+  final host = loss.host.trim().isEmpty ? 'its host' : loss.host.trim();
+  final reason = (loss.reason ?? '').trim();
+  final parts = <String>[reason.isEmpty ? 'Lost $host' : 'Lost $host: $reason'];
+  final workers = loss.workers ?? const <FactoryWorker>[];
+  if (workers.length == 1) parts.add('1 worker lost');
+  if (workers.length > 1) parts.add('${workers.length} workers lost');
+  final unpublished = loss.unpublished;
+  if (unpublished != null) parts.add(unpublishedWords(unpublished));
+  if (loss.revoked == true) parts.add('its grant was revoked');
+  return parts.join(' · ');
+}
+
+/// What a lost host had produced and the home had not published, in words:
+/// the head the home had published against the head the worker produced.
+String unpublishedWords(FactoryUnpublished unpublished) {
+  final head = _shortSHA(unpublished.headSHA ?? '');
+  final published = _shortSHA(unpublished.published ?? '');
+  if (head.isEmpty) return 'unpublished work';
+  if (published.isEmpty) return 'unpublished $head';
+  return 'unpublished $head (published $published)';
+}
+
+String _shortSHA(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.length <= 7) return trimmed;
+  return trimmed.substring(0, 7);
 }
 
 /// One item's priority from the bridge's own fields: its status when the

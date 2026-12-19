@@ -128,6 +128,8 @@ void main() {
     FactoryItemStatus? status,
     List<FactoryPR> prs = const [],
     bool whole = true,
+    List<String> moveTargets = const [],
+    Future<void> Function(String host)? onMove,
   }) {
     final all = items;
     final target = all.firstWhere((each) => each.id == id);
@@ -151,8 +153,42 @@ void main() {
       onOpenItem: onOpenItem,
       onSetPriority: onSetPriority,
       onOpenFullPage: () {},
+      moveTargets: moveTargets,
+      onMove: onMove,
     );
   }
+
+  testWidgets('an item that can move offers the hosts that admit it', (
+    tester,
+  ) async {
+    final moved = <String>[];
+    await pumpKit(
+      tester,
+      view(
+        [item()],
+        moveTargets: const ['mac', 'box'],
+        onMove: (host) async => moved.add(host),
+      ),
+      width: 1000,
+      height: 1600,
+    );
+
+    // The operator's move lists the hosts the home admits the item on, and
+    // never the host it is placed on (multi-host factory design H9).
+    expect(find.text('Move to…'), findsOneWidget);
+    await tester.tap(find.text('Move to…'));
+    await tester.pumpAndSettle();
+    expect(find.text('mac'), findsOneWidget);
+    expect(find.text('box'), findsOneWidget);
+    await tester.tap(find.text('mac'));
+    await tester.pumpAndSettle();
+    expect(moved, ['mac']);
+  });
+
+  testWidgets('an item that cannot move offers no move', (tester) async {
+    await pumpKit(tester, view([item()]), width: 1000, height: 1600);
+    expect(find.text('Move to…'), findsNothing);
+  });
 
   testWidgets('the ask comes first', (tester) async {
     await pumpKit(

@@ -186,6 +186,9 @@ var factoryReadSurfaces = map[string]factorySurface{
 	"GET /api/factory/host-settings": {
 		StudioOnly: "host settings are the Studio's operator surface, and its PUT is the only writer; no client tool reads or changes them",
 	},
+	"GET /api/factory/hosts/capacity": {
+		StudioOnly: "the Floor's group by host reads each host's last capacity report, as the operator sees the home's hosts; a client lists the work and reads each item's status rather than the hosts' room",
+	},
 	"GET /api/factory/items/{id}/progress": {
 		StudioOnly: "the live progress line of a worker's checkout for the Studio's item view; a client reads the same facts from factory_status and factory_activity",
 	},

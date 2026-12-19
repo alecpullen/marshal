@@ -392,4 +392,70 @@ void main() {
     expect(find.textContaining('Implementer pools'), findsNothing);
     expect(find.text('Provider caps'), findsNothing);
   });
+
+  testWidgets('each host\'s lanes can be edited, and a host added', (
+    tester,
+  ) async {
+    final model = FactorySettingsModel.fixture(
+      lanes: 2,
+      hostLanes: const {'strix': 1},
+    );
+    addTearDown(model.dispose);
+    await pump(tester, FactorySection(model: model));
+
+    expect(find.text('Lanes per host'), findsOneWidget);
+    expect(find.text('strix'), findsOneWidget);
+    // The fixture's stored counts are not unsaved edits.
+    expect(model.hasUnsavedHostEdits, isFalse);
+    expect(model.hasUnsavedEdits, isFalse);
+
+    // One lane more on strix is an edit until it is saved.
+    await tester.ensureVisible(find.byTooltip('One lane more on strix'));
+    await tester.tap(find.byTooltip('One lane more on strix'));
+    await tester.pump();
+    expect(model.hostLaneChosen('strix'), 2);
+    expect(model.hasUnsavedHostEdits, isTrue);
+
+    // A host the home stores no lanes for can be given them here.
+    final hostField = find.widgetWithText(Field, 'Host');
+    await tester.ensureVisible(hostField);
+    await tester.enterText(hostField, 'mac');
+    await tester.pump();
+    await tester.ensureVisible(find.text("Add the host's lanes"));
+    await tester.tap(find.text("Add the host's lanes"));
+    await tester.pump();
+    expect(model.hostLaneChosen('mac'), 1);
+    expect(find.text('mac'), findsOneWidget);
+
+    // Saving writes both hosts' counts and leaves nothing unsaved.
+    await tester.ensureVisible(find.text('Save the lanes'));
+    await tester.tap(find.text('Save the lanes'));
+    await tester.pump();
+    expect(model.hasUnsavedHostEdits, isFalse);
+    expect(model.hostLanes['strix'], 2);
+    expect(model.hostLanes['mac'], 1);
+  });
+
+  testWidgets('a home storing no per-host lanes can add one', (tester) async {
+    final model = FactorySettingsModel.fixture(lanes: 3);
+    addTearDown(model.dispose);
+    await pump(tester, FactorySection(model: model));
+
+    // The block is drawn, and says the home stores no per-host lanes yet.
+    expect(find.text('Lanes per host'), findsOneWidget);
+    expect(
+      find.textContaining('No host has its own lanes yet'),
+      findsOneWidget,
+    );
+
+    final hostField = find.widgetWithText(Field, 'Host');
+    await tester.ensureVisible(hostField);
+    await tester.enterText(hostField, 'strix');
+    await tester.pump();
+    await tester.ensureVisible(find.text("Add the host's lanes"));
+    await tester.tap(find.text("Add the host's lanes"));
+    await tester.pump();
+    expect(model.hostLaneChosen('strix'), 1);
+    expect(model.hasUnsavedHostEdits, isTrue);
+  });
 }

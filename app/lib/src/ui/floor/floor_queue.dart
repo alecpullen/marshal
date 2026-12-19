@@ -129,7 +129,9 @@ class FloorQueue extends StatelessWidget {
             ? _emptyView('No work is blocked.')
             : _blocked(context, model.queueBlocked, host),
       FloorQueueView.lanes =>
-        model.lanes.isEmpty
+        model.hostRacks.isNotEmpty
+            ? _hostRacks(context, model.hostRacks)
+            : model.lanes.isEmpty
             ? _emptyView('No lanes are available.')
             : _lanes(context, model.lanes),
       FloorQueueView.graph => _orderGraph(context),
@@ -161,12 +163,113 @@ class FloorQueue extends StatelessWidget {
     );
   }
 
+  /// The rack grouped by host (multi-host factory design H9, decision 1): each
+  /// group is headed by the host's name, whether the home can reach it and
+  /// what its last capacity report said it can run, then the host's own lanes
+  /// in the host's own numbering.
+  ///
+  /// A single-host factory draws the rack alone, with no group heading
+  /// ([FloorModel.hostRacks] is empty for it).
+  Widget _hostRacks(BuildContext context, List<FloorHostRack> racks) {
+    final e = Ember.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (final (index, rack) in racks.indexed) ...[
+          if (index > 0) const SizedBox(height: Space.s16),
+          _hostRackGroup(context, rack, e),
+        ],
+      ],
+    );
+  }
+
+  Widget _hostRackGroup(BuildContext context, FloorHostRack rack, Ember e) {
+    final name = rack.host.trim().isEmpty ? 'This host' : rack.host;
+    final since = rack.unreachableSince;
+    final laneFacts = rack.hasLanes
+        ? rack.held == 0
+              ? '${rack.lanes.length} ${rack.lanes.length == 1 ? 'lane' : 'lanes'} · none held'
+              : '${rack.lanes.length} ${rack.lanes.length == 1 ? 'lane' : 'lanes'} · ${rack.held} held'
+        : 'no lanes set';
+    return Box(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(Space.s12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.baseline,
+                  textBaseline: TextBaseline.alphabetic,
+                  children: [
+                    Expanded(
+                      child: Text(
+                        name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: e.bodyStrong,
+                      ),
+                    ),
+                    const SizedBox(width: Space.s8),
+                    Text(laneFacts, maxLines: 1, style: e.small.tint(e.muted)),
+                  ],
+                ),
+                const SizedBox(height: Space.s2),
+                Text(
+                  since != null
+                      ? 'Unreachable since ${exactTimeLabel(since)}: its items '
+                            'wait, and no effect is sent to it'
+                      : 'Reachable',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: e.small.tint(since != null ? e.err : e.muted),
+                ),
+                const SizedBox(height: Space.s2),
+                Text(
+                  rack.capacityWords,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: e.small.tint(e.muted),
+                ),
+              ],
+            ),
+          ),
+          const Hairline(),
+          if (rack.hasLanes) ...[
+            for (final (index, entry) in _laneEntries(
+              context,
+              rack.lanes,
+            ).indexed) ...[if (index > 0) const Hairline(), entry],
+          ] else
+            Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: Space.s12,
+                vertical: Space.s8,
+              ),
+              child: Text(
+                'No lanes are set for this host, so nothing is placed on it.',
+                style: e.small.tint(e.muted),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
   /// Occupied lanes show their holder and step. Free lane numbers share a
   /// single row so a large idle host does not push the queue off screen.
-  Widget _lanes(BuildContext context, List<FloorLaneSlot> lanes) {
+  Widget _lanes(BuildContext context, List<FloorLaneSlot> lanes) =>
+      _rows(context, _laneEntries(context, lanes));
+
+  List<Widget> _laneEntries(BuildContext context, List<FloorLaneSlot> lanes) {
     final free = lanes.where((lane) => !lane.filled).toList();
     final e = Ember.of(context);
-    return _rows(context, [
+    return <Widget>[
       for (final lane in lanes)
         if (lane.filled) _laneRow(context, lane),
       if (free.isNotEmpty)
@@ -185,7 +288,7 @@ class FloorQueue extends StatelessWidget {
             ],
           ),
         ),
-    ]);
+    ];
   }
 
   Widget _laneRow(BuildContext context, FloorLaneSlot lane) {

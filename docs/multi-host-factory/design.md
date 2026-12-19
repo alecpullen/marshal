@@ -252,7 +252,7 @@ How it is built:
   factory. For example, a pnpm store a project's workspace sets. The host's
   setup notes describe it.
 
-### H9. The Studio
+### H9. The Studio — done
 
 - **The Floor shows:**
   - the host each item runs on;
@@ -262,6 +262,31 @@ How it is built:
   (`/api/hosts/<name>/…`).
 - A host's owner grants and revokes factory work in that host's Settings.
 - The home's operator sets lanes per host, and moves an item.
+
+How it is built:
+
+- The Floor's queue rack is grouped by host when the factory runs more
+  than one, each group headed by the host's name and reachability, its last
+  capacity report (free slots, disk above its floor and memory) and its lanes
+  in the host's own numbering. A single-host factory's rack is unchanged and
+  has no group heading. Each host's last report reaches the Studio on
+  `GET /api/factory/hosts/capacity`, and the lanes the home stores per host
+  on `GET /api/factory/host-settings`, both read beside the host's health.
+- An item's row and modal name the host its work runs on (its placement),
+  say when the home cannot reach that host, and a lost host's item says what
+  was lost and what stayed unpublished. A waiting item names the host it
+  waits for, or the hosts that are not eligible and what each lacks.
+- A worker's session resolves to the host the item was placed on, so the
+  existing relay opens it there. A host the home cannot reach shows the last
+  transcript the home can read, marked stale.
+- Settings › Factory, on a worker host, lists the factory work its owner has
+  granted other homes, per origin and project, and grants or revokes it; the
+  revocation is confirmed and says it stops the origin's running work.
+- Settings › Factory, on the home, edits lanes per host; the item modal
+  offers *Move to…* with the hosts the home admits the item on.
+- The gates are the granted projects: plans 4–6's wire carries the
+  placement, the capacity report, the per-host lanes, the reachability, the
+  loss record and the `move` command, and no contract was added.
 
 ## Non-goals
 

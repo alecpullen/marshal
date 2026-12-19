@@ -185,7 +185,7 @@ func factoryDigestOf(plan, spec string) FactoryContentDigest {
 // The edges are the resolved create's own — an item id, or `key:<key>` for a
 // submission's plan, which nothing written yet can turn into an id.
 func factoryDryRunItem(key string, c FactoryCreate, sources map[string]string) FactoryDryRunItem {
-	return FactoryDryRunItem{
+	item := FactoryDryRunItem{
 		Key: key, Title: c.Title,
 		Digest:       factoryDigestOf(c.Plan, c.Spec),
 		Config:       factoryToolConfigView(c.Config),
@@ -196,6 +196,14 @@ func factoryDryRunItem(key string, c FactoryCreate, sources map[string]string) F
 		// what the item would be, and "" is not a tier a client can render.
 		Priority: factoryPriorityTier(c.Priority),
 	}
+	// The draft is a legal draft either way; what cannot be taken is its
+	// approval when the draft states no expected checks and acknowledges none
+	// are required (factory manager design D3). Refusal is never set for it:
+	// the draft itself is not refused.
+	if !factoryChecksSettled(c.Config) {
+		item.ApprovalRefusal = factoryRefusalViewOf(factoryChecksRefusal())
+	}
+	return item
 }
 
 // factoryRefusalViewOf renders one refusal the way a dry run's answer reports

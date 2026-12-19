@@ -305,3 +305,149 @@ func TestCancelReconcileEscalatesUnknownRemoteMutation(t *testing.T) {
 		t.Fatalf("an unproved publish was derived a second time: %d effects", len(got.Effects))
 	}
 }
+
+// TestCancelReconcileRetriesUnadmittedImplementWithoutChargingRound covers an
+// implement turn a cancellation interrupted before any turn was admitted (D1):
+// the worker is proven idle, so the step is completed as one that did not run,
+// and the derivation sends the same round's implement again with no new round
+// and no decision for a person.
+func TestCancelReconcileRetriesUnadmittedImplementWithoutChargingRound(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	item := cancelReconcileItem(t, s, FactoryEffect{
+		ID: "implement-1", Kind: "implement", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1,
+	}, cancelReason, nil)
+	obs := cancelIdleObservation()
+	got, _ := cancelReconcileIn(t, s, item, obs)
+
+	last := got.Effects[len(got.Effects)-1]
+	if last.Status != "completed" || last.Outcome == nil || !last.Outcome.Confirmed {
+		t.Fatalf("the un-admitted implement was not settled as not started: %+v", last)
+	}
+	if last.Outcome.Error == "" || !strings.Contains(last.Outcome.Error, "did not run") {
+		t.Fatalf("the settled implement's outcome = %+v, want the step that did not run", last.Outcome)
+	}
+	if got.Decision != nil {
+		t.Fatalf("a step that never started raised a decision: %+v", got.Decision)
+	}
+	if len(got.Rounds) != 1 {
+		t.Fatalf("rounds = %d, want the one round the step belongs to", len(got.Rounds))
+	}
+
+	next, e, err := AdvanceFactory(got, obs, time.Now())
+	if err != nil {
+		t.Fatalf("derive: %v", err)
+	}
+	if e == nil || e.Kind != "implement" || e.Round != 1 {
+		t.Fatalf("derived %+v, want the same round's implement again", e)
+	}
+	if len(next.Rounds) != 1 {
+		t.Fatalf("a re-dispatched un-admitted turn charged a round: %d rounds", len(next.Rounds))
+	}
+	if next.Decision != nil {
+		t.Fatalf("the re-dispatched implement raised a decision: %+v", next.Decision)
+	}
+}
+
+// TestCancelReconcileRetriesUnadmittedReviewWithoutChargingRound covers a
+// review turn a cancellation interrupted before any turn was admitted (D1): the
+// worker is proven absent, so the review is settled as one that never ran and
+// the derivation asks for the review again with no round touched.
+func TestCancelReconcileRetriesUnadmittedReviewWithoutChargingRound(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	item := cancelReconcileItem(t, s, FactoryEffect{
+		ID: "review-1", Kind: "review", WorkerRole: "reviewer", Round: 1, ApprovalRevision: 1,
+		ExpectedHead: "head",
+	}, cancelReason, func(i *FactoryItem) {
+		i.State = "reviewing"
+		i.Workers = []FactoryWorker{{AgentID: "rev", SessionID: "r1", Role: "reviewer", SpawnEffectID: "spawn-rev"}}
+		i.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, ImplementEffectID: "implement-0", HeadSHA: "head", BaseSHA: "base"}}
+		i.Effects = append(i.Effects[:1], FactoryEffect{
+			ID: "review-1", Kind: "review", Status: "uncertain", WorkerRole: "reviewer", Round: 1, ApprovalRevision: 1,
+			ExpectedHead: "head", CreatedAt: i.Effects[len(i.Effects)-1].CreatedAt,
+			Worker: &FactoryWorker{AgentID: "rev", SessionID: "r1", Role: "reviewer", SpawnEffectID: "spawn-rev"},
+		})
+	})
+	obs := FactoryObservation{BaseSHA: "base", AbsentWorkers: []string{"rev"}}
+	got, _ := cancelReconcileIn(t, s, item, obs)
+
+	last := got.Effects[len(got.Effects)-1]
+	if last.Status != "completed" || last.Outcome == nil || !last.Outcome.Confirmed {
+		t.Fatalf("the un-admitted review was not settled as not started: %+v", last)
+	}
+	if got.Decision != nil {
+		t.Fatalf("a review that never started raised a decision: %+v", got.Decision)
+	}
+	if len(got.Rounds) != 1 {
+		t.Fatalf("rounds = %d, want the one round the review belongs to", len(got.Rounds))
+	}
+
+	next, e, err := AdvanceFactory(got, obs, time.Now())
+	if err != nil {
+		t.Fatalf("derive: %v", err)
+	}
+	if e == nil || e.Kind != "review" {
+		t.Fatalf("derived %+v, want the review again", e)
+	}
+	if len(next.Rounds) != 1 {
+		t.Fatalf("a re-dispatched review charged a round: %d rounds", len(next.Rounds))
+	}
+}
+
+// TestCancelReconcileExhaustsBudgetAndNamesCause covers the bounded retry
+// budget (D2): the count is the journal's own cancel_reconciled entries, so a
+// step a cancellation keeps interrupting stops being sent again and the person
+// is told what stayed interrupted.
+func TestCancelReconcileExhaustsBudgetAndNamesCause(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	item := cancelReconcileItem(t, s, FactoryEffect{
+		ID: "implement-4", Kind: "implement", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1,
+	}, cancelReason, func(i *FactoryItem) {
+		// Three earlier implements were already sent again by the cancel
+		// reconciliation: the journal holds each one's cancel_reconciled entry
+		// and the effect it named.
+		for n, id := range []string{"implement-1", "implement-2", "implement-3"} {
+			i.Effects = append(i.Effects, FactoryEffect{ID: id, Kind: "implement", Status: "completed", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1,
+				Outcome: &FactoryOutcome{EffectID: id, Error: "the implement step a cancellation interrupted did not run", Confirmed: true}})
+			i.History = append(i.History, FactoryEvent{At: i.Effects[len(i.Effects)-1].CreatedAt.Add(time.Duration(n+1) * time.Second),
+				Kind: factoryCancelReconciledEvent, EffectID: id, Message: "sent again"})
+		}
+		// The newest effect is the one the budget is about.
+		i.Effects = append(i.Effects, i.Effects[1])
+		i.Effects = append(i.Effects[:1], i.Effects[2:]...)
+	})
+	got, _ := cancelReconcileIn(t, s, item, cancelIdleObservation())
+
+	last := got.Effects[len(got.Effects)-1]
+	if last.ID != "implement-4" || last.Status != "uncertain" {
+		t.Fatalf("the exhausted implement was settled: %+v", last)
+	}
+	if got.Decision == nil || got.Decision.Kind != "recovery" {
+		t.Fatalf("decision = %+v, want the recovery question for a person", got.Decision)
+	}
+	reason := got.Decision.Reason
+	if !strings.Contains(reason, "implement") || !strings.Contains(reason, "interrupted") {
+		t.Fatalf("the decision = %q, want it to name the interrupted implement", reason)
+	}
+	if strings.Contains(reason, "outcome or worker ownership unconfirmed") {
+		t.Fatalf("the decision still carries the generic sentence: %q", reason)
+	}
+	event, ok := cancelHistoryEvent(got, factoryCancelReconciledEvent, "implement-4")
+	if !ok {
+		t.Fatalf("the escalation was not journalled: %+v", got.History)
+	}
+	if !strings.Contains(event.Message, "left to a person") {
+		t.Fatalf("the cancel_reconciled entry = %q, want it to say it is left to a person", event.Message)
+	}
+}

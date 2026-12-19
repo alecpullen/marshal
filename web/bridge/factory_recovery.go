@@ -1541,8 +1541,8 @@ func factoryWorkerResumed(w FactoryWorker, obs FactoryObservation) (FactoryWorke
 // cancellation or a bridge shutdown left uncertain, from the evidence the
 // recovery pass already reads: the observation and the journal (factory cancel
 // reconciliation D1). It reports whether it handled the effect — a lifecycle
-// effect settled or sent again — so false leaves the effect to the recovery
-// decision exactly as it was before.
+// effect settled or sent again, a worker turn settled as not started — so
+// false leaves the effect to the recovery decision exactly as it was before.
 //
 // It runs only after every proof the pass has, so an effect the observation
 // settles on its own terms — a seed that never ran, a publish that never
@@ -1579,6 +1579,26 @@ func (c *FactoryController) reconcileCancelInterrupted(item FactoryItem, e Facto
 			return c.escalateCancelInterrupted(item, e, "the worker was not proven quiet after "+fmt.Sprint(factoryCancelRetryLimit)+" interrupted description turns")
 		}
 		next, err := c.settleCancelNotRun(item, e, "the description turn it asked for did not run")
+		return next, err == nil, err
+	case "implement", "review":
+		if e.TurnID != "" {
+			// The journal named a turn: collecting it is the proof of what the
+			// step did, and a turn that ran is never sent a second time (D1).
+			return item, false, nil
+		}
+		if !factoryWorkerQuiet(obs) && !(e.Worker != nil && factoryWorkerGone(obs, e.Worker.AgentID)) {
+			// The worker's turn is neither proven idle nor proven taken by a
+			// restart: it may still be running, so nothing is sent again.
+			return item, false, nil
+		}
+		if exhausted {
+			return c.escalateCancelInterrupted(item, e, "the "+e.Kind+" turn it dispatched was interrupted and the worker was not proven to have started it after "+fmt.Sprint(factoryCancelRetryLimit)+" attempts")
+		}
+		// No turn was admitted and the worker runs nothing, so the step never
+		// started: it is completed as that definite outcome, which the
+		// derivation sends again in the same round with no round charged and
+		// no decision raised (D1).
+		next, err := c.settleCancelNotRun(item, e, "the worker was proven idle, so the turn was never admitted")
 		return next, err == nil, err
 	}
 	return item, false, nil

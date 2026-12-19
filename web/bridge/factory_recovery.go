@@ -203,6 +203,20 @@ func factoryRestackRefusedUnclean(item FactoryItem, e FactoryEffect) bool {
 	return false
 }
 
+// factoryRestackRefusedUncleanSettled reports whether the item's newest effect
+// is a restack recovery settled as the definite refusal it is: the implementer's
+// checkout was not clean on the item's own branch, so the restack changed
+// nothing. The outcome carries that refusal text and no base, which is the same
+// shape a restack that could not make its base has (factoryRestackRePlanOwed),
+// so the refusal text is what tells the two apart: the refused restack never
+// tried to make a base, and the implementer's round is what comes before it.
+func factoryRestackRefusedUncleanSettled(i FactoryItem) bool {
+	last := factoryLastEffect(i)
+	return last != nil && last.Kind == "restack" && last.Status == "completed" && last.Outcome != nil &&
+		last.Outcome.Error != "" && last.Outcome.BaseSHA == "" &&
+		strings.Contains(last.Outcome.Error, factoryRestackRequiresClean)
+}
+
 // factoryRestackRefusalOnBaseJournalled reports whether e is the newest effect,
 // a restack journalled uncertain, and a recovery event no older than it carries
 // the text of the refusal Restack makes when the checkout does not stand on the
@@ -330,6 +344,13 @@ func (c *FactoryController) settleRestackRefusedUnclean(item FactoryItem, e Fact
 		last.Outcome = &FactoryOutcome{EffectID: e.ID, Error: "factory: " + factoryRestackRequiresClean, Confirmed: true}
 		if dst.Decision != nil && dst.Decision.Kind == "recovery" {
 			dst.Decision = nil
+		}
+		if dst.Stack != nil && dst.Stack.State == factoryStackRestacking {
+			// The restack never ran, so the stack is no longer being
+			// restacked: the restack still owed is derived again once the
+			// implementer's round has published, exactly as a deferred one is
+			// (factoryRestackDue).
+			dst.Stack.State = factoryStackStacked
 		}
 		if dst.State == "needs_input" || dst.State == "recovering" {
 			dst.State = factoryStateAfterRecovery(*last)

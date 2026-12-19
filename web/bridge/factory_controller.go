@@ -1981,8 +1981,11 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 	// stack's news (the moved base above, the draft of a ready pull request)
 	// treats a deferred restack as the owed one it is. Only the derivation of
 	// the effect waits: the answered question resumes the implementer, its
-	// implement turn publishes the round, and the restack follows it.
-	restackDeferred := restack && factoryRoundAwaitsAnswer(i)
+	// implement turn publishes the round, and the restack follows it. A restack
+	// that refused on its own precondition (recovery settled it as a definite
+	// refusal) waits the same way: the implementer's round commits or sets its
+	// uncommitted work aside first, and the restack follows once it publishes.
+	restackDeferred := restack && (factoryRoundAwaitsAnswer(i) || factoryRestackRefusedUncleanSettled(i))
 	if restack && !restackDeferred {
 		// The restack comes before every step of the ordinary sequence: the
 		// item's own commits are replayed onto the base its needs moved to, and
@@ -2113,6 +2116,17 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 		case "restack":
 			if last.Outcome != nil && last.Outcome.Error != "" {
 				if last.Outcome.BaseSHA == "" {
+					if factoryRestackRefusedUncleanSettled(i) {
+						// A restack that refused on its own precondition and
+						// changed nothing (recovery settled it as a definite
+						// refusal): it is not retried over the same
+						// uncommitted work, and the implementer's round comes
+						// first, which commits or sets its own work aside,
+						// with the restack following once it has published.
+						kind = "implement"
+						role = "implementer"
+						break
+					}
 					if restackDeferred {
 						// A restack that refused over the unfinished round's
 						// work (recovery settled it as one that never ran) is

@@ -82,6 +82,34 @@ func factoryStreamStalled(err error) (string, bool) {
 	return "", false
 }
 
+// resumeCheckpoint resets the worker's checkout to the checkpoint head a
+// stalled turn recorded, so the retry continues from the committed work rather
+// than from an uncommitted worktree.
+func (w *factoryWorkers) resumeCheckpoint(ctx context.Context, item FactoryItem, worker FactoryWorker, effect FactoryEffect) error {
+	if w == nil || w.fleet == nil || w.fleet.git == nil {
+		return nil
+	}
+	a, ok := w.fleet.ws.Agent(worker.AgentID)
+	if !ok || a.Project == "" {
+		return fmt.Errorf("factory: checkpointed checkout unavailable")
+	}
+	checkpoint := strings.TrimSpace(effect.Checkpoint)
+	if _, err := w.fleet.git.runCtx(ctx, a.Project, Credential{}, "cat-file", "-e", checkpoint+"^{commit}"); err != nil {
+		return fmt.Errorf("factory: checkpoint %s is not a commit", checkpoint)
+	}
+	head, err := w.fleet.git.runCtx(ctx, a.Project, Credential{}, "rev-parse", "HEAD")
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(string(head)) == checkpoint {
+		return nil
+	}
+	if _, err := w.fleet.git.runCtx(ctx, a.Project, Credential{}, "reset", "--hard", checkpoint); err != nil {
+		return err
+	}
+	return nil
+}
+
 // factoryWorkerTurnRoute is the route this worker turn runs on: the route its
 // approval's provider pool admitted the turn on, as the ACP turn routing
 // parameter, or nil for a turn outside a pool. The turn runs on that route
@@ -669,6 +697,14 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 		// completion, which the existing recovery flow reconciles before any
 		// repair prompt is sent (direct CI repair D2).
 		if err := w.verifyDirectCIRepairCheckout(ctx, item, effect, worker); err != nil {
+			return result, err
+		}
+	}
+	if effect.Checkpoint != "" {
+		// A retry of a stalled turn continues from the checkpoint head the
+		// bridge committed its work to, so the work the stall interrupted is
+		// not stranded in an uncommitted worktree.
+		if err := w.resumeCheckpoint(ctx, item, worker, effect); err != nil {
 			return result, err
 		}
 	}

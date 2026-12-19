@@ -697,6 +697,7 @@ func factoryToolActivityEntryOf(item FactoryItem, event FactoryEvent) factoryToo
 			entry.EffectKind = item.Effects[n].Kind
 			entry.EffectRole = item.Effects[n].WorkerRole
 			entry.EffectStatus = item.Effects[n].Status
+			entry.EffectCheckpoint = item.Effects[n].Checkpoint
 			break
 		}
 		return entry
@@ -4159,6 +4160,9 @@ type factoryToolActivityEntry struct {
 	EffectKind   string `json:"effectKind,omitempty"`
 	EffectRole   string `json:"effectRole,omitempty"`
 	EffectStatus string `json:"effectStatus,omitempty"`
+	// EffectCheckpoint is the WIP checkpoint head a stalled effect recorded,
+	// when it has one, so factory_changes shows the work preserved.
+	EffectCheckpoint string `json:"effectCheckpoint,omitempty"`
 	// DecisionKind is the kind of the decision the entry journals, when it
 	// journals one.
 	DecisionKind string `json:"decisionKind,omitempty"`

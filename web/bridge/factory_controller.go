@@ -7038,12 +7038,31 @@ func (c *FactoryController) finishContinuation(ctx context.Context, dispatched F
 	})
 }
 
+// factoryWorktreeCheckpointer is the part of an effects adapter that
+// checkpoints a stalled worker's uncommitted worktree changes to a WIP ref. An
+// adapter that offers none checkpoints nothing.
+type factoryWorktreeCheckpointer interface {
+	CheckpointWorkerWorktree(context.Context, FactoryItem, FactoryWorker, FactoryEffect) (string, error)
+}
+
 func (c *FactoryController) finishEffect(ctx context.Context, dispatched FactoryItem, e FactoryEffect, execute func(context.Context, FactoryItem, FactoryEffect) (FactoryOutcome, error)) error {
 	out, runErr := execute(ctx, dispatched, e)
 	if len(out.StackConflict) > 0 && dispatched.Stack != nil {
 		// The needs cannot share a base: the reason names each one by its
 		// title, which only the journal holds, so it is written here.
 		out.Error = factoryStackConflictReason(c.factoryNeedView(), *dispatched.Stack, out.StackConflict)
+	}
+	stallCause, stalled := factoryStreamStalled(runErr)
+	checkpoint := ""
+	if stalled && e.Worker != nil {
+		// The stalled turn's uncommitted worktree is checkpointed to a WIP ref
+		// before the retry is journalled, so the work is preserved if the
+		// retry stalls again or the item is discarded.
+		if cp, ok := c.effects.(factoryWorktreeCheckpointer); ok {
+			if head, cerr := cp.CheckpointWorkerWorktree(ctx, dispatched, *e.Worker, e); cerr == nil {
+				checkpoint = head
+			}
+		}
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -7149,11 +7168,11 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 			}
 			runErr = fmt.Errorf("%w: %v", ErrFactoryRefused, runErr)
 		}
-		if cause, stalled := factoryStreamStalled(runErr); stalled {
+		if stallCause != "" {
 			// The turn's model provider cut its stream off: the same step is
 			// re-dispatched within a bounded, journalled retry budget rather
 			// than confirmed a worker failure for a transport stall.
-			return c.settleStreamStalled(dispatched, e, cause)
+			return c.settleStreamStalled(dispatched, e, stallCause, checkpoint)
 		}
 		out.Error = runErr.Error()
 		out.EffectID = e.ID
@@ -7244,11 +7263,14 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 // whose reason names the transport cause.
 //
 // The caller holds c.mu.
-func (c *FactoryController) settleStreamStalled(item FactoryItem, e FactoryEffect, cause string) error {
+func (c *FactoryController) settleStreamStalled(item FactoryItem, e FactoryEffect, cause, checkpoint string) error {
 	_, err := c.internalUpdate(item, "stall_retry", func(dst *FactoryItem) error {
 		last := &dst.Effects[len(dst.Effects)-1]
 		if last.ID != e.ID || last.Status != "dispatched" {
 			return ErrFactoryConflict
+		}
+		if checkpoint != "" {
+			last.Checkpoint = checkpoint
 		}
 		if last.StallRetries < factoryStallRetryLimit {
 			last.StallRetries++

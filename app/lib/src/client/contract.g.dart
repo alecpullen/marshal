@@ -12758,6 +12758,7 @@ class FactoryEffect {
     this.poolRoute,
     this.stallRetries,
     this.stallCause,
+    this.checkpoint,
   });
 
   /// Outcome retains accepted stop reasons and confirmed adapter evidence.
@@ -12832,6 +12833,12 @@ class FactoryEffect {
   /// them keeps its bytes.
   final int? stallRetries;
   final String? stallCause;
+  /// Checkpoint is the head of the WIP ref a stalled implementer turn's
+  /// uncommitted worktree was committed to before the retry, or "" when
+  /// nothing was checkpointed. It is journalled on the effect, never a
+  /// recorded head, PR or round head, and omitted when empty, so a record
+  /// journalled before it keeps its bytes.
+  final String? checkpoint;
 
   factory FactoryEffect.fromJson(Map<String, dynamic> json) {
     return FactoryEffect(
@@ -12878,6 +12885,7 @@ class FactoryEffect {
       ),
       stallRetries: (json['stallRetries'] as num?)?.toInt(),
       stallCause: json['stallCause'] as String?,
+      checkpoint: json['checkpoint'] as String?,
     );
   }
 
@@ -12926,6 +12934,9 @@ class FactoryEffect {
     }
     if (stallCause != null) {
       json['stallCause'] = stallCause;
+    }
+    if (checkpoint != null) {
+      json['checkpoint'] = checkpoint;
     }
     return json;
   }

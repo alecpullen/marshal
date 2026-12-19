@@ -1129,6 +1129,12 @@ type FactoryEffect struct {
 	// them keeps its bytes.
 	StallRetries int    `json:"stallRetries,omitempty"`
 	StallCause   string `json:"stallCause,omitempty"`
+	// Checkpoint is the head of the WIP ref a stalled implementer turn's
+	// uncommitted worktree was committed to before the retry, or "" when
+	// nothing was checkpointed. It is journalled on the effect, never a
+	// recorded head, PR or round head, and omitted when empty, so a record
+	// journalled before it keeps its bytes.
+	Checkpoint string `json:"checkpoint,omitempty"`
 }
 
 // FactoryDirectCIRepair is the compact evidence a direct CI repair carries: the

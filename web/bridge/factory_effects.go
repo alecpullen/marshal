@@ -93,6 +93,17 @@ func (f *factoryEffects) localHost() factoryHost {
 	return h
 }
 
+// CheckpointWorkerWorktree commits a stalled worker's uncommitted worktree
+// changes to its effect's WIP ref, leaving the worker's branch untouched. It is
+// the seam the controller calls from the stream-stalled settlement path before
+// the retry is journalled.
+func (f *factoryEffects) CheckpointWorkerWorktree(ctx context.Context, item FactoryItem, worker FactoryWorker, effect FactoryEffect) (string, error) {
+	if f == nil || f.git == nil {
+		return "", fmt.Errorf("factory: git unavailable")
+	}
+	return f.git.checkpointWorkerWorktree(ctx, item, worker, effect)
+}
+
 // factoryHosts answers the host map the controller holds beside its effects.
 func (f *factoryEffects) factoryHosts() map[string]factoryHost {
 	if f == nil {

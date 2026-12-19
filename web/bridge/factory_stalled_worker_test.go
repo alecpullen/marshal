@@ -19,6 +19,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -219,5 +221,189 @@ func TestStalledWorkerRetryBudgetExhausted(t *testing.T) {
 	time.Sleep(20 * time.Millisecond)
 	if n := len(fx.executed()); n != ranBefore {
 		t.Fatalf("the step ran %d extra times past the budget", n-ranBefore)
+	}
+}
+
+// checkpointEffects is an effects adapter over a real factory git: its implement
+// turns fail with a confirmed-invalid stream-stall result, and it offers the
+// worktree checkpoint seam.
+type checkpointEffects struct {
+	git     *factoryGit
+	obs     FactoryObservation
+	failure error
+	mu      sync.Mutex
+	ran     []FactoryEffect
+}
+
+func (f *checkpointEffects) Observe(context.Context, FactoryItem) (FactoryObservation, error) {
+	return f.obs, nil
+}
+
+func (f *checkpointEffects) Execute(_ context.Context, item FactoryItem, e FactoryEffect) (FactoryOutcome, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ran = append(f.ran, e)
+	out := FactoryOutcome{EffectID: e.ID, Confirmed: true}
+	switch e.Kind {
+	case "implement", "review":
+		if f.failure != nil {
+			return FactoryOutcome{EffectID: e.ID}, f.failure
+		}
+		return out, nil
+	case "park":
+		return out, nil
+	case "resume":
+		out.Worker = e.Worker
+		return out, nil
+	case "spawn":
+		out.Worker = &FactoryWorker{AgentID: "worker-" + item.ID, SessionID: "session-" + item.ID, Role: e.WorkerRole, SpawnEffectID: e.ID}
+		return out, nil
+	}
+	return FactoryOutcome{EffectID: e.ID}, ErrFactoryRefused
+}
+
+func (f *checkpointEffects) CheckpointWorkerWorktree(ctx context.Context, item FactoryItem, worker FactoryWorker, effect FactoryEffect) (string, error) {
+	return f.git.checkpointWorkerWorktree(ctx, item, worker, effect)
+}
+
+func (f *checkpointEffects) executed() []FactoryEffect {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]FactoryEffect(nil), f.ran...)
+}
+
+// checkpointItem journals a started item whose newest effect is a prepared
+// round-1 implement on the given base with a recorded published head and PR.
+func checkpointItem(t *testing.T, s *FactoryStore, base, request string, now time.Time) (FactoryItem, FactoryWorker) {
+	t.Helper()
+	req := factoryReq()
+	req.RequestID = request
+	req.Title = request
+	req.Config.TargetBranch = "main"
+	created, err := s.Create(req, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := FactoryWorker{AgentID: "implementer-" + request, SessionID: "session-" + request, Role: "implementer", SpawnEffectID: created.ID + "-1"}
+	item, err := s.Update(created.ID, "shape", created.Version, json.RawMessage(`{"shape":true}`), func(dst *FactoryItem) error {
+		dst.State = "implementing"
+		dst.Branch = "marshal/factory/" + created.ID
+		dst.RepoID = "repo"
+		dst.BaseSHA = base
+		dst.ApprovedAt = now
+		dst.Approvals = []FactoryApproval{{Revision: 1, Plan: req.Plan, Spec: req.Spec, PlanHash: FactoryPlanHash(req.Plan, req.Spec), Config: req.Config, ApprovedAt: now}}
+		dst.Grants = []FactoryGrant{{ID: "initial", AdditionalRounds: 5}}
+		dst.Workers = []FactoryWorker{w}
+		dst.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, ImplementEffectID: created.ID + "-2", BaseSHA: base, HeadSHA: "published-head", StartedAt: now}}
+		dst.PRs = []FactoryPR{{Number: 7, HeadRef: "marshal/factory/" + created.ID, BaseRef: "main", HeadSHA: "published-head", BaseSHA: base, State: "open"}}
+		dst.Effects = []FactoryEffect{
+			{ID: created.ID + "-1", Kind: "spawn", Status: "completed", WorkerRole: "implementer", ApprovalRevision: 1, CreatedAt: now, Outcome: &FactoryOutcome{EffectID: created.ID + "-1", Confirmed: true, Worker: &w}},
+			{ID: created.ID + "-2", Kind: "implement", Status: "prepared", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1, ExpectedBase: base, ExpectedHead: "head", Worker: &w, CreatedAt: now},
+		}
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return item, w
+}
+
+// TestStalledWorkerCheckpointsWork: a stalled implementer turn commits the
+// worker's uncommitted worktree to a WIP ref, records its head on the effect,
+// shows it in factory_changes, and does not move the item's recorded head, PR
+// or round head.
+func TestStalledWorkerCheckpointsWork(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	bare := newBareRepoFixture(t)
+	work := filepath.Join(t.TempDir(), "checkout")
+	gitText(t, "", "clone", bare, work)
+	gitText(t, work, "config", "user.email", "test@example.com")
+	gitText(t, work, "config", "user.name", "Test")
+	base := gitText(t, work, "rev-parse", "HEAD")
+	ws := NewWorkspace(filepath.Join(t.TempDir(), "fleet.json"))
+	if err := ws.PutRepo(Repo{ID: "repo", URL: bare, Branch: "main", OwnerID: DefaultOwnerID}); err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenFactoryStore(filepath.Join(t.TempDir(), "factory"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	clock := &safeClock{at: time.Date(2026, 12, 18, 14, 50, 0, 0, time.UTC)}
+	item, w := checkpointItem(t, store, base, "stalled", clock.now())
+	a := Agent{ID: w.AgentID, SessionID: w.SessionID, Project: work, SourceKind: "git", SourceRef: "repo", FactoryItemID: item.ID, FactoryRole: w.Role, FactorySpawnEffectID: w.SpawnEffectID}
+	if err := ws.PutAgent(a); err != nil {
+		t.Fatal(err)
+	}
+	f := NewFleet(ws, "", nil, t.TempDir(), Limits{}, "")
+	tr := &captureTransport{results: map[string]json.RawMessage{"session/end_work": json.RawMessage(`{"items":[]}`)}}
+	child := &Child{Transport: tr}
+	reg := NewRegistry(child)
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(child.Stop)
+	reg.track(w.SessionID, AgentPath(work))
+	f.runtimes[w.AgentID] = &agentRuntime{id: w.AgentID, root: work, sessionID: w.SessionID, child: child, reg: reg, sourceKind: "git"}
+	f.sessionAgent[w.SessionID] = w.AgentID
+	g := newFactoryGit(f)
+
+	// The worker's worktree holds the uncommitted work the stall stranded.
+	const file = "feature.go"
+	const contents = "package feature\n"
+	if err := os.WriteFile(filepath.Join(work, file), []byte(contents), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stall := fmt.Errorf("%w: %s", ErrFactoryInvalidResult, stallText)
+	fx := &checkpointEffects{git: g, failure: stall, obs: FactoryObservation{BaseSHA: base, RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true}}
+	c := NewFactoryController(store, fx, clock.now)
+	defer c.Quiesce()
+	c.admitAfterRecovery()
+
+	if err := c.dispatch(context.Background(), item, item.Effects[1]); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 5*time.Second, "the stalled turn to settle", func() bool {
+		return getItem(t, store, item.ID).Effects[1].Status != "dispatched"
+	})
+	got := getItem(t, store, item.ID)
+	if got.Decision != nil {
+		t.Fatalf("a stalled turn with a checkpoint raised a decision: %+v", got.Decision)
+	}
+	effect := got.Effects[1]
+	if effect.Status != "prepared" || effect.Checkpoint == "" {
+		t.Fatalf("the stalled effect is %s with checkpoint %q, want it prepared with the work saved", effect.Status, effect.Checkpoint)
+	}
+	ref := factoryWIPRef(item.ID, effect.ID)
+	if at := gitText(t, work, "rev-parse", ref); at != effect.Checkpoint {
+		t.Fatalf("the WIP ref %s is %s, want the effect's checkpoint %s", ref, at, effect.Checkpoint)
+	}
+	if body := gitText(t, work, "show", effect.Checkpoint+":"+file); body != strings.TrimSpace(contents) {
+		t.Fatalf("the checkpoint holds %q, want the worker's uncommitted work", body)
+	}
+	// The item's recorded head, PR and round are not moved.
+	if got.Rounds[0].HeadSHA != "published-head" || len(got.PRs) != 1 || got.PRs[0].HeadSHA != "published-head" {
+		t.Fatalf("the checkpoint moved the recorded head: round %q PR %+v", got.Rounds[0].HeadSHA, got.PRs)
+	}
+	if head := gitText(t, work, "rev-parse", "HEAD"); head != base {
+		t.Fatalf("the worker's branch moved to %s, want %s", head, base)
+	}
+	if _, err := os.Stat(filepath.Join(work, file)); err != nil {
+		t.Fatalf("the checkpoint consumed the worker's uncommitted work: %v", err)
+	}
+	var event FactoryEvent
+	found := false
+	for _, ev := range got.History {
+		if ev.Kind == "stall_retry" {
+			event, found = ev, true
+		}
+	}
+	if !found {
+		t.Fatal("no stall_retry event was journalled")
+	}
+	if entry := factoryToolActivityEntryOf(got, event); entry.EffectCheckpoint != effect.Checkpoint {
+		t.Fatalf("factory_changes activity entry checkpoint = %q, want %q", entry.EffectCheckpoint, effect.Checkpoint)
 	}
 }

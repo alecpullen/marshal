@@ -1425,12 +1425,18 @@ const factoryShutdownUnconfirmed = "bridge shut down before effect outcome was c
 const factoryCancelRetryLimit = 3
 
 // factoryCancelRetriedMark and factoryCancelEscalatedMark are the actions the
-// cancel_reconciled entries record: that the step is sent again, and that the
-// effect was left to a person. Only the entries that send a step again spend
-// an attempt, and an escalation already journalled for an effect is never
-// journalled a second time (factory cancel reconciliation D2).
+// cancel_reconciled entries record: that the step is sent again by the
+// reconciliation, and that the effect was left to a person. Only the entries
+// that send a step again spend an attempt, and an escalation already
+// journalled for an effect is never journalled a second time (factory cancel
+// reconciliation D2).
+//
+// The retry mark is the phrase only redispatchCancelReconciled writes: a settled
+// entry says the step runs again, never that it is sent again, so an item whose
+// cancellations were all settled from the observation spends no attempt at all
+// and cannot be escalated for a budget it never used.
 const (
-	factoryCancelRetriedMark   = "is sent again"
+	factoryCancelRetriedMark   = "a cancellation interrupted is sent again"
 	factoryCancelEscalatedMark = "left to a person"
 )
 
@@ -1465,7 +1471,8 @@ func factoryCancelInterrupted(item FactoryItem, e FactoryEffect) bool {
 
 // factoryCancelRetries counts the times the item's cancel reconciliation has
 // already sent step kind again, read from the journal alone: every
-// cancel_reconciled entry that records a retry of an effect of that kind.
+// cancel_reconciled entry that records a retry of an effect of that kind
+// (factoryCancelRetriedMark).
 // Entries that settled an effect from the observation, or that left it to a
 // person, spend no attempt, so a long-lived item's settled cancellations
 // cannot exhaust a later step's budget. Nothing is held in memory, so a crash
@@ -1772,7 +1779,7 @@ func (c *FactoryController) settleCancelNotRun(item FactoryItem, e FactoryEffect
 			dst.State = factoryStateAfterRecovery(*last)
 		}
 		dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: factoryCancelReconciledEvent, EffectID: e.ID,
-			Message: msg + "; the step is sent again with no round charged"})
+			Message: msg + "; the derivation runs the step again with no round charged"})
 		return nil
 	})
 }

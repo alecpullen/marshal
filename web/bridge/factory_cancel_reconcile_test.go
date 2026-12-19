@@ -11,6 +11,7 @@ package bridge
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -424,9 +425,11 @@ func TestCancelReconcileExhaustsBudgetAndNamesCause(t *testing.T) {
 		for n, id := range []string{"implement-1", "implement-2", "implement-3"} {
 			i.Effects = append(i.Effects, FactoryEffect{ID: id, Kind: "implement", Status: "completed", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1,
 				Outcome: &FactoryOutcome{EffectID: id, Error: "the implement step a cancellation interrupted did not run", Confirmed: true}})
+			// The entry redispatchCancelReconciled writes for an implement
+			// step: the retry the budget counts.
 			i.History = append(i.History, FactoryEvent{At: i.Effects[len(i.Effects)-1].CreatedAt.Add(time.Duration(n+1) * time.Second),
 				Kind: factoryCancelReconciledEvent, EffectID: id,
-				Message: "the implement step a cancellation interrupted did not run: the worker was proven idle, so the turn was never admitted; the step is sent again with no round charged"})
+				Message: "the implement step a cancellation interrupted is sent again: the worker was proven quiet"})
 		}
 		// The newest effect is the one the budget is about.
 		i.Effects = append(i.Effects, i.Effects[1])
@@ -613,6 +616,9 @@ func TestCancelReconcileCountsOnlyRetriesTowardBudget(t *testing.T) {
 			i.History = append(i.History, FactoryEvent{At: i.Effects[len(i.Effects)-1].CreatedAt.Add(time.Duration(n+1) * time.Second),
 				Kind: factoryCancelReconciledEvent, EffectID: id,
 				Message: "the " + kind + " step a cancellation interrupted is settled from the observation: the worker is absent or confirmed parked"})
+			i.History = append(i.History, FactoryEvent{At: i.Effects[len(i.Effects)-1].CreatedAt.Add(time.Duration(n+1)*time.Second + 50*time.Millisecond),
+				Kind: factoryCancelReconciledEvent, EffectID: id,
+				Message: "the " + kind + " step a cancellation interrupted did not run: the observation proved it never started; the derivation runs the step again with no round charged"})
 			i.History = append(i.History, FactoryEvent{At: i.Effects[len(i.Effects)-1].CreatedAt.Add(time.Duration(n+1)*time.Second + 100*time.Millisecond),
 				Kind: factoryCancelReconciledEvent, EffectID: id,
 				Message: "the " + kind + " step a cancellation interrupted is still unconfirmed: " + factoryCancelUnproved(FactoryEffect{Kind: kind}, FactoryObservation{}) + "; " + factoryCancelEscalatedMark})
@@ -721,8 +727,8 @@ func TestCancelReconcileSettlesReadyThatDidNotTake(t *testing.T) {
 		t.Fatalf("a ready step the observation proved did not take raised a decision: %+v", got.Decision)
 	}
 	event, ok := cancelHistoryEvent(got, factoryCancelReconciledEvent, "set_ready-1")
-	if !ok || !strings.Contains(event.Message, "is sent again") {
-		t.Fatalf("the cancel_reconciled entry = %q, want it to say the step is sent again", event.Message)
+	if !ok || !strings.Contains(event.Message, "runs the step again") {
+		t.Fatalf("the cancel_reconciled entry = %q, want it to say the derivation runs the step again", event.Message)
 	}
 }
 
@@ -754,5 +760,66 @@ func TestCancelReconcileSettlesDraftThatDidNotTake(t *testing.T) {
 	}
 	if got.Decision != nil {
 		t.Fatalf("a draft step the observation proved did not take raised a decision: %+v", got.Decision)
+	}
+}
+
+// cancelReconcileAgain journals one more effect on the item a previous pass
+// settled, left uncertain by a cancellation: the shape a cancelled dispatch
+// leaves, the recovery event recording the reason and the recovery decision.
+func cancelReconcileAgain(t *testing.T, s *FactoryStore, item FactoryItem, effect FactoryEffect) FactoryItem {
+	t.Helper()
+	at := time.Date(2026, 12, 17, 8, 24, 19, 0, time.UTC)
+	w := FactoryWorker{AgentID: "impl", SessionID: "s1", Role: "implementer", SpawnEffectID: "spawn"}
+	if effect.Worker == nil {
+		effect.Worker = &w
+	}
+	effect.Status = "uncertain"
+	effect.CreatedAt = at
+	saved, err := s.Update(item.ID, "cancel-reconcile-again-"+effect.ID, item.Version, json.RawMessage(`{"cancelReconcile":true}`), func(dst *FactoryItem) error {
+		dst.State = "recovering"
+		dst.Effects = append(dst.Effects, effect)
+		dst.History = append(dst.History, FactoryEvent{At: at.Add(time.Second), Kind: "recovery", EffectID: effect.ID, Message: cancelReason})
+		factoryDecision(dst, "recovery", cancelReason, at.Add(time.Second))
+		return nil
+	}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return saved
+}
+
+// TestCancelReconcileSettledCancelSpendsNoAttempt covers the budget a settled
+// cancellation must not spend (D2): the journal's settled entries are the ones
+// the reconciliation itself writes, not a hand-written message, and an item
+// whose implements keep being cancelled and settled still settles the next one
+// rather than escalating it to a person for a budget it never used.
+func TestCancelReconcileSettledCancelSpendsNoAttempt(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	item := cancelReconcileItem(t, s, FactoryEffect{
+		ID: "implement-1", Kind: "implement", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1,
+	}, cancelReason, nil)
+	for n := 1; n <= factoryCancelRetryLimit+1; n++ {
+		got, _ := cancelReconcileIn(t, s, item, cancelIdleObservation())
+
+		last := got.Effects[len(got.Effects)-1]
+		if last.ID != fmt.Sprintf("implement-%d", n) || last.Status != "completed" || last.Outcome == nil || !last.Outcome.Confirmed {
+			t.Fatalf("cancellation %d was not settled as one that did not run: %+v", n, last)
+		}
+		if got.Decision != nil {
+			t.Fatalf("cancellation %d raised a decision for a person: %+v", n, got.Decision)
+		}
+		if retries := factoryCancelRetries(got, "implement"); retries != 0 {
+			t.Fatalf("settled cancellation %d spent %d attempts towards the budget", n, retries)
+		}
+		if n == factoryCancelRetryLimit+1 {
+			break
+		}
+		item = cancelReconcileAgain(t, s, got, FactoryEffect{
+			ID: fmt.Sprintf("implement-%d", n+1), Kind: "implement", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1,
+		})
 	}
 }

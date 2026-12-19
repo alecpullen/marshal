@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -585,5 +586,103 @@ func TestEffectForAnItemPlacedElsewhereIsNeverSent(t *testing.T) {
 	}
 	if n := historyCount(got, "effect_refused"); n != 1 {
 		t.Fatalf("the item recorded the refusal %d times, want 1", n)
+	}
+}
+
+// TestReturningHostReleasesLostWorkers is task 4, decision 4: when a lost host
+// answers again, the home sends release for every worker it recorded lost
+// there, keyed by the loss. The host's receipt for the release says abandoned.
+func TestReturningHostReleasesLostWorkers(t *testing.T) {
+	r := newHostLossRig(t)
+	r.reportBoth(4, 4)
+	item := r.approve(r.draft("item", r.root, "any", nil, true, ""))
+	r.refresh()
+	w1 := FactoryWorker{AgentID: "box-worker-1", SessionID: "box-session-1", Role: "implementer", SpawnEffectID: "spawn-1", Host: "box"}
+	w2 := FactoryWorker{AgentID: "box-worker-2", SessionID: "box-session-2", Role: "reviewer", SpawnEffectID: "spawn-2", Host: "box"}
+	r.shape(item.ID, "lost", func(dst *FactoryItem) {
+		dst.Placement = &FactoryPlacement{Name: factoryHostLocal, InstanceID: "local-inst", At: r.clock.at}
+		dst.HostID = factoryHostLocal
+		dst.State = "implementing"
+		dst.History = append(dst.History, FactoryEvent{At: r.clock.at, Kind: "host_lost", EffectID: "lost-box-box-inst-1",
+			HostLoss: &FactoryHostLoss{Host: "box", InstanceID: "box-inst", Key: "lost-box-box-inst-1", Reason: "host box was unreachable", Workers: []FactoryWorker{w1, w2}}})
+	})
+	r.tick()
+	if len(r.box.releases) != 2 {
+		t.Fatalf("the returning host was sent %d releases, want 2", len(r.box.releases))
+	}
+	for n, w := range []FactoryWorker{w1, w2} {
+		if r.box.releases[n].AgentID != w.AgentID || r.box.releaseKeys[n] != "lost-box-box-inst-1" {
+			t.Fatalf("the release = %+v keyed %q, want %s keyed by the loss", r.box.releases[n], r.box.releaseKeys[n], w.AgentID)
+		}
+	}
+	if n := historyCount(r.get(item.ID), "host_returned"); n != 1 {
+		t.Fatalf("the item recorded the return %d times, want 1", n)
+	}
+	r.tick()
+	if len(r.box.releases) != 2 {
+		t.Fatalf("the returning host was released again: %d releases", len(r.box.releases))
+	}
+
+	// The host's own receipt for the release says abandoned.
+	home, host := newFactoryPeerFixture(t), newFactoryPeerFixture(t)
+	home.reach(t, "box", host.coordinatorPeerFixture)
+	_, token := host.issueGrant(t, home.instanceID(), host.projectA, contract.CoordinatorPeerGrantRequest{FactoryWorker: true})
+	peerItem := factoryPeerItem(host, "item-1")
+	payload, err := json.Marshal(map[string]any{
+		"worker":    FactoryWorker{AgentID: "box-worker-1", SessionID: "box-session-1", Role: "implementer", SpawnEffectID: "spawn-1"},
+		"abandoned": true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(peerItem)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := contract.CoordinatorPeerFactoryRequest{
+		Origin: home.instanceID(), Host: host.instanceID(), ProjectID: host.projectA,
+		ItemID: peerItem.ID, EffectID: "lost-box-box-inst-1", Operation: "release",
+		Item: raw, Payload: payload,
+	}
+	receipt, rec := factoryPeerCall(t, host, "release", token, req)
+	if rec.Code != 200 || receipt.State != contract.CoordinatorPeerFactoryAbandoned {
+		t.Fatalf("the abandoned release receipt = %d %s (%s), want abandoned", rec.Code, rec.Body, receipt.State)
+	}
+}
+
+// TestAbandonedWorkersResultNeverReachesTheForge is task 4's second half:
+// nothing an abandoned worker does after the loss reaches the forge, because
+// only the home pushes.
+func TestAbandonedWorkersResultNeverReachesTheForge(t *testing.T) {
+	r := newHostLossRig(t)
+	r.reportBoth(4, 4)
+	item := r.approve(r.draft("item", r.root, "any", nil, true, ""))
+	r.refresh()
+	w := FactoryWorker{AgentID: "box-worker", SessionID: "box-session", Role: "implementer", SpawnEffectID: "spawn-1", Host: "box"}
+	r.shape(item.ID, "moved-local", func(dst *FactoryItem) {
+		dst.Placement = &FactoryPlacement{Name: factoryHostLocal, InstanceID: "local-inst", At: r.clock.at}
+		dst.HostID = factoryHostLocal
+		dst.State = "implementing"
+		dst.Effects = []FactoryEffect{
+			{ID: "spawn-1", Kind: "spawn", Status: "completed", WorkerRole: "implementer", ApprovalRevision: 1, Outcome: &FactoryOutcome{EffectID: "spawn-1", Confirmed: true, Worker: &w}},
+			{ID: "publish-1", Kind: "publish", Status: "prepared", WorkerRole: "implementer", Worker: &w, Round: 1, ApprovalRevision: 1},
+		}
+	})
+	pushed := 0
+	r.effects.publishResult = func(context.Context, FactoryItem, FactoryWorker, string, string, string, bool) (string, string, error) {
+		pushed++
+		return "head", "tree", nil
+	}
+	r.tick()
+	got := r.get(item.ID)
+	if pushed != 0 {
+		t.Fatalf("the abandoned worker's result reached the forge %d times", pushed)
+	}
+	if r.box.callsOf("ProduceResult") != 0 {
+		t.Fatalf("the abandoned worker's result was produced on the host: %v", r.box.calls)
+	}
+	last := got.Effects[len(got.Effects)-1]
+	if last.Status != "completed" || last.Outcome == nil || !strings.Contains(last.Outcome.Error, "placed on local") {
+		t.Fatalf("the abandoned worker's effect = %+v, want refused on the home", last)
 	}
 }

@@ -1576,8 +1576,9 @@ class WorkItemRound {
 
   final int number;
 
-  /// The round's causes in words: "repair", "CI failure", "review",
-  /// "continuation", "merge with main", "answered question" or "resumed".
+  /// The round's causes in words: "initial implementation", "repair after CI
+  /// failure", "repair after review", "continuation", "merge with main",
+  /// "answered question" or "resumed".
   /// Empty for a round journalled before causes existed.
   final List<String> causes;
 
@@ -1594,9 +1595,9 @@ const noRoundCauseWords = 'No cause recorded';
 /// itself for a name this build does not know, so a cause from a newer bridge
 /// is never hidden.
 String roundCauseWords(String cause) => switch (cause) {
-  'first' => 'repair',
-  'ci' => 'CI failure',
-  'review' => 'review',
+  'first' => 'initial implementation',
+  'ci' => 'repair after CI failure',
+  'review' => 'repair after review',
   'continuation' => 'continuation',
   'conflict' => 'merge with main',
   'question' => 'answered question',

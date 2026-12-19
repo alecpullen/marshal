@@ -82,10 +82,16 @@ func TestParkFactoryWorkerIdempotentWhenAlreadyParked(t *testing.T) {
 		t.Fatal("mismatched session on parked worker should fail")
 	}
 	// A live runtime unexpectedly attached to an already-parked worker still fails.
-	f.mu.Lock()
-	f.runtimes[w.AgentID] = &agentRuntime{}
-	f.mu.Unlock()
-	if err := f.ParkFactoryWorker(context.Background(), w); err == nil {
+	fLive, wLive, _, _ := parkedFixture(t, json.RawMessage(`{}`), nil)
+	aLive, ok := fLive.ws.Agent(wLive.AgentID)
+	if !ok {
+		t.Fatal("missing fixture agent")
+	}
+	aLive.FactoryParked = true
+	if err := fLive.ws.PutAgent(aLive); err != nil {
+		t.Fatal(err)
+	}
+	if err := fLive.ParkFactoryWorker(context.Background(), wLive); err == nil {
 		t.Fatal("parked worker with live runtime should fail")
 	}
 }

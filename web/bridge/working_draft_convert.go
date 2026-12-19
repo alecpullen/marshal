@@ -436,11 +436,11 @@ func workingDraftFactoryRequest(draft WorkingDraft, requestID string) (FactoryCr
 	// item the factory stores names it from its first record and the entry can
 	// follow the work it started (backlog_reconcile.go).
 	return FactoryCreate{
-		RequestID:          requestID,
-		Title:              content.Title,
-		Plan:               content.Plan,
-		Spec:               content.Spec,
-		BacklogEntryID:     strings.TrimSpace(content.BacklogEntryID),
+		RequestID:      requestID,
+		Title:          content.Title,
+		Plan:           content.Plan,
+		Spec:           content.Spec,
+		BacklogEntryID: strings.TrimSpace(content.BacklogEntryID),
 		// The entry's priority travels with the draft, so the created item
 		// carries the tier the entry was authored at unless the person changed
 		// it in the hand-off (queue page D4).

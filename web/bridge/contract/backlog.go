@@ -24,14 +24,14 @@ type BacklogEntry struct {
 	// queue's own vocabulary and normalisation: normal stores as empty, so an
 	// entry written before priorities existed keeps its bytes. It never
 	// reorders the backlog, which stays ranked by hand.
-	Priority    string        `json:"priority,omitempty"`
-	State       string        `json:"state"` // open | started | done | dropped
-	Source      BacklogSource `json:"source"`
-	Started     *BacklogStart `json:"started,omitempty"`
-	Note        string        `json:"note,omitempty"`
-	Version     uint64        `json:"version"`
-	CreatedAt   time.Time     `json:"createdAt"`
-	UpdatedAt   time.Time     `json:"updatedAt"`
+	Priority  string        `json:"priority,omitempty"`
+	State     string        `json:"state"` // open | started | done | dropped
+	Source    BacklogSource `json:"source"`
+	Started   *BacklogStart `json:"started,omitempty"`
+	Note      string        `json:"note,omitempty"`
+	Version   uint64        `json:"version"`
+	CreatedAt time.Time     `json:"createdAt"`
+	UpdatedAt time.Time     `json:"updatedAt"`
 }
 
 // BacklogLink is one reference an entry carries. A finding's reference is its
@@ -69,7 +69,7 @@ type BacklogEntryCreate struct {
 	// Priority is the optional tier a created work item starts at, from the
 	// queue's vocabulary: urgent, high, normal or low. An empty or absent one
 	// means normal.
-	Priority    string        `json:"priority,omitempty"`
+	Priority string `json:"priority,omitempty"`
 }
 
 // BacklogEntryUpdate is one conditional edit: the fields that are present are
@@ -85,8 +85,8 @@ type BacklogEntryUpdate struct {
 	// Priority sets the entry's tier, with the queue's vocabulary: normal is
 	// stored as empty. A pointer because absent and set to normal are different
 	// edits.
-	Priority        *string        `json:"priority,omitempty"`
-	State           string         `json:"state,omitempty"` // open | dropped
-	Before          string         `json:"before,omitempty"`
-	After           string         `json:"after,omitempty"`
+	Priority *string `json:"priority,omitempty"`
+	State    string  `json:"state,omitempty"` // open | dropped
+	Before   string  `json:"before,omitempty"`
+	After    string  `json:"after,omitempty"`
 }

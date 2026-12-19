@@ -2832,7 +2832,7 @@ func (s *Server) factoryToolBacklogUpdate(w http.ResponseWriter, c MCPClient, id
 		RequestID: a.RequestID, ExpectedVersion: a.ExpectedVersion,
 		Title: a.Title, Notes: a.Notes, Tags: a.Tags, Links: a.Links,
 		Priority: a.Priority,
-		State: a.State, Before: a.Before, After: a.After,
+		State:    a.State, Before: a.Before, After: a.After,
 	})
 	if err != nil {
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
@@ -5327,7 +5327,7 @@ type factoryToolBacklogUpdateArgs struct {
 	Notes           *string        `json:"notes"`
 	Tags            *[]string      `json:"tags"`
 	Links           *[]BacklogLink `json:"links"`
-	Priority        *string       `json:"priority"`
+	Priority        *string        `json:"priority"`
 	State           string         `json:"state"`
 	Before          string         `json:"before"`
 	After           string         `json:"after"`
@@ -6304,10 +6304,10 @@ func factoryMCPToolDefinitions() []map[string]any {
 				"type": "object",
 				"properties": map[string]any{
 					"projectId": projectID, "requestId": requestID,
-					"title": map[string]any{"type": "string", "description": "At most 200 runes"},
-					"notes": map[string]any{"type": "string", "description": "Markdown, at most 64 KiB"},
-					"tags":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-					"links": backlogLinkArgs,
+					"title":    map[string]any{"type": "string", "description": "At most 200 runes"},
+					"notes":    map[string]any{"type": "string", "description": "Markdown, at most 64 KiB"},
+					"tags":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"links":    backlogLinkArgs,
 					"priority": priorityArg,
 				},
 				"required":             []string{"projectId", "requestId", "title"},

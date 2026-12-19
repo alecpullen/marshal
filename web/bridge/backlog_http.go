@@ -358,11 +358,16 @@ func (s *Server) backlogStart(w http.ResponseWriter, r *http.Request, store *Bac
 		// The existing draft this replay re-attaches carries the entry's
 		// priority too, so a draft started before priorities existed — or one
 		// whose entry was reprioritised since — hands off at the entry's tier
-		// without the person having to pick it again.
-		if recorded, err := backlogRecordDraftPriority(drafts, draft, entry.Priority); err == nil {
-			draft = recorded
+		// without the person having to pick it again. A draft that left editing
+		// is skipped inside, so a save that fails here is a real conflict or
+		// outage and is answered as one: the start is already recorded, and a
+		// retry replays it and tries the draft again.
+		recorded, err := backlogRecordDraftPriority(drafts, draft, entry.Priority)
+		if err != nil {
+			backlogWriteError(w, err, &started)
+			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"entry": started, "draft": draft})
+		writeJSON(w, http.StatusOK, map[string]any{"entry": started, "draft": recorded})
 		return
 	}
 	// A stale version is refused before the draft exists, so a start that cannot

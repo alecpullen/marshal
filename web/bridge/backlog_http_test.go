@@ -479,3 +479,58 @@ func TestBacklogDraftRefusesAnUnknownPriority(t *testing.T) {
 		t.Fatalf("an unknown draft priority = %v, want a refusal naming priority", err)
 	}
 }
+
+// TestBacklogHTTPStartReattachSurfacesDraftSaveFailure: a start replay whose
+// draft priority save fails (here a reused request id) is answered as a
+// conflict carrying the started entry, not a success that silently leaves the
+// draft at its old tier.
+func TestBacklogHTTPStartReattachSurfacesDraftSaveFailure(t *testing.T) {
+	env := newBacklogHTTPEnv(t)
+	created := env.add(env.root, "reattach-fail-1", "first")
+	rec := env.do(http.MethodPost, "/api/factory/backlog/"+created.ID+"/start", backlogVersionBody{
+		RequestID: "reattach-fail-start", ExpectedVersion: created.Version,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("start = %d: %s", rec.Code, rec.Body.String())
+	}
+	var once struct {
+		Entry BacklogEntry `json:"entry"`
+		Draft WorkingDraft `json:"draft"`
+	}
+	decodeBody(t, rec, &once)
+
+	// The entry is raised to high after the draft was made.
+	high := backlogPriorityHigh
+	rec = env.do(http.MethodPut, "/api/factory/backlog/"+created.ID, BacklogEntryUpdate{
+		RequestID: "reattach-fail-edit", ExpectedVersion: once.Entry.Version, Priority: &high,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("edit = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Occupy the request id the replay's priority save derives with another
+	// payload, so the save conflicts.
+	saved := once.Draft
+	saved.Content.Title = "edited elsewhere"
+	if _, err := env.drafts.Save(saved.ID, "backlog-priority:"+saved.ID+":"+high, saved.Version, saved.Content); err != nil {
+		t.Fatalf("planted save: %v", err)
+	}
+
+	rec = env.do(http.MethodPost, "/api/factory/backlog/"+created.ID+"/start", backlogVersionBody{
+		RequestID: "reattach-fail-start", ExpectedVersion: created.Version,
+	})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("replayed start with a conflicting draft save = %d: %s, want 409", rec.Code, rec.Body.String())
+	}
+	var answer struct {
+		Entry *BacklogEntry `json:"entry"`
+		Code  string        `json:"code"`
+	}
+	decodeBody(t, rec, &answer)
+	if answer.Code != "conflict" || answer.Entry == nil || answer.Entry.ID != created.ID {
+		t.Fatalf("conflict answer = %+v, want the started entry", answer)
+	}
+	if stored, err := env.drafts.Get(saved.ID); err != nil || stored.Content.Priority != "" {
+		t.Fatalf("a failed draft save moved the draft's priority to %q (err %v)", stored.Content.Priority, err)
+	}
+}

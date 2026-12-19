@@ -5856,11 +5856,19 @@ func factoryMCPToolDefinitions() []map[string]any {
 	}
 	// priorityArg is the closed four-tier vocabulary every queue priority
 	// surface shares (queue priority design D1, D7), so the tiers a schema
-	// admits and the tiers the bridge accepts cannot disagree.
+	// admits and the tiers the bridge accepts cannot disagree. An omitted
+	// priority means normal wherever a call creates a draft, item or entry.
 	priorityArg := map[string]any{
 		"type":        "string",
 		"enum":        []string{contract.FactoryPriorityUrgent, contract.FactoryPriorityHigh, contract.FactoryPriorityNormal, contract.FactoryPriorityLow},
 		"description": "Queue priority tier; defaults to normal",
+	}
+	// backlogUpdatePriorityArg shares that vocabulary, but an omitted priority
+	// on an edit leaves the entry's tier unchanged rather than resetting it.
+	backlogUpdatePriorityArg := map[string]any{
+		"type":        "string",
+		"enum":        priorityArg["enum"],
+		"description": "Queue priority tier; omit to leave the entry's tier unchanged",
 	}
 	draftArgs := map[string]any{
 		"title":    map[string]any{"type": "string"},
@@ -6327,7 +6335,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 					"notes":           map[string]any{"type": "string"},
 					"tags":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 					"links":           backlogLinkArgs,
-					"priority":        priorityArg,
+					"priority":        backlogUpdatePriorityArg,
 					"state":           map[string]any{"type": "string", "enum": []string{backlogOpen, backlogDropped}, "description": "Drop or reopen; a start is factory_create_draft's"},
 					"before":          map[string]any{"type": "string", "description": "Move above this entry id"},
 					"after":           map[string]any{"type": "string", "description": "Move below this entry id"},

@@ -694,7 +694,8 @@ func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, qu
 		InheritedFrom:     priority.InheritedFrom,
 		// The route the implementer turn runs on, when its approved pool
 		// admitted it on one (factory provider pools design).
-		Route: factoryItemPoolRoute(item),
+		Route:     factoryItemPoolRoute(item),
+		HostReach: queue.hostReach(item),
 	}
 	if continuing, ok := factoryContinuing(item); ok {
 		// The item is working through a hand-back: the status line says how

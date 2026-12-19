@@ -34,6 +34,27 @@ var ErrFactoryUnreachable = errors.New("factory: host unreachable")
 // so a peer host can key its request by (origin, item, effect) (design H4).
 type factoryEffectIDKey struct{}
 
+// factoryLossKey carries the host loss a returning host's release is keyed by
+// (multi-host factory design H7, decision 4).
+type factoryLossKey struct{}
+
+// withFactoryLoss keys a lost host's release by the loss that recorded it: the
+// peer request carries the loss's key as its effect, and the host marks the
+// worker's receipt abandoned (design H7, decision 4).
+func withFactoryLoss(ctx context.Context, key string) context.Context {
+	if key == "" {
+		return ctx
+	}
+	ctx = withFactoryEffect(ctx, key)
+	return context.WithValue(ctx, factoryLossKey{}, key)
+}
+
+// factoryLossFrom reads the loss key a context carries.
+func factoryLossFrom(ctx context.Context) string {
+	key, _ := ctx.Value(factoryLossKey{}).(string)
+	return key
+}
+
 // withFactoryEffect attaches one effect's identity to a context.
 func withFactoryEffect(ctx context.Context, id string) context.Context {
 	if id == "" {
@@ -303,6 +324,10 @@ func (h *factoryPeerHost) ContinuationEvidence(ctx context.Context, item Factory
 type factoryPeerWorkerArgs struct {
 	Worker  *FactoryWorker `json:"worker"`
 	Message string         `json:"message,omitempty"`
+	// Abandoned is true when the home releases a worker it recorded lost on
+	// a returning host: the host stops it, releases its checkout, and the
+	// receipt says abandoned (multi-host factory design H7, decision 4).
+	Abandoned bool `json:"abandoned,omitempty"`
 }
 
 func (h *factoryPeerHost) workerCall(ctx context.Context, op string, item FactoryItem, worker FactoryWorker, payload, out any) error {
@@ -523,6 +548,9 @@ func (h *factoryPeerHost) ReceiveBundle(ctx context.Context, item FactoryItem, b
 }
 
 func (h *factoryPeerHost) Release(ctx context.Context, item FactoryItem, worker FactoryWorker) error {
+	if factoryLossFrom(ctx) != "" {
+		return h.workerCall(ctx, "release", item, worker, factoryPeerWorkerArgs{Worker: &worker, Abandoned: true}, nil)
+	}
 	return h.workerCall(ctx, "release", item, worker, nil, nil)
 }
 

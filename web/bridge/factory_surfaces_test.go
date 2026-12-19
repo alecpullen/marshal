@@ -268,6 +268,46 @@ func TestOperateShowsFactoryAct(t *testing.T) {
 	}
 }
 
+// TestSetPriorityIsOfferedWithEditDraft: factory_set_priority is advertised in
+// tools/list for a principal holding editDraft and not for one that does not,
+// exactly as the other queue edits are (queue priority design D7).
+func TestSetPriorityIsOfferedWithEditDraft(t *testing.T) {
+	reader := newMCPFactoryToolFixture(t, MCPFactoryProjectGrant{Read: true})
+	if factoryListedNames(t, reader.srv, reader.token)[factoryToolSetPriority] {
+		t.Fatal("a read-only client is offered factory_set_priority")
+	}
+
+	without := newMCPFactoryToolFixture(t, MCPFactoryProjectGrant{
+		Read: true, CreateDraft: true, ApproveAndQueue: true,
+		ApprovalAuthority: factoryAuthorityUserDirected,
+	})
+	if factoryListedNames(t, without.srv, without.token)[factoryToolSetPriority] {
+		t.Fatal("a client without editDraft is offered factory_set_priority")
+	}
+
+	editor := newMCPFactoryToolFixture(t, fullGrant())
+	if !factoryListedNames(t, editor.srv, editor.token)[factoryToolSetPriority] {
+		t.Fatal("a client holding editDraft is not offered factory_set_priority")
+	}
+
+	// A built-in session is filtered by the access its project resolves to.
+	const clientID = "c1"
+	yes, no := true, false
+	readOnly := newMarshalUserDirectionFixture(t, MarshalFactoryAccess{Read: &yes, CreateDraft: &no})
+	listed := factoryListedNamesFor(t, readOnly.srv,
+		mcpPrincipal{Client: MCPClient{ID: clientID}, Binding: readOnly.binding, Builtin: true})
+	if listed[factoryToolSetPriority] {
+		t.Fatal("a read-only built-in session is offered factory_set_priority")
+	}
+
+	editing := newMarshalUserDirectionFixture(t, MarshalFactoryAccess{Read: &yes, CreateDraft: &yes, EditDraft: &yes})
+	listed = factoryListedNamesFor(t, editing.srv,
+		mcpPrincipal{Client: MCPClient{ID: clientID}, Binding: editing.binding, Builtin: true})
+	if !listed[factoryToolSetPriority] {
+		t.Fatal("a built-in session holding editDraft is not offered factory_set_priority")
+	}
+}
+
 // TestBuiltinSessionListIsItsAccess proves a built-in session is filtered by the
 // access its project resolves to, not by a client grant it does not hold: a
 // session with read only sees the reads, and one with operate sees factory_act.
@@ -405,11 +445,23 @@ func TestToolListCapabilitiesCoverEveryTool(t *testing.T) {
 // (35948 bytes), up from the 8824 recorded above. Ten percent over 8987 is
 // 9885.7, so the budget is 9886, rounded up, as every raise here is.
 //
+// Raised to 10961 on 2026-12-12 by factory-queue-priority plan 2: it adds one
+// tool, factory_set_priority — a batch move of 1..32 items into one queue
+// tier, whose schema carries the closed four-tier enum, an optional reason and
+// the versioned item list — and an optional priority enum on the three
+// authoring tools (factory_create_draft, factory_update_draft and
+// factory_submit_plans, with a per-plan override). On the merged tree the set
+// reads 9612 tokens (38445 bytes) before either change and 9964 tokens
+// (39855 bytes) after: 352 tokens, 3.7% of the set, and the largest single
+// addition here is the one tool the queue needs to be reachable from Marshal.
+// Ten percent over 9964 is 10960.4, so the budget is 10961, rounded up, as
+// every raise here is.
+//
 // Raising it is a deliberate edit, and the commit that raises it says what grew
 // and why. The design's rule is that a local model must be able to hold this
 // list alongside its work; a budget nobody watches is how a tool list quietly
 // becomes the reason a small context cannot manage the factory.
-const managerToolListTokens = 9886
+const managerToolListTokens = 10961
 
 // TestManagerToolListSize measures the whole manager set in tokens, estimated as
 // bytes over four, and fails when it has grown past the recorded budget.

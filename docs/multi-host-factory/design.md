@@ -222,7 +222,7 @@ How it is built:
   never waits behind a queued one on the host it is placed on.
 - **A queued item takes a lane on any eligible host.**
 
-### H7. A host that disappears
+### H7. A host that disappears — done
 
 - **Unreachable:** a host is unreachable when its tunnel is down or its
   peer interface does not answer. Its items wait, and the Floor says why.

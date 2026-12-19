@@ -2,6 +2,16 @@ package contract
 
 import "time"
 
+// FactoryHostReach is one host's reachability as the home last knew it
+// (multi-host factory design H7, decision 1): the host an item is placed on
+// when the home cannot reach it, and since when. A host is unreachable when
+// its tunnel is down, or its capacity call has failed for two consecutive
+// reads.
+type FactoryHostReach struct {
+	Host  string    `json:"host"`
+	Since time.Time `json:"since"`
+}
+
 // FactoryItemStatus is what the bridge derives about one factory item when it
 // is asked: why it stopped, what it continues into, and what its worker and
 // retained checkout hold. It is served beside the journal record, never stored.
@@ -112,6 +122,10 @@ type FactoryItemStatus struct {
 	Priority          string `json:"priority,omitempty"`
 	EffectivePriority string `json:"effectivePriority,omitempty"`
 	InheritedFrom     string `json:"inheritedFrom,omitempty"`
+	// HostReach is the item's placed host when the home cannot reach it
+	// (multi-host factory design H7, decision 1): the item keeps its
+	// placement and waits, and no effect is sent to it.
+	HostReach *FactoryHostReach `json:"hostReach,omitempty"`
 }
 
 // Who has a factory item's next move (floor attention spec D2). The vocabulary
@@ -147,7 +161,12 @@ const (
 	// model provider its next turn runs on is paused after a usage, rate or
 	// quota limit. Nobody has to act: the pause lifts by itself.
 	FactoryWaitingProvider = "provider"
-	FactoryWaitingNone     = "none"
+	// FactoryWaitingUnreachable is an item whose placed host the home cannot
+	// reach: it keeps its placement and waits, and no effect is sent to it
+	// (multi-host factory design H7, decision 1). HostReach names the host
+	// and since when.
+	FactoryWaitingUnreachable = "unreachable"
+	FactoryWaitingNone        = "none"
 )
 
 // FactoryHoldDaemonUpdate is the hold a deploy puts on an item: the daemon is

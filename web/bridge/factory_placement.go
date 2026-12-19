@@ -138,6 +138,12 @@ func factoryHostLackName(names []string, name string) bool {
 // while one registered under a grant that has never answered names only
 // "capacity" (design H5, decision 3).
 func (c *FactoryController) factoryHostLacks(i FactoryItem, host string) []string {
+	if _, unreachable := c.hostUnreachable(host); unreachable {
+		// A host the home cannot reach admits nothing new: its items keep
+		// their placement and wait, and no effect is sent to it
+		// (multi-host factory design H7, decision 1).
+		return []string{"unreachable"}
+	}
 	cap, ok := c.hostCapacity(host)
 	known := ok
 	if !known {

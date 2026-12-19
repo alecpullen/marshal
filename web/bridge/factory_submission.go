@@ -571,6 +571,11 @@ func (s *FactoryStore) Submit(sub factorySubmission, now time.Time) ([]FactoryIt
 		draft := FactoryItem{ID: id, Title: resolved.Title, State: "draft", Version: 1, Draft: draftCreate, RepoID: resolved.Config.RepoID, ProjectRoot: resolved.Config.ProjectRoot, HostID: factoryLegacyHostID(resolved.Config.HostID), Branch: "marshal/factory/" + id, CreatedAt: now, UpdatedAt: now, Submission: &contract.FactorySubmissionRef{ID: sub.ID, Title: sub.Title, Position: start + at, Size: size}}
 		draft.Needs, draft.NotAlongside = factoryEdges(resolved.Needs), factoryEdges(resolved.NotAlongside)
 		draft.BacklogEntryID = resolved.BacklogEntryID
+		// The drafted tier is copied onto the item, as a single create's is:
+		// the draft is what the authoring surface edits, the item is what the
+		// scheduler reads, and the two are one value reported twice (queue
+		// priority design D5, D6).
+		draft.Priority = resolved.Priority
 		// The attribution rides the append that creates the draft, as a create's
 		// does: a submission is one authenticated call, so every plan it writes
 		// carries its provenance in the same record.

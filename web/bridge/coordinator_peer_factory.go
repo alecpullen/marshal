@@ -254,13 +254,30 @@ func (s *Server) coordinatorPeerFactoryCall(ctx context.Context, op string, req 
 		return updated.Receipt, nil
 	}
 	updated, uerr := svc.store.UpdateReceipt(req.Origin, req.ItemID, req.EffectID, op, func(r *coordinatorPeerFactoryReceiptRecord) bool {
-		r.Receipt.State, r.Receipt.Failure, r.Receipt.Result = contract.CoordinatorPeerFactoryDone, "", result
+		state := contract.CoordinatorPeerFactoryDone
+		if op == "release" && coordinatorPeerFactoryAbandoned(req.Payload) {
+			// The home releases a worker it recorded lost on a returning
+			// host: the host stopped it, released its checkout, and the
+			// receipt says abandoned (multi-host factory design H7,
+			// decision 4).
+			state = contract.CoordinatorPeerFactoryAbandoned
+		}
+		r.Receipt.State, r.Receipt.Failure, r.Receipt.Result = state, "", result
 		return true
 	})
 	if uerr != nil {
 		return contract.CoordinatorPeerFactoryReceipt{}, uerr
 	}
 	return updated.Receipt, nil
+}
+
+// coordinatorPeerFactoryAbandoned reports whether a release request abandons a
+// worker the home recorded lost on a returning host (design H7, decision 4).
+func coordinatorPeerFactoryAbandoned(raw json.RawMessage) bool {
+	var args struct {
+		Abandoned bool `json:"abandoned"`
+	}
+	return len(raw) > 0 && json.Unmarshal(raw, &args) == nil && args.Abandoned
 }
 
 // coordinatorPeerFactoryFailureCode is the machine-readable reason a refused

@@ -1363,6 +1363,40 @@ type FactoryEvent struct {
 	// and no resume effect carries it yet (design D3, D4). It is omitted when
 	// empty, so every earlier record keeps its bytes.
 	TargetSHA string `json:"targetSha,omitempty"`
+	// HostLoss is the record a `host_lost` history event carries: the host
+	// the home recorded lost, its workers recorded lost with the reason, and
+	// what was unpublished (multi-host factory design H7, decision 3). It is
+	// omitted on every other event, so an earlier record keeps its bytes.
+	HostLoss *FactoryHostLoss `json:"hostLoss,omitempty"`
+}
+
+// FactoryUnpublished is what a lost host had produced and the home had not
+// published: the last result a worker produced, if any, against the head the
+// home had published (multi-host factory design H7, decision 3).
+type FactoryUnpublished struct {
+	Worker    *FactoryWorker `json:"worker,omitempty"`
+	HeadSHA   string         `json:"headSha,omitempty"`
+	TreeSHA   string         `json:"treeSha,omitempty"`
+	Published string         `json:"published,omitempty"`
+}
+
+// FactoryHostLoss is the record a `host_lost` history event carries (multi-host
+// factory design H7, decision 3): the host the home recorded lost, its instance
+// identity, the loss's key, the reason, the item's workers on that host now
+// lost, and what was unpublished. A returning host's release is keyed by Key
+// (decision 4).
+type FactoryHostLoss struct {
+	Host        string              `json:"host"`
+	InstanceID  string              `json:"instanceId,omitempty"`
+	Key         string              `json:"key"`
+	Reason      string              `json:"reason,omitempty"`
+	Workers     []FactoryWorker     `json:"workers,omitempty"`
+	Unpublished *FactoryUnpublished `json:"unpublished,omitempty"`
+	// Revoked is true when a revoked grant made the loss: the host has
+	// already stopped the workers, so no release is sent when it answers
+	// (multi-host factory design H7, decision 6). It is omitted after the
+	// grace.
+	Revoked bool `json:"revoked,omitempty"`
 }
 
 // FactorySubmissionRef is the submission a work item came from: the identity a
@@ -2169,6 +2203,13 @@ type FactoryHostSettings struct {
 	// default — one day, so a person can still look at what a finished item
 	// left behind — and 0 retires at once.
 	CheckoutGrace *int `json:"checkoutGrace,omitempty"`
+	// HostLossGrace is how long the home waits after a host becomes
+	// unreachable before it records the host's items lost and places them
+	// again, in seconds. It is a pointer like CheckoutGrace: absent is the
+	// default, 30 minutes; too odd a negative value is refused, and -1 is
+	// "never", where the home waits for a lost host to return instead
+	// (multi-host factory design H7, decision 3).
+	HostLossGrace *int `json:"hostLossGrace,omitempty"`
 	// DiskFloor is the free space below which no new factory worker starts: a
 	// byte count, or a percentage of the state directory's filesystem such as
 	// "10%". Empty is the default, the larger of a tenth of that filesystem and
@@ -2344,6 +2385,10 @@ type FactoryQueueEntry struct {
 	Priority          string `json:"priority,omitempty"`
 	EffectivePriority string `json:"effectivePriority,omitempty"`
 	InheritedFrom     string `json:"inheritedFrom,omitempty"`
+	// HostReach is the item's placed host when the home cannot reach it
+	// (multi-host factory design H7, decision 1): the item keeps its
+	// placement and waits, and no effect is sent to it.
+	HostReach *FactoryHostReach `json:"hostReach,omitempty"`
 }
 
 // FactoryWorkerAsk is a request a factory worker's agent is parked on and a

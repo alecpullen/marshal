@@ -252,9 +252,7 @@ class HostGrantsModel extends ChangeNotifier {
   List<HostGrantRow> _sorted(List<HostGrantRow> rows) {
     final out = [...rows];
     out.sort((a, b) {
-      final byOrigin = a.origin.toLowerCase().compareTo(
-        b.origin.toLowerCase(),
-      );
+      final byOrigin = a.origin.toLowerCase().compareTo(b.origin.toLowerCase());
       if (byOrigin != 0) return byOrigin;
       final byProject = a.projectID.toLowerCase().compareTo(
         b.projectID.toLowerCase(),

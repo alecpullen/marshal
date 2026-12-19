@@ -9965,11 +9965,7 @@ Widget _hostGrants({StateKind? state}) {
 Widget _floorQueueHosts({StateKind? state}) {
   FactoryItem placed(String id, String host, String title) =>
       FactoryItem.fromJson({
-        ...factoryItem(
-          id: id,
-          title: title,
-          state: 'implementing',
-        ).toJson(),
+        ...factoryItem(id: id, title: title, state: 'implementing').toJson(),
         'placement': {
           'instanceId': 'inst-$host',
           'name': host,
@@ -9979,10 +9975,7 @@ Widget _floorQueueHosts({StateKind? state}) {
   final strix = placed('wo-41', 'strix', 'Strix order');
   final mac = placed('wo-42', 'mac', 'Mac order');
   final model = buildFloorModel(
-    items: [
-      (host: 'studio-box', item: strix),
-      (host: 'studio-box', item: mac),
-    ],
+    items: [(host: 'studio-box', item: strix), (host: 'studio-box', item: mac)],
     independentAgents: const [],
     hosts: [
       HostCapacity(
@@ -10025,10 +10018,7 @@ Widget _floorQueueHosts({StateKind? state}) {
           'rank': 'a1',
           'lane': false,
           'waiting': 'unreachable',
-          'hostReach': {
-            'host': 'mac',
-            'since': '2026-12-20T11:00:00Z',
-          },
+          'hostReach': {'host': 'mac', 'since': '2026-12-20T11:00:00Z'},
         }),
         item: mac,
         on: const [],

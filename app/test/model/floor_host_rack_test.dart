@@ -25,20 +25,17 @@ FactoryItem _placed(String id, String host) => FactoryItem.fromJson({
   },
 });
 
-QueueRow _row(
-  FactoryItem item, {
-  bool lane = false,
-  String? waiting,
-}) => QueueRow(
-  entry: FactoryQueueEntry.fromJson({
-    'itemId': item.id,
-    'rank': 'a1',
-    'lane': lane,
-    'waiting': waiting,
-  }),
-  item: item,
-  on: const [],
-);
+QueueRow _row(FactoryItem item, {bool lane = false, String? waiting}) =>
+    QueueRow(
+      entry: FactoryQueueEntry.fromJson({
+        'itemId': item.id,
+        'rank': 'a1',
+        'lane': lane,
+        'waiting': waiting,
+      }),
+      item: item,
+      on: const [],
+    );
 
 FactoryHostCapacity _capacity(String host, {int freeSlots = 2}) =>
     FactoryHostCapacity.fromJson({
@@ -150,7 +147,9 @@ void main() {
       now: now,
     );
 
-    final strixRack = model.hostRacks.firstWhere((rack) => rack.host == 'strix');
+    final strixRack = model.hostRacks.firstWhere(
+      (rack) => rack.host == 'strix',
+    );
     expect(strixRack.unreachable, isTrue);
     expect(strixRack.unreachableSince, DateTime.utc(2026, 12, 20, 11));
     // It answered no capacity report, so the group says so rather than
@@ -182,6 +181,18 @@ void main() {
           'slotLimit': 4,
           'freeSlots': 3,
           'diskKnown': false,
+          'observedAt': '2026-12-20T10:00:00Z',
+        }),
+      ),
+      '3 free slots',
+    );
+    // The wire omits both keys together on a host that cannot measure its
+    // room: neither absence is read as zero bytes above the floor.
+    expect(
+      hostCapacityWords(
+        FactoryHostCapacity.fromJson({
+          'slotLimit': 4,
+          'freeSlots': 3,
           'observedAt': '2026-12-20T10:00:00Z',
         }),
       ),

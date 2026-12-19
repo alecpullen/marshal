@@ -186,12 +186,7 @@ void main() {
   });
 
   testWidgets('an item that cannot move offers no move', (tester) async {
-    await pumpKit(
-      tester,
-      view([item()]),
-      width: 1000,
-      height: 1600,
-    );
+    await pumpKit(tester, view([item()]), width: 1000, height: 1600);
     expect(find.text('Move to…'), findsNothing);
   });
 

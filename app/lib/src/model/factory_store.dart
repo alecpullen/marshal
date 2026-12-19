@@ -616,8 +616,7 @@ class FactoryStore extends ChangeNotifier {
   /// The factory settings [host] answered — the lanes the home stores per host
   /// and the agent slots that cap the host's own (multi-host factory design
   /// H5, H6) — or null before it answered.
-  FactoryHostSettingsState? hostSettingsOf(String host) =>
-      _hostSettings[host];
+  FactoryHostSettingsState? hostSettingsOf(String host) => _hostSettings[host];
 
   /// The lanes the home stores per host, from the host-settings answer of the
   /// home itself (multi-host factory design H5, decision 2). A single-host
@@ -635,6 +634,26 @@ class FactoryStore extends ChangeNotifier {
     return out;
   }
 
+  /// The hosts the home last reported unreachable, with when it last knew each
+  /// so (multi-host factory design H7, decision 1): every host an item's
+  /// status named unreachable, from the statuses the home derived itself. A
+  /// host no item names is absent rather than reported reachable.
+  Map<String, DateTime> get hostUnreachable {
+    final out = <String, DateTime>{};
+    for (final name in hosts) {
+      for (final status in (_statuses[name] ?? const {}).values) {
+        final reach = status.hostReach;
+        if (reach == null) continue;
+        final host = reach.host.trim();
+        if (host.isEmpty) continue;
+        final since = DateTime.tryParse(reach.since);
+        if (since == null) continue;
+        out[host] = since;
+      }
+    }
+    return out;
+  }
+
   /// Each host's last capacity report the home holds, in the order the home
   /// lists the hosts (multi-host factory design H5, decision 1, H9). The read
   /// is the home's answer: a host that never answered is absent, and nothing
@@ -642,7 +661,8 @@ class FactoryStore extends ChangeNotifier {
   List<FactoryHostCapacity> get hostCapacities {
     final out = <FactoryHostCapacity>[];
     for (final name in hosts) {
-      for (final cap in _hostCapacities[name] ?? const <FactoryHostCapacity>[]) {
+      for (final cap
+          in _hostCapacities[name] ?? const <FactoryHostCapacity>[]) {
         final host = cap.host ?? '';
         if (host.isNotEmpty && out.any((known) => known.host == host)) {
           continue;

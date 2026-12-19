@@ -44,10 +44,7 @@ void main() {
 
     expect(find.text('Unreachable — stale'), findsOneWidget);
     expect(find.text('Parked — not live'), findsNothing);
-    expect(
-      find.textContaining('strix is unreachable'),
-      findsOneWidget,
-    );
+    expect(find.textContaining('strix is unreachable'), findsOneWidget);
   });
 
   testWidgets('a parked worker is still marked parked, not unreachable', (

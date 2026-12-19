@@ -1651,12 +1651,11 @@ class _Sections {
             NotificationsSection(model: models.notifications, state: state),
         SettingsSectionKind.access: (state) =>
             AccessSection(model: models.access, state: state),
-        SettingsSectionKind.factory: (state) =>
-            FactorySection(
-              model: models.factory,
-              state: state,
-              grants: models.hostGrants,
-            ),
+        SettingsSectionKind.factory: (state) => FactorySection(
+          model: models.factory,
+          state: state,
+          grants: models.hostGrants,
+        ),
         SettingsSectionKind.audit: (state) => AuditSection(
           model: models.audit,
           state: state,

@@ -41,16 +41,20 @@ FactoryHostCapacity _capacity(
   List<String> projects = const ['/home/u/alpha'],
   List<String> workspaces = const [],
   int freeSlots = 2,
+  int freeDisk = 12 * 1024 * 1024 * 1024,
+  bool diskKnown = true,
+  int memoryAvailable = 8 * 1024 * 1024 * 1024,
+  String observedAt = '2026-12-20T10:00:00Z',
 }) => FactoryHostCapacity.fromJson({
   'host': host,
   'slotLimit': 4,
   'freeSlots': freeSlots,
-  'diskKnown': true,
-  'freeDisk': 12 * 1024 * 1024 * 1024,
-  'memoryAvailable': 8 * 1024 * 1024 * 1024,
+  'diskKnown': diskKnown,
+  'freeDisk': freeDisk,
+  'memoryAvailable': memoryAvailable,
   'projects': projects,
   'workspaces': workspaces,
-  'observedAt': '2026-12-20T10:00:00Z',
+  'observedAt': observedAt,
 });
 
 void main() {
@@ -106,9 +110,7 @@ void main() {
 
     // A step in flight keeps it where it is.
     expect(
-      factoryItemCanMove(
-        _item(effects: [factoryEffect('implement').toJson()]),
-      ),
+      factoryItemCanMove(_item(effects: [factoryEffect('implement').toJson()])),
       isFalse,
     );
   });
@@ -150,5 +152,65 @@ void main() {
       ],
     );
     expect(native, ['mac', 'mac2']);
+  });
+
+  test('a host the bridge would refuse is not a target', () {
+    final now = DateTime.utc(2026, 12, 20, 10, 1);
+    // Every report but the stale one is fresh, so each host is refused by
+    // its own arm rather than by the cadence.
+    const fresh = '2026-12-20T10:00:50Z';
+    final targets = factoryMoveTargets(
+      item: _item(),
+      hostCapacities: [
+        // The host the home cannot reach admits nothing new.
+        _capacity('mac', observedAt: fresh),
+        // A report older than the bridge's cadence is unknown capacity.
+        _capacity('old', observedAt: '2026-12-20T10:00:00Z'),
+        // Below its disk floor a host runs no lane.
+        _capacity('disk', freeDisk: -1, observedAt: fresh),
+        // Under its memory floor a host runs no lane.
+        _capacity(
+          'memory',
+          memoryAvailable: 512 * 1024 * 1024,
+          observedAt: fresh,
+        ),
+        // A fresh report naming the item's project admits it.
+        _capacity('mac2', observedAt: fresh),
+      ],
+      hostUnreachable: {'mac': DateTime.utc(2026, 12, 20, 9, 30)},
+      now: now,
+    );
+    expect(targets, ['mac2']);
+    // The home's own memory floor is what the memory arm is read against.
+    expect(
+      factoryMoveTargets(
+        item: _item(),
+        hostCapacities: [
+          _capacity(
+            'mac',
+            memoryAvailable: 1536 * 1024 * 1024,
+            observedAt: '2026-12-20T10:00:50Z',
+          ),
+        ],
+        now: now,
+        memoryFloor: 2 << 30,
+      ),
+      isEmpty,
+    );
+  });
+
+  test('an item with no project is admitted only by a host naming one', () {
+    final item = _item(project: '');
+    expect(
+      factoryMoveTargets(
+        item: item,
+        hostCapacities: [
+          // A report naming no project at all lacks the item's project.
+          _capacity('ghost', projects: const []),
+          _capacity('mac'),
+        ],
+      ),
+      ['mac'],
+    );
   });
 }

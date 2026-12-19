@@ -433,8 +433,7 @@ class _FloorItemViewState extends State<FloorItemView> {
           // Moving an item between hosts is the home's operator's decision,
           // offered only when the item can move and another host admits it
           // (multi-host factory design H5, decision 5, H9).
-          if (move case final move?
-              when widget.moveTargets.isNotEmpty) ...[
+          if (move case final move? when widget.moveTargets.isNotEmpty) ...[
             const SizedBox(width: Space.s8),
             Menu(
               choices: [
@@ -445,11 +444,8 @@ class _FloorItemViewState extends State<FloorItemView> {
                     onSelect: () => unawaited(move(target)),
                   ),
               ],
-              anchor: (context, toggle) => Btn(
-                'Move to…',
-                icon: Glyphs.chevron_down,
-                onTap: toggle,
-              ),
+              anchor: (context, toggle) =>
+                  Btn('Move to…', icon: Glyphs.chevron_down, onTap: toggle),
             ),
           ],
           if (pin != null) ...[

@@ -33,10 +33,7 @@ void main() {
     );
     await pumpKit(
       tester,
-      SizedBox(
-        width: 720,
-        child: HostGrantsBlock(model: model),
-      ),
+      SizedBox(width: 720, child: HostGrantsBlock(model: model)),
       width: 800,
       height: 900,
     );
@@ -60,10 +57,7 @@ void main() {
     );
     await pumpKit(
       tester,
-      SizedBox(
-        width: 720,
-        child: HostGrantsBlock(model: model),
-      ),
+      SizedBox(width: 720, child: HostGrantsBlock(model: model)),
       width: 800,
       height: 900,
     );
@@ -99,14 +93,48 @@ void main() {
     final model = HostGrantsModel.fixture(rows: const []);
     await pumpKit(
       tester,
-      SizedBox(
-        width: 720,
-        child: HostGrantsBlock(model: model),
-      ),
+      SizedBox(width: 720, child: HostGrantsBlock(model: model)),
       width: 800,
       height: 900,
     );
 
+    expect(
+      find.textContaining('No home has been granted factory work'),
+      findsOneWidget,
+    );
+    expect(find.text('Grant factory work'), findsOneWidget);
+  });
+
+  testWidgets('a refused grant says so on a host with no grants yet', (
+    tester,
+  ) async {
+    final model = HostGrantsModel.fixture(
+      rows: const [],
+      onGrant: (origin, projectID) async =>
+          throw Exception('this host already holds a grant for that home'),
+    );
+    await pumpKit(
+      tester,
+      SizedBox(width: 720, child: HostGrantsBlock(model: model)),
+      width: 800,
+      height: 900,
+    );
+
+    await tester.enterText(find.widgetWithText(Field, 'Home'), 'home-1');
+    await tester.enterText(
+      find.widgetWithText(Field, 'Project'),
+      '/home/u/alpha',
+    );
+    await tester.pump();
+    await tester.tap(find.text('Grant factory work'));
+    await tester.pumpAndSettle();
+
+    // The refusal is shown beside the empty list, and the form stays offered.
+    expect(model.failure, isNotNull);
+    expect(
+      find.textContaining('this host already holds a grant'),
+      findsOneWidget,
+    );
     expect(
       find.textContaining('No home has been granted factory work'),
       findsOneWidget,

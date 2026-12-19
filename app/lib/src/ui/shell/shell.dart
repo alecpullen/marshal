@@ -3920,6 +3920,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         // more than one (multi-host factory design H9, decision 1).
         hostCapacities: widget.factory?.hostCapacities ?? const [],
         hostLanes: widget.factory?.hostLanes ?? const {},
+        // Each host the home last reported unreachable, with when it last
+        // knew it so: the rack says why the host's items wait (multi-host
+        // factory design H7, H9).
+        hostUnreachable: widget.factory?.hostUnreachable ?? const {},
       );
       final (state, detail) = _floorState(
         store,
@@ -4055,7 +4059,18 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         }),
         onAttachTui: _copyTuiCommand,
         onOpenTranscript: (host, id) => unawaited(
-          _openFloorTranscriptModal(context, navigation, host: host, id: id),
+          _openFloorTranscriptModal(
+            context,
+            navigation,
+            host: host,
+            id: id,
+            // A worker's slot names its agent, not its item, so the order
+            // the slot belongs to says whether the host its work runs on is
+            // unreachable: the popup then shows the last transcript the
+            // home can read and says it is stale (multi-host factory
+            // design H9, decision 3), as the item's modal passes it.
+            unreachableHost: _floorUnreachableHost(floorModel, host, id),
+          ),
         ),
         // A child row opens its own transcript in the same popup, through a
         // store that reads the child's stack and opens no session.
@@ -4131,7 +4146,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                     // can read now: the popup shows the last transcript the
                     // home can read and says it is stale (multi-host
                     // factory design H9, decision 3).
-                    unreachableHost: order.unreachableSince != null &&
+                    unreachableHost:
+                        order.unreachableSince != null &&
                             order.placedHost.isNotEmpty
                         ? order.placedHost
                         : null,
@@ -4438,6 +4454,28 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           );
         }
       }
+    }
+    return null;
+  }
+
+  /// The host the order a worker's slot names runs on, when the home cannot
+  /// reach it now, or null when it can or the slot names no order: the list's
+  /// transcript popup opens the last transcript the home can read and says it
+  /// is stale, exactly as the item's modal does (multi-host factory design
+  /// H9, decision 3).
+  String? _floorUnreachableHost(FloorModel model, String host, String id) {
+    for (final order in model.allOrders) {
+      if (order.host != host) continue;
+      if (order.item.id != id &&
+          !order.item.workers.any(
+            (worker) => worker.agentID == id || worker.sessionID == id,
+          )) {
+        continue;
+      }
+      if (order.unreachableSince != null && order.placedHost.isNotEmpty) {
+        return order.placedHost;
+      }
+      return null;
     }
     return null;
   }
@@ -7232,11 +7270,17 @@ class _FloorItemHostState extends State<_FloorItemHost> {
       attachCommand: attachCommand,
       // Moving an item between hosts is the home's operator's decision,
       // offered only when the item can move and another host admits it
-      // (multi-host factory design H5, decision 5, H9).
+      // (multi-host factory design H5, decision 5, H9). The bridge refuses a
+      // target that is unreachable, whose report is stale, or that is below
+      // its disk or memory floor, so those are left out here too.
       moveTargets: factoryItemCanMove(item)
           ? factoryMoveTargets(
               item: item,
               hostCapacities: store?.hostCapacities ?? const [],
+              hostUnreachable: store?.hostUnreachable ?? const {},
+              now: widget.now,
+              memoryFloor:
+                  store?.hostSettingsOf(host)?.settings.memoryFloor ?? 0,
             )
           : const [],
       onMove: store == null

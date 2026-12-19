@@ -216,11 +216,7 @@ class FloorQueue extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(width: Space.s8),
-                    Text(
-                      laneFacts,
-                      maxLines: 1,
-                      style: e.small.tint(e.muted),
-                    ),
+                    Text(laneFacts, maxLines: 1, style: e.small.tint(e.muted)),
                   ],
                 ),
                 const SizedBox(height: Space.s2),
@@ -245,11 +241,10 @@ class FloorQueue extends StatelessWidget {
           ),
           const Hairline(),
           if (rack.hasLanes) ...[
-            for (final (index, entry)
-                in _laneEntries(context, rack.lanes).indexed) ...[
-              if (index > 0) const Hairline(),
-              entry,
-            ],
+            for (final (index, entry) in _laneEntries(
+              context,
+              rack.lanes,
+            ).indexed) ...[if (index > 0) const Hairline(), entry],
           ] else
             Padding(
               padding: const EdgeInsets.symmetric(
@@ -271,10 +266,7 @@ class FloorQueue extends StatelessWidget {
   Widget _lanes(BuildContext context, List<FloorLaneSlot> lanes) =>
       _rows(context, _laneEntries(context, lanes));
 
-  List<Widget> _laneEntries(
-    BuildContext context,
-    List<FloorLaneSlot> lanes,
-  ) {
+  List<Widget> _laneEntries(BuildContext context, List<FloorLaneSlot> lanes) {
     final free = lanes.where((lane) => !lane.filled).toList();
     final e = Ember.of(context);
     return <Widget>[

@@ -3,8 +3,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 
 import '../../model/floor_list_model.dart';
-import '../../model/floor_model.dart'
-    show FloorUnreadableRow, hostLossWords;
+import '../../model/floor_model.dart' show FloorUnreadableRow, hostLossWords;
 import '../../model/work_item_model.dart' show exactTimeLabel;
 import '../factory/priority_control.dart';
 import '../kit/kit.dart';

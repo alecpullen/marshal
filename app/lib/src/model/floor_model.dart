@@ -224,10 +224,13 @@ String hostCapacityWords(FactoryHostCapacity? cap) {
   if (cap == null) return 'no capacity reported';
   final parts = <String>[
     cap.freeSlots == 1 ? '1 free slot' : '${cap.freeSlots} free slots',
-    if (cap.diskKnown ?? true)
-      cap.freeDisk != null && cap.freeDisk! < 0
+    // The wire omits `diskKnown` and `freeDisk` together on a host that
+    // cannot measure its room, so neither being absent is read as zero space
+    // above the floor.
+    if (cap.diskKnown == true && cap.freeDisk != null)
+      cap.freeDisk! < 0
           ? 'below its disk floor'
-          : '${hostBytesWords(cap.freeDisk ?? 0)} above its disk floor',
+          : '${hostBytesWords(cap.freeDisk!)} above its disk floor',
     if (cap.memoryAvailable != null)
       '${hostBytesWords(cap.memoryAvailable!)} memory',
   ];
@@ -270,32 +273,72 @@ bool factoryItemCanMove(FactoryItem item) {
   return true;
 }
 
+/// How long a host's capacity report stays fresh (multi-host factory design
+/// H5, decision 1): the bridge's own cadence, after which the report is
+/// unknown capacity and the host admits nothing new.
+const factoryCapacityTTL = Duration(seconds: 30);
+
+/// The least memory a host must leave available to run lanes when the home
+/// names no floor (multi-host factory design H5, decision 2): one gibibyte.
+const factoryDefaultMemoryFloor = 1 << 30;
+
 /// The hosts an item may move to (multi-host factory design H5, decision 5,
-/// H9): the hosts the home last reported capacity for whose report admits the
-/// item — its project named there, and its workspace where the item needs one —
-/// other than the host it is placed on. A host that reported no capacity is
-/// left out rather than offered: the home places nothing new there.
+/// H9): the hosts the home last reported capacity for that admit the item —
+/// its project named there, its approved workspace available, a report the home
+/// has read within its cadence, and room above its disk and memory floors —
+/// other than the host it is placed on and any host the home cannot reach.
+///
+/// It mirrors the bridge's own admission (`factoryHostLacks`), so a target the
+/// home would refuse is not offered. A target that lacks only a free lane is
+/// offered and busy: the bridge places the item there to wait for a lane. A
+/// host that never answered is left out rather than offered, and the home's
+/// grant for a peer host is its report's projects, which the project check
+/// already reads: the Studio is not shown the home's grants per host.
 List<String> factoryMoveTargets({
   required FactoryItem item,
   required List<FactoryHostCapacity> hostCapacities,
+  Map<String, DateTime> hostUnreachable = const {},
+  DateTime? now,
+  int memoryFloor = 0,
 }) {
   final current = (item.placement?.name ?? '').trim();
   final config = item.approvals.isNotEmpty
       ? item.approvals.last.config
       : item.draft.config;
+  final floor = memoryFloor <= 0 ? factoryDefaultMemoryFloor : memoryFloor;
   final out = <String>[];
   for (final cap in hostCapacities) {
     final host = (cap.host ?? '').trim();
     if (host.isEmpty || host == current) continue;
     if (out.contains(host)) continue;
+    // A host the home cannot reach admits nothing new (design H7).
+    if (hostUnreachable.containsKey(host)) continue;
+    // A report the home has not read within its cadence is unknown
+    // capacity, so the host admits nothing new (design H5).
+    if (now != null) {
+      final seen = DateTime.tryParse(cap.observedAt);
+      if (seen == null ||
+          now.toUtc().difference(seen.toUtc()) > factoryCapacityTTL) {
+        continue;
+      }
+    }
     final projects = cap.projects ?? const <String>[];
-    if (item.projectRoot.isNotEmpty &&
-        !projects.contains(item.projectRoot)) {
+    if (item.projectRoot.isNotEmpty) {
+      if (!projects.contains(item.projectRoot)) continue;
+    } else if (projects.isEmpty) {
       continue;
     }
     if (!config.native && config.workspace.isNotEmpty) {
       final workspaces = cap.workspaces ?? const <String>[];
       if (!workspaces.contains(config.workspace)) continue;
+    }
+    // Below its disk or memory floor a host runs no lane, so the bridge
+    // refuses a move there (design H6).
+    if (cap.diskKnown == true && cap.freeDisk != null && cap.freeDisk! < 0) {
+      continue;
+    }
+    if (cap.memoryAvailable != null && cap.memoryAvailable! < floor) {
+      continue;
     }
     out.add(host);
   }
@@ -2026,9 +2069,7 @@ String hostLacksWords(List<String> lacks) {
 String hostLossWords(FactoryHostLoss loss) {
   final host = loss.host.trim().isEmpty ? 'its host' : loss.host.trim();
   final reason = (loss.reason ?? '').trim();
-  final parts = <String>[
-    reason.isEmpty ? 'Lost $host' : 'Lost $host: $reason',
-  ];
+  final parts = <String>[reason.isEmpty ? 'Lost $host' : 'Lost $host: $reason'];
   final workers = loss.workers ?? const <FactoryWorker>[];
   if (workers.length == 1) parts.add('1 worker lost');
   if (workers.length > 1) parts.add('${workers.length} workers lost');

@@ -24,10 +24,7 @@ Future<bool> confirmRevokeHostGrant(
           'Revoke the grant',
           onTap: () => Navigator.maybePop(context, true),
         ),
-        Btn(
-          'Keep the grant',
-          onTap: () => Navigator.maybePop(context, false),
-        ),
+        Btn('Keep the grant', onTap: () => Navigator.maybePop(context, false)),
       ],
       child: Text(revokeHostGrantBody, style: Ember.of(context).body),
     ),
@@ -115,10 +112,6 @@ class _HostGrantsBlockState extends State<HostGrantsBlock> {
             _grantRow(context, row),
             const SizedBox(height: Space.s8),
           ],
-          if (model.failure != null) ...[
-            const SizedBox(height: Space.s4),
-            Text(model.failure!, style: e.small.tint(e.err)),
-          ],
         ],
       );
     }
@@ -136,6 +129,12 @@ class _HostGrantsBlockState extends State<HostGrantsBlock> {
         const SizedBox(height: Space.s12),
       ],
       body,
+      // What the last grant or revocation did, shown whether or not the host
+      // has any grants yet: a refusal on a host with no rows must not vanish.
+      if (model.failure != null) ...[
+        const SizedBox(height: Space.s8),
+        Text(model.failure!, style: e.small.tint(e.err)),
+      ],
       if (loaded && !unavailable) ...[
         const SizedBox(height: Space.s20),
         _grantForm(context),
@@ -187,10 +186,7 @@ class _HostGrantsBlockState extends State<HostGrantsBlock> {
             ),
             if (row.canRevoke) ...[
               const SizedBox(width: Space.s8),
-              Btn(
-                'Revoke',
-                onTap: model.busy ? null : () => _revoke(row),
-              ),
+              Btn('Revoke', onTap: model.busy ? null : () => _revoke(row)),
             ],
           ],
         ),

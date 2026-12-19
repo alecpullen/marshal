@@ -41,6 +41,7 @@ class FactorySettingsModel extends ChangeNotifier {
     _providerBudgets = providerBudgets;
     _hostLanes = Map.unmodifiable(hostLanes);
     _hostChosen = Map.of(hostLanes);
+    _hostOpened = Map.of(hostLanes);
     _chosen = _clamp(lanes);
     _opened = _chosen;
   }
@@ -141,6 +142,11 @@ class FactorySettingsModel extends ChangeNotifier {
   /// The count [host] is showing: the one changed here, else the stored one.
   int hostLaneChosen(String host) => _hostChosen[host] ?? 0;
 
+  /// The hosts the section draws a stepper for: each host the home stores
+  /// lanes for, then any host the operator added here, which stays drawn
+  /// until it is saved.
+  List<String> get hostLaneHosts => List.unmodifiable(_hostChosen.keys);
+
   /// Whether any host's count is one the home has not accepted.
   bool get hasUnsavedHostEdits {
     if (!_loaded) return false;
@@ -158,6 +164,20 @@ class FactorySettingsModel extends ChangeNotifier {
     final clamped = _clamp(lanes);
     if (_hostChosen[host] == clamped) return;
     _hostChosen = {..._hostChosen, host: clamped};
+    _note = null;
+    _saveError = null;
+    notifyListeners();
+  }
+
+  /// Adds [host]'s lanes to save when the home stores none for it yet: the
+  /// operator names a host the home holds no per-host count for — a multi-host
+  /// home's host it has not stored yet, or any host on a home that stores no
+  /// per-host lanes at all — and sets its count here. It starts at one lane,
+  /// kept between one and the [ceiling].
+  void addHostLane(String host) {
+    final name = host.trim();
+    if (name.isEmpty || _hostChosen.containsKey(name)) return;
+    _hostChosen = {..._hostChosen, name: _clamp(1)};
     _note = null;
     _saveError = null;
     notifyListeners();

@@ -983,6 +983,7 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   await r.call('factoryItemUsage', () => c.factoryItemUsage('item-1'));
   await r.call('factoryCommand', () => c.factoryCommand('item-1', _approve()));
   await r.call('factoryHostSettings', c.factoryHostSettings);
+  await r.call('factoryHostCapacities', c.factoryHostCapacities);
   await r.call(
     'putFactoryHostSettings',
     () =>
@@ -1050,6 +1051,21 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
     ),
   );
   await r.call('coordinatorAttention', () => c.coordinatorAttention('task-1'));
+  await r.call('coordinatorPeerGrants', c.coordinatorPeerGrants);
+  await r.call(
+    'issueCoordinatorPeerGrant',
+    () => c.issueCoordinatorPeerGrant(
+      const CoordinatorPeerGrantRequest(
+        origin: 'origin-1',
+        projectID: 'project-1',
+        approvalAuthority: ApprovalAuthority.approvalAuthorityStanding,
+      ),
+    ),
+  );
+  await r.call(
+    'revokeCoordinatorPeerGrant',
+    () => c.revokeCoordinatorPeerGrant('grant-1'),
+  );
   await r.call(
     'coordinatorAssignments',
     () => c.coordinatorAssignments('task-1'),

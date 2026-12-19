@@ -1,8 +1,15 @@
 import '../../model/age.dart';
+import '../../model/factory_store.dart';
+import '../../model/inbox_model.dart';
 import '../../model/marshal_model.dart';
+import '../../model/marshal_supervisor.dart';
+import '../../model/marshal_work.dart' show MarshalWorkItem;
+import '../../model/overview_model.dart' show FleetAudit;
 import '../../model/place.dart';
+import '../../model/pulls_model.dart';
 import '../kit/kit.dart';
 import '../thread/transcript.dart' show HandoffBand;
+import 'supervisor_overview.dart';
 
 /// The three views of Marshal's operational panel (supervisor D2): the
 /// coordinator's own overview, the work this conversation owns, and its
@@ -37,6 +44,14 @@ class SupervisorPanel extends StatefulWidget {
     this.overview,
     this.work,
     this.activity,
+    this.supervisor,
+    this.inbox,
+    this.current,
+    this.factory,
+    this.pulls,
+    this.audit,
+    this.identityOf,
+    this.onDiscuss,
   });
 
   /// The host-local tasks, drafts and attention result.
@@ -69,6 +84,34 @@ class SupervisorPanel extends StatefulWidget {
   /// The data view drawn for [SupervisorView.activity] instead of the
   /// default read from the model.
   final Widget? activity;
+
+  /// The scoped supervisor model: its snapshot is the one coherent read the
+  /// default Overview, Work and Activity views draw (supervisor design D2).
+  /// Null leaves the legacy views above, which read only the model.
+  final MarshalSupervisor? supervisor;
+
+  /// The fleet's asks, which own an exact answer in the Overview.
+  final InboxModel? inbox;
+
+  /// The reserved current-task slot above the Overview's sections: the
+  /// coordinator's own current plan and investigative agents only while
+  /// active. Null draws nothing.
+  final Widget? current;
+
+  /// The work items, for their priority and PR evidence in the Work view.
+  final FactoryStore? factory;
+
+  /// The pull requests, for their observations in the Activity view.
+  final PullsModel? pulls;
+
+  /// The audit feed the last read answered, for the Activity view.
+  final FleetAudit Function()? audit;
+
+  /// Reads which daemon one host alias reaches, for the work item's owner.
+  final MarshalIdentityOf? identityOf;
+
+  /// Opens Marshal about one work item (*Discuss with Marshal*, D3).
+  final void Function(MarshalWorkItem item)? onDiscuss;
 
   @override
   State<SupervisorPanel> createState() => _SupervisorPanelState();
@@ -147,7 +190,10 @@ class _SupervisorPanelState extends State<SupervisorPanel> {
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: widget.model,
+      animation: Listenable.merge([
+        widget.model,
+        if (widget.supervisor != null) widget.supervisor!,
+      ]),
       builder: (context, _) => Surface.flush(
         bordered: false,
         child: Column(
@@ -192,6 +238,20 @@ class _SupervisorPanelState extends State<SupervisorPanel> {
       _ => widget.activity,
     };
     if (custom != null) return custom;
+    if (tab == 0 && widget.supervisor != null) {
+      final supervisor = widget.supervisor!;
+      return SupervisorOverview(
+        snapshot: supervisor.snapshot,
+        host: widget.host,
+        now: _now,
+        loading: supervisor.loading,
+        failure: supervisor.failure,
+        current: widget.current,
+        inbox: widget.inbox,
+        onOpen: widget.onOpen,
+        onRetry: widget.onRetry,
+      );
+    }
     final drills = _drills[tab];
     if (drills.isNotEmpty) return _drillBody(context, tab, drills.last);
     return ListView(

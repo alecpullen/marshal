@@ -1,16 +1,23 @@
 import 'dart:async';
 
 import '../../model/age.dart';
+import '../../model/factory_store.dart';
 import '../../model/fleet_store.dart' show describeFailure;
+import '../../model/inbox_model.dart';
 import '../../model/marshal_access_model.dart'
     show marshalAccessFields, marshalAuthorityField;
 import '../../model/marshal_model.dart';
 import '../../model/marshal_reference.dart';
+import '../../model/marshal_supervisor.dart';
+import '../../model/marshal_work.dart' show MarshalWorkItem;
+import '../../model/overview_model.dart' show FleetAudit;
 import '../../model/place.dart';
+import '../../model/pulls_model.dart';
 import '../../model/thread_view_state.dart';
 import '../kit/kit.dart';
 import 'marshal_entry.dart';
 import 'reference_picker.dart';
+import 'supervisor_overview.dart' show SupervisorStrip;
 import 'supervisor_panel.dart';
 
 /// Marshal's destination (agent-first Studio, task 5): the host-local
@@ -41,6 +48,14 @@ class MarshalPlace extends StatefulWidget {
     this.onRetry,
     this.onStop,
     this.stopping = false,
+    this.supervisor,
+    this.inbox,
+    this.current,
+    this.factory,
+    this.pulls,
+    this.audit,
+    this.identityOf,
+    this.onDiscuss,
   });
 
   /// The host-local tasks, drafts and attention result.
@@ -91,6 +106,35 @@ class MarshalPlace extends StatefulWidget {
   /// until the daemon confirms it.
   final bool stopping;
 
+  /// The scoped supervisor model: its snapshot is the scoped read the panel's
+  /// Overview, Work and Activity draw (supervisor design D2), and the compact
+  /// strip counts its attention and lanes. Null leaves the panel reading only
+  /// the model.
+  final MarshalSupervisor? supervisor;
+
+  /// The fleet's asks, which own an exact answer in the Overview.
+  final InboxModel? inbox;
+
+  /// The reserved current-task slot above the Overview's sections: the
+  /// coordinator's own current plan and investigative agents only while
+  /// active. Null draws nothing.
+  final Widget? current;
+
+  /// The work items, for their priority and PR evidence in the Work view.
+  final FactoryStore? factory;
+
+  /// The pull requests, for their observations in the Activity view.
+  final PullsModel? pulls;
+
+  /// The audit feed the last read answered, for the Activity view.
+  final FleetAudit Function()? audit;
+
+  /// Reads which daemon one host alias reaches.
+  final MarshalIdentityOf? identityOf;
+
+  /// Opens Marshal about one work item (*Discuss with Marshal*, D3).
+  final void Function(MarshalWorkItem item)? onDiscuss;
+
   @override
   State<MarshalPlace> createState() => _MarshalPlaceState();
 }
@@ -139,6 +183,14 @@ class _MarshalPlaceState extends State<MarshalPlace> {
             // conversation or work it opens is not left behind the sheet.
             onOpen: widget.onOpen == null ? null : _openFromSheet,
             onRetry: widget.onRetry,
+            supervisor: widget.supervisor,
+            inbox: widget.inbox,
+            current: widget.current,
+            factory: widget.factory,
+            pulls: widget.pulls,
+            audit: widget.audit,
+            identityOf: widget.identityOf,
+            onDiscuss: widget.onDiscuss,
           ),
         ),
       ).whenComplete(() {
@@ -193,7 +245,10 @@ class _MarshalPlaceState extends State<MarshalPlace> {
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: widget.model,
+      animation: Listenable.merge([
+        widget.model,
+        if (widget.supervisor != null) widget.supervisor!,
+      ]),
       builder: (context, _) => _page(context),
     );
   }
@@ -247,6 +302,14 @@ class _MarshalPlaceState extends State<MarshalPlace> {
                     now: widget.now,
                     onOpen: widget.onOpen,
                     onRetry: widget.onRetry,
+                    supervisor: widget.supervisor,
+                    inbox: widget.inbox,
+                    current: widget.current,
+                    factory: widget.factory,
+                    pulls: widget.pulls,
+                    audit: widget.audit,
+                    identityOf: widget.identityOf,
+                    onDiscuss: widget.onDiscuss,
                   ),
                 ),
               ],
@@ -443,9 +506,25 @@ class _MarshalPlaceState extends State<MarshalPlace> {
 
   /// A compact attention and capacity strip above the composer while the
   /// panel is hidden: on a phone, or after a wide window hid the panel.
+  ///
+  /// With a supervisor snapshot it counts the actionable attention (once per
+  /// distinct request) and the lanes occupied against known; without one it
+  /// reads only the model, as it did before the supervisor.
   Widget _compactSlot(BuildContext context, {required bool panelVisible}) {
     if (panelVisible) return const SizedBox.shrink();
     final e = Ember.of(context);
+    final snapshot = widget.supervisor?.snapshot;
+    if (snapshot != null) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(
+          Layout.pageSide,
+          Space.s8,
+          Layout.pageSide,
+          0,
+        ),
+        child: SupervisorStrip(snapshot: snapshot),
+      );
+    }
     final model = widget.model;
     final read = model.read;
     final attention = read?.entries.length;

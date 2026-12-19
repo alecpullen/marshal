@@ -21,6 +21,8 @@ import '../../model/hosts_model.dart' show HostDrain;
 import '../../model/marshal_access_model.dart';
 import '../../model/marshal_model.dart';
 import '../../model/marshal_reference.dart';
+import '../../model/marshal_supervisor.dart';
+import '../../model/marshal_work.dart' show MarshalWorkItem;
 import '../../model/model_choices.dart';
 import '../../model/new_project_model.dart';
 import '../../model/new_work_model.dart';
@@ -3371,12 +3373,116 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       about: _marshalAbout[place.draft ?? place.id],
       reference: _marshalReferences[place.draft ?? place.id],
       build: build,
+      supervisorFor: _supervisorFor(navigation),
       threadStore: widget.threadStore,
       composerFor: widget.composerFor,
       navigation: navigation,
       now: widget.store.now,
       more: _marshalMoreReferences,
+      inbox: widget.inbox,
+      factory: widget.factory,
+      pulls: widget.pulls,
+      audit: () => _audit,
+      identityOf: _marshalIdentityOf,
+      onDiscuss: (item) {
+        final itemHost = item.host.trim().isEmpty ? host : item.host.trim();
+        _openMarshalAbout(
+          host: itemHost,
+          text: MarshalModel.askAboutText(title: item.title),
+          reference: MarshalReference(
+            kind: MarshalReferenceKind.item,
+            host: itemHost,
+            projectId: item.projectId,
+            resourceId: item.id,
+            name: item.title,
+          ),
+        );
+      },
     );
+  }
+
+  /// The scoped supervisor for one host's conversation (supervisor design
+  /// D1-D2), built from the stores that already read each host: the project
+  /// store, the fleet's asks, the pull requests and each host's queue. Null
+  /// when this build wires no project or pull store, so the panel falls back
+  /// to what the conversation alone read rather than a snapshot that could
+  /// only be empty.
+  MarshalSupervisor Function(MarshalModel model)? _supervisorFor(
+    PlaceNavigation navigation,
+  ) {
+    final factory = widget.factory;
+    final pulls = widget.pulls;
+    if (factory == null || pulls == null) return null;
+    final queues = _supervisorQueues();
+    final bindings = _marshalBindings();
+    final selectedHosts = navigation.host == null
+        ? [for (final host in widget.store.hosts) host.name]
+        : [navigation.host!];
+    return (model) => MarshalSupervisor(
+      model: model,
+      factory: factory,
+      fleet: widget.store,
+      inbox: widget.inbox,
+      pulls: pulls,
+      queues: queues,
+      identityOf: _marshalIdentityOf,
+      bindings: () => bindings,
+      selectedHosts: () => selectedHosts,
+      now: () => widget.store.now,
+    );
+  }
+
+  /// Each host's queue as the supervisor reads its lanes: the Floor's own
+  /// queue model, read through its own route. Empty when this build wires no
+  /// queue.
+  List<SupervisorQueue> _supervisorQueues() {
+    if (widget.queueFor == null) return const [];
+    final queues = <SupervisorQueue>[];
+    for (final host in widget.store.hosts) {
+      final queue = _queueFor(host.name);
+      if (queue == null) continue;
+      queues.add(SupervisorQueue(host: host.name, queue: queue));
+    }
+    return queues;
+  }
+
+  /// The operator's readable project bindings, each by its owner and the
+  /// project's canonical id: what a scope resolves against, so a project the
+  /// daemon did not mint an id for is left out rather than guessed.
+  List<MarshalBinding> _marshalBindings() {
+    final bindings = <MarshalBinding>[];
+    for (final host in widget.store.hosts) {
+      for (final project in widget.store.projects(host: host.name)) {
+        final id = SessionAccessModel.factoryId(project);
+        if (id == null || id.trim().isEmpty) continue;
+        bindings.add(
+          MarshalBinding(
+            host: host.name,
+            projectId: id.trim(),
+            projectRoot: project.root,
+            readable: project.available,
+            reason: project.error,
+          ),
+        );
+      }
+    }
+    return bindings;
+  }
+
+  /// Which daemon one host alias reaches, as the supervisor proves it: an
+  /// alias is transport, and one that cannot be proven stays unproven rather
+  /// than widening to every host.
+  Future<MarshalDaemonIdentity> _marshalIdentityOf(String host) async {
+    try {
+      final info = await widget.inbox.client(host).daemon();
+      final instance = (info.instanceID ?? '').trim();
+      if (instance.isEmpty) {
+        return MarshalDaemonIdentity.unproven('$host did not name its daemon');
+      }
+      return MarshalDaemonIdentity(instance);
+    } catch (error) {
+      return MarshalDaemonIdentity.unproven(describeFailure(error));
+    }
   }
 
   /// The further references the picker offers from the authorized reads
@@ -5599,12 +5705,19 @@ class _MarshalRegion extends StatefulWidget {
     required this.draft,
     required this.build,
     required this.navigation,
+    this.supervisorFor,
     this.threadStore,
     this.composerFor,
     this.about,
     this.reference,
     this.now,
     this.more,
+    this.inbox,
+    this.factory,
+    this.pulls,
+    this.audit,
+    this.identityOf,
+    this.onDiscuss,
   });
 
   final String host;
@@ -5629,10 +5742,32 @@ class _MarshalRegion extends StatefulWidget {
 
   final MarshalModel Function(String host) build;
 
+  /// Builds the scoped supervisor over the host's model (supervisor design
+  /// D1-D2). Null leaves the panel on what the conversation alone read.
+  final MarshalSupervisor Function(MarshalModel model)? supervisorFor;
+
   /// Further already-authorized references the screen read from other
   /// sources: the host's pending intake submissions and the pull requests'
   /// checks (supervisor design D3). Null offers only the model's own.
   final List<MarshalReference> Function()? more;
+
+  /// The fleet's asks, which own an exact answer in the Overview.
+  final InboxModel? inbox;
+
+  /// The work items, for their priority and PR evidence in the Work view.
+  final FactoryStore? factory;
+
+  /// The pull requests, for their observations in the Activity view.
+  final PullsModel? pulls;
+
+  /// The audit feed the last read answered.
+  final FleetAudit Function()? audit;
+
+  /// Reads which daemon one host alias reaches.
+  final MarshalIdentityOf? identityOf;
+
+  /// Opens Marshal about one work item (*Discuss with Marshal*).
+  final void Function(MarshalWorkItem item)? onDiscuss;
 
   final PlaceNavigation navigation;
 
@@ -5655,6 +5790,13 @@ class _MarshalRegionState extends State<_MarshalRegion> {
   /// switching places inside it keeps each view's draft.
   late final MarshalModel _model = widget.build(widget.host);
 
+  /// The scoped supervisor over [_model], built once and disposed with this
+  /// region: its listeners follow the stores the Studio already reads, and are
+  /// removed when the destination goes (supervisor design D1-D2).
+  late final MarshalSupervisor? _supervisor = widget.supervisorFor?.call(
+    _model,
+  );
+
   /// The open task's session, rebuilt when the task changes.
   StackStore? _store;
   ComposerModel? _composer;
@@ -5669,6 +5811,7 @@ class _MarshalRegionState extends State<_MarshalRegion> {
   void initState() {
     super.initState();
     _follow();
+    _supervisor?.start();
     _applyAbout();
   }
 
@@ -5782,6 +5925,7 @@ class _MarshalRegionState extends State<_MarshalRegion> {
 
   @override
   void dispose() {
+    _supervisor?.dispose();
     _releaseSession();
     _model.dispose();
     super.dispose();
@@ -5939,11 +6083,21 @@ class _MarshalRegionState extends State<_MarshalRegion> {
                 onReferenceSent: _model.clearReferences,
               ),
         onOpen: widget.navigation.go,
-        onRetry: () => unawaited(_model.refresh()),
+        onRetry: () {
+          unawaited(_model.refresh());
+          unawaited(_supervisor?.refresh());
+        },
         // The task's own Stop, distinct from the composer's turn Stop: it stops
         // at the scope the task names and shows pending until the daemon answers.
         onStop: _model.canStop ? () => unawaited(_model.stopTask()) : null,
         stopping: _model.stopping,
+        supervisor: _supervisor,
+        inbox: widget.inbox,
+        factory: widget.factory,
+        pulls: widget.pulls,
+        audit: widget.audit,
+        identityOf: widget.identityOf,
+        onDiscuss: widget.onDiscuss,
       ),
     );
   }

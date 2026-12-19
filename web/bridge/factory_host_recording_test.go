@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"testing"
+	"time"
 )
 
 // recordingFactoryHost is the host seam for a test: every operation records its
@@ -195,6 +196,14 @@ func (h *recordingFactoryHost) ReceiveBundle(context.Context, FactoryItem, facto
 func (h *recordingFactoryHost) Release(context.Context, FactoryItem, FactoryWorker) error {
 	h.record("Release")
 	return nil
+}
+
+func (h *recordingFactoryHost) Capacity(context.Context, FactoryItem) (FactoryHostCapacity, error) {
+	h.record("Capacity")
+	return FactoryHostCapacity{
+		SlotLimit: 4, FreeSlots: 4, DiskKnown: true, FreeDisk: 100 << 30,
+		Projects: []string{"/p"}, ObservedAt: time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC),
+	}, nil
 }
 
 func assertHostCalls(t *testing.T, host *recordingFactoryHost, want ...string) {

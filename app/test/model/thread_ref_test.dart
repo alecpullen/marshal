@@ -384,6 +384,37 @@ void main() {
       isFalse,
     );
   });
+
+  test('an available Fleet context percentage is part of the thread', () {
+    AgentStatus withPct(int? pct) => AgentStatus(
+      id: 'a-1',
+      project: '/home/u/alpha',
+      status: AgentState.agentRunning,
+      contextPct: pct,
+      updatedAt: DateTime.utc(2026, 11, 17, 4).toIso8601String(),
+    );
+
+    final reported = threadFor('local', withPct(42));
+    expect(reported.contextPct, 42);
+
+    // Omitted usage remains unknown, never a guessed zero.
+    final omitted = threadFor('local', withPct(null));
+    expect(omitted.contextPct, isNull);
+
+    // Two threads that differ only in usage are two threads.
+    final alsoReported = threadFor('local', withPct(42));
+    expect(reported, alsoReported);
+    expect(reported.hashCode, alsoReported.hashCode);
+    expect(reported, isNot(omitted));
+    expect(reported.hashCode, isNot(omitted.hashCode));
+
+    // A session row carries no Fleet percentage: a session's own context
+    // estimate is the stack's band, never a different agent's usage.
+    expect(
+      threadOfSession('local', '/home/u/alpha', sessionRow()).contextPct,
+      isNull,
+    );
+  });
 }
 
 /// One agent as a test writes one when its name or its title is the subject:

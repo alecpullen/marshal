@@ -261,10 +261,7 @@ func (f *Fleet) spawnFactoryWorkerFrom(ctx context.Context, item FactoryItem, ro
 	if !ok || a.SessionID == "" {
 		return FactoryWorker{}, fmt.Errorf("factory: spawned worker has no saved session")
 	}
-	host := item.HostID
-	if host == "" {
-		host = factoryHostLocal
-	}
+	host := factoryItemHost(item)
 	return FactoryWorker{AgentID: id, SessionID: a.SessionID, Role: role, SpawnEffectID: effectID, ApprovalRevision: approval.Revision, Subagents: subagents, Host: host}, nil
 }
 
@@ -734,6 +731,10 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	// its absence, failure, busy answer or deadline never changes the review
 	// prompt, the report or the decision.
 	if effect.Kind == "review" {
+		if err := w.verifyReviewerCheckoutHead(ctx, effect, worker); err != nil {
+			result.FailureCode = factoryFailureReviewCheckoutChanged
+			return result, err
+		}
 		if err := w.factoryOCRShadowPass(ctx, item, effect, worker, rt); err != nil {
 			return result, err
 		}
@@ -806,6 +807,31 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 		return result, fmt.Errorf("factory: read post-turn stack: %w", err)
 	}
 	return w.completeWorkerTurn(ctx, result, item, effect, worker, rt, factoryStackChildren(before), after, oldFinal)
+}
+
+// verifyReviewerCheckoutHead rejects a stale reviewer checkout before a
+// review turn or OCR shadow pass runs, so the factory replaces the reviewer
+// immediately instead of waiting for a whole review on the wrong commit.
+// Unreadable or non-git checkouts are left to the post-turn Observe check.
+func (w *factoryWorkers) verifyReviewerCheckoutHead(ctx context.Context, effect FactoryEffect, worker FactoryWorker) error {
+	if effect.ExpectedHead == "" || w == nil || w.fleet == nil || w.fleet.git == nil {
+		return nil
+	}
+	a, ok := w.fleet.ws.Agent(worker.AgentID)
+	if !ok || a.Project == "" {
+		return nil
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, factoryProgressTimeout)
+	defer cancel()
+	out, err := w.fleet.git.runCtx(checkCtx, a.Project, Credential{}, "rev-parse", "HEAD")
+	if err != nil {
+		return nil
+	}
+	head := strings.TrimSpace(string(out))
+	if head == "" || head == effect.ExpectedHead {
+		return nil
+	}
+	return &factoryReviewCheckoutChangedError{Expected: effect.ExpectedHead, Head: head}
 }
 
 // verifyDirectCIRepairCheckout refuses a direct CI repair prompt unless the
@@ -2049,7 +2075,16 @@ func (w *factoryWorkers) RevisionReceipt(item FactoryItem, requestID string) (Re
 
 func (f *Fleet) ParkFactoryWorker(ctx context.Context, worker FactoryWorker) error {
 	a, ok := f.ws.Agent(worker.AgentID)
-	if !ok || a.FactoryItemID == "" || a.FactoryRole != worker.Role || a.FactorySpawnEffectID != worker.SpawnEffectID || a.SessionID == "" || a.SessionID != worker.SessionID || a.FactoryParked {
+	if !ok || a.FactoryItemID == "" || a.FactoryRole != worker.Role || a.FactorySpawnEffectID != worker.SpawnEffectID || a.SessionID == "" || a.SessionID != worker.SessionID {
+		return fmt.Errorf("factory: worker ownership or saved session unconfirmed")
+	}
+	if a.FactoryParked {
+		// Replaying a park after the agent was already marked parked with no
+		// live runtime is safe and idempotent; refuse only if a runtime is
+		// somehow still attached.
+		if _, err := f.runtimeForAgent(worker.AgentID); errors.Is(err, ErrUnknownAgent) {
+			return nil
+		}
 		return fmt.Errorf("factory: worker ownership or saved session unconfirmed")
 	}
 	rt, err := f.runtimeForAgent(worker.AgentID)

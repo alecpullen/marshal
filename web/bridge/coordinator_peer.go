@@ -211,6 +211,7 @@ func (s *Server) coordinatorPeerRoutes(svc *coordinatorPeerService) {
 	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"undo-target-merge", s.coordinatorPeerFactoryRoute("undo-target-merge"))
 	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"mirror-tips", s.coordinatorPeerFactoryRoute("mirror-tips"))
 	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"release", s.coordinatorPeerFactoryRoute("release"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"capacity", s.coordinatorPeerFactoryRoute("capacity"))
 	// The two streamed bundle transfers are routes of their own, for the same
 	// operations: their bodies carry a bundle rather than one JSON answer
 	// (coordinator_peer_factory_bundle.go, design H4, decision 3).

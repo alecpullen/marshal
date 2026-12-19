@@ -194,7 +194,7 @@ How it is built:
   `no_slot` refusal stays in the error chain so the receipt records the
   machine-readable reason rather than `refused`.
 
-### H5. Placement
+### H5. Placement — done
 
 - An item is placed on one host at its first spawn. The placement is
   journalled, and all its workers and its checkout stay there.
@@ -212,7 +212,7 @@ How it is built:
     command;
   - automatically only after its host is lost (H7).
 
-### H6. Lanes and capacity per host
+### H6. Lanes and capacity per host — done
 
 - Each host has its own lanes, set on the home per host. They are capped by
   what the host reports: its free slots, its disk headroom above its floor

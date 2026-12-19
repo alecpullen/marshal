@@ -1191,7 +1191,7 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 				refused = factoryAttestationRefusal(item, e, obs, reason)
 			}
 			if attest && refused == "" {
-				known := item.Workers[len(item.Workers)-1]
+				known := factoryAttestedWorker(item, &e)
 				return c.internalUpdate(item, "attested", func(dst *FactoryItem) error {
 					now := c.now()
 					last := &dst.Effects[len(dst.Effects)-1]
@@ -1310,7 +1310,7 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 			// flight, and is held to the same refusals.
 			refused := ""
 			if attest && factoryAttestable(item, w) {
-				refused = factoryWorkerAttestationRefusal(item, obs, reason)
+				refused = factoryWorkerAttestationRefusal(item, w, obs, reason)
 				if refused == "" {
 					return c.attestSettledWorker(item, w, reason)
 				}
@@ -1875,6 +1875,39 @@ func (c *FactoryController) escalateCancelInterrupted(item FactoryItem, e Factor
 	return next, true, nil
 }
 
+// factoryAttestedWorker is the worker an attestation on item is about: the
+// worker the effect e names when it names one, and otherwise the item's last
+// worker. The last worker alone is wrong once a later worker has been spawned
+// — a reviewer after the implementer — because the turn nobody can read still
+// belongs to the earlier worker: it is that worker's runtime the stop ends
+// and that worker the attestation parks (factory-polish R4, D4).
+func factoryAttestedWorker(item FactoryItem, e *FactoryEffect) FactoryWorker {
+	if e != nil && e.Worker != nil {
+		return *e.Worker
+	}
+	if len(item.Workers) == 0 {
+		return FactoryWorker{}
+	}
+	return item.Workers[len(item.Workers)-1]
+}
+
+// factoryAttestationWorker is the worker an attestation on item is about when
+// it is chosen from the item alone: the worker the item's last effect names
+// while that effect is still dispatched or uncertain, and the item's last
+// worker otherwise. The command's pre-check, stopWorker and the person's
+// recover all choose it, so a reason that names the worker the refusal
+// demands is never refused by the pre-check for naming another (factory-polish
+// R4).
+func factoryAttestationWorker(item FactoryItem) FactoryWorker {
+	if last := factoryLastEffect(item); last != nil && (last.Status == "dispatched" || last.Status == "uncertain") {
+		return factoryAttestedWorker(item, last)
+	}
+	if len(item.Workers) == 0 {
+		return FactoryWorker{}
+	}
+	return item.Workers[len(item.Workers)-1]
+}
+
 // factoryAttestationRefusal says why an operator's attestation that the
 // previous worker stopped cannot settle effect e, or "" when it can. The
 // attestation stands in for evidence the bridge cannot read, so it is refused
@@ -1887,17 +1920,19 @@ func factoryAttestationRefusal(item FactoryItem, e FactoryEffect, obs FactoryObs
 	if e.Kind == "spawn" {
 		return "a spawn is settled by its ownership tag, not by attestation"
 	}
-	return factoryWorkerAttestationRefusal(item, obs, reason)
+	return factoryWorkerAttestationRefusal(item, factoryAttestedWorker(item, &e), obs, reason)
 }
 
 // factoryWorkerAttestationRefusal is the part of the refusal that is about the
-// worker and not about the effect: the reason must name the item's last worker,
-// and no runtime may be live for any of the item's workers.
-func factoryWorkerAttestationRefusal(item FactoryItem, obs FactoryObservation, reason string) string {
+// worker and not about the effect: the reason must name the worker w, and no
+// runtime may be live for any of the item's workers. The worker is the one the
+// attestation is about (factoryAttestedWorker), which is the effect's worker
+// when the effect names one.
+func factoryWorkerAttestationRefusal(item FactoryItem, w FactoryWorker, obs FactoryObservation, reason string) string {
 	if len(item.Workers) == 0 {
 		return "the item has no worker to attest"
 	}
-	known := item.Workers[len(item.Workers)-1]
+	known := w
 	if !strings.Contains(reason, known.AgentID) {
 		return "the reason does not name worker " + known.AgentID
 	}

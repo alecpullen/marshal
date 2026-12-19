@@ -158,9 +158,9 @@ func TestFactoryAcceptanceCriteriaApproval(t *testing.T) {
 			RequestID: "rev-propose-criteria", Kind: "revision_propose", ExpectedVersion: approved.Version,
 			Revision: &FactoryRevisionCommand{
 				Plan: revPlan, Spec: revSpec,
-				BaseRevision:   active.Revision,
-				BaseHash:       active.PlanHash,
-				CandidateHash:  FactoryPlanHash(revPlan, revSpec),
+				BaseRevision:       active.Revision,
+				BaseHash:           active.PlanHash,
+				CandidateHash:      FactoryPlanHash(revPlan, revSpec),
 				AcceptanceCriteria: newCriteria,
 			},
 		})

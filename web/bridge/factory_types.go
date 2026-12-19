@@ -175,10 +175,19 @@ type (
 	FactoryEvent = contract.FactoryEvent
 	// FactoryItem is contract.FactoryItem.
 	FactoryItem = contract.FactoryItem
+	// FactoryPlacement is contract.FactoryPlacement: the host the home
+	// placed an item on at its first spawn.
+	FactoryPlacement = contract.FactoryPlacement
 	// FactoryCommand is contract.FactoryCommand.
 	FactoryCommand = contract.FactoryCommand
+	// FactoryMoveCommand is contract.FactoryMoveCommand: the payload of an
+	// operator's move command.
+	FactoryMoveCommand = contract.FactoryMoveCommand
 	// FactoryHostSettings is contract.FactoryHostSettings.
 	FactoryHostSettings = contract.FactoryHostSettings
+	// FactoryHostCapacity is contract.FactoryHostCapacity: one host's answer
+	// to the home's read-only capacity call.
+	FactoryHostCapacity = contract.FactoryHostCapacity
 	// FactoryProviderPool is contract.FactoryProviderPool: one named, ordered
 	// list of inference routes a host offers an implementer.
 	FactoryProviderPool = contract.FactoryProviderPool

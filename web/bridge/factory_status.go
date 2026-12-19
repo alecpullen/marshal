@@ -111,15 +111,13 @@ func factoryStopCause(i FactoryItem) string {
 		// The effect's own failure code refines a recovery stop where the
 		// bridge recorded one, so a client shows the stale-checkout case and
 		// the step whose outcome is unconfirmed rather than a catch-all
-		// recovery (factory stop recovery R3, R4).
-		if last := factoryLastNonParkEffect(i); last != nil {
-			switch last.FailureCode {
-			case factoryFailureReviewCheckoutChanged:
-				return factoryCauseReviewCheckoutChanged
-			case factoryFailureOutcomeUnconfirmed:
-				return factoryCauseOutcomeUnconfirmed
-			}
+		// recovery (factory stop recovery R3, R4). A legacy decision with
+		// no code keeps the unconfirmed cause (legibility D2).
+		if last := factoryLastNonParkEffect(i); last != nil &&
+			last.FailureCode == factoryFailureReviewCheckoutChanged {
+			return factoryCauseReviewCheckoutChanged
 		}
+		return factoryCauseOutcomeUnconfirmed
 	}
 	return i.Decision.Kind
 }

@@ -394,10 +394,17 @@ func floorStatusOfWorkerState(state floorWorkerState, item floorThreadStatus) fl
 	return item
 }
 
-// floorSummaryWorkerIDOf is the agent of the item's latest worker, from the
-// slimmer record the list carries (work_item_model.dart's workerIDOf, over the
-// summary; floorWorkerIDOf reads the same field from the full one).
+// floorSummaryWorkerIDOf is the agent an attestation on item names, from the
+// slimmer record the list carries: the worker its last effect names while that
+// effect is still dispatched or uncertain, and the item's latest worker
+// otherwise (work_item_model.dart's workerIDOf, over the summary;
+// floorWorkerIDOf reads the same field from the full one).
 func floorSummaryWorkerIDOf(item contract.FactoryItemSummary) string {
+	if n := len(item.Effects); n > 0 {
+		if last := item.Effects[n-1]; (last.Status == "dispatched" || last.Status == "uncertain") && last.Worker != nil {
+			return last.Worker.AgentID
+		}
+	}
 	if len(item.Workers) == 0 {
 		return ""
 	}

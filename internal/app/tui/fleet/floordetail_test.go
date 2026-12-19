@@ -571,6 +571,30 @@ func floorRecoveryCase(served ...string) floorItemCase {
 	}
 }
 
+// TestTheRecoverNamesTheWorkerTheEffectNames pins the Floor's recover reason
+// and the worker it names to the worker the unconfirmed effect names, not the
+// item's last worker once a reviewer has been spawned after it
+// (factory-polish R4).
+func TestTheRecoverNamesTheWorkerTheEffectNames(t *testing.T) {
+	implementer := contract.FactoryWorker{AgentID: "agent-impl", Role: "implementer"}
+	reviewer := contract.FactoryWorker{AgentID: "agent-rev", Role: "reviewer"}
+	item := contract.FactoryItem{
+		Decision: &contract.FactoryDecision{ID: "dec-1", Kind: "recovery"},
+		Workers:  []contract.FactoryWorker{implementer, reviewer},
+		Effects:  []contract.FactoryEffect{{ID: "effect-1", Kind: "implement", Status: "uncertain", Worker: &implementer}},
+	}
+	if got := floorWorkerIDOf(item); got != implementer.AgentID {
+		t.Fatalf("floorWorkerIDOf = %q, want the worker the effect names %q", got, implementer.AgentID)
+	}
+	cmd := floorCommandOf(item, floorAskAction{Label: floorWorkerStoppedLabel, Kind: "recover"}, "", item.Decision.ID)
+	if cmd == nil || !cmd.ConfirmPreviousWorkerStopped {
+		t.Fatalf("the recover command = %+v, want an attestation", cmd)
+	}
+	if !strings.Contains(cmd.Reason, implementer.AgentID) || strings.Contains(cmd.Reason, reviewer.AgentID) {
+		t.Fatalf("the recover reason names the wrong worker: %q", cmd.Reason)
+	}
+}
+
 // TestARecoveryCardsAnswersAreDistinct pins the repair of a card that drew two
 // identical "Check again" actions: a reconcile reads the item again, and the
 // attestation is its own action with its own command.
@@ -750,6 +774,18 @@ func TestTheStopCopyKeepsTheStudiosWords(t *testing.T) {
 	}
 	if strings.Contains(strings.ToLower(title+body), "lost track") {
 		t.Errorf("the recovery copy still says it lost track: %q %q", title, body)
+	}
+
+	title, body = floorStopCopy("recovery", "outcome_unconfirmed", "implementer", "describe", "agent-7")
+	if title != "The factory can't confirm whether the description finished" {
+		t.Errorf("the description outcome's title is %q", title)
+	}
+	if !strings.Contains(body, "agent-7 is still running") ||
+		!strings.Contains(body, "say it has stopped only if you know it isn't running.") {
+		t.Errorf("the description outcome does not keep the Studio's caution: %q", body)
+	}
+	if strings.Contains(body, "No worker is involved") || strings.Contains(body, "retrying") {
+		t.Errorf("the description outcome reads as a bridge step: %q", body)
 	}
 
 	item := floorItemOfSummary(contract.FactoryItemSummary{ID: "item-merge"})

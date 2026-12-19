@@ -1311,7 +1311,7 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 				b.WriteString(current)
 				b.WriteString("\n")
 			}
-			b.WriteString("This round's note: write a sentence or two on what this round did and why, separate from the whole-change description, so the pull request records the round history.\n")
+			b.WriteString("This round's note: when this round did something distinct from the whole change, write a sentence or two on what this round did and why, separate from the whole-change description, so the pull request records the round history. If it did not, omit this note rather than guess one; the completed report still stands.\n")
 		} else {
 			b.WriteString("Write a clear plain-markdown engineering report for the pull request description. Cover the issue and the proposed solution (the issue and approach are required), the existing behaviour the change alters, the alternatives and trade-offs you considered, the implementation choice you made, how you verified it (the commands and tests you ran and their outcomes), and the change's limitations — naming every subagent you discarded, if you delegated. Short code excerpts are welcome, each under its repository-relative file path.\n")
 		}

@@ -21,6 +21,7 @@ daemon, unit or binaries.
 | Command | What it establishes |
 | --- | --- |
 | `sh scripts/dev-daemon-drain_test.sh legacy-adoption` | A busy daemon that lacks `durableRestartDrain` is refused by `scripts/dev-daemon.sh` **before** it builds, stages, drains or restarts anything: the two binaries, the Studio and the unit file stay byte-identical. A legacy passive `selfRestart` that is already pending stays the daemon's own pending restart — the helper neither turns it into a drain nor sends a second restart. A staged candidate is then adopted explicitly, and the adopted unit runs the stable launcher with the installed service arguments carried (including a hand-added `--max-concurrent 8`) and the Studio named explicitly. A later busy update stages and drains normally, and the launcher serves the drained pair. |
+| `sh scripts/dev-daemon-drain_test.sh adopt adopt-silent` | `scripts/dev-daemon.sh --adopt` is the operator choosing the same first adoption now: against a daemon that answers without `durableRestartDrain`, or an installed unit whose daemon is silent, it builds outside every watched path, stages the pair and runs `daemon install --adopt-generation`, so the unit starts the stable launcher. It is refused once the host is managed, and on a host with no installed unit. |
 | `sh scripts/dev-daemon-drain_test.sh` | Every case of the update helper, including the ones above; a named run must not be the only green run. |
 | the launcher and unit gate, below | The launcher's own behaviour against a real subprocess: one consumed launch attempt, a failed exec recorded rather than retried, repeated service-manager invocations that exec nothing, the offline status a failed activation leaves, and the explicit recovery that selects a verified pair. Both unit renderers are read back with their platform's own escaping. |
 | `CGO_ENABLED=1 go build ./cmd/marshal ./cmd/webbridge` | The subcommands quoted below exist in the build you are about to install. |
@@ -101,6 +102,12 @@ the one an unmodified host runs.
 with it, the daemon refuses unless the staged pair is that exact identity.
 `--cancel-drain` withdraws one named operation. `--now` and `--drain` are
 different requests and are refused together.
+
+`scripts/dev-daemon.sh --adopt` runs steps 1 and 2 in one command when the
+operator has decided the window is now: it builds into a scratch directory
+outside every watched path, stages the pair, and runs
+`daemon install --adopt-generation`. Without `--adopt` the helper leaves the
+host untouched and names this procedure.
 
 ## Sample status fields
 
@@ -271,8 +278,14 @@ found, and one the installed unit already names is kept as it is.
    config and data locations. This is the one planned service transition. It
    installs the stable launcher (a byte-for-byte copy of the staged marshal) at
    `<daemon dir>/launcher/marshal`, rewrites the unit to start it, seeds the
-   verified pair, and restarts the service. On a macOS host the launcher keeps
-   the signature it was built with; the copy is not re-signed.
+   verified pair, and restarts the service. A state directory a bridge from
+   before instance identity left without `instance-id` gets its first identity
+   minted here, so the seeded record and the bridge that starts have one; a
+   malformed identity is refused rather than overwritten. A unit left in
+   systemd's failed state by an earlier restart loop is reset before the service
+   is started, so the old failure cannot block the adopted launcher. On a macOS
+   host the launcher keeps the signature it was built with; the copy is not
+   re-signed.
 3. Read `daemon status --json` and reopen Studio. Verify the expected instance, a
    fresh generation, the exact pair the launcher serves, `durableRestartDrain`
    in `daemon.capabilities`, the management socket, Studio assets and retained

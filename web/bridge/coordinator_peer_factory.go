@@ -53,6 +53,7 @@ const (
 // their own identity: stop, cancel and cancel-children.
 var coordinatorPeerFactoryKeyless = map[string]bool{
 	"observe":               true,
+	"capacity":              true,
 	"observe-workers":       true,
 	"observe-children":      true,
 	"continuation-evidence": true,
@@ -418,6 +419,21 @@ func (s *Server) coordinatorPeerFactoryRun(ctx context.Context, op string, grant
 		return coordinatorPeerFactoryResult(struct {
 			Worker FactoryWorker `json:"worker"`
 		}{w})
+	case "capacity":
+		// The host's own capacity report for the grant's project (design H5,
+		// decision 1). The item was rewritten onto this host's project, so
+		// the projects answered are the grant's alone.
+		capacity, err := host.Capacity(ctx, item)
+		if err != nil {
+			return nil, factoryPeerFactoryRefusal(err)
+		}
+		capacity.InstanceID = s.instanceIdentity()
+		if item.ProjectRoot != "" {
+			capacity.Projects = []string{item.ProjectRoot}
+		}
+		return coordinatorPeerFactoryResult(struct {
+			Capacity FactoryHostCapacity `json:"capacity"`
+		}{capacity})
 	case "observe":
 		o, err := host.Observe(ctx, item)
 		if err != nil {

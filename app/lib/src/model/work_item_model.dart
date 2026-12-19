@@ -877,10 +877,19 @@ String roleWords(String role) => switch (role) {
 bool offersStopWorker(FactoryItemStatus? status) =>
     status?.actions?.contains('stop_worker') ?? false;
 
-/// The last worker's agent id, or "": what an attestation names, because the
-/// worker that was running is the one a person says has stopped.
-String workerIDOf(FactoryItem item) =>
-    item.workers.isEmpty ? '' : item.workers.last.agentID;
+/// The worker an attestation names, or "": the worker the item's last effect
+/// names while that effect is still dispatched or uncertain, and the item's
+/// last worker otherwise, because the worker whose turn nobody can read is the
+/// one a person says has stopped (factory-polish R4).
+String workerIDOf(FactoryItem item) {
+  final last = item.effects.isEmpty ? null : item.effects.last;
+  if (last != null &&
+      (last.status == 'dispatched' || last.status == 'uncertain') &&
+      last.worker != null) {
+    return last.worker!.agentID;
+  }
+  return item.workers.isEmpty ? '' : item.workers.last.agentID;
+}
 
 /// The models [client]'s host serves, for a retry's picker: the discovery
 /// cache unioned with the refs its config names, read once when an item's
@@ -1195,6 +1204,7 @@ String stepWords(String kind) => switch (kind) {
   'create_pr' => 'opening the pull request',
   'park' => 'parking the worker',
   'review' => 'the review',
+  'describe' => 'the description',
   'set_ready' => 'marking the pull request ready',
   'set_draft' => 'returning the pull request to draft',
   'restack' => 'moving the work onto its new base',
@@ -1331,7 +1341,11 @@ StopCopy stopCopyOf(
 /// it is not running (factory stop recovery R4).
 StopCopy _unconfirmedCopy(String step, String agent) {
   final uncertain = step.trim();
-  if (uncertain == 'implement' || uncertain == 'review') {
+  // `implement`, `describe` and `review` are worker turns (factory stop
+  // recovery R4); only those can leave a worker running.
+  if (uncertain == 'implement' ||
+      uncertain == 'describe' ||
+      uncertain == 'review') {
     final name = agent.trim().isEmpty ? 'the worker' : agent.trim();
     return StopCopy(
       "The factory can't confirm whether ${_recoveryStepWords(uncertain)} finished",
@@ -4123,7 +4137,9 @@ class WorkItemView {
   /// the " (recommended)" suffix off its label.
   final List<String> questionChoices;
 
-  /// The last worker's agent id, or "": what an attestation names.
+  /// The agent id an attestation names, or "" (workerIDOf): the worker the
+  /// item's last effect names while that effect is still dispatched or
+  /// uncertain, and the item's last worker otherwise.
   final String workerID;
 
   /// The approved revision a plan change is proposed against, and its hash:

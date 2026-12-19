@@ -578,6 +578,72 @@ func TestFactoryRecoveryAttestationNamesWorker(t *testing.T) {
 	}
 }
 
+// TestFactoryRecoveryAttestationNamesTheEffectWorker is the live box's record:
+// the implementer's turn was unconfirmed and a reviewer had been spawned after
+// it, so the item's last worker was the reviewer. The command's pre-check and
+// the refusal must both demand the worker the unconfirmed effect names: a reason
+// naming the reviewer is refused before anything is journalled, and a reason
+// naming the implementer settles that worker's turn and parks it alone
+// (factory-polish R4).
+func TestFactoryRecoveryAttestationNamesTheEffectWorker(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	i, err := s.Create(factoryReq(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	implementer := FactoryWorker{AgentID: "implementer-1", SessionID: "session-1", Role: "implementer", SpawnEffectID: "spawn-1"}
+	reviewer := FactoryWorker{AgentID: "later-reviewer", SessionID: "session-2", Role: "reviewer", SpawnEffectID: "spawn-2"}
+	i, err = s.Update(i.ID, "prepare-attest", i.Version, json.RawMessage(`{"kind":"prepare"}`), func(dst *FactoryItem) error {
+		dst.State = "recovering"
+		dst.Approvals = loopItem().Approvals
+		dst.Workers = []FactoryWorker{implementer, reviewer}
+		dst.Effects = []FactoryEffect{{ID: "prompt-id", Kind: "implement", Status: "uncertain", Worker: &implementer}}
+		return nil
+	}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := NewFactoryController(s, &recoveryEffects{}, time.Now)
+
+	// A reason naming the item's last worker names the wrong one: the pre-check
+	// says which worker the attestation is about and refuses it.
+	cmd := FactoryCommand{Kind: "recover", RequestID: "attest-reviewer", ExpectedVersion: i.Version, ConfirmPreviousWorkerStopped: true, Reason: "The worker " + reviewer.AgentID + " has stopped"}
+	if _, err := c.Command(context.Background(), i.ID, cmd); !errors.Is(err, ErrFactoryConflict) || !strings.Contains(err.Error(), implementer.AgentID) {
+		t.Fatalf("an attestation naming the last worker: %v", err)
+	}
+
+	cmd.RequestID, cmd.Reason = "attest-implementer", "The worker "+implementer.AgentID+" has stopped"
+	got, err := c.Command(context.Background(), i.ID, cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := got.Effects[0]
+	if last.Status != "completed" || last.Outcome == nil || last.Outcome.Confirmed {
+		t.Fatalf("the attestation did not settle the implementer's turn: %+v", last)
+	}
+	if last.Worker == nil || last.Worker.AgentID != implementer.AgentID {
+		t.Fatalf("the attestation settled %+v, want the implementer's turn", last.Worker)
+	}
+	if !strings.Contains(last.Outcome.Error, implementer.AgentID) || strings.Contains(last.Outcome.Error, reviewer.AgentID) {
+		t.Fatalf("the attestation names the wrong worker: %q", last.Outcome.Error)
+	}
+	if len(got.Workers) != 2 || !got.Workers[0].Parked || got.Workers[1].Parked {
+		t.Fatalf("the wrong worker was parked: %+v", got.Workers)
+	}
+	for _, h := range got.History {
+		if h.Kind == "operator_attestation" && (!strings.Contains(h.Message, implementer.AgentID) || strings.Contains(h.Message, reviewer.AgentID)) {
+			t.Fatalf("the operator_attestation record names the wrong worker: %q", h.Message)
+		}
+	}
+	if got.Decision == nil || got.Decision.Kind != "worker_failed" {
+		t.Fatalf("decision: %+v", got.Decision)
+	}
+}
+
 // continuationReport is the fresh report a continuation turn writes. It names
 // the iteration it answers, so it can never be read as the earlier final
 // message the turn wrote before its children settled.

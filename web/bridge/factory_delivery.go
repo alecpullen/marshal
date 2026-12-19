@@ -295,7 +295,10 @@ func factoryHandOverCandidate(item FactoryItem) FactoryCreate {
 	// the scheduler and the ownership checks read.
 	req.Config.ProjectRoot = item.ProjectRoot
 	req.Config.RepoID = item.RepoID
-	req.Config.HostID = item.HostID
+	// The host preference is the last approval's, not the legacy item field:
+	// an approval with hostId "any" keeps letting placement choose, and an
+	// empty preference normalises to "any" as a new draft does.
+	req.Config.HostID = factoryItemConfig(item).HostID
 	return req
 }
 

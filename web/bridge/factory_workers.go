@@ -261,10 +261,7 @@ func (f *Fleet) spawnFactoryWorkerFrom(ctx context.Context, item FactoryItem, ro
 	if !ok || a.SessionID == "" {
 		return FactoryWorker{}, fmt.Errorf("factory: spawned worker has no saved session")
 	}
-	host := item.HostID
-	if host == "" {
-		host = factoryHostLocal
-	}
+	host := factoryItemHost(item)
 	return FactoryWorker{AgentID: id, SessionID: a.SessionID, Role: role, SpawnEffectID: effectID, ApprovalRevision: approval.Revision, Subagents: subagents, Host: host}, nil
 }
 

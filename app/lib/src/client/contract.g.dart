@@ -13631,6 +13631,7 @@ class FactoryItem {
     required this.repoID,
     required this.projectRoot,
     required this.hostID,
+    this.placement,
     required this.branch,
     required this.baseSHA,
     required this.version,
@@ -13674,6 +13675,13 @@ class FactoryItem {
   final String repoID;
   final String projectRoot;
   final String hostID;
+  /// Placement is the host the home placed the item on at its first spawn
+  /// (multi-host factory design H5, decision 3): the host's instance
+  /// identity, the host name it is reached by, and when the home placed it.
+  /// Every later effect for the item goes to that host. It is omitted when
+  /// empty, so an item journalled before placement existed replays
+  /// unchanged.
+  final FactoryPlacement? placement;
   final String branch;
   final String baseSHA;
   final int version;
@@ -13765,6 +13773,10 @@ class FactoryItem {
       repoID: json['repoId'] as String,
       projectRoot: json['projectRoot'] as String,
       hostID: json['hostId'] as String,
+      placement: _objectOrNull(
+        json['placement'],
+        FactoryPlacement.fromJson,
+      ),
       branch: json['branch'] as String,
       baseSHA: json['baseSha'] as String,
       version: (json['version'] as num).toInt(),
@@ -13862,6 +13874,9 @@ class FactoryItem {
     json['repoId'] = repoID;
     json['projectRoot'] = projectRoot;
     json['hostId'] = hostID;
+    if (placement != null) {
+      json['placement'] = placement!.toJson();
+    }
     json['branch'] = branch;
     json['baseSha'] = baseSHA;
     json['version'] = version;
@@ -13934,6 +13949,41 @@ class FactoryItem {
         for (final value in verification!) value.toJson(),
       ];
     }
+    return json;
+  }
+}
+
+/// FactoryPlacement is the host the home placed an item on at its first spawn
+/// (multi-host factory design H5, decision 3): the host's instance identity,
+/// the host name it is reached by, and when the home placed it. It is
+/// journalled once and never moves except by an operator's `move` command
+/// (design H5, decision 5).
+class FactoryPlacement {
+  const FactoryPlacement({
+    required this.instanceID,
+    this.name,
+    required this.at,
+  });
+
+  final String instanceID;
+  final String? name;
+  final String at;
+
+  factory FactoryPlacement.fromJson(Map<String, dynamic> json) {
+    return FactoryPlacement(
+      instanceID: json['instanceId'] as String,
+      name: json['name'] as String?,
+      at: json['at'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['instanceId'] = instanceID;
+    if (name != null) {
+      json['name'] = name;
+    }
+    json['at'] = at;
     return json;
   }
 }
@@ -14071,6 +14121,7 @@ class FactoryItemSummary {
     required this.repoID,
     required this.projectRoot,
     required this.hostID,
+    this.placement,
     required this.branch,
     required this.baseSHA,
     required this.version,
@@ -14107,7 +14158,16 @@ class FactoryItemSummary {
   final String stage;
   final String repoID;
   final String projectRoot;
+  /// HostID is the host the item's work runs on: its placement's host, a
+  /// pinned approval host, or the local host when it has neither. The
+  /// journal's legacy HostID field stays as before; this is the one a list
+  /// reads the host from.
   final String hostID;
+  /// Placement is the host the item was placed on at its first spawn, with
+  /// the host's instance identity and when it was placed (multi-host factory
+  /// design H5, decision 3). It is absent for an item placed on no host yet,
+  /// and for a journal written before placement existed.
+  final FactoryPlacement? placement;
   final String branch;
   final String baseSHA;
   final int version;
@@ -14169,6 +14229,10 @@ class FactoryItemSummary {
       repoID: json['repoId'] as String,
       projectRoot: json['projectRoot'] as String,
       hostID: json['hostId'] as String,
+      placement: _objectOrNull(
+        json['placement'],
+        FactoryPlacement.fromJson,
+      ),
       branch: json['branch'] as String,
       baseSHA: json['baseSha'] as String,
       version: (json['version'] as num).toInt(),
@@ -14260,6 +14324,9 @@ class FactoryItemSummary {
     json['repoId'] = repoID;
     json['projectRoot'] = projectRoot;
     json['hostId'] = hostID;
+    if (placement != null) {
+      json['placement'] = placement!.toJson();
+    }
     json['branch'] = branch;
     json['baseSha'] = baseSHA;
     json['version'] = version;
@@ -14399,6 +14466,7 @@ class FactoryCommand {
     this.settingsVersion,
     this.head,
     this.followUpReviewerRouting,
+    this.move,
   });
 
   final String requestID;
@@ -14457,6 +14525,11 @@ class FactoryCommand {
   /// retry. Every other kind leaves it nil, so commands that do not carry it
   /// marshal as they always did.
   final Object? followUpReviewerRouting;
+  /// Move is the structured payload of the `move` command: the host an
+  /// operator moves the item to between rounds (multi-host factory design
+  /// H5, decision 5). Every other kind leaves it nil, so a command those
+  /// kinds do not carry marshals as it always did.
+  final FactoryMoveCommand? move;
 
   factory FactoryCommand.fromJson(Map<String, dynamic> json) {
     return FactoryCommand(
@@ -14494,6 +14567,10 @@ class FactoryCommand {
       settingsVersion: json['settingsVersion'] as String?,
       head: json['head'] as String?,
       followUpReviewerRouting: json['followUpReviewerRouting'],
+      move: _objectOrNull(
+        json['move'],
+        FactoryMoveCommand.fromJson,
+      ),
     );
   }
 
@@ -14534,6 +14611,34 @@ class FactoryCommand {
     if (followUpReviewerRouting != null) {
       json['followUpReviewerRouting'] = followUpReviewerRouting;
     }
+    if (move != null) {
+      json['move'] = move!.toJson();
+    }
+    return json;
+  }
+}
+
+/// FactoryMoveCommand is the payload of an operator's `move` command (design
+/// H5, decision 5): the host the item's next placement names. A move is
+/// admitted only when the item's latest round is published and no worker is
+/// running; it records the new placement, asks the old host to release, and
+/// the next spawn on the new host starts fresh from the published head.
+class FactoryMoveCommand {
+  const FactoryMoveCommand({
+    required this.host,
+  });
+
+  final String host;
+
+  factory FactoryMoveCommand.fromJson(Map<String, dynamic> json) {
+    return FactoryMoveCommand(
+      host: json['host'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['host'] = host;
     return json;
   }
 }
@@ -15573,6 +15678,92 @@ class FactorySettingsVersion {
   }
 }
 
+/// FactoryHostCapacity is one host's answer to the home's read-only capacity
+/// call (multi-host factory design H5, decision 1): the host's agent slot limit
+/// and free slots, the free disk above its disk floor (negative when the host is
+/// below its floor), the memory it has available (nil when its platform cannot
+/// say), and the projects and workspaces it can run for the home.
+///
+/// DiskKnown is false on a host that cannot measure its room; the disk floor
+/// then holds nothing back and the home does not read the missing number as
+/// zero. ObservedAt is when the host answered, so a report the home has not
+/// read again within its scheduling cadence is stale.
+class FactoryHostCapacity {
+  const FactoryHostCapacity({
+    this.host,
+    this.instanceID,
+    required this.slotLimit,
+    required this.freeSlots,
+    this.freeDisk,
+    this.diskKnown,
+    this.memoryAvailable,
+    this.projects,
+    this.workspaces,
+    required this.observedAt,
+  });
+
+  final String? host;
+  final String? instanceID;
+  final int slotLimit;
+  final int freeSlots;
+  final int? freeDisk;
+  final bool? diskKnown;
+  final int? memoryAvailable;
+  final List<String>? projects;
+  final List<String>? workspaces;
+  final String observedAt;
+
+  factory FactoryHostCapacity.fromJson(Map<String, dynamic> json) {
+    return FactoryHostCapacity(
+      host: json['host'] as String?,
+      instanceID: json['instanceId'] as String?,
+      slotLimit: (json['slotLimit'] as num).toInt(),
+      freeSlots: (json['freeSlots'] as num).toInt(),
+      freeDisk: (json['freeDisk'] as num?)?.toInt(),
+      diskKnown: json['diskKnown'] as bool?,
+      memoryAvailable: (json['memoryAvailable'] as num?)?.toInt(),
+      projects: _listOrNull(
+        json['projects'],
+        (value) => value as String,
+      ),
+      workspaces: _listOrNull(
+        json['workspaces'],
+        (value) => value as String,
+      ),
+      observedAt: json['observedAt'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (host != null) {
+      json['host'] = host;
+    }
+    if (instanceID != null) {
+      json['instanceId'] = instanceID;
+    }
+    json['slotLimit'] = slotLimit;
+    json['freeSlots'] = freeSlots;
+    if (freeDisk != null) {
+      json['freeDisk'] = freeDisk;
+    }
+    if (diskKnown != null) {
+      json['diskKnown'] = diskKnown;
+    }
+    if (memoryAvailable != null) {
+      json['memoryAvailable'] = memoryAvailable;
+    }
+    if (projects != null) {
+      json['projects'] = projects!;
+    }
+    if (workspaces != null) {
+      json['workspaces'] = workspaces!;
+    }
+    json['observedAt'] = observedAt;
+    return json;
+  }
+}
+
 /// FactoryHostSettings is a host's factory settings: how many work items the
 /// host runs at once. It is kept by the factory store beside its journal, not
 /// in it, because it is not any one item's history.
@@ -15588,6 +15779,8 @@ class FactorySettingsVersion {
 class FactoryHostSettings {
   const FactoryHostSettings({
     required this.lanes,
+    this.hostLanes,
+    this.memoryFloor,
     this.checkoutGrace,
     this.diskFloor,
     this.providerLimitPercent,
@@ -15597,6 +15790,17 @@ class FactoryHostSettings {
   });
 
   final int lanes;
+  /// HostLanes is the lanes value stored for each host (multi-host factory
+  /// design H5, decision 2). The factory's total is their sum. A host with
+  /// no entry falls back to the legacy Lanes value when it is the local
+  /// host, and has no lanes when it is any other host. It is omitted when
+  /// empty, so a host that never wrote per-host lanes keeps its bytes.
+  final Map<String, int>? hostLanes;
+  /// MemoryFloor is the least memory available for this host to run lanes:
+  /// a byte count, where 0 is the default of one gibibyte. A host under
+  /// its memory floor has zero effective lanes (multi-host factory design
+  /// H5, decision 2). It is omitted when zero.
+  final int? memoryFloor;
   /// CheckoutGrace is how long a closed or discarded item keeps its workers'
   /// checkouts before they are reclaimed, in seconds. It is a pointer because
   /// the two answers a host can give are different ones: absent is the
@@ -15638,6 +15842,11 @@ class FactoryHostSettings {
   factory FactoryHostSettings.fromJson(Map<String, dynamic> json) {
     return FactoryHostSettings(
       lanes: (json['lanes'] as num).toInt(),
+      hostLanes: _mapOrNull(
+        json['hostLanes'],
+        (value) => (value as num).toInt(),
+      ),
+      memoryFloor: (json['memoryFloor'] as num?)?.toInt(),
       checkoutGrace: (json['checkoutGrace'] as num?)?.toInt(),
       diskFloor: json['diskFloor'] as String?,
       providerLimitPercent: (json['providerLimitPercent'] as num?)?.toInt(),
@@ -15656,6 +15865,12 @@ class FactoryHostSettings {
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
     json['lanes'] = lanes;
+    if (hostLanes != null) {
+      json['hostLanes'] = hostLanes!;
+    }
+    if (memoryFloor != null) {
+      json['memoryFloor'] = memoryFloor;
+    }
     if (checkoutGrace != null) {
       json['checkoutGrace'] = checkoutGrace;
     }
@@ -15987,6 +16202,7 @@ class FactoryQueueEntry {
     required this.lane,
     this.waiting,
     this.on,
+    this.lacks,
     this.provider,
     this.until,
     this.ask,
@@ -15998,10 +16214,15 @@ class FactoryQueueEntry {
   final String itemID;
   final String? rank;
   final bool lane;
-  /// lane | disk | need | not_alongside | target | provider | slot | ci | person
+  /// lane | disk | need | not_alongside | target | provider | slot | host | ci | person
   final String? waiting;
   /// the items a need or not_alongside wait names
   final List<String>? on;
+  /// Lacks names what each host lacks when the item is placed on no host: a
+  /// host wait names every eligible candidate host and what it lacks
+  /// (multi-host factory design H5, decision 3). It is omitted for every
+  /// other wait.
+  final Map<String, List<String>>? lacks;
   /// the paused provider a provider wait names
   final String? provider;
   /// when that provider's pause lifts
@@ -16028,6 +16249,10 @@ class FactoryQueueEntry {
         json['on'],
         (value) => value as String,
       ),
+      lacks: _mapOrNull(
+        json['lacks'],
+        (value) => _list(value, (value) => value as String),
+      ),
       provider: json['provider'] as String?,
       until: json['until'] as String?,
       ask: _objectOrNull(
@@ -16052,6 +16277,9 @@ class FactoryQueueEntry {
     }
     if (on != null) {
       json['on'] = on!;
+    }
+    if (lacks != null) {
+      json['lacks'] = lacks!;
     }
     if (provider != null) {
       json['provider'] = provider;

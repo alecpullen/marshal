@@ -127,6 +127,23 @@ func (s *slots) available() int {
 	return 0
 }
 
+// capacity reports the host's slot limit and how many slots are free now, for
+// the factory's capacity report (multi-host factory design H5, decision 1). An
+// unbounded pool reports a limit of zero and one free slot, exactly as
+// available answers: it always has room.
+func (s *slots) capacity() (limit, free int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.limit <= 0 {
+		return 0, 1
+	}
+	free = s.limit - s.running
+	if free < 0 {
+		free = 0
+	}
+	return s.limit, free
+}
+
 // release returns a slot and wakes one waiter.
 func (s *slots) release() {
 	s.mu.Lock()

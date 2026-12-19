@@ -121,7 +121,7 @@ func (a *factoryAPI) dryRunReplaceCheck(replace factoryDryRunReplace, candidate 
 	// The candidate is resolved and normalised, so its host is the one the
 	// store would compare: normalize fills "local" for a handoff that states
 	// none.
-	if candidate.Config.RepoID != item.RepoID || candidate.Config.ProjectRoot != item.ProjectRoot || candidate.Config.HostID != item.HostID {
+	if candidate.Config.RepoID != item.RepoID || candidate.Config.ProjectRoot != item.ProjectRoot || factoryLegacyHostID(candidate.Config.HostID) != item.HostID {
 		return fmt.Errorf("%w: an edit cannot move a draft to another host, project or repository", ErrFactoryConflict)
 	}
 	return nil

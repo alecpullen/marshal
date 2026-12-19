@@ -542,8 +542,8 @@ func factoryValidateDefaults(d *FactoryDefaults) error {
 	if d.CIWaitSeconds < 0 {
 		return fmt.Errorf("factory defaults: ciWaitSeconds must not be negative")
 	}
-	if d.HostID != "" && d.HostID != "local" {
-		return fmt.Errorf("factory defaults: hostId must be local, got %q", d.HostID)
+	if d.HostID != "" && d.HostID != "local" && d.HostID != factoryHostAny {
+		return fmt.Errorf("factory defaults: hostId must be local or any, got %q", d.HostID)
 	}
 	for n, route := range []json.RawMessage{d.ImplementerRouting, d.ReviewerRouting, d.FollowUpReviewerRouting} {
 		if err := factoryValidateDefaultRoute(route); err != nil {

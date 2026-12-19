@@ -65,8 +65,8 @@ func TestFactoryLaterRoundPromptShowsCurrentDescriptionAndAsksForRoundNote(t *te
 func TestLaterRoundReportAcceptsMissingRoundNote(t *testing.T) {
 	effect := FactoryEffect{ID: "op-2", Kind: "implement", Round: 2, WorkerRole: "implementer"}
 	res := factorySynthResponse{
-		Outcome:  "complete",
-		Summary:  "implemented",
+		Outcome:   "complete",
+		Summary:   "implemented",
 		Narration: &factorySynthNarration{Issue: "issue", Approach: "approach"},
 	}
 

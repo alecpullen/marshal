@@ -4,12 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 )
 
 // factoryHostLocal is the host id of the daemon that holds the factory's
 // journal: the home itself. Every existing item and worker reads as this host
 // until a placement names another (design H1, H2).
 const factoryHostLocal = "local"
+
+// factoryHostAny is the approval preference that lets placement choose a host
+// (multi-host factory design H5, decision 4).
+const factoryHostAny = "any"
 
 // factoryWorkerHost is the host a worker runs on. A worker journalled before
 // the host was recorded carries none, and reads as the local host.
@@ -143,11 +148,65 @@ type factoryHost interface {
 	ReceiveBundle(ctx context.Context, item FactoryItem, bundle factoryBundleResult) error
 	// Release removes a finished item's worker and its checkout.
 	Release(ctx context.Context, item FactoryItem, worker FactoryWorker) error
+	// Capacity answers the home's read-only capacity call (multi-host
+	// factory design H5, decision 1): the host's slot limit and free slots,
+	// the free disk above its floor, the memory it has available or nil when
+	// unknown, and the projects and workspaces it can run for the home. It
+	// changes nothing on the host.
+	Capacity(ctx context.Context, item FactoryItem) (FactoryHostCapacity, error)
 }
 
 // factoryLocalHost is today's code behind the host seam: the fleet of the home
 // daemon itself and the git and worker code that drives its checkouts and
-// agents. It is the only implementation in plan 2.
+// agents.
+
+// Capacity answers the home's read-only capacity call (multi-host factory
+// design H5, decision 1) from this daemon's own fleet: its agent slots, the
+// disk above its floor, the memory it can see, and the projects and
+// workspaces those agents can run for. It changes nothing on the host.
+func (h *factoryLocalHost) Capacity(ctx context.Context, _ FactoryItem) (FactoryHostCapacity, error) {
+	cap := FactoryHostCapacity{Host: factoryHostLocal, ObservedAt: time.Now().UTC()}
+	if h.fleet == nil {
+		return cap, nil
+	}
+	if h.fleet.stateDir != "" {
+		if id, err := loadOrCreateInstanceID(h.fleet.stateDir); err == nil {
+			cap.InstanceID = id
+		}
+	}
+	if h.fleet.slots != nil {
+		cap.SlotLimit, cap.FreeSlots = h.fleet.slots.capacity()
+	}
+	if h.fleet.ws != nil {
+		cap.Projects = append([]string(nil), h.fleet.ws.Projects()...)
+	}
+	if h.fleet.ws != nil && h.fleet.templates != nil {
+		if entries, err := h.fleet.ListWorkspaces(ctx); err == nil {
+			for _, w := range entries {
+				cap.Workspaces = append(cap.Workspaces, w.Name)
+			}
+		}
+	}
+	if h.fleet.factory != nil {
+		room := h.fleet.factory.factoryDiskRoom()
+		if room.Known {
+			floor := h.fleet.factory.factoryDiskFloor()
+			cap.FreeDisk, cap.DiskKnown = room.Free-floor.floor(room.Total), true
+		}
+		if available, ok := h.fleet.factory.factoryMemoryAvailable(); ok {
+			cap.MemoryAvailable = &available
+		}
+	} else if h.fleet.stateDir != "" {
+		if free, total, ok := defaultDiskSpace()(h.fleet.stateDir); ok {
+			cap.FreeDisk, cap.DiskKnown = free-factoryDiskFloorSpec{}.floor(total), true
+		}
+		if available, ok := factoryMemoryAvailable(); ok {
+			cap.MemoryAvailable = &available
+		}
+	}
+	return cap, nil
+}
+
 type factoryLocalHost struct {
 	fleet   *Fleet
 	workers *factoryWorkers
@@ -198,10 +257,7 @@ func (h *factoryLocalHost) Observe(ctx context.Context, item FactoryItem) (Facto
 	// adopt another origin's worker as its own, and the worker carries the
 	// host id the item names, which is the peer's id as the home journals
 	// it (design H4, decision 4).
-	host := item.HostID
-	if host == "" {
-		host = factoryHostLocal
-	}
+	host := factoryItemHost(item)
 	for _, e := range item.Effects {
 		if e.Kind != "spawn" || (e.Status != "dispatched" && e.Status != "uncertain") {
 			continue

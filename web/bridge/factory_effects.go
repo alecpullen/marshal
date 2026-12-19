@@ -56,6 +56,10 @@ type factoryEffects struct {
 	workers *factoryWorkers
 	git     *factoryGit
 	hosts   map[string]factoryHost
+	// hostOrder is the peer hosts in the order SetPeerHost registered them:
+	// the order the operator listed them in, which placement's last tie-break
+	// reads (multi-host factory design H5, choice order 3).
+	hostOrder []string
 	// publishResult is the home's push of a result a host produced. Nil uses
 	// the home's own git; it is a seam so a test can observe the split.
 	publishResult func(ctx context.Context, item FactoryItem, worker FactoryWorker, head, tree, expectedRemote string, lease bool) (string, string, error)
@@ -104,6 +108,16 @@ func (f *factoryEffects) factoryHosts() map[string]factoryHost {
 	return map[string]factoryHost{factoryHostLocal: f.localHost()}
 }
 
+// factoryHostOrder answers the order the operator listed the home's peer hosts
+// in, as SetPeerHost registered them (multi-host factory design H5, choice
+// order 3). The local host is always read first, so it is not listed.
+func (f *factoryEffects) factoryHostOrder() []string {
+	if f == nil {
+		return nil
+	}
+	return append([]string(nil), f.hostOrder...)
+}
+
 // hostFor resolves one host by id, defaulting an item from before placement to
 // the local host.
 func (f *factoryEffects) hostFor(hostID string) (factoryHost, error) {
@@ -120,7 +134,7 @@ func (f *factoryEffects) hostFor(hostID string) (factoryHost, error) {
 }
 
 func (f *factoryEffects) hostForItem(item FactoryItem) (factoryHost, error) {
-	return f.hostFor(item.HostID)
+	return f.hostFor(factoryItemHost(item))
 }
 
 // hostForWorker resolves the host a worker runs on: its own recorded host when
@@ -769,10 +783,7 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		if err != nil {
 			return out, err
 		}
-		hostID := item.HostID
-		if hostID == "" {
-			hostID = factoryHostLocal
-		}
+		hostID := factoryItemHost(item)
 		// The host's mirror holds the commits the worker will start on before
 		// it is asked to start (design H3, decision 1).
 		if err := f.ensureHostMirror(ctx, hostID, item, factoryHostWantedCommits(item)...); err != nil {
@@ -1044,7 +1055,7 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		}
 		hostID := e.Worker.Host
 		if hostID == "" {
-			hostID = item.HostID
+			hostID = factoryItemHost(item)
 		}
 		// A resumed worker restarts on a commit its host must hold, whichever
 		// runtime it comes back in (design H3, decision 1).

@@ -2962,3 +2962,213 @@ func TestMCPFactoryAccept(t *testing.T) {
 		}
 	}
 }
+
+// TestMCPCreateDraftWithPriorityAndDryRun: a create authors the draft's tier,
+// stores it sparsely, and a dry run answers the tier it would store without
+// writing anything (queue priority design D5, D7).
+func TestMCPCreateDraftWithPriorityAndDryRun(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, fullGrant())
+
+	args := f.proposal("create-priority")
+	args["priority"] = "high"
+	created := factoryToolOK(t, f.srv, f.token, factoryToolCreateDraft, args)
+	if created["priority"] != "high" {
+		t.Fatalf("create stored priority %v, want high", created["priority"])
+	}
+	draft, _ := created["draft"].(map[string]any)
+	if draft["priority"] != "high" {
+		t.Fatalf("create returned draft priority %v, want high", draft["priority"])
+	}
+
+	// A draft that states none stores the sparse default and omits the field.
+	plain := factoryToolOK(t, f.srv, f.token, factoryToolCreateDraft, f.proposal("create-normal"))
+	if value, ok := plain["priority"]; ok {
+		t.Fatalf("a draft authored at normal reported priority %v", value)
+	}
+
+	// A dry run answers the tier it would store and writes nothing.
+	before := f.journalBytes(t)
+	dryArgs := f.proposal("create-dry-priority")
+	dryArgs["priority"] = "urgent"
+	dryArgs["dryRun"] = true
+	dry := factoryToolOK(t, f.srv, f.token, factoryToolCreateDraft, dryArgs)
+	if after := f.journalBytes(t); string(before) != string(after) {
+		t.Fatal("a priority dry run appended to the journal")
+	}
+	items, ok := dry["items"].([]any)
+	if !ok || len(items) != 1 {
+		t.Fatalf("dry run answered %v, want one item", dry)
+	}
+	item := items[0].(map[string]any)
+	if item["priority"] != "urgent" {
+		t.Fatalf("dry run answered priority %v, want urgent", item["priority"])
+	}
+}
+
+// TestMCPUpdateDraftPreservesOrResetsPriority: an update that omits priority
+// keeps the draft's current tier, and "normal" explicitly resets a prioritized
+// draft back to normal (queue priority design D5, D7).
+func TestMCPUpdateDraftPreservesOrResetsPriority(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, fullGrant())
+
+	args := f.proposal("create-preserve")
+	args["priority"] = "high"
+	created := factoryToolOK(t, f.srv, f.token, factoryToolCreateDraft, args)
+	itemID, _ := created["itemId"].(string)
+	version := uint64(created["version"].(float64))
+
+	updated := factoryToolOK(t, f.srv, f.token, factoryToolUpdateDraft, f.update(itemID, "update-keep", version, "Kept tier"))
+	if updated["priority"] != "high" {
+		t.Fatalf("an update that omitted priority stored %v, want high", updated["priority"])
+	}
+	stored, err := f.store.Get(itemID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Priority != "high" || stored.Draft.Priority != "high" {
+		t.Fatalf("an update that omitted priority left %q and %q, want high", stored.Priority, stored.Draft.Priority)
+	}
+
+	// "normal" explicitly resets a prioritized draft back to normal, stored
+	// sparsely as an absent field.
+	version = uint64(updated["version"].(float64))
+	reset := f.update(itemID, "update-reset", version, "Reset tier")
+	reset["priority"] = "normal"
+	updated = factoryToolOK(t, f.srv, f.token, factoryToolUpdateDraft, reset)
+	if value, ok := updated["priority"]; ok {
+		t.Fatalf("an explicit normal left priority %v", value)
+	}
+	stored, err = f.store.Get(itemID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Priority != "" || stored.Draft.Priority != "" {
+		t.Fatalf("an explicit normal left %q and %q, want the sparse default", stored.Priority, stored.Draft.Priority)
+	}
+
+	// A retry of an update that omitted priority replays the item it made even
+	// after the item's tier moved in between: an omitted priority is not part of
+	// the request the journal identifies, so the retry is still the request the
+	// first call sent and is not refused on the tier it now carries (queue
+	// priority design D5, D7).
+	version = uint64(updated["version"].(float64))
+	replay := f.update(itemID, "update-replay", version, "Replay tier")
+	replayed := factoryToolOK(t, f.srv, f.token, factoryToolUpdateDraft, replay)
+	version = uint64(replayed["version"].(float64))
+	moved := f.update(itemID, "update-replay-move", version, "Moved tier")
+	moved["priority"] = "low"
+	movedItem := factoryToolOK(t, f.srv, f.token, factoryToolUpdateDraft, moved)
+	if movedItem["priority"] != "low" {
+		t.Fatalf("the tier move stored %v, want low", movedItem["priority"])
+	}
+	again := factoryToolOK(t, f.srv, f.token, factoryToolUpdateDraft, replay)
+	if again["title"] != replayed["title"] || again["version"] != replayed["version"] {
+		t.Fatalf("the retry answered %v, want the item the first call made %v", again, replayed)
+	}
+	stored, err = f.store.Get(itemID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Priority != "low" || stored.Title != "Moved tier" {
+		t.Fatalf("the retry wrote %q / %q, want the tier move left at low / Moved tier", stored.Priority, stored.Title)
+	}
+}
+
+// TestMCPSubmitPlansSubmissionAndPerPlanPriority: a plan that states no
+// priority inherits the submission's, a plan that states its own keeps it, and
+// a dry run reports each plan's resolved tier without writing anything (queue
+// priority design D5, D7).
+func TestMCPSubmitPlansSubmissionAndPerPlanPriority(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, fullGrant())
+	config := f.submitConfig()
+
+	args := f.submitArgs("feature-priority",
+		f.submittedPlan("inherits", map[string]any{"config": config}),
+		f.submittedPlan("overrides", map[string]any{"config": config, "priority": "low"}),
+		f.submittedPlan("normal", map[string]any{"config": config, "priority": "normal"}),
+	)
+	args["priority"] = "high"
+	plans := submittedPlans(t, factoryToolOK(t, f.srv, f.token, factoryToolSubmitPlans, args))
+	if len(plans) != 3 {
+		t.Fatalf("the submission answered %d plans, want 3", len(plans))
+	}
+	for at, want := range []string{"high", "low", ""} {
+		item, err := f.store.Get(plans[at]["itemId"].(string))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if item.Priority != want || item.Draft.Priority != want {
+			t.Fatalf("plan %d stored %q and %q, want %q", at, item.Priority, item.Draft.Priority, want)
+		}
+	}
+
+	// A dry run reports each plan's resolved tier, overriding plans
+	// included, and writes nothing.
+	before := f.journalBytes(t)
+	dryArgs := f.submitArgs("feature-priority-dry",
+		f.submittedPlan("inherits", map[string]any{"config": config}),
+		f.submittedPlan("overrides", map[string]any{"config": config, "priority": "urgent"}),
+	)
+	dryArgs["priority"] = "high"
+	dryArgs["dryRun"] = true
+	dry := factoryToolOK(t, f.srv, f.token, factoryToolSubmitPlans, dryArgs)
+	if after := f.journalBytes(t); string(before) != string(after) {
+		t.Fatal("a submission priority dry run appended to the journal")
+	}
+	items, ok := dry["items"].([]any)
+	if !ok || len(items) != 2 {
+		t.Fatalf("dry run answered %v, want two items", dry)
+	}
+	for at, want := range []string{"high", "urgent"} {
+		item := items[at].(map[string]any)
+		if item["priority"] != want {
+			t.Fatalf("dry run plan %d priority = %v, want %s", at, item["priority"], want)
+		}
+	}
+}
+
+// TestMCPAuthoringRefusesInvalidPriorityWithField: an unknown tier is a
+// structured refusal naming the field where the caller wrote it — "priority"
+// for a create, an update or the submission's own, and "plans[N].priority"
+// for a plan's own — and nothing is written (queue priority design D5).
+func TestMCPAuthoringRefusesInvalidPriorityWithField(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, fullGrant())
+
+	requireField := func(tool string, args map[string]any, field string) {
+		t.Helper()
+		reply, value := runFactoryTool(t, f.srv, f.token, tool, args)
+		if !reply.IsError {
+			t.Fatalf("%s accepted an unknown priority: %v", tool, value)
+		}
+		if value["code"] != factoryCodeInvalidInput {
+			t.Fatalf("%s code = %v, want %s", tool, value["code"], factoryCodeInvalidInput)
+		}
+		if value["field"] != field {
+			t.Fatalf("%s field = %v, want %s", tool, value["field"], field)
+		}
+	}
+
+	create := f.proposal("create-bad-priority")
+	create["priority"] = "whenever"
+	requireField(factoryToolCreateDraft, create, "priority")
+
+	created := factoryToolOK(t, f.srv, f.token, factoryToolCreateDraft, f.proposal("create-valid"))
+	itemID, _ := created["itemId"].(string)
+	update := f.update(itemID, "update-bad-priority", 1, "Bad priority")
+	update["priority"] = "whenever"
+	requireField(factoryToolUpdateDraft, update, "priority")
+
+	submit := f.submitArgs("submit-bad-priority",
+		f.submittedPlan("api", map[string]any{"config": f.submitConfig()}))
+	submit["priority"] = "whenever"
+	requireField(factoryToolSubmitPlans, submit, "priority")
+
+	requireField(factoryToolSubmitPlans, f.submitArgs("submit-bad-plan-priority",
+		f.submittedPlan("api", map[string]any{"config": f.submitConfig()}),
+		f.submittedPlan("ui", map[string]any{"config": f.submitConfig(), "priority": "whenever"}),
+	), "plans[1].priority")
+
+	if items := f.store.List(); len(items) != 1 {
+		t.Fatalf("the refused calls wrote %d items, want only the valid create", len(items))
+	}
+}

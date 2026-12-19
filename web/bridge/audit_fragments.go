@@ -85,6 +85,7 @@ var auditFragments = map[string]auditFragment{
 			"factory_backlog_update":    "changed a finding",
 			"factory_rank":              "reordered work",
 			"factory_set_edges":         "changed the dependencies of work",
+			"factory_set_priority":      "changed the priority of work",
 			"factory_discard":           "discarded work",
 			"factory_act":               "acted on an item",
 			"factory_merge":             "merged work",

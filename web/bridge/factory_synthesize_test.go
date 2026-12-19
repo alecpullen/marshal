@@ -1144,3 +1144,41 @@ func TestFactorySynthesizeNeverTrustsTheModelForIdentity(t *testing.T) {
 		t.Fatalf("operationId = %q, want the effect's", out.Report.OperationID)
 	}
 }
+
+// The synthesis request carries the worker turn's error — the last stream stall
+// kept on the effect — so an incomplete answer can name the transport cause
+// rather than a generic sentence. The bridge refuses an incomplete answer that
+// names no reason instead of substituting one.
+func TestFactorySynthRequestCarriesTurnError(t *testing.T) {
+	fx := newSynthFixture(t, "s1")
+	base, _, _ := delegatedRepo(t, fx.dw)
+	fx.dw.item.BaseSHA = base
+	fx.answer = func(req factorySynthRequest) (factorySynthResponse, error) {
+		if req.TurnError == "" {
+			t.Error("the synthesis request carries no worker turn error")
+		}
+		return factorySynthResponse{
+			Outcome: "incomplete",
+			Reason:  "the turn was cut off mid-edit",
+		}, nil
+	}
+	fx.dw.script(t, 0,
+		synthTurnStack(t, "turn:1", "do the work", nil, ""),
+		synthTurnStack(t, "turn:2", "do the work", nil, "I started editing files."),
+		nil)
+	stall := "no stream activity from deepseek/deepseek-v4.1-flash for 5m0s; reconnect budget of 2m0s exhausted"
+	effect := FactoryEffect{ID: "op1", Kind: "implement", Worker: &fx.dw.workers[0], ExpectedBase: base, StallCause: stall}
+	_, err := fx.workers.Execute(context.Background(), fx.dw.item, effect)
+	if err == nil {
+		t.Fatal("an incomplete turn was completed")
+	}
+	if !strings.Contains(err.Error(), "the worker's turn ended: "+stall) {
+		t.Fatalf("err = %v, want the worker's turn error named beside the synthesizer's reason", err)
+	}
+	if req := fx.lastRequest(t); req.TurnError != stall {
+		t.Fatalf("synthesis request turnError = %q, want %q", req.TurnError, stall)
+	}
+	if _, err := factoryReportFromSynthesis(factorySynthResponse{Outcome: "incomplete"}, effect, "implementer"); err == nil || !strings.Contains(err.Error(), "reason") {
+		t.Fatalf("err = %v, want an incomplete answer without a reason refused", err)
+	}
+}

@@ -46,14 +46,19 @@ const (
 // continuationId, baseSha, headSha) are deliberately absent: the bridge stamps
 // them, so the model can neither invent nor copy them from an earlier round.
 type factorySynthRequest struct {
-	Role                    string                     `json:"role"`
-	TaskTitle               string                     `json:"taskTitle,omitempty"`
-	Plan                    string                     `json:"plan,omitempty"`
-	FinalMessage            string                     `json:"finalMessage"`
-	RecentAssistantMessages []string                   `json:"recentAssistantMessages,omitempty"`
-	GitContext              *factorySynthGitContext    `json:"gitContext,omitempty"`
-	ReviewContext           *factorySynthReviewContext `json:"reviewContext,omitempty"`
-	Routing                 json.RawMessage            `json:"routing,omitempty"`
+	Role                    string   `json:"role"`
+	TaskTitle               string   `json:"taskTitle,omitempty"`
+	Plan                    string   `json:"plan,omitempty"`
+	FinalMessage            string   `json:"finalMessage"`
+	RecentAssistantMessages []string `json:"recentAssistantMessages,omitempty"`
+	// TurnError is why the worker's turn ended other than cleanly — its turn
+	// error or the last stream error kept on the effect — so an incomplete
+	// report can name the transport cause rather than a generic sentence. It is
+	// omitted when the turn ended cleanly.
+	TurnError     string                     `json:"turnError,omitempty"`
+	GitContext    *factorySynthGitContext    `json:"gitContext,omitempty"`
+	ReviewContext *factorySynthReviewContext `json:"reviewContext,omitempty"`
+	Routing       json.RawMessage            `json:"routing,omitempty"`
 	// Driver is the trusted Factory dispatch attribution for this synthesis
 	// call: the item, approval, effect and the synthesis phase.
 	Driver *UsageDriver `json:"driver,omitempty"`
@@ -437,6 +442,7 @@ func (w *factoryWorkers) factorySynthRequest(ctx context.Context, item FactoryIt
 		Driver:                  factoryUsageDriver(item, effect, UsagePhaseSynthesis),
 		TaskTitle:               item.Title,
 		FinalMessage:            turn.FinalMessage,
+		TurnError:               factoryEffectTurnError(effect),
 		RecentAssistantMessages: turn.Recent,
 	}
 	if approval, ok := factorySynthApprovalOf(item, effect); ok {
@@ -601,6 +607,19 @@ func (w *factoryWorkers) factorySynthGitContext(ctx context.Context, item Factor
 	return out
 }
 
+// factoryEffectTurnError is why the worker turn behind effect ended other than
+// cleanly, when the journal kept it: the effect's outcome error (a failed turn)
+// or the last stream stall cause recorded on the effect. It is "" when the turn
+// ended cleanly, so a synthesis request states nothing it does not know.
+func factoryEffectTurnError(effect FactoryEffect) string {
+	if effect.Outcome != nil {
+		if text := strings.TrimSpace(effect.Outcome.Error); text != "" {
+			return text
+		}
+	}
+	return strings.TrimSpace(effect.StallCause)
+}
+
 // factoryReviewInputsQuestion is what a person is asked when a reviewer could
 // not read an input its review needs. It is the same question a parsed report's
 // inputsAccessible false produces, so a synthesized review asks it identically.
@@ -617,9 +636,19 @@ func factoryReportFromSynthesis(res factorySynthResponse, effect FactoryEffect, 
 	case "incomplete":
 		reason := strings.TrimSpace(res.Reason)
 		if reason == "" {
-			reason = "the synthesizer could not tell whether the turn finished"
+			// An incomplete answer names why the turn did not finish; without
+			// it the decision and the Studio's stop card can only show a
+			// generic sentence. It is refused rather than substituted.
+			return FactoryReport{}, fmt.Errorf("factory: synthesizer reported an incomplete turn without a reason")
 		}
-		return FactoryReport{}, fmt.Errorf("factory: synthesizer reported an incomplete turn: %s", reason)
+		msg := fmt.Sprintf("factory: synthesizer reported an incomplete turn: %s", reason)
+		if turnErr := factoryEffectTurnError(effect); turnErr != "" && !strings.Contains(reason, turnErr) {
+			// The worker's own turn error is the transport cause the person
+			// needs: the decision and the stop card name it beside the
+			// synthesizer's reason.
+			msg = fmt.Sprintf("%s (the worker's turn ended: %s)", msg, turnErr)
+		}
+		return FactoryReport{}, errors.New(msg)
 	case "partial":
 		// A hand-back is an implementer's alone: a review is given or it is
 		// not, and there is no half of one to resume. Its range is the bridge's

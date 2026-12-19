@@ -630,8 +630,12 @@ func synthesizeParse(raw []byte, role string, ocr *acpwire.SynthesizeOCRContext)
 			return res, errors.New(`outcome "partial" requires a non-empty "remaining" list: what the turn left undone, one item per piece of plan work`)
 		}
 	case acpwire.SynthesizeOutcomeIncomplete:
+		// An incomplete outcome is a refusal to report, and its reason is the
+		// whole message a person acts on: without it the decision, the Studio's
+		// stop card and the history can only show a generic sentence. It is
+		// repaired by the repair turn rather than substituted.
 		if res.Reason == "" {
-			res.Reason = "the turn did not finish the task, so it cannot be reported as complete"
+			return res, errors.New(`outcome "incomplete" requires a non-empty "reason": why the turn did not finish`)
 		}
 	}
 
@@ -1170,6 +1174,12 @@ func synthesizeUserPrompt(params acpwire.SynthesizeReportParams) string {
 	}
 	b.WriteString(final)
 	b.WriteString("\n")
+	if turnErr := strings.TrimSpace(params.TurnError); turnErr != "" {
+		// The worker's turn ended other than cleanly: its transport error is
+		// what an incomplete outcome must name, so the person reads the real
+		// cause rather than a generic sentence.
+		fmt.Fprintf(&b, "\n## The worker's turn ended: %s\n", turnErr)
+	}
 
 	var earlier []string
 	for _, msg := range params.RecentAssistantMessages {

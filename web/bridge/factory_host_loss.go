@@ -58,6 +58,20 @@ func (r factoryHostReach) unreachable() (time.Time, bool) {
 	return since, ok
 }
 
+// factoryHostPeer reports whether one host is a peer host the home reaches
+// over its tunnels, and so one that can disappear (multi-host factory design
+// H7). A host no tunnel report names keeps the single-host behaviour it had.
+func (c *FactoryController) factoryHostPeer(hostID string) bool {
+	if c == nil || hostID == "" || hostID == factoryHostLocal {
+		return false
+	}
+	if c.hostTunnel == nil {
+		return false
+	}
+	_, ok := c.hosts[hostID]
+	return ok
+}
+
 // hostUnreachable answers whether one host is unreachable now, and since when.
 // The local host is never unreachable: its items always keep their work.
 func (c *FactoryController) hostUnreachable(hostID string) (time.Time, bool) {
@@ -92,7 +106,7 @@ func (c *FactoryController) refreshHostReach(now time.Time) {
 		return
 	}
 	for _, hostID := range c.factoryHostNames() {
-		if hostID == factoryHostLocal {
+		if !c.factoryHostPeer(hostID) {
 			continue
 		}
 		since, down := c.hostTunnel(hostID)
@@ -113,6 +127,9 @@ func (c *FactoryController) refreshHostReach(now time.Time) {
 // noteHostUnreachable records that no call could reach the host at all: a dial
 // that never opened sent nothing (design H7, decision 1).
 func (c *FactoryController) noteHostUnreachable(hostID string, now time.Time) {
+	if !c.factoryHostPeer(hostID) {
+		return
+	}
 	c.noteHostReach(hostID, func(r *factoryHostReach) {
 		if !r.dialDown {
 			r.dialDown, r.dialSince = true, now
@@ -123,6 +140,9 @@ func (c *FactoryController) noteHostUnreachable(hostID string, now time.Time) {
 // noteHostCapacityFailure counts one more capacity read that failed, and the
 // host is unreachable on the second in a row (design H7, decision 1).
 func (c *FactoryController) noteHostCapacityFailure(hostID string, now time.Time) {
+	if !c.factoryHostPeer(hostID) {
+		return
+	}
 	c.noteHostReach(hostID, func(r *factoryHostReach) {
 		if r.failures == 0 {
 			r.failedAt = now
@@ -286,6 +306,9 @@ func (c *FactoryController) reconcileHosts(ctx context.Context) error {
 			continue
 		}
 		hostID := factoryEffectHost(item, e)
+		if !c.factoryHostPeer(hostID) {
+			continue
+		}
 		if _, unreachable := c.hostUnreachable(hostID); unreachable {
 			continue
 		}
@@ -329,7 +352,7 @@ func (c *FactoryController) advanceHostLosses(ctx context.Context, now time.Time
 	}
 	grace, never := c.factoryHostLossGrace()
 	for _, hostID := range c.factoryHostNames() {
-		if hostID == factoryHostLocal {
+		if !c.factoryHostPeer(hostID) {
 			continue
 		}
 		since, unreachable := c.hostUnreachable(hostID)

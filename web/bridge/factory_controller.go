@@ -7261,7 +7261,7 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 	if runErr != nil {
 		if errors.Is(runErr, ErrFactoryUnreachable) {
 			hostID := factoryEffectHost(dispatched, e)
-			if hostID != factoryHostLocal {
+			if c.factoryHostPeer(hostID) {
 				// Nothing reached the host: the host is unreachable, its items
 				// wait, and the effect stays prepared (multi-host factory
 				// design H7, decision 1).
@@ -7271,7 +7271,7 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 		}
 		if errors.Is(runErr, ErrFactoryUncertain) {
 			hostID := factoryEffectHost(dispatched, e)
-			if hostID != factoryHostLocal {
+			if c.factoryHostPeer(hostID) {
 				// The host's answer was lost: the effect stays uncertain and
 				// is reconciled from the host's receipt when it answers again
 				// (multi-host factory design H7, decision 2).

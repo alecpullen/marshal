@@ -4,11 +4,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/marshal_model.dart';
+import 'package:marshal_app/src/model/marshal_reference.dart';
 import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/thread_view_state.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/marshal/marshal_entry.dart';
 import 'package:marshal_app/src/ui/marshal/marshal_place.dart';
+import 'package:marshal_app/src/ui/marshal/reference_picker.dart';
 
 /// Task 5 of the agent-first Studio plan: Marshal's destination.
 ///
@@ -1734,4 +1736,304 @@ void main() {
     expect(model.task!.id, 't-1');
     expect(model.draftId, isNull);
   });
+
+  // ── References (supervisor design D3) ─────────────────────────────────
+
+  testWidgets('the reference slot shows removable chips and the block once', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final model = MarshalModel(
+      host: 'local',
+      tasks: () async => const CoordinatorTaskList(tasks: []),
+      attention: (id) async => attention(taskID: id),
+      create: (_) async => throw StateError('this test creates nothing'),
+      now: () => now,
+    );
+    addTearDown(model.dispose);
+    await model.open(draft: 'd-1');
+    model.prefillComposer(text: 'Coordinate the flange fix', draft: 'd-1');
+    final reference = MarshalReference(
+      kind: MarshalReferenceKind.item,
+      host: 'local',
+      projectId: 'p-alpha',
+      resourceId: 'wo-1',
+      name: 'Restack the capture branch',
+    );
+    expect(model.attachReference(reference), isTrue);
+
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: MarshalPlace(
+          model: model,
+          host: 'local',
+          now: now,
+          onOpen: (_) {},
+          onRetry: () {},
+        ),
+      ),
+    );
+    await tester.pump();
+
+    // The chip is visible, the block is previewed exactly once and the
+    // unsent text stays in the field.
+    expect(find.text(reference.label), findsOneWidget);
+    final words = [
+      for (final text in tester.widgetList<Text>(find.byType(Text)))
+        text.data ?? '',
+    ].join('\n');
+    expect('id=wo-1'.allMatches(words).length, 1, reason: words);
+    expect(words, contains('host=local'));
+    expect(
+      model.viewFor(MarshalModel.viewKeyForDraft('d-1')).draft,
+      'Coordinate the flange fix',
+    );
+
+    // The chip carries the control that removes it, and the draft is intact.
+    await tester.tap(find.byTooltip('Remove ${reference.label}'));
+    await tester.pump();
+    expect(model.references, isEmpty);
+    expect(find.text(reference.label), findsNothing);
+    expect(
+      model.viewFor(MarshalModel.viewKeyForDraft('d-1')).draft,
+      'Coordinate the flange fix',
+    );
+  });
+
+  testWidgets(
+    'the picker searches authorized targets, and Cancel and Back leave the draft',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final model = MarshalModel(
+        host: 'local',
+        tasks: () async => const CoordinatorTaskList(tasks: []),
+        attention: (id) async => attention(taskID: id),
+        create: (_) async => throw StateError('this test creates nothing'),
+        targets: () async => const [
+          MarshalTarget(host: '', projectId: 'p-alpha', projectName: 'alpha'),
+          MarshalTarget(host: 'box', projectId: 'p-beta', projectName: 'beta'),
+        ],
+        now: () => now,
+      );
+      addTearDown(model.dispose);
+      await model.open(draft: 'd-1');
+      model.prefillComposer(text: 'Unsent words', draft: 'd-1');
+      await model.readTargets();
+
+      await tester.pumpWidget(
+        EmberApp(
+          brightness: Brightness.light,
+          home: MarshalPlace(
+            model: model,
+            host: 'local',
+            now: now,
+            onOpen: (_) {},
+            onRetry: () {},
+          ),
+        ),
+      );
+      await tester.pump();
+
+      // The host-local scope offers only this host's project: the remote
+      // target is not offered at all.
+      await tester.tap(find.text('Attach a reference'));
+      await tester.pumpAndSettle();
+      expect(find.text('alpha'), findsOneWidget);
+      expect(find.text('beta'), findsNothing);
+
+      // Cancel closes the picker and leaves the draft exactly as it was.
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(model.references, isEmpty);
+      expect(
+        model.viewFor(MarshalModel.viewKeyForDraft('d-1')).draft,
+        'Unsent words',
+      );
+
+      // Back closes it too, with nothing attached.
+      await tester.tap(find.text('Attach a reference'));
+      await tester.pumpAndSettle();
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(model.references, isEmpty);
+      expect(
+        model.viewFor(MarshalModel.viewKeyForDraft('d-1')).draft,
+        'Unsent words',
+      );
+
+      // Once the remote project is in scope, the remote target is offered
+      // and attaching it sends nothing.
+      model.toggleTarget(model.availableTargets.last);
+      await tester.pump();
+      await tester.tap(find.text('Attach a reference'));
+      await tester.pumpAndSettle();
+      expect(find.text('beta'), findsOneWidget);
+      await tester.tap(find.text('beta'));
+      await tester.pumpAndSettle();
+      expect(model.references.single.host, 'box');
+      expect(model.references.single.projectId, 'p-beta');
+      expect(model.referencePreview, contains('host=box'));
+      expect(model.referencePreview, contains('id=p-beta'));
+      expect('id=p-beta'.allMatches(model.referencePreview).length, 1);
+      expect(
+        model.viewFor(MarshalModel.viewKeyForDraft('d-1')).draft,
+        'Unsent words',
+      );
+    },
+  );
+
+  testWidgets(
+    'the picker offers the serving host and the task\'s worker links',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final model = MarshalModel.seeded(
+        host: 'local',
+        draft: 'd-1',
+        assignments: const [
+          MarshalAssignment(
+            id: 'asg-1',
+            projectId: 'p-beta',
+            projectName: 'beta',
+            state: MarshalAssignmentState.running,
+            threadId: 'a-worker',
+          ),
+        ],
+        now: () => now,
+      );
+      addTearDown(model.dispose);
+
+      await tester.pumpWidget(
+        EmberApp(
+          brightness: Brightness.light,
+          home: MarshalPlace(
+            model: model,
+            host: 'local',
+            now: now,
+            onOpen: (_) {},
+            onRetry: () {},
+          ),
+        ),
+      );
+      await tester.pump();
+
+      await tester.tap(find.text('Attach a reference'));
+      await tester.pumpAndSettle();
+      final picker = find.byType(ReferencePicker);
+      expect(
+        find.descendant(of: picker, matching: find.text('local')),
+        findsOneWidget,
+        reason: 'the serving host is offered',
+      );
+      expect(
+        find.descendant(of: picker, matching: find.text('a-worker')),
+        findsOneWidget,
+        reason: 'the worker/session link is offered',
+      );
+
+      await tester.tap(
+        find.descendant(of: picker, matching: find.text('a-worker')),
+      );
+      await tester.pumpAndSettle();
+      expect(model.references.single.kind, MarshalReferenceKind.workerSession);
+      expect(model.references.single.host, 'local');
+      expect(model.references.single.projectId, 'p-beta');
+      expect(model.references.single.resourceId, 'a-worker');
+      expect(model.referencePreview, contains('id=a-worker'));
+    },
+  );
+
+  testWidgets(
+    'a failed first send keeps the reference chips and the retry sends it once',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final creates = <CoordinatorCreateRequest>[];
+      final jobs = <Completer<CoordinatorCreateResult>>[];
+      final model = MarshalModel(
+        host: 'local',
+        tasks: () async => const CoordinatorTaskList(tasks: []),
+        attention: (id) async => attention(taskID: id),
+        create: (request) {
+          creates.add(request);
+          final job = Completer<CoordinatorCreateResult>();
+          jobs.add(job);
+          return job.future;
+        },
+        now: () => now,
+      );
+      addTearDown(model.dispose);
+      await model.open(draft: 'd-1');
+      final reference = MarshalReference(
+        kind: MarshalReferenceKind.item,
+        host: 'local',
+        projectId: 'p-alpha',
+        resourceId: 'wo-1',
+        name: 'Restack the capture branch',
+      );
+      expect(model.attachReference(reference), isTrue);
+
+      await tester.pumpWidget(
+        EmberApp(
+          brightness: Brightness.light,
+          home: MarshalPlace(
+            model: model,
+            host: 'local',
+            now: now,
+            onOpen: (_) {},
+            onRetry: () {},
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.enterText(
+        find.byType(EditableText),
+        'Coordinate the flange',
+      );
+      await tester.pump();
+      await tester.tap(find.text('Send'));
+      await tester.pump();
+
+      expect(creates, hasLength(1));
+      final first = creates.single.title!;
+      expect(first, startsWith('Coordinate the flange'));
+      expect(first, contains('References:'));
+      expect('id=wo-1'.allMatches(first).length, 1);
+
+      // A failed create keeps the draft, its text and the chips.
+      jobs.single.completeError(BridgeFailure(500, 'boom'));
+      await tester.pumpAndSettle();
+      expect(model.draftId, 'd-1');
+      expect(model.references, hasLength(1));
+      expect(find.text(reference.label), findsOneWidget);
+      expect(find.text('boom'), findsWidgets);
+
+      // The retry carries the identical block once and clears the chips
+      // only after the acknowledged send.
+      await tester.tap(find.text('Send'));
+      await tester.pump();
+      expect(creates, hasLength(2));
+      expect(creates.last.requestID, 'd-1');
+      expect(creates.last.title, first);
+      expect('id=wo-1'.allMatches(creates.last.title!).length, 1);
+      jobs.last.complete(
+        CoordinatorCreateResult(task: task('t-1'), created: true),
+      );
+      await tester.pumpAndSettle();
+      expect(model.task!.id, 't-1');
+      expect(model.references, isEmpty);
+      expect(find.text(reference.label), findsNothing);
+    },
+  );
 }

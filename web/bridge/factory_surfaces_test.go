@@ -268,6 +268,46 @@ func TestOperateShowsFactoryAct(t *testing.T) {
 	}
 }
 
+// TestSetPriorityIsOfferedWithEditDraft: factory_set_priority is advertised in
+// tools/list for a principal holding editDraft and not for one that does not,
+// exactly as the other queue edits are (queue priority design D7).
+func TestSetPriorityIsOfferedWithEditDraft(t *testing.T) {
+	reader := newMCPFactoryToolFixture(t, MCPFactoryProjectGrant{Read: true})
+	if factoryListedNames(t, reader.srv, reader.token)[factoryToolSetPriority] {
+		t.Fatal("a read-only client is offered factory_set_priority")
+	}
+
+	without := newMCPFactoryToolFixture(t, MCPFactoryProjectGrant{
+		Read: true, CreateDraft: true, ApproveAndQueue: true,
+		ApprovalAuthority: factoryAuthorityUserDirected,
+	})
+	if factoryListedNames(t, without.srv, without.token)[factoryToolSetPriority] {
+		t.Fatal("a client without editDraft is offered factory_set_priority")
+	}
+
+	editor := newMCPFactoryToolFixture(t, fullGrant())
+	if !factoryListedNames(t, editor.srv, editor.token)[factoryToolSetPriority] {
+		t.Fatal("a client holding editDraft is not offered factory_set_priority")
+	}
+
+	// A built-in session is filtered by the access its project resolves to.
+	const clientID = "c1"
+	yes, no := true, false
+	readOnly := newMarshalUserDirectionFixture(t, MarshalFactoryAccess{Read: &yes, CreateDraft: &no})
+	listed := factoryListedNamesFor(t, readOnly.srv,
+		mcpPrincipal{Client: MCPClient{ID: clientID}, Binding: readOnly.binding, Builtin: true})
+	if listed[factoryToolSetPriority] {
+		t.Fatal("a read-only built-in session is offered factory_set_priority")
+	}
+
+	editing := newMarshalUserDirectionFixture(t, MarshalFactoryAccess{Read: &yes, CreateDraft: &yes, EditDraft: &yes})
+	listed = factoryListedNamesFor(t, editing.srv,
+		mcpPrincipal{Client: MCPClient{ID: clientID}, Binding: editing.binding, Builtin: true})
+	if !listed[factoryToolSetPriority] {
+		t.Fatal("a built-in session holding editDraft is not offered factory_set_priority")
+	}
+}
+
 // TestBuiltinSessionListIsItsAccess proves a built-in session is filtered by the
 // access its project resolves to, not by a client grant it does not hold: a
 // session with read only sees the reads, and one with operate sees factory_act.

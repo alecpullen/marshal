@@ -467,6 +467,10 @@ func (s *Server) factoryToolList(w http.ResponseWriter, c MCPClient, id json.Raw
 		}
 	}
 	items := []factoryToolItemSummary{}
+	// One derivation pass over the listed items answers every item's effective
+	// tier and donor, so a list never derives them once per row (queue
+	// priority design D7).
+	eff := factoryEffectivePriorities(listed)
 	for _, item := range listed {
 		if item.ProjectRoot != root {
 			continue
@@ -476,7 +480,7 @@ func (s *Server) factoryToolList(w http.ResponseWriter, c MCPClient, id json.Raw
 		if err := s.authorizeToolRead(c.ID, a.ProjectID, item.RepoID); err != nil {
 			continue
 		}
-		items = append(items, s.factoryToolSummary(item))
+		items = append(items, s.factoryToolSummary(item, eff))
 	}
 	// Newest first: the store orders by ID, which is random hex, so a
 	// truncated list would otherwise drop an arbitrary subset and drop a
@@ -589,12 +593,16 @@ func (s *Server) factoryToolStatus(w http.ResponseWriter, r *http.Request, c MCP
 // conversation asks for only when it is explaining a stopped item. Detail
 // carries the whole served status when the caller asked for it.
 func (s *Server) factoryToolStatusView(item FactoryItem, status FactoryItemStatus, detail bool) factoryToolStatusView {
+	priority, effective := factoryToolPriorityTiers(status.Priority, status.EffectivePriority)
 	view := factoryToolStatusView{
 		ItemID: item.ID, Title: item.Title, State: item.State,
 		WaitingOn: status.WaitingOn, Cause: status.Cause, Next: status.Next,
-		RetryNeedsRounds: status.RetryNeedsRounds,
-		Actions:          status.Actions,
-		Link:             s.factoryToolLink(item.ID),
+		RetryNeedsRounds:  status.RetryNeedsRounds,
+		Actions:           status.Actions,
+		Priority:          priority,
+		EffectivePriority: effective,
+		InheritedFrom:     status.InheritedFrom,
+		Link:              s.factoryToolLink(item.ID),
 	}
 	// WaitingSince is a pointer so an item that has never waited omits the
 	// field: encoding/json does not apply omitempty to a zero time.Time, and a
@@ -3811,14 +3819,18 @@ func factoryToolRuleFailure(err error) factoryToolFailure {
 
 // factoryToolQueueItem renders one item's place in the queue.
 func (s *Server) factoryToolQueueItem(entry FactoryQueueEntry, item FactoryItem) factoryToolQueueItem {
+	priority, effective := factoryToolPriorityTiers(entry.Priority, entry.EffectivePriority)
 	return factoryToolQueueItem{
 		ItemID: item.ID, Title: item.Title, State: item.State, Stage: item.Stage,
 		Version: item.Version, Rank: entry.Rank, Lane: entry.Lane,
 		Waiting: entry.Waiting, On: entry.On,
 		Provider: entry.Provider, Until: entry.Until, Ask: entry.Ask,
-		Needs:      s.factoryToolNeeds(item),
-		Submission: item.Submission,
-		Link:       s.factoryToolLink(item.ID),
+		Needs:             s.factoryToolNeeds(item),
+		Submission:        item.Submission,
+		Priority:          priority,
+		EffectivePriority: effective,
+		InheritedFrom:     entry.InheritedFrom,
+		Link:              s.factoryToolLink(item.ID),
 	}
 }
 
@@ -3963,7 +3975,7 @@ func (s *Server) factoryToolProposal(projectID, requestID, title, plan, spec, pr
 	config.ProjectRoot = root
 	return FactoryCreate{
 		RequestID: requestID, Title: title, Plan: plan, Spec: spec, Config: config,
-		Priority: normalizedPriority,
+		Priority:   normalizedPriority,
 		PlanSource: planSource, SpecSource: specSource,
 		Needs: needs, NotAlongside: notAlongside,
 		AcceptanceCriteria: criteria,
@@ -4285,7 +4297,15 @@ type factoryToolItemSummary struct {
 	// submission — so an item that has neither reads as it always did.
 	Rank       string                         `json:"rank,omitempty"`
 	Submission *contract.FactorySubmissionRef `json:"submission,omitempty"`
-	Link       string                         `json:"link"`
+	// Priority, EffectivePriority and InheritedFrom are the item's own tier,
+	// the tier the scheduler uses, and the root donor that raises it when a
+	// dependent it needs runs at a higher tier (queue priority design D2, D7).
+	// Both tiers are canonical, and inheritedFrom is absent when nothing
+	// raised the item.
+	Priority          string `json:"priority"`
+	EffectivePriority string `json:"effectivePriority"`
+	InheritedFrom     string `json:"inheritedFrom,omitempty"`
+	Link              string `json:"link"`
 }
 
 // factoryToolStatusView is the compact status of one item: the stop card as
@@ -4314,6 +4334,14 @@ type factoryToolStatusView struct {
 	// (factory-manager design D3, D4). Detail repeats it inside the whole
 	// served status.
 	Actions []string `json:"actions,omitempty"`
+	// Priority, EffectivePriority and InheritedFrom are the item's own tier,
+	// the tier the scheduler uses, and the root donor that raises it when a
+	// dependent it needs runs at a higher tier (queue priority design D2, D7).
+	// They are served straight from the item's status, so the stop card and
+	// the queue can never disagree.
+	Priority          string `json:"priority"`
+	EffectivePriority string `json:"effectivePriority"`
+	InheritedFrom     string `json:"inheritedFrom,omitempty"`
 	// Detail is the whole served status, present only when the caller asked
 	// for it.
 	Detail *FactoryItemStatus `json:"detail,omitempty"`
@@ -4425,6 +4453,12 @@ type factoryToolDetail struct {
 	// item that has neither reads exactly as it always did.
 	Rank       string                         `json:"rank,omitempty"`
 	Submission *contract.FactorySubmissionRef `json:"submission,omitempty"`
+	// Priority, EffectivePriority and InheritedFrom are the item's own tier,
+	// the tier the scheduler uses, and the root donor that raises it when a
+	// dependent it needs runs at a higher tier (queue priority design D2, D7).
+	Priority          string `json:"priority"`
+	EffectivePriority string `json:"effectivePriority"`
+	InheritedFrom     string `json:"inheritedFrom,omitempty"`
 	// Needs carries each need's id with the state derived from the item it
 	// names, and NotAlongside the ids this item never runs beside. Both are
 	// absent on an item with none, so a draft with no edges reads exactly as
@@ -4518,7 +4552,14 @@ type factoryToolQueueItem struct {
 	Ask        *contract.FactoryWorkerAsk     `json:"ask,omitempty"`
 	Needs      []factoryToolNeedView          `json:"needs,omitempty"`
 	Submission *contract.FactorySubmissionRef `json:"submission,omitempty"`
-	Link       string                         `json:"link"`
+	// Priority, EffectivePriority and InheritedFrom are the item's own tier,
+	// the tier the scheduler uses, and the root donor that raises it when a
+	// dependent it needs runs at a higher tier (queue priority design D2,
+	// D7), served straight from the queue entry the queue orders by.
+	Priority          string `json:"priority"`
+	EffectivePriority string `json:"effectivePriority"`
+	InheritedFrom     string `json:"inheritedFrom,omitempty"`
+	Link              string `json:"link"`
 }
 
 // factoryToolQueueStoredView is the result of a queue edit: the item as stored,
@@ -4535,7 +4576,14 @@ type factoryToolQueueStoredView struct {
 	Needs        []factoryToolNeedView          `json:"needs,omitempty"`
 	NotAlongside []string                       `json:"notAlongside,omitempty"`
 	Submission   *contract.FactorySubmissionRef `json:"submission,omitempty"`
-	Link         string                         `json:"link"`
+	// Priority, EffectivePriority and InheritedFrom are what the edit left:
+	// a cross-tier rank moves the item's own tier, and set_edges can change
+	// the effective tier a dependent raises it to (queue priority design
+	// D2, D4, D7).
+	Priority          string `json:"priority"`
+	EffectivePriority string `json:"effectivePriority"`
+	InheritedFrom     string `json:"inheritedFrom,omitempty"`
+	Link              string `json:"link"`
 }
 
 // factoryToolStoredItem is the result of a mutation: what was stored, its id
@@ -4564,13 +4612,43 @@ type factoryToolStoredItem struct {
 }
 
 // factoryToolSummary renders the list view of one item.
-func (s *Server) factoryToolSummary(item FactoryItem) factoryToolItemSummary {
-	return factoryToolItemSummary{
+func (s *Server) factoryToolSummary(item FactoryItem, eff map[string]factoryEffectivePriority) factoryToolItemSummary {
+	derived, ok := eff[item.ID]
+	priority, effective := factoryToolPriorityTiers(item.Priority, derived.Effective)
+	summary := factoryToolItemSummary{
 		ItemID: item.ID, Title: item.Title, State: item.State, Stage: item.Stage,
 		Version: item.Version, RepoID: item.RepoID, Branch: item.Branch,
 		UpdatedAt: item.UpdatedAt, Rank: item.Rank, Submission: item.Submission,
+		Priority: priority, EffectivePriority: effective,
 		Link: s.factoryToolLink(item.ID),
 	}
+	if ok {
+		summary.InheritedFrom = derived.InheritedFrom
+	}
+	return summary
+}
+
+// factoryToolPriorityTiers answers the canonical own and effective tiers one
+// derived pair reports (queue priority design D7). An effective tier a double
+// left empty reads as the own tier, so a caller never sees an empty tier.
+func factoryToolPriorityTiers(own, effective string) (string, string) {
+	ownTier := factoryPriorityTier(own)
+	if effective == "" {
+		return ownTier, ownTier
+	}
+	return ownTier, factoryPriorityTier(effective)
+}
+
+// factoryToolPriorityDerivation derives the effective tier of one item from one
+// pass over this bridge's journal. A server with no factory to read — a test
+// reading one projection alone — answers no derivation, so the caller reports
+// the item's own tier.
+func (s *Server) factoryToolPriorityDerivation(itemID string) (factoryEffectivePriority, bool) {
+	if s.factory == nil {
+		return factoryEffectivePriority{}, false
+	}
+	derived, ok := factoryEffectivePriorities(s.factory.List())[itemID]
+	return derived, ok
 }
 
 // factoryToolDetail renders the get view of one item.
@@ -4588,6 +4666,14 @@ func (s *Server) factoryToolDetail(projectID string, item FactoryItem) factoryTo
 		Outcome:      factoryToolOutcome(item),
 		History:      factoryToolHistory(item.History),
 		Link:         s.factoryToolLink(item.ID),
+	}
+	// The own tier, the effective tier and the root donor are derived from one
+	// pass over this bridge's journal, exactly as the queue reports them
+	// (queue priority design D2, D7).
+	derived, derivedOK := s.factoryToolPriorityDerivation(item.ID)
+	view.Priority, view.EffectivePriority = factoryToolPriorityTiers(item.Priority, derived.Effective)
+	if derivedOK {
+		view.InheritedFrom = derived.InheritedFrom
 	}
 	view.Completion = factoryToolCompletion(item)
 	// effectiveRouting is added on read, from the same API that serves the
@@ -4694,7 +4780,7 @@ func factoryToolStored(projectID, link string, item FactoryItem) factoryToolStor
 // need keeps the state the item it names gives it, exactly as factory_get
 // reports it.
 func (s *Server) factoryToolQueueStored(projectID, link string, item FactoryItem) factoryToolQueueStoredView {
-	return factoryToolQueueStoredView{
+	view := factoryToolQueueStoredView{
 		ProjectID: projectID, ItemID: item.ID, Title: item.Title, State: item.State,
 		Stage: item.Stage, Version: item.Version, Rank: item.Rank,
 		Needs:        s.factoryToolNeeds(item),
@@ -4702,6 +4788,15 @@ func (s *Server) factoryToolQueueStored(projectID, link string, item FactoryItem
 		Submission:   item.Submission,
 		Link:         link,
 	}
+	// A rank across tiers moves the item's own tier and set_edges can change
+	// the effective tier a dependent raises it to, so both are derived from
+	// the journal the edit committed (queue priority design D2, D4, D7).
+	derived, derivedOK := s.factoryToolPriorityDerivation(item.ID)
+	view.Priority, view.EffectivePriority = factoryToolPriorityTiers(item.Priority, derived.Effective)
+	if derivedOK {
+		view.InheritedFrom = derived.InheritedFrom
+	}
+	return view
 }
 
 // factoryToolRevisionPendingView is one proposal whose assessment is waiting
@@ -5084,10 +5179,10 @@ type factoryToolDiscardItemArg struct {
 // whole call, so a repeat after a lost response answers the items the first
 // call moved instead of moving them twice (queue priority design D5, D7).
 type factoryToolSetPriorityArgs struct {
-	ProjectID string                       `json:"projectId"`
-	RequestID string                       `json:"requestId"`
-	Priority  string                       `json:"priority"`
-	Reason    string                       `json:"reason"`
+	ProjectID string                     `json:"projectId"`
+	RequestID string                     `json:"requestId"`
+	Priority  string                     `json:"priority"`
+	Reason    string                     `json:"reason"`
 	Items     []factoryToolVersionedItem `json:"items"`
 }
 
@@ -5104,8 +5199,8 @@ type factoryToolVersionedItem struct {
 // tier the call set, and the items it moved, in the call's order, each with
 // its own tier and the effective tier a dependent may still raise.
 type factoryToolSetPriorityResult struct {
-	ProjectID string                            `json:"projectId"`
-	Priority  string                            `json:"priority"`
+	ProjectID string                       `json:"projectId"`
+	Priority  string                       `json:"priority"`
 	Items     []factoryToolSetPriorityItem `json:"items"`
 }
 
@@ -5755,8 +5850,8 @@ func factoryMCPToolDefinitions() []map[string]any {
 	draftArgs := map[string]any{
 		"title":    map[string]any{"type": "string"},
 		"priority": priorityArg,
-		"plan":  map[string]any{"type": "string", "description": "Markdown plan (plan and spec together stay under 1 MiB); give this or planSource, not both"},
-		"spec":  map[string]any{"type": "string", "description": "The design document the plan was written from; give this or specSource, not both"},
+		"plan":     map[string]any{"type": "string", "description": "Markdown plan (plan and spec together stay under 1 MiB); give this or planSource, not both"},
+		"spec":     map[string]any{"type": "string", "description": "The design document the plan was written from; give this or specSource, not both"},
 		"planSource": map[string]any{
 			"type":                 "object",
 			"description":          "A file in this item's repository to read the plan from, instead of sending it; give this or plan, not both",

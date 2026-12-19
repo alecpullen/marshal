@@ -421,3 +421,151 @@ func TestMCPSetPriorityReportsInheritedEffectivePriority(t *testing.T) {
 		t.Fatalf("the lowered item's own tier is %q, want low", stored.Priority)
 	}
 }
+
+// TestMCPQueueResponsesReportPriority: every read and queue edit reports an
+// item's own tier, the effective tier the scheduler uses and the root donor
+// that raises it — the queue, the status, the list, the item, and the rank and
+// set_edges answers all agree (queue priority design D2, D4, D7).
+func TestMCPQueueResponsesReportPriority(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, fullGrant())
+
+	// The needed item sits at normal until an urgent dependent wants it sooner.
+	needed := factoryToolOK(t, f.srv, f.token, factoryToolCreateDraft, f.proposal("reads-needed"))
+	neededID, _ := needed["itemId"].(string)
+	factoryToolOK(t, f.srv, f.token, factoryToolApproveAndQueue,
+		f.approve(neededID, "reads-needed-approve", 1, factoryAuthorityUserDirected))
+
+	urgentArgs := f.proposal("reads-urgent")
+	urgentArgs["priority"] = "urgent"
+	urgentArgs["needs"] = []string{neededID}
+	urgent := factoryToolOK(t, f.srv, f.token, factoryToolCreateDraft, urgentArgs)
+	urgentID, _ := urgent["itemId"].(string)
+	factoryToolOK(t, f.srv, f.token, factoryToolApproveAndQueue,
+		f.approve(urgentID, "reads-urgent-approve", 1, factoryAuthorityUserDirected))
+
+	lowArgs := f.proposal("reads-low")
+	lowArgs["priority"] = "low"
+	low := factoryToolOK(t, f.srv, f.token, factoryToolCreateDraft, lowArgs)
+	lowID, _ := low["itemId"].(string)
+	factoryToolOK(t, f.srv, f.token, factoryToolApproveAndQueue,
+		f.approve(lowID, "reads-low-approve", 1, factoryAuthorityUserDirected))
+
+	checkPriority := func(source string, item map[string]any, wantPriority, wantEffective, wantDonor string) {
+		t.Helper()
+		if item["priority"] != wantPriority || item["effectivePriority"] != wantEffective {
+			t.Fatalf("%s: priority %v and effectivePriority %v, want %s and %s",
+				source, item["priority"], item["effectivePriority"], wantPriority, wantEffective)
+		}
+		if wantDonor == "" {
+			if value, ok := item["inheritedFrom"]; ok {
+				t.Fatalf("%s: inheritedFrom = %v, want it absent", source, value)
+			}
+		} else if item["inheritedFrom"] != wantDonor {
+			t.Fatalf("%s: inheritedFrom = %v, want %s", source, item["inheritedFrom"], wantDonor)
+		}
+	}
+
+	// The queue orders by the effective tier and names the donor.
+	queue := f.readQueue(t)
+	checkPriority("factory_queue needed", queueEntry(t, queue, neededID), "normal", "urgent", urgentID)
+	checkPriority("factory_queue urgent", queueEntry(t, queue, urgentID), "urgent", "urgent", "")
+	checkPriority("factory_queue low", queueEntry(t, queue, lowID), "low", "low", "")
+
+	// The status answers the same facts from the item's served status.
+	status := factoryToolOK(t, f.srv, f.token, factoryToolStatus, map[string]any{"projectId": f.projectID, "itemId": neededID})
+	statuses, _ := status["items"].([]any)
+	if len(statuses) != 1 {
+		t.Fatalf("factory_status answered %v, want one item", status)
+	}
+	checkPriority("factory_status", statuses[0].(map[string]any), "normal", "urgent", urgentID)
+
+	// The list reports them on the summary rows.
+	list := factoryToolOK(t, f.srv, f.token, factoryToolList, map[string]any{"projectId": f.projectID})
+	summaries := factoryToolSummaries(t, list)
+	checkPriority("factory_list needed", summaries[neededID], "normal", "urgent", urgentID)
+	checkPriority("factory_list urgent", summaries[urgentID], "urgent", "urgent", "")
+	checkPriority("factory_list low", summaries[lowID], "low", "low", "")
+
+	// The item's detail reports them too.
+	detail := factoryToolOK(t, f.srv, f.token, factoryToolGet, map[string]any{"projectId": f.projectID, "itemId": neededID})
+	checkPriority("factory_get", detail, "normal", "urgent", urgentID)
+
+	// Dragging an item below its inherited floor is refused and names the
+	// donor, so the drag never stores a tier the scheduler overrides.
+	neededNow, err := f.store.Get(neededID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply, value := runFactoryTool(t, f.srv, f.token, factoryToolRank, map[string]any{
+		"projectId": f.projectID, "itemId": neededID, "requestId": "reads-rank-floor",
+		"expectedVersion": neededNow.Version, "before": lowID,
+	})
+	if !reply.IsError {
+		t.Fatalf("a drag below the inherited floor was accepted: %v", value)
+	}
+	message, _ := value["message"].(string)
+	if !strings.Contains(message, "inherits urgent priority from "+urgentID) {
+		t.Fatalf("a refused drag answered %q, want the root donor named", message)
+	}
+	untouched, err := f.store.Get(neededID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if untouched.Priority != "" || untouched.Version != neededNow.Version {
+		t.Fatalf("a refused drag changed the item: priority %q at version %d", untouched.Priority, untouched.Version)
+	}
+
+	// A drag across tiers adopts the neighbour's tier, and the rank answer
+	// reports the tier it moved to.
+	lowNow, err := f.store.Get(lowID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ranked := factoryToolOK(t, f.srv, f.token, factoryToolRank, map[string]any{
+		"projectId": f.projectID, "itemId": lowID, "requestId": "reads-rank-tier",
+		"expectedVersion": lowNow.Version, "before": urgentID,
+	})
+	checkPriority("factory_rank cross-tier", ranked, "urgent", "urgent", "")
+	storedLow, err := f.store.Get(lowID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if storedLow.Priority != "urgent" {
+		t.Fatalf("a cross-tier drag stored priority %q, want urgent", storedLow.Priority)
+	}
+
+	// set_edges on an item a dependent still holds up reports the tier the
+	// scheduler uses and the donor, computed from the journal the edit
+	// committed rather than echoed from the item it touched.
+	neededNow, err = f.store.Get(neededID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edges := factoryToolOK(t, f.srv, f.token, factoryToolSetEdges, map[string]any{
+		"projectId": f.projectID, "itemId": neededID, "requestId": "reads-edges-inherited",
+		"expectedVersion": neededNow.Version, "notAlongside": []string{lowID},
+	})
+	checkPriority("factory_set_edges on an inherited item", edges, "normal", "urgent", urgentID)
+}
+
+// factoryToolSummaries reads a factory_list answer's rows by item id.
+func factoryToolSummaries(t *testing.T, value map[string]any) map[string]map[string]any {
+	t.Helper()
+	raw, ok := value["items"].([]any)
+	if !ok {
+		t.Fatalf("factory_list answered no items: %v", value)
+	}
+	out := make(map[string]map[string]any, len(raw))
+	for _, entry := range raw {
+		summary, ok := entry.(map[string]any)
+		if !ok {
+			t.Fatalf("a list summary is not an object: %v", entry)
+		}
+		id, _ := summary["itemId"].(string)
+		if id == "" {
+			t.Fatalf("a list summary carries no itemId: %v", summary)
+		}
+		out[id] = summary
+	}
+	return out
+}

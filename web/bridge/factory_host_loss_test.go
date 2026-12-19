@@ -723,3 +723,71 @@ func TestRevocationIsALossWithoutGrace(t *testing.T) {
 		t.Fatalf("the revoked host was released after revocation: %v", r.box.releases)
 	}
 }
+
+// restart builds the home again over the same journal and host seam, the way
+// a restarted bridge reads its factory (multi-host factory design H7).
+func (r *hostLossRig) restart(t *testing.T) {
+	t.Helper()
+	c := NewFactoryController(r.s, r.effects, r.clock.now)
+	c.admitAfterRecovery()
+	t.Cleanup(func() { _ = c.Quiesce() })
+	c.hosts[factoryHostLocal] = r.f.hosts[factoryHostLocal]
+	c.hosts["box"] = r.box
+	c.hostOrder = r.c.hostOrder
+	c.capacitySource = r.c.capacitySource
+	c.diskSpace = r.c.diskSpace
+	c.memoryAvailable = r.c.memoryAvailable
+	c.slotLimit = r.c.slotLimit
+	c.hostTunnel = r.c.hostTunnel
+	r.c = c
+}
+
+// TestInterruptionAcrossTwoBridges is task 6, in the two-bridge test from
+// plan 4: cut the host mid-round, restart the home, bring the host back
+// after the grace, and assert exactly one implementer and one published head.
+func TestInterruptionAcrossTwoBridges(t *testing.T) {
+	r := newHostLossRig(t)
+	r.reportBoth(4, 4)
+	item := r.approve(r.draft("item", r.root, "any", nil, true, ""))
+	r.refresh()
+	item, old := shapeLostHostItem(r, item.ID)
+	r.reportBoth(4, 4)
+	r.refresh()
+	// The host is cut mid-round while the implementer's turn is in flight.
+	r.boxDown, r.boxSince = true, r.clock.advance(time.Minute)
+	r.tick()
+	// The home restarts: a fresh bridge reads the same journal and host.
+	r.restart(t)
+	r.clock.advance(30 * time.Minute)
+	r.tick()
+	// The host comes back after the grace.
+	r.boxDown = false
+	r.tick()
+	got := r.get(item.ID)
+	if n := historyCount(got, "host_lost"); n != 1 {
+		t.Fatalf("the interrupted item recorded the host lost %d times, want 1", n)
+	}
+	if len(r.box.releases) != 1 || r.box.releases[0].AgentID != old.AgentID {
+		t.Fatalf("the returning host released %+v, want %s", r.box.releases, old.AgentID)
+	}
+	implementers := 0
+	for _, w := range got.Workers {
+		if w.Role == "implementer" {
+			implementers++
+		}
+	}
+	if implementers != 1 {
+		t.Fatalf("the item has %d implementers, want exactly 1", implementers)
+	}
+	heads := map[string]int{}
+	published := 0
+	for _, rnd := range got.Rounds {
+		if rnd.HeadSHA != "" {
+			published++
+			heads[rnd.HeadSHA]++
+		}
+	}
+	if published != 1 || heads["pub-head"] != 1 {
+		t.Fatalf("the item's published heads = %v, want one pub-head", heads)
+	}
+}

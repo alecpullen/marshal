@@ -667,6 +667,7 @@ func TestOccurrenceFactoryWordsExplainRecoveryCauses(t *testing.T) {
 	}{
 		{"a named outcome", factoryFailureOutcomeUnconfirmed, "implement", "the implementation"},
 		{"a legacy decision", "", "review", "the review"},
+		{"the description step", "", "describe", "the description"},
 		{"an unknown step", "", "a_kind_from_a_newer_bridge", "a step"},
 	} {
 		got := occurrenceFactoryWords(recovery(tc.code, FactoryEffect{Kind: tc.step, Status: "completed"}))

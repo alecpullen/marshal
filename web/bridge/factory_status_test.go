@@ -15,6 +15,36 @@ func stoppedItem(kind, reason string) FactoryItem {
 	return i
 }
 
+// TestFactoryStopCauseNamesRecoveryCauses proves a recovery stop projects the
+// stale-checkout cause its effect recorded, and the unconfirmed-outcome cause
+// for an outcome the bridge named or a legacy decision with no code
+// (factory stop recovery R3, R4; legibility D2).
+func TestFactoryStopCauseNamesRecoveryCauses(t *testing.T) {
+	recovery := func(code string, last *FactoryEffect) FactoryItem {
+		i := stoppedItem("recovery", "worker outcome uncertain")
+		if last != nil {
+			last.FailureCode = code
+			i.Effects = []FactoryEffect{*last}
+		}
+		return i
+	}
+	review := &FactoryEffect{Kind: "review", Status: "completed", WorkerRole: "reviewer"}
+	for _, tc := range []struct {
+		name string
+		item FactoryItem
+		want string
+	}{
+		{"a stale checkout", recovery(factoryFailureReviewCheckoutChanged, review), factoryCauseReviewCheckoutChanged},
+		{"a named unconfirmed outcome", recovery(factoryFailureOutcomeUnconfirmed, review), factoryCauseOutcomeUnconfirmed},
+		{"a legacy decision", recovery("", review), factoryCauseOutcomeUnconfirmed},
+		{"no effect", recovery("", nil), factoryCauseOutcomeUnconfirmed},
+	} {
+		if got := factoryStopCause(tc.item); got != tc.want {
+			t.Errorf("%s reads as cause %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
 // TestFactoryStopCauseNamesARejectedReport proves a worker_failed item whose
 // last effect carried ErrFactoryInvalidResult reads as a rejected report rather
 // than as a failed step: the worker finished its turn and what it said was

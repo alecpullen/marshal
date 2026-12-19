@@ -1230,6 +1230,8 @@ func occurrenceStepWords(i FactoryItem) string {
 		return "parking the worker"
 	case "review":
 		return "the review"
+	case "describe":
+		return "the description"
 	case "set_ready":
 		return "marking the pull request ready"
 	case "set_draft":

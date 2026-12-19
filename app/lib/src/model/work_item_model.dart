@@ -1195,6 +1195,7 @@ String stepWords(String kind) => switch (kind) {
   'create_pr' => 'opening the pull request',
   'park' => 'parking the worker',
   'review' => 'the review',
+  'describe' => 'the description',
   'set_ready' => 'marking the pull request ready',
   'set_draft' => 'returning the pull request to draft',
   'restack' => 'moving the work onto its new base',

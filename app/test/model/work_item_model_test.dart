@@ -2250,6 +2250,7 @@ void main() {
     test('a recovery at a bridge step names the step, not the worker', () {
       for (final (step, words) in [
         ('restack', 'moving the work onto its new base'),
+        ('describe', 'the description'),
         ('publish', 'publishing the work'),
         ('push', 'pushing the work'),
         ('merge', 'merging the work'),

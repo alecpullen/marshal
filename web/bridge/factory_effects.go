@@ -1308,6 +1308,15 @@ func factorySpawnFailure(err error) error {
 	if errors.Is(err, ErrNoAgentSlot) {
 		return fmt.Errorf("%w: spawn: %v", ErrFactoryRefused, err)
 	}
+	if errors.Is(err, ErrFactoryUnreachable) {
+		// A host that could not be reached at all sent nothing, so the step
+		// waits for the host rather than raising a question (multi-host
+		// factory design H7, decision 1).
+		return fmt.Errorf("%w: spawn: %v", ErrFactoryUnreachable, err)
+	}
+	if errors.Is(err, ErrFactoryUncertain) {
+		return fmt.Errorf("%w: spawn: %v", ErrFactoryUncertain, err)
+	}
 	return fmt.Errorf("%w: spawn: %v", ErrFactoryUncertain, err)
 }
 
@@ -1317,6 +1326,12 @@ func factorySpawnFailure(err error) error {
 func factoryResumeFailure(err error) error {
 	if errors.Is(err, ErrFactoryNoSlot) {
 		return fmt.Errorf("%w: resume: %v", ErrFactoryNoSlot, err)
+	}
+	if errors.Is(err, ErrFactoryUnreachable) {
+		return fmt.Errorf("%w: resume: %v", ErrFactoryUnreachable, err)
+	}
+	if errors.Is(err, ErrFactoryUncertain) {
+		return fmt.Errorf("%w: resume: %v", ErrFactoryUncertain, err)
 	}
 	return fmt.Errorf("%w: resume: %v", ErrFactoryUncertain, err)
 }

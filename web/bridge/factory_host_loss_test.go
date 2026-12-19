@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -12,35 +13,131 @@ import (
 // call and the test states what the host answers.
 type hostLossHost struct {
 	*recordingFactoryHost
-	spawnErrs    map[string]error
-	spawnAnswer  func(role, effectID string) FactoryWorker
-	spawnIDs     []string
-	spawnCount   int
-	releases     []FactoryWorker
-	releaseKeys  []string
-	spawnReceipt map[string]FactoryWorker
+	spawnErrs      map[string]error
+	spawnUncertain int
+	spawnAnswer    func(role, effectID string) FactoryWorker
+	spawnIDs       []string
+	spawnCount     int
+	releases       []FactoryWorker
+	releaseKeys    []string
+	spawnReceipt   map[string]FactoryWorker
 }
 
 func (h *hostLossHost) Spawn(_ context.Context, _ FactoryItem, role, effectID string) (FactoryWorker, error) {
 	h.record("Spawn")
 	h.spawnCount++
 	h.spawnIDs = append(h.spawnIDs, effectID)
+	var w FactoryWorker
+	if h.spawnReceipt != nil {
+		if held, ok := h.spawnReceipt[effectID]; ok {
+			w = held
+		} else if h.spawnAnswer != nil {
+			w = h.spawnAnswer(role, effectID)
+		} else {
+			w = FactoryWorker{AgentID: "box-agent-" + effectID, SessionID: "box-session-" + effectID, Role: role, SpawnEffectID: effectID, Host: "box"}
+		}
+		h.spawnReceipt[effectID] = w
+	} else if h.spawnAnswer != nil {
+		w = h.spawnAnswer(role, effectID)
+	} else {
+		w = FactoryWorker{AgentID: "box-agent-" + effectID, SessionID: "box-session-" + effectID, Role: role, SpawnEffectID: effectID, Host: "box"}
+	}
+	if h.spawnUncertain > 0 {
+		// The host ran the spawn and wrote its receipt; its answer was lost
+		// on the way home (design H7, decision 2).
+		h.spawnUncertain--
+		return FactoryWorker{}, ErrFactoryUncertain
+	}
 	if err := h.spawnErrs[effectID]; err != nil {
 		return FactoryWorker{}, err
 	}
-	if h.spawnReceipt != nil {
-		if w, ok := h.spawnReceipt[effectID]; ok {
-			return w, nil
-		}
-	}
-	if h.spawnAnswer != nil {
-		return h.spawnAnswer(role, effectID), nil
-	}
-	w := FactoryWorker{AgentID: "box-agent-" + effectID, SessionID: "box-session-" + effectID, Role: role, SpawnEffectID: effectID, Host: "box"}
-	if h.spawnReceipt != nil {
-		h.spawnReceipt[effectID] = w
-	}
 	return w, nil
+}
+
+// hostLossEffects routes each effect to the host it runs on, through the fake
+// host seam a test states: the controller's own execution path, without a forge
+// or a fleet behind it.
+type hostLossEffects struct {
+	*loopEffects
+	hosts         map[string]factoryHost
+	publishResult func(ctx context.Context, item FactoryItem, worker FactoryWorker, head, tree, expectedRemote string, lease bool) (string, string, error)
+}
+
+func (f *hostLossEffects) factoryHosts() map[string]factoryHost { return f.hosts }
+
+func (f *hostLossEffects) Execute(ctx context.Context, item FactoryItem, e FactoryEffect) (FactoryOutcome, error) {
+	saved, err := f.store.Get(item.ID)
+	if err != nil {
+		return FactoryOutcome{}, err
+	}
+	if len(saved.Effects) == 0 || saved.Effects[len(saved.Effects)-1].ID != e.ID || saved.Effects[len(saved.Effects)-1].Status != "dispatched" {
+		return FactoryOutcome{}, fmt.Errorf("effect was not durable before dispatch")
+	}
+	f.mu.Lock()
+	f.seen = append(f.seen, e.Kind)
+	f.mu.Unlock()
+	hostID := factoryEffectHost(item, e)
+	host := f.hosts[hostID]
+	if host == nil {
+		host = f.hosts[factoryHostLocal]
+	}
+	out := FactoryOutcome{EffectID: e.ID, Confirmed: true}
+	switch e.Kind {
+	case "spawn":
+		w, err := host.Spawn(ctx, item, e.WorkerRole, e.ID)
+		if err != nil {
+			return out, err
+		}
+		out.Worker = &w
+	case "seed":
+		if e.Worker == nil {
+			return out, fmt.Errorf("%w: seed worker missing", ErrFactoryRefused)
+		}
+		head, tree, err := host.Seed(ctx, item, *e.Worker)
+		if err != nil {
+			return out, err
+		}
+		out.HeadSHA, out.TreeSHA = head, tree
+	case "publish":
+		if e.Worker == nil {
+			return out, fmt.Errorf("%w: publish worker missing", ErrFactoryRefused)
+		}
+		res, err := host.ProduceResult(ctx, item, *e.Worker, "")
+		if err != nil {
+			return out, err
+		}
+		head, tree := res.HeadSHA, res.TreeSHA
+		if f.publishResult != nil {
+			head, tree, err = f.publishResult(ctx, item, *e.Worker, head, tree, item.Branch, true)
+			if err != nil {
+				return out, err
+			}
+		}
+		out.HeadSHA, out.TreeSHA = head, tree
+	case "implement", "review", "describe":
+		if e.Worker == nil {
+			return out, fmt.Errorf("%w: turn worker missing", ErrFactoryRefused)
+		}
+		return host.ExecuteTurn(ctx, item, e)
+	case "park":
+		if e.Worker == nil {
+			return out, fmt.Errorf("%w: park worker missing", ErrFactoryRefused)
+		}
+		if err := host.Park(ctx, item, *e.Worker); err != nil {
+			return out, err
+		}
+	case "resume":
+		if e.Worker == nil {
+			return out, fmt.Errorf("%w: resume worker missing", ErrFactoryRefused)
+		}
+		if err := host.Resume(ctx, item, *e.Worker); err != nil {
+			return out, err
+		}
+	case "create_pr":
+		// The home opens the pull request; nothing is a host effect.
+	}
+	out.Confirmed = true
+	return out, nil
 }
 
 func (h *hostLossHost) Release(ctx context.Context, _ FactoryItem, worker FactoryWorker) error {
@@ -65,6 +162,7 @@ func (h *hostLossHost) callsOf(name string) int {
 type hostLossRig struct {
 	*hostLaneRig
 	box         *hostLossHost
+	effects     *hostLossEffects
 	root        string
 	boxDown     bool
 	boxSince    time.Time
@@ -75,9 +173,14 @@ func newHostLossRig(t *testing.T) *hostLossRig {
 	t.Helper()
 	r := newHostLaneRig(t, map[string]int{"local": 4, "box": 4})
 	box := &hostLossHost{recordingFactoryHost: &recordingFactoryHost{}}
-	r.f.hosts["box"] = box
+	local := r.f.hosts[factoryHostLocal]
+	effects := &hostLossEffects{
+		loopEffects: r.f.loopEffects,
+		hosts:       map[string]factoryHost{factoryHostLocal: local, "box": box},
+	}
+	r.c.effects = effects
 	r.c.hosts["box"] = box
-	rig := &hostLossRig{hostLaneRig: r, box: box, root: t.TempDir()}
+	rig := &hostLossRig{hostLaneRig: r, box: box, root: t.TempDir(), effects: effects}
 	r.c.capacitySource = func(_ context.Context, hostID string, _ FactoryItem) (FactoryHostCapacity, error) {
 		if rig.capacityErr && hostID == "box" {
 			return FactoryHostCapacity{}, context.DeadlineExceeded
@@ -189,5 +292,106 @@ func TestUnreachableHostsItemsWaitAndSaySo(t *testing.T) {
 				t.Fatalf("an effect was sent to the unreachable host: %v", r.box.calls[before:])
 			}
 		})
+	}
+}
+
+// historyCount counts the item's journal entries of one kind.
+func historyCount(item FactoryItem, kind string) int {
+	n := 0
+	for _, ev := range item.History {
+		if ev.Kind == kind {
+			n++
+		}
+	}
+	return n
+}
+
+// TestUncertainSpawnReconcilesToOneWorker is task 2, decision 2: an effect
+// whose answer was lost stays uncertain while its host is unreachable, and when
+// the host answers again the effect is repeated with its own key. The host's
+// receipt answers the outcome, so one worker exists.
+func TestUncertainSpawnReconcilesToOneWorker(t *testing.T) {
+	r := newHostLossRig(t)
+	r.reportBoth(0, 4)
+	r.box.spawnReceipt = map[string]FactoryWorker{}
+	r.box.spawnUncertain = 1
+	item := r.approve(r.draft("item", r.root, "any", nil, true, ""))
+	r.refresh()
+	r.tick()
+	got := r.get(item.ID)
+	if got.Placement == nil || got.Placement.Name != "box" {
+		t.Fatalf("the item was not placed on box: %+v", got.Placement)
+	}
+	if len(got.Effects) == 0 || got.Effects[len(got.Effects)-1].Status != "uncertain" {
+		t.Fatalf("the lost spawn is %+v, want uncertain", got.Effects)
+	}
+	if got.Decision != nil {
+		t.Fatalf("a lost answer on a host raised a decision: %+v", got.Decision)
+	}
+	// The host's tunnel is down while it answers nothing: no effect is sent.
+	r.boxDown, r.boxSince = true, r.clock.advance(time.Minute)
+	r.tick()
+	if r.box.spawnCount != 1 {
+		t.Fatalf("the uncertain spawn was repeated while the host was unreachable: %d spawns", r.box.spawnCount)
+	}
+	// The host answers again: the effect is repeated with its own key, its
+	// receipt answers the worker, and the item has one worker.
+	r.boxDown = false
+	r.tick()
+	got = r.get(item.ID)
+	if r.box.spawnCount != 2 {
+		t.Fatalf("the spawn was called %d times, want the one repeat", r.box.spawnCount)
+	}
+	if len(r.box.spawnIDs) != 2 || r.box.spawnIDs[0] != r.box.spawnIDs[1] {
+		t.Fatalf("the repeat used another key: %v", r.box.spawnIDs)
+	}
+	if len(got.Workers) != 1 || factoryWorkerHost(got.Workers[0]) != "box" {
+		t.Fatalf("the item has workers %+v, want one on box", got.Workers)
+	}
+	if len(got.Effects) == 0 || got.Effects[len(got.Effects)-1].Status != "completed" {
+		t.Fatalf("the reconciled spawn is %+v, want completed", got.Effects)
+	}
+	if got.Decision != nil {
+		t.Fatalf("the reconciled spawn raised a decision: %+v", got.Decision)
+	}
+}
+
+// TestEffectThatRanIsRecordedOnce is task 2's receipt: an effect that ran on
+// the host before its answer was lost is recorded as having run, once, when the
+// repeated request reads the host's receipt.
+func TestEffectThatRanIsRecordedOnce(t *testing.T) {
+	r := newHostLossRig(t)
+	r.reportBoth(0, 4)
+	r.box.spawnReceipt = map[string]FactoryWorker{}
+	r.box.spawnUncertain = 1
+	item := r.approve(r.draft("item", r.root, "any", nil, true, ""))
+	r.refresh()
+	r.tick()
+	r.tick()
+	got := r.get(item.ID)
+	if len(r.box.spawnReceipt) != 1 {
+		t.Fatalf("the host holds %d worker receipts, want 1", len(r.box.spawnReceipt))
+	}
+	spawns, completed := 0, 0
+	for _, e := range got.Effects {
+		if e.Kind != "spawn" {
+			continue
+		}
+		spawns++
+		if e.Status == "completed" {
+			completed++
+		}
+	}
+	if spawns != 1 || completed != 1 {
+		t.Fatalf("the item holds %d spawn effects (%d completed), want one completed", spawns, completed)
+	}
+	if n := historyCount(got, "host_uncertain"); n != 1 {
+		t.Fatalf("the item recorded the lost answer %d times, want 1", n)
+	}
+	if n := historyCount(got, "effect_reconcile"); n != 1 {
+		t.Fatalf("the item recorded the repeat %d times, want 1", n)
+	}
+	if len(got.Workers) != 1 {
+		t.Fatalf("the item has %d workers, want 1", len(got.Workers))
 	}
 }

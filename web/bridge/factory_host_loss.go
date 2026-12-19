@@ -237,6 +237,30 @@ func factoryUnpublishedResult(item FactoryItem, hostID string) *FactoryUnpublish
 	return nil
 }
 
+// settleUnreachableEffect returns an effect whose host could not be reached at
+// all to the step the scheduler dispatches from: nothing was sent, so it stays
+// prepared, its placement kept, and nothing is asked (multi-host factory
+// design H7, decision 1).
+func (c *FactoryController) settleUnreachableEffect(item FactoryItem, e FactoryEffect) error {
+	_, err := c.internalUpdate(item, "host_unreachable", func(dst *FactoryItem) error {
+		if len(dst.Effects) == 0 {
+			return ErrFactoryConflict
+		}
+		last := &dst.Effects[len(dst.Effects)-1]
+		if last.ID != e.ID || last.Status != "dispatched" {
+			return ErrFactoryConflict
+		}
+		last.Status = "prepared"
+		dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "host_unreachable", EffectID: last.ID,
+			Message: "host " + factoryEffectHost(*dst, *last) + " could not be reached; nothing was sent, so the effect stays prepared"})
+		return nil
+	})
+	if err == nil {
+		c.Wake()
+	}
+	return err
+}
+
 // reconcileHosts repeats every effect for a host that answered again that was
 // left uncertain from its receipt (multi-host factory design H7, decision 2).
 // The effect keeps its own identity, so the host's receipt answers the outcome:

@@ -7259,6 +7259,38 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 	// goroutine was started with: a restart may have reconciled it.
 	e.Delegated = latest.Effects[len(latest.Effects)-1].Delegated
 	if runErr != nil {
+		if errors.Is(runErr, ErrFactoryUnreachable) {
+			hostID := factoryEffectHost(dispatched, e)
+			if hostID != factoryHostLocal {
+				// Nothing reached the host: the host is unreachable, its items
+				// wait, and the effect stays prepared (multi-host factory
+				// design H7, decision 1).
+				c.noteHostUnreachable(hostID, c.now())
+				return c.settleUnreachableEffect(dispatched, e)
+			}
+		}
+		if errors.Is(runErr, ErrFactoryUncertain) {
+			hostID := factoryEffectHost(dispatched, e)
+			if hostID != factoryHostLocal {
+				// The host's answer was lost: the effect stays uncertain and
+				// is reconciled from the host's receipt when it answers again
+				// (multi-host factory design H7, decision 2).
+				_, _ = c.internalUpdate(dispatched, "host_uncertain", func(dst *FactoryItem) error {
+					if len(dst.Effects) == 0 {
+						return ErrFactoryConflict
+					}
+					last := &dst.Effects[len(dst.Effects)-1]
+					if last.ID != e.ID {
+						return ErrFactoryConflict
+					}
+					last.Status = "uncertain"
+					dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "host_uncertain", EffectID: e.ID,
+						Message: "host " + hostID + " did not answer; the effect is reconciled from its receipt when it answers again"})
+					return nil
+				})
+				return nil
+			}
+		}
 		if e.Kind == "publish" && errors.Is(runErr, errFactoryPublishRetry) {
 			if factoryPublishRetryCount(dispatched, e.ID) < factoryRepeatedFailureLimit-1 && dispatched.State != "stopping" {
 				if _, err := c.requeuePublish(dispatched, e, runErr.Error()); err != nil {

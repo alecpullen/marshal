@@ -114,6 +114,8 @@ situation:
 | `ci_unavailable` | `checks_blocked` | The reason is `CI evidence unavailable or blocked`. |
 | | `forge_retrying` | The reason starts with `forge evidence unavailable (transient, retrying): `. The forge-resilience PR (#249) raises it after ten minutes of temporary failures and clears it itself on the next good read. |
 | | `forge_unreachable` | Anything else: a permanent forge error. |
+| `recovery` | `review_checkout_changed` | The last effect's `failureCode` is `review_checkout_changed`: the review ran on an older checkout than the round's head. |
+| | `outcome_unconfirmed` | The last effect's `failureCode` is `outcome_unconfirmed`, or a legacy decision carries no code: the step's outcome could not be confirmed. |
 | every other kind | the kind itself | |
 
 ### D3. Stop cards
@@ -134,7 +136,15 @@ said:". Needs, questions and delivery choices keep their existing cards.
 | `conflict` | The pull request changed outside the factory | Its branch, base or head moved without the factory. | Retry |
 | `exhausted` | The repair rounds are used up | Every allowed round finished without a clean review. | Retry, with rounds |
 | `no_progress` | The last repair changed nothing | The repair left the code exactly as the review saw it. | Retry, with rounds |
-| `recovery` | The factory lost track of the worker | It can't tell whether {agent} is still running. Say it has stopped only if you know it isn't running. | Check again · The worker has stopped |
+| `review_checkout_changed` | The review was on an older checkout | The Factory is replacing it with a review of the current head. | none |
+| `outcome_unconfirmed` (or a legacy `recovery` with no code) | The factory can't confirm whether {step words} finished | A worker step ({step} is `implement` or `review`): It can't tell whether {agent} is still running. Check again, and say it has stopped only if you know it isn't running. A bridge step: No worker is involved: check again to read it, and retrying runs the step again. | Check again · The worker has stopped |
+
+A recovery stop never says the factory lost track of the worker. Only a
+worker's turn (`implement` or `review`) can leave a worker running, so the
+warning not to attest that it stopped stays on those steps and nowhere else;
+an unknown step reads "a step", never "the worker". A legacy decision with no
+`failureCode` keeps the `outcome_unconfirmed` wording: the unknown-outcome
+message is conservative where the journal cannot say more.
 
 Every Retry and Keep waiting button carries an `AskAction.note` from
 `next` (D4):

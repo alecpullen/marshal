@@ -254,28 +254,25 @@ class _ChildPanelState extends State<ChildPanel> {
   /// The child's own messages, or what its own read answered instead: a
   /// transcript that could not be read says so where its rows would be, and
   /// the recorded report above stays readable either way (D3, D5). A child
-  /// the bridge has no stack for, or no longer holds, states that rather
-  /// than drawing an empty transcript.
+  /// the bridge has no stack for states the host answered without one — a
+  /// child store never reopens a session, so a `gone` status falls in with
+  /// any other failed read rather than offering an action that cannot work.
   Widget _messages(BuildContext context) {
     final store = widget.child.store;
     switch (store.status) {
       case StackStatus.loading:
         return const StateMessage.loading(lines: 3);
       case StackStatus.error:
+      case StackStatus.gone:
         return StateMessage.error(
           message:
               store.failure ?? 'The subagent’s transcript could not be read.',
           retry: StateAction('Try again', onTap: store.refresh),
         );
-      case StackStatus.gone:
-        return StateMessage.error(
-          message: 'This subagent was closed while idle.',
-          retry: StateAction('Reopen', onTap: store.reopen),
-        );
       case StackStatus.unsupported:
-        return StateMessage.unavailable(
-          host: widget.thread.host,
-          lastSeen: 'now',
+        return StateMessage.unreadable(
+          what: 'The subagent’s transcript',
+          reason: 'This bridge has no stack for this subagent.',
         );
       case StackStatus.ready:
         return Transcript(

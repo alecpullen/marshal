@@ -781,9 +781,18 @@ void main() {
     );
 
     // Missing evidence is said rather than drawn as an empty transcript, and
-    // the child's own header and controls remain.
+    // the child's own header and controls remain. The bridge answered (501),
+    // so the panel does not claim the host is down.
     expect(find.byType(Transcript), findsNothing);
-    expect(find.textContaining('is unreachable'), findsOneWidget);
+    expect(
+      find.text('The subagent’s transcript is not available'),
+      findsOneWidget,
+    );
+    expect(
+      find.text('This bridge has no stack for this subagent.'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('is unreachable'), findsNothing);
     expect(find.text('#7 · the callers scan'), findsOneWidget);
 
     store.dispose();

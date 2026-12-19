@@ -686,3 +686,40 @@ func TestAbandonedWorkersResultNeverReachesTheForge(t *testing.T) {
 		t.Fatalf("the abandoned worker's effect = %+v, want refused on the home", last)
 	}
 }
+
+// TestRevocationIsALossWithoutGrace is task 5, decision 6: a revocation is a
+// loss with no grace, and the host has already stopped the workers.
+func TestRevocationIsALossWithoutGrace(t *testing.T) {
+	r := newHostLossRig(t)
+	r.reportBoth(4, 4)
+	item := r.approve(r.draft("item", r.root, "any", nil, true, ""))
+	r.refresh()
+	item, old := shapeLostHostItem(r, item.ID)
+	r.reportBoth(4, 4)
+	r.refresh()
+	// The grant is revoked: the host already stopped the workers, so the loss
+	// is recorded with no grace.
+	r.c.hostGranted = func(hostID, projectRoot string) bool { return false }
+	r.tick()
+	got := r.get(item.ID)
+	losts := hostLossEvents(got)
+	if len(losts) != 1 {
+		t.Fatalf("the revoked item has %d host_lost records, want 1", len(losts))
+	}
+	loss := losts[0]
+	if !loss.Revoked || !strings.HasPrefix(loss.Key, "revoked-") || loss.Host != "box" {
+		t.Fatalf("the revocation's loss record = %+v, want revoked box", loss)
+	}
+	if len(loss.Workers) != 1 || loss.Workers[0].AgentID != old.AgentID {
+		t.Fatalf("the revocation's loss records workers %+v, want %s", loss.Workers, old.AgentID)
+	}
+	if got.Placement == nil || got.Placement.Name != factoryHostLocal {
+		t.Fatalf("the revoked item was placed on %+v, want local", got.Placement)
+	}
+	if r.box.spawnCount != 0 {
+		t.Fatalf("the revoked host was sent %d spawns", r.box.spawnCount)
+	}
+	if len(r.box.releases) != 0 {
+		t.Fatalf("the revoked host was released after revocation: %v", r.box.releases)
+	}
+}

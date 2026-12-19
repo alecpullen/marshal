@@ -444,12 +444,12 @@ func (c *FactoryController) loseHostItem(ctx context.Context, item FactoryItem, 
 	c.clearPartnerWait(item.ID)
 	c.noteItem(saved)
 	// The item is placed again, excluding the lost host: an unreachable host
-	// lacks the placement, and a revoked grant does too.
-	if !revoked {
-		if host, instance, _, ok := c.factoryPlaceHost(saved); ok {
-			if _, err := c.placeItem(saved, host, instance, now); err != nil && !errors.Is(err, ErrFactoryConflict) {
-				return err
-			}
+	// lacks the placement, and a revoked grant does too. A revocation is a
+	// loss with no grace, and the host already stopped its workers (design
+	// H7, decision 6).
+	if host, instance, _, ok := c.factoryPlaceHost(saved); ok {
+		if _, err := c.placeItem(saved, host, instance, now); err != nil && !errors.Is(err, ErrFactoryConflict) {
+			return err
 		}
 	}
 	c.Wake()

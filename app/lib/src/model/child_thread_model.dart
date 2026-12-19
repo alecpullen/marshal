@@ -29,6 +29,14 @@ enum ChildState {
   failed,
 }
 
+/// The words a screen shows for [state]: the child's labelled status.
+String childStateWords(ChildState state) => switch (state) {
+  ChildState.running => 'Running',
+  ChildState.stopping => 'Stopping',
+  ChildState.finished => 'Finished',
+  ChildState.failed => 'Failed',
+};
+
 /// One subagent of a thread, as its own screen draws it: its label, where it
 /// stands, and the two controls a live child has (agent control, decisions
 /// 1–3).
@@ -143,12 +151,7 @@ class ChildThreadModel extends ChangeNotifier {
   }
 
   /// The state as the words the screen shows under the breadcrumb.
-  String get stateWords => switch (state) {
-    ChildState.running => 'Running',
-    ChildState.stopping => 'Stopping',
-    ChildState.finished => 'Finished',
-    ChildState.failed => 'Failed',
-  };
+  String get stateWords => childStateWords(state);
 
   /// Whether the child can be steered: only while it is live (decision 2).
   bool get canSteer => state == ChildState.running;

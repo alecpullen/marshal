@@ -114,7 +114,7 @@ func TestSynthesizedReportCarriesLeftForPerson(t *testing.T) {
 		LeftForPerson: []string{" push the tag ", "run on Fedora"},
 		Narration:     &factorySynthNarration{Issue: "i", Approach: "a"},
 	}
-	report, err := factoryReportFromSynthesis(res, FactoryEffect{ID: "op-1"}, "implementer")
+	report, err := factoryReportFromSynthesis(res, FactoryEffect{ID: "op-1"}, "implementer", "")
 	if err != nil {
 		t.Fatal(err)
 	}

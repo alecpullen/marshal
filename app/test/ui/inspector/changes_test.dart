@@ -47,7 +47,7 @@ Future<void> pumpChanges(
         thread: threadRef(),
         store: StackStore.seeded(transcriptFixture()),
         view: ThreadViewState(),
-        inspector: inspector ?? InspectorState(),
+        inspector: inspector ?? InspectorState(tab: InspectorTab.changes),
         inspectorBody: (tab) => tab == InspectorTab.changes
             ? ChangesTab(model: model, shipped: shipped)
             : Text('body ${tab.name}'),

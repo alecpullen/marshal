@@ -2035,6 +2035,7 @@ class BacklogEntry {
     this.tags,
     this.links,
     required this.rank,
+    this.priority,
     required this.state,
     required this.source,
     this.started,
@@ -2051,6 +2052,11 @@ class BacklogEntry {
   final List<String>? tags;
   final List<BacklogLink>? links;
   final String rank;
+  /// Priority is the optional tier a created work item starts at, with the
+  /// queue's own vocabulary and normalisation: normal stores as empty, so an
+  /// entry written before priorities existed keeps its bytes. It never
+  /// reorders the backlog, which stays ranked by hand.
+  final String? priority;
   /// open | started | done | dropped
   final String state;
   final BacklogSource source;
@@ -2075,6 +2081,7 @@ class BacklogEntry {
         (value) => _object(value, BacklogLink.fromJson),
       ),
       rank: json['rank'] as String,
+      priority: json['priority'] as String?,
       state: json['state'] as String,
       source: _object(
         json['source'],
@@ -2108,6 +2115,9 @@ class BacklogEntry {
       ];
     }
     json['rank'] = rank;
+    if (priority != null) {
+      json['priority'] = priority;
+    }
     json['state'] = state;
     json['source'] = source.toJson();
     if (started != null) {
@@ -2226,6 +2236,7 @@ class BacklogEntryCreate {
     this.notes,
     this.tags,
     this.links,
+    this.priority,
   });
 
   final String requestID;
@@ -2234,6 +2245,10 @@ class BacklogEntryCreate {
   final String? notes;
   final List<String>? tags;
   final List<BacklogLink>? links;
+  /// Priority is the optional tier a created work item starts at, from the
+  /// queue's vocabulary: urgent, high, normal or low. An empty or absent one
+  /// means normal.
+  final String? priority;
 
   factory BacklogEntryCreate.fromJson(Map<String, dynamic> json) {
     return BacklogEntryCreate(
@@ -2249,6 +2264,7 @@ class BacklogEntryCreate {
         json['links'],
         (value) => _object(value, BacklogLink.fromJson),
       ),
+      priority: json['priority'] as String?,
     );
   }
 
@@ -2268,6 +2284,9 @@ class BacklogEntryCreate {
         for (final value in links!) value.toJson(),
       ];
     }
+    if (priority != null) {
+      json['priority'] = priority;
+    }
     return json;
   }
 }
@@ -2283,6 +2302,7 @@ class BacklogEntryUpdate {
     this.notes,
     this.tags,
     this.links,
+    this.priority,
     this.state,
     this.before,
     this.after,
@@ -2294,6 +2314,10 @@ class BacklogEntryUpdate {
   final String? notes;
   final List<String>? tags;
   final List<BacklogLink>? links;
+  /// Priority sets the entry's tier, with the queue's vocabulary: normal is
+  /// stored as empty. A pointer because absent and set to normal are different
+  /// edits.
+  final String? priority;
   /// open | dropped
   final String? state;
   final String? before;
@@ -2313,6 +2337,7 @@ class BacklogEntryUpdate {
         json['links'],
         (value) => _object(value, BacklogLink.fromJson),
       ),
+      priority: json['priority'] as String?,
       state: json['state'] as String?,
       before: json['before'] as String?,
       after: json['after'] as String?,
@@ -2336,6 +2361,9 @@ class BacklogEntryUpdate {
       json['links'] = [
         for (final value in links!) value.toJson(),
       ];
+    }
+    if (priority != null) {
+      json['priority'] = priority;
     }
     if (state != null) {
       json['state'] = state;
@@ -7691,6 +7719,7 @@ class WorkingDraftContent {
     required this.implementerAuto,
     required this.noRequiredCIAcknowledged,
     this.backlogEntryID,
+    this.priority,
     this.acceptanceCriteria,
   });
 
@@ -7729,6 +7758,10 @@ class WorkingDraftContent {
   /// client that does not know the backlog has none, and converts as it
   /// always did.
   final String? backlogEntryID;
+  /// Priority is the entry's own tier, carried onto the draft a start creates
+  /// so the hand-off's picker defaults to it (queue page D4). Normal stores
+  /// as empty, so a draft authored at normal keeps the bytes it always had.
+  final String? priority;
   /// AcceptanceCriteria are the draft's structured acceptance criteria (design
   /// D4), kept while the handoff is edited so conversion stores them. It is
   /// optional, so a draft saved before criteria existed keeps its bytes.
@@ -7758,6 +7791,7 @@ class WorkingDraftContent {
       implementerAuto: json['implementerAuto'] as bool,
       noRequiredCIAcknowledged: json['noRequiredCiAcknowledged'] as bool,
       backlogEntryID: json['backlogEntryId'] as String?,
+      priority: json['priority'] as String?,
       acceptanceCriteria: _listOrNull(
         json['acceptanceCriteria'],
         (value) => _object(value, FactoryAcceptanceCriterion.fromJson),
@@ -7796,6 +7830,9 @@ class WorkingDraftContent {
     json['noRequiredCiAcknowledged'] = noRequiredCIAcknowledged;
     if (backlogEntryID != null) {
       json['backlogEntryId'] = backlogEntryID;
+    }
+    if (priority != null) {
+      json['priority'] = priority;
     }
     if (acceptanceCriteria != null) {
       json['acceptanceCriteria'] = [
@@ -12756,6 +12793,9 @@ class FactoryEffect {
     this.yieldRequested,
     this.directCIRepair,
     this.poolRoute,
+    this.stallRetries,
+    this.stallCause,
+    this.checkpoint,
     this.failureCode,
   });
 
@@ -12823,6 +12863,20 @@ class FactoryEffect {
   /// It is absent for a turn outside a pool and for an older effect, which
   /// keeps its bytes.
   final FactoryProviderPoolRoute? poolRoute;
+  /// StallRetries counts how many times this effect has been re-dispatched
+  /// after its model provider's stream stalled, and StallCause is the
+  /// transport cause that stalled it last. Both are journalled with the
+  /// effect, so the retry budget is bounded and survives a daemon restart.
+  /// They are omitted when zero and empty, so a record journalled before
+  /// them keeps its bytes.
+  final int? stallRetries;
+  final String? stallCause;
+  /// Checkpoint is the head of the WIP ref a stalled implementer turn's
+  /// uncommitted worktree was committed to before the retry, or "" when
+  /// nothing was checkpointed. It is journalled on the effect, never a
+  /// recorded head, PR or round head, and omitted when empty, so a record
+  /// journalled before it keeps its bytes.
+  final String? checkpoint;
   /// FailureCode is the machine-readable reason a worker effect's result was
   /// refused, in the closed vocabulary below: review_checkout_changed for a
   /// review whose checkout head moved off the head the effect was dispatched
@@ -12875,6 +12929,9 @@ class FactoryEffect {
         json['poolRoute'],
         FactoryProviderPoolRoute.fromJson,
       ),
+      stallRetries: (json['stallRetries'] as num?)?.toInt(),
+      stallCause: json['stallCause'] as String?,
+      checkpoint: json['checkpoint'] as String?,
       failureCode: json['failureCode'] as String?,
     );
   }
@@ -12918,6 +12975,15 @@ class FactoryEffect {
     }
     if (poolRoute != null) {
       json['poolRoute'] = poolRoute!.toJson();
+    }
+    if (stallRetries != null) {
+      json['stallRetries'] = stallRetries;
+    }
+    if (stallCause != null) {
+      json['stallCause'] = stallCause;
+    }
+    if (checkpoint != null) {
+      json['checkpoint'] = checkpoint;
     }
     if (failureCode != null) {
       json['failureCode'] = failureCode;

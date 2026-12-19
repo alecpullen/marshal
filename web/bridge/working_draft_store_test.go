@@ -591,7 +591,7 @@ func TestWorkingDraftRestartAndPermissions(t *testing.T) {
 }
 
 func TestWorkingDraftCorruptionFailsClosed(t *testing.T) {
-	for _, kind := range []string{"checksum", "schema", "sequence", "version", "state", "garbage"} {
+	for _, kind := range []string{"checksum", "schema", "sequence", "version", "state", "priority", "garbage"} {
 		t.Run(kind, func(t *testing.T) {
 			dir := workingDraftTestJournalFixture(t)
 			lines := workingDraftTestJournalLines(t, dir)
@@ -627,6 +627,9 @@ func TestWorkingDraftCorruptionFailsClosed(t *testing.T) {
 				lines[1] = workingDraftTestRewrite(t, lines[1], func(p *workingDraftPayload) { p.Draft.Version = 4 })
 			case "state":
 				lines[1] = workingDraftTestRewrite(t, lines[1], func(p *workingDraftPayload) { p.Draft.State = "unfinished" })
+			case "priority":
+				// A stored priority is canonical: "normal" is never stored.
+				lines[1] = workingDraftTestRewrite(t, lines[1], func(p *workingDraftPayload) { p.Draft.Content.Priority = "normal" })
 			case "garbage":
 				lines = append([][]byte{lines[0], []byte("{not a record}")}, lines[1:]...)
 			}
@@ -851,5 +854,61 @@ func TestWorkingDraftConcurrentSaves(t *testing.T) {
 	}
 	if restored.Version != final.Version || restored.Content.Title != final.Content.Title {
 		t.Fatalf("restarted draft %d/%q, want %d/%q", restored.Version, restored.Content.Title, final.Version, final.Content.Title)
+	}
+}
+
+// TestWorkingDraftStoresPriority: a draft carries the queue's priority tiers,
+// normalised the way an entry and an item are (normal stores as empty, so a
+// draft authored at normal keeps the bytes it always had), and a tier outside
+// the vocabulary is refused naming the field.
+func TestWorkingDraftStoresPriority(t *testing.T) {
+	s, dir := openWorkingDraftStore(t)
+	const root = "/projects/alpha"
+	created, err := s.Create(root, "priority-1", WorkingDraftContent{
+		Title: "first", Plan: "plan", Priority: "normal",
+	})
+	if err != nil {
+		t.Fatalf("create at normal: %v", err)
+	}
+	if created.Content.Priority != "" {
+		t.Fatalf("normal priority stored as %q, want empty", created.Content.Priority)
+	}
+	// Normal is omitted from the journal record, so a draft authored at normal
+	// keeps the bytes a pre-priority draft has.
+	lines := workingDraftTestJournalLines(t, dir)
+	if len(lines) != 1 {
+		t.Fatalf("journal has %d records, want 1", len(lines))
+	}
+	if bytes.Contains(lines[0], []byte(`"priority"`)) {
+		t.Fatalf("a normal draft wrote a priority field: %s", lines[0])
+	}
+	// A create replay carrying normal into the same request id reuses the draft.
+	replayed, err := s.Create(root, "priority-1", WorkingDraftContent{Title: "first", Plan: "plan"})
+	if err != nil || replayed.ID != created.ID || replayed.Version != 1 {
+		t.Fatalf("create replay at normal: %v %+v", err, replayed)
+	}
+
+	// An edit sets the priority and another edit back to normal clears it.
+	saved, err := s.Save(created.ID, "priority-2", 1, WorkingDraftContent{
+		Title: "first", Plan: "plan", Priority: "high",
+	})
+	if err != nil || saved.Content.Priority != "high" {
+		t.Fatalf("save at high: %v %+v", err, saved)
+	}
+	cleared, err := s.Save(created.ID, "priority-3", 2, WorkingDraftContent{
+		Title: "first", Plan: "plan", Priority: "normal",
+	})
+	if err != nil || cleared.Content.Priority != "" {
+		t.Fatalf("save back to normal: %v %+v", err, cleared)
+	}
+
+	// An unknown tier is refused naming the field, and writes nothing.
+	if _, err := s.Save(created.ID, "priority-4", 3, WorkingDraftContent{
+		Title: "first", Plan: "plan", Priority: "whenever",
+	}); err == nil || !strings.Contains(err.Error(), "priority") {
+		t.Fatalf("a draft saved at an unknown priority = %v, want a refusal naming priority", err)
+	}
+	if got, err := s.Get(created.ID); err != nil || got.Version != 3 || got.Content.Priority != "" {
+		t.Fatalf("a refused priority save wrote: %v %+v", err, got)
 	}
 }

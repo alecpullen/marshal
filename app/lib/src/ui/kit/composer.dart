@@ -58,9 +58,14 @@ class Composer extends StatelessWidget {
     this.onSuggestionDismiss,
     this.chips = const [],
     this.onAttach,
+    this.focusNode,
   });
 
   final TextEditingController controller;
+
+  /// The field's own focus node, when the host restores focus to it later.
+  /// Null gives the field whatever node [TextField] makes.
+  final FocusNode? focusNode;
 
   /// What the field says when it is empty: "Reply to the agent…", "Steer the
   /// agent…".
@@ -251,6 +256,7 @@ class Composer extends StatelessWidget {
                       },
                 child: TextField(
                   controller: controller,
+                  focusNode: focusNode,
                   minLines: 1,
                   maxLines: 6,
                   style: e.body,

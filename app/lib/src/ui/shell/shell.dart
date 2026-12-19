@@ -93,6 +93,7 @@ import '../pulls/send_back_control.dart';
 import '../pulls/pulls_place.dart';
 import '../sections/unsaved_guard.dart';
 import '../new_work/project_composer.dart';
+import '../thread/child_panel.dart';
 import '../thread/plan_handoff_sheet.dart';
 import '../thread/share_sheet.dart';
 import '../thread/thread_composer.dart';
@@ -1381,6 +1382,41 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// draft id would replay whatever task it first created.
   int _askMarshalDrafts = 0;
 
+  /// What each thread's screen keeps between visits: the density, the browse
+  /// cursor, the folds and the draft a person chose, by host, thread and child
+  /// (supervision D3: Back restores the parent's position, selection and
+  /// drafts). It is the shell's because the place that draws it is rebuilt
+  /// every time Back returns to it.
+  final _threadViews = <String, ThreadViewState>{};
+
+  /// The child each parent keeps open beside it, by host and thread, so Back
+  /// from the child's own page puts the same child back beside the parent
+  /// (supervision D3).
+  final _sideChildren = <String, int>{};
+
+  /// One thread's view state, by host, thread and child: a child's is its own,
+  /// never its parent's, and a person's first visit takes the density they
+  /// chose in Settings.
+  ThreadViewState _threadView(
+    String host,
+    String id,
+    int subagent,
+    Density density,
+  ) {
+    final key = '$host/$id/$subagent';
+    return _threadViews[key] ??= (ThreadViewState()..density = density);
+  }
+
+  /// Remembers the child open beside a parent, or forgets it when it closes.
+  void _rememberSideChild(String host, String id, int? subagent) {
+    final key = '$host/$id';
+    if (subagent == null) {
+      _sideChildren.remove(key);
+    } else {
+      _sideChildren[key] = subagent;
+    }
+  }
+
   /// The window the Floor's Timeline view draws (floor-attention D8), read
   /// from and kept in the preference store so a reload opens on the same one.
   late FloorRange _floorRange = floorRangeOf(
@@ -1865,6 +1901,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     _unsaved.dispose();
     _searchFocus.dispose();
     _queues.dispose();
+    // The views outlive no place: each is released once nothing draws it.
+    for (final view in _threadViews.values) {
+      view.dispose();
+    }
+    _threadViews.clear();
     super.dispose();
   }
 
@@ -2944,6 +2985,22 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           thread: thread,
           buildStore: build,
           subagent: place.subagent,
+          // The view state is the shell's, by host, thread and child, so Back
+          // to the parent's place restores the position, selection and draft
+          // the person left there (supervision D3).
+          view: _threadView(
+            thread.host,
+            thread.id,
+            place.subagent ?? 0,
+            widget.density,
+          ),
+          // The child the parent kept open beside it, restored when Back
+          // returns to the parent's place (supervision D3).
+          sideChild: place.subagent == null
+              ? _sideChildren['${thread.host}/${thread.id}']
+              : null,
+          onSideChild: (subagent) =>
+              _rememberSideChild(thread.host, thread.id, subagent),
           childStoreFor: widget.subagentStore,
           childThreadFor: widget.childThreadFor,
           // Deleting the conversation, and leaving for its project once it is
@@ -4875,7 +4932,10 @@ class _ThreadPlace extends StatefulWidget {
     super.key,
     required this.thread,
     required this.buildStore,
+    required this.view,
     this.subagent,
+    this.sideChild,
+    this.onSideChild,
     this.childStoreFor,
     this.childThreadFor,
     this.composerFor,
@@ -4902,6 +4962,18 @@ class _ThreadPlace extends StatefulWidget {
 
   final model.ThreadRef thread;
   final StackStore Function(model.ThreadRef thread) buildStore;
+
+  /// The view state this thread's screen draws: the shell's, so the position,
+  /// selection and draft outlive the place a Back returned from (supervision
+  /// D3).
+  final ThreadViewState view;
+
+  /// The child open beside this parent, as the shell remembers it. Null leaves
+  /// the parent's conversation the whole window.
+  final int? sideChild;
+
+  /// Remembers the child open beside this parent, or forgets it when it closes.
+  final void Function(int? subagent)? onSideChild;
 
   /// Deletes this conversation on its host (agent control, decision 5). Null
   /// leaves the screen without the action.
@@ -5014,8 +5086,16 @@ class _ThreadPlaceState extends State<_ThreadPlace> {
     ),
   };
 
-  late final ThreadViewState _view = ThreadViewState()
-    ..density = widget.density;
+  /// The view state this thread's screen draws: the shell's, so Back to the
+  /// parent's place returns to the position, selection and draft the person
+  /// left there (supervision D3). It is never disposed here for the same
+  /// reason: the shell releases it.
+  late final ThreadViewState _view = widget.view;
+
+  /// The child open beside this parent (supervision D3): one at a time, so a
+  /// second selection releases the first child's own store and model before
+  /// the next is built.
+  _SideChild? _side;
 
   /// The inspector this thread's tabs read, built once so a rebuild does not
   /// rebuild five models (F9 decision 4).
@@ -5064,6 +5144,11 @@ class _ThreadPlaceState extends State<_ThreadPlace> {
     // reports: the first frame draws the composer's default until it lands.
     final composer = _composer;
     if (composer != null) unawaited(composer.refreshAccess());
+    // A child the person had open beside this parent, restored by the shell
+    // when Back returns from the child's own page (supervision D3): one
+    // selected child, lazily obtained, and never the routed page's own.
+    final side = widget.sideChild;
+    if (side != null && widget.subagent == null) _side = _buildSide(side);
   }
 
   @override
@@ -5124,6 +5209,11 @@ class _ThreadPlaceState extends State<_ThreadPlace> {
     // The inspector's tab models and its state outlive no thread: they are
     // released before the store the screen was reading.
     _inspector?.dispose?.call();
+    // The child beside the parent listens to the parent's store, so it is
+    // released before the stores it reads (supervision D3). Its own store
+    // stops following and is disposed; the parent's is borrowed, never
+    // disposed here.
+    _releaseSide();
     // The child's model listens to the parent's store, so it is released
     // before the stores it reads.
     _child?.dispose();
@@ -5135,7 +5225,8 @@ class _ThreadPlaceState extends State<_ThreadPlace> {
         ..stop()
         ..dispose();
     }
-    _view.dispose();
+    // The view state is the shell's, which releases it: the parent's place
+    // must find it when Back returns (supervision D3).
     _composer?.dispose();
     _share?.dispose();
     _planHandoff?.dispose();
@@ -5143,6 +5234,134 @@ class _ThreadPlaceState extends State<_ThreadPlace> {
     _handoff?.dispose();
     super.dispose();
   }
+
+  /// Builds the one child open beside this parent: its borrowed store, its
+  /// model and its own view state. Null when the host builds no child model,
+  /// which is a place that offers no child to open in the first place.
+  ///
+  /// The child's view is its own: it starts at the parent's density, and its
+  /// cursor, folds and following belong to this child alone (supervision D3).
+  _SideChild? _buildSide(int id) {
+    final buildModel = widget.childThreadFor;
+    if (buildModel == null) return null;
+    final thread = widget.thread;
+    final owned = widget.childStoreFor?.call(thread, id);
+    final store = owned ?? _parentStore;
+    final view = ThreadViewState()..density = _view.density;
+    final model = buildModel(thread, id, _parentStore, store);
+    // A child's own store follows the child's own stream; the parent's is
+    // already started, and starting it again opens nothing.
+    owned?.start();
+    return _SideChild(
+      key: '${thread.host}/${thread.id}/$id',
+      id: id,
+      store: store,
+      model: model,
+      view: view,
+      ownsStore: owned != null,
+    );
+  }
+
+  /// Releases the child beside the parent: its model stops listening to the
+  /// parent's tree, and its own store stops following and is disposed. A
+  /// switch, a close and navigation all come here, and a late answer for the
+  /// child before it can never draw on this screen: the disposed store drops
+  /// it and the model's listener is gone (supervision D3).
+  void _releaseSide() {
+    _side?.release();
+    _side = null;
+  }
+
+  /// Closes the child beside the parent: the person asked for the parent's
+  /// conversation alone, or pressed Escape. The shell forgets the selection,
+  /// so a later Back does not reopen it.
+  void _closeSide() {
+    if (_side == null) return;
+    setState(_releaseSide);
+    widget.onSideChild?.call(null);
+  }
+
+  /// Opens one child beside the parent (supervision D3): a roster row and a
+  /// row that started a child both come here. One child at a time — an A→B
+  /// switch releases A's own store and model first — and the shell remembers
+  /// the selection, so Back from the child's own page restores it.
+  ///
+  /// Below the medium width there is no column for a child: it is one sheet,
+  /// and the parent's conversation stays the one screen.
+  Future<void> _openSubagent(int id) async {
+    if (widget.subagent != null) return;
+    if (MediaQuery.sizeOf(context).width < Layout.medium) {
+      await _openSubagentSheet(id);
+      return;
+    }
+    setState(() {
+      _releaseSide();
+      _side = _buildSide(id);
+    });
+    if (_side != null) widget.onSideChild?.call(id);
+  }
+
+  /// The child as one sheet, below the medium width (supervision D3): the
+  /// sheet is the only place a child is drawn, so two are never open, and
+  /// everything the child owns is released when the sheet closes.
+  Future<void> _openSubagentSheet(int id) async {
+    final side = _buildSide(id);
+    if (side == null) return;
+    try {
+      await Sheet.show<void>(
+        context,
+        Sheet(
+          title: 'Subagent',
+          child: SizedBox(
+            width: Layout.inspector,
+            height: Layout.inspector,
+            child: Builder(
+              builder: (sheetContext) => _sidePanel(
+                side,
+                onExpand: () => _expandSide(side, sheetContext),
+              ),
+            ),
+          ),
+        ),
+      );
+    } finally {
+      side.release();
+    }
+  }
+
+  /// Expands the child to its own routed page with the parent's breadcrumb
+  /// (supervision D3): `Place.withSubagent` is that page, and a sheet the
+  /// child was read in is closed first so the child it expanded is not left
+  /// covered by itself.
+  void _expandSide(_SideChild side, [BuildContext? sheetContext]) {
+    if (sheetContext != null && Navigator.of(sheetContext).canPop()) {
+      Navigator.of(sheetContext).maybePop();
+    }
+    widget.onOpen?.call(
+      Place.withSubagent(
+        host: widget.thread.host,
+        id: widget.thread.id,
+        subagent: side.id,
+      ),
+    );
+  }
+
+  /// The child panel beside the parent: its own plan, its own messages and
+  /// its two controls, `Expand` opening the routed page and `Close` giving
+  /// the parent's conversation the whole window back (supervision D3).
+  Widget _sidePanel(
+    _SideChild side, {
+    VoidCallback? onExpand,
+    VoidCallback? onClose,
+  }) => ChildPanel(
+    key: ValueKey('child-panel/${side.key}'),
+    child: side.model,
+    thread: widget.thread,
+    view: side.view,
+    now: widget.now,
+    onExpand: onExpand,
+    onClose: onClose,
+  );
 
   /// The plan handoff this thread collects, built on its first press: a thread
   /// that is not planning never builds one, so no diff is read for it.
@@ -5202,13 +5421,21 @@ class _ThreadPlaceState extends State<_ThreadPlace> {
             ),
       onOpenSubagent: widget.childThreadFor == null
           ? null
-          : (subagentId) => widget.onOpen?.call(
-              Place.withSubagent(
-                host: widget.thread.host,
-                id: widget.thread.id,
-                subagent: subagentId,
-              ),
+          : (subagentId) => unawaited(_openSubagent(subagentId)),
+      // The child open beside the parent (supervision D3): its own plan,
+      // messages and controls in the column beside the conversation, with
+      // Expand opening its own routed page. Below the medium width the host
+      // gives it the sheet instead, so no column is drawn there.
+      side: _side == null
+          ? null
+          : _sidePanel(
+              _side!,
+              onExpand: widget.onOpen == null
+                  ? null
+                  : () => _expandSide(_side!),
+              onClose: _closeSide,
             ),
+      onCloseSubagent: _side == null ? null : _closeSide,
       // The hold the bridge reports, and the person's own toggle (agent
       // control, decision 6).
       held: widget.held,
@@ -5805,6 +6032,15 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
   /// item's activity is.
   WorkItemWorker? _worker;
 
+  /// Each worker's own screen state, by session id: the worker is a thread
+  /// this page draws in its centre, so its transcript keeps the position,
+  /// folds and draft the person chose there, and a different worker does not
+  /// inherit them. It opens at the Studio's configured density.
+  final _workerViews = <String, ThreadViewState>{};
+
+  ThreadViewState _workerViewFor(String sessionID) =>
+      _workerViews[sessionID] ??= (ThreadViewState()..density = widget.density);
+
   /// The host's models, for a retry's picker. Read once when the item's screen
   /// opens: the list is a property of the host, not of the item, so a poll
   /// never reads it again (factory decision 7).
@@ -5883,6 +6119,10 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
     widget.factory.removeListener(_factoryChanged);
     widget.pulls?.removeListener(_changed);
     _backlog?.dispose();
+    for (final view in _workerViews.values) {
+      view.dispose();
+    }
+    _workerViews.clear();
     super.dispose();
   }
 
@@ -5971,6 +6211,7 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
                 lastActive: widget.now ?? DateTime.now(),
               ),
               buildStore: build,
+              view: _workerViewFor(worker.sessionID),
               composerFor: widget.composerFor,
               now: widget.now,
               density: widget.density,
@@ -7323,5 +7564,56 @@ class _TranscriptModalBodyState extends State<_TranscriptModalBody> {
         ],
       ],
     );
+  }
+}
+
+/// One child open beside its parent (supervision D3): the child's own store,
+/// its model and the view state a person chose there, keyed by host, parent and
+/// child so a switch releases the last one before the next is built.
+///
+/// The store is borrowed from the host that builds it; when the host builds
+/// none, it is the parent's own, which is never disposed here. [release]
+/// stops and disposes only a store this child owns, and drops the model's
+/// listener on the parent's tree, so a late answer for the child before it can
+/// never draw on the screen it was released from.
+class _SideChild {
+  _SideChild({
+    required this.key,
+    required this.id,
+    required this.store,
+    required this.model,
+    required this.view,
+    required this.ownsStore,
+  });
+
+  /// The host, parent and child this child is, as one key.
+  final String key;
+
+  /// The child's own numeric id, as the roster and the starting row name it.
+  final int id;
+
+  /// The child's transcript: its own store, or the parent's when the host
+  /// builds none.
+  final StackStore store;
+
+  /// The child's model: its label, its state and its two controls.
+  final ChildThreadModel model;
+
+  /// The child's own view: its density, folds, cursor and following.
+  final ThreadViewState view;
+
+  /// Whether [store] is this child's own, so it is stopped and disposed on
+  /// release. The parent's store is borrowed, and never disposed here.
+  final bool ownsStore;
+
+  /// Releases what this child owns and nothing it borrows.
+  void release() {
+    model.dispose();
+    if (ownsStore) {
+      store
+        ..stop()
+        ..dispose();
+    }
+    view.dispose();
   }
 }

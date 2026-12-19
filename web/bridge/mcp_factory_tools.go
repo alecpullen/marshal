@@ -714,6 +714,7 @@ func factoryToolActivityEntryOf(item FactoryItem, event FactoryEvent) factoryToo
 			entry.EffectKind = item.Effects[n].Kind
 			entry.EffectRole = item.Effects[n].WorkerRole
 			entry.EffectStatus = item.Effects[n].Status
+			entry.EffectCheckpoint = item.Effects[n].Checkpoint
 			break
 		}
 		return entry
@@ -2786,6 +2787,7 @@ func (s *Server) factoryToolBacklogAdd(w http.ResponseWriter, c MCPClient, id js
 	entry, err := store.Create(BacklogEntryCreate{
 		RequestID: a.RequestID, ProjectRoot: root,
 		Title: a.Title, Notes: a.Notes, Tags: a.Tags, Links: a.Links,
+		Priority: a.Priority,
 	}, BacklogSource{Kind: backlogSourceClient, ClientID: c.ID})
 	if err != nil {
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
@@ -2830,7 +2832,8 @@ func (s *Server) factoryToolBacklogUpdate(w http.ResponseWriter, c MCPClient, id
 	entry, err := store.Update(a.EntryID, BacklogEntryUpdate{
 		RequestID: a.RequestID, ExpectedVersion: a.ExpectedVersion,
 		Title: a.Title, Notes: a.Notes, Tags: a.Tags, Links: a.Links,
-		State: a.State, Before: a.Before, After: a.After,
+		Priority: a.Priority,
+		State:    a.State, Before: a.Before, After: a.After,
 	})
 	if err != nil {
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
@@ -4368,6 +4371,9 @@ type factoryToolActivityEntry struct {
 	EffectKind   string `json:"effectKind,omitempty"`
 	EffectRole   string `json:"effectRole,omitempty"`
 	EffectStatus string `json:"effectStatus,omitempty"`
+	// EffectCheckpoint is the WIP checkpoint head a stalled effect recorded,
+	// when it has one, so factory_changes shows the work preserved.
+	EffectCheckpoint string `json:"effectCheckpoint,omitempty"`
 	// DecisionKind is the kind of the decision the entry journals, when it
 	// journals one.
 	DecisionKind string `json:"decisionKind,omitempty"`
@@ -4887,6 +4893,7 @@ type factoryToolBacklogEntry struct {
 	Tags      []string      `json:"tags,omitempty"`
 	Links     []BacklogLink `json:"links,omitempty"`
 	Rank      string        `json:"rank"`
+	Priority  string        `json:"priority,omitempty"`
 	State     string        `json:"state"`
 	Source    BacklogSource `json:"source"`
 	Started   *BacklogStart `json:"started,omitempty"`
@@ -4900,7 +4907,7 @@ type factoryToolBacklogEntry struct {
 func factoryToolBacklogView(e BacklogEntry) factoryToolBacklogEntry {
 	return factoryToolBacklogEntry{
 		EntryID: e.ID, Title: e.Title, Notes: e.Notes, Tags: e.Tags, Links: e.Links,
-		Rank: e.Rank, State: e.State, Source: e.Source, Started: e.Started, Note: e.Note,
+		Rank: e.Rank, Priority: e.Priority, State: e.State, Source: e.Source, Started: e.Started, Note: e.Note,
 		Version: e.Version, CreatedAt: e.CreatedAt, UpdatedAt: e.UpdatedAt,
 	}
 }
@@ -5309,6 +5316,7 @@ type factoryToolBacklogAddArgs struct {
 	Notes     string        `json:"notes"`
 	Tags      []string      `json:"tags"`
 	Links     []BacklogLink `json:"links"`
+	Priority  string        `json:"priority"`
 }
 
 // factoryToolBacklogUpdateArgs is the argument shape factory_backlog_update
@@ -5323,6 +5331,7 @@ type factoryToolBacklogUpdateArgs struct {
 	Notes           *string        `json:"notes"`
 	Tags            *[]string      `json:"tags"`
 	Links           *[]BacklogLink `json:"links"`
+	Priority        *string        `json:"priority"`
 	State           string         `json:"state"`
 	Before          string         `json:"before"`
 	After           string         `json:"after"`
@@ -5851,11 +5860,19 @@ func factoryMCPToolDefinitions() []map[string]any {
 	}
 	// priorityArg is the closed four-tier vocabulary every queue priority
 	// surface shares (queue priority design D1, D7), so the tiers a schema
-	// admits and the tiers the bridge accepts cannot disagree.
+	// admits and the tiers the bridge accepts cannot disagree. An omitted
+	// priority means normal wherever a call creates a draft, item or entry.
 	priorityArg := map[string]any{
 		"type":        "string",
 		"enum":        []string{contract.FactoryPriorityUrgent, contract.FactoryPriorityHigh, contract.FactoryPriorityNormal, contract.FactoryPriorityLow},
 		"description": "Queue priority tier; defaults to normal",
+	}
+	// backlogUpdatePriorityArg shares that vocabulary, but an omitted priority
+	// on an edit leaves the entry's tier unchanged rather than resetting it.
+	backlogUpdatePriorityArg := map[string]any{
+		"type":        "string",
+		"enum":        priorityArg["enum"],
+		"description": "Queue priority tier; omit to leave the entry's tier unchanged",
 	}
 	draftArgs := map[string]any{
 		"title":    map[string]any{"type": "string"},
@@ -6299,10 +6316,11 @@ func factoryMCPToolDefinitions() []map[string]any {
 				"type": "object",
 				"properties": map[string]any{
 					"projectId": projectID, "requestId": requestID,
-					"title": map[string]any{"type": "string", "description": "At most 200 runes"},
-					"notes": map[string]any{"type": "string", "description": "Markdown, at most 64 KiB"},
-					"tags":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-					"links": backlogLinkArgs,
+					"title":    map[string]any{"type": "string", "description": "At most 200 runes"},
+					"notes":    map[string]any{"type": "string", "description": "Markdown, at most 64 KiB"},
+					"tags":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"links":    backlogLinkArgs,
+					"priority": priorityArg,
 				},
 				"required":             []string{"projectId", "requestId", "title"},
 				"additionalProperties": false,
@@ -6321,6 +6339,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 					"notes":           map[string]any{"type": "string"},
 					"tags":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 					"links":           backlogLinkArgs,
+					"priority":        backlogUpdatePriorityArg,
 					"state":           map[string]any{"type": "string", "enum": []string{backlogOpen, backlogDropped}, "description": "Drop or reopen; a start is factory_create_draft's"},
 					"before":          map[string]any{"type": "string", "description": "Move above this entry id"},
 					"after":           map[string]any{"type": "string", "description": "Move below this entry id"},

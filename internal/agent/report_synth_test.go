@@ -453,6 +453,16 @@ func TestSynthRulesTellPartialFromIncomplete(t *testing.T) {
 	if strings.Contains(rules, "handed work back. Use \"incomplete\"") {
 		t.Fatal("the rules still send a hand-back to the incomplete outcome")
 	}
+	// Both roles' prompts state that an incomplete answer's reason is required,
+	// since synthesizeParse refuses an empty one for either role.
+	for _, role := range []string{acpwire.SynthesizeRoleImplementer, acpwire.SynthesizeRoleReviewer} {
+		roleRules := synthesizeSystemPrompt(role)
+		for _, want := range []string{"non-empty reason", "The reason is required"} {
+			if !strings.Contains(roleRules, want) {
+				t.Fatalf("the %s rules do not mention %q:\n%s", role, want, roleRules)
+			}
+		}
+	}
 
 	// The implementer's schema is what a strict structured-output provider
 	// answers through, so the outcome and its list have to be in it, and both
@@ -1216,4 +1226,44 @@ func TestOCRAttributionAcrossHostAndBridge(t *testing.T) {
 	if d := byID["f3"]; d.Status != "unverified" || d.Finding != 0 {
 		t.Fatalf("f3 disposition = %+v, want unverified for the dropped nit", d)
 	}
+}
+
+// An incomplete outcome names why the turn did not finish: a reason of "" is
+// refused and repaired rather than substituted with a default sentence, because
+// the decision, the Studio's stop card and the history carry only that reason.
+func TestSynthesizeIncompleteRequiresReason(t *testing.T) {
+	t.Run("empty reason is repaired, not substituted", func(t *testing.T) {
+		first := `{"outcome":"incomplete","summary":"","question":"","reason":""}`
+		second := `{"outcome":"incomplete","summary":"","question":"","reason":"The turn was cut off mid-edit."}`
+		p := newSynthProvider(synthCapsStructured, synthStep{text: first}, synthStep{text: second})
+		res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "I started editing."})
+		if res.Outcome != acpwire.SynthesizeOutcomeIncomplete || res.Reason != "The turn was cut off mid-edit." {
+			t.Fatalf("outcome/reason = %q/%q, want the turn's own reason", res.Outcome, res.Reason)
+		}
+		if len(p.reqs) != 2 {
+			t.Fatalf("requests = %d, want the bounded repair retry to have run", len(p.reqs))
+		}
+		if got := p.reqs[1].Messages[3].Content; !strings.Contains(got, "incomplete") || !strings.Contains(got, "reason") {
+			t.Fatalf("the repair turn does not name the missing reason: %q", got)
+		}
+	})
+
+	t.Run("empty reason twice is refused", func(t *testing.T) {
+		empty := `{"outcome":"incomplete","summary":"","question":"","reason":""}`
+		p := newSynthProvider(synthCapsStructured, synthStep{text: empty}, synthStep{text: empty})
+		err := wantSynthError(t, p, acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "I started editing."})
+		if !strings.Contains(err.Error(), "reason") {
+			t.Fatalf("error = %v, want the missing reason named", err)
+		}
+	})
+
+	t.Run("request carries the worker turn error", func(t *testing.T) {
+		payload := `{"outcome":"incomplete","summary":"","question":"","reason":"The stream stalled."}`
+		p := newSynthProvider(synthCapsStructured, synthStep{text: payload})
+		turnErr := "no stream activity from deepseek/deepseek-v4.1-flash for 5m0s; reconnect budget of 2m0s exhausted"
+		mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "I started editing.", TurnError: turnErr})
+		if got := p.reqs[0].Messages[1].Content; !strings.Contains(got, "worker's turn ended: "+turnErr) {
+			t.Fatalf("the user prompt does not carry the worker's turn error: %q", got)
+		}
+	})
 }

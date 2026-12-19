@@ -22,6 +22,7 @@ enum InspectorWidth {
 /// The set is the thread kind's: F6 adds the work item's and the plan run's,
 /// which is why a widget reads the set rather than assuming these five.
 enum InspectorTab {
+  overview,
   changes,
   files,
   terminal,
@@ -48,14 +49,27 @@ List<InspectorTab> tabsForThread(ThreadKind kind) => switch (kind) {
     InspectorTab.pulls,
   ],
   ThreadKind.agent || ThreadKind.planRun => const [
+    InspectorTab.overview,
     InspectorTab.changes,
     InspectorTab.files,
     InspectorTab.terminal,
     InspectorTab.preview,
     InspectorTab.inspect,
   ],
-  ThreadKind.session => const [InspectorTab.inspect],
+  ThreadKind.session => const [InspectorTab.overview, InspectorTab.inspect],
 };
+
+/// The tab a thread of [kind] opens on (D1): a work item opens on its
+/// changes, as it always did, and every other kind on Overview. Overview is
+/// only a tab of the agent's and the session's sets.
+InspectorTab defaultTabFor(ThreadKind kind) =>
+    kind == ThreadKind.workItem ? InspectorTab.changes : InspectorTab.overview;
+
+/// [tab] for a thread of [kind]: [tab] when that kind has it, else the
+/// kind's default. A stored or linked tab the kind has not is never shown or
+/// written back.
+InspectorTab tabForThread(ThreadKind kind, InspectorTab tab) =>
+    tabsForThread(kind).contains(tab) ? tab : defaultTabFor(kind);
 
 /// The inspector's view state: how wide it is, which tab is showing, whether
 /// that tab is pinned, and the node it is following.
@@ -66,16 +80,26 @@ List<InspectorTab> tabsForThread(ThreadKind kind) => switch (kind) {
 class InspectorState extends ChangeNotifier {
   InspectorState({
     this.width = InspectorWidth.docked,
-    this.tab = InspectorTab.changes,
+    InspectorTab? tab,
     this.pinned = false,
     this.selectedNode,
-  });
+    ThreadKind? kind,
+  }) : kind = kind,
+       tab = tab == null
+           ? (kind == null ? InspectorTab.overview : defaultTabFor(kind))
+           : (kind == null ? tab : tabForThread(kind, tab));
 
   /// The state a link names: the width and the tab in [place]'s query.
-  factory InspectorState.fromPlace(Place place) => InspectorState(
-    width: _widthNamed(place.query[linkWidthKey]) ?? InspectorWidth.docked,
-    tab: _tabNamed(place.query[linkTabKey]) ?? InspectorTab.changes,
-  );
+  ///
+  /// [kind] is the thread's kind when the caller knows it: a tab the kind
+  /// has not resolves to that kind's default, and a link without a tab opens
+  /// on it.
+  factory InspectorState.fromPlace(Place place, {ThreadKind? kind}) =>
+      InspectorState(
+        width: _widthNamed(place.query[linkWidthKey]) ?? InspectorWidth.docked,
+        tab: _tabNamed(place.query[linkTabKey]),
+        kind: kind,
+      );
 
   /// `w`: the width a link carries.
   static const widthKey = linkWidthKey;
@@ -85,6 +109,10 @@ class InspectorState extends ChangeNotifier {
 
   /// How wide the column is.
   InspectorWidth width;
+
+  /// The thread kind this state is for, when known: it chooses the default
+  /// tab and keeps a link from carrying a tab the kind has not.
+  ThreadKind? kind;
 
   /// Which tab shows.
   InspectorTab tab;
@@ -115,9 +143,21 @@ class InspectorState extends ChangeNotifier {
   }
 
   void chooseTab(InspectorTab tab) {
-    if (this.tab == tab) return;
-    this.tab = tab;
+    final next = kind == null ? tab : tabForThread(kind!, tab);
+    if (this.tab == next) return;
+    this.tab = next;
     notifyListeners();
+  }
+
+  /// Keeps this state on a tab [kind] has: a tab the kind has not resolves
+  /// to that kind's default, while width, pin and selection are kept. The
+  /// thread screen calls this with its own kind.
+  void normalizeFor(ThreadKind kind, {bool notify = true}) {
+    this.kind = kind;
+    final next = tabForThread(kind, tab);
+    if (next == tab) return;
+    tab = next;
+    if (notify) notifyListeners();
   }
 
   /// Follows [nodeId], switching to Inspect. A pinned tab ignores this.
@@ -129,9 +169,12 @@ class InspectorState extends ChangeNotifier {
       backToLive();
       return;
     }
-    if (selectedNode == nodeId && tab == InspectorTab.inspect) return;
+    final next = kind == null
+        ? InspectorTab.inspect
+        : tabForThread(kind!, InspectorTab.inspect);
+    if (selectedNode == nodeId && tab == next) return;
     selectedNode = nodeId;
-    tab = InspectorTab.inspect;
+    tab = next;
     notifyListeners();
   }
 
@@ -149,8 +192,18 @@ class InspectorState extends ChangeNotifier {
 
   /// [place] with this state's width and tab in its query: what a link
   /// carries, and what [InspectorState.fromPlace] reads back.
-  Place applyTo(Place place) =>
-      place.withQuery({linkWidthKey: width.name, linkTabKey: tab.name});
+  ///
+  /// [kind] is the thread's kind when the caller knows it, else the kind the
+  /// state was opened for; a tab the kind has not is written as that kind's
+  /// default rather than as a tab the thread cannot show.
+  Place applyTo(Place place, {ThreadKind? kind}) {
+    final threadKind = kind ?? this.kind;
+    final resolved = threadKind == null ? tab : tabForThread(threadKind, tab);
+    return place.withQuery({
+      linkWidthKey: width.name,
+      linkTabKey: resolved.name,
+    });
+  }
 
   static InspectorWidth? _widthNamed(String? wire) {
     for (final width in InspectorWidth.values) {

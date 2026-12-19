@@ -29,6 +29,7 @@ class RowItem {
     required this.description,
     this.value,
     this.spark,
+    this.trailing,
     this.onTap,
     this.mono = false,
     this.selected = false,
@@ -39,6 +40,7 @@ class RowItem {
   const RowItem.planned({required this.name, required this.description})
     : value = null,
       spark = null,
+      trailing = null,
       onTap = null,
       mono = false,
       selected = false,
@@ -50,6 +52,11 @@ class RowItem {
 
   /// A day's readings, drawn beside the value: a watch's samples.
   final RowSpark? spark;
+
+  /// A row-local control drawn under the description, such as a backlog
+  /// entry's priority pill. Null draws nothing, so a row without one is
+  /// unchanged.
+  final Widget? trailing;
 
   final VoidCallback? onTap;
 
@@ -142,6 +149,10 @@ class _Row extends StatelessWidget {
                       Text(row.name, style: row.mono ? e.mono : e.bodyStrong),
                       const SizedBox(height: Space.s2),
                       Text(row.description, style: e.small.tint(e.muted)),
+                      if (row.trailing case final trailing?) ...[
+                        const SizedBox(height: Space.s6),
+                        Align(alignment: Alignment.centerLeft, child: trailing),
+                      ],
                     ],
                   ),
                 ),

@@ -627,7 +627,7 @@ Future<void> main() async {
                           : null,
                     );
                     return ThreadInspector(
-                      state: InspectorState(),
+                      state: InspectorState(kind: thread.kind),
                       body: (tab) => inspectorBody(models, tab),
                       start: models.start,
                       // The composer's "@" menu searches the same files this tab

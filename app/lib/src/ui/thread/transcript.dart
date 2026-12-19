@@ -209,7 +209,12 @@ class _TranscriptState extends State<Transcript> {
         widget.view.revealGroup(group.firstId);
       }
     }
-    if (widget.view.following) _followSoon();
+    if (widget.view.following) {
+      _followSoon();
+    } else {
+      final offset = widget.view.scrollOffset;
+      if (offset != null) _restoreSoon(offset);
+    }
   }
 
   @override
@@ -312,6 +317,20 @@ class _TranscriptState extends State<Transcript> {
     });
   }
 
+  /// Takes the list back to where the person left it, once the first layout
+  /// knows the extent the remembered offset is clamped to (D3: Back restores
+  /// selection, drafts, focus and scroll). A person already following the live
+  /// end is not moved back.
+  void _restoreSoon(double offset) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || widget.view.following) return;
+      if (!_controller.hasClients) return;
+      final position = _controller.position;
+      if (!position.hasContentDimensions) return;
+      _controller.jumpTo(offset.clamp(0.0, position.maxScrollExtent));
+    });
+  }
+
   /// The distance from the end within which the view still counts as at it.
   static const _endSlop = Sizes.touch;
 
@@ -321,7 +340,12 @@ class _TranscriptState extends State<Transcript> {
 
   void _onScroll() {
     if (!_controller.hasClients) return;
-    final atEnd = _atEnd(_controller.position);
+    final position = _controller.position;
+    final atEnd = _atEnd(position);
+    // The place remembers where it was scrolled to even while following: a
+    // person who then opens a child and comes Back returns to the same place
+    // rather than the top.
+    widget.view.rememberScroll(position.pixels);
     if (atEnd == widget.view.following) return;
     widget.view.following = atEnd;
   }

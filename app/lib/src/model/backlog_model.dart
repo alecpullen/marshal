@@ -4,6 +4,7 @@ import '../client/bridge_client.dart';
 import '../client/contract.g.dart';
 import '../client/transport.dart';
 import 'drafts_model.dart' show DraftVersion;
+import 'factory_priority.dart';
 import 'fleet_store.dart' show describeFailure;
 
 /// An edit a stale version refused: the text the person typed, kept so it can
@@ -256,6 +257,26 @@ class BacklogModel extends ChangeNotifier {
     // A move rewrites the entry's rank, and the order is the list's: read it
     // again so the rows are the bridge's order rather than this model's guess.
     if (answered != null) await load();
+  }
+
+  /// Sets an entry's own priority tier (queue page D4) over the version it
+  /// was read at. The bridge stores the tier; the entry keeps its rank, so the
+  /// list is not re-sorted here.
+  Future<BacklogEntry?> setPriority(String id, FactoryPriority priority) async {
+    final entry = entryOf(id);
+    if (entry == null) {
+      _failure = _noEntryWords;
+      notifyListeners();
+      return null;
+    }
+    return _write(
+      id,
+      BacklogEntryUpdate(
+        requestID: _requestID('priority'),
+        expectedVersion: entry.version,
+        priority: priority.wire,
+      ),
+    );
   }
 
   /// Drops an entry: it leaves the open list and is kept, not deleted.

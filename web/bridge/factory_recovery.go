@@ -1222,6 +1222,17 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 					return nil
 				})
 			}
+			// An effect a cancellation or a bridge shutdown left uncertain is
+			// classified from the observation the pass already reads, after every
+			// proof that settles an effect on its own terms has had its chance
+			// (factory cancel reconciliation D1). It comes before the recovery
+			// decision only when it settles the effect, and it never re-sends
+			// what it cannot prove safe.
+			if factoryCancelInterrupted(item, e) {
+				if next, handled, err := c.reconcileCancelInterrupted(item, e, obs); handled || err != nil {
+					return next, err
+				}
+			}
 			return c.internalUpdate(item, "recovering", func(dst *FactoryItem) error {
 				stopping := dst.State == "stopping"
 				msg := fmt.Sprintf("%s outcome or worker ownership unconfirmed", e.Kind)
@@ -1390,6 +1401,485 @@ func (c *FactoryController) settleDrainRefusal(item FactoryItem, e FactoryEffect
 			Message: "the worker's process refused the " + e.Kind + " turn while a restart drain held its gate, so it never started; it is sent again, with no round used"})
 		return nil
 	})
+}
+
+// factoryCancelReconciledEvent is the history entry the recovery pass writes
+// when it settles an effect a cancellation left uncertain: the effect, the
+// evidence the pass read and what it did — settled, sent again, or left to a
+// person (factory cancel reconciliation D2). It names the effect so the count
+// the retry budget starts from is the journal's own.
+const factoryCancelReconciledEvent = "cancel_reconciled"
+
+// factoryShutdownUnconfirmed is the recovery reason a bridge shutdown leaves
+// behind it: the bridge closed before the effect's outcome was confirmed
+// (Quiesce). An effect an uncertain outcome of this kind left is classified
+// exactly as one a cancelled context left.
+const factoryShutdownUnconfirmed = "bridge shut down before effect outcome was confirmed"
+
+// factoryCancelRetryLimit is how many times one step a cancellation
+// interrupted may be sent again before the person is told: a step that keeps
+// being interrupted is a situation the factory cannot settle on its own. The
+// count is the journal's own cancel_reconciled entries that sent a step again,
+// so it holds across a daemon restart and an entry that settled an effect never
+// spends another step's attempts (factory cancel reconciliation D2).
+const factoryCancelRetryLimit = 3
+
+// factoryCancelRetriedMark and factoryCancelEscalatedMark are the actions the
+// cancel_reconciled entries record: that the step is sent again by the
+// reconciliation, and that the effect was left to a person. Only the entries
+// that send a step again spend an attempt, and an escalation already
+// journalled for an effect is never journalled a second time (factory cancel
+// reconciliation D2).
+//
+// The retry mark is the phrase only redispatchCancelReconciled writes: a settled
+// entry says the step runs again, never that it is sent again, so an item whose
+// cancellations were all settled from the observation spends no attempt at all
+// and cannot be escalated for a budget it never used.
+const (
+	factoryCancelRetriedMark   = "a cancellation interrupted is sent again"
+	factoryCancelEscalatedMark = "left to a person"
+)
+
+// factoryCancelInterrupted reports whether effect e is the item's newest effect,
+// journalled uncertain with no outcome, and a recovery event no older than the
+// effect records that a cancellation ended it: the context the effect ran on was
+// cancelled, or the bridge shut down before the effect's outcome was confirmed.
+//
+// Neither sentence says the effect failed or succeeded, so recovery never
+// assumes either: what settles it is the observation the pass already reads and
+// the proofs it already has (factory cancel reconciliation D1). The text is
+// matched on a recovery event, the way factoryDrainRefusedDispatch matches the
+// drain's refusal, because the decision that carried it is what an operator's
+// later Check replaces while the event stays in the history.
+func factoryCancelInterrupted(item FactoryItem, e FactoryEffect) bool {
+	if e.Status != "uncertain" || e.Outcome != nil {
+		return false
+	}
+	if len(item.Effects) == 0 || item.Effects[len(item.Effects)-1].ID != e.ID {
+		return false
+	}
+	for _, h := range item.History {
+		if h.Kind != "recovery" || h.At.Before(e.CreatedAt) {
+			continue
+		}
+		if strings.Contains(h.Message, "context canceled") || strings.Contains(h.Message, factoryShutdownUnconfirmed) {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryCancelRetries counts the times the item's cancel reconciliation has
+// already sent step kind again, read from the journal alone: every
+// cancel_reconciled entry that records a retry of an effect of that kind
+// (factoryCancelRetriedMark).
+// Entries that settled an effect from the observation, or that left it to a
+// person, spend no attempt, so a long-lived item's settled cancellations
+// cannot exhaust a later step's budget. Nothing is held in memory, so a crash
+// loop cannot spin the factory forever across a daemon restart (factory cancel
+// reconciliation D2).
+func factoryCancelRetries(item FactoryItem, kind string) int {
+	kinds := make(map[string]string, len(item.Effects))
+	for _, e := range item.Effects {
+		kinds[e.ID] = e.Kind
+	}
+	count := 0
+	for _, h := range item.History {
+		if h.Kind == factoryCancelReconciledEvent && kinds[h.EffectID] == kind && strings.Contains(h.Message, factoryCancelRetriedMark) {
+			count++
+		}
+	}
+	return count
+}
+
+// factoryWorkerQuiet reports whether the observation proves every worker of the
+// item runs nothing: its runtime is known, its turn is idle, and its active work
+// is known and idle. An unknown reading is never proof, and a turn that is
+// running is exactly what a cancellation may not send a second time.
+func factoryWorkerQuiet(obs FactoryObservation) bool {
+	return obs.RuntimeKnown && obs.TurnIdle && obs.ActiveWorkKnown && obs.WorkIdle
+}
+
+// factoryWorkerGone reports whether the observation proved the agent carrying a
+// worker's runtime was taken by a restart and marked interrupted: the registry
+// accounts for it, the fleet holds no runtime for it, and it runs nothing. Such
+// a worker has no process to confirm idle, so RuntimeKnown stays false for it
+// (factory cancel reconciliation D1).
+func factoryWorkerGone(obs FactoryObservation, agentID string) bool {
+	if agentID == "" {
+		return false
+	}
+	for _, id := range obs.AbsentWorkers {
+		if id == agentID {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryCancelWorkerParked reports whether the observation or the journal
+// proves the worker parked: the fleet's own reading of the worker says so, or
+// the row the journal keeps for it does. Either is the confirmed parking a
+// park effect a cancellation interrupted completes with.
+func factoryCancelWorkerParked(item FactoryItem, w FactoryWorker, obs FactoryObservation) bool {
+	for _, o := range obs.Workers {
+		if o.AgentID == w.AgentID && o.SessionID == w.SessionID && o.SpawnEffectID == w.SpawnEffectID && o.Parked {
+			return true
+		}
+	}
+	for _, row := range item.Workers {
+		if row.AgentID == w.AgentID && row.SessionID == w.SessionID && row.SpawnEffectID == w.SpawnEffectID && row.Parked {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryDraftStateDidNotTake reports that the open pull request the observation
+// read still stands at the head and base the step was derived for, with the draft
+// flag the step would have changed: the ready or draft step never reached the
+// pull request. That is the proof a cancelled set_ready or set_draft settles as
+// a step that did not run (factory cancel reconciliation D1 point 4).
+func factoryDraftStateDidNotTake(e FactoryEffect, o FactoryObservation) bool {
+	if o.Error != "" || o.PR == nil || o.PR.Number <= 0 || o.PR.State != "open" {
+		return false
+	}
+	if e.ExpectedHead == "" || o.PR.HeadSHA != e.ExpectedHead || o.PR.BaseSHA != e.ExpectedBase {
+		return false
+	}
+	return o.PR.Draft != (e.Kind == "set_draft")
+}
+
+// factoryWorkerResumed reports the worker the observation shows running the
+// session a resume asked for: a live runtime of the item's worker whose session
+// is the one the journal recorded. That is the proof the resume its
+// cancellation interrupted completes with (D1).
+func factoryWorkerResumed(w FactoryWorker, obs FactoryObservation) (FactoryWorker, bool) {
+	live := false
+	for _, id := range obs.LiveRuntimes {
+		if id == w.AgentID {
+			live = true
+			break
+		}
+	}
+	if !live {
+		return FactoryWorker{}, false
+	}
+	for _, o := range obs.Workers {
+		if o.AgentID == w.AgentID && o.SessionID == w.SessionID && o.SpawnEffectID == w.SpawnEffectID {
+			return o, true
+		}
+	}
+	return FactoryWorker{}, false
+}
+
+// factoryCancelUnproved names the fact a mutating Git or forge effect a
+// cancellation interrupted left unproved, so the person reads what is missing
+// rather than a generic sentence (factory cancel reconciliation D2).
+func factoryCancelUnproved(e FactoryEffect, obs FactoryObservation) string {
+	if obs.Error != "" {
+		return "the observation could not be read: " + obs.Error
+	}
+	switch e.Kind {
+	case "seed":
+		return "the checkout was not observed clean at the approved base, so whether the seed commit landed is unproved"
+	case "publish":
+		return "the remote branch was not proven unchanged on a clean checkout, so whether the push landed is unproved"
+	case "restack":
+		return "the checkout was not proven standing at the head the journal recorded, so whether the restack rewrote the branch is unproved"
+	case "set_ready", "set_draft":
+		return "the pull request the observation read does not prove the " + e.Kind + " took effect"
+	}
+	return "the observation proves nothing about what the " + e.Kind + " step did"
+}
+
+// reconcileCancelInterrupted settles the item's newest effect that a
+// cancellation or a bridge shutdown left uncertain, from the evidence the
+// recovery pass already reads: the observation and the journal (factory cancel
+// reconciliation D1). It reports whether it handled the effect — a lifecycle
+// effect settled or sent again, a worker turn settled as not started, or a
+// mutating effect left to a person with the fact the observation lacks — so
+// false leaves the effect to the recovery decision exactly as it was before.
+//
+// It runs only after every proof the pass has, so an effect the observation
+// settles on its own terms — a seed that never ran, a publish that never
+// landed, a restack that refused, a turn the journal named — is never read as
+// a cancellation first.
+func (c *FactoryController) reconcileCancelInterrupted(item FactoryItem, e FactoryEffect, obs FactoryObservation) (FactoryItem, bool, error) {
+	if c.executing(e.ID) {
+		// The effect is running in this process: there is nothing to settle and
+		// nothing to send a second time (D1).
+		return item, false, nil
+	}
+	exhausted := factoryCancelRetries(item, e.Kind) >= factoryCancelRetryLimit
+	switch e.Kind {
+	case "park":
+		return c.reconcileCancelPark(item, e, obs, exhausted)
+	case "resume":
+		return c.reconcileCancelResume(item, e, obs, exhausted)
+	case "rerun":
+		// A re-run changed nothing locally: the forge's run is all it asked
+		// for, so it did not complete and the derivation asks again cleanly
+		// through the scheduler (D1).
+		if exhausted {
+			return c.escalateCancelInterrupted(item, e, "the forge re-run it asked for is still unrequested after "+fmt.Sprint(factoryCancelRetryLimit)+" attempts")
+		}
+		next, err := c.settleCancelNotRun(item, e, "the forge re-run it asked for was not sent")
+		return next, err == nil, err
+	case "describe":
+		if !factoryWorkerQuiet(obs) && !(e.Worker != nil && factoryWorkerGone(obs, e.Worker.AgentID)) {
+			// The worker may still be running the description turn: nothing is
+			// settled while its work is not proven quiet (D1).
+			return item, false, nil
+		}
+		if exhausted {
+			return c.escalateCancelInterrupted(item, e, "the worker was not proven quiet after "+fmt.Sprint(factoryCancelRetryLimit)+" interrupted description turns")
+		}
+		next, err := c.settleCancelNotRun(item, e, "the description turn it asked for did not run")
+		return next, err == nil, err
+	case "implement", "review":
+		if e.TurnID != "" {
+			// The journal named a turn: collecting it is the proof of what the
+			// step did, and a turn that ran is never sent a second time (D1).
+			return item, false, nil
+		}
+		if !factoryWorkerQuiet(obs) && !(e.Worker != nil && factoryWorkerGone(obs, e.Worker.AgentID)) {
+			// The worker's turn is neither proven idle nor proven taken by a
+			// restart: it may still be running, so nothing is sent again.
+			return item, false, nil
+		}
+		if exhausted {
+			return c.escalateCancelInterrupted(item, e, "the "+e.Kind+" turn it dispatched was interrupted and the worker was not proven to have started it after "+fmt.Sprint(factoryCancelRetryLimit)+" attempts")
+		}
+		// No turn was admitted and the worker runs nothing, so the step never
+		// started: it is completed as that definite outcome, which the
+		// derivation sends again in the same round with no round charged and
+		// no decision raised (D1).
+		next, err := c.settleCancelNotRun(item, e, "the worker was proven idle, so the turn was never admitted")
+		return next, err == nil, err
+	case "set_ready", "set_draft":
+		if !factoryDraftStateDidNotTake(e, obs) {
+			return c.escalateCancelInterrupted(item, e, factoryCancelUnproved(e, obs))
+		}
+		if exhausted {
+			return c.escalateCancelInterrupted(item, e, "the pull request still stands in the state before the "+e.Kind+" step after "+fmt.Sprint(factoryCancelRetryLimit)+" attempts")
+		}
+		// The pull request's own draft flag is the proof: it stands open at
+		// the head and base the step was derived for, still in the state the
+		// step would have changed, so the step never reached it and the
+		// derivation sends it again (D1 point 4).
+		next, err := c.settleCancelNotRun(item, e, "the pull request still stands in the state before the "+e.Kind+" step")
+		return next, err == nil, err
+	case "seed", "publish", "restack":
+		// The proofs that settle a mutating effect have already had their
+		// chance: what is left cannot be proved from the observation, so the
+		// person is told the fact that is missing (D1, D2).
+		return c.escalateCancelInterrupted(item, e, factoryCancelUnproved(e, obs))
+	}
+	return item, false, nil
+}
+
+// reconcileCancelPark settles a park a cancellation interrupted: it completes
+// when the worker is proven absent or parked, and is sent again when it is not
+// proven so.
+func (c *FactoryController) reconcileCancelPark(item FactoryItem, e FactoryEffect, obs FactoryObservation, exhausted bool) (FactoryItem, bool, error) {
+	if e.Worker == nil {
+		return item, false, nil
+	}
+	if factoryWorkerGone(obs, e.Worker.AgentID) || factoryCancelWorkerParked(item, *e.Worker, obs) {
+		next, err := c.completeCancelReconciled(item, e, FactoryOutcome{EffectID: e.ID, Confirmed: true},
+			"the worker is absent or confirmed parked")
+		return next, err == nil, err
+	}
+	if !factoryWorkerQuiet(obs) {
+		// The worker's turn is not proven idle: an unknown reading is never
+		// proof, and sending the park again could park a worker mid-turn, so
+		// nothing is sent while the reading is unknown or the turn runs (D1).
+		return item, false, nil
+	}
+	if exhausted {
+		return c.escalateCancelInterrupted(item, e, "the worker was not proven parked after "+fmt.Sprint(factoryCancelRetryLimit)+" interrupted park effects")
+	}
+	next, err := c.redispatchCancelReconciled(item, e, "the worker's parking is not confirmed yet")
+	return next, err == nil, err
+}
+
+// reconcileCancelResume settles a resume a cancellation interrupted: it
+// completes when the worker's session is live again, and is sent again when the
+// worker is proven absent and interrupted.
+func (c *FactoryController) reconcileCancelResume(item FactoryItem, e FactoryEffect, obs FactoryObservation, exhausted bool) (FactoryItem, bool, error) {
+	if e.Worker == nil {
+		return item, false, nil
+	}
+	if w, ok := factoryWorkerResumed(*e.Worker, obs); ok {
+		next, err := c.completeCancelReconciled(item, e, FactoryOutcome{EffectID: e.ID, Confirmed: true, Worker: &w},
+			"the worker has a live runtime on the session the resume reloads")
+		return next, err == nil, err
+	}
+	if !factoryWorkerGone(obs, e.Worker.AgentID) {
+		// Nothing proves the worker absent and interrupted, and a live worker
+		// is what a resume may not send again.
+		return item, false, nil
+	}
+	if exhausted {
+		return c.escalateCancelInterrupted(item, e, "the worker's resume stayed unconfirmed after "+fmt.Sprint(factoryCancelRetryLimit)+" attempts")
+	}
+	next, err := c.redispatchCancelReconciled(item, e, "the worker is absent and interrupted, so the resume is sent again")
+	return next, err == nil, err
+}
+
+// completeCancelReconciled completes a lifecycle effect a cancellation
+// interrupted with the confirmed outcome the observation proved, journaling the
+// evidence it read and clearing the recovery decision.
+func (c *FactoryController) completeCancelReconciled(item FactoryItem, e FactoryEffect, out FactoryOutcome, evidence string) (FactoryItem, error) {
+	copy := factoryCopy(item)
+	copy.Effects[len(copy.Effects)-1].Status = "dispatched"
+	next, err := CompleteFactoryEffect(copy, e.ID, out, c.now())
+	if err != nil {
+		return item, err
+	}
+	if next.Decision != nil && next.Decision.Kind == "recovery" {
+		next.Decision = nil
+	}
+	if next.State == "needs_input" || next.State == "recovering" {
+		next.State = factoryStateAfterRecovery(next.Effects[len(next.Effects)-1])
+	}
+	next.History = append(next.History, FactoryEvent{At: c.now(), Kind: factoryCancelReconciledEvent, EffectID: e.ID,
+		Message: "the " + e.Kind + " step a cancellation interrupted is settled from the observation: " + evidence})
+	saved, err := c.internalUpdate(item, factoryCancelReconciledEvent, func(dst *FactoryItem) error {
+		*dst = next
+		dst.Version = item.Version
+		return nil
+	})
+	return saved, err
+}
+
+// settleCancelNotRun completes an effect a cancellation interrupted before it
+// changed anything, as the confirmed-cancelled outcome it is: the step never
+// started, so the derivation sends it again through the scheduler with no round
+// charged and no decision raised (factory cancel reconciliation D1).
+//
+// The recovery decision the cancellation raised is cleared and the item returns
+// to the state its step runs in, exactly as a recovered step does. No decision
+// is raised for the error the effect records, because nothing about the work is
+// unknown: the outcome is the proof that the step did not run.
+func (c *FactoryController) settleCancelNotRun(item FactoryItem, e FactoryEffect, evidence string) (FactoryItem, error) {
+	return c.internalUpdate(item, factoryCancelReconciledEvent, func(dst *FactoryItem) error {
+		last := &dst.Effects[len(dst.Effects)-1]
+		if last.ID != e.ID || last.Status != "uncertain" {
+			return ErrFactoryConflict
+		}
+		msg := "the " + e.Kind + " step a cancellation interrupted did not run: " + evidence
+		last.Status = "completed"
+		last.Outcome = &FactoryOutcome{EffectID: e.ID, Error: msg, Confirmed: true}
+		if dst.Decision != nil && dst.Decision.Kind == "recovery" {
+			dst.Decision = nil
+		}
+		if dst.State == "needs_input" || dst.State == "recovering" {
+			dst.State = factoryStateAfterRecovery(*last)
+		}
+		dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: factoryCancelReconciledEvent, EffectID: e.ID,
+			Message: msg + "; the derivation runs the step again with no round charged"})
+		return nil
+	})
+}
+
+// redispatchCancelReconciled returns an effect a cancellation interrupted to
+// the step the scheduler dispatches from, so the same effect is sent again: the
+// recovery decision goes and the item returns to the state its step runs in.
+// Nothing is sent from here and no round is charged.
+func (c *FactoryController) redispatchCancelReconciled(item FactoryItem, e FactoryEffect, evidence string) (FactoryItem, error) {
+	return c.internalUpdate(item, factoryCancelReconciledEvent, func(dst *FactoryItem) error {
+		last := &dst.Effects[len(dst.Effects)-1]
+		if last.ID != e.ID || last.Status != "uncertain" {
+			return ErrFactoryConflict
+		}
+		last.Status = "prepared"
+		if dst.Decision != nil && dst.Decision.Kind == "recovery" {
+			dst.Decision = nil
+		}
+		if dst.State == "needs_input" || dst.State == "recovering" {
+			dst.State = factoryStateAfterRecovery(*last)
+		}
+		dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: factoryCancelReconciledEvent, EffectID: e.ID,
+			Message: "the " + e.Kind + " step a cancellation interrupted is sent again: " + evidence})
+		return nil
+	})
+}
+
+// factoryCancelCodeMissing reports whether the generic recovery path would
+// record the unconfirmed-outcome code for effect e — it reads the code for an
+// implement, describe or review effect — and the item's effect does not carry
+// it yet.
+func factoryCancelCodeMissing(item FactoryItem, e FactoryEffect) bool {
+	if e.Kind != "implement" && e.Kind != "describe" && e.Kind != "review" {
+		return false
+	}
+	for n := len(item.Effects) - 1; n >= 0; n-- {
+		if item.Effects[n].ID == e.ID {
+			return item.Effects[n].FailureCode == ""
+		}
+	}
+	return false
+}
+
+// escalateCancelInterrupted raises the person's recovery decision for an effect
+// a cancellation interrupted and reconciliation could not settle, naming the
+// fact that stayed unverified rather than a generic sentence (factory cancel
+// reconciliation D2). It also journals what was read, so the count the retry
+// budget starts from is the journal's own — once, because an escalation the
+// journal already records for this effect is never journalled a second time, and
+// the question already standing is raised no further.
+func (c *FactoryController) escalateCancelInterrupted(item FactoryItem, e FactoryEffect, fact string) (FactoryItem, bool, error) {
+	msg := "the " + e.Kind + " step a cancellation interrupted is still unconfirmed: " + fact
+	recorded := false
+	for _, h := range item.History {
+		if h.Kind == factoryCancelReconciledEvent && h.EffectID == e.ID && strings.Contains(h.Message, factoryCancelEscalatedMark) {
+			recorded = true
+			break
+		}
+	}
+	state := "recovering"
+	if item.State == "stopping" {
+		state = "stopping"
+	}
+	// The question already stands in the state the item keeps: nothing is
+	// written a second time for the same effect (D2).
+	if recorded && item.Decision != nil && item.Decision.Kind == "recovery" && item.Decision.Reason == msg && item.State == state && !factoryCancelCodeMissing(item, e) {
+		return item, true, nil
+	}
+	next, err := c.internalUpdate(item, factoryCancelReconciledEvent, func(dst *FactoryItem) error {
+		last := &dst.Effects[len(dst.Effects)-1]
+		if last.ID != e.ID || last.Status != "uncertain" {
+			return ErrFactoryConflict
+		}
+		if factoryCancelCodeMissing(*dst, e) {
+			// The generic recovery path records this code for the same kinds,
+			// so a surface reading the reason sees it here too.
+			last.FailureCode = factoryFailureOutcomeUnconfirmed
+		}
+		stopping := dst.State == "stopping"
+		if dst.Decision == nil || dst.Decision.Kind != "recovery" || dst.Decision.Reason != msg {
+			factoryDecision(dst, "recovery", msg, c.now())
+		}
+		if stopping {
+			// A person's stop was under way when the cancellation ended the
+			// effect: the item stays in its stop rather than parking itself
+			// on the recovery question, exactly as the generic path kept it.
+			dst.State = "stopping"
+		} else {
+			dst.State = "recovering"
+		}
+		if !recorded {
+			dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: factoryCancelReconciledEvent, EffectID: e.ID,
+				Message: msg + "; " + factoryCancelEscalatedMark})
+		}
+		return nil
+	})
+	if err != nil {
+		return item, false, err
+	}
+	return next, true, nil
 }
 
 // factoryAttestedWorker is the worker an attestation on item is about: the

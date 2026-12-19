@@ -726,6 +726,34 @@ void main() {
     expect(model.draft.priority, isNull);
   });
 
+  test('a reopened draft sets the handoff\u2019s priority', () {
+    final base = _handoff();
+    addTearDown(base.dispose);
+    final stored = WorkingDraftContent.fromJson({
+      ...base.draftContent.toJson(),
+      'priority': 'high',
+    });
+
+    // The picker defaults to the draft's priority, and the draft keeps it.
+    final model = _handoff(restoring: stored);
+    addTearDown(model.dispose);
+    expect(model.priority, FactoryPriority.high);
+    expect(model.draft.priority, 'high');
+    expect(model.draftContent.priority, 'high');
+
+    // A person can change it before handing off, and the change is saved.
+    model.setPriority(FactoryPriority.low);
+    expect(model.draft.priority, 'low');
+    expect(model.draftContent.priority, 'low');
+
+    // A draft written before priorities existed reopens at normal and stores no
+    // priority field at all.
+    final legacy = _handoff(restoring: base.draftContent);
+    addTearDown(legacy.dispose);
+    expect(legacy.priority, FactoryPriority.normal);
+    expect(legacy.draftContent.toJson().containsKey('priority'), isFalse);
+  });
+
   test('a stored route travels as stored until the profile is overridden', () {
     // Decision 2: the sheet sends the profile it shows. An inherited route is
     // the project's own object, overrides included; once the person picks

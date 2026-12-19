@@ -3635,6 +3635,12 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 	e.Status = "completed"
 	o := factoryCopy(outcome)
 	e.Outcome = &o
+	if strings.TrimSpace(o.Error) == "" {
+		// A turn that completed cleanly has no transport stall left to name:
+		// a retry that succeeded clears a previous attempt's StallCause, so a
+		// later synthesis does not report a stall for a turn that ended clean.
+		e.StallCause = ""
+	}
 	if len(o.Verification) > 0 {
 		// The criterion evidence a verification effect recorded is kept on the
 		// item; older entries stay as historical evidence (design D4).
@@ -4840,7 +4846,7 @@ func (c *FactoryController) Quiesce() error {
 					next.State = factoryDelegatedUncertain
 					last.Delegated = &next
 				}
-				factoryDecision(dst, "recovery", "bridge shut down before effect outcome was confirmed", c.now())
+				factoryDecision(dst, "recovery", factoryShutdownUnconfirmed, c.now())
 				return nil
 			})
 			if errors.Is(err, ErrFactoryConflict) {
@@ -7228,12 +7234,33 @@ func (c *FactoryController) finishContinuation(ctx context.Context, dispatched F
 	})
 }
 
+// factoryWorktreeCheckpointer is the part of an effects adapter that
+// checkpoints a stalled worker's uncommitted worktree changes to a WIP ref. An
+// adapter that offers none checkpoints nothing.
+type factoryWorktreeCheckpointer interface {
+	CheckpointWorkerWorktree(context.Context, FactoryItem, FactoryWorker, FactoryEffect) (string, error)
+}
+
 func (c *FactoryController) finishEffect(ctx context.Context, dispatched FactoryItem, e FactoryEffect, execute func(context.Context, FactoryItem, FactoryEffect) (FactoryOutcome, error)) error {
 	out, runErr := execute(ctx, dispatched, e)
 	if len(out.StackConflict) > 0 && dispatched.Stack != nil {
 		// The needs cannot share a base: the reason names each one by its
 		// title, which only the journal holds, so it is written here.
 		out.Error = factoryStackConflictReason(c.factoryNeedView(), *dispatched.Stack, out.StackConflict)
+	}
+	stallCause, stalled := factoryStreamStalled(runErr)
+	checkpoint := ""
+	if stalled && e.Worker != nil && e.Kind == "implement" {
+		// The stalled implementer turn's uncommitted worktree is checkpointed
+		// to a WIP ref before the retry is journalled, so the work is
+		// preserved if the retry stalls again or the item is discarded. A
+		// review or describe turn is not checkpointed: it must not move the
+		// head, so its writes are never committed to a WIP ref.
+		if cp, ok := c.effects.(factoryWorktreeCheckpointer); ok {
+			if head, cerr := cp.CheckpointWorkerWorktree(ctx, dispatched, *e.Worker, e); cerr == nil {
+				checkpoint = head
+			}
+		}
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -7371,6 +7398,12 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 			}
 			runErr = fmt.Errorf("%w: %v", ErrFactoryRefused, runErr)
 		}
+		if stallCause != "" {
+			// The turn's model provider cut its stream off: the same step is
+			// re-dispatched within a bounded, journalled retry budget rather
+			// than confirmed a worker failure for a transport stall.
+			return c.settleStreamStalled(dispatched, e, stallCause, checkpoint)
+		}
 		out.Error = runErr.Error()
 		out.EffectID = e.ID
 		var checkoutChanged *factoryReviewCheckoutChangedError
@@ -7467,6 +7500,59 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 	_, err = c.internalUpdate(dispatched, "complete", func(dst *FactoryItem) error { *dst = next; dst.Version = dispatched.Version; return nil })
 	if err == nil {
 		c.noteNewPulls(dispatched, next)
+		c.Wake()
+	}
+	return err
+}
+
+// settleStreamStalled records a worker turn its model provider's stalled stream
+// cut off. Nothing started and nothing about the work is unknown: the same step
+// is re-dispatched at the same round and head within a bounded, journalled
+// retry budget (factoryStallRetryLimit), charging no repair round and raising
+// no decision. When the budget is spent the turn is confirmed a worker failure
+// whose reason names the transport cause.
+//
+// The caller holds c.mu.
+func (c *FactoryController) settleStreamStalled(item FactoryItem, e FactoryEffect, cause, checkpoint string) error {
+	_, err := c.internalUpdate(item, "stall_retry", func(dst *FactoryItem) error {
+		last := &dst.Effects[len(dst.Effects)-1]
+		if last.ID != e.ID || last.Status != "dispatched" {
+			return ErrFactoryConflict
+		}
+		// A stall that found nothing to preserve clears an earlier retry's
+		// checkpoint: the worktree was clean, so the retry's own commits are
+		// already where a later retry continues from, and a stale checkpoint
+		// would reset the branch back off them.
+		last.Checkpoint = checkpoint
+		if last.StallRetries < factoryStallRetryLimit {
+			last.StallRetries++
+			last.StallCause = cause
+			if d := last.Delegated; d != nil && d.State == factoryDelegatedDispatched {
+				// A delegated continuation resumes only from prepared: the same
+				// transition the other settle paths apply, so the scheduler
+				// advances the stalled continuation and it is not stuck in
+				// flight.
+				next := *d
+				next.State = factoryDelegatedPrepared
+				last.Delegated = &next
+			} else {
+				last.Status = "prepared"
+			}
+			dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "stall_retry", EffectID: e.ID, Message: cause})
+			return nil
+		}
+		// Past the budget the turn is confirmed a worker failure through the
+		// normal completion path, so the criterion evidence, the history event
+		// and the prefixed reason the status projection reads are the same as
+		// any other completed worker effect's.
+		next, err := CompleteFactoryEffect(*dst, e.ID, FactoryOutcome{EffectID: e.ID, Error: cause, Confirmed: true}, c.now())
+		if err != nil {
+			return err
+		}
+		*dst = next
+		return nil
+	})
+	if err == nil {
 		c.Wake()
 	}
 	return err

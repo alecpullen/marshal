@@ -51,12 +51,16 @@ import 'package:marshal_app/src/client/contract.g.dart'
         UsageTotals,
         AuditEvent,
         DiskStatus,
+        WireBand,
+        WireBandEntity,
         WireCall,
+        WireChildSummary,
         WireCompletion,
         WireMessage,
         WireNode,
         WireReceipt,
         WireStep,
+        WireTask,
         WireTool,
         SubagentCancelResult,
         SubagentSteerResult;
@@ -174,11 +178,13 @@ import 'package:marshal_app/src/ui/inspector/terminal_tab.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/overview/overview.dart';
 import 'package:marshal_app/src/model/marshal_access_model.dart';
+import 'package:marshal_app/src/ui/project/backlog_tab.dart';
 import 'package:marshal_app/src/ui/project/project_page.dart';
 import 'package:marshal_app/src/ui/pulls/pulls_place.dart';
 import 'package:marshal_app/src/ui/shell/first_run.dart';
 import 'package:marshal_app/src/ui/shell/placeholder.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
+import 'package:marshal_app/src/ui/thread/child_panel.dart';
 import 'package:marshal_app/src/ui/thread/command_result.dart';
 import 'package:marshal_app/src/ui/factory/approve_together_sheet.dart';
 import 'package:marshal_app/src/ui/factory/checks_tab.dart';
@@ -4682,6 +4688,21 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'thread · overview with a work plan and five agents',
+    ready: () => _threadScreen(
+      store: StackStore.seeded(_overviewSnapshot()),
+      inspector: _inspectorState(tab: InspectorTab.overview),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _threadScreen(
+          state: kind,
+          store: StackStore.seeded(_overviewSnapshot()),
+          inspector: _inspectorState(tab: InspectorTab.overview),
+        ),
+    },
+  ),
+  ScreenCase(
     name: 'thread with a review head',
     ready: () => _threadScreen(pull: _threadPull()),
     states: {
@@ -4718,6 +4739,18 @@ final screens = <ScreenCase>[
       states: {
         for (final kind in requiredStates)
           kind: () => _childScreen(childState: childState, state: kind),
+      },
+    ),
+  // A child read beside its parent (supervision D3): the parent's own
+  // conversation and the child's panel, with its own messages and the two
+  // controls it names by ID and assignment.
+  for (final childState in ChildState.values)
+    ScreenCase(
+      name: 'a child beside its parent · ${childState.name}',
+      ready: () => _childSideScreen(childState: childState),
+      states: {
+        for (final kind in requiredStates)
+          kind: () => _childSideScreen(childState: childState, state: kind),
       },
     ),
   ScreenCase(
@@ -4914,7 +4947,21 @@ final views = <ScreenCase>[
     ready: _commandResultView,
     states: const {},
   ),
+  // The backlog with mixed priorities, and one entry's sheet with its
+  // priority picker open (queue page D4).
+  ScreenCase(
+    name: 'project · backlog · priority picker',
+    ready: _backlogPriorityPicker,
+    states: const {},
+  ),
 ];
+
+/// One backlog entry's sheet with its priority picker open: the row menu a
+/// person opens to set the entry's tier.
+Widget _backlogPriorityPicker() => Builder(
+  builder: (context) =>
+      backlogEntrySheet(context, _backlogModel(), 'entry-1', now: shellNow),
+);
 
 /// The app with nothing reachable yet (native apps D3, D6): the add-a-host form
 /// itself, which is what a phone with no host added opens on.
@@ -5039,7 +5086,7 @@ Widget _recoveryPanel({StateKind? state}) => FleetRecoveryPanel(
 
 /// The inspector the screen cases show, with each tab's frame placeholder
 /// until the task that builds that tab supplies its body.
-InspectorState _inspectorState({InspectorTab tab = InspectorTab.changes}) =>
+InspectorState _inspectorState({InspectorTab tab = InspectorTab.overview}) =>
     InspectorState(tab: tab);
 
 /// The node the inspector's Inspect tab shows.
@@ -5220,6 +5267,138 @@ StackSnapshot _threadSnapshot() => StackSnapshot(
   ],
 );
 
+/// The stack the Overview cases draw: a five-step work plan, a stale signal
+/// and five children, one of them a job the projection never shows.
+StackSnapshot _overviewSnapshot() => StackSnapshot(
+  sessionID: 's-1',
+  rev: 3,
+  roots: const ['turn:1'],
+  nodes: const [
+    WireNode(
+      id: 'turn:1',
+      kind: 'turn',
+      children: ['msg:1', 'step:1', 'step:2'],
+    ),
+    WireNode(
+      id: 'msg:1',
+      kind: 'message',
+      parent: 'turn:1',
+      message: WireMessage(
+        role: 'user',
+        content: 'Clean up the test fixtures nobody uses any more.',
+      ),
+    ),
+    WireNode(
+      id: 'step:1',
+      kind: 'step',
+      parent: 'turn:1',
+      step: WireStep(
+        headline: 'Mapped the fixtures and who reads them',
+        startedAt: 1000,
+        endedAt: 42000,
+      ),
+    ),
+    WireNode(
+      id: 'step:2',
+      kind: 'step',
+      parent: 'turn:1',
+      live: true,
+      step: WireStep(
+        headline: 'Removed the fixtures nobody reads',
+        startedAt: 42000,
+      ),
+    ),
+    WireNode(
+      id: 'band',
+      kind: 'band',
+      band: WireBand(
+        done: 1,
+        total: 5,
+        stale: true,
+        staleAgeMs: 300000,
+        staleSince: 1000,
+        tasks: [
+          WireTask(
+            id: 't1',
+            content: 'Map the fixtures and who reads them',
+            status: 'completed',
+            ref: 'step:1',
+            startedAt: 1000,
+            completedAt: 42000,
+            workMs: 41000,
+          ),
+          WireTask(
+            id: 't2',
+            content: 'Remove the fixtures nobody reads',
+            status: 'in_progress',
+            ref: 'step:2',
+            startedAt: 42000,
+            workMs: 48000,
+          ),
+          WireTask(
+            id: 't3',
+            content: 'Run the gate and record its checks',
+            status: 'pending',
+          ),
+          WireTask(
+            id: 't4',
+            content: 'Update the fixtures the gate named',
+            status: 'pending',
+          ),
+          WireTask(
+            id: 't5',
+            content: 'Write down what changed',
+            status: 'pending',
+          ),
+        ],
+        children: [
+          WireChildSummary(
+            id: 1,
+            status: 'running',
+            label: 'ui',
+            headline: 'Reading the layout',
+            model: 'deepseek-v4.1-flash',
+            provider: 'ollama-cloud',
+            drillable: true,
+          ),
+          WireChildSummary(
+            id: 2,
+            status: 'running',
+            label: 'api',
+            headline: 'Checking the route',
+            model: 'deepseek-v4.1-flash',
+            provider: 'ollama-cloud',
+            drillable: true,
+          ),
+          WireChildSummary(
+            id: 3,
+            status: 'done',
+            label: 'tests',
+            headline: 'Finished the suite',
+            model: 'deepseek-v4.1-flash',
+            provider: 'ollama-cloud',
+          ),
+          WireChildSummary(
+            id: 4,
+            status: 'done',
+            label: 'docs',
+            headline: 'Updated the guide',
+          ),
+          WireChildSummary(
+            id: 5,
+            status: 'failed',
+            label: 'review',
+            headline: 'The gate failed',
+          ),
+        ],
+        entities: [
+          WireBandEntity(ref: 'job-9', label: 'Build', detail: 'make'),
+        ],
+      ),
+    ),
+  ],
+);
+
 /// The pull request the review-head case draws: a ready one from the thread
 /// the case shows.
 PullView _threadPull() => _pull(
@@ -5297,7 +5476,10 @@ model.Ask _budgetAsk() => model.Ask(
 /// the child is past running — the completion that ended it (agent control,
 /// decision 2: a child's state is read from the parent's tree, and the row
 /// cannot say it — the call returned when the child started).
-StackSnapshot _childParentSnapshot(ChildState state) => StackSnapshot(
+StackSnapshot _childParentSnapshot(
+  ChildState state, {
+  String summaryLine = 'started as subagent 7',
+}) => StackSnapshot(
   sessionID: 's-1',
   rev: 4,
   roots: const ['turn:9'],
@@ -5311,7 +5493,7 @@ StackSnapshot _childParentSnapshot(ChildState state) => StackSnapshot(
           'completion:9',
       ],
     ),
-    const WireNode(
+    WireNode(
       id: 'tool:9',
       kind: 'tool',
       parent: 'turn:9',
@@ -5324,7 +5506,7 @@ StackSnapshot _childParentSnapshot(ChildState state) => StackSnapshot(
           WireCall(
             callID: 'c1',
             target: 'the callers scan',
-            summaryLine: 'started as subagent 7',
+            summaryLine: summaryLine,
           ),
         ],
       ),
@@ -5412,6 +5594,52 @@ Widget _childScreen({required ChildState childState, StateKind? state}) {
     parentTitle: 'Clean up the test fixtures',
     onBack: () {},
     onOpenSubagent: (_) {},
+  );
+}
+
+/// A child read beside its parent (supervision D3): the parent's own
+/// conversation, and the child's panel in the column beside it — its own
+/// messages, its own work plan and the two controls it names by ID and
+/// assignment.
+Widget _childSideScreen({required ChildState childState, StateKind? state}) {
+  final parent = StackStore.seeded(
+    StackSnapshot(
+      sessionID: 's-1',
+      rev: 4,
+      roots: const ['turn:9'],
+      // The launch row's result is short enough for the narrow layout at text
+      // ×2: the kit's tool row holds a long result at its natural width,
+      // which this reference case does not need to repeat.
+      nodes: _childParentSnapshot(childState, summaryLine: 'subagent 7').nodes,
+    ),
+  );
+  final store = StackStore.seeded(_childSnapshot());
+  final child = ChildThreadModel(
+    sessionId: 's-1',
+    subagentId: 7,
+    parent: parent,
+    store: store,
+    steer: (message, requestId) async =>
+        SubagentSteerResult(requestID: requestId, status: 'accepted'),
+    cancel: () async => const SubagentCancelResult(cancelled: true),
+  );
+  // Stopping is the model's own path: the cancel is acknowledged and the
+  // completion has not arrived, which is exactly what the fixture asks for.
+  if (childState == ChildState.stopping) unawaited(child.requestCancel());
+  return ThreadScreen(
+    thread: _threadRef,
+    store: parent,
+    view: ThreadViewState(),
+    state: state,
+    onOpenSubagent: (_) {},
+    side: ChildPanel(
+      child: child,
+      thread: _threadRef,
+      view: ThreadViewState(),
+      onExpand: () {},
+      onClose: () {},
+    ),
+    onCloseSubagent: () {},
   );
 }
 
@@ -7569,19 +7797,22 @@ ProjectModel _projectModel() => ProjectModel(
 
 /// The bridge's answer for the fixture's backlog, as JSON: two entries the
 /// person and a client added, one started, one finished, and one the bridge
-/// filed from a review finding.
+/// filed from a review finding — with mixed priorities, so one row shows each
+/// tier and a normal row stays silent.
 const _backlogEntries =
     '{"entries":['
     '{"id":"entry-1","projectRoot":"/home/u/alpha","title":"Tidy the docs",'
     '"notes":"The readme first.","tags":["docs"],"rank":"a0","state":"open",'
+    '"priority":"high",'
     '"source":{"kind":"person"},"version":1,'
     '"createdAt":"2026-11-16T04:00:00Z","updatedAt":"2026-11-16T04:00:00Z"},'
     '{"id":"entry-2","projectRoot":"/home/u/alpha","title":"Add a lint rule",'
-    '"tags":["ci"],"rank":"a1","state":"open",'
+    '"tags":["ci"],"rank":"a1","state":"open","priority":"low",'
     '"source":{"kind":"client","clientId":"Claude Code"},"version":1,'
     '"createdAt":"2026-11-16T05:00:00Z","updatedAt":"2026-11-16T05:00:00Z"},'
     '{"id":"entry-3","projectRoot":"/home/u/alpha",'
     '"title":"Drop the old panel","rank":"a2","state":"started",'
+    '"priority":"urgent",'
     '"source":{"kind":"person"},"started":{"draftId":"draft-1"},"version":2,'
     '"createdAt":"2026-11-15T04:00:00Z","updatedAt":"2026-11-16T04:00:00Z"},'
     '{"id":"entry-4","projectRoot":"/home/u/alpha","title":"Ship the intake",'
@@ -7590,7 +7821,7 @@ const _backlogEntries =
     '{"id":"entry-5","projectRoot":"/home/u/alpha","title":"Name it plainly",'
     '"notes":"call it done\\n\\n- Where: internal/x.go:42\\n- Severity: nit\\n'
     '- Item: Draft the intake (item-1)\\n- Round: 1, head head-1",'
-    '"tags":["review","nit"],"rank":"a4","state":"open",'
+    '"tags":["review","nit"],"rank":"a4","state":"open","priority":"urgent",'
     '"links":[{"kind":"finding","ref":"item-1/1/0","title":"Name it plainly"},'
     '{"kind":"item","ref":"item-1","title":"Draft the intake"}],'
     '"source":{"kind":"factory"},"version":1,'

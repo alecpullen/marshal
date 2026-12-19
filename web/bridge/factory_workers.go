@@ -431,8 +431,10 @@ func (e *factoryReviewCheckoutChangedError) Unwrap() error { return ErrFactoryIn
 // factoryReviewCheckoutStaleError is the reviewer checkout mismatch when the
 // checkout head is readable and off the one the review was dispatched for, but
 // the worker's idle state is not proven: the outcome stays uncertain and the
-// recovery decision stands (factory stop recovery R2). It carries the same
-// machine-readable code the proven mismatch does.
+// recovery decision stands (factory stop recovery R2). It records the
+// outcome_unconfirmed code, never the review_checkout_changed code a proved
+// idle mismatch carries, because the copy must not claim a replacement the
+// bridge cannot promise while the reviewer may still be running.
 type factoryReviewCheckoutStaleError struct {
 	Expected string
 	Head     string

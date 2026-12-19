@@ -21,10 +21,10 @@ import '../kit/kit.dart';
 import '../pulls/pull_facts.dart';
 import 'child_panel.dart';
 import 'review_head.dart';
+import 'session_progress.dart';
 import 'thread_composer.dart';
 import 'thread_header.dart';
 import 'transcript.dart';
-import 'work_plan.dart';
 
 /// One browse key: what it does, and the words its tooltip uses.
 @immutable
@@ -908,9 +908,10 @@ class _ThreadScreenState extends State<ThreadScreen> {
                   onOpenSubagent: widget.onOpenSubagent,
                 ),
         ),
-        // On phones the compact plan remains in the parent page while the
-        // inspector's sheet is closed, above the composer (§5, D2).
-        _planStrip(context, store),
+        // The compact step and activity strip stays above the composer,
+        // whatever the inspector's width (design.md D4): the active step,
+        // the running count and what waits on the person stay in reach.
+        _progressStrip(context, store),
         // An agent stopped at its budget says why its next prompt would be
         // refused, above the field it would be typed in (agent control,
         // decision 4).
@@ -1208,6 +1209,10 @@ class _ThreadScreenState extends State<ThreadScreen> {
                   },
                 ),
         ),
+        // An expanded inspector leaves the conversation only step
+        // headlines, so the strip above the composer is the one place the
+        // session's progress stays in reach (design.md D4).
+        _progressStrip(context, store),
         _composer(),
       ],
     );
@@ -1322,31 +1327,26 @@ class _ThreadScreenState extends State<ThreadScreen> {
     now: widget.now,
   );
 
-  /// The compact work plan above the composer, on phones while the
-  /// inspector's sheet is closed. It is independent of the sheet's overview.
+  /// The compact step and activity strip above the composer (design.md D4).
   ///
-  /// The running count and the path to the subagents list stay here even
-  /// when the dock is closed (D3), and the active step and count stay at
-  /// 390 px even when descriptions truncate (D1).
-  Widget _planStrip(BuildContext context, StackStore store) {
-    if (widget.inspector == null || _inspectorTabs.isEmpty) {
-      return const SizedBox.shrink();
-    }
-    if (MediaQuery.sizeOf(context).width >= Layout.medium) {
-      return const SizedBox.shrink();
-    }
+  /// It is independent of the inspector: a phone's sheet being shut, a desk's
+  /// column being collapsed or docked and a thread with no inspector at all
+  /// each draw the strip. What a surface already showing carries is left to
+  /// it, so the plan and the running count are never drawn twice:
+  ///
+  /// - the plan belongs to this strip unless a desk's docked or expanded
+  ///   column is drawing it in Overview;
+  /// - the running count belongs to this strip only where no other surface
+  ///   shows it: the header carries it while a desk's dock is collapsed
+  ///   (D3), and the Overview panel while a phone's sheet or a desk's
+  ///   column is open.
+  Widget _progressStrip(BuildContext context, StackStore store) {
     final overview = SessionOverview.fromStack(
       store,
       thread: widget.thread,
       historical: widget.thread.closed,
     );
-    final hasPlan = overview.total > 0;
     final hasList = _inspectorTabs.contains(InspectorTab.overview);
-    if (!hasPlan && !hasList) return const SizedBox.shrink();
-    final showCount = hasList && !_sheetOpen;
-    // Without a plan the strip is nothing but the running count, so nothing
-    // stays in the parent page while the sheet shows the count itself.
-    if (!hasPlan && !showCount) return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.fromLTRB(
         Layout.pageSide,
@@ -1359,35 +1359,92 @@ class _ThreadScreenState extends State<ThreadScreen> {
         heightFactor: 1,
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: Layout.reading),
-          child: hasPlan
-              // The running count shares the plan's footer row, so the
-              // compact strip adds no height of its own over the plan.
-              ? WorkPlan(
-                  overview: overview,
-                  session: (store.sessionId, store.subagentId),
-                  onOpenTask: _jumpToTask,
-                  runningCount: showCount ? overview.runningCount : null,
-                  onShowSubagents: showCount ? _showSubagents : null,
-                )
-              : Align(
-                  alignment: Alignment.centerLeft,
-                  child: Tip(
-                    message: 'Show the subagents',
-                    child: Btn(
-                      '${overview.runningCount} running',
-                      onTap: _showSubagents,
-                    ),
-                  ),
-                ),
+          child: SessionProgress(
+            overview: overview,
+            pending: _pendingCount,
+            connection: _connectionWords,
+            waiting: _waitWords,
+            showPlan: _stripShowsPlan,
+            showCount: hasList && _stripOwnsCount,
+            session: (store.sessionId, store.subagentId),
+            onOpenPlan: _openPlan,
+            onOpenSubagents: _showSubagents,
+            onOpenTask: _jumpToTask,
+          ),
         ),
       ),
     );
   }
 
-  /// Shows the subagents list: chooses Overview and opens the docked column
-  /// when it is collapsed, or the sheet when the window is narrow (D3). It
-  /// is the path the running count offers while the panel is not visible.
-  void _showSubagents() {
+  /// Whether the strip draws the plan: every thread draws it except a desk
+  /// whose docked or expanded inspector column is drawing the same plan in
+  /// Overview.
+  bool get _stripShowsPlan {
+    final inspector = widget.inspector;
+    if (inspector == null || _inspectorTabs.isEmpty) return true;
+    if (_inspectorTabs.contains(InspectorTab.overview) == false) return true;
+    if (_inspectorBelowBreakpoint) return true;
+    return inspector.width == InspectorWidth.collapsed;
+  }
+
+  /// Whether the strip is the one showing the running count. A phone's sheet
+  /// carries it while it is open, a desk's panel carries it while its column
+  /// is open, and the header carries it while a desk's dock is collapsed
+  /// (D3) — so the strip owns it only where none of them does.
+  bool get _stripOwnsCount {
+    final inspector = widget.inspector;
+    if (inspector == null || _inspectorTabs.isEmpty) return true;
+    if (_inspectorBelowBreakpoint) return !_sheetOpen;
+    return false;
+  }
+
+  /// How many requests wait on the person right now: the asks the
+  /// transcript pins as of the screen's clock (design.md D4: approvals are
+  /// action needed). A budget pause has its own banner above the field, so
+  /// it is never counted here.
+  int get _pendingCount {
+    final now = widget.now ?? DateTime.now();
+    return widget.asks
+        .where(
+          (ask) =>
+              ask.kind != asks_model.AskKind.budgetPaused &&
+              ask.since.isBefore(now),
+        )
+        .length;
+  }
+
+  /// The session's own reported wait in words (design.md D4: explicit
+  /// waiting), or null when it reports none. A running child never makes
+  /// the parent wait, so nothing here is read from the children — only the
+  /// thread's own status, and only when the pending approvals do not
+  /// already account for it.
+  String? get _waitWords {
+    if (widget.thread.status != model.ThreadStatus.needsYou) return null;
+    if (_pendingCount > 0) return null;
+    return 'Waiting for you';
+  }
+
+  /// The words a connection that is not live reports, or null while the
+  /// transcript holds its snapshot (design.md D4: connectivity outranks the
+  /// current work). A store that cannot be read says so in its own state's
+  /// words rather than the strip's.
+  String? get _connectionWords => switch (widget.store.status) {
+    StackStatus.ready => null,
+    StackStatus.loading => 'Connecting to the session…',
+    StackStatus.error =>
+      widget.store.failure ?? 'The connection to the session was lost.',
+    StackStatus.unsupported => null,
+    StackStatus.gone => null,
+  };
+
+  /// Opens the plan the strip's step ordinal names: the inspector on
+  /// Overview, at the docked width when the column is collapsed and the
+  /// sheet below the breakpoint.
+  void _openPlan() => _showOverview();
+
+  /// Shows the inspector's Overview: the column at the docked width when it
+  /// is collapsed, and the sheet below the breakpoint.
+  void _showOverview() {
     final inspector = widget.inspector;
     if (inspector == null) return;
     if (!_inspectorTabs.contains(InspectorTab.overview)) return;
@@ -1397,6 +1454,11 @@ class _ThreadScreenState extends State<ThreadScreen> {
     }
     if (_inspectorBelowBreakpoint) unawaited(_openInspector());
   }
+
+  /// Shows the subagents list: chooses Overview and opens the docked column
+  /// when it is collapsed, or the sheet when the window is narrow (D3). It
+  /// is the path the running count offers while the panel is not visible.
+  void _showSubagents() => _showOverview();
 
   /// Moves the browse cursor to a plan step's first recorded beat, unfolding
   /// any ancestor the person folded away. It uses the transcript's existing

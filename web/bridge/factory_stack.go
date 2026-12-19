@@ -453,6 +453,13 @@ func factoryRestackRePlanOwed(i FactoryItem) bool {
 	if i.Stack == nil || i.Decision != nil {
 		return false
 	}
+	if factoryRestackRefusedUncleanSettled(i) {
+		// The restack refused on its own precondition and never tried to make
+		// a base: the conflict it was to repair is not what failed, so the
+		// plan is not re-planned. The implementer's round comes first, whose
+		// uncommitted work is why the restack refused.
+		return false
+	}
 	last := factoryLastEffect(i)
 	return last != nil && last.Kind == "restack" && last.Status == "completed" && last.Outcome != nil &&
 		last.Outcome.Error != "" && last.Outcome.BaseSHA == ""

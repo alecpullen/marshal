@@ -1155,6 +1155,12 @@ func isGitExit(err error, code int) bool {
 // (factoryRestackRefusedOnBase), so the one constant is what both sides name.
 const factoryRestackNotOnBase = "the checkout does not stand on"
 
+// factoryRestackRequiresClean is the refusal Restack answers, before it changes
+// anything, when the implementer's checkout is not clean on the item's own
+// branch. Recovery reads the journalled text of that refusal back
+// (factoryRestackRefusedUnclean), so the one constant is what both sides name.
+const factoryRestackRequiresClean = "restack requires clean owned branch"
+
 // Restack replays the item's own commits — everything after oldBase — onto
 // newBase in the implementer's checkout, and publishes nothing: the controller
 // journales the new base and the item's next step publishes it (spec §4.3).
@@ -1180,7 +1186,7 @@ func (g *factoryGit) Restack(ctx context.Context, item FactoryItem, worker Facto
 		return "", "", nil, err
 	}
 	if branch != item.Branch || dirty {
-		return "", "", nil, fmt.Errorf("factory: restack requires clean owned branch")
+		return "", "", nil, fmt.Errorf("factory: %s", factoryRestackRequiresClean)
 	}
 	repo, ok := g.fleet.ws.Repo(item.RepoID)
 	if !ok {

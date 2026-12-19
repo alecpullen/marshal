@@ -4069,7 +4069,15 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                     host: order.host,
                     id: id,
                     title: orderTitle,
-                    subtitle: '${order.host} · ${order.code}',
+                    subtitle: '${order.workHost} · ${order.code}',
+                    // A host the home cannot reach has no session anything
+                    // can read now: the popup shows the last transcript the
+                    // home can read and says it is stale (multi-host
+                    // factory design H9, decision 3).
+                    unreachableHost: order.unreachableSince != null &&
+                            order.placedHost.isNotEmpty
+                        ? order.placedHost
+                        : null,
                   ),
                 );
               },
@@ -4157,8 +4165,13 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           final resolvedId = worker.sessionID.isNotEmpty
               ? worker.sessionID
               : worker.agentID;
+          // The worker's session lives on the host its item was placed on,
+          // not on the daemon that holds the item's record: opening it goes
+          // there through the relay (multi-host factory design H9, decision
+          // 3).
+          final placedHost = (item.placement?.name ?? '').trim();
           return model.ThreadRef(
-            host: host,
+            host: placedHost.isEmpty ? host : placedHost,
             id: resolvedId,
             project: item.projectRoot,
             title: title ?? '${roleWords(worker.role)} · $itemTitle',
@@ -4192,6 +4205,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     String? subtitle,
     model.ThreadStatus? status,
     int? subagentId,
+    String? unreachableHost,
   }) async {
     // What the modal shows is read again each time the fleet or the factory
     // changes: it is a route, outside this screen's subtree, so a status read
@@ -4249,12 +4263,17 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     final worker = _factoryWorkerOn(host, id);
     // A worker the item's record cannot place — no effect read yet — keeps the
     // session read, as one that is working does.
+    //
+    // An unreachable host's worker has no session anything can read now, so it
+    // shows the last transcript the home can read and says it is stale
+    // (multi-host factory design H9, decision 3).
     final stored =
-        subagentId == null &&
-        worker != null &&
-        (worker.state == WorkerState.parked ||
-            worker.state == WorkerState.finished ||
-            worker.state == WorkerState.failed);
+        unreachableHost != null ||
+        (subagentId == null &&
+            worker != null &&
+            (worker.state == WorkerState.parked ||
+                worker.state == WorkerState.finished ||
+                worker.state == WorkerState.failed));
     final factory = widget.factory;
     await Sheet.showLive<void>(
       context,
@@ -4286,10 +4305,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                   ),
                 )
               : _ParkedModalTranscript(
-                  build: () => parkedFor(host, worker.agentID),
+                  build: () => parkedFor(host, worker?.agentID ?? id),
                   density: widget.density,
                   now: widget.store.now,
                   host: host,
+                  unreachableHost: unreachableHost,
                   live: () => liveBody(resolve()),
                 ),
         );
@@ -7164,6 +7184,7 @@ class _ParkedModalTranscript extends StatefulWidget {
     required this.now,
     required this.host,
     required this.live,
+    this.unreachableHost,
   });
 
   final ParkedTranscriptStore Function() build;
@@ -7171,6 +7192,11 @@ class _ParkedModalTranscript extends StatefulWidget {
   final DateTime now;
   final String host;
   final Widget Function() live;
+
+  /// The host the home cannot reach, when that is why the stored transcript
+  /// is shown: it is the last the home can read, and it is stale (multi-host
+  /// factory design H9, decision 3).
+  final String? unreachableHost;
 
   @override
   State<_ParkedModalTranscript> createState() => _ParkedModalTranscriptState();
@@ -7192,6 +7218,7 @@ class _ParkedModalTranscriptState extends State<_ParkedModalTranscript> {
     now: widget.now,
     host: widget.host,
     live: widget.live,
+    unreachableHost: widget.unreachableHost,
   );
 }
 

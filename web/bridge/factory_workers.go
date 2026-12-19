@@ -410,6 +410,52 @@ func (w *factoryWorkers) recordTurn(item FactoryItem, effect FactoryEffect, turn
 	}
 }
 
+// factoryReviewCheckoutChangedError is the definite invalid review a reviewer's
+// own turn proves when the exact worker is owned, its turn and active work are
+// idle, and its checkout head is readable and off the head the review was
+// dispatched for (factory stop recovery F2, R2). It unwraps to
+// ErrFactoryInvalidResult, so Execute and Continue never wrap it as an
+// uncertain outcome, and the controller recognises it by type and never by its
+// prose.
+type factoryReviewCheckoutChangedError struct {
+	Expected string
+	Head     string
+}
+
+func (e *factoryReviewCheckoutChangedError) Error() string {
+	return "factory: reviewer checkout head changed"
+}
+
+func (e *factoryReviewCheckoutChangedError) Unwrap() error { return ErrFactoryInvalidResult }
+
+// factoryReviewCheckoutStaleError is the reviewer checkout mismatch when the
+// checkout head is readable and off the one the review was dispatched for, but
+// the worker's idle state is not proven: the outcome stays uncertain and the
+// recovery decision stands (factory stop recovery R2). It records the
+// outcome_unconfirmed code, never the review_checkout_changed code a proved
+// idle mismatch carries, because the copy must not claim a replacement the
+// bridge cannot promise while the reviewer may still be running.
+type factoryReviewCheckoutStaleError struct {
+	Expected string
+	Head     string
+}
+
+func (e *factoryReviewCheckoutStaleError) Error() string {
+	return "factory: reviewer checkout head changed"
+}
+
+// factoryReviewerIdleStale reports whether the observation proves the reviewer
+// between turns on a checkout head off the one the review was dispatched for:
+// the runtime, the turn and the active work are known idle, and the checkout
+// head is readable and differs from the effect's expected head. Any unknown
+// reading is no proof.
+func factoryReviewerIdleStale(obs FactoryObservation, effect FactoryEffect) bool {
+	if !obs.RuntimeKnown || !obs.TurnIdle || !obs.ActiveWorkKnown || !obs.WorkIdle {
+		return false
+	}
+	return obs.HeadSHA != "" && obs.HeadSHA != effect.ExpectedHead
+}
+
 // completeWorkerTurn finishes a worker turn from the stack it left behind: the
 // delegated children it launched, the report it wrote, the checkout evidence
 // and the integration proof. Execute and Collect both end here, so a step
@@ -446,7 +492,21 @@ func (w *factoryWorkers) completeWorkerTurn(ctx context.Context, result FactoryO
 		return result, fmt.Errorf("factory: checkout Git state unavailable")
 	}
 	if worker.Role == "reviewer" && obs.HeadSHA != effect.ExpectedHead {
-		return result, fmt.Errorf("factory: reviewer checkout head changed")
+		result.Report = nil
+		if factoryReviewerIdleStale(obs, effect) {
+			// The exact reviewer is owned and idle and its checkout stands on a
+			// head other than the one the review was dispatched for: a definite
+			// invalid review, not an unknown outcome (factory stop recovery
+			// F2, R2). The report is discarded as evidence no one can use.
+			result.FailureCode = factoryFailureReviewCheckoutChanged
+			return result, &factoryReviewCheckoutChangedError{Expected: effect.ExpectedHead, Head: obs.HeadSHA}
+		}
+		// Without the idle proof the recovery decision stands, so the outcome
+		// is the one the bridge cannot confirm — never the replacement the
+		// copy for a proved stale checkout promises (factory stop recovery
+		// R2, R3, D2).
+		result.FailureCode = factoryFailureOutcomeUnconfirmed
+		return result, &factoryReviewCheckoutStaleError{Expected: effect.ExpectedHead, Head: obs.HeadSHA}
 	}
 	if effect.Kind == "describe" && (effect.ExpectedHead == "" || obs.HeadSHA != effect.ExpectedHead) {
 		// The describe step only rewrites the narration; a head that moved while
@@ -1590,7 +1650,20 @@ func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect 
 		return result, fmt.Errorf("factory: checkout Git state unavailable")
 	}
 	if worker.Role == "reviewer" && obs.HeadSHA != effect.ExpectedHead {
-		return result, fmt.Errorf("factory: reviewer checkout head changed")
+		result.Report = nil
+		if factoryReviewerIdleStale(obs, effect) {
+			// The exact reviewer is owned and idle and its checkout stands on a
+			// head other than the one the review was dispatched for: a definite
+			// invalid review, not an unknown outcome (factory stop recovery
+			// F2, R2). The report is discarded as evidence no one can use.
+			result.FailureCode = factoryFailureReviewCheckoutChanged
+			return result, &factoryReviewCheckoutChangedError{Expected: effect.ExpectedHead, Head: obs.HeadSHA}
+		}
+		// Without the idle proof the continuation's recovery decision stands:
+		// the outcome is unconfirmed, never the replacement a proved stale
+		// checkout promises (factory stop recovery R2, R3, D2).
+		result.FailureCode = factoryFailureOutcomeUnconfirmed
+		return result, &factoryReviewCheckoutStaleError{Expected: effect.ExpectedHead, Head: obs.HeadSHA}
 	}
 	if effect.Kind == "describe" && (effect.ExpectedHead == "" || obs.HeadSHA != effect.ExpectedHead) {
 		return result, fmt.Errorf("%w: describe step moved the head from %s to %s; it must not edit or commit", ErrFactoryInvalidResult, effect.ExpectedHead, obs.HeadSHA)

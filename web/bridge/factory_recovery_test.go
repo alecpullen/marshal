@@ -1682,3 +1682,173 @@ func TestReconcileCreatePRAdoptsStackedPRBase(t *testing.T) {
 		t.Fatalf("the adopted item was left on a recovery question: %+v", got.Decision)
 	}
 }
+
+// staleReviewRecoveryItem is an older uncertain ordinary review: the review
+// effect is in flight, its exact reviewer is owned and idle, and the checkout
+// stands on a readable head other than the one the review was dispatched for.
+func staleReviewRecoveryItem(t *testing.T, s *FactoryStore) (FactoryItem, FactoryWorker, FactoryObservation) {
+	t.Helper()
+	req := factoryReq()
+	created, err := s.Create(req, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviewer := FactoryWorker{AgentID: "rev-1", SessionID: "s-rev", Role: "reviewer", SpawnEffectID: "spawn-1", ApprovalRevision: 1}
+	worker := reviewer
+	i, err := s.Update(created.ID, "review-uncertain", created.Version, json.RawMessage(`{"kind":"review"}`), func(dst *FactoryItem) error {
+		req.Config.TargetBranch = "main"
+		dst.Approvals = []FactoryApproval{{Revision: 1, Plan: req.Plan, Spec: req.Spec, PlanHash: FactoryPlanHash(req.Plan, req.Spec), Config: req.Config, ApprovedAt: time.Now()}}
+		dst.Grants = []FactoryGrant{{ID: "initial", AdditionalRounds: 5}}
+		dst.State = "reviewing"
+		dst.Branch = "marshal/factory/" + dst.ID
+		dst.BaseSHA = "base"
+		dst.Workers = []FactoryWorker{reviewer}
+		dst.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-now"}}
+		dst.Effects = []FactoryEffect{
+			{ID: "spawn-1", Kind: "spawn", Status: "completed", WorkerRole: "reviewer", Worker: &worker, ExpectedHead: "head-old"},
+			{ID: "review-1", Kind: "review", Status: "uncertain", WorkerRole: "reviewer", Worker: &worker, Round: 1, ApprovalRevision: 1, ExpectedHead: "head-old", ExpectedBase: "base"},
+		}
+		return nil
+	}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	obs := FactoryObservation{RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true,
+		BaseSHA: "base", HeadSHA: "head-now", TreeSHA: "tree-now", Workers: []FactoryWorker{reviewer}}
+	return i, reviewer, obs
+}
+
+// TestFactoryStaleReviewSettlementReconciles proves that an older uncertain
+// ordinary review settles when its exact reviewer is owned, idle and standing on
+// a readable head other than the one the review was dispatched for (factory
+// stop recovery F2, R2, R3). The stale report is discarded, the reviewer is
+// parked, and a fresh reviewer is derived at the round's head without the round
+// number or the approval revision advancing.
+func TestFactoryStaleReviewSettlementReconciles(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	i, _, obs := staleReviewRecoveryItem(t, s)
+	fx := &recoveryEffects{observation: obs}
+	c := NewFactoryController(s, fx, time.Now)
+	if err := c.Recover(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Get(i.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	review := got.Effects[1]
+	if review.Status != "completed" || review.Outcome == nil || review.Outcome.Error == "" || review.Outcome.Report != nil {
+		t.Fatalf("the stale review did not settle without its report: %+v", review)
+	}
+	if review.FailureCode != factoryFailureReviewCheckoutChanged {
+		t.Fatalf("failure code = %q, want %q", review.FailureCode, factoryFailureReviewCheckoutChanged)
+	}
+	if !got.Workers[0].Parked {
+		t.Fatalf("the obsolete reviewer was not parked: %+v", got.Workers[0])
+	}
+	if got.Rounds[0].Review != nil {
+		t.Fatalf("the stale report was kept as review evidence: %+v", got.Rounds[0].Review)
+	}
+	if got.Decision != nil {
+		t.Fatalf("the stale review was left on a recovery question: %+v", got.Decision)
+	}
+	if len(got.Rounds) != 1 || got.Rounds[0].Number != 1 || got.Rounds[0].ApprovalRevision != 1 {
+		t.Fatalf("the round or approval revision advanced: %+v", got.Rounds)
+	}
+	next, e, err := AdvanceFactory(got, obs, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e == nil || e.Kind != "spawn" || e.WorkerRole != "reviewer" {
+		t.Fatalf("the stale review derived %+v, want a fresh reviewer spawn", e)
+	}
+	if e.ExpectedHead != "head-now" {
+		t.Fatalf("the fresh reviewer expects %q, want the round's head", e.ExpectedHead)
+	}
+	if len(next.Rounds) != 1 || next.Rounds[0].Number != 1 || e.ApprovalRevision != 1 {
+		t.Fatalf("the fresh reviewer advanced the round or approval revision: %+v", next.Rounds)
+	}
+	if w := factoryWorker(got, "reviewer"); w == nil || !w.Parked {
+		t.Fatal("the obsolete reviewer did not stay the item's parked reviewer")
+	}
+}
+
+// TestFactoryStaleReviewSettlementNeedsExactIdleEvidence proves that a review
+// whose checkout head differs from the one it was dispatched for is NOT settled
+// when the evidence is missing: an unreadable runtime, turn or work state, a turn
+// still running, a different agent, session or spawn, or an unreadable checkout
+// head all keep the recovery decision and start no second reviewer.
+func TestFactoryStaleReviewSettlementNeedsExactIdleEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(*FactoryObservation, *FactoryWorker)
+	}{
+		{"unreadable runtime", func(o *FactoryObservation, _ *FactoryWorker) { o.RuntimeKnown = false }},
+		{"unreadable active work", func(o *FactoryObservation, _ *FactoryWorker) { o.ActiveWorkKnown, o.WorkIdle = false, false }},
+		{"turn still running", func(o *FactoryObservation, _ *FactoryWorker) { o.TurnIdle = false }},
+		{"unreadable checkout", func(o *FactoryObservation, _ *FactoryWorker) { o.HeadSHA, o.TreeSHA = "", "" }},
+		{"different agent", func(o *FactoryObservation, w *FactoryWorker) {
+			o.Workers = []FactoryWorker{{AgentID: "rev-2", SessionID: w.SessionID, Role: w.Role, SpawnEffectID: w.SpawnEffectID}}
+		}},
+		{"different session", func(o *FactoryObservation, w *FactoryWorker) {
+			o.Workers = []FactoryWorker{{AgentID: w.AgentID, SessionID: "s-other", Role: w.Role, SpawnEffectID: w.SpawnEffectID}}
+		}},
+		{"different spawn", func(o *FactoryObservation, w *FactoryWorker) {
+			o.Workers = []FactoryWorker{{AgentID: w.AgentID, SessionID: w.SessionID, Role: w.Role, SpawnEffectID: "spawn-other"}}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := OpenFactoryStore(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			i, reviewer, obs := staleReviewRecoveryItem(t, s)
+			tc.mutate(&obs, &reviewer)
+			fx := &recoveryEffects{observation: obs}
+			c := NewFactoryController(s, fx, time.Now)
+			if err := c.Recover(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			got, err := s.Get(i.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Decision == nil || got.Decision.Kind != "recovery" {
+				t.Fatalf("incomplete evidence did not keep the recovery decision: %+v", got.Decision)
+			}
+			if got.Effects[1].Status != "uncertain" {
+				t.Fatalf("incomplete evidence settled the review: %+v", got.Effects[1])
+			}
+			if got.Effects[1].FailureCode != factoryFailureOutcomeUnconfirmed {
+				// The recovery decision stands for want of idle proof, so the
+				// persisted cause is the outcome the bridge cannot confirm —
+				// never the replacement a proved stale checkout promises
+				// (factory stop recovery R2, R3, D2).
+				t.Fatalf("incomplete evidence recorded %q, want %q", got.Effects[1].FailureCode, factoryFailureOutcomeUnconfirmed)
+			}
+			if got.Rounds[0].Review != nil || len(got.Rounds) != 1 {
+				t.Fatalf("incomplete evidence changed the round: %+v", got.Rounds)
+			}
+			for _, w := range got.Workers {
+				if w.Role == "reviewer" && w.AgentID != reviewer.AgentID {
+					t.Fatalf("a second reviewer was added beside the live one: %+v", got.Workers)
+				}
+			}
+			next, e, err := AdvanceFactory(got, obs, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if e != nil || next.State != got.State {
+				t.Fatalf("incomplete evidence derived %+v", e)
+			}
+			if len(next.Effects) != len(got.Effects) {
+				t.Fatalf("incomplete evidence added an effect: %+v", next.Effects)
+			}
+		})
+	}
+}

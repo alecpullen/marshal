@@ -1268,6 +1268,16 @@ StopCopy stopCopyOf(
         'A required check was cancelled, skipped or timed out, or needs '
             'approval on the forge.',
       );
+    case 'review_checkout_changed':
+      // The review ran on an older checkout: the Factory replaces it with a
+      // review of the current head, so nothing asks a person to attest a stop
+      // (factory stop recovery F2, R4).
+      return const StopCopy(
+        'The review was on an older checkout',
+        'The Factory is replacing it with a review of the current head.',
+      );
+    case 'outcome_unconfirmed':
+      return _unconfirmedCopy(step, agent);
   }
   switch (kind) {
     case 'ci_wait':
@@ -1307,24 +1317,34 @@ StopCopy stopCopyOf(
       // times it failed and the error itself, so nothing is re-worded here.
       return const StopCopy('Failing repeatedly', '');
     case 'recovery':
-      // Only a worker's turn can leave a worker running; a bridge step leaves
-      // its outcome uncertain and is retried when the person asks.
-      final uncertain = step.trim();
-      if (uncertain == 'implement' || uncertain == 'review') {
-        return StopCopy(
-          'The factory lost track of the worker',
-          "It can't tell whether ${agent.trim().isEmpty ? 'the worker' : agent.trim()} "
-              "is still running. Say it has stopped only if you know it isn't "
-              'running.',
-        );
-      }
-      final words = _recoveryStepWords(uncertain);
-      return StopCopy(
-        "The factory can't tell whether $words finished",
-        'No worker is involved, and retrying runs the step again.',
-      );
+      // A legacy recovery decision without a failure code: only a worker's turn
+      // can leave a worker running; a bridge step leaves its outcome uncertain
+      // and is retried when the person asks.
+      return _unconfirmedCopy(step, agent);
   }
   return const StopCopy(failedAskTitle, '');
+}
+
+/// What a recovery stop whose outcome the bridge could not confirm says: it
+/// names the step the effect ran, explains the safe check-again action, and
+/// keeps the warning not to attest that a worker stopped unless the person knows
+/// it is not running (factory stop recovery R4).
+StopCopy _unconfirmedCopy(String step, String agent) {
+  final uncertain = step.trim();
+  if (uncertain == 'implement' || uncertain == 'review') {
+    final name = agent.trim().isEmpty ? 'the worker' : agent.trim();
+    return StopCopy(
+      "The factory can't confirm whether ${_recoveryStepWords(uncertain)} finished",
+      "It can't tell whether $name is still running. Check again, and say it "
+          "has stopped only if you know it isn't running.",
+    );
+  }
+  final words = _recoveryStepWords(uncertain);
+  return StopCopy(
+    "The factory can't tell whether $words finished",
+    'No worker is involved: check again to read it, and retrying runs the '
+        'step again.',
+  );
 }
 
 /// What a retry continues into, as a button's note, or null when the bridge

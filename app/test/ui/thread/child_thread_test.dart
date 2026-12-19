@@ -1,6 +1,8 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/child_thread_model.dart';
 import 'package:marshal_app/src/model/inspector_state.dart';
 import 'package:marshal_app/src/model/session_overview.dart';
@@ -11,6 +13,19 @@ import 'package:marshal_app/src/ui/inspector/session_overview.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/thread/child_panel.dart';
 import 'package:marshal_app/src/ui/thread/thread_screen.dart';
+import 'package:marshal_app/src/ui/thread/transcript.dart';
+
+/// A transport these tests never use: every store here is seeded or injects
+/// its own fetcher, so no request is sent and no socket is opened.
+class _UnusedTransport implements Transport {
+  @override
+  Future<Response> send(Request request) async =>
+      throw StateError('the child thread test does not send requests');
+
+  @override
+  Stream<String> lines(Request request) =>
+      throw StateError('the child thread test does not open streams');
+}
 
 /// A subagent inside its parent's place (agent control, decision 1 as amended):
 /// the row that started it opens its own transcript, the breadcrumb names both,
@@ -662,8 +677,118 @@ void main() {
     // The completion's recorded report is readable where there is no live
     // drill, and the draft went nowhere: no steer, and no stop offered.
     expect(find.text('Renamed the callers to sources.'), findsOneWidget);
+    expect(find.text('check the callers test first'), findsOneWidget);
     expect(steered, isEmpty);
     expect(find.text('Stop #7 · the callers scan'), findsNothing);
+  });
+
+  testWidgets('a child read that recovers rebuilds the panel from its own '
+      'store', (tester) async {
+    final parent = StackStore.seeded(parentSnapshot());
+    var reads = 0;
+    final store = StackStore(
+      BridgeClient(_UnusedTransport()),
+      's-1',
+      subagentId: 7,
+      fetcher: (sessionId, subagentId) async {
+        reads++;
+        if (reads == 1) throw BridgeFailure(500, 'not ready yet');
+        return childSnapshot();
+      },
+    );
+    final child = ChildThreadModel(
+      sessionId: 's-1',
+      subagentId: 7,
+      parent: parent,
+      store: store,
+      steer: (message, requestId) async =>
+          SubagentSteerResult(requestID: requestId, status: 'accepted'),
+      cancel: () async => const SubagentCancelResult(cancelled: true),
+    );
+    await store.refresh();
+    await pump(
+      tester,
+      SizedBox(
+        width: 400,
+        height: 600,
+        child: ChildPanel(
+          child: child,
+          thread: thread(),
+          view: ThreadViewState(),
+        ),
+      ),
+    );
+
+    // The first read failed: the panel says so where the rows would be.
+    expect(
+      find.text('The subagent’s transcript could not be read.'),
+      findsOneWidget,
+    );
+    expect(find.text('Reading the callers'), findsNothing);
+
+    // The child's own store answers without the parent's tree changing: the
+    // panel rebuilds from that store, not from the next parent notification.
+    await tester.tap(find.text('Try again'));
+    await tester.pump();
+    await tester.pump();
+
+    expect(reads, 2);
+    expect(find.text('Reading the callers'), findsOneWidget);
+    expect(
+      find.text('The subagent’s transcript could not be read.'),
+      findsNothing,
+    );
+
+    store.dispose();
+    child.dispose();
+    parent.dispose();
+  });
+
+  testWidgets('a child the bridge has no stack for says it is unavailable', (
+    tester,
+  ) async {
+    final store = StackStore(
+      BridgeClient(_UnusedTransport()),
+      's-1',
+      subagentId: 7,
+      fetcher: (sessionId, subagentId) async =>
+          throw BridgeFailure(501, 'the agent has no stack'),
+    );
+    await store.refresh();
+    expect(store.status, StackStatus.unsupported);
+
+    final parent = StackStore.seeded(parentSnapshot());
+    final child = ChildThreadModel(
+      sessionId: 's-1',
+      subagentId: 7,
+      parent: parent,
+      store: store,
+      steer: (message, requestId) async =>
+          SubagentSteerResult(requestID: requestId, status: 'accepted'),
+      cancel: () async => const SubagentCancelResult(cancelled: true),
+    );
+    await pump(
+      tester,
+      SizedBox(
+        width: 400,
+        height: 600,
+        child: ChildPanel(
+          child: child,
+          thread: thread(),
+          view: ThreadViewState(),
+        ),
+      ),
+    );
+
+    // Missing evidence is said rather than drawn as an empty transcript, and
+    // the child's own header and controls remain.
+    expect(find.byType(Transcript), findsNothing);
+    expect(find.textContaining('is unreachable'), findsOneWidget);
+    expect(find.text('#7 · the callers scan'), findsOneWidget);
+
+    store.dispose();
+    child.dispose();
+    parent.dispose();
   });
 
   testWidgets('a failed child’s recorded failure is drawn in the panel', (

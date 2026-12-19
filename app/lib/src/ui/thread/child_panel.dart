@@ -73,11 +73,40 @@ class ChildPanel extends StatefulWidget {
 
 class _ChildPanelState extends State<ChildPanel> {
   late final TranscriptSelection _selection = TranscriptSelection(
-    textOf: widget.child.store.plainText,
+    textOf: (nodeId) => widget.child.store.plainText(nodeId),
   );
+
+  /// The child's own store notifies when its transcript, status or plan
+  /// changes, and the model only notifies for the parent's tree: the panel
+  /// listens to both, so a live child's rows, plan and read states are not
+  /// stuck on the first frame's answer.
+  @override
+  void initState() {
+    super.initState();
+    widget.child.addListener(_changed);
+    widget.child.store.addListener(_changed);
+  }
+
+  @override
+  void didUpdateWidget(ChildPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.child, widget.child) ||
+        !identical(oldWidget.child.store, widget.child.store)) {
+      oldWidget.child.removeListener(_changed);
+      oldWidget.child.store.removeListener(_changed);
+      widget.child.addListener(_changed);
+      widget.child.store.addListener(_changed);
+    }
+  }
+
+  void _changed() {
+    if (mounted) setState(() {});
+  }
 
   @override
   void dispose() {
+    widget.child.removeListener(_changed);
+    widget.child.store.removeListener(_changed);
     _selection.dispose();
     super.dispose();
   }
@@ -125,111 +154,108 @@ class _ChildPanelState extends State<ChildPanel> {
   @override
   Widget build(BuildContext context) {
     final child = widget.child;
-    return AnimatedBuilder(
-      animation: child,
-      builder: (context, _) {
-        final e = Ember.of(context);
-        final target = childTarget(child);
-        final state = child.state;
-        final words = child.stateWords;
-        final notice = child.notice;
-        final completion = child.completion;
-        final report = completion?.report?.trim() ?? '';
-        final failure = completion?.error?.trim() ?? '';
-        final overview = SessionOverview.fromStack(
-          child.store,
-          thread: widget.thread,
-          historical: widget.thread.closed,
-        );
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(
-                Space.s12,
-                Space.s8,
-                Space.s8,
-                Space.s8,
+    final e = Ember.of(context);
+    final target = childTarget(child);
+    final state = child.state;
+    final words = child.stateWords;
+    final notice = child.notice;
+    final completion = child.completion;
+    final report = completion?.report?.trim() ?? '';
+    final failure = completion?.error?.trim() ?? '';
+    final overview = SessionOverview.fromStack(
+      child.store,
+      thread: widget.thread,
+      historical: widget.thread.closed,
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(
+            Space.s12,
+            Space.s8,
+            Space.s8,
+            Space.s8,
+          ),
+          child: Row(
+            children: [
+              Dot(_statusOf(state), tooltip: words),
+              const SizedBox(width: Space.s8),
+              Expanded(
+                child: Text(
+                  target,
+                  style: e.bodyStrong,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
-              child: Row(
-                children: [
-                  Dot(_statusOf(state), tooltip: words),
-                  const SizedBox(width: Space.s8),
-                  Expanded(
-                    child: Text(
-                      target,
-                      style: e.bodyStrong,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  const SizedBox(width: Space.s8),
-                  Text(words, style: e.small.tint(e.muted)),
-                  if (widget.onExpand != null)
-                    IconBtn(
-                      Glyphs.arrow_up_right_square,
-                      tooltip: 'Open $target on its own page',
-                      onTap: widget.onExpand,
-                    ),
-                  if (widget.onClose != null)
-                    IconBtn(
-                      Glyphs.xmark,
-                      tooltip: 'Close $target',
-                      onTap: widget.onClose,
-                    ),
-                ],
-              ),
+              const SizedBox(width: Space.s8),
+              Text(words, style: e.small.tint(e.muted)),
+              if (widget.onExpand != null)
+                IconBtn(
+                  Glyphs.arrow_up_right_square,
+                  tooltip: 'Open $target on its own page',
+                  onTap: widget.onExpand,
+                ),
+              if (widget.onClose != null)
+                IconBtn(
+                  Glyphs.xmark,
+                  tooltip: 'Close $target',
+                  onTap: widget.onClose,
+                ),
+            ],
+          ),
+        ),
+        const Hairline(),
+        if (failure.isNotEmpty)
+          _recorded(context, 'Failure', failure, tone: e.err),
+        if (report.isNotEmpty)
+          _recorded(context, 'Report', report, tone: e.muted),
+        if (notice != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              Space.s12,
+              Space.s8,
+              Space.s12,
+              0,
             ),
-            const Hairline(),
-            if (failure.isNotEmpty)
-              _recorded(context, 'Failure', failure, tone: e.err),
-            if (report.isNotEmpty)
-              _recorded(context, 'Report', report, tone: e.muted),
-            if (notice != null)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(
-                  Space.s12,
-                  Space.s8,
-                  Space.s12,
-                  0,
-                ),
-                child: Text(notice, style: e.small.tint(e.muted)),
-              ),
-            if (overview.total > 0)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(
-                  Space.s12,
-                  Space.s12,
-                  Space.s12,
-                  0,
-                ),
-                child: WorkPlan(
-                  overview: overview,
-                  session: (child.store.sessionId, child.store.subagentId),
-                  onOpenTask: _openTask,
-                ),
-              ),
-            Expanded(child: _messages(context)),
-            const Hairline(),
-            if (child.canSteer) _stopRow(context, target),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(
-                Space.s12,
-                Space.s8,
-                Space.s12,
-                Space.s12,
-              ),
-              child: ChildComposer(child: child, label: target),
+            child: Text(notice, style: e.small.tint(e.muted)),
+          ),
+        if (overview.total > 0)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              Space.s12,
+              Space.s12,
+              Space.s12,
+              0,
             ),
-          ],
-        );
-      },
+            child: WorkPlan(
+              overview: overview,
+              session: (child.store.sessionId, child.store.subagentId),
+              onOpenTask: _openTask,
+            ),
+          ),
+        Expanded(child: _messages(context)),
+        const Hairline(),
+        if (child.canSteer) _stopRow(context, target),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(
+            Space.s12,
+            Space.s8,
+            Space.s12,
+            Space.s12,
+          ),
+          child: ChildComposer(child: child, label: target),
+        ),
+      ],
     );
   }
 
   /// The child's own messages, or what its own read answered instead: a
   /// transcript that could not be read says so where its rows would be, and
-  /// the recorded report above stays readable either way (D3, D5).
+  /// the recorded report above stays readable either way (D3, D5). A child
+  /// the bridge has no stack for, or no longer holds, states that rather
+  /// than drawing an empty transcript.
   Widget _messages(BuildContext context) {
     final store = widget.child.store;
     switch (store.status) {
@@ -242,7 +268,15 @@ class _ChildPanelState extends State<ChildPanel> {
           retry: StateAction('Try again', onTap: store.refresh),
         );
       case StackStatus.gone:
+        return StateMessage.error(
+          message: 'This subagent was closed while idle.',
+          retry: StateAction('Reopen', onTap: store.reopen),
+        );
       case StackStatus.unsupported:
+        return StateMessage.unavailable(
+          host: widget.thread.host,
+          lastSeen: 'now',
+        );
       case StackStatus.ready:
         return Transcript(
           store: store,

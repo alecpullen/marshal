@@ -340,7 +340,9 @@ class _ThreadScreenState extends State<ThreadScreen> {
     // The place's screen owns the keyboard (F9 decision 6). The shell's
     // shortcut anchor autofocuses too, and a scope grants focus to the first
     // autofocus it registered, so ask for it once this screen is mounted —
-    // unless something below is already being typed in, which keeps it.
+    // unless something below is already being typed in, which keeps it. A
+    // composer whose field the person was typing in restores itself after
+    // this callback, so the field wins the keyboard back.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final focused = FocusManager.instance.primaryFocus?.context;
@@ -518,6 +520,15 @@ class _ThreadScreenState extends State<ThreadScreen> {
     return Focus(
       focusNode: _focus,
       autofocus: true,
+      // The screen's own keyboard scope is the default focus target. A
+      // composer's field records itself when it takes the keyboard, and an
+      // ancestor that becomes focused with its descendant must not overwrite
+      // that choice (D3: Back restores focus).
+      onFocusChange: (hasFocus) {
+        if (hasFocus && FocusManager.instance.primaryFocus == _focus) {
+          widget.view.rememberFocus(ThreadFocus.thread);
+        }
+      },
       onKeyEvent: _onKey,
       child: inspector == null
           ? content(context)

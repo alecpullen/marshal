@@ -14,6 +14,7 @@ import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
 import 'package:marshal_app/src/ui/thread/child_panel.dart';
 import 'package:marshal_app/src/ui/thread/thread_composer.dart';
+import 'package:marshal_app/src/ui/thread/transcript.dart';
 
 import '../../model/support.dart';
 import '../../support/fake_bridge.dart';
@@ -111,6 +112,60 @@ StackSnapshot _parent() => const StackSnapshot(
   ],
 );
 
+/// A parent's transcript long enough to scroll: the same children, tool rows
+/// and band as [_parent], under forty steps the parent's list can scroll
+/// through.
+StackSnapshot _longParent() {
+  final base = _parent();
+  return StackSnapshot(
+    sessionID: base.sessionID,
+    rev: base.rev,
+    roots: base.roots,
+    nodes: [
+      for (final node in base.nodes)
+        if (node.id == 'turn:9')
+          WireNode(
+            id: 'turn:9',
+            kind: 'turn',
+            children: [
+              'msg:9',
+              for (var i = 1; i <= 40; i++) 'step:$i',
+              'tool:7',
+              'tool:8',
+            ],
+          )
+        else
+          node,
+      for (var i = 1; i <= 40; i++) ...[
+        WireNode(
+          id: 'step:$i',
+          kind: 'step',
+          parent: 'turn:9',
+          children: ['tool:s$i'],
+          step: WireStep(headline: 'Step $i read a file', startedAt: 1000 + i),
+        ),
+        WireNode(
+          id: 'tool:s$i',
+          kind: 'tool',
+          parent: 'step:$i',
+          tool: WireTool(
+            name: 'file.read',
+            display: 'Read file',
+            verb: 'read',
+            calls: [
+              WireCall(
+                callID: 's$i',
+                target: 'lib/file_$i.dart',
+                summaryLine: '10 lines',
+              ),
+            ],
+          ),
+        ),
+      ],
+    ],
+  );
+}
+
 /// One child's own transcript, by its id.
 StackSnapshot _child(int id) => StackSnapshot(
   sessionID: 'a-1',
@@ -173,6 +228,7 @@ void main() {
     WidgetTester tester, {
     Size size = const Size(1440, 900),
     List<MethodCall>? navigation,
+    StackSnapshot Function()? parent,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
@@ -263,7 +319,8 @@ void main() {
         home: Studio(
           store: f.store,
           inbox: inboxModel,
-          threadStore: (thread) => StackStore.seeded(_parent()),
+          threadStore: (thread) =>
+              StackStore.seeded(parent?.call() ?? _parent()),
           subagentStore: (thread, subagentId) =>
               StackStore.seeded(_child(subagentId)),
           // The child's own commands go through the host's real client, so a
@@ -329,6 +386,21 @@ void main() {
   /// The child's own field, as it draws in the side panel.
   Finder childField() => find.descendant(
     of: find.byType(ChildPanel),
+    matching: find.byType(EditableText),
+  );
+
+  /// The parent's own transcript list, before any child opens beside it.
+  Finder parentList() => find.descendant(
+    of: find.byType(Transcript).first,
+    matching: find.byType(ListView),
+  );
+
+  double parentScroll(WidgetTester tester) =>
+      tester.widget<ListView>(parentList().first).controller!.offset;
+
+  /// The parent's own composer field, which names the parent's conversation.
+  Finder parentField() => find.descendant(
+    of: find.byType(ThreadComposer),
     matching: find.byType(EditableText),
   );
 
@@ -466,6 +538,46 @@ void main() {
     expect(find.text('keep this for the parent'), findsOneWidget);
     expect(find.byType(ChildPanel), findsOneWidget);
     expect(find.text('#7 · the callers scan'), findsOneWidget);
+  });
+
+  testWidgets('Back restores the parent’s focus and reading position', (
+    tester,
+  ) async {
+    final navigation = recordNavigation(tester);
+    await pumpStudio(tester, navigation: navigation, parent: _longParent);
+
+    // The person scrolls the parent up from the live end and types in its
+    // field: both choices live in the shell-held view state.
+    await tester.drag(parentList().first, const Offset(0, 300));
+    await settleIo(tester);
+    final reading = parentScroll(tester);
+    expect(reading, greaterThan(0));
+
+    await tester.enterText(parentField().first, 'keep this for the parent');
+    await tester.pump();
+
+    await tester.tap(find.text('#7'));
+    await settleIo(tester);
+    navigation.clear();
+    await tester.tap(
+      find.byTooltip('Open #7 · the callers scan on its own page'),
+    );
+    await settleIo(tester);
+    expect(written(navigation), '/thread/local/a-1?subagent=7');
+
+    await tester.tap(
+      find.byTooltip('Back to the conversation that started this subagent'),
+    );
+    await settleIo(tester);
+
+    // Back puts the parent back where it was: the draft is kept, the keyboard
+    // is in the field the person was typing in, and the transcript is at the
+    // same reading position.
+    expect(written(navigation), '/thread/local/a-1');
+    expect(find.text('keep this for the parent'), findsOneWidget);
+    final field = tester.widget<EditableText>(parentField().first);
+    expect(field.focusNode.hasFocus, isTrue);
+    expect(parentScroll(tester), moreOrLessEquals(reading, epsilon: 1));
   });
 
   testWidgets('the parent’s field sends to the parent after a child closes', (

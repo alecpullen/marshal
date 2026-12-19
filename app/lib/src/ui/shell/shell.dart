@@ -5072,10 +5072,6 @@ class _ThreadPlaceState extends State<_ThreadPlace> {
   /// the next is built.
   _SideChild? _side;
 
-  /// The side child's generation: a switch moves it, so a read that was in
-  /// flight for the child before it never draws its rows beside this one.
-  int _sideGeneration = 0;
-
   /// The inspector this thread's tabs read, built once so a rebuild does not
   /// rebuild five models (F9 decision 4).
   late final ThreadInspector? _inspector = widget.inspectorFor?.call(
@@ -5238,16 +5234,15 @@ class _ThreadPlaceState extends State<_ThreadPlace> {
       model: model,
       view: view,
       ownsStore: owned != null,
-      generation: _sideGeneration,
     );
   }
 
   /// Releases the child beside the parent: its model stops listening to the
   /// parent's tree, and its own store stops following and is disposed. A
   /// switch, a close and navigation all come here, and a late answer for the
-  /// child before it can never draw on this screen (supervision D3).
+  /// child before it can never draw on this screen: the disposed store drops
+  /// it and the model's listener is gone (supervision D3).
   void _releaseSide() {
-    _sideGeneration++;
     _side?.release();
     _side = null;
   }
@@ -6012,10 +6007,14 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
   /// item's activity is.
   WorkItemWorker? _worker;
 
-  /// The worker's own screen state, owned by this place: the worker is a thread
-  /// this page draws in its centre, so its placeholder transcript keeps the
-  /// position and draft the person chose there for as long as the item is open.
-  final _workerView = ThreadViewState();
+  /// Each worker's own screen state, by session id: the worker is a thread
+  /// this page draws in its centre, so its transcript keeps the position,
+  /// folds and draft the person chose there, and a different worker does not
+  /// inherit them. It opens at the Studio's configured density.
+  final _workerViews = <String, ThreadViewState>{};
+
+  ThreadViewState _workerViewFor(String sessionID) =>
+      _workerViews[sessionID] ??= (ThreadViewState()..density = widget.density);
 
   /// The host's models, for a retry's picker. Read once when the item's screen
   /// opens: the list is a property of the host, not of the item, so a poll
@@ -6095,7 +6094,10 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
     widget.factory.removeListener(_factoryChanged);
     widget.pulls?.removeListener(_changed);
     _backlog?.dispose();
-    _workerView.dispose();
+    for (final view in _workerViews.values) {
+      view.dispose();
+    }
+    _workerViews.clear();
     super.dispose();
   }
 
@@ -6184,7 +6186,7 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
                 lastActive: widget.now ?? DateTime.now(),
               ),
               buildStore: build,
-              view: _workerView,
+              view: _workerViewFor(worker.sessionID),
               composerFor: widget.composerFor,
               now: widget.now,
               density: widget.density,
@@ -7538,7 +7540,6 @@ class _SideChild {
     required this.model,
     required this.view,
     required this.ownsStore,
-    required this.generation,
   });
 
   /// The host, parent and child this child is, as one key.
@@ -7560,10 +7561,6 @@ class _SideChild {
   /// Whether [store] is this child's own, so it is stopped and disposed on
   /// release. The parent's store is borrowed, and never disposed here.
   final bool ownsStore;
-
-  /// The generation the child was built under: a switch moves the parent's
-  /// counter, so a child built before it knows it has been released.
-  final int generation;
 
   /// Releases what this child owns and nothing it borrows.
   void release() {

@@ -515,9 +515,21 @@ class SharedDraftRoutes {
   }
 }
 
+/// Where the keyboard focus was in a thread, so Back returns it to the
+/// control the person left (D3: Back restores selection, drafts, focus and
+/// scroll).
+enum ThreadFocus {
+  /// The thread's own keyboard scope: browsing rows and shortcuts.
+  thread,
+
+  /// The composer's field: the person can keep typing where they left off.
+  composer,
+}
+
 /// What one thread's screen remembers between rebuilds and between visits:
 /// the density, where the browse cursor is, whether the view follows the live
-/// end, which nodes the user folded, and the composer's draft.
+/// end, which nodes the user folded, where the transcript was scrolled to,
+/// where focus was, and the composer's draft.
 ///
 /// It is per thread and holds no transcript: the tree comes from
 /// [StackStore], and this holds only what the user chose. Nothing here is
@@ -534,6 +546,8 @@ class ThreadViewState extends ChangeNotifier {
   final _folded = <String>{};
   final _expandedGroups = <String>{};
   HandoffView? _handoff;
+  ThreadFocus _focusTarget = ThreadFocus.thread;
+  double? _scrollOffset;
 
   /// How much of each row to draw.
   Density get density => _density;
@@ -573,6 +587,29 @@ class ThreadViewState extends ChangeNotifier {
     if (_following == value) return;
     _following = value;
     notifyListeners();
+  }
+
+  /// Where the keyboard was in this thread when the person left it. Only the
+  /// thread's own keyboard scope and its composer's field are named: the
+  /// other controls are rebuilt with the screen and cannot be found again by
+  /// identity.
+  ThreadFocus get focusTarget => _focusTarget;
+
+  /// Remembers where focus was without notifying listeners: nothing is drawn
+  /// from it, and it only matters when the thread's place is built again.
+  void rememberFocus(ThreadFocus target) {
+    _focusTarget = target;
+  }
+
+  /// Where the transcript was scrolled to when the person left it, or null
+  /// before they scrolled. It is restored only while [following] is false:
+  /// a person at the live end comes back to the live end.
+  double? get scrollOffset => _scrollOffset;
+
+  /// Remembers where the transcript is scrolled to without notifying
+  /// listeners: every scroll tick would otherwise rebuild around it.
+  void rememberScroll(double offset) {
+    _scrollOffset = offset;
   }
 
   /// The composer's text for this thread: kept across rebuilds, and across a

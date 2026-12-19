@@ -3045,6 +3045,33 @@ func TestMCPUpdateDraftPreservesOrResetsPriority(t *testing.T) {
 	if stored.Priority != "" || stored.Draft.Priority != "" {
 		t.Fatalf("an explicit normal left %q and %q, want the sparse default", stored.Priority, stored.Draft.Priority)
 	}
+
+	// A retry of an update that omitted priority replays the item it made even
+	// after the item's tier moved in between: an omitted priority is not part of
+	// the request the journal identifies, so the retry is still the request the
+	// first call sent and is not refused on the tier it now carries (queue
+	// priority design D5, D7).
+	version = uint64(updated["version"].(float64))
+	replay := f.update(itemID, "update-replay", version, "Replay tier")
+	replayed := factoryToolOK(t, f.srv, f.token, factoryToolUpdateDraft, replay)
+	version = uint64(replayed["version"].(float64))
+	moved := f.update(itemID, "update-replay-move", version, "Moved tier")
+	moved["priority"] = "low"
+	movedItem := factoryToolOK(t, f.srv, f.token, factoryToolUpdateDraft, moved)
+	if movedItem["priority"] != "low" {
+		t.Fatalf("the tier move stored %v, want low", movedItem["priority"])
+	}
+	again := factoryToolOK(t, f.srv, f.token, factoryToolUpdateDraft, replay)
+	if again["title"] != replayed["title"] || again["version"] != replayed["version"] {
+		t.Fatalf("the retry answered %v, want the item the first call made %v", again, replayed)
+	}
+	stored, err = f.store.Get(itemID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Priority != "low" || stored.Title != "Moved tier" {
+		t.Fatalf("the retry wrote %q / %q, want the tier move left at low / Moved tier", stored.Priority, stored.Title)
+	}
 }
 
 // TestMCPSubmitPlansSubmissionAndPerPlanPriority: a plan that states no

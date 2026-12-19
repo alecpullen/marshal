@@ -2051,7 +2051,14 @@ func (s *Server) factoryToolUpdateDraft(w http.ResponseWriter, c MCPClient, id j
 	// sent is the replacement as the client sent it, and it is the journal's
 	// request identity: a repeat after a branch moved must be answered by what
 	// it sent, so the identity is taken before a refresh or a read fills it.
+	// An omitted priority is not part of what was sent, so the tier it kept
+	// from the live item is kept out of the identity: a retry after that tier
+	// moved is still the request the first call sent and replays by it, while
+	// the resolved candidate carries the preserved tier (design D5, D7).
 	sent := req
+	if a.Priority == nil {
+		sent.Priority = ""
+	}
 	// The item is resolved before its edges are answered, so an id this project
 	// does not hold stays not_found rather than becoming a rejected edge set.
 	if err := s.factoryToolOwned(a.ItemID, req.Config.ProjectRoot); err != nil {

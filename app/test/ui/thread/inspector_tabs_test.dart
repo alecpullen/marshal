@@ -662,6 +662,47 @@ void main() {
     expect(find.text('2 running'), findsOneWidget);
   });
 
+  testWidgets('a sheet without a plan leaves no count in the parent page', (
+    tester,
+  ) async {
+    final store = StackStore.seeded(
+      _planSnapshot(
+        children: const [
+          contract.WireChildSummary(id: 1, status: 'running', label: 'One'),
+        ],
+      ),
+    );
+    addTearDown(store.dispose);
+    final state = InspectorState();
+    await pumpInspector(
+      tester,
+      threadRef(),
+      store: store,
+      inspector: state,
+      size: const Size(390, 800),
+    );
+
+    // With the sheet closed, the strip carries the running count.
+    expect(find.byType(Inspector), findsNothing);
+    expect(find.text('1 running'), findsOneWidget);
+
+    await tester.tap(find.text('1 running'));
+    await tester.pumpAndSettle();
+    expect(find.byType(Sheet), findsOneWidget);
+    expect(state.tab, InspectorTab.overview);
+    expect(find.text('SUBAGENTS'), findsOneWidget);
+    // The panel shows the count itself, so the parent page stays empty and
+    // the count appears once only.
+    expect(find.text('1 running'), findsOneWidget);
+
+    await tester.tap(
+      find.byWidgetPredicate((w) => w is IconBtn && w.tooltip == 'Close'),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(Sheet), findsNothing);
+    expect(find.text('1 running'), findsOneWidget);
+  });
+
   testWidgets('a parked transcript leaves its children facts', (tester) async {
     final store = StackStore.seeded(
       _planSnapshot(

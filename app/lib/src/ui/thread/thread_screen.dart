@@ -1280,6 +1280,9 @@ class _ThreadScreenState extends State<ThreadScreen> {
     final hasList = _inspectorTabs.contains(InspectorTab.overview);
     if (!hasPlan && !hasList) return const SizedBox.shrink();
     final showCount = hasList && !_sheetOpen;
+    // Without a plan the strip is nothing but the running count, so nothing
+    // stays in the parent page while the sheet shows the count itself.
+    if (!hasPlan && !showCount) return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.fromLTRB(
         Layout.pageSide,

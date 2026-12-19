@@ -339,7 +339,8 @@ class _WorkPlanState extends State<WorkPlan> {
       final viewAll = !_expanded && (completed || tasks.length > _window);
       final count = widget.runningCount;
       final onShow = widget.onShowSubagents;
-      if (viewAll || (count != null && onShow != null)) {
+      final showCount = count != null && onShow != null;
+      if (viewAll || showCount || _expanded) {
         children.add(const SizedBox(height: Space.s8));
         children.add(
           Wrap(
@@ -347,7 +348,8 @@ class _WorkPlanState extends State<WorkPlan> {
             runSpacing: Space.s6,
             children: [
               if (viewAll) Btn('View all $total steps', onTap: _toggle),
-              if (count != null && onShow != null)
+              if (_expanded) Btn('Show fewer steps', onTap: _toggle),
+              if (showCount)
                 Tip(
                   message: 'Show the subagents',
                   child: Btn('$count running', onTap: onShow),
@@ -355,9 +357,6 @@ class _WorkPlanState extends State<WorkPlan> {
             ],
           ),
         );
-      } else if (_expanded) {
-        children.add(const SizedBox(height: Space.s8));
-        children.add(Btn('Show fewer steps', onTap: _toggle));
       }
     }
 

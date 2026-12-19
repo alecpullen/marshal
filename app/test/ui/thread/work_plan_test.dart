@@ -136,6 +136,8 @@ Future<void> pumpPlan(
   void Function(String ref)? onOpenTask,
   bool expanded = false,
   double width = 390,
+  int? runningCount,
+  VoidCallback? onShowSubagents,
 }) async {
   tester.view.physicalSize = Size(width, 900);
   tester.view.devicePixelRatio = 1;
@@ -152,6 +154,8 @@ Future<void> pumpPlan(
             session: session,
             onOpenTask: onOpenTask,
             expanded: expanded,
+            runningCount: runningCount,
+            onShowSubagents: onShowSubagents,
           ),
         ),
       ),
@@ -388,6 +392,66 @@ void main() {
     expect(find.text('Step 1'), findsOneWidget);
     expect(find.text('Step 3'), findsOneWidget);
     expect(find.widgetWithText(Btn, 'Show fewer steps'), findsOneWidget);
+  });
+
+  testWidgets('the running count shares the footer with Show fewer steps', (
+    tester,
+  ) async {
+    final tasks = _steps([
+      'completed',
+      'in_progress',
+      'pending',
+      'pending',
+      'pending',
+      'pending',
+    ]);
+    var shown = 0;
+    await pumpPlan(
+      tester,
+      _overview(_band(tasks, done: 1, total: 6)),
+      runningCount: 2,
+      onShowSubagents: () => shown++,
+    );
+
+    expect(find.widgetWithText(Btn, 'View all 6 steps'), findsOneWidget);
+    expect(find.widgetWithText(Btn, '2 running'), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(Btn, 'View all 6 steps'));
+    await tester.pump();
+    expect(find.text('Step 6'), findsOneWidget);
+    // Expanding keeps the count and still offers the way back.
+    expect(find.widgetWithText(Btn, 'Show fewer steps'), findsOneWidget);
+    expect(find.widgetWithText(Btn, '2 running'), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(Btn, '2 running'));
+    await tester.pump();
+    expect(shown, 1);
+
+    await tester.tap(find.widgetWithText(Btn, 'Show fewer steps'));
+    await tester.pump();
+    expect(find.text('Step 6'), findsNothing);
+    expect(find.widgetWithText(Btn, 'View all 6 steps'), findsOneWidget);
+  });
+
+  testWidgets('a completed plan with a count expands to Show fewer steps', (
+    tester,
+  ) async {
+    final tasks = _steps(['completed', 'completed']);
+    await pumpPlan(
+      tester,
+      _overview(_band(tasks, done: 2, total: 2)),
+      runningCount: 1,
+      onShowSubagents: () {},
+    );
+
+    expect(find.widgetWithText(Btn, 'View all 2 steps'), findsOneWidget);
+    expect(find.widgetWithText(Btn, '1 running'), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(Btn, 'View all 2 steps'));
+    await tester.pump();
+    expect(find.text('Step 1'), findsOneWidget);
+    expect(find.widgetWithText(Btn, 'Show fewer steps'), findsOneWidget);
+    expect(find.widgetWithText(Btn, '1 running'), findsOneWidget);
   });
 
   testWidgets('expansion survives updates and resets on another session', (

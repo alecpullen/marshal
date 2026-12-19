@@ -1176,7 +1176,7 @@ func (s *Server) factoryToolCreateDraft(w http.ResponseWriter, c MCPClient, id j
 		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "requestId is required"})
 		return
 	}
-	req, err := s.factoryToolProposal(a.ProjectID, a.RequestID, a.Title, a.Plan, a.Spec, a.PlanSource, a.SpecSource, a.Config, a.Needs, a.NotAlongside, a.AcceptanceCriteria)
+	req, err := s.factoryToolProposal(a.ProjectID, a.RequestID, a.Title, a.Plan, a.Spec, a.Priority, a.PlanSource, a.SpecSource, a.Config, a.Needs, a.NotAlongside, a.AcceptanceCriteria)
 	if err != nil {
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
 		return
@@ -1321,6 +1321,14 @@ func (s *Server) factoryToolSubmitPlans(w http.ResponseWriter, r *http.Request, 
 	if a.ExpectedPlans != nil && *a.ExpectedPlans != len(a.Plans) {
 		writeFactoryToolFailure(w, id, factoryFailureOf(factoryInputRefusal("plans",
 			fmt.Sprintf("the submission names %d plans and expected %d", len(a.Plans), *a.ExpectedPlans))))
+		return
+	}
+	// The submission's own tier is validated before any plan is resolved, so
+	// an unknown value is refused on the field the caller has to change:
+	// "priority" at the top level, and "plans[N].priority" for a plan's own
+	// (queue priority design D5).
+	if _, _, err := factoryNormalizePriority(a.Priority); err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(factoryInputRefusal("priority", err.Error())))
 		return
 	}
 	// A built-in session submits by reference, and a call that carries its plans
@@ -1642,10 +1650,18 @@ func (s *Server) factoryToolSubmissionPlan(work *factoryToolSubmissionWork, a fa
 	if strings.TrimSpace(planSpec) == "" && planSpecSource == nil {
 		planSpec, planSpecSource = a.Spec, a.SpecSource
 	}
+	// A plan that states no priority inherits the submission's own, exactly as
+	// it inherits a spec it states neither of (queue priority design D5). The
+	// inheritance happens here, before resolution, so a plan that overrides its
+	// submission keeps that tier.
+	planPriority := strings.TrimSpace(plan.Priority)
+	if planPriority == "" {
+		planPriority = strings.TrimSpace(a.Priority)
+	}
 	// The plan's request identity is the call's and its key, so a repeat of the
 	// call names the drafts the first attempt wrote (plan 6, finding 2).
 	req, err := s.factoryToolProposal(a.ProjectID, factorySubmissionPlanRequest(a.RequestID, key),
-		plan.Title, plan.Plan, planSpec, plan.PlanSource, planSpecSource, config, plan.Needs, plan.NotAlongside, plan.AcceptanceCriteria)
+		plan.Title, plan.Plan, planSpec, planPriority, plan.PlanSource, planSpecSource, config, plan.Needs, plan.NotAlongside, plan.AcceptanceCriteria)
 	if err != nil {
 		return factoryToolSubmissionPrepared{}, factorySubmissionRefusalField(err, at, plan.Config, a.Defaults)
 	}
@@ -1741,6 +1757,13 @@ func factoryDryRunItemOfArgs(key string, plan factoryToolSubmitPlanArgs) Factory
 func (s *Server) factoryToolDryRunSubmit(w http.ResponseWriter, id json.RawMessage, c MCPClient, a factoryToolSubmitArgs, root, authority string) {
 	if err := factoryCheckSubmissionShape(factorySubmissionShapeOf(a)); err != nil {
 		writeFactoryToolFailure(w, id, factoryToolSubmitShapeFailure(err))
+		return
+	}
+	// The submission's own tier is refused after the shape check and before
+	// any plan is resolved, exactly as the real path refuses it: an unknown
+	// value is a refused argument naming the field, not a plan refusal.
+	if _, _, err := factoryNormalizePriority(a.Priority); err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(factoryInputRefusal("priority", err.Error())))
 		return
 	}
 	dry, ok := s.factory.(factoryDryRunAPI)
@@ -1987,7 +2010,22 @@ func (s *Server) factoryToolUpdateDraft(w http.ResponseWriter, c MCPClient, id j
 		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "expectedVersion is required"})
 		return
 	}
-	req, err := s.factoryToolProposal(a.ProjectID, a.RequestID, a.Title, a.Plan, a.Spec, a.PlanSource, a.SpecSource, a.Config, a.Needs, a.NotAlongside, a.AcceptanceCriteria)
+	// An omitted priority keeps the draft's current tier: a replacement
+	// restates the draft it writes, so the tier the caller did not name is the
+	// one the item already carries, and "normal" explicitly resets a
+	// prioritized draft back to normal (queue priority design D5, D7).
+	priority := ""
+	if a.Priority != nil {
+		priority = *a.Priority
+	} else {
+		current, getErr := s.factory.Get(a.ItemID)
+		if getErr != nil {
+			writeFactoryToolFailure(w, id, factoryFailureOf(getErr))
+			return
+		}
+		priority = current.Priority
+	}
+	req, err := s.factoryToolProposal(a.ProjectID, a.RequestID, a.Title, a.Plan, a.Spec, priority, a.PlanSource, a.SpecSource, a.Config, a.Needs, a.NotAlongside, a.AcceptanceCriteria)
 	if err != nil {
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
 		return
@@ -3781,10 +3819,18 @@ func (s *Server) factoryToolMutationRoot(projectID string) (string, error) {
 // included: they ride the same FactoryCreate the store checks and writes. The
 // sources are request options the same record carries, so the bridge reads them
 // once, outside the policy lock, exactly as it reads the text.
-func (s *Server) factoryToolProposal(projectID, requestID, title, plan, spec string, planSource, specSource *FactorySourceRef, rawConfig json.RawMessage, needs, notAlongside []string, criteria []FactoryAcceptanceCriterion) (FactoryCreate, error) {
+func (s *Server) factoryToolProposal(projectID, requestID, title, plan, spec, priority string, planSource, specSource *FactorySourceRef, rawConfig json.RawMessage, needs, notAlongside []string, criteria []FactoryAcceptanceCriterion) (FactoryCreate, error) {
 	root, err := s.factoryToolMutationRoot(projectID)
 	if err != nil {
 		return FactoryCreate{}, err
+	}
+	// The tier is validated here, outside the policy lock, and stored sparsely
+	// exactly as the store stores it: an unknown value is a refused argument
+	// naming its field rather than a tier coerced to a neighbour (queue
+	// priority design D1).
+	normalizedPriority, _, err := factoryNormalizePriority(priority)
+	if err != nil {
+		return FactoryCreate{}, factoryInputRefusal("priority", err.Error())
 	}
 	config, err := decodeFactoryToolConfig(rawConfig)
 	if err != nil {
@@ -3793,6 +3839,7 @@ func (s *Server) factoryToolProposal(projectID, requestID, title, plan, spec str
 	config.ProjectRoot = root
 	return FactoryCreate{
 		RequestID: requestID, Title: title, Plan: plan, Spec: spec, Config: config,
+		Priority: normalizedPriority,
 		PlanSource: planSource, SpecSource: specSource,
 		Needs: needs, NotAlongside: notAlongside,
 		AcceptanceCriteria: criteria,
@@ -4207,6 +4254,9 @@ type factoryToolDraftView struct {
 	Plan   string        `json:"plan"`
 	Spec   string        `json:"spec"`
 	Config FactoryConfig `json:"config"`
+	// Priority is the tier the draft is authored at (queue priority design
+	// D7), stored sparsely: a draft authored at normal omits it.
+	Priority string `json:"priority,omitempty"`
 }
 
 // factoryToolPRView is the part of a pull request a client acts on.
@@ -4379,6 +4429,9 @@ type factoryToolStoredItem struct {
 	Version   uint64               `json:"version"`
 	Draft     factoryToolDraftView `json:"draft"`
 	Link      string               `json:"link"`
+	// Priority is the item's own tier as stored (queue priority design D7),
+	// sparse like the draft's: normal omits it.
+	Priority string `json:"priority,omitempty"`
 	// The four digest members are flattened beside the item, not nested under
 	// it: the answer says what was stored about the text without repeating it,
 	// so a client checks the plan and spec it meant to send (spec 2 D4).
@@ -4402,7 +4455,7 @@ func (s *Server) factoryToolDetail(projectID string, item FactoryItem) factoryTo
 		ProjectID: projectID, ItemID: item.ID, Title: item.Title, State: item.State,
 		Stage: item.Stage, Version: item.Version, RepoID: item.RepoID, Branch: item.Branch,
 		Approvals: len(item.Approvals), CreatedAt: item.CreatedAt, UpdatedAt: item.UpdatedAt,
-		Draft:        factoryToolDraftView{Title: item.Draft.Title, Plan: item.Draft.Plan, Spec: item.Draft.Spec, Config: factoryToolConfigView(item.Draft.Config)},
+		Draft:        factoryToolDraftView{Title: item.Draft.Title, Plan: item.Draft.Plan, Spec: item.Draft.Spec, Config: factoryToolConfigView(item.Draft.Config), Priority: item.Draft.Priority},
 		Rank:         item.Rank,
 		Submission:   item.Submission,
 		Needs:        s.factoryToolNeeds(item),
@@ -4505,8 +4558,9 @@ func factoryToolStored(projectID, link string, item FactoryItem) factoryToolStor
 	return factoryToolStoredItem{
 		ProjectID: projectID, ItemID: item.ID, Title: item.Title, State: item.State,
 		Stage: item.Stage, Version: item.Version,
-		Draft:                factoryToolDraftView{Title: item.Draft.Title, Plan: item.Draft.Plan, Spec: item.Draft.Spec, Config: factoryToolConfigView(item.Draft.Config)},
+		Draft:                factoryToolDraftView{Title: item.Draft.Title, Plan: item.Draft.Plan, Spec: item.Draft.Spec, Config: factoryToolConfigView(item.Draft.Config), Priority: item.Draft.Priority},
 		Link:                 link,
+		Priority:             item.Priority,
 		FactoryContentDigest: factoryDigestOf(item.Draft.Plan, item.Draft.Spec),
 	}
 }
@@ -4801,6 +4855,10 @@ type factoryToolCreateArgs struct {
 	// D4). They are optional, so a prose-only plan is exactly the request it
 	// always was.
 	AcceptanceCriteria []FactoryAcceptanceCriterion `json:"acceptanceCriteria,omitempty"`
+	// Priority is the tier the draft is authored at (queue priority design
+	// D5, D7). It is optional, so a draft that states none is exactly the
+	// request it always was.
+	Priority string `json:"priority"`
 }
 
 type factoryToolUpdateArgs struct {
@@ -4842,6 +4900,11 @@ type factoryToolUpdateArgs struct {
 	// An absent list leaves the draft with none, as a replacement restates the
 	// draft it writes.
 	AcceptanceCriteria []FactoryAcceptanceCriterion `json:"acceptanceCriteria,omitempty"`
+	// Priority is the tier the draft is set to (queue priority design D5,
+	// D7). It is a pointer because the two states are different requests: an
+	// omitted priority keeps the draft's current tier, and "normal" resets a
+	// prioritized draft back to normal.
+	Priority *string `json:"priority"`
 }
 
 type factoryToolRankArgs struct {
@@ -5011,6 +5074,12 @@ type factoryToolSubmitArgs struct {
 	// request option, never part of a plan, so it does not reach the replay
 	// identity (factory-authoring 2 D5).
 	DryRun bool `json:"dryRun"`
+	// Priority is the tier every plan of the submission inherits: a plan that
+	// states no priority of its own takes this one, so a feature's urgency is
+	// sent once instead of once per plan (queue priority design D5, D7). It is
+	// optional, and a submission with none leaves a plan that states none
+	// exactly as a single create leaves it.
+	Priority string `json:"priority,omitempty"`
 }
 
 // factoryToolSubmitPlanArgs is one plan of a submission. Its configuration is
@@ -5033,6 +5102,10 @@ type factoryToolSubmitPlanArgs struct {
 	// AcceptanceCriteria are this plan's structured acceptance criteria (design
 	// D4), optional like a create's.
 	AcceptanceCriteria []FactoryAcceptanceCriterion `json:"acceptanceCriteria,omitempty"`
+	// Priority is this plan's own tier (queue priority design D5, D7). A plan
+	// that states none inherits the submission's priority instead, exactly as it
+	// inherits a spec it states neither of.
+	Priority string `json:"priority,omitempty"`
 }
 
 // factoryToolSubmitApprove is the approval a submission asks for. The authority
@@ -5487,8 +5560,17 @@ func factoryMCPToolDefinitions() []map[string]any {
 			"thinking": map[string]any{"type": "string", "description": "Thinking level the turn starts at; omit for the model's own default"},
 		},
 	}
+	// priorityArg is the closed four-tier vocabulary every queue priority
+	// surface shares (queue priority design D1, D7), so the tiers a schema
+	// admits and the tiers the bridge accepts cannot disagree.
+	priorityArg := map[string]any{
+		"type":        "string",
+		"enum":        []string{contract.FactoryPriorityUrgent, contract.FactoryPriorityHigh, contract.FactoryPriorityNormal, contract.FactoryPriorityLow},
+		"description": "Queue priority tier; defaults to normal",
+	}
 	draftArgs := map[string]any{
-		"title": map[string]any{"type": "string"},
+		"title":    map[string]any{"type": "string"},
+		"priority": priorityArg,
 		"plan":  map[string]any{"type": "string", "description": "Markdown plan (plan and spec together stay under 1 MiB); give this or planSource, not both"},
 		"spec":  map[string]any{"type": "string", "description": "The design document the plan was written from; give this or specSource, not both"},
 		"planSource": map[string]any{
@@ -5583,6 +5665,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 			"needs":          map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "An item id from factory_list, or key:<key> for an earlier plan of this submission"},
 			"notAlongside":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "An item id from factory_list, or key:<key> for another plan of this submission"},
 			"backlogEntryId": map[string]any{"type": "string", "description": "Opaque backlog entry id from factory_backlog_list; the entry must still be open and is marked started with this plan's item"},
+			"priority":       priorityArg,
 		},
 		"required": []string{"key", "title"},
 	}
@@ -5732,6 +5815,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 					"planSource": draftArgs["planSource"], "specSource": draftArgs["specSource"],
 					"needs": draftArgs["needs"], "notAlongside": draftArgs["notAlongside"],
 					"config":         draftArgs["config"],
+					"priority":       draftArgs["priority"],
 					"backlogEntryId": map[string]any{"type": "string", "description": "Opaque backlog entry id from factory_backlog_list; the entry is marked started with this item"},
 					"submissionId":   map[string]any{"type": "string", "description": "An existing submission's id: this draft joins it as its last member"},
 					"dryRun":         dryRunArg,
@@ -5773,7 +5857,8 @@ func factoryMCPToolDefinitions() []map[string]any {
 						"type":        "string",
 						"description": "An existing submission's id from a previous call: these plans join it after its last member, in this order. The call's title is ignored and the submission keeps its own, and its edges may name the call's own earlier plans as key:<key> or a member by item id",
 					},
-					"dryRun": dryRunArg,
+					"priority": priorityArg,
+					"dryRun":   dryRunArg,
 					"approve": map[string]any{
 						"type":                 "object",
 						"description":          "Only for a client allowed to approve",
@@ -5801,6 +5886,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 					"refreshSources": map[string]any{"type": "boolean", "description": "Re-read every file this draft records, at the ref it recorded, and replace the text where the file moved"},
 					"needs":          draftArgs["needs"], "notAlongside": draftArgs["notAlongside"],
 					"config":         draftArgs["config"],
+					"priority":       draftArgs["priority"],
 					"backlogEntryId": map[string]any{"type": "string", "description": "Opaque backlog entry id from factory_backlog_list; the entry is marked started with this item"},
 					"submissionId":   map[string]any{"type": "string", "description": "An existing submission's id: this draft joins it as its last member, or an empty string takes it out of its submission; omit to leave the draft where it is"},
 					"dryRun":         dryRunArg,

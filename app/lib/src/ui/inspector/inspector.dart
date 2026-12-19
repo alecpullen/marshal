@@ -52,6 +52,7 @@ class Inspector extends StatelessWidget {
 
   /// What a tab is called (§8: the product's nouns, sentence case).
   static String labelFor(InspectorTab tab) => switch (tab) {
+    InspectorTab.overview => 'Overview',
     InspectorTab.changes => 'Changes',
     InspectorTab.files => 'Files',
     InspectorTab.terminal => 'Terminal',
@@ -93,6 +94,8 @@ class Inspector extends StatelessWidget {
 
   Widget _column(BuildContext context) {
     final index = tabs.indexOf(state.tab);
+    final current = index < 0 ? 0 : index;
+    final tab = tabs.isEmpty ? state.tab : tabs[current];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -106,7 +109,7 @@ class Inspector extends StatelessWidget {
                     for (final tab in tabs)
                       TabItem(labelFor(tab), count: counts[tab]),
                   ],
-                  index: index < 0 ? 0 : index,
+                  index: current,
                   onChanged: (i) {
                     if (i >= 0 && i < tabs.length) _choose(tabs[i]);
                   },
@@ -133,7 +136,7 @@ class Inspector extends StatelessWidget {
         ),
         const Hairline(),
         if (selection != null) _following(context, selection!),
-        Expanded(child: body(state.tab)),
+        Expanded(child: body(tab)),
       ],
     );
   }

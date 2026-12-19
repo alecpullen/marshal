@@ -51,12 +51,16 @@ import 'package:marshal_app/src/client/contract.g.dart'
         UsageTotals,
         AuditEvent,
         DiskStatus,
+        WireBand,
+        WireBandEntity,
         WireCall,
+        WireChildSummary,
         WireCompletion,
         WireMessage,
         WireNode,
         WireReceipt,
         WireStep,
+        WireTask,
         WireTool,
         SubagentCancelResult,
         SubagentSteerResult;
@@ -4625,6 +4629,21 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'thread · overview with a work plan and five agents',
+    ready: () => _threadScreen(
+      store: StackStore.seeded(_overviewSnapshot()),
+      inspector: _inspectorState(tab: InspectorTab.overview),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _threadScreen(
+          state: kind,
+          store: StackStore.seeded(_overviewSnapshot()),
+          inspector: _inspectorState(tab: InspectorTab.overview),
+        ),
+    },
+  ),
+  ScreenCase(
     name: 'thread with a review head',
     ready: () => _threadScreen(pull: _threadPull()),
     states: {
@@ -4982,7 +5001,7 @@ Widget _recoveryPanel({StateKind? state}) => FleetRecoveryPanel(
 
 /// The inspector the screen cases show, with each tab's frame placeholder
 /// until the task that builds that tab supplies its body.
-InspectorState _inspectorState({InspectorTab tab = InspectorTab.changes}) =>
+InspectorState _inspectorState({InspectorTab tab = InspectorTab.overview}) =>
     InspectorState(tab: tab);
 
 /// The node the inspector's Inspect tab shows.
@@ -5158,6 +5177,138 @@ StackSnapshot _threadSnapshot() => StackSnapshot(
         steps: 4,
         tools: 3,
         files: 2,
+      ),
+    ),
+  ],
+);
+
+/// The stack the Overview cases draw: a five-step work plan, a stale signal
+/// and five children, one of them a job the projection never shows.
+StackSnapshot _overviewSnapshot() => StackSnapshot(
+  sessionID: 's-1',
+  rev: 3,
+  roots: const ['turn:1'],
+  nodes: const [
+    WireNode(
+      id: 'turn:1',
+      kind: 'turn',
+      children: ['msg:1', 'step:1', 'step:2'],
+    ),
+    WireNode(
+      id: 'msg:1',
+      kind: 'message',
+      parent: 'turn:1',
+      message: WireMessage(
+        role: 'user',
+        content: 'Clean up the test fixtures nobody uses any more.',
+      ),
+    ),
+    WireNode(
+      id: 'step:1',
+      kind: 'step',
+      parent: 'turn:1',
+      step: WireStep(
+        headline: 'Mapped the fixtures and who reads them',
+        startedAt: 1000,
+        endedAt: 42000,
+      ),
+    ),
+    WireNode(
+      id: 'step:2',
+      kind: 'step',
+      parent: 'turn:1',
+      live: true,
+      step: WireStep(
+        headline: 'Removed the fixtures nobody reads',
+        startedAt: 42000,
+      ),
+    ),
+    WireNode(
+      id: 'band',
+      kind: 'band',
+      band: WireBand(
+        done: 1,
+        total: 5,
+        stale: true,
+        staleAgeMs: 300000,
+        staleSince: 1000,
+        tasks: [
+          WireTask(
+            id: 't1',
+            content: 'Map the fixtures and who reads them',
+            status: 'completed',
+            ref: 'step:1',
+            startedAt: 1000,
+            completedAt: 42000,
+            workMs: 41000,
+          ),
+          WireTask(
+            id: 't2',
+            content: 'Remove the fixtures nobody reads',
+            status: 'in_progress',
+            ref: 'step:2',
+            startedAt: 42000,
+            workMs: 48000,
+          ),
+          WireTask(
+            id: 't3',
+            content: 'Run the gate and record its checks',
+            status: 'pending',
+          ),
+          WireTask(
+            id: 't4',
+            content: 'Update the fixtures the gate named',
+            status: 'pending',
+          ),
+          WireTask(
+            id: 't5',
+            content: 'Write down what changed',
+            status: 'pending',
+          ),
+        ],
+        children: [
+          WireChildSummary(
+            id: 1,
+            status: 'running',
+            label: 'ui',
+            headline: 'Reading the layout',
+            model: 'deepseek-v4.1-flash',
+            provider: 'ollama-cloud',
+            drillable: true,
+          ),
+          WireChildSummary(
+            id: 2,
+            status: 'running',
+            label: 'api',
+            headline: 'Checking the route',
+            model: 'deepseek-v4.1-flash',
+            provider: 'ollama-cloud',
+            drillable: true,
+          ),
+          WireChildSummary(
+            id: 3,
+            status: 'done',
+            label: 'tests',
+            headline: 'Finished the suite',
+            model: 'deepseek-v4.1-flash',
+            provider: 'ollama-cloud',
+          ),
+          WireChildSummary(
+            id: 4,
+            status: 'done',
+            label: 'docs',
+            headline: 'Updated the guide',
+          ),
+          WireChildSummary(
+            id: 5,
+            status: 'failed',
+            label: 'review',
+            headline: 'The gate failed',
+          ),
+        ],
+        entities: [
+          WireBandEntity(ref: 'job-9', label: 'Build', detail: 'make'),
+        ],
       ),
     ),
   ],

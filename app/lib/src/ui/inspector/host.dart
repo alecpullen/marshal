@@ -15,6 +15,9 @@ Widget inspectorBody(
   StateKind? state,
   String? shipped,
 }) => switch (tab) {
+  // A conversation's Overview is drawn from its stack and thread by
+  // ThreadScreen, independent of these models' Inspect requests.
+  InspectorTab.overview => const SizedBox.shrink(),
   InspectorTab.changes => ChangesTab(
     model: models.changes,
     state: state,

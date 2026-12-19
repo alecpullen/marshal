@@ -22,6 +22,7 @@ enum InspectorWidth {
 /// The set is the thread kind's: F6 adds the work item's and the plan run's,
 /// which is why a widget reads the set rather than assuming these five.
 enum InspectorTab {
+  overview,
   changes,
   files,
   terminal,
@@ -48,13 +49,14 @@ List<InspectorTab> tabsForThread(ThreadKind kind) => switch (kind) {
     InspectorTab.pulls,
   ],
   ThreadKind.agent || ThreadKind.planRun => const [
+    InspectorTab.overview,
     InspectorTab.changes,
     InspectorTab.files,
     InspectorTab.terminal,
     InspectorTab.preview,
     InspectorTab.inspect,
   ],
-  ThreadKind.session => const [InspectorTab.inspect],
+  ThreadKind.session => const [InspectorTab.overview, InspectorTab.inspect],
 };
 
 /// The inspector's view state: how wide it is, which tab is showing, whether
@@ -66,7 +68,7 @@ List<InspectorTab> tabsForThread(ThreadKind kind) => switch (kind) {
 class InspectorState extends ChangeNotifier {
   InspectorState({
     this.width = InspectorWidth.docked,
-    this.tab = InspectorTab.changes,
+    this.tab = InspectorTab.overview,
     this.pinned = false,
     this.selectedNode,
   });
@@ -74,7 +76,7 @@ class InspectorState extends ChangeNotifier {
   /// The state a link names: the width and the tab in [place]'s query.
   factory InspectorState.fromPlace(Place place) => InspectorState(
     width: _widthNamed(place.query[linkWidthKey]) ?? InspectorWidth.docked,
-    tab: _tabNamed(place.query[linkTabKey]) ?? InspectorTab.changes,
+    tab: _tabNamed(place.query[linkTabKey]) ?? InspectorTab.overview,
   );
 
   /// `w`: the width a link carries.

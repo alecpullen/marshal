@@ -9,11 +9,13 @@ import '../../model/inspector_state.dart';
 import '../../model/place.dart';
 import '../../model/pulls_model.dart';
 import '../../model/selection.dart';
+import '../../model/session_overview.dart';
 import '../../model/stack_store.dart';
 import '../../model/thread_ref.dart' as model;
 import '../../model/thread_view_state.dart';
 import '../../model/transcript_activity.dart';
 import '../inspector/inspector.dart';
+import '../inspector/session_overview.dart';
 import '../inbox/answerable_ask.dart';
 import '../kit/kit.dart';
 import '../pulls/pull_facts.dart';
@@ -21,6 +23,7 @@ import 'review_head.dart';
 import 'thread_composer.dart';
 import 'thread_header.dart';
 import 'transcript.dart';
+import 'work_plan.dart';
 
 /// One browse key: what it does, and the words its tooltip uses.
 @immutable
@@ -431,6 +434,9 @@ class _ThreadScreenState extends State<ThreadScreen> {
         !control &&
         (key == LogicalKeyboardKey.enter ||
             key == LogicalKeyboardKey.numpadEnter)) {
+      // A focused control takes Enter itself — a button, or a plan step the
+      // keyboard opens — and leaves the screen's density key alone.
+      if (_controlTakesEnter) return KeyEventResult.ignored;
       widget.view.cycleDensity();
       return KeyEventResult.handled;
     }
@@ -639,6 +645,16 @@ class _ThreadScreenState extends State<ThreadScreen> {
     return null;
   }
 
+  /// Whether the focused control takes Enter itself — a button or a plan
+  /// step pressed with the keyboard — so the screen's density key leaves it
+  /// alone.
+  bool get _controlTakesEnter {
+    final focused = FocusManager.instance.primaryFocus?.context;
+    final control = focused
+        ?.findAncestorWidgetOfExactType<FocusableActionDetector>();
+    return control?.actions?.containsKey(ActivateIntent) ?? false;
+  }
+
   /// Whether the inspector is a sheet below the medium breakpoint.
   bool get _inspectorBelowBreakpoint =>
       widget.inspector != null &&
@@ -801,6 +817,9 @@ class _ThreadScreenState extends State<ThreadScreen> {
                   onOpenSubagent: widget.onOpenSubagent,
                 ),
         ),
+        // On phones the compact plan remains in the parent page while the
+        // inspector's sheet is closed, above the composer (§5, D2).
+        _planStrip(context, store),
         // An agent stopped at its budget says why its next prompt would be
         // refused, above the field it would be typed in (agent control,
         // decision 4).
@@ -1152,13 +1171,102 @@ class _ThreadScreenState extends State<ThreadScreen> {
 
   /// What an inspector tab draws: the host's, or the placeholder that says
   /// which task brings it (§7).
+  ///
+  /// The Overview is the exception: it is projected from this screen's own
+  /// stack and thread, so it never waits for a host's Inspect request.
   Widget _inspectorBodyFor(InspectorTab tab) {
+    if (tab == InspectorTab.overview) return _overviewPanel();
     final build = widget.inspectorBody;
     if (build != null) return build(tab);
     return StateMessage.planned(
       name: Inspector.labelFor(tab),
       note: 'This tab arrives in a later task of F4',
     );
+  }
+
+  /// The Overview built from this screen's current stack and thread.
+  Widget _overviewPanel() => SessionOverviewPanel(
+    overview: SessionOverview.fromStack(
+      widget.store,
+      thread: widget.thread,
+      historical: widget.thread.closed,
+    ),
+    session: (widget.store.sessionId, widget.store.subagentId),
+    status: widget.thread.status,
+    terminal: widget.thread.kind == model.ThreadKind.session
+        ? (widget.thread.headline.trim().isEmpty
+              ? null
+              : widget.thread.headline.trim())
+        : null,
+    onOpenTask: _jumpToTask,
+    onOpenSubagent: widget.onOpenSubagent,
+    now: widget.now,
+  );
+
+  /// The compact work plan above the composer, on phones while the
+  /// inspector's sheet is closed. It is independent of the sheet's overview.
+  Widget _planStrip(BuildContext context, StackStore store) {
+    if (widget.inspector == null || _inspectorTabs.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    if (MediaQuery.sizeOf(context).width >= Layout.medium) {
+      return const SizedBox.shrink();
+    }
+    final overview = SessionOverview.fromStack(
+      store,
+      thread: widget.thread,
+      historical: widget.thread.closed,
+    );
+    if (overview.total <= 0) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        Layout.pageSide,
+        Space.s8,
+        Layout.pageSide,
+        0,
+      ),
+      child: Align(
+        alignment: Alignment.topCenter,
+        heightFactor: 1,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: Layout.reading),
+          child: WorkPlan(
+            overview: overview,
+            session: (store.sessionId, store.subagentId),
+            onOpenTask: _jumpToTask,
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Moves the browse cursor to a plan step's first recorded beat, unfolding
+  /// any ancestor the person folded away. It uses the transcript's existing
+  /// cursor and folds, and never opens the node's detail or changes the tab.
+  void _jumpToTask(String ref) {
+    if (widget.store.node(ref) == null) return;
+    bool unfoldTo(String parentId) {
+      final node = widget.store.node(parentId);
+      if (node == null) return false;
+      final children = node.children ?? const <String>[];
+      if (children.contains(ref)) {
+        if (widget.view.folded(parentId)) widget.view.toggleFold(parentId);
+        return true;
+      }
+      for (final child in children) {
+        if (unfoldTo(child)) {
+          if (widget.view.folded(parentId)) widget.view.toggleFold(parentId);
+          return true;
+        }
+      }
+      return false;
+    }
+
+    for (final root in widget.store.roots) {
+      if (root == ref) break;
+      if (unfoldTo(root)) break;
+    }
+    widget.view.cursor = ref;
   }
 
   /// The name of the node the inspector is following, or null while it

@@ -248,9 +248,11 @@ func floorCommandOf(item contract.FactoryItem, action floorAskAction, answer, de
 		// reads what happened rather than trusting the record.
 		cmd.Reason = "Continue"
 	case "recover":
-		// The attestation: a person's word that the item's last worker stopped.
-		// The bridge checks that the reason names that worker, so it is written
-		// from the item's own record (web/bridge/factory_controller.go).
+		// The attestation: a person's word that the worker whose turn or step
+		// is unconfirmed stopped. The bridge checks that the reason names that
+		// worker, so it is written from the item's own record: the worker the
+		// unconfirmed effect names, otherwise the last one
+		// (web/bridge/factory_recovery.go's factoryAttestationWorker).
 		worker := floorWorkerIDOf(item)
 		if worker == "" {
 			return nil

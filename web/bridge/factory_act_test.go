@@ -373,6 +373,36 @@ func TestFactoryActIsAdvertised(t *testing.T) {
 	}
 }
 
+// TestFactoryActAttestationNamesTheEffectWorker proves the default recover
+// reason the tool writes names the worker the unconfirmed effect names, not the
+// item's last worker, and falls back to the last worker only when the effect
+// names none (factory-polish R4).
+func TestFactoryActAttestationNamesTheEffectWorker(t *testing.T) {
+	implementer := FactoryWorker{AgentID: "implementer-1", SessionID: "session-1", Role: "implementer", SpawnEffectID: "spawn-1"}
+	reviewer := FactoryWorker{AgentID: "later-reviewer", SessionID: "session-2", Role: "reviewer", SpawnEffectID: "spawn-2"}
+	item := FactoryItem{
+		ID:       "i1",
+		Decision: &FactoryDecision{ID: "d1", Kind: "recovery"},
+		Workers:  []FactoryWorker{implementer, reviewer},
+		Effects:  []FactoryEffect{{ID: "impl-1", Kind: "implement", Status: "uncertain", Worker: &implementer}},
+	}
+	cmd := factoryActCommand("recover", factoryToolActItemArg{ItemID: "i1", ExpectedVersion: 3}, item, "", "r1")
+	if !cmd.ConfirmPreviousWorkerStopped {
+		t.Fatal("the attestation does not confirm the previous worker stopped")
+	}
+	if !strings.Contains(cmd.Reason, implementer.AgentID) || strings.Contains(cmd.Reason, reviewer.AgentID) {
+		t.Fatalf("the attestation names the wrong worker: %q", cmd.Reason)
+	}
+
+	// With every effect completed the attestation falls back to the last worker.
+	settled := item
+	settled.Effects = []FactoryEffect{{ID: "impl-1", Kind: "implement", Status: "completed", Worker: &implementer}}
+	cmd = factoryActCommand("recover", factoryToolActItemArg{ItemID: "i1", ExpectedVersion: 3}, settled, "", "r2")
+	if !strings.Contains(cmd.Reason, reviewer.AgentID) || strings.Contains(cmd.Reason, implementer.AgentID) {
+		t.Fatalf("the attestation does not fall back to the item's last worker: %q", cmd.Reason)
+	}
+}
+
 // TestFactoryActCarriesTheDeliveryChoice proves the choice and the brief a
 // caller sent reach the command, bound to the decision the item is stopped on.
 func TestFactoryActCarriesTheDeliveryChoice(t *testing.T) {

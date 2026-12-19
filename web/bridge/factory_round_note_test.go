@@ -71,7 +71,7 @@ func TestLaterRoundReportAcceptsMissingRoundNote(t *testing.T) {
 	}
 
 	// A later round with no round note is accepted, and no note is invented.
-	report, err := factoryReportFromSynthesis(res, effect, "implementer")
+	report, err := factoryReportFromSynthesis(res, effect, "implementer", "")
 	if err != nil {
 		t.Fatalf("later round without a round note was refused: %v", err)
 	}
@@ -81,14 +81,14 @@ func TestLaterRoundReportAcceptsMissingRoundNote(t *testing.T) {
 
 	// Round 1 needs none either.
 	effect.Round = 1
-	if _, err := factoryReportFromSynthesis(res, effect, "implementer"); err != nil {
+	if _, err := factoryReportFromSynthesis(res, effect, "implementer", ""); err != nil {
 		t.Fatalf("round 1 report refused for a missing round note: %v", err)
 	}
 
 	// A later round with a note is accepted and records it.
 	effect.Round = 2
 	res.RoundNote = "Resolved the merge conflict with main."
-	report, err = factoryReportFromSynthesis(res, effect, "implementer")
+	report, err = factoryReportFromSynthesis(res, effect, "implementer", "")
 	if err != nil {
 		t.Fatalf("later round with round note refused: %v", err)
 	}

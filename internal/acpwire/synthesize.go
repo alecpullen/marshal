@@ -57,6 +57,11 @@ type SynthesizeReportParams struct {
 	// FinalMessage is the worker's turn-final message. Empty is allowed when
 	// RecentAssistantMessages carries the turn instead.
 	FinalMessage string `json:"finalMessage"`
+	// TurnError is why the worker's turn ended other than cleanly — its last
+	// stream or turn error — so an incomplete answer can name the transport
+	// cause rather than a generic sentence. It is omitted when the turn ended
+	// cleanly, so an older host's request keeps its bytes.
+	TurnError string `json:"turnError,omitempty"`
 	// RecentAssistantMessages are the turn's last assistant messages, used
 	// when the final message is short ("Done.").
 	RecentAssistantMessages []string `json:"recentAssistantMessages,omitempty"`

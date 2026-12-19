@@ -40,8 +40,21 @@ func (m *Manager) allocatedFromInventory(ctx context.Context, path string, info 
 	}
 	if inv != nil {
 		d, ok := inv.dirs[path]
-		if !ok || !os.SameFile(d.info, info) || !d.info.ModTime().Equal(info.ModTime()) {
+		if !ok || !os.SameFile(d.info, info) {
 			return 0, m.storeErrorf(ReasonUnreadableFile, path, "directory changed during usage inventory")
+		}
+		if !d.info.ModTime().Equal(info.ModTime()) {
+			// The same directory whose contents changed during the walk: a
+			// concurrent capture writing into a generation on a store of many
+			// generations, whose walk is long enough that a live store changes
+			// while it runs. Re-measure that directory fresh rather than
+			// failing the whole accounting pass: a missing or replaced
+			// directory is still refused above, so nothing is guessed.
+			fresh, err := m.measureTreeWith(ctx, path, info, StoreKindWorkspace, "", unit, nil)
+			if err != nil {
+				return 0, err
+			}
+			return fresh.Allocated, nil
 		}
 		return d.usage.Allocated, nil
 	}

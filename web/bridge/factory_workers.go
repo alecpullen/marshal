@@ -49,6 +49,86 @@ func factoryUsageDriver(item FactoryItem, effect FactoryEffect, phase string) *U
 
 func newFactoryWorkers(fleet *Fleet) *factoryWorkers { return &factoryWorkers{fleet: fleet} }
 
+// factoryStallRetryLimit is how many times an effect whose model provider
+// stalled its stream is re-dispatched before the turn is confirmed a worker
+// failure. It is journalled on the effect (StallRetries), so the budget is
+// bounded and survives a daemon restart.
+const factoryStallRetryLimit = 2
+
+// factoryStreamStalled reports the transport cause of a worker result its model
+// provider's stream cut off. The worker turn's transport error reaches the
+// bridge either wrapped in a factory sentinel (a synthesis refusal) or raw, as
+// the agent's ACP session/prompt error ("turn failed: <err>") that wraps no
+// factory sentinel, so the agent's own stall wording is what classifies it:
+// silence past the idle bound, the reconnect budget, or failTurn's
+// interrupted response. Generic deadline text is not matched on its own, so an
+// unrelated timeout is not retried as a stall.
+func factoryStreamStalled(err error) (string, bool) {
+	if err == nil {
+		return "", false
+	}
+	text := err.Error()
+	for _, marker := range []string{
+		"no stream activity from",
+		"reconnect budget of",
+		"read stream: context deadline exceeded",
+		"the provider's response was interrupted before it finished",
+	} {
+		if strings.Contains(text, marker) {
+			return text, true
+		}
+	}
+	return "", false
+}
+
+// resumeCheckpoint resets the worker's checkout to the checkpoint head a
+// stalled turn recorded, so the retry continues from the committed work rather
+// than from an uncommitted worktree. The checkout is resolved and verified
+// through factoryGit.checkout, the same ownership check a checkpoint takes, and
+// git runs through factoryGit.git so both the item ownership and
+// --no-replace-objects are enforced here too.
+func (w *factoryWorkers) resumeCheckpoint(ctx context.Context, item FactoryItem, worker FactoryWorker, effect FactoryEffect) error {
+	if w == nil || w.fleet == nil || w.fleet.git == nil {
+		return fmt.Errorf("factory: git unavailable")
+	}
+	return newFactoryGit(w.fleet).resumeCheckpoint(ctx, item, worker, effect)
+}
+
+// resumeCheckpoint is factoryWorkers.resumeCheckpoint's implementation over
+// one factory git. A checkpoint that names no commit is refused, and a
+// checkpoint that is not a descendant of the checkout head is refused too: a
+// reset to a stale checkpoint would move the branch back off a later retry's
+// commits, and the normal resume moves the branch forward to the checkpoint
+// the stalled turn committed its work from.
+func (g *factoryGit) resumeCheckpoint(ctx context.Context, item FactoryItem, worker FactoryWorker, effect FactoryEffect) error {
+	checkpoint := strings.TrimSpace(effect.Checkpoint)
+	if checkpoint == "" {
+		return nil
+	}
+	a, _, err := g.checkout(item, worker)
+	if err != nil {
+		return err
+	}
+	dir := a.Project
+	if _, err := g.git(ctx, dir, "cat-file", "-e", checkpoint+"^{commit}"); err != nil {
+		return fmt.Errorf("factory: checkpoint %s is not a commit", checkpoint)
+	}
+	head, err := g.git(ctx, dir, "rev-parse", "HEAD")
+	if err != nil {
+		return err
+	}
+	if head == checkpoint {
+		return nil
+	}
+	if _, err := g.git(ctx, dir, "merge-base", "--is-ancestor", head, checkpoint); err != nil {
+		return fmt.Errorf("factory: checkpoint %s is not a descendant of the checkout head", checkpoint)
+	}
+	if _, err := g.git(ctx, dir, "reset", "--hard", checkpoint); err != nil {
+		return err
+	}
+	return nil
+}
+
 // factoryWorkerTurnRoute is the route this worker turn runs on: the route its
 // approval's provider pool admitted the turn on, as the ACP turn routing
 // parameter, or nil for a turn outside a pool. The turn runs on that route
@@ -693,6 +773,14 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 		// completion, which the existing recovery flow reconciles before any
 		// repair prompt is sent (direct CI repair D2).
 		if err := w.verifyDirectCIRepairCheckout(ctx, item, effect, worker); err != nil {
+			return result, err
+		}
+	}
+	if effect.Checkpoint != "" {
+		// A retry of a stalled turn continues from the checkpoint head the
+		// bridge committed its work to, so the work the stall interrupted is
+		// not stranded in an uncommitted worktree.
+		if err := w.resumeCheckpoint(ctx, item, worker, effect); err != nil {
 			return result, err
 		}
 	}

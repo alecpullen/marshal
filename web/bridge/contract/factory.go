@@ -1121,6 +1121,20 @@ type FactoryEffect struct {
 	// It is absent for a turn outside a pool and for an older effect, which
 	// keeps its bytes.
 	PoolRoute *FactoryProviderPoolRoute `json:"poolRoute,omitempty"`
+	// StallRetries counts how many times this effect has been re-dispatched
+	// after its model provider's stream stalled, and StallCause is the
+	// transport cause that stalled it last. Both are journalled with the
+	// effect, so the retry budget is bounded and survives a daemon restart.
+	// They are omitted when zero and empty, so a record journalled before
+	// them keeps its bytes.
+	StallRetries int    `json:"stallRetries,omitempty"`
+	StallCause   string `json:"stallCause,omitempty"`
+	// Checkpoint is the head of the WIP ref a stalled implementer turn's
+	// uncommitted worktree was committed to before the retry, or "" when
+	// nothing was checkpointed. It is journalled on the effect, never a
+	// recorded head, PR or round head, and omitted when empty, so a record
+	// journalled before it keeps its bytes.
+	Checkpoint string `json:"checkpoint,omitempty"`
 	// FailureCode is the machine-readable reason a worker effect's result was
 	// refused, in the closed vocabulary below: review_checkout_changed for a
 	// review whose checkout head moved off the head the effect was dispatched

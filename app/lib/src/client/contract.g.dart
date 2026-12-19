@@ -12793,6 +12793,9 @@ class FactoryEffect {
     this.yieldRequested,
     this.directCIRepair,
     this.poolRoute,
+    this.stallRetries,
+    this.stallCause,
+    this.checkpoint,
     this.failureCode,
   });
 
@@ -12860,6 +12863,20 @@ class FactoryEffect {
   /// It is absent for a turn outside a pool and for an older effect, which
   /// keeps its bytes.
   final FactoryProviderPoolRoute? poolRoute;
+  /// StallRetries counts how many times this effect has been re-dispatched
+  /// after its model provider's stream stalled, and StallCause is the
+  /// transport cause that stalled it last. Both are journalled with the
+  /// effect, so the retry budget is bounded and survives a daemon restart.
+  /// They are omitted when zero and empty, so a record journalled before
+  /// them keeps its bytes.
+  final int? stallRetries;
+  final String? stallCause;
+  /// Checkpoint is the head of the WIP ref a stalled implementer turn's
+  /// uncommitted worktree was committed to before the retry, or "" when
+  /// nothing was checkpointed. It is journalled on the effect, never a
+  /// recorded head, PR or round head, and omitted when empty, so a record
+  /// journalled before it keeps its bytes.
+  final String? checkpoint;
   /// FailureCode is the machine-readable reason a worker effect's result was
   /// refused, in the closed vocabulary below: review_checkout_changed for a
   /// review whose checkout head moved off the head the effect was dispatched
@@ -12912,6 +12929,9 @@ class FactoryEffect {
         json['poolRoute'],
         FactoryProviderPoolRoute.fromJson,
       ),
+      stallRetries: (json['stallRetries'] as num?)?.toInt(),
+      stallCause: json['stallCause'] as String?,
+      checkpoint: json['checkpoint'] as String?,
       failureCode: json['failureCode'] as String?,
     );
   }
@@ -12955,6 +12975,15 @@ class FactoryEffect {
     }
     if (poolRoute != null) {
       json['poolRoute'] = poolRoute!.toJson();
+    }
+    if (stallRetries != null) {
+      json['stallRetries'] = stallRetries;
+    }
+    if (stallCause != null) {
+      json['stallCause'] = stallCause;
+    }
+    if (checkpoint != null) {
+      json['checkpoint'] = checkpoint;
     }
     if (failureCode != null) {
       json['failureCode'] = failureCode;

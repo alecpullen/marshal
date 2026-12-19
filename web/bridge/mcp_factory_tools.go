@@ -70,6 +70,13 @@ const (
 	// is the one tool for work that will never run: it cannot be undone, and a
 	// draft the caller needs again is made with a new request id.
 	factoryToolDiscard = "factory_discard"
+	// factoryToolSetPriority moves one item — or a whole submission, in one
+	// request — between the queue's priority tiers, all or nothing, and answers
+	// each item's own tier, its effective tier and the donor that raises it
+	// (queue priority design D7). It is a queue-organization command like
+	// rank and set_edges, so it is neither a run control nor a stop-card
+	// action.
+	factoryToolSetPriority = "factory_set_priority"
 	// factoryToolAct runs the run controls the status serves for an item:
 	// retry, stop, reconcile, drop a need, adopt a head, recover and discard
 	// (factory-manager design D4). One tool for them keeps the list a
@@ -272,7 +279,7 @@ func (s *Server) factoryToolCall(w http.ResponseWriter, r *http.Request, c MCPCl
 		factoryToolAccept, factoryToolAnswerQuestion, factoryToolRevisionPending,
 		factoryToolRevisionClaim, factoryToolRevisionAssess, factoryToolBacklogList,
 		factoryToolBacklogAdd, factoryToolBacklogUpdate, factoryToolQueue, factoryToolRank,
-		factoryToolSetEdges, factoryToolDiscard, factoryToolAct, factoryToolStatus, factoryToolHealth,
+		factoryToolSetEdges, factoryToolDiscard, factoryToolSetPriority, factoryToolAct, factoryToolStatus, factoryToolHealth,
 		factoryToolActivity, factoryToolTranscript, factoryToolTimeline, factoryToolChanges,
 		factoryToolMerge, factoryToolComplete:
 	default:
@@ -325,6 +332,8 @@ func (s *Server) factoryToolCall(w http.ResponseWriter, r *http.Request, c MCPCl
 		s.factoryToolSetEdges(w, r, c, id, args)
 	case factoryToolDiscard:
 		s.factoryToolDiscard(w, c, id, args)
+	case factoryToolSetPriority:
+		s.factoryToolSetPriority(w, c, id, args)
 	case factoryToolAct:
 		s.factoryToolAct(w, r, c, id, args)
 	case factoryToolStatus:
@@ -3108,6 +3117,121 @@ func (s *Server) factoryToolDiscard(w http.ResponseWriter, c MCPClient, id json.
 	writeFactoryToolResult(w, id, result)
 }
 
+// factoryToolSetPriority moves one or more items into one queue tier in one
+// all-or-nothing call (queue priority design D5, D7).
+//
+// It mirrors factory_discard: every named item has to be this project's (a
+// foreign id is not found, never revealing existence), the whole call is
+// authorized for editDraft across every repository it names under one policy
+// lock, a built-in Marshal session follows the same path, and the store checks
+// every item's version and state before the first record is appended. Each
+// item's effective tier and donor are derived from the committed journal, so a
+// caller reads at once whether an item remains elevated by a dependent.
+func (s *Server) factoryToolSetPriority(w http.ResponseWriter, c MCPClient, id json.RawMessage, args json.RawMessage) {
+	var a factoryToolSetPriorityArgs
+	if err := decodeFactoryToolArgs(args, &a); err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	switch {
+	case strings.TrimSpace(a.ProjectID) == "":
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "projectId is required"})
+		return
+	case strings.TrimSpace(a.RequestID) == "":
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "requestId is required"})
+		return
+	case strings.TrimSpace(a.Priority) == "":
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "priority is required"})
+		return
+	case len(a.Items) == 0:
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "items is required"})
+		return
+	}
+	priority, canonical, err := factoryNormalizePriority(a.Priority)
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(factoryInputRefusal("priority", err.Error())))
+		return
+	}
+	if len(a.Items) > factorySubmissionMaxPlans {
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: fmt.Sprintf("items names %d items, and at most %d may move in one call", len(a.Items), factorySubmissionMaxPlans)})
+		return
+	}
+	root, err := s.factoryToolMutationRoot(a.ProjectID)
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	setter, ok := s.factory.(factoryPriorityAuthorizer)
+	if !ok {
+		writeFactoryToolFailure(w, id, factoryFailureOf(ErrFactoryUnavailable))
+		return
+	}
+	req := FactorySetPriorityRequest{RequestID: a.RequestID, Priority: priority, Reason: a.Reason}
+	repos := make([]string, 0, len(a.Items))
+	seen := make(map[string]bool, len(a.Items))
+	named := make(map[string]bool, len(a.Items))
+	for at, entry := range a.Items {
+		if strings.TrimSpace(entry.ItemID) == "" {
+			writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: fmt.Sprintf("items[%d].itemId is required", at)})
+			return
+		}
+		if entry.ExpectedVersion == 0 {
+			writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: fmt.Sprintf("items[%d].expectedVersion is required", at)})
+			return
+		}
+		if named[entry.ItemID] {
+			writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: fmt.Sprintf("items[%d].itemId names an item twice in one request", at)})
+			return
+		}
+		named[entry.ItemID] = true
+		if err := s.factoryToolProjectItem(entry.ItemID, root); err != nil {
+			writeFactoryToolFailure(w, id, factoryFailureOf(err))
+			return
+		}
+		item, err := s.factory.Get(entry.ItemID)
+		if err != nil {
+			writeFactoryToolFailure(w, id, factoryFailureOf(err))
+			return
+		}
+		if !seen[item.RepoID] {
+			seen[item.RepoID] = true
+			repos = append(repos, item.RepoID)
+		}
+		req.Items = append(req.Items, FactorySetPriorityItem{ID: entry.ItemID, ExpectedVersion: entry.ExpectedVersion})
+	}
+	// The multi-repository policy lock is factory_discard's: both are batch
+	// editDraft calls, so one admission covers every repository the call names
+	// and the append commits under it.
+	items, err := s.withAuthorizedToolDiscard(c, a.ProjectID, a.RequestID, repos, func(p factoryPrincipal) ([]FactoryItem, error) {
+		p.RequestID = a.RequestID
+		return setter.SetPriorityAuthorized(context.Background(), req, p, time.Now().UTC())
+	})
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryToolRuleFailure(err))
+		return
+	}
+	// The effective tier and its root donor are derived from the committed
+	// journal, never guessed from the items this call moved: a dependent left
+	// untouched can still hold an item elevated.
+	eff := factoryEffectivePriorities(s.factory.List())
+	result := factoryToolSetPriorityResult{ProjectID: a.ProjectID, Priority: canonical, Items: make([]factoryToolSetPriorityItem, 0, len(items))}
+	for _, item := range items {
+		view := factoryToolSetPriorityItem{
+			ItemID: item.ID, Title: item.Title, State: item.State, Stage: item.Stage,
+			Version: item.Version, Rank: item.Rank,
+			Priority:          factoryPriorityTier(item.Priority),
+			EffectivePriority: factoryPriorityTier(item.Priority),
+			Link:              s.factoryToolLink(item.ID),
+		}
+		if derived, ok := eff[item.ID]; ok {
+			view.EffectivePriority = derived.Effective
+			view.InheritedFrom = derived.InheritedFrom
+		}
+		result.Items = append(result.Items, view)
+	}
+	writeFactoryToolResult(w, id, result)
+}
+
 // factoryToolAct runs the run controls on one or more items: retry, stop,
 // reconcile, drop a need, adopt a head, recover and discard (factory-manager
 // design D4, decision 3).
@@ -4954,6 +5078,66 @@ type factoryToolDiscardItemArg struct {
 	ExpectedVersion uint64 `json:"expectedVersion"`
 }
 
+// factoryToolSetPriorityArgs is the argument shape factory_set_priority takes:
+// one queue tier for the whole call, an optional reason, and the items it moves,
+// each at the version the caller read it at. One request id identifies the
+// whole call, so a repeat after a lost response answers the items the first
+// call moved instead of moving them twice (queue priority design D5, D7).
+type factoryToolSetPriorityArgs struct {
+	ProjectID string                       `json:"projectId"`
+	RequestID string                       `json:"requestId"`
+	Priority  string                       `json:"priority"`
+	Reason    string                       `json:"reason"`
+	Items     []factoryToolVersionedItem `json:"items"`
+}
+
+// factoryToolVersionedItem is one item of a batch call and the version the
+// caller read it at: the item this call moves or ends, and the version that
+// keeps the call safe against an item that changed between the read and the
+// call.
+type factoryToolVersionedItem struct {
+	ItemID          string `json:"itemId"`
+	ExpectedVersion uint64 `json:"expectedVersion"`
+}
+
+// factoryToolSetPriorityResult is one priority call's answer: the project, the
+// tier the call set, and the items it moved, in the call's order, each with
+// its own tier and the effective tier a dependent may still raise.
+type factoryToolSetPriorityResult struct {
+	ProjectID string                            `json:"projectId"`
+	Priority  string                            `json:"priority"`
+	Items     []factoryToolSetPriorityItem `json:"items"`
+}
+
+// factoryToolSetPriorityItem is one item a priority call moved: what was
+// stored, and the effective tier and root donor derived from the committed
+// journal, so a caller reads at once whether an item remains elevated by a
+// dependent it needs (queue priority design D2, D7).
+type factoryToolSetPriorityItem struct {
+	ItemID            string `json:"itemId"`
+	Title             string `json:"title"`
+	State             string `json:"state"`
+	Stage             string `json:"stage,omitempty"`
+	Version           uint64 `json:"version"`
+	Rank              string `json:"rank,omitempty"`
+	Priority          string `json:"priority"`
+	EffectivePriority string `json:"effectivePriority"`
+	InheritedFrom     string `json:"inheritedFrom,omitempty"`
+	Link              string `json:"link"`
+}
+
+// factoryPriorityAuthorizer is the part of the factory service the
+// factory_set_priority tool needs: the batch priority move as an authenticated
+// MCP client takes it, under the principal the policy lock admitted, so the
+// journal's priority_changed event carries its provenance.
+//
+// It is asked of the service rather than declared on FactoryAPI, so every
+// narrow fake standing in for one keeps implementing FactoryAPI unchanged and
+// the tool answers unavailable rather than guessing.
+type factoryPriorityAuthorizer interface {
+	SetPriorityAuthorized(context.Context, FactorySetPriorityRequest, factoryPrincipal, time.Time) ([]FactoryItem, error)
+}
+
 // factoryToolActArgs is the argument shape factory_act takes: one run control,
 // and the items it is applied to. One request id names the whole call, so a
 // repeat replays each item instead of acting twice (factory-manager decision 3).
@@ -6152,6 +6336,37 @@ func factoryMCPToolDefinitions() []map[string]any {
 					},
 				},
 				"required":             []string{"projectId", "requestId", "items"},
+				"additionalProperties": false,
+			},
+		},
+		{
+			"name":        factoryToolSetPriority,
+			"description": "Move one or more work items into one queue priority tier in a single all-or-nothing call, and answer each item's own tier, effective tier and the donor that raises it. Requires the editDraft capability on every item's repository. A stale version or an ending item refuses the whole call, and a move to normal resets a prioritized item.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"projectId": projectID, "requestId": requestID,
+					"priority": map[string]any{
+						"type":        "string",
+						"enum":        []string{contract.FactoryPriorityUrgent, contract.FactoryPriorityHigh, contract.FactoryPriorityNormal, contract.FactoryPriorityLow},
+						"description": "The queue tier every named item moves to",
+					},
+					"reason": map[string]any{"type": "string", "description": "Why the items were moved; optional, at most 500 characters, journalled with the change"},
+					"items": map[string]any{
+						"type":        "array",
+						"description": "The items to move, each at the version it was read at; all of them move or none does",
+						"items": map[string]any{
+							"type":                 "object",
+							"additionalProperties": false,
+							"properties": map[string]any{
+								"itemId":          itemID,
+								"expectedVersion": expectedVersion,
+							},
+							"required": []string{"itemId", "expectedVersion"},
+						},
+					},
+				},
+				"required":             []string{"projectId", "requestId", "priority", "items"},
 				"additionalProperties": false,
 			},
 		},

@@ -654,26 +654,27 @@ class _TranscriptState extends State<Transcript> {
   /// offers what is waiting on the person.
   Widget _asksAlone() {
     final asks = _allAsks;
-    return ListView(
+    return ListView.builder(
       controller: _controller,
       padding: const EdgeInsets.symmetric(
         horizontal: Layout.pageSide,
         vertical: Space.s12,
       ),
-      children: [
-        for (final ask in asks)
-          Align(
-            alignment: Alignment.topCenter,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: Layout.reading),
-              child: _PinnedAsk(
-                ask: ask,
-                now: widget.now,
-                onAnswer: widget.onAnswer,
-              ),
+      itemCount: asks.length,
+      itemBuilder: (context, index) {
+        final ask = asks[index];
+        return Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: Layout.reading),
+            child: _PinnedAsk(
+              ask: ask,
+              now: widget.now,
+              onAnswer: widget.onAnswer,
             ),
           ),
-      ],
+        );
+      },
     );
   }
 }

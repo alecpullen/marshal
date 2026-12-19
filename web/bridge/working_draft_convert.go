@@ -441,6 +441,10 @@ func workingDraftFactoryRequest(draft WorkingDraft, requestID string) (FactoryCr
 		Plan:               content.Plan,
 		Spec:               content.Spec,
 		BacklogEntryID:     strings.TrimSpace(content.BacklogEntryID),
+		// The entry's priority travels with the draft, so the created item
+		// carries the tier the entry was authored at unless the person changed
+		// it in the hand-off (queue page D4).
+		Priority:           strings.TrimSpace(content.Priority),
 		AcceptanceCriteria: factoryCloneAcceptanceCriteria(content.AcceptanceCriteria),
 		Config:             config,
 	}, nil

@@ -142,6 +142,12 @@ func workingDraftContentBytes(c WorkingDraftContent) ([]byte, error) {
 	if len(c.Plan)+len(c.Spec) > factoryImportLimit {
 		return nil, fmt.Errorf("working draft plan and spec exceed 1 MiB")
 	}
+	// The queue's priority vocabulary is closed, so a draft carrying a tier
+	// outside it is refused naming the field here, where it was written,
+	// rather than at conversion.
+	if _, _, err := factoryNormalizePriority(c.Priority); err != nil {
+		return nil, factoryInputRefusal("priority", err.Error())
+	}
 	raw, err := json.Marshal(c)
 	if err != nil {
 		return nil, err

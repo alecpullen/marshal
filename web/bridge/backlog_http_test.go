@@ -348,3 +348,134 @@ func TestBacklogHTTPPriority(t *testing.T) {
 		t.Fatalf("an unknown priority = %d: %s, want 400 naming priority", rec.Code, rec.Body.String())
 	}
 }
+
+// TestBacklogHTTPStartCarriesPriorityToTheItem: an entry created at high is
+// started, the planning draft records high, the hand-off asks for it in
+// FactoryCreate.priority, and the item it creates is high.
+func TestBacklogHTTPStartCarriesPriorityToTheItem(t *testing.T) {
+	env := newBacklogHTTPEnv(t)
+	rec := env.do(http.MethodPost, "/api/factory/backlog", BacklogEntryCreate{
+		RequestID: "carry-1", ProjectRoot: env.root, Title: "Ship it",
+		Notes: "Plan the work", Priority: backlogPriorityHigh,
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("add = %d: %s", rec.Code, rec.Body.String())
+	}
+	var created struct {
+		Entry BacklogEntry `json:"entry"`
+	}
+	decodeBody(t, rec, &created)
+
+	rec = env.do(http.MethodPost, "/api/factory/backlog/"+created.Entry.ID+"/start", backlogVersionBody{
+		RequestID: "carry-start", ExpectedVersion: created.Entry.Version,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("start = %d: %s", rec.Code, rec.Body.String())
+	}
+	var started struct {
+		Entry BacklogEntry `json:"entry"`
+		Draft WorkingDraft `json:"draft"`
+	}
+	decodeBody(t, rec, &started)
+	if started.Draft.Content.Priority != backlogPriorityHigh {
+		t.Fatalf("draft priority = %q, want high", started.Draft.Content.Priority)
+	}
+	stored, err := env.drafts.Get(started.Draft.ID)
+	if err != nil || stored.Content.Priority != backlogPriorityHigh {
+		t.Fatalf("stored draft priority = %q (err %v), want high", stored.Content.Priority, err)
+	}
+
+	// The hand-off's request carries it, and the item created from it is high.
+	request, err := workingDraftFactoryRequest(started.Draft, "handoff-1")
+	if err != nil {
+		t.Fatalf("derive handoff: %v", err)
+	}
+	if request.Priority != backlogPriorityHigh {
+		t.Fatalf("handoff priority = %q, want high", request.Priority)
+	}
+	if request.Config.RepoID == "" {
+		// A start's draft states no repository: conversion fills the
+		// project's intake one, which is what hand-off does before a create.
+		request.Config.RepoID = "repo-1"
+	}
+	items, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("open factory store: %v", err)
+	}
+	t.Cleanup(func() { _ = items.Close() })
+	item, err := items.CreateResolved(request, request, backlogTestTime)
+	if err != nil {
+		t.Fatalf("create item: %v", err)
+	}
+	if item.Priority != backlogPriorityHigh {
+		t.Fatalf("item priority = %q, want high", item.Priority)
+	}
+	if item.BacklogEntryID != created.Entry.ID {
+		t.Fatalf("item backlog entry = %q, want %q", item.BacklogEntryID, created.Entry.ID)
+	}
+}
+
+// TestBacklogHTTPStartReattachesWithPriority: a start that replays answers the
+// existing draft it re-attaches, and records the entry's priority on it when the
+// entry moved on since the draft was made.
+func TestBacklogHTTPStartReattachesWithPriority(t *testing.T) {
+	env := newBacklogHTTPEnv(t)
+	created := env.add(env.root, "reattach-1", "first")
+	rec := env.do(http.MethodPost, "/api/factory/backlog/"+created.ID+"/start", backlogVersionBody{
+		RequestID: "reattach-start", ExpectedVersion: created.Version,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("start = %d: %s", rec.Code, rec.Body.String())
+	}
+	var once struct {
+		Entry BacklogEntry `json:"entry"`
+		Draft WorkingDraft `json:"draft"`
+	}
+	decodeBody(t, rec, &once)
+	if once.Draft.Content.Priority != "" {
+		t.Fatalf("normal start draft priority = %q, want empty", once.Draft.Content.Priority)
+	}
+
+	// The entry is raised to high after the draft was made.
+	high := backlogPriorityHigh
+	rec = env.do(http.MethodPut, "/api/factory/backlog/"+created.ID, BacklogEntryUpdate{
+		RequestID: "reattach-edit", ExpectedVersion: once.Entry.Version, Priority: &high,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("edit = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// A replay of the start answers the existing draft, now at the entry's tier.
+	rec = env.do(http.MethodPost, "/api/factory/backlog/"+created.ID+"/start", backlogVersionBody{
+		RequestID: "reattach-start", ExpectedVersion: created.Version,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("replayed start = %d: %s", rec.Code, rec.Body.String())
+	}
+	var twice struct {
+		Entry BacklogEntry `json:"entry"`
+		Draft WorkingDraft `json:"draft"`
+	}
+	decodeBody(t, rec, &twice)
+	if twice.Draft.ID != once.Draft.ID {
+		t.Fatalf("replayed start made a second draft: %q, want %q", twice.Draft.ID, once.Draft.ID)
+	}
+	if twice.Draft.Content.Priority != backlogPriorityHigh {
+		t.Fatalf("re-attached draft priority = %q, want high", twice.Draft.Content.Priority)
+	}
+	stored, err := env.drafts.Get(once.Draft.ID)
+	if err != nil || stored.Content.Priority != backlogPriorityHigh {
+		t.Fatalf("stored draft priority = %q (err %v), want high", stored.Content.Priority, err)
+	}
+}
+
+// TestBacklogDraftRefusesAnUnknownPriority: a draft carrying a tier outside the
+// queue's vocabulary is refused naming the field.
+func TestBacklogDraftRefusesAnUnknownPriority(t *testing.T) {
+	env := newBacklogHTTPEnv(t)
+	if _, err := env.drafts.Create(env.root, "draft-priority-1", WorkingDraftContent{
+		Title: "t", Plan: "p", Priority: "whenever",
+	}); err == nil || !strings.Contains(err.Error(), "priority") {
+		t.Fatalf("an unknown draft priority = %v, want a refusal naming priority", err)
+	}
+}

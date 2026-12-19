@@ -7719,6 +7719,7 @@ class WorkingDraftContent {
     required this.implementerAuto,
     required this.noRequiredCIAcknowledged,
     this.backlogEntryID,
+    this.priority,
     this.acceptanceCriteria,
   });
 
@@ -7757,6 +7758,10 @@ class WorkingDraftContent {
   /// client that does not know the backlog has none, and converts as it
   /// always did.
   final String? backlogEntryID;
+  /// Priority is the entry's own tier, carried onto the draft a start creates
+  /// so the hand-off's picker defaults to it (queue page D4). Normal stores
+  /// as empty, so a draft authored at normal keeps the bytes it always had.
+  final String? priority;
   /// AcceptanceCriteria are the draft's structured acceptance criteria (design
   /// D4), kept while the handoff is edited so conversion stores them. It is
   /// optional, so a draft saved before criteria existed keeps its bytes.
@@ -7786,6 +7791,7 @@ class WorkingDraftContent {
       implementerAuto: json['implementerAuto'] as bool,
       noRequiredCIAcknowledged: json['noRequiredCiAcknowledged'] as bool,
       backlogEntryID: json['backlogEntryId'] as String?,
+      priority: json['priority'] as String?,
       acceptanceCriteria: _listOrNull(
         json['acceptanceCriteria'],
         (value) => _object(value, FactoryAcceptanceCriterion.fromJson),
@@ -7824,6 +7830,9 @@ class WorkingDraftContent {
     json['noRequiredCiAcknowledged'] = noRequiredCIAcknowledged;
     if (backlogEntryID != null) {
       json['backlogEntryId'] = backlogEntryID;
+    }
+    if (priority != null) {
+      json['priority'] = priority;
     }
     if (acceptanceCriteria != null) {
       json['acceptanceCriteria'] = [

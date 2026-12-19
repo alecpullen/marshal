@@ -1024,6 +1024,9 @@ class HandoffModel extends ChangeNotifier {
     nativeChosen: true,
     implementerAuto: true,
     noRequiredCIAcknowledged: _noRequiredCIAcknowledged,
+    // Normal is stored empty, so a draft authored at normal keeps the bytes it
+    // always had.
+    priority: _priority == FactoryPriority.normal ? null : _priority.wire,
     acceptanceCriteria: _acceptanceCriteria.isEmpty
         ? null
         : List.unmodifiable(_acceptanceCriteria),
@@ -1128,6 +1131,14 @@ class HandoffModel extends ChangeNotifier {
     }
     if (_spec != content.spec) {
       _spec = content.spec;
+      changed = true;
+    }
+    // The tier the entry was authored at: the hand-off's picker defaults to
+    // it, so the work item is created at that priority unless the person
+    // changes it here (queue page D4).
+    final priority = FactoryPriority.parse(content.priority);
+    if (_priority != priority) {
+      _priority = priority;
       changed = true;
     }
 

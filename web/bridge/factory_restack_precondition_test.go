@@ -29,7 +29,10 @@ func restackUncleanItem(t *testing.T, s *FactoryStore) FactoryItem {
 	item, err := s.Update(created.ID, "wedge-unclean", created.Version, json.RawMessage(`{"unclean":true}`), func(dst *FactoryItem) error {
 		dst.State = "needs_input"
 		dst.Branch = "marshal/factory/" + created.ID
-		dst.Stack = &FactoryStack{Kind: factoryStackNeed, State: factoryStackRestacking, BaseBranch: "main"}
+		dst.Stack = &FactoryStack{Kind: factoryStackNeed, State: factoryStackRestacking, BaseBranch: "main",
+			Needs: []FactoryStackNeed{{ItemID: "need", HeadSHA: "need-head"}}}
+		dst.Approvals = []FactoryApproval{{Revision: 1, Plan: created.Draft.Plan, Spec: created.Draft.Spec,
+			PlanHash: FactoryPlanHash(created.Draft.Plan, created.Draft.Spec), Config: created.Draft.Config, ApprovedAt: at}}
 		dst.Workers = []FactoryWorker{w}
 		dst.PRs = []FactoryPR{{Number: 1, HeadRef: dst.Branch, BaseRef: "main", State: "open", Draft: true, HeadSHA: "head", BaseSHA: "base"}}
 		dst.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, BaseSHA: "base", ImplementEffectID: "implement", StartedAt: at}}
@@ -75,18 +78,47 @@ func assertRestackRefusedUncleanSettled(t *testing.T, got FactoryItem) {
 	if factoryHistoryHas(got, "restack_not_run") {
 		t.Fatal("the restack was settled as one that did not run")
 	}
-	if got.Stack == nil || got.Stack.State != factoryStackStacked {
-		t.Fatalf("stack = %+v, want the restack no longer in flight", got.Stack)
+	if got.Stack == nil || got.Stack.State != factoryStackRestacking {
+		t.Fatalf("stack = %+v, want the restack still owed after the refusal", got.Stack)
+	}
+}
+
+// restackUncleanView is the journal as the derivation reads it: the need the
+// item's base was made from stands at the head the stack recorded, so only the
+// stack state says a restack is still owed.
+func restackUncleanView() factoryItemView {
+	need := FactoryItem{ID: "need", Title: "need", Branch: "marshal/factory/need", State: "ready",
+		PRs: []FactoryPR{{Number: 2, HeadRef: "marshal/factory/need", BaseRef: "main", State: "open", HeadSHA: "need-head", BaseSHA: "main"}}}
+	return func(id string) (FactoryItem, bool) {
+		if id == need.ID {
+			return need, true
+		}
+		return FactoryItem{}, false
+	}
+}
+
+// restackUncleanObservation is what the forge reports for the item's open
+// delivery pull request: on the item's own branch, at the base the journal
+// recorded.
+func restackUncleanObservation(item FactoryItem, head string) FactoryObservation {
+	pr := item.PRs[len(item.PRs)-1]
+	pr.Mergeable = "clean"
+	return FactoryObservation{
+		HeadSHA: head, TreeSHA: "tree", Branch: item.Branch, Dirty: true,
+		RuntimeKnown: true, ActiveWorkKnown: true, TurnIdle: true, WorkIdle: true,
+		PR: &pr, RemoteHead: pr.HeadSHA, BaseSHA: item.BaseSHA, TargetHead: "head2",
 	}
 }
 
 // assertRestackUncleanHandsToTheImplementer checks that the next derivation
 // after the refusal was settled is the implementer's round, never a second
-// restack over the same uncommitted checkout.
-func assertRestackUncleanHandsToTheImplementer(t *testing.T, got FactoryItem, obs FactoryObservation) {
+// restack over the same uncommitted checkout, and that the restack the stack
+// still owes is derived once that round has published.
+func assertRestackUncleanHandsToTheImplementer(t *testing.T, got FactoryItem) {
 	t.Helper()
+	view := restackUncleanView()
 	now := time.Now()
-	next, e, err := advanceFactory(emptyJournalView, got, obs, now)
+	next, e, err := advanceFactory(view, got, restackUncleanObservation(got, "head"), now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,8 +131,23 @@ func assertRestackUncleanHandsToTheImplementer(t *testing.T, got FactoryItem, ob
 	if e.Round != 1 || len(next.Rounds) != 1 {
 		t.Fatalf("derived %s round %d over %d rounds, want the unfinished round continued without charging one", e.Kind, e.Round, len(next.Rounds))
 	}
-	if next.Stack == nil || next.Stack.State != factoryStackStacked {
+	if next.Stack == nil || next.Stack.State != factoryStackRestacking {
 		t.Fatalf("stack = %+v, want the restack still owed after the round", next.Stack)
+	}
+	done, err := CompleteFactoryEffect(next, e.ID, FactoryOutcome{EffectID: e.ID, Confirmed: true, HeadSHA: "head2", TreeSHA: "tree2",
+		Report: &FactoryReport{OperationID: e.ID, Outcome: "complete", Summary: "done"}}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, restack, err := advanceFactory(view, done, restackUncleanObservation(done, "head2"), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restack == nil || restack.Kind != "restack" || restack.WorkerRole != "implementer" {
+		t.Fatalf("after the implementer's round published derived %+v (decision %+v), want the restack still owed", restack, after.Decision)
+	}
+	if after.Decision != nil {
+		t.Fatalf("the restack raised %q: %s", after.Decision.Kind, after.Decision.Reason)
 	}
 }
 
@@ -136,7 +183,7 @@ func TestRestackRefusedOnDirtyCheckoutIsSettled(t *testing.T) {
 	if again.Version != got.Version {
 		t.Fatalf("a second pass moved the item from version %d to %d", got.Version, again.Version)
 	}
-	assertRestackUncleanHandsToTheImplementer(t, again, obs)
+	assertRestackUncleanHandsToTheImplementer(t, again)
 }
 
 // TestRestackRefusedOnForeignBranchIsSettled: the same refusal with the
@@ -171,5 +218,5 @@ func TestRestackRefusedOnForeignBranchIsSettled(t *testing.T) {
 	if again.Version != got.Version {
 		t.Fatalf("a second pass moved the item from version %d to %d", got.Version, again.Version)
 	}
-	assertRestackUncleanHandsToTheImplementer(t, again, obs)
+	assertRestackUncleanHandsToTheImplementer(t, again)
 }

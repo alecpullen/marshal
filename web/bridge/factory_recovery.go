@@ -333,6 +333,13 @@ func (c *FactoryController) settleRestackRefusedOnBase(item FactoryItem, e Facto
 // step runs in. No round is used and nothing is dispatched: the implementer's
 // next round is the derivation's own, which commits or sets aside its
 // uncommitted work before the next restack.
+//
+// The stack is left at factoryStackRestacking, which is the journal's only
+// durable record that a restack is still owed: the plan recorded each need's
+// head when the base was made, so factoryRestackNeeded reads the needs as
+// unmoved however far the restack's replaced base moved them. The restack is
+// therefore derived again once the implementer's round has published, exactly
+// as the answered-question path keeps it owed.
 func (c *FactoryController) settleRestackRefusedUnclean(item FactoryItem, e FactoryEffect) (FactoryItem, error) {
 	return c.internalUpdate(item, "restack_refused_cleared", func(dst *FactoryItem) error {
 		last := &dst.Effects[len(dst.Effects)-1]
@@ -344,13 +351,6 @@ func (c *FactoryController) settleRestackRefusedUnclean(item FactoryItem, e Fact
 		last.Outcome = &FactoryOutcome{EffectID: e.ID, Error: "factory: " + factoryRestackRequiresClean, Confirmed: true}
 		if dst.Decision != nil && dst.Decision.Kind == "recovery" {
 			dst.Decision = nil
-		}
-		if dst.Stack != nil && dst.Stack.State == factoryStackRestacking {
-			// The restack never ran, so the stack is no longer being
-			// restacked: the restack still owed is derived again once the
-			// implementer's round has published, exactly as a deferred one is
-			// (factoryRestackDue).
-			dst.Stack.State = factoryStackStacked
 		}
 		if dst.State == "needs_input" || dst.State == "recovering" {
 			dst.State = factoryStateAfterRecovery(*last)

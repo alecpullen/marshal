@@ -1904,7 +1904,7 @@ func validateFactoryItem(i FactoryItem) error {
 		if e := factoryNormalize(&ar); e != nil {
 			return e
 		}
-		if len(a.Config.ExpectedChecks) == 0 && !a.Config.NoRequiredCIAcknowledged {
+		if !factoryChecksSettled(a.Config) {
 			return fmt.Errorf("expected checks or explicit no-required-CI acknowledgement required")
 		}
 		if e := factoryValidateResolvedAcceptanceCriteria(a); e != nil {

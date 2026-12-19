@@ -2035,6 +2035,7 @@ class BacklogEntry {
     this.tags,
     this.links,
     required this.rank,
+    this.priority,
     required this.state,
     required this.source,
     this.started,
@@ -2051,6 +2052,11 @@ class BacklogEntry {
   final List<String>? tags;
   final List<BacklogLink>? links;
   final String rank;
+  /// Priority is the optional tier a created work item starts at, with the
+  /// queue's own vocabulary and normalisation: normal stores as empty, so an
+  /// entry written before priorities existed keeps its bytes. It never
+  /// reorders the backlog, which stays ranked by hand.
+  final String? priority;
   /// open | started | done | dropped
   final String state;
   final BacklogSource source;
@@ -2075,6 +2081,7 @@ class BacklogEntry {
         (value) => _object(value, BacklogLink.fromJson),
       ),
       rank: json['rank'] as String,
+      priority: json['priority'] as String?,
       state: json['state'] as String,
       source: _object(
         json['source'],
@@ -2108,6 +2115,9 @@ class BacklogEntry {
       ];
     }
     json['rank'] = rank;
+    if (priority != null) {
+      json['priority'] = priority;
+    }
     json['state'] = state;
     json['source'] = source.toJson();
     if (started != null) {
@@ -2226,6 +2236,7 @@ class BacklogEntryCreate {
     this.notes,
     this.tags,
     this.links,
+    this.priority,
   });
 
   final String requestID;
@@ -2234,6 +2245,10 @@ class BacklogEntryCreate {
   final String? notes;
   final List<String>? tags;
   final List<BacklogLink>? links;
+  /// Priority is the optional tier a created work item starts at, from the
+  /// queue's vocabulary: urgent, high, normal or low. An empty or absent one
+  /// means normal.
+  final String? priority;
 
   factory BacklogEntryCreate.fromJson(Map<String, dynamic> json) {
     return BacklogEntryCreate(
@@ -2249,6 +2264,7 @@ class BacklogEntryCreate {
         json['links'],
         (value) => _object(value, BacklogLink.fromJson),
       ),
+      priority: json['priority'] as String?,
     );
   }
 
@@ -2268,6 +2284,9 @@ class BacklogEntryCreate {
         for (final value in links!) value.toJson(),
       ];
     }
+    if (priority != null) {
+      json['priority'] = priority;
+    }
     return json;
   }
 }
@@ -2283,6 +2302,7 @@ class BacklogEntryUpdate {
     this.notes,
     this.tags,
     this.links,
+    this.priority,
     this.state,
     this.before,
     this.after,
@@ -2294,6 +2314,10 @@ class BacklogEntryUpdate {
   final String? notes;
   final List<String>? tags;
   final List<BacklogLink>? links;
+  /// Priority sets the entry's tier, with the queue's vocabulary: normal is
+  /// stored as empty. A pointer because absent and set to normal are different
+  /// edits.
+  final String? priority;
   /// open | dropped
   final String? state;
   final String? before;
@@ -2313,6 +2337,7 @@ class BacklogEntryUpdate {
         json['links'],
         (value) => _object(value, BacklogLink.fromJson),
       ),
+      priority: json['priority'] as String?,
       state: json['state'] as String?,
       before: json['before'] as String?,
       after: json['after'] as String?,
@@ -2336,6 +2361,9 @@ class BacklogEntryUpdate {
       json['links'] = [
         for (final value in links!) value.toJson(),
       ];
+    }
+    if (priority != null) {
+      json['priority'] = priority;
     }
     if (state != null) {
       json['state'] = state;

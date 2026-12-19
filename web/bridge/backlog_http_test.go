@@ -293,3 +293,58 @@ func TestBacklogHTTPStartReplays(t *testing.T) {
 }
 
 func strPtr(s string) *string { return &s }
+
+// TestBacklogHTTPPriority: the routes carry an entry's priority the way the
+// queue's do — stored through create and update, normal omitted from the answer
+// — and a value outside the vocabulary is refused naming the field.
+func TestBacklogHTTPPriority(t *testing.T) {
+	env := newBacklogHTTPEnv(t)
+	rec := env.do(http.MethodPost, "/api/factory/backlog", BacklogEntryCreate{
+		RequestID: "priority-1", ProjectRoot: env.root, Title: "first", Priority: "high",
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("add = %d: %s", rec.Code, rec.Body.String())
+	}
+	var created struct {
+		Entry BacklogEntry `json:"entry"`
+	}
+	decodeBody(t, rec, &created)
+	if created.Entry.Priority != backlogPriorityHigh {
+		t.Fatalf("created priority = %q, want high", created.Entry.Priority)
+	}
+
+	// The update route sets it, and normal answers with no priority field.
+	low := backlogPriorityLow
+	rec = env.do(http.MethodPut, "/api/factory/backlog/"+created.Entry.ID, BacklogEntryUpdate{
+		RequestID: "priority-2", ExpectedVersion: created.Entry.Version, Priority: &low,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("edit = %d: %s", rec.Code, rec.Body.String())
+	}
+	var edited struct {
+		Entry BacklogEntry `json:"entry"`
+	}
+	decodeBody(t, rec, &edited)
+	if edited.Entry.Priority != backlogPriorityLow {
+		t.Fatalf("edited priority = %q, want low", edited.Entry.Priority)
+	}
+	normal := backlogPriorityNormal
+	rec = env.do(http.MethodPut, "/api/factory/backlog/"+created.Entry.ID, BacklogEntryUpdate{
+		RequestID: "priority-3", ExpectedVersion: edited.Entry.Version, Priority: &normal,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("edit to normal = %d: %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), `"priority"`) {
+		t.Fatalf("a normal entry answered with a priority field: %s", rec.Body.String())
+	}
+
+	// An unknown value is a 400 that names the field.
+	bad := "whenever"
+	rec = env.do(http.MethodPut, "/api/factory/backlog/"+created.Entry.ID, BacklogEntryUpdate{
+		RequestID: "priority-4", ExpectedVersion: created.Entry.Version + 1, Priority: &bad,
+	})
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "priority") {
+		t.Fatalf("an unknown priority = %d: %s, want 400 naming priority", rec.Code, rec.Body.String())
+	}
+}

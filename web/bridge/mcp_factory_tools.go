@@ -2786,6 +2786,7 @@ func (s *Server) factoryToolBacklogAdd(w http.ResponseWriter, c MCPClient, id js
 	entry, err := store.Create(BacklogEntryCreate{
 		RequestID: a.RequestID, ProjectRoot: root,
 		Title: a.Title, Notes: a.Notes, Tags: a.Tags, Links: a.Links,
+		Priority: a.Priority,
 	}, BacklogSource{Kind: backlogSourceClient, ClientID: c.ID})
 	if err != nil {
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
@@ -2830,6 +2831,7 @@ func (s *Server) factoryToolBacklogUpdate(w http.ResponseWriter, c MCPClient, id
 	entry, err := store.Update(a.EntryID, BacklogEntryUpdate{
 		RequestID: a.RequestID, ExpectedVersion: a.ExpectedVersion,
 		Title: a.Title, Notes: a.Notes, Tags: a.Tags, Links: a.Links,
+		Priority: a.Priority,
 		State: a.State, Before: a.Before, After: a.After,
 	})
 	if err != nil {
@@ -4887,6 +4889,7 @@ type factoryToolBacklogEntry struct {
 	Tags      []string      `json:"tags,omitempty"`
 	Links     []BacklogLink `json:"links,omitempty"`
 	Rank      string        `json:"rank"`
+	Priority  string        `json:"priority,omitempty"`
 	State     string        `json:"state"`
 	Source    BacklogSource `json:"source"`
 	Started   *BacklogStart `json:"started,omitempty"`
@@ -4900,7 +4903,7 @@ type factoryToolBacklogEntry struct {
 func factoryToolBacklogView(e BacklogEntry) factoryToolBacklogEntry {
 	return factoryToolBacklogEntry{
 		EntryID: e.ID, Title: e.Title, Notes: e.Notes, Tags: e.Tags, Links: e.Links,
-		Rank: e.Rank, State: e.State, Source: e.Source, Started: e.Started, Note: e.Note,
+		Rank: e.Rank, Priority: e.Priority, State: e.State, Source: e.Source, Started: e.Started, Note: e.Note,
 		Version: e.Version, CreatedAt: e.CreatedAt, UpdatedAt: e.UpdatedAt,
 	}
 }
@@ -5309,6 +5312,7 @@ type factoryToolBacklogAddArgs struct {
 	Notes     string        `json:"notes"`
 	Tags      []string      `json:"tags"`
 	Links     []BacklogLink `json:"links"`
+	Priority  string        `json:"priority"`
 }
 
 // factoryToolBacklogUpdateArgs is the argument shape factory_backlog_update
@@ -5323,6 +5327,7 @@ type factoryToolBacklogUpdateArgs struct {
 	Notes           *string        `json:"notes"`
 	Tags            *[]string      `json:"tags"`
 	Links           *[]BacklogLink `json:"links"`
+	Priority        *string       `json:"priority"`
 	State           string         `json:"state"`
 	Before          string         `json:"before"`
 	After           string         `json:"after"`
@@ -6303,6 +6308,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 					"notes": map[string]any{"type": "string", "description": "Markdown, at most 64 KiB"},
 					"tags":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 					"links": backlogLinkArgs,
+					"priority": priorityArg,
 				},
 				"required":             []string{"projectId", "requestId", "title"},
 				"additionalProperties": false,
@@ -6321,6 +6327,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 					"notes":           map[string]any{"type": "string"},
 					"tags":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 					"links":           backlogLinkArgs,
+					"priority":        priorityArg,
 					"state":           map[string]any{"type": "string", "enum": []string{backlogOpen, backlogDropped}, "description": "Drop or reopen; a start is factory_create_draft's"},
 					"before":          map[string]any{"type": "string", "description": "Move above this entry id"},
 					"after":           map[string]any{"type": "string", "description": "Move below this entry id"},

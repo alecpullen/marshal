@@ -134,6 +134,27 @@ func (s *Server) reportedHosts() []DaemonHost {
 	return s.hostsWithIdentities()
 }
 
+// HostTunnelDown answers whether this daemon's tunnel to one host is down,
+// and since when, from the tunnel helper's last report. The factory reads it
+// to know a host unreachable (multi-host factory design H7, decision 1). A
+// host the report does not name, or one still connecting, is not down.
+func (s *Server) HostTunnelDown(name string) (time.Time, bool) {
+	s.hostsMu.Lock()
+	var found DaemonHost
+	ok := false
+	for _, h := range s.hosts {
+		if h.Name == name {
+			found, ok = h, true
+			break
+		}
+	}
+	s.hostsMu.Unlock()
+	if !ok || found.State != contract.HostDown {
+		return time.Time{}, false
+	}
+	return time.UnixMilli(found.Since).UTC(), true
+}
+
 // hostList is the GET /api/hosts answer: the hosts and what this daemon knows
 // about each — when its profile was enrolled, and why it is not carrying
 // traffic when it is not — the instances behind them so two aliases to one

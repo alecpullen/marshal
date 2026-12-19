@@ -140,9 +140,26 @@ func (c *FactoryController) refreshCapacities(ctx context.Context) error {
 		due := !seen || now.Sub(last.at) >= factoryCapacityPollEvery
 		c.capacityMu.Unlock()
 		if !due {
-			continue
+			// A host the home cannot reach is read on every pass until it
+			// answers: its capacity call is what says it is back (design H7,
+			// decisions 1 and 2).
+			if _, unreachable := c.hostUnreachable(hostID); !unreachable {
+				continue
+			}
 		}
 		cap, err := c.readHostCapacity(ctx, hostID, FactoryItem{})
+		if err != nil {
+			// Two consecutive failed capacity reads make the host
+			// unreachable (design H7, decision 1); a single failure still
+			// leaves a reachable host with unknown capacity (design H5,
+			// decision 3).
+			c.noteHostCapacityFailure(hostID, now)
+		} else {
+			// The host answered: its consecutive failures are cleared and a
+			// host that could not be reached answers again (design H7,
+			// decisions 1 and 2).
+			c.noteHostCapacityAnswer(hostID)
+		}
 		c.capacityMu.Lock()
 		if err != nil {
 			// A failed read is a reachable host with unknown capacity: it
@@ -212,6 +229,7 @@ func (c *FactoryController) noteHostCapacity(hostID string, cap FactoryHostCapac
 		cap.ObservedAt = now
 	}
 	c.capacities[hostID] = factoryHostCapacityReport{capacity: cap, at: now, reachable: true, heard: true}
+	c.noteHostCapacityAnswer(hostID)
 }
 
 // forgetHostCapacity records that a host's capacity read failed: the host is
@@ -387,6 +405,9 @@ func (c *FactoryController) factoryHostEligible(i FactoryItem, host string) bool
 		// always chooses the local host and lanes behave as before, so no
 		// capacity report is consulted.
 		return host == factoryHostLocal
+	}
+	if _, unreachable := c.hostUnreachable(host); unreachable {
+		return false
 	}
 	if placed := factoryPlacedHost(i); placed != "" {
 		return placed == host

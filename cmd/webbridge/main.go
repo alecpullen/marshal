@@ -1403,6 +1403,10 @@ func runWithFactoryRecovery(ctx context.Context, args []string, stdout, stderr i
 	api := bridge.NewServer(fleet, cfg.publicURL,
 		bridge.NewFactoryAPI(factoryStore, factoryController, fleet),
 		bridge.StartupBarrier(startupReady))
+	// The factory reads each host's tunnel state from the tunnel helper's
+	// report, so a host that disappears is known unreachable (multi-host
+	// factory design H7, decision 1).
+	factoryController.SetHostTunnel(api.HostTunnelDown)
 	streamCtx, stopStreams := context.WithCancel(context.Background())
 	api.SetStreamShutdown(streamCtx)
 	defer stopStreams()

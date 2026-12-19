@@ -282,6 +282,29 @@ func (q *factoryQueueContext) placedHostLacks(i FactoryItem) []string {
 	return q.c.factoryPlacedHostLacks(i)
 }
 
+// hostReach answers the placed host's reachability when the home cannot reach
+// it, or nil when it is reachable or the item is placed on no host
+// (multi-host factory design H7, decision 1).
+func (q *factoryQueueContext) hostReach(i FactoryItem) *FactoryHostReach {
+	if q == nil || q.c == nil {
+		return nil
+	}
+	host := factoryPlacedHost(i)
+	if host == "" {
+		return nil
+	}
+	if since, unreachable := q.c.hostUnreachable(host); unreachable {
+		return &FactoryHostReach{Host: host, Since: since}
+	}
+	return nil
+}
+
+// placedHostUnreachable reports whether the item's placed host is unreachable
+// now.
+func (q *factoryQueueContext) placedHostUnreachable(i FactoryItem) bool {
+	return q.hostReach(i) != nil
+}
+
 // hostLacks names what each host lacks: the lacks of the host the item is
 // placed on, or what each host lacked when the item placed on no host found
 // no eligible host.
@@ -725,6 +748,12 @@ func (q *factoryQueueContext) waiting(i FactoryItem) (string, []string) {
 	if on := q.notAlongsideBlocked(i); len(on) > 0 {
 		return "not_alongside", on
 	}
+	if q.placedHostUnreachable(i) {
+		// The placed host is unreachable: the item keeps its placement and
+		// waits, and no effect is sent to it (multi-host factory design
+		// H7, decision 1).
+		return factoryWaitUnreachable, nil
+	}
 	// An item whose failed check also fails on the target branch's current head
 	// waits on the target, as it waits on a need, and starts no round (design
 	// D6).
@@ -871,6 +900,13 @@ func (q *factoryQueueContext) waitingOn(i FactoryItem, now time.Time) (string, t
 		return contract.FactoryWaitingSlot, since
 	case "host":
 		return contract.FactoryWaitingHost, since
+	case factoryWaitUnreachable:
+		// The host and since when the home has seen it unreachable
+		// (multi-host factory design H7, decision 1).
+		if reach := q.hostReach(i); reach != nil {
+			return contract.FactoryWaitingUnreachable, reach.Since
+		}
+		return contract.FactoryWaitingUnreachable, since
 	case "lane":
 		return contract.FactoryWaitingLane, since
 	}

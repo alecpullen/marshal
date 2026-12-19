@@ -62,6 +62,37 @@ void main() {
     view.dispose();
   });
 
+  test('the three levels are named Conversation, Activity and Detailed', () {
+    expect(Density.outline.words, 'Conversation');
+    expect(Density.comfortable.words, 'Activity');
+    expect(Density.full.words, 'Detailed');
+  });
+
+  test('a group starts collapsed and toggles and expands by first ID', () {
+    final view = ThreadViewState();
+    expect(view.groupExpanded('tool:1'), isFalse);
+
+    view.toggleGroup('tool:1');
+    expect(view.groupExpanded('tool:1'), isTrue);
+    expect(view.groupExpanded('tool:2'), isFalse, reason: 'per group');
+
+    view.toggleGroup('tool:1');
+    expect(view.groupExpanded('tool:1'), isFalse);
+
+    var notified = 0;
+    view.addListener(() => notified++);
+    expect(view.revealGroup('tool:1'), isTrue);
+    expect(view.groupExpanded('tool:1'), isTrue);
+    expect(notified, 0, reason: 'the transcript is already rebuilding');
+    expect(view.revealGroup('tool:1'), isFalse);
+
+    view.expandGroup('tool:1');
+    expect(notified, 0, reason: 'already expanded changes nothing');
+    view.expandGroup('tool:2');
+    expect(notified, 1);
+    view.dispose();
+  });
+
   test('a change notifies once, and an unchanged value does not', () {
     final view = ThreadViewState();
     var notifications = 0;

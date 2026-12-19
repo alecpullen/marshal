@@ -115,6 +115,7 @@ Future<void> pumpThread(
   void Function(Place place)? onOpenHandoff,
   void Function(Place place)? onOpenAssignment,
   Future<void> Function(String assignmentId)? onRetryAssignment,
+  void Function(String nodeId)? onOpenNode,
 }) async {
   tester.view.physicalSize = const Size(900, 700);
   tester.view.devicePixelRatio = 1;
@@ -141,6 +142,7 @@ Future<void> pumpThread(
         onOpenHandoff: onOpenHandoff,
         onOpenAssignment: onOpenAssignment,
         onRetryAssignment: onRetryAssignment,
+        onOpenNode: onOpenNode,
       ),
     ),
   );

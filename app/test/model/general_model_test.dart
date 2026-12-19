@@ -14,7 +14,7 @@ void main() {
     expect(preferences.brightness, Brightness.dark);
     expect(preferences.appearanceWords, 'Dark');
     expect(preferences.density, Density.full);
-    expect(preferences.densityWords, 'Full');
+    expect(preferences.densityWords, 'Detailed');
   });
 
   test('an unknown saved name is ignored', () {

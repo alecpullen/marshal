@@ -12,6 +12,7 @@ import '../../model/selection.dart';
 import '../../model/stack_store.dart';
 import '../../model/thread_ref.dart' as model;
 import '../../model/thread_view_state.dart';
+import '../../model/transcript_activity.dart';
 import '../inspector/inspector.dart';
 import '../inbox/answerable_ask.dart';
 import '../kit/kit.dart';
@@ -48,7 +49,7 @@ const threadKeys = <ThreadKey>[
   ThreadKey('K', 'upTen', 'Ten rows up'),
   ThreadKey('g', 'first', 'First row'),
   ThreadKey('G', 'last', 'Last row'),
-  ThreadKey('Enter', 'density', 'Cycle outline, comfortable and full'),
+  ThreadKey('Enter', 'density', 'Cycle Conversation, Activity and Detailed'),
   ThreadKey('z', 'fold', 'Fold or unfold the cursor row'),
   ThreadKey('y', 'copy', 'Copy the cursor row'),
   ThreadKey('⌘C', 'copySelection', 'Copy the selection'),
@@ -331,6 +332,15 @@ class _ThreadScreenState extends State<ThreadScreen> {
 
   List<TranscriptRow> get _rows => flattenRows(widget.store, widget.view);
 
+  /// The activity group holding [nodeId], or null when none does.
+  ActivityGroup? _groupAt(String nodeId) {
+    final groups = projectActivity(widget.store, _order);
+    for (final group in groups) {
+      if (group.ids.contains(nodeId)) return group;
+    }
+    return null;
+  }
+
   /// The node ids the list draws, in order: what a selection is expressed in.
   List<String> get _order => [for (final row in _rows) row.id];
 
@@ -426,7 +436,16 @@ class _ThreadScreenState extends State<ThreadScreen> {
     }
     if (!meta && !control && key == LogicalKeyboardKey.keyZ) {
       final cursor = widget.view.cursor;
-      if (cursor != null) widget.view.toggleFold(cursor);
+      if (cursor != null) {
+        final group = _groupAt(cursor);
+        if (group != null &&
+            group.kind != ActivityKind.diagnostics &&
+            (group.isGrouped || group.count > 1)) {
+          widget.view.toggleGroup(group.firstId);
+        } else {
+          widget.view.toggleFold(cursor);
+        }
+      }
       return KeyEventResult.handled;
     }
     if (!meta && !control && key == LogicalKeyboardKey.keyY) {
@@ -485,35 +504,43 @@ class _ThreadScreenState extends State<ThreadScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        ThreadHeader(
-          thread: widget.thread,
-          branch: widget.branch,
-          environment: widget.environment,
-          onShare: widget.onShare,
-          onStop: widget.onStop,
-          // A live child can be cancelled from the same menu (agent control,
-          // decision 2): after the acknowledgement it is stopping, and the
-          // item is gone because there is nothing left to cancel.
-          onCancelSubagent: widget.child == null || !widget.child!.canSteer
-              ? null
-              : () => unawaited(widget.child!.requestCancel()),
-          // Only a planning thread hands a plan off, and the header draws no
-          // control for any other (external agents plan 5, task 7).
-          onHandToFactory: widget.onHandToFactory,
-          handToFactoryWhy: _handToFactoryWhy,
-          // Deleting is for an idle conversation (agent control, decision 5):
-          // while a turn runs the item says what to do first.
-          onHold: widget.onHold == null ? null : () => unawaited(_toggleHold()),
-          // Resume is the person's own hold to release: a terminal's is not
-          // this control's to resume (agent control, decision 6).
-          held: _personHolds,
-          onDelete: widget.onDelete == null
-              ? null
-              : () => unawaited(_deleteConversation()),
-          deleteWhy: _turnRunning ? 'Stop the turn first' : null,
-          // Below the medium breakpoint the inspector is a sheet, opened
-          // here (decision 3).
-          onInspect: _inspectorBelowBreakpoint ? _openInspector : null,
+        AnimatedBuilder(
+          animation: widget.view,
+          builder: (context, _) => ThreadHeader(
+            thread: widget.thread,
+            branch: widget.branch,
+            environment: widget.environment,
+            density: widget.view.density,
+            onDensityChanged: (level) => widget.view.density = level,
+            onShare: widget.onShare,
+            onStop: widget.onStop,
+            // A live child can be cancelled from the same menu (agent
+            // control, decision 2): after the acknowledgement it is
+            // stopping, and the item is gone because there is nothing left
+            // to cancel.
+            onCancelSubagent: widget.child == null || !widget.child!.canSteer
+                ? null
+                : () => unawaited(widget.child!.requestCancel()),
+            // Only a planning thread hands a plan off, and the header draws
+            // no control for any other (external agents plan 5, task 7).
+            onHandToFactory: widget.onHandToFactory,
+            handToFactoryWhy: _handToFactoryWhy,
+            // Deleting is for an idle conversation (agent control, decision
+            // 5): while a turn runs the item says what to do first.
+            onHold: widget.onHold == null
+                ? null
+                : () => unawaited(_toggleHold()),
+            // Resume is the person's own hold to release: a terminal's is
+            // not this control's to resume (agent control, decision 6).
+            held: _personHolds,
+            onDelete: widget.onDelete == null
+                ? null
+                : () => unawaited(_deleteConversation()),
+            deleteWhy: _turnRunning ? 'Stop the turn first' : null,
+            // Below the medium breakpoint the inspector is a sheet, opened
+            // here (decision 3).
+            onInspect: _inspectorBelowBreakpoint ? _openInspector : null,
+          ),
         ),
         if (widget.held) _heldLine(),
         if (_holdFailure != null) _failureLine(_holdFailure!),

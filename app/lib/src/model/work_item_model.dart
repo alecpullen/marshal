@@ -1332,7 +1332,11 @@ StopCopy stopCopyOf(
 /// it is not running (factory stop recovery R4).
 StopCopy _unconfirmedCopy(String step, String agent) {
   final uncertain = step.trim();
-  if (uncertain == 'implement' || uncertain == 'review') {
+  // `implement`, `describe` and `review` are worker turns (factory stop
+  // recovery R4); only those can leave a worker running.
+  if (uncertain == 'implement' ||
+      uncertain == 'describe' ||
+      uncertain == 'review') {
     final name = agent.trim().isEmpty ? 'the worker' : agent.trim();
     return StopCopy(
       "The factory can't confirm whether ${_recoveryStepWords(uncertain)} finished",

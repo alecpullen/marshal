@@ -2189,6 +2189,7 @@ void main() {
     test('recovery names the agent on a worker turn', () {
       for (final (step, words) in [
         ('implement', 'the implementation'),
+        ('describe', 'the description'),
         ('review', 'the review'),
       ]) {
         final named = stopCopyOf(
@@ -2250,7 +2251,6 @@ void main() {
     test('a recovery at a bridge step names the step, not the worker', () {
       for (final (step, words) in [
         ('restack', 'moving the work onto its new base'),
-        ('describe', 'the description'),
         ('publish', 'publishing the work'),
         ('push', 'pushing the work'),
         ('merge', 'merging the work'),

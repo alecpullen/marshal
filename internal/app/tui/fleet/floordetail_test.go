@@ -756,8 +756,12 @@ func TestTheStopCopyKeepsTheStudiosWords(t *testing.T) {
 	if title != "The factory can't confirm whether the description finished" {
 		t.Errorf("the description outcome's title is %q", title)
 	}
-	if !strings.Contains(body, "No worker is involved") || !strings.Contains(body, "retrying") {
-		t.Errorf("the description outcome is not the step's own words: %q", body)
+	if !strings.Contains(body, "agent-7 is still running") ||
+		!strings.Contains(body, "say it has stopped only if you know it isn't running.") {
+		t.Errorf("the description outcome does not keep the Studio's caution: %q", body)
+	}
+	if strings.Contains(body, "No worker is involved") || strings.Contains(body, "retrying") {
+		t.Errorf("the description outcome reads as a bridge step: %q", body)
 	}
 
 	item := floorItemOfSummary(contract.FactoryItemSummary{ID: "item-merge"})

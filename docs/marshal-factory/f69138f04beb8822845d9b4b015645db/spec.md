@@ -137,10 +137,10 @@ said:". Needs, questions and delivery choices keep their existing cards.
 | `exhausted` | The repair rounds are used up | Every allowed round finished without a clean review. | Retry, with rounds |
 | `no_progress` | The last repair changed nothing | The repair left the code exactly as the review saw it. | Retry, with rounds |
 | `review_checkout_changed` | The review was on an older checkout | The Factory is replacing it with a review of the current head. | none |
-| `outcome_unconfirmed` (or a legacy `recovery` with no code) | The factory can't confirm whether {step words} finished | A worker step ({step} is `implement` or `review`): It can't tell whether {agent} is still running. Check again, and say it has stopped only if you know it isn't running. A bridge step: No worker is involved: check again to read it, and retrying runs the step again. | Check again · The worker has stopped (only when the item still has a worker) |
+| `outcome_unconfirmed` (or a legacy `recovery` with no code) | The factory can't confirm whether {step words} finished | A worker step ({step} is `implement`, `describe` or `review`): It can't tell whether {agent} is still running. Check again, and say it has stopped only if you know it isn't running. A bridge step: No worker is involved: check again to read it, and retrying runs the step again. | Check again · The worker has stopped (only when the item still has a worker) |
 
 A recovery stop never says the factory lost track of the worker. Only a
-worker's turn (`implement` or `review`) can leave a worker running, so the
+worker's turn (`implement`, `describe` or `review`) can leave a worker running, so the
 warning not to attest that it stopped stays on those steps and nowhere else;
 an unknown step reads "a step", never "the worker". A legacy decision with no
 `failureCode` keeps the `outcome_unconfirmed` wording: the unknown-outcome

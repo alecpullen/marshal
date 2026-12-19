@@ -892,6 +892,73 @@ func TestDrainLauncherAdoptionLayouts(t *testing.T) {
 	}
 }
 
+// TestAdoptGenerationMintsTheInstanceIDWhenTheStateDirHoldsNone: a unit a
+// release before instance identity installed has a state directory with no
+// instance-id, and the bridge running there never minted one. Adoption is the
+// one place that mints the first identity, so the seed can be recorded and the
+// bridge that starts next reads the same id. A malformed one stays a refusal.
+func TestAdoptGenerationMintsTheInstanceIDWhenTheStateDirHoldsNone(t *testing.T) {
+	home := t.TempDir()
+	paths := PathsForInstance(home, DefaultInstance)
+	if err := os.MkdirAll(paths.StateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	src := t.TempDir()
+	writeLaunchScript(t, filepath.Join(src, "marshal"), "#!/bin/sh\necho \"marshal dev-adopt\"\n")
+	writeLaunchScript(t, filepath.Join(src, "webbridge"), "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"webbridge dev-adopt\"; exit 0; fi\necho \"$0 $@\"\n")
+	if _, err := drainstate.StagePair(paths.StateDir, src); err != nil {
+		t.Fatalf("stage the candidate: %v", err)
+	}
+	legacy := UnitSpec{
+		Webbridge: "/opt/legacy/webbridge",
+		Marshal:   "/opt/legacy/marshal",
+		Paths:     paths,
+	}
+	adopted, err := AdoptGeneration(paths, legacy, nil)
+	if err != nil {
+		t.Fatalf("AdoptGeneration: %v", err)
+	}
+	idPath := filepath.Join(paths.StateDir, launchInstanceIDFile)
+	data, err := os.ReadFile(idPath)
+	if err != nil {
+		t.Fatalf("adoption did not mint an instance id: %v", err)
+	}
+	id := strings.TrimSpace(string(data))
+	if len(id) != 2*instanceIDBytes {
+		t.Errorf("minted instance id %q is %d characters, want %d", id, len(id), 2*instanceIDBytes)
+	}
+	for _, r := range id {
+		if !strings.ContainsRune("0123456789abcdef", r) {
+			t.Errorf("minted instance id %q is not lowercase hex", id)
+			break
+		}
+	}
+	if info, err := os.Stat(idPath); err != nil {
+		t.Fatal(err)
+	} else if info.Mode().Perm() != 0o600 {
+		t.Errorf("instance id mode = %v, want 0600", info.Mode().Perm())
+	}
+	rec, err := drainstate.New(paths.StateDir, id).Load()
+	if err != nil {
+		t.Fatalf("load the record under the minted id: %v", err)
+	}
+	if rec.Phase != drainstate.PhaseActive || rec.Target.ID != adopted.Pair.ID {
+		t.Errorf("seeded record = %+v, want the active pair %q", rec, adopted.Pair.ID)
+	}
+
+	// A malformed identity is a fault, never overwritten: minting over it
+	// would orphan every record the old identity named.
+	if err := os.WriteFile(idPath, []byte("not-an-id"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AdoptGeneration(paths, legacy, nil); err == nil {
+		t.Fatal("AdoptGeneration overwrote a malformed instance id")
+	}
+	if data, err := os.ReadFile(idPath); err != nil || string(data) != "not-an-id" {
+		t.Errorf("the malformed instance id was replaced with %q (%v)", string(data), err)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // fixture
 // ---------------------------------------------------------------------------

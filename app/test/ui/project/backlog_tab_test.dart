@@ -4,10 +4,11 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/contract.g.dart'
-    show BacklogEntryCreate, FactoryReport, FactoryRound;
+    show BacklogEntryCreate, BacklogEntryUpdate, FactoryReport, FactoryRound;
 import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/backlog_model.dart';
 import 'package:marshal_app/src/model/drafts_model.dart' show DraftVersion;
+import 'package:marshal_app/src/model/factory_priority.dart';
 import 'package:marshal_app/src/model/work_item_model.dart' show WorkItemView;
 import 'package:marshal_app/src/ui/factory/checks_tab.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
@@ -25,6 +26,7 @@ Map<String, Object?> entry({
   String title = 'Tidy the docs',
   String state = 'open',
   int version = 1,
+  String? priority,
   List<String>? tags,
   Map<String, Object?>? source,
   Map<String, Object?>? started,
@@ -37,6 +39,7 @@ Map<String, Object?> entry({
   'tags': tags ?? ['docs'],
   'rank': 'a$version',
   'state': state,
+  'priority': ?priority,
   'source': source ?? {'kind': 'person'},
   'started': ?started,
   'links': ?links,
@@ -109,6 +112,21 @@ class _Backlog implements Transport {
       );
       entries.add(created);
       return _json({'entry': created});
+    }
+    if (request.method == 'PUT' && path.startsWith('/api/factory/backlog/')) {
+      final id = path.split('/').last;
+      final update = request.body! as BacklogEntryUpdate;
+      final at = entries.indexWhere((each) => each['id'] == id);
+      final updated = {
+        ...entries[at],
+        if (update.priority != null)
+          'priority': update.priority == FactoryPriority.normal.wire
+              ? null
+              : update.priority,
+        'version': _version++,
+      };
+      entries[at] = updated;
+      return _json({'entry': updated});
     }
     if (request.method == 'POST' && path.endsWith('/start')) {
       final id = path.split('/')[4];
@@ -432,6 +450,71 @@ void main() {
 
   test('a review is named as the source', () {
     expect(BacklogTab.sourceWords('factory', null), 'From a review');
+  });
+
+  testWidgets('a non-normal entry shows a priority pill and normal is silent', (
+    tester,
+  ) async {
+    final bridge = _Backlog(
+      entries: [
+        entry(id: 'entry-1', title: 'Urgent one', priority: 'urgent'),
+        entry(id: 'entry-2', title: 'High one', priority: 'high'),
+        entry(id: 'entry-3', title: 'Normal one'),
+        entry(id: 'entry-4', title: 'Low one', priority: 'low'),
+      ],
+    );
+    final model = _model(bridge);
+    addTearDown(model.dispose);
+
+    await _pump(tester, model);
+
+    expect(find.text('Urgent'), findsOneWidget);
+    expect(find.text('High'), findsOneWidget);
+    expect(find.text('Low'), findsOneWidget);
+    // Normal stays silent: no chip carries the word "Normal" in the list.
+    expect(find.text('Normal'), findsNothing);
+  });
+
+  testWidgets('choosing a tier in the entry sheet sets its priority', (
+    tester,
+  ) async {
+    final bridge = _Backlog(entries: [entry(id: 'entry-1')]);
+    final model = _model(bridge);
+    addTearDown(model.dispose);
+
+    await _pump(tester, model);
+    await tester.tap(find.text('Tidy the docs'));
+    await tester.pumpAndSettle();
+
+    // The entry's sheet offers the priority picker, anchored on the tier in
+    // force.
+    expect(find.text('Priority'), findsOneWidget);
+    await tester.tap(find.text('Normal'));
+    await tester.pump();
+    await tester.tap(find.text('High'));
+    await tester.pump();
+
+    expect(bridge.calls, contains('PUT /api/factory/backlog/entry-1'));
+    final body = bridge.bodies.last! as BacklogEntryUpdate;
+    expect(body.priority, 'high');
+    expect(model.entryOf('entry-1')?.priority, 'high');
+  });
+
+  testWidgets('a finished entry keeps its priority pill', (tester) async {
+    final bridge = _Backlog(
+      entries: [
+        entry(id: 'entry-1', title: 'Open one'),
+        entry(id: 'entry-2', title: 'Done one', state: 'done', priority: 'low'),
+      ],
+    );
+    final model = _model(bridge);
+    addTearDown(model.dispose);
+
+    await _pump(tester, model);
+    await tester.tap(find.text('Show'));
+    await tester.pump();
+
+    expect(find.text('Low'), findsOneWidget);
   });
 
   testWidgets('an entry from a review can open its item', (tester) async {

@@ -176,6 +176,7 @@ import 'package:marshal_app/src/ui/inspector/terminal_tab.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/overview/overview.dart';
 import 'package:marshal_app/src/model/marshal_access_model.dart';
+import 'package:marshal_app/src/ui/project/backlog_tab.dart';
 import 'package:marshal_app/src/ui/project/project_page.dart';
 import 'package:marshal_app/src/ui/pulls/pulls_place.dart';
 import 'package:marshal_app/src/ui/shell/first_run.dart';
@@ -4876,7 +4877,21 @@ final views = <ScreenCase>[
     ready: _commandResultView,
     states: const {},
   ),
+  // The backlog with mixed priorities, and one entry's sheet with its
+  // priority picker open (queue page D4).
+  ScreenCase(
+    name: 'project · backlog · priority picker',
+    ready: _backlogPriorityPicker,
+    states: const {},
+  ),
 ];
+
+/// One backlog entry's sheet with its priority picker open: the row menu a
+/// person opens to set the entry's tier.
+Widget _backlogPriorityPicker() => Builder(
+  builder: (context) =>
+      backlogEntrySheet(context, _backlogModel(), 'entry-1', now: shellNow),
+);
 
 /// The app with nothing reachable yet (native apps D3, D6): the add-a-host form
 /// itself, which is what a phone with no host added opens on.
@@ -7663,19 +7678,22 @@ ProjectModel _projectModel() => ProjectModel(
 
 /// The bridge's answer for the fixture's backlog, as JSON: two entries the
 /// person and a client added, one started, one finished, and one the bridge
-/// filed from a review finding.
+/// filed from a review finding — with mixed priorities, so one row shows each
+/// tier and a normal row stays silent.
 const _backlogEntries =
     '{"entries":['
     '{"id":"entry-1","projectRoot":"/home/u/alpha","title":"Tidy the docs",'
     '"notes":"The readme first.","tags":["docs"],"rank":"a0","state":"open",'
+    '"priority":"high",'
     '"source":{"kind":"person"},"version":1,'
     '"createdAt":"2026-11-16T04:00:00Z","updatedAt":"2026-11-16T04:00:00Z"},'
     '{"id":"entry-2","projectRoot":"/home/u/alpha","title":"Add a lint rule",'
-    '"tags":["ci"],"rank":"a1","state":"open",'
+    '"tags":["ci"],"rank":"a1","state":"open","priority":"low",'
     '"source":{"kind":"client","clientId":"Claude Code"},"version":1,'
     '"createdAt":"2026-11-16T05:00:00Z","updatedAt":"2026-11-16T05:00:00Z"},'
     '{"id":"entry-3","projectRoot":"/home/u/alpha",'
     '"title":"Drop the old panel","rank":"a2","state":"started",'
+    '"priority":"urgent",'
     '"source":{"kind":"person"},"started":{"draftId":"draft-1"},"version":2,'
     '"createdAt":"2026-11-15T04:00:00Z","updatedAt":"2026-11-16T04:00:00Z"},'
     '{"id":"entry-4","projectRoot":"/home/u/alpha","title":"Ship the intake",'
@@ -7684,7 +7702,7 @@ const _backlogEntries =
     '{"id":"entry-5","projectRoot":"/home/u/alpha","title":"Name it plainly",'
     '"notes":"call it done\\n\\n- Where: internal/x.go:42\\n- Severity: nit\\n'
     '- Item: Draft the intake (item-1)\\n- Round: 1, head head-1",'
-    '"tags":["review","nit"],"rank":"a4","state":"open",'
+    '"tags":["review","nit"],"rank":"a4","state":"open","priority":"urgent",'
     '"links":[{"kind":"finding","ref":"item-1/1/0","title":"Name it plainly"},'
     '{"kind":"item","ref":"item-1","title":"Draft the intake"}],'
     '"source":{"kind":"factory"},"version":1,'

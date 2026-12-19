@@ -730,9 +730,8 @@ type AgentConfig struct {
 	MaxToolResultChars       int  `toml:"max_tool_result_chars"`
 	MaxStructuredOutputChars int  `toml:"max_structured_output_chars"`
 	PlanFirst                bool `toml:"plan_first"`
-	// NarrationPrompt asks the model to open each tool-calling response with
-	// one sentence saying what it is about to do, which the TUI shows as the
-	// step's headline. Native tool mode only. Default true.
+	// NarrationPrompt asks the model for brief updates at meaningful milestones
+	// instead of before every tool call. Native tool mode only. Default true.
 	NarrationPrompt bool `toml:"narration_prompt"`
 	// IntentNudge re-prompts once per turn when a short "I'll do X next"
 	// reply arrives with no tool call, guarding against models that obey the

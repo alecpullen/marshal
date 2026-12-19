@@ -145,8 +145,9 @@ type factorySynthResponse struct {
 	OCRDispositions []FactoryOCRDisposition `json:"ocrDispositions"`
 	Narration       *factorySynthNarration  `json:"narration"`
 	// RoundNote is what this round did and why, transcribed from the worker's
-	// own report when it wrote one (design D7). It is required on a later
-	// implementer round's report and omitted on round 1.
+	// own report when it wrote one (design D7). It is optional metadata on a
+	// later implementer round's report: a worker that wrote none leaves it
+	// empty, and the bridge never invents one.
 	RoundNote string `json:"roundNote"`
 	Model     string `json:"model"`
 	Attempts  int    `json:"attempts"`
@@ -805,9 +806,6 @@ func factoryReportFromSynthesis(res factorySynthResponse, effect FactoryEffect, 
 			if err := validateFactoryRoundNote(report.RoundNote); err != nil {
 				return FactoryReport{}, err
 			}
-			if effect.Kind != "describe" && effect.Round > 1 && report.RoundNote == "" {
-				return FactoryReport{}, fmt.Errorf("factory: a later implementer round report requires a round note on what this round did and why")
-			}
 		}
 	default:
 		return FactoryReport{}, fmt.Errorf("factory: unknown worker role")
@@ -1133,9 +1131,6 @@ func (w *factoryWorkers) resolveTurnReport(ctx context.Context, item FactoryItem
 	parsed, perr := parseFactoryReport(turn.FinalMessage, effect.ID, worker.Role, effect.ExpectedBase, effect.ExpectedHead, factoryReviewRequiredAnswerIDs(item, effect))
 	if perr != nil {
 		return factoryResolvedReport{}, fmt.Errorf("%w: %v", ErrFactoryInvalidResult, perr)
-	}
-	if parsed.Outcome == "complete" && worker.Role == "implementer" && effect.Kind != "describe" && effect.Round > 1 && strings.TrimSpace(parsed.RoundNote) == "" {
-		return factoryResolvedReport{}, fmt.Errorf("%w: a later implementer round report requires a round note on what this round did and why", ErrFactoryInvalidResult)
 	}
 	return factoryResolvedReport{Report: parsed, Turn: turn}, nil
 }

@@ -634,6 +634,58 @@ func TestOccurrenceAskWords(t *testing.T) {
 	}
 }
 
+// TestOccurrenceFactoryWordsExplainRecoveryCauses pins the recovery copy a
+// notification carries: a stale reviewer checkout says the review was on an
+// older checkout and that the Factory is replacing it, and an outcome the
+// bridge could not confirm names the step, never that a worker was lost. A
+// legacy decision with no failure code keeps the conservative wording
+// (factory stop recovery R3, R4, D4).
+func TestOccurrenceFactoryWordsExplainRecoveryCauses(t *testing.T) {
+	recovery := func(code string, last FactoryEffect) FactoryItem {
+		i := stoppedItem("recovery", "worker outcome uncertain")
+		i.Title = "Factory polish 2"
+		if last.Kind == "" {
+			last.Kind = "review"
+		}
+		last.FailureCode = code
+		i.Effects = []FactoryEffect{last}
+		return i
+	}
+	stale := occurrenceFactoryWords(recovery(
+		factoryFailureReviewCheckoutChanged,
+		FactoryEffect{Kind: "review", Status: "completed", WorkerRole: "reviewer"},
+	))
+	if !strings.Contains(stale, "The review was on an older checkout") ||
+		!strings.Contains(stale, "Factory is replacing it") {
+		t.Errorf("the stale checkout says %q, want the older checkout and its replacement", stale)
+	}
+	for _, tc := range []struct {
+		name string
+		code string
+		step string
+		want string
+	}{
+		{"a named outcome", factoryFailureOutcomeUnconfirmed, "implement", "the implementation"},
+		{"a legacy decision", "", "review", "the review"},
+		{"the description step", "", "describe", "the description"},
+		{"an unknown step", "", "a_kind_from_a_newer_bridge", "a step"},
+	} {
+		got := occurrenceFactoryWords(recovery(tc.code, FactoryEffect{Kind: tc.step, Status: "completed"}))
+		if !strings.Contains(got, "can't confirm whether "+tc.want+" finished") {
+			t.Errorf("%s says %q, want the step named as %q", tc.name, got, tc.want)
+		}
+		lower := strings.ToLower(got)
+		if strings.Contains(lower, "lost track") || strings.Contains(lower, "worker step") {
+			t.Errorf("%s says %q, want no lost-track or worker-step claim", tc.name, got)
+		}
+	}
+	bare := stoppedItem("recovery", "worker outcome uncertain")
+	bare.Title = "Factory polish 2"
+	if got := occurrenceFactoryWords(bare); !strings.Contains(got, "can't confirm whether a step finished") {
+		t.Errorf("no effect says %q, want an unnamed step, never the worker", got)
+	}
+}
+
 // TestOccurrenceIsBoundedAndKeepsResolvedReceipts covers the ledger's bound: it
 // keeps a resolved record long enough for a link to read it, and drops the
 // oldest records when the bound is reached.

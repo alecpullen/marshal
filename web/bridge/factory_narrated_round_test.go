@@ -57,3 +57,28 @@ func TestFactoryNarratedRoundReportsNoneWhenNothingNarrated(t *testing.T) {
 		t.Fatal("a journal with no rounds selected a round")
 	}
 }
+
+// A later narration with no round note still owes the whole-change description
+// until a completed describe report carries one (design D7): accepting the
+// missing note must not skip the description step.
+func TestFactoryDescriptionOwedWithNoRoundNoteUntilDescribed(t *testing.T) {
+	item := FactoryItem{Rounds: []FactoryRound{
+		{Number: 1, Implementation: &FactoryReport{Outcome: "complete",
+			Narration: &FactoryNarration{Issue: "original issue", Approach: "original approach"}}},
+		{Number: 2, Implementation: &FactoryReport{Outcome: "complete", Summary: "implemented",
+			Narration: &FactoryNarration{Issue: "repair issue", Approach: "repair approach"}}},
+	}}
+	if !factoryDescriptionOwed(item) {
+		t.Fatal("a later narration with no round note did not owe a description")
+	}
+	item.Effects = []FactoryEffect{{
+		ID: "describe-1", Kind: "describe", Status: "completed",
+		Outcome: &FactoryOutcome{EffectID: "describe-1", Confirmed: true, Report: &FactoryReport{
+			OperationID: "describe-1", Outcome: "complete", Summary: "described",
+			Narration: &FactoryNarration{Issue: "whole change", Approach: "whole approach"},
+		}},
+	}}
+	if factoryDescriptionOwed(item) {
+		t.Fatal("a completed describe report did not discharge the owed description")
+	}
+}

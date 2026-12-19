@@ -53,6 +53,8 @@ func TestFactoryLaterRoundPromptShowsCurrentDescriptionAndAsksForRoundNote(t *te
 		"updates what this round changed",
 		"This round's note",
 		"sentence or two on what this round did and why",
+		"omit this note rather than guess one",
+		"the completed report still stands",
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("later-round prompt does not contain %q:\n%s", want, prompt)
@@ -60,19 +62,24 @@ func TestFactoryLaterRoundPromptShowsCurrentDescriptionAndAsksForRoundNote(t *te
 	}
 }
 
-func TestLaterRoundReportRequiresRoundNote(t *testing.T) {
+func TestLaterRoundReportAcceptsMissingRoundNote(t *testing.T) {
 	effect := FactoryEffect{ID: "op-2", Kind: "implement", Round: 2, WorkerRole: "implementer"}
 	res := factorySynthResponse{
-		Outcome:  "complete",
-		Summary:  "implemented",
+		Outcome:   "complete",
+		Summary:   "implemented",
 		Narration: &factorySynthNarration{Issue: "issue", Approach: "approach"},
 	}
-	_, err := factoryReportFromSynthesis(res, effect, "implementer", "")
-	if err == nil || !strings.Contains(err.Error(), "round note") {
-		t.Fatalf("err=%v, want a missing round note rejection", err)
+
+	// A later round with no round note is accepted, and no note is invented.
+	report, err := factoryReportFromSynthesis(res, effect, "implementer", "")
+	if err != nil {
+		t.Fatalf("later round without a round note was refused: %v", err)
+	}
+	if report.RoundNote != "" {
+		t.Fatalf("round note=%q, want empty", report.RoundNote)
 	}
 
-	// Round 1 needs none.
+	// Round 1 needs none either.
 	effect.Round = 1
 	if _, err := factoryReportFromSynthesis(res, effect, "implementer", ""); err != nil {
 		t.Fatalf("round 1 report refused for a missing round note: %v", err)
@@ -81,7 +88,7 @@ func TestLaterRoundReportRequiresRoundNote(t *testing.T) {
 	// A later round with a note is accepted and records it.
 	effect.Round = 2
 	res.RoundNote = "Resolved the merge conflict with main."
-	report, err := factoryReportFromSynthesis(res, effect, "implementer", "")
+	report, err = factoryReportFromSynthesis(res, effect, "implementer", "")
 	if err != nil {
 		t.Fatalf("later round with round note refused: %v", err)
 	}

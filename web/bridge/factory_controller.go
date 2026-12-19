@@ -4235,6 +4235,32 @@ type FactoryController struct {
 	// run. A host setting above it is honoured as the limit and reported as
 	// such, so the stored value is kept and the effective one is capped.
 	slotLimit int
+	// capacityMu guards capacities, the capacity report each host last
+	// answered and when the home read it (multi-host factory design H5,
+	// decision 1). The reports are the home's scheduler memory, never the
+	// journal's.
+	capacityMu sync.Mutex
+	capacities map[string]factoryHostCapacityReport
+	// hostOrder is the peer hosts in the order the operator listed them, as
+	// the adapter that registered them recorded it (factoryHostOrder). A host
+	// no order names is read by name after these, and the local host comes
+	// first (multi-host factory design H5, choice order 3).
+	hostOrder []string
+	// capacitySource, when set, answers a host's capacity report instead of
+	// calling the host seam. It is a seam for tests that state a host's
+	// capacity without a daemon.
+	capacitySource func(ctx context.Context, hostID string, item FactoryItem) (FactoryHostCapacity, error)
+	// memoryAvailable reads the host's available memory, or false when its
+	// platform cannot say (factory_memory.go). Nil is the platform probe.
+	memoryAvailable func() (int64, bool)
+	// hostGranted, when set, answers whether a grant covers an item's project
+	// on a peer host. It is a seam for tests; nil treats every configured
+	// peer host as a grant that governs the project it was registered for.
+	hostGranted func(hostID, projectRoot string) bool
+	// hostWaitsMu guards hostWaits, the no-eligible-host wait each item was
+	// last found in (factory_placement.go). It is memory, not journal.
+	hostWaitsMu sync.Mutex
+	hostWaits   map[string]factoryHostWait
 	// diskSpace measures the free and total bytes of the filesystem holding a
 	// path (factory_disk.go). It is a seam so a test can state a host's room
 	// without filling a disk, and so a platform that cannot answer reports
@@ -4288,7 +4314,26 @@ func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func(
 			hosts[factoryHostLocal] = newFactoryLocalHost(nil, nil, nil)
 		}
 	}
-	return &FactoryController{store: store, effects: effects, hosts: hosts, now: now, execCancels: map[string]context.CancelFunc{}, collectCancels: map[string]*factoryCollector{}, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, passWatchAfter: time.After, diskSpace: defaultDiskSpace()}
+	order := []string(nil)
+	if provider, ok := effects.(interface{ factoryHostOrder() []string }); ok {
+		for _, id := range provider.factoryHostOrder() {
+			if id == factoryHostLocal || hosts[id] == nil {
+				continue
+			}
+			order = factoryHostOrderAppend(order, id)
+		}
+	}
+	c := &FactoryController{store: store, effects: effects, hosts: hosts, hostOrder: order, now: now, execCancels: map[string]context.CancelFunc{}, collectCancels: map[string]*factoryCollector{}, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, passWatchAfter: time.After, diskSpace: defaultDiskSpace(), capacities: map[string]factoryHostCapacityReport{}, memoryAvailable: factoryMemoryAvailable, hostWaits: map[string]factoryHostWait{}}
+	if store != nil {
+		store.hostKnown = func(name string) bool {
+			if name == factoryHostLocal {
+				return true
+			}
+			_, ok := c.hosts[name]
+			return ok
+		}
+	}
+	return c
 }
 
 // hostFor resolves one host by id, defaulting an item from before placement to
@@ -4316,7 +4361,7 @@ func (c *FactoryController) hostForWorker(item FactoryItem, worker *FactoryWorke
 	if worker != nil && worker.Host != "" {
 		return c.hostFor(worker.Host)
 	}
-	return c.hostFor(item.HostID)
+	return c.hostFor(factoryItemHost(item))
 }
 
 // SetPullRecorder installs the recorder the controller calls when it first
@@ -4475,15 +4520,30 @@ func factoryLanesCapReason(stored, effective, slots int) string {
 // factoryHostSettingsState is the answer both host-settings routes send: the
 // stored settings, the host's agent-slot limit, the lanes actually in use, and
 // why they are fewer than the stored count when they are.
+//
+// With lanes counted per host (hostLanes set, or more than one host) the
+// effective lanes are the local host's own, exactly what the scheduler counts:
+// capped by its fresh capacity report and its floors as well as its slots
+// (multi-host factory design H6). With one host and one lanes setting it is
+// the single-pool cap, unchanged (decision 6).
 func (c *FactoryController) factoryHostSettingsState(settings FactoryHostSettings, etag string) FactoryHostSettingsState {
 	slots := c.slotLimitNow()
-	effective := c.effectiveLanes(settings.Lanes)
+	localSetting := factoryHostLaneSetting(settings, factoryHostLocal)
+	effective := c.effectiveLanes(localSetting)
+	reason := factoryLanesCapReason(localSetting, effective, slots)
+	if c.factoryLanesPerHost() {
+		perHost := c.hostEffectiveLanes(factoryHostLocal, settings)
+		if perHost != effective {
+			effective = perHost
+			reason = c.factoryHostLanesCapReason(settings, factoryHostLocal, localSetting, effective, slots)
+		}
+	}
 	return FactoryHostSettingsState{
 		Settings:        settings,
 		SlotLimit:       slots,
 		Effective:       effective,
 		LaneCeiling:     factoryLanesCeiling(slots),
-		EffectiveReason: factoryLanesCapReason(settings.Lanes, effective, slots),
+		EffectiveReason: reason,
 		ETag:            etag,
 	}
 }
@@ -5093,7 +5153,18 @@ func factoryScheduleOrder(items []FactoryItem) []FactoryItem {
 // factoryLanesNow is how many lanes this factory may run: the host setting
 // stored beside the journal, capped at the host's agent-slot limit. A setting
 // that cannot be read is the documented default of one lane.
+//
+// With per-host lanes (or more than one host) it is the sum of each host's
+// effective lanes (multi-host factory design H5, decision 2); with one local
+// host and one setting it is exactly what it always was (decision 6).
 func (c *FactoryController) factoryLanesNow() int {
+	if c != nil && c.factoryLanesPerHost() {
+		total := 0
+		for _, lanes := range c.factoryHostLanesNow() {
+			total += lanes
+		}
+		return total
+	}
 	lanes := factoryDefaultHostSettings.Lanes
 	if c != nil && c.store != nil {
 		if stored, _, err := c.store.HostSettings(); err == nil {
@@ -5150,6 +5221,9 @@ func (c *FactoryController) Queue() FactoryQueueStatus {
 			status.Held++
 		}
 		entry.Waiting, entry.On = queue.waiting(i)
+		if entry.Waiting == factoryWaitHost {
+			entry.Lacks = queue.hostLacks(i)
+		}
 		switch entry.Waiting {
 		case "provider":
 			if provider, until, ok := c.factoryProviderHold(i); ok {
@@ -5338,6 +5412,11 @@ func (c *FactoryController) tick(ctx context.Context) error {
 	if !c.isReady() {
 		return nil
 	}
+	// Each host's capacity report is read on the home's scheduling cadence
+	// before anything is placed on a host (multi-host factory design H5,
+	// decision 1). Only a configured multi-host factory reads one; with one
+	// local host nothing changes.
+	_ = c.refreshCapacities(ctx)
 	// A durable follow-up intent and an authorized amendment settle at the
 	// same safe boundary the scheduler uses. Neither dispatches anything here:
 	// a ready PR's return to draft is an ordinary journaled effect the
@@ -6341,16 +6420,23 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 	// (factory_disk.go, design H8). The gate is asked only when the derivation
 	// reaches such a step, and it remembers why it refused: a full lane count,
 	// a partner holding a lane, or the host's disk floor.
-	var gated, countBlocked, partnerBlocked, diskBlocked bool
+	var gated, countBlocked, partnerBlocked, diskBlocked, hostBlocked bool
 	// gatedKind and gatedRole name the step the gate refused, so the want the
 	// pass remembers says what the item would run (factory queue page design
 	// D1).
 	var gatedKind, gatedRole string
+	// The placement at an item's first spawn (multi-host factory design H5,
+	// decision 3). The chosen host is journalled with the prepared spawn
+	// effect, and its own host's lanes gate the step.
+	var placeHost, placeInstance string
+	var placeLacks map[string][]string
+	placeTried := false
 	stepGate := func(kind, role string) bool {
 		// The host's disk floor refuses a spawn whatever the lanes say, and
 		// never a resume: the resume reloads a checkout that already exists
-		// rather than making one.
-		diskBlocked = kind == "spawn" && !c.factoryDiskAllowsSpawn()
+		// rather than making one. With more than one host the capacity
+		// report's per-host floor and lanes are what placement reads.
+		diskBlocked = kind == "spawn" && !c.factoryMultiHost() && !c.factoryDiskAllowsSpawn()
 		// A step whose provider's plan is too full to start a turn on is refused
 		// before the lane is taken, so the item holds none while it waits
 		// (factory_provider_usage.go, plan 4 decision 2).
@@ -6359,7 +6445,22 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 			gatedKind, gatedRole = kind, role
 			return false
 		}
-		free := c.factoryLaneFree(i.ID)
+		if kind == "spawn" && i.Placement == nil && c.factoryMultiHost() && !placeTried {
+			placeTried = true
+			host, instance, lacks, ok := c.factoryPlaceHost(i)
+			if !ok {
+				hostBlocked, placeLacks = true, lacks
+				gated, gatedKind, gatedRole = true, kind, role
+				return false
+			}
+			placeHost, placeInstance = host, instance
+		}
+		var free bool
+		if kind == "spawn" && placeHost != "" {
+			free = c.factoryHostLaneFree(i.ID, placeHost)
+		} else {
+			free = c.factoryLaneFree(i.ID)
+		}
 		partner := c.factoryNotAlongsideLaneHeld(i.ID) != ""
 		if free && !partner && !diskBlocked {
 			return true
@@ -6373,6 +6474,34 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 		return err
 	}
 	if gated {
+		if hostBlocked {
+			// No eligible host admits the first spawn: the item is placed on
+			// no host and waits, saying what each host lacks (design H5,
+			// decision 3). Nothing is journalled, and the wait is the
+			// scheduler's memory, not a journal entry.
+			c.clearLaneWant(i.ID)
+			c.clearPartnerWait(i.ID)
+			c.noteHostWait(i, next, placeLacks)
+			return nil
+		}
+		if placeHost != "" {
+			// A placement was chosen but the step stayed prepared for a lane
+			// (a higher-priority waiter or a partner): the placement is
+			// journalled now, and the item waits on its placed host's lane.
+			placed, err := c.placeItem(i, placeHost, placeInstance, c.now())
+			if err != nil {
+				return err
+			}
+			c.clearHostWait(i.ID)
+			c.clearLaneWant(i.ID)
+			c.clearPartnerWait(i.ID)
+			if partnerBlocked {
+				c.notePartnerWait(placed, next)
+			} else {
+				c.noteLaneWant(placed, next, gatedKind, gatedRole)
+			}
+			return nil
+		}
 		// The step this pass derived has no lane to run on, or the host has no
 		// room for another checkout. The effect is not journalled: prepared, it
 		// would count as holding a lane, so two items waiting for a lane would
@@ -6411,6 +6540,7 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 	}
 	c.clearLaneWant(i.ID)
 	c.clearPartnerWait(i.ID)
+	c.clearHostWait(i.ID)
 	if e == nil && reflect.DeepEqual(next, i) {
 		return nil
 	}
@@ -6418,6 +6548,14 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 		// A partner took a lane between the gate and here: the same rule.
 		c.notePartnerWait(i, next)
 		return nil
+	}
+	if placeHost != "" && e != nil && e.Kind == "spawn" {
+		// The first spawn's placement is journalled with the prepared effect
+		// (design H5, decision 3): the host's instance identity, the host
+		// name, and a `place` record in the history.
+		now := c.now()
+		next.Placement = &FactoryPlacement{InstanceID: placeInstance, Name: placeHost, At: now}
+		next.History = append(next.History, FactoryEvent{At: now, Kind: "place", Message: fmt.Sprintf("host %s (%s)", placeHost, placeInstance)})
 	}
 	next, err = c.internalUpdate(i, "advance", func(dst *FactoryItem) error { *dst = next; dst.Version = i.Version; return nil })
 	if err != nil {
@@ -7504,6 +7642,9 @@ func (c *FactoryController) command(ctx context.Context, itemID string, cmd Fact
 	if cmd.Kind == "stop_worker" {
 		return c.stopWorker(ctx, itemID, cmd, p)
 	}
+	if cmd.Kind == "move" {
+		return c.moveItem(ctx, itemID, cmd, p)
+	}
 	if cmd.Kind == "reconcile" || cmd.Kind == "recover" {
 		before, err := c.store.Get(itemID)
 		if err != nil {
@@ -7516,7 +7657,7 @@ func (c *FactoryController) command(ctx context.Context, itemID string, cmd Fact
 			if len(before.Workers) == 0 {
 				return FactoryItem{}, fmt.Errorf("%w: the item has no worker whose stop could be confirmed", ErrFactoryConflict)
 			}
-			if worker := before.Workers[len(before.Workers)-1].AgentID; !strings.Contains(cmd.Reason, worker) {
+			if worker := factoryAttestationWorker(before).AgentID; !strings.Contains(cmd.Reason, worker) {
 				return FactoryItem{}, fmt.Errorf("%w: the reason must name the worker %s that is confirmed stopped", ErrFactoryConflict, worker)
 			}
 		}
@@ -8004,7 +8145,7 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		return factoryApplyAdoptHead(i, c, p, evidence, now)
 	case "delivery_choice":
 		return factoryApplyDeliveryChoice(i, c, p, evidence, now)
-	case "reconcile", "recover", "stop_worker":
+	case "reconcile", "recover", "stop_worker", "move":
 		return fmt.Errorf("%w: %s is handled before the journal's apply and is not applied to an item", ErrFactoryConflict, c.Kind)
 	case "revision_propose":
 		return factoryApplyRevisionPropose(i, c, p, autoAssess, now)

@@ -3499,9 +3499,12 @@ func factoryActCommand(action string, entry factoryToolActItemArg, item FactoryI
 	case "recover":
 		// The attestation is a person's word that a named worker stopped, so
 		// the reason names it: the controller refuses one that does not, and
-		// the journal records which worker it was about.
+		// the journal records which worker it was about. The worker is the one
+		// the attestation is about — the worker the unconfirmed effect names,
+		// otherwise the item's last (factoryAttestationWorker, factory-polish
+		// R4).
 		cmd.ConfirmPreviousWorkerStopped = true
-		cmd.Reason = "The worker " + item.Workers[len(item.Workers)-1].AgentID + " has stopped"
+		cmd.Reason = "The worker " + factoryAttestationWorker(item).AgentID + " has stopped"
 		if reason != "" {
 			cmd.Reason += ": " + reason
 		}

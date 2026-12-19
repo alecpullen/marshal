@@ -60,8 +60,9 @@ const (
 
 // The recovery card's two answers, in the Studio's own words (work_item_model.go's
 // checkAgainLabel and workerStoppedLabel). One re-reads the item; the other is a
-// person's word that the item's last worker stopped, which is the only action
-// that settles an outcome nobody can observe.
+// person's word that the worker the unconfirmed effect names stopped
+// (floorWorkerIDOf), which is the only action that settles an outcome nobody can
+// observe.
 const (
 	floorCheckAgainLabel    = "Check again"
 	floorWorkerStoppedLabel = "The worker has stopped"
@@ -643,9 +644,17 @@ func floorKindActions(item contract.FactoryItem, kind, note string) []floorAskAc
 	return []floorAskAction{{Label: "Retry", Kind: "retry", Note: note}}
 }
 
-// floorWorkerIDOf is the last worker's agent id, or "": the worker that was
-// running is the one an attestation names (work_item_model.dart's workerIDOf).
+// floorWorkerIDOf is the worker an attestation on item names, or "": the worker
+// its last effect names while that effect is still dispatched or uncertain,
+// and the item's last worker otherwise (work_item_model.dart's workerIDOf;
+// web/bridge/factory_recovery.go's factoryAttestationWorker, factory-polish
+// R4).
 func floorWorkerIDOf(item contract.FactoryItem) string {
+	if n := len(item.Effects); n > 0 {
+		if last := item.Effects[n-1]; (last.Status == "dispatched" || last.Status == "uncertain") && last.Worker != nil {
+			return last.Worker.AgentID
+		}
+	}
 	if len(item.Workers) == 0 {
 		return ""
 	}
@@ -959,7 +968,9 @@ func floorStopCopy(kind, cause, role, step, agent string) (title, explanation st
 // check-again action, and keeps the warning not to attest that a worker
 // stopped unless the person knows it is not running (factory stop recovery R4).
 func floorUnconfirmedCopy(step, agent string) (title, explanation string) {
-	if step == "implement" || step == "review" {
+	// implement, describe and review are worker turns (factory stop recovery
+	// R4): only those can leave a worker running.
+	if step == "implement" || step == "describe" || step == "review" {
 		name := strings.TrimSpace(agent)
 		if name == "" {
 			name = "the worker"
@@ -1128,6 +1139,8 @@ func floorStepWords(kind string) string {
 		return "parking the worker"
 	case "review":
 		return "the review"
+	case "describe":
+		return "the description"
 	case "set_ready":
 		return "marking the pull request ready"
 	case "set_draft":

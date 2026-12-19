@@ -78,9 +78,15 @@ func factorySummarize(item FactoryItem) FactoryItemSummary {
 		rounds = append(rounds, factorySummaryRound(item.Rounds[n-1]))
 	}
 
+	var placement *FactoryPlacement
+	if item.Placement != nil {
+		p := *item.Placement
+		placement = &p
+	}
 	return FactoryItemSummary{
 		ID: item.ID, Title: item.Title, State: item.State, Stage: item.Stage,
-		RepoID: item.RepoID, ProjectRoot: item.ProjectRoot, HostID: item.HostID,
+		RepoID: item.RepoID, ProjectRoot: item.ProjectRoot,
+		HostID: factoryItemHost(item), Placement: placement,
 		Branch: item.Branch, BaseSHA: item.BaseSHA, Version: item.Version,
 		Priority:   item.Priority,
 		Draft:      draft,

@@ -1188,7 +1188,7 @@ func occurrenceFactoryWords(i FactoryItem) string {
 			// The outcome the bridge cannot confirm — whether the code names
 			// it or a legacy decision carries none — names the step and
 			// never claims the Factory lost a worker (R3, R4, D4).
-			words = "The Factory can't confirm the " + occurrenceStepWords(i) + " finished"
+			words = "The Factory can't confirm whether " + occurrenceStepWords(i) + " finished"
 		}
 	case "question":
 		words = "The worker has a question"
@@ -1204,22 +1204,46 @@ func occurrenceFactoryWords(i FactoryItem) string {
 	return words
 }
 
-// occurrenceStepWords names the step one worker effect ran, for the words of a
-// recovery stop that could not confirm its outcome (factory stop recovery R4).
+// occurrenceStepWords names the step one worker effect ran, in the same words
+// the Studio and Floor use, for a recovery stop that could not confirm its
+// outcome (factory stop recovery R4). An unknown step reads "a step", never
+// "the worker".
 func occurrenceStepWords(i FactoryItem) string {
 	last := factoryLastNonParkEffect(i)
 	if last == nil {
-		return "worker step"
+		return "a step"
 	}
 	switch last.Kind {
+	case "publish":
+		return "publishing the work"
 	case "implement":
-		return "implementation"
+		return "the implementation"
+	case "resume":
+		return "reopening the implementer"
+	case "spawn":
+		return "starting a worker"
+	case "seed":
+		return "preparing the checkout"
+	case "create_pr":
+		return "opening the pull request"
+	case "park":
+		return "parking the worker"
 	case "review":
-		return "review"
+		return "the review"
 	case "describe":
-		return "description"
+		return "the description"
+	case "set_ready":
+		return "marking the pull request ready"
+	case "set_draft":
+		return "returning the pull request to draft"
+	case "restack":
+		return "moving the work onto its new base"
+	case "update":
+		return "bringing the work up to date with its target branch"
+	case "stack":
+		return "making the base"
 	}
-	return last.Kind + " step"
+	return "a step"
 }
 
 // occurrenceClip bounds one line of an ask's words: one line, no control

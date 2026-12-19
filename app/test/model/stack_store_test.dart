@@ -626,4 +626,146 @@ void main() {
     );
     store.dispose();
   });
+
+  test('a band node outside roots survives an in-order patch', () async {
+    final store = StackStore.seeded(
+      const StackSnapshot(
+        sessionID: 's-1',
+        rev: 1,
+        roots: ['turn:1'],
+        nodes: [
+          WireNode(id: 'turn:1', kind: 'turn'),
+          WireNode(
+            id: 'band',
+            kind: 'band',
+            band: WireBand(done: 1, total: 2, active: 'B'),
+          ),
+        ],
+      ),
+    );
+
+    store.onUpdate({
+      'kind': 'stack_patch',
+      'rev': 2,
+      'baseRev': 1,
+      'roots': ['turn:1'],
+      'upsert': [
+        {
+          'id': 'turn:1',
+          'kind': 'turn',
+          'children': ['step:1'],
+        },
+        {
+          'id': 'step:1',
+          'kind': 'step',
+          'parent': 'turn:1',
+          'step': {'headline': 'Reading'},
+        },
+      ],
+    });
+
+    expect(
+      store.node('band')?.band?.total,
+      2,
+      reason: 'the band is a projection outside roots',
+    );
+    expect(store.node('step:1'), isNotNull);
+    expect(store.rev, 2);
+    store.dispose();
+  });
+
+  test('a patch that names the band removes it', () async {
+    final store = StackStore.seeded(
+      const StackSnapshot(
+        sessionID: 's-1',
+        rev: 1,
+        roots: ['turn:1'],
+        nodes: [
+          WireNode(id: 'turn:1', kind: 'turn'),
+          WireNode(id: 'band', kind: 'band', band: WireBand(done: 0, total: 2)),
+        ],
+      ),
+    );
+
+    store.onUpdate({
+      'kind': 'stack_patch',
+      'rev': 2,
+      'baseRev': 1,
+      'roots': ['turn:1'],
+      'remove': ['band'],
+    });
+
+    expect(store.node('band'), isNull);
+    expect(store.rev, 2);
+    store.dispose();
+  });
+
+  test('a base revision mismatch refetches the replacement snapshot', () async {
+    final first = const StackSnapshot(
+      sessionID: 's-1',
+      rev: 1,
+      roots: ['turn:1'],
+      nodes: [
+        WireNode(id: 'turn:1', kind: 'turn'),
+        WireNode(
+          id: 'band',
+          kind: 'band',
+          band: WireBand(done: 0, total: 2, active: 'B'),
+        ),
+      ],
+    );
+    final replacement = const StackSnapshot(
+      sessionID: 's-1',
+      rev: 5,
+      roots: ['turn:1'],
+      nodes: [
+        WireNode(id: 'turn:1', kind: 'turn'),
+        WireNode(
+          id: 'band',
+          kind: 'band',
+          band: WireBand(done: 1, total: 1, active: 'Done'),
+        ),
+      ],
+    );
+    final fetcher = _Fetcher(first);
+    final store = _store(fetcher);
+    await store.refresh();
+    expect(store.node('band')?.band?.total, 2);
+
+    fetcher.snapshot = replacement;
+    store.onUpdate({
+      'kind': 'stack_patch',
+      'rev': 6,
+      'baseRev': 3,
+      'roots': ['turn:1'],
+    });
+    await _settle();
+
+    expect(fetcher.calls, 2);
+    expect(store.rev, 5);
+    expect(store.node('band')?.band?.done, 1);
+    expect(store.node('band')?.band?.total, 1);
+    store.dispose();
+  });
+
+  test('the store reports its generation and disposal', () async {
+    final sequence = _Sequence.load('turn-arrives.json');
+    final fetcher = _Fetcher(sequence.snapshot);
+    final store = _store(fetcher);
+
+    expect(store.generation, 0);
+    expect(store.disposed, isFalse);
+
+    await store.refresh();
+    expect(store.generation, greaterThan(0));
+    final fetched = store.generation;
+
+    store.dispose();
+    expect(store.disposed, isTrue);
+    expect(
+      store.generation,
+      greaterThan(fetched),
+      reason: 'a projection can tell an index from before disposal',
+    );
+  });
 }

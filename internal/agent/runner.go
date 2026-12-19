@@ -420,8 +420,8 @@ type Runner struct {
 	// is set but no label was given.
 	ActorLabel string
 
-	// NarrationPrompt adds the "say what you are about to do" directive to
-	// the native-tools system prompt. IntentNudge re-prompts once per turn
+	// NarrationPrompt adds milestone narration guidance to the native-tools
+	// system prompt. IntentNudge re-prompts once per turn
 	// when a short forward-intent sentence arrives with no tool call.
 	NarrationPrompt bool
 	IntentNudge     bool

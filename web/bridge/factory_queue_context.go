@@ -35,6 +35,10 @@ type factoryQueueContext struct {
 	lanesTaken bool
 	lanes      int
 
+	hostLanesTaken bool
+	lanesByHost    map[string]int
+	heldByHost     map[string]int
+
 	diskTaken  bool
 	diskAllows bool
 
@@ -45,6 +49,7 @@ type factoryQueueContext struct {
 	laneWants    map[string]factoryLaneWant
 	partnerWaits map[string]factoryLaneWant
 	poolWants    map[string]factoryLaneWant
+	hostWants    map[string]factoryHostWait
 	pauseUntil   time.Time
 
 	effTaken bool
@@ -176,6 +181,7 @@ func (q *factoryQueueContext) snapshotObs() *factoryQueueContext {
 		}
 		q.pauseUntil = q.c.obs.pauseUntil
 	})
+	q.hostWants = q.c.factoryHostWaitsSnapshot()
 	return q
 }
 
@@ -233,6 +239,71 @@ func (q *factoryQueueContext) poolBlocked(i FactoryItem) bool {
 	return q.poolWanted(i)
 }
 
+// hostWant answers the item's remembered no-eligible-host wait when one stands.
+func (q *factoryQueueContext) hostWant(i FactoryItem) (factoryHostWait, bool) {
+	if q == nil || q.c == nil {
+		return factoryHostWait{}, false
+	}
+	q.snapshotObs()
+	w, ok := q.hostWants[i.ID]
+	if !ok || !q.c.factoryHostWantStands(w, i, q.now, q.pauseUntil) {
+		return factoryHostWait{}, false
+	}
+	return w, true
+}
+
+// factoryItemPlaced reports whether the item was placed on a host (design H5,
+// decision 3): a placement names the host.
+func factoryItemPlaced(i FactoryItem) bool {
+	return i.Placement != nil && i.Placement.Name != ""
+}
+
+// hostBlocked reports whether the item waits on a host rather than a lane: an
+// item placed on no host whose first spawn found no eligible host, or an item
+// placed on a host that no longer admits it — its project gone from the host's
+// answer, no grant covering it, its workspace unavailable, its report stale or
+// unknown, or the host below a floor (multi-host factory design H5,
+// decision 3). A placed host with no free lane leaves the item waiting for a
+// lane there, never for a host (design H6).
+func (q *factoryQueueContext) hostBlocked(i FactoryItem) bool {
+	if factoryItemPlaced(i) {
+		return len(q.placedHostLacks(i)) > 0
+	}
+	_, ok := q.hostWant(i)
+	return ok
+}
+
+// placedHostLacks names what the item's placed host lacks now, or nil when it
+// admits the item.
+func (q *factoryQueueContext) placedHostLacks(i FactoryItem) []string {
+	if q == nil || q.c == nil {
+		return nil
+	}
+	return q.c.factoryPlacedHostLacks(i)
+}
+
+// hostLacks names what each host lacks: the lacks of the host the item is
+// placed on, or what each host lacked when the item placed on no host found
+// no eligible host.
+func (q *factoryQueueContext) hostLacks(i FactoryItem) map[string][]string {
+	if factoryItemPlaced(i) {
+		lacks := q.placedHostLacks(i)
+		if len(lacks) == 0 {
+			return nil
+		}
+		return map[string][]string{factoryPlacedHost(i): lacks}
+	}
+	w, ok := q.hostWant(i)
+	if !ok {
+		return nil
+	}
+	out := map[string][]string{}
+	for host, lacks := range w.lacks {
+		out[host] = append([]string(nil), lacks...)
+	}
+	return out
+}
+
 // partnerWaited reports whether the item is known to be waiting for a
 // not-alongside partner to give back its lane.
 func (q *factoryQueueContext) partnerWaited(i FactoryItem) bool {
@@ -244,31 +315,116 @@ func (q *factoryQueueContext) partnerWaited(i FactoryItem) bool {
 	return ok && q.c.factoryLaneWantStands(w, i, q.now, q.pauseUntil)
 }
 
-// laneFree reports whether the item may take a lane now: the lanes every other
-// item holds leave room for it, and for every item of higher priority that is
-// waiting for one too (spec §3.1).
-func (q *factoryQueueContext) laneFree(itemID string) bool {
-	if q == nil || q.c == nil || q.c.store == nil {
-		return 0 < q.lanesNow()
+// hostLanes is each host's effective lanes and the lanes the items hold on
+// each host, derived once per read. An item placed on a host holds its lane
+// there; one that is not placed yet holds none there, and a lane it holds
+// before placement is counted on the local host.
+func (q *factoryQueueContext) hostLanes() map[string]int {
+	if !q.hostLanesTaken {
+		q.hostLanesTaken = true
+		q.lanesByHost = map[string]int{}
+		q.heldByHost = map[string]int{}
+		if q.c != nil {
+			for host, lanes := range q.c.factoryHostLanesNow() {
+				q.lanesByHost[host] = lanes
+			}
+		}
+		for _, i := range q.items {
+			if !q.lanesH[i.ID] {
+				continue
+			}
+			q.heldByHost[factoryLaneHost(i)]++
+		}
 	}
+	return q.lanesByHost
+}
+
+// eligibleFor reports whether item may be placed on host.
+func (q *factoryQueueContext) eligibleFor(i FactoryItem, host string) bool {
+	if q.c == nil {
+		return host == factoryHostLocal
+	}
+	return q.c.factoryHostEligible(i, host)
+}
+
+// hostLaneFree reports whether item may take a lane on host now: the host's
+// effective lanes less the lanes items placed there hold leave room for it, and
+// for every item placed there or eligible for it with higher priority.
+func (q *factoryQueueContext) hostLaneFree(itemID, host string) bool {
+	lanes := q.hostLanes()
+	held := q.heldByHost[host]
 	self, found := q.item(itemID)
-	held := 0
-	for _, other := range q.items {
-		if other.ID == itemID {
-			continue
-		}
-		if q.lanesH[other.ID] {
-			held++
+	if found && q.lanesH[itemID] {
+		// The item asking is left out of the count, exactly as the single
+		// pool always left it: it is the spawn or resume it waits to
+		// dispatch that would otherwise be counted against itself.
+		if factoryLaneHost(self) == host {
+			held--
 		}
 	}
-	free := q.lanesNow() - held
+	free := lanes[host] - held
 	if free <= 0 {
 		return false
 	}
 	if !found || q.lanesH[itemID] {
 		return true
 	}
-	return free > q.laneWaitersAhead(self)
+	return free > q.laneWaitersAheadHost(self, host)
+}
+
+// laneWaitersAheadHost counts the items that hold no lane, are eligible for
+// host, wait for a lane there and have priority over self — by the lane gate's
+// own comparator, so the count and the order it hands lanes out in agree.
+func (q *factoryQueueContext) laneWaitersAheadHost(self FactoryItem, host string) int {
+	eff := q.priorities()
+	ahead := 0
+	for _, claim := range q.laneClaimants() {
+		if claim.item.ID == self.ID {
+			continue
+		}
+		if !q.eligibleFor(claim.item, host) {
+			continue
+		}
+		if factoryLaneBefore(claim.item, self, eff) {
+			ahead++
+		}
+	}
+	return ahead
+}
+
+// laneFree reports whether the item may take a lane now: on its placed host,
+// the lanes every other item there holds leave room for it, and for every item
+// placed there or eligible for it with higher priority that is waiting for one
+// too (spec §3.1; multi-host factory design H5, decision 2). An item not
+// placed yet may take a lane on any eligible host that has room for it.
+//
+// With one local host and one lanes setting this is exactly the single pool
+// decision 6 keeps unchanged.
+func (q *factoryQueueContext) laneFree(itemID string) bool {
+	if q == nil || q.c == nil || q.c.store == nil {
+		return 0 < q.lanesNow()
+	}
+	self, found := q.item(itemID)
+	if found {
+		if host := factoryPlacedHost(self); host != "" {
+			return q.hostLaneFree(itemID, host)
+		}
+	}
+	if !q.c.factoryLanesPerHost() {
+		return q.hostLaneFree(itemID, factoryHostLocal)
+	}
+	for host, lanes := range q.hostLanes() {
+		if lanes <= 0 {
+			continue
+		}
+		if found && !q.eligibleFor(self, host) {
+			continue
+		}
+		if q.hostLaneFree(itemID, host) {
+			return true
+		}
+	}
+	return false
 }
 
 // priorities is every item's own and effective tier, derived once per read from
@@ -602,6 +758,11 @@ func (q *factoryQueueContext) waiting(i FactoryItem) (string, []string) {
 	if q.slotBlocked(i) {
 		return "slot", nil
 	}
+	// An item placed on no host waits for a lane, saying why: its first
+	// spawn found no eligible host (design H5, decision 3).
+	if q.hostBlocked(i) {
+		return factoryWaitHost, nil
+	}
 	// A item that holds a lane is running, so it is not waiting for CI even
 	// while it is checking: spec §3.1 has a waiting item hold no lane.
 	//
@@ -708,6 +869,8 @@ func (q *factoryQueueContext) waitingOn(i FactoryItem, now time.Time) (string, t
 		return contract.FactoryWaitingDisk, since
 	case "slot":
 		return contract.FactoryWaitingSlot, since
+	case "host":
+		return contract.FactoryWaitingHost, since
 	case "lane":
 		return contract.FactoryWaitingLane, since
 	}

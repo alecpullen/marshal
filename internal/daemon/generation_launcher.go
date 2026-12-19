@@ -20,6 +20,8 @@ package daemon
 //     exits successfully into operator recovery instead of trying again.
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -44,9 +46,13 @@ const (
 	// and depends on neither candidate.
 	LaunchGenerationCommand = "launch-generation"
 	// launchInstanceIDFile is where the bridge mints the daemon's instance
-	// identity. The launcher only ever reads it: minting one would give a
-	// state directory a second identity.
+	// identity. The launcher only ever reads it: a launch must not give a
+	// state directory a second identity, so the first one is minted only by
+	// the operator-run adoption, and only when the directory holds none.
 	launchInstanceIDFile = "instance-id"
+	// instanceIDBytes is the entropy in an instance ID: 128 bits, hex encoded,
+	// matching the identity the bridge mints and reads.
+	instanceIDBytes = 16
 	// generationDirName is drainstate's layout for a published pair,
 	// <state>/gen/<pair id>. The catalog carries the directory for the pair
 	// it selects and the one before it; a pair it no longer names is found
@@ -276,6 +282,67 @@ func readInstanceID(stateDir string) (string, error) {
 		}
 	}
 	return id, nil
+}
+
+// ensureInstanceID returns the instance identity in stateDir, minting the first
+// one when the directory holds none.
+//
+// A first adoption migrates a unit installed by a release that predates
+// instance identity: the bridge running there would mint the identity on its
+// first start, and it never started with one. An absent file is therefore the
+// one thing adoption may fill in; a malformed one stays a refusal, because
+// minting over it would orphan every record the old identity named. The
+// launcher still only reads it — this runs in the operator's install, never in
+// a launch.
+func ensureInstanceID(stateDir string) (string, error) {
+	id, err := readInstanceID(stateDir)
+	if !errors.Is(err, os.ErrNotExist) {
+		return id, err
+	}
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return "", fmt.Errorf("create %s: %w", stateDir, err)
+	}
+	fresh, err := newInstanceID()
+	if err != nil {
+		return "", err
+	}
+	// The create is atomic, as the bridge's own is: a private temporary file is
+	// linked into place, so a concurrent start and this adoption agree on one
+	// identity, and a reader never sees a half-written one.
+	tmp, err := os.CreateTemp(stateDir, ".instance-id-")
+	if err != nil {
+		return "", fmt.Errorf("mint an instance id in %s: %w", stateDir, err)
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	if _, err := tmp.WriteString(fresh + "\n"); err != nil {
+		_ = tmp.Close()
+		return "", fmt.Errorf("mint an instance id in %s: %w", stateDir, err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return "", fmt.Errorf("mint an instance id in %s: %w", stateDir, err)
+	}
+	if err := tmp.Close(); err != nil {
+		return "", fmt.Errorf("mint an instance id in %s: %w", stateDir, err)
+	}
+	path := filepath.Join(stateDir, launchInstanceIDFile)
+	if err := os.Link(tmp.Name(), path); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			// A concurrent start minted it first; its id is the daemon's.
+			return readInstanceID(stateDir)
+		}
+		return "", fmt.Errorf("mint an instance id in %s: %w", stateDir, err)
+	}
+	return fresh, nil
+}
+
+// newInstanceID mints a fresh instance ID.
+func newInstanceID() (string, error) {
+	var b [instanceIDBytes]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("generate an instance id: %w", err)
+	}
+	return hex.EncodeToString(b[:]), nil
 }
 
 // ---------------------------------------------------------------------------
@@ -661,11 +728,8 @@ func AdoptGeneration(paths Paths, legacy UnitSpec, find StudioFinder) (AdoptResu
 // with no drain of its own runs it; a second adoption of the same pair leaves
 // the record exactly as it is.
 func seedActivePair(paths Paths, pair drainstate.Pair) error {
-	instanceID, err := readInstanceID(paths.StateDir)
+	instanceID, err := ensureInstanceID(paths.StateDir)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("%s holds no instance id; the running daemon mints it on its first start", paths.StateDir)
-		}
 		return err
 	}
 	store := openDrainStore(paths.StateDir, instanceID)

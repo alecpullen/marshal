@@ -144,7 +144,7 @@ type poolAcceptanceEffects struct {
 	mu      sync.Mutex
 	obs     FactoryObservation
 	servers map[string]*poolAcceptanceServer // provider → fixture server
-	gates   map[string]*poolAcceptanceGate    // provider → request slots
+	gates   map[string]*poolAcceptanceGate   // provider → request slots
 	hold    map[string]bool                  // turn ids held open at the server
 	refuse  map[string]string                // turn ids a capacity code refuses
 	tools   map[string]bool                  // turn ids that perform a tool call before the refusal

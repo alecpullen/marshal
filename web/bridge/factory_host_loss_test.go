@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -393,5 +394,196 @@ func TestEffectThatRanIsRecordedOnce(t *testing.T) {
 	}
 	if len(got.Workers) != 1 {
 		t.Fatalf("the item has %d workers, want 1", len(got.Workers))
+	}
+}
+
+// hostLossEvents answers the item's host_lost records, in journal order.
+func hostLossEvents(item FactoryItem) []*FactoryHostLoss {
+	var out []*FactoryHostLoss
+	for _, ev := range item.History {
+		if ev.Kind == "host_lost" && ev.HostLoss != nil {
+			out = append(out, ev.HostLoss)
+		}
+	}
+	return out
+}
+
+// indexOfHistory answers the position of the item's first journal entry of kind.
+func indexOfHistory(item FactoryItem, kind string) int {
+	for n, ev := range item.History {
+		if ev.Kind == kind {
+			return n
+		}
+	}
+	return -1
+}
+
+// shapeLostHostItem records an item placed on box with one published round,
+// one unpublished result and one in-flight implement turn on box.
+func shapeLostHostItem(r *hostLossRig, itemID string) (FactoryItem, FactoryWorker) {
+	w := FactoryWorker{AgentID: "box-worker", SessionID: "box-session", Role: "implementer", SpawnEffectID: "spawn-1", Host: "box"}
+	return r.shape(itemID, "placed", func(dst *FactoryItem) {
+		dst.Placement = &FactoryPlacement{Name: "box", InstanceID: "box-inst", At: r.clock.at}
+		dst.HostID = "box"
+		dst.State = "implementing"
+		dst.Rounds = []FactoryRound{
+			{Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "pub-head", TreeSHA: "pub-tree", StartedAt: r.clock.at, FinishedAt: r.clock.at},
+			{Number: 2, ApprovalRevision: 1, BaseSHA: "pub-head", ImplementEffectID: "implement-1", StartedAt: r.clock.at},
+		}
+		dst.Workers = []FactoryWorker{w}
+		dst.Effects = []FactoryEffect{
+			{ID: "spawn-1", Kind: "spawn", Status: "completed", WorkerRole: "implementer", ApprovalRevision: 1, Outcome: &FactoryOutcome{EffectID: "spawn-1", Confirmed: true, Worker: &w}},
+			{ID: "unpub-1", Kind: "publish", Status: "completed", WorkerRole: "implementer", ApprovalRevision: 1, Worker: &w, Outcome: &FactoryOutcome{EffectID: "unpub-1", Confirmed: true, HeadSHA: "unpub-head", TreeSHA: "unpub-tree"}},
+			{ID: "implement-1", Kind: "implement", Status: "dispatched", WorkerRole: "implementer", Worker: &w, Round: 2, ApprovalRevision: 1},
+		}
+	}), w
+}
+
+// TestLostHostItemMovesAfterTheGrace is task 3, decisions 3 and 5: before the
+// grace, an item placed on an unreachable host keeps its placement; after it,
+// the home records its workers lost with the reason and what was unpublished,
+// places it again off the lost host, and starts fresh from the published head.
+func TestLostHostItemMovesAfterTheGrace(t *testing.T) {
+	r := newHostLossRig(t)
+	r.reportBoth(4, 4)
+	item := r.approve(r.draft("item", r.root, "any", nil, true, ""))
+	r.refresh()
+	item, old := shapeLostHostItem(r, item.ID)
+	r.reportBoth(4, 4)
+	r.refresh()
+	r.boxDown, r.boxSince = true, r.clock.advance(time.Minute)
+	r.tick()
+	got := r.get(item.ID)
+	if got.Placement == nil || got.Placement.Name != "box" {
+		t.Fatalf("before the grace the item left box: %+v", got.Placement)
+	}
+	if n := historyCount(got, "host_lost"); n != 0 {
+		t.Fatalf("before the grace the item recorded the host lost %d times", n)
+	}
+	r.clock.advance(30 * time.Minute)
+	r.tick()
+	got = r.get(item.ID)
+	losts := hostLossEvents(got)
+	if len(losts) != 1 {
+		t.Fatalf("after the grace the item has %d host_lost records, want 1", len(losts))
+	}
+	loss := losts[0]
+	if loss.Host != "box" || loss.Key == "" || loss.Reason == "" || loss.InstanceID != "box-inst" {
+		t.Fatalf("the host loss record = %+v, want box with a key, reason and instance", loss)
+	}
+	if len(loss.Workers) != 1 || loss.Workers[0].AgentID != old.AgentID {
+		t.Fatalf("the loss records workers %+v, want %s", loss.Workers, old.AgentID)
+	}
+	if loss.Unpublished == nil || loss.Unpublished.HeadSHA != "unpub-head" || loss.Unpublished.Published != "pub-head" {
+		t.Fatalf("the unpublished record = %+v, want unpub-head against pub-head", loss.Unpublished)
+	}
+	if got.Placement == nil || got.Placement.Name != "local" {
+		t.Fatalf("the item was placed on %+v, want local (the lost host excluded)", got.Placement)
+	}
+	if len(got.Rounds) != 1 || got.Rounds[0].HeadSHA != "pub-head" {
+		t.Fatalf("the item's rounds = %+v, want the published round alone", got.Rounds)
+	}
+	if len(got.Workers) != 1 || factoryWorkerHost(got.Workers[0]) != factoryHostLocal || got.Workers[0].AgentID == old.AgentID {
+		t.Fatalf("the item's workers = %+v, want a fresh worker on local", got.Workers)
+	}
+	if r.box.spawnCount != 0 {
+		t.Fatalf("the lost host was sent %d spawns", r.box.spawnCount)
+	}
+	// The journal held the loss record before the replacement started.
+	if lossAt, placeAt := indexOfHistory(got, "host_lost"), indexOfHistory(got, "place"); lossAt < 0 || placeAt < 0 || lossAt > placeAt {
+		t.Fatalf("loss record at %d and place at %d, want the loss before the replacement", lossAt, placeAt)
+	}
+}
+
+// TestPinnedItemRaisesADecision is task 3's pin: an item pinned to the lost
+// host waits instead and raises a decision for a person.
+func TestPinnedItemRaisesADecision(t *testing.T) {
+	r := newHostLossRig(t)
+	r.reportBoth(4, 4)
+	item := r.approve(r.draft("item", r.root, "box", nil, true, ""))
+	r.refresh()
+	item, _ = shapeLostHostItem(r, item.ID)
+	r.reportBoth(4, 4)
+	r.refresh()
+	r.boxDown, r.boxSince = true, r.clock.advance(time.Minute)
+	r.clock.advance(30 * time.Minute)
+	r.tick()
+	got := r.get(item.ID)
+	if got.Placement == nil || got.Placement.Name != "box" {
+		t.Fatalf("the pinned item moved off box: %+v", got.Placement)
+	}
+	if got.Decision == nil || got.Decision.Kind != "host_lost_pinned" {
+		t.Fatalf("the pinned item's decision = %+v, want host_lost_pinned", got.Decision)
+	}
+	if n := historyCount(got, "host_lost"); n != 0 {
+		t.Fatalf("the pinned item recorded the host lost %d times", n)
+	}
+	if r.box.spawnCount != 0 {
+		t.Fatalf("the lost host was sent %d spawns", r.box.spawnCount)
+	}
+}
+
+// TestReplacementStartsFromThePublishedHead is task 3's fresh start: the
+// replacement runs from the published head, and the unpublished result is lost.
+func TestReplacementStartsFromThePublishedHead(t *testing.T) {
+	r := newHostLossRig(t)
+	r.reportBoth(4, 4)
+	item := r.approve(r.draft("item", r.root, "any", nil, true, ""))
+	r.refresh()
+	item, _ = shapeLostHostItem(r, item.ID)
+	r.reportBoth(4, 4)
+	r.refresh()
+	r.boxDown, r.boxSince = true, r.clock.advance(time.Minute)
+	r.clock.advance(30 * time.Minute)
+	r.tick()
+	got := r.get(item.ID)
+	if len(got.Rounds) != 1 || got.Rounds[0].HeadSHA != "pub-head" {
+		t.Fatalf("the replacement starts from rounds %+v, want pub-head", got.Rounds)
+	}
+	if len(got.Effects) == 0 {
+		t.Fatalf("the replacement started no effect: %+v", got)
+	}
+	last := got.Effects[len(got.Effects)-1]
+	if last.Kind != "spawn" || last.Status != "completed" {
+		t.Fatalf("the replacement effect = %+v, want a completed spawn", last)
+	}
+	if last.Outcome == nil || last.Outcome.Worker == nil || last.Outcome.Worker.Host != factoryHostLocal {
+		t.Fatalf("the replacement worker = %+v, want one on local", last.Outcome)
+	}
+	if got.Placement == nil || got.Placement.Name != factoryHostLocal {
+		t.Fatalf("the replacement placement = %+v, want local", got.Placement)
+	}
+}
+
+// TestEffectForAnItemPlacedElsewhereIsNeverSent is task 3, decision 5: an
+// effect for an item placed elsewhere is refused on the home's side and never
+// sent.
+func TestEffectForAnItemPlacedElsewhereIsNeverSent(t *testing.T) {
+	r := newHostLossRig(t)
+	r.reportBoth(4, 4)
+	item := r.approve(r.draft("item", r.root, "any", nil, true, ""))
+	r.refresh()
+	w := FactoryWorker{AgentID: "box-worker", SessionID: "box-session", Role: "implementer", SpawnEffectID: "spawn-1", Host: "box"}
+	r.shape(item.ID, "placed-local", func(dst *FactoryItem) {
+		dst.Placement = &FactoryPlacement{Name: factoryHostLocal, InstanceID: "local-inst", At: r.clock.at}
+		dst.HostID = factoryHostLocal
+		dst.State = "implementing"
+		dst.Workers = []FactoryWorker{w}
+		dst.Effects = []FactoryEffect{
+			{ID: "spawn-1", Kind: "spawn", Status: "completed", WorkerRole: "implementer", ApprovalRevision: 1, Outcome: &FactoryOutcome{EffectID: "spawn-1", Confirmed: true, Worker: &w}},
+			{ID: "implement-1", Kind: "implement", Status: "prepared", WorkerRole: "implementer", Worker: &w, Round: 1, ApprovalRevision: 1},
+		}
+	})
+	r.tick()
+	got := r.get(item.ID)
+	last := got.Effects[len(got.Effects)-1]
+	if last.Status != "completed" || last.Outcome == nil || !strings.Contains(last.Outcome.Error, "placed on local") {
+		t.Fatalf("the effect for an item placed elsewhere = %+v, want refused on the home", last)
+	}
+	if r.box.callsOf("Spawn") != 0 || r.box.callsOf("ExecuteTurn") != 0 {
+		t.Fatalf("the effect for an item placed elsewhere was sent: %v", r.box.calls)
+	}
+	if n := historyCount(got, "effect_refused"); n != 1 {
+		t.Fatalf("the item recorded the refusal %d times, want 1", n)
 	}
 }

@@ -212,7 +212,15 @@ func factoryHostLossRecorded(item FactoryItem, key string) bool {
 // published head (multi-host factory design H7, decision 3). Nothing is
 // answered when the head it produced is already the published one.
 func factoryUnpublishedResult(item FactoryItem, hostID string) *FactoryUnpublished {
-	published := factoryPublishedHead(item)
+	// The published head is the newest round that reached one: a round this
+	// host was still working on has not published its own yet.
+	published := ""
+	for n := len(item.Rounds) - 1; n >= 0; n-- {
+		if item.Rounds[n].HeadSHA != "" {
+			published = item.Rounds[n].HeadSHA
+			break
+		}
+	}
 	for n := len(item.Effects) - 1; n >= 0; n-- {
 		e := item.Effects[n]
 		if e.Outcome == nil || e.Outcome.HeadSHA == "" {
@@ -356,7 +364,7 @@ func (c *FactoryController) advanceHostLosses(ctx context.Context, now time.Time
 						if dst.Decision != nil || factoryPlacedHost(*dst) != hostID {
 							return ErrFactoryConflict
 						}
-						factoryDecision(dst, "host_lost", reason, now)
+						factoryDecision(dst, "host_lost_pinned", reason, now)
 						return nil
 					}); err != nil && !errors.Is(err, ErrFactoryConflict) {
 						return err

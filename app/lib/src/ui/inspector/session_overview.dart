@@ -279,11 +279,16 @@ class _SessionOverviewPanelState extends State<SessionOverviewPanel> {
     final headline = child.headline.trim();
     final failure = child.failure?.trim() ?? '';
     final report = child.report?.trim() ?? '';
-    // A parked or stored transcript answers no action (D3, D5): a historical
-    // child is never tappable, even when its roster entry names a drill.
+    // A child that can be read beside the parent opens, and so does one whose
+    // recorded report can be read where there is no live drill to open (D3):
+    // report access is independent of drill access. A parked or stored
+    // transcript answers no action (D3, D5), and a child whose evidence
+    // offers neither stays a status-only row rather than a control that
+    // cannot do anything.
+    final recorded = report.isNotEmpty || failure.isNotEmpty;
     final open =
         !widget.overview.historical &&
-        child.drillable &&
+        (child.drillable || recorded) &&
         widget.onOpenSubagent != null;
 
     final body = Padding(

@@ -19,6 +19,7 @@ import '../inspector/session_overview.dart';
 import '../inbox/answerable_ask.dart';
 import '../kit/kit.dart';
 import '../pulls/pull_facts.dart';
+import 'child_panel.dart';
 import 'review_head.dart';
 import 'thread_composer.dart';
 import 'thread_header.dart';
@@ -150,6 +151,8 @@ class ThreadScreen extends StatefulWidget {
     this.parentTitle,
     this.onBack,
     this.onOpenSubagent,
+    this.side,
+    this.onCloseSubagent,
   });
 
   /// The thread this screen is showing.
@@ -291,6 +294,19 @@ class ThreadScreen extends StatefulWidget {
   /// affordance.
   final void Function(int subagentId)? onOpenSubagent;
 
+  /// The child open beside this conversation (D3): its own plan, messages and
+  /// controls in the column the inspector otherwise has. Null leaves the
+  /// conversation the whole window, as it was before a child was opened.
+  ///
+  /// It is the host's panel, built from one selected child's own store, so
+  /// this screen never holds a second transcript or a child's transport.
+  final Widget? side;
+
+  /// Closes the child beside the conversation: Escape closes the nearest
+  /// layer, and this is the layer it closes while one is open (D3). Null
+  /// leaves Escape to the browse cursor alone.
+  final VoidCallback? onCloseSubagent;
+
   @override
   State<ThreadScreen> createState() => _ThreadScreenState();
 }
@@ -312,6 +328,11 @@ class _ThreadScreenState extends State<ThreadScreen> {
   /// compact strip keeps its plan but leaves the running count to the panel.
   bool _sheetOpen = false;
 
+  /// The inspector sheet's own route, while it is open (D3): a child opened
+  /// from the roster closes this sheet's route itself rather than the topmost
+  /// one, which is the child's own sheet by the time a pop would run.
+  ModalRoute<void>? _inspectorRoute;
+
   @override
   void initState() {
     super.initState();
@@ -319,7 +340,9 @@ class _ThreadScreenState extends State<ThreadScreen> {
     // The place's screen owns the keyboard (F9 decision 6). The shell's
     // shortcut anchor autofocuses too, and a scope grants focus to the first
     // autofocus it registered, so ask for it once this screen is mounted —
-    // unless something below is already being typed in, which keeps it.
+    // unless something below is already being typed in, which keeps it. A
+    // composer whose field the person was typing in restores itself after
+    // this callback, so the field wins the keyboard back.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final focused = FocusManager.instance.primaryFocus?.context;
@@ -431,8 +454,13 @@ class _ThreadScreenState extends State<ThreadScreen> {
       }
     }
     if (key == LogicalKeyboardKey.escape) {
-      // Leaving browse mode leaves the cursor where it is; the next `j` or
-      // `k` starts again from there.
+      // Escape closes the nearest layer: the child open beside the parent
+      // first (D3), and then it leaves browse mode, where the cursor stays
+      // and the next `j` or `k` starts again from there.
+      if (widget.side != null && widget.onCloseSubagent != null) {
+        widget.onCloseSubagent!();
+        return KeyEventResult.handled;
+      }
       widget.view.cursor = null;
       return KeyEventResult.handled;
     }
@@ -492,6 +520,15 @@ class _ThreadScreenState extends State<ThreadScreen> {
     return Focus(
       focusNode: _focus,
       autofocus: true,
+      // The screen's own keyboard scope is the default focus target. A
+      // composer's field records itself when it takes the keyboard, and an
+      // ancestor that becomes focused with its descendant must not overwrite
+      // that choice (D3: Back restores focus).
+      onFocusChange: (hasFocus) {
+        if (hasFocus && FocusManager.instance.primaryFocus == _focus) {
+          widget.view.rememberFocus(ThreadFocus.thread);
+        }
+      },
       onKeyEvent: _onKey,
       child: inspector == null
           ? content(context)
@@ -703,6 +740,21 @@ class _ThreadScreenState extends State<ThreadScreen> {
   /// The transcript, or its outline beside an expanded inspector, with the
   /// inspector at the right (decision 3).
   Widget _body(BuildContext context, StackStore store) {
+    // A child opened beside the parent takes the right column (D3): the
+    // conversation stays central and the child's own plan, messages and
+    // controls are next to it. Below the medium width there is no column,
+    // so the host gives the child the sheet it opens instead.
+    final side = widget.side;
+    if (side != null && MediaQuery.sizeOf(context).width >= Layout.medium) {
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(child: _conversation(store)),
+          const Hairline.vertical(),
+          SizedBox(width: Layout.inspector, child: side),
+        ],
+      );
+    }
     final inspector = widget.inspector;
     if (inspector == null || _inspectorTabs.isEmpty) {
       return _conversation(store);
@@ -1174,7 +1226,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
     final child = widget.child;
     final composer = child == null
         ? widget.composer
-        : ChildComposer(child: child);
+        : ChildComposer(child: child, label: childTarget(child));
     if (composer == null) return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.fromLTRB(
@@ -1254,7 +1306,19 @@ class _ThreadScreenState extends State<ThreadScreen> {
               : widget.thread.headline.trim())
         : null,
     onOpenTask: _jumpToTask,
-    onOpenSubagent: widget.onOpenSubagent,
+    onOpenSubagent: widget.onOpenSubagent == null
+        ? null
+        : (id) {
+            // Below the medium width the roster is read in the inspector's
+            // sheet, and a child opens in one sheet of its own (D3): the
+            // roster's sheet closes as the child's opens, by its own route,
+            // so there is never more than one sheet on a phone.
+            final sheet = _inspectorRoute;
+            if (sheet != null && sheet.isActive) {
+              Navigator.of(context).removeRoute(sheet);
+            }
+            widget.onOpenSubagent!(id);
+          },
     now: widget.now,
   );
 
@@ -1397,14 +1461,23 @@ class _ThreadScreenState extends State<ThreadScreen> {
         context,
         Sheet(
           title: 'Inspector',
-          child: SizedBox(
-            width: Layout.inspector,
-            height: Layout.inspector,
-            child: _panel(context),
+          child: Builder(
+            builder: (sheetContext) {
+              // The sheet's own route, so a child the roster opens can close
+              // this one by identity (D3): a pop would take the topmost
+              // route, which by then is the child's own sheet.
+              _inspectorRoute = ModalRoute.of(sheetContext);
+              return SizedBox(
+                width: Layout.inspector,
+                height: Layout.inspector,
+                child: _panel(context),
+              );
+            },
           ),
         ),
       );
     } finally {
+      _inspectorRoute = null;
       if (mounted) setState(() => _sheetOpen = false);
     }
   }

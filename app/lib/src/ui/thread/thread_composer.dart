@@ -92,12 +92,23 @@ class _ThreadComposerState extends State<ThreadComposer> {
   late final TextEditingController _text = TextEditingController(
     text: widget.view.draft,
   );
+  final _focus = FocusNode(debugLabel: 'composer');
 
   @override
   void initState() {
     super.initState();
     widget.view.addListener(_syncFromThread);
     _text.addListener(_syncToThread);
+    _focus.addListener(_onFocus);
+    // Back restores focus to the field the person was typing in (D3): the
+    // thread's screen leaves the field this to take, so the two orders do
+    // not fight over the keyboard.
+    if (widget.view.focusTarget == ThreadFocus.composer) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _focus.requestFocus();
+      });
+    }
   }
 
   @override
@@ -113,10 +124,18 @@ class _ThreadComposerState extends State<ThreadComposer> {
   @override
   void dispose() {
     widget.view.removeListener(_syncFromThread);
+    _focus.removeListener(_onFocus);
+    _focus.dispose();
     _text
       ..removeListener(_syncToThread)
       ..dispose();
     super.dispose();
+  }
+
+  /// Remembers where focus was when the person leaves this thread, so a
+  /// return by Back puts the keyboard back in the draft they were writing.
+  void _onFocus() {
+    if (_focus.hasFocus) widget.view.rememberFocus(ThreadFocus.composer);
   }
 
   /// The composer's text follows the thread's draft (a clear after a send, a
@@ -220,6 +239,7 @@ class _ThreadComposerState extends State<ThreadComposer> {
                 ),
               Composer(
                 controller: _text,
+                focusNode: _focus,
                 hint: model.running
                     ? 'Steer the agent…'
                     : 'Reply to the agent…',
@@ -458,9 +478,14 @@ class _ThreadComposerState extends State<ThreadComposer> {
 /// the reason as its tooltip. Nothing here posts the parent's turn — steering
 /// a child is its own call, and the parent's composer stays with the parent.
 class ChildComposer extends StatefulWidget {
-  const ChildComposer({super.key, required this.child});
+  const ChildComposer({super.key, required this.child, this.label});
 
   final ChildThreadModel child;
+
+  /// What the field names as the child it steers, such as
+  /// `#10 · Studio UI/UX` (D3): its ID and the assignment its starting
+  /// row carried, so the target is explicit. Null names it by its label.
+  final String? label;
 
   @override
   State<ChildComposer> createState() => _ChildComposerState();
@@ -492,7 +517,7 @@ class _ChildComposerState extends State<ChildComposer> {
         final canSteer = child.canSteer;
         final composer = Composer(
           controller: _text,
-          hint: 'Steer ${child.label}…',
+          hint: 'Steer ${widget.label ?? child.label}…',
           readOnly: !canSteer,
           readOnlyReason: _whyNot,
           onSend: canSteer
@@ -505,6 +530,20 @@ class _ChildComposerState extends State<ChildComposer> {
         );
         // A field that cannot take an instruction is drawn as the reason, and
         // the tooltip says the same thing where a pointer is what is asking.
+        // A draft typed before the child finished is kept readable beneath
+        // it: the child can take no more instructions, and the person's words
+        // were neither sent nor lost.
+        if (!canSteer && _text.text.trim().isNotEmpty) {
+          final e = Ember.of(context);
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Tip(message: _whyNot, child: composer),
+              const SizedBox(height: Space.s8),
+              Text(_text.text, style: e.body),
+            ],
+          );
+        }
         return canSteer ? composer : Tip(message: _whyNot, child: composer);
       },
     );

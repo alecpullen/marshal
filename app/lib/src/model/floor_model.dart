@@ -36,6 +36,9 @@ class FloorOrderSummary {
     this.handover = false,
     this.workerAsk,
     this.priority = const PriorityInfo.normal(),
+    this.placedHost = '',
+    this.unreachableSince,
+    this.hostLoss,
   });
 
   final String host;
@@ -77,6 +80,25 @@ class FloorOrderSummary {
   /// or a question, as the bridge's queue reported it. Null otherwise — the
   /// Floor never guesses a worker's ask from anything but that answer.
   final FactoryWorkerAsk? workerAsk;
+
+  /// The host the item's work runs on, as the home placed it (multi-host
+  /// factory design H5, decision 3), or empty when it is placed on no host
+  /// yet.
+  final String placedHost;
+
+  /// When the home last knew the item's placed host unreachable (multi-host
+  /// factory design H7, decision 1), or null when it is reachable or the home
+  /// has not said.
+  final DateTime? unreachableSince;
+
+  /// The record of the host this item's work was lost with, from its journal's
+  /// latest `host_lost` event (multi-host factory design H7, decision 3), or
+  /// null when no host was recorded lost for it.
+  final FactoryHostLoss? hostLoss;
+
+  /// The host the order's row and modal name: the host its work runs on when
+  /// the home placed it on one, else the daemon this Studio read it from.
+  String get workHost => placedHost.isEmpty ? host : placedHost;
 }
 
 /// One item a host listed that this Studio could not decode (self-resolving
@@ -1781,6 +1803,8 @@ String _queueReason(QueueRow row, String Function(String) title) {
           : 'Waiting for ${names.join(', ')} to finish (not run alongside)',
     'disk' => 'Waiting for disk',
     'slot' => 'Waiting for an agent slot',
+    'host' => _noEligibleHostReason(row.entry),
+    'unreachable' => _unreachableHostReason(row.entry),
     'provider' => _providerReason(row.entry),
     'ci' => 'Waiting for CI',
     'person' => workerAskReason(row.ask),
@@ -1809,6 +1833,29 @@ String _providerReason(FactoryQueueEntry entry) {
   return until == null
       ? 'Waiting for $who'
       : 'Waiting for $who, paused until ${localClockLabel(until, until)}';
+}
+
+/// Why an order waits with no eligible host: the item's first spawn found no
+/// host to place it on, so the words name what each host lacked (multi-host
+/// factory design H5, decision 3).
+String _noEligibleHostReason(FactoryQueueEntry entry) {
+  final lacks = entry.lacks ?? const <String, List<String>>{};
+  if (lacks.isEmpty) return 'Waiting for an eligible host';
+  final parts = <String>[
+    for (final host in lacks.keys)
+      '$host lacks ${hostLacksWords(lacks[host] ?? const [])}',
+  ];
+  return 'No eligible host: ${parts.join('; ')}';
+}
+
+/// Why an order whose placed host the home cannot reach waits: it keeps its
+/// placement and waits, and no effect is sent to it (multi-host factory
+/// design H7, decision 1).
+String _unreachableHostReason(FactoryQueueEntry entry) {
+  final host = (entry.hostReach?.host ?? '').trim();
+  return host.isEmpty
+      ? 'Waiting for its host to answer'
+      : 'Waiting for $host, which is unreachable';
 }
 
 /// A person wait in words: what the item's worker agent is asking, when it is
@@ -1881,7 +1928,77 @@ FloorOrderSummary _summarize(
       inheritedFrom: itemStatus?.inheritedFrom,
       title: title,
     ),
+    placedHost: (item.placement?.name ?? '').trim(),
+    unreachableSince: _queueTimeOf(itemStatus?.hostReach?.since),
+    hostLoss: _hostLossOf(item),
   );
+}
+
+/// The latest host loss the item's journal records, or null when no host was
+/// recorded lost for it (multi-host factory design H7, decision 3).
+FactoryHostLoss? _hostLossOf(FactoryItem item) {
+  for (final event in item.history.reversed) {
+    if (event.kind != 'host_lost') continue;
+    final loss = event.hostLoss;
+    if (loss != null) return loss;
+  }
+  return null;
+}
+
+/// What one host lacks, in words, from the host-lacks vocabulary the bridge
+/// serves when an item is placed on no host (multi-host factory design H5,
+/// decision 3).
+String hostLacksWords(List<String> lacks) {
+  if (lacks.isEmpty) return 'nothing the item needs';
+  return <String>[
+    for (final lack in lacks)
+      switch (lack.trim()) {
+        'unreachable' => 'reachability',
+        'capacity' => 'capacity',
+        'lanes' => 'a free lane',
+        'grant' => 'a grant',
+        'project' => 'the project',
+        'workspace' => 'the workspace',
+        'disk' => 'disk above its floor',
+        'memory' => 'memory above its floor',
+        final other when other.isNotEmpty => other.replaceAll('_', ' '),
+        _ => 'capacity',
+      },
+  ].join(', ');
+}
+
+/// What a lost host's item lost, in words (multi-host factory design H7,
+/// decision 3): the host the home recorded lost and why, the workers it lost
+/// there, and what their work left unpublished.
+String hostLossWords(FactoryHostLoss loss) {
+  final host = loss.host.trim().isEmpty ? 'its host' : loss.host.trim();
+  final reason = (loss.reason ?? '').trim();
+  final parts = <String>[
+    reason.isEmpty ? 'Lost $host' : 'Lost $host: $reason',
+  ];
+  final workers = loss.workers ?? const <FactoryWorker>[];
+  if (workers.length == 1) parts.add('1 worker lost');
+  if (workers.length > 1) parts.add('${workers.length} workers lost');
+  final unpublished = loss.unpublished;
+  if (unpublished != null) parts.add(unpublishedWords(unpublished));
+  if (loss.revoked == true) parts.add('its grant was revoked');
+  return parts.join(' · ');
+}
+
+/// What a lost host had produced and the home had not published, in words:
+/// the head the home had published against the head the worker produced.
+String unpublishedWords(FactoryUnpublished unpublished) {
+  final head = _shortSHA(unpublished.headSHA ?? '');
+  final published = _shortSHA(unpublished.published ?? '');
+  if (head.isEmpty) return 'unpublished work';
+  if (published.isEmpty) return 'unpublished $head';
+  return 'unpublished $head (published $published)';
+}
+
+String _shortSHA(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.length <= 7) return trimmed;
+  return trimmed.substring(0, 7);
 }
 
 /// One item's priority from the bridge's own fields: its status when the

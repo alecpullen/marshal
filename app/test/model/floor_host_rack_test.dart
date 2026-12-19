@@ -189,4 +189,143 @@ void main() {
       '3 free slots',
     );
   });
+
+  test('an item names the host its work runs on', () {
+    final strix = _placed('wo-1', 'strix');
+    final unplaced = factoryItem(id: 'wo-2');
+    final model = buildFloorModel(
+      items: [(host: 'home', item: strix), (host: 'home', item: unplaced)],
+      independentAgents: const [],
+      hosts: [_host('home')],
+      needsYouCount: 0,
+      readyPullCount: 0,
+      queueHost: 'home',
+      now: now,
+    );
+
+    final placed = model.allOrders.firstWhere((o) => o.item.id == 'wo-1');
+    expect(placed.placedHost, 'strix');
+    expect(placed.workHost, 'strix');
+    // An item placed on no host yet is named by the daemon this Studio read
+    // it from, as the Floor always named it.
+    final none = model.allOrders.firstWhere((o) => o.item.id == 'wo-2');
+    expect(none.placedHost, isEmpty);
+    expect(none.workHost, 'home');
+  });
+
+  test('a waiting item says which host it waits for, or why none is eligible', () {
+    final waiting = factoryItem(id: 'wo-1', title: 'Unplaced order');
+    final model = buildFloorModel(
+      items: [(host: 'home', item: waiting)],
+      independentAgents: const [],
+      hosts: [_host('home')],
+      needsYouCount: 0,
+      readyPullCount: 0,
+      queueRows: [
+        QueueRow(
+          entry: FactoryQueueEntry.fromJson({
+            'itemId': 'wo-1',
+            'rank': 'a1',
+            'lane': false,
+            'waiting': 'host',
+            'lacks': {
+              'strix': ['grant', 'project'],
+              'mac': ['capacity'],
+            },
+          }),
+          item: waiting,
+          on: const [],
+        ),
+      ],
+      queueHost: 'home',
+      now: now,
+    );
+
+    expect(
+      model.queue.single.reason,
+      'No eligible host: strix lacks a grant, the project; mac lacks capacity',
+    );
+
+    final placed = _placed('wo-2', 'strix');
+    final unreachable = buildFloorModel(
+      items: [(host: 'home', item: placed)],
+      independentAgents: const [],
+      hosts: [_host('home')],
+      needsYouCount: 0,
+      readyPullCount: 0,
+      queueRows: [
+        QueueRow(
+          entry: FactoryQueueEntry.fromJson({
+            'itemId': 'wo-2',
+            'rank': 'a1',
+            'lane': false,
+            'waiting': 'unreachable',
+            'hostReach': {'host': 'strix', 'since': '2026-12-20T11:00:00Z'},
+          }),
+          item: placed,
+          on: const [],
+        ),
+      ],
+      queueHost: 'home',
+      now: now,
+    );
+
+    expect(
+      unreachable.queue.single.reason,
+      'Waiting for strix, which is unreachable',
+    );
+  });
+
+  test('a lost host item says what was lost and what stayed unpublished', () {
+    final item = FactoryItem.fromJson({
+      ...factoryItem(id: 'wo-1', title: 'Lost order').toJson(),
+      'history': [
+        {
+          'sequence': 1,
+          'at': '2026-12-20T11:00:00Z',
+          'kind': 'host_lost',
+          'message': 'host strix is lost: answer timeout',
+          'effectId': 'loss-key',
+          'hostLoss': {
+            'host': 'strix',
+            'instanceId': 'inst-strix',
+            'key': 'loss-key',
+            'reason': 'answer timeout',
+            'workers': [
+              {
+                'agentId': 'a-1',
+                'sessionId': 's-1',
+                'role': 'implementer',
+                'spawnEffectId': 'spawn-1',
+                'parked': false,
+                'host': 'strix',
+              },
+            ],
+            'unpublished': {
+              'headSha': 'abcdef1234567890',
+              'treeSha': '1111111111111111',
+              'published': '9876543210abcdef',
+            },
+          },
+        },
+      ],
+    });
+    final model = buildFloorModel(
+      items: [(host: 'home', item: item)],
+      independentAgents: const [],
+      hosts: [_host('home')],
+      needsYouCount: 0,
+      readyPullCount: 0,
+      queueHost: 'home',
+      now: now,
+    );
+
+    final summary = model.allOrders.single;
+    expect(summary.hostLoss, isNotNull);
+    expect(
+      hostLossWords(summary.hostLoss!),
+      'Lost strix: answer timeout · 1 worker lost · '
+      'unpublished abcdef1 (published 9876543)',
+    );
+  });
 }

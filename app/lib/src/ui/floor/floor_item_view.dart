@@ -359,6 +359,20 @@ class _FloorItemViewState extends State<FloorItemView> {
     final title = widget.order.item.title.trim().isEmpty
         ? widget.order.code
         : widget.order.item.title.trim();
+    // The host the item's work runs on, and — for a host the home recorded
+    // lost — what was lost with it and what stayed unpublished
+    // (multi-host factory design H9, decision 2; H7, decision 3).
+    final placed = widget.order.placedHost;
+    final loss = widget.order.hostLoss;
+    final lost = loss != null && loss.host.trim() == placed;
+    final unreachable = widget.order.unreachableSince;
+    final hostLine = <String>[
+      if (placed.isNotEmpty) 'Runs on $placed',
+      if (lost)
+        hostLossWords(loss)
+      else if (unreachable != null && placed.isNotEmpty)
+        'Unreachable since ${exactTimeLabel(unreachable)}: its items wait',
+    ].join(' · ');
     return [
       // D5's header: the status word in its colour, the title, and the
       // programme line under it. In a sheet the title is the sheet's own, so
@@ -388,6 +402,17 @@ class _FloorItemViewState extends State<FloorItemView> {
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: e.small.tint(e.faint),
+                  ),
+                ],
+                if (hostLine.isNotEmpty) ...[
+                  const SizedBox(height: Space.s4),
+                  Text(
+                    hostLine,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: e.small.tint(
+                      widget.order.hostLoss != null ? e.err : e.muted,
+                    ),
                   ),
                 ],
               ],

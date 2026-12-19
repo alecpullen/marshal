@@ -116,7 +116,7 @@ func (m *Manager) ReclaimForAdmission(ctx context.Context, cat *Catalog, needed 
 	state := &reclaimState{attempted: make(map[string]bool), sealed: make(map[string]bool)}
 
 	// Phase A: workspace pressure, searched in this workspace only.
-	workspace := m.reclaimUntil(ctx, reclaimScope{
+	workspace, uerr := m.reclaimUntil(ctx, reclaimScope{
 		workspace: cat.Workspace(),
 		exclude:   excludeGenerationID,
 		cause:     "workspace pressure",
@@ -124,12 +124,14 @@ func (m *Manager) ReclaimForAdmission(ctx context.Context, cat *Catalog, needed 
 			return wsAllocated+needed > limits.WorkspaceMaxBytes
 		},
 	}, state)
-	if workspace == nil {
+	if uerr != nil {
 		// The store could not be measured, so nothing is known about what
 		// could be freed. Failing closed means the caller refuses rather than
-		// growing a store whose accounting is unknown.
-		return nil, m.storeErrorf(ReasonUnreadableFile, cat.Root(),
-			"the snapshot store could not be measured, so no generation can be reclaimed")
+		// growing a store whose accounting is unknown, and the underlying
+		// measurement error is carried beside the refusal so the caller logs
+		// the real cause rather than "could not be measured".
+		return nil, errors.Join(m.storeErrorf(ReasonUnreadableFile, cat.Root(),
+			"the snapshot store could not be measured, so no generation can be reclaimed"), uerr)
 	}
 	if len(workspace) == 0 && !state.workspaceShort {
 		// The workspace ceiling was never the binding constraint, so the
@@ -146,7 +148,7 @@ func (m *Manager) ReclaimForAdmission(ctx context.Context, cat *Catalog, needed 
 	// otherwise pin global storage forever and turn a global shortfall into a
 	// permanent budget_exhausted. `currentWorkspace` is what keeps the caller's
 	// own capture target out of reach.
-	global := m.reclaimUntil(ctx, reclaimScope{
+	global, uerr := m.reclaimUntil(ctx, reclaimScope{
 		storeOK: func(usage *StoreUsage) bool {
 			if usage.GlobalAllocated+needed > limits.GlobalMaxBytes {
 				return false
@@ -158,9 +160,9 @@ func (m *Manager) ReclaimForAdmission(ctx context.Context, cat *Catalog, needed 
 		currentWorkspace: cat.Workspace(),
 		sealInactive:     true,
 	}, state)
-	if global == nil {
-		return nil, m.storeErrorf(ReasonUnreadableFile, m.Root(),
-			"the snapshot store could not be measured, so no generation can be reclaimed")
+	if uerr != nil {
+		return nil, errors.Join(m.storeErrorf(ReasonUnreadableFile, m.Root(),
+			"the snapshot store could not be measured, so no generation can be reclaimed"), uerr)
 	}
 	return append(workspace, global...), nil
 }
@@ -209,23 +211,25 @@ type reclaimState struct {
 // reclaimUntil removes eligible whole generations, oldest first, until the
 // scope's pressure is relieved or nothing eligible remains.
 //
-// It returns nil when the store could not be measured at all, which is a
+// It returns an error when the store could not be measured at all, which is a
 // failure to reclaim rather than a successful reclaim of nothing: an
 // under-measured store is how a budget later admits a write it cannot afford.
-// An empty non-nil result means the pressure was already satisfied or nothing
-// was eligible.
-func (m *Manager) reclaimUntil(ctx context.Context, scope reclaimScope, state *reclaimState) []string {
+// The error is the measurement's own cause, carried up rather than replaced so
+// the caller logs why the store could not be measured. An empty non-nil result
+// with no error means the pressure was already satisfied or nothing was
+// eligible.
+func (m *Manager) reclaimUntil(ctx context.Context, scope reclaimScope, state *reclaimState) ([]string, error) {
 	reclaimed := []string{}
 	for i := 0; i < maxReclaimIterations; i++ {
 		if err := ctx.Err(); err != nil {
-			return reclaimed
+			return reclaimed, err
 		}
 		usage, err := m.UsageContext(ctx)
 		if err != nil {
-			return nil
+			return nil, err
 		}
 		if !scopeNeedsReclaim(scope, usage) {
-			return reclaimed
+			return reclaimed, nil
 		}
 		if scope.workspaceOK != nil && scope.workspaceOK(workspaceStoreAllocated(usage, scope.workspace)) {
 			state.workspaceShort = true
@@ -238,10 +242,10 @@ func (m *Manager) reclaimUntil(ctx context.Context, scope reclaimScope, state *r
 			// deleted worktree stays GenerationActive forever, so without
 			// sealing one there is nothing global pressure could ever take.
 			if !scope.sealInactive {
-				return reclaimed
+				return reclaimed, nil
 			}
 			if !m.sealOneInactive(ctx, scope, usage, state) {
-				return reclaimed
+				return reclaimed, nil
 			}
 			// The seal changed the store, so the next iteration re-measures and
 			// finds the newly sealed generation through the ordinary candidate
@@ -251,7 +255,7 @@ func (m *Manager) reclaimUntil(ctx context.Context, scope reclaimScope, state *r
 		removed := false
 		for _, cand := range candidates {
 			if err := ctx.Err(); err != nil {
-				return reclaimed
+				return reclaimed, err
 			}
 			state.attempted[cand.workspace+"\x00"+cand.id] = true
 			if removeErr := m.reclaimGeneration(ctx, cand); removeErr != nil {
@@ -273,10 +277,10 @@ func (m *Manager) reclaimUntil(ctx context.Context, scope reclaimScope, state *r
 			break
 		}
 		if !removed {
-			return reclaimed
+			return reclaimed, nil
 		}
 	}
-	return reclaimed
+	return reclaimed, nil
 }
 
 // sealOneInactive seals one unprotected active generation that global pressure

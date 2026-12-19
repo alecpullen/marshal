@@ -60,8 +60,9 @@ const (
 
 // The recovery card's two answers, in the Studio's own words (work_item_model.go's
 // checkAgainLabel and workerStoppedLabel). One re-reads the item; the other is a
-// person's word that the item's last worker stopped, which is the only action
-// that settles an outcome nobody can observe.
+// person's word that the worker the unconfirmed effect names stopped
+// (floorWorkerIDOf), which is the only action that settles an outcome nobody can
+// observe.
 const (
 	floorCheckAgainLabel    = "Check again"
 	floorWorkerStoppedLabel = "The worker has stopped"

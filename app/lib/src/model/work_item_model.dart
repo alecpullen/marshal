@@ -4132,7 +4132,9 @@ class WorkItemView {
   /// the " (recommended)" suffix off its label.
   final List<String> questionChoices;
 
-  /// The last worker's agent id, or "": what an attestation names.
+  /// The agent id an attestation names, or "" (workerIDOf): the worker the
+  /// item's last effect names while that effect is still dispatched or
+  /// uncertain, and the item's last worker otherwise.
   final String workerID;
 
   /// The approved revision a plan change is proposed against, and its hash:

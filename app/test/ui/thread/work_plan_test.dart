@@ -63,6 +63,7 @@ SessionOverview _overview(
   WireBand band, {
   model.ThreadRef? thread,
   bool historical = false,
+  List<String> beats = const [],
 }) {
   final store = StackStore.seeded(
     StackSnapshot(
@@ -70,8 +71,9 @@ SessionOverview _overview(
       rev: 1,
       roots: const ['turn:1'],
       nodes: [
-        const WireNode(id: 'turn:1', kind: 'turn', children: ['band']),
+        WireNode(id: 'turn:1', kind: 'turn', children: ['band', ...beats]),
         WireNode(id: 'band', kind: 'band', band: band),
+        for (final beat in beats) WireNode(id: beat, kind: 'step'),
       ],
     ),
   );
@@ -474,7 +476,10 @@ void main() {
     ];
     await pumpPlan(
       tester,
-      _overview(_band(tasks, done: 1, total: 3)),
+      _overview(
+        _band(tasks, done: 1, total: 3),
+        beats: const ['step:1', 'step:2'],
+      ),
       expanded: true,
       onOpenTask: opened.add,
     );
@@ -515,11 +520,42 @@ void main() {
     final tasks = [_task('Read the fixtures', 'pending', ref: 'step:1')];
     await pumpPlan(
       tester,
-      _overview(_band(tasks, done: 0, total: 1)),
+      _overview(_band(tasks, done: 0, total: 1), beats: const ['step:1']),
       expanded: true,
     );
 
     expect(find.text('Read the fixtures'), findsOneWidget);
     expect(find.byType(Surface), findsNothing);
+  });
+
+  testWidgets('a ref naming no recorded beat is plain text', (tester) async {
+    final opened = <String>[];
+    final tasks = [
+      _task('Read the fixtures', 'pending', ref: 'step:1'),
+      _task('A beat nobody recorded', 'pending', ref: 'step:missing'),
+    ];
+    await pumpPlan(
+      tester,
+      _overview(_band(tasks, done: 0, total: 2), beats: const ['step:1']),
+      expanded: true,
+      onOpenTask: opened.add,
+    );
+
+    // The recorded beat is a link; the missing one is plain text, never a
+    // tappable no-op.
+    expect(find.text('A beat nobody recorded'), findsOneWidget);
+    final missing = find.ancestor(
+      of: find.text('A beat nobody recorded'),
+      matching: find.byType(Surface),
+    );
+    expect(missing, findsNothing);
+
+    await tester.tap(find.text('A beat nobody recorded'), warnIfMissed: false);
+    await tester.pump();
+    expect(opened, isEmpty);
+
+    await tester.tap(find.text('Read the fixtures'));
+    await tester.pump();
+    expect(opened, ['step:1']);
   });
 }

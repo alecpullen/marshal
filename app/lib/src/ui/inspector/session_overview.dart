@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../model/child_thread_model.dart' show ChildState, childStateWords;
 import '../../model/session_overview.dart';
 import '../../model/thread_ref.dart' as model;
 import '../kit/kit.dart';
@@ -21,6 +22,7 @@ class SessionOverviewPanel extends StatefulWidget {
     required this.overview,
     this.session,
     this.status,
+    this.childState,
     this.terminal,
     this.onOpenTask,
     this.onOpenSubagent,
@@ -36,6 +38,11 @@ class SessionOverviewPanel extends StatefulWidget {
 
   /// The thread's own reported status, when there is one.
   final model.ThreadStatus? status;
+
+  /// The child's own state, when this panel is showing a child's overview.
+  /// The child's labelled status is shown instead of the parent's, and the
+  /// parent's attached state is never borrowed for it (D1, D3, D5).
+  final ChildState? childState;
 
   /// What the session reports is attached to it, when it reports one.
   final String? terminal;
@@ -208,7 +215,7 @@ class _SessionOverviewPanelState extends State<SessionOverviewPanel> {
   /// the list is folded away.
   Widget _subagents(BuildContext context) {
     final e = Ember.of(context);
-    final children = widget.overview.children;
+    final children = _orderedSubagents(widget.overview.children);
     final open = _subagentsOpen;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -241,6 +248,25 @@ class _SessionOverviewPanelState extends State<SessionOverviewPanel> {
     );
   }
 
+  /// The team in its attention, running and terminal sections, keeping the
+  /// evidence's stable order inside each (D3). A failed or needs-you child
+  /// is never left after finished children.
+  List<SessionChild> _orderedSubagents(List<SessionChild> children) {
+    final attention = <SessionChild>[];
+    final running = <SessionChild>[];
+    final terminal = <SessionChild>[];
+    for (final child in children) {
+      if (child.needsAttention) {
+        attention.add(child);
+      } else if (child.running) {
+        running.add(child);
+      } else {
+        terminal.add(child);
+      }
+    }
+    return [...attention, ...running, ...terminal];
+  }
+
   /// One child: its ID, assignment, labelled status, latest narration or
   /// current tool, elapsed time, route and its report or failure, each only
   /// when the evidence reported it.
@@ -253,7 +279,12 @@ class _SessionOverviewPanelState extends State<SessionOverviewPanel> {
     final headline = child.headline.trim();
     final failure = child.failure?.trim() ?? '';
     final report = child.report?.trim() ?? '';
-    final open = child.drillable && widget.onOpenSubagent != null;
+    // A parked or stored transcript answers no action (D3, D5): a historical
+    // child is never tappable, even when its roster entry names a drill.
+    final open =
+        !widget.overview.historical &&
+        child.drillable &&
+        widget.onOpenSubagent != null;
 
     final body = Padding(
       padding: const EdgeInsets.all(Space.s12),
@@ -365,7 +396,26 @@ class _SessionOverviewPanelState extends State<SessionOverviewPanel> {
       );
     }
 
-    if (status != null) {
+    final childState = widget.childState;
+    if (childState != null) {
+      final words = childStateWords(childState);
+      final kit = switch (childState) {
+        ChildState.running => Status.running,
+        ChildState.stopping => Status.running,
+        ChildState.finished => Status.ready,
+        ChildState.failed => Status.failed,
+      };
+      facts.add(
+        Row(
+          children: [
+            Dot(kit, tooltip: words),
+            const SizedBox(width: Space.s8),
+            Text(words, style: e.body),
+          ],
+        ),
+      );
+      facts.add(const SizedBox(height: Space.s8));
+    } else if (status != null) {
       final kit = threadStatusOf(status);
       facts.add(
         Row(

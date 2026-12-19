@@ -308,9 +308,14 @@ class _ThreadScreenState extends State<ThreadScreen> {
   /// (agent control, decision 6), or null.
   String? _holdFailure;
 
+  /// Whether the inspector sheet is open below the medium breakpoint: the
+  /// compact strip keeps its plan but leaves the running count to the panel.
+  bool _sheetOpen = false;
+
   @override
   void initState() {
     super.initState();
+    _normalizeInspector();
     // The place's screen owns the keyboard (F9 decision 6). The shell's
     // shortcut anchor autofocuses too, and a scope grants focus to the first
     // autofocus it registered, so ask for it once this screen is mounted —
@@ -324,6 +329,22 @@ class _ThreadScreenState extends State<ThreadScreen> {
       }
       _focus.requestFocus();
     });
+  }
+
+  /// Keeps the inspector on a tab this thread kind has (D1): a work item
+  /// opens on Changes, every other kind on Overview, while an explicit tab,
+  /// pin, selection and width are kept.
+  void _normalizeInspector() {
+    widget.inspector?.normalizeFor(widget.thread.kind);
+  }
+
+  @override
+  void didUpdateWidget(ThreadScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.inspector, widget.inspector) ||
+        oldWidget.thread.kind != widget.thread.kind) {
+      widget.inspector?.normalizeFor(widget.thread.kind, notify: false);
+    }
   }
 
   @override
@@ -507,6 +528,22 @@ class _ThreadScreenState extends State<ThreadScreen> {
         retry: StateAction('Reopen', onTap: store.reopen),
       );
     }
+    // When the wide dock is collapsed the running count and a path to the
+    // subagents list move into the header (D3): the panel that carries
+    // them is not visible.
+    final inspector = widget.inspector;
+    final collapsed =
+        inspector != null &&
+        inspector.width == InspectorWidth.collapsed &&
+        MediaQuery.sizeOf(context).width >= Layout.medium;
+    final runningCount =
+        collapsed && _inspectorTabs.contains(InspectorTab.overview)
+        ? SessionOverview.fromStack(
+            store,
+            thread: widget.thread,
+            historical: widget.thread.closed,
+          ).runningCount
+        : null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -516,6 +553,8 @@ class _ThreadScreenState extends State<ThreadScreen> {
             thread: widget.thread,
             branch: widget.branch,
             environment: widget.environment,
+            runningCount: runningCount,
+            onShowSubagents: runningCount == null ? null : _showSubagents,
             density: widget.view.density,
             onDensityChanged: (level) => widget.view.density = level,
             onShare: widget.onShare,
@@ -1185,15 +1224,31 @@ class _ThreadScreenState extends State<ThreadScreen> {
   }
 
   /// The Overview built from this screen's current stack and thread.
-  Widget _overviewPanel() => SessionOverviewPanel(
+  ///
+  /// A child's Overview reads the child's own state: its labelled status is
+  /// the child's, and the parent's status or attached state is never shown
+  /// as the child's (D1, D3, D5).
+  Widget _overviewPanel() {
+    final child = widget.child;
+    if (child == null) return _overviewPanelFor(null);
+    return AnimatedBuilder(
+      animation: child,
+      builder: (context, _) => _overviewPanelFor(child),
+    );
+  }
+
+  Widget _overviewPanelFor(ChildThreadModel? child) => SessionOverviewPanel(
     overview: SessionOverview.fromStack(
       widget.store,
       thread: widget.thread,
       historical: widget.thread.closed,
     ),
     session: (widget.store.sessionId, widget.store.subagentId),
-    status: widget.thread.status,
-    terminal: widget.thread.kind == model.ThreadKind.session
+    status: child == null ? widget.thread.status : null,
+    childState: child?.state,
+    terminal: child != null
+        ? null
+        : widget.thread.kind == model.ThreadKind.session
         ? (widget.thread.headline.trim().isEmpty
               ? null
               : widget.thread.headline.trim())
@@ -1205,6 +1260,10 @@ class _ThreadScreenState extends State<ThreadScreen> {
 
   /// The compact work plan above the composer, on phones while the
   /// inspector's sheet is closed. It is independent of the sheet's overview.
+  ///
+  /// The running count and the path to the subagents list stay here even
+  /// when the dock is closed (D3), and the active step and count stay at
+  /// 390 px even when descriptions truncate (D1).
   Widget _planStrip(BuildContext context, StackStore store) {
     if (widget.inspector == null || _inspectorTabs.isEmpty) {
       return const SizedBox.shrink();
@@ -1217,7 +1276,10 @@ class _ThreadScreenState extends State<ThreadScreen> {
       thread: widget.thread,
       historical: widget.thread.closed,
     );
-    if (overview.total <= 0) return const SizedBox.shrink();
+    final hasPlan = overview.total > 0;
+    final hasList = _inspectorTabs.contains(InspectorTab.overview);
+    if (!hasPlan && !hasList) return const SizedBox.shrink();
+    final showCount = hasList && !_sheetOpen;
     return Padding(
       padding: const EdgeInsets.fromLTRB(
         Layout.pageSide,
@@ -1230,14 +1292,43 @@ class _ThreadScreenState extends State<ThreadScreen> {
         heightFactor: 1,
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: Layout.reading),
-          child: WorkPlan(
-            overview: overview,
-            session: (store.sessionId, store.subagentId),
-            onOpenTask: _jumpToTask,
-          ),
+          child: hasPlan
+              // The running count shares the plan's footer row, so the
+              // compact strip adds no height of its own over the plan.
+              ? WorkPlan(
+                  overview: overview,
+                  session: (store.sessionId, store.subagentId),
+                  onOpenTask: _jumpToTask,
+                  runningCount: showCount ? overview.runningCount : null,
+                  onShowSubagents: showCount ? _showSubagents : null,
+                )
+              : Align(
+                  alignment: Alignment.centerLeft,
+                  child: Tip(
+                    message: 'Show the subagents',
+                    child: Btn(
+                      '${overview.runningCount} running',
+                      onTap: _showSubagents,
+                    ),
+                  ),
+                ),
         ),
       ),
     );
+  }
+
+  /// Shows the subagents list: chooses Overview and opens the docked column
+  /// when it is collapsed, or the sheet when the window is narrow (D3). It
+  /// is the path the running count offers while the panel is not visible.
+  void _showSubagents() {
+    final inspector = widget.inspector;
+    if (inspector == null) return;
+    if (!_inspectorTabs.contains(InspectorTab.overview)) return;
+    inspector.chooseTab(InspectorTab.overview);
+    if (inspector.width == InspectorWidth.collapsed) {
+      inspector.setWidth(InspectorWidth.docked);
+    }
+    if (_inspectorBelowBreakpoint) unawaited(_openInspector());
   }
 
   /// Moves the browse cursor to a plan step's first recorded beat, unfolding
@@ -1294,18 +1385,25 @@ class _ThreadScreenState extends State<ThreadScreen> {
 
   /// Opens the inspector over the conversation, below the medium breakpoint.
   Future<void> _openInspector() async {
-    if (widget.inspector == null || _inspectorTabs.isEmpty) return;
-    await Sheet.show<void>(
-      context,
-      Sheet(
-        title: 'Inspector',
-        child: SizedBox(
-          width: Layout.inspector,
-          height: Layout.inspector,
-          child: _panel(context),
+    if (widget.inspector == null || _inspectorTabs.isEmpty || _sheetOpen) {
+      return;
+    }
+    setState(() => _sheetOpen = true);
+    try {
+      await Sheet.show<void>(
+        context,
+        Sheet(
+          title: 'Inspector',
+          child: SizedBox(
+            width: Layout.inspector,
+            height: Layout.inspector,
+            child: _panel(context),
+          ),
         ),
-      ),
-    );
+      );
+    } finally {
+      if (mounted) setState(() => _sheetOpen = false);
+    }
   }
 
   List<TranscriptRow> _rowsOf(StackStore store) =>

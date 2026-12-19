@@ -106,6 +106,13 @@ class SessionChild {
   /// Whether the evidence says the child failed.
   bool get failed => status == _failed;
 
+  /// Whether the evidence says the child waits on a person.
+  bool get needsYou => status == 'needs_you' || status == 'needsYou';
+
+  /// Whether the child belongs to the attention section: it failed or is
+  /// waiting on a person.
+  bool get needsAttention => failed || needsYou;
+
   @override
   bool operator ==(Object other) =>
       other is SessionChild &&
@@ -174,6 +181,7 @@ class SessionOverview {
     required this.children,
     required this.runningCount,
     required this.historical,
+    required this._beats,
   });
 
   /// Builds the projection from [store]'s held tree.
@@ -329,8 +337,19 @@ class SessionOverview {
       children: children,
       runningCount: runningCount,
       historical: historical,
+      beats: Set<String>.unmodifiable({
+        for (final node in store.nodes) node.id,
+      }),
     );
   }
+
+  /// The node ids the stack holds, wrapped in an unmodifiable set.
+  final Set<String> _beats;
+
+  /// Whether [ref] names a node the stack holds: a recorded beat a task
+  /// link can open. A task whose ref names none is plain text, never an
+  /// interactive no-op.
+  bool hasBeat(String ref) => _beats.contains(ref);
 
   /// The host whose fleet reported the thread, empty when none was passed.
   final String host;
@@ -426,7 +445,8 @@ class SessionOverview {
       other.contextPct == contextPct &&
       listEquals(other.children, children) &&
       other.runningCount == runningCount &&
-      other.historical == historical;
+      other.historical == historical &&
+      setEquals(other._beats, _beats);
 
   @override
   int get hashCode => Object.hashAll([
@@ -449,6 +469,7 @@ class SessionOverview {
     Object.hashAll(children),
     runningCount,
     historical,
+    Object.hashAllUnordered(_beats),
   ]);
 
   @override
@@ -816,7 +837,9 @@ SessionChild _reconcile(
     headline: headline,
     model: roster?.model,
     provider: roster?.provider,
-    drillable: roster?.drillable ?? false,
+    // A parked or stored transcript answers no action (D3, D5): a
+    // historical child never keeps a drill even when its roster names one.
+    drillable: historical ? false : roster?.drillable ?? false,
     startedAt: startedAt,
     endedAt: endedAt,
     elapsed: elapsed,

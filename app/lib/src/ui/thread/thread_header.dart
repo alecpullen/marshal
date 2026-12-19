@@ -21,6 +21,8 @@ class ThreadHeader extends StatelessWidget {
     required this.thread,
     this.branch,
     this.environment,
+    this.runningCount,
+    this.onShowSubagents,
     this.onShare,
     this.onStop,
     this.onHold,
@@ -43,6 +45,14 @@ class ThreadHeader extends StatelessWidget {
 
   /// The environment it runs in, when the fleet reports one.
   final String? environment;
+
+  /// How many children are running, shown with a path to the subagents
+  /// list when the inspector dock is collapsed (D3). Null leaves the
+  /// header without it.
+  final int? runningCount;
+
+  /// Opens the subagents list. Null leaves the count a fact.
+  final VoidCallback? onShowSubagents;
 
   /// Shares a read-only status link for this thread. The icon is drawn faint
   /// when this is null, and its tooltip names the action either way.
@@ -176,6 +186,13 @@ class ThreadHeader extends StatelessWidget {
             ),
           ),
           const SizedBox(width: Space.s8),
+          if (runningCount != null && onShowSubagents != null) ...[
+            Tip(
+              message: 'Show the subagents',
+              child: Btn('$runningCount running', onTap: onShowSubagents),
+            ),
+            const SizedBox(width: Space.s6),
+          ],
           if (onInspect != null)
             IconBtn(
               Glyphs.sidebar_right,

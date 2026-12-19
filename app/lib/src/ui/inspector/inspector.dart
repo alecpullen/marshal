@@ -94,7 +94,15 @@ class Inspector extends StatelessWidget {
 
   Widget _column(BuildContext context) {
     final index = tabs.indexOf(state.tab);
-    final current = index < 0 ? 0 : index;
+    // A tab this thread does not have falls back to the first tab it does
+    // have: Overview where the set carries it, else Changes (a work item's),
+    // never silently to Plan.
+    final fallback = tabs.contains(InspectorTab.overview)
+        ? tabs.indexOf(InspectorTab.overview)
+        : tabs.contains(InspectorTab.changes)
+        ? tabs.indexOf(InspectorTab.changes)
+        : 0;
+    final current = index < 0 ? fallback : index;
     final tab = tabs.isEmpty ? state.tab : tabs[current];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,

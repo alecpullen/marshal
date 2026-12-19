@@ -84,6 +84,31 @@ model.ThreadRef _sessionThread({String headline = ''}) => model.ThreadRef(
   lastActive: DateTime.utc(2026, 11, 17, 4, 10),
 );
 
+/// A parked transcript: the session's thread, closed with no runtime.
+model.ThreadRef _closedThread() => model.ThreadRef(
+  host: 'local',
+  id: 's-1',
+  project: '/home/u/marshal',
+  title: 'Fix the login bug',
+  kind: model.ThreadKind.session,
+  status: model.ThreadStatus.idle,
+  headline: '',
+  lastActive: DateTime.utc(2026, 11, 17, 4, 10),
+  closed: true,
+);
+
+/// A work item thread: its own five tabs, with no Overview among them.
+model.ThreadRef _workItemThread() => model.ThreadRef(
+  host: 'local',
+  id: 'a-1',
+  project: '/home/u/marshal',
+  title: 'Clean up the fixtures',
+  kind: model.ThreadKind.workItem,
+  status: model.ThreadStatus.running,
+  headline: 'Removing the fixtures nobody reads',
+  lastActive: DateTime.utc(2026, 11, 17, 4, 10),
+);
+
 /// A transport answering the routes a test canned, so a widget test reaches
 /// the model's failure and recovery without a socket.
 class _Scripted implements Transport {
@@ -532,5 +557,166 @@ void main() {
     expect(view.cursor, 'step:2');
     expect(view.folded('turn:1'), isFalse);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a work item thread opens on its Changes', (tester) async {
+    final state = InspectorState();
+    await pumpInspector(
+      tester,
+      _workItemThread(),
+      inspector: state,
+      inspectorBody: (tab) => Text('body ${tab.name}'),
+    );
+
+    // A work item's set has no Overview, so it opens on Changes as it did
+    // before Overview arrived (D1).
+    expect(state.tab, InspectorTab.changes);
+    expect(find.text('body changes'), findsOneWidget);
+    expect(find.text('body plan'), findsNothing);
+    expect(find.text('Overview'), findsNothing);
+  });
+
+  testWidgets('a collapsed dock still exposes the running count', (
+    tester,
+  ) async {
+    final store = StackStore.seeded(
+      _planSnapshot(
+        children: const [
+          contract.WireChildSummary(
+            id: 1,
+            status: 'running',
+            label: 'One',
+            headline: 'Reading the layout',
+          ),
+          contract.WireChildSummary(id: 2, status: 'done', label: 'Two'),
+        ],
+      ),
+    );
+    addTearDown(store.dispose);
+    final state = InspectorState(width: InspectorWidth.collapsed);
+    await pumpInspector(tester, threadRef(), store: store, inspector: state);
+
+    // The panel is not visible, so the count and the path to the list stay
+    // in the header (D3).
+    expect(find.text('1 running'), findsOneWidget);
+    expect(find.byType(Tabs), findsNothing);
+
+    await tester.tap(find.text('1 running'));
+    await tester.pumpAndSettle();
+    expect(state.width, InspectorWidth.docked);
+    expect(state.tab, InspectorTab.overview);
+    expect(find.text('SUBAGENTS'), findsOneWidget);
+    expect(find.text('One'), findsOneWidget);
+    expect(find.text('1 running'), findsOneWidget);
+  });
+
+  testWidgets('a closed sheet keeps the count and active step in the strip', (
+    tester,
+  ) async {
+    final store = StackStore.seeded(
+      _planSnapshot(
+        tasks: const [
+          contract.WireTask(
+            id: 't1',
+            content: 'First step',
+            status: 'completed',
+            ref: 'step:1',
+          ),
+          contract.WireTask(
+            id: 't2',
+            content: 'Second step',
+            status: 'in_progress',
+            ref: 'step:2',
+          ),
+        ],
+        done: 1,
+        total: 2,
+        children: const [
+          contract.WireChildSummary(id: 1, status: 'running', label: 'One'),
+          contract.WireChildSummary(id: 2, status: 'running', label: 'Two'),
+        ],
+      ),
+    );
+    addTearDown(store.dispose);
+    final state = InspectorState();
+    await pumpInspector(
+      tester,
+      threadRef(),
+      store: store,
+      inspector: state,
+      size: const Size(390, 800),
+    );
+
+    // With the sheet closed, the compact strip shows the active step and the
+    // running count, and no docked inspector column exists.
+    expect(find.byType(Inspector), findsNothing);
+    expect(find.text('Second step'), findsOneWidget);
+    expect(find.text('2 running'), findsOneWidget);
+
+    await tester.tap(find.text('2 running'));
+    await tester.pumpAndSettle();
+    expect(find.byType(Sheet), findsOneWidget);
+    expect(state.tab, InspectorTab.overview);
+    expect(find.text('SUBAGENTS'), findsOneWidget);
+    // The count is now in the panel, still once.
+    expect(find.text('2 running'), findsOneWidget);
+  });
+
+  testWidgets('a parked transcript leaves its children facts', (tester) async {
+    final store = StackStore.seeded(
+      _planSnapshot(
+        children: const [
+          contract.WireChildSummary(
+            id: 1,
+            status: 'done',
+            label: 'Child',
+            drillable: true,
+          ),
+        ],
+      ),
+    );
+    addTearDown(store.dispose);
+    final opened = <int>[];
+    await pumpInspector(
+      tester,
+      _closedThread(),
+      store: store,
+      onOpenSubagent: opened.add,
+    );
+
+    expect(find.text('Child'), findsOneWidget);
+    final surface = tester.widget<Surface>(
+      find.ancestor(of: find.text('Child'), matching: find.byType(Surface)),
+    );
+    expect(surface.onTap, isNull);
+    await tester.tap(find.text('Child'), warnIfMissed: false);
+    expect(opened, isEmpty);
+  });
+
+  testWidgets('subagents keep attention, running and terminal sections', (
+    tester,
+  ) async {
+    final store = StackStore.seeded(
+      _planSnapshot(
+        children: const [
+          contract.WireChildSummary(id: 1, status: 'done', label: 'Done first'),
+          contract.WireChildSummary(id: 2, status: 'failed', label: 'Broken'),
+          contract.WireChildSummary(id: 3, status: 'running', label: 'Working'),
+          contract.WireChildSummary(id: 4, status: 'done', label: 'Done later'),
+        ],
+      ),
+    );
+    addTearDown(store.dispose);
+    await pumpInspector(tester, threadRef(), store: store);
+
+    // Attention, then running, then terminal — stable order within each
+    // (D3): the failed child never sits after finished children.
+    final broken = tester.getTopLeft(find.text('Broken')).dy;
+    final working = tester.getTopLeft(find.text('Working')).dy;
+    final first = tester.getTopLeft(find.text('Done first')).dy;
+    final later = tester.getTopLeft(find.text('Done later')).dy;
+    expect(broken, lessThan(working));
+    expect(working, lessThan(first));
+    expect(first, lessThan(later));
   });
 }

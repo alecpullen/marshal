@@ -26,6 +26,8 @@ class WorkPlan extends StatefulWidget {
     this.onOpenTask,
     this.session,
     this.expanded = false,
+    this.runningCount,
+    this.onShowSubagents,
   });
 
   /// The projected plan, from the session's stack or its thread summary.
@@ -38,6 +40,14 @@ class WorkPlan extends StatefulWidget {
   /// The session this plan belongs to: a different one resets the person's
   /// expansion.
   final Object? session;
+
+  /// How many subagents are running, shown beside the way to view every
+  /// step when this plan is compact and the inspector panel is not visible
+  /// (D3). Null leaves the plan without it.
+  final int? runningCount;
+
+  /// Opens the subagents list. Null leaves the count a fact.
+  final VoidCallback? onShowSubagents;
 
   /// Whether the inspector opens the plan expanded. A fully completed plan
   /// still folds to its summary until the person opens it.
@@ -188,7 +198,11 @@ class _WorkPlanState extends State<WorkPlan> {
     final words = _statusWords(task);
     final timing = _expanded ? _timing(task) : null;
     final ref = task.ref;
-    final open = _expanded && ref != null && widget.onOpenTask != null;
+    final open =
+        _expanded &&
+        ref != null &&
+        widget.onOpenTask != null &&
+        widget.overview.hasBeat(ref);
 
     final content = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -319,10 +333,28 @@ class _WorkPlanState extends State<WorkPlan> {
         children.add(_step(context, task));
       }
       // Every step stays accessible: the compact window offers all of them,
-      // and a completely folded list is one expandable summary.
-      if (!_expanded && (completed || tasks.length > _window)) {
+      // and a completely folded list is one expandable summary. The
+      // running count and its path to the subagents list sit beside it, so
+      // the compact strip adds no row when the plan already has a footer.
+      final viewAll = !_expanded && (completed || tasks.length > _window);
+      final count = widget.runningCount;
+      final onShow = widget.onShowSubagents;
+      if (viewAll || (count != null && onShow != null)) {
         children.add(const SizedBox(height: Space.s8));
-        children.add(Btn('View all $total steps', onTap: _toggle));
+        children.add(
+          Wrap(
+            spacing: Space.s8,
+            runSpacing: Space.s6,
+            children: [
+              if (viewAll) Btn('View all $total steps', onTap: _toggle),
+              if (count != null && onShow != null)
+                Tip(
+                  message: 'Show the subagents',
+                  child: Btn('$count running', onTap: onShow),
+                ),
+            ],
+          ),
+        );
       } else if (_expanded) {
         children.add(const SizedBox(height: Space.s8));
         children.add(Btn('Show fewer steps', onTap: _toggle));

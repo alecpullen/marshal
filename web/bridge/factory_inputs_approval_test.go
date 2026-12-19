@@ -129,33 +129,31 @@ func TestSubmitPlansRefusesAnUnreachableInputOnRepeat(t *testing.T) {
 	remote.commit(t, "docs/x", map[string]string{"docs/plan.md": "the approved plan\n"})
 
 	config := f.submitConfig()
-	// The second plan acknowledges no CI, so its approval is refused and the
-	// loop stops there, leaving it a draft: the repeat has something to approve.
-	unacknowledged := f.submitConfig()
-	delete(unacknowledged, "noRequiredCiAcknowledged")
 	sourced := f.submittedPlan("ui", map[string]any{
-		"config": unacknowledged, "plan": "",
+		"config": config, "plan": "",
 		"planSource": map[string]any{"ref": "docs/x", "path": "docs/plan.md"},
 	})
 	args := f.submitArgs("feature-input-check",
 		f.submittedPlan("api", map[string]any{"config": config}), sourced)
-	args["approve"] = map[string]any{"authority": factoryAuthorityUserDirected}
 
+	// The first call writes both drafts. The approval is asked for on the
+	// repeat, whose plan-create is already spent — so its sources are not read
+	// again — and the reachable plan is approved first, leaving the second for
+	// the approval's own input check.
 	plans := submittedPlans(t, factoryToolOK(t, f.srv, f.token, factoryToolSubmitPlans, args))
-	if plans[0]["state"] != "approved" || plans[1]["state"] != "draft" {
-		t.Fatalf("the first attempt answered %v, want the first approved and the second a draft", plans)
+	if plans[0]["state"] != "draft" || plans[1]["state"] != "draft" {
+		t.Fatalf("the first attempt answered %v, want both a draft", plans)
 	}
 	uiID := plans[1]["itemId"].(string)
 
-	// The draft is fixed the way a person fixes it, and its recorded input moves
-	// to a commit the mirror cannot fetch — a force-push between two attempts.
+	// The draft's recorded input moves to a commit the mirror cannot fetch — a
+	// force-push between two attempts.
 	missing := strings.Repeat("1a", 20)
 	item, err := f.store.Get(uiID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	written, err := f.store.Update(item.ID, "fix-ui", item.Version, json.RawMessage(`{"rewrite":true}`), func(dst *FactoryItem) error {
-		dst.Draft.Config.NoRequiredCIAcknowledged = true
 		dst.Draft.PlanFrom = &FactorySource{Ref: "docs/x", Path: "docs/plan.md", Commit: missing, Blob: "b10b"}
 		return nil
 	}, time.Now())
@@ -163,7 +161,11 @@ func TestSubmitPlansRefusesAnUnreachableInputOnRepeat(t *testing.T) {
 		t.Fatalf("fix the draft: %v", err)
 	}
 
+	args["approve"] = map[string]any{"authority": factoryAuthorityUserDirected}
 	resumed := submittedPlans(t, factoryToolOK(t, f.srv, f.token, factoryToolSubmitPlans, args))
+	if resumed[0]["state"] != "approved" {
+		t.Fatalf("the repeat did not approve the reachable plan: %v", resumed[0])
+	}
 	if resumed[1]["state"] != "draft" {
 		t.Fatalf("the repeat approved a draft whose input the repository cannot supply: %v", resumed[1])
 	}

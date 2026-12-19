@@ -816,6 +816,15 @@ func (c *FactoryController) collectTurn(item FactoryItem, e FactoryEffect) (Fact
 	})
 }
 
+// factoryNoNewReport reports whether err is the invalid result a turn's
+// collection returns when the turn has reported nothing new: no final report,
+// or nothing since the one the journal already recorded. That is not a failure
+// of the turn — the collection proved nothing — so the effect stays dispatched
+// for a later pass to collect again.
+func factoryNoNewReport(err error) bool {
+	return errors.Is(err, ErrFactoryInvalidResult) && strings.Contains(err.Error(), "no new final report in turn")
+}
+
 // factoryCollectFailed reports whether the recovery pass already collected
 // effect e's turn and the collection failed: the journal records a
 // turn_collecting_failed event for it. The item holds the recovery decision
@@ -973,6 +982,13 @@ func (c *FactoryController) applyCollected(item FactoryItem, e FactoryEffect, ou
 	// or — when the collection put it back in flight — the step the journal
 	// says is being collected.
 	uncertain := last.Status == "uncertain" || factoryCollectingTurn(latest) != ""
+	if err != nil && factoryNoNewReport(err) {
+		// The collection proved nothing: the turn has not reported anything
+		// new yet, so the effect stays dispatched exactly as the collection
+		// found it and a later pass collects the same turn again. Nothing is
+		// journalled and no decision is raised.
+		return
+	}
 	if err != nil {
 		// Nothing proved what this turn did, so the step stays uncertain and the
 		// person's recovery decision stands, exactly as an unreadable dispatch

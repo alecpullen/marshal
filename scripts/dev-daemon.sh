@@ -25,6 +25,7 @@
 #   scripts/dev-daemon.sh --no-build      # stage the binaries already on disk, then drain
 #   scripts/dev-daemon.sh --no-restart    # build and stage only; no drain is requested
 #   scripts/dev-daemon.sh --install       # the first install, on a host with no unit
+#   scripts/dev-daemon.sh --adopt         # first adoption of an installed unit the staged route cannot update
 #   scripts/dev-daemon.sh --status        # print status; build, stage and restart nothing
 #   scripts/dev-daemon.sh --dev-image     # also refresh the agent image from the staged marshal
 #   scripts/dev-daemon.sh --agent-image   # also rebuild the container agent image (slow)
@@ -46,6 +47,14 @@
 # docs/daemon/durable-restart-first-adoption.md, run by an operator in a window
 # they chose: stage a candidate, then `marshal daemon install --adopt-generation`.
 # `--install` is refused for the same reason whenever a unit is already there.
+#
+# `--adopt` is the operator saying that window is now. It performs the same
+# three steps for a unit the staged route cannot update — installed but silent,
+# or answering without durable restarts: build into a scratch directory outside
+# every watched path, stage the pair, then run
+# `marshal daemon install --adopt-generation` as the one planned service
+# transition. Without --adopt the same state is still refused, and every
+# watched artifact stays untouched.
 #
 # The browser Studio is this daemon's web listener, set with `[daemon]
 # web_listen`: the daemon serves share/marshal/studio from that address on each
@@ -125,6 +134,7 @@ build=1
 studio=0
 restart=1
 install=0
+adopt=0
 force=0
 status=0
 timeout=20
@@ -157,11 +167,13 @@ while [ $# -gt 0 ]; do
 	--studio) studio=1 ;;
 	--no-restart) restart=0 ;;
 	--install) install=1 ;;
+	--adopt) adopt=1 ;;
 	--status)
 		status=1
 		build=0
 		studio=0
 		restart=0
+		adopt=0
 		agent_image=0
 		dev_image=0
 		;;
@@ -201,8 +213,14 @@ if [ "$status" -eq 1 ]; then
 	build=0
 	studio=0
 	restart=0
+	adopt=0
 	agent_image=0
 	dev_image=0
+fi
+
+if [ "$adopt" -eq 1 ] && [ "$install" -eq 1 ]; then
+	echo "dev-daemon.sh: --adopt and --install are different transitions; pick one" >&2
+	exit 2
 fi
 
 case $(uname -s) in
@@ -277,10 +295,10 @@ check_location_env() {
 # runs after a first install, which starts the service itself, so an answer
 # here is always the binary that install just wrote.
 wait_ready() {
-	local deadline
+	local deadline client_bin=${1:-./marshal}
 	deadline=$(($(date +%s) + timeout))
 	while :; do
-		if ./marshal daemon status >/dev/null 2>&1; then
+		if "$client_bin" daemon status >/dev/null 2>&1; then
 			return 0
 		fi
 		if [ "$(date +%s)" -ge "$deadline" ]; then
@@ -380,7 +398,26 @@ refuse_unreachable() {
 	printf 'dev-daemon.sh: replacing the binaries it would re-exec and starting it again is exactly the\n' >&2
 	printf 'dev-daemon.sh: unattended restart this loop does not do. Nothing was built, staged or restarted.\n' >&2
 	printf 'dev-daemon.sh: start it with `marshal daemon start` and run this again, or, if that build cannot\n' >&2
-	printf 'dev-daemon.sh: drain, follow docs/daemon/durable-restart-first-adoption.md.\n' >&2
+	printf 'dev-daemon.sh: drain, follow docs/daemon/durable-restart-first-adoption.md, or run this with --adopt.\n' >&2
+	exit 1
+}
+
+# refuse_adopt_unnecessary stops `--adopt` against a daemon that already serves
+# durable restarts: the staged route updates it without rewriting the unit,
+# which is the transition --adopt exists for.
+refuse_adopt_unnecessary() {
+	printf 'dev-daemon.sh: refusing --adopt: the daemon on %s answers%s and serves durable restarts.\n' \
+		"$daemon_socket" "${daemon_version:+ as $daemon_version}" >&2
+	printf 'dev-daemon.sh: the staged route updates it without rewriting the unit; run without --adopt.\n' >&2
+	exit 1
+}
+
+# refuse_adopt_no_unit stops `--adopt` on a host with no installed unit: there
+# is nothing to migrate, and a first install is `--install` or a plain run.
+refuse_adopt_no_unit() {
+	printf 'dev-daemon.sh: refusing --adopt: there is no installed unit at %s to migrate.\n' "$unit_path" >&2
+	printf 'dev-daemon.sh: --adopt is the first-adoption transition for an installed unit; run without it to\n' >&2
+	printf 'dev-daemon.sh: install this checkout for the first time.\n' >&2
 	exit 1
 }
 
@@ -394,6 +431,7 @@ refuse_unsupported() {
 	printf 'dev-daemon.sh: a daemon this old is updated by the explicit first-adoption procedure in\n' >&2
 	printf 'dev-daemon.sh: docs/daemon/durable-restart-first-adoption.md: stage a candidate outside every\n' >&2
 	printf 'dev-daemon.sh: watched path, then `marshal daemon install --adopt-generation` in a window you chose.\n' >&2
+	printf 'dev-daemon.sh: `scripts/dev-daemon.sh --adopt` performs that procedure now.\n' >&2
 	exit 1
 }
 
@@ -419,6 +457,9 @@ refuse_install_live() {
 #   query      --status: read the daemon, write nothing
 #   staged     the daemon serves durable restarts: build outside every watched
 #              path, stage the pair, request a drain for that pair
+#   adopt      --adopt on an installed unit the staged route cannot update:
+#              build outside every watched path, stage the pair, then migrate
+#              the unit to the stable launcher
 #   bootstrap  nothing is installed here: build in place and install, as the
 #              first run always has
 #   studio     neither a binary nor the unit nor the service changes; the
@@ -431,7 +472,7 @@ probe_and_decide() {
 	# service touches nothing the daemon executes, so it needs no capability
 	# and no service state: it is a Studio refresh (`--studio --no-build
 	# --no-restart`), an image build, or `--status`.
-	if [ "$build" -eq 0 ] && [ "$restart" -eq 0 ] && [ "$install" -eq 0 ]; then
+	if [ "$build" -eq 0 ] && [ "$restart" -eq 0 ] && [ "$install" -eq 0 ] && [ "$adopt" -eq 0 ]; then
 		mode=studio
 		return 0
 	fi
@@ -447,12 +488,23 @@ probe_and_decide() {
 			refuse_install_live
 		fi
 		if [ "$daemon_capable" -eq 0 ]; then
+			if [ "$adopt" -eq 1 ]; then
+				mode=adopt
+				return 0
+			fi
 			refuse_unsupported
+		fi
+		if [ "$adopt" -eq 1 ]; then
+			refuse_adopt_unnecessary
 		fi
 		mode=staged
 		return 0
 	fi
 	if [ "$daemon_installed" -eq 1 ]; then
+		if [ "$adopt" -eq 1 ]; then
+			mode=adopt
+			return 0
+		fi
 		refuse_unreachable
 	fi
 	# Nothing is installed at the default instance's path, but a unit for
@@ -464,6 +516,9 @@ probe_and_decide() {
 	other_instance_units=$(named_instance_units)
 	if [ -n "$other_instance_units" ]; then
 		refuse_named_instance "$other_instance_units"
+	fi
+	if [ "$adopt" -eq 1 ]; then
+		refuse_adopt_no_unit
 	fi
 	mode=bootstrap
 	return 0
@@ -755,7 +810,7 @@ if [ "$build" -eq 1 ]; then
 	fi
 fi
 
-if [ "$build" -eq 1 ] && [ "$mode" = staged ]; then
+if [ "$build" -eq 1 ] && { [ "$mode" = staged ] || [ "$mode" = adopt ]; }; then
 	# Outside every watched path, so a compile that is still running can never
 	# be exec'd by a service restart, and a failed build leaves the running
 	# generation exactly as it was.
@@ -780,7 +835,7 @@ elif [ "$build" -eq 1 ]; then
 	sign_development_build "$repo_root"
 fi
 
-if [ "$mode" = staged ] && [ "$build" -eq 0 ]; then
+if { [ "$mode" = staged ] || [ "$mode" = adopt ]; } && [ "$build" -eq 0 ]; then
 	# --no-build stages the pair already on disk: those bytes are what the
 	# running daemon was started from, and staging them is how the loop asks
 	# for a restart without relinking.
@@ -889,7 +944,12 @@ build_agent_image() {
 # the daemon for it by identity. Nothing here restarts a service, and nothing
 # withdraws a request: an accepted drain is the daemon's, and this shell going
 # away does not end it.
-if [ "$mode" = staged ]; then
+#
+# The adopt run publishes its pair the same way, then performs the one planned
+# service transition of the first-adoption procedure instead of requesting a
+# drain: `marshal daemon install --adopt-generation` migrates the installed
+# unit to the stable launcher.
+if [ "$mode" = staged ] || [ "$mode" = adopt ]; then
 	echo "staging the pair from $stage_source"
 	receipt=$("$client" daemon stage --from "$stage_source" --json) || {
 		echo "dev-daemon.sh: staging $stage_source failed; the daemon keeps the generation it is running" >&2
@@ -923,6 +983,31 @@ if [ "$mode" = staged ]; then
 	fi
 	if [ "$agent_image" -eq 1 ]; then
 		build_agent_image
+	fi
+
+	if [ "$mode" = adopt ]; then
+		if [ "$restart" -eq 0 ]; then
+			echo "note: --no-restart staged the pair and did not adopt the unit"
+			echo "note: adopt this pair with:"
+			echo "  $client daemon install --adopt-generation"
+			exit 0
+		fi
+		echo "adopting the installed unit at $unit_path with the stable launcher"
+		if ! "$client" daemon install --adopt-generation; then
+			echo "dev-daemon.sh: the adoption did not complete; $pair is staged and the unit is unchanged" >&2
+			echo "dev-daemon.sh: once the cause is fixed, run:" >&2
+			echo "dev-daemon.sh:   $client daemon install --adopt-generation" >&2
+			exit 1
+		fi
+		if ! wait_ready "$client"; then
+			echo "dev-daemon.sh: the daemon did not answer within ${timeout}s of the adoption" >&2
+			echo "dev-daemon.sh: last lines of $daemon_log" >&2
+			tail -n 20 "$daemon_log" >&2 || true
+			echo "dev-daemon.sh: systemctl --user status marshal-daemon.service says why" >&2
+			exit 1
+		fi
+		./marshal daemon status || true
+		exit 0
 	fi
 
 	if [ "$restart" -eq 0 ]; then

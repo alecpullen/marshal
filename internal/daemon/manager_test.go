@@ -143,6 +143,7 @@ func TestTheManagerRunsTheRightCommands(t *testing.T) {
 			},
 			want: []string{
 				"systemctl --user daemon-reload",
+				"systemctl --user reset-failed " + Unit,
 				"systemctl --user enable --now " + Unit,
 				"systemctl --user restart " + Unit,
 			},
@@ -155,7 +156,29 @@ func TestTheManagerRunsTheRightCommands(t *testing.T) {
 			act: func(ctx context.Context, m *Manager, u UnitSpec) (ServiceState, error) {
 				return ServiceState{}, m.Start(ctx)
 			},
-			want: []string{"systemctl --user start " + Unit},
+			want: []string{
+				"systemctl --user reset-failed " + Unit,
+				"systemctl --user start " + Unit,
+			},
+		},
+		{
+			// A unit whose failure state systemd no longer holds is already
+			// clear: reset-failed's "not loaded" answer must not stop a start.
+			name: "linux start tolerates a not-loaded reset",
+			goos: "linux",
+			answers: map[string]scripted{
+				"systemctl --user reset-failed " + Unit: {
+					out: "Failed to reset failed state of unit " + Unit + ": Unit " + Unit + " not loaded.",
+					err: errors.New("exit status 1"),
+				},
+			},
+			act: func(ctx context.Context, m *Manager, u UnitSpec) (ServiceState, error) {
+				return ServiceState{}, m.Start(ctx)
+			},
+			want: []string{
+				"systemctl --user reset-failed " + Unit,
+				"systemctl --user start " + Unit,
+			},
 		},
 		{
 			name: "linux stop",

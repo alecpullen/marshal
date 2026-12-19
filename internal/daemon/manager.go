@@ -161,8 +161,18 @@ func (m *Manager) Install(ctx context.Context, u UnitSpec) error {
 		return nil
 	}
 
+	// A unit left in the failed state — after a restart loop hit systemd's
+	// start limit, say — refuses further starts until it is reset, and that
+	// would make an install or adoption that already fixed the cause fail for
+	// the old failure. reset-failed clears only the failure state and start
+	// counter, never a running process.
+	if _, err := m.Run(ctx, "systemctl", "--user", "daemon-reload"); err != nil {
+		return fmt.Errorf("systemctl --user daemon-reload: %w", err)
+	}
+	if err := m.resetFailed(ctx); err != nil {
+		return err
+	}
 	for _, args := range [][]string{
-		{"--user", "daemon-reload"},
 		{"--user", "enable", "--now", m.unit()},
 		{"--user", "restart", m.unit()},
 	} {
@@ -171,6 +181,14 @@ func (m *Manager) Install(ctx context.Context, u UnitSpec) error {
 		}
 	}
 	return nil
+}
+
+// resetFailed clears systemd's failed state and start counter for the unit.
+// A unit with no failure state, or one systemd does not hold, is already
+// clear: nothing is running for it to disturb.
+func (m *Manager) resetFailed(ctx context.Context) error {
+	out, err := m.Run(ctx, "systemctl", "--user", "reset-failed", m.unit())
+	return tolerateNotLoaded("systemctl reset-failed", out, err)
 }
 
 // Start loads the service (decision 11).
@@ -186,6 +204,9 @@ func (m *Manager) Start(ctx context.Context) error {
 			return fmt.Errorf("launchctl bootstrap: %w", err)
 		}
 		return nil
+	}
+	if err := m.resetFailed(ctx); err != nil {
+		return err
 	}
 	if _, err := m.Run(ctx, "systemctl", "--user", "start", m.unit()); err != nil {
 		return fmt.Errorf("systemctl start: %w", err)

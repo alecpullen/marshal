@@ -1241,6 +1241,129 @@ case_legacy_adoption() {
 	finish_case
 }
 
+# case_adopt is `scripts/dev-daemon.sh --adopt`: the operator's positive
+# decision to run the first-adoption window now. Against a legacy daemon that
+# answers without durable restarts — the state the plain helper refuses — it
+# builds outside every watched path, stages the pair, and performs the one
+# planned service transition, so the installed unit starts the stable launcher.
+# Once the host is managed, the flag is refused: the staged route is the update.
+case_adopt() {
+	begin adopt
+	install_unit
+	write_legacy_status
+	live_before
+	unit_before
+	unit_exec_start >"$work/legacy.argv"
+
+	# 1. --no-restart stops after staging and names the command that adopts.
+	run_helper --adopt --no-restart
+	expect_rc_zero
+	expect_log "$work/log/marshal.log" 'stage from='
+	expect_no_log "$work/log/marshal.log" 'install adopt-generation'
+	expect_no_log "$work/log/marshal.log" 'drain target='
+	expect_out 'adopt this pair with'
+	expect_out 'daemon install --adopt-generation'
+	expect_live_untouched
+	expect_unit_untouched
+
+	# 2. The full adoption: the build lands in a scratch directory, the pair is
+	#    staged, and the installed unit is migrated to the stable launcher.
+	run_helper --adopt
+	expect_rc_zero
+	expect_log "$work/log/marshal.log" 'stage from='
+	expect_log "$work/log/marshal.log" 'install adopt-generation'
+	expect_no_log "$work/log/marshal.log" 'drain target='
+	expect_no_log "$work/log/marshal.log" 'restart plain'
+	expect_no_log "$work/log/go.log" "built $work/repo/marshal"
+	expect_live_untouched
+	launcher="$daemon_dir/launcher/marshal"
+	if [ ! -x "$launcher" ]; then
+		fail "no executable launcher at $launcher"
+	fi
+	built_from=$(sed -n 's/^stage from=//p' "$work/log/marshal.log" | tail -n 1)
+	case $built_from in
+	"$work/tmp"/dev-daemon-stage.*) ;;
+	*) fail "the adopted pair was not staged from a scratch directory: '$built_from'" ;;
+	esac
+	if [ -e "$launcher" ] && [ "$(hash_of "$launcher")" != "$(hash_of "$daemon_dir/state/gen/pair-staged/marshal")" ]; then
+		fail 'the launcher is not a byte-for-byte copy of the staged marshal'
+	fi
+	if [ "$(unit_exec_start | sed -n 1p)" != "$launcher" ]; then
+		fail "the unit does not start the launcher: $(unit_exec_start | tr '\n' ' ')"
+	fi
+	if [ "$(unit_exec_start | sed -n 2p)" != 'daemon' ] || [ "$(unit_exec_start | sed -n 3p)" != 'launch-generation' ]; then
+		fail 'the unit does not run the launcher subcommand'
+	fi
+	unit_exec_start | awk 'seen { print } /^--$/ { seen = 1 }' >"$work/adopted.argv"
+	{
+		cat "$work/legacy.argv"
+		printf '%s\n' --studio-dir "$work/repo/share/marshal/studio"
+	} >"$work/want.argv"
+	if ! cmp -s "$work/want.argv" "$work/adopted.argv"; then
+		fail "the adopted unit does not carry the installed arguments and the Studio: $(tr '\n' ' ' <"$work/adopted.argv")"
+	fi
+	run_unit_exec_start
+	expect_rc_zero
+	expect_out 'launch-generation serving pair-staged'
+
+	# 3. The host is managed now: --adopt has nothing to migrate, and the flag
+	#    is refused instead of rewriting the unit the staged route updates.
+	unit_before
+	build_count=$(wc -l <"$work/log/go.log")
+	run_helper --adopt
+	expect_rc_nonzero
+	expect_err 'refusing --adopt'
+	expect_err 'serves durable restarts'
+	if [ "$(wc -l <"$work/log/go.log")" -ne "$build_count" ]; then
+		fail 'the refused --adopt built something'
+	fi
+	expect_no_log "$work/log/marshal.log" 'drain target='
+	expect_unit_untouched
+	finish_case
+}
+
+# case_adopt_silent is --adopt on a host whose unit is installed but whose
+# daemon is silent, and on a host with no unit at all. A silent installed unit
+# is the state the plain helper refuses and the one an operator adopts out of;
+# with no unit there is nothing to migrate, so --adopt is refused and the
+# checkout's binaries stay untouched.
+case_adopt_silent() {
+	begin adopt-silent
+	live_before
+
+	# 1. No unit is installed: nothing to adopt, and the refusal writes nothing.
+	run_helper --adopt
+	expect_rc_nonzero
+	expect_err 'refusing --adopt'
+	expect_err 'no installed unit'
+	expect_empty "$work/log/go.log"
+	expect_no_log "$work/log/marshal.log" 'stage from='
+	expect_no_log "$work/log/marshal.log" 'install'
+	expect_no_service_mutation
+	expect_live_untouched
+
+	# 2. An installed unit whose daemon does not answer adopts without one:
+	#    staging and the transition need no answer from the dead daemon.
+	install_unit
+	unit_before
+	run_helper --adopt
+	expect_rc_zero
+	expect_log "$work/log/marshal.log" 'stage from='
+	expect_log "$work/log/marshal.log" 'install adopt-generation'
+	expect_no_log "$work/log/go.log" "built $work/repo/marshal"
+	expect_live_untouched
+	if [ "$(unit_exec_start | sed -n 1p)" != "$daemon_dir/launcher/marshal" ]; then
+		fail "the unit does not start the launcher: $(unit_exec_start | tr '\n' ' ')"
+	fi
+	if [ "$(unit_exec_start | sed -n 2p)" != 'daemon' ] || [ "$(unit_exec_start | sed -n 3p)" != 'launch-generation' ]; then
+		fail 'the unit does not run the launcher subcommand'
+	fi
+	run_unit_exec_start
+	expect_rc_zero
+	expect_out 'launch-generation serving pair-staged'
+	finish_case
+}
+
 # ------------------------------------------------------------- selection ----
 
 # case_supersede is two staged runs during one drain: the second pair supersedes
@@ -1464,7 +1587,7 @@ all_cases='offline-installed offline-install-options unsupported failed-build
 replaced-target scratch-removed no-build no-restart install-live dev-image studio-only
 studio-only-offline studio-published studio-status-spellings studio-served-unknown
 busy supersede bootstrap
-named-instance legacy-adoption worktree-version version-in-place'
+named-instance legacy-adoption adopt adopt-silent worktree-version version-in-place'
 
 # needs_of prints the cases a scenario builds on: `legacy-adoption` needs
 # nothing, and the variable exists so a scenario that does can say so.

@@ -653,9 +653,7 @@ type SystemPromptOptions struct {
 
 // narrationAddendum asks the model to narrate meaningful milestones while
 // letting tool activity show routine progress.
-const narrationAddendum = `Narrate milestones, not tool calls. Give a brief update when starting substantial work, changing direction based on a finding, hitting a blocker, or starting a long check. Use one short sentence to explain what matters and why, rather than repeating what the tools show.
-Skip narration for routine reads, searches, and quick checks. Don't restate an update for the next tool batch. A quick task may go straight to the answer.
-When an update accompanies tools, put it before the tool calls in the same response. If a blocker requires user input or stops the work, explain it directly instead of calling a tool just to attach narration. Don't repeat progress updates in the final answer.`
+const narrationAddendum = `Narrate milestones, not tool calls. In one short sentence, explain why you're starting substantial work, changing course, or starting a long check. Flag blockers directly. Skip narration for routine reads, searches, and quick checks. Don't repeat updates. Put updates before accompanying tool calls in the same response.`
 
 func BuildSystemPrompt(role AgentRole, tools []registry.Tool, skillIndex *skills.Index, activeSkills []string, nativeTools bool) schema.ChatMessage {
 	return buildSystemPrompt(SystemPromptOptions{

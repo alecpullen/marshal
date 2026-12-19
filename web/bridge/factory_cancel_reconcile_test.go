@@ -298,11 +298,15 @@ func TestCancelReconcileEscalatesUnknownRemoteMutation(t *testing.T) {
 	if got.Decision == nil || got.Decision.Kind != "recovery" {
 		t.Fatalf("decision = %+v, want the recovery question to stand", got.Decision)
 	}
-	if got.Workers[0].Parked {
-		t.Fatal("an unproved publish's worker was parked")
+	reason := got.Decision.Reason
+	if !strings.Contains(reason, "publish") || !strings.Contains(reason, "push landed is unproved") {
+		t.Fatalf("the decision = %q, want it to name the fact the observation lacks", reason)
 	}
-	if len(got.Effects) != 2 {
-		t.Fatalf("an unproved publish was derived a second time: %d effects", len(got.Effects))
+	if reason == "factory effect outcome uncertain: context canceled" {
+		t.Fatalf("the decision still carries the generic sentence: %q", reason)
+	}
+	if _, ok := cancelHistoryEvent(got, factoryCancelReconciledEvent, "publish-1"); !ok {
+		t.Fatalf("the escalation was not journalled: %+v", got.History)
 	}
 }
 
@@ -449,5 +453,95 @@ func TestCancelReconcileExhaustsBudgetAndNamesCause(t *testing.T) {
 	}
 	if !strings.Contains(event.Message, "left to a person") {
 		t.Fatalf("the cancel_reconciled entry = %q, want it to say it is left to a person", event.Message)
+	}
+}
+
+// TestCancelReconcileSettlesSeedThatDidNotRun covers the proof a mutating
+// effect keeps: a cancelled seed whose observation still shows a clean checkout
+// at the approved base is settled by the seed's own proof, never as a
+// cancellation (D1 point 4).
+func TestCancelReconcileSettlesSeedThatDidNotRun(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	item := cancelReconcileItem(t, s, FactoryEffect{ID: "seed-1", Kind: "seed", WorkerRole: "implementer"}, cancelReason, nil)
+	obs := cancelIdleObservation()
+	obs.HeadSHA = "base"
+	got, _ := cancelReconcileIn(t, s, item, obs)
+
+	last := got.Effects[len(got.Effects)-1]
+	if last.Status != "completed" || last.Outcome == nil || !last.Outcome.Confirmed {
+		t.Fatalf("the seed that never ran was not settled: %+v", last)
+	}
+	if !strings.Contains(last.Outcome.Error, "seed did not run") {
+		t.Fatalf("the seed's outcome = %+v, want the proof that it never ran", last.Outcome)
+	}
+	if _, ok := cancelHistoryEvent(got, factoryCancelReconciledEvent, "seed-1"); ok {
+		t.Fatalf("a seed the observation proved never ran was read as a cancellation: %+v", got.History)
+	}
+}
+
+// TestCancelReconcileSettlesPublishThatDidNotLand covers the proof a cancelled
+// publish keeps: a clean checkout with a head of its own and a remote still at
+// the head the item published is settled as a push that did not land, never as
+// a cancellation (D1 point 4).
+func TestCancelReconcileSettlesPublishThatDidNotLand(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	item := cancelReconcileItem(t, s, FactoryEffect{
+		ID: "publish-1", Kind: "publish", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1,
+		ExpectedHead: "expected",
+	}, cancelReason, func(i *FactoryItem) {
+		i.PRs = []FactoryPR{{Number: 1, NodeID: "node-1", HeadRef: i.Branch, BaseRef: "main", State: "open", Draft: true, HeadSHA: "expected", BaseSHA: "base"}}
+	})
+	obs := cancelIdleObservation()
+	obs.HeadSHA = "newhead"
+	obs.RemoteHead = "expected"
+	got, _ := cancelReconcileIn(t, s, item, obs)
+
+	last := got.Effects[len(got.Effects)-1]
+	if last.Status != "completed" || last.Outcome == nil || !last.Outcome.Confirmed {
+		t.Fatalf("the publish that did not land was not settled: %+v", last)
+	}
+	if !strings.Contains(last.Outcome.Error, "publish did not land") {
+		t.Fatalf("the publish's outcome = %+v, want the proof that it did not land", last.Outcome)
+	}
+	if _, ok := cancelHistoryEvent(got, factoryCancelReconciledEvent, "publish-1"); ok {
+		t.Fatalf("a publish the observation proved did not land was read as a cancellation: %+v", got.History)
+	}
+}
+
+// TestCancelReconcileSettlesRestackThatDidNotRun covers the proof a cancelled
+// restack keeps: a checkout still standing at the head the journal recorded on
+// the item's own branch is settled as a restack that rewrote nothing, never as
+// a cancellation (D1 point 4).
+func TestCancelReconcileSettlesRestackThatDidNotRun(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	item := cancelReconcileItem(t, s, FactoryEffect{ID: "restack-1", Kind: "restack", WorkerRole: "implementer"}, cancelReason, func(i *FactoryItem) {
+		i.PRs = []FactoryPR{{Number: 1, NodeID: "node-1", HeadRef: i.Branch, BaseRef: "main", State: "open", Draft: true, HeadSHA: "recorded", BaseSHA: "base"}}
+	})
+	obs := cancelIdleObservation()
+	obs.HeadSHA = "recorded"
+	obs.Branch = item.Branch
+	got, _ := cancelReconcileIn(t, s, item, obs)
+
+	last := got.Effects[len(got.Effects)-1]
+	if last.Status != "completed" || last.Outcome == nil || !last.Outcome.Confirmed {
+		t.Fatalf("the restack that rewrote nothing was not settled: %+v", last)
+	}
+	if !strings.Contains(last.Outcome.Error, "restack did not run") {
+		t.Fatalf("the restack's outcome = %+v, want the proof that it rewrote nothing", last.Outcome)
+	}
+	if _, ok := cancelHistoryEvent(got, factoryCancelReconciledEvent, "restack-1"); ok {
+		t.Fatalf("a restack the observation proved rewrote nothing was read as a cancellation: %+v", got.History)
 	}
 }

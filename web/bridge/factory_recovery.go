@@ -1537,11 +1537,32 @@ func factoryWorkerResumed(w FactoryWorker, obs FactoryObservation) (FactoryWorke
 	return FactoryWorker{}, false
 }
 
+// factoryCancelUnproved names the fact a mutating Git or forge effect a
+// cancellation interrupted left unproved, so the person reads what is missing
+// rather than a generic sentence (factory cancel reconciliation D2).
+func factoryCancelUnproved(e FactoryEffect, obs FactoryObservation) string {
+	if obs.Error != "" {
+		return "the observation could not be read: " + obs.Error
+	}
+	switch e.Kind {
+	case "seed":
+		return "the checkout was not observed clean at the approved base, so whether the seed commit landed is unproved"
+	case "publish":
+		return "the remote branch was not proven unchanged on a clean checkout, so whether the push landed is unproved"
+	case "restack":
+		return "the checkout was not proven standing at the head the journal recorded, so whether the restack rewrote the branch is unproved"
+	case "set_ready", "set_draft":
+		return "the pull request the observation read does not prove the " + e.Kind + " took effect"
+	}
+	return "the observation proves nothing about what the " + e.Kind + " step did"
+}
+
 // reconcileCancelInterrupted settles the item's newest effect that a
 // cancellation or a bridge shutdown left uncertain, from the evidence the
 // recovery pass already reads: the observation and the journal (factory cancel
 // reconciliation D1). It reports whether it handled the effect — a lifecycle
-// effect settled or sent again, a worker turn settled as not started — so
+// effect settled or sent again, a worker turn settled as not started, or a
+// mutating effect left to a person with the fact the observation lacks — so
 // false leaves the effect to the recovery decision exactly as it was before.
 //
 // It runs only after every proof the pass has, so an effect the observation
@@ -1600,6 +1621,11 @@ func (c *FactoryController) reconcileCancelInterrupted(item FactoryItem, e Facto
 		// no decision raised (D1).
 		next, err := c.settleCancelNotRun(item, e, "the worker was proven idle, so the turn was never admitted")
 		return next, err == nil, err
+	case "seed", "publish", "restack", "set_ready", "set_draft":
+		// The proofs that settle a mutating effect have already had their
+		// chance: what is left cannot be proved from the observation, so the
+		// person is told the fact that is missing (D1, D2).
+		return c.escalateCancelInterrupted(item, e, factoryCancelUnproved(e, obs))
 	}
 	return item, false, nil
 }

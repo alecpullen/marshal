@@ -28,6 +28,7 @@ PullView pullView({
   ThreadRef? thread,
   String? agentID = 'a-1',
   String? factoryItem,
+  String projectRoot = '/home/u/marshal',
   DateTime? updatedAt,
 }) {
   final state = switch (group) {
@@ -43,7 +44,7 @@ PullView pullView({
     record: contract.PullRecord(
       id: '$repo#$number',
       repoID: repo,
-      projectRoot: '/home/u/marshal',
+      projectRoot: projectRoot,
       number: number,
       url: 'https://forge.example/$repo/pull/$number',
       title: title,

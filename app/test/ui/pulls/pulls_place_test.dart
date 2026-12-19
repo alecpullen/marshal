@@ -115,6 +115,57 @@ void main() {
     expect(find.text('BEING FIXED BY A WORKER'), findsNothing);
   });
 
+  testWidgets('discuss with marshal is offered only for a readable source', (
+    tester,
+  ) async {
+    final views = {
+      PullGroup.ready: [pull(1, PullGroup.ready)],
+    };
+    var discussed = 0;
+    var allowed = true;
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 860,
+        child: PullsPlace(
+          groups: views,
+          now: now,
+          onRetry: () {},
+          canDiscuss: (pull) async => allowed,
+          onDiscuss: (context, pull) => discussed++,
+        ),
+      ),
+      width: 900,
+      height: 1400,
+    );
+    await tester.pump();
+    expect(find.text('Discuss with Marshal'), findsOneWidget);
+    await tester.tap(find.text('Discuss with Marshal'));
+    await tester.pump();
+    expect(discussed, 1, reason: 'the PR entry opens the conversation');
+
+    // A source the session may not read offers no control at all.
+    allowed = false;
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 860,
+        child: PullsPlace(
+          groups: views,
+          now: now,
+          onRetry: () {},
+          canDiscuss: (pull) async => allowed,
+          onDiscuss: (context, pull) => discussed++,
+        ),
+      ),
+      width: 900,
+      height: 1400,
+    );
+    await tester.pump();
+    expect(find.text('Discuss with Marshal'), findsNothing);
+    expect(discussed, 1, reason: 'a denied source offers no action');
+  });
+
   test('sidebar count is the ready count', () async {
     final fixture = await ModelFixture.start([
       const FixtureHost(name: 'local'),

@@ -425,7 +425,8 @@ func TestCancelReconcileExhaustsBudgetAndNamesCause(t *testing.T) {
 			i.Effects = append(i.Effects, FactoryEffect{ID: id, Kind: "implement", Status: "completed", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1,
 				Outcome: &FactoryOutcome{EffectID: id, Error: "the implement step a cancellation interrupted did not run", Confirmed: true}})
 			i.History = append(i.History, FactoryEvent{At: i.Effects[len(i.Effects)-1].CreatedAt.Add(time.Duration(n+1) * time.Second),
-				Kind: factoryCancelReconciledEvent, EffectID: id, Message: "sent again"})
+				Kind: factoryCancelReconciledEvent, EffectID: id,
+				Message: "the implement step a cancellation interrupted did not run: the worker was proven idle, so the turn was never admitted; the step is sent again with no round charged"})
 		}
 		// The newest effect is the one the budget is about.
 		i.Effects = append(i.Effects, i.Effects[1])
@@ -543,5 +544,215 @@ func TestCancelReconcileSettlesRestackThatDidNotRun(t *testing.T) {
 	}
 	if _, ok := cancelHistoryEvent(got, factoryCancelReconciledEvent, "restack-1"); ok {
 		t.Fatalf("a restack the observation proved rewrote nothing was read as a cancellation: %+v", got.History)
+	}
+}
+
+// TestCancelReconcileHoldsParkWhileWorkerNotProvenIdle covers the park a
+// cancellation interrupted whose worker is neither proven idle nor proven absent:
+// an unknown reading is never proof, so the park is never sent again and the
+// item asks the recovery question instead of risking a park mid-turn (D1).
+func TestCancelReconcileHoldsParkWhileWorkerNotProvenIdle(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		observation FactoryObservation
+	}{
+		{
+			name:        "an unknown runtime reading",
+			observation: FactoryObservation{BaseSHA: "base"},
+		},
+		{
+			name: "a turn that is still running",
+			observation: FactoryObservation{BaseSHA: "base", RuntimeKnown: true, TurnIdle: false,
+				ActiveWorkKnown: true, WorkIdle: true},
+		},
+		{
+			name:        "a turn idle with unknown active work",
+			observation: FactoryObservation{BaseSHA: "base", RuntimeKnown: true, TurnIdle: true},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := OpenFactoryStore(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			item := cancelReconcileItem(t, s, FactoryEffect{ID: "park-1", Kind: "park", WorkerRole: "implementer"}, cancelReason, nil)
+			got, _ := cancelReconcileIn(t, s, item, tc.observation)
+
+			last := got.Effects[len(got.Effects)-1]
+			if last.Status != "uncertain" {
+				t.Fatalf("a park whose worker was not proven idle was settled: %q %+v", last.Status, last)
+			}
+			if event, ok := cancelHistoryEvent(got, factoryCancelReconciledEvent, "park-1"); ok {
+				t.Fatalf("a park whose worker was not proven idle was reconciled: %q", event.Message)
+			}
+			if got.Decision == nil || got.Decision.Kind != "recovery" {
+				t.Fatalf("decision = %+v, want the recovery question to stand", got.Decision)
+			}
+		})
+	}
+}
+
+// TestCancelReconcileCountsOnlyRetriesTowardBudget covers the retry budget:
+// only the cancel_reconciled entries that sent a step again spend an attempt,
+// so a long-lived item whose earlier cancellations were all settled from the
+// observation still settles or sends its next step again instead of escalating
+// it to a person (D2).
+func TestCancelReconcileCountsOnlyRetriesTowardBudget(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	item := cancelReconcileItem(t, s, FactoryEffect{
+		ID: "implement-4", Kind: "implement", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1,
+	}, cancelReason, func(i *FactoryItem) {
+		for n, id := range []string{"seed-1", "publish-1", "restack-1"} {
+			kind := strings.Split(id, "-")[0]
+			i.Effects = append(i.Effects, FactoryEffect{ID: id, Kind: kind, Status: "completed", WorkerRole: "implementer"})
+			i.History = append(i.History, FactoryEvent{At: i.Effects[len(i.Effects)-1].CreatedAt.Add(time.Duration(n+1) * time.Second),
+				Kind: factoryCancelReconciledEvent, EffectID: id,
+				Message: "the " + kind + " step a cancellation interrupted is settled from the observation: the worker is absent or confirmed parked"})
+			i.History = append(i.History, FactoryEvent{At: i.Effects[len(i.Effects)-1].CreatedAt.Add(time.Duration(n+1)*time.Second + 100*time.Millisecond),
+				Kind: factoryCancelReconciledEvent, EffectID: id,
+				Message: "the " + kind + " step a cancellation interrupted is still unconfirmed: " + factoryCancelUnproved(FactoryEffect{Kind: kind}, FactoryObservation{}) + "; " + factoryCancelEscalatedMark})
+		}
+		// The newest effect is the one the budget is about.
+		i.Effects = append(i.Effects, i.Effects[1])
+		i.Effects = append(i.Effects[:1], i.Effects[2:]...)
+	})
+	got, _ := cancelReconcileIn(t, s, item, cancelIdleObservation())
+
+	last := got.Effects[len(got.Effects)-1]
+	if last.ID != "implement-4" || last.Status != "completed" || last.Outcome == nil || !last.Outcome.Confirmed {
+		t.Fatalf("settled cancellations exhausted a later step's budget: %+v", last)
+	}
+	if got.Decision != nil {
+		t.Fatalf("settled cancellations raised a decision for a person: %+v", got.Decision)
+	}
+}
+
+// TestCancelReconcileKeepsStoppingOnEscalation covers the escalation a person's
+// stop must survive: a stop under way when the cancellation ended the effect
+// keeps the item in its stop rather than parking it on the recovery question,
+// exactly as the generic recovery path kept it.
+func TestCancelReconcileKeepsStoppingOnEscalation(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	item := cancelReconcileItem(t, s, FactoryEffect{ID: "seed-1", Kind: "seed", WorkerRole: "implementer"}, cancelReason, func(i *FactoryItem) {
+		i.State = "stopping"
+	})
+	obs := cancelIdleObservation()
+	obs.HeadSHA = "other"
+	got, _ := cancelReconcileIn(t, s, item, obs)
+
+	if got.Decision == nil || got.Decision.Kind != "recovery" {
+		t.Fatalf("decision = %+v, want the recovery question for the person", got.Decision)
+	}
+	if got.State != "stopping" {
+		t.Fatalf("state = %q, want the item to stay in its stop", got.State)
+	}
+}
+
+// TestCancelReconcileEscalatesOncePerEffect covers the escalation entry: an
+// effect the pass left to a person is journalled once, so a later recovery
+// pass raises no duplicate entry and no further question for it (D2).
+func TestCancelReconcileEscalatesOncePerEffect(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	item := cancelReconcileItem(t, s, FactoryEffect{ID: "seed-1", Kind: "seed", WorkerRole: "implementer"}, cancelReason, nil)
+	obs := cancelIdleObservation()
+	obs.HeadSHA = "other"
+	first, _ := cancelReconcileIn(t, s, item, obs)
+	if first.Decision == nil || first.Decision.Kind != "recovery" {
+		t.Fatalf("decision = %+v, want the recovery question for the person", first.Decision)
+	}
+	second, _ := cancelReconcileIn(t, s, first, obs)
+
+	count := 0
+	for _, h := range second.History {
+		if h.Kind == factoryCancelReconciledEvent && h.EffectID == "seed-1" {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("cancel_reconciled entries for the seed = %d, want the one the escalation wrote: %+v", count, second.History)
+	}
+	if second.Decision == nil || second.Decision.Kind != "recovery" || second.Decision.Reason != first.Decision.Reason {
+		t.Fatalf("the second pass replaced the question: %+v, want %+v", second.Decision, first.Decision)
+	}
+}
+
+// TestCancelReconcileSettlesReadyThatDidNotTake covers a cancelled set_ready
+// whose observation shows the pull request still open and still draft at the
+// head and base the step was derived for: the draft flag is proof the step
+// never reached the pull request, so it is settled as one that did not run
+// rather than sent to a person (D1 point 4).
+func TestCancelReconcileSettlesReadyThatDidNotTake(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	item := cancelReconcileItem(t, s, FactoryEffect{
+		ID: "set_ready-1", Kind: "set_ready", WorkerRole: "implementer",
+		ExpectedHead: "head", ExpectedBase: "base",
+	}, cancelReason, func(i *FactoryItem) {
+		i.PRs = []FactoryPR{{Number: 1, NodeID: "node-1", HeadRef: i.Branch, BaseRef: "main", State: "open", Draft: true, HeadSHA: "head", BaseSHA: "base"}}
+	})
+	obs := cancelIdleObservation()
+	obs.PR = &FactoryPR{Number: 1, HeadRef: item.Branch, BaseRef: "main", State: "open", Draft: true, HeadSHA: "head", BaseSHA: "base"}
+	got, _ := cancelReconcileIn(t, s, item, obs)
+
+	last := got.Effects[len(got.Effects)-1]
+	if last.Status != "completed" || last.Outcome == nil || !last.Outcome.Confirmed {
+		t.Fatalf("the ready step that never took was not settled: %+v", last)
+	}
+	if !strings.Contains(last.Outcome.Error, "set_ready") || !strings.Contains(last.Outcome.Error, "did not run") {
+		t.Fatalf("the ready step's outcome = %+v, want the proof that it did not run", last.Outcome)
+	}
+	if got.Decision != nil {
+		t.Fatalf("a ready step the observation proved did not take raised a decision: %+v", got.Decision)
+	}
+	event, ok := cancelHistoryEvent(got, factoryCancelReconciledEvent, "set_ready-1")
+	if !ok || !strings.Contains(event.Message, "is sent again") {
+		t.Fatalf("the cancel_reconciled entry = %q, want it to say the step is sent again", event.Message)
+	}
+}
+
+// TestCancelReconcileSettlesDraftThatDidNotTake covers the mirror of the
+// ready proof: a cancelled set_draft whose pull request still stands open and
+// not draft at the recorded head and base never reached the pull request.
+func TestCancelReconcileSettlesDraftThatDidNotTake(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	item := cancelReconcileItem(t, s, FactoryEffect{
+		ID: "set_draft-1", Kind: "set_draft", WorkerRole: "implementer",
+		ExpectedHead: "head", ExpectedBase: "base",
+	}, cancelReason, func(i *FactoryItem) {
+		i.PRs = []FactoryPR{{Number: 1, NodeID: "node-1", HeadRef: i.Branch, BaseRef: "main", State: "open", Draft: false, HeadSHA: "head", BaseSHA: "base"}}
+	})
+	obs := cancelIdleObservation()
+	obs.PR = &FactoryPR{Number: 1, HeadRef: item.Branch, BaseRef: "main", State: "open", Draft: false, HeadSHA: "head", BaseSHA: "base"}
+	got, _ := cancelReconcileIn(t, s, item, obs)
+
+	last := got.Effects[len(got.Effects)-1]
+	if last.Status != "completed" || last.Outcome == nil || !last.Outcome.Confirmed {
+		t.Fatalf("the draft step that never took was not settled: %+v", last)
+	}
+	if !strings.Contains(last.Outcome.Error, "set_draft") || !strings.Contains(last.Outcome.Error, "did not run") {
+		t.Fatalf("the draft step's outcome = %+v, want the proof that it did not run", last.Outcome)
+	}
+	if got.Decision != nil {
+		t.Fatalf("a draft step the observation proved did not take raised a decision: %+v", got.Decision)
 	}
 }

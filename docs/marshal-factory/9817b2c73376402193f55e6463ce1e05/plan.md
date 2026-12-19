@@ -38,7 +38,7 @@ unverifiable.
 - [ ] Handle lifecycle/read-only effects (`park`, `resume`, `rerun`, `describe`)
   inside `reconcile` when `!c.executing(e.ID)`, journaling `cancel_reconciled`
   and completing or clearing with a confirmed outcome as specified in D1.
-- **Verify** `scripts/test.sh quick ./web/bridge -run 'TestCancelReconcile|TestFactoryJournalBytesStable|TestWebIsStdlibOnly'`
+- **Verify** `scripts/test.sh quick ./web/bridge -run 'TestCancelReconcile|TestFactoryEffectWithoutDelegatedTurnKeepsLegacyBytes|TestWebIsStdlibOnly'`
 
 ## Task 2 — Re-dispatch un-admitted cancelled worker turns safely
 

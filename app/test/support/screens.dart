@@ -181,6 +181,7 @@ import 'package:marshal_app/src/ui/pulls/pulls_place.dart';
 import 'package:marshal_app/src/ui/shell/first_run.dart';
 import 'package:marshal_app/src/ui/shell/placeholder.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
+import 'package:marshal_app/src/ui/thread/child_panel.dart';
 import 'package:marshal_app/src/ui/thread/command_result.dart';
 import 'package:marshal_app/src/ui/factory/approve_together_sheet.dart';
 import 'package:marshal_app/src/ui/factory/checks_tab.dart';
@@ -4682,6 +4683,18 @@ final screens = <ScreenCase>[
           kind: () => _childScreen(childState: childState, state: kind),
       },
     ),
+  // A child read beside its parent (supervision D3): the parent's own
+  // conversation and the child's panel, with its own messages and the two
+  // controls it names by ID and assignment.
+  for (final childState in ChildState.values)
+    ScreenCase(
+      name: 'a child beside its parent · ${childState.name}',
+      ready: () => _childSideScreen(childState: childState),
+      states: {
+        for (final kind in requiredStates)
+          kind: () => _childSideScreen(childState: childState, state: kind),
+      },
+    ),
   ScreenCase(
     name: 'thread · a send the drain queued',
     ready: () => _threadScreen(
@@ -5391,7 +5404,10 @@ model.Ask _budgetAsk() => model.Ask(
 /// the child is past running — the completion that ended it (agent control,
 /// decision 2: a child's state is read from the parent's tree, and the row
 /// cannot say it — the call returned when the child started).
-StackSnapshot _childParentSnapshot(ChildState state) => StackSnapshot(
+StackSnapshot _childParentSnapshot(
+  ChildState state, {
+  String summaryLine = 'started as subagent 7',
+}) => StackSnapshot(
   sessionID: 's-1',
   rev: 4,
   roots: const ['turn:9'],
@@ -5405,7 +5421,7 @@ StackSnapshot _childParentSnapshot(ChildState state) => StackSnapshot(
           'completion:9',
       ],
     ),
-    const WireNode(
+    WireNode(
       id: 'tool:9',
       kind: 'tool',
       parent: 'turn:9',
@@ -5418,7 +5434,7 @@ StackSnapshot _childParentSnapshot(ChildState state) => StackSnapshot(
           WireCall(
             callID: 'c1',
             target: 'the callers scan',
-            summaryLine: 'started as subagent 7',
+            summaryLine: summaryLine,
           ),
         ],
       ),
@@ -5506,6 +5522,52 @@ Widget _childScreen({required ChildState childState, StateKind? state}) {
     parentTitle: 'Clean up the test fixtures',
     onBack: () {},
     onOpenSubagent: (_) {},
+  );
+}
+
+/// A child read beside its parent (supervision D3): the parent's own
+/// conversation, and the child's panel in the column beside it — its own
+/// messages, its own work plan and the two controls it names by ID and
+/// assignment.
+Widget _childSideScreen({required ChildState childState, StateKind? state}) {
+  final parent = StackStore.seeded(
+    StackSnapshot(
+      sessionID: 's-1',
+      rev: 4,
+      roots: const ['turn:9'],
+      // The launch row's result is short enough for the narrow layout at text
+      // ×2: the kit's tool row holds a long result at its natural width,
+      // which this reference case does not need to repeat.
+      nodes: _childParentSnapshot(childState, summaryLine: 'subagent 7').nodes,
+    ),
+  );
+  final store = StackStore.seeded(_childSnapshot());
+  final child = ChildThreadModel(
+    sessionId: 's-1',
+    subagentId: 7,
+    parent: parent,
+    store: store,
+    steer: (message, requestId) async =>
+        SubagentSteerResult(requestID: requestId, status: 'accepted'),
+    cancel: () async => const SubagentCancelResult(cancelled: true),
+  );
+  // Stopping is the model's own path: the cancel is acknowledged and the
+  // completion has not arrived, which is exactly what the fixture asks for.
+  if (childState == ChildState.stopping) unawaited(child.requestCancel());
+  return ThreadScreen(
+    thread: _threadRef,
+    store: parent,
+    view: ThreadViewState(),
+    state: state,
+    onOpenSubagent: (_) {},
+    side: ChildPanel(
+      child: child,
+      thread: _threadRef,
+      view: ThreadViewState(),
+      onExpand: () {},
+      onClose: () {},
+    ),
+    onCloseSubagent: () {},
   );
 }
 

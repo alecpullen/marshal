@@ -458,9 +458,14 @@ class _ThreadComposerState extends State<ThreadComposer> {
 /// the reason as its tooltip. Nothing here posts the parent's turn — steering
 /// a child is its own call, and the parent's composer stays with the parent.
 class ChildComposer extends StatefulWidget {
-  const ChildComposer({super.key, required this.child});
+  const ChildComposer({super.key, required this.child, this.label});
 
   final ChildThreadModel child;
+
+  /// What the field names as the child it steers, such as
+  /// `#10 · Studio UI/UX` (D3): its ID and the assignment its starting
+  /// row carried, so the target is explicit. Null names it by its label.
+  final String? label;
 
   @override
   State<ChildComposer> createState() => _ChildComposerState();
@@ -492,7 +497,7 @@ class _ChildComposerState extends State<ChildComposer> {
         final canSteer = child.canSteer;
         final composer = Composer(
           controller: _text,
-          hint: 'Steer ${child.label}…',
+          hint: 'Steer ${widget.label ?? child.label}…',
           readOnly: !canSteer,
           readOnlyReason: _whyNot,
           onSend: canSteer

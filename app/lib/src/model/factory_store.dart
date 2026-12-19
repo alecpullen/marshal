@@ -2354,6 +2354,20 @@ class FactoryStore extends ChangeNotifier {
   Future<FactoryItem> reopen(String host, String id) =>
       command(host, id, _command({'kind': 'reopen'}));
 
+  /// Moves the item to [target] between rounds (multi-host factory design
+  /// H5, decision 5): admitted only when the item's latest round is
+  /// published and no worker is running. The next spawn on the new host starts
+  /// fresh from the published head, and the old host is asked to release its
+  /// checkouts.
+  Future<FactoryItem> move(String host, String id, String target) => command(
+    host,
+    id,
+    _command({
+      'kind': 'move',
+      'move': {'host': target},
+    }),
+  );
+
   /// Stops the work, keeping what it produced. It is destructive and the
   /// screen confirms it first. It is not [stop], which stops the poller.
   Future<FactoryItem> stopItem(String host, String id, {String reason = ''}) =>

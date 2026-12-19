@@ -249,6 +249,59 @@ String hostBytesWords(int bytes) {
   return '$sign$size B';
 }
 
+/// Whether an item can be moved to another host (multi-host factory design
+/// H5, decision 5): it is placed on a host, its latest round is published and
+/// no worker is running — a parked worker stopped its runtime — and no step is
+/// in flight.
+bool factoryItemCanMove(FactoryItem item) {
+  if ((item.placement?.name ?? '').trim().isEmpty) return false;
+  if (item.rounds.isEmpty) return false;
+  if (item.rounds.last.headSHA.trim().isEmpty) return false;
+  for (final effect in item.effects) {
+    if (effect.status == 'prepared' ||
+        effect.status == 'dispatched' ||
+        effect.status == 'uncertain') {
+      return false;
+    }
+  }
+  for (final worker in item.workers) {
+    if (!worker.parked) return false;
+  }
+  return true;
+}
+
+/// The hosts an item may move to (multi-host factory design H5, decision 5,
+/// H9): the hosts the home last reported capacity for whose report admits the
+/// item — its project named there, and its workspace where the item needs one —
+/// other than the host it is placed on. A host that reported no capacity is
+/// left out rather than offered: the home places nothing new there.
+List<String> factoryMoveTargets({
+  required FactoryItem item,
+  required List<FactoryHostCapacity> hostCapacities,
+}) {
+  final current = (item.placement?.name ?? '').trim();
+  final config = item.approvals.isNotEmpty
+      ? item.approvals.last.config
+      : item.draft.config;
+  final out = <String>[];
+  for (final cap in hostCapacities) {
+    final host = (cap.host ?? '').trim();
+    if (host.isEmpty || host == current) continue;
+    if (out.contains(host)) continue;
+    final projects = cap.projects ?? const <String>[];
+    if (item.projectRoot.isNotEmpty &&
+        !projects.contains(item.projectRoot)) {
+      continue;
+    }
+    if (!config.native && config.workspace.isNotEmpty) {
+      final workspaces = cap.workspaces ?? const <String>[];
+      if (!workspaces.contains(config.workspace)) continue;
+    }
+    out.add(host);
+  }
+  return out;
+}
+
 /// One row of the queue page's Up next section: a place in the bridge's claim
 /// order, the step it would run there, and whether it starts on the next pass.
 @immutable

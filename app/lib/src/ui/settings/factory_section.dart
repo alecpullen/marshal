@@ -156,12 +156,62 @@ class FactorySection extends StatelessWidget {
           ],
         ),
       ),
+      // The lanes the home stores per host: the operator sets each host's
+      // count here on the home (multi-host factory design H6, H9 decision 5).
+      // A single-host factory that wrote none shows no such block.
+      if (model.hasHostLanes) ...[
+        const SizedBox(height: Space.s16),
+        Box(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text('Lanes per host', style: e.small.tint(e.muted)),
+              const SizedBox(height: Space.s8),
+              for (final host in model.hostLanes.keys) ...[
+                Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: Space.s8,
+                  runSpacing: Space.s8,
+                  children: [
+                    Text(host, style: e.bodyStrong),
+                    IconBtn(
+                      Glyphs.minus,
+                      tooltip: 'One lane fewer on $host',
+                      onTap: model.hostLaneChosen(host) > 1
+                          ? () => model.chooseHostLane(
+                              host,
+                              model.hostLaneChosen(host) - 1,
+                            )
+                          : null,
+                    ),
+                    Text('${model.hostLaneChosen(host)}', style: e.title),
+                    IconBtn(
+                      Glyphs.plus,
+                      tooltip: 'One lane more on $host',
+                      onTap: model.hostLaneChosen(host) < limit
+                          ? () => model.chooseHostLane(
+                              host,
+                              model.hostLaneChosen(host) + 1,
+                            )
+                          : null,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: Space.s8),
+              ],
+            ],
+          ),
+        ),
+      ],
       const SizedBox(height: Space.s16),
       Align(
         alignment: Alignment.centerLeft,
         child: Btn.primary(
           model.saving ? 'Saving' : 'Save the lanes',
-          onTap: model.hasUnsavedEdits && !model.saving ? model.save : null,
+          onTap: (model.hasUnsavedEdits || model.hasUnsavedHostEdits) &&
+                  !model.saving
+              ? model.save
+              : null,
         ),
       ),
       if (note != null) ...[

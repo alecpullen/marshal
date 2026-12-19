@@ -138,6 +138,8 @@ class FloorItemView extends StatefulWidget {
     this.onSteerWorker,
     this.onAskMarshal,
     this.attachCommand,
+    this.moveTargets = const [],
+    this.onMove,
   });
 
   final FloorOrderSummary order;
@@ -262,6 +264,15 @@ class FloorItemView extends StatefulWidget {
   /// The `marshal attach` command for the item's worker, when it has one.
   final String? attachCommand;
 
+  /// The hosts the item may move to now (multi-host factory design H5,
+  /// decision 5, H9): empty when it cannot move — its latest round is not
+  /// published, a worker is running, or no other host admits it.
+  final List<String> moveTargets;
+
+  /// Moves the item to another host. Null leaves the move action off, and it
+  /// is offered only when [moveTargets] names a host.
+  final Future<void> Function(String host)? onMove;
+
   @override
   State<FloorItemView> createState() => _FloorItemViewState();
 }
@@ -355,6 +366,7 @@ class _FloorItemViewState extends State<FloorItemView> {
     final e = Ember.of(context);
     final pin = widget.onTogglePin;
     final close = widget.onClose;
+    final move = widget.onMove;
     final programme = floorProgrammeLine(widget.order);
     final title = widget.order.item.title.trim().isEmpty
         ? widget.order.code
@@ -418,6 +430,28 @@ class _FloorItemViewState extends State<FloorItemView> {
               ],
             ),
           ),
+          // Moving an item between hosts is the home's operator's decision,
+          // offered only when the item can move and another host admits it
+          // (multi-host factory design H5, decision 5, H9).
+          if (move case final move?
+              when widget.moveTargets.isNotEmpty) ...[
+            const SizedBox(width: Space.s8),
+            Menu(
+              choices: [
+                for (final target in widget.moveTargets)
+                  MenuChoice(
+                    target,
+                    'Moves the item to $target between rounds',
+                    onSelect: () => unawaited(move(target)),
+                  ),
+              ],
+              anchor: (context, toggle) => Btn(
+                'Move to…',
+                icon: Glyphs.chevron_down,
+                onTap: toggle,
+              ),
+            ),
+          ],
           if (pin != null) ...[
             const SizedBox(width: Space.s8),
             FloorPinButton(pinned: widget.pinned, onTap: pin),

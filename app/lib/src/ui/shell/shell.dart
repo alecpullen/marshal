@@ -6989,6 +6989,18 @@ class _FloorItemHostState extends State<_FloorItemHost> {
       workerAsk: workerAsk,
       workerAskRole: order.workerAsk?.role ?? '',
       attachCommand: attachCommand,
+      // Moving an item between hosts is the home's operator's decision,
+      // offered only when the item can move and another host admits it
+      // (multi-host factory design H5, decision 5, H9).
+      moveTargets: factoryItemCanMove(item)
+          ? factoryMoveTargets(
+              item: item,
+              hostCapacities: store?.hostCapacities ?? const [],
+            )
+          : const [],
+      onMove: store == null
+          ? null
+          : (target) => _command(() => store.move(host, item.id, target)),
       onOpenItem: widget.onOpenItem,
       onSetPriority: store == null
           ? null

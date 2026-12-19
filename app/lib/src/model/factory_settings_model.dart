@@ -29,6 +29,7 @@ class FactorySettingsModel extends ChangeNotifier {
     String? reason,
     List<FactoryProviderPool> providerPools = const [],
     Map<String, FactoryProviderBudget> providerBudgets = const {},
+    Map<String, int> hostLanes = const {},
   }) : _client = null,
        _eTag = 'v1',
        _loaded = true {
@@ -38,6 +39,8 @@ class FactorySettingsModel extends ChangeNotifier {
     _effectiveReason = reason;
     _providerPools = providerPools;
     _providerBudgets = providerBudgets;
+    _hostLanes = Map.unmodifiable(hostLanes);
+    _hostChosen = Map.of(hostLanes);
     _chosen = _clamp(lanes);
     _opened = _chosen;
   }
@@ -58,6 +61,13 @@ class FactorySettingsModel extends ChangeNotifier {
   int _chosen = 1;
   List<FactoryProviderPool> _providerPools = const [];
   Map<String, FactoryProviderBudget> _providerBudgets = const {};
+
+  /// The lanes the home stores per host as they were read, and the ones on
+  /// screen. A home that never stored per-host lanes has none: its lanes are
+  /// the one setting it always had (multi-host factory design H5, H6).
+  Map<String, int> _hostLanes = const {};
+  Map<String, int> _hostChosen = const {};
+  Map<String, int> _hostOpened = const {};
 
   /// Whether this model has been disposed: a read or save that answers after
   /// its section closed has no listener left to tell.
@@ -118,6 +128,40 @@ class FactorySettingsModel extends ChangeNotifier {
   /// support carries neither, and the section then shows the lanes alone.
   bool get hasPools =>
       _loaded && (_providerPools.isNotEmpty || _providerBudgets.isNotEmpty);
+
+  /// The lanes the home stores per host, in the order it holds them: the
+  /// operator sets each host's lanes here on the home (multi-host factory
+  /// design H6, H9 decision 5). Empty for a single-host factory that never
+  /// wrote them, whose lanes are the one count above.
+  Map<String, int> get hostLanes => _hostLanes;
+
+  /// Whether the home stores lanes per host at all.
+  bool get hasHostLanes => _hostLanes.isNotEmpty;
+
+  /// The count [host] is showing: the one changed here, else the stored one.
+  int hostLaneChosen(String host) => _hostChosen[host] ?? 0;
+
+  /// Whether any host's count is one the home has not accepted.
+  bool get hasUnsavedHostEdits {
+    if (!_loaded) return false;
+    if (_hostChosen.length != _hostOpened.length) return true;
+    for (final entry in _hostChosen.entries) {
+      if (_hostOpened[entry.key] != entry.value) return true;
+    }
+    return false;
+  }
+
+  /// Sets [host]'s count to save, kept between one lane and the [ceiling]: a
+  /// host runs at most what its slots can hold, the same cap as [choose].
+  void chooseHostLane(String host, int lanes) {
+    if (!_hostChosen.containsKey(host)) return;
+    final clamped = _clamp(lanes);
+    if (_hostChosen[host] == clamped) return;
+    _hostChosen = {..._hostChosen, host: clamped};
+    _note = null;
+    _saveError = null;
+    notifyListeners();
+  }
 
   /// Each capped profile in words, in profile order: how many implementer
   /// turns may reserve it, how many requests may be in flight, and the
@@ -208,7 +252,7 @@ class FactorySettingsModel extends ChangeNotifier {
     final chosen = _chosen;
     // Nothing was changed here: a count above the ceiling is shown as the
     // ceiling and kept as it is, so saving it would write a value nobody chose.
-    if (chosen == _opened) return;
+    if (chosen == _opened && !hasUnsavedHostEdits) return;
     _saving = true;
     _saveError = null;
     _note = null;
@@ -218,12 +262,18 @@ class FactorySettingsModel extends ChangeNotifier {
       if (client == null) {
         _lanes = chosen;
         _opened = chosen;
+        _hostLanes = Map.unmodifiable(_hostChosen);
+        _hostOpened = Map.of(_hostChosen);
         _note = _saved(chosen);
       } else {
         _apply(
           await client.putFactoryHostSettings(
             FactoryHostSettings(
               lanes: chosen,
+              // Each host's count is sent as the operator set it: a home that
+              // stores none per host keeps no entries (multi-host factory
+              // design H5, H6, H9 decision 5).
+              hostLanes: _hostChosen.isEmpty ? null : Map.of(_hostChosen),
               // The section edits the lanes alone: the host's pools and caps
               // are sent back as they were read, so saving the lanes never
               // clears a pool or a cap.
@@ -272,6 +322,10 @@ class FactorySettingsModel extends ChangeNotifier {
   /// The settings the bridge answered.
   void _apply(FactoryHostSettingsState state) {
     _lanes = state.settings.lanes;
+    final hosts = state.settings.hostLanes ?? const <String, int>{};
+    _hostLanes = Map.unmodifiable(hosts);
+    _hostChosen = Map.of(hosts);
+    _hostOpened = Map.of(hosts);
     _providerPools = state.settings.providerPools ?? const [];
     _providerBudgets = state.settings.providerBudgets ?? const {};
     _slotLimit = state.slotLimit;

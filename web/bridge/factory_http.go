@@ -44,6 +44,10 @@ type factoryAPI struct {
 var errFactoryConfig = errors.New("factory configuration or capability unsupported")
 var errFactoryInput = errors.New("invalid factory input")
 
+// errFactoryTooLarge is a factory request body past factoryRequestLimit, the
+// 413 too_large class the sibling decoders answer (factory-polish R12).
+var errFactoryTooLarge = errors.New("factory request body too large")
+
 // factoryStudioRevisionActor is the identity a Studio plan-revision command is
 // journalled under. It is derived here, on the server side of the transport:
 // FactoryCommand and FactoryRevisionCommand carry no field that could name an
@@ -90,6 +94,13 @@ type factoryPrioritySetter interface {
 	SetPriorityBatch(FactorySetPriorityRequest, time.Time) ([]FactoryItem, error)
 }
 
+// factoryActorPrioritySetter is the priority setter for a transport that knows
+// the caller (factory-polish R10). It is optional, like factorySourceRefresher,
+// so a narrow fake that only knows the actorless form keeps compiling.
+type factoryActorPrioritySetter interface {
+	SetPriorityBatchFor(FactorySetPriorityRequest, *factoryPrincipal, time.Time) ([]FactoryItem, error)
+}
+
 // SetPriorityBatch moves a whole selection into one queue tier (design D5). It
 // is the Studio's batch control and the shape the MCP tool will take: a person
 // marks a programme high or low in one call, and the members keep their order.
@@ -98,6 +109,17 @@ func (a *factoryAPI) SetPriorityBatch(req FactorySetPriorityRequest, now time.Ti
 		return nil, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable)
 	}
 	return a.store.SetPriorityBatch(req, nil, now)
+}
+
+// SetPriorityBatchFor is the batch priority move as the Studio route takes it
+// (factory-polish R10): the same all-or-nothing store call, journalled under
+// the Studio principal so the priority_changed event carries its actor, like the
+// discard and sources/refresh routes already do.
+func (a *factoryAPI) SetPriorityBatchFor(req FactorySetPriorityRequest, p *factoryPrincipal, now time.Time) ([]FactoryItem, error) {
+	if a == nil || a.store == nil {
+		return nil, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable)
+	}
+	return a.store.SetPriorityBatch(req, p, now)
 }
 
 // SetPriorityAuthorized is the batch priority move as an authenticated MCP
@@ -1246,7 +1268,12 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 		if !factoryDecode(w, r, &body) {
 			return
 		}
-		items, err := setter.SetPriorityBatch(body, time.Now().UTC())
+		items, err := func() ([]FactoryItem, error) {
+			if actor, ok := api.(factoryActorPrioritySetter); ok {
+				return actor.SetPriorityBatchFor(body, studioPrincipal(r.Context()), time.Now().UTC())
+			}
+			return setter.SetPriorityBatch(body, time.Now().UTC())
+		}()
 		if err != nil {
 			// A refusal about one item names it, beside the version it is at
 			// now, so a client can say which one to read again instead of
@@ -1305,6 +1332,17 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 		}
 		if item.Draft.PlanFrom == nil && item.Draft.SpecFrom == nil {
 			factoryWriteError(w, fmt.Errorf("%w: the draft records no source, so there is nothing to refresh", errFactoryInput), id, item.Version)
+			return
+		}
+		// The caller's version is checked before the repository is read: a
+		// stale read is refused with the version the item is at now (factory
+		// polish R11), whether or not the recorded file moved, so a stale
+		// request never costs a fetch and never answers 200 on an unchanged
+		// file. A retry of a refresh that already succeeded is the same call
+		// again and replays the append it made, so it is not stale.
+		if body.ExpectedVersion != item.Version &&
+			!concrete.store.RefreshDraftSourcesReplays(id, body.RequestID, body.ExpectedVersion) {
+			factoryWriteError(w, &factoryStaleError{current: item.Version, expected: body.ExpectedVersion}, id, item.Version)
 			return
 		}
 		refresher, ok := api.(factorySourceRefresher)
@@ -1584,6 +1622,9 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 			factoryWriteError(w, fmt.Errorf("%w: projectRoot must be an absolute path", errFactoryInput), "", 0)
 			return
 		}
+		if !s.factoryRequireRegisteredProject(w, root) {
+			return
+		}
 		version, err := concrete.factorySettingsVersion(r.Context(), root)
 		if err != nil {
 			factoryWriteError(w, err, "", 0)
@@ -1608,6 +1649,9 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 		root := strings.TrimSpace(r.URL.Query().Get("projectRoot"))
 		if root == "" || !filepath.IsAbs(root) {
 			factoryWriteError(w, fmt.Errorf("%w: projectRoot must be an absolute path", errFactoryInput), "", 0)
+			return
+		}
+		if !s.factoryRequireRegisteredProject(w, root) {
 			return
 		}
 		view, err := reader.Defaults(r.Context(), root, nil)
@@ -1692,10 +1736,32 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 		writeJSON(w, 200, controller.factoryHostSettingsState(settings, etag))
 	})
 }
+
+// factoryRequireRegisteredProject refuses a project root the fleet does not know,
+// the same way the sibling project-scoped routes scope their reads
+// (factory-polish R13). It is called only after the root is known to be an
+// absolute path.
+func (s *Server) factoryRequireRegisteredProject(w http.ResponseWriter, root string) bool {
+	if s.fleet == nil || s.fleet.ws == nil {
+		return true
+	}
+	if err := s.fleet.registeredProject(root); err != nil {
+		factoryWriteError(w, fmt.Errorf("%w: project is not registered", ErrFactoryNotFound), "", 0)
+		return false
+	}
+	return true
+}
+
 func factoryDecode(w http.ResponseWriter, r *http.Request, dst any) bool {
 	raw, err := io.ReadAll(io.LimitReader(r.Body, factoryRequestLimit+1))
-	if err != nil || len(raw) > factoryRequestLimit {
-		factoryWriteError(w, fmt.Errorf("%w: body exceeds 2 MiB", errFactoryInput), "", 0)
+	if len(raw) > factoryRequestLimit {
+		factoryWriteError(w, fmt.Errorf("%w: body exceeds 2 MiB", errFactoryTooLarge), "", 0)
+		return false
+	}
+	if err != nil {
+		// A read failure is not the body being over the limit: the old
+		// decoder reported both as "body exceeds 2 MiB" (factory-polish R12).
+		factoryWriteError(w, fmt.Errorf("%w: the request body could not be read", errFactoryInput), "", 0)
 		return false
 	}
 	dec := json.NewDecoder(strings.NewReader(string(raw)))
@@ -1718,6 +1784,8 @@ func factoryWriteError(w http.ResponseWriter, err error, id string, expected uin
 		status, code = 404, "not_found"
 	case errors.Is(err, ErrFactoryConflict):
 		status, code = 409, "conflict"
+	case errors.Is(err, errFactoryTooLarge):
+		status, code = http.StatusRequestEntityTooLarge, "too_large"
 	case errors.Is(err, errFactoryConfig), errors.Is(err, ErrFactoryForgeUnsupported):
 		status, code = 422, "unsupported"
 	case errors.Is(err, ErrFactoryUnavailable), errors.Is(err, ErrFactoryLocked), errors.Is(err, ErrFactoryCorrupt):

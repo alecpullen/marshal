@@ -298,38 +298,43 @@ void main() {
   ) async {
     await pump(tester, item());
     await openTab(tester, 'Changes');
-    // The item is unavailable here, but with no read to retry the tab draws
-    // no control: a button that would do nothing is not drawn (§7).
+    // The host passed no changes widget, so the tab says the branch is not
+    // read rather than claiming the host is down (§7): it is planned, never
+    // drawn as working and offering no control.
     expect(
-      find.text('Read the item again'),
-      findsNothing,
-      reason: 'no retry handler means no retry button',
+      find.text('This Studio does not read a work item’s branch yet.'),
+      findsOneWidget,
     );
+    expect(find.textContaining('unreachable'), findsNothing);
+    expect(find.textContaining('Last seen'), findsNothing);
     expect(
       tester.widget<StateMessage>(find.byType(StateMessage)).kind,
-      StateKind.unavailable,
+      StateKind.planned,
     );
   });
 
-  testWidgets('the Changes tab offers the retry its host gave it', (
+  testWidgets('the Changes tab offers no retry its host gave it', (
     tester,
   ) async {
-    var retried = 0;
     await pumpKit(
       tester,
       WorkItemScreen(
         item: WorkItemView.of('local', item()),
         now: now,
         pulls: const [],
-        onRetry: () => retried++,
+        onRetry: () {},
       ),
       width: 1000,
       height: 2000,
     );
     await openTab(tester, 'Changes');
-    await tester.tap(find.text('Read the item again'));
-    await tester.pump();
-    expect(retried, 1);
+    // Re-reading the item cannot fill the slot the host left empty, so a host
+    // that wired a retry still gets the planned row and no button (§7).
+    expect(find.text('Read the item again'), findsNothing);
+    expect(
+      find.text('This Studio does not read a work item’s branch yet.'),
+      findsOneWidget,
+    );
   });
 
   testWidgets('the Pull requests tab says there is none yet', (tester) async {

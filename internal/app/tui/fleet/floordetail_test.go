@@ -743,15 +743,37 @@ func TestTheStopCopyKeepsTheStudiosWords(t *testing.T) {
 		t.Errorf("the rejected report's body does not name the role: %q", body)
 	}
 
-	title, body = floorStopCopy("recovery", "", "", "", "agent-7")
-	if title != floorLostTrackTitle {
+	title, body = floorStopCopy("recovery", "", "reviewer", "review", "agent-7")
+	if title != "The factory can't confirm whether the review finished" {
 		t.Errorf("the recovery's title is %q", title)
 	}
 	if !strings.Contains(body, "agent-7 is still running") {
 		t.Errorf("the recovery does not name the worker it cannot see: %q", body)
 	}
-	if !strings.Contains(body, "Say it has stopped only if you know it isn't running.") {
+	if !strings.Contains(body, "say it has stopped only if you know it isn't running.") {
 		t.Errorf("the recovery dropped the Studio's caution: %q", body)
+	}
+	if !strings.Contains(body, "Check again") {
+		t.Errorf("the recovery does not explain the safe check-again action: %q", body)
+	}
+
+	title, body = floorStopCopy("recovery", "review_checkout_changed", "", "", "")
+	if title != floorStaleReviewTitle {
+		t.Errorf("the stale-checkout title is %q", title)
+	}
+	if !strings.Contains(body, "replacing it") {
+		t.Errorf("the stale checkout does not say the factory replaces it: %q", body)
+	}
+
+	title, body = floorStopCopy("recovery", "outcome_unconfirmed", "implementer", "restack", "agent-7")
+	if title != "The factory can't confirm whether moving the work onto its new base finished" {
+		t.Errorf("the unconfirmed outcome's title is %q", title)
+	}
+	if !strings.Contains(body, "No worker is involved") || !strings.Contains(body, "retrying") {
+		t.Errorf("the unconfirmed outcome is not the step's own words: %q", body)
+	}
+	if strings.Contains(strings.ToLower(title+body), "lost track") {
+		t.Errorf("the recovery copy still says it lost track: %q %q", title, body)
 	}
 
 	item := floorItemOfSummary(contract.FactoryItemSummary{ID: "item-merge"})

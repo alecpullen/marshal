@@ -257,6 +257,32 @@ type WireBand struct {
 	// has a list, idle or not.
 	Tasks    []WireTask       `json:"tasks,omitempty"`
 	Entities []WireBandEntity `json:"entities,omitempty"`
+
+	// Children is the selected source's live roster as supervision
+	// summaries. It is a pointer so an explicit empty roster ("children": [])
+	// differs from absent: a client must not mistake "no children reported"
+	// for "confirmed none".
+	Children *[]WireChildSummary `json:"children,omitempty"`
+	// Model and Provider name the source's resolved route; both are omitted
+	// when the route is unknown.
+	Model    string `json:"model,omitempty"`
+	Provider string `json:"provider,omitempty"`
+	// EstimatedTokens and MaxTokens are the source's context-pack token
+	// usage; nil when the capacity is unknown.
+	EstimatedTokens *int `json:"estimatedTokens,omitempty"`
+	MaxTokens       *int `json:"maxTokens,omitempty"`
+}
+
+// WireChildSummary is one child the band lists: its numeric identity and
+// status, the text a row shows, its route, and whether it can be opened.
+type WireChildSummary struct {
+	ID        int64  `json:"id"`
+	Status    string `json:"status"`
+	Label     string `json:"label,omitempty"`
+	Headline  string `json:"headline,omitempty"`
+	Model     string `json:"model,omitempty"`
+	Provider  string `json:"provider,omitempty"`
+	Drillable bool   `json:"drillable,omitempty"`
 }
 
 // WireTask is one todo in the Tasks tab, with its share of the transcript.

@@ -1,5 +1,6 @@
 import '../../model/nav_model.dart' show projectName;
 import '../../model/thread_ref.dart' as model;
+import '../../model/thread_view_state.dart';
 import '../kit/kit.dart';
 
 /// A thread's header (design-system.md §5, spec decision 10): project, kind,
@@ -30,6 +31,8 @@ class ThreadHeader extends StatelessWidget {
     this.onInspect,
     this.onHandToFactory,
     this.handToFactoryWhy,
+    this.density = Density.comfortable,
+    this.onDensityChanged,
   });
 
   /// The thread this header names.
@@ -82,6 +85,14 @@ class ThreadHeader extends StatelessWidget {
   /// shows while it is faint: the agent is still writing, it waits on an
   /// answer, it has written no plan, or the host has no factory (§7).
   final String? handToFactoryWhy;
+
+  /// The detail level in force: Conversation, Activity or Detailed. The
+  /// control says its label and offers all three.
+  final Density density;
+
+  /// Switches the detail level. Null hides the control on a screen whose host
+  /// offers no switch.
+  final void Function(Density density)? onDensityChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -171,6 +182,23 @@ class ThreadHeader extends StatelessWidget {
               tooltip: 'Inspector',
               onTap: onInspect,
             ),
+          if (onDensityChanged != null) ...[
+            const SizedBox(width: Space.s6),
+            Menu(
+              choices: [
+                for (final level in Density.values)
+                  MenuChoice(
+                    level.words,
+                    level.about,
+                    onSelect: () => onDensityChanged!(level),
+                  ),
+              ],
+              anchor: (context, toggle) => Tip(
+                message: 'Detail level',
+                child: Btn(density.words, onTap: toggle),
+              ),
+            ),
+          ],
           // Only a planning thread hands a plan off (external agents plan 5,
           // task 7); every other thread draws no such control. On the narrow
           // layout it is an item of the menu, where there is room for it.

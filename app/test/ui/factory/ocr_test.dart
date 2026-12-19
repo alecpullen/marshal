@@ -704,4 +704,155 @@ void main() {
     );
     expect(ocrDisclosureOf(profile), contains('stay outside the verdict'));
   });
+
+  testWidgets('repair range and comparison sit separately from the verdict', (
+    tester,
+  ) async {
+    final item = view(
+      ocrRun: factoryOcrRun(
+        ocrBaseSha: 'a' * 40,
+        ocrHeadSha: 'b' * 40,
+        selected: 1,
+        completed: 1,
+        comparison: {
+          'state': 'available',
+          'beforeSessionId': 'ocr-session-0',
+          'afterSessionId': 'ocr-session-1',
+          'new': [
+            {
+              'path': 'a.go',
+              'explanation': 'new defect',
+              'severity': 'high',
+              'category': 'bug',
+              'startLine': 1,
+            },
+          ],
+          'persisting': [
+            {
+              'path': 'a.go',
+              'explanation': 'moved defect',
+              'severity': 'medium',
+              'startLine': 12,
+            },
+          ],
+          'resolved': [
+            {
+              'path': 'a.go',
+              'explanation': 'gone defect',
+              'severity': 'low',
+              'startLine': 3,
+            },
+          ],
+          'notReviewed': [
+            {
+              'path': '../escape.go',
+              'explanation': 'unrelated path',
+              'severity': 'low',
+              'startLine': 4,
+            },
+          ],
+        },
+      ),
+    );
+    expect(item.ocr!.repairRange, 'aaaaaaa..bbbbbbb');
+    expect(
+      item.ocr!.comparison!.words,
+      '1 new · 1 persisting · 1 resolved · 1 not reviewed',
+    );
+    expect(item.ocr!.comparison!.persisting.single.locationWords, 'a.go:12');
+    expect(item.ocr!.comparison!.notReviewed.single.hasLocation, isFalse);
+
+    await tester.pumpWidget(checks(item));
+    expect(find.text('Repair range'), findsOneWidget);
+    expect(find.text('aaaaaaa..bbbbbbb'), findsOneWidget);
+    expect(find.text('Comparison'), findsOneWidget);
+    expect(find.textContaining('a.go:12'), findsOneWidget);
+    expect(find.textContaining('../escape.go'), findsNothing);
+    // The verdict is unchanged and separate above it.
+    expect(find.text('REVIEW'), findsOneWidget);
+    expect(find.text('The reviewer found nothing.'), findsOneWidget);
+  });
+
+  testWidgets('a partial run never displays resolved', (tester) async {
+    final item = view(
+      ocrRun: factoryOcrRun(
+        state: 'partial',
+        selected: 2,
+        completed: 1,
+        failed: 1,
+        comparison: {
+          'state': 'available',
+          'beforeSessionId': 'ocr-session-0',
+          'afterSessionId': 'ocr-session-1',
+          'resolved': [
+            {
+              'path': 'a.go',
+              'explanation': 'not proven fixed',
+              'severity': 'low',
+              'startLine': 1,
+            },
+          ],
+        },
+      ),
+    );
+    expect(item.ocr!.comparison!.resolved, isEmpty);
+    expect(
+      item.ocr!.comparison!.notReviewed.single.explanation,
+      'not proven fixed',
+    );
+    await tester.pumpWidget(checks(item));
+    expect(find.text('Resolved (1)'), findsNothing);
+    expect(find.text('Not reviewed (1)'), findsOneWidget);
+  });
+
+  testWidgets('an unavailable comparison says why without resolved', (
+    tester,
+  ) async {
+    final item = view(
+      ocrRun: factoryOcrRun(
+        selected: 1,
+        completed: 1,
+        comparison: {
+          'state': 'unavailable',
+          'reasonCode': 'no_session',
+          'afterSessionId': 'ocr-session-1',
+        },
+      ),
+    );
+    expect(item.ocr!.comparison!.available, isFalse);
+    await tester.pumpWidget(checks(item));
+    expect(
+      find.textContaining(
+        'Comparison with the previous session is unavailable (no_session).',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Resolved (1)'), findsNothing);
+  });
+
+  testWidgets('invalid comparison identities stay unavailable', (tester) async {
+    final item = view(
+      ocrRun: factoryOcrRun(
+        selected: 1,
+        completed: 1,
+        comparison: {
+          'state': 'available',
+          'beforeSessionId': 'ocr-session-0',
+          'afterSessionId': 'another-session',
+          'resolved': [
+            {
+              'path': 'a.go',
+              'explanation': 'unverified fix',
+              'severity': 'low',
+              'startLine': 1,
+            },
+          ],
+        },
+      ),
+    );
+    expect(item.ocr!.comparison!.available, isFalse);
+    expect(item.ocr!.comparison!.resolved, isEmpty);
+    await tester.pumpWidget(checks(item));
+    expect(find.text('Resolved (1)'), findsNothing);
+  });
 }

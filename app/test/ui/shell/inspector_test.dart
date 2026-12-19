@@ -57,6 +57,12 @@ void main() {
   Future<void> pumpStudio(
     WidgetTester tester, {
     Size size = const Size(1440, 900),
+    Place initialPlace = const Place(
+      PlaceKind.thread,
+      host: 'local',
+      id: 'a-1',
+    ),
+    List<int>? subagentIds,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
@@ -142,12 +148,14 @@ void main() {
           store: fixture.store,
           inbox: inboxModel,
           threadStore: (thread) => StackStore.seeded(_snapshot(thread.id)),
-          inspectorFor: (host, thread) {
+          inspectorFor: (host, thread, subagentId) {
+            subagentIds?.add(subagentId);
             final models = ThreadInspectorModels(
               fixture.clientFor(host),
               agentId: thread.id,
               sessionId: thread.id,
               root: thread.project,
+              subagentId: subagentId,
             );
             return ThreadInspector(
               state: InspectorState(),
@@ -156,7 +164,7 @@ void main() {
               dispose: models.dispose,
             );
           },
-          initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
+          initialPlace: initialPlace,
         ),
       ),
     );
@@ -215,5 +223,20 @@ void main() {
     await settleIo(tester);
 
     expect(find.text('Inspector'), findsOneWidget);
+  });
+
+  testWidgets('a child place opens its inspector on the child’s identity', (
+    tester,
+  ) async {
+    final subagentIds = <int>[];
+    await pumpStudio(
+      tester,
+      initialPlace: Place.withSubagent(host: 'local', id: 'a-1', subagent: 7),
+      subagentIds: subagentIds,
+    );
+
+    expect(subagentIds, [
+      7,
+    ], reason: 'the child transcript’s inspector reads as that child');
   });
 }

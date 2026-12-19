@@ -34,6 +34,10 @@ type Entry struct {
 	ConfigHash string             `json:"config_hash"`
 	Models     []schema.ModelInfo `json:"models"`
 	FetchedAt  time.Time          `json:"fetched_at"`
+	// ClientVersion is the catalog client_version that produced Models,
+	// for providers whose catalog is gated on a version. Empty means no
+	// version was negotiated.
+	ClientVersion string `json:"client_version,omitempty"`
 }
 
 // Cache is the on-disk shape: provider name to entry.

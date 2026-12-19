@@ -23,10 +23,22 @@ const codexModelsPath = "/codex/models"
 // returned the legacy catalog by 2026-10-19, so the cutoff moves within weeks
 // of a release. 0.163.0 was current on 2026-10-15 and had gone stale by
 // 2026-12-13, when the catalog served it a legacy list. 0.177.4 is the latest
-// codex CLI release on npm (verified 2026-12-13). When Codex models go
-// missing, bump this to the latest CLI release and watch for the
-// legacy-catalog warning fetchLiveModels logs.
+// codex CLI release on npm (verified 2026-12-13).
+//
+// This constant is only the seed: when the catalog looks legacy,
+// fetchLiveModels retries with codexModelsClientVersionCeiling and remembers
+// a version that worked in the model cache, so a seed that has aged out costs
+// one extra request instead of hiding models until someone bumps it. When
+// even the ceiling looks legacy, watch for the warning fetchLiveModels logs.
 const codexModelsClientVersion = "0.177.4"
+
+// codexModelsClientVersionCeiling is the client_version fetchLiveModels
+// retries with after a legacy catalog. Too old a version yields the legacy
+// catalog rather than an error (observed live 2026-10-19), so asking above
+// any release requests the current catalog without waiting for a release to
+// be cut. If the server rejects the ceiling, the seed's legacy catalog is
+// still served.
+const codexModelsClientVersionCeiling = "999.0.0"
 
 // codexModelEntry is one entry in the catalog's models array. Only the
 // fields marshal consumes are decoded; the catalog carries much more
@@ -61,8 +73,7 @@ type codexModelsResponse struct {
 // than failing the picker. Auth failures fall through silently for the same
 // reason — the user learns about a missing login when they try to chat.
 func (p *OpenAICodex) resolveModels(ctx context.Context) []schema.ModelInfo {
-	if models, etag := p.fetchLiveModels(ctx); len(models) > 0 {
-		p.saveModelsToCache(models, etag)
+	if models := p.fetchLiveModels(ctx); len(models) > 0 {
 		return models
 	}
 	if models, ok := p.cachedModels(); ok {
@@ -71,27 +82,79 @@ func (p *OpenAICodex) resolveModels(ctx context.Context) []schema.ModelInfo {
 	return p.staticModels
 }
 
-// fetchLiveModels performs the catalog GET. It returns the filtered list and
-// the X-Models-Etag header (for future conditional requests). Any failure —
-// no token, transport error, non-2xx, malformed body — yields an empty list
-// so the caller falls through to the cache. Failures are logged: Debug for
-// the auth cases the picker deliberately ignores, Warn for the rest. A
-// successful fetch of a legacy-shaped catalog also warns — the server serves
-// it to too-old client versions, and without the warning the missing models
-// are silent.
-func (p *OpenAICodex) fetchLiveModels(ctx context.Context) ([]schema.ModelInfo, string) {
+// fetchLiveModels performs the catalog GETs and records a successful result
+// in the cache. It starts at the client_version a previous fetch negotiated
+// (else the seed), and when the catalog looks legacy it retries with
+// codexModelsClientVersionCeiling. Any failure — no token, transport error,
+// non-2xx, malformed body — yields an empty list so the caller falls
+// through to the cache. Failures are logged: Debug for the auth cases the
+// picker deliberately ignores, Warn for the rest. A fetch that only ever
+// gets a legacy catalog also warns — the server serves it to too-old client
+// versions, and without the warning the missing models are silent.
+func (p *OpenAICodex) fetchLiveModels(ctx context.Context) []schema.ModelInfo {
 	token, err := p.engine.TokenSource(ctx)
 	if err != nil {
 		// Expected while logged out; chat surfaces the missing login.
 		slog.Default().Debug("codex model catalog: no token available", "provider", p.name)
-		return nil, ""
+		return nil
 	}
 
-	u := p.baseURL + codexModelsPath + "?client_version=" + url.QueryEscape(codexModelsClientVersion)
+	seed := codexModelsClientVersion
+	versions := []string{seed}
+	if cached := p.cachedClientVersion(); cached != "" && cached != seed {
+		versions = append([]string{cached}, versions...)
+	}
+	if ceiling := codexModelsClientVersionCeiling; ceiling != seed && ceiling != versions[0] {
+		versions = append(versions, ceiling)
+	}
+
+	var legacyModels []schema.ModelInfo
+	var legacyEtag, legacyVersion string
+	for i, version := range versions {
+		models, etag, legacy, ok := p.fetchCodexCatalog(ctx, token, version, i > 0 && version != seed)
+		if !ok {
+			if version == seed {
+				// A failed seed is the endpoint or auth failing, not the
+				// version gate; a different client_version cannot fix it.
+				break
+			}
+			continue
+		}
+		if legacy {
+			if legacyModels == nil {
+				legacyModels, legacyEtag, legacyVersion = models, etag, version
+			}
+			continue
+		}
+		if version != seed {
+			slog.Default().Debug("codex model catalog: using negotiated client_version",
+				"provider", p.name, "client_version", version)
+		}
+		p.saveModelsToCache(models, etag, version)
+		return models
+	}
+
+	if legacyModels != nil {
+		slog.Default().Warn("codex model catalog looks legacy: no context windows; newer models may be hidden — no client_version up to "+codexModelsClientVersionCeiling+" returned the current catalog",
+			"provider", p.name, "client_version", legacyVersion, "models", len(legacyModels))
+		p.saveModelsToCache(legacyModels, legacyEtag, legacyVersion)
+		return legacyModels
+	}
+	return nil
+}
+
+// fetchCodexCatalog performs one catalog GET at one client_version. It
+// returns the filtered models, the X-Models-Etag header (for future
+// conditional requests), whether the catalog looks legacy, and ok — false on
+// any failure: transport error, non-2xx, malformed body, or a body with no
+// selectable models. quiet lowers failure logs to Debug for the
+// negotiation attempts.
+func (p *OpenAICodex) fetchCodexCatalog(ctx context.Context, token, version string, quiet bool) ([]schema.ModelInfo, string, bool, bool) {
+	u := p.baseURL + codexModelsPath + "?client_version=" + url.QueryEscape(version)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		slog.Default().Warn("codex model catalog: build request", "provider", p.name, "error", err)
-		return nil, ""
+		slog.Default().Warn("codex model catalog: build request", "provider", p.name, "client_version", version, "error", err)
+		return nil, "", false, false
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)
@@ -102,8 +165,9 @@ func (p *OpenAICodex) fetchLiveModels(ctx context.Context) ([]schema.ModelInfo, 
 
 	resp, err := p.httpClient.Do(req)
 	if err != nil {
-		slog.Default().Warn("codex model catalog: request failed", "provider", p.name, "error", err)
-		return nil, ""
+		codexCatalogFailure(ctx, quiet, "codex model catalog: request failed",
+			"provider", p.name, "client_version", version, "error", err)
+		return nil, "", false, false
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -112,26 +176,35 @@ func (p *OpenAICodex) fetchLiveModels(ctx context.Context) ([]schema.ModelInfo, 
 			// handles re-auth; the picker stays quiet by design.
 			slog.Default().Debug("codex model catalog: unauthorized", "provider", p.name, "status", resp.StatusCode)
 		} else {
-			slog.Default().Warn("codex model catalog: unexpected status", "provider", p.name, "status", resp.StatusCode)
+			codexCatalogFailure(ctx, quiet, "codex model catalog: unexpected status",
+				"provider", p.name, "client_version", version, "status", resp.StatusCode)
 		}
-		return nil, ""
+		return nil, "", false, false
 	}
 
 	var parsed codexModelsResponse
 	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
-		slog.Default().Warn("codex model catalog: malformed body", "provider", p.name, "error", err)
-		return nil, ""
+		codexCatalogFailure(ctx, quiet, "codex model catalog: malformed body",
+			"provider", p.name, "client_version", version, "error", err)
+		return nil, "", false, false
 	}
 	models := filterCodexModels(parsed.Models)
 	if len(models) == 0 {
-		slog.Default().Warn("codex model catalog: no selectable models", "provider", p.name, "entries", len(parsed.Models))
-		return nil, ""
+		codexCatalogFailure(ctx, quiet, "codex model catalog: no selectable models",
+			"provider", p.name, "client_version", version, "entries", len(parsed.Models))
+		return nil, "", false, false
 	}
-	if catalogLooksLegacy(parsed.Models) {
-		slog.Default().Warn("codex model catalog looks legacy: no context windows; newer models may be hidden from this client_version — bump codexModelsClientVersion",
-			"provider", p.name, "client_version", codexModelsClientVersion, "models", len(models))
+	return models, resp.Header.Get("X-Models-Etag"), catalogLooksLegacy(parsed.Models), true
+}
+
+// codexCatalogFailure logs a failed catalog attempt: Warn for the seed,
+// Debug for a negotiation attempt.
+func codexCatalogFailure(ctx context.Context, quiet bool, msg string, args ...any) {
+	level := slog.LevelWarn
+	if quiet {
+		level = slog.LevelDebug
 	}
-	return models, resp.Header.Get("X-Models-Etag")
+	slog.Default().Log(ctx, level, msg, args...)
 }
 
 // catalogLooksLegacy reports whether a fetched catalog carries no context
@@ -206,17 +279,34 @@ func (p *OpenAICodex) cachedModels() ([]schema.ModelInfo, bool) {
 	return c.Lookup(p.name, p.provCfg, modelcache.DefaultTTL, time.Now())
 }
 
+// cachedClientVersion returns the catalog client_version a previous fetch
+// negotiated for this provider, or "" when none is recorded. It ignores the
+// model cache's TTL: the version is a negotiation hint, and a stale one is
+// simply tried and falls back to the seed when it stops working.
+func (p *OpenAICodex) cachedClientVersion() string {
+	if p.dataDir == "" {
+		return ""
+	}
+	c := modelcache.Load(p.dataDir)
+	e, ok := c.Providers[p.name]
+	if !ok || e.ConfigHash != modelcache.HashProvider(p.provCfg) {
+		return ""
+	}
+	return e.ClientVersion
+}
+
 // saveModelsToCache records a successful live fetch. Cache writes are
 // best-effort: a failure costs a re-fetch next launch, nothing more.
-func (p *OpenAICodex) saveModelsToCache(models []schema.ModelInfo, etag string) {
+func (p *OpenAICodex) saveModelsToCache(models []schema.ModelInfo, etag, clientVersion string) {
 	if p.dataDir == "" {
 		return
 	}
 	c := modelcache.Load(p.dataDir)
 	c.Providers[p.name] = modelcache.Entry{
-		ConfigHash: modelcache.HashProvider(p.provCfg),
-		Models:     models,
-		FetchedAt:  time.Now(),
+		ConfigHash:    modelcache.HashProvider(p.provCfg),
+		Models:        models,
+		FetchedAt:     time.Now(),
+		ClientVersion: clientVersion,
 	}
 	_ = modelcache.Save(p.dataDir, c)
 	// The etag is recorded for a future conditional-request optimization;

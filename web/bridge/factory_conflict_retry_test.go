@@ -84,7 +84,7 @@ func (f *conflictSeam) Execute(ctx context.Context, i FactoryItem, e FactoryEffe
 // the item moved on, or a concurrent writer won the write the effect was making
 // — reached finishEffect, matched neither the confirmed nor the refused
 // classifications, and was journalled as an uncertain effect with a "recovery"
-// decision. The Studio renders that as "The factory lost track of the worker",
+// decision. The Studio rendered that as "The factory lost track of the worker",
 // so nine items told a person the factory had lost a worker it never lost.
 //
 // A conflict is not an unknown outcome: nothing about the work is in doubt, and

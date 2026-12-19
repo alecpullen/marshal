@@ -199,6 +199,7 @@ func stackIsTheSharedProjection(t *testing.T, open func(t *testing.T, d service.
 		t.Errorf("SubagentID = %d, want 0", got.SubagentID)
 	}
 	want := viewmodel.ProjectState(state, false, state.Now()).Tree
+	service.ApplyBandEvidence(&want, service.BandEvidenceOf(state))
 	sameJSON(t, "Roots", got.Roots, want.Roots)
 	sameJSON(t, "Nodes", got.Nodes, want.Nodes)
 	if len(got.Nodes) == 0 || got.Nodes[len(got.Nodes)-1].Kind != acpwire.KindBand {
@@ -324,6 +325,7 @@ func transcriptChangesReachTheMirror(t *testing.T, open func(t *testing.T, d ser
 			row.change(t, st, idOf)
 
 			want := viewmodel.ProjectState(st, false, st.Now()).Tree
+			service.ApplyBandEvidence(&want, service.BandEvidenceOf(st))
 			sameEncoded := func(a, b any) bool {
 				aJSON, err := json.Marshal(a)
 				if err != nil {

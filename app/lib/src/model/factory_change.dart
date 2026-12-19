@@ -33,7 +33,30 @@ String? changeWords(FactoryItem? before, FactoryItem after) {
   if (after.pRs.length != before.pRs.length) {
     return 'Its pull request changed.';
   }
+  if (_ocrMovement(before) != _ocrMovement(after)) {
+    return 'The review comparison changed.';
+  }
   return null;
+}
+
+/// The OCR repair range and comparison as the item holds them, in a comparable
+/// form, so a movement said as what changed never changes the gate.
+String _ocrMovement(FactoryItem item) {
+  if (item.rounds.isEmpty) return '';
+  final run = item.rounds.last.ocrRun;
+  if (run == null) return '';
+  final c = run.comparison;
+  return [
+    run.ocrBaseSHA ?? '',
+    run.ocrHeadSHA ?? '',
+    c?.state ?? '',
+    c?.beforeSessionID ?? '',
+    c?.afterSessionID ?? '',
+    '${c?.new_?.length ?? 0}',
+    '${c?.persisting?.length ?? 0}',
+    '${c?.resolved?.length ?? 0}',
+    '${c?.notReviewed?.length ?? 0}',
+  ].join(':');
 }
 
 bool _complete(FactoryItem item) => item.completion?.status == 'complete';

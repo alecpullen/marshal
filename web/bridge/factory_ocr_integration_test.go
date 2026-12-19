@@ -755,3 +755,276 @@ func TestFactoryOCRAssistedTransition(t *testing.T) {
 		}
 	}
 }
+
+func ocrComparisonFinding(path, content string, line int) map[string]any {
+	return map[string]any{
+		"path": path, "explanation": content, "severity": "high", "category": "bug",
+		"startLine": line, "endLine": line,
+	}
+}
+
+func ocrComparisonResult(state string, coverage map[string]any, comparison map[string]any) json.RawMessage {
+	raw, _ := json.Marshal(map[string]any{
+		"state": state, "runId": "run-2", "engineVersion": "0.1.0",
+		"provider": "local", "model": "qwen3-coder", "ocrSessionId": "ocr-session-2",
+		"coverage": coverage, "elapsedMs": 12, "findings": []any{},
+		"usage":      map[string]any{"inputTokens": 1, "outputTokens": 1, "totalTokens": 2},
+		"comparison": comparison,
+	})
+	return raw
+}
+
+// TestFactoryOCRComparison covers the bounded repair comparison (factory OCR
+// D6): all four buckets with both run identities, a partial run never showing
+// resolved, an unavailable comparison, invalid identities, a persisting finding
+// whose line moved, the comparison only in assisted prompts, earlier unresolved
+// findings still reaching Marshal, and no change to convergence or acceptance.
+func TestFactoryOCRComparison(t *testing.T) {
+	root, base, head := ocrShadowRepo(t)
+	fullCoverage := map[string]any{"selected": 2, "completed": 2, "completedPaths": []string{"a.go", "unrelated.go"}}
+	available := func() map[string]any {
+		return map[string]any{
+			"state": "available", "beforeSessionId": "ocr-session-1", "afterSessionId": "ocr-session-2",
+			"new":         []any{ocrComparisonFinding("a.go", "new one", 1)},
+			"persisting":  []any{ocrComparisonFinding("a.go", "MOVED_MARKER", 12)},
+			"resolved":    []any{ocrComparisonFinding("a.go", "fixed one", 3)},
+			"notReviewed": []any{ocrComparisonFinding("unrelated.go", "unrelated one", 4)},
+		}
+	}
+
+	t.Run("all four buckets persist with both run identities and stay out of shadow prompts", func(t *testing.T) {
+		fx := newOCRShadowFixture(t, root, base, head, ocrShadowConfig())
+		fx.defaultReviewScript(t)
+		fx.tr.results["session/ocr_review"] = ocrComparisonResult("complete", fullCoverage, available())
+		out, err := fx.run(context.Background())
+		if err != nil || out.Report == nil || out.Report.Outcome != "complete" {
+			t.Fatalf("review = %+v, %v", out, err)
+		}
+		c := fx.ocrRun(t).Comparison
+		if c == nil || c.State != "available" || c.BeforeSessionID != "ocr-session-1" || c.AfterSessionID != "ocr-session-2" {
+			t.Fatalf("comparison = %+v", c)
+		}
+		if len(c.New) != 1 || len(c.Persisting) != 1 || len(c.Resolved) != 1 || len(c.NotReviewed) != 1 {
+			t.Fatalf("buckets = %+v", c)
+		}
+		if c.Persisting[0].StartLine != 12 || c.Persisting[0].Explanation != "MOVED_MARKER" {
+			t.Fatalf("moved persisting finding = %+v", c.Persisting[0])
+		}
+		if c.NotReviewed[0].Path != "unrelated.go" {
+			t.Fatalf("unrelated change = %+v, want not reviewed", c.NotReviewed[0])
+		}
+		if prompt := fx.sentPrompt(t); strings.Contains(prompt, "MOVED_MARKER") {
+			t.Fatal("shadow prompt carried the comparison evidence")
+		}
+	})
+
+	t.Run("assisted prompt carries the comparison as evidence only", func(t *testing.T) {
+		fx := newOCRShadowFixture(t, root, base, head, ocrAttribAssistedConfig())
+		fx.defaultReviewScript(t)
+		fx.tr.results["session/ocr_review"] = ocrComparisonResult("complete", fullCoverage, available())
+		out, err := fx.run(context.Background())
+		if err != nil || out.Report == nil {
+			t.Fatalf("assisted review = %+v, %v", out, err)
+		}
+		prompt := fx.sentPrompt(t)
+		if !strings.Contains(prompt, "MOVED_MARKER") || !strings.Contains(prompt, "advisory evidence only") {
+			t.Fatalf("assisted prompt did not render the comparison as quoted evidence")
+		}
+	})
+
+	t.Run("a partial run reports resolved findings unreviewed", func(t *testing.T) {
+		fx := newOCRShadowFixture(t, root, base, head, ocrShadowConfig())
+		fx.defaultReviewScript(t)
+		partial := map[string]any{"selected": 2, "completed": 1, "failed": 1, "completedPaths": []string{"a.go"}}
+		fx.tr.results["session/ocr_review"] = ocrComparisonResult("partial", partial, available())
+		out, err := fx.run(context.Background())
+		if err != nil || out.Report == nil {
+			t.Fatalf("partial review = %+v, %v", out, err)
+		}
+		c := fx.ocrRun(t).Comparison
+		if c == nil || c.State != "available" || len(c.Resolved) != 0 || len(c.NotReviewed) != 2 {
+			t.Fatalf("partial comparison = %+v, want resolved moved to unreviewed", c)
+		}
+	})
+
+	t.Run("no session leaves the comparison unavailable", func(t *testing.T) {
+		fx := newOCRShadowFixture(t, root, base, head, ocrShadowConfig())
+		fx.defaultReviewScript(t)
+		fx.tr.results["session/ocr_review"] = ocrComparisonResult("complete", fullCoverage, map[string]any{
+			"state": "unavailable", "reasonCode": "no_session", "afterSessionId": "ocr-session-2",
+		})
+		out, err := fx.run(context.Background())
+		if err != nil || out.Report == nil || out.Report.Outcome != "complete" {
+			t.Fatalf("review without a previous session = %+v, %v", out, err)
+		}
+		c := fx.ocrRun(t).Comparison
+		if c == nil || c.State != "unavailable" || c.ReasonCode != "no_session" ||
+			len(c.New) != 0 || len(c.Persisting) != 0 || len(c.Resolved) != 0 || len(c.NotReviewed) != 0 {
+			t.Fatalf("unavailable comparison = %+v", c)
+		}
+	})
+
+	t.Run("invalid comparison identities stay unavailable", func(t *testing.T) {
+		fx := newOCRShadowFixture(t, root, base, head, ocrShadowConfig())
+		fx.defaultReviewScript(t)
+		bad := available()
+		bad["afterSessionId"] = "another-session"
+		fx.tr.results["session/ocr_review"] = ocrComparisonResult("complete", fullCoverage, bad)
+		out, err := fx.run(context.Background())
+		if err != nil || out.Report == nil {
+			t.Fatalf("review with invalid comparison ids = %+v, %v", out, err)
+		}
+		c := fx.ocrRun(t).Comparison
+		if c == nil || c.State != "unavailable" || c.ReasonCode != "identity_mismatch" ||
+			len(c.New) != 0 || len(c.Persisting) != 0 || len(c.Resolved) != 0 || len(c.NotReviewed) != 0 {
+			t.Fatalf("invalid comparison = %+v", c)
+		}
+	})
+
+	t.Run("earlier unresolved findings still reach Marshal", func(t *testing.T) {
+		root, shas := ocrRangeRepo(t, "base", "previous", "head")
+		base, previous, head := shas[0], shas[1], shas[2]
+		round1 := ocrRangeRound(1, 1, base, previous)
+		round1.Review = &FactoryReport{
+			Outcome: "complete", HeadSHA: previous, BaseSHA: base, InputsAccessible: true,
+			Findings: []ReviewFinding{{Title: "Earlier unresolved defect", Severity: "should-fix", Path: "a.go", Line: 1}},
+		}
+		round2 := ocrRangeRound(2, 1, base, head)
+		fx := ocrRangeFixture(t, root, base, head,
+			[]FactoryRound{round1, round2}, ocrRangeReview(2, 1, base, head), nil)
+		fx.answer = func(factorySynthRequest) (factorySynthResponse, error) {
+			accessible := true
+			return factorySynthResponse{
+				Outcome: "complete", Summary: "reviewed",
+				InputsAccessible: &accessible,
+				Findings:         []factorySynthFinding{},
+				FindingAnswers:   []FindingAnswer{{ID: "1/0", Fixed: true}},
+			}, nil
+		}
+		fx.tr.results["session/ocr_review"] = ocrComparisonResult("complete", map[string]any{"selected": 1, "completed": 1, "completedPaths": []string{"a.go"}}, available())
+		out, err := fx.run(context.Background())
+		if err != nil || out.Report == nil || out.Report.Outcome != "complete" {
+			t.Fatalf("repair review = %+v, %v", out, err)
+		}
+		if len(fx.synth) == 0 {
+			t.Fatal("no synthesis request was sent to Marshal")
+		}
+		synth, _ := json.Marshal(fx.synth[0])
+		if !strings.Contains(string(synth), "Earlier unresolved defect") {
+			t.Fatalf("earlier unresolved findings never reached Marshal: %s", synth)
+		}
+		if c := fx.ocrRun(t).Comparison; c == nil || c.State != "available" {
+			t.Fatalf("comparison = %+v", c)
+		}
+	})
+
+	t.Run("the comparison leaves convergence and acceptance unchanged", func(t *testing.T) {
+		off := newOCRShadowFixture(t, root, base, head, ocrShadowConfig())
+		on := newOCRShadowFixture(t, root, base, head, ocrShadowConfig())
+		off.defaultReviewScript(t)
+		on.defaultReviewScript(t)
+		on.tr.results["session/ocr_review"] = ocrComparisonResult("complete", fullCoverage, available())
+		offOut, err := off.run(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		onOut, err := on.run(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		offReport, _ := json.Marshal(offOut.Report)
+		onReport, _ := json.Marshal(onOut.Report)
+		norm := func(s string, item FactoryItem) string { return strings.ReplaceAll(s, item.ID, "<item>") }
+		if norm(string(offReport), off.item) != norm(string(onReport), on.item) {
+			t.Fatalf("review report changed under a comparison:\noff: %s\non: %s", offReport, onReport)
+		}
+		now := time.Date(2026, 12, 16, 12, 30, 0, 0, time.UTC)
+		offDone, err := CompleteFactoryEffect(off.item, "review-1", offOut, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		onDone, err := CompleteFactoryEffect(on.item, "review-1", onOut, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if offDone.State != onDone.State || offDone.Stage != onDone.Stage ||
+			(offDone.Decision == nil) != (onDone.Decision == nil) ||
+			offDone.BacklogEntryID != onDone.BacklogEntryID {
+			t.Fatalf("gate changed under a comparison: off=%s/%s/%q on=%s/%s/%q",
+				offDone.State, offDone.Stage, offDone.BacklogEntryID, onDone.State, onDone.Stage, onDone.BacklogEntryID)
+		}
+	})
+
+	t.Run("a truncated comparison keeps resolved unreviewed and finishes the run", func(t *testing.T) {
+		fx := newOCRShadowFixture(t, root, base, head, ocrShadowConfig())
+		fx.defaultReviewScript(t)
+		truncated := available()
+		long := ocrComparisonFinding("a.go", "fixed one", 3)
+		long["category"] = strings.Repeat("c", factoryOCRMaxCategoryBytes+16)
+		truncated["resolved"] = []any{long}
+		fx.tr.results["session/ocr_review"] = ocrComparisonResult("complete", fullCoverage, truncated)
+		out, err := fx.run(context.Background())
+		if err != nil || out.Report == nil || out.Report.Outcome != "complete" {
+			t.Fatalf("review with a truncated comparison = %+v, %v", out, err)
+		}
+		run := fx.ocrRun(t)
+		if run == nil || run.State != factoryOCRStatePartial || !run.Truncated {
+			t.Fatalf("truncated comparison run = %+v, want partial and truncated", run)
+		}
+		c := run.Comparison
+		if c == nil || c.State != "available" || len(c.Resolved) != 0 || len(c.NotReviewed) != 2 {
+			t.Fatalf("truncated comparison = %+v, want resolved moved to unreviewed", c)
+		}
+	})
+
+	t.Run("a failed, skipped or unavailable run keeps no available comparison evidence", func(t *testing.T) {
+		for _, state := range []string{factoryOCRStateFailed, factoryOCRStateSkipped, factoryOCRStateUnavailable} {
+			fx := newOCRShadowFixture(t, root, base, head, ocrShadowConfig())
+			fx.defaultReviewScript(t)
+			fx.tr.results["session/ocr_review"] = ocrComparisonResult(state, fullCoverage, available())
+			out, err := fx.run(context.Background())
+			if err != nil || out.Report == nil || out.Report.Outcome != "complete" {
+				t.Fatalf("review with a %s ocr run = %+v, %v", state, out, err)
+			}
+			run := fx.ocrRun(t)
+			if run == nil || run.State != state {
+				t.Fatalf("%s run = %+v", state, run)
+			}
+			c := run.Comparison
+			if c != nil && (c.State != "unavailable" || len(c.New) != 0 || len(c.Persisting) != 0 ||
+				len(c.Resolved) != 0 || len(c.NotReviewed) != 0) {
+				t.Fatalf("%s run comparison = %+v, want unavailable with no findings", state, c)
+			}
+		}
+	})
+
+	t.Run("a rejected finish is surfaced instead of leaving the run running", func(t *testing.T) {
+		fx := newOCRShadowFixture(t, root, base, head, ocrShadowConfig())
+		fx.defaultReviewScript(t)
+		prev := fx.tr.onRequest
+		stopErr := make(chan error, 1)
+		fx.tr.onRequest = func(method string) error {
+			if method == "session/ocr_review" {
+				current, err := fx.store.Get(fx.item.ID)
+				if err == nil {
+					_, err = fx.store.Update(current.ID, "stop-during-ocr", current.Version, json.RawMessage(`{"seed":"stop"}`), func(dst *FactoryItem) error {
+						dst.State = "stopped"
+						return nil
+					}, time.Now().UTC())
+				}
+				stopErr <- err
+			}
+			if prev != nil {
+				return prev(method)
+			}
+			return nil
+		}
+		_, runErr := fx.run(context.Background())
+		if err := <-stopErr; err != nil {
+			t.Fatalf("stop item during ocr: %v", err)
+		}
+		if runErr == nil {
+			t.Fatal("a rejected finish was silently ignored")
+		}
+	})
+}

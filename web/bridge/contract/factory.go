@@ -986,6 +986,48 @@ type FactoryOCRRun struct {
 	Usage            *FactoryOCRUsage    `json:"usage,omitempty"`
 	Findings         []FactoryOCRFinding `json:"findings,omitempty"`
 	Truncated        bool                `json:"truncated,omitempty"`
+	// OCRBaseSHA and OCRHeadSHA are the range the OCR run reviewed when it
+	// differs from the approved range (factory OCR D6): a repair round reviews
+	// from the previous complete review head of the same approval, only when
+	// that head is an ancestor of HeadSHA. They are omitted when the run
+	// reviewed the approved range, so a run journalled before them replays
+	// unchanged.
+	OCRBaseSHA string `json:"ocrBaseSha,omitempty"`
+	OCRHeadSHA string `json:"ocrHeadSha,omitempty"`
+	// Comparison is the bounded comparison of this session with the previous
+	// compatible retained session (factory OCR D6). It is evidence only: it
+	// never changes the report, the repair gate, convergence or acceptance.
+	// It is omitted when no comparison was recorded, so a run journalled
+	// before it existed replays unchanged.
+	Comparison *FactoryOCRComparison `json:"comparison,omitempty"`
+}
+
+// FactoryOCRComparisonFinding is one bounded finding of the comparison: a
+// repository-relative path, its category and severity (unknown kept explicit),
+// an optional line range and its bounded explanation.
+type FactoryOCRComparisonFinding struct {
+	Path        string `json:"path,omitempty"`
+	Category    string `json:"category,omitempty"`
+	Severity    string `json:"severity,omitempty"`
+	StartLine   int    `json:"startLine,omitempty"`
+	EndLine     int    `json:"endLine,omitempty"`
+	Explanation string `json:"explanation,omitempty"`
+}
+
+// FactoryOCRComparison is the bounded comparison of two compatible OCR
+// sessions: both session identities and the four advisory categories. Resolved
+// is present only when the run's actual reviewed coverage proves the earlier
+// findings were re-checked; otherwise those findings are NotReviewed or the
+// comparison is unavailable.
+type FactoryOCRComparison struct {
+	State           string                        `json:"state"`
+	ReasonCode      string                        `json:"reasonCode,omitempty"`
+	BeforeSessionID string                        `json:"beforeSessionId,omitempty"`
+	AfterSessionID  string                        `json:"afterSessionId,omitempty"`
+	New             []FactoryOCRComparisonFinding `json:"new,omitempty"`
+	Persisting      []FactoryOCRComparisonFinding `json:"persisting,omitempty"`
+	Resolved        []FactoryOCRComparisonFinding `json:"resolved,omitempty"`
+	NotReviewed     []FactoryOCRComparisonFinding `json:"notReviewed,omitempty"`
 }
 
 // FactoryDelegatedTurn is one worker turn's delegated child work: the children
@@ -1079,6 +1121,14 @@ type FactoryEffect struct {
 	// It is absent for a turn outside a pool and for an older effect, which
 	// keeps its bytes.
 	PoolRoute *FactoryProviderPoolRoute `json:"poolRoute,omitempty"`
+	// FailureCode is the machine-readable reason a worker effect's result was
+	// refused, in the closed vocabulary below: review_checkout_changed for a
+	// review whose checkout head moved off the head the effect was dispatched
+	// for, and outcome_unconfirmed for an outcome the bridge could not confirm
+	// (factory stop recovery R3, D3). It is optional and omitted when empty,
+	// so a record journalled before it existed keeps its bytes and a client
+	// falls back to the decision's own prose.
+	FailureCode string `json:"failureCode,omitempty"`
 }
 
 // FactoryDirectCIRepair is the compact evidence a direct CI repair carries: the
@@ -1182,6 +1232,11 @@ type FactoryOutcome struct {
 	// the item, appended last and omitted otherwise, so every other outcome
 	// keeps the bytes it always wrote.
 	Verification []FactoryCriterionEvidence `json:"verification,omitempty"`
+	// FailureCode is the machine-readable reason a worker effect's result was
+	// refused (factory stop recovery R3, D3). A bridge-internal carrier, never
+	// on the wire: CompleteFactoryEffect copies it onto the effect's own
+	// FailureCode.
+	FailureCode string `json:"-"`
 }
 
 // FactoryDecision is the question a work item stops on: its kind, the words a
@@ -1225,7 +1280,11 @@ type FactoryDecision struct {
 	// Reason, so a client does not parse prose to find it. It is optional and
 	// empty for every other kind, so a decision journalled before it existed
 	// replays unchanged, and a reader that meets one falls back to Reason.
-	NeedID    string    `json:"needId,omitempty"`
+	NeedID string `json:"needId,omitempty"`
+	// NeedIDs names every need a `need_conflict` decision is about, so the
+	// bridge accepts `drop_need` for any of them. A decision of another kind,
+	// or one journalled before this field existed, carries none.
+	NeedIDs   []string  `json:"needIds,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
 	// Choices is the asking report's choice list, copied here for a `question`
 	// decision (design C3). It is empty for every other kind, and for every

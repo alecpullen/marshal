@@ -192,6 +192,22 @@ func factoryStackHasMerged(stack FactoryStack) bool {
 	return false
 }
 
+// factoryEveryNeedMerged reports whether every need an item names has merged
+// its delivery pull request. Their work is then only in the target branch, and
+// no two of their heads remain that could fail to share a base.
+func factoryEveryNeedMerged(view factoryItemView, i FactoryItem) bool {
+	if len(i.Needs) == 0 {
+		return false
+	}
+	for _, id := range i.Needs {
+		need, ok := factoryEdgeTarget(view, id)
+		if !ok || !factoryNeedMerged(need) {
+			return false
+		}
+	}
+	return true
+}
+
 // factoryStackHeads answers the heads a stack's base was made from, in the order
 // the plan recorded them: the unmerged needs' heads. It is what an integration
 // merge replays, and a merged need has none.
@@ -215,6 +231,25 @@ func factoryStackNeedOf(stack FactoryStack, head string) string {
 		}
 	}
 	return factorySeedShortSHA(head)
+}
+
+// factoryStackConflictNeedIDs names the needs whose heads could not share one
+// base, in the order the conflict names them. A head the stack does not record
+// is left out: the reason still names it by its short id.
+func factoryStackConflictNeedIDs(i FactoryItem, heads []string) []string {
+	if i.Stack == nil {
+		return nil
+	}
+	var ids []string
+	for _, head := range heads {
+		for _, need := range i.Stack.Needs {
+			if need.HeadSHA == head {
+				ids = append(ids, need.ItemID)
+				break
+			}
+		}
+	}
+	return ids
 }
 
 // The kinds of need a plan cannot build on. They tell the decision that raises
@@ -358,8 +393,10 @@ func factoryRestackNeeded(view factoryItemView, i FactoryItem, observedBase stri
 // factoryRestackDue reports whether the item's next boundary is a restack: a
 // restack the journal already owes (the stack says so, and the draft or the
 // resume in between carried that state), or a base its needs have moved under
-// it. The forge's word that the pull request conflicts with its base counts too,
-// because a stacked item never merges its base: it rebases onto it (spec §4.3).
+// it. The forge's word that the pull request conflicts with its base is not that
+// news by itself: a stacked item never merges its base, it rebases onto it
+// (spec §4.3), so the word restacks only a base the journal — or, for a target
+// stack, a readable target head — says has moved.
 func factoryRestackDue(view factoryItemView, i FactoryItem, o FactoryObservation) bool {
 	if i.Stack == nil {
 		return false
@@ -381,23 +418,17 @@ func factoryRestackDue(view factoryItemView, i FactoryItem, o FactoryObservation
 	}
 	if o.PR.Mergeable == "conflicting" {
 		// A rebase git could not apply is answered by the implementer's turn,
-		// not by the same rebase again: the forge goes on saying the pull
-		// request conflicts until that turn publishes, so the word alone would
-		// restack the same conflict on every tick. The conflict is attempted
-		// again only once the branch or the base has changed, which is a head
-		// the repair published (the effect that follows the restack is no longer
-		// the restack) or a need that moved (the journal check below).
+		// not by the same rebase again (unchanged).
 		if factoryRestackRepair(factoryLastEffect(i)) {
 			return factoryRestackNeeded(view, i, o.PR.BaseSHA, nil)
 		}
-		// A stack onto the target branch stands on that branch's head. The
-		// forge's word is news about the base only while the base is not the
-		// one the item already stands on: rebasing onto the head it is on
-		// would repeat itself and change nothing.
-		if i.Stack.Kind == factoryStackTarget && o.TargetHead != "" && o.TargetHead == i.BaseSHA {
-			return factoryRestackNeeded(view, i, o.PR.BaseSHA, nil)
+		// The forge's word says the merge conflicts, not that the base moved.
+		// A target stack stands on that branch's head, so a readable target
+		// head that differs is news; everything else rests on the journal.
+		if i.Stack.Kind == factoryStackTarget && o.TargetHead != "" && o.TargetHead != i.BaseSHA {
+			return true
 		}
-		return true
+		return factoryRestackNeeded(view, i, o.PR.BaseSHA, nil)
 	}
 	// The journal is the evidence, not the forge. A forge reports a pull
 	// request's base as the branch stood when it was opened and never moves it
@@ -406,6 +437,25 @@ func factoryRestackDue(view factoryItemView, i FactoryItem, o FactoryObservation
 	// record of each need's head is what says the need moved, and a need that
 	// merged since is the same news (spec §4.3).
 	return factoryRestackNeeded(view, i, o.PR.BaseSHA, nil)
+}
+
+// factoryRestackRePlanOwed reports whether the item's stack names a base a
+// restack could not make and the question that raised has been answered: the
+// last effect was a restack that completed with no base, the plan that failed is
+// still on the item, and no decision stands. The plan goes with the base it
+// could not make, so the derivation plans again from the needs the journal
+// holds now (factory-polish D5).
+//
+// The failed plan is kept until the derivation reads it again: the delivery
+// pull request's recorded base is asked of it (factoryPRBase), so a need or an
+// integration stack is not conflicted for the base the plan it lost named.
+func factoryRestackRePlanOwed(i FactoryItem) bool {
+	if i.Stack == nil || i.Decision != nil {
+		return false
+	}
+	last := factoryLastEffect(i)
+	return last != nil && last.Kind == "restack" && last.Status == "completed" && last.Outcome != nil &&
+		last.Outcome.Error != "" && last.Outcome.BaseSHA == ""
 }
 
 // factoryRestackRepairBefore returns the restack whose conflict the effects
@@ -639,6 +689,19 @@ func factoryAcceptRetarget(i *FactoryItem, view factoryItemView, observed Factor
 		i.PRs[len(i.PRs)-1].BaseSHA = observed.BaseSHA
 	}
 	i.History = append(i.History, FactoryEvent{At: now, Kind: "pr_retargeted", Message: fmt.Sprintf("pull request #%d moved from %s to %s", observed.Number, previous, observed.BaseRef)})
+}
+
+// factoryStackNeverMade reports whether an item with needs has never had a
+// base made: it holds no effect, or every effect it holds is a completed
+// `stack` that made no base — a need conflict. Such an item is stacked again
+// by the scheduler once nothing is asked of a person (factory-polish R1, D1).
+func factoryStackNeverMade(i FactoryItem) bool {
+	for _, e := range i.Effects {
+		if e.Kind != "stack" || e.Status != "completed" || e.Outcome == nil || e.Outcome.Error == "" || e.Outcome.BaseSHA != "" {
+			return false
+		}
+	}
+	return true
 }
 
 // stackQueued journals and dispatches the `stack` effect that fixes a queued

@@ -33,6 +33,7 @@ class ThreadRef {
     this.model,
     this.provider,
     this.preset,
+    this.contextPct,
     this.agent,
     this.planning = false,
     this.closed = false,
@@ -101,6 +102,12 @@ class ThreadRef {
   final String? provider;
   final String? preset;
 
+  /// The Fleet context percentage the agent last reported, or null when it
+  /// reported none: omitted usage stays unknown, never zero. A session row
+  /// carries no Fleet percentage, so its thread leaves this null; a session's
+  /// own context estimate is the stack's band, never another agent's usage.
+  final int? contextPct;
+
   /// The agent's own children, as it last reported them, or null when it has
   /// reported none and this is not known. Null and empty differ only to a
   /// card that draws the children: "no children" is a line that says nothing,
@@ -138,6 +145,7 @@ class ThreadRef {
       other.model == model &&
       other.provider == provider &&
       other.preset == preset &&
+      other.contextPct == contextPct &&
       other.agent == agent &&
       listEquals(other.subagents, subagents) &&
       other.lastActive == lastActive;
@@ -162,6 +170,7 @@ class ThreadRef {
     model,
     provider,
     preset,
+    contextPct,
     agent,
     Object.hashAll(subagents ?? const <WorkerSubagent>[]),
     lastActive,
@@ -226,6 +235,7 @@ ThreadRef threadFor(String host, AgentStatus agent) {
     model: _nonEmpty(agent.model),
     provider: _nonEmpty(agent.provider),
     preset: _nonEmpty(agent.preset),
+    contextPct: agent.contextPct,
     agent: agent.externalAgent,
     planning: agent.planning ?? false,
     lastActive: lastActiveOf(agent),

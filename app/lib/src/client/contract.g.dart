@@ -12361,6 +12361,9 @@ class FactoryOCRRun {
     this.usage,
     this.findings,
     this.truncated,
+    this.ocrBaseSHA,
+    this.ocrHeadSHA,
+    this.comparison,
   });
 
   final String effectID;
@@ -12381,6 +12384,20 @@ class FactoryOCRRun {
   final FactoryOCRUsage? usage;
   final List<FactoryOCRFinding>? findings;
   final bool? truncated;
+  /// OCRBaseSHA and OCRHeadSHA are the range the OCR run reviewed when it
+  /// differs from the approved range (factory OCR D6): a repair round reviews
+  /// from the previous complete review head of the same approval, only when
+  /// that head is an ancestor of HeadSHA. They are omitted when the run
+  /// reviewed the approved range, so a run journalled before them replays
+  /// unchanged.
+  final String? ocrBaseSHA;
+  final String? ocrHeadSHA;
+  /// Comparison is the bounded comparison of this session with the previous
+  /// compatible retained session (factory OCR D6). It is evidence only: it
+  /// never changes the report, the repair gate, convergence or acceptance.
+  /// It is omitted when no comparison was recorded, so a run journalled
+  /// before it existed replays unchanged.
+  final FactoryOCRComparison? comparison;
 
   factory FactoryOCRRun.fromJson(Map<String, dynamic> json) {
     return FactoryOCRRun(
@@ -12411,6 +12428,12 @@ class FactoryOCRRun {
         (value) => _object(value, FactoryOCRFinding.fromJson),
       ),
       truncated: json['truncated'] as bool?,
+      ocrBaseSHA: json['ocrBaseSha'] as String?,
+      ocrHeadSHA: json['ocrHeadSha'] as String?,
+      comparison: _objectOrNull(
+        json['comparison'],
+        FactoryOCRComparison.fromJson,
+      ),
     );
   }
 
@@ -12461,6 +12484,157 @@ class FactoryOCRRun {
     }
     if (truncated != null) {
       json['truncated'] = truncated;
+    }
+    if (ocrBaseSHA != null) {
+      json['ocrBaseSha'] = ocrBaseSHA;
+    }
+    if (ocrHeadSHA != null) {
+      json['ocrHeadSha'] = ocrHeadSHA;
+    }
+    if (comparison != null) {
+      json['comparison'] = comparison!.toJson();
+    }
+    return json;
+  }
+}
+
+/// FactoryOCRComparisonFinding is one bounded finding of the comparison: a
+/// repository-relative path, its category and severity (unknown kept explicit),
+/// an optional line range and its bounded explanation.
+class FactoryOCRComparisonFinding {
+  const FactoryOCRComparisonFinding({
+    this.path,
+    this.category,
+    this.severity,
+    this.startLine,
+    this.endLine,
+    this.explanation,
+  });
+
+  final String? path;
+  final String? category;
+  final String? severity;
+  final int? startLine;
+  final int? endLine;
+  final String? explanation;
+
+  factory FactoryOCRComparisonFinding.fromJson(Map<String, dynamic> json) {
+    return FactoryOCRComparisonFinding(
+      path: json['path'] as String?,
+      category: json['category'] as String?,
+      severity: json['severity'] as String?,
+      startLine: (json['startLine'] as num?)?.toInt(),
+      endLine: (json['endLine'] as num?)?.toInt(),
+      explanation: json['explanation'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (path != null) {
+      json['path'] = path;
+    }
+    if (category != null) {
+      json['category'] = category;
+    }
+    if (severity != null) {
+      json['severity'] = severity;
+    }
+    if (startLine != null) {
+      json['startLine'] = startLine;
+    }
+    if (endLine != null) {
+      json['endLine'] = endLine;
+    }
+    if (explanation != null) {
+      json['explanation'] = explanation;
+    }
+    return json;
+  }
+}
+
+/// FactoryOCRComparison is the bounded comparison of two compatible OCR
+/// sessions: both session identities and the four advisory categories. Resolved
+/// is present only when the run's actual reviewed coverage proves the earlier
+/// findings were re-checked; otherwise those findings are NotReviewed or the
+/// comparison is unavailable.
+class FactoryOCRComparison {
+  const FactoryOCRComparison({
+    required this.state,
+    this.reasonCode,
+    this.beforeSessionID,
+    this.afterSessionID,
+    this.new_,
+    this.persisting,
+    this.resolved,
+    this.notReviewed,
+  });
+
+  final String state;
+  final String? reasonCode;
+  final String? beforeSessionID;
+  final String? afterSessionID;
+  final List<FactoryOCRComparisonFinding>? new_;
+  final List<FactoryOCRComparisonFinding>? persisting;
+  final List<FactoryOCRComparisonFinding>? resolved;
+  final List<FactoryOCRComparisonFinding>? notReviewed;
+
+  factory FactoryOCRComparison.fromJson(Map<String, dynamic> json) {
+    return FactoryOCRComparison(
+      state: json['state'] as String,
+      reasonCode: json['reasonCode'] as String?,
+      beforeSessionID: json['beforeSessionId'] as String?,
+      afterSessionID: json['afterSessionId'] as String?,
+      new_: _listOrNull(
+        json['new'],
+        (value) => _object(value, FactoryOCRComparisonFinding.fromJson),
+      ),
+      persisting: _listOrNull(
+        json['persisting'],
+        (value) => _object(value, FactoryOCRComparisonFinding.fromJson),
+      ),
+      resolved: _listOrNull(
+        json['resolved'],
+        (value) => _object(value, FactoryOCRComparisonFinding.fromJson),
+      ),
+      notReviewed: _listOrNull(
+        json['notReviewed'],
+        (value) => _object(value, FactoryOCRComparisonFinding.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['state'] = state;
+    if (reasonCode != null) {
+      json['reasonCode'] = reasonCode;
+    }
+    if (beforeSessionID != null) {
+      json['beforeSessionId'] = beforeSessionID;
+    }
+    if (afterSessionID != null) {
+      json['afterSessionId'] = afterSessionID;
+    }
+    if (new_ != null) {
+      json['new'] = [
+        for (final value in new_!) value.toJson(),
+      ];
+    }
+    if (persisting != null) {
+      json['persisting'] = [
+        for (final value in persisting!) value.toJson(),
+      ];
+    }
+    if (resolved != null) {
+      json['resolved'] = [
+        for (final value in resolved!) value.toJson(),
+      ];
+    }
+    if (notReviewed != null) {
+      json['notReviewed'] = [
+        for (final value in notReviewed!) value.toJson(),
+      ];
     }
     return json;
   }
@@ -12582,6 +12756,7 @@ class FactoryEffect {
     this.yieldRequested,
     this.directCIRepair,
     this.poolRoute,
+    this.failureCode,
   });
 
   /// Outcome retains accepted stop reasons and confirmed adapter evidence.
@@ -12648,6 +12823,14 @@ class FactoryEffect {
   /// It is absent for a turn outside a pool and for an older effect, which
   /// keeps its bytes.
   final FactoryProviderPoolRoute? poolRoute;
+  /// FailureCode is the machine-readable reason a worker effect's result was
+  /// refused, in the closed vocabulary below: review_checkout_changed for a
+  /// review whose checkout head moved off the head the effect was dispatched
+  /// for, and outcome_unconfirmed for an outcome the bridge could not confirm
+  /// (factory stop recovery R3, D3). It is optional and omitted when empty,
+  /// so a record journalled before it existed keeps its bytes and a client
+  /// falls back to the decision's own prose.
+  final String? failureCode;
 
   factory FactoryEffect.fromJson(Map<String, dynamic> json) {
     return FactoryEffect(
@@ -12692,6 +12875,7 @@ class FactoryEffect {
         json['poolRoute'],
         FactoryProviderPoolRoute.fromJson,
       ),
+      failureCode: json['failureCode'] as String?,
     );
   }
 
@@ -12734,6 +12918,9 @@ class FactoryEffect {
     }
     if (poolRoute != null) {
       json['poolRoute'] = poolRoute!.toJson();
+    }
+    if (failureCode != null) {
+      json['failureCode'] = failureCode;
     }
     return json;
   }
@@ -13071,6 +13258,7 @@ class FactoryDecision {
     required this.reason,
     required this.effectID,
     this.needID,
+    this.needIDs,
     required this.createdAt,
     this.choices,
     this.personOnly,
@@ -13087,6 +13275,10 @@ class FactoryDecision {
   /// empty for every other kind, so a decision journalled before it existed
   /// replays unchanged, and a reader that meets one falls back to Reason.
   final String? needID;
+  /// NeedIDs names every need a `need_conflict` decision is about, so the
+  /// bridge accepts `drop_need` for any of them. A decision of another kind,
+  /// or one journalled before this field existed, carries none.
+  final List<String>? needIDs;
   final String createdAt;
   /// Choices is the asking report's choice list, copied here for a `question`
   /// decision (design C3). It is empty for every other kind, and for every
@@ -13108,6 +13300,10 @@ class FactoryDecision {
       reason: json['reason'] as String,
       effectID: json['effectId'] as String,
       needID: json['needId'] as String?,
+      needIDs: _listOrNull(
+        json['needIds'],
+        (value) => value as String,
+      ),
       createdAt: json['createdAt'] as String,
       choices: _listOrNull(
         json['choices'],
@@ -13126,6 +13322,9 @@ class FactoryDecision {
     json['effectId'] = effectID;
     if (needID != null) {
       json['needId'] = needID;
+    }
+    if (needIDs != null) {
+      json['needIds'] = needIDs!;
     }
     json['createdAt'] = createdAt;
     if (choices != null) {
@@ -29184,6 +29383,11 @@ class WireBand {
     this.next,
     this.tasks,
     this.entities,
+    this.children,
+    this.model,
+    this.provider,
+    this.estimatedTokens,
+    this.maxTokens,
   });
 
   final bool? todos;
@@ -29200,6 +29404,19 @@ class WireBand {
   /// has a list, idle or not.
   final List<WireTask>? tasks;
   final List<WireBandEntity>? entities;
+  /// Children is the selected source's live roster as supervision
+  /// summaries. It is a pointer so an explicit empty roster ("children": [])
+  /// differs from absent: a client must not mistake "no children reported"
+  /// for "confirmed none".
+  final List<WireChildSummary>? children;
+  /// Model and Provider name the source's resolved route; both are omitted
+  /// when the route is unknown.
+  final String? model;
+  final String? provider;
+  /// EstimatedTokens and MaxTokens are the source's context-pack token
+  /// usage; nil when the capacity is unknown.
+  final int? estimatedTokens;
+  final int? maxTokens;
 
   factory WireBand.fromJson(Map<String, dynamic> json) {
     return WireBand(
@@ -29222,6 +29439,14 @@ class WireBand {
         json['entities'],
         (value) => _object(value, WireBandEntity.fromJson),
       ),
+      children: _listOrNull(
+        json['children'],
+        (value) => _object(value, WireChildSummary.fromJson),
+      ),
+      model: json['model'] as String?,
+      provider: json['provider'] as String?,
+      estimatedTokens: (json['estimatedTokens'] as num?)?.toInt(),
+      maxTokens: (json['maxTokens'] as num?)?.toInt(),
     );
   }
 
@@ -29256,6 +29481,79 @@ class WireBand {
       json['entities'] = [
         for (final value in entities!) value.toJson(),
       ];
+    }
+    if (children != null) {
+      json['children'] = [
+        for (final value in children!) value.toJson(),
+      ];
+    }
+    if (model != null) {
+      json['model'] = model;
+    }
+    if (provider != null) {
+      json['provider'] = provider;
+    }
+    if (estimatedTokens != null) {
+      json['estimatedTokens'] = estimatedTokens;
+    }
+    if (maxTokens != null) {
+      json['maxTokens'] = maxTokens;
+    }
+    return json;
+  }
+}
+
+/// WireChildSummary is one child the band lists: its numeric identity and
+/// status, the text a row shows, its route, and whether it can be opened.
+class WireChildSummary {
+  const WireChildSummary({
+    required this.id,
+    required this.status,
+    this.label,
+    this.headline,
+    this.model,
+    this.provider,
+    this.drillable,
+  });
+
+  final int id;
+  final String status;
+  final String? label;
+  final String? headline;
+  final String? model;
+  final String? provider;
+  final bool? drillable;
+
+  factory WireChildSummary.fromJson(Map<String, dynamic> json) {
+    return WireChildSummary(
+      id: (json['id'] as num).toInt(),
+      status: json['status'] as String,
+      label: json['label'] as String?,
+      headline: json['headline'] as String?,
+      model: json['model'] as String?,
+      provider: json['provider'] as String?,
+      drillable: json['drillable'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['status'] = status;
+    if (label != null) {
+      json['label'] = label;
+    }
+    if (headline != null) {
+      json['headline'] = headline;
+    }
+    if (model != null) {
+      json['model'] = model;
+    }
+    if (provider != null) {
+      json['provider'] = provider;
+    }
+    if (drillable != null) {
+      json['drillable'] = drillable;
     }
     return json;
   }

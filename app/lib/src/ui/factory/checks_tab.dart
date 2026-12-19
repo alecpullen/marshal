@@ -50,8 +50,17 @@ class ChecksTab extends StatefulWidget {
 }
 
 class _ChecksTabState extends State<ChecksTab> {
-  /// The finding whose sheet is open, by its index in the round, or null.
-  int? _open;
+  /// A finding's identity across polls: the round and the text the reviewer
+  /// wrote, which the poll rebuilds into a new list every time.
+  static String _keyOf(WorkItemFinding finding) =>
+      '${finding.round}\u0000${finding.title}\u0000${finding.detail}';
+
+  /// The finding whose sheet is open, by its key, or null.
+  String? _openKey;
+
+  /// Each finding's last add, by its key: whether it is in flight, where it
+  /// went, and why it did not go.
+  final Map<String, ({bool adding, String? note, String? failure})> _sends = {};
 
   @override
   Widget build(BuildContext context) {
@@ -62,11 +71,13 @@ class _ChecksTabState extends State<ChecksTab> {
     if (!item.hasRound) {
       return StateMessage.empty(
         message: 'No check yet: they are observed once the first round runs.',
-        action: StateAction('Nothing to do', onTap: () {}),
       );
     }
     final checks = [for (final check in item.checks) _check(check)];
     final criteria = item.criteria;
+    final findings = item.findings;
+    final keys = [for (final finding in findings) _keyOf(finding)];
+    final openAt = _openKey == null ? -1 : keys.indexOf(_openKey!);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -138,13 +149,13 @@ class _ChecksTabState extends State<ChecksTab> {
           Notice(text: item.decisionReason),
         ],
         const SizedBox(height: Space.s12),
-        Label('Review', count: item.findings.length),
+        Label('Review', count: findings.length),
         const SizedBox(height: Space.s6),
-        if (item.findings.isEmpty)
+        if (findings.isEmpty)
           Text('The reviewer found nothing.', style: e.body.tint(e.muted))
         else
           Rows([
-            for (final (index, finding) in item.findings.indexed)
+            for (final (index, finding) in findings.indexed)
               RowItem(
                 name: finding.title,
                 description: [
@@ -154,11 +165,11 @@ class _ChecksTabState extends State<ChecksTab> {
                 ].join(' — '),
                 onTap: widget.onAddToBacklog == null
                     ? null
-                    : () => setState(() => _open = index),
+                    : () => setState(() => _openKey = keys[index]),
               ),
           ]),
-        if (_open case final index?)
-          _finding(context, index, item.findings[index]),
+        if (openAt >= 0)
+          _finding(context, keys[openAt], openAt, findings[openAt]),
         if (item.ocr case final ocr?) _ocr(context, ocr),
       ],
     );
@@ -191,6 +202,8 @@ class _ChecksTabState extends State<ChecksTab> {
         ),
       if (ocr.elapsedWords.isNotEmpty)
         (name: 'Elapsed', value: ocr.elapsedWords),
+      if (ocr.repairRange.isNotEmpty)
+        (name: 'Repair range', value: ocr.repairRange),
     ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -300,6 +313,36 @@ class _ChecksTabState extends State<ChecksTab> {
               ),
           ]),
         ],
+        if (ocr.comparison case final comparison?) ...[
+          const SizedBox(height: Space.s8),
+          Text('Comparison', style: e.bodyStrong),
+          const SizedBox(height: Space.s4),
+          if (!comparison.available)
+            Text(comparison.unavailableWords, style: e.small.tint(e.muted))
+          else ...[
+            Text(comparison.words, style: e.small.tint(e.muted)),
+            for (final (label, findings) in [
+              ('New', comparison.fresh),
+              ('Persisting', comparison.persisting),
+              ('Resolved', comparison.resolved),
+              ('Not reviewed', comparison.notReviewed),
+            ])
+              if (findings.isNotEmpty) ...[
+                const SizedBox(height: Space.s6),
+                Text('$label (${findings.length})', style: e.small),
+                Rows([
+                  for (final finding in findings)
+                    RowItem(
+                      name: finding.category.isEmpty
+                          ? finding.severity
+                          : '${finding.severity} · ${finding.category}',
+                      description: finding.words,
+                      mono: finding.hasLocation,
+                    ),
+                ]),
+              ],
+          ],
+        ],
       ],
     );
   }
@@ -310,7 +353,6 @@ class _ChecksTabState extends State<ChecksTab> {
     StateKind.loading => const StateMessage.loading(lines: 6),
     StateKind.empty => StateMessage.empty(
       message: 'No check yet: they are observed once the first round runs.',
-      action: StateAction('Nothing to do', onTap: () {}),
     ),
     StateKind.stale => const StateMessage.stale(
       age: '4m',
@@ -334,7 +376,12 @@ class _ChecksTabState extends State<ChecksTab> {
 
   /// One finding's sheet, drawn where the finding is: what it says and the one
   /// action that sends it to the backlog, with where it went after that.
-  Widget _finding(BuildContext context, int index, WorkItemFinding finding) {
+  Widget _finding(
+    BuildContext context,
+    String key,
+    int index,
+    WorkItemFinding finding,
+  ) {
     final e = Ember.of(context);
     return Padding(
       padding: const EdgeInsets.only(top: Space.s12),
@@ -349,14 +396,14 @@ class _ChecksTabState extends State<ChecksTab> {
                 IconBtn(
                   Glyphs.xmark,
                   tooltip: 'Close the finding',
-                  onTap: () => setState(() => _open = null),
+                  onTap: () => setState(() => _openKey = null),
                 ),
               ],
             ),
             const SizedBox(height: Space.s4),
             Text(finding.detail, style: e.small.tint(e.muted)),
             const SizedBox(height: Space.s12),
-            _action(context, index, finding),
+            _action(context, key, index, finding),
           ],
         ),
       ),
@@ -365,7 +412,12 @@ class _ChecksTabState extends State<ChecksTab> {
 
   /// The one action a finding offers: send it to the backlog, which says where
   /// it went.
-  Widget _action(BuildContext context, int index, WorkItemFinding finding) {
+  Widget _action(
+    BuildContext context,
+    String key,
+    int index,
+    WorkItemFinding finding,
+  ) {
     final e = Ember.of(context);
     final add = widget.onAddToBacklog;
     if (add == null) {
@@ -374,39 +426,33 @@ class _ChecksTabState extends State<ChecksTab> {
         style: e.small.tint(e.muted),
       );
     }
-    final note = _note;
+    final send = _sends[key];
+    final adding = send?.adding ?? false;
+    final note = send?.note;
+    final failure = send?.failure;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Align(
           alignment: Alignment.centerLeft,
           child: Btn(
-            _adding ? 'Adding…' : 'Add to backlog',
-            onTap: _adding || note != null
+            adding ? 'Adding…' : 'Add to backlog',
+            onTap: adding || note != null
                 ? null
-                : () => unawaited(_add(add, index, finding)),
+                : () => unawaited(_add(add, key, index, finding)),
           ),
         ),
         if (note != null) ...[
           const SizedBox(height: Space.s8),
           Text(note, style: e.small.tint(e.muted)),
         ],
-        if (_failure != null) ...[
+        if (failure != null) ...[
           const SizedBox(height: Space.s8),
-          Text(_failure!, style: e.small.tint(e.err)),
+          Text(failure, style: e.small.tint(e.err)),
         ],
       ],
     );
   }
-
-  /// Whether the add is in flight.
-  bool _adding = false;
-
-  /// Where the last add went, in the words the host answered with.
-  String? _note;
-
-  /// Why it did not go, in the bridge's words.
-  String? _failure;
 
   /// Sends one finding to the backlog.
   Future<void> _add(
@@ -415,23 +461,19 @@ class _ChecksTabState extends State<ChecksTab> {
       int index,
     )
     add,
+    String key,
     int index,
     WorkItemFinding finding,
   ) async {
     setState(() {
-      _adding = true;
-      _note = null;
-      _failure = null;
+      _sends[key] = (adding: true, note: null, failure: null);
     });
     final answer = await add(finding, index);
     if (!mounted) return;
     setState(() {
-      _adding = false;
-      if (answer.ok) {
-        _note = answer.words;
-      } else {
-        _failure = answer.words;
-      }
+      _sends[key] = answer.ok
+          ? (adding: false, note: answer.words, failure: null)
+          : (adding: false, note: null, failure: answer.words);
     });
   }
 

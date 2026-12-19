@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"reflect"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -18,9 +20,90 @@ import (
 	"marshal/internal/app/session"
 	"marshal/internal/app/session/sessiontest"
 	"marshal/internal/pubsub"
+	"marshal/internal/strutil"
 	"marshal/internal/tools/registry"
 	"marshal/internal/viewmodel"
+	"marshal/web/bridge/contract"
 )
+
+// TestSupervisionBandWire round-trips the optional band evidence through both
+// node declarations: an absent field stays absent and a nil roster stays nil,
+// while an explicit empty roster stays an empty list rather than becoming
+// absent or null.
+func TestSupervisionBandWire(t *testing.T) {
+	estimated, max := 3400, 12000
+	roster := []acpwire.WireChildSummary{{
+		ID: 7, Status: acpwire.SubagentRunning, Label: "scout",
+		Headline: "Reading the config loader.", Model: "qwen3-coder",
+		Provider: "ollama", Drillable: true,
+	}}
+	cases := []struct {
+		name    string
+		node    acpwire.WireNode
+		want    []string
+		wantNot []string
+	}{
+		{
+			name:    "omitted fields",
+			node:    acpwire.WireNode{ID: acpwire.BandID, Kind: acpwire.KindBand, Band: &acpwire.WireBand{Done: 1, Total: 2}},
+			wantNot: []string{`"children"`, `"model"`, `"provider"`, `"estimatedTokens"`, `"maxTokens"`},
+		},
+		{
+			name: "explicit empty roster",
+			node: acpwire.WireNode{ID: acpwire.BandID, Kind: acpwire.KindBand, Band: &acpwire.WireBand{
+				Done: 1, Total: 2, Children: &[]acpwire.WireChildSummary{},
+			}},
+			want: []string{`"children":[]`},
+		},
+		{
+			name: "populated roster",
+			node: acpwire.WireNode{ID: acpwire.BandID, Kind: acpwire.KindBand, Band: &acpwire.WireBand{
+				Done: 1, Total: 2, Model: "qwen3-coder", Provider: "ollama",
+				EstimatedTokens: &estimated, MaxTokens: &max, Children: &roster,
+			}},
+			want: []string{`"children":[`, `"model":"qwen3-coder"`, `"provider":"ollama"`,
+				`"estimatedTokens":3400`, `"maxTokens":12000`, `"drillable":true`},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			data, err := json.Marshal(tc.node)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, key := range tc.want {
+				if !bytes.Contains(data, []byte(key)) {
+					t.Fatalf("band JSON %s lacks %s", data, key)
+				}
+			}
+			for _, key := range tc.wantNot {
+				if bytes.Contains(data, []byte(key)) {
+					t.Fatalf("band JSON %s carries %s", data, key)
+				}
+			}
+			// The bridge declaration decodes the agent's bytes...
+			var bridge contract.WireNode
+			if err := json.Unmarshal(data, &bridge); err != nil {
+				t.Fatalf("bridge decode %s: %v", data, err)
+			}
+			// ...and its own encoding decodes back to the original node.
+			back, err := json.Marshal(bridge)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got acpwire.WireNode
+			if err := json.Unmarshal(back, &got); err != nil {
+				t.Fatalf("agent decode %s: %v", back, err)
+			}
+			if !reflect.DeepEqual(got, tc.node) {
+				t.Fatalf("round trip = %+v, want %+v", got, tc.node)
+			}
+			if (got.Band.Children == nil) != (tc.node.Band.Children == nil) {
+				t.Fatalf("children present = %v, want %v", got.Band.Children != nil, tc.node.Band.Children != nil)
+			}
+		})
+	}
+}
 
 // stackWireSession is the session ID these tests serve.
 const stackWireSession = "s1"
@@ -206,6 +289,82 @@ func sameAsProjector(t *testing.T, a *stackAgent, subagentID int64, st *session.
 		if snap.Roots[i] != root {
 			t.Fatalf("mirror roots = %v, projector sent %v", snap.Roots, roots)
 		}
+	}
+	checkIndependentBandEvidence(t, snap, st)
+}
+
+// checkIndependentBandEvidence compares the mirror's band evidence with what
+// the selected source state independently says it should be, never with the
+// bytes the projector recorded.
+func checkIndependentBandEvidence(t *testing.T, snap acpwire.StackSnapshot, st *session.State) {
+	t.Helper()
+	var got *acpwire.WireBand
+	for i := range snap.Nodes {
+		if snap.Nodes[i].ID == acpwire.BandID {
+			got = snap.Nodes[i].Band
+		}
+	}
+	if got == nil {
+		t.Fatalf("the mirror has no band node: %+v", snap.Nodes)
+	}
+	wantChildren := make([]acpwire.WireChildSummary, 0)
+	for _, v := range st.Subagents() {
+		status := acpwire.SubagentRunning
+		switch v.Status {
+		case session.SubagentDone:
+			status = acpwire.SubagentDone
+		case session.SubagentFailed:
+			status = acpwire.SubagentFailed
+		}
+		headline := ""
+		if v.Status == session.SubagentRunning && v.Child != nil {
+			if line := strings.TrimSpace(v.Child.LatestNarrationLine()); line != "" {
+				head, _ := strutil.FirstSentence(line)
+				headline = strutil.ScrubText(strutil.StripEmphasis(head))
+			}
+		}
+		wantChildren = append(wantChildren, acpwire.WireChildSummary{
+			ID:        v.ID,
+			Status:    status,
+			Label:     strutil.ScrubText(v.Label),
+			Headline:  headline,
+			Model:     v.Model,
+			Provider:  v.Provider,
+			Drillable: v.Child != nil,
+		})
+	}
+	if got.Children == nil {
+		t.Fatalf("the mirror's band has no roster; want %d children", len(wantChildren))
+	}
+	if !reflect.DeepEqual(*got.Children, wantChildren) {
+		t.Fatalf("the mirror's band children = %+v, want %+v", *got.Children, wantChildren)
+	}
+	route, ok := st.TurnRoute()
+	if !ok {
+		route = st.ActiveRoute()
+	}
+	if route.Model != "" {
+		if got.Model != route.Model || got.Provider != route.Provider {
+			t.Fatalf("the mirror's band route = %q/%q, want %q/%q",
+				got.Model, got.Provider, route.Model, route.Provider)
+		}
+	} else if got.Model != "" || got.Provider != "" {
+		t.Fatalf("the mirror's band route = %q/%q, want none", got.Model, got.Provider)
+	}
+	usage := st.ContextPack().TokenUsage
+	if usage.EstimatedTokens > 0 {
+		if got.EstimatedTokens == nil || *got.EstimatedTokens != usage.EstimatedTokens {
+			t.Fatalf("the mirror's estimatedTokens = %v, want %d", got.EstimatedTokens, usage.EstimatedTokens)
+		}
+	} else if got.EstimatedTokens != nil {
+		t.Fatalf("the mirror's estimatedTokens = %d, want nil", *got.EstimatedTokens)
+	}
+	if usage.MaxTokens > 0 {
+		if got.MaxTokens == nil || *got.MaxTokens != usage.MaxTokens {
+			t.Fatalf("the mirror's maxTokens = %v, want %d", got.MaxTokens, usage.MaxTokens)
+		}
+	} else if got.MaxTokens != nil {
+		t.Fatalf("the mirror's maxTokens = %d, want nil", *got.MaxTokens)
 	}
 }
 

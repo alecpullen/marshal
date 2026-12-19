@@ -132,6 +132,15 @@ class StackStore extends ChangeNotifier {
   /// The revision the store holds; 0 before the first snapshot.
   int get rev => _rev;
 
+  /// The store's generation: it moves when a fetch starts and when the store
+  /// is disposed, so a projection that caches what it read can tell an index
+  /// of an older generation from the one the store holds now.
+  int get generation => _generation;
+
+  /// Whether the store was disposed: it follows nothing and asks for nothing,
+  /// and what it holds stays, so a projection still reads the last snapshot.
+  bool get disposed => _disposed;
+
   /// The root node ids, in transcript order.
   List<String> get roots => List<String>.unmodifiable(_roots);
 

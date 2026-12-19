@@ -1998,6 +1998,11 @@ func (m *TurnManager) sendTelemetry(sessionID string, rt *TurnRuntime) {
 	}); notifyErr != nil {
 		slog.Default().Warn("acp: session_telemetry notify failed", "session", sessionID, "err", notifyErr)
 	}
+	// A telemetry refresh is where the context pack's token usage can move,
+	// and that usage is part of the band's evidence. Marking the stack dirty
+	// here, never on an idle tick, lets the next dirty flush carry the new
+	// tokens; an unchanged flush then sends no repeated patch.
+	m.markStackDirty(sessionID)
 }
 
 // SDDAnswerParams is the JSON-RPC body for session/sdd_answer.

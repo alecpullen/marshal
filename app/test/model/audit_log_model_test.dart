@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/bridge_client.dart';
+import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/audit_log_model.dart';
 
 import '../support/fake_bridge.dart';
@@ -533,5 +534,57 @@ void main() {
       'bob',
       'owner',
     ]);
+  });
+
+  test('auditRowOf words one record the same as the model', () async {
+    final raw = record(
+      route: 'POST /api/factory/items/{id}/commands',
+      kind: 'approve',
+      item: 'w-1',
+      project: '/home/u/alpha',
+    );
+    final clock = DateTime.utc(2026, 12, 14, 4);
+    final row = auditRowOf(AuditRecord.fromJson(raw), now: () => clock);
+    page([raw]);
+    final model = modelOf();
+    addTearDown(model.dispose);
+
+    await model.load();
+
+    final shown = model.items.single;
+    expect(row.what, shown.what);
+    expect(row.who, shown.who);
+    expect(row.detail, shown.detail);
+    expect(row.age, shown.age);
+    expect(row.refused, shown.refused);
+    expect(row.subject, shown.subject);
+    expect(row.subjectId, shown.subjectId);
+    expect(row.at, shown.at);
+  });
+
+  test('a redacted field value shows only its field name', () async {
+    final raw = record(
+      route: 'PUT /api/settings',
+      method: 'PUT',
+      kind: null,
+      item: null,
+      ids: const {},
+    );
+    raw['changes'] = [
+      {'field': 'apiKey'},
+      {'field': 'lanes', 'value': '16'},
+    ];
+    page([raw]);
+    final model = modelOf();
+    addTearDown(model.dispose);
+
+    await model.load();
+
+    final row = model.items.single;
+    expect(row.changes, hasLength(2));
+    expect(row.changes.first.field, 'apiKey');
+    expect(row.changes.first.value, isNull);
+    expect(row.changes.first.line, 'apiKey');
+    expect(row.changes.last.line, 'lanes → 16');
   });
 }

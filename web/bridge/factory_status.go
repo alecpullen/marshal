@@ -28,6 +28,21 @@ const (
 	factoryCauseChecksBlocked    = "checks_blocked"
 	factoryCauseForgeRetrying    = "forge_retrying"
 	factoryCauseForgeUnreachable = "forge_unreachable"
+	// A recovery stop whose effect recorded which failure held it says so
+	// rather than the catch-all recovery: the review was on an older checkout,
+	// or the worker's outcome could not be confirmed (factory stop recovery
+	// R3, R4).
+	factoryCauseReviewCheckoutChanged = "review_checkout_changed"
+	factoryCauseOutcomeUnconfirmed    = "outcome_unconfirmed"
+)
+
+// The machine-readable failure codes a journaled effect records when a worker
+// effect's result cannot be used (factory stop recovery R3, D3). They are
+// stable codes, never derived by parsing a reason's prose, and they are
+// projected through FactoryItemStatus.Cause.
+const (
+	factoryFailureReviewCheckoutChanged = "review_checkout_changed"
+	factoryFailureOutcomeUnconfirmed    = "outcome_unconfirmed"
 )
 
 // The newest worker's state, as the fleet holds it (legibility spec D1).
@@ -91,6 +106,19 @@ func factoryStopCause(i FactoryItem) string {
 			return factoryCauseForgeRetrying
 		default:
 			return factoryCauseForgeUnreachable
+		}
+	case "recovery":
+		// The effect's own failure code refines a recovery stop where the
+		// bridge recorded one, so a client shows the stale-checkout case and
+		// the step whose outcome is unconfirmed rather than a catch-all
+		// recovery (factory stop recovery R3, R4).
+		if last := factoryLastNonParkEffect(i); last != nil {
+			switch last.FailureCode {
+			case factoryFailureReviewCheckoutChanged:
+				return factoryCauseReviewCheckoutChanged
+			case factoryFailureOutcomeUnconfirmed:
+				return factoryCauseOutcomeUnconfirmed
+			}
 		}
 	}
 	return i.Decision.Kind

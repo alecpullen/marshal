@@ -410,6 +410,52 @@ func (w *factoryWorkers) recordTurn(item FactoryItem, effect FactoryEffect, turn
 	}
 }
 
+// factoryReviewCheckoutChangedError is the definite invalid review a reviewer's
+// own turn proves when the exact worker is owned, its turn and active work are
+// idle, and its checkout head is readable and off the head the review was
+// dispatched for (factory stop recovery F2, R2). It unwraps to
+// ErrFactoryInvalidResult, so Execute and Continue never wrap it as an
+// uncertain outcome, and the controller recognises it by type and never by its
+// prose.
+type factoryReviewCheckoutChangedError struct {
+	Expected string
+	Head     string
+}
+
+func (e *factoryReviewCheckoutChangedError) Error() string {
+	return "factory: reviewer checkout head changed"
+}
+
+func (e *factoryReviewCheckoutChangedError) Unwrap() error { return ErrFactoryInvalidResult }
+
+// factoryReviewCheckoutStaleError is the reviewer checkout mismatch when the
+// checkout head is readable and off the one the review was dispatched for, but
+// the worker's idle state is not proven: the outcome stays uncertain and the
+// recovery decision stands (factory stop recovery R2). It records the
+// outcome_unconfirmed code, never the review_checkout_changed code a proved
+// idle mismatch carries, because the copy must not claim a replacement the
+// bridge cannot promise while the reviewer may still be running.
+type factoryReviewCheckoutStaleError struct {
+	Expected string
+	Head     string
+}
+
+func (e *factoryReviewCheckoutStaleError) Error() string {
+	return "factory: reviewer checkout head changed"
+}
+
+// factoryReviewerIdleStale reports whether the observation proves the reviewer
+// between turns on a checkout head off the one the review was dispatched for:
+// the runtime, the turn and the active work are known idle, and the checkout
+// head is readable and differs from the effect's expected head. Any unknown
+// reading is no proof.
+func factoryReviewerIdleStale(obs FactoryObservation, effect FactoryEffect) bool {
+	if !obs.RuntimeKnown || !obs.TurnIdle || !obs.ActiveWorkKnown || !obs.WorkIdle {
+		return false
+	}
+	return obs.HeadSHA != "" && obs.HeadSHA != effect.ExpectedHead
+}
+
 // completeWorkerTurn finishes a worker turn from the stack it left behind: the
 // delegated children it launched, the report it wrote, the checkout evidence
 // and the integration proof. Execute and Collect both end here, so a step
@@ -446,7 +492,21 @@ func (w *factoryWorkers) completeWorkerTurn(ctx context.Context, result FactoryO
 		return result, fmt.Errorf("factory: checkout Git state unavailable")
 	}
 	if worker.Role == "reviewer" && obs.HeadSHA != effect.ExpectedHead {
-		return result, fmt.Errorf("factory: reviewer checkout head changed")
+		result.Report = nil
+		if factoryReviewerIdleStale(obs, effect) {
+			// The exact reviewer is owned and idle and its checkout stands on a
+			// head other than the one the review was dispatched for: a definite
+			// invalid review, not an unknown outcome (factory stop recovery
+			// F2, R2). The report is discarded as evidence no one can use.
+			result.FailureCode = factoryFailureReviewCheckoutChanged
+			return result, &factoryReviewCheckoutChangedError{Expected: effect.ExpectedHead, Head: obs.HeadSHA}
+		}
+		// Without the idle proof the recovery decision stands, so the outcome
+		// is the one the bridge cannot confirm — never the replacement the
+		// copy for a proved stale checkout promises (factory stop recovery
+		// R2, R3, D2).
+		result.FailureCode = factoryFailureOutcomeUnconfirmed
+		return result, &factoryReviewCheckoutStaleError{Expected: effect.ExpectedHead, Head: obs.HeadSHA}
 	}
 	if effect.Kind == "describe" && (effect.ExpectedHead == "" || obs.HeadSHA != effect.ExpectedHead) {
 		// The describe step only rewrites the narration; a head that moved while
@@ -674,6 +734,10 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	// its absence, failure, busy answer or deadline never changes the review
 	// prompt, the report or the decision.
 	if effect.Kind == "review" {
+		if err := w.verifyReviewerCheckoutHead(ctx, effect, worker); err != nil {
+			result.FailureCode = factoryFailureReviewCheckoutChanged
+			return result, err
+		}
 		if err := w.factoryOCRShadowPass(ctx, item, effect, worker, rt); err != nil {
 			return result, err
 		}
@@ -748,6 +812,31 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	return w.completeWorkerTurn(ctx, result, item, effect, worker, rt, factoryStackChildren(before), after, oldFinal)
 }
 
+// verifyReviewerCheckoutHead rejects a stale reviewer checkout before a
+// review turn or OCR shadow pass runs, so the factory replaces the reviewer
+// immediately instead of waiting for a whole review on the wrong commit.
+// Unreadable or non-git checkouts are left to the post-turn Observe check.
+func (w *factoryWorkers) verifyReviewerCheckoutHead(ctx context.Context, effect FactoryEffect, worker FactoryWorker) error {
+	if effect.ExpectedHead == "" || w == nil || w.fleet == nil || w.fleet.git == nil {
+		return nil
+	}
+	a, ok := w.fleet.ws.Agent(worker.AgentID)
+	if !ok || a.Project == "" {
+		return nil
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, factoryProgressTimeout)
+	defer cancel()
+	out, err := w.fleet.git.runCtx(checkCtx, a.Project, Credential{}, "rev-parse", "HEAD")
+	if err != nil {
+		return nil
+	}
+	head := strings.TrimSpace(string(out))
+	if head == "" || head == effect.ExpectedHead {
+		return nil
+	}
+	return &factoryReviewCheckoutChangedError{Expected: effect.ExpectedHead, Head: head}
+}
+
 // verifyDirectCIRepairCheckout refuses a direct CI repair prompt unless the
 // worker's checkout stands at the head the CI failure was observed on and is
 // clean (direct CI repair D2). It reads the checkout through the same git
@@ -812,6 +901,32 @@ func factoryPreviousReviewHead(item FactoryItem, effect FactoryEffect) string {
 		}
 	}
 	return ""
+}
+
+// factoryOCRAncestor reports whether base is an ancestor of head in the
+// reviewer worker's checkout (factory OCR D6). A repair reviews from the head
+// the previous complete review read only when it is an ancestor: a rebased head
+// would otherwise widen OCR's merge-base diff silently. A base the checkout does
+// not hold, or a git query it cannot answer, is not proven ancestry and marks
+// the run unavailable rather than assuming it.
+func (w *factoryWorkers) factoryOCRAncestor(ctx context.Context, project, base, head string) (bool, string) {
+	if w == nil || w.fleet == nil || w.fleet.git == nil || project == "" || base == "" || head == "" {
+		return false, "base_unavailable"
+	}
+	cctx, cancel := context.WithTimeout(ctx, factoryProgressTimeout)
+	defer cancel()
+	out, err := w.fleet.git.runCtx(cctx, project, Credential{}, "merge-base", base, head)
+	if err != nil {
+		return false, "base_unavailable"
+	}
+	mb := strings.TrimSpace(string(out))
+	if !factoryCommitPattern.MatchString(mb) {
+		return false, "base_unavailable"
+	}
+	if mb != base {
+		return false, "not_ancestor"
+	}
+	return true, ""
 }
 
 // reviewChangedPaths lists the repository-relative paths a repair changed
@@ -1564,7 +1679,20 @@ func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect 
 		return result, fmt.Errorf("factory: checkout Git state unavailable")
 	}
 	if worker.Role == "reviewer" && obs.HeadSHA != effect.ExpectedHead {
-		return result, fmt.Errorf("factory: reviewer checkout head changed")
+		result.Report = nil
+		if factoryReviewerIdleStale(obs, effect) {
+			// The exact reviewer is owned and idle and its checkout stands on a
+			// head other than the one the review was dispatched for: a definite
+			// invalid review, not an unknown outcome (factory stop recovery
+			// F2, R2). The report is discarded as evidence no one can use.
+			result.FailureCode = factoryFailureReviewCheckoutChanged
+			return result, &factoryReviewCheckoutChangedError{Expected: effect.ExpectedHead, Head: obs.HeadSHA}
+		}
+		// Without the idle proof the continuation's recovery decision stands:
+		// the outcome is unconfirmed, never the replacement a proved stale
+		// checkout promises (factory stop recovery R2, R3, D2).
+		result.FailureCode = factoryFailureOutcomeUnconfirmed
+		return result, &factoryReviewCheckoutStaleError{Expected: effect.ExpectedHead, Head: obs.HeadSHA}
 	}
 	if effect.Kind == "describe" && (effect.ExpectedHead == "" || obs.HeadSHA != effect.ExpectedHead) {
 		return result, fmt.Errorf("%w: describe step moved the head from %s to %s; it must not edit or commit", ErrFactoryInvalidResult, effect.ExpectedHead, obs.HeadSHA)
@@ -1764,6 +1892,13 @@ func (w *factoryWorkers) Observe(ctx context.Context, item FactoryItem) (Factory
 		}
 	}
 	gitRole := ""
+	// The four idle flags are the conjunction over every live (matched,
+	// unparked) worker: the item is idle only when each live worker has a
+	// readable runtime, a known idle turn and known idle active work, and
+	// unknown is never idle. Parked workers contribute nothing, so a fully
+	// parked item keeps the shortcut's true values above.
+	runtimeKnown, turnIdle, activeKnown, workIdle := true, true, true, true
+	liveWorkers := 0
 	for _, worker := range item.Workers {
 		a, ok := w.fleet.ws.Agent(worker.AgentID)
 		if !ok || a.FactoryItemID != item.ID || a.FactoryRole != worker.Role || a.FactorySpawnEffectID != worker.SpawnEffectID {
@@ -1813,14 +1948,17 @@ func (w *factoryWorkers) Observe(ctx context.Context, item FactoryItem) (Factory
 				}
 			}
 		}
+		liveWorkers++
 		rt, err := w.fleet.runtimeForAgent(worker.AgentID)
 		if err != nil {
 			if errors.Is(err, ErrUnknownAgent) && a.Interrupted && a.SessionID != "" {
 				obs.AbsentWorkers = append(obs.AbsentWorkers, worker.AgentID)
 			}
+			// A live worker whose runtime cannot be read contributes an
+			// unknown, and unknown is never idle.
+			runtimeKnown, turnIdle, activeKnown, workIdle = false, false, false, false
 			continue
 		}
-		obs.RuntimeKnown = true
 		// A worker whose agent runs an older marshal than the daemon's moves to
 		// the current build at its next step boundary (fast restart, R4
 		// decision 2): the controller reads this beside the idle flags it
@@ -1834,15 +1972,24 @@ func (w *factoryWorkers) Observe(ctx context.Context, item FactoryItem) (Factory
 			// is confirmed with the agent itself: an agent that answers
 			// idle, or whose recorded process is gone, is treated as idle
 			// and the record corrected, so the item is not held by it.
-			obs.TurnIdle = !w.fleet.workerRunning(ctx, rt, worker.SessionID) && rt.reg.Pending(worker.SessionID) == ""
+			turnIdle = turnIdle && !w.fleet.workerRunning(ctx, rt, worker.SessionID) && rt.reg.Pending(worker.SessionID) == ""
+		} else {
+			turnIdle = false
 		}
 		if raw, err := rt.child.Request(ctx, "session/end_work", map[string]any{"sessionId": worker.SessionID}); err == nil {
-			obs.ActiveWorkKnown, obs.WorkIdle = decodeFactoryWork(raw)
+			known, idle := decodeFactoryWork(raw)
+			activeKnown = activeKnown && known
+			workIdle = workIdle && known && idle
+		} else {
+			activeKnown, workIdle = false, false
 		}
 		// The children are a separate projection from the work snapshot above:
 		// end_work's boolean idle says nothing about which children a turn
 		// started, so every live session contributes its own child list.
 		obs.Children = append(obs.Children, w.sessionChildren(ctx, rt, worker.SessionID))
+	}
+	if liveWorkers > 0 {
+		obs.RuntimeKnown, obs.TurnIdle, obs.ActiveWorkKnown, obs.WorkIdle = runtimeKnown, turnIdle, activeKnown, workIdle
 	}
 	return obs, nil
 }
@@ -1931,7 +2078,16 @@ func (w *factoryWorkers) RevisionReceipt(item FactoryItem, requestID string) (Re
 
 func (f *Fleet) ParkFactoryWorker(ctx context.Context, worker FactoryWorker) error {
 	a, ok := f.ws.Agent(worker.AgentID)
-	if !ok || a.FactoryItemID == "" || a.FactoryRole != worker.Role || a.FactorySpawnEffectID != worker.SpawnEffectID || a.SessionID == "" || a.SessionID != worker.SessionID || a.FactoryParked {
+	if !ok || a.FactoryItemID == "" || a.FactoryRole != worker.Role || a.FactorySpawnEffectID != worker.SpawnEffectID || a.SessionID == "" || a.SessionID != worker.SessionID {
+		return fmt.Errorf("factory: worker ownership or saved session unconfirmed")
+	}
+	if a.FactoryParked {
+		// Replaying a park after the agent was already marked parked with no
+		// live runtime is safe and idempotent; refuse only if a runtime is
+		// somehow still attached.
+		if _, err := f.runtimeForAgent(worker.AgentID); errors.Is(err, ErrUnknownAgent) {
+			return nil
+		}
 		return fmt.Errorf("factory: worker ownership or saved session unconfirmed")
 	}
 	rt, err := f.runtimeForAgent(worker.AgentID)

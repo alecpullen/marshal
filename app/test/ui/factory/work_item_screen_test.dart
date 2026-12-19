@@ -15,14 +15,18 @@ import '../../support/kit.dart';
 void main() {
   final now = DateTime.utc(2026, 12, 12, 12);
 
-  FactoryItem item({String state = 'implementing', String? priority}) =>
-      factoryItem(
-        id: 'wo-item',
-        title: 'Restack the capture branch',
-        state: state,
-        project: '/home/u/marshal',
-        priority: priority,
-      );
+  FactoryItem item({
+    String state = 'implementing',
+    String? priority,
+    DateTime? updatedAt,
+  }) => factoryItem(
+    id: 'wo-item',
+    title: 'Restack the capture branch',
+    state: state,
+    project: '/home/u/marshal',
+    priority: priority,
+    updatedAt: updatedAt,
+  );
 
   Widget screen(
     FactoryItem item, {
@@ -30,6 +34,8 @@ void main() {
     List<FactoryItem> items = const [],
     ValueChanged<FactoryPriority>? onSetPriority,
     void Function(String itemID)? onOpenItem,
+    Widget? changes,
+    StateKind? state,
   }) => WorkItemScreen(
     item: WorkItemView.of(
       'strix',
@@ -38,7 +44,9 @@ void main() {
       status: status,
       now: now,
     ),
+    state: state,
     now: now,
+    changes: changes,
     onSetPriority: onSetPriority,
     onOpenItem: onOpenItem,
   );
@@ -127,5 +135,53 @@ void main() {
     await tester.tap(find.widgetWithText(Btn, 'Urgent fix'));
     await tester.pump();
     expect(opened, ['wo-donor']);
+  });
+
+  testWidgets('changes tab without a changes widget says it is not read', (
+    tester,
+  ) async {
+    await pumpKit(tester, screen(item()), width: 1000, height: 2400);
+
+    await tester.tap(find.text('Changes'));
+    await tester.pumpAndSettle();
+
+    // A host that passes no changes widget says the change is not being read:
+    // never that the host is down, and never an age of "now".
+    expect(
+      find.text('This Studio does not read a work item’s branch yet.'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('unreachable'), findsNothing);
+    expect(find.textContaining('Last seen now ago'), findsNothing);
+  });
+
+  testWidgets('states show a real age and the host', (tester) async {
+    await pumpKit(
+      tester,
+      screen(
+        item(updatedAt: now.subtract(const Duration(minutes: 4))),
+        state: StateKind.unavailable,
+      ),
+      width: 1000,
+      height: 2400,
+    );
+
+    // The unavailable state names the host and its real last-seen age.
+    expect(find.text('strix is unreachable'), findsOneWidget);
+    expect(find.text('Last seen 4m ago'), findsOneWidget);
+    expect(find.text('Last seen now ago'), findsNothing);
+
+    // The unauthorized state names the host rather than a bare "This Studio".
+    await pumpKit(
+      tester,
+      screen(
+        item(updatedAt: now.subtract(const Duration(minutes: 4))),
+        state: StateKind.unauthorized,
+      ),
+      width: 1000,
+      height: 2400,
+    );
+    expect(find.text('strix is signed out'), findsOneWidget);
+    expect(find.text('This Studio is signed out'), findsNothing);
   });
 }

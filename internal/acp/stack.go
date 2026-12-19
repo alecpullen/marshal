@@ -11,10 +11,23 @@ import (
 	"sync"
 	"time"
 
+	"marshal/internal/acp/service"
 	"marshal/internal/acpwire"
 	"marshal/internal/app/session"
 	"marshal/internal/viewmodel"
 )
+
+// bandEvidence is the optional supervision evidence the band carries, read
+// in the service package so every stack read reports the same band.
+type bandEvidence = service.BandEvidence
+
+// bandEvidenceOf reads the band's optional evidence from src.
+func bandEvidenceOf(src *session.State) bandEvidence { return service.BandEvidenceOf(src) }
+
+// applyBandEvidence sets the evidence on the tree's band node.
+func applyBandEvidence(tree *acpwire.WireTree, ev bandEvidence) {
+	service.ApplyBandEvidence(tree, ev)
+}
 
 // stackFlushInterval is the turn's stack patch rate — five a second — for a
 // client that did not declare the marshal capability.
@@ -198,9 +211,11 @@ func (m *TurnManager) flushProjector(sessionID string, subagentID int64, st *ses
 // a flush never resolves one itself: doing so would recreate a projector
 // nobody subscribes to and leave it in the map.
 func (m *TurnManager) flushProjectorFor(p *stackProjector, sessionID string, subagentID int64, st *session.State, busy, drilled, onlyDirty bool) {
-	// Resolve the client's flag before taking the projector's lock, so the two
-	// mutexes are never nested here in the same order a flip takes them.
+	// Resolve the client's flag and the band's evidence before taking the
+	// projector's lock, so the two mutexes are never nested here in the same
+	// order a flip takes them.
 	busy = m.projectBusy(sessionID, busy)
+	ev := bandEvidenceOf(st)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now := st.Now()
@@ -209,6 +224,7 @@ func (m *TurnManager) flushProjectorFor(p *stackProjector, sessionID string, sub
 		return
 	}
 	proj := p.memo.ProjectState(st, busy, now)
+	applyBandEvidence(&proj.Tree, ev)
 	patch, changed := p.diff(proj.Tree)
 	p.dirty = false
 	p.wakeAt = proj.Band.StaleAt
@@ -333,6 +349,7 @@ func (m *TurnManager) StackUnsubscribe(ctx context.Context, params json.RawMessa
 
 // stackSnapshot builds the snapshot, activating the projector on first use.
 func (m *TurnManager) stackSnapshot(request StackParams, rt *TurnRuntime, src *session.State, drilled, busy bool) (acpwire.StackSnapshot, bool) {
+	ev := bandEvidenceOf(src)
 	p := m.stackFor(stackKey(request.SessionID, request.SubagentID))
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -340,6 +357,7 @@ func (m *TurnManager) stackSnapshot(request StackParams, rt *TurnRuntime, src *s
 	// transcript walk never sees it, but the projector carries it to web
 	// clients like any other node.
 	tree := p.memo.ProjectState(src, busy, src.Now()).Tree
+	applyBandEvidence(&tree, ev)
 	activated := false
 	if !p.active {
 		activated = true

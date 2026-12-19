@@ -4,10 +4,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/marshal_model.dart';
+import 'package:marshal_app/src/model/marshal_reference.dart';
 import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/thread_view_state.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
+import 'package:marshal_app/src/ui/marshal/marshal_entry.dart';
 import 'package:marshal_app/src/ui/marshal/marshal_place.dart';
+import 'package:marshal_app/src/ui/marshal/reference_picker.dart';
 
 /// Task 5 of the agent-first Studio plan: Marshal's destination.
 ///
@@ -703,6 +706,10 @@ void main() {
       ),
     );
 
+    // The operational summary is the panel beside the conversation: Work
+    // draws the handoff, its links and the retry a failed assignment offers.
+    await tester.tap(find.text('Work'));
+    await tester.pump();
     expect(find.text('HANDOFF'), findsOneWidget);
     expect(find.textContaining('cli-frontend'), findsWidgets);
     expect(find.textContaining('Waiting for you'), findsNothing);
@@ -1091,4 +1098,942 @@ void main() {
     expect(source.handoff, isNotNull);
     expect(source.handoff!.stale, isTrue);
   });
+
+  // ── The entry, history and scope (task 1) ───────────────────────────────
+  //
+  // An empty destination asks what to work on, keeps the person's scope and
+  // shows the host's recent conversations with a briefing, a proposal and a
+  // blocker. Choosing any of them prefills editable text and dispatches
+  // nothing; changing a recorded scope opens a new draft explicitly.
+
+  testWidgets('the entry asks what to work on, and a starter only prefills', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    var dispatches = 0;
+    final model = MarshalModel(
+      host: 'local',
+      tasks: () async => CoordinatorTaskList(tasks: [task('a'), task('b')]),
+      attention: (id) async => attention(taskID: id),
+      create: (request) async {
+        dispatches++;
+        throw StateError('the entry dispatches nothing');
+      },
+      targets: () async => const [
+        MarshalTarget(host: 'box', projectId: 'p-beta', projectName: 'beta'),
+        MarshalTarget(
+          host: 'local',
+          projectId: 'p-alpha',
+          projectName: 'alpha',
+        ),
+      ],
+      now: () => now,
+    );
+    addTearDown(model.dispose);
+    await model.load();
+    await model.readTargets();
+
+    Place? opened;
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: MarshalPlace(
+          model: model,
+          host: 'local',
+          now: now,
+          onOpen: (place) => opened = place,
+          onRetry: () {},
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('What should we work on?'), findsOneWidget);
+    expect(find.text('RECENT CONVERSATIONS'), findsOneWidget);
+    expect(find.text('Briefing'), findsOneWidget);
+    expect(find.text('Proposal'), findsOneWidget);
+    expect(find.text('Blocker'), findsOneWidget);
+
+    // The scope is retained by the owner and the project: the box's beta is
+    // not the local beta, and picking it dispatches nothing.
+    await tester.ensureVisible(find.text('beta'));
+    await tester.tap(find.text('beta'));
+    await tester.pump();
+    expect(
+      model.chosenTargets.single.key,
+      const MarshalTarget(
+        host: 'box',
+        projectId: 'p-beta',
+        projectName: 'beta',
+      ).key,
+    );
+    expect(dispatches, 0, reason: 'changing scope dispatches nothing');
+
+    // A starter opens a draft with the prompt as editable text: nothing is
+    // sent and nothing is created. The pick made on the entry is the scope the
+    // new draft's first send carries, so it is retained into the draft.
+    await tester.ensureVisible(find.text('Briefing'));
+    await tester.tap(find.text('Briefing'));
+    await tester.pump();
+    expect(opened?.kind, PlaceKind.marshal);
+    expect(opened?.draft, isNotNull);
+    expect(opened?.host, 'local');
+    expect(
+      model.viewFor(MarshalModel.viewKeyForDraft(opened!.draft!)).draft,
+      marshalStarters.first.prompt,
+    );
+    expect(dispatches, 0, reason: 'a starter prefills text only');
+    expect(
+      model.chosenTargets.single.key,
+      const MarshalTarget(
+        host: 'box',
+        projectId: 'p-beta',
+        projectName: 'beta',
+      ).key,
+      reason: 'the entry’s pick reaches the starter’s draft',
+    );
+
+    // New always reaches a blank draft with its own id, carrying the pick
+    // made on the entry: the entry is the draft New opens.
+    final prefilled = opened!.draft;
+    await tester.tap(find.text('New conversation').first);
+    await tester.pump();
+    expect(opened!.draft, isNot(prefilled));
+    expect(opened!.draft, isNotNull);
+    expect(
+      model.viewFor(MarshalModel.viewKeyForDraft(opened!.draft!)).draft,
+      isEmpty,
+    );
+    expect(
+      model.chosenTargets.single.key,
+      const MarshalTarget(
+        host: 'box',
+        projectId: 'p-beta',
+        projectName: 'beta',
+      ).key,
+      reason: 'New after an entry pick carries it into the draft',
+    );
+    expect(dispatches, 0);
+  });
+
+  testWidgets('New after a pick on the entry keeps the picked scope', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final model = MarshalModel(
+      host: 'local',
+      tasks: () async => CoordinatorTaskList(tasks: [task('a')]),
+      attention: (id) async => attention(taskID: id),
+      create: (request) async => throw StateError('this test creates nothing'),
+      targets: () async => const [
+        MarshalTarget(host: 'box', projectId: 'p-beta', projectName: 'beta'),
+      ],
+      now: () => now,
+    );
+    addTearDown(model.dispose);
+    await model.load();
+    await model.readTargets();
+
+    Place? opened;
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: MarshalPlace(
+          model: model,
+          host: 'local',
+          now: now,
+          onOpen: (place) => opened = place,
+          onRetry: () {},
+        ),
+      ),
+    );
+    await tester.pump();
+
+    await tester.ensureVisible(find.text('beta'));
+    await tester.tap(find.text('beta'));
+    await tester.pump();
+    expect(model.chosenTargets, hasLength(1));
+
+    await tester.tap(find.text('New conversation').first);
+    await tester.pump();
+    expect(opened?.draft, isNotNull);
+    expect(
+      model.chosenTargets.single.key,
+      const MarshalTarget(
+        host: 'box',
+        projectId: 'p-beta',
+        projectName: 'beta',
+      ).key,
+      reason: 'New after an entry pick carries it into the draft',
+    );
+  });
+
+  testWidgets('changing a recorded scope is an explicit new draft', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    var dispatches = 0;
+    final scoped = CoordinatorTask(
+      id: 'a',
+      sessionID: 'coord-a',
+      title: 'Task a',
+      status: CoordinatorTaskStatus.coordinatorTaskOpen,
+      revision: 1,
+      projects: const [],
+      scope: const [CoordinatorScopeEntry(host: 'box', projectID: 'p-beta')],
+      host: 'local',
+      createdAt: now.toIso8601String(),
+      updatedAt: now.toIso8601String(),
+    );
+    final model = MarshalModel(
+      host: 'local',
+      tasks: () async => CoordinatorTaskList(tasks: [scoped]),
+      attention: (id) async => attention(taskID: id),
+      create: (request) async {
+        dispatches++;
+        throw StateError('changing scope dispatches nothing');
+      },
+      now: () => now,
+    );
+    addTearDown(model.dispose);
+    await model.open(taskId: 'a');
+
+    Place? opened;
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: MarshalPlace(
+          model: model,
+          host: 'local',
+          now: now,
+          onOpen: (place) => opened = place,
+          onRetry: () {},
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.tap(find.text('Scope'));
+    await tester.pump();
+
+    expect(find.text('PROJECTS THIS TASK REACHES'), findsOneWidget);
+    expect(find.text('p-beta'), findsOneWidget);
+    expect(find.text('on box'), findsOneWidget);
+    expect(model.task!.scope.single.projectId, 'p-beta');
+
+    await tester.tap(find.text('New conversation'));
+    await tester.pump();
+    expect(opened?.kind, PlaceKind.marshal);
+    expect(opened?.draft, isNotNull);
+    // The targets are retained by owner and project in the new draft, and
+    // the task keeps the scope the daemon recorded.
+    expect(model.chosenTargets.single.host, 'box');
+    expect(model.chosenTargets.single.projectId, 'p-beta');
+    expect(model.task!.scope.single.projectId, 'p-beta');
+    expect(dispatches, 0);
+  });
+
+  // ── The operational panel (task 2) ──────────────────────────────────────
+  //
+  // The overview, work and activity are one scrollable panel beside the
+  // conversation at 1280×800, and one dismissible sheet at 390 px.
+
+  MarshalTask panelTask() => MarshalTask(
+    id: 'a',
+    sessionId: 'coord-a',
+    title: 'Task a',
+    state: MarshalTaskState.open,
+    updatedAt: now,
+  );
+
+  MarshalModel panelModel({List<MarshalAssignment>? many}) =>
+      MarshalModel.seeded(
+        host: 'local',
+        task: panelTask(),
+        read: MarshalRead(
+          entries: [
+            MarshalEntry(
+              kind: MarshalEntryKind.ask,
+              text: 'Recover the session',
+              age: const Duration(minutes: 2),
+              source: const MarshalSourceRef(
+                projectId: 'p-a',
+                kind: 'agent',
+                id: 'a-1',
+              ),
+              place: const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
+            ),
+          ],
+          sources: const [MarshalSource(freshness: MarshalFreshness.fresh)],
+          allClear: false,
+          partial: true,
+          observedAt: now,
+        ),
+        readAt: now,
+        assignments:
+            many ??
+            [
+              MarshalAssignment(
+                id: 'asg-cli',
+                projectId: 'p-cli',
+                projectName: 'cli-frontend',
+                host: 'box',
+                state: MarshalAssignmentState.running,
+                threadId: 'a-cli',
+                updatedAt: now.subtract(const Duration(minutes: 5)),
+                recovery: MarshalRecovery.lastEvidence,
+                observedAt: now.subtract(const Duration(minutes: 5)),
+              ),
+              MarshalAssignment(
+                id: 'asg-api',
+                projectId: 'p-api',
+                projectName: 'api',
+                state: MarshalAssignmentState.failed,
+                reason: 'the task’s access to the project was revoked',
+                updatedAt: now.subtract(const Duration(minutes: 10)),
+              ),
+            ],
+        result: 'Marshal: 2 assignments. cli-frontend: running; api: failed.',
+        resultAt: now.subtract(const Duration(minutes: 3)),
+        observedAt: now,
+        now: () => now,
+      );
+
+  testWidgets('the panel toggles beside the conversation', (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final model = panelModel();
+    addTearDown(model.dispose);
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: MarshalPlace(model: model, host: 'local', now: now),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Overview'), findsOneWidget);
+    await tester.tap(find.text('Work'));
+    await tester.pump();
+    expect(find.text('HANDOFF'), findsOneWidget);
+
+    await tester.tap(find.text('Panel'));
+    await tester.pump();
+    expect(find.text('HANDOFF'), findsNothing);
+    expect(find.text('Work'), findsNothing);
+    expect(find.textContaining('assignments running'), findsOneWidget);
+
+    await tester.tap(find.text('Panel'));
+    await tester.pump();
+    expect(find.text('Overview'), findsOneWidget);
+  });
+
+  testWidgets('on a phone the panel is one dismissible sheet', (tester) async {
+    tester.view.physicalSize = const Size(390, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final model = panelModel();
+    addTearDown(model.dispose);
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: MarshalPlace(model: model, host: 'local', now: now),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Overview'), findsNothing);
+    expect(find.textContaining('assignments running'), findsOneWidget);
+
+    await tester.tap(find.text('Panel'));
+    await tester.pumpAndSettle();
+    expect(find.text('Overview'), findsOneWidget);
+    expect(find.text('Work'), findsOneWidget);
+    expect(find.text('Activity'), findsOneWidget);
+    expect(find.byIcon(Glyphs.xmark), findsOneWidget);
+
+    await tester.tap(find.byIcon(Glyphs.xmark));
+    await tester.pumpAndSettle();
+    expect(find.text('Overview'), findsNothing);
+    expect(find.text('Panel'), findsOneWidget);
+  });
+
+  testWidgets('a place opened from the phone sheet dismisses it', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final model = panelModel();
+    addTearDown(model.dispose);
+    Place? opened;
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: MarshalPlace(
+          model: model,
+          host: 'local',
+          now: now,
+          onOpen: (place) => opened = place,
+        ),
+      ),
+    );
+    await tester.pump();
+
+    // An attention row opens its thread in front of the conversation, not
+    // behind the sheet.
+    await tester.tap(find.text('Panel'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Recover the session'));
+    await tester.pumpAndSettle();
+    expect(opened, const Place(PlaceKind.thread, host: 'local', id: 'a-1'));
+    expect(find.text('Overview'), findsNothing);
+    expect(find.text('Panel'), findsOneWidget);
+
+    // A link on the Work tab dismisses the sheet as well.
+    opened = null;
+    await tester.tap(find.text('Panel'));
+    await tester.pumpAndSettle();
+    expect(find.text('Overview'), findsOneWidget);
+    await tester.tap(find.text('Work'));
+    await tester.pump();
+    await tester.tap(find.text('Open Marshal task'));
+    await tester.pumpAndSettle();
+    expect(opened, const Place.marshal(host: 'local', id: 'a'));
+    expect(find.text('HANDOFF'), findsNothing);
+    expect(find.text('Panel'), findsOneWidget);
+  });
+
+  testWidgets('tabs keep the drill selection, and a link opens its thread', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final model = panelModel();
+    addTearDown(model.dispose);
+    Place? opened;
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: MarshalPlace(
+          model: model,
+          host: 'local',
+          now: now,
+          onOpen: (place) => opened = place,
+        ),
+      ),
+    );
+    await tester.pump();
+
+    // An attention entry opens its own source.
+    await tester.tap(find.text('Recover the session'));
+    await tester.pump();
+    expect(opened, const Place(PlaceKind.thread, host: 'local', id: 'a-1'));
+    opened = null;
+
+    // An assignment links to the worker's thread on the host that owns it.
+    await tester.tap(find.text('Work'));
+    await tester.pump();
+    await tester.tap(find.text('cli-frontend'));
+    await tester.pump();
+    expect(opened, const Place(PlaceKind.thread, host: 'local', id: 'a-cli'));
+    opened = null;
+
+    // Activity is timestamped by the assignments and drills into a detail.
+    await tester.tap(find.text('Activity'));
+    await tester.pump();
+    expect(find.text('RECENT ACTIVITY'), findsOneWidget);
+    await tester.tap(find.text('cli-frontend'));
+    await tester.pump();
+    expect(find.text('Back'), findsOneWidget);
+
+    // Changing tabs keeps the open detail, and Back returns to the list.
+    await tester.tap(find.text('Overview'));
+    await tester.pump();
+    await tester.tap(find.text('Activity'));
+    await tester.pump();
+    expect(find.text('Back'), findsOneWidget);
+    await tester.tap(find.text('Back'));
+    await tester.pump();
+    expect(find.text('Back'), findsNothing);
+  });
+
+  for (final width in const [1280.0, 390.0]) {
+    testWidgets('a long remote list fits at ${width.toInt()} px', (
+      tester,
+    ) async {
+      tester.view.physicalSize = Size(width, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final model = panelModel(
+        many: [
+          for (var i = 0; i < 40; i++)
+            MarshalAssignment(
+              id: 'asg-$i',
+              projectId: 'p-$i',
+              projectName: 'remote-$i',
+              host: 'box',
+              state: MarshalAssignmentState.running,
+              threadId: 'thr-$i',
+              updatedAt: now.subtract(Duration(minutes: i)),
+              recovery: MarshalRecovery.lastEvidence,
+              observedAt: now.subtract(Duration(minutes: i)),
+            ),
+        ],
+      );
+      addTearDown(model.dispose);
+      await tester.pumpWidget(
+        EmberApp(
+          brightness: Brightness.light,
+          home: MarshalPlace(model: model, host: 'local', now: now),
+        ),
+      );
+      await tester.pump();
+      if (width < Layout.narrow) {
+        await tester.tap(find.text('Panel'));
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(find.text('Work'));
+      await tester.pump();
+
+      expect(find.textContaining('remote-0'), findsWidgets);
+      expect(find.textContaining('on box'), findsWidgets);
+      expect(find.textContaining('Last evidence only'), findsWidgets);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('a failed assignment read leaves the conversation and draft', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final model = MarshalModel(
+      host: 'local',
+      tasks: () async => CoordinatorTaskList(tasks: [task('a')]),
+      attention: (id) async => attention(taskID: id),
+      create: (request) async => throw StateError('this test creates nothing'),
+      assignments: (id) async =>
+          throw BridgeFailure(503, '{"error":"unavailable"}'),
+      now: () => now,
+    );
+    addTearDown(model.dispose);
+    await model.open(taskId: 'a');
+    expect(model.assignmentsFailure, isNotNull);
+
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: MarshalPlace(
+          model: model,
+          host: 'local',
+          now: now,
+          transcript: const Text('Conversation body'),
+          composer: const Text('Composer body'),
+          onOpen: (_) {},
+          onRetry: () {},
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Conversation body'), findsOneWidget);
+    expect(find.text('Composer body'), findsOneWidget);
+
+    await tester.tap(find.text('Work'));
+    await tester.pump();
+    expect(find.textContaining('could not be read'), findsOneWidget);
+    // The auxiliary failure is in the panel; the conversation and its
+    // composer stay readable and usable.
+    expect(find.text('Conversation body'), findsOneWidget);
+    expect(find.text('Composer body'), findsOneWidget);
+
+    // A draft is still usable after the failed read.
+    await model.open(draft: 'd-1');
+    await tester.pump();
+    expect(find.textContaining('Ask Marshal what needs you'), findsOneWidget);
+  });
+
+  testWidgets('a draft sends once with its own id and keeps text on failure', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final creates = <CoordinatorCreateRequest>[];
+    final jobs = <Completer<CoordinatorCreateResult>>[];
+    final model = MarshalModel(
+      host: 'local',
+      tasks: () async => const CoordinatorTaskList(tasks: []),
+      attention: (id) async => attention(taskID: id),
+      create: (request) {
+        creates.add(request);
+        final job = Completer<CoordinatorCreateResult>();
+        jobs.add(job);
+        return job.future;
+      },
+      now: () => now,
+    );
+    addTearDown(model.dispose);
+    await model.open(draft: 'd-1');
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: MarshalPlace(
+          model: model,
+          host: 'local',
+          now: now,
+          onOpen: (_) {},
+          onRetry: () {},
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.enterText(find.byType(EditableText), 'Design the flange');
+    await tester.pump();
+    await tester.tap(find.text('Send'));
+    await tester.pump();
+
+    // The first send carries the draft's own request id, and a second press
+    // while it waits asks for nothing.
+    expect(creates, hasLength(1));
+    expect(creates.single.requestID, 'd-1');
+    await tester.tap(find.text('Send'));
+    await tester.pump();
+    expect(creates, hasLength(1));
+
+    jobs.single.completeError(BridgeFailure(500, 'boom'));
+    await tester.pumpAndSettle();
+    expect(model.draftId, 'd-1');
+    expect(find.text('boom'), findsWidgets);
+    expect(find.textContaining('Design the flange'), findsWidgets);
+
+    // The retry keeps the same request identity, so the daemon resolves the
+    // original request rather than creating a second task.
+    await tester.tap(find.text('Send'));
+    await tester.pump();
+    expect(creates, hasLength(2));
+    expect(creates.last.requestID, 'd-1');
+    jobs.last.complete(
+      CoordinatorCreateResult(task: task('t-1'), created: false),
+    );
+    await tester.pumpAndSettle();
+    expect(model.task!.id, 't-1');
+    expect(model.draftId, isNull);
+  });
+
+  // ── References (supervisor design D3) ─────────────────────────────────
+
+  testWidgets('the reference slot shows removable chips and the block once', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final model = MarshalModel(
+      host: 'local',
+      tasks: () async => const CoordinatorTaskList(tasks: []),
+      attention: (id) async => attention(taskID: id),
+      create: (_) async => throw StateError('this test creates nothing'),
+      now: () => now,
+    );
+    addTearDown(model.dispose);
+    await model.open(draft: 'd-1');
+    model.prefillComposer(text: 'Coordinate the flange fix', draft: 'd-1');
+    final reference = MarshalReference(
+      kind: MarshalReferenceKind.item,
+      host: 'local',
+      projectId: 'p-alpha',
+      resourceId: 'wo-1',
+      name: 'Restack the capture branch',
+    );
+    expect(model.attachReference(reference), isTrue);
+
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: MarshalPlace(
+          model: model,
+          host: 'local',
+          now: now,
+          onOpen: (_) {},
+          onRetry: () {},
+        ),
+      ),
+    );
+    await tester.pump();
+
+    // The chip is visible, the block is previewed exactly once and the
+    // unsent text stays in the field.
+    expect(find.text(reference.label), findsOneWidget);
+    final words = [
+      for (final text in tester.widgetList<Text>(find.byType(Text)))
+        text.data ?? '',
+    ].join('\n');
+    expect('id=wo-1'.allMatches(words).length, 1, reason: words);
+    expect(words, contains('host=local'));
+    expect(
+      model.viewFor(MarshalModel.viewKeyForDraft('d-1')).draft,
+      'Coordinate the flange fix',
+    );
+
+    // The chip carries the control that removes it, and the draft is intact.
+    await tester.tap(find.byTooltip('Remove ${reference.label}'));
+    await tester.pump();
+    expect(model.references, isEmpty);
+    expect(find.text(reference.label), findsNothing);
+    expect(
+      model.viewFor(MarshalModel.viewKeyForDraft('d-1')).draft,
+      'Coordinate the flange fix',
+    );
+  });
+
+  testWidgets(
+    'the picker searches authorized targets, and Cancel and Back leave the draft',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final model = MarshalModel(
+        host: 'local',
+        tasks: () async => const CoordinatorTaskList(tasks: []),
+        attention: (id) async => attention(taskID: id),
+        create: (_) async => throw StateError('this test creates nothing'),
+        targets: () async => const [
+          MarshalTarget(host: '', projectId: 'p-alpha', projectName: 'alpha'),
+          MarshalTarget(host: 'box', projectId: 'p-beta', projectName: 'beta'),
+        ],
+        now: () => now,
+      );
+      addTearDown(model.dispose);
+      await model.open(draft: 'd-1');
+      model.prefillComposer(text: 'Unsent words', draft: 'd-1');
+      await model.readTargets();
+
+      await tester.pumpWidget(
+        EmberApp(
+          brightness: Brightness.light,
+          home: MarshalPlace(
+            model: model,
+            host: 'local',
+            now: now,
+            onOpen: (_) {},
+            onRetry: () {},
+          ),
+        ),
+      );
+      await tester.pump();
+
+      // The host-local scope offers only this host's project: the remote
+      // target is not offered at all.
+      await tester.tap(find.text('Attach a reference'));
+      await tester.pumpAndSettle();
+      expect(find.text('alpha'), findsOneWidget);
+      expect(find.text('beta'), findsNothing);
+
+      // Cancel closes the picker and leaves the draft exactly as it was.
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(model.references, isEmpty);
+      expect(
+        model.viewFor(MarshalModel.viewKeyForDraft('d-1')).draft,
+        'Unsent words',
+      );
+
+      // Back closes it too, with nothing attached.
+      await tester.tap(find.text('Attach a reference'));
+      await tester.pumpAndSettle();
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(model.references, isEmpty);
+      expect(
+        model.viewFor(MarshalModel.viewKeyForDraft('d-1')).draft,
+        'Unsent words',
+      );
+
+      // Once the remote project is in scope, the remote target is offered
+      // and attaching it sends nothing.
+      model.toggleTarget(model.availableTargets.last);
+      await tester.pump();
+      await tester.tap(find.text('Attach a reference'));
+      await tester.pumpAndSettle();
+      expect(find.text('beta'), findsOneWidget);
+      await tester.tap(find.text('beta'));
+      await tester.pumpAndSettle();
+      expect(model.references.single.host, 'box');
+      expect(model.references.single.projectId, 'p-beta');
+      expect(model.referencePreview, contains('host=box'));
+      expect(model.referencePreview, contains('id=p-beta'));
+      expect('id=p-beta'.allMatches(model.referencePreview).length, 1);
+      expect(
+        model.viewFor(MarshalModel.viewKeyForDraft('d-1')).draft,
+        'Unsent words',
+      );
+    },
+  );
+
+  testWidgets(
+    'the picker offers the serving host and the task\'s worker links',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final model = MarshalModel.seeded(
+        host: 'local',
+        draft: 'd-1',
+        assignments: const [
+          MarshalAssignment(
+            id: 'asg-1',
+            projectId: 'p-beta',
+            projectName: 'beta',
+            state: MarshalAssignmentState.running,
+            threadId: 'a-worker',
+          ),
+        ],
+        now: () => now,
+      );
+      addTearDown(model.dispose);
+
+      await tester.pumpWidget(
+        EmberApp(
+          brightness: Brightness.light,
+          home: MarshalPlace(
+            model: model,
+            host: 'local',
+            now: now,
+            onOpen: (_) {},
+            onRetry: () {},
+          ),
+        ),
+      );
+      await tester.pump();
+
+      await tester.tap(find.text('Attach a reference'));
+      await tester.pumpAndSettle();
+      final picker = find.byType(ReferencePicker);
+      expect(
+        find.descendant(of: picker, matching: find.text('local')),
+        findsOneWidget,
+        reason: 'the serving host is offered',
+      );
+      expect(
+        find.descendant(of: picker, matching: find.text('a-worker')),
+        findsOneWidget,
+        reason: 'the worker/session link is offered',
+      );
+
+      await tester.tap(
+        find.descendant(of: picker, matching: find.text('a-worker')),
+      );
+      await tester.pumpAndSettle();
+      expect(model.references.single.kind, MarshalReferenceKind.workerSession);
+      expect(model.references.single.host, 'local');
+      expect(model.references.single.projectId, 'p-beta');
+      expect(model.references.single.resourceId, 'a-worker');
+      expect(model.referencePreview, contains('id=a-worker'));
+    },
+  );
+
+  testWidgets(
+    'a failed first send keeps the reference chips and the retry sends it once',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final creates = <CoordinatorCreateRequest>[];
+      final jobs = <Completer<CoordinatorCreateResult>>[];
+      final model = MarshalModel(
+        host: 'local',
+        tasks: () async => const CoordinatorTaskList(tasks: []),
+        attention: (id) async => attention(taskID: id),
+        create: (request) {
+          creates.add(request);
+          final job = Completer<CoordinatorCreateResult>();
+          jobs.add(job);
+          return job.future;
+        },
+        now: () => now,
+      );
+      addTearDown(model.dispose);
+      await model.open(draft: 'd-1');
+      final reference = MarshalReference(
+        kind: MarshalReferenceKind.item,
+        host: 'local',
+        projectId: 'p-alpha',
+        resourceId: 'wo-1',
+        name: 'Restack the capture branch',
+      );
+      expect(model.attachReference(reference), isTrue);
+
+      await tester.pumpWidget(
+        EmberApp(
+          brightness: Brightness.light,
+          home: MarshalPlace(
+            model: model,
+            host: 'local',
+            now: now,
+            onOpen: (_) {},
+            onRetry: () {},
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.enterText(
+        find.byType(EditableText),
+        'Coordinate the flange',
+      );
+      await tester.pump();
+      await tester.tap(find.text('Send'));
+      await tester.pump();
+
+      expect(creates, hasLength(1));
+      final first = creates.single.title!;
+      expect(first, startsWith('Coordinate the flange'));
+      expect(first, contains('References:'));
+      expect('id=wo-1'.allMatches(first).length, 1);
+
+      // A failed create keeps the draft, its text and the chips.
+      jobs.single.completeError(BridgeFailure(500, 'boom'));
+      await tester.pumpAndSettle();
+      expect(model.draftId, 'd-1');
+      expect(model.references, hasLength(1));
+      expect(find.text(reference.label), findsOneWidget);
+      expect(find.text('boom'), findsWidgets);
+
+      // The retry carries the identical block once and clears the chips
+      // only after the acknowledged send.
+      await tester.tap(find.text('Send'));
+      await tester.pump();
+      expect(creates, hasLength(2));
+      expect(creates.last.requestID, 'd-1');
+      expect(creates.last.title, first);
+      expect('id=wo-1'.allMatches(creates.last.title!).length, 1);
+      jobs.last.complete(
+        CoordinatorCreateResult(task: task('t-1'), created: true),
+      );
+      await tester.pumpAndSettle();
+      expect(model.task!.id, 't-1');
+      expect(model.references, isEmpty);
+      expect(find.text(reference.label), findsNothing);
+    },
+  );
 }

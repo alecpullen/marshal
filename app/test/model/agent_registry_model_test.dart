@@ -418,9 +418,13 @@ void main() {
     final before = progressReads().length;
     expect(before, greaterThan(0));
 
-    // A second closes nothing: the timer stopped with the sheet.
+    // A read already sent when the sheet closed may still land: let it,
+    // then prove the timer stopped with the sheet by waiting out several
+    // poll intervals and finding no further read.
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    final settled = progressReads().length;
     await Future<void>.delayed(const Duration(milliseconds: 120));
-    expect(progressReads(), hasLength(before));
+    expect(progressReads(), hasLength(settled));
   });
 
   test('a failure keeps the sheet open with the bridge words', () async {

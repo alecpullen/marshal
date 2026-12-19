@@ -51,7 +51,7 @@ const (
 	floorExhaustedTitle     = "The repair rounds are used up"
 	floorNoProgressTitle    = "The last repair changed nothing"
 	floorRepeatedFailTitle  = "Failing repeatedly"
-	floorLostTrackTitle     = "The factory lost track of the worker"
+	floorStaleReviewTitle   = "The review was on an older checkout"
 	floorFailedAskTitle     = "The work stopped"
 	floorDeliveryAskTitle   = "A change waits for a delivery choice"
 	floorConflictAskTitle   = "A conflict needs you"
@@ -932,6 +932,14 @@ func floorStopCopy(kind, cause, role, step, agent string) (title, explanation st
 	case "checks_blocked":
 		return "The checks can't pass as they are",
 			"A required check was cancelled, skipped or timed out, or needs approval on the forge."
+	case "review_checkout_changed":
+		// A review on an older checkout: the factory replaces it with a review
+		// of the current head, so nothing asks the person to attest a stop
+		// (factory stop recovery F2, R4).
+		return floorStaleReviewTitle,
+			"The Factory is replacing it with a review of the current head."
+	case "outcome_unconfirmed":
+		return floorUnconfirmedCopy(step, agent)
 	}
 	switch kind {
 	case "ci_wait":
@@ -945,20 +953,34 @@ func floorStopCopy(kind, cause, role, step, agent string) (title, explanation st
 	case "repeated_failure":
 		return floorRepeatedFailTitle, ""
 	case "recovery":
-		// The caution is the point of the card: the attestation is a person's
-		// word, and saying it wrongly starts a second worker on a live one.
-		name := strings.TrimSpace(agent)
-		if name == "" {
-			name = "the worker"
-		}
-		return floorLostTrackTitle,
-			"It can't tell whether " + name + " is still running. Say it has stopped only if you know it isn't running."
+		return floorUnconfirmedCopy(step, agent)
 	case "delivery_decision":
 		return floorDeliveryAskTitle, ""
 	case "restack_conflict":
 		return floorConflictAskTitle, ""
 	}
 	return floorFailedAskTitle, ""
+}
+
+// floorUnconfirmedCopy is what a recovery stop whose outcome the bridge could
+// not confirm says: it names the step the effect ran, explains the safe
+// check-again action, and keeps the warning not to attest that a worker
+// stopped unless the person knows it is not running (factory stop recovery R4).
+func floorUnconfirmedCopy(step, agent string) (title, explanation string) {
+	if step == "implement" || step == "review" {
+		name := strings.TrimSpace(agent)
+		if name == "" {
+			name = "the worker"
+		}
+		return "The factory can't confirm whether " + floorStepWords(step) + " finished",
+			"It can't tell whether " + name + " is still running. Check again, and say it has stopped only if you know it isn't running."
+	}
+	words := floorStepWords(step)
+	if words == "" || words == step {
+		words = "a step"
+	}
+	return "The factory can't confirm whether " + words + " finished",
+		"Check again to read whether it finished. No worker is involved, and retrying runs the step again."
 }
 
 // floorAskLines draws the ask: its title, its body and its actions on their

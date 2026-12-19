@@ -58,12 +58,19 @@ AgentStatus agent({
 );
 
 /// One project as a test writes one.
-ProjectStatus project(String root, {String? id}) => ProjectStatus(
+ProjectStatus project(
+  String root, {
+  String? id,
+  String? mcpProjectID,
+  String? repoID,
+}) => ProjectStatus(
   id: id,
   root: root,
   available: true,
   trust: TrustState.trustTrusted,
   isolation: 'available',
+  mcpProjectID: mcpProjectID,
+  repoID: repoID,
 );
 
 /// One host the fixture serves, and what its bridge answers with.
@@ -368,6 +375,10 @@ FactoryOCRRun factoryOcrRun({
   int approvalRevision = 1,
   String baseSha = 'base-1',
   String headSha = 'head-1',
+  String? ocrBaseSha,
+  String? ocrHeadSha,
+  String? sessionId = 'ocr-session-1',
+  Map<String, Object?>? comparison,
   String? reasonCode,
   String? engineVersion = '0.1.0',
   String? provider = 'local',
@@ -389,6 +400,9 @@ FactoryOCRRun factoryOcrRun({
   'approvalRevision': approvalRevision,
   'baseSha': baseSha,
   'headSha': headSha,
+  'ocrBaseSha': ?ocrBaseSha,
+  'ocrHeadSha': ?ocrHeadSha,
+  'ocrSessionId': ?sessionId,
   'profile': 'local',
   'digest': 'a1' * 32,
   'state': state,
@@ -411,6 +425,7 @@ FactoryOCRRun factoryOcrRun({
   'usage': ?usage,
   'findings': ?findings,
   'truncated': ?truncated,
+  'comparison': ?comparison,
 });
 
 /// One review finding as a test writes one: a [reportedSeverity] is the

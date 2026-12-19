@@ -205,5 +205,40 @@ Supported OS restrictions: advisory file locks are available on Linux, macOS
 fails closed with `unsupported_platform` rather than allowing an unguarded run;
 the OCR runner's process-group isolation has the same restriction.
 
+## Session history, retention and deletion
+
+An approved repair round compares its OCR session with the previous compatible
+session of the same item, project, profile and approval digest. The bridge sends
+the trusted scope (item and approval revision) beside the review effect, and the
+agent retains only the session's JSONL data in private agent state under
+`<data dir>/ocr-history/`, keyed by a SHA-256 of the trusted project root,
+item, approval revision and profile digest. The generated provider config and
+the isolated `HOME`/`OCR_HOME` are never retained.
+
+- **Bound:** the last two sessions per scope, 32 MiB each and seven days. Every
+  use sweeps expired sessions, older sessions past the last two, and files an
+  interrupted write left behind (`.tmp-*`).
+- **Validation:** a session's first record must be `session_start` naming that
+  session and its canonical checkout. A session recorded in another project,
+  another worktree or a renamed path is refused, never relabelled. Symlinked
+  session files and directories are refused (`unsafe_path`), past-bound
+  artifacts (`output_limit`), and an incompatible profile digest is a different
+  scope and is never compared.
+- **Comparison:** the runner restores the previous retained session into the
+  isolated `OCR_HOME`'s sessions directory for the checkout and runs the pinned
+  `ocr session compare --json` with both session ids. The bounded categories
+  are `new`, `persisting`, `resolved` and `not_reviewed`. A finding is reported
+  `resolved` only when the after run's actual reviewed coverage proves it; a
+  partial or incomplete run reports those findings `not_reviewed` instead. A
+  missing file, expired session or incomplete run never proves resolution.
+  Invalid comparison ids or an incompatible artifact leave the comparison
+  unavailable.
+- **Deletion:** retained sessions are deleted by the sweep on use (expired,
+  past the last two, or an interrupted write). Deleting the private history
+  directory, or the scope's hashed directory inside it, removes that scope's
+  retained sessions. Deleting the profile or revoking the project's grant
+  leaves the old sessions under a scope that is never resolved again; they
+  expire by the seven-day bound. Removing the item's state removes its entries.
+
 See `compatibility.md` for the pinned OCR contract, rule-isolation proof and
 output bounds.

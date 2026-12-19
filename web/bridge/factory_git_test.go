@@ -301,3 +301,57 @@ func TestFactoryRefusedSeedIsRetryable(t *testing.T) {
 		t.Fatalf("the next item was not dispatched: effects %+v, workers %+v", waiting.Effects, waiting.Workers)
 	}
 }
+
+// TestPublishIntegrationBaseRefusesAForeignMove proves the integration branch
+// is never overwritten by a push the factory did not make (spec §4.3, R6): a
+// branch that is new is pushed plainly, one the factory published before is
+// pushed with a lease on the recorded base, and any other remote commit is a
+// foreign move the publish refuses with an error naming the branch, leaving the
+// remote unchanged.
+func TestPublishIntegrationBaseRefusesAForeignMove(t *testing.T) {
+	ctx := context.Background()
+	g, item, _, work, bare := factoryGitFixture(t)
+	branch := factoryIntegrationBranch(item.ID)
+
+	// Someone else's commit is on the integration branch, which the factory
+	// has never published.
+	gitText(t, work, "checkout", "-B", "foreign-work", "main")
+	if err := os.WriteFile(filepath.Join(work, "foreign.txt"), []byte("someone else's work\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitText(t, work, "add", "foreign.txt")
+	gitText(t, work, "commit", "-m", "someone else's commit")
+	foreign := gitText(t, work, "rev-parse", "HEAD")
+	gitText(t, work, "push", "origin", "foreign-work:refs/heads/"+branch)
+	gitText(t, work, "checkout", "main")
+
+	err := g.publishIntegrationBase(ctx, work, item, branch, item.BaseSHA, Credential{})
+	if err == nil {
+		t.Fatal("a foreign move of the integration branch was overwritten")
+	}
+	if !strings.Contains(err.Error(), branch) {
+		t.Fatalf("the refusal does not name the branch %s: %v", branch, err)
+	}
+	if got := gitText(t, bare, "rev-parse", "refs/heads/"+branch); got != foreign {
+		t.Fatalf("the refused publish moved the remote branch from %s to %s", foreign, got)
+	}
+
+	// The remote holds the base the journal records: the publish pushes with a
+	// lease on that base. The local head does not descend from it, so a plain
+	// push would be refused — a successful publish proves the lease was on the
+	// recorded base.
+	item.BaseSHA = foreign
+	gitText(t, work, "checkout", "-B", "factory-work", "main")
+	if err := os.WriteFile(filepath.Join(work, "base.txt"), []byte("the recorded base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitText(t, work, "add", "base.txt")
+	gitText(t, work, "commit", "-m", "the integration base")
+	pushed := gitText(t, work, "rev-parse", "HEAD")
+	if err := g.publishIntegrationBase(ctx, work, item, branch, pushed, Credential{}); err != nil {
+		t.Fatalf("a publish on the recorded base: %v", err)
+	}
+	if got := gitText(t, bare, "rev-parse", "refs/heads/"+branch); got != pushed {
+		t.Fatalf("the leased publish left the integration branch at %s, want %s", got, pushed)
+	}
+}

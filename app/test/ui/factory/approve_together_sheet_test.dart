@@ -910,4 +910,70 @@ void main() {
     );
     expect(find.widgetWithText(Btn, 'Set priority'), findsNothing);
   });
+
+  testWidgets('a discard in flight shows as pending and disables the buttons', (
+    tester,
+  ) async {
+    final done = Completer<void>();
+    var calls = 0;
+    final drafts = ValueNotifier([
+      draft('wo-1', submission: submitted('sub-1', 0)),
+      draft('wo-2', submission: submitted('sub-1', 1)),
+    ]);
+    addTearDown(drafts.dispose);
+    await pumpKit(
+      tester,
+      Builder(
+        builder: (context) => Btn(
+          'Open',
+          onTap: () => showApproveTogetherSheet(
+            context,
+            listenable: drafts,
+            build: () => ApproveTogetherSheet(
+              drafts: drafts.value,
+              approve: (ids) => allApproved(ids, []),
+              initialSubmission: 'sub-1',
+              onDiscard: (ids, reason) {
+                calls++;
+                return done.future;
+              },
+            ),
+          ),
+        ),
+      ),
+      height: 900,
+    );
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+
+    // The confirmation sends the empty reason, and the discard is in flight:
+    // the sheet says so and offers no control until the bridge answers.
+    await tester.tap(find.widgetWithText(Btn, discardTogetherLabel));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Discard 2 drafts'));
+    await tester.pump();
+
+    expect(calls, 1);
+    expect(find.text('Discarding…'), findsOneWidget);
+    for (final label in [
+      'Approve the 2 selected',
+      'Approve all',
+      'Discarding…',
+      'Close',
+    ]) {
+      final btn = find.widgetWithText(Btn, label);
+      expect(btn, findsOneWidget, reason: label);
+      expect(tester.widget<Btn>(btn).onTap, isNull, reason: label);
+    }
+    expect(
+      tester.widget<Btn>(find.widgetWithText(Btn, 'Selected').first).onTap,
+      isNull,
+      reason: 'a row cannot be changed while the discard is in flight',
+    );
+
+    // The bridge answers: the sheet closes.
+    done.complete();
+    await tester.pumpAndSettle();
+    expect(find.byType(ApproveTogetherSheet), findsNothing);
+  });
 }

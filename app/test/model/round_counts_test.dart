@@ -214,9 +214,9 @@ void main() {
 
   group('the round list', () {
     test('names each cause in words', () {
-      expect(roundCauseWords('first'), 'repair');
-      expect(roundCauseWords('ci'), 'CI failure');
-      expect(roundCauseWords('review'), 'review');
+      expect(roundCauseWords('first'), 'initial implementation');
+      expect(roundCauseWords('ci'), 'repair after CI failure');
+      expect(roundCauseWords('review'), 'repair after review');
       expect(roundCauseWords('continuation'), 'continuation');
       expect(roundCauseWords('conflict'), 'merge with main');
       expect(roundCauseWords('question'), 'answered question');
@@ -241,9 +241,9 @@ void main() {
       final view = WorkItemView.of('local', item);
       expect(view.rounds, hasLength(5));
       expect(view.rounds.first.number, 1);
-      expect(view.rounds.first.causesWords, 'repair');
-      expect(view.rounds[1].causesWords, 'CI failure');
-      expect(view.rounds[2].causesWords, 'review');
+      expect(view.rounds.first.causesWords, 'initial implementation');
+      expect(view.rounds[1].causesWords, 'repair after CI failure');
+      expect(view.rounds[2].causesWords, 'repair after review');
       expect(view.rounds[3].causesWords, 'merge with main');
       expect(view.rounds[4].causesWords, 'answered question');
     });

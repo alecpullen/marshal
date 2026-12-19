@@ -735,6 +735,7 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	// prompt, the report or the decision.
 	if effect.Kind == "review" {
 		if err := w.verifyReviewerCheckoutHead(ctx, effect, worker); err != nil {
+			result.FailureCode = factoryFailureReviewCheckoutChanged
 			return result, err
 		}
 		if err := w.factoryOCRShadowPass(ctx, item, effect, worker, rt); err != nil {

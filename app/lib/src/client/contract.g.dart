@@ -12756,6 +12756,8 @@ class FactoryEffect {
     this.yieldRequested,
     this.directCIRepair,
     this.poolRoute,
+    this.stallRetries,
+    this.stallCause,
   });
 
   /// Outcome retains accepted stop reasons and confirmed adapter evidence.
@@ -12822,6 +12824,14 @@ class FactoryEffect {
   /// It is absent for a turn outside a pool and for an older effect, which
   /// keeps its bytes.
   final FactoryProviderPoolRoute? poolRoute;
+  /// StallRetries counts how many times this effect has been re-dispatched
+  /// after its model provider's stream stalled, and StallCause is the
+  /// transport cause that stalled it last. Both are journalled with the
+  /// effect, so the retry budget is bounded and survives a daemon restart.
+  /// They are omitted when zero and empty, so a record journalled before
+  /// them keeps its bytes.
+  final int? stallRetries;
+  final String? stallCause;
 
   factory FactoryEffect.fromJson(Map<String, dynamic> json) {
     return FactoryEffect(
@@ -12866,6 +12876,8 @@ class FactoryEffect {
         json['poolRoute'],
         FactoryProviderPoolRoute.fromJson,
       ),
+      stallRetries: (json['stallRetries'] as num?)?.toInt(),
+      stallCause: json['stallCause'] as String?,
     );
   }
 
@@ -12908,6 +12920,12 @@ class FactoryEffect {
     }
     if (poolRoute != null) {
       json['poolRoute'] = poolRoute!.toJson();
+    }
+    if (stallRetries != null) {
+      json['stallRetries'] = stallRetries;
+    }
+    if (stallCause != null) {
+      json['stallCause'] = stallCause;
     }
     return json;
   }

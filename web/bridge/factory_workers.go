@@ -49,6 +49,39 @@ func factoryUsageDriver(item FactoryItem, effect FactoryEffect, phase string) *U
 
 func newFactoryWorkers(fleet *Fleet) *factoryWorkers { return &factoryWorkers{fleet: fleet} }
 
+// factoryStallRetryLimit is how many times an effect whose model provider
+// stalled its stream is re-dispatched before the turn is confirmed a worker
+// failure. It is journalled on the effect (StallRetries), so the budget is
+// bounded and survives a daemon restart.
+const factoryStallRetryLimit = 2
+
+// factoryStreamStalled reports the transport cause of a worker result its model
+// provider's stream cut off: the error wraps ErrFactoryInvalidResult or
+// ErrFactoryWorkerFailed and its text carries the stream timeout the agent
+// raises (silence past the idle bound, the reconnect budget, a deadline, or
+// failTurn's interrupted response).
+func factoryStreamStalled(err error) (string, bool) {
+	if err == nil {
+		return "", false
+	}
+	if !errors.Is(err, ErrFactoryInvalidResult) && !errors.Is(err, ErrFactoryWorkerFailed) {
+		return "", false
+	}
+	text := err.Error()
+	for _, marker := range []string{
+		"no stream activity from",
+		"reconnect budget of",
+		"context deadline exceeded",
+		"read stream:",
+		"the provider's response was interrupted before it finished",
+	} {
+		if strings.Contains(text, marker) {
+			return text, true
+		}
+	}
+	return "", false
+}
+
 // factoryWorkerTurnRoute is the route this worker turn runs on: the route its
 // approval's provider pool admitted the turn on, as the ACP turn routing
 // parameter, or nil for a turn outside a pool. The turn runs on that route

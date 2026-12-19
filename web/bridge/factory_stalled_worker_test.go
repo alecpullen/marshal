@@ -1,0 +1,223 @@
+package bridge
+
+// A worker turn its model provider's stream cut off is retried, not confirmed
+// as a worker failure.
+//
+// On 18 December a Factory implementer turn ran for "Scope and freshness for the
+// supervisor" on deepseek/deepseek-v4.1-flash and was cut off by its provider:
+//
+//	no stream activity from deepseek/deepseek-v4.1-flash for 5m0s; reconnect
+//	budget of 2m0s exhausted
+//
+// The factory confirmed the unusable result as a worker_failed decision and
+// parked the item for a person, stranding forty minutes of work for what was a
+// transport failure. The same step is now re-dispatched within a bounded,
+// journalled retry budget, charging no repair round; only past the budget is a
+// worker_failed decision raised, naming the transport cause.
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// stallText is the agent's transport error a stream cut off by its provider
+// produced, as the factory's worker received it.
+const stallText = "no stream activity from deepseek/deepseek-v4.1-flash for 5m0s; reconnect budget of 2m0s exhausted"
+
+// stalledWorkerEffects is an effects adapter whose implement turns fail with a
+// confirmed-invalid result wrapping the provider's stream stall; parks, resumes
+// and spawns succeed.
+type stalledWorkerEffects struct {
+	mu      sync.Mutex
+	failure error
+	ran     []FactoryEffect
+	obs     FactoryObservation
+}
+
+func (f *stalledWorkerEffects) Observe(context.Context, FactoryItem) (FactoryObservation, error) {
+	return f.obs, nil
+}
+
+func (f *stalledWorkerEffects) Execute(_ context.Context, item FactoryItem, e FactoryEffect) (FactoryOutcome, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ran = append(f.ran, e)
+	out := FactoryOutcome{EffectID: e.ID, Confirmed: true}
+	switch e.Kind {
+	case "implement", "review":
+		if f.failure != nil {
+			return FactoryOutcome{EffectID: e.ID}, f.failure
+		}
+		return out, nil
+	case "park":
+		return out, nil
+	case "resume":
+		out.Worker = e.Worker
+		return out, nil
+	case "spawn":
+		out.Worker = &FactoryWorker{AgentID: "worker-" + item.ID, SessionID: "session-" + item.ID, Role: e.WorkerRole, SpawnEffectID: e.ID}
+		return out, nil
+	}
+	return FactoryOutcome{EffectID: e.ID}, ErrFactoryRefused
+}
+
+func (f *stalledWorkerEffects) executed() []FactoryEffect {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]FactoryEffect(nil), f.ran...)
+}
+
+// stalledItem journals a started item whose newest effect is a prepared round-1
+// implement bound to a live implementer standing on "head".
+func stalledItem(t *testing.T, s *FactoryStore, request string, now time.Time) FactoryItem {
+	t.Helper()
+	req := factoryReq()
+	req.RequestID = request
+	req.Title = request
+	req.Config.TargetBranch = "main"
+	created, err := s.Create(req, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := FactoryWorker{AgentID: "implementer-" + request, SessionID: "session-" + request, Role: "implementer", SpawnEffectID: created.ID + "-1"}
+	item, err := s.Update(created.ID, "shape", created.Version, json.RawMessage(`{"shape":true}`), func(dst *FactoryItem) error {
+		dst.State = "implementing"
+		dst.Branch = "marshal/factory/" + created.ID
+		dst.BaseSHA = "base"
+		dst.ApprovedAt = now
+		dst.Approvals = []FactoryApproval{{Revision: 1, Plan: req.Plan, Spec: req.Spec, PlanHash: FactoryPlanHash(req.Plan, req.Spec), Config: req.Config, ApprovedAt: now}}
+		dst.Grants = []FactoryGrant{{ID: "initial", AdditionalRounds: 5}}
+		dst.Workers = []FactoryWorker{w}
+		dst.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, ImplementEffectID: created.ID + "-2", BaseSHA: "base", HeadSHA: "head", StartedAt: now}}
+		dst.Effects = []FactoryEffect{
+			{ID: created.ID + "-1", Kind: "spawn", Status: "completed", WorkerRole: "implementer", ApprovalRevision: 1, CreatedAt: now, Outcome: &FactoryOutcome{EffectID: created.ID + "-1", Confirmed: true, Worker: &w}},
+			{ID: created.ID + "-2", Kind: "implement", Status: "prepared", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1, ExpectedBase: "base", ExpectedHead: "head", Worker: &w, CreatedAt: now},
+		}
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return item
+}
+
+// TestStalledWorkerResultIsRetried: a worker turn whose result is invalid
+// because its provider stream stalled is re-dispatched as the same step — same
+// effect, round and expected head — with no worker_failed decision raised and
+// no repair round charged, and the retry is journalled with its cause.
+func TestStalledWorkerResultIsRetried(t *testing.T) {
+	s, err := OpenFactoryStore(filepath.Join(t.TempDir(), "factory"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	clock := &safeClock{at: time.Date(2026, 12, 18, 14, 50, 0, 0, time.UTC)}
+	stall := fmt.Errorf("%w: %s", ErrFactoryInvalidResult, stallText)
+	fx := &stalledWorkerEffects{failure: stall, obs: FactoryObservation{BaseSHA: "base", RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true}}
+	c := NewFactoryController(s, fx, clock.now)
+	defer c.Quiesce()
+	item := stalledItem(t, s, "stalled", clock.now())
+	c.admitAfterRecovery()
+
+	first := item.Effects[1]
+	if err := c.dispatch(context.Background(), item, first); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 5*time.Second, "the stalled turn to settle", func() bool {
+		return getItem(t, s, item.ID).Effects[1].Status != "dispatched"
+	})
+	got := getItem(t, s, item.ID)
+	if got.Decision != nil {
+		t.Fatalf("a stream stall raised a decision for a person: %+v", got.Decision)
+	}
+	if len(got.Rounds) != 1 {
+		t.Fatalf("the stall charged a repair round: %d rounds", len(got.Rounds))
+	}
+	retried := got.Effects[1]
+	if retried.Status != "prepared" || retried.StallRetries != 1 || !strings.Contains(retried.StallCause, stallText) {
+		t.Fatalf("the stalled effect is %s with %d stall retries and cause %q, want it prepared for one retry", retried.Status, retried.StallRetries, retried.StallCause)
+	}
+	if msg, ok := factoryEventMessage(got, "stall_retry"); !ok || !strings.Contains(msg, stallText) {
+		t.Fatalf("the stall retry is not journalled with its cause: %q (found %v)", msg, ok)
+	}
+
+	// The same step is dispatched again: same effect, round and expected head.
+	if err := c.dispatch(context.Background(), got, retried); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 5*time.Second, "the retried turn to settle", func() bool {
+		return getItem(t, s, item.ID).Effects[1].Status != "dispatched"
+	})
+	ran := fx.executed()
+	if len(ran) < 2 {
+		t.Fatalf("the stalled turn ran %d times, want the retry", len(ran))
+	}
+	again := ran[len(ran)-1]
+	if again.ID != first.ID || again.Round != first.Round || again.ExpectedHead != first.ExpectedHead {
+		t.Fatalf("the retry is effect %s round %d head %q, want the same step as %s round %d head %q", again.ID, again.Round, again.ExpectedHead, first.ID, first.Round, first.ExpectedHead)
+	}
+	if after := getItem(t, s, item.ID); after.Decision != nil || len(after.Rounds) != 1 {
+		t.Fatalf("the retried stall left decision %+v and %d rounds, want neither", after.Decision, len(after.Rounds))
+	}
+}
+
+// TestStalledWorkerRetryBudgetExhausted: once the bounded retry budget is
+// spent, the next stall raises a worker_failed decision whose reason names the
+// transport cause, and the same step is not re-dispatched again.
+func TestStalledWorkerRetryBudgetExhausted(t *testing.T) {
+	s, err := OpenFactoryStore(filepath.Join(t.TempDir(), "factory"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	clock := &safeClock{at: time.Date(2026, 12, 18, 14, 50, 0, 0, time.UTC)}
+	stall := fmt.Errorf("%w: %s", ErrFactoryInvalidResult, stallText)
+	fx := &stalledWorkerEffects{failure: stall, obs: FactoryObservation{BaseSHA: "base", RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true}}
+	c := NewFactoryController(s, fx, clock.now)
+	defer c.Quiesce()
+	item := stalledItem(t, s, "budget", clock.now())
+	c.admitAfterRecovery()
+
+	for attempt := 1; attempt <= factoryStallRetryLimit+1; attempt++ {
+		got := getItem(t, s, item.ID)
+		if got.Decision != nil {
+			t.Fatalf("attempt %d raised a decision before the budget was spent: %+v", attempt, got.Decision)
+		}
+		last := got.Effects[len(got.Effects)-1]
+		if last.ID != item.Effects[1].ID || last.Status != "prepared" {
+			t.Fatalf("attempt %d is effect %s %s, want the same step prepared", attempt, last.ID, last.Status)
+		}
+		if err := c.dispatch(context.Background(), got, last); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, 5*time.Second, "the stalled turn to settle", func() bool {
+			cur := getItem(t, s, item.ID)
+			return cur.Effects[1].Status != "dispatched" || cur.Decision != nil
+		})
+	}
+	got := getItem(t, s, item.ID)
+	if got.Decision == nil || got.Decision.Kind != "worker_failed" {
+		t.Fatalf("after the budget the item has decision %+v, want worker_failed", got.Decision)
+	}
+	if !strings.Contains(got.Decision.Reason, stallText) {
+		t.Fatalf("the worker_failed reason %q does not carry the transport cause", got.Decision.Reason)
+	}
+	if got.Effects[1].StallRetries != factoryStallRetryLimit {
+		t.Fatalf("the effect records %d stall retries, want the limit %d", got.Effects[1].StallRetries, factoryStallRetryLimit)
+	}
+	// Past the budget the same step is not dispatched again.
+	ranBefore := len(fx.executed())
+	if err := c.dispatch(context.Background(), got, got.Effects[1]); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if n := len(fx.executed()); n != ranBefore {
+		t.Fatalf("the step ran %d extra times past the budget", n-ranBefore)
+	}
+}

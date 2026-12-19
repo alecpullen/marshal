@@ -7149,6 +7149,12 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 			}
 			runErr = fmt.Errorf("%w: %v", ErrFactoryRefused, runErr)
 		}
+		if cause, stalled := factoryStreamStalled(runErr); stalled {
+			// The turn's model provider cut its stream off: the same step is
+			// re-dispatched within a bounded, journalled retry budget rather
+			// than confirmed a worker failure for a transport stall.
+			return c.settleStreamStalled(dispatched, e, cause)
+		}
 		out.Error = runErr.Error()
 		out.EffectID = e.ID
 		if errors.Is(runErr, ErrFactoryInvalidResult) || errors.Is(runErr, ErrFactoryWorkerFailed) {
@@ -7225,6 +7231,39 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 	_, err = c.internalUpdate(dispatched, "complete", func(dst *FactoryItem) error { *dst = next; dst.Version = dispatched.Version; return nil })
 	if err == nil {
 		c.noteNewPulls(dispatched, next)
+		c.Wake()
+	}
+	return err
+}
+
+// settleStreamStalled records a worker turn its model provider's stalled stream
+// cut off. Nothing started and nothing about the work is unknown: the same step
+// is re-dispatched at the same round and head within a bounded, journalled
+// retry budget (factoryStallRetryLimit), charging no repair round and raising
+// no decision. When the budget is spent the turn is confirmed a worker failure
+// whose reason names the transport cause.
+//
+// The caller holds c.mu.
+func (c *FactoryController) settleStreamStalled(item FactoryItem, e FactoryEffect, cause string) error {
+	_, err := c.internalUpdate(item, "stall_retry", func(dst *FactoryItem) error {
+		last := &dst.Effects[len(dst.Effects)-1]
+		if last.ID != e.ID || last.Status != "dispatched" {
+			return ErrFactoryConflict
+		}
+		if last.StallRetries < factoryStallRetryLimit {
+			last.StallRetries++
+			last.StallCause = cause
+			last.Status = "prepared"
+			dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "stall_retry", EffectID: e.ID, Message: cause})
+			return nil
+		}
+		last.Status = "completed"
+		last.Outcome = &FactoryOutcome{EffectID: e.ID, Error: cause, Confirmed: true}
+		dst.Stage = last.Kind
+		factoryDecision(dst, "worker_failed", cause, c.now())
+		return nil
+	})
+	if err == nil {
 		c.Wake()
 	}
 	return err

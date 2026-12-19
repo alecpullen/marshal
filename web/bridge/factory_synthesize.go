@@ -216,13 +216,16 @@ func (w *factoryWorkers) synthesizeRecoveredReport(ctx context.Context, item Fac
 // message is a stub — the turn's own assistant messages. TurnError is the
 // transport stall the agent's loop recovered from mid-turn, read from the turn
 // evidence rather than from the effect's settlement fields, which are written
-// only after the turn returns.
+// only after the turn returns. Recorded reports that the post-turn stack held a
+// new final node: an empty TurnError on a recorded turn means the turn ended
+// cleanly rather than that nothing is known about it.
 type factoryTurnOutput struct {
 	FinalID      string
 	TurnID       string
 	FinalMessage string
 	Recent       []string
 	TurnError    string
+	Recorded     bool
 }
 
 // factoryTurnRecoveredError extracts the provider error from the system notice
@@ -284,6 +287,7 @@ func factoryTurnEvidence(afterStack json.RawMessage, oldFinalID string) factoryT
 			return factoryTurnOutput{FinalID: out.FinalID}
 		}
 		out.TurnID = node.Parent
+		out.Recorded = true
 		if node.Message != nil {
 			out.FinalMessage = node.Message.Content
 		}
@@ -643,9 +647,12 @@ func (w *factoryWorkers) factorySynthGitContext(ctx context.Context, item Factor
 }
 
 // factoryEffectTurnError is why the worker turn behind effect ended other than
-// cleanly, when the journal kept it: the effect's outcome error (a failed turn)
-// or the last stream stall cause recorded on the effect. It is "" when the turn
-// ended cleanly, so a synthesis request states nothing it does not know.
+// cleanly, as the effect's settlement fields kept it: the effect's outcome
+// error (a failed turn) or the last stream stall cause recorded on the effect.
+// It is "" when the effect keeps neither. A retry's dispatched effect still
+// carries the previous attempt's StallCause, so a turn whose own evidence was
+// read must not use this: factoryTurnErrorFor gates the fallback on the turn
+// evidence being absent.
 func factoryEffectTurnError(effect FactoryEffect) string {
 	if effect.Outcome != nil {
 		if text := strings.TrimSpace(effect.Outcome.Error); text != "" {
@@ -656,13 +663,18 @@ func factoryEffectTurnError(effect FactoryEffect) string {
 }
 
 // factoryTurnErrorFor names the worker turn's error for synthesis: the stall
-// the turn evidence recorded, or else the effect's settlement error when one
-// was kept. The evidence wins because the effect is still the dispatched
-// record while Execute runs: its Outcome and StallCause are settlement fields
-// written only after the turn returns.
+// the turn evidence recorded, or "" when the turn's own evidence was read and
+// reports a clean end. The evidence wins because the effect is still the
+// dispatched record while Execute runs: its Outcome and StallCause are
+// settlement fields, and on a retry the effect still carries the previous
+// attempt's stall cause. Only when no new turn was recorded does it fall back
+// to the effect's settlement error.
 func factoryTurnErrorFor(turn factoryTurnOutput, effect FactoryEffect) string {
 	if text := strings.TrimSpace(turn.TurnError); text != "" {
 		return text
+	}
+	if turn.Recorded {
+		return ""
 	}
 	return factoryEffectTurnError(effect)
 }
@@ -683,9 +695,6 @@ func factoryReportFromSynthesis(res factorySynthResponse, effect FactoryEffect, 
 	case "incomplete":
 		reason := strings.TrimSpace(res.Reason)
 		turnErr := strings.TrimSpace(turnError)
-		if turnErr == "" {
-			turnErr = factoryEffectTurnError(effect)
-		}
 		if reason == "" {
 			// An incomplete answer names why the turn did not finish; without
 			// it the decision and the Studio's stop card can only show a

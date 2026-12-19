@@ -35,9 +35,10 @@ const stallText = "no stream activity from deepseek/deepseek-v4.1-flash for 5m0s
 
 // stalledTurnError is the error the bridge receives when the agent's runner
 // failed a turn on a provider stream stall: the ACP session/prompt answer is a
-// JSON-RPC error ("turn failed: <err>") that wraps no factory sentinel.
+// JSON-RPC server error (code -32000, message "server error: turn failed:
+// <err>") that wraps no factory sentinel.
 func stalledTurnError() error {
-	return fmt.Errorf("jsonrpc error -32603: turn failed: %s", stallText)
+	return &rpcError{Code: -32000, Message: "server error: turn failed: " + stallText}
 }
 
 // TestFactoryStreamStalledClassifiesTransportError: the worker turn's transport

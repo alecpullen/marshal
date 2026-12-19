@@ -1221,4 +1221,24 @@ func TestFactorySynthRequestCarriesTurnError(t *testing.T) {
 	if got := factoryTurnErrorFor(turn, FactoryEffect{}); got != "" {
 		t.Fatalf("factoryTurnErrorFor(clean) = %q, want none", got)
 	}
+	// A retry's dispatched effect still carries the previous attempt's stall
+	// cause, written when it prepared the retry: a clean retry turn must not
+	// inherit it as its own turn error.
+	stale := FactoryEffect{ID: "op1", Kind: "implement", StallRetries: 1, StallCause: stall}
+	if got := factoryTurnErrorFor(turn, stale); got != "" {
+		t.Fatalf("factoryTurnErrorFor(clean retry on a stale effect) = %q, want none", got)
+	}
+	_, err = factoryReportFromSynthesis(factorySynthResponse{Outcome: "incomplete", Reason: "the retry was cut off"}, stale, "implementer", factoryTurnErrorFor(turn, stale))
+	if err == nil || !strings.Contains(err.Error(), "the retry was cut off") || strings.Contains(err.Error(), stall) {
+		t.Fatalf("err = %v, want the clean retry's incomplete refusal to carry no stale stall cause", err)
+	}
+	_, err = factoryReportFromSynthesis(factorySynthResponse{Outcome: "incomplete"}, stale, "implementer", factoryTurnErrorFor(turn, stale))
+	if err == nil || !strings.Contains(err.Error(), "reason") || strings.Contains(err.Error(), stall) {
+		t.Fatalf("err = %v, want the clean retry's empty-reason refusal to carry no stale stall cause", err)
+	}
+	// Without turn evidence — a crash-recovered report — the effect's settlement
+	// error is still all there is to name.
+	if got := factoryTurnErrorFor(factoryTurnOutput{}, stale); got != stall {
+		t.Fatalf("factoryTurnErrorFor(no evidence) = %q, want the effect's settlement error", got)
+	}
 }

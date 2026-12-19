@@ -453,6 +453,16 @@ func TestSynthRulesTellPartialFromIncomplete(t *testing.T) {
 	if strings.Contains(rules, "handed work back. Use \"incomplete\"") {
 		t.Fatal("the rules still send a hand-back to the incomplete outcome")
 	}
+	// Both roles' prompts state that an incomplete answer's reason is required,
+	// since synthesizeParse refuses an empty one for either role.
+	for _, role := range []string{acpwire.SynthesizeRoleImplementer, acpwire.SynthesizeRoleReviewer} {
+		roleRules := synthesizeSystemPrompt(role)
+		for _, want := range []string{"non-empty reason", "The reason is required"} {
+			if !strings.Contains(roleRules, want) {
+				t.Fatalf("the %s rules do not mention %q:\n%s", role, want, roleRules)
+			}
+		}
+	}
 
 	// The implementer's schema is what a strict structured-output provider
 	// answers through, so the outcome and its list have to be in it, and both

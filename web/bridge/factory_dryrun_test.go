@@ -460,6 +460,73 @@ func TestDryRunSubmissionNamesEveryBadPlan(t *testing.T) {
 	}
 }
 
+// TestDryRunSubmissionNamesAnUnsettledApproval pins module D3: a plain dry run
+// of a submission whose resolved configuration leaves the approval unsettled
+// answers approvalRefusal on that plan's item and never refusal — the draft
+// itself is a legal draft.
+func TestDryRunSubmissionNamesAnUnsettledApproval(t *testing.T) {
+	fx := newMCPFactoryToolFixture(t, fullGrant())
+	unsettled := fx.submitConfig()
+	delete(unsettled, "noRequiredCiAcknowledged")
+	args := fx.submitArgs("dry-approval-refusal",
+		fx.submittedPlan("api", map[string]any{"config": unsettled}))
+	args["dryRun"] = true
+
+	items := dryRunItems(t, factoryToolOK(t, fx.srv, fx.token, factoryToolSubmitPlans, args))
+	item := items["api"]
+	if _, refused := item["refusal"]; refused {
+		t.Fatalf("the draft itself was refused: %v", item)
+	}
+	refusal, ok := item["approvalRefusal"].(map[string]any)
+	if !ok {
+		t.Fatalf("the unsettled approval was not named: %v", item)
+	}
+	if refusal["code"] != factoryCodeUnsupported {
+		t.Fatalf("the approval refusal code = %v, want %q", refusal["code"], factoryCodeUnsupported)
+	}
+	if refusal["reason"] != factoryChecksRefusalText {
+		t.Fatalf("the approval refusal reason = %q, want %q", refusal["reason"], factoryChecksRefusalText)
+	}
+}
+
+// TestDryRunSubmissionSettledChecksHaveNoApprovalRefusal pins the other half
+// of module D3: a plan whose resolution fills the checks — from the call's
+// defaults or the project's factory defaults — answers neither refusal.
+func TestDryRunSubmissionSettledChecksHaveNoApprovalRefusal(t *testing.T) {
+	noRefusals := func(t *testing.T, item map[string]any) {
+		t.Helper()
+		for _, name := range []string{"refusal", "approvalRefusal"} {
+			if refused, present := item[name]; present {
+				t.Fatalf("a plan whose resolution fills the checks answers %s: %v", name, refused)
+			}
+		}
+	}
+
+	// The call's defaults fill the checks.
+	fx := newMCPFactoryToolFixture(t, fullGrant())
+	unsettled := fx.submitConfig()
+	delete(unsettled, "noRequiredCiAcknowledged")
+	defaults := fx.submitConfig()
+	defaults["expectedChecks"] = []any{map[string]any{"kind": "commit_status", "name": "gate"}}
+	args := fx.submitArgs("dry-approval-defaults",
+		fx.submittedPlan("api", map[string]any{"config": unsettled}))
+	args["defaults"] = defaults
+	args["dryRun"] = true
+	noRefusals(t, dryRunItems(t, factoryToolOK(t, fx.srv, fx.token, factoryToolSubmitPlans, args))["api"])
+
+	// The project's factory defaults fill the checks.
+	fy := newMCPFactoryToolFixture(t, fullGrant())
+	fy.putSettings(t, fy.root, ProjectSettings{FactoryDefaults: &FactoryDefaults{
+		ExpectedChecks: []FactoryCheckKey{{Kind: "commit_status", Name: "gate"}},
+	}})
+	unsettled = fy.submitConfig()
+	delete(unsettled, "noRequiredCiAcknowledged")
+	args = fy.submitArgs("dry-approval-project",
+		fy.submittedPlan("api", map[string]any{"config": unsettled}))
+	args["dryRun"] = true
+	noRefusals(t, dryRunItems(t, factoryToolOK(t, fy.srv, fy.token, factoryToolSubmitPlans, args))["api"])
+}
+
 // TestDryRunSubmissionShapeErrorIsAnsweredAlone pins spec 2 D3's exception: a
 // shape error that makes the plan list unreadable is answered on its own, not
 // as per-plan refusals.

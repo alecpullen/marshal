@@ -793,7 +793,7 @@ func TestFactoryBootstrapAcceptanceContractStillHolds(t *testing.T) {
 			draft := f.created(t, unacknowledged)
 			expectRejected(t, doReq(t, f.srv, http.MethodPost, "/api/factory/items/"+draft.ID+"/commands",
 				FactoryCommand{RequestID: project.name + "/approve-unacknowledged", Kind: "approve", ExpectedVersion: 1}, f.headers()),
-				http.StatusUnprocessableEntity, "expected CI checks or acknowledge none are required")
+				http.StatusUnprocessableEntity, factoryChecksRefusalText)
 			// The rejected approval left the item a draft, as it does today.
 			if stored, err := f.store.Get(draft.ID); err != nil || stored.State != "draft" || stored.Version != 1 {
 				t.Fatalf("rejected approval changed the item: %v %+v", err, stored)

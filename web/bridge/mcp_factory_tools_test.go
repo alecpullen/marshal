@@ -2168,20 +2168,41 @@ func TestMCPFactorySubmitPlansRefusesAMismatchedAuthority(t *testing.T) {
 // is refused part way through the list stops there — the drafts before it stay
 // approved, the refused plan and the ones after it stay drafts, and a repeat of
 // the same call approves the rest without approving anything twice.
+//
+// The draft whose approval is refused is one edited between two attempts: a
+// call that itself states an unsettled plan is refused whole before it writes
+// anything (factory manager design D2).
 func TestMCPFactorySubmitPlansStopsAtARefusedApprovalAndResumes(t *testing.T) {
 	f := newMCPFactoryToolFixture(t, fullGrant())
 	config := f.submitConfig()
-	// A draft that acknowledges no CI is a draft the approval refuses, so it can
-	// be written and cannot be queued: the one refusal a submission can meet.
-	unacknowledged := f.submitConfig()
-	delete(unacknowledged, "noRequiredCiAcknowledged")
 	args := f.submitArgs("feature-approve-stop",
 		f.submittedPlan("api", map[string]any{"config": config}),
-		f.submittedPlan("ui", map[string]any{"config": unacknowledged}),
+		f.submittedPlan("ui", map[string]any{"config": config}),
 		f.submittedPlan("docs", map[string]any{"config": config}),
 	)
-	args["approve"] = map[string]any{"authority": factoryAuthorityUserDirected}
 
+	// The first call writes the drafts. A draft that stops acknowledging CI
+	// between two attempts is then one the approval refuses, so the approving
+	// call stops at that plan and leaves it a draft.
+	written := submittedPlans(t, factoryToolOK(t, f.srv, f.token, factoryToolSubmitPlans, args))
+	if len(written) != 3 {
+		t.Fatalf("the first call answered %d plans, want 3", len(written))
+	}
+	uiID := written[1]["itemId"].(string)
+	ui, err := f.store.Get(uiID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edited, err := f.store.Update(ui.ID, "unack-ui", ui.Version, json.RawMessage(`{"rewrite":true}`), func(dst *FactoryItem) error {
+		dst.Draft.Config.ExpectedChecks = nil
+		dst.Draft.Config.NoRequiredCIAcknowledged = false
+		return nil
+	}, time.Now())
+	if err != nil {
+		t.Fatalf("remove the acknowledgement: %v", err)
+	}
+
+	args["approve"] = map[string]any{"authority": factoryAuthorityUserDirected}
 	plans := submittedPlans(t, factoryToolOK(t, f.srv, f.token, factoryToolSubmitPlans, args))
 	if len(plans) != 3 {
 		t.Fatalf("the submission answered %d plans, want 3", len(plans))
@@ -2189,7 +2210,7 @@ func TestMCPFactorySubmitPlansStopsAtARefusedApprovalAndResumes(t *testing.T) {
 	if plans[0]["state"] != "approved" {
 		t.Fatalf("the plan before the refusal is %v, want approved", plans[0])
 	}
-	if plans[1]["state"] != "draft" || plans[1]["refused"] != "configuration unsupported" {
+	if plans[1]["state"] != "draft" || !strings.Contains(plans[1]["refused"].(string), factoryChecksRefusalText) {
 		t.Fatalf("the refused plan answered %v, want a draft naming its refusal", plans[1])
 	}
 	if plans[2]["state"] != "draft" {
@@ -2200,8 +2221,8 @@ func TestMCPFactorySubmitPlansStopsAtARefusedApprovalAndResumes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if item.State != "draft" || len(item.Approvals) != 0 || len(item.History) != 1 {
-		t.Fatalf("a refused approval left %s at version %d with %d approvals and %d entries", item.State, item.Version, len(item.Approvals), len(item.History))
+	if item.State != "draft" || len(item.Approvals) != 0 || item.Version != edited.Version {
+		t.Fatalf("a refused approval left %s at version %d with %d approvals", item.State, item.Version, len(item.Approvals))
 	}
 	if after, err := f.store.Get(docsID); err != nil || after.State != "draft" {
 		t.Fatalf("the plan after the refusal is %v, %v; want a draft", after.State, err)
@@ -2209,7 +2230,7 @@ func TestMCPFactorySubmitPlansStopsAtARefusedApprovalAndResumes(t *testing.T) {
 
 	// The draft is fixed the way a person would fix it, and the same call made
 	// again approves the rest: the plan already approved is skipped.
-	factoryToolOK(t, f.srv, f.token, factoryToolUpdateDraft, f.update(refusedID, "fix-ui", 1, "Add ui"))
+	factoryToolOK(t, f.srv, f.token, factoryToolUpdateDraft, f.update(refusedID, "fix-ui", item.Version, "Add ui"))
 	resumed := submittedPlans(t, factoryToolOK(t, f.srv, f.token, factoryToolSubmitPlans, args))
 	for at, plan := range resumed {
 		if plan["state"] != "approved" {
@@ -2242,6 +2263,110 @@ func TestMCPFactorySubmitPlansStopsAtARefusedApprovalAndResumes(t *testing.T) {
 	}
 	if n := len(f.api.List()); n != 3 {
 		t.Fatalf("the call wrote %d items in total, want the three plans once", n)
+	}
+}
+
+// TestFactorySubmitPlansApprovalRefusesUnsettledChecksBeforeWriting pins
+// module D2: a submission that asks to approve is refused whole when one plan's
+// resolved configuration leaves the approval unsettled, naming that plan's key
+// and both fields, and nothing is written.
+func TestFactorySubmitPlansApprovalRefusesUnsettledChecksBeforeWriting(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, fullGrant())
+	unsettled := f.submitConfig()
+	delete(unsettled, "noRequiredCiAcknowledged")
+	args := f.submitArgs("feature-approve-unsettled",
+		f.submittedPlan("api", map[string]any{"config": f.submitConfig()}),
+		f.submittedPlan("ui", map[string]any{"config": unsettled}),
+	)
+	args["approve"] = map[string]any{"authority": factoryAuthorityUserDirected}
+	before := f.journalBytes(t)
+
+	reply, value := runFactoryTool(t, f.srv, f.token, factoryToolSubmitPlans, args)
+	if !reply.IsError {
+		t.Fatalf("a submission approving an unsettled plan succeeded: %v", value)
+	}
+	if value["code"] != factoryCodeUnsupported {
+		t.Fatalf("the refusal code = %v, want %q", value["code"], factoryCodeUnsupported)
+	}
+	message, _ := value["message"].(string)
+	for _, want := range []string{`"ui"`, "expectedChecks", "noRequiredCIAcknowledged"} {
+		if !strings.Contains(message, want) {
+			t.Fatalf("the refusal %q does not name %s", message, want)
+		}
+	}
+	if after := f.journalBytes(t); string(before) != string(after) {
+		t.Fatalf("a refused submission appended to the journal:\nbefore %s\nafter  %s", before, after)
+	}
+	if n := len(f.api.List()); n != 0 {
+		t.Fatalf("a refused submission wrote %d items, want none", n)
+	}
+}
+
+// TestFactorySubmitPlansApprovalWithExpectedChecksQueues pins the other half
+// of module D2: an expected check in the plan's configuration settles the
+// approval, and the call approves and queues the plan.
+func TestFactorySubmitPlansApprovalWithExpectedChecksQueues(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, fullGrant())
+	checked := f.submitConfig()
+	delete(checked, "noRequiredCiAcknowledged")
+	checked["expectedChecks"] = []any{map[string]any{"kind": "commit_status", "name": "gate"}}
+	args := f.submitArgs("feature-approve-checked",
+		f.submittedPlan("api", map[string]any{"config": checked}),
+	)
+	args["approve"] = map[string]any{"authority": factoryAuthorityUserDirected}
+
+	plans := submittedPlans(t, factoryToolOK(t, f.srv, f.token, factoryToolSubmitPlans, args))
+	if len(plans) != 1 || plans[0]["state"] != "approved" {
+		t.Fatalf("the submission answered %v, want one approved plan", plans)
+	}
+	stored, err := f.store.Get(plans[0]["itemId"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.State != "queued" || len(stored.Approvals) != 1 {
+		t.Fatalf("the item is %s with %d approvals, want queued with one", stored.State, len(stored.Approvals))
+	}
+}
+
+// TestFactoryDryRunSubmitApprovalAnswersTheRefusal pins module D2's dry run
+// half: a dry run that asks to approve answers the same refusal on the plan
+// whose resolved configuration leaves the approval unsettled, and writes
+// nothing.
+func TestFactoryDryRunSubmitApprovalAnswersTheRefusal(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, fullGrant())
+	unsettled := f.submitConfig()
+	delete(unsettled, "noRequiredCiAcknowledged")
+	args := f.submitArgs("feature-approve-dry",
+		f.submittedPlan("api", map[string]any{"config": f.submitConfig()}),
+		f.submittedPlan("ui", map[string]any{"config": unsettled}),
+	)
+	args["approve"] = map[string]any{"authority": factoryAuthorityUserDirected}
+	args["dryRun"] = true
+	before := f.journalBytes(t)
+
+	items := dryRunItems(t, factoryToolOK(t, f.srv, f.token, factoryToolSubmitPlans, args))
+	if len(items) != 2 {
+		t.Fatalf("the dry run answered %d plans, want 2", len(items))
+	}
+	if _, refused := items["api"]["refusal"]; refused {
+		t.Fatalf("plan api was refused: %v", items["api"])
+	}
+	refusal, ok := items["ui"]["refusal"].(map[string]any)
+	if !ok {
+		t.Fatalf("plan ui was not refused: %v", items["ui"])
+	}
+	if refusal["code"] != factoryCodeUnsupported {
+		t.Fatalf("the refusal code = %v, want %q", refusal["code"], factoryCodeUnsupported)
+	}
+	reason, _ := refusal["reason"].(string)
+	if !strings.Contains(reason, factoryChecksRefusalText) {
+		t.Fatalf("the refusal reason %q does not carry the one wording", reason)
+	}
+	if after := f.journalBytes(t); string(before) != string(after) {
+		t.Fatal("a dry run of an approving submission appended to the journal")
+	}
+	if n := len(f.api.List()); n != 0 {
+		t.Fatalf("a dry run wrote %d items, want none", n)
 	}
 }
 

@@ -889,8 +889,8 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 		}
 	}
 	if cmd.Kind == "approve" {
-		if len(item.Draft.Config.ExpectedChecks) == 0 && !item.Draft.Config.NoRequiredCIAcknowledged {
-			return FactoryItem{}, fmt.Errorf("%w: select expected CI checks or acknowledge none are required", errFactoryConfig)
+		if !factoryChecksSettled(item.Draft.Config) {
+			return FactoryItem{}, factoryChecksRefusal()
 		}
 		if err := a.preflight(ctx, item.Draft.Config, cmd.RequestID); err != nil {
 			return FactoryItem{}, err

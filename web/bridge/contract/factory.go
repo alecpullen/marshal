@@ -2017,6 +2017,12 @@ type FactoryDryRunItem struct {
 	Needs        []string             `json:"needs,omitempty"`
 	NotAlongside []string             `json:"notAlongside,omitempty"`
 	Refusal      *FactoryRefusalView  `json:"refusal,omitempty"`
+	// ApprovalRefusal is present when the draft itself is a legal draft and
+	// its approval is what would be refused: it states no expected checks and
+	// acknowledges none are required. It is the same refusal view a refused
+	// plan's Refusal is, in a field of its own, so a client can tell a draft
+	// that can be written from an approval that cannot be taken.
+	ApprovalRefusal *FactoryRefusalView `json:"approvalRefusal,omitempty"`
 	// Priority is the tier a real create would store, as the canonical tier
 	// (`urgent | high | normal | low`): a dry run reports the resolved value
 	// rather than the sparse one, so a client can show what the item would be.

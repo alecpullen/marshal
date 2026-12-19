@@ -15347,6 +15347,7 @@ class FactoryDryRunItem {
     this.needs,
     this.notAlongside,
     this.refusal,
+    this.approvalRefusal,
     this.priority,
     this.acceptanceCriteria,
   });
@@ -15359,6 +15360,12 @@ class FactoryDryRunItem {
   final List<String>? needs;
   final List<String>? notAlongside;
   final FactoryRefusalView? refusal;
+  /// ApprovalRefusal is present when the draft itself is a legal draft and
+  /// its approval is what would be refused: it states no expected checks and
+  /// acknowledges none are required. It is the same refusal view a refused
+  /// plan's Refusal is, in a field of its own, so a client can tell a draft
+  /// that can be written from an approval that cannot be taken.
+  final FactoryRefusalView? approvalRefusal;
   /// Priority is the tier a real create would store, as the canonical tier
   /// (`urgent | high | normal | low`): a dry run reports the resolved value
   /// rather than the sparse one, so a client can show what the item would be.
@@ -15396,6 +15403,10 @@ class FactoryDryRunItem {
         json['refusal'],
         FactoryRefusalView.fromJson,
       ),
+      approvalRefusal: _objectOrNull(
+        json['approvalRefusal'],
+        FactoryRefusalView.fromJson,
+      ),
       priority: json['priority'] as String?,
       acceptanceCriteria: _listOrNull(
         json['acceptanceCriteria'],
@@ -15421,6 +15432,9 @@ class FactoryDryRunItem {
     }
     if (refusal != null) {
       json['refusal'] = refusal!.toJson();
+    }
+    if (approvalRefusal != null) {
+      json['approvalRefusal'] = approvalRefusal!.toJson();
     }
     if (priority != null) {
       json['priority'] = priority;

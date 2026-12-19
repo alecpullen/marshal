@@ -7700,8 +7700,8 @@ func (c *FactoryController) CommandAuthorized(ctx context.Context, itemID string
 		if err != nil {
 			return FactoryItem{}, err
 		}
-		if len(item.Draft.Config.ExpectedChecks) == 0 && !item.Draft.Config.NoRequiredCIAcknowledged {
-			return FactoryItem{}, fmt.Errorf("%w: select expected CI checks or acknowledge none are required", errFactoryConfig)
+		if !factoryChecksSettled(item.Draft.Config) {
+			return FactoryItem{}, factoryChecksRefusal()
 		}
 	}
 	// Provenance keeps the identity the client sent; the journal, and every

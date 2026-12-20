@@ -8,9 +8,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/x/ansi"
+
 	"marshal/internal/acpclient"
 	"marshal/internal/acpwire"
 	"marshal/internal/app/session"
+	"marshal/internal/app/tui/agents"
 	"marshal/internal/commands"
 )
 
@@ -131,6 +134,39 @@ func TestUsageSupersededGenerationIsDropped(t *testing.T) {
 	m.handleUsage(1, &acpwire.ProviderUsage{Provider: "a", Plan: "other"})
 	if m.usage != last {
 		t.Fatalf("m.usage = %+v after a superseded answer, want the last reading", m.usage)
+	}
+}
+
+// TestUsageLiveUpdatesAnOpenRoster: a reading filed while the roster is
+// open reaches it, and a provider change clears the old one's line, so the
+// roster does not keep drawing what it opened with.
+func TestUsageLiveUpdatesAnOpenRoster(t *testing.T) {
+	m := newStatusTestModel(t)
+	stateOf(m).SetActiveRoute(session.RouteInfo{Active: true, Model: "m", Provider: "a"})
+	m.usageProvider = "a"
+	m.usageGen = 1
+
+	m.openAgentsRoster("")
+	roster, ok := m.dock.Panel().(*agents.Panel)
+	if !ok {
+		t.Fatalf("openAgentsRoster opened %T, want an agents roster", m.dock.Panel())
+	}
+	if view := ansi.Strip(roster.View(100, 30)); strings.Contains(view, "⚡") {
+		t.Fatalf("roster should have no usage line before a reading:\n%s", view)
+	}
+
+	m.handleUsage(1, &acpwire.ProviderUsage{
+		Provider: "a",
+		Windows:  []acpwire.UsageWindow{{Label: "week", Used: 0.61}},
+	})
+	if view := ansi.Strip(roster.View(100, 30)); !strings.Contains(view, "⚡ week 61%") {
+		t.Fatalf("an open roster should draw the reading:\n%s", view)
+	}
+
+	stateOf(m).SetActiveRoute(session.RouteInfo{Active: true, Model: "m", Provider: "b"})
+	m.askUsage()
+	if view := ansi.Strip(roster.View(100, 30)); strings.Contains(view, "⚡") {
+		t.Fatalf("an open roster should clear the old provider's line:\n%s", view)
 	}
 }
 

@@ -134,7 +134,8 @@ func usageSegment(u *acpwire.ProviderUsage, now time.Time) string {
 }
 
 // usageWindowLine renders one window for the roster's footer: "5 hours 61%
-// (4h7m)", or "" when there is no reset to show.
+// (4h7m)", omitting the parenthesised countdown when there is no reset to
+// show.
 func usageWindowLine(w acpwire.UsageWindow, now time.Time) string {
 	line := fmt.Sprintf("%s %d%%", w.Label, int(math.Round(w.Used*100)))
 	if w.Limited != nil && *w.Limited {

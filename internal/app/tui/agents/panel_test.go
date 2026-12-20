@@ -65,7 +65,7 @@ func TestRosterShowsEveryUsageWindow(t *testing.T) {
 		},
 	})
 	view := ansi.Strip(p.View(100, 30))
-	for _, want := range []string{"5 hours 61% (", "week 74%", "month 61%", "go"} {
+	for _, want := range []string{"5 hours 61% (4h7m)", "week 74% (3d4h)", "month 61% (20d) go"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("roster view missing %q:\n%s", want, view)
 		}
@@ -114,7 +114,7 @@ func TestRosterUsageLineMarksALimitedWindow(t *testing.T) {
 		}},
 	})
 	view := ansi.Strip(p.View(100, 30))
-	if !strings.Contains(view, "5 hours 94% limited ") {
+	if !strings.Contains(view, "5 hours 94% limited") {
 		t.Fatalf("roster view missing the limited marker:\n%s", view)
 	}
 }

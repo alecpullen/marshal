@@ -8237,6 +8237,9 @@ func (m *Model) enqueueUsage() bool {
 		m.usageProvider = provider
 		m.usage = nil
 		m.usageGen++
+		// An open roster drew the old provider's windows: clear them now
+		// rather than on the answer that may never come.
+		m.syncRosterUsage()
 	}
 	if provider == "" {
 		return false
@@ -8279,7 +8282,17 @@ func (m *Model) handleUsage(gen uint64, reading *acpwire.ProviderUsage) tea.Cmd 
 		return nil
 	}
 	m.usage = reading
+	m.syncRosterUsage()
 	return nil
+}
+
+// syncRosterUsage pushes the model's reading into an open agents roster, the
+// way Update pushes SetSaveBlocked: the roster draws m.usage when it opens,
+// so a reading filed while it is open must reach it here.
+func (m *Model) syncRosterUsage() {
+	if roster, ok := m.dock.Panel().(*agents.Panel); ok {
+		roster.SetUsage(m.usage)
+	}
 }
 
 // flags packs boolean/len state into a single uint64 for the hash.

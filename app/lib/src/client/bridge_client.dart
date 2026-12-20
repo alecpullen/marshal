@@ -2343,6 +2343,27 @@ class BridgeClient {
     FactoryHostSettingsState.fromJson,
   );
 
+  /// GET /api/factory/hosts/capacity: each host's last capacity report the
+  /// home holds, in the order placement reads the hosts — the free slots, disk
+  /// above its floor and memory the Floor's group says of it (multi-host
+  /// factory design H9). A host that never answered is absent, never a host
+  /// with no room.
+  Future<List<FactoryHostCapacity>> factoryHostCapacities() async {
+    final body = await _objectOf<Map<String, dynamic>>(
+      '/api/factory/hosts/capacity',
+      (json) => json,
+    );
+    final raw = body['hosts'];
+    if (raw is! List) return const <FactoryHostCapacity>[];
+    return [
+      for (final value in raw)
+        if (value is Map<String, dynamic>)
+          FactoryHostCapacity.fromJson(value)
+        else if (value is Map)
+          FactoryHostCapacity.fromJson(Map<String, dynamic>.from(value)),
+    ];
+  }
+
   /// PUT /api/factory/host-settings: writes the settings over the version
   /// [etag] names. A stale write is refused with 412 and changes nothing, so
   /// the caller reads again rather than overwriting a choice it has not seen.
@@ -2640,6 +2661,38 @@ class BridgeClient {
     '/api/coordinator/tasks/${Uri.encodeComponent(taskId)}/attention',
     CoordinatorAttention.fromJson,
   );
+
+  /// GET /api/coordinator/peers/grants: the grants this daemon's owner has
+  /// issued to origins — per origin and project, whether factory work is
+  /// granted among the authorities (multi-host factory design H4, H9). The
+  /// credentials are never served: only their hashes are.
+  Future<CoordinatorPeerGrantList> coordinatorPeerGrants() => _objectOf(
+    '/api/coordinator/peers/grants',
+    CoordinatorPeerGrantList.fromJson,
+  );
+
+  /// POST /api/coordinator/peers/grants: grants one origin authority over
+  /// one project on this daemon, with the authorities the request carries.
+  /// The credential is shown once and the answer is never read back from a
+  /// list.
+  Future<CoordinatorPeerGrantIssued> issueCoordinatorPeerGrant(
+    CoordinatorPeerGrantRequest request,
+  ) => _objectOf(
+    '/api/coordinator/peers/grants',
+    CoordinatorPeerGrantIssued.fromJson,
+    method: 'POST',
+    body: request,
+  );
+
+  /// DELETE /api/coordinator/peers/grants/{id}: revokes one grant. Revoking
+  /// stops the origin's new work and stops its running factory workers on
+  /// this daemon (multi-host factory design H4, decision 5).
+  Future<CoordinatorPeerGrant> revokeCoordinatorPeerGrant(String id) =>
+      _objectOf(
+        '/api/coordinator/peers/grants/${Uri.encodeComponent(id)}',
+        CoordinatorPeerGrant.fromJson,
+        method: 'DELETE',
+      );
 
   /// GET /api/coordinator/tasks/{id}/assignments: the task's assignments, each
   /// reconciled against what the daemon holds, and the newest result the task

@@ -197,7 +197,7 @@ class _ProjectComposerState extends State<ProjectComposer> {
           if (model.outcomeUnknown) ...[
             const SizedBox(height: Space.s8),
             Text(
-              'The bridge did not confirm this request. Send it again — the '
+              'The bridge did not confirm this request. Send it again. The '
               'same request is resolved first, so it will not start a second '
               'agent.',
               style: e.small.tint(e.muted),

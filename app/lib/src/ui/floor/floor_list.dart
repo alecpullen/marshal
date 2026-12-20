@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 
 import '../../model/floor_list_model.dart';
-import '../../model/floor_model.dart' show FloorUnreadableRow;
+import '../../model/floor_model.dart' show FloorUnreadableRow, hostLossWords;
 import '../../model/work_item_model.dart' show exactTimeLabel;
 import '../factory/priority_control.dart';
 import '../kit/kit.dart';
@@ -325,10 +325,23 @@ class FloorList extends StatelessWidget {
     final you =
         row.group == FloorWaitGroup.you || row.group == FloorWaitGroup.ready;
     // The line under the title: the programme, and — when the floor shows more
-    // than one host — the host this item lives on (F06).
+    // than one host — the host this item lives on (F06), and the host its
+    // work runs on when the home placed it on one (multi-host factory design
+    // H9, decision 2). A lost or unreachable host says so on the same line.
+    final placed = order.placedHost;
+    final loss = order.hostLoss;
+    final lost = loss != null && loss.host.trim() == placed;
+    final unreachable =
+        order.unreachableSince != null && placed.isNotEmpty && !lost;
     final secondary = [
       if (row.programmeLine.isNotEmpty) row.programmeLine,
-      if (showHosts) 'on ${order.host}',
+      if (placed.isNotEmpty)
+        'on $placed'
+      else if (showHosts)
+        'on ${order.host}',
+      if (lost) hostLossWords(loss),
+      if (unreachable)
+        'unreachable since ${exactTimeLabel(order.unreachableSince!)}',
     ].join(' · ');
     // A `Surface` with no padding is the kit's row: it owns the hover fill,
     // the pointer cursor and the focus ring the whole line answers to (D3 makes
@@ -429,9 +442,20 @@ class FloorList extends StatelessWidget {
     final you =
         row.group == FloorWaitGroup.you || row.group == FloorWaitGroup.ready;
     // The line under the title, as the wide row words it.
+    final placed = order.placedHost;
+    final loss = order.hostLoss;
+    final lost = loss != null && loss.host.trim() == placed;
+    final unreachable =
+        order.unreachableSince != null && placed.isNotEmpty && !lost;
     final secondary = [
       if (row.programmeLine.isNotEmpty) row.programmeLine,
-      if (showHosts) 'on ${order.host}',
+      if (placed.isNotEmpty)
+        'on $placed'
+      else if (showHosts)
+        'on ${order.host}',
+      if (lost) hostLossWords(loss),
+      if (unreachable)
+        'unreachable since ${exactTimeLabel(order.unreachableSince!)}',
     ].join(' · ');
     return Padding(
       padding: const EdgeInsets.only(bottom: Space.s8),

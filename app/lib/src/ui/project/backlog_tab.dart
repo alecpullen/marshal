@@ -3,7 +3,9 @@ import 'dart:async';
 import '../../model/age.dart';
 import '../../model/backlog_model.dart';
 import '../../model/drafts_model.dart' show DraftVersion;
+import '../../model/factory_priority.dart';
 import '../automations/confirm_action.dart';
+import '../factory/priority_control.dart';
 import '../kit/kit.dart';
 
 /// A project's backlog (queue spec §8): the ranked work that is not a plan
@@ -70,6 +72,14 @@ class BacklogTab extends StatefulWidget {
     if (kind != 'client') return 'Added by you';
     final client = clientID ?? '';
     return client.isEmpty ? 'Added by a client' : 'Added by $client';
+  }
+
+  /// One entry's priority: the backlog entry carries its own tier and no
+  /// derived one, so both are the tier it stores. An absent value reads as
+  /// normal, the same way the bridge reads `""`.
+  static PriorityInfo priorityInfo(String? raw) {
+    final tier = FactoryPriority.parse(raw);
+    return PriorityInfo(own: tier, effective: tier);
   }
 
   @override
@@ -220,6 +230,11 @@ class _BacklogTabState extends State<BacklogTab> {
                   open[n].source.kind,
                   open[n].source.clientID,
                 ),
+                // A non-normal entry shows its tier as a quiet pill; normal
+                // stays silent, as on the Floor (queue page D4).
+                trailing: BacklogTab.priorityInfo(open[n].priority).isNotable
+                    ? PriorityPill(BacklogTab.priorityInfo(open[n].priority))
+                    : null,
                 onTap: _tapFor(
                   open[n].id,
                   open[n].state,
@@ -255,6 +270,7 @@ class _BacklogTabState extends State<BacklogTab> {
                 sourceKey: entry.source.kind,
                 clientID: entry.source.clientID,
                 state: entry.state,
+                priority: entry.priority,
                 itemID: entry.started?.itemID,
                 draftID: entry.started?.draftID,
               ),
@@ -327,13 +343,16 @@ class _BacklogTabState extends State<BacklogTab> {
     required String sourceKey,
     required String? clientID,
     required String state,
+    required String? priority,
     required String? itemID,
     required String? draftID,
   }) {
+    final info = BacklogTab.priorityInfo(priority);
     return RowItem(
       name: title,
       description: _about(tags, sourceKey, clientID),
       value: BacklogTab.stateWord(state),
+      trailing: info.isNotable ? PriorityPill(info) : null,
       onTap: _tapFor(id, state, itemID, draftID),
     );
   }
@@ -351,16 +370,13 @@ class _BacklogTabState extends State<BacklogTab> {
   /// Opens one entry's sheet.
   Future<void> _open(String id) => Sheet.show<void>(
     context,
-    Sheet(
-      title: 'Backlog entry',
-      actions: [Btn('Close', onTap: () => Navigator.of(context).maybePop())],
-      child: _EntrySheet(
-        model: widget.backlog,
-        entryID: id,
-        now: widget.now,
-        onOpenDraft: widget.onOpenDraft,
-        onOpenItem: widget.onOpenItem,
-      ),
+    backlogEntrySheet(
+      context,
+      widget.backlog,
+      id,
+      now: widget.now,
+      onOpenDraft: widget.onOpenDraft,
+      onOpenItem: widget.onOpenItem,
     ),
   );
 
@@ -396,6 +412,27 @@ class _BacklogTabState extends State<BacklogTab> {
     };
   }
 }
+
+/// One entry's sheet, ready for `Sheet.show`, as the tab opens it: what the
+/// entry says, its priority picker and the things a person does with it.
+Sheet backlogEntrySheet(
+  BuildContext context,
+  BacklogModel model,
+  String entryID, {
+  DateTime? now,
+  void Function(DraftVersion draft)? onOpenDraft,
+  void Function(String itemID)? onOpenItem,
+}) => Sheet(
+  title: 'Backlog entry',
+  actions: [Btn('Close', onTap: () => Navigator.of(context).maybePop())],
+  child: _EntrySheet(
+    model: model,
+    entryID: entryID,
+    now: now,
+    onOpenDraft: onOpenDraft,
+    onOpenItem: onOpenItem,
+  ),
+);
 
 /// One entry's sheet: what it says, and the things a person does with it.
 ///
@@ -511,6 +548,26 @@ class _EntrySheetState extends State<_EntrySheet> {
         return;
       }
       _failure = widget.model.failure ?? 'The edit was not saved.';
+    });
+  }
+
+  /// Sets the entry's priority over the version it was read at.
+  Future<void> _setPriority(FactoryPriority priority) async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _failure = null;
+      _note = null;
+    });
+    final saved = await widget.model.setPriority(widget.entryID, priority);
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      if (saved != null) {
+        _note = 'Saved.';
+        return;
+      }
+      _failure = widget.model.failure ?? 'The priority was not saved.';
     });
   }
 
@@ -644,6 +701,15 @@ class _EntrySheetState extends State<_EntrySheet> {
             ],
           ),
         ],
+        const SizedBox(height: Space.s16),
+        Text('Priority', style: e.bodyStrong),
+        const SizedBox(height: Space.s6),
+        PriorityPickerMenu(
+          info: BacklogTab.priorityInfo(entry.priority),
+          onSelect: _busy
+              ? null
+              : (priority) => unawaited(_setPriority(priority)),
+        ),
         const SizedBox(height: Space.s16),
         Field.multiline(
           label: 'Notes',

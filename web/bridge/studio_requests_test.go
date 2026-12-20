@@ -1,8 +1,10 @@
 package bridge
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -63,7 +65,15 @@ func TestStudioRequestsReachARoute(t *testing.T) {
 		if len(record.Body) > 0 {
 			body = map[string]any{}
 		}
-		rec := doReq(t, f.srv, record.HTTP, path, body, f.headers())
+		// A route only the daemon's socket serves is replayed on the socket's
+		// handler, which is where the Studio's own client reaches it: the
+		// network listener answers it 404, and the forwarding surface refuses
+		// it (coordinator_peer.go, one-daemon D10).
+		handler := http.Handler(f.srv)
+		if socketOnly(record.Path) {
+			handler = f.srv.SocketHandler()
+		}
+		rec := doReqOn(t, handler, record.HTTP, path, body, f.headers())
 		switch {
 		case rec.Code == http.StatusMethodNotAllowed:
 			failures = append(failures, record.Method+": "+record.HTTP+" "+record.Path+
@@ -86,6 +96,32 @@ func TestStudioRequestsReachARoute(t *testing.T) {
 			"  cd app && UPDATE_STUDIO_REQUESTS=1 flutter test test/client/requests_test.dart",
 			len(failures), len(records), strings.Join(failures, "\n  "))
 	}
+}
+
+// doReqOn is doReq through the handler given rather than the web listener:
+// a route only the socket serves is replayed on the socket's handler, the way
+// the Studio's client reaches it.
+func doReqOn(t *testing.T, h http.Handler, method, path string, body any, headers map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	var data []byte
+	if body != nil {
+		var err error
+		data, err = json.Marshal(body)
+		if err != nil {
+			t.Fatalf("marshal body: %v", err)
+		}
+	}
+	req := httptest.NewRequest(method, path, bytes.NewReader(data))
+	req.Host = "localhost"
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
 }
 
 // isMuxNotFound reports whether body is the answer http.ServeMux gives a path

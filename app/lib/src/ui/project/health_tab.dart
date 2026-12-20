@@ -269,7 +269,7 @@ class HealthTab extends StatelessWidget {
     'na' => 'Not applicable',
     // The host did not report the engine's answer. That is not "not trusted":
     // nobody could ask, so the row says so and the remedy is the host.
-    'unavailable' => 'Unavailable — not reported by the host',
+    'unavailable' => 'Unavailable, not reported by the host',
     _ => trust,
   };
 

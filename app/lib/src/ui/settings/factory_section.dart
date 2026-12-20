@@ -1,5 +1,7 @@
 import '../../model/factory_settings_model.dart';
+import '../../model/host_grants_model.dart';
 import '../kit/kit.dart';
+import 'host_grants_block.dart';
 
 /// Settings' Factory section (F7 decision 7, queue plan 5): how many work items
 /// this host works on at once — its lanes — as a stepper from one lane to the
@@ -8,13 +10,26 @@ import '../kit/kit.dart';
 /// A lane is one work item being worked on at a time. The host runs as many at
 /// once as it has lanes and never more than it has agent slots, so the count
 /// stops at the limit the bridge reports, which is written beside it.
+///
+/// It is the host's own Settings, so its owner also sees there the factory
+/// work other homes are granted on this host, per origin and project, and can
+/// grant it or revoke it (multi-host factory design H9, decision 4).
 class FactorySection extends StatelessWidget {
-  const FactorySection({super.key, required this.model, this.state});
+  const FactorySection({
+    super.key,
+    required this.model,
+    this.state,
+    this.grants,
+  });
 
   final FactorySettingsModel model;
 
   /// The state the shell knows, when it knows more than the model does.
   final StateKind? state;
+
+  /// The factory work this host's owner grants other homes, or null in a
+  /// build that hands the section none.
+  final HostGrantsModel? grants;
 
   @override
   Widget build(BuildContext context) {
@@ -25,7 +40,13 @@ class FactorySection extends StatelessWidget {
         subtitle: 'How many work items this host works on at once',
         width: PageWidth.list,
         actions: const [],
-        children: _content(context),
+        children: [
+          ..._content(context),
+          if (grants case final grants?) ...[
+            const SizedBox(height: Space.s24),
+            HostGrantsBlock(model: grants, state: state),
+          ],
+        ],
       ),
     );
   }
@@ -135,12 +156,71 @@ class FactorySection extends StatelessWidget {
           ],
         ),
       ),
+      // The lanes the home stores per host: the operator sets each host's
+      // count here on the home (multi-host factory design H6, H9 decision 5).
+      // The block is drawn even when the home stores none yet, so a host's
+      // lanes can be added for a host the home has not stored.
+      const SizedBox(height: Space.s16),
+      Box(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text('Lanes per host', style: e.small.tint(e.muted)),
+            const SizedBox(height: Space.s8),
+            if (model.hostLaneHosts.isEmpty) ...[
+              Text(
+                'No host has its own lanes yet. Add one below, or the count '
+                'above is the one this home runs.',
+                style: e.small.tint(e.muted),
+              ),
+              const SizedBox(height: Space.s8),
+            ],
+            for (final host in model.hostLaneHosts) ...[
+              Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: Space.s8,
+                runSpacing: Space.s8,
+                children: [
+                  Text(host, style: e.bodyStrong),
+                  IconBtn(
+                    Glyphs.minus,
+                    tooltip: 'One lane fewer on $host',
+                    onTap: model.hostLaneChosen(host) > 1
+                        ? () => model.chooseHostLane(
+                            host,
+                            model.hostLaneChosen(host) - 1,
+                          )
+                        : null,
+                  ),
+                  Text('${model.hostLaneChosen(host)}', style: e.title),
+                  IconBtn(
+                    Glyphs.plus,
+                    tooltip: 'One lane more on $host',
+                    onTap: model.hostLaneChosen(host) < limit
+                        ? () => model.chooseHostLane(
+                            host,
+                            model.hostLaneChosen(host) + 1,
+                          )
+                        : null,
+                  ),
+                ],
+              ),
+              const SizedBox(height: Space.s8),
+            ],
+            _AddHostLanes(model: model),
+          ],
+        ),
+      ),
       const SizedBox(height: Space.s16),
       Align(
         alignment: Alignment.centerLeft,
         child: Btn.primary(
           model.saving ? 'Saving' : 'Save the lanes',
-          onTap: model.hasUnsavedEdits && !model.saving ? model.save : null,
+          onTap:
+              (model.hasUnsavedEdits || model.hasUnsavedHostEdits) &&
+                  !model.saving
+              ? model.save
+              : null,
         ),
       ),
       if (note != null) ...[
@@ -221,5 +301,64 @@ class FactorySection extends StatelessWidget {
     }
     final lanes = ceiling == 1 ? '1 lane' : '$ceiling lanes';
     return 'of $lanes on $slots agent ${slots == 1 ? 'slot' : 'slots'}';
+  }
+}
+
+/// Adds a host's lanes the home stores none for yet (multi-host factory
+/// design H6, H9 decision 5): the home's operator names a host — one a
+/// multi-host home has not stored lanes for, or any host on a home that
+/// stores no per-host lanes at all — and its count starts at one lane, which
+/// the section's own steppers then change.
+class _AddHostLanes extends StatefulWidget {
+  const _AddHostLanes({required this.model});
+
+  final FactorySettingsModel model;
+
+  @override
+  State<_AddHostLanes> createState() => _AddHostLanesState();
+}
+
+class _AddHostLanesState extends State<_AddHostLanes> {
+  final _host = TextEditingController();
+
+  @override
+  void dispose() {
+    _host.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final model = widget.model;
+    final name = _host.text.trim();
+    final ready =
+        name.isNotEmpty && !model.hostLaneHosts.contains(name) && !model.saving;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Field(
+          label: 'Host',
+          hint: 'a host this home names',
+          controller: _host,
+          enabled: !model.saving,
+          onChanged: (_) => setState(() {}),
+          onSubmitted: (_) {
+            if (ready) _add();
+          },
+        ),
+        const SizedBox(height: Space.s8),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: Btn('Add the host\'s lanes', onTap: ready ? _add : null),
+        ),
+      ],
+    );
+  }
+
+  void _add() {
+    widget.model.addHostLane(_host.text);
+    _host.clear();
+    setState(() {});
   }
 }

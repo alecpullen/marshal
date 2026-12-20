@@ -889,8 +889,8 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 		}
 	}
 	if cmd.Kind == "approve" {
-		if len(item.Draft.Config.ExpectedChecks) == 0 && !item.Draft.Config.NoRequiredCIAcknowledged {
-			return FactoryItem{}, fmt.Errorf("%w: select expected CI checks or acknowledge none are required", errFactoryConfig)
+		if !factoryChecksSettled(item.Draft.Config) {
+			return FactoryItem{}, factoryChecksRefusal()
 		}
 		if err := a.preflight(ctx, item.Draft.Config, cmd.RequestID); err != nil {
 			return FactoryItem{}, err
@@ -1698,6 +1698,26 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 		}
 		w.Header().Set("ETag", `"`+etag+`"`)
 		writeJSON(w, 200, controller.factoryHostSettingsState(settings, etag))
+	})
+	// Each host's last capacity report the home holds, in the order placement
+	// reads the hosts (multi-host factory design H5): what the Floor's group
+	// says each host can run, read from the host's own answer rather than
+	// measured again here (multi-host factory design H9).
+	s.mux.HandleFunc("GET /api/factory/hosts/capacity", func(w http.ResponseWriter, r *http.Request) {
+		concrete, ok := api.(*factoryAPI)
+		if !ok || concrete.store == nil {
+			factoryWriteError(w, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable), "", 0)
+			return
+		}
+		var controller *FactoryController
+		if concrete.controller != nil {
+			controller = concrete.controller
+		}
+		hosts := []FactoryHostCapacity{}
+		if controller != nil {
+			hosts = controller.HostCapacities()
+		}
+		writeJSON(w, 200, map[string]any{"hosts": hosts})
 	})
 	// The queue is the journal read through the scheduler: the lanes the host
 	// runs, the lanes an item holds now, and one entry per owned item saying

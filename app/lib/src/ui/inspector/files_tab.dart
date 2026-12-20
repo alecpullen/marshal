@@ -141,9 +141,10 @@ class _FilesTabState extends State<FilesTab> {
               ),
             );
     }
-    return ListView(
+    return ListView.builder(
       padding: const EdgeInsets.symmetric(vertical: Space.s8),
-      children: [for (final row in rows) _row(context, row)],
+      itemCount: rows.length,
+      itemBuilder: (context, index) => _row(context, rows[index]),
     );
   }
 

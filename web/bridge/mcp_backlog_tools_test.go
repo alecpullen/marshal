@@ -416,3 +416,68 @@ func TestMCPBacklogListDescribesReviewEntries(t *testing.T) {
 	}
 	t.Fatalf("tools/list is missing %s", factoryToolBacklogList)
 }
+
+// TestMCPBacklogCarriesPriority: the MCP backlog tools accept and return an
+// entry's priority with the queue's vocabulary, normal omitted, and refuse an
+// unknown value naming the field.
+func TestMCPBacklogCarriesPriority(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, backlogGrant())
+
+	body := backlogAddBody(f.projectID, "priority-add-1", "Ship it")
+	body["priority"] = backlogPriorityHigh
+	added := factoryToolOK(t, f.srv, f.token, factoryToolBacklogAdd, body)
+	id := backlogEntryID(t, added)
+	entry := added["entry"].(map[string]any)
+	if entry["priority"] != backlogPriorityHigh {
+		t.Fatalf("added priority = %v, want high", entry["priority"])
+	}
+	stored, err := f.fleet.backlogStore().Get(id)
+	if err != nil || stored.Priority != backlogPriorityHigh {
+		t.Fatalf("stored entry = %+v (err %v)", stored, err)
+	}
+	// The list answers it too.
+	listed := factoryToolOK(t, f.srv, f.token, factoryToolBacklogList, map[string]any{"projectId": f.projectID})
+	entries := listed["entries"].([]any)
+	first := entries[0].(map[string]any)
+	if first["priority"] != backlogPriorityHigh {
+		t.Fatalf("listed priority = %v, want high", first["priority"])
+	}
+
+	// An update sets it, and one back to normal answers no priority field.
+	low := backlogPriorityLow
+	updated := factoryToolOK(t, f.srv, f.token, factoryToolBacklogUpdate, map[string]any{
+		"projectId": f.projectID, "entryId": id,
+		"requestId": "priority-update-1", "expectedVersion": stored.Version,
+		"priority": low,
+	})
+	if updated["entry"].(map[string]any)["priority"] != backlogPriorityLow {
+		t.Fatalf("updated priority = %v, want low", updated["entry"])
+	}
+	stored, err = f.fleet.backlogStore().Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	normal := backlogPriorityNormal
+	cleared := factoryToolOK(t, f.srv, f.token, factoryToolBacklogUpdate, map[string]any{
+		"projectId": f.projectID, "entryId": id,
+		"requestId": "priority-update-2", "expectedVersion": stored.Version,
+		"priority": normal,
+	})
+	if _, ok := cleared["entry"].(map[string]any)["priority"]; ok {
+		t.Fatalf("a normal entry answered with a priority: %v", cleared["entry"])
+	}
+
+	// An unknown value is refused naming the field.
+	bad := map[string]any{
+		"projectId": f.projectID, "entryId": id,
+		"requestId": "priority-update-3", "expectedVersion": stored.Version + 1,
+		"priority": "whenever",
+	}
+	reply, value := runFactoryTool(t, f.srv, f.token, factoryToolBacklogUpdate, bad)
+	if !reply.IsError || value["code"] != factoryCodeInvalidInput {
+		t.Fatalf("an unknown priority = %v, want invalid_input: %v", reply, value)
+	}
+	if message, _ := value["message"].(string); !strings.Contains(message, "priority") {
+		t.Fatalf("the refusal %q does not name priority", message)
+	}
+}

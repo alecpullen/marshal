@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -75,6 +76,91 @@ func (g *factoryGit) checkout(item FactoryItem, worker FactoryWorker) (Agent, *a
 		return Agent{}, nil, fmt.Errorf("factory: checkout runtime mismatch")
 	}
 	return a, rt, nil
+}
+
+// factoryWIPRef names the WIP ref a stalled worker's uncommitted worktree is
+// checkpointed to: one per item and effect, so one effect's checkpoint never
+// overwrites another's and a closed item's refs stay readable until the item is
+// closed.
+func factoryWIPRef(itemID, effectID string) string {
+	return "refs/marshal/factory-wip/" + itemID + "/" + effectID
+}
+
+// checkpointWorkerWorktree commits the worker's uncommitted worktree changes
+// (tracked and untracked) to the effect's WIP ref and returns the checkpoint
+// commit. The worker's own branch, index and worktree are left as they were, so
+// the retry starts from the same work and no item head, PR or round head moves.
+// It returns "" when the worktree has nothing uncommitted to preserve.
+func (g *factoryGit) checkpointWorkerWorktree(ctx context.Context, item FactoryItem, worker FactoryWorker, effect FactoryEffect) (string, error) {
+	if !factorySafeID.MatchString(item.ID) || !factorySafeID.MatchString(effect.ID) {
+		return "", fmt.Errorf("factory: unsafe item or effect ID for a checkpoint")
+	}
+	a, _, err := g.checkout(item, worker)
+	if err != nil {
+		return "", err
+	}
+	dir := a.Project
+	head, err := g.git(ctx, dir, "rev-parse", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	status, err := g.git(ctx, dir, "-c", "core.quotePath=false", "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")
+	if err != nil {
+		return "", err
+	}
+	if status == "" {
+		return "", nil
+	}
+	if _, err := g.git(ctx, dir, "add", "-A"); err != nil {
+		return "", err
+	}
+	tree, err := g.git(ctx, dir, "write-tree")
+	if err != nil {
+		return "", err
+	}
+	message := "Factory checkpoint of the worker's work for " + item.ID + " (" + effect.ID + ")"
+	checkpoint, err := g.git(ctx, dir, factoryGitArgs("commit-tree", tree, "-p", head, "-m", message)...)
+	if err != nil {
+		return "", err
+	}
+	if _, err := g.git(ctx, dir, "update-ref", factoryWIPRef(item.ID, effect.ID), checkpoint); err != nil {
+		return "", err
+	}
+	// Restore the index to the worker's head: the branch and worktree stay
+	// untouched, so the retry starts from the same uncommitted work, and the
+	// checkpoint commit stays readable on the WIP ref.
+	if _, err := g.git(ctx, dir, "reset", "--quiet", "HEAD"); err != nil {
+		return "", err
+	}
+	return checkpoint, nil
+}
+
+// releaseWorkerWIPRefs removes the WIP refs a stalled turn checkpointed for
+// one item once it is closed and its checkout is reclaimed. A discarded item's
+// refs stay readable: only a closed item releases them.
+func (g *factoryGit) releaseWorkerWIPRefs(ctx context.Context, item FactoryItem, dir string) {
+	if g == nil || g.fleet == nil || g.fleet.git == nil || !factorySafeID.MatchString(item.ID) {
+		return
+	}
+	if item.State != "closed" {
+		// A discarded or running item keeps its WIP refs readable: only a
+		// closed item releases them.
+		return
+	}
+	prefix := "refs/marshal/factory-wip/" + item.ID + "/"
+	out, err := g.git(ctx, dir, "for-each-ref", "--format=%(refname)", prefix)
+	if err != nil || out == "" {
+		return
+	}
+	for _, ref := range strings.Split(out, "\n") {
+		ref = strings.TrimSpace(ref)
+		if ref == "" || !strings.HasPrefix(ref, prefix) {
+			continue
+		}
+		if _, err := g.git(ctx, dir, "update-ref", "-d", ref); err != nil {
+			slog.Default().Warn("webbridge: delete a factory WIP ref failed", "ref", ref, "err", err)
+		}
+	}
 }
 
 func (g *factoryGit) git(ctx context.Context, dir string, args ...string) (string, error) {
@@ -1069,6 +1155,12 @@ func isGitExit(err error, code int) bool {
 // (factoryRestackRefusedOnBase), so the one constant is what both sides name.
 const factoryRestackNotOnBase = "the checkout does not stand on"
 
+// factoryRestackRequiresClean is the refusal Restack answers, before it changes
+// anything, when the implementer's checkout is not clean on the item's own
+// branch. Recovery reads the journalled text of that refusal back
+// (factoryRestackRefusedUnclean), so the one constant is what both sides name.
+const factoryRestackRequiresClean = "restack requires clean owned branch"
+
 // Restack replays the item's own commits — everything after oldBase — onto
 // newBase in the implementer's checkout, and publishes nothing: the controller
 // journales the new base and the item's next step publishes it (spec §4.3).
@@ -1094,7 +1186,7 @@ func (g *factoryGit) Restack(ctx context.Context, item FactoryItem, worker Facto
 		return "", "", nil, err
 	}
 	if branch != item.Branch || dirty {
-		return "", "", nil, fmt.Errorf("factory: restack requires clean owned branch")
+		return "", "", nil, fmt.Errorf("factory: %s", factoryRestackRequiresClean)
 	}
 	repo, ok := g.fleet.ws.Repo(item.RepoID)
 	if !ok {

@@ -151,7 +151,7 @@ func factoryAdmitsAction(kind string, i FactoryItem, probeCopy func() FactoryIte
 		// CommandAuthorized refuses one that names no expected checks and
 		// acknowledges none required, so offering it there would be offering a
 		// refusal (factory-manager design D4).
-		return len(i.Draft.Config.ExpectedChecks) > 0 || i.Draft.Config.NoRequiredCIAcknowledged
+		return factoryChecksSettled(i.Draft.Config)
 	}
 	return true
 }

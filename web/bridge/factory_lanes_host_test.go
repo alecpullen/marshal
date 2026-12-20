@@ -368,3 +368,49 @@ func TestHostBelowItsFloorHasNoLanes(t *testing.T) {
 		t.Fatalf("factory lanes = %d with both hosts healthy, want 4", lanes)
 	}
 }
+
+// TestHostCapacitiesListsEachHostsLastReport pins the Floor's read of each
+// host's last capacity report (multi-host factory design H9, decision 1): the
+// local host first and then the peer host, a host whose read failed keeping
+// the answer it last gave, and a host that never answered left out rather
+// than drawn as a host with no room.
+func TestHostCapacitiesListsEachHostsLastReport(t *testing.T) {
+	r := newHostLaneRig(t, map[string]int{factoryHostLocal: 1, "box": 1})
+	r.refresh()
+	got := r.c.HostCapacities()
+	if len(got) != 2 {
+		t.Fatalf("capacities = %d hosts, want 2", len(got))
+	}
+	if got[0].Host != factoryHostLocal || got[1].Host != "box" {
+		t.Fatalf("hosts = %q, %q, want local then box", got[0].Host, got[1].Host)
+	}
+
+	// A host whose capacity read fails keeps the answer it last gave: the
+	// Floor still says what it can run, and nothing new is placed there.
+	base := r.c.capacitySource
+	r.c.capacitySource = func(ctx context.Context, hostID string, item FactoryItem) (FactoryHostCapacity, error) {
+		if hostID == "box" {
+			return FactoryHostCapacity{}, context.DeadlineExceeded
+		}
+		return base(ctx, hostID, item)
+	}
+	r.refresh()
+	got = r.c.HostCapacities()
+	if len(got) != 2 || got[1].Host != "box" || got[1].FreeSlots != 6 {
+		t.Fatalf("capacities after a failed read = %+v, want box kept from its last answer", got)
+	}
+
+	// A host that never answered is left out.
+	fresh := newHostLaneRig(t, map[string]int{factoryHostLocal: 1, "box": 1})
+	fresh.c.capacitySource = func(_ context.Context, hostID string, _ FactoryItem) (FactoryHostCapacity, error) {
+		if hostID == "box" {
+			return FactoryHostCapacity{}, context.DeadlineExceeded
+		}
+		return FactoryHostCapacity{Host: hostID, SlotLimit: 8, FreeSlots: 3}, nil
+	}
+	fresh.refresh()
+	got = fresh.c.HostCapacities()
+	if len(got) != 1 || got[0].Host != factoryHostLocal {
+		t.Fatalf("capacities = %+v, want only the local host that answered", got)
+	}
+}

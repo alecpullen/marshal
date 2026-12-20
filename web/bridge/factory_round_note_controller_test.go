@@ -17,7 +17,7 @@ func TestFactoryLaterRoundCompleteReportWithoutRoundNoteIsAccepted(t *testing.T)
 		Narration: &factorySynthNarration{Issue: "the issue", Approach: "the approach"},
 	}
 	effect := FactoryEffect{ID: "op-2", Kind: "implement", Round: 2, WorkerRole: "implementer"}
-	report, err := factoryReportFromSynthesis(complete, effect, "implementer")
+	report, err := factoryReportFromSynthesis(complete, effect, "implementer", "")
 	if err != nil {
 		t.Fatalf("a complete later-round report without a round note was refused: %v", err)
 	}
@@ -27,14 +27,14 @@ func TestFactoryLaterRoundCompleteReportWithoutRoundNoteIsAccepted(t *testing.T)
 
 	oversized := complete
 	oversized.RoundNote = strings.Repeat("a", factoryNarrationMaxSectionRunes+1)
-	if _, err := factoryReportFromSynthesis(oversized, effect, "implementer"); err == nil || !strings.Contains(err.Error(), "round note") {
+	if _, err := factoryReportFromSynthesis(oversized, effect, "implementer", ""); err == nil || !strings.Contains(err.Error(), "round note") {
 		t.Fatalf("an oversized round note err=%v, want a rejection naming the round note", err)
 	}
 
 	// The narration is still required: an absent round note must not hide a
 	// missing whole-change description.
 	missingNarration := factorySynthResponse{Outcome: "complete", Summary: "implemented"}
-	if _, err := factoryReportFromSynthesis(missingNarration, effect, "implementer"); err == nil {
+	if _, err := factoryReportFromSynthesis(missingNarration, effect, "implementer", ""); err == nil {
 		t.Fatal("a complete later-round report without its narration was accepted")
 	}
 }

@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
 import 'segments.dart';
+import 'tip.dart';
 import 'vocabulary.dart';
 
 /// The stages of a work item, with the one it is at marked (design-system.md
@@ -49,20 +50,27 @@ class StageStrip extends StatelessWidget {
         Segments(done: current, total: labels.length, status: status),
         const SizedBox(height: Space.s6),
         // One word per segment, with the same gaps the bar draws, so a stage
-        // is named under the segment it is.
+        // is named under the segment it is. A word the segment cannot hold
+        // is cut with an ellipsis and whole in its tooltip (§3, §9).
         Row(
           children: [
             for (final (index, label) in labels.indexed) ...[
               if (index > 0) const SizedBox(width: Space.s4),
               Expanded(
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  softWrap: false,
-                  overflow: TextOverflow.ellipsis,
-                  style: index == current
-                      ? e.bodyStrong
-                      : e.small.tint(e.faint),
+                child: Tip(
+                  message: label,
+                  // The strip is a fact, not a control: a tap opens the tip
+                  // on a touch screen instead of being taken by nothing.
+                  onTapOwned: false,
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    softWrap: false,
+                    overflow: TextOverflow.ellipsis,
+                    style: index == current
+                        ? e.bodyStrong
+                        : e.small.tint(e.faint),
+                  ),
                 ),
               ),
             ],

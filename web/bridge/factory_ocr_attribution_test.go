@@ -297,7 +297,7 @@ func TestOCRAttribution(t *testing.T) {
 				{RunID: "run-2", EvidenceID: "f1", Status: "confirmed", Reason: "verified", Finding: 1},
 				{RunID: "run-2", EvidenceID: "f2", Status: "confirmed", Reason: "earlier round's finding", Finding: 3},
 			})
-		report, err := factoryReportFromSynthesisOCR(res, effect, "reviewer", ocr)
+		report, err := factoryReportFromSynthesisOCR(res, effect, "reviewer", "", ocr)
 		if err != nil {
 			t.Fatalf("synthesis: %v", err)
 		}
@@ -312,7 +312,7 @@ func TestOCRAttribution(t *testing.T) {
 			t.Fatalf("f2 disposition = %+v, want unverified; an earlier round's finding is not a retained finding", disps[1])
 		}
 		// No supplied ids means no attribution is stored at all.
-		plain, err := factoryReportFromSynthesisOCR(res, effect, "reviewer", nil)
+		plain, err := factoryReportFromSynthesisOCR(res, effect, "reviewer", "", nil)
 		if err != nil {
 			t.Fatalf("synthesis without context: %v", err)
 		}

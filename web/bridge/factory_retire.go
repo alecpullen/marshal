@@ -279,6 +279,11 @@ func (f *Fleet) RetireFactoryWorker(ctx context.Context, item FactoryItem, w Fac
 	defer release()
 	f.dequeueRecovery(a.ID)
 	f.setRecovery(a.ID, RecoveryNone)
+	if item.State == "closed" && f.git != nil && a.Project != "" {
+		// A closed item's checkpointed WIP refs are released with its
+		// checkout; a discarded item's stay readable.
+		newFactoryGit(f).releaseWorkerWIPRefs(ctx, item, a.Project)
+	}
 	// stopAgent stops the child and removes the git-sourced tree. The item does
 	// not control the agent any more, so the tree goes with it rather than being
 	// kept for a resume (factoryControlsAgent above).

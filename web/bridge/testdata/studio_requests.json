@@ -247,6 +247,13 @@
     "body": []
   },
   {
+    "method": "coordinatorPeerGrants",
+    "http": "GET",
+    "path": "/api/coordinator/peers/grants",
+    "query": [],
+    "body": []
+  },
+  {
     "method": "coordinatorSourceView",
     "http": "GET",
     "path": "/api/coordinator/sources/%2Froot/thread-1",
@@ -695,6 +702,13 @@
     "body": []
   },
   {
+    "method": "factoryHostCapacities",
+    "http": "GET",
+    "path": "/api/factory/hosts/capacity",
+    "query": [],
+    "body": []
+  },
+  {
     "method": "factoryHostSettings",
     "http": "GET",
     "path": "/api/factory/host-settings",
@@ -926,6 +940,17 @@
       "id",
       "sha256",
       "version"
+    ]
+  },
+  {
+    "method": "issueCoordinatorPeerGrant",
+    "http": "POST",
+    "path": "/api/coordinator/peers/grants",
+    "query": [],
+    "body": [
+      "approvalAuthority",
+      "origin",
+      "projectId"
     ]
   },
   {
@@ -1544,6 +1569,13 @@
     "method": "reviewDrafts",
     "http": "GET",
     "path": "/api/automations/review/drafts",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "revokeCoordinatorPeerGrant",
+    "http": "DELETE",
+    "path": "/api/coordinator/peers/grants/grant-1",
     "query": [],
     "body": []
   },

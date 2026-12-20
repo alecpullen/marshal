@@ -20,6 +20,7 @@ class ParkedTranscriptBody extends StatefulWidget {
     required this.live,
     required this.host,
     this.what = 'The saved transcript',
+    this.unreachableHost,
   });
 
   final ParkedTranscriptStore store;
@@ -34,6 +35,11 @@ class ParkedTranscriptBody extends StatefulWidget {
 
   /// What an unavailable message calls the transcript.
   final String what;
+
+  /// The host the home cannot reach, when that is why the stored transcript
+  /// is shown: it is the last the home can read, and it is stale (multi-host
+  /// factory design H9, decision 3).
+  final String? unreachableHost;
 
   @override
   State<ParkedTranscriptBody> createState() => _ParkedTranscriptBodyState();
@@ -114,6 +120,7 @@ class _ParkedTranscriptBodyState extends State<ParkedTranscriptBody> {
     final e = Ember.of(context);
     final readAt = store.readAt;
     final age = readAt == null ? null : relativeAge(readAt, widget.now);
+    final unreachable = widget.unreachableHost;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -124,12 +131,20 @@ class _ParkedTranscriptBodyState extends State<ParkedTranscriptBody> {
           ),
           child: Row(
             children: [
-              const Pill(
-                'Parked — not live',
-                tooltip:
-                    'This worker is not running. This is the transcript '
-                    'it last saved.',
-              ),
+              if (unreachable == null)
+                const Pill(
+                  'Parked · not live',
+                  tooltip:
+                      'This worker is not running. This is the transcript '
+                      'it last saved.',
+                )
+              else
+                Pill(
+                  'Unreachable — stale',
+                  tooltip:
+                      'The home cannot reach $unreachable. This is the last '
+                      'transcript it can read.',
+                ),
               const SizedBox(width: Space.s8),
               Expanded(
                 child: Text(
@@ -142,6 +157,19 @@ class _ParkedTranscriptBodyState extends State<ParkedTranscriptBody> {
             ],
           ),
         ),
+        if (unreachable != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: Space.s12,
+              vertical: Space.s4,
+            ),
+            child: StateMessage.stale(
+              age: age ?? 'a while',
+              detail:
+                  '$unreachable is unreachable, so this is the last '
+                  'transcript the home can read.',
+            ),
+          ),
         if (store.status == ParkedTranscriptStatus.stale)
           Padding(
             padding: const EdgeInsets.symmetric(

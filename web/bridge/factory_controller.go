@@ -838,6 +838,15 @@ func factoryDecision(i *FactoryItem, kind, reason string, now time.Time) {
 	i.History = append(i.History, FactoryEvent{At: now, Kind: kind, Message: reason})
 }
 
+// factoryCIBlockedDecision reports whether the decision is the one the factory
+// raised when EvaluateFactoryCI found the round's required checks blocked: a
+// check that was cancelled, skipped or timed out, or one that needs approval
+// on the forge. It is the one ci_unavailable reason about the checks rather
+// than about reading them, so a later healthy read clears it.
+func factoryCIBlockedDecision(d *FactoryDecision) bool {
+	return d != nil && d.Kind == "ci_unavailable" && d.Reason == factoryChecksBlockedReason
+}
+
 // factoryApplyAnswer applies a person's answer to the item's open question.
 func factoryApplyAnswer(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, now time.Time) error {
 	return factoryAnswerQuestion(i, c.DecisionID, c.Answer, factoryAnswerKind, p, now)
@@ -1880,7 +1889,7 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 		// and the forge reports the base it last synchronised, which names
 		// neither commit. The head, the remote head and the pull request's
 		// identity are still compared, so a foreign push or retarget conflicts.
-		moved := observed.PR.BaseSHA != "" && observed.PR.BaseSHA != p.BaseSHA && !factoryStackExplainsBase(i, observed.PR.BaseSHA) && !factoryRestackRepairStandsOnBase(i)
+		moved := observed.PR.BaseSHA != "" && observed.PR.BaseSHA != p.BaseSHA && !factoryStackExplainsBase(i, observed.PR.BaseSHA) && !factoryRestackRepairStandsOnBase(i) && !factoryRestackUncleanPending(i)
 		if !factoryPRMatches(i, *observed.PR) || observed.PR.State != "open" || moved || observed.RemoteHead != "" && observed.RemoteHead != observed.PR.HeadSHA || i.State != "ready" && observed.PR.HeadSHA != p.HeadSHA {
 			if i.State == "ready" {
 				return i, factoryDeriveOwnershipDraft(&i, now, fmt.Sprintf("delivery PR #%d changed identity, branch, base or remote head outside factory ownership; returning it to draft before the person answers", observed.PR.Number)), nil
@@ -1981,8 +1990,11 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 	// stack's news (the moved base above, the draft of a ready pull request)
 	// treats a deferred restack as the owed one it is. Only the derivation of
 	// the effect waits: the answered question resumes the implementer, its
-	// implement turn publishes the round, and the restack follows it.
-	restackDeferred := restack && factoryRoundAwaitsAnswer(i)
+	// implement turn publishes the round, and the restack follows it. A restack
+	// that refused on its own precondition (recovery settled it as a definite
+	// refusal) waits the same way: the implementer's round commits or sets its
+	// uncommitted work aside first, and the restack follows once it publishes.
+	restackDeferred := restack && (factoryRoundAwaitsAnswer(i) || factoryRestackRefusedUncleanSettled(i))
 	if restack && !restackDeferred {
 		// The restack comes before every step of the ordinary sequence: the
 		// item's own commits are replayed onto the base its needs moved to, and
@@ -2113,6 +2125,17 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 		case "restack":
 			if last.Outcome != nil && last.Outcome.Error != "" {
 				if last.Outcome.BaseSHA == "" {
+					if factoryRestackRefusedUncleanSettled(i) {
+						// A restack that refused on its own precondition and
+						// changed nothing (recovery settled it as a definite
+						// refusal): it is not retried over the same
+						// uncommitted work, and the implementer's round comes
+						// first, which commits or sets its own work aside,
+						// with the restack following once it has published.
+						kind = "implement"
+						role = "implementer"
+						break
+					}
 					if restackDeferred {
 						// A restack that refused over the unfinished round's
 						// work (recovery settled it as one that never ran) is
@@ -3635,6 +3658,12 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 	e.Status = "completed"
 	o := factoryCopy(outcome)
 	e.Outcome = &o
+	if strings.TrimSpace(o.Error) == "" {
+		// A turn that completed cleanly has no transport stall left to name:
+		// a retry that succeeded clears a previous attempt's StallCause, so a
+		// later synthesis does not report a stall for a turn that ended clean.
+		e.StallCause = ""
+	}
 	if len(o.Verification) > 0 {
 		// The criterion evidence a verification effect recorded is kept on the
 		// item; older entries stay as historical evidence (design D4).
@@ -6392,6 +6421,30 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 			}
 			i = cleared
 		}
+		if factoryCIBlockedDecision(i.Decision) && len(i.Rounds) > 0 && len(i.Approvals) > 0 &&
+			obs.CI != nil && obs.CI.HeadSHA == i.Rounds[len(i.Rounds)-1].HeadSHA {
+			// The checks the factory raised the stop for are being read for the
+			// round's head: if they are now running, passed or definitely
+			// failed, the block is over and the item continues without a Retry.
+			conf := i.Approvals[len(i.Approvals)-1].Config
+			switch state, _ := EvaluateFactoryCI(*obs.CI, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged); state {
+			case "waiting", "passed", "failed":
+				cleared, updateErr := c.internalUpdate(i, "observe_recovered", func(dst *FactoryItem) error {
+					if !factoryCIBlockedDecision(dst.Decision) {
+						return ErrFactoryConflict
+					}
+					dst.Decision = nil
+					dst.State = "checking"
+					dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "ci_unavailable_cleared", Message: "CI evidence is available again; the checks are no longer blocked, so the item continues"})
+					dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: factoryEventChecksStarted, Message: "the item resumed waiting on the checks of the head it pushed"})
+					return nil
+				})
+				if updateErr != nil {
+					return updateErr
+				}
+				i = cleared
+			}
+		}
 		if i.Decision != nil && i.Decision.Kind == "ci_wait" {
 			// A journal written before a slow wait stopped being a question
 			// holds this decision. The wait is the factory's to keep, and the
@@ -7228,12 +7281,33 @@ func (c *FactoryController) finishContinuation(ctx context.Context, dispatched F
 	})
 }
 
+// factoryWorktreeCheckpointer is the part of an effects adapter that
+// checkpoints a stalled worker's uncommitted worktree changes to a WIP ref. An
+// adapter that offers none checkpoints nothing.
+type factoryWorktreeCheckpointer interface {
+	CheckpointWorkerWorktree(context.Context, FactoryItem, FactoryWorker, FactoryEffect) (string, error)
+}
+
 func (c *FactoryController) finishEffect(ctx context.Context, dispatched FactoryItem, e FactoryEffect, execute func(context.Context, FactoryItem, FactoryEffect) (FactoryOutcome, error)) error {
 	out, runErr := execute(ctx, dispatched, e)
 	if len(out.StackConflict) > 0 && dispatched.Stack != nil {
 		// The needs cannot share a base: the reason names each one by its
 		// title, which only the journal holds, so it is written here.
 		out.Error = factoryStackConflictReason(c.factoryNeedView(), *dispatched.Stack, out.StackConflict)
+	}
+	stallCause, stalled := factoryStreamStalled(runErr)
+	checkpoint := ""
+	if stalled && e.Worker != nil && e.Kind == "implement" {
+		// The stalled implementer turn's uncommitted worktree is checkpointed
+		// to a WIP ref before the retry is journalled, so the work is
+		// preserved if the retry stalls again or the item is discarded. A
+		// review or describe turn is not checkpointed: it must not move the
+		// head, so its writes are never committed to a WIP ref.
+		if cp, ok := c.effects.(factoryWorktreeCheckpointer); ok {
+			if head, cerr := cp.CheckpointWorkerWorktree(ctx, dispatched, *e.Worker, e); cerr == nil {
+				checkpoint = head
+			}
+		}
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -7371,6 +7445,12 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 			}
 			runErr = fmt.Errorf("%w: %v", ErrFactoryRefused, runErr)
 		}
+		if stallCause != "" {
+			// The turn's model provider cut its stream off: the same step is
+			// re-dispatched within a bounded, journalled retry budget rather
+			// than confirmed a worker failure for a transport stall.
+			return c.settleStreamStalled(dispatched, e, stallCause, checkpoint)
+		}
 		out.Error = runErr.Error()
 		out.EffectID = e.ID
 		var checkoutChanged *factoryReviewCheckoutChangedError
@@ -7467,6 +7547,59 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 	_, err = c.internalUpdate(dispatched, "complete", func(dst *FactoryItem) error { *dst = next; dst.Version = dispatched.Version; return nil })
 	if err == nil {
 		c.noteNewPulls(dispatched, next)
+		c.Wake()
+	}
+	return err
+}
+
+// settleStreamStalled records a worker turn its model provider's stalled stream
+// cut off. Nothing started and nothing about the work is unknown: the same step
+// is re-dispatched at the same round and head within a bounded, journalled
+// retry budget (factoryStallRetryLimit), charging no repair round and raising
+// no decision. When the budget is spent the turn is confirmed a worker failure
+// whose reason names the transport cause.
+//
+// The caller holds c.mu.
+func (c *FactoryController) settleStreamStalled(item FactoryItem, e FactoryEffect, cause, checkpoint string) error {
+	_, err := c.internalUpdate(item, "stall_retry", func(dst *FactoryItem) error {
+		last := &dst.Effects[len(dst.Effects)-1]
+		if last.ID != e.ID || last.Status != "dispatched" {
+			return ErrFactoryConflict
+		}
+		// A stall that found nothing to preserve clears an earlier retry's
+		// checkpoint: the worktree was clean, so the retry's own commits are
+		// already where a later retry continues from, and a stale checkpoint
+		// would reset the branch back off them.
+		last.Checkpoint = checkpoint
+		if last.StallRetries < factoryStallRetryLimit {
+			last.StallRetries++
+			last.StallCause = cause
+			if d := last.Delegated; d != nil && d.State == factoryDelegatedDispatched {
+				// A delegated continuation resumes only from prepared: the same
+				// transition the other settle paths apply, so the scheduler
+				// advances the stalled continuation and it is not stuck in
+				// flight.
+				next := *d
+				next.State = factoryDelegatedPrepared
+				last.Delegated = &next
+			} else {
+				last.Status = "prepared"
+			}
+			dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "stall_retry", EffectID: e.ID, Message: cause})
+			return nil
+		}
+		// Past the budget the turn is confirmed a worker failure through the
+		// normal completion path, so the criterion evidence, the history event
+		// and the prefixed reason the status projection reads are the same as
+		// any other completed worker effect's.
+		next, err := CompleteFactoryEffect(*dst, e.ID, FactoryOutcome{EffectID: e.ID, Error: cause, Confirmed: true}, c.now())
+		if err != nil {
+			return err
+		}
+		*dst = next
+		return nil
+	})
+	if err == nil {
 		c.Wake()
 	}
 	return err
@@ -7614,8 +7747,8 @@ func (c *FactoryController) CommandAuthorized(ctx context.Context, itemID string
 		if err != nil {
 			return FactoryItem{}, err
 		}
-		if len(item.Draft.Config.ExpectedChecks) == 0 && !item.Draft.Config.NoRequiredCIAcknowledged {
-			return FactoryItem{}, fmt.Errorf("%w: select expected CI checks or acknowledge none are required", errFactoryConfig)
+		if !factoryChecksSettled(item.Draft.Config) {
+			return FactoryItem{}, factoryChecksRefusal()
 		}
 	}
 	// Provenance keeps the identity the client sent; the journal, and every

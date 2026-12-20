@@ -186,6 +186,37 @@ func factoryRestackRefusedOnBase(item FactoryItem, e FactoryEffect) bool {
 	return factoryRestackRepairBefore(item, len(item.Effects)-1) != nil
 }
 
+// factoryRestackRefusedUnclean reports whether the uncertain restack e is the
+// refusal Restack makes before it changes anything because the implementer's
+// checkout is not clean on the item's own branch. The refusal changes nothing,
+// and its text is what the journal records, matched on a recovery event no older
+// than the effect. A restack that failed any other way stays uncertain.
+func factoryRestackRefusedUnclean(item FactoryItem, e FactoryEffect) bool {
+	if e.Kind != "restack" || e.Status != "uncertain" || e.Outcome != nil || len(item.Effects) == 0 || item.Effects[len(item.Effects)-1].ID != e.ID {
+		return false
+	}
+	for _, h := range item.History {
+		if h.Kind == "recovery" && !h.At.Before(e.CreatedAt) && strings.Contains(h.Message, "restack: factory: "+factoryRestackRequiresClean) {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryRestackRefusedUncleanSettled reports whether the item's newest effect
+// is a restack recovery settled as the definite refusal it is: the implementer's
+// checkout was not clean on the item's own branch, so the restack changed
+// nothing. The outcome carries that refusal text and no base, which is the same
+// shape a restack that could not make its base has (factoryRestackRePlanOwed),
+// so the refusal text is what tells the two apart: the refused restack never
+// tried to make a base, and the implementer's round is what comes before it.
+func factoryRestackRefusedUncleanSettled(i FactoryItem) bool {
+	last := factoryLastEffect(i)
+	return last != nil && last.Kind == "restack" && last.Status == "completed" && last.Outcome != nil &&
+		last.Outcome.Error != "" && last.Outcome.BaseSHA == "" &&
+		strings.Contains(last.Outcome.Error, factoryRestackRequiresClean)
+}
+
 // factoryRestackRefusalOnBaseJournalled reports whether e is the newest effect,
 // a restack journalled uncertain, and a recovery event no older than it carries
 // the text of the refusal Restack makes when the checkout does not stand on the
@@ -286,6 +317,40 @@ func (c *FactoryController) settleRestackRefusedOnBase(item FactoryItem, e Facto
 		}
 		if dst.Stack != nil && dst.Stack.State == factoryStackRestacking {
 			dst.Stack.State = factoryStackStacked
+		}
+		if dst.State == "needs_input" || dst.State == "recovering" {
+			dst.State = factoryStateAfterRecovery(*last)
+		}
+		dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "restack_refused_cleared", EffectID: e.ID, Message: msg})
+		return nil
+	})
+}
+
+// settleRestackRefusedUnclean records that the restack refused on its own
+// precondition and rewrote nothing: the checkout was not clean on the item's own
+// branch. The effect is completed with a confirmed error, the recovery decision
+// that named the refusal is cleared, and the item goes back to the state its
+// step runs in. No round is used and nothing is dispatched: the implementer's
+// next round is the derivation's own, which commits or sets aside its
+// uncommitted work before the next restack.
+//
+// The stack is left at factoryStackRestacking, which is the journal's only
+// durable record that a restack is still owed: the plan recorded each need's
+// head when the base was made, so factoryRestackNeeded reads the needs as
+// unmoved however far the restack's replaced base moved them. The restack is
+// therefore derived again once the implementer's round has published, exactly
+// as the answered-question path keeps it owed.
+func (c *FactoryController) settleRestackRefusedUnclean(item FactoryItem, e FactoryEffect) (FactoryItem, error) {
+	return c.internalUpdate(item, "restack_refused_cleared", func(dst *FactoryItem) error {
+		last := &dst.Effects[len(dst.Effects)-1]
+		if last.ID != e.ID || last.Status != "uncertain" {
+			return ErrFactoryConflict
+		}
+		const msg = "the restack refused before it changed anything: the implementer's checkout is not clean on the item's own branch"
+		last.Status = "completed"
+		last.Outcome = &FactoryOutcome{EffectID: e.ID, Error: "factory: " + factoryRestackRequiresClean, Confirmed: true}
+		if dst.Decision != nil && dst.Decision.Kind == "recovery" {
+			dst.Decision = nil
 		}
 		if dst.State == "needs_input" || dst.State == "recovering" {
 			dst.State = factoryStateAfterRecovery(*last)
@@ -772,6 +837,15 @@ func (c *FactoryController) collectTurn(item FactoryItem, e FactoryEffect) (Fact
 	})
 }
 
+// factoryNoNewReport reports whether err is the invalid result a turn's
+// collection returns when the turn has reported nothing new: no final report,
+// or nothing since the one the journal already recorded. That is not a failure
+// of the turn — the collection proved nothing — so the effect stays dispatched
+// for a later pass to collect again.
+func factoryNoNewReport(err error) bool {
+	return errors.Is(err, ErrFactoryInvalidResult) && strings.Contains(err.Error(), "no new final report in turn")
+}
+
 // factoryCollectFailed reports whether the recovery pass already collected
 // effect e's turn and the collection failed: the journal records a
 // turn_collecting_failed event for it. The item holds the recovery decision
@@ -929,6 +1003,13 @@ func (c *FactoryController) applyCollected(item FactoryItem, e FactoryEffect, ou
 	// or — when the collection put it back in flight — the step the journal
 	// says is being collected.
 	uncertain := last.Status == "uncertain" || factoryCollectingTurn(latest) != ""
+	if err != nil && factoryNoNewReport(err) {
+		// The collection proved nothing: the turn has not reported anything
+		// new yet, so the effect stays dispatched exactly as the collection
+		// found it and a later pass collects the same turn again. Nothing is
+		// journalled and no decision is raised.
+		return
+	}
 	if err != nil {
 		// Nothing proved what this turn did, so the step stays uncertain and the
 		// person's recovery decision stands, exactly as an unreadable dispatch
@@ -1126,6 +1207,14 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 				// the same restack and the same refusal; the merge of that base
 				// is the implementer's repair, which is what the item is given.
 				return c.settleRestackOffBase(item, e)
+			}
+			if e.Kind == "restack" && !c.executing(e.ID) && factoryRestackRefusedUnclean(item, e) {
+				// The restack refused on its own precondition and rewrote
+				// nothing: the checkout was not clean on the item's own branch.
+				// That is a definite outcome, not an unreadable effect the
+				// person can only stop; the implementer's next round is the
+				// derivation's own.
+				return c.settleRestackRefusedUnclean(item, e)
 			}
 			if e.Kind == "restack" && !c.executing(e.ID) && factoryRestackDidNotRun(item, obs) {
 				// The checkout still stands at the head the journal recorded, on

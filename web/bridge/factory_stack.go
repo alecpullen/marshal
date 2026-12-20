@@ -410,6 +410,14 @@ func factoryRestackDue(view factoryItemView, i FactoryItem, o FactoryObservation
 		// them ended (a refused turn, a park, a retry).
 		return false
 	}
+	if factoryRestackUncleanPending(i) {
+		// A restack refused because the implementer's checkout was not clean on
+		// the item's own branch. Stack.State stays at factoryStackRestacking so
+		// the owed restack is not forgotten, but it must wait across any park,
+		// resume, or daemon restart until the implementer publishes a clean
+		// branch.
+		return false
+	}
 	if i.Stack.State == factoryStackRestacking {
 		return true
 	}
@@ -439,6 +447,28 @@ func factoryRestackDue(view factoryItemView, i FactoryItem, o FactoryObservation
 	return factoryRestackNeeded(view, i, o.PR.BaseSHA, nil)
 }
 
+// factoryRestackUncleanPending reports whether a restack refused because the
+// implementer's checkout was not clean on the item's own branch and no clean
+// implement, publish, or restack has completed since.
+func factoryRestackUncleanPending(i FactoryItem) bool {
+	for n := len(i.Effects) - 1; n >= 0; n-- {
+		e := i.Effects[n]
+		if e.Status != "completed" || e.Outcome == nil || !e.Outcome.Confirmed {
+			continue
+		}
+		switch e.Kind {
+		case "implement", "publish", "restack":
+			if e.Outcome.Error == "" {
+				return false
+			}
+			if e.Kind == "restack" && strings.Contains(e.Outcome.Error, factoryRestackRequiresClean) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // factoryRestackRePlanOwed reports whether the item's stack names a base a
 // restack could not make and the question that raised has been answered: the
 // last effect was a restack that completed with no base, the plan that failed is
@@ -451,6 +481,13 @@ func factoryRestackDue(view factoryItemView, i FactoryItem, o FactoryObservation
 // integration stack is not conflicted for the base the plan it lost named.
 func factoryRestackRePlanOwed(i FactoryItem) bool {
 	if i.Stack == nil || i.Decision != nil {
+		return false
+	}
+	if factoryRestackRefusedUncleanSettled(i) {
+		// The restack refused on its own precondition and never tried to make
+		// a base: the conflict it was to repair is not what failed, so the
+		// plan is not re-planned. The implementer's round comes first, whose
+		// uncommitted work is why the restack refused.
 		return false
 	}
 	last := factoryLastEffect(i)

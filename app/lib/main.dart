@@ -582,6 +582,39 @@ Future<void> main() async {
                     }
                     return false;
                   },
+                  // Whether this session may approve work in one project's
+                  // factory, which is what the proposal review and the
+                  // approval's recheck read (supervisor design D4, plan
+                  // 06-proposals task 1 step 9 and task 2 step 3): the
+                  // project's Marshal access `approveAndQueue`, which GET
+                  // /api/marshal/access answers. A project this host does
+                  // not list, an identity it does not carry, and a read that
+                  // fails all deny it rather than approving work nobody
+                  // granted.
+                  canApproveMarshal: (host, root) async {
+                    BridgeClient? client;
+                    for (final owner in hosts.hosts) {
+                      if (owner.name == host) {
+                        client = owner.client;
+                        break;
+                      }
+                    }
+                    if (client == null) return false;
+                    for (final project in store.projects(host: host)) {
+                      if (project.root != root) continue;
+                      final projectID = project.mcpProjectID;
+                      if (projectID == null || projectID.isEmpty) return false;
+                      try {
+                        final view = await client.marshalAccess(
+                          projectId: projectID,
+                        );
+                        return view.effective.approveAndQueue ?? false;
+                      } catch (_) {
+                        return false;
+                      }
+                    }
+                    return false;
+                  },
                   // A project thread's handoff (agent-first Studio, tasks 7-8): the
                   // coordinated task its work was handed to, the assignments and the
                   // result reported back. The route is keyed by the project's canonical

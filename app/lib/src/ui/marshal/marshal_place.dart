@@ -58,6 +58,8 @@ class MarshalPlace extends StatefulWidget {
     this.identityOf,
     this.onDiscuss,
     this.onApproveProposal,
+    this.preview,
+    this.canApprove,
     this.panelMemory,
   });
 
@@ -145,6 +147,16 @@ class MarshalPlace extends StatefulWidget {
   final void Function(MarshalProposal proposal, MarshalReviewedSet set)?
   onApproveProposal;
 
+  /// The coordinator's preview of work it has yet to submit, when it wrote
+  /// one: discussion material for the Work view, drawn apart from the stored
+  /// drafts (plan 06-proposals task 1 step 10). Null draws none.
+  final MarshalProposalPreview? preview;
+
+  /// Whether the operator may approve work on one host in one project, read
+  /// from the project's Marshal access when a review opens (design D4). Null
+  /// leaves the bridge the authority.
+  final Future<bool> Function(String host, String projectRoot)? canApprove;
+
   /// The panel's tab and Activity row focus kept by the shell, so a place
   /// change that disposes this destination returns to the same tab and row
   /// (supervisor design D1). Null starts on the panel's default tab.
@@ -207,6 +219,8 @@ class _MarshalPlaceState extends State<MarshalPlace> {
             identityOf: widget.identityOf,
             onDiscuss: widget.onDiscuss,
             onApproveProposal: widget.onApproveProposal,
+            preview: widget.preview,
+            canApprove: widget.canApprove,
             memory: widget.panelMemory,
           ),
         ),
@@ -328,6 +342,8 @@ class _MarshalPlaceState extends State<MarshalPlace> {
                     identityOf: widget.identityOf,
                     onDiscuss: widget.onDiscuss,
                     onApproveProposal: widget.onApproveProposal,
+                    preview: widget.preview,
+                    canApprove: widget.canApprove,
                     memory: widget.panelMemory,
                   ),
                 ),

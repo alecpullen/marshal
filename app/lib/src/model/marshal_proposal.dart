@@ -255,10 +255,11 @@ class MarshalReviewedSet {
   bool operator ==(Object other) =>
       other is MarshalReviewedSet && sameAs(other);
 
+  /// The same fields [sameAs] compares, so `a == b` implies equal hashes: an
+  /// unnamed project is a wildcard there, so it cannot be hashed here.
   @override
   int get hashCode => Object.hash(
     instance,
-    project,
     Object.hashAll(orderedIds),
     Object.hashAll([for (final id in orderedIds) versions[id]]),
   );
@@ -444,16 +445,25 @@ List<FactoryItem> proposalDetailsOf(
 
 /// What the items a read holds no longer match about a reviewed set: the ids
 /// the review approved that left the drafts, moved to another version, or left
-/// the read altogether (plan 06-proposals task 2 step 3).
+/// the read altogether, and — when the recheck read them — the authority and
+/// the freshness the review was approved under (plan 06-proposals task 2 step 3).
 ///
 /// Empty when every reviewed id is still a stored draft at the version it was
-/// reviewed at: that is the only answer an approval may be sent on. The words
-/// name item ids and versions alone, never a claim about what a later state
-/// means.
+/// reviewed at, the operator may still approve work on that host and the work
+/// was read again: that is the only answer an approval may be sent on. The
+/// words name item ids and versions alone, never a claim about what a later
+/// state means.
+///
+/// [canApprove] is whether the operator may approve work on that host now,
+/// read again when the recheck supplies it; false refuses the set. [readFailure]
+/// is why the work could not be read again, as the bridge worded it; null is a
+/// read that answered.
 List<String> reviewedSetChanges(
   MarshalReviewedSet reviewed,
-  Iterable<FactoryItem> items,
-) {
+  Iterable<FactoryItem> items, {
+  bool canApprove = true,
+  String? readFailure,
+}) {
   final byId = <String, FactoryItem>{};
   for (final item in items) {
     if (item.id.isEmpty) continue;
@@ -465,7 +475,11 @@ List<String> reviewedSetChanges(
     }
     byId.putIfAbsent(item.id, () => item);
   }
-  final changes = <String>[];
+  final changes = <String>[
+    if (!canApprove) 'you cannot approve work on this host from here',
+    if (readFailure != null && readFailure.trim().isNotEmpty)
+      'the work could not be read again: ${readFailure.trim()}',
+  ];
   for (final id in reviewed.orderedIds) {
     final item = byId[id];
     if (item == null) {
@@ -482,6 +496,15 @@ List<String> reviewedSetChanges(
     }
   }
   return changes;
+}
+
+/// The notice a host gives a reviewed set that names another host, or null
+/// when [reviewed] belongs to [host] (plan 06-proposals task 2): a set is one
+/// host's own, so a similarly named one is never retargeted at this host.
+String? reviewedSetOnHost(MarshalReviewedSet reviewed, String host) {
+  final alias = reviewed.host.trim();
+  if (alias.isEmpty || alias == host.trim()) return null;
+  return 'That reviewed set is on another host.';
 }
 
 /// Resolves one submission's proposal from what the read already holds: its
@@ -760,11 +783,19 @@ List<MarshalWorkItem> _orderedMembers(
   List<MarshalWorkItem> members,
   Set<String> ids,
 ) {
+  // A member id repeated in the submission is one member here: the order holds
+  // each id once, so a duplicate can never stall the loop.
+  final unique = <MarshalWorkItem>[];
+  final seenIds = <String>{};
+  for (final member in members) {
+    if (!seenIds.add(member.id)) continue;
+    unique.add(member);
+  }
   final placed = <String>{};
   final order = <MarshalWorkItem>[];
-  while (order.length < members.length) {
+  while (order.length < unique.length) {
     var progressed = false;
-    for (final member in members) {
+    for (final member in unique) {
       if (placed.contains(member.id)) continue;
       final waiting = member.needs.any(
         (need) =>
@@ -776,7 +807,7 @@ List<MarshalWorkItem> _orderedMembers(
       progressed = true;
     }
     if (progressed) continue;
-    for (final member in members) {
+    for (final member in unique) {
       if (placed.add(member.id)) order.add(member);
     }
   }

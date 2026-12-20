@@ -764,4 +764,73 @@ void main() {
       expect(at01.priority.isNotable, isFalse);
     });
   });
+
+  group('the recheck', () {
+    test('a recheck reads authority and freshness too', () {
+      final set = nineProposal()!.reviewedSet;
+      final items = nineDetails();
+      expect(reviewedSetChanges(set, items), isEmpty);
+      // Authority: the operator may no longer approve work on that host.
+      expect(reviewedSetChanges(set, items, canApprove: false), [
+        'you cannot approve work on this host from here',
+      ]);
+      // Freshness: the read that would confirm the set failed.
+      expect(
+        reviewedSetChanges(set, items, readFailure: 'bridge is restarting'),
+        ['the work could not be read again: bridge is restarting'],
+      );
+    });
+
+    test('a reviewed set on another host is not approved here', () {
+      final set = nineProposal()!.reviewedSet;
+      expect(reviewedSetOnHost(set, 'alpha'), isNull);
+      expect(
+        reviewedSetOnHost(set, 'beta'),
+        'That reviewed set is on another host.',
+      );
+      // A set naming no host is not claimed to belong to another one.
+      final unnamed = MarshalReviewedSet(
+        host: '',
+        instance: set.instance,
+        projectId: set.projectId,
+        projectRoot: set.projectRoot,
+        orderedIds: set.orderedIds,
+        versions: set.versions,
+      );
+      expect(reviewedSetOnHost(unnamed, 'beta'), isNull);
+    });
+
+    test('a duplicate member id does not stall the order', () {
+      final submission = submissionOf(
+        members: [
+          itemOf(id: '01', position: 1, size: 2),
+          itemOf(id: '01', position: 1, size: 2),
+          itemOf(id: '02', position: 2, size: 2, needs: const ['01']),
+        ],
+      );
+      final proposal = resolveMarshalProposal(
+        work: workOf(submissions: [submission], items: submission.members),
+        instance: 'd-a',
+        submissionId: 'sub-1',
+        host: 'alpha',
+        projectId: 'p-a',
+        projectRoot: '/home/u/alpha',
+        details: [detailOf(id: '01'), detailOf(id: '02')],
+        now: now,
+      )!;
+      expect(proposal.orderedIds, ['01', '02']);
+    });
+
+    test('an unnamed project keeps the equality contract', () {
+      final set = nineProposal()!.reviewedSet;
+      final unnamed = MarshalReviewedSet(
+        host: set.host,
+        instance: set.instance,
+        orderedIds: set.orderedIds,
+        versions: set.versions,
+      );
+      expect(set, unnamed);
+      expect(set.hashCode, unnamed.hashCode);
+    });
+  });
 }

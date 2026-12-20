@@ -636,6 +636,97 @@ void main() {
       expect(set.words, '9 reviewed drafts on alpha · p-a');
       expect(set.versionOf('03'), 1);
     });
+
+    testWidgets('a refused permission read disables the approval', (
+      tester,
+    ) async {
+      final submission = ninePlans();
+      // The read holds every member's own record, so the set is not partial.
+      final factory = _ProposalFactory(
+        HostRegistry(discovery: () async => const []),
+        [for (var i = 1; i <= 9; i++) detailOf('0$i')],
+      );
+      addTearDown(factory.dispose);
+      await pumpKit(
+        tester,
+        WorkPanel(
+          work: workOf(submission),
+          host: 'alpha',
+          now: now,
+          factory: factory,
+          // The operator's permission to approve on the host was revoked:
+          // the screen reads it and offers no approval.
+          canApprove: (_, _) async => false,
+          onApproveProposal: (_, _) {},
+        ),
+        height: 2400,
+      );
+      await tester.pump();
+      await tester.tap(find.widgetWithText(Btn, 'Review the 9 steps'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('cannot approve work on this host'),
+        findsOneWidget,
+      );
+      expect(primary(tester, 'Approve the 9 reviewed drafts').onTap, isNull);
+    });
+
+    testWidgets('a missing permission read is not a denial', (tester) async {
+      final submission = ninePlans();
+      final factory = _ProposalFactory(
+        HostRegistry(discovery: () async => const []),
+        [for (var i = 1; i <= 9; i++) detailOf('0$i')],
+      );
+      addTearDown(factory.dispose);
+      await pumpKit(
+        tester,
+        WorkPanel(
+          work: workOf(submission),
+          host: 'alpha',
+          now: now,
+          factory: factory,
+          // The permission route failed: the bridge remains the authority.
+          canApprove: (_, _) async => throw StateError('unreachable'),
+          onApproveProposal: (_, _) {},
+        ),
+        height: 2400,
+      );
+      await tester.pump();
+      await tester.tap(find.widgetWithText(Btn, 'Review the 9 steps'));
+      await tester.pumpAndSettle();
+      expect(
+        primary(tester, 'Approve the 9 reviewed drafts').onTap,
+        isNotNull,
+      );
+    });
+
+    testWidgets('the coordinator’s preview is drawn as material only', (
+      tester,
+    ) async {
+      final submission = ninePlans();
+      await pumpKit(
+        tester,
+        WorkPanel(
+          work: workOf(submission),
+          host: 'alpha',
+          now: now,
+          preview: const MarshalProposalPreview(
+            host: 'alpha',
+            text: 'Nine plans: read the docs, then refactor the capture path.',
+          ),
+          onApproveProposal: (_, _) {},
+        ),
+        height: 2400,
+      );
+      await tester.pump();
+      await tester.tap(find.widgetWithText(Btn, 'Review the 9 steps'));
+      await tester.pump();
+      expect(labelText('Preview only'), findsOneWidget);
+      expect(
+        find.text('Nine plans: read the docs, then refactor the capture path.'),
+        findsOneWidget,
+      );
+    });
   });
 }
 

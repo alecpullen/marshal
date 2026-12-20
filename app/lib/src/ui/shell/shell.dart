@@ -1021,6 +1021,7 @@ class Studio extends StatefulWidget {
     this.newWorkFor,
     this.marshalFor,
     this.canAskMarshal,
+    this.canApproveMarshal,
     this.memory,
     this.shareFor,
     this.inspectorFor,
@@ -1181,6 +1182,13 @@ class Studio extends StatefulWidget {
   /// a conversation that could not read the work could not answer, and a
   /// control that opens one would be a promise it cannot keep.
   final Future<bool> Function(String host, String projectRoot)? canAskMarshal;
+
+  /// Whether this session may approve work in one project's factory, read
+  /// again for every proposal review and every recheck of a reviewed set
+  /// (supervisor design D4, plan 06-proposals task 1 step 9 and task 2 step
+  /// 3): the project's Marshal access `approveAndQueue`, which GET
+  /// /api/marshal/access answers. Null leaves the bridge the authority.
+  final Future<bool> Function(String host, String projectRoot)? canApproveMarshal;
 
   /// Where this window remembers the project it selected last and the thread
   /// it read there (agent-first Studio, task 2). Null keeps a memory this
@@ -1687,6 +1695,38 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   ///
   /// Null [reviewed] is the Floor's ordinary host-wide sheet, which this
   /// leaves exactly as it was.
+  /// Reads the reviewed set again before anything is sent (plan 06-proposals
+  /// task 2 step 3): the host's items are read again, the operator's
+  /// permission to approve in the reviewed project is read again, and the
+  /// read's own freshness is named. Empty is the only answer an approval may
+  /// be sent on; a refusal refreshes the review behind the sheet so the
+  /// person reads the changed set.
+  Future<List<String>> _recheckReviewedSet(
+    String host,
+    MarshalReviewedSet reviewed,
+    FactoryStore factory,
+  ) async {
+    var canApprove = true;
+    final read = widget.canApproveMarshal;
+    final root = reviewed.projectRoot.trim();
+    if (read != null && root.isNotEmpty) {
+      try {
+        canApprove = await read(host, root);
+      } catch (_) {
+        // A permission read that failed is not a denial this screen can
+        // claim: the bridge remains the authority.
+        canApprove = true;
+      }
+    }
+    await factory.refresh(host);
+    return reviewedSetChanges(
+      reviewed,
+      factory.items(host: host),
+      canApprove: canApprove,
+      readFailure: factory.failure(host),
+    );
+  }
+
   Future<void> _openApproveTogether(
     String host,
     String? submissionID, {
@@ -1699,9 +1739,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     // A reviewed set belongs to one host: a set naming another host is not
     // this host's to approve, so nothing is opened for it.
     if (reviewed != null) {
-      final alias = reviewed.host.trim();
-      if (alias.isNotEmpty && alias != host.trim()) {
-        setState(() => _notice = 'That reviewed set is on another host.');
+      final notice = reviewedSetOnHost(reviewed, host);
+      if (notice != null) {
+        setState(() => _notice = notice);
         return;
       }
     }
@@ -1784,9 +1824,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         // review left behind the sheet is what the person reads next.
         recheck: reviewed == null
             ? null
-            : (recheck ??
-                  () async =>
-                      reviewedSetChanges(reviewed, factory.items(host: host))),
+            : (recheck ?? () => _recheckReviewedSet(host, reviewed, factory)),
         onRefresh: () {
           unawaited(factory.refresh(host));
           final latest = _queueFor(host);
@@ -3484,6 +3522,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       about: _marshalAbout[place.draft ?? place.id],
       reference: _marshalReferences[place.draft ?? place.id],
       build: build,
+      canApprove: widget.canApproveMarshal,
       supervisorFor: _supervisorFor(navigation),
       panelMemory: _marshalPanelMemory(place, host),
       threadStore: widget.threadStore,
@@ -5839,6 +5878,7 @@ class _MarshalRegion extends StatefulWidget {
     this.composerFor,
     this.about,
     this.reference,
+    this.canApprove,
     this.now,
     this.more,
     this.inbox,
@@ -5872,6 +5912,11 @@ class _MarshalRegion extends StatefulWidget {
   final MarshalReference? reference;
 
   final MarshalModel Function(String host) build;
+
+  /// Whether this session may approve work in one project's factory: the
+  /// project's Marshal access `approveAndQueue` (design D4). Null leaves the
+  /// bridge the authority.
+  final Future<bool> Function(String host, String projectRoot)? canApprove;
 
   /// Builds the scoped supervisor over the host's model (supervisor design
   /// D1-D2). Null leaves the panel on what the conversation alone read.
@@ -6129,6 +6174,10 @@ class _MarshalRegionState extends State<_MarshalRegion> {
       final store = buildStore?.call(thread);
       if (store != null) {
         _store = store;
+        // The coordinator's last message is the Work view's preview, so a
+        // message that arrives redraws the destination (plan 06-proposals
+        // task 1 step 10).
+        store.addListener(_transcriptChanged);
         // A build must not start a stream. Starting one here is a side effect
         // during the frame, and a stream that answers before the frame ends
         // notifies listeners of the widgets this build is replacing. The new
@@ -6146,7 +6195,8 @@ class _MarshalRegionState extends State<_MarshalRegion> {
     if (previousStore == null && previousComposer == null) return;
     _releaseAfterFrame = () {
       previousStore
-        ?..stop()
+        ?..removeListener(_transcriptChanged)
+        ..stop()
         ..dispose();
       previousComposer?.dispose();
       _releaseAfterFrame = null;
@@ -6158,9 +6208,38 @@ class _MarshalRegionState extends State<_MarshalRegion> {
     });
   }
 
+  void _transcriptChanged() {
+    if (mounted) setState(() {});
+  }
+
+  /// The coordinator's own last message for the open task, when it wrote one:
+  /// discussion material for the Work view, never an actionable proposal
+  /// (supervisor design D3; plan 06-proposals task 1 step 10).
+  MarshalProposalPreview? _proposalPreview() {
+    final store = _store;
+    if (store == null) return null;
+    var text = '';
+    for (final node in store.nodes) {
+      final message = node.message;
+      if (message == null) continue;
+      if (message.role.trim().toLowerCase() != 'assistant') continue;
+      final content = message.content.trim();
+      if (content.isNotEmpty) text = content;
+    }
+    if (text.isEmpty) return null;
+    return MarshalProposalPreview(
+      host: widget.host,
+      text: text,
+      note: 'The coordinator wrote this in its conversation and has not '
+          'submitted it as drafts, so this is discussion material only: '
+          'nothing here can be approved.',
+    );
+  }
+
   void _releaseSession() {
     _store
-      ?..stop()
+      ?..removeListener(_transcriptChanged)
+      ..stop()
       ..dispose();
     _store = null;
     _composer?.dispose();
@@ -6210,6 +6289,7 @@ class _MarshalRegionState extends State<_MarshalRegion> {
         state: _stateKind,
         now: widget.now,
         more: widget.more,
+        preview: _proposalPreview(),
         // The thread's transcript, when the shell may build one; the screen
         // says which state it is in when it may not.
         transcript: store == null || view == null
@@ -6256,6 +6336,7 @@ class _MarshalRegionState extends State<_MarshalRegion> {
         identityOf: widget.identityOf,
         onDiscuss: widget.onDiscuss,
         onApproveProposal: widget.onApproveProposal,
+        canApprove: widget.canApprove,
         panelMemory: widget.panelMemory,
       ),
     );

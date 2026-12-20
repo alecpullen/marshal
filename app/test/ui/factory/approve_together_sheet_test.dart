@@ -1240,6 +1240,99 @@ void main() {
       );
     });
 
+    test('a reviewed set on another host is refused', () {
+      final set = reviewedOf(['wo-1']);
+      expect(reviewedSetOnHost(set, 'alpha'), isNull);
+      expect(
+        reviewedSetOnHost(set, 'beta'),
+        'That reviewed set is on another host.',
+      );
+    });
+
+    testWidgets('Set priority is disabled while a recheck is in flight', (
+      tester,
+    ) async {
+      final gate = Completer<List<String>>();
+      final priorityCalls = <List<String>>[];
+      await pumpKit(
+        tester,
+        ApproveTogetherSheet(
+          drafts: [draft('wo-1', submission: submitted('sub-1', 0))],
+          approve: (ids) => allApproved(ids, []),
+          onSetSubmissionPriority: (ids, priority) async {
+            priorityCalls.add(ids);
+            return null;
+          },
+          reviewed: reviewedOf(['wo-1']),
+          recheck: () => gate.future,
+        ),
+        height: 1200,
+      );
+      await tester.pump();
+
+      await tester.tap(find.widgetWithText(Btn, 'Approve the 1 selected'));
+      await tester.pump();
+      // The recheck is in flight: nothing may be sent, priority included.
+      expect(find.text('Checking the set…'), findsOneWidget);
+      expect(
+        tester.widget<Btn>(find.widgetWithText(Btn, 'Set priority')).onTap,
+        isNull,
+      );
+      gate.complete(const ['wo-1 is at version 4, not 1']);
+      await tester.pumpAndSettle();
+      expect(priorityCalls, isEmpty);
+      // A refusal is not a run: the draft is still the person's to move.
+      expect(
+        tester.widget<Btn>(find.widgetWithText(Btn, 'Set priority')).onTap,
+        isNotNull,
+      );
+    });
+
+    testWidgets('Cancel closes the sheet during a recheck and sends nothing', (
+      tester,
+    ) async {
+      final gate = Completer<List<String>>();
+      final asked = <List<String>>[];
+      final drafts = ValueNotifier([draft('wo-1'), draft('wo-2')]);
+      addTearDown(drafts.dispose);
+      await pumpKit(
+        tester,
+        Builder(
+          builder: (context) => Btn(
+            'Open',
+            onTap: () => showApproveTogetherSheet(
+              context,
+              listenable: drafts,
+              build: () => ApproveTogetherSheet(
+                drafts: drafts.value,
+                approve: (ids) => allApproved(ids, asked),
+                reviewed: reviewedOf(['wo-1', 'wo-2']),
+                recheck: () => gate.future,
+              ),
+            ),
+          ),
+        ),
+        height: 1200,
+      );
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(Btn, 'Approve the 2 selected'));
+      await tester.pump();
+      expect(find.text('Checking the set…'), findsOneWidget);
+
+      // The person closes the sheet while the recheck is still in flight.
+      await tester.tap(find.widgetWithText(Btn, 'Close'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ApproveTogetherSheet), findsNothing);
+
+      // The recheck answers afterwards: nothing is sent and nothing is left
+      // behind.
+      gate.complete(const []);
+      await tester.pumpAndSettle();
+      expect(asked, isEmpty);
+      expect(find.byType(ApproveTogetherSheet), findsNothing);
+    });
+
     testWidgets('the Floor’s own sheet is unchanged', (tester) async {
       await pumpKit(
         tester,

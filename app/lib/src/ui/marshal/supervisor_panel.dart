@@ -71,6 +71,8 @@ class SupervisorPanel extends StatefulWidget {
     this.identityOf,
     this.onDiscuss,
     this.onApproveProposal,
+    this.preview,
+    this.canApprove,
     this.memory,
   });
 
@@ -141,6 +143,16 @@ class SupervisorPanel extends StatefulWidget {
   /// approval off the review.
   final void Function(MarshalProposal proposal, MarshalReviewedSet set)?
   onApproveProposal;
+
+  /// The coordinator's preview of work it has yet to submit, when it wrote
+  /// one: discussion material for the Work view, drawn apart from the stored
+  /// drafts (plan 06-proposals task 1 step 10). Null draws none.
+  final MarshalProposalPreview? preview;
+
+  /// Whether the operator may approve work on one host in one project, read
+  /// from the project's Marshal access when a review opens (design D4, plan
+  /// 06-proposals task 1 step 9). Null leaves the bridge the authority.
+  final Future<bool> Function(String host, String projectRoot)? canApprove;
 
   /// The tab and row focus kept across a place change that disposes the
   /// panel. Null starts on [initialView] with this panel's own row nodes.
@@ -519,6 +531,8 @@ class _SupervisorPanelState extends State<SupervisorPanel> {
         onOpen: widget.onOpen,
         onDiscuss: widget.onDiscuss,
         onApproveProposal: widget.onApproveProposal,
+        preview: widget.preview,
+        canApprove: widget.canApprove,
         onRetryAssignment: (id) => unawaited(widget.model.retryAssignment(id)),
         onRetry: widget.onRetry,
       );

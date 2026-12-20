@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import '../../model/age.dart';
 import '../../model/factory_priority.dart';
 import '../../model/factory_store.dart';
@@ -37,6 +39,7 @@ class WorkPanel extends StatefulWidget {
     this.initialItem,
     this.onApproveProposal,
     this.preview,
+    this.canApprove,
   });
 
   /// The one Work projection for the scope.
@@ -76,6 +79,13 @@ class WorkPanel extends StatefulWidget {
   /// one: discussion material, drawn apart from the stored drafts.
   final MarshalProposalPreview? preview;
 
+  /// Whether the operator may approve work on [host] in one project, read
+  /// again from the project's Marshal access when a review opens (design D4,
+  /// plan 06-proposals task 1 step 9). Null leaves the bridge the
+  /// authority: a build that wires no access read offers the approval rather
+  /// than claiming a denial nobody read.
+  final Future<bool> Function(String host, String projectRoot)? canApprove;
+
   @override
   State<WorkPanel> createState() => _WorkPanelState();
 }
@@ -105,6 +115,12 @@ class _WorkPanelState extends State<WorkPanel> {
   /// The item the factory is holding open, as its host alias and id: one hold
   /// at a time, always released by a matching close.
   (String, String)? _held;
+
+  /// Whether the operator may approve the reviewed work, as the project's
+  /// Marshal access read answered it for the open review (design D4, plan
+  /// 06-proposals task 1 step 9). True until a read says no: a build that
+  /// wires no access read leaves the bridge the authority.
+  bool _canApprove = true;
 
   final _scroll = ScrollController();
 
@@ -174,19 +190,47 @@ class _WorkPanelState extends State<WorkPanel> {
       store: widget.factory,
       host: widget.host,
       partial: work.partial || work.limited || work.cachedOnly,
+      canApprove: _canApprove,
+      preview: widget.preview?.text ?? '',
       now: _now,
     );
   }
 
   /// Opens the review of one submission's proposal: the one review at a
   /// time, over the list and any item's detail.
+  ///
+  /// The operator's permission to approve the work is read again here, from
+  /// the project's Marshal access, so a grant revoked before the review opens
+  /// disables its approval with the reason (plan 06-proposals task 1 step 9).
   void _openReview(MarshalSubmission submission) {
     _release();
     setState(() {
       _selected = null;
       _gone = false;
       _reviewing = submission.key;
+      _canApprove = true;
     });
+    unawaited(_readPermission(submission));
+  }
+
+  /// Reads whether the operator may approve work on the submission's host and
+  /// project, and keeps the answer for the open review. A read that fails is
+  /// not a denial: the bridge remains the authority.
+  Future<void> _readPermission(MarshalSubmission submission) async {
+    final read = widget.canApprove;
+    if (read == null) return;
+    final host = submission.host.trim().isEmpty
+        ? widget.host
+        : submission.host.trim();
+    bool allowed;
+    try {
+      allowed = await read(host, submission.projectRoot);
+    } catch (_) {
+      return;
+    }
+    if (!mounted || _reviewing != submission.key) return;
+    if (allowed == _canApprove) return;
+    setState(() => _canApprove = allowed);
   }
 
   /// Returns from the review to the list.

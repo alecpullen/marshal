@@ -475,6 +475,10 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
               'The set changed since you reviewed it: ${changes.join('; ')}. '
               'Close this and review the refreshed set.';
         });
+        // The review behind this sheet reads the work again too, so what the
+        // person reads next is the refreshed set (plan 06-proposals task 2
+        // step 4).
+        widget.onRefresh?.call();
         return;
       }
       // The reviewed set is the only set this programme sends: an id outside
@@ -887,9 +891,11 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
                     anchor: (context, toggle) => Btn(
                       'Set priority',
                       icon: Glyphs.chevron_down,
+                      // The same guard every other action uses: a recheck in
+                      // flight, a lost answer or a membership this read no
+                      // longer holds sends nothing, priority included.
                       onTap:
-                          _running ||
-                              _discarding ||
+                          _blocked ||
                               groupUnapproved.isEmpty ||
                               _settingPriority.contains(submission.id)
                           ? null

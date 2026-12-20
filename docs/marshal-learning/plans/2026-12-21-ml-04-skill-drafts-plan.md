@@ -173,7 +173,7 @@ func (db *DB) ListSkillDrafts(sessionID string) ([]SkillDraftRow, error)
 ```
 
 `internal/db/migration_skill_drafts.go` (new) appends `migrateSkillDrafts` to
-the versioned list (`internal/db/migrations.go:347-352`), creating
+the versioned list (`internal/db/migrations.go:346-353`), creating
 `skill_drafts` with `session_id TEXT NOT NULL REFERENCES agent_sessions(id) ON
 DELETE CASCADE` when the table is absent (the idempotent `PRAGMA table_info`
 shape of `migrationToolAuditAddContent`, `internal/db/migration_toolaudit.go:40`).
@@ -786,7 +786,10 @@ and one `_test.go` per file (new).
 **Steps:**
 
 1. `migration_skill_drafts.go` (new) with `migrateSkillDrafts(tx execer) error`,
-   and its append in `internal/db/migrations.go:347-352` (version 8).
+   and its append in `internal/db/migrations.go` as the next free version:
+   version 9 once ML-01's version 7 and ML-02's version 8 are in place. If
+   ML-04 is executed before ML-02, take the next free version after the last
+   appended migration instead of hard-coding 9.
 2. `skill_drafts.go` (new) with `SaveSkillDraft`, `UpdateSkillDraft`
    (`UPDATE ... WHERE id = ? AND revision = ?`, `RowsAffected == 0` →
    `ErrStaleRevision`) and `ListSkillDrafts` per **Contracts**.

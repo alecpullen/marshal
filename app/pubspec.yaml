@@ -41,12 +41,14 @@ dependencies:
   # notifications it shows in them (native apps plan 4 task 3).
   flutter_local_notifications: ^23.2.0
 
-# unifiedpush's Linux implementation pulls window_manager 0.6, whose
-# nativeapi build hook needs the GTK 3, X11 and Xi development packages on
-# whatever machine runs `flutter test`; this one has no Dart build hook. The
-# only call the connector makes is `WindowManager.instance.hide()`, which 0.5.2
-# has, and the Linux implementation is not built for a web or phone test.
+# unifiedpush_linux 1.1.0 pulls window_manager 0.6+, whose nativeapi build hook
+# needs the GTK 3, X11 and Xi development packages on whatever machine runs
+# `flutter test`, and calls `WindowManager.instance.getCurrent()?.hide()` which
+# 0.5.2 does not have. Pin unifiedpush_linux to 1.0.0 alongside
+# window_manager 0.5.2 (which uses `WindowManager.instance.hide()` with no Dart
+# build hook).
 dependency_overrides:
+  unifiedpush_linux: 1.0.0
   window_manager: 0.5.2
 
 dev_dependencies:

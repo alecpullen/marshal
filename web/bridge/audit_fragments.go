@@ -108,6 +108,8 @@ var auditFragments = map[string]auditFragment{
 	"POST /api/factory/priority":                    {Fragment: "changed the priority of a work item"},
 	"PUT /api/factory/host-settings":                {Fragment: "changed the factory's host settings"},
 	"POST /api/factory/routes":                      {Fragment: "changed the model routes of work in flight"},
+	"POST /api/factory/pause":                       {Fragment: "paused the factory"},
+	"POST /api/factory/resume":                      {Fragment: "resumed the factory"},
 
 	// Hosts and the daemon.
 	"POST /api/hosts":                  {Fragment: "added a host"},

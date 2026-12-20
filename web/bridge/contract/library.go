@@ -7,6 +7,9 @@ type SkillEntry struct {
 	Description string `json:"description"`
 	Risk        string `json:"risk"`
 	Scope       string `json:"scope"`
+	Source      string `json:"source,omitempty"`
+	Type        string `json:"type,omitempty"`
+	TypeLabel   string `json:"typeLabel,omitempty"`
 }
 
 // SkillPreview is what staging a skill answers: what it would install, and

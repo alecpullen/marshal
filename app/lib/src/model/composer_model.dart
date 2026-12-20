@@ -444,6 +444,7 @@ class ComposerModel extends ChangeNotifier {
   String? _model;
   String? _failure;
   DraftReceipt? _draftReceipt;
+  SendReceiptState? _lastReceiptState;
   bool? _receiptsAvailable;
 
   /// The route that lists the session's commands, and the one that runs one.
@@ -548,6 +549,20 @@ class ComposerModel extends ChangeNotifier {
   /// lost answer and a timeout keep the draft and say so instead. It belongs to
   /// this thread's host, so a composer built for another host never redraws it.
   DraftReceipt? get draftReceipt => _draftReceipt;
+
+  /// How far the bridge last reported the draft's last send got (design.md
+  /// D4), or null when the bridge reported none: a receipt's `dispatched` and
+  /// `completed` are the send reaching the runtime, which a submission alone
+  /// never says. It is the bridge's own state word, never a derived one.
+  SendReceiptState? get lastReceiptState => _lastReceiptState;
+
+  /// Whether the bridge's last report says the draft's last send reached the
+  /// runtime (design.md D4): a receipt's `dispatched` or `completed` state,
+  /// which an admission alone does not say. It is false when the bridge
+  /// reported no receipt, an admission, a refusal or an unknown outcome.
+  bool get sendDelivered =>
+      _lastReceiptState == SendReceiptState.sendDispatched ||
+      _lastReceiptState == SendReceiptState.sendCompleted;
 
   /// The commands this session offers, in the agent's order. Empty until the
   /// menu first opens, and on a composer built without the command routes.
@@ -1089,6 +1104,7 @@ class ComposerModel extends ChangeNotifier {
     // not what this one did, and a stale "Queued on …" must not outlive the
     // draft it described.
     _draftReceipt = null;
+    _lastReceiptState = null;
     final request = _requestFor(message);
     if (await _records()) {
       await _sendRecorded(request, clearLine: clearLine);
@@ -1232,6 +1248,7 @@ class ComposerModel extends ChangeNotifier {
     // Every answer supersedes the last receipt: what a previous send became is
     // not what this one did.
     _draftReceipt = null;
+    _lastReceiptState = receipt?.state;
     if (reply.queued) {
       // The daemon durably recorded the submission and will start it when its
       // update finishes. This is the one answer a composer may call queued,
@@ -1341,6 +1358,7 @@ class ComposerModel extends ChangeNotifier {
     // A retry is a fresh attempt at the send: the last receipt described the
     // answer that made this retry necessary, and is superseded by this one.
     _draftReceipt = null;
+    _lastReceiptState = null;
     if (pending.standing == SendStanding.unknown &&
         _receipt != null &&
         await _records()) {
@@ -1400,6 +1418,7 @@ class ComposerModel extends ChangeNotifier {
         return;
       }
       view.pendingSend = pending.withStanding(_standingOf(receipt));
+      _lastReceiptState = receipt.state;
       switch (receipt.state) {
         case SendReceiptState.sendAccepted:
         case SendReceiptState.sendCompleted:

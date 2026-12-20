@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/composer_model.dart';
 import 'package:marshal_app/src/model/thread_view_state.dart';
@@ -7,6 +10,40 @@ import 'package:marshal_app/src/ui/thread/thread_composer.dart';
 import 'package:marshal_app/src/ui/thread/transcript.dart';
 
 import 'support.dart';
+
+/// A receipt for one send, in the state the bridge reported for it.
+SendReceipt _receipt(String requestID, SendReceiptState state) => SendReceipt(
+  sessionID: 's-1',
+  operation: SendOperation.sendOperationPrompt,
+  requestID: requestID,
+  fingerprint: 'fp',
+  state: state,
+);
+
+/// A composer whose daemon records the send: what the bridge answers is
+/// [answer], and every request ID it was asked under is kept in [ids].
+ComposerModel _recording(
+  ThreadViewState view, {
+  required Future<SendReply> Function(String text, String requestID) answer,
+  required List<String> ids,
+  String permissionMode = 'Ask',
+}) => ComposerModel(
+  prompt: (text) async {},
+  steer: (text) async {},
+  cancel: () async {},
+  setMode: (mode) async {},
+  access: () async =>
+      const AccessState(mode: 'act', auto: false, system: false, revision: 1),
+  view: view,
+  model: 'qwen3-coder',
+  permissionMode: permissionMode,
+  recordPrompt: (text, requestID) {
+    ids.add(requestID);
+    return answer(text, requestID);
+  },
+  recordsSends: () async => true,
+  newRequestID: () => 'req-1',
+);
 
 /// A composer whose routes only count what they were asked to do.
 ComposerModel _model(
@@ -311,6 +348,188 @@ void main() {
     await tester.pumpAndSettle();
     // The tap landed: the route took the draft, so it is no longer unsent.
     expect(view.draft, isEmpty);
+
+    store.dispose();
+    view.dispose();
+    composer.dispose();
+  });
+
+  testWidgets('a submission is never an acknowledgement', (tester) async {
+    final store = fixtureStore();
+    final view = ThreadViewState();
+    final reply = Completer<SendReply>();
+    final composer = _recording(
+      view,
+      ids: [],
+      answer: (text, requestID) => reply.future,
+    );
+    await pumpThread(
+      tester,
+      store: store,
+      view: view,
+      composer: ThreadComposer(model: composer, view: view),
+    );
+
+    await tester.enterText(find.byType(EditableText), 'tidy the fixtures');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Send'));
+    await tester.pump();
+
+    // The field took the tap and the daemon has not answered: the composer
+    // says the send is on its way and never that it arrived.
+    expect(find.text('Sending…'), findsOneWidget);
+    expect(find.text('Sent'), findsNothing);
+    expect(find.text('Delivered'), findsNothing);
+
+    reply.complete(
+      SendReply(receipt: _receipt('req-1', SendReceiptState.sendAccepted)),
+    );
+    await tester.pumpAndSettle();
+
+    // The bridge admitted it, and has not reported it reached the runtime.
+    expect(composer.sendDelivered, isFalse);
+    expect(find.text('Sent'), findsOneWidget);
+    expect(find.text('Delivered'), findsNothing);
+
+    store.dispose();
+    view.dispose();
+    composer.dispose();
+  });
+
+  testWidgets('a dispatched receipt reads Delivered, never before the answer', (
+    tester,
+  ) async {
+    final store = fixtureStore();
+    final view = ThreadViewState();
+    final composer = _recording(
+      view,
+      ids: [],
+      answer: (text, requestID) async => SendReply(
+        receipt: _receipt(requestID, SendReceiptState.sendDispatched),
+      ),
+    );
+    await pumpThread(
+      tester,
+      store: store,
+      view: view,
+      composer: ThreadComposer(model: composer, view: view),
+    );
+
+    await tester.enterText(find.byType(EditableText), 'tidy the fixtures');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Send'));
+    await tester.pumpAndSettle();
+
+    expect(composer.sendDelivered, isTrue);
+    expect(find.text('Delivered'), findsOneWidget);
+
+    store.dispose();
+    view.dispose();
+    composer.dispose();
+  });
+
+  testWidgets('a composer with no receipt route draws no receipt line', (
+    tester,
+  ) async {
+    final store = fixtureStore();
+    final view = ThreadViewState();
+    final composer = _model(view);
+    await pumpThread(
+      tester,
+      store: store,
+      view: view,
+      composer: ThreadComposer(model: composer, view: view),
+    );
+
+    await tester.enterText(find.byType(EditableText), 'tidy the fixtures');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Send'));
+    await tester.pumpAndSettle();
+
+    // A daemon older than receipts records nothing: no queue, no receipt,
+    // and no standing that nobody answered.
+    expect(composer.draftReceipt, isNull);
+    expect(view.pendingSend, isNull);
+    expect(find.textContaining('Queued'), findsNothing);
+    expect(find.text('Sent'), findsNothing);
+
+    store.dispose();
+    view.dispose();
+    composer.dispose();
+  });
+
+  testWidgets('a lost answer leaves a retry that resolves under its own ID', (
+    tester,
+  ) async {
+    final store = fixtureStore();
+    final view = ThreadViewState();
+    final ids = <String>[];
+    var attempts = 0;
+    final composer = _recording(
+      view,
+      ids: ids,
+      answer: (text, requestID) async {
+        attempts++;
+        if (attempts == 1) throw Exception('the bridge went away');
+        return SendReply(
+          receipt: _receipt(requestID, SendReceiptState.sendAccepted),
+        );
+      },
+    );
+    await pumpThread(
+      tester,
+      store: store,
+      view: view,
+      composer: ThreadComposer(model: composer, view: view),
+    );
+
+    await tester.enterText(find.byType(EditableText), 'one more thing');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Send'));
+    await tester.pumpAndSettle();
+
+    // Nobody can prove what became of the send, so the composer says so,
+    // keeps the draft and offers the retry the receipt makes safe.
+    expect(find.text('Delivery unknown'), findsOneWidget);
+    expect(composer.canRetrySafely, isTrue);
+    expect(view.draft, 'one more thing');
+
+    await composer.retry();
+    await tester.pumpAndSettle();
+
+    // The retry resolved the send already made rather than making a second
+    // one, so both attempts name one request ID.
+    expect(ids, ['req-1', 'req-1']);
+    expect(find.text('Sent'), findsOneWidget);
+    expect(view.draft, isEmpty);
+
+    store.dispose();
+    view.dispose();
+    composer.dispose();
+  });
+
+  testWidgets('the mode chip names the permission mode the model reports', (
+    tester,
+  ) async {
+    final store = fixtureStore();
+    final view = ThreadViewState();
+    final composer = _recording(
+      view,
+      ids: [],
+      permissionMode: 'Act',
+      answer: (text, requestID) async => SendReply(
+        receipt: _receipt(requestID, SendReceiptState.sendAccepted),
+      ),
+    );
+    await pumpThread(
+      tester,
+      store: store,
+      view: view,
+      composer: ThreadComposer(model: composer, view: view),
+    );
+
+    expect(find.text('Act'), findsOneWidget);
+    expect(find.text('Ask'), findsNothing);
 
     store.dispose();
     view.dispose();

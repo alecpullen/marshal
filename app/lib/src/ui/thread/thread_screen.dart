@@ -21,10 +21,10 @@ import '../kit/kit.dart';
 import '../pulls/pull_facts.dart';
 import 'child_panel.dart';
 import 'review_head.dart';
+import 'session_progress.dart';
 import 'thread_composer.dart';
 import 'thread_header.dart';
 import 'transcript.dart';
-import 'work_plan.dart';
 
 /// One browse key: what it does, and the words its tooltip uses.
 @immutable
@@ -61,6 +61,11 @@ const threadKeys = <ThreadKey>[
   ThreadKey('i', 'inspector', 'Show or close the inspector'),
   ThreadKey('⌘\\', 'inspectorWidth', 'The inspector: docked, expanded, closed'),
   ThreadKey('⌘N', 'newWork', 'Start a new agent'),
+  ThreadKey('⌘F', 'find', 'Find in the transcript'),
+  ThreadKey('n', 'nextMatch', 'Next match'),
+  ThreadKey('N', 'previousMatch', 'Previous match'),
+  ThreadKey('[', 'previousLandmark', 'Previous landmark'),
+  ThreadKey(']', 'nextLandmark', 'Next landmark'),
 ];
 
 /// What [key] says about itself, for a tooltip.
@@ -442,6 +447,35 @@ class _ThreadScreenState extends State<ThreadScreen> {
       widget.inspector?.cycleWidth();
       return KeyEventResult.handled;
     }
+    if ((meta || control) && key == LogicalKeyboardKey.keyF) {
+      // The find opens at the place the person is reading, and reads the
+      // source nodes' text rather than the drawn rows, so folded content
+      // is searched too (design.md D4).
+      widget.view.openFind();
+      return KeyEventResult.handled;
+    }
+    // A field that has the keyboard keeps its own keys: typing `n`, `[` or
+    // `j` into the composer or the find is text, never a browse key. The
+    // shell names the same field for its own keys; Escape stays the
+    // screen's, so it closes the nearest layer a field belongs to.
+    if (!meta && !control && key != LogicalKeyboardKey.escape && _editingText) {
+      return KeyEventResult.ignored;
+    }
+    if (!meta && !control && key == LogicalKeyboardKey.keyN) {
+      if (shift) {
+        widget.view.previousMatch();
+      } else {
+        widget.view.nextMatch();
+      }
+      return KeyEventResult.handled;
+    }
+    if (!meta &&
+        !control &&
+        (key == LogicalKeyboardKey.bracketLeft ||
+            key == LogicalKeyboardKey.bracketRight)) {
+      _stepLandmark(key == LogicalKeyboardKey.bracketLeft ? -1 : 1);
+      return KeyEventResult.handled;
+    }
     if (!meta && !control && key == LogicalKeyboardKey.keyI) {
       final inspector = widget.inspector;
       if (inspector != null) {
@@ -455,10 +489,15 @@ class _ThreadScreenState extends State<ThreadScreen> {
     }
     if (key == LogicalKeyboardKey.escape) {
       // Escape closes the nearest layer: the child open beside the parent
-      // first (D3), and then it leaves browse mode, where the cursor stays
-      // and the next `j` or `k` starts again from there.
+      // first (D3), then the transcript's find — which puts the reading
+      // place back where it was — and then it leaves browse mode, where
+      // the cursor stays and the next `j` or `k` starts again from there.
       if (widget.side != null && widget.onCloseSubagent != null) {
         widget.onCloseSubagent!();
+        return KeyEventResult.handled;
+      }
+      if (widget.view.findOpen) {
+        widget.view.closeFind();
         return KeyEventResult.handled;
       }
       widget.view.cursor = null;
@@ -721,6 +760,19 @@ class _ThreadScreenState extends State<ThreadScreen> {
     return null;
   }
 
+  /// Whether a text field has the keyboard, so that a key the screen would
+  /// otherwise act on belongs to the field instead (the shell's own guard
+  /// names the same field).
+  ///
+  /// A text field keeps its own keys. In this Flutter the field's focus node
+  /// is attached by a Focus widget inside EditableText, so the field is an
+  /// ancestor of the focused context rather than that context's own widget.
+  bool get _editingText {
+    final focused = FocusManager.instance.primaryFocus?.context;
+    return focused != null &&
+        focused.findAncestorWidgetOfExactType<EditableText>() != null;
+  }
+
   /// Whether the focused control takes Enter itself — a button or a plan
   /// step pressed with the keyboard — so the screen's density key leaves it
   /// alone.
@@ -908,9 +960,17 @@ class _ThreadScreenState extends State<ThreadScreen> {
                   onOpenSubagent: widget.onOpenSubagent,
                 ),
         ),
-        // On phones the compact plan remains in the parent page while the
-        // inspector's sheet is closed, above the composer (§5, D2).
-        _planStrip(context, store),
+        // The compact step and activity strip stays above the composer,
+        // whatever the inspector's width (design.md D4): the active step,
+        // the running count and what waits on the person stay in reach.
+        // A conversation with too little height for the four-row plan window
+        // — a phone held sideways — keeps the strip to one line, so the
+        // strip never pushes the conversation out of the window (D2).
+        _progressStrip(
+          context,
+          store,
+          compact: constraints.maxHeight < Layout.inspector,
+        ),
         // An agent stopped at its budget says why its next prompt would be
         // refused, above the field it would be typed in (agent control,
         // decision 4).
@@ -1208,6 +1268,10 @@ class _ThreadScreenState extends State<ThreadScreen> {
                   },
                 ),
         ),
+        // An expanded inspector leaves the conversation only step
+        // headlines, so the strip above the composer is the one place the
+        // session's progress stays in reach (design.md D4).
+        _progressStrip(context, store),
         _composer(),
       ],
     );
@@ -1322,31 +1386,37 @@ class _ThreadScreenState extends State<ThreadScreen> {
     now: widget.now,
   );
 
-  /// The compact work plan above the composer, on phones while the
-  /// inspector's sheet is closed. It is independent of the sheet's overview.
+  /// The compact step and activity strip above the composer (design.md D4).
   ///
-  /// The running count and the path to the subagents list stay here even
-  /// when the dock is closed (D3), and the active step and count stay at
-  /// 390 px even when descriptions truncate (D1).
-  Widget _planStrip(BuildContext context, StackStore store) {
-    if (widget.inspector == null || _inspectorTabs.isEmpty) {
-      return const SizedBox.shrink();
-    }
-    if (MediaQuery.sizeOf(context).width >= Layout.medium) {
-      return const SizedBox.shrink();
-    }
+  /// It is independent of the inspector: a phone's sheet being shut, a desk's
+  /// column being collapsed or docked and a thread with no inspector at all
+  /// each draw the strip. What a surface already showing carries is left to
+  /// it, so the plan and the running count are never drawn twice — and only
+  /// when that surface is drawing it, so a docked column on Changes, Files,
+  /// Terminal, Preview or Inspect, which draws no plan and no count, never
+  /// takes either away from the strip:
+  ///
+  /// - the plan belongs to this strip unless a desk's docked or expanded
+  ///   column on Overview is drawing it;
+  /// - the running count belongs to this strip only where no other surface
+  ///   shows it: the header carries it while a desk's dock is collapsed
+  ///   (D3), and the Overview panel while a phone's sheet or a desk's
+  ///   column is open on Overview.
+  Widget _progressStrip(
+    BuildContext context,
+    StackStore store, {
+    bool compact = false,
+  }) {
     final overview = SessionOverview.fromStack(
       store,
       thread: widget.thread,
       historical: widget.thread.closed,
     );
-    final hasPlan = overview.total > 0;
     final hasList = _inspectorTabs.contains(InspectorTab.overview);
-    if (!hasPlan && !hasList) return const SizedBox.shrink();
-    final showCount = hasList && !_sheetOpen;
-    // Without a plan the strip is nothing but the running count, so nothing
-    // stays in the parent page while the sheet shows the count itself.
-    if (!hasPlan && !showCount) return const SizedBox.shrink();
+    // The step ordinal and the running count open the Overview through the
+    // inspector (D3): with none to open, they stay plain facts rather than
+    // controls that do nothing.
+    final canOpenOverview = widget.inspector != null && hasList;
     return Padding(
       padding: const EdgeInsets.fromLTRB(
         Layout.pageSide,
@@ -1359,35 +1429,111 @@ class _ThreadScreenState extends State<ThreadScreen> {
         heightFactor: 1,
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: Layout.reading),
-          child: hasPlan
-              // The running count shares the plan's footer row, so the
-              // compact strip adds no height of its own over the plan.
-              ? WorkPlan(
-                  overview: overview,
-                  session: (store.sessionId, store.subagentId),
-                  onOpenTask: _jumpToTask,
-                  runningCount: showCount ? overview.runningCount : null,
-                  onShowSubagents: showCount ? _showSubagents : null,
-                )
-              : Align(
-                  alignment: Alignment.centerLeft,
-                  child: Tip(
-                    message: 'Show the subagents',
-                    child: Btn(
-                      '${overview.runningCount} running',
-                      onTap: _showSubagents,
-                    ),
-                  ),
-                ),
+          child: SessionProgress(
+            overview: overview,
+            pending: _pendingCount,
+            connection: _connectionWords,
+            waiting: _waitWords,
+            showPlan: _stripShowsPlan,
+            showCount: hasList && _stripOwnsCount,
+            compact: compact,
+            session: (store.sessionId, store.subagentId),
+            onOpenPlan: canOpenOverview ? _openPlan : null,
+            onOpenSubagents: canOpenOverview ? _showSubagents : null,
+            onOpenTask: _jumpToTask,
+          ),
         ),
       ),
     );
   }
 
-  /// Shows the subagents list: chooses Overview and opens the docked column
-  /// when it is collapsed, or the sheet when the window is narrow (D3). It
-  /// is the path the running count offers while the panel is not visible.
-  void _showSubagents() {
+  /// Whether the Overview panel is drawing the plan and the running count
+  /// right now: an inspector with an Overview tab that is on that tab (D3),
+  /// never one that is on another tab. The screen rebuilds on the
+  /// inspector's own notifications, so this is never a stale tab.
+  bool get _overviewShowing {
+    final inspector = widget.inspector;
+    if (inspector == null) return false;
+    if (!_inspectorTabs.contains(InspectorTab.overview)) return false;
+    return inspector.tab == InspectorTab.overview;
+  }
+
+  /// Whether the strip draws the plan: every thread draws it except a desk
+  /// whose docked or expanded inspector column is drawing the same plan in
+  /// Overview. A column showing any other tab draws no plan, and a collapsed
+  /// dock draws no panel at all, so the strip keeps the plan there.
+  bool get _stripShowsPlan {
+    final inspector = widget.inspector;
+    if (inspector == null || _inspectorTabs.isEmpty) return true;
+    if (_inspectorBelowBreakpoint) return true;
+    if (inspector.width == InspectorWidth.collapsed) return true;
+    return !_overviewShowing;
+  }
+
+  /// Whether the strip is the one showing the running count. A phone's sheet
+  /// carries it while it is open on Overview, a desk's panel carries it
+  /// while its column is open on Overview, and the header carries it while a
+  /// desk's dock is collapsed (D3) — so the strip owns it only where none
+  /// of them does.
+  bool get _stripOwnsCount {
+    final inspector = widget.inspector;
+    if (inspector == null || _inspectorTabs.isEmpty) return true;
+    if (_inspectorBelowBreakpoint) return !(_sheetOpen && _overviewShowing);
+    if (inspector.width == InspectorWidth.collapsed) {
+      // The header carries the count while the dock is collapsed and the
+      // kind has an Overview to show.
+      return !_inspectorTabs.contains(InspectorTab.overview);
+    }
+    return !_overviewShowing;
+  }
+
+  /// How many requests wait on the person right now: the asks the
+  /// transcript pins as of the screen's clock (design.md D4: approvals are
+  /// action needed). A budget pause has its own banner above the field, so
+  /// it is never counted here.
+  int get _pendingCount {
+    final now = widget.now ?? DateTime.now();
+    return widget.asks
+        .where(
+          (ask) =>
+              ask.kind != asks_model.AskKind.budgetPaused &&
+              ask.since.isBefore(now),
+        )
+        .length;
+  }
+
+  /// The session's own reported wait in words (design.md D4: explicit
+  /// waiting), or null when it reports none. A running child never makes
+  /// the parent wait, so nothing here is read from the children — only the
+  /// thread's own status, and only when the pending approvals do not
+  /// already account for it.
+  String? get _waitWords {
+    if (widget.thread.status != model.ThreadStatus.needsYou) return null;
+    if (_pendingCount > 0) return null;
+    return 'Waiting for you';
+  }
+
+  /// The words a connection that is not live reports, or null while the
+  /// transcript holds its snapshot (design.md D4: connectivity outranks the
+  /// current work). A store that cannot be read says so in its own state's
+  /// words rather than the strip's.
+  String? get _connectionWords => switch (widget.store.status) {
+    StackStatus.ready => null,
+    StackStatus.loading => 'Connecting to the session…',
+    StackStatus.error =>
+      widget.store.failure ?? 'The connection to the session was lost.',
+    StackStatus.unsupported => null,
+    StackStatus.gone => null,
+  };
+
+  /// Opens the plan the strip's step ordinal names: the inspector on
+  /// Overview, at the docked width when the column is collapsed and the
+  /// sheet below the breakpoint.
+  void _openPlan() => _showOverview();
+
+  /// Shows the inspector's Overview: the column at the docked width when it
+  /// is collapsed, and the sheet below the breakpoint.
+  void _showOverview() {
     final inspector = widget.inspector;
     if (inspector == null) return;
     if (!_inspectorTabs.contains(InspectorTab.overview)) return;
@@ -1398,33 +1544,54 @@ class _ThreadScreenState extends State<ThreadScreen> {
     if (_inspectorBelowBreakpoint) unawaited(_openInspector());
   }
 
+  /// Shows the subagents list: chooses Overview and opens the docked column
+  /// when it is collapsed, or the sheet when the window is narrow (D3). It
+  /// is the path the running count offers while the panel is not visible.
+  void _showSubagents() => _showOverview();
+
   /// Moves the browse cursor to a plan step's first recorded beat, unfolding
   /// any ancestor the person folded away. It uses the transcript's existing
   /// cursor and folds, and never opens the node's detail or changes the tab.
   void _jumpToTask(String ref) {
-    if (widget.store.node(ref) == null) return;
-    bool unfoldTo(String parentId) {
-      final node = widget.store.node(parentId);
-      if (node == null) return false;
-      final children = node.children ?? const <String>[];
-      if (children.contains(ref)) {
-        if (widget.view.folded(parentId)) widget.view.toggleFold(parentId);
-        return true;
-      }
-      for (final child in children) {
-        if (unfoldTo(child)) {
-          if (widget.view.folded(parentId)) widget.view.toggleFold(parentId);
-          return true;
+    if (!revealNode(widget.store, widget.view, ref)) return;
+    widget.view.cursor = ref;
+  }
+
+  /// Moves the browse cursor to the previous or next landmark: what the
+  /// person sent, a failure, an approval, a report or a change to the files
+  /// (design.md D4). From no cursor, next starts at the first landmark and
+  /// previous at the last; from a row that is no landmark, next takes the
+  /// first after it and previous the last before it. The landmark's folded
+  /// ancestors unfold and its group opens, and the list is never left on a
+  /// row that folded away.
+  void _stepLandmark(int step) {
+    final marks = landmarkNodesOfEveryKind(widget.store);
+    if (marks.isEmpty) return;
+    final rows = _order;
+    final cursor = widget.view.cursor;
+    final at = cursor == null ? -1 : rows.indexOf(cursor);
+    final String target;
+    if (cursor == null || at < 0) {
+      target = step > 0 ? marks.first : marks.last;
+    } else {
+      final current = marks.indexOf(cursor);
+      if (current >= 0) {
+        final next = (current + step) % marks.length;
+        target = marks[next < 0 ? marks.length + next : next];
+      } else {
+        // The cursor is on a row that is no landmark: the landmark taken
+        // is the nearest one in the direction pressed.
+        final before = marks.where((id) => rows.indexOf(id) < at).toList();
+        final after = marks.where((id) => rows.indexOf(id) > at).toList();
+        if (step > 0) {
+          target = after.isEmpty ? marks.first : after.first;
+        } else {
+          target = before.isEmpty ? marks.last : before.last;
         }
       }
-      return false;
     }
-
-    for (final root in widget.store.roots) {
-      if (root == ref) break;
-      if (unfoldTo(root)) break;
-    }
-    widget.view.cursor = ref;
+    if (!revealNode(widget.store, widget.view, target)) return;
+    widget.view.cursor = target;
   }
 
   /// The name of the node the inspector is following, or null while it

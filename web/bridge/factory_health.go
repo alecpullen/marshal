@@ -55,6 +55,9 @@ const (
 	factorySchedulerWaiting = "waiting"
 	factorySchedulerRunning = "running"
 	factorySchedulerStopped = "stopped"
+	// factorySchedulerPaused is a person's halt of the host's factory. It is
+	// more specific than running and less severe than stopped.
+	factorySchedulerPaused = "paused"
 )
 
 // factoryPassStuckAfter is how long one pass may run before the bridge says so.
@@ -109,6 +112,12 @@ func (c *FactoryController) Health() FactoryHealth {
 		out.Scheduler = factorySchedulerWaiting
 	}
 
+	if hostPause := c.factoryPause(); hostPause != nil && out.Scheduler != factorySchedulerStopped {
+		// A stopped scheduler is the more severe fact and keeps its word; a
+		// paused one is a person's decision, which is what a client shows.
+		out.Scheduler = factorySchedulerPaused
+		out.Pause = hostPause
+	}
 	pause, failing := func() (time.Time, int) {
 		c.obsMu.Lock()
 		defer c.obsMu.Unlock()

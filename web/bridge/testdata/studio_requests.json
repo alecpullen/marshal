@@ -770,6 +770,17 @@
     ]
   },
   {
+    "method": "factoryRoutes",
+    "http": "POST",
+    "path": "/api/factory/routes",
+    "query": [],
+    "body": [
+      "reason",
+      "requestId",
+      "routes"
+    ]
+  },
+  {
     "method": "factorySetPriority",
     "http": "POST",
     "path": "/api/factory/priority",
@@ -1150,6 +1161,16 @@
     "path": "/api/agents/agent-1/pause",
     "query": [],
     "body": []
+  },
+  {
+    "method": "pauseFactory",
+    "http": "POST",
+    "path": "/api/factory/pause",
+    "query": [],
+    "body": [
+      "by",
+      "reason"
+    ]
   },
   {
     "method": "pending",
@@ -1543,6 +1564,15 @@
     "path": "/api/agents/agent-1/resume",
     "query": [],
     "body": []
+  },
+  {
+    "method": "resumeFactory",
+    "http": "POST",
+    "path": "/api/factory/resume",
+    "query": [],
+    "body": [
+      "reason"
+    ]
   },
   {
     "method": "retryCoordinatorAssignment",

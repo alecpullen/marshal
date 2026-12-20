@@ -183,3 +183,68 @@ func factoryPathSegmentsOverlap(a, b string) bool {
 func factorySegmentIsGlob(segment string) bool {
 	return strings.ContainsAny(segment, "*?[")
 }
+
+// factoryItemPathLeases returns the normalized path set an item is leased on:
+// the paths and globs its draft declares it touches, plus the paths the
+// latest round's effects observed changed. A path that cannot be normalized is
+// left out; an item with no readable path is one with no path set.
+func factoryItemPathLeases(i FactoryItem) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(i.Draft.Config.Touches))
+	add := func(raw string) {
+		cleaned, err := factoryNormalizeTouch(raw)
+		if err != nil || seen[cleaned] {
+			return
+		}
+		seen[cleaned] = true
+		out = append(out, cleaned)
+	}
+	for _, raw := range i.Draft.Config.Touches {
+		add(raw)
+	}
+	if n := len(i.Rounds); n > 0 {
+		round := i.Rounds[n-1].Number
+		for _, e := range i.Effects {
+			if e.Round != round || e.Outcome == nil {
+				continue
+			}
+			for _, raw := range e.Outcome.ChangedPaths {
+				add(raw)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// factoryPathLeasesConflict reports whether two not-alongside items conflict
+// under their path leases. When both carry a path set, they conflict only when
+// the sets overlap. An item with no path set falls back to the item-level
+// serialization the not-alongside edge always had.
+func factoryPathLeasesConflict(self, other FactoryItem) bool {
+	a, b := factoryItemPathLeases(self), factoryItemPathLeases(other)
+	if len(a) == 0 || len(b) == 0 {
+		return true
+	}
+	return factoryPathsOverlap(a, b)
+}
+
+// factoryPathConflicts returns the sorted path patterns from either side that
+// overlap a pattern on the other side. Two sets with no overlap answer nil.
+func factoryPathConflicts(a, b []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(paths []string, other []string) {
+		for _, p := range paths {
+			if seen[p] || !factoryPathsOverlap([]string{p}, other) {
+				continue
+			}
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	add(a, b)
+	add(b, a)
+	sort.Strings(out)
+	return out
+}

@@ -16468,6 +16468,7 @@ class FactoryQueueEntry {
     required this.lane,
     this.waiting,
     this.on,
+    this.onPaths,
     this.lacks,
     this.provider,
     this.until,
@@ -16485,6 +16486,12 @@ class FactoryQueueEntry {
   final String? waiting;
   /// the items a need or not_alongside wait names
   final List<String>? on;
+  /// OnPaths are the path patterns a not_alongside wait's leases conflict
+  /// on (path-scoped conflict leases D1): the patterns from either item
+  /// that overlap, sorted. It is omitted for every other wait, for a
+  /// not-alongside wait that falls back to item-level serialization, and
+  /// when the pair shares no path pattern.
+  final List<String>? onPaths;
   /// Lacks names what each host lacks when the item is placed on no host: a
   /// host wait names every eligible candidate host and what it lacks
   /// (multi-host factory design H5, decision 3). It is omitted for every
@@ -16520,6 +16527,10 @@ class FactoryQueueEntry {
         json['on'],
         (value) => value as String,
       ),
+      onPaths: _listOrNull(
+        json['onPaths'],
+        (value) => value as String,
+      ),
       lacks: _mapOrNull(
         json['lacks'],
         (value) => _list(value, (value) => value as String),
@@ -16552,6 +16563,9 @@ class FactoryQueueEntry {
     }
     if (on != null) {
       json['on'] = on!;
+    }
+    if (onPaths != null) {
+      json['onPaths'] = onPaths!;
     }
     if (lacks != null) {
       json['lacks'] = lacks!;

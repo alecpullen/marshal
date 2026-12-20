@@ -3,6 +3,7 @@ package bridge
 import (
 	"reflect"
 	"testing"
+	"time"
 )
 
 // TestPathLeasesOverlapExact: two items touching the same file conflict, and
@@ -108,5 +109,133 @@ func TestPathLeasesNormalizeAndRejectTraversal(t *testing.T) {
 	}
 	if !reflect.DeepEqual(req.Config.Touches, []string{"web/bridge/factory_recovery.go"}) {
 		t.Fatalf("normalized touches = %v, want [web/bridge/factory_recovery.go]", req.Config.Touches)
+	}
+}
+
+// pathLeaseRig is a two-lane factory with a holder item actively mutating and
+// a queued peer joined to it by a not-alongside edge. Each item carries the
+// path set the test gives it.
+func pathLeaseRig(t *testing.T, holderShape, peerShape func(*FactoryItem)) (*laneRig, FactoryItem, FactoryItem) {
+	t.Helper()
+	r := newLaneRig(t, 2)
+	holder := scheduleFixture(t, r.c, r.s, "holder", r.clock.advance(time.Minute), func(dst *FactoryItem) {
+		scheduleUncertain(dst)
+		holderShape(dst)
+	})
+	peer := scheduleFixture(t, r.c, r.s, "peer", r.clock.advance(time.Minute), peerShape)
+	r.notAlongside(peer.ID, holder.ID)
+	return r, holder, peer
+}
+
+func touchesShape(globs ...string) func(*FactoryItem) {
+	return func(dst *FactoryItem) {
+		dst.Draft.Config.Touches = globs
+	}
+}
+
+func observedShape(touched ...string) func(*FactoryItem) {
+	return func(dst *FactoryItem) {
+		// Round 1's review observed the paths these are, the way
+		// CompleteFactoryEffect journals a review's changed paths.
+		dst.Effects = append(dst.Effects, FactoryEffect{
+			ID: "review-" + dst.ID, Kind: "review", Status: "completed",
+			WorkerRole: "reviewer", Round: 1, ApprovalRevision: 1,
+			Outcome: &FactoryOutcome{EffectID: "review-" + dst.ID, Confirmed: true, ChangedPaths: touched},
+		})
+	}
+}
+
+// TestNotAlongsideDisjointTouchesRunConcurrently: two not-alongside items
+// that declare disjoint touched paths share the lanes instead of serializing.
+func TestNotAlongsideDisjointTouchesRunConcurrently(t *testing.T) {
+	r, holder, peer := pathLeaseRig(t,
+		touchesShape("web/bridge/factory_recovery.go"),
+		touchesShape("web/bridge/factory_http.go"))
+	q := r.c.newQueueContext()
+	if got := q.notAlongsideLaneHeld(peer.ID); got != "" {
+		t.Fatalf("disjoint touches blocked on %q, want none", got)
+	}
+	if on := q.notAlongsideBlocked(peer); len(on) != 0 {
+		t.Fatalf("disjoint touches blocked on %v, want none", on)
+	}
+	if got := r.c.factoryNotAlongsideLaneHeld(peer.ID); got != "" {
+		t.Fatalf("controller blocked disjoint touches on %q, want none", got)
+	}
+	r.tick()
+	if !r.holdsLive(peer.ID) {
+		t.Fatalf("the disjoint peer did not start beside %s: %+v", holder.ID, r.get(peer.ID))
+	}
+}
+
+// TestNotAlongsideOverlappingTouchesSerialize: two not-alongside items whose
+// leases overlap serialize, and the queue names the conflicting paths.
+func TestNotAlongsideOverlappingTouchesSerialize(t *testing.T) {
+	assertSerialized := func(t *testing.T, r *laneRig, holder, peer FactoryItem, wantPaths []string) {
+		t.Helper()
+		q := r.c.newQueueContext()
+		if got := q.notAlongsideLaneHeld(peer.ID); got != holder.ID {
+			t.Fatalf("overlapping leases blocked on %q, want %s", got, holder.ID)
+		}
+		if got := r.c.factoryNotAlongsideLaneHeld(peer.ID); got != holder.ID {
+			t.Fatalf("controller blocked overlapping leases on %q, want %s", got, holder.ID)
+		}
+		r.tick()
+		if r.holdsLive(peer.ID) {
+			t.Fatalf("the overlapping peer started beside %s: %+v", holder.ID, r.get(peer.ID))
+		}
+		entry := r.queueEntryOf(peer.ID)
+		if entry.Waiting != "not_alongside" || len(entry.On) != 1 || entry.On[0] != holder.ID {
+			t.Fatalf("queue entry = %+v, want not_alongside on %s", entry, holder.ID)
+		}
+		if !reflect.DeepEqual(entry.OnPaths, wantPaths) {
+			t.Fatalf("conflicting paths = %v, want %v", entry.OnPaths, wantPaths)
+		}
+	}
+
+	t.Run("declared globs overlap", func(t *testing.T) {
+		r, holder, peer := pathLeaseRig(t,
+			touchesShape("web/bridge/factory_recovery.go"),
+			touchesShape("web/bridge/**"))
+		assertSerialized(t, r, holder, peer, []string{"web/bridge/**", "web/bridge/factory_recovery.go"})
+	})
+
+	t.Run("observed changed paths overlap", func(t *testing.T) {
+		r, holder, peer := pathLeaseRig(t,
+			observedShape("web/bridge/factory_recovery.go"),
+			touchesShape("web/bridge/**"))
+		assertSerialized(t, r, holder, peer, []string{"web/bridge/**", "web/bridge/factory_recovery.go"})
+	})
+}
+
+// TestNotAlongsideMissingTouchesFallsBackToItemLevel: when either item has no
+// path set at all, the not-alongside edge serializes the pair as it always did.
+func TestNotAlongsideMissingTouchesFallsBackToItemLevel(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		holder, peer  func(*FactoryItem)
+	}{
+		{"neither item has paths", func(*FactoryItem) {}, func(*FactoryItem) {}},
+		{"only the holder has paths", touchesShape("web/bridge/factory_recovery.go"), func(*FactoryItem) {}},
+		{"only the peer has paths", func(*FactoryItem) {}, touchesShape("web/bridge/factory_http.go")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, holder, peer := pathLeaseRig(t, tc.holder, tc.peer)
+			r.tick()
+			if r.holdsLive(peer.ID) {
+				t.Fatalf("the peer started although the pair has no path set to compare: %+v", r.get(peer.ID))
+			}
+			entry := r.queueEntryOf(peer.ID)
+			if entry.Waiting != "not_alongside" || len(entry.On) != 1 || entry.On[0] != holder.ID {
+				t.Fatalf("queue entry = %+v, want not_alongside on %s", entry, holder.ID)
+			}
+			if len(entry.OnPaths) != 0 {
+				t.Fatalf("item-level fallback named conflicting paths %v, want none", entry.OnPaths)
+			}
+			r.release(holder.ID)
+			r.tick()
+			if !r.holdsLive(peer.ID) {
+				t.Fatalf("the peer did not start once %s let go: %+v", holder.ID, r.get(peer.ID))
+			}
+		})
 	}
 }

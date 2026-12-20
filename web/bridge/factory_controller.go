@@ -5255,6 +5255,9 @@ func (c *FactoryController) Queue() FactoryQueueStatus {
 			status.Held++
 		}
 		entry.Waiting, entry.On = queue.waiting(i)
+		if entry.Waiting == "not_alongside" {
+			entry.OnPaths = queue.notAlongsidePaths(i)
+		}
 		if entry.Waiting == factoryWaitHost {
 			entry.Lacks = queue.hostLacks(i)
 		}
@@ -5405,7 +5408,10 @@ func (c *FactoryController) factoryNotAlongsideLaneHeld(itemID string) string {
 		if other.ID == itemID || !factoryNotAlongsidePartner(self, other) {
 			continue
 		}
-		if factoryHoldsNotAlongsideLane(other) {
+		if !factoryHoldsNotAlongsideLane(other) {
+			continue
+		}
+		if factoryPathLeasesConflict(self, other) {
 			return other.ID
 		}
 	}
@@ -5413,8 +5419,8 @@ func (c *FactoryController) factoryNotAlongsideLaneHeld(itemID string) string {
 }
 
 // factoryNotAlongsideLaneHolders is every item joined to itemID by a
-// not-alongside edge that holds its not-alongside lane now, in the journal's
-// order, or nil when none does.
+// not-alongside edge that holds its not-alongside lane now and whose path
+// leases overlap this item's, in the journal's order, or nil when none does.
 func (c *FactoryController) factoryNotAlongsideLaneHolders(itemID string) []string {
 	if c == nil || c.store == nil {
 		return nil
@@ -5425,7 +5431,7 @@ func (c *FactoryController) factoryNotAlongsideLaneHolders(itemID string) []stri
 	}
 	var held []string
 	for _, other := range c.store.List() {
-		if other.ID != itemID && factoryNotAlongsidePartner(self, other) && factoryHoldsNotAlongsideLane(other) {
+		if other.ID != itemID && factoryNotAlongsidePartner(self, other) && factoryHoldsNotAlongsideLane(other) && factoryPathLeasesConflict(self, other) {
 			held = append(held, other.ID)
 		}
 	}

@@ -2400,6 +2400,12 @@ type FactoryQueueEntry struct {
 	Lane    bool     `json:"lane"`
 	Waiting string   `json:"waiting,omitempty"` // lane | disk | need | not_alongside | target | provider | slot | host | ci | person
 	On      []string `json:"on,omitempty"`      // the items a need or not_alongside wait names
+	// OnPaths are the path patterns a not_alongside wait's leases conflict
+	// on (path-scoped conflict leases D1): the patterns from either item
+	// that overlap, sorted. It is omitted for every other wait, for a
+	// not-alongside wait that falls back to item-level serialization, and
+	// when the pair shares no path pattern.
+	OnPaths []string `json:"onPaths,omitempty"`
 	// Lacks names what each host lacks when the item is placed on no host: a
 	// host wait names every eligible candidate host and what it lacks
 	// (multi-host factory design H5, decision 3). It is omitted for every

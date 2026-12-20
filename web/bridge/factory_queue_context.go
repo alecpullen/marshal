@@ -685,7 +685,10 @@ func (q *factoryQueueContext) notAlongsideLaneHeld(itemID string) string {
 		if other.ID == itemID || !factoryNotAlongsidePartner(self, other) {
 			continue
 		}
-		if factoryHoldsNotAlongsideLane(other) {
+		if !factoryHoldsNotAlongsideLane(other) {
+			continue
+		}
+		if factoryPathLeasesConflict(self, other) {
 			return other.ID
 		}
 	}
@@ -693,8 +696,8 @@ func (q *factoryQueueContext) notAlongsideLaneHeld(itemID string) string {
 }
 
 // notAlongsideLaneHolders is every item joined to itemID by a not-alongside edge
-// that holds its not-alongside lane now, in the journal's order, or nil when none
-// does.
+// that holds its not-alongside lane now and whose path leases overlap this
+// item's, in the journal's order, or nil when none does.
 func (q *factoryQueueContext) notAlongsideLaneHolders(itemID string) []string {
 	self, found := q.item(itemID)
 	if !found {
@@ -702,11 +705,42 @@ func (q *factoryQueueContext) notAlongsideLaneHolders(itemID string) []string {
 	}
 	var held []string
 	for _, other := range q.items {
-		if other.ID != itemID && factoryNotAlongsidePartner(self, other) && factoryHoldsNotAlongsideLane(other) {
+		if other.ID != itemID && factoryNotAlongsidePartner(self, other) && factoryHoldsNotAlongsideLane(other) && factoryPathLeasesConflict(self, other) {
 			held = append(held, other.ID)
 		}
 	}
 	return held
+}
+
+// notAlongsidePaths names the path patterns the item's not-alongside wait
+// conflicts on, from both sides, sorted; or nil when it waits on none, falls
+// back to item-level serialization, or shares no pattern with a holder.
+func (q *factoryQueueContext) notAlongsidePaths(i FactoryItem) []string {
+	self, found := q.item(i.ID)
+	if !found {
+		return nil
+	}
+	leases := factoryItemPathLeases(self)
+	if len(leases) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	var paths []string
+	for _, id := range q.notAlongsideBlocked(self) {
+		other, ok := q.item(id)
+		if !ok {
+			continue
+		}
+		for _, p := range factoryPathConflicts(leases, factoryItemPathLeases(other)) {
+			if seen[p] {
+				continue
+			}
+			seen[p] = true
+			paths = append(paths, p)
+		}
+	}
+	sort.Strings(paths)
+	return paths
 }
 
 // notAlongsideBlocked names the items whose lane keeps this item's spawn or

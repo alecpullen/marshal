@@ -1,10 +1,11 @@
 import 'package:flutter/foundation.dart';
 
 import '../client/contract.g.dart'
-    show AuditEvent, UsagePoint, UsageReport, UsageTotals;
+    show AuditEvent, AuditRecord, UsagePoint, UsageReport, UsageTotals;
 import '../client/host.dart';
 import 'fleet_store.dart';
 import 'inbox_model.dart';
+import 'marshal_activity.dart' show MarshalAuditSource;
 import 'nav_model.dart' show projectName;
 import 'pulls_model.dart' show PullGroup, PullView;
 import 'setup_model.dart';
@@ -378,6 +379,57 @@ Future<FleetAudit> readFleetAudit(
         _readAudit(host, limit: limit, at: clock()),
   ]);
   return FleetAudit(readings: readings);
+}
+
+/// Reads every selected host's who-did-what audit log, one bounded page per
+/// host, each record with the daemon the fleet proved for it (supervisor
+/// design D2): what the supervisor's Activity view draws beside its own rows.
+///
+/// It is the same route and the same proven daemon as [readFleetAudit], which
+/// reads the security events beside it. A host that cannot answer, and one that
+/// keeps no audit log yet, is kept as a source that could not be read rather
+/// than dropped, so the Activity view marks its history incomplete instead of
+/// silently short.
+Future<List<MarshalAuditSource>> readFleetAuditRecords(
+  HostRegistry hosts,
+  Set<String> selected, {
+  int limit = 20,
+}) async {
+  return Future.wait([
+    for (final host in hosts.hosts)
+      if (selected.contains(host.name)) _readAuditRecords(host, limit: limit),
+  ]);
+}
+
+Future<MarshalAuditSource> _readAuditRecords(
+  Host host, {
+  required int limit,
+}) async {
+  final instanceId = await _instanceOf(host);
+  try {
+    final read = await host.client.auditLog(limit: limit);
+    if (read.routeMissing) {
+      return MarshalAuditSource(
+        host: host.name,
+        instance: instanceId,
+        partial: true,
+        unavailable: '${host.name} keeps no audit log yet',
+      );
+    }
+    final page = read.page;
+    return MarshalAuditSource(
+      host: host.name,
+      instance: instanceId,
+      records: page?.records ?? const <AuditRecord>[],
+      partial: (page?.nextCursor ?? '').isNotEmpty,
+    );
+  } catch (error) {
+    return MarshalAuditSource(
+      host: host.name,
+      instance: instanceId,
+      unavailable: describeFailure(error),
+    );
+  }
 }
 
 Future<HostReading<List<AuditEvent>>> _readAudit(

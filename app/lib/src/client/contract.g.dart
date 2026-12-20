@@ -27179,6 +27179,367 @@ class PushDeviceEdit {
   }
 }
 
+/// RecallRef names one eligible turn canonically. Live turns set MessageID and
+/// Live; archived turns set GenerationID and GenerationSeq. CreatedAt is
+/// RFC3339.
+class RecallRef {
+  const RecallRef({
+    required this.sessionID,
+    this.generationID,
+    this.generationSeq,
+    required this.turnSeq,
+    this.messageID,
+    required this.role,
+    required this.createdAt,
+    this.live,
+  });
+
+  final String sessionID;
+  final String? generationID;
+  final int? generationSeq;
+  final int turnSeq;
+  final int? messageID;
+  final String role;
+  final String createdAt;
+  final bool? live;
+
+  factory RecallRef.fromJson(Map<String, dynamic> json) {
+    return RecallRef(
+      sessionID: json['sessionId'] as String,
+      generationID: json['generationId'] as String?,
+      generationSeq: (json['generationSeq'] as num?)?.toInt(),
+      turnSeq: (json['turnSeq'] as num).toInt(),
+      messageID: (json['messageId'] as num?)?.toInt(),
+      role: json['role'] as String,
+      createdAt: json['createdAt'] as String,
+      live: json['live'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['sessionId'] = sessionID;
+    if (generationID != null) {
+      json['generationId'] = generationID;
+    }
+    if (generationSeq != null) {
+      json['generationSeq'] = generationSeq;
+    }
+    json['turnSeq'] = turnSeq;
+    if (messageID != null) {
+      json['messageId'] = messageID;
+    }
+    json['role'] = role;
+    json['createdAt'] = createdAt;
+    if (live != null) {
+      json['live'] = live;
+    }
+    return json;
+  }
+}
+
+/// RecallSnippet is the bounded snippet around a match: OmittedBefore and
+/// OmittedAfter mark ellipsis the server inserted rather than text it sent.
+class RecallSnippet {
+  const RecallSnippet({
+    this.before,
+    required this.match,
+    this.after,
+    this.omittedBefore,
+    this.omittedAfter,
+  });
+
+  final String? before;
+  final String match;
+  final String? after;
+  final bool? omittedBefore;
+  final bool? omittedAfter;
+
+  factory RecallSnippet.fromJson(Map<String, dynamic> json) {
+    return RecallSnippet(
+      before: json['before'] as String?,
+      match: json['match'] as String,
+      after: json['after'] as String?,
+      omittedBefore: json['omittedBefore'] as bool?,
+      omittedAfter: json['omittedAfter'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (before != null) {
+      json['before'] = before;
+    }
+    json['match'] = match;
+    if (after != null) {
+      json['after'] = after;
+    }
+    if (omittedBefore != null) {
+      json['omittedBefore'] = omittedBefore;
+    }
+    if (omittedAfter != null) {
+      json['omittedAfter'] = omittedAfter;
+    }
+    return json;
+  }
+}
+
+/// RecallHit is one result: its canonical ref, its snippet and its score.
+class RecallHit {
+  const RecallHit({
+    required this.ref,
+    required this.snippet,
+    required this.score,
+  });
+
+  final RecallRef ref;
+  final RecallSnippet snippet;
+  final int score;
+
+  factory RecallHit.fromJson(Map<String, dynamic> json) {
+    return RecallHit(
+      ref: _object(
+        json['ref'],
+        RecallRef.fromJson,
+      ),
+      snippet: _object(
+        json['snippet'],
+        RecallSnippet.fromJson,
+      ),
+      score: (json['score'] as num).toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['ref'] = ref.toJson();
+    json['snippet'] = snippet.toJson();
+    json['score'] = score;
+    return json;
+  }
+}
+
+/// RecallResponse is the GET /api/sessions/{id}/recall answer.
+class RecallResponse {
+  const RecallResponse({
+    this.hits,
+    this.nextCursor,
+    this.unavailable,
+    required this.total,
+  });
+
+  final List<RecallHit>? hits;
+  final String? nextCursor;
+  final List<String>? unavailable;
+  final int total;
+
+  factory RecallResponse.fromJson(Map<String, dynamic> json) {
+    return RecallResponse(
+      hits: _listOrNull(
+        json['hits'],
+        (value) => _object(value, RecallHit.fromJson),
+      ),
+      nextCursor: json['nextCursor'] as String?,
+      unavailable: _listOrNull(
+        json['unavailable'],
+        (value) => value as String,
+      ),
+      total: (json['total'] as num).toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (hits != null) {
+      json['hits'] = [
+        for (final value in hits!) value.toJson(),
+      ];
+    }
+    if (nextCursor != null) {
+      json['nextCursor'] = nextCursor;
+    }
+    if (unavailable != null) {
+      json['unavailable'] = unavailable!;
+    }
+    json['total'] = total;
+    return json;
+  }
+}
+
+/// RecallContextRequest is the POST /api/sessions/{id}/recall/context body.
+class RecallContextRequest {
+  const RecallContextRequest({
+    required this.ref,
+    this.loadMore,
+  });
+
+  final RecallRef ref;
+  final String? loadMore;
+
+  factory RecallContextRequest.fromJson(Map<String, dynamic> json) {
+    return RecallContextRequest(
+      ref: _object(
+        json['ref'],
+        RecallRef.fromJson,
+      ),
+      loadMore: json['loadMore'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['ref'] = ref.toJson();
+    if (loadMore != null) {
+      json['loadMore'] = loadMore;
+    }
+    return json;
+  }
+}
+
+/// RecallTurn is one inspected eligible turn, Matched for the result's own turn.
+class RecallTurn {
+  const RecallTurn({
+    required this.ref,
+    required this.content,
+    this.matched,
+  });
+
+  final RecallRef ref;
+  final String content;
+  final bool? matched;
+
+  factory RecallTurn.fromJson(Map<String, dynamic> json) {
+    return RecallTurn(
+      ref: _object(
+        json['ref'],
+        RecallRef.fromJson,
+      ),
+      content: json['content'] as String,
+      matched: json['matched'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['ref'] = ref.toJson();
+    json['content'] = content;
+    if (matched != null) {
+      json['matched'] = matched;
+    }
+    return json;
+  }
+}
+
+/// RecallContextResponse is the POST /api/sessions/{id}/recall/context answer.
+class RecallContextResponse {
+  const RecallContextResponse({
+    required this.ref,
+    this.turns,
+    this.moreBefore,
+    this.moreAfter,
+  });
+
+  final RecallRef ref;
+  final List<RecallTurn>? turns;
+  final bool? moreBefore;
+  final bool? moreAfter;
+
+  factory RecallContextResponse.fromJson(Map<String, dynamic> json) {
+    return RecallContextResponse(
+      ref: _object(
+        json['ref'],
+        RecallRef.fromJson,
+      ),
+      turns: _listOrNull(
+        json['turns'],
+        (value) => _object(value, RecallTurn.fromJson),
+      ),
+      moreBefore: json['moreBefore'] as bool?,
+      moreAfter: json['moreAfter'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['ref'] = ref.toJson();
+    if (turns != null) {
+      json['turns'] = [
+        for (final value in turns!) value.toJson(),
+      ];
+    }
+    if (moreBefore != null) {
+      json['moreBefore'] = moreBefore;
+    }
+    if (moreAfter != null) {
+      json['moreAfter'] = moreAfter;
+    }
+    return json;
+  }
+}
+
+/// RecallQuoteRequest is the POST /api/sessions/{id}/recall/quote body.
+class RecallQuoteRequest {
+  const RecallQuoteRequest({
+    required this.refs,
+    required this.existingDraft,
+  });
+
+  final List<RecallRef> refs;
+  final String existingDraft;
+
+  factory RecallQuoteRequest.fromJson(Map<String, dynamic> json) {
+    return RecallQuoteRequest(
+      refs: _list(
+        json['refs'],
+        (value) => _object(value, RecallRef.fromJson),
+      ),
+      existingDraft: json['existingDraft'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['refs'] = [
+      for (final value in refs) value.toJson(),
+    ];
+    json['existingDraft'] = existingDraft;
+    return json;
+  }
+}
+
+/// RecallQuoteResponse is the POST /api/sessions/{id}/recall/quote answer.
+class RecallQuoteResponse {
+  const RecallQuoteResponse({
+    required this.text,
+    this.truncated,
+    this.omitted,
+  });
+
+  final String text;
+  final bool? truncated;
+  final int? omitted;
+
+  factory RecallQuoteResponse.fromJson(Map<String, dynamic> json) {
+    return RecallQuoteResponse(
+      text: json['text'] as String,
+      truncated: json['truncated'] as bool?,
+      omitted: (json['omitted'] as num?)?.toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['text'] = text;
+    if (truncated != null) {
+      json['truncated'] = truncated;
+    }
+    if (omitted != null) {
+      json['omitted'] = omitted;
+    }
+    return json;
+  }
+}
+
 /// RecipeInput declares one placeholder a recipe's prompt may use.
 class RecipeInput {
   const RecipeInput({

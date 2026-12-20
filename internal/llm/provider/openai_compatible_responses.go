@@ -83,10 +83,37 @@ type responsesReasoning struct {
 	Summary string `json:"summary,omitempty"`
 }
 
-// responsesText carries req.ResponseFormat through as text.format
-// (json_schema passthrough); nil when unset.
+// responsesTextFormat is the Responses API's flat text.format shape: for a
+// strict json_schema, name, strict and schema sit directly on format rather
+// than nested under a json_schema object. The nested shape is the Chat
+// Completions one, and the Responses API rejects it with HTTP 400.
+type responsesTextFormat struct {
+	Type   string          `json:"type"`
+	Name   string          `json:"name,omitempty"`
+	Strict bool            `json:"strict,omitempty"`
+	Schema json.RawMessage `json:"schema,omitempty"`
+}
+
+// responsesTextFormatOf converts a chat request's ResponseFormat into the
+// flat shape text.format carries. A json_object or text format sends its type
+// alone.
+func responsesTextFormatOf(rf *schema.ResponseFormat) *responsesTextFormat {
+	if rf == nil {
+		return nil
+	}
+	out := &responsesTextFormat{Type: rf.Type}
+	if rf.Type == "json_schema" && rf.JSONSchema != nil {
+		out.Name = rf.JSONSchema.Name
+		out.Strict = rf.JSONSchema.Strict
+		out.Schema = rf.JSONSchema.Schema
+	}
+	return out
+}
+
+// responsesText carries the flattened response format through as text.format;
+// nil when unset.
 type responsesText struct {
-	Format *schema.ResponseFormat `json:"format,omitempty"`
+	Format *responsesTextFormat `json:"format,omitempty"`
 }
 
 type responsesRequestBody struct {
@@ -370,8 +397,8 @@ func buildResponsesRequestBodyWithSystemRole(ctx context.Context, req schema.Cha
 	}
 
 	var text *responsesText
-	if req.ResponseFormat != nil {
-		text = &responsesText{Format: req.ResponseFormat}
+	if format := responsesTextFormatOf(req.ResponseFormat); format != nil {
+		text = &responsesText{Format: format}
 	}
 
 	// req.Stop is intentionally dropped: the Responses API has no stop

@@ -68,6 +68,11 @@ func NewSynthesizeReporter(m *ConfigManager) *SynthesizeReporter {
 // a FactoryReport carries — operationId, continuationId, baseSha, headSha — is
 // the caller's to stamp, so no model output can invent or resurrect one.
 func (r *SynthesizeReporter) SynthesizeReport(ctx context.Context, params json.RawMessage) (any, error) {
+	// A $/cancel_request from the bridge ends the in-flight synthesis call,
+	// so a superseded or abandoned turn's transcription does not keep a model
+	// answering and spending tokens.
+	runCtx, cancelReq := cancellable(ctx)
+	defer cancelReq()
 	var p acpwire.SynthesizeReportParams
 	if err := decodeParams(params, &p, acpwire.MethodHostSynthesizeReport); err != nil {
 		return nil, invalidParamsError("%v", err)
@@ -94,10 +99,12 @@ func (r *SynthesizeReporter) SynthesizeReport(ctx context.Context, params json.R
 	if err != nil {
 		return nil, serverErrorf("report synthesis: build provider %q: %v", name, err)
 	}
+	override := cfg.Models.Overrides[name+"/"+modelID]
+	thinkingOpts := provider.ThinkingOptionsFor(config.DataDir(r.home), name, pc, modelID, override.ThinkingOptions)
 
-	synthCtx, cancel := context.WithTimeout(ctx, hostSynthesizeTimeout)
+	synthCtx, cancel := context.WithTimeout(runCtx, hostSynthesizeTimeout)
 	defer cancel()
-	res, err := agent.SynthesizeFactoryReport(synthCtx, prov, modelID, p)
+	res, err := agent.SynthesizeFactoryReport(synthCtx, prov, modelID, p, agent.SynthesizeOptions{ThinkingOptions: thinkingOpts})
 	if err != nil {
 		return nil, serverErrorf("report synthesis: %v", err)
 	}
@@ -105,9 +112,9 @@ func (r *SynthesizeReporter) SynthesizeReport(ctx context.Context, params json.R
 	// Price the measured synthesis usage with the same estimate the turn
 	// metrics use, and give the call a durable usage identity so the bridge's
 	// ledger counts it once. An unpriced model is reported as unpriced, never
-	// as free.
+	// as free; a [models.overrides.<ref>.pricing] entry prices it.
 	if res.Usage != nil {
-		rate := pricing.Lookup(name, modelID, nil, nil)
+		rate := pricing.Lookup(name, modelID, override.Pricing, nil)
 		res.Usage.CostMicroUSD = pricing.EstimateCostMicroUSD(schema.TokenUsage{
 			PromptTokens:     res.Usage.PromptTokens,
 			CompletionTokens: res.Usage.CompletionTokens,
@@ -115,7 +122,7 @@ func (r *SynthesizeReporter) SynthesizeReport(ctx context.Context, params json.R
 			CacheReadTokens:  res.Usage.CacheReadTokens,
 			CacheWriteTokens: res.Usage.CacheWriteTokens,
 		}, rate)
-		res.Usage.Priced = pricing.Known(name, modelID, nil)
+		res.Usage.Priced = pricing.Known(name, modelID, override.Pricing)
 		res.Usage.UsageID = "synth-" + rand.Text()
 	}
 	return res, nil

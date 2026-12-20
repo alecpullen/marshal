@@ -3558,3 +3558,60 @@ func TestResponsesStreamIncompleteAndEmptyOutputFinishReason(t *testing.T) {
 		}
 	})
 }
+
+// The Responses API's text.format is flat — name, strict and schema sit on
+// format itself — whereas the Chat Completions json_schema nests them, which
+// the Responses API rejects with HTTP 400.
+func TestResponsesTextFormatIsFlat(t *testing.T) {
+	req := chatReq(false)
+	req.ResponseFormat = &schema.ResponseFormat{
+		Type: "json_schema",
+		JSONSchema: &schema.JSONSchemaSpec{
+			Name:   "factory_report",
+			Strict: true,
+			Schema: json.RawMessage(`{"type":"object"}`),
+		},
+	}
+	body, err := buildResponsesRequestBody(t.Context(), req, false)
+	if err != nil {
+		t.Fatalf("buildResponsesRequestBody: %v", err)
+	}
+	var parsed struct {
+		Text struct {
+			Format map[string]json.RawMessage `json:"format"`
+		} `json:"text"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		t.Fatalf("parse body: %v", err)
+	}
+	format := parsed.Text.Format
+	if string(format["type"]) != `"json_schema"` {
+		t.Fatalf("text.format.type = %s, want json_schema: %s", format["type"], body)
+	}
+	if string(format["name"]) != `"factory_report"` {
+		t.Fatalf("text.format.name = %s, want factory_report: %s", format["name"], body)
+	}
+	if string(format["strict"]) != "true" {
+		t.Fatalf("text.format.strict = %s, want true: %s", format["strict"], body)
+	}
+	if _, ok := format["schema"]; !ok {
+		t.Fatalf("text.format carries no top-level schema: %s", body)
+	}
+	if _, nested := format["json_schema"]; nested {
+		t.Fatalf("text.format nests a json_schema object: %s", body)
+	}
+
+	// A json_object format sends its type alone.
+	req.ResponseFormat = &schema.ResponseFormat{Type: "json_object"}
+	body, err = buildResponsesRequestBody(t.Context(), req, false)
+	if err != nil {
+		t.Fatalf("buildResponsesRequestBody(json_object): %v", err)
+	}
+	parsed.Text.Format = nil
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		t.Fatalf("parse body: %v", err)
+	}
+	if len(parsed.Text.Format) != 1 || string(parsed.Text.Format["type"]) != `"json_object"` {
+		t.Fatalf("json_object text.format = %v, want type alone: %s", parsed.Text.Format, body)
+	}
+}

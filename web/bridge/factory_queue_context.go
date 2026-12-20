@@ -129,6 +129,15 @@ func (q *factoryQueueContext) lanesNow() int {
 	return q.lanes
 }
 
+// hostSettings is the host settings the read's early-start gate uses, read
+// once per read and defaulting when the read has no controller.
+func (q *factoryQueueContext) hostSettings() FactoryHostSettings {
+	if q != nil && q.c != nil {
+		return q.c.factoryHostSettingsNow()
+	}
+	return factoryDefaultHostSettings
+}
+
 // diskAllowsSpawn is the host's disk gate, measured once per read: it is a
 // filesystem call, and asking it per item measured the same disk 250 times.
 func (q *factoryQueueContext) diskAllowsSpawn() bool {
@@ -531,7 +540,7 @@ func (q *factoryQueueContext) laneClaimant(i FactoryItem) (factoryLaneClaimant, 
 	// A queued item starts only when every need may start it (stacked early
 	// start D1): merged, or published Round 1 cleanly unless the item opted out.
 	if i.State == "queued" && len(i.Needs) > 0 {
-		if met, _, _ := factoryNeedsStart(q.needView(), i); !met {
+		if met, _, _ := factoryNeedsStart(q.hostSettings(), q.needView(), i); !met {
 			return factoryLaneClaimant{}, false
 		}
 	}
@@ -736,7 +745,7 @@ func (q *factoryQueueContext) waiting(i FactoryItem) (string, []string) {
 	// early start D1). The needs still waiting are the ones named: a failed
 	// one is a question for the person, which the decision above reports.
 	if i.State == "queued" && len(i.Needs) > 0 {
-		if met, failed, waiting := factoryNeedsStart(q.needView(), i); !met {
+		if met, failed, waiting := factoryNeedsStart(q.hostSettings(), q.needView(), i); !met {
 			if len(waiting) == 0 {
 				// Nothing is still on its way, so the needs the person answers
 				// are the failed ones, and they are named: the queue never

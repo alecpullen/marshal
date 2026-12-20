@@ -2253,6 +2253,14 @@ type FactoryHostSettings struct {
 	// processes, and omitted when empty, so a host without budgets keeps the
 	// bytes it had.
 	ProviderBudgets map[string]FactoryProviderBudget `json:"providerBudgets,omitempty"`
+	// StackedEarlyStart is whether a queued item may start on a need's
+	// published Round 1 before that need merges (stacked early start D3).
+	// Absent and true leave early start enabled; false turns it off for every
+	// item the host runs. A dependent whose own configuration sets
+	// earlyStart: false stays opted out either way. It is a pointer and omitted
+	// when absent, so a host settings file written before the field keeps its
+	// bytes.
+	StackedEarlyStart *bool `json:"stackedEarlyStart,omitempty"`
 }
 
 // FactoryProviderPoolRoute is one route in a host provider pool: a canonical

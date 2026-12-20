@@ -16009,6 +16009,7 @@ class FactoryHostSettings {
     this.bundleLimit,
     this.providerPools,
     this.providerBudgets,
+    this.stackedEarlyStart,
   });
 
   final int lanes;
@@ -16067,6 +16068,14 @@ class FactoryHostSettings {
   /// processes, and omitted when empty, so a host without budgets keeps the
   /// bytes it had.
   final Map<String, FactoryProviderBudget>? providerBudgets;
+  /// StackedEarlyStart is whether a queued item may start on a need's
+  /// published Round 1 before that need merges (stacked early start D3).
+  /// Absent and true leave early start enabled; false turns it off for every
+  /// item the host runs. A dependent whose own configuration sets
+  /// earlyStart: false stays opted out either way. It is a pointer and omitted
+  /// when absent, so a host settings file written before the field keeps its
+  /// bytes.
+  final bool? stackedEarlyStart;
 
   factory FactoryHostSettings.fromJson(Map<String, dynamic> json) {
     return FactoryHostSettings(
@@ -16089,6 +16098,7 @@ class FactoryHostSettings {
         json['providerBudgets'],
         (value) => _object(value, FactoryProviderBudget.fromJson),
       ),
+      stackedEarlyStart: json['stackedEarlyStart'] as bool?,
     );
   }
 
@@ -16123,6 +16133,9 @@ class FactoryHostSettings {
     }
     if (providerBudgets != null) {
       json['providerBudgets'] = {for (final entry in providerBudgets!.entries) entry.key: entry.value.toJson()};
+    }
+    if (stackedEarlyStart != null) {
+      json['stackedEarlyStart'] = stackedEarlyStart;
     }
     return json;
   }

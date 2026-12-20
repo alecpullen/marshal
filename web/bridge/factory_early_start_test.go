@@ -424,3 +424,105 @@ func TestEarlyStartRestacksCleanlyAfterParentRound2(t *testing.T) {
 		t.Fatalf("the child derived a second restack: %+v", e)
 	}
 }
+
+// TestEarlyStartRespectsHostToggle proves the host's stackedEarlyStart setting
+// governs early start for its items (D3): an explicit false keeps a dependent
+// queued until its need merges, and the absent default enables it again.
+func TestEarlyStartRespectsHostToggle(t *testing.T) {
+	now := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	t.Run("host off blocks early start", func(t *testing.T) {
+		s, c, need, dependent := earlyStartLoop(t, now)
+		off := false
+		if _, _, err := s.PutHostSettings(FactoryHostSettings{Lanes: 1, StackedEarlyStart: &off}, ""); err != nil {
+			t.Fatalf("host early start off: %v", err)
+		}
+		earlyPublishedNeed(t, s, need, "checking", "pending", now)
+
+		waiting := startScheduled(t, c, s, dependent.ID)
+		if waiting.State != "queued" || len(waiting.Effects) != 0 || waiting.Stack != nil || waiting.Decision != nil {
+			t.Fatalf("a dependent started with the host toggle off: state %q, effects %+v, stack %+v, decision %+v", waiting.State, waiting.Effects, waiting.Stack, waiting.Decision)
+		}
+
+		if _, _, err := s.PutHostSettings(FactoryHostSettings{Lanes: 1}, ""); err != nil {
+			t.Fatalf("host early start default: %v", err)
+		}
+		assertEarlyStartStarts(t, c, s, dependent.ID)
+	})
+
+	t.Run("host default allows early start", func(t *testing.T) {
+		s, c, need, dependent := earlyStartLoop(t, now)
+		if _, _, err := s.PutHostSettings(FactoryHostSettings{Lanes: 1}, ""); err != nil {
+			t.Fatalf("host early start default: %v", err)
+		}
+		earlyPublishedNeed(t, s, need, "checking", "green", now)
+
+		assertEarlyStartStarts(t, c, s, dependent.ID)
+	})
+
+	t.Run("host on allows early start", func(t *testing.T) {
+		s, c, need, dependent := earlyStartLoop(t, now)
+		on := true
+		if _, _, err := s.PutHostSettings(FactoryHostSettings{Lanes: 1, StackedEarlyStart: &on}, ""); err != nil {
+			t.Fatalf("host early start on: %v", err)
+		}
+		earlyPublishedNeed(t, s, need, "checking", "pending", now)
+
+		assertEarlyStartStarts(t, c, s, dependent.ID)
+	})
+}
+
+// TestEarlyStartBlocksChildWhenNeedFailedOrAwaitsInput pins the D3 shapes that
+// never start a child early: a need in needs_input before Round 1 publishes, a
+// published head with no pull request yet, and a stopped, closed or discarded
+// need, which asks the person instead of starting the child.
+func TestEarlyStartBlocksChildWhenNeedFailedOrAwaitsInput(t *testing.T) {
+	now := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+
+	t.Run("needs_input before Round 1", func(t *testing.T) {
+		s, c, need, dependent := earlyStartLoop(t, now)
+		shapeNeed(t, s, need, "needs_input", "", now)
+
+		waiting := startScheduled(t, c, s, dependent.ID)
+		if waiting.State != "queued" || len(waiting.Effects) != 0 || waiting.Stack != nil || waiting.Decision != nil {
+			t.Fatalf("a dependent moved while its need awaited input before Round 1: state %q, effects %+v, stack %+v, decision %+v", waiting.State, waiting.Effects, waiting.Stack, waiting.Decision)
+		}
+	})
+
+	t.Run("published head with no pull request", func(t *testing.T) {
+		s, c, need, dependent := earlyStartLoop(t, now)
+		published := earlyPublishedNeed(t, s, need, "checking", "pending", now)
+		saved, err := s.Update(published.ID, "early-start-no-pr", published.Version, json.RawMessage(`{"noPr":true}`), func(dst *FactoryItem) error {
+			dst.PRs = nil
+			return nil
+		}, now)
+		if err != nil {
+			t.Fatalf("remove the need's pull request: %v", err)
+		}
+		if factoryNeedStartSatisfied(saved) {
+			t.Fatalf("a published head with no pull request read as start-satisfied: %+v", saved)
+		}
+
+		waiting := startScheduled(t, c, s, dependent.ID)
+		if waiting.State != "queued" || len(waiting.Effects) != 0 || waiting.Stack != nil || waiting.Decision != nil {
+			t.Fatalf("a dependent moved before its need had a pull request: state %q, effects %+v, stack %+v, decision %+v", waiting.State, waiting.Effects, waiting.Stack, waiting.Decision)
+		}
+	})
+
+	for _, state := range []string{"stopped", "closed", "discarded"} {
+		t.Run(state+" need with a published Round 1", func(t *testing.T) {
+			s, c, need, dependent := earlyStartLoop(t, now)
+			failed := earlyPublishedNeed(t, s, need, state, "pending", now)
+			if factoryNeedStartSatisfied(failed) {
+				t.Fatalf("a %s need read as start-satisfied: %+v", state, failed)
+			}
+
+			asked := startScheduled(t, c, s, dependent.ID)
+			if asked.Decision == nil || asked.Decision.Kind != "need_failed" || asked.Decision.NeedID != failed.ID {
+				t.Fatalf("a %s need raised %+v, want a need_failed decision naming %s", state, asked.Decision, failed.ID)
+			}
+			if asked.State != "needs_input" || len(asked.Effects) != 0 {
+				t.Fatalf("the dependent of a %s need moved: state %q, effects %+v", state, asked.State, asked.Effects)
+			}
+		})
+	}
+}

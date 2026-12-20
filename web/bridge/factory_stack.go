@@ -119,8 +119,9 @@ func factoryNeedStartSatisfied(need FactoryItem) bool {
 	if factoryNeedMerged(need) {
 		return true
 	}
-	switch need.State {
-	case "stopped", "closed", "discarded":
+	// A failed need is the one factoryNeedStateOf already names: reading that
+	// rule here keeps the start gate and the needs gate from drifting apart.
+	if factoryNeedStateOf(need, true) == factoryNeedFailed {
 		return false
 	}
 	if len(need.Rounds) == 0 {
@@ -157,20 +158,34 @@ func factoryNeedPublishClean(need FactoryItem, head string) bool {
 	return false
 }
 
-// factoryEarlyStartEnabled reports whether item allows a need to start it on that
-// need's published Round 1 before it merges (stacked early start D3): only an
-// explicit earlyStart: false opts the item out; nil and true keep it enabled.
-func factoryEarlyStartEnabled(i FactoryItem) bool {
+// factoryEarlyStartEnabled reports whether settings allow item to start on a
+// need's published Round 1 before it merges (stacked early start D3): the
+// host's stackedEarlyStart setting can turn it off for every item it runs, and
+// an explicit earlyStart: false opts the item out; nil everywhere keeps it
+// enabled.
+func factoryEarlyStartEnabled(settings FactoryHostSettings, i FactoryItem) bool {
+	if host := settings.StackedEarlyStart; host != nil && !*host {
+		return false
+	}
+	return factoryItemEarlyStart(i)
+}
+
+// factoryItemEarlyStart reports whether the item's own configuration leaves it
+// open to early start. An existing stack keeps planning against this setting:
+// the host toggle gates new starts, and turning it off later does not strand a
+// child that already stacked on its parent's published Round 1.
+func factoryItemEarlyStart(i FactoryItem) bool {
 	early := factoryItemConfig(i).EarlyStart
 	return early == nil || *early
 }
 
 // factoryNeedsStart answers whether a queued item may start on its needs
 // (stacked early start D1): every need has either met the old rule or, unless
-// the item opted out, published Round 1 cleanly onto an open pull request. A
-// failed need is still named apart, so a caller asks the person about it.
-func factoryNeedsStart(view factoryItemView, i FactoryItem) (met bool, failed, waiting []string) {
-	early := factoryEarlyStartEnabled(i)
+// early start is disabled for the item, published Round 1 cleanly onto an open
+// pull request. A failed need is still named apart, so a caller asks the person
+// about it.
+func factoryNeedsStart(settings FactoryHostSettings, view factoryItemView, i FactoryItem) (met bool, failed, waiting []string) {
+	early := factoryEarlyStartEnabled(settings, i)
 	for _, id := range i.Needs {
 		need, ok := factoryEdgeTarget(view, id)
 		switch factoryNeedStateOf(need, ok) {
@@ -210,7 +225,7 @@ func factoryStackPlan(view factoryItemView, i FactoryItem) (FactoryStack, []stri
 		if !ok {
 			return FactoryStack{}, nil, &factoryNeedBlock{need: id, kind: factoryNeedMissing, cause: fmt.Errorf("%w: need %s is not in this factory", ErrFactoryConflict, id)}
 		}
-		if factoryNeedStateOf(need, ok) != factoryNeedMet && !(factoryEarlyStartEnabled(i) && factoryNeedStartSatisfied(need)) {
+		if factoryNeedStateOf(need, ok) != factoryNeedMet && !(factoryItemEarlyStart(i) && factoryNeedStartSatisfied(need)) {
 			// A need that has not reached ready is a wait, not a conflict: the
 			// dependent builds on it once it is ready again (spec §4.3). The
 			// conflict stays in the chain, because a plan this build cannot

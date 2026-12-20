@@ -2651,7 +2651,7 @@ void main() {
         await tester.pump();
 
         expect(find.byType(Sheet), findsOneWidget);
-        expect(find.text('Parked — not live'), findsOneWidget);
+        expect(find.text('Parked · not live'), findsOneWidget);
         expect(find.byType(Transcript), findsOneWidget);
         expect(asked, ['local/ag-impl']);
         expect(sessionReads, isEmpty);
@@ -2722,7 +2722,7 @@ void main() {
       await tester.pump();
 
       expect(find.byType(Transcript), findsOneWidget);
-      expect(find.text('Parked — not live'), findsNothing);
+      expect(find.text('Parked · not live'), findsNothing);
       expect(asked, 0);
       expect(sessionReads, isNotEmpty);
     });
@@ -2767,7 +2767,7 @@ void main() {
 
         expect(asked, 1);
         expect(find.byType(Transcript), findsOneWidget);
-        expect(find.text('Parked — not live'), findsNothing);
+        expect(find.text('Parked · not live'), findsNothing);
         expect(sessionReads, isNotEmpty);
       },
     );
@@ -2808,7 +2808,7 @@ void main() {
         // not ready from the spawn that completed long ago.
         expect(find.byType(RunningBar), findsOneWidget);
         expect(find.byType(Transcript), findsOneWidget);
-        expect(find.text('Parked — not live'), findsNothing);
+        expect(find.text('Parked · not live'), findsNothing);
         expect(sessionReads, isNotEmpty);
       },
     );

@@ -4932,8 +4932,8 @@ class _ConversationEntry extends StatelessWidget {
                 )
               : StateMessage.empty(
                   message:
-                      'No project yet: add one — blank, cloned, or a folder '
-                      'already on a host — to start work in it.',
+                      'No project yet: add a blank project, a clone, or a folder '
+                      'already on a host to start work in it.',
                   action: StateAction('Add a project', onTap: add),
                 ),
         ],

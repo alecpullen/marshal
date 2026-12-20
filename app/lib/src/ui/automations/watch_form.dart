@@ -186,11 +186,8 @@ class _WatchFormState extends State<_WatchForm> {
               }),
             ),
           ],
-          anchor: (context, toggle) => Btn(
-            _ownerLabel,
-            icon: Glyphs.chevron_down,
-            onTap: toggle,
-          ),
+          anchor: (context, toggle) =>
+              Btn(_ownerLabel, icon: Glyphs.chevron_down, onTap: toggle),
         ),
         if (_customAgent) ...[
           const SizedBox(height: Space.s12),

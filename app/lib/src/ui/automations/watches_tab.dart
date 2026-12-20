@@ -63,11 +63,8 @@ class WatchesTab extends StatelessWidget {
         value: _state(watch),
         onTap: onTap,
       ),
-      detail: (context, watch) => _WatchDetail(
-        model: model,
-        watch: watch,
-        onOpenAgent: onOpenAgent,
-      ),
+      detail: (context, watch) =>
+          _WatchDetail(model: model, watch: watch, onOpenAgent: onOpenAgent),
     );
   }
 

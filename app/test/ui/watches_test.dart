@@ -332,8 +332,7 @@ void main() {
     );
     expect(
       transport.requests.where(
-        (request) =>
-            request.method == 'GET' && request.path == '/api/watches',
+        (request) => request.method == 'GET' && request.path == '/api/watches',
       ),
       hasLength(2),
       reason: 'the list is read again after a stop',
@@ -379,10 +378,7 @@ void main() {
     replies['GET /api/watches'] = Response(
       status: 200,
       body: jsonEncode([
-        watchJson(
-          fireCount: 3,
-          onTrip: {'notify': true, 'resume': false},
-        ),
+        watchJson(fireCount: 3, onTrip: {'notify': true, 'resume': false}),
       ]),
     );
     await model.undoReroute('rr-1');
@@ -393,84 +389,80 @@ void main() {
     expect(find.text('It has tripped 3 times.'), findsOneWidget);
   });
 
-  Future<void> pumpWatchForm(
-    WidgetTester tester,
-    WatchesModel model,
-  ) async {
+  Future<void> pumpWatchForm(WidgetTester tester, WatchesModel model) async {
     await pump(
       tester,
       Builder(
-        builder: (context) => Btn(
-          'New watch',
-          onTap: () => showWatchForm(context, model),
-        ),
+        builder: (context) =>
+            Btn('New watch', onTap: () => showWatchForm(context, model)),
       ),
     );
     await tester.tap(find.text('New watch'));
     await tester.pumpAndSettle();
   }
 
-  testWidgets('a Studio watch offers only Notify and no reroute without models', (
-    tester,
-  ) async {
-    final transport = _Scripted({
-      'GET /api/watches': const Response(status: 200, body: '[]'),
-      'GET /api/models': Response(
-        status: 200,
-        body: jsonEncode({
-          'providers': <String, Object?>{},
-          'models': <String, Object?>{},
-          'overrides': <String, Object?>{},
-          'discovered': <String, Object?>{},
-          'customAgents': const <String>[],
-          'budgets': {
-            'dailyUsd': 0,
-            'perAgentUsd': 0,
-            'onDailyCap': '',
-            'onAgentCap': '',
-          },
-        }),
-      ),
-      'GET /api/agents': const Response(status: 200, body: '[]'),
-      'POST /api/watches': Response(
-        status: 200,
-        body: jsonEncode({'id': 'w-9', 'name': 'the gate'}),
-      ),
-    });
-    final model = WatchesModel(
-      BridgeClient(transport),
-      now: now,
-      host: 'local',
-    );
-    addTearDown(model.dispose);
-    await model.load();
-    await pumpWatchForm(tester, model);
+  testWidgets(
+    'a Studio watch offers only Notify and no reroute without models',
+    (tester) async {
+      final transport = _Scripted({
+        'GET /api/watches': const Response(status: 200, body: '[]'),
+        'GET /api/models': Response(
+          status: 200,
+          body: jsonEncode({
+            'providers': <String, Object?>{},
+            'models': <String, Object?>{},
+            'overrides': <String, Object?>{},
+            'discovered': <String, Object?>{},
+            'customAgents': const <String>[],
+            'budgets': {
+              'dailyUsd': 0,
+              'perAgentUsd': 0,
+              'onDailyCap': '',
+              'onAgentCap': '',
+            },
+          }),
+        ),
+        'GET /api/agents': const Response(status: 200, body: '[]'),
+        'POST /api/watches': Response(
+          status: 200,
+          body: jsonEncode({'id': 'w-9', 'name': 'the gate'}),
+        ),
+      });
+      final model = WatchesModel(
+        BridgeClient(transport),
+        now: now,
+        host: 'local',
+      );
+      addTearDown(model.dispose);
+      await model.load();
+      await pumpWatchForm(tester, model);
 
-    expect(find.text('Resume the agent'), findsNothing);
-    expect(
-      find.text(
-        'The bridge could not list the models, so a reroute is not offered.',
-      ),
-      findsOneWidget,
-    );
-    final notify = tester.widget<Btn>(find.widgetWithText(Btn, 'Notify'));
-    expect(notify.onTap, isNotNull);
+      expect(find.text('Resume the agent'), findsNothing);
+      expect(
+        find.text(
+          'The bridge could not list the models, so a reroute is not offered.',
+        ),
+        findsOneWidget,
+      );
+      final notify = tester.widget<Btn>(find.widgetWithText(Btn, 'Notify'));
+      expect(notify.onTap, isNotNull);
 
-    await tester.enterText(find.byType(EditableText).at(0), 'the gate');
-    await tester.enterText(find.byType(EditableText).at(1), 'df');
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Start watch'));
-    await tester.pumpAndSettle();
+      await tester.enterText(find.byType(EditableText).at(0), 'the gate');
+      await tester.enterText(find.byType(EditableText).at(1), 'df');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Start watch'));
+      await tester.pumpAndSettle();
 
-    final posts = transport.requests.where(
-      (request) => request.method == 'POST' && request.path == '/api/watches',
-    );
-    expect(posts, hasLength(1));
-    final body = posts.single.body! as WatchCreate;
-    expect(body.agentID, '');
-    expect(body.spec.resume, isFalse);
-    expect(body.onTrip, isNull);
-  });
+      final posts = transport.requests.where(
+        (request) => request.method == 'POST' && request.path == '/api/watches',
+      );
+      expect(posts, hasLength(1));
+      final body = posts.single.body! as WatchCreate;
+      expect(body.agentID, '');
+      expect(body.spec.resume, isFalse);
+      expect(body.onTrip, isNull);
+    },
+  );
 
   testWidgets('picking an agent reveals Resume the agent', (tester) async {
     final transport = _Scripted({
@@ -589,10 +581,7 @@ void main() {
     );
     addTearDown(model.dispose);
     await model.load();
-    await pump(
-      tester,
-      WatchesTab(model: model, onOpenAgent: (_) {}),
-    );
+    await pump(tester, WatchesTab(model: model, onOpenAgent: (_) {}));
     await tester.tap(find.text('the queue'));
     await tester.pumpAndSettle();
     expect(find.text('Open agent'), findsNothing);

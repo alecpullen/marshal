@@ -266,9 +266,8 @@ class WatchesModel extends SectionModel<WatchInfo> {
     }
     var agents = const <WatchAgentChoice>[];
     try {
-      agents = [
-        for (final agent in await bridge.agents()) _agentChoice(agent),
-      ]..sort((a, b) => a.id.compareTo(b.id));
+      agents = [for (final agent in await bridge.agents()) _agentChoice(agent)]
+        ..sort((a, b) => a.id.compareTo(b.id));
     } catch (_) {
       // A failed agent read leaves the picker with Studio and a typed id.
     }

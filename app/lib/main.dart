@@ -1506,6 +1506,7 @@ class _Sections {
       final name = host.name;
       if (_automations.holds(name)) {
         unawaited(_automations.of(name).bots.setProjects(_rootsOf(name)));
+        _automations.of(name).recipes.setProjects(_rootsOf(name));
       }
       if (_library.holds(name)) {
         _library.of(name).clients.setProjects(_grantProjectsOf(name));
@@ -1622,7 +1623,13 @@ class _Sections {
                   'this fleet lists none yet.',
               tabs: tabs,
             )
-          : BotsTab(model: bots, tabs: tabs, state: state),
+          : BotsTab(
+              model: bots,
+              tabs: tabs,
+              state: state,
+              onOpenAgent: (id) =>
+                  _open?.call(Place(PlaceKind.thread, host: host, id: id)),
+            ),
       schedules: (tabs, state) =>
           SchedulesTab(model: models.schedules, tabs: tabs, state: state),
       watches: (tabs, state) => WatchesTab(
@@ -1632,8 +1639,13 @@ class _Sections {
         onOpenAgent: (id) =>
             _open?.call(Place(PlaceKind.thread, host: host, id: id)),
       ),
-      recipes: (tabs, state) =>
-          RecipesTab(model: models.recipes, tabs: tabs, state: state),
+      recipes: (tabs, state) => RecipesTab(
+        model: models.recipes,
+        tabs: tabs,
+        state: state,
+        onOpenAgent: (id) =>
+            _open?.call(Place(PlaceKind.thread, host: host, id: id)),
+      ),
       tab: section,
       state: state,
       // Each tab says how many entries it holds, from the model that already
@@ -1646,14 +1658,20 @@ class _Sections {
         3: models.recipes.items.length,
       },
       // New automation starts the kind it names (F9 B4), in the tab that owns
-      // that form. A recipe has no create of its own — one is made by copying
-      // a built-in on the Recipes tab, which the Recipe choice opens.
+      // that form.
       onNew: (tab, context) async {
         switch (tab) {
           case 1:
             SchedulesTab.create(context, models.schedules);
           case 2:
             await showWatchForm(context, models.watches);
+          case 3:
+            RecipesTab.create(
+              context,
+              models.recipes,
+              onOpenAgent: (id) =>
+                  _open?.call(Place(PlaceKind.thread, host: host, id: id)),
+            );
         }
       },
     );
@@ -1821,7 +1839,7 @@ class _Automations {
   }) : bots = BotsModel(client, projects: projects, now: now, onWrote: onWrote),
        schedules = SchedulesModel(client),
        watches = WatchesModel(client, host: host, now: now, onWrote: onWrote),
-       recipes = RecipesModel(client) {
+       recipes = RecipesModel(client, projects: projects) {
     for (final model in <SectionModel<Object>>[
       bots,
       schedules,

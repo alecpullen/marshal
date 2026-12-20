@@ -18,7 +18,7 @@ import 'package:marshal_app/src/ui/thread/child_panel.dart';
 import '../../model/support.dart';
 import '../../support/fake_bridge.dart';
 import '../../support/screens.dart'
-    show supervisionChildSnapshot, supervisionNow, supervisionSnapshot;
+    show screens, supervisionChildSnapshot, supervisionNow, supervisionSnapshot;
 
 /// Session supervision acceptance (supervision plan 09): the approved laptop
 /// layout and narrow screens, driven over a real stack fixture and a real
@@ -67,11 +67,13 @@ void main() {
   Future<ModelFixture> pumpStudio(
     WidgetTester tester, {
     Size size = const Size(1440, 900),
-    List<MethodCall>? navigation,
+    double textScale = 1,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
+    tester.platformDispatcher.textScaleFactorTestValue = textScale;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
     tester.platformDispatcher.accessibilityFeaturesTestValue =
         const FakeAccessibilityFeatures(disableAnimations: true);
     addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
@@ -240,7 +242,7 @@ void main() {
     'the return to live',
     (tester) async {
       final navigation = recordNavigation(tester);
-      await pumpStudio(tester, navigation: navigation);
+      await pumpStudio(tester);
 
       // The fixture's steering and its two snapshot warnings are drawn: the
       // rollback loss leads the collapsed warnings.
@@ -450,6 +452,318 @@ void main() {
     expect(find.text('Step 2 of 9'), findsOneWidget);
     expect(find.text('5 running'), findsOneWidget);
     expect(find.text('Steer the agent…'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  /// One registered “session supervision” screen, as the rendered PNGs draw
+  /// it: the failure and parked-transcript cases keep their own fixture.
+  Widget registeredSupervision(String name) =>
+      screens.firstWhere((screen) => screen.name == name).ready();
+
+  /// Pumps one registered supervision screen, ready, at [size] and [textScale].
+  Future<void> pumpRegistered(
+    WidgetTester tester,
+    String name, {
+    Size size = const Size(1440, 900),
+    double textScale = 1,
+  }) async {
+    tester.view.physicalSize = size;
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    tester.platformDispatcher.textScaleFactorTestValue = textScale;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    await tester.pumpWidget(
+      EmberApp(brightness: Brightness.light, home: registeredSupervision(name)),
+    );
+    await tester.pump();
+  }
+
+  testWidgets('the keyboard traverses the overview and presses its controls', (
+    tester,
+  ) async {
+    await pumpStudio(tester);
+
+    // The plan's first step is a control: Tab moves the keyboard on to
+    // the next control and Shift+Tab back, with focus visible, and Enter
+    // opens that step's first recorded beat.
+    final step = find.ancestor(
+      of: find.text('Map the fixtures and their readers'),
+      matching: find.byType(Surface),
+    );
+    final focus = Focus.of(
+      tester.element(
+        find.descendant(of: step, matching: find.byType(Row)).first,
+      ),
+    );
+    focus.requestFocus();
+    await tester.pump();
+    expect(focus.hasFocus, isTrue);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    expect(FocusManager.instance.primaryFocus, isNot(same(focus)));
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.pump();
+    expect(focus.hasFocus, isTrue);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await settleIo(tester);
+    expect(toolRowOf(tester, '148 lines').selected, isTrue);
+
+    // The roster's child row is a control too: Enter opens #10 beside the
+    // parent, and Escape closes it again.
+    await tester.ensureVisible(find.text('#10'));
+    await tester.pump();
+    final row = find.ancestor(
+      of: find.text('#10'),
+      matching: find.byType(Surface),
+    );
+    Focus.of(
+      tester.element(
+        find.descendant(of: row, matching: find.byType(Row)).first,
+      ),
+    ).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await settleIo(tester);
+    expect(find.byType(ChildPanel), findsOneWidget);
+    expect(find.text('#10 · Studio UI'), findsOneWidget);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await settleIo(tester);
+    expect(find.byType(ChildPanel), findsNothing);
+    expect(find.text('1 of 9 done'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('the laptop overview and the narrow window still read at '
+      'twice the text size', (tester) async {
+    // The laptop keeps the plan first, the context and the composer, with
+    // wrapped text and no sideways scrolling.
+    await pumpStudio(tester, textScale: 2);
+    expect(find.text('Map the fixtures and their readers'), findsOneWidget);
+    expect(find.text('1 of 9 done'), findsOneWidget);
+    expect(find.text('Stale plan · 32m'), findsOneWidget);
+    expect(find.text('Steer the agent…'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    expect([
+      for (final s in tester.stateList<ScrollableState>(
+        find.byType(Scrollable),
+      ))
+        if (s.position.axis == Axis.horizontal &&
+            s.position.maxScrollExtent > 0)
+          s.widget,
+    ], isEmpty);
+
+    // The narrow window's registered screen keeps its step, running count
+    // and composer at twice the size, and the sheet's expanded plan wraps
+    // the long task rather than truncating or overflowing.
+    await tester.pumpWidget(const SizedBox.shrink());
+    await pumpRegistered(
+      tester,
+      'session supervision · overview',
+      size: const Size(390, 900),
+      textScale: 2,
+    );
+    expect(find.text('Step 2 of 9'), findsOneWidget);
+    expect(find.text('5 running'), findsOneWidget);
+    expect(find.text('1 of 9 done'), findsOneWidget);
+    expect(find.text('Steer the agent…'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(find.byTooltip('Inspector'));
+    await tester.pump();
+    await tester.pump();
+    expect(find.byType(Sheet), findsOneWidget);
+    final wrapped = find.text(
+      'Update the fixtures the gate named and write down what changed',
+    );
+    expect(wrapped, findsOneWidget);
+    final text = tester.widget<Text>(wrapped);
+    expect(text.maxLines, isNull);
+    expect(text.overflow, isNull);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('the phone reads the supervision at 130% text', (tester) async {
+    await pumpStudio(tester, size: const Size(390, 844), textScale: 1.3);
+    expect(find.text('Step 2 of 9'), findsOneWidget);
+    expect(find.text('5 running'), findsOneWidget);
+    expect(find.text('Steer the agent…'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(find.byTooltip('Inspector'));
+    await settleIo(tester);
+    expect(find.byType(Sheet), findsOneWidget);
+    expect(find.text('Stale plan · 32m'), findsNWidgets(2));
+    final wrapped = find.text(
+      'Update the fixtures the gate named and write down what changed',
+    );
+    expect(wrapped, findsOneWidget);
+    final text = tester.widget<Text>(wrapped);
+    expect(text.maxLines, isNull);
+    expect(text.overflow, isNull);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('status is written and marked, never only coloured', (
+    tester,
+  ) async {
+    await pumpStudio(tester);
+
+    // The plan's marks: a check for the completed step, the labelled active
+    // dot and an open circle for each pending step.
+    final panel = find.byType(SessionOverviewPanel);
+    expect(
+      find.descendant(of: panel, matching: find.byIcon(Glyphs.checkmark)),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: panel, matching: find.byIcon(Glyphs.circle)),
+      findsNWidgets(7),
+    );
+    expect(find.text('In progress'), findsOneWidget);
+    expect(find.byTooltip('In progress'), findsOneWidget);
+
+    // Each child's status and the running count are written, and each
+    // child's dot names its status.
+    expect(find.text('Running'), findsNWidgets(5));
+    expect(find.byTooltip('Running'), findsAtLeastNWidgets(5));
+    expect(find.text('5 running'), findsOneWidget);
+
+    // The stale plan carries its reported age, and the rollback loss is
+    // written out even with the two warnings collapsed.
+    expect(find.text('Stale plan · 32m'), findsOneWidget);
+    expect(
+      find.text('Rollback protection failed: the worktree cannot be undone'),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a failed or waiting child is named, not just coloured', (
+    tester,
+  ) async {
+    await pumpRegistered(tester, 'session supervision · attention');
+
+    // The strip counts the waiting request and the ask is pinned; the failed
+    // and waiting children say their status in words and name the failure.
+    expect(find.text('1 waiting for your answer'), findsOneWidget);
+    expect(find.text('Approve shell.run?'), findsOneWidget);
+    expect(find.text('Failed'), findsWidgets);
+    expect(find.text('needs_you'), findsOneWidget);
+    expect(find.textContaining('The gate failed'), findsWidgets);
+    expect(find.byTooltip('Failed'), findsWidgets);
+    expect(find.byTooltip('needs_you'), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a parked transcript keeps its report and offers no action', (
+    tester,
+  ) async {
+    await pumpRegistered(tester, 'session supervision · historical report');
+
+    // The recorded outcome, duration and report are kept, and the session
+    // facts below the roster say the transcript is parked.
+    expect(find.text('Done'), findsWidgets);
+    expect(find.text('42s'), findsWidgets);
+    expect(find.text('Reviewed the lifecycle transitions.'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Parked'),
+      200,
+      scrollable: find
+          .descendant(
+            of: find.byType(SessionOverviewPanel),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    await tester.pump();
+    expect(find.text('Parked'), findsOneWidget);
+
+    // A parked transcript answers no drill action: the row is not a control,
+    // a tap opens no child, and there is nothing to stop or steer.
+    final row = find.ancestor(
+      of: find.text('Reviewed the lifecycle transitions.'),
+      matching: find.byType(Surface),
+    );
+    expect(tester.widget<Surface>(row.first).onTap, isNull);
+    await tester.tap(
+      find.text('Reviewed the lifecycle transitions.'),
+      warnIfMissed: false,
+    );
+    await tester.pump();
+    expect(find.byType(ChildPanel), findsNothing);
+    expect(find.textContaining('Stop #8'), findsNothing);
+    expect(find.textContaining('Steer #8'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('missing evidence stays unknown rather than an action', (
+    tester,
+  ) async {
+    await pumpRegistered(tester, 'session supervision · missing data');
+
+    // No plan, roster, route, context or attached state is invented.
+    expect(find.text('WORK PLAN'), findsNothing);
+    expect(find.text('No subagents in this session.'), findsOneWidget);
+    expect(find.text('Route'), findsNothing);
+    expect(find.text('Context'), findsNothing);
+    expect(find.text('Attached'), findsNothing);
+    expect(find.text('Host'), findsOneWidget);
+    expect(find.byType(ChildPanel), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a terminal-attached session keeps working when Inspect fails', (
+    tester,
+  ) async {
+    await pumpRegistered(tester, 'session supervision · Inspect failure');
+
+    // The session, its attached terminal and its conversation keep
+    // drawing beside the failure.
+    expect(find.text('Fix the login bug'), findsOneWidget);
+    expect(find.text('A terminal is attached'), findsWidgets);
+    expect(
+      find.text('Clean up the test fixtures and wire session supervision.'),
+      findsOneWidget,
+    );
+    expect(find.text('Steer the agent…'), findsOneWidget);
+
+    // The failure stays inside Inspect, marking the last good detail as
+    // stale, offering the retry and folding the technical details behind
+    // Details.
+    expect(find.text('Last updated 4m ago'), findsOneWidget);
+    expect(find.text('This detail may be behind.'), findsOneWidget);
+    expect(find.text('Try again'), findsOneWidget);
+    expect(find.text('Read internal/acp/stack.go'), findsOneWidget);
+    expect(find.textContaining('Read 148 lines.'), findsOneWidget);
+    expect(find.text('Technical details'), findsOneWidget);
+    expect(find.textContaining('bridge_faulted'), findsNothing);
+    final technical = find.ancestor(
+      of: find.text('Technical details'),
+      matching: find.byType(Notice),
+    );
+    await tester.tap(
+      find.descendant(of: technical, matching: find.text('Details')),
+    );
+    await tester.pump();
+    expect(find.textContaining('bridge_faulted'), findsOneWidget);
+
+    // A session's inspector offers no agent-only tab, and no child
+    // controls appear: the unsupported actions are not drawn.
+    expect(find.text('Overview'), findsOneWidget);
+    expect(find.text('Inspect'), findsOneWidget);
+    expect(find.text('Changes'), findsNothing);
+    expect(find.text('Files'), findsNothing);
+    expect(find.text('Terminal'), findsNothing);
+    expect(find.text('Preview'), findsNothing);
+    expect(find.byType(ChildPanel), findsNothing);
     expect(tester.takeException(), isNull);
   });
 }

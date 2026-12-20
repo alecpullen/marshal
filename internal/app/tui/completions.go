@@ -93,11 +93,13 @@ const (
 	completionCommand completionKind = iota
 	completionFile
 	completionSetting
+	completionSkill
 )
 
 type completionItem struct {
 	Text        string
 	Description string
+	Mark        string
 	Kind        completionKind
 	Disabled    bool
 	matchedIdxs []int
@@ -247,6 +249,8 @@ func (p *completionPopup) accept() {
 		}
 	case completionSetting:
 		p.acceptedText = chosen.Text + " "
+	case completionSkill:
+		p.acceptedText = ":" + chosen.Text + " "
 	}
 	p.visible = false
 	p.filtered = nil

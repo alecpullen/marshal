@@ -39,6 +39,10 @@ type SkillEntry struct {
 	LoadBlocked string `json:"loadBlocked,omitempty"`
 	Effective   bool   `json:"effective,omitempty"`
 	Preferred   bool   `json:"preferred,omitempty"`
+	// Active reports that the skill is loaded into this session now, so the
+	// :<skill> menu can mark it and a :<skill> token can strip it as a
+	// success.
+	Active bool `json:"active,omitempty"`
 }
 
 // SkillGateState is the session's skill load gate: whether it is on, and its

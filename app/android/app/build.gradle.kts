@@ -28,7 +28,8 @@ val keystore: Properties? = rootProject.file("key.properties")
 
 android {
     namespace = "dev.marshal.app"
-    compileSdk = flutter.compileSdkVersion
+    // flutter_local_notifications / androidx.core:core:1.19.0 require API 37.
+    compileSdk = 37
     ndkVersion = flutter.ndkVersion
 
     compileOptions {

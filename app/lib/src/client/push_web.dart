@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:web/web.dart' as web;
 
+import 'preference_store.dart';
 import 'push.dart';
 
 // The browser's Web Push adapter (docs/remote-studio/plans/05-notifications.md,
@@ -28,7 +29,8 @@ import 'push.dart';
 // daemon and never logged, never put in a URL, and never kept in storage.
 
 /// The browser's adapter.
-PushAdapter openPushAdapter() => const PushWebAdapter();
+PushAdapter openPushAdapter({PreferenceStore? preferences}) =>
+    const PushWebAdapter();
 
 class PushWebAdapter implements PushAdapter {
   const PushWebAdapter();

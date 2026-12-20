@@ -58,6 +58,11 @@ const (
 	synthesizeMaxOCRDispositions = 40
 	// synthesizeMaxOCRReasonRunes bounds one disposition's reason.
 	synthesizeMaxOCRReasonRunes = 512
+	// synthesizeRepairAssistantMaxRunes bounds the assistant text echoed back
+	// into the repair turn when the rejected answer carried no extractable JSON
+	// object: the model still needs to see what it said, without an unbounded
+	// copy of its whole output.
+	synthesizeRepairAssistantMaxRunes = 8_000
 	// synthesizeToolName is the synthetic tool a Tier 2 provider is required to
 	// call, for backends that ignore ResponseFormat but honour ToolChoice.
 	synthesizeToolName = "emit_factory_report"
@@ -248,11 +253,17 @@ func SynthesizeFactoryReport(ctx context.Context, p provider.Provider, model str
 		}
 
 		raw := out.jsonBytes()
-		res, verr := synthesizeParse(raw, role, params.OCRContext)
+		res, verr := synthesizeParse(raw, role, params.OCRContext, params.ReviewContext)
 		if verr == nil {
 			res.Attempts = attempt
 			res.Usage = meter.snapshot()
 			return res, nil
+		}
+		if out.finishReason == "length" {
+			// The provider stopped at its output token limit, so the answer is
+			// cut off rather than wrong: the repair turn names that so the model
+			// writes a shorter report instead of repeating the same length.
+			verr = fmt.Errorf("the answer was truncated at the output token limit; write a more concise report: %w", verr)
 		}
 		lastErr = verr
 		if attempt == synthesizeMaxAttempts {
@@ -260,8 +271,19 @@ func SynthesizeFactoryReport(ctx context.Context, p provider.Provider, model str
 		}
 		// The repair turn continues the same conversation: the rejected answer
 		// stays in it, and the model is told exactly what was wrong with it.
+		// The assistant message is never empty — Anthropic's adapter drops one
+		// and a strict OpenAI-compatible endpoint rejects one — so a rejection
+		// with no extractable JSON echoes the answer text instead.
+		reply := string(raw)
+		if strings.TrimSpace(reply) == "" {
+			if snippet := strings.TrimSpace(out.text); snippet != "" {
+				reply = synthesizeTruncateRunes(snippet, synthesizeRepairAssistantMaxRunes)
+			} else {
+				reply = "(empty response)"
+			}
+		}
 		conv = append(conv,
-			schema.ChatMessage{Role: acpwire.RoleAssistant, Content: string(raw)},
+			schema.ChatMessage{Role: acpwire.RoleAssistant, Content: reply},
 			schema.ChatMessage{Role: acpwire.RoleUser, Content: synthesizeRepairPrompt(verr)},
 		)
 	}
@@ -384,6 +406,9 @@ type synthesizeAnswer struct {
 	// toolArgs is the emit_factory_report tool call's arguments, when the
 	// provider answered through the synthetic tool.
 	toolArgs json.RawMessage
+	// finishReason is the upstream finish_reason of the completed stream
+	// ("stop", "length", …), so a truncated answer can be named as one.
+	finishReason string
 }
 
 // jsonBytes is the payload to parse: the synthetic tool call's arguments when
@@ -484,6 +509,7 @@ func synthesizeCall(ctx context.Context, p provider.Provider, req schema.ChatReq
 			return out, errors.New("the answer stream was interrupted before it finished")
 		case schema.ChatEventDone:
 			done = true
+			out.finishReason = ev.FinishReason
 			if ev.Usage != nil {
 				usageReported = true
 				if meter != nil {
@@ -531,15 +557,81 @@ func synthesizeSchemaRejected(err error) bool {
 }
 
 // synthesizeExtractJSON finds the JSON object in an answer that may be raw,
-// fenced, or wrapped in the model's prose. It scans for the first '{' and
-// returns the balanced object that ends it, respecting string literals and
-// escapes so a brace inside an excerpt's code cannot end it early. It returns
-// nil when the text holds no object.
+// fenced, or wrapped in the model's prose.
+//
+// A fenced block is where a model that fences its answer put the answer itself,
+// so the last valid object inside a fence wins over anything in the prose around
+// it. With no fenced object, it scans balanced {...} candidates from each '{'
+// until one is valid JSON, rather than stopping at the first brace: a model that
+// wrote `func f() { return }` before its answer would otherwise hand back a
+// fragment of its own prose. It returns nil when the text holds no valid object.
 func synthesizeExtractJSON(text string) []byte {
-	start := strings.IndexByte(text, '{')
-	if start < 0 {
-		return nil
+	var best []byte
+	for _, block := range synthesizeFencedBlocks(text) {
+		for start := 0; start < len(block); start++ {
+			if block[start] != '{' {
+				continue
+			}
+			obj, end := synthesizeBalancedObject(block, start)
+			if end < 0 {
+				break
+			}
+			if json.Valid(obj) {
+				best = obj
+			}
+			start = end
+		}
 	}
+	if best != nil {
+		return best
+	}
+	for start := 0; start < len(text); start++ {
+		if text[start] != '{' {
+			continue
+		}
+		obj, end := synthesizeBalancedObject(text, start)
+		if end < 0 {
+			return nil
+		}
+		if json.Valid(obj) {
+			return obj
+		}
+	}
+	return nil
+}
+
+// synthesizeFencedBlocks returns the bodies of the ``` fences in text, the
+// optional language tag on the opening line excluded. An unclosed fence is
+// ignored: it has no body the model finished writing.
+func synthesizeFencedBlocks(text string) []string {
+	var blocks []string
+	for i := 0; i < len(text); {
+		open := strings.Index(text[i:], "```")
+		if open < 0 {
+			break
+		}
+		open += i
+		bodyStart := open + 3
+		nl := strings.IndexByte(text[bodyStart:], '\n')
+		if nl < 0 {
+			break
+		}
+		bodyStart += nl + 1
+		close := strings.Index(text[bodyStart:], "```")
+		if close < 0 {
+			break
+		}
+		blocks = append(blocks, text[bodyStart:bodyStart+close])
+		i = bodyStart + close + 3
+	}
+	return blocks
+}
+
+// synthesizeBalancedObject returns the balanced {...} object starting at the
+// '{' at start, respecting string literals and escapes so a brace inside an
+// excerpt's code cannot end it early. end is the index of the closing '}', or
+// -1 when the object never closes.
+func synthesizeBalancedObject(text string, start int) (obj []byte, end int) {
 	depth := 0
 	inString := false
 	escaped := false
@@ -564,17 +656,17 @@ func synthesizeExtractJSON(text string) []byte {
 		case '}':
 			depth--
 			if depth == 0 {
-				return []byte(text[start : i+1])
+				return []byte(text[start : i+1]), i
 			}
 		}
 	}
-	return nil
+	return nil, -1
 }
 
 // synthesizeParse unmarshals and normalizes one answer, returning the report or
 // the exact reason it is not usable. The reason is what the repair turn is told
 // and what a caller sees after the retry, so it names the field that is wrong.
-func synthesizeParse(raw []byte, role string, ocr *acpwire.SynthesizeOCRContext) (acpwire.SynthesizeReportResult, error) {
+func synthesizeParse(raw []byte, role string, ocr *acpwire.SynthesizeOCRContext, review *acpwire.SynthesizeReviewContext) (acpwire.SynthesizeReportResult, error) {
 	var res acpwire.SynthesizeReportResult
 	if len(raw) == 0 {
 		return res, errors.New("the answer carried no JSON object")
@@ -640,7 +732,7 @@ func synthesizeParse(raw []byte, role string, ocr *acpwire.SynthesizeOCRContext)
 	}
 
 	if role == acpwire.SynthesizeRoleReviewer {
-		if err := synthesizeNormalizeReview(&res, outcome, ocr); err != nil {
+		if err := synthesizeNormalizeReview(&res, outcome, ocr, review); err != nil {
 			return res, err
 		}
 	} else {
@@ -767,7 +859,7 @@ func synthesizeNormalizeNarration(res *acpwire.SynthesizeReportResult, outcome s
 // dropped for being inconvenient: a nameless nit is dropped because it says
 // nothing, but a blocking or should-fix finding with no text at all rejects the
 // report, since silently losing it would let the change pass unreviewed.
-func synthesizeNormalizeReview(res *acpwire.SynthesizeReportResult, outcome string, ocr *acpwire.SynthesizeOCRContext) error {
+func synthesizeNormalizeReview(res *acpwire.SynthesizeReportResult, outcome string, ocr *acpwire.SynthesizeOCRContext, review *acpwire.SynthesizeReviewContext) error {
 	if outcome != acpwire.SynthesizeOutcomeComplete {
 		return nil
 	}
@@ -778,6 +870,10 @@ func synthesizeNormalizeReview(res *acpwire.SynthesizeReportResult, outcome stri
 		if res.Reason == "" {
 			return errors.New(`"inputsAccessible" is false, so a "reason" naming the input the reviewer could not read is required`)
 		}
+		// A reviewer that could not read an input has not reviewed the
+		// change, so any OCR adjudication it volunteered is about evidence
+		// it could not read and is dropped rather than carried.
+		res.OCRDispositions = nil
 		return nil
 	}
 	kept := make([]acpwire.SynthesizeFinding, 0, len(res.Findings))
@@ -812,20 +908,56 @@ func synthesizeNormalizeReview(res *acpwire.SynthesizeReportResult, outcome stri
 	// A completed review genuinely found nothing: the empty slice says so, and a
 	// consumer can tell it from "there was no review".
 	res.Findings = kept
-	answers := make([]acpwire.SynthesizeFindingAnswer, 0, len(res.FindingAnswers))
-	for _, answer := range res.FindingAnswers {
-		answer.ID = strings.TrimSpace(answer.ID)
-		if answer.ID == "" {
-			continue
-		}
-		answers = append(answers, answer)
-	}
-	if len(answers) == 0 {
-		answers = nil
+	answers, err := synthesizeNormalizeFindingAnswers(res.FindingAnswers, review)
+	if err != nil {
+		return err
 	}
 	res.FindingAnswers = answers
 	synthesizeNormalizeOCRDispositions(res, ocr, retained)
 	return nil
+}
+
+// synthesizeNormalizeFindingAnswers trims a repeat review's answers about
+// earlier findings, rejects an id listed twice with conflicting fixed values,
+// and requires every finding id the round asked about (design D5). A repeat
+// review that omits a required id has not answered the review, so the report
+// is refused and Attempt 2 repairs it rather than the bridge finding out later.
+func synthesizeNormalizeFindingAnswers(raw []acpwire.SynthesizeFindingAnswer, review *acpwire.SynthesizeReviewContext) ([]acpwire.SynthesizeFindingAnswer, error) {
+	answers := make([]acpwire.SynthesizeFindingAnswer, 0, len(raw))
+	fixed := make(map[string]bool, len(raw))
+	for _, answer := range raw {
+		answer.ID = strings.TrimSpace(answer.ID)
+		if answer.ID == "" {
+			continue
+		}
+		if prev, ok := fixed[answer.ID]; ok {
+			if prev != answer.Fixed {
+				return nil, fmt.Errorf(`findingAnswers lists id %q with conflicting "fixed" values: each id must appear once`, answer.ID)
+			}
+			continue
+		}
+		fixed[answer.ID] = answer.Fixed
+		answers = append(answers, answer)
+	}
+	if review != nil {
+		var missing []string
+		for _, id := range review.RequiredAnswers {
+			id = strings.TrimSpace(id)
+			if id == "" {
+				continue
+			}
+			if _, ok := fixed[id]; !ok {
+				missing = append(missing, id)
+			}
+		}
+		if len(missing) > 0 {
+			return nil, fmt.Errorf(`findingAnswers is missing the required finding id(s) %s: answer each one with "fixed": true or false`, strings.Join(missing, ", "))
+		}
+	}
+	if len(answers) == 0 {
+		answers = nil
+	}
+	return answers, nil
 }
 
 // synthesizeNormalizeOCRDispositions normalizes a reviewer's OCR adjudications
@@ -952,6 +1084,9 @@ func synthesizeClampNarration(n *acpwire.SynthesizeNarration) {
 		if !synthesizeExcerptPathOK(excerpt.Path) || !synthesizeExcerptLangOK(excerpt.Lang) {
 			continue
 		}
+		if strings.TrimSpace(excerpt.Code) == "" {
+			continue
+		}
 		excerpt.Code = synthesizeTruncateRunes(excerpt.Code, synthesizeMaxExcerptRunes)
 		kept = append(kept, excerpt)
 	}
@@ -1015,11 +1150,20 @@ func synthesizeTrimToTotal(n *acpwire.SynthesizeNarration) {
 			*part = synthesizeTruncateRunes(*part, lo)
 		}
 	}
-	for i := range n.Excerpts {
-		if n.Excerpts[i].Code == "" {
-			n.Excerpts = append(n.Excerpts[:i], n.Excerpts[i+1:]...)
-			i--
+	// An excerpt the shared cap left with no code is dropped in place rather
+	// than deleted while ranging over the slice: a mutating range over a
+	// shrinking slice panics on the next index once a non-last entry is
+	// removed.
+	kept := n.Excerpts[:0]
+	for _, excerpt := range n.Excerpts {
+		if excerpt.Code != "" {
+			kept = append(kept, excerpt)
 		}
+	}
+	if len(kept) == 0 {
+		n.Excerpts = nil
+	} else {
+		n.Excerpts = kept
 	}
 }
 
@@ -1207,7 +1351,7 @@ func synthesizeUserPrompt(params acpwire.SynthesizeReportParams) string {
 		}
 	}
 
-	if r := params.ReviewContext; r != nil && (r.BaseSHA != "" || r.HeadSHA != "" || len(r.EarlierFindings) > 0) {
+	if r := params.ReviewContext; r != nil && (r.BaseSHA != "" || r.HeadSHA != "" || len(r.EarlierFindings) > 0 || len(r.RequiredAnswers) > 0) {
 		b.WriteString("\n## The change under review\n")
 		if r.BaseSHA != "" || r.HeadSHA != "" {
 			fmt.Fprintf(&b, "Range: %s..%s\n", orNone(r.BaseSHA), orNone(r.HeadSHA))

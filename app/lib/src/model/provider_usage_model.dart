@@ -8,6 +8,10 @@ import '../client/contract.g.dart'
 import 'age.dart';
 import 'fleet_store.dart' show describeFailure;
 
+// The plan reading's own contract types, so a screen reads them from the
+// model lane and never reaches into client/ (test/boundary_test.dart).
+export '../client/contract.g.dart' show UsageBalance, UsageWindow;
+
 /// Subscription-plan readings for the Studio (usage UI design U1, §2.6).
 ///
 /// A reading is one provider's plan on one host: the windows it counts against,
@@ -64,6 +68,7 @@ class ProviderUsageModel extends ChangeNotifier {
     DateTime Function()? now,
     Timer Function(Duration, void Function())? timer,
   }) : _fixtureHosts = const [],
+       // ignore: prefer_initializing_formals
        _hostScope = hostScope,
        _now = now ?? DateTime.now,
        _timer = timer ?? _periodic {
@@ -116,7 +121,7 @@ class ProviderUsageModel extends ChangeNotifier {
   /// The hosts in the current scope, in host order.
   List<String> get _scopeHosts => _hostScope.isNotEmpty
       ? [_hostScope]
-      : (_allHosts?.call() ?? _fixtureHosts);
+      : (allHosts?.call() ?? _fixtureHosts);
 
   /// Every host in scope with its answer or failure, in host order. A host
   /// with neither has nothing to show and is left out.
@@ -215,7 +220,7 @@ class ProviderUsageModel extends ChangeNotifier {
 
   /// One host's answer, or why it gave none.
   Future<(String, ProviderUsageAnswer?, String?)> _read(String host) async {
-    final client = _clientFor?.call(host);
+    final client = clientFor?.call(host);
     if (client == null) return (host, null, null);
     try {
       return (host, await client.planUsage(), null);
@@ -278,7 +283,7 @@ class ProviderUsageModel extends ChangeNotifier {
 
   void _arm() {
     _timerHandle?.cancel();
-    _timerHandle = _timer(_every, () => unawaited(read()));
+    _timerHandle = _timer(every, () => unawaited(read()));
   }
 
   @override

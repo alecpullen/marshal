@@ -83,7 +83,12 @@ class TelemetryBar extends StatelessWidget {
     final e = Ember.of(context);
     return LayoutBuilder(
       builder: (context, constraints) {
-        final wideEnough = constraints.maxWidth >= Layout.narrow;
+        // Measured in the text's own units: at twice the size the bar needs
+        // twice the width for the same layout, so 800 real pixels is a
+        // 400-pixel bar and the spend and usage meters drop out.
+        final wideEnough =
+            constraints.maxWidth >=
+            Layout.narrow * MediaQuery.textScalerOf(context).scale(1);
         final hasSpend =
             wideEnough && (spendLabel != null || spendFraction != null);
         final hasUsage = wideEnough && usage != null;

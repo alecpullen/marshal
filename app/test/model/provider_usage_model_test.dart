@@ -8,8 +8,8 @@ import 'package:marshal_app/src/model/provider_usage_model.dart';
 
 /// A transport that answers the usage route with [answer] and records what was
 /// asked of it.
-class _Scripted implements Transport {
-  _Scripted(this.answer);
+class Scripted implements Transport {
+  Scripted(this.answer);
 
   /// One provider answer, or a status to fail with.
   Object answer;
@@ -52,7 +52,7 @@ Map<String, dynamic> providerBody({
 /// A model over [hosts] whose clients all answer [transport], with the clock
 /// pinned at [now] and the timer inert unless [onTick] captures its tick.
 ProviderUsageModel modelOn(
-  _Scripted transport, {
+  Scripted transport, {
   List<String> hosts = const ['local'],
   DateTime Function()? now,
   void Function(void Function())? onTick,
@@ -74,7 +74,7 @@ void main() {
   final at = DateTime.utc(2026, 12, 20, 10, 5);
 
   test('a read on construction fills the answer', () async {
-    final transport = _Scripted(
+    final transport = Scripted(
       usageBody([
         providerBody(
           windows: [
@@ -98,7 +98,7 @@ void main() {
 
   test('the fullest window is the largest across hosts, and a limited one '
       'is a fault', () async {
-    final local = _Scripted(
+    final local = Scripted(
       usageBody([
         providerBody(
           windows: [
@@ -107,7 +107,7 @@ void main() {
         ),
       ]),
     );
-    final studio = _Scripted(
+    final studio = Scripted(
       usageBody([
         providerBody(
           windows: [
@@ -130,7 +130,7 @@ void main() {
     expect(model.fullest!.fault, isTrue);
 
     // A limited window is a fault however full it is.
-    final limited = _Scripted(
+    final limited = Scripted(
       usageBody([
         providerBody(
           windows: [
@@ -145,7 +145,7 @@ void main() {
     expect(limitedModel.fullest!.fault, isTrue);
 
     // A window below 90% is not a fault.
-    final calm = _Scripted(
+    final calm = Scripted(
       usageBody([
         providerBody(
           windows: [
@@ -161,7 +161,7 @@ void main() {
   });
 
   test('a failed read keeps the last answer', () async {
-    final transport = _Scripted(
+    final transport = Scripted(
       usageBody([
         providerBody(
           windows: [
@@ -185,7 +185,7 @@ void main() {
   test('a reading older than ten minutes is stale, and a timer tick reads '
       'again', () async {
     late void Function() tick;
-    final transport = _Scripted(
+    final transport = Scripted(
       usageBody([
         providerBody(
           windows: [
@@ -216,7 +216,7 @@ void main() {
       ),
     ]);
     final aged = modelOn(
-      _Scripted(
+      Scripted(
         usageBody([
           providerBody(
             windows: [

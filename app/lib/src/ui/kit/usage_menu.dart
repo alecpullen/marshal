@@ -177,7 +177,7 @@ class UsageMenu extends StatelessWidget {
   Widget _row(BuildContext context, Ember e, UsageMenuRow row) {
     final plan = row.plan;
     final age = row.age;
-    final error = row.error;
+    final sentence = row.error;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -209,9 +209,9 @@ class UsageMenu extends StatelessWidget {
           const SizedBox(height: Space.s8),
           Text('Read $age ago', style: e.small.tint(e.muted)),
         ],
-        if (error != null && error.isNotEmpty) ...[
+        if (sentence != null && sentence.isNotEmpty) ...[
           const SizedBox(height: Space.s8),
-          Text('The last read failed: $error', style: e.small.tint(e.err)),
+          Text('The last read failed: $sentence', style: e.small.tint(e.err)),
         ],
       ],
     );

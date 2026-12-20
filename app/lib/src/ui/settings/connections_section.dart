@@ -159,7 +159,7 @@ class _PlanUsage extends StatelessWidget {
   Widget build(BuildContext context) {
     final e = Ember.of(context);
     final age = connection.usageAge;
-    final error = connection.usageError;
+    final sentence = connection.usageError;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -177,9 +177,9 @@ class _PlanUsage extends StatelessWidget {
         ],
         if (age != null && age.isNotEmpty)
           Text('Read $age ago', style: e.small.tint(e.muted)),
-        if (error != null && error.isNotEmpty) ...[
+        if (sentence != null && sentence.isNotEmpty) ...[
           const SizedBox(height: Space.s4),
-          Text('The last read failed: $error', style: e.small.tint(e.err)),
+          Text('The last read failed: $sentence', style: e.small.tint(e.err)),
         ],
       ],
     );

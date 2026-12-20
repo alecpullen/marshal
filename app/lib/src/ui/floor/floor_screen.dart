@@ -8,7 +8,6 @@ import '../../model/factory_priority.dart';
 import '../../model/floor_list_model.dart';
 import '../../model/floor_model.dart';
 import '../../model/floor_timeline_model.dart';
-import '../../client/contract.g.dart' show UsageBalance, UsageWindow;
 import '../../model/overview_model.dart' show HostCapacity;
 import '../../model/provider_usage_model.dart';
 import '../../model/rack_model.dart'

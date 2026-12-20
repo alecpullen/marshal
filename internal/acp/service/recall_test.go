@@ -1,0 +1,627 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"marshal/internal/acpwire"
+	"marshal/internal/app/config"
+	"marshal/internal/app/session"
+	"marshal/internal/db"
+	"marshal/internal/recall"
+)
+
+// recallClock is a frozen clock that ticks on each write so live messages have
+// distinct created_at values.
+type recallClock struct {
+	mu   sync.Mutex
+	base time.Time
+	step int
+}
+
+func (c *recallClock) tick() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.step++
+	return c.base.Add(time.Duration(c.step) * time.Second)
+}
+
+func (c *recallClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.base.Add(time.Duration(c.step) * time.Second)
+}
+
+func newRecallClock() *recallClock {
+	return &recallClock{base: time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)}
+}
+
+// recallSession builds a service session over one project and one session row.
+func recallSession(t *testing.T, database *db.DB, projectID int64, sessionID string, clock func() time.Time) (*Session, *session.State) {
+	t.Helper()
+	if err := database.CreateSession(sessionID, projectID, "recall test", time.Now().UTC()); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	state := session.New(config.Default(), t.TempDir(), time.Unix(100, 0), session.Persistence{
+		DB:        database,
+		SessionID: sessionID,
+		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}, session.WithClock(clock))
+	_, sess := New(Deps{State: state, ProjectID: projectID})
+	return sess, state
+}
+
+func recallArchive(t *testing.T, database *db.DB, generationID, sessionID string, seq int, turns []db.ArchivedTurn) {
+	t.Helper()
+	if err := database.BeginGeneration(db.Generation{
+		ID:        generationID,
+		SessionID: sessionID,
+		Seq:       seq,
+		StartedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("BeginGeneration: %v", err)
+	}
+	if err := database.ArchiveTurns(generationID, turns, 1024, time.Now().UTC()); err != nil {
+		t.Fatalf("ArchiveTurns: %v", err)
+	}
+}
+
+func hitContents(hits []acpwire.RecallHit) []string {
+	out := make([]string, len(hits))
+	for i, h := range hits {
+		out[i] = h.Ref.SessionID + ":" + h.Ref.Role + ":" + h.Ref.GenerationID + ":" + fmt.Sprint(h.Ref.MessageID)
+	}
+	return out
+}
+
+func TestRecallSearchesLiveAndArchiveOnce(t *testing.T) {
+	database, projectID := openHistoryTestDB(t)
+	clock := newRecallClock()
+	sess, state := recallSession(t, database, projectID, "s1", clock.tick)
+
+	state.AddMessage(session.RoleUser, "The daemon reconnect decision", session.ContentTypePlain)
+	state.AddMessage(session.RoleUser, "live only daemon reconnect note", session.ContentTypePlain)
+
+	now := time.Now().UTC()
+	recallArchive(t, database, "gen-1", "s1", 1, []db.ArchivedTurn{
+		{TurnSeq: 1, Role: "user", Content: "The daemon reconnect decision", CreatedAt: now},
+	})
+	recallArchive(t, database, "gen-2", "s1", 2, []db.ArchivedTurn{
+		{TurnSeq: 1, Role: "user", Content: "archive only daemon reconnect note", CreatedAt: now},
+	})
+
+	res, err := sess.Recall(context.Background(), "daemon reconnect", "")
+	if err != nil {
+		t.Fatalf("Recall: %v", err)
+	}
+	if len(res.Unavailable) != 0 {
+		t.Errorf("Unavailable = %v, want none", res.Unavailable)
+	}
+	if res.Total != 3 || len(res.Hits) != 3 {
+		t.Fatalf("Total = %d, hits = %d, want 3: %v", res.Total, len(res.Hits), hitContents(res.Hits))
+	}
+	byRole := map[string]acpwire.RecallRef{}
+	for _, h := range res.Hits {
+		if h.Ref.Live {
+			byRole["live-"+fmt.Sprint(h.Ref.MessageID)] = h.Ref
+		} else {
+			byRole["archived-"+h.Ref.GenerationID] = h.Ref
+		}
+	}
+	if _, ok := byRole["archived-gen-1"]; !ok {
+		t.Errorf("paired live/archived turn not returned once with archived identity: %v", hitContents(res.Hits))
+	}
+	if _, ok := byRole["archived-gen-2"]; !ok {
+		t.Errorf("archive-only hit missing: %v", hitContents(res.Hits))
+	}
+	liveFound := false
+	for key := range byRole {
+		if strings.HasPrefix(key, "live-") {
+			liveFound = true
+		}
+	}
+	if !liveFound {
+		t.Errorf("live-only hit missing: %v", hitContents(res.Hits))
+	}
+}
+
+func TestRecallEligibility(t *testing.T) {
+	database, projectID := openHistoryTestDB(t)
+	clock := newRecallClock()
+	sess, state := recallSession(t, database, projectID, "s1", clock.tick)
+
+	state.AddMessage(session.RoleUser, "eligibility target question", session.ContentTypePlain)
+	state.AddMessage(session.RoleAssistant, "eligibility target narration", session.ContentTypePlain)
+	state.AddMessageFinal(session.RoleAssistant, "eligibility target answer", session.ContentTypePlain)
+	if _, err := database.SaveMessage("s1", "tool", "eligibility target tool", "plain", clock.tick(), "", 0, false, 0); err != nil {
+		t.Fatalf("SaveMessage tool: %v", err)
+	}
+	if _, err := database.SaveMessage("s1", "user", "eligibility target markdown", "markdown", clock.tick(), "", 0, false, 0); err != nil {
+		t.Fatalf("SaveMessage markdown: %v", err)
+	}
+
+	now := time.Now().UTC()
+	recallArchive(t, database, "gen-1", "s1", 1, []db.ArchivedTurn{
+		{TurnSeq: 1, Role: "user", Content: "eligibility target archived question", CreatedAt: now},
+		{TurnSeq: 2, Role: "assistant", Content: "eligibility target archived tool call", ToolCalls: `{"name":"shell"}`, CreatedAt: now},
+		{TurnSeq: 3, Role: "assistant", Content: "eligibility target archived answer", CreatedAt: now},
+		{TurnSeq: 4, Role: "tool", Content: "eligibility target archived tool", CreatedAt: now},
+		{TurnSeq: 5, Role: "user", Content: "eligibility target archived second", CreatedAt: now},
+	})
+
+	res, err := sess.Recall(context.Background(), "eligibility target", "")
+	if err != nil {
+		t.Fatalf("Recall: %v", err)
+	}
+	if res.Total != 5 {
+		t.Fatalf("Total = %d, want 5: %v", res.Total, hitContents(res.Hits))
+	}
+	for _, h := range res.Hits {
+		if h.Ref.Role == "tool" {
+			t.Errorf("tool role appeared in hits: %+v", h)
+		}
+	}
+	// Opening any hit shows only eligible neighbours.
+	foundAnswer := false
+	for _, h := range res.Hits {
+		if !h.Ref.Live {
+			continue
+		}
+		ctxRes, err := sess.RecallContext(context.Background(), h.Ref, "")
+		if err != nil {
+			t.Fatalf("RecallContext: %v", err)
+		}
+		for _, turn := range ctxRes.Turns {
+			if strings.Contains(turn.Content, "narration") || turn.Content == "eligibility target tool" || strings.Contains(turn.Content, "markdown") {
+				t.Errorf("ineligible turn %q appeared in context", turn.Content)
+			}
+			if strings.Contains(turn.Content, "eligibility target answer") {
+				foundAnswer = true
+			}
+		}
+	}
+	if !foundAnswer {
+		t.Errorf("live answer context not found: %v", hitContents(res.Hits))
+	}
+
+	// Quote only eligible turns.
+	refs := make([]acpwire.RecallRef, 0, len(res.Hits))
+	for _, h := range res.Hits {
+		refs = append(refs, h.Ref)
+	}
+	quoteRes, err := sess.RecallQuote(context.Background(), refs, "")
+	if err != nil {
+		t.Fatalf("RecallQuote: %v", err)
+	}
+	if strings.Contains(quoteRes.Text, "narration") || strings.Contains(quoteRes.Text, "tool call") || strings.Contains(quoteRes.Text, "markdown") {
+		t.Errorf("quote included an ineligible turn: %q", quoteRes.Text)
+	}
+	if strings.Contains(quoteRes.Text, "eligibility target tool") {
+		t.Errorf("quote included the tool turn: %q", quoteRes.Text)
+	}
+}
+
+func TestRecallRankAndPage(t *testing.T) {
+	database, projectID := openHistoryTestDB(t)
+	clock := newRecallClock()
+	sess, state := recallSession(t, database, projectID, "s1", clock.tick)
+
+	for i := 1; i <= 24; i++ {
+		state.AddMessage(session.RoleUser, fmt.Sprintf("rank page phrase %d", i), session.ContentTypePlain)
+	}
+	state.AddMessage(session.RoleUser, "rank page phrase twice rank page phrase", session.ContentTypePlain)
+
+	res, err := sess.Recall(context.Background(), "rank page phrase", "")
+	if err != nil {
+		t.Fatalf("Recall: %v", err)
+	}
+	if res.Total != 25 {
+		t.Fatalf("Total = %d, want 25", res.Total)
+	}
+	if len(res.Hits) != 10 {
+		t.Fatalf("first page hits = %d, want 10", len(res.Hits))
+	}
+	if res.Hits[0].Score != 2 || !strings.Contains(res.Hits[0].Snippet.Match, "rank page phrase") {
+		t.Errorf("two-occurrence turn did not rank first: %+v", res.Hits[0])
+	}
+	if res.Hits[0].Ref.MessageID == 0 {
+		t.Errorf("top hit not live: %+v", res.Hits[0])
+	}
+	// Equal scores come newest first.
+	if !strings.Contains(res.Hits[1].Snippet.After, "24") && !strings.Contains(res.Hits[1].Snippet.Before, "24") {
+		t.Errorf("second hit should be the newest one-occurrence turn 24: %+v", res.Hits[1])
+	}
+
+	seen := map[int64]bool{}
+	cursor := ""
+	pages := 0
+	remaining := 25
+	for {
+		pageRes, err := sess.Recall(context.Background(), "rank page phrase", cursor)
+		if err != nil {
+			t.Fatalf("Recall page %d: %v", pages+1, err)
+		}
+		pages++
+		if len(pageRes.Hits) == 0 {
+			t.Fatalf("page %d returned no hits", pages)
+		}
+		for _, h := range pageRes.Hits {
+			if h.Ref.MessageID == 0 {
+				t.Fatalf("non-live hit in rank test: %+v", h)
+			}
+			if seen[h.Ref.MessageID] {
+				t.Errorf("hit %d appeared twice", h.Ref.MessageID)
+			}
+			seen[h.Ref.MessageID] = true
+		}
+		remaining -= len(pageRes.Hits)
+		cursor = pageRes.NextCursor
+		if cursor == "" {
+			break
+		}
+	}
+	if pages != 3 {
+		t.Errorf("pages = %d, want 3 (10/10/5)", pages)
+	}
+	if len(seen) != 25 || remaining != 0 {
+		t.Errorf("pagination covered %d hits, remaining %d, want 25/0", len(seen), remaining)
+	}
+}
+
+func TestRecallPartialCorpora(t *testing.T) {
+	database, projectID := openHistoryTestDB(t)
+	clock := newRecallClock()
+	sess, state := recallSession(t, database, projectID, "s1", clock.tick)
+
+	state.AddMessage(session.RoleUser, "partial corpora phrase live", session.ContentTypePlain)
+	recallArchive(t, database, "gen-1", "s1", 1, []db.ArchivedTurn{
+		{TurnSeq: 1, Role: "user", Content: "partial corpora phrase archived", CreatedAt: time.Now().UTC()},
+	})
+
+	// Make the live corpus unreadable; the archived hits must still return
+	// with the live corpus named.
+	if _, err := database.SQLDB().Exec(`ALTER TABLE messages RENAME TO messages_recall_off`); err != nil {
+		t.Fatalf("rename messages: %v", err)
+	}
+	res, err := sess.Recall(context.Background(), "partial corpora phrase", "")
+	if err != nil {
+		t.Fatalf("Recall with live unavailable: %v", err)
+	}
+	if len(res.Unavailable) != 1 || res.Unavailable[0] != "live" {
+		t.Errorf("Unavailable = %v, want [live]", res.Unavailable)
+	}
+	if res.Total != 1 || len(res.Hits) != 1 || !strings.Contains(res.Hits[0].Snippet.Before+res.Hits[0].Snippet.Match+res.Hits[0].Snippet.After, "archived") {
+		t.Errorf("partial result = %+v, want the archived hit", res)
+	}
+
+	// Make the archived corpus unreadable too: the call must error.
+	if _, err := database.SQLDB().Exec(`DROP TRIGGER IF EXISTS trg_generation_turns_fts_delete`); err != nil {
+		t.Fatalf("drop trigger: %v", err)
+	}
+	if _, err := database.SQLDB().Exec(`DROP TABLE generation_turns_fts`); err != nil {
+		t.Fatalf("drop fts: %v", err)
+	}
+	if _, err := sess.Recall(context.Background(), "partial corpora phrase", ""); err == nil {
+		t.Fatal("Recall with both corpora unavailable returned no error")
+	}
+}
+
+func TestRecallEmptyQueryMakesNoCall(t *testing.T) {
+	database, projectID := openHistoryTestDB(t)
+	clock := newRecallClock()
+	sess, _ := recallSession(t, database, projectID, "s1", clock.tick)
+
+	// Make both corpora unreadable: a blank query must still return
+	// ErrEmptyQuery, proving it read nothing.
+	if _, err := database.SQLDB().Exec(`ALTER TABLE messages RENAME TO messages_recall_off`); err != nil {
+		t.Fatalf("rename messages: %v", err)
+	}
+	if _, err := database.SQLDB().Exec(`DROP TRIGGER IF EXISTS trg_generation_turns_fts_delete`); err != nil {
+		t.Fatalf("drop trigger: %v", err)
+	}
+	if _, err := database.SQLDB().Exec(`DROP TABLE generation_turns_fts`); err != nil {
+		t.Fatalf("drop fts: %v", err)
+	}
+	_, err := sess.Recall(context.Background(), "   ", "")
+	if !errors.Is(err, recall.ErrEmptyQuery) {
+		t.Errorf("blank query err = %v, want ErrEmptyQuery", err)
+	}
+}
+
+func TestRecallContextBounds(t *testing.T) {
+	database, projectID := openHistoryTestDB(t)
+	clock := newRecallClock()
+	sess, _ := recallSession(t, database, projectID, "s1", clock.tick)
+
+	now := time.Now().UTC()
+	recallArchive(t, database, "gen-1", "s1", 1, []db.ArchivedTurn{
+		{TurnSeq: 1, Role: "user", Content: "ctx question 1", CreatedAt: now},
+		{TurnSeq: 2, Role: "assistant", Content: "ctx answer 1", CreatedAt: now},
+		{TurnSeq: 3, Role: "user", Content: "ctx question 2", CreatedAt: now},
+		{TurnSeq: 4, Role: "assistant", Content: "ctx answer 2", CreatedAt: now},
+		{TurnSeq: 5, Role: "user", Content: "ctx question 3", CreatedAt: now},
+		{TurnSeq: 6, Role: "assistant", Content: "ctx answer 3", CreatedAt: now},
+		{TurnSeq: 7, Role: "user", Content: "ctx question 4", CreatedAt: now},
+		{TurnSeq: 8, Role: "assistant", Content: "ctx answer 4", CreatedAt: now},
+	})
+	recallArchive(t, database, "gen-2", "s1", 2, []db.ArchivedTurn{
+		{TurnSeq: 1, Role: "user", Content: "ctx other question", CreatedAt: now},
+		{TurnSeq: 2, Role: "assistant", Content: "ctx other answer", CreatedAt: now},
+	})
+
+	refOf := func(gen string, genSeq, turnSeq int, role string) acpwire.RecallRef {
+		return acpwire.RecallRef{
+			SessionID:     "s1",
+			GenerationID:  gen,
+			GenerationSeq: genSeq,
+			TurnSeq:       turnSeq,
+			Role:          role,
+			CreatedAt:     now.Format(time.RFC3339),
+		}
+	}
+
+	// Middle of the generation: one before and one after.
+	res, err := sess.RecallContext(context.Background(), refOf("gen-1", 1, 3, "user"), "")
+	if err != nil {
+		t.Fatalf("RecallContext middle: %v", err)
+	}
+	if len(res.Turns) != 3 {
+		t.Fatalf("middle context turns = %d, want 3: %+v", len(res.Turns), res.Turns)
+	}
+	if res.Turns[0].Content != "ctx answer 1" || res.Turns[1].Content != "ctx question 2" || res.Turns[2].Content != "ctx answer 2" {
+		t.Errorf("middle context = %+v", res.Turns)
+	}
+	if !res.Turns[1].Matched {
+		t.Errorf("matched turn not marked: %+v", res.Turns[1])
+	}
+	if res.Turns[0].Matched || res.Turns[2].Matched {
+		t.Errorf("neighbour marked matched: %+v", res.Turns)
+	}
+	if !res.MoreBefore || !res.MoreAfter {
+		t.Errorf("middle flags = before:%v after:%v, want both true", res.MoreBefore, res.MoreAfter)
+	}
+	for _, turn := range res.Turns {
+		if strings.Contains(turn.Content, "ctx other") {
+			t.Errorf("context crossed a generation boundary: %+v", turn)
+		}
+	}
+
+	// First turn of the generation: no before neighbour, never crossing into
+	// another generation.
+	res, err = sess.RecallContext(context.Background(), refOf("gen-1", 1, 1, "user"), "")
+	if err != nil {
+		t.Fatalf("RecallContext first: %v", err)
+	}
+	if len(res.Turns) != 2 || res.MoreBefore || !res.MoreAfter {
+		t.Errorf("first context = %+v, want 2 turns, no before, more after", res)
+	}
+	// Last turn: no after neighbour.
+	res, err = sess.RecallContext(context.Background(), refOf("gen-1", 1, 8, "assistant"), "")
+	if err != nil {
+		t.Fatalf("RecallContext last: %v", err)
+	}
+	if len(res.Turns) != 2 || !res.MoreBefore || res.MoreAfter {
+		t.Errorf("last context = %+v, want 2 turns, more before, no after", res)
+	}
+
+	// LoadMore after from the first turn returns five and sets MoreAfter.
+	res, err = sess.RecallContext(context.Background(), refOf("gen-1", 1, 1, "user"), "after")
+	if err != nil {
+		t.Fatalf("RecallContext load more after: %v", err)
+	}
+	if len(res.Turns) != 5 {
+		t.Errorf("load more after turns = %d, want 5", len(res.Turns))
+	}
+	if !res.MoreAfter {
+		t.Errorf("load more after MoreAfter = false, want true")
+	}
+	if res.Turns[0].Content != "ctx answer 1" {
+		t.Errorf("load more after first turn = %q, want ctx answer 1", res.Turns[0].Content)
+	}
+
+	// LoadMore before from ctx question 4 returns five and sets MoreBefore.
+	res, err = sess.RecallContext(context.Background(), refOf("gen-1", 1, 7, "user"), "before")
+	if err != nil {
+		t.Fatalf("RecallContext load more before: %v", err)
+	}
+	if len(res.Turns) != 5 || !res.MoreBefore {
+		t.Errorf("load more before = %d turns, moreBefore=%v, want 5 and true", len(res.Turns), res.MoreBefore)
+	}
+	if res.Turns[len(res.Turns)-1].Content != "ctx answer 3" {
+		t.Errorf("load more before last turn = %q, want ctx answer 3", res.Turns[len(res.Turns)-1].Content)
+	}
+
+	// The second generation resolves on its own and never includes gen-1.
+	res, err = sess.RecallContext(context.Background(), refOf("gen-2", 2, 1, "user"), "")
+	if err != nil {
+		t.Fatalf("RecallContext gen-2: %v", err)
+	}
+	if len(res.Turns) != 2 || res.Turns[0].Content != "ctx other question" || res.Turns[1].Content != "ctx other answer" {
+		t.Errorf("gen-2 context = %+v", res.Turns)
+	}
+	for _, turn := range res.Turns {
+		if strings.Contains(turn.Content, "ctx question") || strings.Contains(turn.Content, "ctx answer") {
+			t.Errorf("gen-2 context crossed a generation boundary: %+v", turn)
+		}
+	}
+}
+
+func TestRecallStaleSourceRefused(t *testing.T) {
+	database, projectID := openHistoryTestDB(t)
+	clock := newRecallClock()
+	sess, state := recallSession(t, database, projectID, "s1", clock.tick)
+
+	state.AddMessage(session.RoleUser, "stale live turn", session.ContentTypePlain)
+	recallArchive(t, database, "gen-1", "s1", 1, []db.ArchivedTurn{
+		{TurnSeq: 1, Role: "user", Content: "stale archived turn", CreatedAt: time.Now().UTC()},
+	})
+	now := time.Now().UTC()
+
+	// A guessed turn of our own generation is refused.
+	if _, err := sess.RecallContext(context.Background(), acpwire.RecallRef{
+		SessionID: "s1", GenerationID: "gen-1", GenerationSeq: 1, TurnSeq: 999, Role: "user",
+	}, ""); !errors.Is(err, recall.ErrSourceUnavailable) {
+		t.Errorf("guessed turn err = %v, want ErrSourceUnavailable", err)
+	}
+
+	// A ref naming another project's session is refused, even though that
+	// session and generation exist.
+	otherProject, err := database.GetOrCreateProject("/other-repo", "other-repo")
+	if err != nil {
+		t.Fatalf("GetOrCreateProject other: %v", err)
+	}
+	if err := database.CreateSession("s2", otherProject, "other", now); err != nil {
+		t.Fatalf("CreateSession other: %v", err)
+	}
+	otherMsg, err := database.SaveMessage("s2", "user", "other project live", "plain", now, "", 0, false, 0)
+	if err != nil {
+		t.Fatalf("SaveMessage other: %v", err)
+	}
+	recallArchive(t, database, "gen-other", "s2", 1, []db.ArchivedTurn{
+		{TurnSeq: 1, Role: "user", Content: "other project archived", CreatedAt: now},
+	})
+	otherRef := acpwire.RecallRef{
+		SessionID: "s2", GenerationID: "gen-other", GenerationSeq: 1, TurnSeq: 1, Role: "user",
+	}
+	if _, err := sess.RecallContext(context.Background(), otherRef, ""); !errors.Is(err, recall.ErrSourceUnavailable) {
+		t.Errorf("other project archived context err = %v, want ErrSourceUnavailable", err)
+	}
+	if _, err := sess.RecallQuote(context.Background(), []acpwire.RecallRef{otherRef}, ""); !errors.Is(err, recall.ErrSourceUnavailable) {
+		t.Errorf("other project archived quote err = %v, want ErrSourceUnavailable", err)
+	}
+	otherLiveRef := acpwire.RecallRef{
+		SessionID: "s2", MessageID: otherMsg, Role: "user", Live: true,
+	}
+	if _, err := sess.RecallContext(context.Background(), otherLiveRef, ""); !errors.Is(err, recall.ErrSourceUnavailable) {
+		t.Errorf("other project live context err = %v, want ErrSourceUnavailable", err)
+	}
+	if _, err := sess.RecallQuote(context.Background(), []acpwire.RecallRef{otherLiveRef}, ""); !errors.Is(err, recall.ErrSourceUnavailable) {
+		t.Errorf("other project live quote err = %v, want ErrSourceUnavailable", err)
+	}
+
+	// Deleting the session makes its live and archived refs unavailable.
+	if _, err := database.SQLDB().Exec(`DELETE FROM agent_sessions WHERE id = ?`, "s1"); err != nil {
+		t.Fatalf("delete session: %v", err)
+	}
+	if _, err := sess.RecallContext(context.Background(), acpwire.RecallRef{
+		SessionID: "s1", MessageID: 1, Role: "user", Live: true,
+	}, ""); !errors.Is(err, recall.ErrSourceUnavailable) {
+		t.Errorf("deleted session live context err = %v, want ErrSourceUnavailable", err)
+	}
+	if _, err := sess.RecallQuote(context.Background(), []acpwire.RecallRef{{
+		SessionID: "s1", MessageID: 1, Role: "user", Live: true,
+	}}, ""); !errors.Is(err, recall.ErrSourceUnavailable) {
+		t.Errorf("deleted session live quote err = %v, want ErrSourceUnavailable", err)
+	}
+	if _, err := sess.RecallContext(context.Background(), acpwire.RecallRef{
+		SessionID: "s1", GenerationID: "gen-1", GenerationSeq: 1, TurnSeq: 1, Role: "user",
+	}, ""); !errors.Is(err, recall.ErrSourceUnavailable) {
+		t.Errorf("deleted session archived context err = %v, want ErrSourceUnavailable", err)
+	}
+}
+
+func TestRecallQuoteAppendsCitesAndCaps(t *testing.T) {
+	database, projectID := openHistoryTestDB(t)
+	clock := newRecallClock()
+	sess, _ := recallSession(t, database, projectID, "s1", clock.tick)
+
+	now := time.Now().UTC()
+	big := strings.Repeat("é", 5000) // 10000 bytes, over QuoteMax
+	recallArchive(t, database, "gen-1", "s1", 1, []db.ArchivedTurn{
+		{TurnSeq: 1, Role: "user", Content: "quote first turn", CreatedAt: now},
+		{TurnSeq: 2, Role: "assistant", Content: "quote answer turn", CreatedAt: now},
+		{TurnSeq: 3, Role: "user", Content: big, CreatedAt: now},
+		{TurnSeq: 4, Role: "user", Content: "quote later selection", CreatedAt: now},
+	})
+
+	ref := func(turnSeq int, role string) acpwire.RecallRef {
+		return acpwire.RecallRef{
+			SessionID: "s1", GenerationID: "gen-1", GenerationSeq: 1,
+			TurnSeq: turnSeq, Role: role, CreatedAt: now.Format(time.RFC3339),
+		}
+	}
+
+	// Existing draft is kept; each selected turn is cited in selection order.
+	res, err := sess.RecallQuote(context.Background(), []acpwire.RecallRef{
+		ref(1, "user"), ref(2, "assistant"),
+	}, "existing draft")
+	if err != nil {
+		t.Fatalf("RecallQuote: %v", err)
+	}
+	if !strings.HasPrefix(res.Text, "existing draft\n\n") {
+		t.Errorf("existing draft not preserved: %q", res.Text)
+	}
+	c1 := "[session s1 · generation 1 · turn 1 · user]"
+	c2 := "[session s1 · generation 1 · turn 2 · assistant]"
+	if !strings.Contains(res.Text, c1) || !strings.Contains(res.Text, c2) {
+		t.Errorf("citations missing: %q", res.Text)
+	}
+	if strings.Index(res.Text, c1) > strings.Index(res.Text, c2) {
+		t.Errorf("selection order not preserved: %q", res.Text)
+	}
+	if !strings.Contains(res.Text, "quote first turn") || !strings.Contains(res.Text, "quote answer turn") {
+		t.Errorf("quoted turns missing: %q", res.Text)
+	}
+
+	// The cap cuts the crossing turn visibly and counts later selections.
+	res, err = sess.RecallQuote(context.Background(), []acpwire.RecallRef{
+		ref(3, "user"), ref(4, "user"),
+	}, "")
+	if err != nil {
+		t.Fatalf("RecallQuote cap: %v", err)
+	}
+	if !res.Truncated {
+		t.Errorf("Truncated = false, want true")
+	}
+	if res.Omitted != 1 {
+		t.Errorf("Omitted = %d, want 1", res.Omitted)
+	}
+	if !strings.Contains(res.Text, recall.QuoteTruncatedMarker) {
+		t.Errorf("truncation marker missing: %q", res.Text)
+	}
+	if strings.ContainsRune(res.Text, '\uFFFD') {
+		t.Errorf("truncation split a rune")
+	}
+	if strings.Contains(res.Text, "quote later selection") {
+		t.Errorf("omitted later turn was quoted: %q", res.Text)
+	}
+
+	// A full 8 KiB draft leaves no room: the failure leaves the draft alone.
+	fullDraft := strings.Repeat("x", recall.QuoteMax)
+	if _, err := sess.RecallQuote(context.Background(), []acpwire.RecallRef{ref(1, "user")}, fullDraft); !errors.Is(err, recall.ErrNoRoom) {
+		t.Errorf("full draft err = %v, want ErrNoRoom", err)
+	}
+}
+
+func TestRecallMakesNoModelCall(t *testing.T) {
+	database, projectID := openHistoryTestDB(t)
+	clock := newRecallClock()
+	// No provider or runner is wired into Deps: any provider lookup would fail.
+	sess, state := recallSession(t, database, projectID, "s1", clock.tick)
+
+	state.AddMessage(session.RoleUser, "no model call live", session.ContentTypePlain)
+	recallArchive(t, database, "gen-1", "s1", 1, []db.ArchivedTurn{
+		{TurnSeq: 1, Role: "user", Content: "no model call archived", CreatedAt: time.Now().UTC()},
+	})
+
+	res, err := sess.Recall(context.Background(), "no model call", "")
+	if err != nil {
+		t.Fatalf("Recall: %v", err)
+	}
+	if len(res.Hits) == 0 {
+		t.Fatalf("no hits: %+v", res)
+	}
+	if _, err := sess.RecallContext(context.Background(), res.Hits[0].Ref, ""); err != nil {
+		t.Fatalf("RecallContext: %v", err)
+	}
+	if _, err := sess.RecallQuote(context.Background(), []acpwire.RecallRef{res.Hits[0].Ref}, ""); err != nil {
+		t.Fatalf("RecallQuote: %v", err)
+	}
+}

@@ -392,8 +392,8 @@ class _ItemAsksState extends State<ItemAsks> {
     // against, and each one opens its own item (factory reliability 10).
     final detailParts = <Widget>[
       if (convergence != null) ConvergenceFindings(view: convergence),
-      if (orderDetail != null) orderDetail,
-      if (answerField != null) answerField,
+      ?orderDetail,
+      ?answerField,
     ];
     final detail = detailParts.isEmpty
         ? null

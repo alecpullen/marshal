@@ -22,9 +22,26 @@ String? sharingWords(ThreadViewState view) => switch (view.sharing) {
   DraftSharing.local => null,
   DraftSharing.shared => null,
   DraftSharing.saving => null,
-  DraftSharing.failed => 'This reply is on this device only — not saved yet.',
+  DraftSharing.failed => 'This reply is on this device only, not saved yet.',
   DraftSharing.conflict => 'Another device edited this reply.',
 };
+
+/// What became of the draft's last send, in the composer's and the receipt
+/// model's own words (design.md D4): sending, sent, delivered, already sent,
+/// not sent, delivery unknown or conflicting.
+///
+/// It is a free function, as [sharingWords] is, so the words a test asserts
+/// and the line the composer draws are the same words. A submission is never
+/// an acknowledgement: only the bridge's own answer says "Sent", and
+/// "Delivered" is its own report that the send reached the runtime — a
+/// receipt's `dispatched` or `completed`, which [ComposerModel.sendDelivered]
+/// carries.
+String sendStandingWords(PendingSend pending, {required bool delivered}) {
+  if (pending.standing == SendStanding.accepted && delivered) {
+    return 'Delivered';
+  }
+  return pending.standing.words;
+}
 
 /// A thread's composer (design-system.md §5): the kit's `Composer`, bound to
 /// the thread's draft and to [ComposerModel]'s routes.
@@ -312,7 +329,7 @@ class _ThreadComposerState extends State<ThreadComposer> {
                 Padding(
                   padding: const EdgeInsets.only(top: Space.s4),
                   child: Text(
-                    pending.standing.words,
+                    sendStandingWords(pending, delivered: model.sendDelivered),
                     style: e.small.tint(_standingTone(e, pending.standing)),
                   ),
                 ),

@@ -854,7 +854,7 @@ void main() {
     await tester.pump();
 
     expect(
-      find.text('Unavailable — not reported by the host'),
+      find.text('Unavailable, not reported by the host'),
       findsOneWidget,
       reason: 'the trust row names the host, not the project',
     );

@@ -2036,4 +2036,133 @@ void main() {
       expect(find.text(reference.label), findsNothing);
     },
   );
+
+  // ── The panel keeps the conversation (supervisor D1) ────────────────────
+  //
+  // The transcript, the composer and the thread's view state stay mounted
+  // independently of the panel's toggle, tabs and sheet: what a person typed,
+  // and where they read, is never lost while the panel moves around them.
+
+  testWidgets('an unsent draft survives the panel’s toggle, tabs and sheet', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final model = MarshalModel.seeded(
+      host: 'local',
+      draft: 'd-1',
+      now: () => now,
+    );
+    addTearDown(model.dispose);
+    model.viewFor(MarshalModel.viewKeyForDraft('d-1')).draft = 'Unsent words';
+
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: MarshalPlace(model: model, host: 'local', now: now),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Unsent words'), findsOneWidget);
+
+    // Toggling the panel off and on, and switching its tabs, never rebuilds
+    // the composer the draft is typed in.
+    await tester.tap(find.text('Work'));
+    await tester.pump();
+    expect(find.text('Unsent words'), findsOneWidget);
+    await tester.tap(find.text('Work'));
+    await tester.pump();
+    await tester.tap(find.text('Panel'));
+    await tester.pump();
+    expect(find.text('Unsent words'), findsOneWidget);
+    await tester.tap(find.text('Panel'));
+    await tester.pump();
+    expect(find.text('Unsent words'), findsOneWidget);
+
+    // On a phone the panel is one sheet over the conversation, and dismissing
+    // it restores the composer with the draft it held.
+    tester.view.physicalSize = const Size(390, 800);
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: MarshalPlace(model: model, host: 'local', now: now),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Unsent words'), findsOneWidget);
+    await tester.tap(find.text('Panel'));
+    await tester.pumpAndSettle();
+    expect(find.text('Overview'), findsOneWidget);
+    await tester.tap(find.byIcon(Glyphs.xmark));
+    await tester.pumpAndSettle();
+    expect(find.text('Overview'), findsNothing);
+    expect(find.text('Unsent words'), findsOneWidget);
+    expect(
+      model.viewFor(MarshalModel.viewKeyForDraft('d-1')).draft,
+      'Unsent words',
+    );
+  });
+
+  testWidgets('the transcript keeps its scroll through the panel’s toggles', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final model = MarshalModel.seeded(
+      host: 'local',
+      task: panelTask(),
+      now: () => now,
+    );
+    addTearDown(model.dispose);
+
+    // The transcript the shell provides: its own scroll position outlives every
+    // rebuild of the panel beside it.
+    final scroll = ScrollController();
+    addTearDown(scroll.dispose);
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: MarshalPlace(
+          model: model,
+          host: 'local',
+          now: now,
+          transcript: SizedBox(
+            height: 400,
+            child: ListView.builder(
+              controller: scroll,
+              itemCount: 40,
+              itemBuilder: (context, i) =>
+                  SizedBox(height: 32, child: Text('Line $i')),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    await tester.drag(find.text('Line 1'), const Offset(0, -200));
+    await tester.pumpAndSettle();
+    final offset = scroll.offset;
+    expect(offset, greaterThan(0));
+
+    // Hiding the panel, showing it again and changing its tabs never rebuilds
+    // the transcript or moves the reading anchor.
+    await tester.tap(find.text('Panel'));
+    await tester.pump();
+    expect(scroll.offset, offset);
+    await tester.tap(find.text('Panel'));
+    await tester.pump();
+    expect(scroll.offset, offset);
+    await tester.tap(find.text('Work'));
+    await tester.pump();
+    expect(scroll.offset, offset);
+    await tester.tap(find.text('Overview'));
+    await tester.pump();
+    expect(scroll.offset, offset);
+    expect(find.text('Line 0'), findsNothing);
+  });
 }

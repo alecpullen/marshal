@@ -27815,7 +27815,10 @@ class Schedule {
     this.ref,
     this.inputs,
     required this.cron,
+    this.timezone,
     required this.enabled,
+    this.nextRun,
+    this.diagnostic,
     this.lastRun,
     this.lastRunAgent,
     this.lastResult,
@@ -27832,7 +27835,19 @@ class Schedule {
   final String? ref;
   final Map<String, String>? inputs;
   final String cron;
+  /// Timezone is the optional IANA timezone the cron is evaluated in
+  /// (for example "Australia/Sydney"). Empty or "UTC" means UTC, which
+  /// is what a schedule stored before the field existed runs in.
+  final String? timezone;
   final bool enabled;
+  /// NextRun is the next UTC instant the schedule will fire, computed on
+  /// read for an enabled schedule that is valid. A client reading it must
+  /// allow for its absence.
+  final String? nextRun;
+  /// Diagnostic says what is wrong with a schedule that cannot run — a
+  /// recipe, repo, cron or timezone it names is gone or invalid — so a
+  /// broken one is visible before it fails. Computed on read.
+  final String? diagnostic;
   final String? lastRun;
   final String? lastRunAgent;
   final String? lastResult;
@@ -27852,7 +27867,10 @@ class Schedule {
         (value) => value as String,
       ),
       cron: json['cron'] as String,
+      timezone: json['timezone'] as String?,
       enabled: json['enabled'] as bool,
+      nextRun: json['nextRun'] as String?,
+      diagnostic: json['diagnostic'] as String?,
       lastRun: json['lastRun'] as String?,
       lastRunAgent: json['lastRunAgent'] as String?,
       lastResult: json['lastResult'] as String?,
@@ -27878,7 +27896,16 @@ class Schedule {
       json['inputs'] = inputs!;
     }
     json['cron'] = cron;
+    if (timezone != null) {
+      json['timezone'] = timezone;
+    }
     json['enabled'] = enabled;
+    if (nextRun != null) {
+      json['nextRun'] = nextRun;
+    }
+    if (diagnostic != null) {
+      json['diagnostic'] = diagnostic;
+    }
     if (lastRun != null) {
       json['lastRun'] = lastRun;
     }
@@ -30388,6 +30415,7 @@ enum DeltaKind {
   deltaProjectAdded('project_added'),
   deltaInbox('inbox'),
   deltaPull('pull'),
+  deltaSchedules('schedules'),
   deltaSessions('sessions'),
   deltaFactoryItem('factory_item'),
   unknown('unknown');
@@ -30799,6 +30827,47 @@ class SessionsDelta {
     final json = <String, dynamic>{};
     json['kind'] = rawEnums['kind'] ?? kind.wire;
     json['project'] = project;
+    return json;
+  }
+}
+
+/// SchedulesDelta is a "schedules" fleet delta: a schedule was saved or
+/// deleted, or a scheduled run's result changed. The delta names the schedule
+/// when one is known and carries no rows, so read GET /api/schedules again.
+class SchedulesDelta {
+  const SchedulesDelta({
+    required this.kind,
+    this.scheduleID,
+    this.rawEnums = const {},
+  });
+
+  final DeltaKind kind;
+  final String? scheduleID;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory SchedulesDelta.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final kindWire = json['kind'] as String;
+    final kind = DeltaKind.fromWire(kindWire);
+    if (kind == DeltaKind.unknown) {
+      rawEnums['kind'] = kindWire;
+    }
+    return SchedulesDelta(
+      kind: kind,
+      scheduleID: json['scheduleId'] as String?,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['kind'] = rawEnums['kind'] ?? kind.wire;
+    if (scheduleID != null) {
+      json['scheduleId'] = scheduleID;
+    }
     return json;
   }
 }

@@ -97,6 +97,10 @@ import 'package:marshal_app/src/model/host_grants_model.dart';
 import 'package:marshal_app/src/model/hosts_model.dart';
 import 'package:marshal_app/src/model/library_model.dart';
 import 'package:marshal_app/src/model/marshal_model.dart';
+import 'package:marshal_app/src/model/marshal_activity.dart';
+import 'package:marshal_app/src/model/marshal_blocker.dart';
+import 'package:marshal_app/src/model/marshal_supervisor.dart';
+import 'package:marshal_app/src/model/marshal_work.dart';
 import 'package:marshal_app/src/model/models_model.dart';
 import 'package:marshal_app/src/model/network_model.dart';
 import 'package:marshal_app/src/model/secrets_model.dart';
@@ -169,7 +173,13 @@ import 'package:marshal_app/src/ui/settings/agents_section.dart';
 import 'package:marshal_app/src/ui/settings/agent_registry_sheet.dart';
 import 'package:marshal_app/src/ui/settings/settings_place.dart';
 import 'package:marshal_app/src/ui/inbox/inbox.dart';
+import 'package:marshal_app/src/ui/marshal/activity_panel.dart';
+import 'package:marshal_app/src/ui/marshal/blocker_detail.dart';
 import 'package:marshal_app/src/ui/marshal/marshal_place.dart';
+import 'package:marshal_app/src/ui/marshal/supervisor_overview.dart';
+import 'package:marshal_app/src/ui/marshal/supervisor_panel.dart';
+import 'package:marshal_app/src/ui/marshal/work_panel.dart';
+import 'package:marshal_app/src/ui/marshal/worker_detail.dart';
 import 'package:marshal_app/src/ui/inspector/changes_tab.dart';
 import 'package:marshal_app/src/ui/inspector/files_tab.dart';
 import 'package:marshal_app/src/ui/inspector/inspect_tab.dart';
@@ -2845,6 +2855,76 @@ final screens = <ScreenCase>[
       for (final kind in requiredStates)
         kind: () => _marshalAccessPlace(state: kind),
     },
+  ),
+  ScreenCase(
+    name: 'marshal · supervisor overview',
+    ready: () => _supervisorScreen(SupervisorView.overview),
+    states: _supervisorStates(),
+  ),
+  ScreenCase(
+    name: 'marshal · supervisor overview · loading',
+    ready: () => _supervisorScreen(SupervisorView.overview, loading: true),
+    states: _supervisorStates(),
+  ),
+  ScreenCase(
+    name: 'marshal · supervisor overview · empty',
+    ready: () => _supervisorScreen(
+      SupervisorView.overview,
+      snapshot: _supervisorSnapshot(allClear: true),
+    ),
+    states: _supervisorStates(),
+  ),
+  ScreenCase(
+    name: 'marshal · supervisor overview · error',
+    ready: () => _supervisorScreen(
+      SupervisorView.overview,
+      failure: 'The read failed: the host did not answer',
+    ),
+    states: _supervisorStates(),
+  ),
+  ScreenCase(
+    name: 'marshal · supervisor overview · cached',
+    ready: () => _supervisorScreen(
+      SupervisorView.overview,
+      snapshot: _supervisorSnapshot(cached: true),
+    ),
+    states: _supervisorStates(),
+  ),
+  ScreenCase(
+    name: 'marshal · supervisor work',
+    ready: () => _supervisorScreen(SupervisorView.work),
+    states: _supervisorStates(),
+  ),
+  ScreenCase(
+    name: 'marshal · supervisor work · detail',
+    ready: () => _supervisorScreen(
+      SupervisorView.work,
+      selected: _supervisorWork().items.firstWhere((item) => item.id == '05'),
+    ),
+    states: _supervisorStates(),
+  ),
+  ScreenCase(
+    name: 'marshal · supervisor work · limits',
+    ready: () => _supervisorScreen(
+      SupervisorView.work,
+      work: _supervisorWork(limited: true),
+    ),
+    states: _supervisorStates(),
+  ),
+  ScreenCase(
+    name: 'marshal · supervisor activity',
+    ready: () => _supervisorScreen(SupervisorView.activity),
+    states: _supervisorStates(),
+  ),
+  ScreenCase(
+    name: 'marshal · blocker detail',
+    ready: _blockerDetail,
+    states: _supervisorStates(),
+  ),
+  ScreenCase(
+    name: 'marshal · worker detail',
+    ready: _workerDetail,
+    states: _supervisorStates(),
   ),
   ScreenCase(
     name: 'overview',
@@ -5840,6 +5920,458 @@ Widget _marshalAccessPlace({StateKind? state}) {
     ),
   );
 }
+
+/// One supervisor attention row the Overview fixture draws.
+SupervisorAttention _supervisorAttention() => SupervisorAttention(
+  key: 'ask|d-a|a-1|ask',
+  kind: MarshalEntryKind.ask,
+  text: 'Approve the push',
+  age: const Duration(minutes: 2),
+  host: 'alpha',
+  instance: 'd-a',
+  projectId: 'p-a',
+  projectRoot: '/home/u/alpha',
+  sourceKind: 'agent',
+  sourceId: 'a-1',
+  place: const Place(PlaceKind.thread, host: 'alpha', id: 'a-1'),
+);
+
+/// The supervisor snapshot the Overview fixture screens draw.
+SupervisorSnapshot _supervisorSnapshot({
+  bool allClear = false,
+  bool cached = false,
+}) => SupervisorSnapshot(
+  scope: const MarshalScope(
+    servingHost: 'alpha',
+    servingInstance: 'd-a',
+    kind: MarshalScopeKind.task,
+    taskId: 't-1',
+    hostLocal: false,
+    entries: [
+      MarshalScopeEntry(
+        instance: 'd-a',
+        host: 'alpha',
+        projectId: 'p-a',
+        projectRoot: '/home/u/alpha',
+      ),
+    ],
+    unresolved: [],
+  ),
+  observedAt: shellNow,
+  readAt: shellNow,
+  age: const Duration(minutes: 3),
+  attention: allClear ? const [] : [_supervisorAttention()],
+  sources: cached
+      ? const [
+          SupervisorSource(
+            instance: 'd-a',
+            source: MarshalSource(
+              freshness: MarshalFreshness.unauthorized,
+              reason: 'Reading it was refused',
+              projectId: 'p-a',
+              host: 'alpha',
+            ),
+          ),
+        ]
+      : const [],
+  hosts: [
+    SupervisorHost(
+      host: 'alpha',
+      instance: 'd-a',
+      reach: HostReach.live,
+      lastContact: shellNow,
+      sources: const [],
+      lanes: const SupervisorLanes(
+        host: 'alpha',
+        instance: 'd-a',
+        occupied: 4,
+        known: 5,
+        read: true,
+      ),
+    ),
+  ],
+  assignments: const [],
+  assignmentsAt: shellNow,
+  assignmentsFailure: null,
+  totals: const SupervisorFactoryTotals(
+    running: 4,
+    queued: 3,
+    waiting: 2,
+    blocked: 1,
+    inReview: 5,
+  ),
+  capacity: const SupervisorCapacity(
+    occupied: 5,
+    known: 8,
+    hostWide: false,
+    owners: [
+      SupervisorLanes(
+        host: 'alpha',
+        instance: 'd-a',
+        occupied: 4,
+        known: 5,
+        read: true,
+      ),
+      SupervisorLanes(
+        host: 'beta',
+        instance: 'd-b',
+        occupied: 1,
+        known: 3,
+        read: true,
+      ),
+    ],
+  ),
+  allClear: allClear,
+  partial: cached,
+  limited: cached,
+  cachedOnly: cached,
+  readFailure: cached ? 'The host on beta did not answer' : null,
+);
+
+/// One supervisor work item the Work fixture draws.
+MarshalWorkItem _supervisorWorkItem({
+  required String id,
+  required String title,
+  MarshalWorkOwnership ownership = MarshalWorkOwnership.submission,
+  String submissionId = 'sub-1',
+  String submissionTitle = 'Nine plans',
+  int position = 1,
+  int size = 3,
+  MarshalReadiness readiness = MarshalReadiness.runnable,
+  List<String> needs = const [],
+  List<String> neededBy = const [],
+}) => MarshalWorkItem(
+  id: id,
+  instance: 'd-a',
+  host: 'alpha',
+  projectId: 'p-a',
+  projectRoot: '/home/u/alpha',
+  title: title,
+  state: 'queued',
+  stage: wmodel.Stage.implement,
+  ownership: ownership,
+  submissionId: submissionId,
+  submissionTitle: submissionTitle,
+  position: position,
+  size: size,
+  readiness: readiness,
+  needs: needs,
+  neededBy: neededBy,
+  notAlongside: const [],
+  unresolvedNeeds: const [],
+  blockers: const [],
+  completion: const MarshalWorkCompletion(status: 'complete', records: ['r-1']),
+  worker: const MarshalWorkWorker(
+    agentId: 'agent-7',
+    sessionId: 's-7',
+    role: 'implementer',
+    parked: false,
+    stale: false,
+  ),
+  detail: true,
+);
+
+/// One Factory submission the Work fixture draws.
+MarshalSubmission _supervisorSubmission() => MarshalSubmission(
+  id: 'sub-1',
+  instance: 'd-a',
+  host: 'alpha',
+  projectId: 'p-a',
+  projectRoot: '/home/u/alpha',
+  title: 'Nine plans',
+  members: [
+    _supervisorWorkItem(
+      id: '03',
+      title: 'Prerequisite plan',
+      position: 1,
+      neededBy: const ['05'],
+      readiness: MarshalReadiness.approved,
+    ),
+    _supervisorWorkItem(
+      id: '05',
+      title: 'Ship the panel',
+      position: 2,
+      needs: const ['03'],
+      neededBy: const ['06'],
+    ),
+  ],
+  declaredSize: 3,
+  countedSize: 2,
+  incomplete: false,
+  verified: true,
+  linked: false,
+);
+
+/// The Work projection the Work fixture screens draw.
+MarshalWork _supervisorWork({bool limited = false}) {
+  final submission = _supervisorSubmission();
+  final single = _supervisorWorkItem(
+    id: '07',
+    title: 'Single item',
+    ownership: MarshalWorkOwnership.single,
+    submissionId: '',
+    submissionTitle: '',
+    position: 0,
+    size: 0,
+    readiness: MarshalReadiness.noDependencies,
+  );
+  return MarshalWork(
+    scope: _supervisorSnapshot().scope,
+    observedAt: shellNow,
+    ownedAssignments: [
+      SupervisorAssignment(
+        assignment: MarshalAssignment(
+          id: 'as-1',
+          projectId: 'p-a',
+          projectName: 'Alpha',
+          state: MarshalAssignmentState.running,
+          updatedAt: shellNow,
+        ),
+        instance: 'd-a',
+      ),
+    ],
+    observedLinks: const [],
+    submissions: [submission],
+    items: [...submission.members, single],
+    needs: const [
+      MarshalWorkEdge(from: '03', to: '05', instance: 'd-a', projectId: 'p-a'),
+    ],
+    notAlongside: const [],
+    unresolvedNeeds: limited
+        ? const [
+            MarshalWorkUnresolvedNeed(
+              itemId: '05',
+              needId: '99',
+              instance: 'd-a',
+              projectId: 'p-a',
+            ),
+          ]
+        : const [],
+    cycles: limited
+        ? const [
+            MarshalWorkCycle(
+              items: ['03', '05'],
+              instance: 'd-a',
+              projectId: 'p-a',
+            ),
+          ]
+        : const [],
+    partial: limited,
+    limited: limited,
+    cachedOnly: limited,
+    readFailure: limited ? 'The host on beta did not answer' : null,
+    assignmentsFailure: null,
+    assignmentsAt: shellNow,
+  );
+}
+
+/// The Activity history the Activity fixture screens draw.
+MarshalActivityHistory _supervisorHistory() => MarshalActivityHistory(
+  rows: [
+    MarshalActivity(
+      id: 's-1',
+      origin: MarshalActivityOrigin.assignment,
+      kind: 'running',
+      text: 'Assignment to Alpha is running',
+      at: shellNow.subtract(const Duration(minutes: 3)),
+      ageWords: '3m',
+      host: 'alpha',
+      instance: 'd-a',
+    ),
+    MarshalActivity(
+      id: 'audit-1',
+      origin: MarshalActivityOrigin.audit,
+      kind: 'approve',
+      text: 'approved the plan',
+      who: 'alice',
+      at: shellNow.subtract(const Duration(minutes: 5)),
+      ageWords: '5m',
+      host: 'alpha',
+      instance: 'd-a',
+    ),
+    MarshalActivity(
+      id: 'item-1',
+      origin: MarshalActivityOrigin.item,
+      kind: 'create',
+      text: 'draft created',
+      who: 'implementer',
+      at: shellNow.subtract(const Duration(minutes: 6)),
+      ageWords: '6m',
+      host: 'alpha',
+      instance: 'd-a',
+    ),
+    MarshalActivity(
+      id: 'pull-1',
+      origin: MarshalActivityOrigin.pull,
+      kind: 'pull',
+      text: 'Pull request #412 opened',
+      at: shellNow.subtract(const Duration(minutes: 7)),
+      ageWords: '7m',
+      host: 'alpha',
+      instance: 'd-a',
+    ),
+  ],
+  partial: true,
+  limited: true,
+  cachedOnly: true,
+  missingAges: true,
+  failure: 'The host on beta did not answer',
+  unavailable: const ['The host on gamma was revoked'],
+  observedAt: shellNow,
+);
+
+/// The supervisor panel with one of the new views for the registered screens.
+Widget _supervisorScreen(
+  SupervisorView view, {
+  SupervisorSnapshot? snapshot,
+  MarshalWork? work,
+  MarshalActivityHistory? history,
+  MarshalWorkItem? selected,
+  bool loading = false,
+  String? failure,
+}) {
+  final model = MarshalModel.seeded(host: 'alpha', now: () => shellNow);
+  return SupervisorPanel(
+    model: model,
+    host: 'alpha',
+    now: shellNow,
+    initialView: view,
+    overview: SupervisorOverview(
+      snapshot: loading || failure != null
+          ? null
+          : snapshot ?? _supervisorSnapshot(),
+      host: 'alpha',
+      now: shellNow,
+      loading: loading,
+      failure: failure,
+    ),
+    work: WorkPanel(
+      work: work ?? _supervisorWork(),
+      host: 'alpha',
+      now: shellNow,
+      initialItem: selected,
+    ),
+    activity: ActivityPanel(
+      history: history ?? _supervisorHistory(),
+      host: 'alpha',
+      now: shellNow,
+    ),
+  );
+}
+
+/// The required states every registered screen handles.
+Map<StateKind, Widget Function()> _supervisorStates() => {
+  for (final kind in requiredStates) kind: () => _marshalPlace(state: kind),
+};
+
+/// One blocked work item's detail fixture: the failing check with a verified
+/// source, its failure tail, age and two dependents, and the reviewable retry
+/// the daemon offers.
+Widget _blockerDetail() => BlockerDetail(
+  blocker: MarshalBlocker(
+    itemId: '05',
+    instance: 'd-a',
+    host: 'alpha',
+    projectId: 'p-a',
+    projectRoot: '/home/u/alpha',
+    title: 'Ship the panel',
+    state: MarshalBlockerState.failingCheck,
+    head: MarshalBlockerHead.current,
+    repo: 'acme/widgets',
+    number: 559,
+    recordedHeadSha: 'head-1',
+    observedHeadSha: 'head-1',
+    failingCheck: MarshalBlockerCheck(
+      name: 'unit',
+      state: PullCheckState.failed,
+      logTail: '--- FAIL: TestUnit (0.12s)',
+      source: Uri.parse('https://forge.example/acme/widgets/runs/2'),
+    ),
+    failureTail: '--- FAIL: TestUnit (0.12s)',
+    at: shellNow.subtract(const Duration(minutes: 10)),
+    ageWords: '10m',
+    dependents: const [
+      MarshalBlockerDependent(
+        id: '06',
+        instance: 'd-a',
+        projectId: 'p-a',
+        title: 'Run the acceptance',
+        reason: 'Needs this item to finish',
+        readiness: MarshalReadiness.queued,
+        waiting: 'need',
+      ),
+      MarshalBlockerDependent(
+        id: '07',
+        instance: 'd-a',
+        projectId: 'p-a',
+        title: 'Update the docs',
+        reason: 'Needs this item to finish',
+        readiness: MarshalReadiness.queued,
+        waiting: 'need',
+      ),
+    ],
+    retry: const MarshalBlockerRetry(
+      host: 'alpha',
+      projectId: 'p-a',
+      projectRoot: '/home/u/alpha',
+      itemId: '05',
+      itemTitle: 'Ship the panel',
+      decisionId: 'decision-1',
+      decisionKind: 'exhausted',
+      decisionReason: 'The repair rounds are used up',
+      effectId: 'effect-1',
+      effectWords: 'Starts implementation round 2',
+      expectedVersion: 3,
+      rounds: 1,
+      merges: 0,
+      reason: 'Retry from the Studio',
+    ),
+    pullHost: 'alpha',
+  ),
+  onOpenCheck: (_) {},
+  onDiscuss: () {},
+  onOpenDependent: (_) {},
+  onRetry: (_) async => const MarshalBlockerResult(
+    outcome: MarshalBlockerOutcome.retried,
+    words: 'Retry sent to the factory.',
+  ),
+  onReconcile: (_) async => const MarshalBlockerResult(
+    outcome: MarshalBlockerOutcome.reconciled,
+    words: 'The factory read the item again.',
+  ),
+);
+
+/// One read-only worker beside Marshal: a parked worker's stored transcript,
+/// with its route, owner, availability, recorded report and the host's actions.
+Widget _workerDetail() => SingleChildScrollView(
+  child: SizedBox(
+    height: 900,
+    child: WorkerDetail(
+      worker: const MarshalWorkerRef(
+        host: 'alpha',
+        agentId: 'ag-impl',
+        sessionId: 'sess-impl',
+        role: 'implementer',
+        itemId: '05',
+        itemTitle: 'Ship the panel',
+        projectRoot: '/home/u/alpha',
+        availability: MarshalWorkerAvailability.parked,
+        route: 'ollama-cloud/deepseek-v4.1-flash',
+        recordedReport:
+            'The worker changed the fixture and left the panel ready for '
+            'review.',
+      ),
+      now: shellNow,
+      parkedStoreFor: (_) => ParkedTranscriptStore.preset(
+        status: ParkedTranscriptStatus.ready,
+        snapshot: _threadSnapshot(),
+        readAt: shellNow.subtract(const Duration(minutes: 4)),
+      ),
+      onOpenConversation: (_) {},
+      onDiscuss: (_) {},
+    ),
+  ),
+);
 
 /// One work item as the enforcement tests pump it: a decision pending, one
 /// worker, a round with a passing check and a review finding, and its history.

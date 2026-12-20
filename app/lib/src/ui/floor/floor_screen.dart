@@ -1500,7 +1500,7 @@ class _FloorScreenState extends State<FloorScreen> {
       onToggle: () => _toggleGroup(workerRackKey, _rackFolded),
       parkedOpen: !_rackFolded.contains(parkedGroupKey),
       onToggleParked: () => _toggleGroup(parkedGroupKey, _rackFolded),
-      hint: 'Click a worker to inspect transcript or copy TUI command',
+      hint: 'Select a worker to inspect its transcript or copy the TUI command',
       slots: [
         // One slot per lane, filled by the order holding it or left empty, so
         // the rack says how much of the host's capacity is in use.

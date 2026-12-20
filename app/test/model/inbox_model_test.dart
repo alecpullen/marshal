@@ -1055,6 +1055,53 @@ void main() {
     expect(inbox.asks, isEmpty);
   });
 
+  test('a successful answer decrements only after acknowledgement', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        agents: [
+          agent(
+            id: 'a-1',
+            status: AgentState.agentAwaitingApproval,
+            pending: approval(),
+          ),
+        ],
+        queue: [agentItem('a-1', const Duration(minutes: 5))],
+      ),
+    ], now: now);
+    final inbox = await inboxFor(fixture);
+    fixture.bridges['local']!.reply(
+      'POST',
+      '/api/permissions/tc-1',
+      const FakeReply(200),
+    );
+    expect(inbox.asks, hasLength(1));
+
+    // The post answered 200, but the stream has not stopped reporting the
+    // ask: the count is not decremented, and the ask still says sending.
+    await inbox.answer(inbox.asks.single, inbox.asks.single.actions.first);
+    expect(inbox.asks, hasLength(1));
+    expect(inbox.asks.single.state, AskState.sending);
+
+    // The stream's receipt is the acknowledgement: only now does the count
+    // drop, and the ask is gone.
+    fixture.serve('local', '/api/agents', [
+      agent(id: 'a-1', status: AgentState.agentRunning).toJson(),
+    ]);
+    fixture.serve('local', '/api/inbox', {
+      'groups': {
+        'needsYou': [],
+        'running': ['a-1'],
+        'ready': [],
+        'earlier': [],
+      },
+      'queue': <Object>[],
+    });
+    await fixture.refresh();
+    expect(inbox.asks, isEmpty);
+  });
+
   test('a failed outcome becomes an ask', () async {
     final fixture = await ModelFixture.start([
       FixtureHost(

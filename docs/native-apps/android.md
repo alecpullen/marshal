@@ -107,20 +107,39 @@ The add form refuses an address rather than saving one that cannot work:
 - **"… answered HTTP n, but not as a Marshal daemon"** — something is at that
   address, but it is not Marshal's web listener.
 
+## Notifications
+
+**Settings › Notifications › This device** turns notifications on for one host,
+through a UnifiedPush distributor such as ntfy (native apps D4). Install a
+distributor first: with none installed the section says so, names ntfy, and
+offers no enable action.
+
+Turning them on asks the distributor for an endpoint, registers this phone with
+the host's push route, and keeps the endpoint and its keys in the daemon's
+secret store. The phone keeps only the daemon's opaque device ID for that host,
+in `studio.json`. A new endpoint from the distributor replaces the
+subscription on every host that held one.
+
+Each notification is shown in Android's channel for its kind of event (Needs
+you, Run finished, Budget cap, Automation, Watch fired, Network block), so a
+kind can be muted in Android's own settings. Tapping one opens the host and the
+place its link names through the Studio's existing place links. A message for a
+host the app no longer knows is dropped without showing anything.
+
 ## What it keeps on the phone
 
-The hosts you add by address, the appearance and density you chose, and the
-Floor's grouping are kept in `studio.json`, in the app's own support directory:
-the package's files directory, which Android names rather than a home directory
+The hosts you add by address, the appearance and density you chose, the
+Floor's grouping, and one push destination ID per host are kept in
+`studio.json`, in the app's own support directory: the package's files
+directory, which Android names rather than a home directory
 (`…/dev.marshal.app/files`). Uninstalling the app clears them; the daemon is
 unaffected, and its own record of where you were is what a fresh install is
 offered.
 
 ## What is not there yet
 
-- **Notifications.** The daemon speaks Web Push, and this app does not yet
-  register for it. UnifiedPush through a distributor such as ntfy is the next
-  plan; Firebase Cloud Messaging is later.
+- **Firebase Cloud Messaging.** UnifiedPush needs a distributor app
+  installed. Notifications that need none are later.
 - **Signing in through a browser.** See above: the network admits the app.
 - **Running a daemon.** A phone runs no Marshal and starts no agents. That is
   the desktop's job, or a host the daemon keeps a tunnel to.

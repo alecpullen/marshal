@@ -19,8 +19,11 @@ import '../../model/floor_timeline_model.dart';
 import '../../model/handoff_model.dart';
 import '../../model/hosts_model.dart' show HostDrain;
 import '../../model/marshal_access_model.dart';
+import '../../model/marshal_activity.dart' show MarshalAuditSource;
 import '../../model/marshal_model.dart';
 import '../../model/marshal_reference.dart';
+import '../../model/marshal_supervisor.dart';
+import '../../model/marshal_work.dart' show MarshalWorkItem;
 import '../../model/model_choices.dart';
 import '../../model/new_project_model.dart';
 import '../../model/new_work_model.dart';
@@ -44,6 +47,7 @@ import '../../model/queue_model.dart';
 import '../../model/route_translation.dart';
 import '../../model/selection.dart' show ProjectMemory, SharedPlace;
 import '../../model/session_access_model.dart';
+import '../../model/session_overview.dart';
 import '../../model/signals_store.dart';
 import '../../model/source_state.dart';
 import '../../model/pulls_model.dart';
@@ -84,6 +88,8 @@ import '../factory/work_item_screen.dart';
 import '../kit/kit.dart';
 import '../marshal/marshal_place.dart';
 import '../marshal/reference_picker.dart';
+import '../marshal/supervisor_overview.dart' show SupervisorCurrentTask;
+import '../marshal/supervisor_panel.dart' show SupervisorPanelMemory;
 import '../overview/overview.dart' show Overview;
 import '../project/project_page.dart';
 import '../shared/plan_usage.dart' show PlanUsageScope;
@@ -1004,6 +1010,7 @@ class Studio extends StatefulWidget {
     this.queueFor,
     this.read,
     this.readAudit,
+    this.readAuditRecords,
     this.readUsage,
     this.threadStore,
     this.subagentStore,
@@ -1100,6 +1107,15 @@ class Studio extends StatefulWidget {
   /// host that cannot answer is recorded rather than dropped, so the feed says
   /// what it is missing. Null leaves the feed empty rather than promising one.
   final Future<FleetAudit> Function(Set<String> hosts)? readAudit;
+
+  /// Reads the who-did-what audit log of every host in [hosts], one bounded
+  /// page per host, each record with the daemon the fleet proved for it: the
+  /// supervisor's Activity view draws it beside its own rows (supervisor
+  /// design D2). A host that cannot answer is kept as a source that could
+  /// not be read, so the view marks its history incomplete. Null leaves the
+  /// Activity view with the assignment, item and pull rows alone.
+  final Future<List<MarshalAuditSource>> Function(Set<String> hosts)?
+  readAuditRecords;
 
   /// Reads the usage report the Overview's spend rail draws over [hosts],
   /// grouped by [by]: the day series for its spark and the role series for its
@@ -1378,6 +1394,25 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// nothing here is sent by opening a conversation.
   final _marshalReferences = <String, MarshalReference>{};
 
+  /// The host the sidebar's switcher has in scope, as the supervisor's
+  /// selected hosts read it when the scope is derived.
+  String? _sidebarHost;
+
+  /// The supervisor factory for the scope, kept while its stores and selected
+  /// host are the same so a rebuild does not recreate the supervisor.
+  MarshalSupervisor Function(MarshalModel model)? _supervisorFactory;
+  Object? _supervisorFactoryKey;
+
+  /// The supervisor panel's tab and Activity row focus for each conversation,
+  /// kept by this screen so returning after a place change reopens the tab and
+  /// returns focus to the initiating row (supervisor design D1).
+  final _marshalPanelMemories = <String, SupervisorPanelMemory>{};
+
+  SupervisorPanelMemory _marshalPanelMemory(Place place, String host) {
+    final key = '$host\u0000${place.id ?? ''}\u0000${place.draft ?? ''}';
+    return _marshalPanelMemories.putIfAbsent(key, SupervisorPanelMemory.new);
+  }
+
   /// How many drafts *Ask Marshal* has opened, so each has its own id: a reused
   /// draft id would replay whatever task it first created.
   int _askMarshalDrafts = 0;
@@ -1468,6 +1503,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// read time: the Overview's activity feed. Empty when no read has
   /// succeeded.
   FleetAudit _audit = const FleetAudit();
+
+  /// Each host's accessible who-did-what audit records the last read
+  /// answered: the supervisor's Activity view. Empty when no read has
+  /// succeeded.
+  List<MarshalAuditSource> _auditRecords = const [];
 
   /// The spend figures' day series and role split, over the hosts the last
   /// read asked; null when no read has succeeded.
@@ -1906,6 +1946,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       view.dispose();
     }
     _threadViews.clear();
+    for (final memory in _marshalPanelMemories.values) {
+      memory.dispose();
+    }
+    _marshalPanelMemories.clear();
     super.dispose();
   }
 
@@ -2049,6 +2093,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       setState(() {
         _reportHosts = selected;
         _audit = const FleetAudit();
+        _auditRecords = const [];
         _spendByProject = null;
         _spendByDay = null;
         _spendByRole = null;
@@ -2063,6 +2108,17 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           () => readAudit(selected),
           const FleetAudit(),
           (audit) => _audit = audit,
+        ),
+      );
+    }
+    final readAuditRecords = widget.readAuditRecords;
+    if (readAuditRecords != null) {
+      unawaited(
+        _readReport<List<MarshalAuditSource>>(
+          generation,
+          () => readAuditRecords(selected),
+          const [],
+          (records) => _auditRecords = records,
         ),
       );
     }
@@ -3371,12 +3427,124 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       about: _marshalAbout[place.draft ?? place.id],
       reference: _marshalReferences[place.draft ?? place.id],
       build: build,
+      supervisorFor: _supervisorFor(navigation),
+      panelMemory: _marshalPanelMemory(place, host),
       threadStore: widget.threadStore,
       composerFor: widget.composerFor,
       navigation: navigation,
       now: widget.store.now,
       more: _marshalMoreReferences,
+      inbox: widget.inbox,
+      factory: widget.factory,
+      pulls: widget.pulls,
+      audit: _auditRecords,
+      identityOf: _marshalIdentityOf,
+      onDiscuss: (item) {
+        final itemHost = item.host.trim().isEmpty ? host : item.host.trim();
+        _openMarshalAbout(
+          host: itemHost,
+          text: MarshalModel.askAboutText(title: item.title),
+          reference: MarshalReference(
+            kind: MarshalReferenceKind.item,
+            host: itemHost,
+            projectId: item.projectId,
+            resourceId: item.id,
+            name: item.title,
+          ),
+        );
+      },
     );
+  }
+
+  /// The scoped supervisor for one host's conversation (supervisor design
+  /// D1-D2), built from the stores that already read each host: the project
+  /// store, the fleet's asks, the pull requests and each host's queue. Null
+  /// when this build wires no project or pull store, so the panel falls back
+  /// to what the conversation alone read rather than a snapshot that could
+  /// only be empty.
+  MarshalSupervisor Function(MarshalModel model)? _supervisorFor(
+    PlaceNavigation navigation,
+  ) {
+    _sidebarHost = navigation.host;
+    final factory = widget.factory;
+    final pulls = widget.pulls;
+    if (factory == null || pulls == null) return null;
+    final key = (factory, pulls, widget.inbox, navigation.host);
+    if (_supervisorFactoryKey == key && _supervisorFactory != null) {
+      return _supervisorFactory;
+    }
+    _supervisorFactoryKey = key;
+    return _supervisorFactory = (model) => MarshalSupervisor(
+      model: model,
+      factory: factory,
+      fleet: widget.store,
+      inbox: widget.inbox,
+      pulls: pulls,
+      queues: const [],
+      queuesFor: _supervisorQueues,
+      identityOf: _marshalIdentityOf,
+      bindings: _marshalBindings,
+      selectedHosts: () {
+        final host = _sidebarHost;
+        return host == null
+            ? [for (final host in widget.store.hosts) host.name]
+            : [host];
+      },
+      now: () => widget.store.now,
+    );
+  }
+
+  /// Each host's queue as the supervisor reads its lanes: the Floor's own
+  /// queue model, read through its own route. Empty when this build wires no
+  /// queue.
+  List<SupervisorQueue> _supervisorQueues() {
+    if (widget.queueFor == null) return const [];
+    final queues = <SupervisorQueue>[];
+    for (final host in widget.store.hosts) {
+      final queue = _queueFor(host.name);
+      if (queue == null) continue;
+      queues.add(SupervisorQueue(host: host.name, queue: queue));
+    }
+    return queues;
+  }
+
+  /// The operator's readable project bindings, each by its owner and the
+  /// project's canonical id: what a scope resolves against, so a project the
+  /// daemon did not mint an id for is left out rather than guessed.
+  List<MarshalBinding> _marshalBindings() {
+    final bindings = <MarshalBinding>[];
+    for (final host in widget.store.hosts) {
+      for (final project in widget.store.projects(host: host.name)) {
+        final id = SessionAccessModel.factoryId(project);
+        if (id == null || id.trim().isEmpty) continue;
+        bindings.add(
+          MarshalBinding(
+            host: host.name,
+            projectId: id.trim(),
+            projectRoot: project.root,
+            readable: project.available,
+            reason: project.error,
+          ),
+        );
+      }
+    }
+    return bindings;
+  }
+
+  /// Which daemon one host alias reaches, as the supervisor proves it: an
+  /// alias is transport, and one that cannot be proven stays unproven rather
+  /// than widening to every host.
+  Future<MarshalDaemonIdentity> _marshalIdentityOf(String host) async {
+    try {
+      final info = await widget.inbox.client(host).daemon();
+      final instance = (info.instanceID ?? '').trim();
+      if (instance.isEmpty) {
+        return MarshalDaemonIdentity.unproven('$host did not name its daemon');
+      }
+      return MarshalDaemonIdentity(instance);
+    } catch (error) {
+      return MarshalDaemonIdentity.unproven(describeFailure(error));
+    }
   }
 
   /// The further references the picker offers from the authorized reads
@@ -4327,6 +4495,20 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       // A child has no conversation of its own: the popup reads its transcript,
       // and the worker's own composer is not borrowed for it.
       composerFor: subagentId == null ? widget.composerFor : null,
+      // A child row in the worker's popup opens the child's own popup, by the
+      // same id the rack uses: both name the numeric subagent id the roster
+      // and the card's row carry (D3). A child's own popup opens none.
+      onOpenSubagent: subagentId != null
+          ? null
+          : (childId) => unawaited(
+              _openSubagentTranscript(
+                context,
+                navigation,
+                host: host,
+                agentId: id,
+                subagentId: childId,
+              ),
+            ),
     );
     // A factory worker with no running agent has no session the bridge will
     // read, so its stored transcript is read another way (and starts nothing).
@@ -4932,8 +5114,8 @@ class _ConversationEntry extends StatelessWidget {
                 )
               : StateMessage.empty(
                   message:
-                      'No project yet: add one — blank, cloned, or a folder '
-                      'already on a host — to start work in it.',
+                      'No project yet: add a blank project, a clone, or a folder '
+                      'already on a host to start work in it.',
                   action: StateAction('Add a project', onTap: add),
                 ),
         ],
@@ -5599,12 +5781,20 @@ class _MarshalRegion extends StatefulWidget {
     required this.draft,
     required this.build,
     required this.navigation,
+    this.supervisorFor,
     this.threadStore,
     this.composerFor,
     this.about,
     this.reference,
     this.now,
     this.more,
+    this.inbox,
+    this.factory,
+    this.pulls,
+    this.audit = const [],
+    this.identityOf,
+    this.onDiscuss,
+    this.panelMemory,
   });
 
   final String host;
@@ -5629,10 +5819,38 @@ class _MarshalRegion extends StatefulWidget {
 
   final MarshalModel Function(String host) build;
 
+  /// Builds the scoped supervisor over the host's model (supervisor design
+  /// D1-D2). Null leaves the panel on what the conversation alone read.
+  final MarshalSupervisor Function(MarshalModel model)? supervisorFor;
+
   /// Further already-authorized references the screen read from other
   /// sources: the host's pending intake submissions and the pull requests'
   /// checks (supervisor design D3). Null offers only the model's own.
   final List<MarshalReference> Function()? more;
+
+  /// The fleet's asks, which own an exact answer in the Overview.
+  final InboxModel? inbox;
+
+  /// The work items, for their priority and PR evidence in the Work view.
+  final FactoryStore? factory;
+
+  /// The pull requests, for their observations in the Activity view.
+  final PullsModel? pulls;
+
+  /// Each host's accessible who-did-what audit records the last read
+  /// answered, for the Activity view.
+  final List<MarshalAuditSource> audit;
+
+  /// Reads which daemon one host alias reaches.
+  final MarshalIdentityOf? identityOf;
+
+  /// Opens Marshal about one work item (*Discuss with Marshal*).
+  final void Function(MarshalWorkItem item)? onDiscuss;
+
+  /// The panel's tab and Activity row focus kept by the shell, so returning
+  /// after a place change reopens the tab and returns focus to the row it
+  /// opened from (supervisor design D1).
+  final SupervisorPanelMemory? panelMemory;
 
   final PlaceNavigation navigation;
 
@@ -5655,6 +5873,13 @@ class _MarshalRegionState extends State<_MarshalRegion> {
   /// switching places inside it keeps each view's draft.
   late final MarshalModel _model = widget.build(widget.host);
 
+  /// The scoped supervisor over [_model], disposed with this region: its
+  /// listeners follow the stores the Studio already reads, and are removed
+  /// when the destination goes (supervisor design D1-D2). It is adopted again
+  /// only when the shell's supervisor factory changes — same stores and host
+  /// keep it, because its closures read the current lists at each derive.
+  MarshalSupervisor? _supervisor;
+
   /// The open task's session, rebuilt when the task changes.
   StackStore? _store;
   ComposerModel? _composer;
@@ -5669,12 +5894,22 @@ class _MarshalRegionState extends State<_MarshalRegion> {
   void initState() {
     super.initState();
     _follow();
+    _adoptSupervisor();
     _applyAbout();
+  }
+
+  void _adoptSupervisor() {
+    _supervisor = widget.supervisorFor?.call(_model);
+    _supervisor?.start();
   }
 
   @override
   void didUpdateWidget(_MarshalRegion old) {
     super.didUpdateWidget(old);
+    if (old.supervisorFor != widget.supervisorFor) {
+      _supervisor?.dispose();
+      _adoptSupervisor();
+    }
     if (old.taskId != widget.taskId || old.draft != widget.draft) _follow();
     if (old.about != widget.about ||
         old.reference != widget.reference ||
@@ -5782,6 +6017,7 @@ class _MarshalRegionState extends State<_MarshalRegion> {
 
   @override
   void dispose() {
+    _supervisor?.dispose();
     _releaseSession();
     _model.dispose();
     super.dispose();
@@ -5939,11 +6175,28 @@ class _MarshalRegionState extends State<_MarshalRegion> {
                 onReferenceSent: _model.clearReferences,
               ),
         onOpen: widget.navigation.go,
-        onRetry: () => unawaited(_model.refresh()),
+        onRetry: () {
+          unawaited(_model.refresh());
+          unawaited(_supervisor?.refresh());
+        },
         // The task's own Stop, distinct from the composer's turn Stop: it stops
         // at the scope the task names and shows pending until the daemon answers.
         onStop: _model.canStop ? () => unawaited(_model.stopTask()) : null,
         stopping: _model.stopping,
+        supervisor: _supervisor,
+        inbox: widget.inbox,
+        // The reserved current-task slot: the open task's own plan and
+        // investigative agents from its already-authorized transcript, never
+        // an invented task.
+        current: store == null
+            ? null
+            : SupervisorCurrentTask(store: store, task: _model.task),
+        factory: widget.factory,
+        pulls: widget.pulls,
+        audit: widget.audit,
+        identityOf: widget.identityOf,
+        onDiscuss: widget.onDiscuss,
+        panelMemory: widget.panelMemory,
       ),
     );
   }
@@ -7526,6 +7779,7 @@ class _TranscriptModalBody extends StatefulWidget {
     required this.density,
     this.threadStore,
     this.composerFor,
+    this.onOpenSubagent,
   });
 
   final model.ThreadRef thread;
@@ -7534,6 +7788,11 @@ class _TranscriptModalBody extends StatefulWidget {
   final StackStore Function(model.ThreadRef thread)? threadStore;
   final ComposerModel Function(model.ThreadRef thread, ThreadViewState view)?
   composerFor;
+
+  /// Opens one of the worker's children in the transcript popup, by its own
+  /// id. Null leaves a child row a fact. A child's own transcript never
+  /// opens a child of its own here.
+  final void Function(int subagentId)? onOpenSubagent;
 
   @override
   State<_TranscriptModalBody> createState() => _TranscriptModalBodyState();
@@ -7581,6 +7840,36 @@ class _TranscriptModalBodyState extends State<_TranscriptModalBody> {
     super.dispose();
   }
 
+  /// Moves the transcript's browse cursor to a plan step's first recorded
+  /// beat and unfolds what the person folded away: the transcript's own cursor
+  /// and folds, never an opened detail or another tab (D2).
+  void _openTask(String ref) {
+    final store = _store;
+    if (store == null || store.node(ref) == null) return;
+    bool unfoldTo(String parentId) {
+      final node = store.node(parentId);
+      if (node == null) return false;
+      final children = node.children ?? const <String>[];
+      if (children.contains(ref)) {
+        if (_view.folded(parentId)) _view.toggleFold(parentId);
+        return true;
+      }
+      for (final child in children) {
+        if (unfoldTo(child)) {
+          if (_view.folded(parentId)) _view.toggleFold(parentId);
+          return true;
+        }
+      }
+      return false;
+    }
+
+    for (final root in store.roots) {
+      if (root == ref) break;
+      if (unfoldTo(root)) break;
+    }
+    _view.cursor = ref;
+  }
+
   @override
   Widget build(BuildContext context) {
     final store = _store;
@@ -7593,20 +7882,28 @@ class _TranscriptModalBodyState extends State<_TranscriptModalBody> {
       );
     }
     final composer = _composer;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Expanded(
-          child: Transcript(store: store, view: _view, now: widget.now),
+    // The same overview, plan and transcript components a session's screen
+    // draws: the projection is rebuilt whenever the store moves, so a worker
+    // finishing with the popup open stops saying it runs, and its plan and
+    // children are read from its own stack.
+    return ListenableBuilder(
+      listenable: store,
+      builder: (context, _) => TranscriptBody(
+        overview: SessionOverview.fromStack(
+          store,
+          thread: widget.thread,
+          historical: widget.thread.closed,
         ),
-        if (composer != null) ...[
-          const Hairline(),
-          Padding(
-            padding: const EdgeInsets.all(Space.s12),
-            child: ThreadComposer(model: composer, view: _view),
-          ),
-        ],
-      ],
+        session: (store.sessionId, store.subagentId),
+        status: widget.thread.closed ? null : widget.thread.status,
+        now: widget.now,
+        onOpenTask: _openTask,
+        onOpenSubagent: widget.onOpenSubagent,
+        transcript: Transcript(store: store, view: _view, now: widget.now),
+        composer: composer == null
+            ? null
+            : ThreadComposer(model: composer, view: _view),
+      ),
     );
   }
 }

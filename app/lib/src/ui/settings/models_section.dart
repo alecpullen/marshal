@@ -162,7 +162,7 @@ class _GlobalConfigNote extends StatelessWidget {
           Text(
             'Providers, model slots, overrides and caps are the user’s, not a '
             'project’s: a change here applies to every project, and a project '
-            'config never carries them. A provider’s key is write-only — it is '
+            'config never carries them. A provider’s key is write-only. It is '
             'written and never read back.',
             style: e.small.tint(e.muted),
           ),

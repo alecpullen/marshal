@@ -258,6 +258,23 @@ func TestRestackUncleanRefusalDefersAcrossParkAndResume(t *testing.T) {
 		t.Fatal("factoryRestackDue returned true after park/resume following an unclean restack refusal; must wait for publish")
 	}
 
+	// A base branch moving forward while the unclean restack refusal waits for
+	// the implementer must not raise an ownership conflict: advanceFactory must
+	// hand the item to the implementer instead of stopping on conflict or restack.
+	movedObs := restackUncleanObservation(got, "head")
+	movedObs.PR.BaseSHA = "moved-main-sha"
+	got.State = "repairing"
+	afterMoved, derived, err := advanceFactory(view, got, movedObs, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterMoved.Decision != nil {
+		t.Fatalf("moved base while unclean restack deferred raised decision %+v", afterMoved.Decision)
+	}
+	if derived == nil || derived.Kind != "implement" {
+		t.Fatalf("moved base while unclean restack deferred derived %+v, want implement", derived)
+	}
+
 	// Once the implementer finishes cleanly, the owed restack is due again.
 	got.Effects = append(got.Effects,
 		FactoryEffect{ID: "impl2", Kind: "implement", Status: "completed", WorkerRole: "implementer", Worker: &w, CreatedAt: now,

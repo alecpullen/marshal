@@ -6,7 +6,7 @@ import (
 )
 
 // migrateMessageReflection (version 7) adds reflection_json to messages: the
-// validated ReflectionCandidate persisted beside the display entry. The default ''
+// validated ReflectionCandidate persisted beside the display entry. The default ”
 // parses to no candidate, which is what every existing row holds. It checks
 // whether the column already exists so re-running the migration is a no-op.
 func migrateMessageReflection(tx execer) error {

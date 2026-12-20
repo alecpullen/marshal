@@ -240,17 +240,17 @@ func (s *State) loadFromDB() {
 					thinkDur = time.Duration(dm.ThinkDurationMs) * time.Millisecond
 				}
 				msg := Message{
-					ID:            imID,
-					ParentID:      imParent,
-					DBID:          dm.ID,
-					Role:          Role(dm.Role),
-					Content:       dm.Content,
-					ContentType:   ContentType(dm.ContentType),
-					Reasoning:     dm.Reasoning,
-					ThinkDuration: thinkDur,
-					CreatedAt:     dm.CreatedAt,
-					Final:         dm.Final,
-					StepID:        dm.StepSeq,
+					ID:             imID,
+					ParentID:       imParent,
+					DBID:           dm.ID,
+					Role:           Role(dm.Role),
+					Content:        dm.Content,
+					ContentType:    ContentType(dm.ContentType),
+					Reasoning:      dm.Reasoning,
+					ThinkDuration:  thinkDur,
+					CreatedAt:      dm.CreatedAt,
+					Final:          dm.Final,
+					StepID:         dm.StepSeq,
 					ReflectionJSON: dm.ReflectionJSON,
 				}
 				if dm.ImagesJSON != "" {

@@ -86,6 +86,8 @@ import 'package:marshal_app/src/model/fleet_recovery.dart'
         TurnState;
 import 'package:marshal_app/src/model/factory_settings_model.dart';
 import 'package:marshal_app/src/model/factory_priority.dart';
+import 'package:marshal_app/src/model/factory_store.dart'
+    show RouteChangeRefusal, RouteChangeReport;
 import 'package:marshal_app/src/model/fleet_store.dart'
     show HostTunnel, HostView;
 import 'package:marshal_app/src/model/floor_list_model.dart';
@@ -205,6 +207,7 @@ import 'package:marshal_app/src/ui/factory/handoff_sheet.dart';
 import 'package:marshal_app/src/ui/factory/merge_run_sheet.dart';
 import 'package:marshal_app/src/ui/factory/recovery_form.dart'
     show RecoveryChoice;
+import 'package:marshal_app/src/ui/factory/route_change_sheet.dart';
 import 'package:marshal_app/src/ui/factory/run_screen.dart';
 import 'package:marshal_app/src/ui/factory/work_item_screen.dart';
 import 'package:marshal_app/src/ui/inbox/answerable_ask.dart';
@@ -3354,6 +3357,23 @@ final screens = <ScreenCase>[
         kind: () => _floorPassStuck(state: kind),
     },
   ),
+  // A host a person has halted (factory-pause): the standing banner naming who
+  // and why, the resume control it carries, and the work a paused host holds.
+  ScreenCase(
+    name: 'floor · factory paused',
+    ready: () => _floorPaused(),
+    states: {
+      for (final kind in requiredStates) kind: () => _floorPaused(state: kind),
+    },
+  ),
+  // The same floor with the host running, where the pause control is offered.
+  ScreenCase(
+    name: 'floor · factory running',
+    ready: () => _floorRunning(),
+    states: {
+      for (final kind in requiredStates) kind: () => _floorRunning(state: kind),
+    },
+  ),
   ScreenCase(
     name: 'edges sheet',
     ready: () => _edgesSheet(),
@@ -3439,6 +3459,25 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _approveTogetherSheet(state: kind),
+    },
+  ),
+  // Changing the models on work already in flight (factory-model-routes): the
+  // sheet a person opens, with its confirm disabled until a role moves, and
+  // the same sheet once the bridge answered with one item refused.
+  ScreenCase(
+    name: 'change models',
+    ready: () => _changeModelsSheet(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _changeModelsSheet(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'change models · a refusal',
+    ready: () => _changeModelsResult(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _changeModelsResult(state: kind),
     },
   ),
   ScreenCase(
@@ -9050,6 +9089,10 @@ FloorModel _floorModel({
   List<HealthRow> health = const [],
   List<contract.FactoryQueueNext>? queueNext,
   int? queueFree,
+  bool paused = false,
+  String pausedBy = '',
+  String pausedReason = '',
+  Map<(String, String), String> pausedItems = const {},
 }) {
   final planItem = factoryItem(
     id: 'wo-15',
@@ -9402,6 +9445,10 @@ FloorModel _floorModel({
     ),
     selectedItemId: multiPrItem.id,
     health: health,
+    paused: paused,
+    pausedBy: pausedBy,
+    pausedReason: pausedReason,
+    pausedItems: pausedItems,
   );
   assert(floor.rack.length == 4);
   return floor;
@@ -9981,6 +10028,7 @@ Widget _floorWith(
   Map<String, bool>? foldOverrides,
   bool pinned = false,
   bool itemBuilder = false,
+  bool pauseWired = false,
 }) => FloorScreen(
   model: model,
   now: shellNow,
@@ -10009,6 +10057,10 @@ Widget _floorWith(
   onCloseOrder: () {},
   onRetry: () {},
   onNewWorkOrder: () {},
+  // A paused floor offers resuming, and an unpaused one pausing; a fixture that
+  // is about the pause wires both so the controls are drawn.
+  onPause: pauseWired ? (_) async {} : null,
+  onResume: pauseWired ? (_) async {} : null,
   onSelectOrder: (_, _) {},
   onSelectProject: (_) {},
   onSelectHost: (_) {},
@@ -10191,6 +10243,27 @@ Widget _floorTimeline({StateKind? state}) {
     onRetry: () {},
   );
 }
+
+/// The Floor while a person has halted the factory (factory-pause): the banner
+/// naming who and why, the resume control beside it, and the work-starting
+/// action of a paused host.
+Widget _floorPaused({StateKind? state}) => _floorWith(
+  _floorModel(
+    paused: true,
+    pausedBy: 'operator',
+    pausedReason: 'the forge is rate limiting',
+    pausedItems: const {
+      ('studio-box', 'wo-12'): 'Paused by operator: the forge is rate limiting',
+    },
+  ),
+  state: state,
+  pauseWired: true,
+);
+
+/// The Floor reading a host that is not paused, where the pause control is what
+/// a person reaches for.
+Widget _floorRunning({StateKind? state}) =>
+    _floorWith(_floorModel(), state: state, pauseWired: true);
 
 /// The children an implementer reports, as its card lists them: a failed child
 /// first, one that finished and was merged, and two still running with the
@@ -11276,4 +11349,73 @@ Widget _approveTogetherSheet({StateKind? state}) => SingleChildScrollView(
     staleAge: state == StateKind.stale ? '3m' : null,
     onRetry: () {},
   ),
+);
+
+/// The change-models sheet as a person opens it (factory-model-routes): the
+/// routes the floor's orders run on now, three of them in flight, and the
+/// primary action disabled because no role has moved yet.
+Widget _changeModelsSheet({StateKind? state}) => SingleChildScrollView(
+  padding: const EdgeInsets.all(Space.s16),
+  child: RouteChangeSheet(
+    current: const {
+      RouteRole.implementer: RouteSpec(model: 'local/qwen3-coder'),
+      RouteRole.reviewer: RouteSpec(
+        model: 'local/qwen3-small',
+        thinking: 'high',
+      ),
+      RouteRole.followUpReviewer: RouteSpec(),
+    },
+    itemCount: 3,
+    models: const [
+      ModelChoice(
+        ref: 'local/qwen3-coder',
+        provider: 'local',
+        model: 'qwen3-coder',
+        contextWindow: 131072,
+      ),
+      ModelChoice(
+        ref: 'local/qwen3-small',
+        provider: 'local',
+        model: 'qwen3-small',
+        contextWindow: 32768,
+      ),
+    ],
+    onSubmit: (roles) async => _routeChangeReport(),
+    state: state,
+  ),
+);
+
+/// The same sheet once the change answered: three work items moved and one
+/// refused, in the bridge's own words.
+Widget _changeModelsResult({StateKind? state}) => SingleChildScrollView(
+  padding: const EdgeInsets.all(Space.s16),
+  child: RouteChangeSheet(
+    current: const {
+      RouteRole.implementer: RouteSpec(model: 'local/qwen3-coder'),
+      RouteRole.reviewer: RouteSpec(model: 'local/qwen3-small'),
+      RouteRole.followUpReviewer: RouteSpec(),
+    },
+    itemCount: 4,
+    models: const [],
+    onSubmit: (roles) async => _routeChangeReport(),
+    report: _routeChangeReport(),
+    state: state,
+  ),
+);
+
+/// What a bulk model change answered: three items moved, one refused on its
+/// own with the sentence the bridge gives an unsettled step.
+RouteChangeReport _routeChangeReport() => const RouteChangeReport(
+  changed: 3,
+  unchanged: 0,
+  skipped: 0,
+  refused: 1,
+  refusals: [
+    RouteChangeRefusal(
+      itemID: 'wo-17',
+      reason:
+          'the implement step effect-9 is uncertain, so its outcome is not '
+          'settled; check the item again before you retry it',
+    ),
+  ],
 );

@@ -208,6 +208,11 @@ class QueueModel extends ChangeNotifier {
   /// it, and the queue page leaves Up next out rather than guessing it (D1).
   bool get nextKnown => _nextKnown;
 
+  /// Whether a person has halted the host's factory (factory-pause). Lanes are
+  /// unchanged by a pause: it admits no new step rather than pretending the
+  /// host has fewer lanes.
+  bool get paused => _queue?.paused ?? false;
+
   /// Every owned item, in the rank order the queue is read in.
   List<QueueRow> get rows => _rows;
 

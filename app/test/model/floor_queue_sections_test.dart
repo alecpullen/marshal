@@ -384,6 +384,7 @@ void main() {
       'lanes': 2,
       'held': 0,
       'free': 2,
+      'paused': false,
       'next': [
         {
           'itemId': 'item-1',
@@ -425,6 +426,7 @@ void main() {
         'lanes': 2,
         'held': 0,
         'free': 2,
+        'paused': false,
         'next': <Object?>[],
         'items': [
           {

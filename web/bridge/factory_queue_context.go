@@ -614,8 +614,45 @@ func (q *factoryQueueContext) laneWaitersAhead(self FactoryItem) int {
 	})
 }
 
+// factoryNotAlongsideStates are the states in which an item is actively mutating
+// or executing a worker turn, so holds its not-alongside lane (spec D1).
+var factoryNotAlongsideStates = map[string]bool{
+	"preparing": true, "implementing": true, "repairing": true, "reviewing": true,
+}
+
+// factoryNotAlongsideEffectKinds are the effect kinds that mutate or execute a
+// worker turn: in flight, they keep the not-alongside lane held even from a
+// wait-only state (spec D1).
+var factoryNotAlongsideEffectKinds = map[string]bool{
+	"spawn": true, "seed": true, "implement": true, "restack": true,
+	"publish": true, "review": true, "describe": true,
+}
+
+// factoryNotAlongsideEffectStatuses are the statuses that mean an effect is
+// still in flight.
+var factoryNotAlongsideEffectStatuses = map[string]bool{
+	"prepared": true, "dispatched": true, "uncertain": true,
+}
+
+// factoryHoldsNotAlongsideLane reports whether the item holds its not-alongside
+// lane: only while it is actively mutating or executing a worker turn, or while
+// a mutating effect is in flight (spec D1). A wait-only state — checking,
+// ready, needs_input, stopped or closed — releases the lane when no mutating
+// effect is in flight, so a peer may start and run beside it.
+func factoryHoldsNotAlongsideLane(i FactoryItem) bool {
+	if factoryNotAlongsideStates[i.State] {
+		return true
+	}
+	for _, e := range i.Effects {
+		if factoryNotAlongsideEffectKinds[e.Kind] && factoryNotAlongsideEffectStatuses[e.Status] {
+			return true
+		}
+	}
+	return false
+}
+
 // notAlongsideLaneHeld is the item joined to itemID by a not-alongside edge that
-// holds a lane now, or "" when none does.
+// holds its not-alongside lane now, or "" when none does.
 func (q *factoryQueueContext) notAlongsideLaneHeld(itemID string) string {
 	self, found := q.item(itemID)
 	if !found {
@@ -625,7 +662,7 @@ func (q *factoryQueueContext) notAlongsideLaneHeld(itemID string) string {
 		if other.ID == itemID || !factoryNotAlongsidePartner(self, other) {
 			continue
 		}
-		if q.lanesH[other.ID] {
+		if factoryHoldsNotAlongsideLane(other) {
 			return other.ID
 		}
 	}
@@ -633,7 +670,8 @@ func (q *factoryQueueContext) notAlongsideLaneHeld(itemID string) string {
 }
 
 // notAlongsideLaneHolders is every item joined to itemID by a not-alongside edge
-// that holds a lane now, in the journal's order, or nil when none does.
+// that holds its not-alongside lane now, in the journal's order, or nil when none
+// does.
 func (q *factoryQueueContext) notAlongsideLaneHolders(itemID string) []string {
 	self, found := q.item(itemID)
 	if !found {
@@ -641,7 +679,7 @@ func (q *factoryQueueContext) notAlongsideLaneHolders(itemID string) []string {
 	}
 	var held []string
 	for _, other := range q.items {
-		if other.ID != itemID && factoryNotAlongsidePartner(self, other) && q.lanesH[other.ID] {
+		if other.ID != itemID && factoryNotAlongsidePartner(self, other) && factoryHoldsNotAlongsideLane(other) {
 			held = append(held, other.ID)
 		}
 	}

@@ -5390,9 +5390,9 @@ func factoryNamesItem(ids []string, id string) bool {
 }
 
 // factoryNotAlongsideLaneHeld is the item joined to itemID by a not-alongside
-// edge that holds a lane now, or "" when none does. Not-alongside items never
-// hold lanes together (spec §4.2), so a partner holding one is the reason this
-// item's spawn or resume cannot start yet.
+// edge that holds its not-alongside lane now, or "" when none does. Not-alongside
+// items never mutate together (spec §4.2, D1), so a partner holding one is the
+// reason this item's spawn or resume cannot start yet.
 func (c *FactoryController) factoryNotAlongsideLaneHeld(itemID string) string {
 	if c == nil || c.store == nil {
 		return ""
@@ -5405,7 +5405,7 @@ func (c *FactoryController) factoryNotAlongsideLaneHeld(itemID string) string {
 		if other.ID == itemID || !factoryNotAlongsidePartner(self, other) {
 			continue
 		}
-		if factoryHoldsLane(other) {
+		if factoryHoldsNotAlongsideLane(other) {
 			return other.ID
 		}
 	}
@@ -5413,8 +5413,8 @@ func (c *FactoryController) factoryNotAlongsideLaneHeld(itemID string) string {
 }
 
 // factoryNotAlongsideLaneHolders is every item joined to itemID by a
-// not-alongside edge that holds a lane now, in the journal's order, or nil
-// when none does.
+// not-alongside edge that holds its not-alongside lane now, in the journal's
+// order, or nil when none does.
 func (c *FactoryController) factoryNotAlongsideLaneHolders(itemID string) []string {
 	if c == nil || c.store == nil {
 		return nil
@@ -5425,7 +5425,7 @@ func (c *FactoryController) factoryNotAlongsideLaneHolders(itemID string) []stri
 	}
 	var held []string
 	for _, other := range c.store.List() {
-		if other.ID != itemID && factoryNotAlongsidePartner(self, other) && factoryHoldsLane(other) {
+		if other.ID != itemID && factoryNotAlongsidePartner(self, other) && factoryHoldsNotAlongsideLane(other) {
 			held = append(held, other.ID)
 		}
 	}

@@ -16,19 +16,19 @@ in flight.
 - `web/bridge/factory_queue_context.go`
 - `web/bridge/factory_queue_not_alongside_wait_test.go` (new)
 
-- [ ] Add failing tests:
+- [x] Add failing tests:
   - `TestNotAlongsideReleasedDuringChecking`
   - `TestNotAlongsideReleasedDuringReady`
   - `TestNotAlongsideReleasedDuringNeedsInput`
   - `TestNotAlongsideHeldWhileImplementingOrRepairing`
   - `TestNotAlongsideHeldWhileMutatingEffectInFlight`
   - `TestNotAlongsideSymmetricWhenPeerReentersRepairing`
-- [ ] Add `factoryHoldsNotAlongsideLane(i FactoryItem) bool` in
+- [x] Add `factoryHoldsNotAlongsideLane(i FactoryItem) bool` in
   `web/bridge/factory_queue_context.go` returning `true` for active states
   (`preparing`, `implementing`, `repairing`, `reviewing`) or any in-flight
   mutating effect (`prepared` / `dispatched` / `uncertain`).
-- [ ] Use `factoryHoldsNotAlongsideLane` in `notAlongsideLaneHeld` and
+- [x] Use `factoryHoldsNotAlongsideLane` in `notAlongsideLaneHeld` and
   `notAlongsideLaneHolders` (`factory_queue_context.go:617-650`).
-- [ ] Verify existing queue tests still pass and update any test that relied on
+- [x] Verify existing queue tests still pass and update any test that relied on
   a `checking` / `ready` item holding the lane.
 - **Verify** `scripts/test.sh quick ./web/bridge -run 'TestNotAlongside|TestFactoryQueue|TestWebIsStdlibOnly'`

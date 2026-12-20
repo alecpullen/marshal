@@ -98,20 +98,22 @@ class SessionProgress extends StatelessWidget {
     return 'Step ${index + 1} of $total';
   }
 
+  /// A count in words: the unit is chosen from the value as it is written,
+  /// rounded to one decimal, so a count just under a million that rounds to
+  /// `1000.0k` is written as `1M` rather than as a thousand that is not
+  /// there.
   String _tokens(int count) {
-    if (count >= 1000000) {
-      final million = count / 1000000;
-      return million == million.roundToDouble()
-          ? '${million.round()}M'
-          : '${million.toStringAsFixed(1)}M';
-    }
-    if (count >= 1000) {
-      final thousand = count / 1000;
+    if (count < 1000) return '$count';
+    final thousand = (count / 100).round() / 10;
+    if (thousand < 1000) {
       return thousand == thousand.roundToDouble()
           ? '${thousand.round()}k'
           : '${thousand.toStringAsFixed(1)}k';
     }
-    return '$count';
+    final million = (count / 100000).round() / 10;
+    return million == million.roundToDouble()
+        ? '${million.round()}M'
+        : '${million.toStringAsFixed(1)}M';
   }
 
   /// The context: the stack's own estimate and capacity when both are known,

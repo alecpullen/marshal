@@ -414,6 +414,39 @@ void main() {
     expect(find.text('Step 2 of 9'), findsNothing);
   });
 
+  testWidgets('a dock open on another tab leaves both to the strip', (
+    tester,
+  ) async {
+    final inspector = InspectorState(tab: InspectorTab.changes);
+    await _pumpScreen(
+      tester,
+      snapshot: _planStoreSnapshot(),
+      inspector: inspector,
+    );
+
+    // The dock is on Changes, where the panel draws neither the plan nor
+    // the roster: the strip keeps the active step and the running count,
+    // once each, so a docked inspector on any other tab never hides them
+    // (D3, D4).
+    expect(inspector.tab, InspectorTab.changes);
+    expect(find.text('Step 2 of 9'), findsOneWidget);
+    expect(find.text('5 running'), findsOneWidget);
+    expect(find.text('The second step'), findsOneWidget);
+  });
+
+  testWidgets('without an inspector the ordinal is a plain fact', (
+    tester,
+  ) async {
+    await _pumpScreen(tester, snapshot: _planStoreSnapshot());
+
+    // There is no Overview to open, so the step ordinal and the running
+    // count are plain facts, not controls that do nothing (D3).
+    expect(find.text('Step 2 of 9'), findsOneWidget);
+    expect(find.text('5 running'), findsOneWidget);
+    expect(find.widgetWithText(Btn, 'Step 2 of 9'), findsNothing);
+    expect(find.widgetWithText(Btn, '5 running'), findsNothing);
+  });
+
   testWidgets('a child running alone never says the parent waits', (
     tester,
   ) async {
@@ -523,6 +556,19 @@ void main() {
 
     expect(find.text('Context'), findsOneWidget);
     expect(find.text('41k of 128k'), findsOneWidget);
+  });
+
+  testWidgets('a count just under a million is written as 1M', (tester) async {
+    final store = StackStore.seeded(
+      _snapshot(estimatedTokens: 999950, maxTokens: 2000000),
+    );
+    addTearDown(store.dispose);
+    await _pumpStrip(tester, _overview(store));
+
+    // 999,950 rounds to one decimal as 1000.0k, which is a thousand that
+    // is not there: the unit follows the value as it is written.
+    expect(find.text('Context'), findsOneWidget);
+    expect(find.text('1M of 2M'), findsOneWidget);
   });
 
   testWidgets('a plan step with no recorded beat is plain text', (

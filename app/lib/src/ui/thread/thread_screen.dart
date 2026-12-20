@@ -1391,14 +1391,17 @@ class _ThreadScreenState extends State<ThreadScreen> {
   /// It is independent of the inspector: a phone's sheet being shut, a desk's
   /// column being collapsed or docked and a thread with no inspector at all
   /// each draw the strip. What a surface already showing carries is left to
-  /// it, so the plan and the running count are never drawn twice:
+  /// it, so the plan and the running count are never drawn twice — and only
+  /// when that surface is drawing it, so a docked column on Changes, Files,
+  /// Terminal, Preview or Inspect, which draws no plan and no count, never
+  /// takes either away from the strip:
   ///
   /// - the plan belongs to this strip unless a desk's docked or expanded
-  ///   column is drawing it in Overview;
+  ///   column on Overview is drawing it;
   /// - the running count belongs to this strip only where no other surface
   ///   shows it: the header carries it while a desk's dock is collapsed
   ///   (D3), and the Overview panel while a phone's sheet or a desk's
-  ///   column is open.
+  ///   column is open on Overview.
   Widget _progressStrip(
     BuildContext context,
     StackStore store, {
@@ -1410,6 +1413,10 @@ class _ThreadScreenState extends State<ThreadScreen> {
       historical: widget.thread.closed,
     );
     final hasList = _inspectorTabs.contains(InspectorTab.overview);
+    // The step ordinal and the running count open the Overview through the
+    // inspector (D3): with none to open, they stay plain facts rather than
+    // controls that do nothing.
+    final canOpenOverview = widget.inspector != null && hasList;
     return Padding(
       padding: const EdgeInsets.fromLTRB(
         Layout.pageSide,
@@ -1431,8 +1438,8 @@ class _ThreadScreenState extends State<ThreadScreen> {
             showCount: hasList && _stripOwnsCount,
             compact: compact,
             session: (store.sessionId, store.subagentId),
-            onOpenPlan: _openPlan,
-            onOpenSubagents: _showSubagents,
+            onOpenPlan: canOpenOverview ? _openPlan : null,
+            onOpenSubagents: canOpenOverview ? _showSubagents : null,
             onOpenTask: _jumpToTask,
           ),
         ),
@@ -1440,26 +1447,44 @@ class _ThreadScreenState extends State<ThreadScreen> {
     );
   }
 
+  /// Whether the Overview panel is drawing the plan and the running count
+  /// right now: an inspector with an Overview tab that is on that tab (D3),
+  /// never one that is on another tab. The screen rebuilds on the
+  /// inspector's own notifications, so this is never a stale tab.
+  bool get _overviewShowing {
+    final inspector = widget.inspector;
+    if (inspector == null) return false;
+    if (!_inspectorTabs.contains(InspectorTab.overview)) return false;
+    return inspector.tab == InspectorTab.overview;
+  }
+
   /// Whether the strip draws the plan: every thread draws it except a desk
   /// whose docked or expanded inspector column is drawing the same plan in
-  /// Overview.
+  /// Overview. A column showing any other tab draws no plan, and a collapsed
+  /// dock draws no panel at all, so the strip keeps the plan there.
   bool get _stripShowsPlan {
     final inspector = widget.inspector;
     if (inspector == null || _inspectorTabs.isEmpty) return true;
-    if (_inspectorTabs.contains(InspectorTab.overview) == false) return true;
     if (_inspectorBelowBreakpoint) return true;
-    return inspector.width == InspectorWidth.collapsed;
+    if (inspector.width == InspectorWidth.collapsed) return true;
+    return !_overviewShowing;
   }
 
   /// Whether the strip is the one showing the running count. A phone's sheet
-  /// carries it while it is open, a desk's panel carries it while its column
-  /// is open, and the header carries it while a desk's dock is collapsed
-  /// (D3) — so the strip owns it only where none of them does.
+  /// carries it while it is open on Overview, a desk's panel carries it
+  /// while its column is open on Overview, and the header carries it while a
+  /// desk's dock is collapsed (D3) — so the strip owns it only where none
+  /// of them does.
   bool get _stripOwnsCount {
     final inspector = widget.inspector;
     if (inspector == null || _inspectorTabs.isEmpty) return true;
-    if (_inspectorBelowBreakpoint) return !_sheetOpen;
-    return false;
+    if (_inspectorBelowBreakpoint) return !(_sheetOpen && _overviewShowing);
+    if (inspector.width == InspectorWidth.collapsed) {
+      // The header carries the count while the dock is collapsed and the
+      // kind has an Overview to show.
+      return !_inspectorTabs.contains(InspectorTab.overview);
+    }
+    return !_overviewShowing;
   }
 
   /// How many requests wait on the person right now: the asks the

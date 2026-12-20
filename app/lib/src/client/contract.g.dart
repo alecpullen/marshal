@@ -10466,6 +10466,7 @@ class FactoryConfig {
     this.ocr,
     this.implementerPool,
     this.earlyStart,
+    this.touches,
   });
 
   final String repoID;
@@ -10530,6 +10531,13 @@ class FactoryConfig {
   /// the item out. It is omitted when nil, so a configuration written
   /// before early start existed keeps its bytes.
   final bool? earlyStart;
+  /// Touches are the repository-relative paths and globs the item declares it
+  /// edits: exact paths, a directory prefix ("dir/**"), and path.Match
+  /// segments. Two not-alongside items with non-empty path sets run
+  /// concurrently unless their sets overlap (path-scoped conflict leases D1).
+  /// It is normalized where a draft is made and omitted when empty, so a
+  /// configuration written before touches existed keeps its bytes.
+  final List<String>? touches;
 
   factory FactoryConfig.fromJson(Map<String, dynamic> json) {
     return FactoryConfig(
@@ -10572,6 +10580,10 @@ class FactoryConfig {
       ),
       implementerPool: json['implementerPool'] as String?,
       earlyStart: json['earlyStart'] as bool?,
+      touches: _listOrNull(
+        json['touches'],
+        (value) => value as String,
+      ),
     );
   }
 
@@ -10620,6 +10632,9 @@ class FactoryConfig {
     }
     if (earlyStart != null) {
       json['earlyStart'] = earlyStart;
+    }
+    if (touches != null) {
+      json['touches'] = touches!;
     }
     return json;
   }

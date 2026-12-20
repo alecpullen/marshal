@@ -341,6 +341,13 @@ type FactoryConfig struct {
 	// the item out. It is omitted when nil, so a configuration written
 	// before early start existed keeps its bytes.
 	EarlyStart *bool `json:"earlyStart,omitempty"`
+	// Touches are the repository-relative paths and globs the item declares it
+	// edits: exact paths, a directory prefix ("dir/**"), and path.Match
+	// segments. Two not-alongside items with non-empty path sets run
+	// concurrently unless their sets overlap (path-scoped conflict leases D1).
+	// It is normalized where a draft is made and omitted when empty, so a
+	// configuration written before touches existed keeps its bytes.
+	Touches []string `json:"touches,omitempty"`
 }
 
 // FactorySourceRef is one file at one ref, as a create or an update names it:

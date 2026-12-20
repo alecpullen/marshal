@@ -1655,6 +1655,11 @@ func factoryNormalize(r *FactoryCreate) error {
 	if err := factoryValidatePrePushCheck(c.PrePushCheck); err != nil {
 		return err
 	}
+	touches, err := factoryNormalizeTouches(c.Touches)
+	if err != nil {
+		return factoryInputRefusal("config.touches", err.Error())
+	}
+	c.Touches = touches
 	if c.PrePublishProfile != "" {
 		if c.PrePushCheck != nil {
 			return factoryInputRefusal("config.prePublishProfile", "select either prePushCheck or prePublishProfile, not both")

@@ -388,6 +388,23 @@ func factoryOCRTerminalState(state string) bool {
 	return false
 }
 
+// factoryOCRClipBytes trims s to at most max bytes on a UTF-8 rune boundary
+// without changing any other content, for a synthetic suffix that must fit the
+// id bound.
+func factoryOCRClipBytes(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	if len(s) <= max {
+		return s
+	}
+	cut := max
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
 // factoryOCRClipString makes s valid UTF-8, strips terminal control characters
 // (newlines and tabs are kept for explanations) and clips it to at most max
 // bytes without splitting a rune. The second answer is true when anything was
@@ -700,7 +717,8 @@ func factoryOCREvidenceFindings(run *FactoryOCRRun) ([]FactoryOCRFinding, bool) 
 		}
 		unique := id
 		for suffix := 2; usedIDs[unique]; suffix++ {
-			unique = fmt.Sprintf("%s-%d", id, suffix)
+			suffixStr := fmt.Sprintf("-%d", suffix)
+			unique = factoryOCRClipBytes(id, factoryOCRMaxIDBytes-len(suffixStr)) + suffixStr
 		}
 		usedIDs[unique] = true
 		category, cut := factoryOCRClipString(strings.TrimSpace(f.Category), factoryOCRMaxCategoryBytes)
@@ -853,10 +871,12 @@ func factoryOCRReviewDecode(base FactoryOCRRun, raw []byte) (FactoryOCRRun, erro
 	}
 	// A finding outside the selected coverage is malformed identity and is
 	// discarded. Membership is checked only when the coverage sample lists
-	// every completed path; a sample capped at 20 cannot prove absence.
+	// every completed path and no path was reused: CompletedPaths names only
+	// completed files, so findings on cache-reused files would be silently
+	// dropped otherwise (a sample capped at 20 cannot prove absence either).
 	allowed := map[string]bool{}
 	checkMembership := false
-	if run.Coverage != nil && len(run.Coverage.CompletedPaths) > 0 && run.Coverage.Completed <= len(run.Coverage.CompletedPaths) {
+	if run.Coverage != nil && run.Coverage.Reused == 0 && len(run.Coverage.CompletedPaths) > 0 && run.Coverage.Completed <= len(run.Coverage.CompletedPaths) {
 		checkMembership = true
 		for _, p := range run.Coverage.CompletedPaths {
 			allowed[p] = true

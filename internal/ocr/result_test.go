@@ -1,12 +1,14 @@
 package ocr
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 const (
@@ -418,6 +420,47 @@ func TestDecodeRange(t *testing.T) {
 			t.Fatalf("secret survived decode: %q", res.Findings[0].Explanation)
 		}
 	})
+}
+
+// TestDecodeFindingsIDBound: a long run id never produces a finding id over 64
+// bytes, and distinct findings keep distinct ids after the prefix is cut on a
+// UTF-8 rune boundary.
+func TestDecodeFindingsIDBound(t *testing.T) {
+	var raw map[string]any
+	if err := json.Unmarshal(loadFixture(t, "complete_multiple.json"), &raw); err != nil {
+		t.Fatal(err)
+	}
+	runID := strings.Repeat("é", 50) // 100 bytes of multibyte runes
+	raw["session_id"] = runID
+	manifest := raw["manifest"].(map[string]any)
+	manifest["run_id"] = runID
+	body, err := json.Marshal(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := DecodeRange(body, testRequest(), 0)
+	if err != nil {
+		t.Fatalf("DecodeRange: %v", err)
+	}
+	if len(res.Findings) != 2 {
+		t.Fatalf("findings = %d, want 2", len(res.Findings))
+	}
+	ids := map[string]bool{}
+	for _, f := range res.Findings {
+		if len(f.ID) > 64 {
+			t.Fatalf("finding id = %q (%d bytes), want at most 64", f.ID, len(f.ID))
+		}
+		if !utf8.ValidString(f.ID) {
+			t.Fatalf("finding id = %q is not valid UTF-8", f.ID)
+		}
+		if ids[f.ID] {
+			t.Fatalf("duplicate finding id %q", f.ID)
+		}
+		ids[f.ID] = true
+	}
+	if !strings.HasSuffix(res.Findings[0].ID, ":1") || !strings.HasSuffix(res.Findings[1].ID, ":2") {
+		t.Fatalf("ids = %q, %q, want :1 and :2 suffixes", res.Findings[0].ID, res.Findings[1].ID)
+	}
 }
 
 func TestCodeOfUnwraps(t *testing.T) {

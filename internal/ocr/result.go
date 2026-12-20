@@ -37,6 +37,7 @@ const (
 	maxSampleTextBytes = 256
 	maxCategoryBytes   = 128
 	maxPathBytes       = 4096
+	maxFindingIDBytes  = 64
 )
 
 // Code is a typed failure/reason code. Errors returned by this package carry
@@ -715,8 +716,14 @@ func decodeFindings(res Result, runID string, m *rawManifest, comments []rawComm
 		}
 		evidenceUsed += len(explanation)
 
+		// An evidence id is at most 64 bytes so the bridge never has to clip
+		// it (which would collide two findings or falsely look truncated).
+		// The index suffix keeps distinct findings distinct after the prefix
+		// is trimmed on a rune boundary.
+		suffix := fmt.Sprintf(":%d", i+1)
+		id := truncateUTF8(runID, maxFindingIDBytes-len(suffix)) + suffix
 		res.Findings = append(res.Findings, Finding{
-			ID:          fmt.Sprintf("%s:%d", runID, i+1),
+			ID:          id,
 			Severity:    parseSeverity(c.Severity),
 			Category:    sanitizeWithSecret(c.Category, secret, maxCategoryBytes),
 			Path:        c.Path,

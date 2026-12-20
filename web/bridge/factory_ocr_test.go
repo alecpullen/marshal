@@ -13,6 +13,88 @@ import (
 	"marshal/web/bridge/contract"
 )
 
+// TestFactoryOCREvidenceBound covers the bridge's evidence hardening: finding
+// ids stay unique within 64 bytes after deduplication, findings on cache-reused
+// files are never dropped by a completed-path sample, and prompt evidence
+// widens its fence when an explanation carries backticks.
+func TestFactoryOCREvidenceBound(t *testing.T) {
+	t.Run("colliding full-length finding ids stay within 64 bytes", func(t *testing.T) {
+		run := factoryOCRTestComplete("review-1")
+		longID := strings.Repeat("a", factoryOCRMaxIDBytes)
+		run.Findings = []FactoryOCRFinding{
+			{ID: longID, Severity: "high", Category: "bug", Path: "a.go", Explanation: "first"},
+			{ID: longID, Severity: "high", Category: "bug", Path: "a.go", Explanation: "second"},
+		}
+		findings, _ := factoryOCREvidenceFindings(&run)
+		if len(findings) != 2 {
+			t.Fatalf("findings = %d, want 2", len(findings))
+		}
+		if findings[0].ID == findings[1].ID {
+			t.Fatalf("ids collided: %q", findings[0].ID)
+		}
+		for _, f := range findings {
+			if len([]byte(f.ID)) > factoryOCRMaxIDBytes {
+				t.Fatalf("id = %q (%d bytes), want at most %d", f.ID, len(f.ID), factoryOCRMaxIDBytes)
+			}
+		}
+		if !strings.HasSuffix(findings[1].ID, "-2") || len(findings[1].ID) != factoryOCRMaxIDBytes {
+			t.Fatalf("deduplicated id = %q (%d bytes)", findings[1].ID, len(findings[1].ID))
+		}
+	})
+
+	t.Run("findings on cache-reused files are preserved", func(t *testing.T) {
+		base := factoryOCRTestKey("review-1")
+		wire := map[string]any{
+			"state": "complete",
+			"coverage": map[string]any{
+				"selected": 2, "completed": 1, "reused": 1,
+				"completedPaths": []string{"a.go"},
+			},
+			"findings": []map[string]any{
+				{"id": "f1", "severity": "high", "category": "bug", "path": "a.go", "explanation": "completed file"},
+				{"id": "f2", "severity": "high", "category": "bug", "path": "b.go", "explanation": "reused file"},
+			},
+		}
+		raw, _ := json.Marshal(wire)
+		run, err := factoryOCRReviewDecode(base, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if run.State != factoryOCRStateComplete || run.Truncated {
+			t.Fatalf("decoded run state=%s truncated=%v, want complete/clean", run.State, run.Truncated)
+		}
+		if len(run.Findings) != 2 {
+			t.Fatalf("findings = %+v, want both completed and reused files kept", run.Findings)
+		}
+		paths := map[string]bool{}
+		for _, f := range run.Findings {
+			paths[f.Path] = true
+		}
+		if !paths["a.go"] || !paths["b.go"] {
+			t.Fatalf("kept paths = %v, want a.go and b.go", paths)
+		}
+	})
+
+	t.Run("evidence with backticks widens the fence", func(t *testing.T) {
+		run := factoryOCRTestComplete("review-1")
+		run.Findings[0].Explanation = "replace the ```go fence``` and ```json block```"
+		item, effect := factoryOCRPromptItem(factoryOCRModeAssisted, &run)
+		section := factoryOCREvidenceSection(item, effect)
+		if section == "" {
+			t.Fatal("assisted evidence section is empty")
+		}
+		if !strings.Contains(section, "````json\n") {
+			t.Fatalf("evidence block did not widen its fence:\n%s", section)
+		}
+		if !strings.Contains(section, "\n````\n") {
+			t.Fatalf("evidence block did not close its widened fence:\n%s", section)
+		}
+		if !strings.Contains(section, "```go fence``` and ```json block```") {
+			t.Fatalf("the explanation was dropped:\n%s", section)
+		}
+	})
+}
+
 // factoryOCRRunFixture is one item with a dispatched review effect and one
 // round, the world a shadow OCR run is persisted against.
 func factoryOCRRunFixture(t *testing.T) (*FactoryStore, FactoryItem, *FactoryController, time.Time) {

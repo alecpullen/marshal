@@ -2904,8 +2904,7 @@ void main() {
       ),
     );
 
-    TelemetryBar inspectorTelemetry() =>
-        tester.widget<TelemetryBar>(find.byType(TelemetryBar));
+    TopBar inspectorTelemetry() => tester.widget<TopBar>(find.byType(TopBar));
     FloorItemView inspector() =>
         tester.widget<FloorItemView>(find.byType(FloorItemView));
 
@@ -2974,7 +2973,7 @@ void main() {
     tester.view.physicalSize = const Size(600, 900);
     await repump(Brightness.dark);
     expectHolds(beforeTheme);
-    expect(find.byType(TelemetryBar), findsNothing);
+    expect(find.byType(TopBar), findsNothing);
     expect(find.byType(FloorItemView), findsNothing);
     expectOneRowPerItem();
     expectCurrentSelection(docked: false);

@@ -1017,29 +1017,17 @@ class _FloorScreenState extends State<FloorScreen> {
       state == StateKind.unauthorized ||
       state == StateKind.planned;
 
-  TelemetryBar _telemetryBar(
+  TopBar _telemetryBar(
     FloorModel model, {
     required bool showPrimaryAction,
     bool showAttention = true,
   }) {
-    final spend = model.spend;
-    final spendLabel = spend != null
-        ? '\$${spend.spentUSD.toStringAsFixed(2)}'
-        : null;
-    final spendFraction = spend != null && spend.capUSD > 0
-        ? spend.fraction
-        : null;
-    final spendTooltip = spend != null
-        ? (spend.capUSD > 0
-              ? 'Daily spend: \$${spend.spentUSD.toStringAsFixed(2)} '
-                    'of \$${spend.capUSD.toStringAsFixed(2)}'
-              : 'Daily spend: \$${spend.spentUSD.toStringAsFixed(2)}')
-        : null;
-
-    return TelemetryBar(
+    final filterMenu = _filterMenu(model);
+    final spendMeter = _spendMeter(model);
+    return TopBar(
       title: 'Factory floor',
       subtitle: showAttention ? attentionLine(model.allOrders) : null,
-      hosts: [
+      extras: [
         for (final h in model.hosts)
           HostChip(
             label: '${h.host} ${h.threads}',
@@ -1059,15 +1047,30 @@ class _FloorScreenState extends State<FloorScreen> {
                 : null,
           ),
       ],
-      spendLabel: spendLabel,
-      spendFraction: spendFraction,
-      spendTooltip: spendTooltip,
-      filter: _filterMenu(model),
-      primaryAction: showPrimaryAction ? _workOrderAction(model) : null,
+      facts: [?spendMeter, ?filterMenu],
+      actions: [if (showPrimaryAction) ?_workOrderAction(model)],
     );
   }
 
-  /// The telemetry bar's work-order action: the primary button that starts one,
+  /// The spend meter the bar carries among its facts, or null when nothing was
+  /// read to draw.
+  Widget? _spendMeter(FloorModel model) {
+    final spend = model.spend;
+    if (spend == null) return null;
+    final spendLabel = '\$${spend.spentUSD.toStringAsFixed(2)}';
+    final spendFraction = spend.capUSD > 0 ? spend.fraction : null;
+    final spendTooltip = spend.capUSD > 0
+        ? 'Daily spend: \$${spend.spentUSD.toStringAsFixed(2)} '
+              'of \$${spend.capUSD.toStringAsFixed(2)}'
+        : 'Daily spend: \$${spend.spentUSD.toStringAsFixed(2)}';
+    return SpendMeter(
+      label: spendLabel,
+      fraction: spendFraction,
+      tooltip: spendTooltip,
+    );
+  }
+
+  /// The top bar's work-order action: the primary button that starts one,
   /// and — once two drafts exist — the menu beside it that approves them
   /// together.
   Widget? _workOrderAction(FloorModel model) {

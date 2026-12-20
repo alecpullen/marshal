@@ -1,0 +1,616 @@
+import 'dart:math' as math;
+
+import 'package:flutter/rendering.dart';
+import 'package:flutter/widgets.dart';
+
+import '../tokens.dart';
+import 'btn.dart';
+import 'dot.dart';
+import 'hairline.dart';
+import 'meter.dart';
+import 'surface.dart';
+import 'tip.dart';
+import 'vocabulary.dart';
+
+/// A compact host status chip a page puts in the top bar's `extras`.
+class HostChip extends StatelessWidget {
+  const HostChip({
+    super.key,
+    required this.label,
+    required this.status,
+    required this.tooltip,
+    this.onTap,
+  });
+
+  final String label;
+  final Status status;
+  final String tooltip;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    return Tip(
+      message: tooltip,
+      child: Surface(
+        level: SurfaceLevel.card,
+        tone: SurfaceTone.plain,
+        radius: Radii.full,
+        padding: const EdgeInsets.symmetric(
+          horizontal: Space.s8,
+          vertical: Space.s4,
+        ),
+        onTap: onTap,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Dot(status, tooltip: tooltip),
+            const SizedBox(width: Space.s4),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: e.monoSmall,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// The Studio's 48px top bar, above every page (design-system.md §4, §5): the
+/// page's title, optional subtitle, flexible extras and fixed facts, and at most
+/// one primary action first among its actions. The shell adds its own chrome —
+/// leading, search and status — on the same bar.
+///
+/// Wide, it is one row; compact it is two, the first `Sizes.touch` tall with
+/// the title and the shell's chrome, the second a `Wrap` of the page's subtitle,
+/// extras, facts and actions.
+class TopBar extends StatelessWidget {
+  const TopBar({
+    super.key,
+    required this.title,
+    this.subtitle,
+    this.extras = const [],
+    this.facts = const [],
+    this.actions = const [],
+    this.leading,
+    this.search,
+    this.status,
+    this.compact = false,
+  });
+
+  final String title;
+  final String? subtitle;
+
+  /// Flexible page facts: the running pill, host chips.
+  final List<Widget> extras;
+
+  /// Fixed page facts: the spend meter, the filter menu.
+  final List<Widget> facts;
+
+  /// At most one primary `Btn`, and it comes first.
+  final List<Widget> actions;
+
+  /// The shell's chrome: the drawer toggle on the compact bar.
+  final Widget? leading;
+
+  /// The shell's chrome: the search field (wide) or its icon (compact).
+  final Widget? search;
+
+  /// The shell's chrome: the usage indicator (wide), Needs you (compact).
+  final Widget? status;
+
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    assert(() {
+      final primaries = [
+        for (final (i, a) in actions.indexed)
+          if (a is Btn && a.primary) i,
+      ];
+      return primaries.isEmpty || (primaries.length == 1 && primaries[0] == 0);
+    }(), 'TopBar: at most one primary action, and it comes first');
+
+    final e = Ember.of(context);
+    if (compact) return _compact(e);
+    return Surface.flush(
+      level: SurfaceLevel.surface,
+      bordered: false,
+      radius: Radii.bar,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ConstrainedBox(
+            constraints: const BoxConstraints(
+              minHeight: Layout.topBar - Sizes.border,
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: Space.s16),
+              child: Row(
+                children: [
+                  if (leading != null) ...[
+                    leading!,
+                    const SizedBox(width: Space.s12),
+                  ],
+                  Expanded(
+                    child: _SequentialHeader(
+                      hasSubtitle: subtitle != null,
+                      hasExtras: extras.isNotEmpty,
+                      children: [
+                        Text(
+                          title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: e.strong,
+                        ),
+                        if (subtitle != null)
+                          Text(
+                            subtitle!,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: e.monoSmall.tint(e.muted),
+                          ),
+                        if (extras.isNotEmpty) _ExtrasStrip(children: extras),
+                      ],
+                    ),
+                  ),
+                  if (search != null) ...[
+                    const SizedBox(width: Space.s12),
+                    search!,
+                  ],
+                  if (status != null) ...[
+                    const SizedBox(width: Space.s12),
+                    status!,
+                  ],
+                  for (final fact in facts) ...[
+                    const SizedBox(width: Space.s12),
+                    fact,
+                  ],
+                  for (final action in actions) ...[
+                    const SizedBox(width: Space.s12),
+                    action,
+                  ],
+                ],
+              ),
+            ),
+          ),
+          const Hairline(),
+        ],
+      ),
+    );
+  }
+
+  /// Below `Layout.narrow`: the first row is the title and the shell's chrome,
+  /// the second the page's subtitle, extras, facts and actions when any.
+  Widget _compact(Ember e) {
+    final second =
+        subtitle != null ||
+        extras.isNotEmpty ||
+        facts.isNotEmpty ||
+        actions.isNotEmpty;
+    return Surface.flush(
+      level: SurfaceLevel.surface,
+      bordered: false,
+      radius: Radii.bar,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(
+            height: Sizes.touch,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: Space.s8),
+              child: Row(
+                children: [
+                  if (leading != null) ...[
+                    leading!,
+                    const SizedBox(width: Space.s6),
+                  ],
+                  Expanded(
+                    child: Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: e.bodyStrong,
+                    ),
+                  ),
+                  if (search != null) ...[
+                    const SizedBox(width: Space.s6),
+                    search!,
+                  ],
+                  if (status != null) ...[
+                    const SizedBox(width: Space.s6),
+                    status!,
+                  ],
+                ],
+              ),
+            ),
+          ),
+          if (second)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                Layout.pageSide,
+                0,
+                Layout.pageSide,
+                Space.s8,
+              ),
+              child: Wrap(
+                spacing: Space.s8,
+                runSpacing: Space.s8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (subtitle != null)
+                    Text(
+                      subtitle!,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: e.monoSmall.tint(e.muted),
+                    ),
+                  ...extras,
+                  ...facts,
+                  ...actions,
+                ],
+              ),
+            ),
+          const Hairline(),
+        ],
+      ),
+    );
+  }
+}
+
+/// Builds the bar a page contributes, with the shell's own chrome filled in.
+typedef TopBarBuilder = TopBar Function({
+  required String title,
+  String? subtitle,
+  List<Widget> extras,
+  List<Widget> facts,
+  List<Widget> actions,
+});
+
+/// Carries the shell's chrome into every page's [TopBar] (design-system.md
+/// §5): the shell provides it, and a page above it calls [bar] instead of
+/// drawing a heading of its own.
+class TopBarScope extends InheritedWidget {
+  const TopBarScope({super.key, required this.bar, required super.child});
+
+  final TopBarBuilder bar;
+
+  static TopBarScope? maybeOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<TopBarScope>();
+
+  static TopBarScope of(BuildContext context) {
+    final scope = maybeOf(context);
+    assert(scope != null, 'TopBarScope.of: no TopBarScope above this widget');
+    return scope!;
+  }
+
+  @override
+  bool updateShouldNotify(TopBarScope oldWidget) => true;
+}
+
+/// The spend fact a page puts in the bar's `facts`: a meter when the cap is
+/// known, a label otherwise.
+class SpendMeter extends StatelessWidget {
+  const SpendMeter({super.key, this.label, this.fraction, this.tooltip});
+
+  final String? label;
+  final double? fraction;
+  final String? tooltip;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    final share = fraction;
+    if (share == null) {
+      final text = Text(label ?? '', style: e.monoSmall.tint(e.muted));
+      return tooltip == null ? text : Tip(message: tooltip!, child: text);
+    }
+    return SizedBox(
+      width: MediaQuery.textScalerOf(context)
+          .scale(Space.s32 + Space.s32 + Space.s32 + Space.s32),
+      child: Meter(
+        label: '',
+        value: label ?? '${(share.clamp(0.0, 1.0) * 100).round()}%',
+        fraction: share,
+        tooltip: tooltip,
+      ),
+    );
+  }
+}
+
+/// The running fact a page puts in the bar's `extras`: how many workers are
+/// busy, hidden when the room is too tight to hold the words.
+class RunningPill extends StatelessWidget {
+  const RunningPill({super.key, required this.count});
+
+  final int count;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    final label = '$count running';
+    final style = e.monoSmall.tint(e.active);
+    return _ShrinkToWidth(
+      child: Surface(
+        level: SurfaceLevel.card,
+        tone: SurfaceTone.active,
+        radius: Radii.full,
+        padding: const EdgeInsets.symmetric(
+          horizontal: Space.s8,
+          vertical: Space.s4,
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Dot(Status.running, tooltip: label),
+            const SizedBox(width: Space.s4),
+            Text(label, maxLines: 1, style: style),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Draws its child at its own width, or not at all when the room is narrower
+/// than the child's intrinsic width — so the row it sits in never overflows.
+///
+/// A render object rather than a `LayoutBuilder`, because the bar's extras are
+/// laid out at their intrinsic widths.
+class _ShrinkToWidth extends SingleChildRenderObjectWidget {
+  const _ShrinkToWidth({required super.child});
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderShrinkToWidth();
+}
+
+class _RenderShrinkToWidth extends RenderProxyBox {
+  /// Whether the room here was too narrow to hold the child: it is laid out
+  /// at its own width but draws nothing, so the row never overflows.
+  bool _hidden = false;
+
+  @override
+  double computeMinIntrinsicWidth(double height) =>
+      child?.getMaxIntrinsicWidth(height) ?? 0;
+
+  @override
+  double computeMaxIntrinsicWidth(double height) =>
+      child?.getMaxIntrinsicWidth(height) ?? 0;
+
+  @override
+  void performLayout() {
+    final child = this.child;
+    if (child == null) {
+      size = constraints.constrain(Size.zero);
+      return;
+    }
+    final needed = child.getMaxIntrinsicWidth(double.infinity);
+    if (constraints.maxWidth < needed) {
+      _hidden = true;
+      child.layout(
+        BoxConstraints(maxWidth: needed, maxHeight: constraints.maxHeight),
+        parentUsesSize: true,
+      );
+      size = constraints.constrain(Size.zero);
+      return;
+    }
+    _hidden = false;
+    child.layout(constraints, parentUsesSize: true);
+    size = child.size;
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    if (_hidden) return;
+    super.paint(context, offset);
+  }
+
+  @override
+  void visitChildrenForSemantics(RenderObjectVisitor visitor) {
+    if (_hidden) return;
+    super.visitChildrenForSemantics(visitor);
+  }
+}
+
+class _HeaderParentData extends ContainerBoxParentData<RenderBox> {}
+
+/// Lays out title, optional subtitle and optional extras sequentially so
+/// earlier labels take only their intrinsic width and leave full room for the
+/// extras unless space is genuinely constrained.
+class _SequentialHeader extends MultiChildRenderObjectWidget {
+  const _SequentialHeader({
+    required this.hasSubtitle,
+    required this.hasExtras,
+    required super.children,
+  });
+
+  final bool hasSubtitle;
+  final bool hasExtras;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderSequentialHeader(hasSubtitle: hasSubtitle, hasExtras: hasExtras);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderSequentialHeader renderObject,
+  ) {
+    renderObject
+      ..hasSubtitle = hasSubtitle
+      ..hasExtras = hasExtras;
+  }
+}
+
+class _RenderSequentialHeader extends RenderBox
+    with
+        ContainerRenderObjectMixin<RenderBox, _HeaderParentData>,
+        RenderBoxContainerDefaultsMixin<RenderBox, _HeaderParentData> {
+  _RenderSequentialHeader({
+    required bool hasSubtitle,
+    required bool hasExtras,
+  }) // Dart has no private named parameter.
+    // ignore: prefer_initializing_formals
+    : _hasSubtitle = hasSubtitle,
+       // ignore: prefer_initializing_formals
+       _hasExtras = hasExtras;
+
+  bool _hasSubtitle;
+  bool get hasSubtitle => _hasSubtitle;
+  set hasSubtitle(bool value) {
+    if (_hasSubtitle == value) return;
+    _hasSubtitle = value;
+    markNeedsLayout();
+  }
+
+  bool _hasExtras;
+  bool get hasExtras => _hasExtras;
+  set hasExtras(bool value) {
+    if (_hasExtras == value) return;
+    _hasExtras = value;
+    markNeedsLayout();
+  }
+
+  @override
+  void setupParentData(RenderBox child) {
+    if (child.parentData is! _HeaderParentData) {
+      child.parentData = _HeaderParentData();
+    }
+  }
+
+  @override
+  void performLayout() {
+    final maxW = constraints.maxWidth;
+    var x = 0.0;
+    var maxH = 0.0;
+    final positioned = <RenderBox>[];
+    final xs = <double>[];
+
+    final extrasIndex = (_hasSubtitle ? 1 : 0) + 1;
+    var index = 0;
+    var child = firstChild;
+    while (child != null) {
+      final isExtras = _hasExtras && index == extrasIndex;
+      final gap = index == 0 ? 0.0 : (isExtras ? Space.s16 : Space.s8);
+      final avail = math.max(0.0, maxW - x - gap);
+      child.layout(BoxConstraints(maxWidth: avail), parentUsesSize: true);
+      if (child.size.width > 0) {
+        final startX = x + (index == 0 ? 0.0 : gap);
+        positioned.add(child);
+        xs.add(startX);
+        x = startX + child.size.width;
+        maxH = math.max(maxH, child.size.height);
+      } else {
+        positioned.add(child);
+        xs.add(x);
+      }
+      child = childAfter(child);
+      index++;
+    }
+
+    for (var i = 0; i < positioned.length; i++) {
+      final c = positioned[i];
+      final pd = c.parentData! as _HeaderParentData;
+      pd.offset = Offset(xs[i], (maxH - c.size.height) / 2);
+    }
+
+    size = constraints.constrain(Size(x, maxH));
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) =>
+      defaultPaint(context, offset);
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) =>
+      defaultHitTestChildren(result, position: position);
+}
+
+/// Lays out the extras at their full natural width whenever they fit, and
+/// water-fills remaining space only when constrained.
+class _ExtrasStrip extends MultiChildRenderObjectWidget {
+  const _ExtrasStrip({required super.children});
+
+  @override
+  RenderObject createRenderObject(BuildContext context) => _RenderExtrasStrip();
+}
+
+class _RenderExtrasStrip extends RenderBox
+    with
+        ContainerRenderObjectMixin<RenderBox, _HeaderParentData>,
+        RenderBoxContainerDefaultsMixin<RenderBox, _HeaderParentData> {
+  @override
+  void setupParentData(RenderBox child) {
+    if (child.parentData is! _HeaderParentData) {
+      child.parentData = _HeaderParentData();
+    }
+  }
+
+  @override
+  void performLayout() {
+    final maxW = constraints.maxWidth;
+    final children = <RenderBox>[];
+    var child = firstChild;
+    while (child != null) {
+      children.add(child);
+      child = childAfter(child);
+    }
+    if (children.isEmpty) {
+      size = constraints.constrain(Size.zero);
+      return;
+    }
+
+    final intrinsic = [
+      for (final c in children) c.getMaxIntrinsicWidth(double.infinity),
+    ];
+    final totalGaps = Space.s6 * math.max(0, children.length - 1);
+    final free = math.max(0.0, maxW - totalGaps);
+    final alloc = List<double>.filled(children.length, 0);
+
+    final order = [for (var i = 0; i < children.length; i++) i]
+      ..sort((a, b) => intrinsic[a].compareTo(intrinsic[b]));
+    var remaining = free;
+    var left = children.length;
+    for (final i in order) {
+      final fair = remaining / left;
+      final w = math.min(intrinsic[i], fair);
+      alloc[i] = w;
+      remaining -= w;
+      left--;
+    }
+
+    var x = 0.0;
+    var maxH = 0.0;
+    final xs = <double>[];
+    for (var i = 0; i < children.length; i++) {
+      if (i > 0) x += Space.s6;
+      final c = children[i];
+      c.layout(BoxConstraints(maxWidth: alloc[i]), parentUsesSize: true);
+      xs.add(x);
+      x += c.size.width;
+      maxH = math.max(maxH, c.size.height);
+    }
+
+    for (var i = 0; i < children.length; i++) {
+      final c = children[i];
+      final pd = c.parentData! as _HeaderParentData;
+      pd.offset = Offset(xs[i], (maxH - c.size.height) / 2);
+    }
+
+    size = constraints.constrain(Size(x, maxH));
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) =>
+      defaultPaint(context, offset);
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) =>
+      defaultHitTestChildren(result, position: position);
+}

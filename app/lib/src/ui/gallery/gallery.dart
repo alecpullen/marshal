@@ -1642,7 +1642,7 @@ class _GalleryState extends State<Gallery> {
     0,
   ];
 
-  /// Factory Floor primitives: Surface, TelemetryBar, DagCanvas,
+  /// Factory Floor primitives: Surface, TopBar, DagCanvas,
   /// WorkerRack, and TuiAttachBtn.
   List<Widget> _factoryFloor(Ember e) => [
     _row([
@@ -1665,10 +1665,11 @@ class _GalleryState extends State<Gallery> {
         onTap: _noop,
       ),
     ]),
-    TelemetryBar(
+    TopBar(
       title: 'Floor',
       subtitle: '3 active',
-      hosts: [
+      extras: [
+        const RunningPill(count: 2),
         HostChip(
           label: 'studio-box',
           status: Status.running,
@@ -1681,11 +1682,32 @@ class _GalleryState extends State<Gallery> {
           tooltip: 'mac-mini: ready',
         ),
       ],
-      spendLabel: r'$4.20 / $10',
-      spendFraction: 0.42,
-      spendTooltip: 'Daily spend: 42% of cap',
-      filter: const Pill('All'),
-      primaryAction: Btn.primary('New order', onTap: _noop),
+      facts: const [
+        SpendMeter(
+          label: r'$4.20 / $10',
+          fraction: 0.42,
+          tooltip: 'Daily spend: 42% of cap',
+        ),
+        Pill('All projects'),
+      ],
+      actions: [Btn.primary('New order', onTap: _noop)],
+    ),
+    // The compact bar: two rows, the second one a wrap of the page's own
+    // facts.
+    TopBar(
+      title: 'Floor',
+      subtitle: '3 active',
+      compact: true,
+      extras: [
+        HostChip(
+          label: 'studio-box',
+          status: Status.running,
+          tooltip: 'studio-box: 2 workers running',
+          onTap: _noop,
+        ),
+      ],
+      facts: const [Pill('All projects')],
+      actions: [Btn.primary('New order', onTap: _noop)],
     ),
     DagCanvas(nodes: _dagNodes(), edges: _dagEdges(), gaps: _dagGaps),
     // The narrow graph: one item's chain — its needs above, the item, and

@@ -264,7 +264,7 @@ void main() {
     // items in implement and review are running.
     expect(find.text('1 need you · 2 running'), findsOneWidget);
     expect(
-      tester.widget<TelemetryBar>(find.byType(TelemetryBar)).subtitle,
+      tester.widget<TopBar>(find.byType(TopBar)).subtitle,
       attentionLine(floor.allOrders),
     );
   });
@@ -894,7 +894,7 @@ void main() {
         height: 900,
       );
 
-      expect(find.byType(TelemetryBar), findsOneWidget);
+      expect(find.byType(TopBar), findsOneWidget);
       // The bays and their "Nothing in this station" lines are gone: an idle
       // floor is one empty state above its rack (floor-attention D1).
       expect(find.byType(FloorList), findsNothing);
@@ -959,7 +959,7 @@ void main() {
       // the same things at 390 (remote-studio F06, F13): what needs attention
       // on the floor, which host's orders these are, the project filter, and
       // the one primary action.
-      expect(find.byType(TelemetryBar), findsNothing);
+      expect(find.byType(TopBar), findsNothing);
       expect(find.text('Factory floor'), findsNothing);
       expect(find.text('1 need you · 2 running'), findsOneWidget);
       expect(find.text('All projects'), findsOneWidget);
@@ -1024,7 +1024,7 @@ void main() {
       // names each host on its own chip; the narrow strip names the current
       // choice and offers the rest (remote-studio F06, F13).
       if (width == 1440) {
-        expect(find.byType(TelemetryBar), findsOneWidget);
+        expect(find.byType(TopBar), findsOneWidget);
         expect(find.text('studio-box 2'), findsOneWidget);
         expect(find.text('mac-mini 1'), findsOneWidget);
       } else {
@@ -1048,7 +1048,7 @@ void main() {
         height: 900,
       );
 
-      expect(find.byType(TelemetryBar), findsNothing);
+      expect(find.byType(TopBar), findsNothing);
       expect(find.text('Factory floor'), findsNothing);
       expect(find.text('Nothing on the floor'), findsOneWidget);
       expect(find.byType(StateMessage), findsOneWidget);

@@ -10465,6 +10465,7 @@ class FactoryConfig {
     this.prePublishProfile,
     this.ocr,
     this.implementerPool,
+    this.earlyStart,
   });
 
   final String repoID;
@@ -10523,6 +10524,12 @@ class FactoryConfig {
   /// pinned implementer routing is refused as ambiguous. It is omitted when
   /// empty, so a configuration written before pools existed keeps its bytes.
   final String? implementerPool;
+  /// EarlyStart allows a queued item to start on a need once that need has
+  /// published Round 1 cleanly onto an open pull request, before it merges
+  /// (stacked early start D1, D3). Nil means enabled; an explicit false opts
+  /// the item out. It is omitted when nil, so a configuration written
+  /// before early start existed keeps its bytes.
+  final bool? earlyStart;
 
   factory FactoryConfig.fromJson(Map<String, dynamic> json) {
     return FactoryConfig(
@@ -10564,6 +10571,7 @@ class FactoryConfig {
         FactoryOCRConfig.fromJson,
       ),
       implementerPool: json['implementerPool'] as String?,
+      earlyStart: json['earlyStart'] as bool?,
     );
   }
 
@@ -10609,6 +10617,9 @@ class FactoryConfig {
     }
     if (implementerPool != null) {
       json['implementerPool'] = implementerPool;
+    }
+    if (earlyStart != null) {
+      json['earlyStart'] = earlyStart;
     }
     return json;
   }
@@ -15998,6 +16009,7 @@ class FactoryHostSettings {
     this.bundleLimit,
     this.providerPools,
     this.providerBudgets,
+    this.stackedEarlyStart,
   });
 
   final int lanes;
@@ -16056,6 +16068,14 @@ class FactoryHostSettings {
   /// processes, and omitted when empty, so a host without budgets keeps the
   /// bytes it had.
   final Map<String, FactoryProviderBudget>? providerBudgets;
+  /// StackedEarlyStart is whether a queued item may start on a need's
+  /// published Round 1 before that need merges (stacked early start D3).
+  /// Absent and true leave early start enabled; false turns it off for every
+  /// item the host runs. A dependent whose own configuration sets
+  /// earlyStart: false stays opted out either way. It is a pointer and omitted
+  /// when absent, so a host settings file written before the field keeps its
+  /// bytes.
+  final bool? stackedEarlyStart;
 
   factory FactoryHostSettings.fromJson(Map<String, dynamic> json) {
     return FactoryHostSettings(
@@ -16078,6 +16098,7 @@ class FactoryHostSettings {
         json['providerBudgets'],
         (value) => _object(value, FactoryProviderBudget.fromJson),
       ),
+      stackedEarlyStart: json['stackedEarlyStart'] as bool?,
     );
   }
 
@@ -16112,6 +16133,9 @@ class FactoryHostSettings {
     }
     if (providerBudgets != null) {
       json['providerBudgets'] = {for (final entry in providerBudgets!.entries) entry.key: entry.value.toJson()};
+    }
+    if (stackedEarlyStart != null) {
+      json['stackedEarlyStart'] = stackedEarlyStart;
     }
     return json;
   }

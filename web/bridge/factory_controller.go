@@ -5038,7 +5038,7 @@ func (c *FactoryController) monitorReadyOnce(ctx context.Context) {
 		if err != nil && o.Error == "" {
 			o.Error = err.Error()
 		}
-		next, _, err := AdvanceFactory(i, o, c.now())
+		next, _, err := advanceFactory(c.factoryNeedView(), i, o, c.now())
 		if err != nil || reflect.DeepEqual(next, i) {
 			continue
 		}
@@ -5518,6 +5518,11 @@ func (c *FactoryController) tick(ctx context.Context) error {
 		factoryLocked(&c.obsMu, func() { c.tickObs = nil })
 	}()
 	items := c.store.List()
+	// The forge and git reads this pass will need are made up front, a few items
+	// at a time, so one busy forge round-trip does not hold the whole factory
+	// behind it. The closure and scheduler passes below still run in their
+	// deterministic order and read what this filled in.
+	c.prefetchTickObservations(ctx, items)
 	// Observe closure even while a turn is dispatched or a stage is prepared.
 	// Persist stopping before cancellation so completion cannot restart stages.
 	for _, item := range items {
@@ -5858,6 +5863,143 @@ func (c *FactoryController) observeFor(ctx context.Context, i FactoryItem) facto
 		c.tickObs[i.ID] = r
 	}
 	return r
+}
+
+// factoryObserveConcurrency is the most forge and git observations one tick
+// makes at the same time: one item's read is slow, but a busy host must not
+// send the whole factory's reads at the forge at once.
+const factoryObserveConcurrency = 4
+
+// prefetchTickObservations reads the forge and git observations this pass will
+// need, at most factoryObserveConcurrency at a time, into c.tickObs. The
+// closure and scheduler passes then read in their deterministic order from what
+// this filled in, without another forge round-trip. Results are stored under
+// obsMu inside observeFor, never by a worker directly, so the journal and the
+// tick's cache are untouched from more than one goroutine. A read that runs
+// into a rate limit stops the remaining reads: the pause is recorded by
+// observeFor and the next worker that looks sees it.
+func (c *FactoryController) prefetchTickObservations(ctx context.Context, items []FactoryItem) {
+	targets := c.factoryTickObserveTargets(items)
+	if len(targets) == 0 {
+		return
+	}
+	// An item held for the forge (a recorded pause, a failure backoff, a person
+	// wait read recently) would only answer skipped: it is not spent a worker.
+	now := c.now()
+	filtered := targets[:0]
+	c.obsMu.Lock()
+	for _, item := range targets {
+		if c.observationHeldLocked(item, now) {
+			continue
+		}
+		filtered = append(filtered, item)
+	}
+	c.obsMu.Unlock()
+	targets = filtered
+	if len(targets) == 0 {
+		return
+	}
+	if len(targets) == 1 {
+		// One target needs no worker: the read runs inline, with no goroutine
+		// overhead and nothing to wait for.
+		if ctx.Err() == nil && !c.observationPaused() {
+			c.observeFor(ctx, targets[0])
+		}
+		return
+	}
+	workers := factoryObserveConcurrency
+	if len(targets) < workers {
+		workers = len(targets)
+	}
+	queue := make(chan FactoryItem, len(targets))
+	for _, item := range targets {
+		queue <- item
+	}
+	close(queue)
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for item := range queue {
+				// A rate limit another worker just recorded, or the tick's
+				// context ending, stops the remaining reads at once instead
+				// of sending them at a forge that asked for time.
+				if ctx.Err() != nil || c.observationPaused() {
+					return
+				}
+				c.observeFor(ctx, item)
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+// factoryTickObserveTargets is the items the tick prefetches an observation
+// for, once per item id: every owned item that reaches the forge and either
+// carries a pull request, which the closure pass observes, or reaches
+// observeFor in scheduleItem without returning early.
+func (c *FactoryController) factoryTickObserveTargets(items []FactoryItem) []FactoryItem {
+	seen := make(map[string]bool, len(items))
+	targets := make([]FactoryItem, 0, len(items))
+	for _, item := range items {
+		if !factoryOwnsState(item.State) || item.State == "stopping" || !factoryUsesForge(item) {
+			continue
+		}
+		if seen[item.ID] {
+			continue
+		}
+		seen[item.ID] = true
+		if len(item.PRs) > 0 || c.willObserveInSchedule(item) {
+			targets = append(targets, item)
+		}
+	}
+	return targets
+}
+
+// willObserveInSchedule reports whether scheduleItem reaches observeFor for
+// the item: it returns before that point for an item whose own effect is in
+// flight, on an unreachable host, revision-paused, holding a prepared effect,
+// waiting on an unmet need, or held for a paused or full provider. A prefetch
+// on an item that returns early would spend a forge call the scheduler then
+// never reads.
+func (c *FactoryController) willObserveInSchedule(i FactoryItem) bool {
+	if factoryEffectInFlight(i) {
+		return false
+	}
+	if host := factoryPlacedHost(i); host != "" {
+		if _, unreachable := c.hostUnreachable(host); unreachable {
+			return false
+		}
+	}
+	if !factoryOwnsState(i.State) || factoryRevisionWorkPaused(i) {
+		return false
+	}
+	if len(i.Effects) > 0 && i.Effects[len(i.Effects)-1].Status == "prepared" && i.State != "stopping" {
+		return false
+	}
+	if i.State == "queued" && len(i.Needs) > 0 {
+		if met, _, _ := factoryNeedsMet(c.factoryNeedView(), i); !met {
+			return false
+		}
+	}
+	if i.State != "stopping" && i.Decision == nil {
+		if _, _, waiting := c.providerWait(i); waiting {
+			return false
+		}
+		if _, held := c.providerLimitWait(i); held {
+			return false
+		}
+	}
+	return true
+}
+
+// observationPaused reports whether the forge asked for time: a rate limit a
+// prefetch worker recorded stops the others before their next read.
+func (c *FactoryController) observationPaused() bool {
+	c.obsMu.Lock()
+	defer c.obsMu.Unlock()
+	return c.now().Before(c.obs.pauseUntil)
 }
 
 // observationHeldLocked says an observation should not be made now. c.obsMu is

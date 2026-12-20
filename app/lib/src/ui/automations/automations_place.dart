@@ -70,8 +70,8 @@ class AutomationsPlace extends StatefulWidget {
   final Listenable? changes;
 
   /// Starts one kind of automation from the place's one New (F9 B4): tab 1
-  /// opens a schedule's form, tab 2 the watch form. A recipe is made by
-  /// copying a built-in, so tab 3 only opens the Recipes tab.
+  /// opens a schedule's form, tab 2 the watch form, tab 3 a new recipe's
+  /// form.
   final Future<void> Function(int tab, BuildContext context)? onNew;
 
   @override
@@ -101,10 +101,10 @@ class _AutomationsPlaceState extends State<AutomationsPlace> {
 
   Widget _place(BuildContext context) {
     final counts = widget.counts?.call() ?? const <int, int?>{};
-    // Schedules (1) and Watches (2) each draw their own New in the page
-    // header, so the place's one New (F9 B4) belongs only to the tabs that
-    // have no create of their own: Bots and Recipes.
-    final hasOwnNew = _tab == 1 || _tab == 2;
+    // Schedules (1), Watches (2) and Recipes (3) each draw their own New in
+    // the page header, so the place's one New (F9 B4) belongs only to the
+    // tab that has no create of its own: Bots.
+    final hasOwnNew = _tab == 1 || _tab == 2 || _tab == 3;
     final tabs = AutomationsTabs(
       items: [
         for (var i = 0; i < _labels.length; i++)
@@ -112,9 +112,8 @@ class _AutomationsPlaceState extends State<AutomationsPlace> {
       ],
       index: _tab,
       onChanged: _select,
-      // The place's one New (F9 B4), on the tabs with no create of their
-      // own: Bots is set per project and a recipe is made by copying a
-      // built-in, which the Recipes tab holds, so neither tab has a New.
+      // The place's one New (F9 B4), on the tab with no create of its own:
+      // Bots is set per project, so Bots has a New and the others draw none.
       trailing: hasOwnNew
           ? null
           : Menu(
@@ -131,8 +130,15 @@ class _AutomationsPlaceState extends State<AutomationsPlace> {
                 ),
                 MenuChoice(
                   'Recipe',
-                  'Open the recipes to copy one',
-                  onSelect: () => _select(3),
+                  'A saved prompt, with its inputs and limits',
+                  onSelect: () {
+                    final onNew = widget.onNew;
+                    if (onNew == null) {
+                      _select(3);
+                      return;
+                    }
+                    onNew(3, context);
+                  },
                 ),
               ],
               anchor: (context, toggle) =>

@@ -75,6 +75,161 @@ void main() {
     );
   });
 
+  // PR #617 merged and its item closed (factory reliability, finding 3): the
+  // batch names the confirmed merge and the last step the bridge recorded is
+  // the effect's own kind, `set_ready`. The item is at the end of the strip
+  // and asks nothing more, and its step is not read as Plan.
+  test('merged work is at the ready stage, never at plan', () {
+    final item = factoryItem(
+      state: 'closed',
+      stage: 'set_ready',
+      completion: mergedCompletion(),
+    );
+    expect(stageOf(item), Stage.ready);
+    expect(statusOfItem(item), ThreadStatus.idle);
+    // The same closed item whose completion the bridge also marked complete.
+    expect(
+      stageOf(
+        factoryItem(
+          state: 'closed',
+          stage: 'park',
+          completion: mergedCompletion(status: 'complete'),
+        ),
+      ),
+      Stage.ready,
+    );
+    // A completion the person declared is the end of the strip too.
+    expect(
+      stageOf(
+        factoryItem(
+          state: 'closed',
+          stage: 'ready',
+          completion: FactoryCompletion.fromJson({'status': 'complete'}),
+        ),
+      ),
+      Stage.ready,
+    );
+  });
+
+  // A closed item keeps the stage it reached and asks nothing more: a stale
+  // decision or queue reason its journal still holds does not put merged work
+  // back in Waiting for me.
+  test('closed work and a discarded draft ask nothing more', () {
+    final decision = FactoryDecision.fromJson({
+      'id': 'decision-1',
+      'kind': 'conflict',
+      'question': 'the pull request’s head moved',
+      'reason': 'the head is not the one the journal recorded',
+      'effectId': 'implement-1',
+      'createdAt': '2026-11-17T09:40:00Z',
+    });
+    for (final state in ['closed', 'discarded']) {
+      final item = factoryItem(
+        id: state,
+        state: state,
+        stage: 'set_ready',
+        decision: decision,
+        completion: mergedCompletion(),
+        rounds: [closedRound()],
+      );
+      expect(statusOfItem(item), ThreadStatus.idle, reason: state);
+      expect(
+        statusOfItem(item, waiting: 'person'),
+        ThreadStatus.idle,
+        reason: state,
+      );
+      expect(
+        statusOfItem(item, held: true, waiting: 'person'),
+        ThreadStatus.idle,
+        reason: state,
+      );
+      expect(matches(item, ItemFilter.needsYou), isFalse, reason: state);
+      expect(
+        matches(item, ItemFilter.needsYou, status: statusWithAsks()),
+        isFalse,
+        reason: state,
+      );
+      expect(
+        [
+          for (final kept in filterItems([item], ItemFilter.needsYou)) kept.id,
+        ],
+        isEmpty,
+        reason: state,
+      );
+    }
+    // A closed item is history, so the needs-you filter's exclusion agrees
+    // with the list it is already left out of.
+    final closed = factoryItem(id: 'closed', state: 'closed');
+    expect(matches(closed, ItemFilter.history), isTrue);
+  });
+
+  // The effect kind the bridge records on the item names the stage it reached:
+  // `park`, `restack` and `resume` are past planning, and an ending item
+  // with a round or a pull request behind it never falls back to Plan.
+  test('the effect kind the bridge recorded names the stage', () {
+    final round = closedRound();
+    final refusedDecision = FactoryDecision.fromJson({
+      'id': 'decision-1',
+      'kind': 'worker_failed',
+      'question': 'the report was rejected',
+      'reason': 'the report was rejected',
+      'effectId': 'implement-1',
+      'createdAt': '2026-11-17T09:40:00Z',
+    });
+    final stages = <String, Stage>{
+      'park': Stage.review,
+      'spawn': Stage.review,
+      'restack': Stage.implement,
+      'resume': Stage.implement,
+      'create_pr': Stage.implement,
+      'checks': Stage.checks,
+      'review': Stage.review,
+      'implement': Stage.implement,
+      'plan': Stage.plan,
+      'ready': Stage.ready,
+      'set_ready': Stage.ready,
+    };
+    for (final MapEntry(key: step, value: want) in stages.entries) {
+      expect(
+        stageOf(factoryItem(state: 'closed', stage: step, rounds: [round])),
+        want,
+        reason: step,
+      );
+      // The interrupting states read the same step the same way.
+      expect(
+        stageOf(
+          factoryItem(
+            state: 'needs_input',
+            stage: step,
+            decision: refusedDecision,
+            rounds: [round],
+          ),
+        ),
+        want,
+        reason: step,
+      );
+    }
+    // An implementer's park comes before any round: it is implementing.
+    expect(
+      stageOf(factoryItem(state: 'closed', stage: 'park')),
+      Stage.implement,
+    );
+    // A step this build cannot read falls back to the record's own evidence:
+    // an item with a pull request was past planning, and one with nothing is
+    // shown where it stopped.
+    expect(
+      stageOf(
+        factoryItem(
+          state: 'closed',
+          stage: 'mystery',
+          prs: [factoryPR(state: 'merged')],
+        ),
+      ),
+      Stage.implement,
+    );
+    expect(stageOf(factoryItem(state: 'closed', stage: 'mystery')), Stage.plan);
+  });
+
   test('the filters keep the list they name', () {
     final decision = FactoryDecision.fromJson({
       'id': 'decision-1',
@@ -2562,3 +2717,59 @@ void main() {
     });
   });
 }
+
+/// The completion a merged work item reaches: the merge batch the bridge
+/// completes once every reviewed pull request confirmed
+/// (`factoryCompleteBatch`, web/bridge/factory_completion_batch.go).
+FactoryCompletion mergedCompletion({
+  String status = 'open',
+  int number = 617,
+}) => FactoryCompletion.fromJson({
+  'status': status,
+  'batch': {
+    'id': 'batch-item-1-req-1',
+    'requestId': 'req-1',
+    'state': 'complete',
+    'completeAfter': status == 'complete',
+    'steps': [
+      {
+        'repoId': 'repo-1',
+        'number': number,
+        'nodeId': 'node-$number',
+        'headSha': 'head-$number',
+        'baseRef': 'main',
+        'strategy': 'squash',
+        'state': 'confirmed',
+        'result': 'merged',
+      },
+    ],
+  },
+});
+
+/// The round an item has once a worker ran: the evidence that says the item
+/// is past planning however its recorded step reads.
+FactoryRound closedRound() => factoryRound();
+
+/// A status whose worker is parked on a request for the person, with no
+/// decision on the item itself: the renderer asked the filter about a closed
+/// item holding one.
+FactoryItemStatus statusWithAsks() => const FactoryItemStatus(
+  itemID: 'closed',
+  retryNeedsRounds: false,
+  unpushed: 0,
+  unpushedKnown: false,
+  observedAt: '2026-11-17T09:00:00Z',
+  waitingOn: 'person',
+  waitingSince: '2026-11-17T08:00:00Z',
+  asks: [
+    FactoryWorkerAsk(
+      agentID: 'ag-rev',
+      role: 'reviewer',
+      kind: PendingKind.pendingApproval,
+      sessionID: 'sess-rev',
+      requestID: 'req-1',
+      text: 'Subagent will use glm-5.3-flash. Approve?',
+      since: '2026-11-17T08:00:00Z',
+    ),
+  ],
+);

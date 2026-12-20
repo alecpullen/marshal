@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 )
 
 type factoryGit struct {
@@ -1142,6 +1143,18 @@ func (g *factoryGit) TreeOf(ctx context.Context, item FactoryItem, sha string) (
 	return g.git(ctx, mirror, "rev-parse", "--verify", sha+"^{tree}")
 }
 
+// factoryGitAbortTimeout bounds the cleanup git commands a cancelled rebase or
+// merge still has to run: the caller's context may already be cancelled, and an
+// abort that inherits it fails immediately with context.Canceled, leaving
+// .git/rebase-merge or MERGE_HEAD on disk and wedging every later step.
+const factoryGitAbortTimeout = 15 * time.Second
+
+// factoryGitAbortCtx detaches cleanup from the caller's cancellation so
+// --abort always runs, with a bound so a stuck git cannot outlive the turn.
+func factoryGitAbortCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), factoryGitAbortTimeout)
+}
+
 // isGitExit reports whether err is git exiting with the given status, as
 // opposed to failing to run, being cancelled or timing out.
 func isGitExit(err error, code int) bool {
@@ -1211,10 +1224,17 @@ func (g *factoryGit) Restack(ctx context.Context, item FactoryItem, worker Facto
 		return "", "", nil, g.restackOffBase(ctx, a.Project, oldBase, newBase)
 	}
 	if _, err := g.git(ctx, a.Project, factoryGitArgs("rebase", "--onto", newBase, oldBase)...); err != nil {
+		// Cleanup runs on a detached context: a cancelled restack must still
+		// abort, or .git/rebase-merge stays behind and wedges the checkout.
 		// NUL-separated, so a path that holds a space or a non-ASCII byte is
 		// reported whole and the implementer is told the file it must resolve.
-		unmerged, _ := g.raw(ctx, a.Project, "diff", "--name-only", "-z", "--diff-filter=U")
-		_, _ = g.git(ctx, a.Project, "rebase", "--abort")
+		abortCtx, cancel := factoryGitAbortCtx(ctx)
+		unmerged, _ := g.raw(abortCtx, a.Project, "diff", "--name-only", "-z", "--diff-filter=U")
+		_, _ = g.git(abortCtx, a.Project, "rebase", "--abort")
+		cancel()
+		if ctx.Err() != nil {
+			return "", "", nil, err
+		}
 		paths := factoryPathList(unmerged)
 		if len(paths) == 0 {
 			return "", "", nil, err
@@ -1324,8 +1344,13 @@ func (g *factoryGit) MergeTarget(ctx context.Context, item FactoryItem, worker F
 	}
 	message := fmt.Sprintf("Merge %s %s into %s", factoryTargetBranch(item), factorySeedShortSHA(target), item.Branch)
 	if _, err := g.git(ctx, a.Project, factoryGitArgs("merge", "--no-ff", "--no-edit", "-m", message, target)...); err != nil {
-		unmerged, _ := g.raw(ctx, a.Project, "diff", "--name-only", "-z", "--diff-filter=U")
-		_, _ = g.git(ctx, a.Project, "merge", "--abort")
+		abortCtx, cancel := factoryGitAbortCtx(ctx)
+		unmerged, _ := g.raw(abortCtx, a.Project, "diff", "--name-only", "-z", "--diff-filter=U")
+		_, _ = g.git(abortCtx, a.Project, "merge", "--abort")
+		cancel()
+		if ctx.Err() != nil {
+			return "", "", nil, err
+		}
 		paths := factoryPathList(unmerged)
 		if len(paths) == 0 {
 			return "", "", nil, err
@@ -1414,16 +1439,94 @@ func (g *factoryGit) restackHave(ctx context.Context, dir string, item FactoryIt
 		return nil
 	}
 	branch := factoryPRBase(item)
+	// The branch a need's head used to live on may have moved or vanished:
+	// a force-pushed parent or a merged one whose branch was deleted leaves
+	// oldBase on no head at all. Each fallback is tried from there.
+	var cause error
+	if branch != "" {
+		if _, err := g.fleet.git.runCtx(ctx, dir, cred, "fetch", "origin", "refs/heads/"+branch); err != nil {
+			cause = err
+		} else if _, err := g.git(ctx, dir, "cat-file", "-e", sha+"^{commit}"); err == nil {
+			return nil
+		}
+	}
+	// A full commit name is the only thing handed to git as a revision, so
+	// nothing a forge reports can be read as an option or a ref expression.
+	if factoryCommitPattern.MatchString(sha) {
+		if _, err := g.fleet.git.runCtx(ctx, dir, cred, "fetch", "origin", sha); err != nil {
+			cause = err
+		} else if _, err := g.git(ctx, dir, "cat-file", "-e", sha+"^{commit}"); err == nil {
+			return nil
+		}
+	}
+	if err := g.restackFetchFromMirror(ctx, dir, item, sha); err != nil {
+		if cause == nil {
+			cause = err
+		}
+	} else {
+		return nil
+	}
+	// A cancelled fetch is why nothing arrived: answer the cancellation
+	// rather than reporting the base missing from a branch git never got to
+	// ask about, so a timeout stays diagnosable.
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if branch == "" {
+		if cause != nil {
+			return fmt.Errorf("factory: base %s is not in the checkout: %v", factorySeedShortSHA(sha), cause)
+		}
 		return fmt.Errorf("factory: base %s is not in the checkout", factorySeedShortSHA(sha))
 	}
-	if _, err := g.fleet.git.runCtx(ctx, dir, cred, "fetch", "origin", "refs/heads/"+branch); err != nil {
-		return fmt.Errorf("factory: fetch base branch %s: %v", branch, err)
+	if cause != nil {
+		return fmt.Errorf("factory: base %s is not on %s: %v", factorySeedShortSHA(sha), branch, cause)
 	}
-	if _, err := g.git(ctx, dir, "cat-file", "-e", sha+"^{commit}"); err != nil {
-		return fmt.Errorf("factory: base %s is not on %s", factorySeedShortSHA(sha), branch)
+	return fmt.Errorf("factory: base %s is not on %s", factorySeedShortSHA(sha), branch)
+}
+
+// restackFetchFromMirror fetches one commit from the local bridge mirror
+// through a short-lived ref: the mirror is a bare clone the bridge already
+// holds, and a standard upload-pack transfers a commit only when a ref names
+// it, so the ref makes the transfer work without requiring
+// uploadpack.allowAnySHA1InWant on the mirror.
+func (g *factoryGit) restackFetchFromMirror(ctx context.Context, dir string, item FactoryItem, sha string) error {
+	// A full commit name is the only revision this path hands to git too: a
+	// branch or ref expression could resolve to a different commit in the
+	// checkout and report success for one that was never transferred.
+	if !factoryCommitPattern.MatchString(sha) {
+		return fmt.Errorf("factory: %s is not a full commit name", factorySeedShortSHA(sha))
 	}
-	return nil
+	if !factorySafeID.MatchString(item.ID) {
+		return fmt.Errorf("factory: unsafe item ID for a mirror fetch")
+	}
+	mirror := g.fleet.mirrorDirForSource(item.RepoID)
+	if _, err := os.Stat(filepath.Join(mirror, "HEAD")); err != nil {
+		return fmt.Errorf("factory: the home has no mirror of %s", item.RepoID)
+	}
+	mu := g.fleet.git.mirrorMutex(mirror)
+	mu.Lock()
+	defer mu.Unlock()
+	if _, err := g.git(ctx, mirror, "cat-file", "-e", sha+"^{commit}"); err != nil {
+		return fmt.Errorf("factory: the mirror does not hold %s", factorySeedShortSHA(sha))
+	}
+	ref := "refs/marshal-fetch/" + item.ID + "-" + factorySeedShortSHA(sha)
+	// The cleanup is armed before the ref is written and runs on a detached
+	// context: a cancelled update-ref may still have written the ref before
+	// the command was killed, and deleting unconditionally drops it either
+	// way rather than leaving a temp ref behind in the shared mirror.
+	cleanCtx, cancel := factoryGitAbortCtx(ctx)
+	defer cancel()
+	defer func() {
+		_, _ = g.git(cleanCtx, mirror, "update-ref", "-d", ref)
+	}()
+	if _, err := g.git(ctx, mirror, "update-ref", ref, sha); err != nil {
+		return err
+	}
+	if _, err := g.git(ctx, dir, "fetch", "--no-tags", mirror, ref); err != nil {
+		return err
+	}
+	_, err := g.git(ctx, dir, "cat-file", "-e", sha+"^{commit}")
+	return err
 }
 
 // ReviewCarried reports whether a restack replayed the same patches: the stable
@@ -1554,8 +1657,13 @@ func (g *factoryGit) MakeIntegrationBase(ctx context.Context, item FactoryItem, 
 	merged := heads[0]
 	for _, head := range heads[1:] {
 		if _, err := g.git(ctx, dir, factoryGitArgs("merge", "--no-ff", "-m", "Integrate factory needs for "+item.ID, head)...); err != nil {
-			unmerged, _ := g.raw(ctx, dir, "diff", "--name-only", "-z", "--diff-filter=U")
-			_, _ = g.git(ctx, dir, "merge", "--abort")
+			abortCtx, cancel := factoryGitAbortCtx(ctx)
+			unmerged, _ := g.raw(abortCtx, dir, "diff", "--name-only", "-z", "--diff-filter=U")
+			_, _ = g.git(abortCtx, dir, "merge", "--abort")
+			cancel()
+			if ctx.Err() != nil {
+				return "", nil, err
+			}
 			if len(factoryPathList(unmerged)) == 0 {
 				return "", nil, err
 			}

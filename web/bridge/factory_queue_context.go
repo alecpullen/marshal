@@ -528,9 +528,10 @@ func (q *factoryQueueContext) laneClaimant(i FactoryItem) (factoryLaneClaimant, 
 	if !ok {
 		return factoryLaneClaimant{}, false
 	}
-	// A queued item starts only when every need is met (spec §4.1).
+	// A queued item starts only when every need may start it (stacked early
+	// start D1): merged, or published Round 1 cleanly unless the item opted out.
 	if i.State == "queued" && len(i.Needs) > 0 {
-		if met, _, _ := factoryNeedsMet(q.needView(), i); !met {
+		if met, _, _ := factoryNeedsStart(q.needView(), i); !met {
 			return factoryLaneClaimant{}, false
 		}
 	}
@@ -730,12 +731,12 @@ func (q *factoryQueueContext) waiting(i FactoryItem) (string, []string) {
 	if q.c != nil && q.c.factoryWorkerAsking(i) != nil {
 		return "person", nil
 	}
-	// A queued item starts only when every need is met, which is the gate the
-	// scheduler itself applies before it derives anything (spec §4.1). The
-	// needs still waiting are the ones named: a failed one is a question for
-	// the person, which the decision above reports.
+	// A queued item starts only when every need may start it, which is the
+	// gate the scheduler itself applies before it derives anything (stacked
+	// early start D1). The needs still waiting are the ones named: a failed
+	// one is a question for the person, which the decision above reports.
 	if i.State == "queued" && len(i.Needs) > 0 {
-		if met, failed, waiting := factoryNeedsMet(q.needView(), i); !met {
+		if met, failed, waiting := factoryNeedsStart(q.needView(), i); !met {
 			if len(waiting) == 0 {
 				// Nothing is still on its way, so the needs the person answers
 				// are the failed ones, and they are named: the queue never

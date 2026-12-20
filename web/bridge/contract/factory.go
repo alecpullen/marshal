@@ -335,6 +335,12 @@ type FactoryConfig struct {
 	// pinned implementer routing is refused as ambiguous. It is omitted when
 	// empty, so a configuration written before pools existed keeps its bytes.
 	ImplementerPool string `json:"implementerPool,omitempty"`
+	// EarlyStart allows a queued item to start on a need once that need has
+	// published Round 1 cleanly onto an open pull request, before it merges
+	// (stacked early start D1, D3). Nil means enabled; an explicit false opts
+	// the item out. It is omitted when nil, so a configuration written
+	// before early start existed keeps its bytes.
+	EarlyStart *bool `json:"earlyStart,omitempty"`
 }
 
 // FactorySourceRef is one file at one ref, as a create or an update names it:

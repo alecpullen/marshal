@@ -6174,7 +6174,7 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 		// need that has since failed or closed must still stop that spawn, so
 		// the question is raised instead of the prepared effect dispatched.
 		view := c.factoryNeedView()
-		met, failed, _ := factoryNeedsMet(view, i)
+		met, failed, _ := factoryNeedsStart(view, i)
 		if !met {
 			if len(failed) > 0 && i.Decision == nil {
 				reason := factoryNeedFailedReason(view, failed[0])

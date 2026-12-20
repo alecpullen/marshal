@@ -110,6 +110,83 @@ func factoryNeedBranch(need FactoryItem) string {
 	return "marshal/factory/" + need.ID
 }
 
+// factoryNeedStartSatisfied reports whether a queued item may start on need
+// (stacked early start D1): the need has merged, or its Round 1 published a
+// clean head onto an open delivery pull request — whether the checks on that
+// head are green or still running. A need that failed, or that has not published
+// Round 1, still holds its dependent back.
+func factoryNeedStartSatisfied(need FactoryItem) bool {
+	if factoryNeedMerged(need) {
+		return true
+	}
+	switch need.State {
+	case "stopped", "closed", "discarded":
+		return false
+	}
+	if len(need.Rounds) == 0 {
+		return false
+	}
+	head := need.Rounds[0].HeadSHA
+	if head == "" {
+		return false
+	}
+	if !factoryNeedPublishClean(need, head) {
+		return false
+	}
+	if len(need.PRs) == 0 {
+		return false
+	}
+	return need.PRs[len(need.PRs)-1].State == "open"
+}
+
+// factoryNeedPublishClean reports whether need holds a confirmed, error-free
+// publish effect whose outcome records head: the evidence early start reads that
+// Round 1 reached the remote.
+func factoryNeedPublishClean(need FactoryItem, head string) bool {
+	for _, e := range need.Effects {
+		if e.Kind != "publish" || e.Status != "completed" || e.Outcome == nil {
+			continue
+		}
+		if !e.Outcome.Confirmed || e.Outcome.Error != "" {
+			continue
+		}
+		if e.Outcome.HeadSHA == head {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryEarlyStartEnabled reports whether item allows a need to start it on that
+// need's published Round 1 before it merges (stacked early start D3): only an
+// explicit earlyStart: false opts the item out; nil and true keep it enabled.
+func factoryEarlyStartEnabled(i FactoryItem) bool {
+	early := factoryItemConfig(i).EarlyStart
+	return early == nil || *early
+}
+
+// factoryNeedsStart answers whether a queued item may start on its needs
+// (stacked early start D1): every need has either met the old rule or, unless
+// the item opted out, published Round 1 cleanly onto an open pull request. A
+// failed need is still named apart, so a caller asks the person about it.
+func factoryNeedsStart(view factoryItemView, i FactoryItem) (met bool, failed, waiting []string) {
+	early := factoryEarlyStartEnabled(i)
+	for _, id := range i.Needs {
+		need, ok := factoryEdgeTarget(view, id)
+		switch factoryNeedStateOf(need, ok) {
+		case factoryNeedMet:
+		case factoryNeedFailed:
+			failed = append(failed, id)
+		default:
+			if early && factoryNeedStartSatisfied(need) {
+				continue
+			}
+			waiting = append(waiting, id)
+		}
+	}
+	return len(failed) == 0 && len(waiting) == 0, failed, waiting
+}
+
 // factoryStackPlan answers the base a queued item is about to start on, and the
 // heads an integration merge needs, in rank order (spec §4.2, decision 9):
 //
@@ -133,7 +210,7 @@ func factoryStackPlan(view factoryItemView, i FactoryItem) (FactoryStack, []stri
 		if !ok {
 			return FactoryStack{}, nil, &factoryNeedBlock{need: id, kind: factoryNeedMissing, cause: fmt.Errorf("%w: need %s is not in this factory", ErrFactoryConflict, id)}
 		}
-		if factoryNeedStateOf(need, ok) != factoryNeedMet {
+		if factoryNeedStateOf(need, ok) != factoryNeedMet && !(factoryEarlyStartEnabled(i) && factoryNeedStartSatisfied(need)) {
 			// A need that has not reached ready is a wait, not a conflict: the
 			// dependent builds on it once it is ready again (spec §4.3). The
 			// conflict stays in the chain, because a plan this build cannot

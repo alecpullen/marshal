@@ -4,9 +4,11 @@ import '../tokens.dart';
 import 'tip.dart';
 import 'vocabulary.dart';
 
-/// A status dot (design-system.md §5, §6): one of the five statuses, filled
-/// in its colour, or hollow for idle. Running pulses — the only motion in
-/// the app (§9) — and holds still when the system asks for reduced motion.
+/// A status mark (design-system.md §5, §6): one of the five statuses, in its
+/// colour. Ready is a check and Failed a cross, so the two read apart without
+/// their hue; needs you and running are filled dots and idle is hollow.
+/// Running pulses — the only motion in the app (§9) — and holds still when
+/// the system asks for reduced motion.
 ///
 /// Its tooltip names the status; [tooltip] replaces that word with a fuller
 /// one ("Worker running") when the context needs it.
@@ -70,17 +72,27 @@ class _DotState extends State<Dot> with SingleTickerProviderStateMixin {
         child: FadeTransition(
           // 1 → 0.45 and back: a breath, not a blink.
           opacity: _pulse.drive(Tween(begin: 1, end: 0.45)),
-          child: Container(
-            width: Dot.size,
-            height: Dot.size,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: hollow ? null : color,
-              border: hollow
-                  ? Border.all(color: color, width: Sizes.border)
-                  : null,
+          // design-system.md §6: Ready is a check and Failed a cross, so the
+          // two read apart without their hue.
+          child: switch (widget.status) {
+            Status.ready => Icon(
+              Glyphs.checkmark,
+              size: Dot.size,
+              color: color,
             ),
-          ),
+            Status.failed => Icon(Glyphs.xmark, size: Dot.size, color: color),
+            _ => Container(
+              width: Dot.size,
+              height: Dot.size,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: hollow ? null : color,
+                border: hollow
+                    ? Border.all(color: color, width: Sizes.border)
+                    : null,
+              ),
+            ),
+          },
         ),
       ),
     );

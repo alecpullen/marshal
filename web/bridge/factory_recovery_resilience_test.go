@@ -193,3 +193,95 @@ func TestApplyCollectedJournalsUncertainOnCompleteErrorAndWakes(t *testing.T) {
 		t.Fatal("the successful collection did not wake the scheduler")
 	}
 }
+
+// delegatedContinuationItem shapes the fixture's item as one whose implement
+// effect handed back delegated work and whose continuation turn ran on through
+// the restart.
+func delegatedContinuationItem(t *testing.T, fx *turnFixture) FactoryItem {
+	t.Helper()
+	w := fx.worker
+	item, err := fx.store.Update(fx.item.ID, "delegated", fx.item.Version, json.RawMessage(`{"delegated":true}`), func(dst *FactoryItem) error {
+		last := &dst.Effects[len(dst.Effects)-1]
+		last.TurnID = "turn-1"
+		last.PreTurn = &FactoryPreTurn{OldFinalID: "final:turn-0", StackIndex: 1}
+		last.Delegated = &FactoryDelegatedTurn{
+			EffectID: last.ID, WorkerID: w.AgentID, SessionID: w.SessionID,
+			ParentTurnID: "turn:1", ContinuationID: "cont-1", ChildIDs: []int64{7},
+			State: factoryDelegatedDispatched,
+		}
+		return nil
+	}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return item
+}
+
+// TestCollectDelegatedContinuationAcrossRestart: a continuation whose turn kept
+// running through a restart is collected from that turn when its worker's runtime
+// is live, and completes the effect as that iteration's outcome. When the
+// worker's runtime is absent, the same journal still raises the recovery
+// decision.
+func TestCollectDelegatedContinuationAcrossRestart(t *testing.T) {
+	old := factoryTurnCollectPoll
+	factoryTurnCollectPoll = time.Millisecond
+	t.Cleanup(func() { factoryTurnCollectPoll = old })
+
+	t.Run("live worker collects the continuation", func(t *testing.T) {
+		fx := newTurnFixture(t, "delegated-collect")
+		delegatedContinuationItem(t, fx)
+		fx.tr.stackResult = turnStack(t, "turn-1", "the report")
+		fx.tr.results = map[string]json.RawMessage{
+			"session/turn":     json.RawMessage(`{"last":{"turnId":"turn-1","stopReason":"end_turn"}}`),
+			"session/status":   json.RawMessage(`{}`),
+			"session/end_work": json.RawMessage(`{"items":[]}`),
+		}
+		effects := &turnCollectEffects{fleet: fx.fleet, workers: fx.workers()}
+		c := NewFactoryController(fx.store, effects, time.Now)
+		fx.fleet.SetFactoryController(c)
+		current := storeItem(t, fx.store, fx.item.ID)
+		// Collect itself answers for the continuation iteration: the carrier is
+		// bridge-internal and never journaled, so it is read from the returned
+		// outcome rather than from the JSON-round-tripped store.
+		out, err := fx.workers().Collect(context.Background(), current, current.Effects[len(current.Effects)-1])
+		if err != nil {
+			t.Fatalf("Collect: %v", err)
+		}
+		if out.Continuation != "cont-1" || out.Report == nil {
+			t.Fatalf("the outcome is not the continuation's iteration: %+v", out)
+		}
+		if _, err := c.reconcile(context.Background(), current, false, ""); err != nil {
+			t.Fatalf("recovery pass: %v", err)
+		}
+		awaitCollector(t, c, "op1")
+		item := awaitStep(t, fx.store, fx.item.ID, "op1", current.Effects[len(current.Effects)-1].Status)
+		last := item.Effects[len(item.Effects)-1]
+		if last.Status != "completed" || last.Outcome == nil || last.Outcome.Report == nil {
+			t.Fatalf("the delegated continuation was not collected: %+v", last)
+		}
+		if item.Decision != nil {
+			t.Fatalf("the collected continuation still asks the person: %+v", item.Decision)
+		}
+	})
+
+	t.Run("absent worker journals delegated uncertain", func(t *testing.T) {
+		fx := newTurnFixture(t, "delegated-absent")
+		delegatedContinuationItem(t, fx)
+		delete(fx.fleet.runtimes, fx.worker.AgentID)
+		effects := &turnCollectEffects{fleet: fx.fleet, workers: fx.workers()}
+		c := NewFactoryController(fx.store, effects, time.Now)
+		fx.fleet.SetFactoryController(c)
+		current := storeItem(t, fx.store, fx.item.ID)
+		if _, err := c.reconcile(context.Background(), current, false, ""); err != nil {
+			t.Fatalf("recovery pass: %v", err)
+		}
+		got := storeItem(t, fx.store, fx.item.ID)
+		last := got.Effects[len(got.Effects)-1]
+		if last.Status != "uncertain" || last.Delegated == nil || last.Delegated.State != factoryDelegatedUncertain {
+			t.Fatalf("the absent worker's continuation was not left uncertain: %+v", last)
+		}
+		if got.Decision == nil || got.Decision.Kind != "recovery" {
+			t.Fatalf("decision = %+v, want a recovery decision", got.Decision)
+		}
+	})
+}

@@ -728,6 +728,13 @@ func (c *FactoryController) reconcileDelegated(ctx context.Context, item Factory
 				return c.internalUpdate(item, "continuation_accepted", func(dst *FactoryItem) error { *dst = next; dst.Version = item.Version; return nil })
 			}
 		}
+		// A continuation whose turn kept running through the restart is
+		// collected from that turn when its worker's runtime is live; only a
+		// worker whose runtime is gone falls through to the recovery
+		// decision.
+		if next, ok := c.collectWorkerEffect(item, e); ok {
+			return next, nil
+		}
 		if d.State == factoryDelegatedUncertain {
 			return item, nil
 		}
@@ -894,7 +901,19 @@ func factoryCollectableTurn(e FactoryEffect) bool {
 	if e.Kind != "implement" && e.Kind != "describe" && e.Kind != "review" {
 		return false
 	}
-	return e.Worker != nil && e.TurnID != "" && e.PreTurn != nil && e.Delegated == nil
+	if e.TurnID == "" || e.PreTurn == nil {
+		return false
+	}
+	if e.Delegated == nil {
+		return e.Worker != nil
+	}
+	if e.Delegated.State != factoryDelegatedDispatched && e.Delegated.State != factoryDelegatedUncertain {
+		return false
+	}
+	if e.Delegated.WorkerID != "" {
+		return true
+	}
+	return e.Worker != nil
 }
 
 // collectWorkerEffect completes a dispatched worker effect from the turn the

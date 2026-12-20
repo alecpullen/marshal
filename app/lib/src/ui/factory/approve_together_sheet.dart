@@ -2,6 +2,7 @@ import 'dart:async';
 
 import '../../model/factory_priority.dart';
 import '../../model/fleet_store.dart' show describeFailure;
+import '../../model/marshal_proposal.dart' show MarshalReviewedSet;
 import '../../model/queue_model.dart' show ProgrammeStep, ProgrammeStepState;
 import '../kit/kit.dart';
 import 'priority_control.dart';
@@ -125,6 +126,9 @@ class ApproveTogetherSheet extends StatefulWidget {
     this.stateDetail,
     this.staleAge,
     this.onRetry,
+    this.reviewed,
+    this.recheck,
+    this.onRefresh,
   });
 
   /// The drafts, in the order the caller lists them.
@@ -169,6 +173,23 @@ class ApproveTogetherSheet extends StatefulWidget {
   /// Reads the drafts again.
   final VoidCallback? onRetry;
 
+  /// The exact set Marshal's proposal review approved, when the sheet is
+  /// opened from it (plan 06-proposals task 2): the sheet then offers that
+  /// set alone, in the review's order and at the versions it read.
+  ///
+  /// Null is the Floor's ordinary host-wide sheet, which this leaves
+  /// unchanged.
+  final MarshalReviewedSet? reviewed;
+
+  /// Rechecks the reviewed set against the read before anything is sent, and
+  /// answers what no longer matches in words — empty when it still matches.
+  /// Null asks for no recheck.
+  final Future<List<String>> Function()? recheck;
+
+  /// Reads the work again, for a lost response that has to be reconciled
+  /// before another approval is offered.
+  final VoidCallback? onRefresh;
+
   /// The sheet's title, which `showApproveTogetherSheet` gives the frame it
   /// opens in.
   static const String sheetTitle = 'Approve drafts together';
@@ -190,6 +211,15 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
 
   bool _running = false;
 
+  /// Whether a recheck of the reviewed set is in flight: the sheet waits for
+  /// its answer rather than sending an approval twice.
+  bool _checking = false;
+
+  /// Whether the last programme lost the bridge's answer, so nothing else is
+  /// offered until the work is read again: a lost response leaves the item
+  /// where only a fresh read can say.
+  bool _lost = false;
+
   /// Whether a discard is in flight: the sheet is about to close, so its
   /// buttons wait for the bridge's answer rather than sending it twice.
   bool _discarding = false;
@@ -203,6 +233,18 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
   @override
   void initState() {
     super.initState();
+    final reviewed = widget.reviewed;
+    if (reviewed != null) {
+      // The reviewed set is the whole of what this sheet offers: the drafts
+      // the review read, in its order, and every stored draft among them
+      // starts selected.
+      final byId = {for (final draft in _drafts) draft.id: draft};
+      _drafts = [for (final id in reviewed.orderedIds) ?byId[id]];
+      for (final id in reviewed.orderedIds) {
+        if (_ids.contains(id)) _selected.add(id);
+      }
+      return;
+    }
     _select(widget.initialSubmission);
   }
 
@@ -214,6 +256,7 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
     // approved stays with its step, though approving it took it out of the
     // drafts: that is the receipt of what the person asked for.
     if (!identical(oldWidget.drafts, widget.drafts)) {
+      final reviewed = widget.reviewed;
       final fresh = {for (final draft in widget.drafts) draft.id: draft};
       final next = <ApproveDraft>[
         for (final held in _drafts)
@@ -223,12 +266,41 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
             held,
         ...fresh.values,
       ];
-      _drafts = next;
+      // A reviewed set is never widened by the caller's list: an id outside
+      // it is not this sheet's to approve.
+      _drafts = reviewed == null
+          ? next
+          : [
+              for (final id in reviewed.orderedIds)
+                for (final draft in next)
+                  if (draft.id == id) draft,
+            ];
       _selected.removeWhere((id) => !_ids.contains(id) || _isApproved(id));
+      // A read that answered again is what reconciles a lost response: the
+      // rows are the confirmed state once more.
+      if (_lost) _lost = false;
     }
   }
 
   Set<String> get _ids => {for (final draft in _drafts) draft.id};
+
+  /// The reviewed ids this read no longer holds: a set whose membership is
+  /// not all here is not the set that was reviewed, so nothing is sent for
+  /// it (plan 06-proposals task 2 steps 3 and 4).
+  List<String> get _missing {
+    final reviewed = widget.reviewed;
+    if (reviewed == null) return const [];
+    return [
+      for (final id in reviewed.orderedIds)
+        if (!_ids.contains(id)) id,
+    ];
+  }
+
+  /// Whether nothing may be sent now: a programme in flight, a discard, a
+  /// recheck of the reviewed set, a membership this read no longer holds, or
+  /// a lost answer that has to be reconciled against a fresh read first.
+  bool get _blocked =>
+      _running || _discarding || _checking || _lost || _missing.isNotEmpty;
 
   bool _isApproved(String id) =>
       _steps[id]?.state == ProgrammeStepState.approved;
@@ -302,7 +374,7 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
   /// The reason is optional, so the sheet's primary is never disabled and an
   /// empty note is sent as itself.
   Future<void> _discard(List<String> ids) async {
-    if (_running || _discarding || ids.isEmpty) return;
+    if (_blocked || ids.isEmpty) return;
     final count = ids.length;
     final reason = await Sheet.show<String>(
       context,
@@ -345,8 +417,7 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
     final set = widget.onSetSubmissionPriority;
     if (set == null ||
         ids.isEmpty ||
-        _running ||
-        _discarding ||
+        _blocked ||
         _settingPriority.contains(submissionID)) {
       return;
     }
@@ -372,9 +443,45 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
   }
 
   /// Runs the programme: one step per order as the bridge decides it.
+  ///
+  /// A reviewed set is rechecked before anything is sent (plan 06-proposals
+  /// task 2 steps 3 and 4): membership, versions and freshness are read
+  /// again, and a set that no longer matches is refused with the review left
+  /// behind this sheet to refresh. Nothing is sent on a refusal.
+  ///
+  /// A lost answer is never retried blind: the person reads the work again
+  /// before another approval is offered, because only that read can say which
+  /// commands the bridge stored.
   Future<void> _run(List<String> ids) async {
-    if (_running || _discarding || ids.isEmpty) return;
+    if (_running || _checking || _discarding || _lost || ids.isEmpty) return;
     final plan = List.of(ids);
+    final reviewed = widget.reviewed;
+    if (reviewed != null) {
+      setState(() {
+        _checking = true;
+        _error = null;
+      });
+      List<String> changes;
+      try {
+        changes = await (widget.recheck?.call() ?? Future.value(const []));
+      } catch (error) {
+        changes = [describeFailure(error)];
+      }
+      if (!mounted) return;
+      setState(() => _checking = false);
+      if (changes.isNotEmpty) {
+        setState(() {
+          _error =
+              'The set changed since you reviewed it: ${changes.join('; ')}. '
+              'Close this and review the refreshed set.';
+        });
+        return;
+      }
+      // The reviewed set is the only set this programme sends: an id outside
+      // it is never approved from here.
+      plan.removeWhere((id) => !reviewed.contains(id));
+      if (plan.isEmpty) return;
+    }
     setState(() {
       _running = true;
       _ran = plan;
@@ -423,8 +530,23 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
           _steps.removeWhere(
             (_, step) => step.state == ProgrammeStepState.waiting,
           );
-          _error = describeFailure(error);
+          if (reviewed == null) {
+            // The Floor's own sheet keeps the retry it has always offered:
+            // a person starts the remainder again and reads what the bridge
+            // says.
+            _error = describeFailure(error);
+          } else {
+            // A reviewed set's answer was lost, so nothing says which of the
+            // commands the bridge stored against the versions that were
+            // reviewed: the sheet offers no further approval until the work
+            // is read again, and asks for that read.
+            _lost = true;
+            _error =
+                'The answer was lost: ${describeFailure(error)} Read the '
+                'work again before approving anything else.';
+          }
         });
+        if (reviewed != null) widget.onRefresh?.call();
       }
     } finally {
       if (mounted) setState(() => _running = false);
@@ -433,7 +555,7 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
 
   Future<void> _editEdges(ApproveDraft draft) async {
     final edit = widget.onEditEdges;
-    if (edit == null || _running || _discarding) return;
+    if (edit == null || _blocked) return;
     final changed = await edit(draft.id);
     if (!mounted || changed == null) return;
     setState(() {
@@ -496,6 +618,7 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
     final unapproved = _unapprovedInOrder;
     final result = _result(context);
     final error = _error;
+    final reviewed = widget.reviewed;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
@@ -505,6 +628,26 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
           'stops the rest, and you can start them again.',
           style: e.small.tint(e.muted),
         ),
+        if (reviewed != null) ...[
+          const SizedBox(height: Space.s8),
+          // The exact set this sheet sends: its count, its host and its
+          // project, in the words the review itself used.
+          Text(
+            'Sending exactly the set you reviewed: ${reviewed.words}.',
+            style: e.small.tint(e.muted),
+          ),
+          if (_missing.isNotEmpty) ...[
+            const SizedBox(height: Space.s8),
+            Box(
+              tone: BoxTone.failing,
+              child: Text(
+                'This read no longer holds ${_missing.join(', ')}, so this is '
+                'not the set you reviewed. Close this and review it again.',
+                style: e.small.tint(e.err),
+              ),
+            ),
+          ],
+        ],
         if (state == StateKind.stale) ...[
           const SizedBox(height: Space.s8),
           StateMessage.stale(
@@ -548,18 +691,23 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
           runSpacing: Space.s8,
           children: [
             Btn.primary(
-              _running
-                  ? 'Approving…'
-                  : (selected.isEmpty
-                        ? 'Approve the selected'
-                        : 'Approve the ${selected.length} selected'),
-              onTap: _running || _discarding || selected.isEmpty
-                  ? null
-                  : () => _run(selected),
+              _checking
+                  ? 'Checking the set…'
+                  : (_running
+                        ? 'Approving…'
+                        : (selected.isEmpty
+                              ? 'Approve the selected'
+                              : 'Approve the ${selected.length} selected')),
+              onTap: _blocked || selected.isEmpty ? null : () => _run(selected),
             ),
+            // The Floor's whole-list action is a host-wide set; a reviewed
+            // set names its own count and host instead, so the button never
+            // promises more than the person reviewed.
             Btn(
-              'Approve all',
-              onTap: _running || _discarding || unapproved.isEmpty
+              reviewed == null
+                  ? 'Approve all'
+                  : 'Approve all ${reviewed.count} reviewed',
+              onTap: _blocked || unapproved.isEmpty
                   ? null
                   : () => _run(unapproved),
             ),
@@ -569,7 +717,7 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
               // (factory-authoring 1 §4.3).
               Btn(
                 _discarding ? 'Discarding…' : discardTogetherLabel,
-                onTap: _running || _discarding || _discardTargets.isEmpty
+                onTap: _blocked || _discardTargets.isEmpty
                     ? null
                     : () => _discard(_discardTargets),
               ),
@@ -642,7 +790,7 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
             const SizedBox(height: Space.s8),
             Btn(
               'Approve the rest',
-              onTap: _running || _discarding ? null : () => _run(retryIds),
+              onTap: _blocked ? null : () => _run(retryIds),
             ),
           ],
         ],
@@ -752,7 +900,7 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
               if (multiGroup)
                 Btn(
                   'Approve group',
-                  onTap: _running || _discarding || groupUnapproved.isEmpty
+                  onTap: _blocked || groupUnapproved.isEmpty
                       ? null
                       : () => _run(groupUnapproved),
                 ),
@@ -798,7 +946,7 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
                 Btn(
                   chosen ? 'Selected' : 'Select',
                   icon: chosen ? Glyphs.checkmark : null,
-                  onTap: _running || _discarding
+                  onTap: _blocked
                       ? null
                       : () => setState(() {
                           if (!_selected.remove(draft.id)) {
@@ -845,9 +993,7 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
                   const SizedBox(width: Space.s8),
                   Btn(
                     'Edges',
-                    onTap: _running || _discarding
-                        ? null
-                        : () => _editEdges(draft),
+                    onTap: _blocked ? null : () => _editEdges(draft),
                   ),
                 ],
               ],

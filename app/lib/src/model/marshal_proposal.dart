@@ -442,6 +442,48 @@ List<FactoryItem> proposalDetailsOf(
   return List.unmodifiable(found.values);
 }
 
+/// What the items a read holds no longer match about a reviewed set: the ids
+/// the review approved that left the drafts, moved to another version, or left
+/// the read altogether (plan 06-proposals task 2 step 3).
+///
+/// Empty when every reviewed id is still a stored draft at the version it was
+/// reviewed at: that is the only answer an approval may be sent on. The words
+/// name item ids and versions alone, never a claim about what a later state
+/// means.
+List<String> reviewedSetChanges(
+  MarshalReviewedSet reviewed,
+  Iterable<FactoryItem> items,
+) {
+  final byId = <String, FactoryItem>{};
+  for (final item in items) {
+    if (item.id.isEmpty) continue;
+    if (item.projectRoot.isNotEmpty &&
+        reviewed.projectRoot.isNotEmpty &&
+        item.projectRoot != reviewed.projectRoot) {
+      // Another project's item with the same local id is another item.
+      continue;
+    }
+    byId.putIfAbsent(item.id, () => item);
+  }
+  final changes = <String>[];
+  for (final id in reviewed.orderedIds) {
+    final item = byId[id];
+    if (item == null) {
+      changes.add('$id is no longer in the read');
+      continue;
+    }
+    if (item.state != 'draft') {
+      changes.add('$id is ${item.state}, not a draft');
+    } else if (item.version != reviewed.versionOf(id)) {
+      changes.add(
+        '$id is at version ${item.version}, '
+        'not ${reviewed.versionOf(id)}',
+      );
+    }
+  }
+  return changes;
+}
+
 /// Resolves one submission's proposal from what the read already holds: its
 /// verified membership, the detail records [store] keeps for its items, and
 /// the read's own limits (plan 06-proposals task 1 steps 2 and 3).

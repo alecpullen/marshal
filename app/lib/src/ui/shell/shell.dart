@@ -21,6 +21,7 @@ import '../../model/hosts_model.dart' show HostDrain;
 import '../../model/marshal_access_model.dart';
 import '../../model/marshal_activity.dart' show MarshalAuditSource;
 import '../../model/marshal_model.dart';
+import '../../model/marshal_proposal.dart';
 import '../../model/marshal_reference.dart';
 import '../../model/marshal_supervisor.dart';
 import '../../model/marshal_work.dart' show MarshalWorkItem;
@@ -1676,10 +1677,34 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
 
   /// Opens the approve-together sheet over one host's drafts (queue spec
   /// §5.3): every draft, or the group an ask named.
-  Future<void> _openApproveTogether(String host, String? submissionID) async {
+  ///
+  /// [reviewed] confines the sheet to the exact set Marshal's proposal review
+  /// approved (plan 06-proposals task 2): its host, its project, its ordered
+  /// ids and the version each was read at. The sheet then offers that set
+  /// alone — the host's other drafts are not its to approve — and rechecks it
+  /// before anything is sent, refusing a set that changed. [recheck] answers
+  /// what no longer matches in words; null reads this host's items again.
+  ///
+  /// Null [reviewed] is the Floor's ordinary host-wide sheet, which this
+  /// leaves exactly as it was.
+  Future<void> _openApproveTogether(
+    String host,
+    String? submissionID, {
+    MarshalReviewedSet? reviewed,
+    Future<List<String>> Function()? recheck,
+  }) async {
     final factory = widget.factory;
     final queue = _queueFor(host);
     if (factory == null || queue == null) return;
+    // A reviewed set belongs to one host: a set naming another host is not
+    // this host's to approve, so nothing is opened for it.
+    if (reviewed != null) {
+      final alias = reviewed.host.trim();
+      if (alias.isNotEmpty && alias != host.trim()) {
+        setState(() => _notice = 'That reviewed set is on another host.');
+        return;
+      }
+    }
     // The drafts as the store holds them now: the sheet asks again whenever
     // the factory changes, so what it lists is not what was there when it
     // opened.
@@ -1692,7 +1717,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
 
     List<ApproveDraft> draftsNow() {
       final items = factory.items(host: host);
-      return [
+      final drafts = [
         for (final item in items)
           if (item.state == 'draft')
             ApproveDraft(
@@ -1725,15 +1750,48 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
               ),
             ),
       ];
+      if (reviewed == null) return drafts;
+      // The reviewed set is the only set the Marshal sheet offers: the drafts
+      // the review read, in the review's own order. The host's other drafts
+      // are not its to approve.
+      final byId = {for (final draft in drafts) draft.id: draft};
+      return [for (final id in reviewed.orderedIds) ?byId[id]];
     }
 
-    if (draftsNow().isEmpty) return;
+    if (draftsNow().isEmpty) {
+      // A reviewed set whose drafts have all left the read has nothing to
+      // send, and the review behind the sheet says what changed.
+      if (reviewed != null) {
+        setState(() {
+          _notice = 'The drafts you reviewed are no longer waiting approval.';
+        });
+      }
+      return;
+    }
     await showApproveTogetherSheet(
       context,
       listenable: factory,
       build: () => ApproveTogetherSheet(
         drafts: draftsNow(),
-        approve: queue.approveTogether,
+        // A reviewed set is approved at the versions the review read, never at
+        // whatever version happens to be on hand.
+        approve: reviewed == null
+            ? queue.approveTogether
+            : (ids) => queue.approveTogether(ids, versions: reviewed.versions),
+        reviewed: reviewed,
+        // Membership, versions, authority and freshness are read again before
+        // anything is sent: a set that no longer matches is refused, and the
+        // review left behind the sheet is what the person reads next.
+        recheck: reviewed == null
+            ? null
+            : (recheck ??
+                  () async =>
+                      reviewedSetChanges(reviewed, factory.items(host: host))),
+        onRefresh: () {
+          unawaited(factory.refresh(host));
+          final latest = _queueFor(host);
+          if (latest != null) unawaited(latest.refresh());
+        },
         initialSubmission: submissionID,
         // A submission that went wrong together is thrown away together
         // (factory-authoring 1 §4.3): the same all-or-nothing request the item
@@ -3452,6 +3510,16 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           ),
         );
       },
+      // The review's approval is the one action that leaves Marshal for the
+      // Floor's sheet, confined to the exact set the review approved: it
+      // never widens to the host's other drafts (plan 06-proposals task 2).
+      onApproveProposal: (proposal, set) => unawaited(
+        _openApproveTogether(
+          proposal.host.trim().isEmpty ? host : proposal.host.trim(),
+          proposal.submissionId,
+          reviewed: set,
+        ),
+      ),
     );
   }
 
@@ -5779,6 +5847,7 @@ class _MarshalRegion extends StatefulWidget {
     this.audit = const [],
     this.identityOf,
     this.onDiscuss,
+    this.onApproveProposal,
     this.panelMemory,
   });
 
@@ -5831,6 +5900,11 @@ class _MarshalRegion extends StatefulWidget {
 
   /// Opens Marshal about one work item (*Discuss with Marshal*).
   final void Function(MarshalWorkItem item)? onDiscuss;
+
+  /// Confirms one reviewed proposal: opens the approval for exactly the set
+  /// the review approved, never for a wider one (plan 06-proposals task 2).
+  final void Function(MarshalProposal proposal, MarshalReviewedSet set)?
+  onApproveProposal;
 
   /// The panel's tab and Activity row focus kept by the shell, so returning
   /// after a place change reopens the tab and returns focus to the row it
@@ -6181,6 +6255,7 @@ class _MarshalRegionState extends State<_MarshalRegion> {
         audit: widget.audit,
         identityOf: widget.identityOf,
         onDiscuss: widget.onDiscuss,
+        onApproveProposal: widget.onApproveProposal,
         panelMemory: widget.panelMemory,
       ),
     );

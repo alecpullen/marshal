@@ -6,6 +6,7 @@ import '../../model/fleet_store.dart' show describeFailure;
 import '../../model/inbox_model.dart';
 import '../../model/marshal_activity.dart';
 import '../../model/marshal_model.dart';
+import '../../model/marshal_proposal.dart';
 import '../../model/marshal_reference.dart' show MarshalReferenceKind;
 import '../../model/marshal_supervisor.dart';
 import '../../model/marshal_work.dart';
@@ -69,6 +70,7 @@ class SupervisorPanel extends StatefulWidget {
     this.audit = const [],
     this.identityOf,
     this.onDiscuss,
+    this.onApproveProposal,
     this.memory,
   });
 
@@ -133,6 +135,12 @@ class SupervisorPanel extends StatefulWidget {
 
   /// Opens Marshal about one work item (*Discuss with Marshal*, D3).
   final void Function(MarshalWorkItem item)? onDiscuss;
+
+  /// Confirms one reviewed proposal: the shell opens the approval for exactly
+  /// that set, never for a wider one (plan 06-proposals task 2). Null leaves
+  /// approval off the review.
+  final void Function(MarshalProposal proposal, MarshalReviewedSet set)?
+  onApproveProposal;
 
   /// The tab and row focus kept across a place change that disposes the
   /// panel. Null starts on [initialView] with this panel's own row nodes.
@@ -510,6 +518,7 @@ class _SupervisorPanelState extends State<SupervisorPanel> {
         factory: widget.factory,
         onOpen: widget.onOpen,
         onDiscuss: widget.onDiscuss,
+        onApproveProposal: widget.onApproveProposal,
         onRetryAssignment: (id) => unawaited(widget.model.retryAssignment(id)),
         onRetry: widget.onRetry,
       );

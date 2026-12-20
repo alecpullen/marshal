@@ -8,6 +8,7 @@ import '../../model/marshal_access_model.dart'
     show marshalAccessFields, marshalAuthorityField;
 import '../../model/marshal_activity.dart' show MarshalAuditSource;
 import '../../model/marshal_model.dart';
+import '../../model/marshal_proposal.dart';
 import '../../model/marshal_reference.dart';
 import '../../model/marshal_supervisor.dart';
 import '../../model/marshal_work.dart' show MarshalWorkItem;
@@ -56,6 +57,7 @@ class MarshalPlace extends StatefulWidget {
     this.audit = const [],
     this.identityOf,
     this.onDiscuss,
+    this.onApproveProposal,
     this.panelMemory,
   });
 
@@ -137,6 +139,12 @@ class MarshalPlace extends StatefulWidget {
   /// Opens Marshal about one work item (*Discuss with Marshal*, D3).
   final void Function(MarshalWorkItem item)? onDiscuss;
 
+  /// Confirms one reviewed proposal: the shell opens the approval for exactly
+  /// that set, never for a wider one (plan 06-proposals task 2). Null leaves
+  /// approval off the review.
+  final void Function(MarshalProposal proposal, MarshalReviewedSet set)?
+  onApproveProposal;
+
   /// The panel's tab and Activity row focus kept by the shell, so a place
   /// change that disposes this destination returns to the same tab and row
   /// (supervisor design D1). Null starts on the panel's default tab.
@@ -198,6 +206,7 @@ class _MarshalPlaceState extends State<MarshalPlace> {
             audit: widget.audit,
             identityOf: widget.identityOf,
             onDiscuss: widget.onDiscuss,
+            onApproveProposal: widget.onApproveProposal,
             memory: widget.panelMemory,
           ),
         ),
@@ -318,6 +327,7 @@ class _MarshalPlaceState extends State<MarshalPlace> {
                     audit: widget.audit,
                     identityOf: widget.identityOf,
                     onDiscuss: widget.onDiscuss,
+                    onApproveProposal: widget.onApproveProposal,
                     memory: widget.panelMemory,
                   ),
                 ),

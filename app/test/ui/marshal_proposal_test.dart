@@ -2,11 +2,13 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart'
     show FactoryItem, FactorySubmissionRef;
+import 'package:marshal_app/src/client/host.dart' show HostRegistry;
+import 'package:marshal_app/src/model/factory_store.dart';
 import 'package:marshal_app/src/model/marshal_proposal.dart';
 import 'package:marshal_app/src/model/marshal_supervisor.dart';
 import 'package:marshal_app/src/model/marshal_work.dart';
 import 'package:marshal_app/src/model/work_item_model.dart' show Stage;
-import 'package:marshal_app/src/ui/kit/kit.dart' show Btn, DagCanvas, Label;
+import 'package:marshal_app/src/ui/kit/kit.dart' show Btn, DagCanvas;
 import 'package:marshal_app/src/ui/marshal/proposal_review.dart';
 import 'package:marshal_app/src/ui/marshal/work_panel.dart';
 
@@ -586,5 +588,65 @@ void main() {
         findsOneWidget,
       );
     });
+
+    testWidgets('the review hands exactly the reviewed set to the approval', (
+      tester,
+    ) async {
+      final submission = ninePlans();
+      // The read holds every member's own record, so the review promises
+      // nothing it did not read.
+      final factory = _ProposalFactory(
+        HostRegistry(discovery: () async => const []),
+        [for (var i = 1; i <= 9; i++) detailOf('0$i')],
+      );
+      addTearDown(factory.dispose);
+      final asked = <(MarshalProposal, MarshalReviewedSet)>[];
+      await pumpKit(
+        tester,
+        WorkPanel(
+          work: workOf(submission),
+          host: 'alpha',
+          now: now,
+          factory: factory,
+          onApproveProposal: (proposal, set) => asked.add((proposal, set)),
+        ),
+        height: 2400,
+      );
+      await tester.pump();
+
+      await tester.tap(find.widgetWithText(Btn, 'Review the 9 steps'));
+      await tester.pump();
+      expect(
+        find.widgetWithText(Btn, 'Approve the 9 reviewed drafts'),
+        findsOneWidget,
+      );
+      await tester.tap(
+        find.widgetWithText(Btn, 'Approve the 9 reviewed drafts'),
+      );
+      await tester.pump();
+
+      // One confirmation, for the exact ordered set at the versions the read
+      // held — never a wider one.
+      expect(asked, hasLength(1));
+      final (proposal, set) = asked.single;
+      expect(proposal.submissionId, 'sub-1');
+      expect(set.count, 9);
+      expect(set.orderedIds, proposal.orderedIds);
+      expect(set.versions, proposal.versions);
+      expect(set.words, '9 reviewed drafts on alpha · p-a');
+      expect(set.versionOf('03'), 1);
+    });
   });
+}
+
+/// A factory store that answers the whole records a review reads, so a
+/// submission's proposal resolves with the versions the read holds.
+class _ProposalFactory extends FactoryStore {
+  _ProposalFactory(super.hosts, this.records);
+
+  /// The whole records the store answers, as the host's list read them.
+  final List<FactoryItem> records;
+
+  @override
+  List<FactoryItem> items({String? host, String? projectRoot}) => records;
 }

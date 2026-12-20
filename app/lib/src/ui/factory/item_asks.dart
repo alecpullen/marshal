@@ -399,6 +399,15 @@ class _ItemAsksState extends State<ItemAsks> {
               _action(context, ask, action, enabled),
           ],
         ),
+        // The stopped item's blast radius: how many queued items this stop
+        // holds (blast radius design D2).
+        if (widget.item.blockingQueuedLabel.isNotEmpty) ...[
+          const SizedBox(height: Space.s8),
+          Text(
+            widget.item.blockingQueuedLabel,
+            style: Ember.of(context).small.tint(Ember.of(context).warn),
+          ),
+        ],
         if (convergence != null && _acceptError != null) ...[
           const SizedBox(height: Space.s8),
           // The bridge's refusal, in its own words, with the one thing that

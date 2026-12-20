@@ -115,6 +115,7 @@ class FloorItemView extends StatefulWidget {
     this.onAnswer,
     this.onAccept,
     this.onAdoptHead,
+    this.onSoftStart,
     this.onStopWorker,
     this.onStop,
     this.onDeliveryChoice,
@@ -203,6 +204,7 @@ class FloorItemView extends StatefulWidget {
   final Future<void> Function(String answer)? onAnswer;
   final Future<void> Function(String reason)? onAccept;
   final Future<void> Function(String reason)? onAdoptHead;
+  final Future<void> Function()? onSoftStart;
   final Future<void> Function()? onStopWorker;
 
   /// Stops the item: the ask's own Stop, which the page wires the same way.
@@ -425,6 +427,26 @@ class _FloorItemViewState extends State<FloorItemView> {
                     style: e.small.tint(
                       widget.order.hostLoss != null ? e.err : e.muted,
                     ),
+                  ),
+                ],
+                if ((widget.itemView?.blockingQueuedLabel ?? '')
+                    .isNotEmpty) ...[
+                  const SizedBox(height: Space.s4),
+                  Text(
+                    widget.itemView!.blockingQueuedLabel,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: e.small.tint(e.warn),
+                  ),
+                ],
+                if (widget.onSoftStart != null &&
+                    (widget.itemView?.canSoftStart ?? false)) ...[
+                  const SizedBox(height: Space.s4),
+                  Text(
+                    softStartNote,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: e.small.tint(e.muted),
                   ),
                 ],
               ],
@@ -718,6 +740,17 @@ class _FloorItemViewState extends State<FloorItemView> {
           )
         : child;
     final actions = <Widget>[
+      if (widget.onSoftStart != null &&
+          (widget.itemView?.canSoftStart ?? false))
+        sized(
+          Tip(
+            message: softStartTip,
+            child: Btn(
+              softStartLabel,
+              onTap: () => unawaited(widget.onSoftStart!()),
+            ),
+          ),
+        ),
       if (widget.onOpenTranscript != null)
         sized(Btn('Open transcript', onTap: widget.onOpenTranscript)),
       if (widget.attachCommand != null && widget.onAttachTui != null)

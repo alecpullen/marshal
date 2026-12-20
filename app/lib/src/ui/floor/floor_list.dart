@@ -386,6 +386,13 @@ class FloorList extends StatelessWidget {
                         style: e.small.tint(e.muted),
                       ),
                     ),
+                    if (row.blockingQueuedLabel.isNotEmpty)
+                      Text(
+                        row.blockingQueuedLabel,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: e.small.tint(e.warn),
+                      ),
                     // Medium folds the stage column in under the title (D10).
                     if (!wide) ...[
                       const SizedBox(height: Space.s6),
@@ -511,6 +518,15 @@ class FloorList extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
               style: e.reading.tint(e.muted),
             ),
+            if (row.blockingQueuedLabel.isNotEmpty) ...[
+              const SizedBox(height: Space.s6),
+              Text(
+                row.blockingQueuedLabel,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: e.small.tint(e.warn),
+              ),
+            ],
             const SizedBox(height: Space.s8),
             _strip(context, row, compact: true),
             if (you) ...[

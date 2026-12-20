@@ -1614,6 +1614,24 @@ String _capitalise(String words) =>
 /// (web/bridge/factory_adopt_head.go).
 const adoptHeadLabel = 'Adopt the pull request’s head';
 
+/// The badge a blocker card and its Floor row show while a stopped item holds
+/// queued work: "Blocking 1 queued item", "Blocking N queued items"
+/// (blast radius design D2). Empty when the item blocks none.
+String blockingQueuedWords(int count) {
+  if (count <= 0) return '';
+  return count == 1 ? 'Blocking 1 queued item' : 'Blocking $count queued items';
+}
+
+/// The deliberate soft-start override's action label and note (blast radius
+/// design D3): a queued item starts on its blocking need's current published
+/// pull request head without dropping the need edge, and its ready gate still
+/// waits for the need.
+const softStartLabel = 'Start on current head';
+const softStartNote =
+    'Starts on the blocking need’s current head; a later restack may still be needed.';
+const softStartTip =
+    'Start on the blocking need’s current head without dropping the need; a later restack may still be needed.';
+
 /// The answers a delivery decision offers, in the order its card draws them
 /// (web/bridge/factory_controller.go): the run ends here, having changed
 /// nothing on the forge; the work goes on in a new pull request; or a new
@@ -3748,6 +3766,8 @@ class WorkItemView {
     this.acceptanceCriteria = const [],
     this.priority = const PriorityInfo.normal(),
     this.canSetPriority = false,
+    this.blockedQueuedCount = 0,
+    this.canSoftStart = false,
     this.ocr,
   });
 
@@ -3772,6 +3792,24 @@ class WorkItemView {
   /// Whether the item admits a `set_priority` command (D5): false for an item
   /// that is stopping, stopped, closed or discarded.
   final bool canSetPriority;
+
+  /// How many distinct queued items transitively need this item, from the
+  /// bridge's status (blast radius design D1, D2).
+  final int blockedQueuedCount;
+
+  /// Whether the bridge offers the deliberate soft start on this queued item's
+  /// blocking need head (blast radius design D3).
+  final bool canSoftStart;
+
+  /// Whether a stopped item is holding queued work: `needs_input` or
+  /// `recovering` with at least one queued dependent (blast radius design D2).
+  bool get blocksQueued =>
+      (state == 'needs_input' || state == 'recovering') &&
+      blockedQueuedCount > 0;
+
+  /// "Blocking N queued items" when [blocksQueued], else empty.
+  String get blockingQueuedLabel =>
+      blocksQueued ? blockingQueuedWords(blockedQueuedCount) : '';
 
   /// The conflict with the base the factory found and has not finished
   /// answering, or null: repairing when the factory is resolving it itself.
@@ -3934,6 +3972,8 @@ class WorkItemView {
         'closed',
         'discarded',
       }.contains(item.state),
+      blockedQueuedCount: status?.blockedQueuedCount ?? 0,
+      canSoftStart: status?.actions?.contains('soft_start') ?? false,
       conflict: conflictOfItem(item),
       asks: asksOf(host, item, items: items, held: held, status: status),
       // The requests this item's workers are parked on, as the bridge's

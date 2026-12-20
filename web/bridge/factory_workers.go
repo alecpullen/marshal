@@ -905,7 +905,7 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 			capacity.Progressed = factoryProviderTurnProgressed(before, after, aerr)
 			return result, capacity
 		}
-		if limited := factoryProviderLimitOf(err); limited != nil {
+		if limited := factoryResolveProviderLimit(factoryProviderLimitOf(err), item); limited != nil {
 			// The agent ended the turn because its model provider refused it
 			// with a limit: the turn is over, and the provider is what waits.
 			return result, limited
@@ -1735,7 +1735,7 @@ func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect 
 			capacity.Progressed = factoryProviderTurnProgressed(before, after, aerr)
 			return result, capacity
 		}
-		if limited := factoryProviderLimitOf(err); limited != nil {
+		if limited := factoryResolveProviderLimit(factoryProviderLimitOf(err), item); limited != nil {
 			// The agent ended the turn because its model provider refused it
 			// with a limit: the turn is over, and the provider is what waits.
 			return result, limited

@@ -652,7 +652,7 @@ func (p *Anthropic) Chat(ctx context.Context, req schema.ChatRequest) (<-chan sc
 	events := make(chan schema.ChatEvent)
 	capture := newWireCapture(p.name)
 	if req.Stream {
-		go streamAnthropicChatEvents(capture.wrap(resp.Body), capture, events)
+		go streamAnthropicChatEvents(p.name, capture.wrap(resp.Body), capture, events)
 	} else {
 		go readAnthropicChatResponse(capture.wrap(resp.Body), events)
 	}
@@ -764,7 +764,7 @@ func (b *anthropicBlockBuffer) reasoningItem() (schema.ReasoningItem, bool) {
 // events walk content blocks by index, with tool_use input arriving as
 // JSON fragments. Package-level so the OpenCode Go /messages path reuses
 // it (openai_compatible_messages.go).
-func streamAnthropicChatEvents(body io.ReadCloser, capture *wireCapture, events chan<- schema.ChatEvent) {
+func streamAnthropicChatEvents(providerName string, body io.ReadCloser, capture *wireCapture, events chan<- schema.ChatEvent) {
 	defer close(events)
 	defer body.Close()
 
@@ -857,7 +857,7 @@ func streamAnthropicChatEvents(body io.ReadCloser, capture *wireCapture, events 
 				usage.OutputTokens = ev.Usage.OutputTokens
 			}
 		case "error":
-			events <- schema.ChatEvent{Type: schema.ChatEventError, Err: fmt.Errorf("stream error event: %s", data)}
+			events <- schema.ChatEvent{Type: schema.ChatEventError, Err: anthropicStreamError(providerName, data)}
 			return
 		case "message_stop":
 			// The Messages API's terminal event. It marks EOF clean even
@@ -1045,4 +1045,17 @@ func (p *Anthropic) fetchModelsPage(ctx context.Context, endpoint string) (anthr
 		return parsed, fmt.Errorf("provider %q: decode models response: %w", p.name, err)
 	}
 	return parsed, nil
+}
+
+// anthropicStreamError renders a Messages stream "error" event as a
+// StreamError, so its provider, error type and message survive. An event that
+// does not decode keeps the raw data in the message.
+func anthropicStreamError(providerName, data string) error {
+	var ev struct {
+		Error *apiError `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(data), &ev); err != nil || ev.Error == nil || ev.Error.Message == "" {
+		return &StreamError{Provider: providerName, Message: "stream error event: " + data}
+	}
+	return newStreamError(providerName, ev.Error)
 }

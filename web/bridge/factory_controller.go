@@ -7740,7 +7740,7 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 			// on overflow when it did nothing (factory_provider_pool_schedule.go).
 			return c.settleProviderCapacity(dispatched, e, capacity)
 		}
-		if limited := factoryProviderLimitOf(runErr); limited != nil && (e.Kind == "implement" || e.Kind == "describe" || e.Kind == "review") {
+		if limited := factoryResolveProviderLimit(factoryProviderLimitOf(runErr), dispatched); limited != nil && (e.Kind == "implement" || e.Kind == "describe" || e.Kind == "review") {
 			// The worker's model provider refused the turn with a rate, usage
 			// or quota limit. The turn ended, so its outcome is not uncertain,
 			// and every item on that provider would stop the same way: the

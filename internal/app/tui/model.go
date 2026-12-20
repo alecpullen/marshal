@@ -1106,7 +1106,7 @@ func (m *Model) openAgentsRoster(arg string) {
 		arg,
 		runNowDispatch,
 	)
-	roster.SetQuota(m.sess.Status().Quota)
+	roster.SetUsage(m.usage)
 	// The roster writes the project config, so it obeys the same block the
 	// settings browser does: with runtime work in flight, an agent edit stays
 	// in memory and says why instead of writing a file that would be reverted.

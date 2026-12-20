@@ -441,11 +441,25 @@ func factorySynthInput(itemID, name string, revision uint64, text string, max in
 // the request from the item, the effect and the turn, asks the synthesizer, and
 // validates and stamps the answer.
 func (w *factoryWorkers) synthesizeReport(ctx context.Context, item FactoryItem, effect FactoryEffect, worker FactoryWorker, turn factoryTurnOutput) (FactoryReport, error) {
+	report, _, err := w.synthesizeReportOn(ctx, item, effect, worker, turn, nil)
+	return report, err
+}
+
+// synthesizeReportOn is synthesizeReport on one route: the item's own route
+// when override is empty, and the given routing object otherwise. It also
+// answers with the route that answered, so a caller can tell which model
+// transcribed the turn.
+func (w *factoryWorkers) synthesizeReportOn(ctx context.Context, item FactoryItem, effect FactoryEffect, worker FactoryWorker, turn factoryTurnOutput, override json.RawMessage) (FactoryReport, string, error) {
 	call := w.synthesize
 	if call == nil {
 		call = w.fleet.synthesizeFactoryReport
 	}
 	req := w.factorySynthRequest(ctx, item, effect, worker, turn)
+	if len(override) > 0 {
+		// The same turn, on another route: nothing about the evidence
+		// changes, only the model asked to transcribe it.
+		req.Routing = override
+	}
 	res, err := call(ctx, req)
 	if err != nil {
 		// A control call that never answered — a timeout, a control-agent
@@ -454,12 +468,12 @@ func (w *factoryWorkers) synthesizeReport(ctx context.Context, item FactoryItem,
 		// permanent invalid result the controller would confirm.
 		var unsupported ErrUnsupported
 		if errors.As(err, &unsupported) {
-			return FactoryReport{}, err
+			return FactoryReport{}, "", err
 		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return FactoryReport{}, ctxErr
+			return FactoryReport{}, "", ctxErr
 		}
-		return FactoryReport{}, fmt.Errorf("%w: %w", ErrFactoryUncertain, err)
+		return FactoryReport{}, "", fmt.Errorf("%w: %w", ErrFactoryUncertain, err)
 	}
 	// Synthesis spend is charged to the item, effect and synthesis phase in
 	// the ledger once, keyed by the call's durable usage id; a bridge without a
@@ -471,9 +485,22 @@ func (w *factoryWorkers) synthesizeReport(ctx context.Context, item FactoryItem,
 	if err != nil {
 		// The synthesizer answered, and the answer itself is unusable: that
 		// is a semantic report failure, which another turn cannot repair.
-		return FactoryReport{}, fmt.Errorf("%w: %w", ErrFactoryInvalidResult, err)
+		return FactoryReport{}, "", fmt.Errorf("%w: %w", ErrFactoryInvalidResult, err)
 	}
-	return report, nil
+	return report, factorySynthAnsweredRoute(res, req), nil
+}
+
+// factorySynthAnsweredRoute names the route that transcribed the turn: what
+// the host reported as the model that answered, else the route the request
+// named, else "-" when neither says one.
+func factorySynthAnsweredRoute(res factorySynthResponse, req factorySynthRequest) string {
+	if model := strings.TrimSpace(res.Model); model != "" {
+		return model
+	}
+	if label := factoryRouteLabel(req.Routing); label != "-" {
+		return label
+	}
+	return "-"
 }
 
 // synthesizeFactoryReport is the production synthesizer: one stateless request
@@ -1206,6 +1233,142 @@ type factoryResolvedReport struct {
 	Report      FactoryReport
 	Turn        factoryTurnOutput
 	Synthesized bool
+	// Route names the route that transcribed the turn, so a report from the
+	// fallback route can be told from one the item's own route answered.
+	Route string
+}
+
+// factoryResolveReportRetries bounds how many more times one finished turn's
+// report is synthesized after a transient failure on the same evidence. The
+// work is already done and committed; only the read of its report was lost,
+// so it is the factory's to ask again rather than a person's to re-run.
+const factoryResolveReportRetries = 2
+
+// factoryResolveReportBackoffMin and Max bound the wait before asking again,
+// in the same style as the factory's other backoffs: a dropped connection or
+// a control-agent restart needs a moment to come back, and retrying the same
+// failure immediately only spends another request.
+const (
+	factoryResolveReportBackoffMin = time.Second
+	factoryResolveReportBackoffMax = 3 * time.Second
+)
+
+// factoryResolveReportBackoff is the wait before the nth retry (1-based).
+func factoryResolveReportBackoff(n int) time.Duration {
+	d := factoryResolveReportBackoffMin
+	for k := 1; k < n && d < factoryResolveReportBackoffMax; k++ {
+		d *= 2
+	}
+	if d > factoryResolveReportBackoffMax {
+		d = factoryResolveReportBackoffMax
+	}
+	return d
+}
+
+// factoryResolveReportWait waits d, or returns early with the context's error.
+// A wait is the caller's to end: a cancelled or superseded turn is yielding
+// and never waits a retry's backoff out.
+func factoryResolveReportWait(ctx context.Context, d time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if d <= 0 {
+		return nil
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// synthesizeTurnReport is one finished turn's report, asked again after a
+// transient failure and then tried on the item's reviewer route.
+//
+// Synthesis runs on the item's implementer route, so one flaky provider used
+// to block every report for that item. A transient failure — a dropped or
+// cut stream, a provider that never answered — is asked again on the same
+// evidence; a semantic rejection is not, because another model would only
+// transcribe the same turn differently rather than honestly. When the
+// implementer route kept failing and the approval's reviewer route names a
+// different model, one last attempt asks that model: it is a second route,
+// not a new configuration.
+func (w *factoryWorkers) synthesizeTurnReport(ctx context.Context, item FactoryItem, effect FactoryEffect, worker FactoryWorker, turn factoryTurnOutput) (FactoryReport, string, error) {
+	report, route, err := w.synthesizeReportOn(ctx, item, effect, worker, turn, nil)
+	if err == nil {
+		return report, route, nil
+	}
+	var unsupported ErrUnsupported
+	if errors.As(err, &unsupported) {
+		// An older control agent, or a bridge with no control agent at all:
+		// the caller falls back to the legacy JSON report, which another
+		// attempt changes nothing about.
+		return FactoryReport{}, "", err
+	}
+	if ctx.Err() != nil || !errors.Is(err, ErrFactoryUncertain) {
+		// Cancellation, a semantic rejection and anything else Core 1
+		// classified are answered as they are.
+		return FactoryReport{}, "", err
+	}
+	for retry := 1; retry <= factoryResolveReportRetries; retry++ {
+		if werr := factoryResolveReportWait(ctx, w.resolveReportBackoff(retry)); werr != nil {
+			return FactoryReport{}, "", werr
+		}
+		report, route, err = w.synthesizeReportOn(ctx, item, effect, worker, turn, nil)
+		if err == nil {
+			return report, route, nil
+		}
+		if ctx.Err() != nil || !errors.Is(err, ErrFactoryUncertain) {
+			return FactoryReport{}, "", err
+		}
+	}
+	fallback, ok := factoryReviewerSynthesisRoute(item, effect)
+	if !ok {
+		return FactoryReport{}, "", err
+	}
+	report, route, ferr := w.synthesizeReportOn(ctx, item, effect, worker, turn, fallback)
+	if ferr == nil {
+		return report, route, nil
+	}
+	if ctx.Err() != nil {
+		return FactoryReport{}, "", ferr
+	}
+	return FactoryReport{}, "", err
+}
+
+// factoryReviewerSynthesisRoute is the routing a failed synthesis may be
+// asked for one last time: the approval's reviewer route when it names a model
+// other than the implementer route's. A route that is absent, names no model,
+// or names the same model is no second route to ask.
+func factoryReviewerSynthesisRoute(item FactoryItem, effect FactoryEffect) (json.RawMessage, bool) {
+	approval, ok := factorySynthApprovalOf(item, effect)
+	if !ok {
+		return nil, false
+	}
+	implementer := factoryServiceRouteModel(approval.Config.ImplementerRouting, "implementer")
+	routerRole := factoryServiceRouteModel(approval.Config.ReviewerRouting, "reviewer")
+	if implementer == "" || routerRole == "" || implementer == routerRole {
+		return nil, false
+	}
+	return factoryWorkerRoute(approval.Config.ReviewerRouting, "reviewer"), true
+}
+
+// factoryServiceRouteModel is the model a worker route names, read through the
+// same worker-route rules a dispatch uses so a preset-era route resolves the
+// way it would have run.
+func factoryServiceRouteModel(route json.RawMessage, role string) string {
+	resolved := factoryWorkerRoute(route, role)
+	if len(resolved) == 0 {
+		return ""
+	}
+	var read factoryRouteRead
+	if json.Unmarshal(resolved, &read) != nil {
+		return ""
+	}
+	return strings.TrimSpace(read.Model)
 }
 
 // resolveTurnReport turns the turn a worker just ran into its report. A turn
@@ -1226,9 +1389,9 @@ func (w *factoryWorkers) resolveTurnReport(ctx context.Context, item FactoryItem
 	if strings.TrimSpace(turn.FinalMessage) == "" && len(turn.Recent) == 0 {
 		return factoryResolvedReport{}, fmt.Errorf("%w: no new final report in turn", ErrFactoryInvalidResult)
 	}
-	report, err := w.synthesizeReport(ctx, item, effect, worker, turn)
+	report, route, err := w.synthesizeTurnReport(ctx, item, effect, worker, turn)
 	if err == nil {
-		return factoryResolvedReport{Report: report, Turn: turn, Synthesized: true}, nil
+		return factoryResolvedReport{Report: report, Turn: turn, Synthesized: true, Route: route}, nil
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		// A cancelled or expired turn context is the caller yielding, not a

@@ -19,6 +19,19 @@ type factoryWorkers struct {
 	// means the production call (host/synthesize_report on the control
 	// agent); a test states the answer instead of standing up a provider.
 	synthesize func(ctx context.Context, req factorySynthRequest) (factorySynthResponse, error)
+	// reportBackoff is the wait before the nth synthesis retry of the same
+	// finished turn (1-based). Nil uses factoryResolveReportBackoff; a test
+	// sets it so a retry is proved without waiting the real backoff out.
+	reportBackoff func(retry int) time.Duration
+}
+
+// resolveReportBackoff is the wait before the nth synthesis retry of one
+// finished turn.
+func (w *factoryWorkers) resolveReportBackoff(retry int) time.Duration {
+	if w != nil && w.reportBackoff != nil {
+		return w.reportBackoff(retry)
+	}
+	return factoryResolveReportBackoff(retry)
 }
 
 // factoryRolePhase maps a worker role to the lifecycle phase its turn's usage

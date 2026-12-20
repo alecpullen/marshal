@@ -350,6 +350,7 @@ func init() {
 	migrations = append(migrations, migrateMessageImages)
 	migrations = append(migrations, migrateSubagentWorkspaces)
 	migrations = append(migrations, migrateChunkLexicalIndex)
+	migrations = append(migrations, migrateMessageReflection)
 }
 
 // migrateChunkLexicalIndex (version 6) populates chunk_fts for the chunk rows

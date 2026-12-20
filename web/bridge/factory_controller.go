@@ -5618,8 +5618,14 @@ func (c *FactoryController) tick(ctx context.Context) error {
 	// journal is written first — prepared, then dispatched — and the prompt is
 	// last, so a crash between the two writes is visible to the recovery path
 	// instead of leaving a prompt that ran unrecorded.
-	if dispatched, err := c.advanceDelegated(ctx, items); err != nil || dispatched {
+	if dispatched, err := c.advanceDelegated(ctx, items); err != nil {
 		return err
+	} else if dispatched {
+		// A dispatched continuation spends only its own item: it is in flight,
+		// which factoryScheduleOrder excludes anyway. The journal moved under the
+		// snapshot this pass read, so the rest of the factory is still
+		// scheduled and its finished checkouts retired from a fresh list.
+		items = c.store.List()
 	}
 	// Every item the factory owns is visited, in the order of spec §3.2. An
 	// item whose own effect is in flight, or which waits for a lane, is

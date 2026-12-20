@@ -220,3 +220,50 @@ func TestRestackRefusedOnForeignBranchIsSettled(t *testing.T) {
 	}
 	assertRestackUncleanHandsToTheImplementer(t, again)
 }
+
+// TestRestackUncleanRefusalDefersAcrossParkAndResume reproduces the loop hit by
+// 46f1802d and cf5aa1db: after settleRestackRefusedUnclean leaves Stack.State
+// at factoryStackRestacking, a park/resume before the implementer finishes
+// must not re-derive restack against the same dirty checkout. Only a completed
+// publish makes the owed restack due again.
+func TestRestackUncleanRefusalDefersAcrossParkAndResume(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	item := restackUncleanItem(t, s)
+	obs := FactoryObservation{
+		HeadSHA: "head", TreeSHA: "tree", Branch: item.Branch, Dirty: true,
+		RuntimeKnown: true, ActiveWorkKnown: true, TurnIdle: true, WorkIdle: true,
+	}
+	c := NewFactoryController(s, &recoveryEffects{observation: obs}, time.Now)
+	got, err := c.reconcile(context.Background(), item, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertRestackRefusedUncleanSettled(t, got)
+
+	// Simulate worker_restarted -> park -> resume before the implementer runs.
+	w := got.Workers[0]
+	now := time.Now()
+	got.Effects = append(got.Effects,
+		FactoryEffect{ID: "park", Kind: "park", Status: "completed", WorkerRole: "implementer", Worker: &w, CreatedAt: now,
+			Outcome: &FactoryOutcome{EffectID: "park", Confirmed: true}},
+		FactoryEffect{ID: "resume", Kind: "resume", Status: "completed", WorkerRole: "implementer", Worker: &w, CreatedAt: now,
+			Outcome: &FactoryOutcome{EffectID: "resume", Confirmed: true}},
+	)
+	var view factoryItemView
+	if factoryRestackDue(view, got, restackUncleanObservation(got, "head")) {
+		t.Fatal("factoryRestackDue returned true after park/resume following an unclean restack refusal; must wait for publish")
+	}
+
+	// Once the implementer finishes cleanly, the owed restack is due again.
+	got.Effects = append(got.Effects,
+		FactoryEffect{ID: "impl2", Kind: "implement", Status: "completed", WorkerRole: "implementer", Worker: &w, CreatedAt: now,
+			Outcome: &FactoryOutcome{EffectID: "impl2", HeadSHA: "head2", Confirmed: true}},
+	)
+	if !factoryRestackDue(view, got, restackUncleanObservation(got, "head2")) {
+		t.Fatal("factoryRestackDue returned false after a clean implement; the owed restack must run")
+	}
+}

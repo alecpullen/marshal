@@ -85,6 +85,10 @@ type Deps struct {
 	// Nil means the session has no configured model: Reflect refuses with
 	// CodeNoRunner without a model call.
 	Reflect func(ctx context.Context, req schema.ChatRequest) (schema.ChatMessage, error)
+	// LearnDraft is the runtime's tool-free one-shot provider call for
+	// /learn's drafting pass. Nil means the session cannot draft: Learn
+	// reports the manual path and makes no model call.
+	LearnDraft func(ctx context.Context, req schema.ChatRequest) (schema.ChatMessage, error)
 
 	// Swarm, NewPlanRun, PlanPreflight and AuthorPlan are the runtime's
 	// pipeline calls. Each reads the runtime's current orchestrator or

@@ -11,6 +11,7 @@ import (
 	"marshal/internal/acp/service"
 	"marshal/internal/acpwire"
 	"marshal/internal/agent"
+	"marshal/internal/agent/agenttest"
 	"marshal/internal/app/config"
 	"marshal/internal/app/session"
 	"marshal/internal/llm/schema"
@@ -264,5 +265,39 @@ func TestReflectOnceWithoutRunnerIsUnavailable(t *testing.T) {
 	rt := &Runtime{}
 	if _, err := rt.ReflectOnce(context.Background(), schema.ChatRequest{}); err == nil {
 		t.Fatal("ReflectOnce() with no runner = nil, want an error")
+	}
+}
+
+func TestLearnDraftOnceWithoutRunnerIsUnavailable(t *testing.T) {
+	rt := &Runtime{}
+	if _, err := rt.LearnDraftOnce(context.Background(), schema.ChatRequest{}); err == nil {
+		t.Fatal("LearnDraftOnce() with no runner = nil, want an error")
+	}
+}
+
+func TestLearnDraftOnceSendsNoTools(t *testing.T) {
+	state := turnState(t)
+	p := &agenttest.ScriptedProvider{Responses: []string{"the provider's reply"}}
+	rt := &Runtime{State: state, Runner: agent.NewRunner(p, nil, nil, state, "test-model")}
+	req := schema.ChatRequest{
+		Messages: []schema.ChatMessage{{Role: schema.RoleUser, Content: "draft something"}},
+		Tools:    []schema.ToolDefinition{{Name: "file.read"}},
+	}
+	res, err := rt.LearnDraftOnce(context.Background(), req)
+	if err != nil {
+		t.Fatalf("LearnDraftOnce: %v", err)
+	}
+	if res.Content != "the provider's reply" {
+		t.Fatalf("Content = %q, want the provider's reply", res.Content)
+	}
+	if p.Calls != 1 || len(p.Requests) != 1 {
+		t.Fatalf("provider calls = %d, want 1", p.Calls)
+	}
+	got := p.Requests[0]
+	if len(got.Tools) != 0 {
+		t.Errorf("provider got tools %+v, want none", got.Tools)
+	}
+	if got.Model != "test-model" {
+		t.Errorf("provider Model = %q, want test-model", got.Model)
 	}
 }

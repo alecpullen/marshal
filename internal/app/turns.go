@@ -127,6 +127,21 @@ func (rt *Runtime) ReflectOnce(ctx context.Context, req schema.ChatRequest) (sch
 	return runner.ChatOnce(ctx, req)
 }
 
+// LearnDraftOnce is the runtime's tool-free one-shot provider call for
+// /learn's drafting pass, on the session's configured model. It sends req
+// through the runner's Chat with no tools and no working-state tail. A
+// runtime with no runner returns the unavailable error the session reports,
+// without a model call.
+func (rt *Runtime) LearnDraftOnce(ctx context.Context, req schema.ChatRequest) (schema.ChatMessage, error) {
+	rt.mu.Lock()
+	runner := rt.Runner
+	rt.mu.Unlock()
+	if runner == nil {
+		return schema.ChatMessage{}, errors.New("learning: no configured model")
+	}
+	return runner.ChatOnce(ctx, req)
+}
+
 // ProposeVerifyCommands runs a one-shot subagent that proposes build and test
 // commands, and parses its reply.
 func (rt *Runtime) ProposeVerifyCommands(ctx context.Context) (acpwire.VerifyCommands, error) {
@@ -188,6 +203,7 @@ func bindTurnDeps(d *service.Deps, rt *Runtime) {
 	d.Suggest = rt.SuggestNextReply
 	d.VerifyProposal = rt.ProposeVerifyCommands
 	d.Reflect = rt.ReflectOnce
+	d.LearnDraft = rt.LearnDraftOnce
 	d.Swarm = rt.RunSwarm
 	d.NewPlanRun = rt.NewPlanRun
 	d.PlanPreflight = rt.PlanPreflight

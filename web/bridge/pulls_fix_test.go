@@ -142,8 +142,11 @@ func TestFactoryPullFixUsesTheRepairLoop(t *testing.T) {
 	if after.State != "repairing" {
 		t.Fatalf("item state = %q, want repairing: the repair is the factory's own round", after.State)
 	}
-	if len(after.Grants) != 1 {
-		t.Fatalf("grants = %+v; a repair within the allowance grants nothing", after.Grants)
+	if len(after.Grants) != 2 {
+		t.Fatalf("grants = %+v, want the initial grant and the 0-round reason grant", after.Grants)
+	}
+	if g := after.Grants[1]; g.AdditionalRounds != 0 || g.Reason != "requested by the user" {
+		t.Fatalf("the reason grant = %+v, want a 0-round grant carrying the person's reason", g)
 	}
 	if cur, _ := f.pull(id); cur.Fix == nil {
 		t.Fatal("the fix was cleared before the factory's round reported")

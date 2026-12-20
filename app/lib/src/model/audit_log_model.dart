@@ -88,6 +88,7 @@ const auditWording = <String, AuditWording>{
       'reconcile': 'reconciled',
       'drop_need': 'dropped a need from',
       'adopt_head': 'adopted a new head for',
+      'soft_start': 'started on the current head of',
       'delivery_choice': 'chose a delivery for',
       'recover': 'recovered',
       'stop_worker': 'stopped a worker on',

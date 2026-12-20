@@ -21,6 +21,10 @@ func (s *Session) Steer(ctx context.Context, text string) error {
 	if s.closed.Load() {
 		return errSessionClosed
 	}
+	text, _, err := s.resolveSkillTokens(text)
+	if err != nil {
+		return err
+	}
 	s.state.PushSteering(text)
 	return nil
 }

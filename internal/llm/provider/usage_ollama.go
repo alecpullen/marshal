@@ -1,41 +1,27 @@
 package provider
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"marshal/internal/app/config"
 	"marshal/internal/llm/schema"
 )
 
-// The Ollama Cloud balance endpoint and its limits (subscription usage design
-// findings 5, 7 and 10). It takes the provider's own key and no parameters,
-// allows 10 requests a minute per user across every key and device, and
-// suggests about one poll a minute. A 429 carries Retry-After in seconds.
+// The Ollama Cloud balance endpoint (subscription usage design findings 5, 7
+// and 10). It takes the provider's own key and no parameters, allows 10
+// requests a minute per user across every key and device, and suggests about
+// one poll a minute. A 429 carries Retry-After in seconds.
 const (
 	// ollamaCloudHost is the only host a polled reading is read from: a local
 	// Ollama daemon publishes no plan, and this endpoint is not part of its API.
 	ollamaCloudHost = "ollama.com"
 	// ollamaBalancePath is the endpoint's path, appended to the base URL.
 	ollamaBalancePath = "/api/balance"
-	// usagePollInterval is the shortest gap between two requests for one
-	// provider. It is Ollama's own recommendation, and the cache answers
-	// everything asked inside it.
-	usagePollInterval = time.Minute
-	// usagePollTimeout bounds one request, so a hung endpoint cannot hold the
-	// agent's answer open.
-	usagePollTimeout = 10 * time.Second
-	// usageCurrency is the currency of every balance the endpoint reports: its
-	// fields are named *_usd.
-	usageCurrency = "USD"
 )
 
 // The labels a reading's windows and balances carry. A label names what the
@@ -48,39 +34,14 @@ const (
 	usageLabelWeek      = "week"
 )
 
-// UsagePoller polls the plan usage of the providers that publish it, at most
-// once a minute per provider (design U3, plan 1 decisions 4 and 5).
-//
-// It keeps each provider's newest reading and the earliest time it may be asked
-// again: an ordinary poll holds the next one for a minute, and a 429 holds it
-// for the endpoint's Retry-After. Inside that hold every call is answered from
-// the cache, so a screen that refreshes cannot spend the user's rate limit.
-//
-// The key is the provider's own and stays on the agent side: it travels in the
-// request header and in no error sentence, URL or log line.
-type UsagePoller struct {
-	// Client is the HTTP client every poll uses. Nil means one with
-	// usagePollTimeout, shared by every poll.
-	Client *http.Client
-	// Now is the clock. Nil means time.Now.
-	Now func() time.Time
+// ollamaCloudReader is the polled reader for an Ollama Cloud provider: its
+// base URL is ollama.com's, and its reading is the balance endpoint's.
+var ollamaCloudReader = usageReader{polls: pollsOllamaCloud, path: ollamaBalancePath, read: ollamaReading}
 
-	mu      sync.Mutex
-	entries map[string]*usagePollEntry
-	client  *http.Client
-}
-
-// usagePollEntry is one provider's cached reading and its next allowed poll.
-type usagePollEntry struct {
-	reading  *schema.UsageReading
-	err      error
-	nextPoll time.Time
-}
-
-// PollsUsage reports whether pc's provider publishes a polled usage reading:
-// an ollama-type provider served by ollama.com itself. Every other provider
-// has no reader, and a call for one is an error rather than an empty reading.
-func PollsUsage(pc config.ProviderConfig) bool {
+// pollsOllamaCloud reports whether pc is an ollama-type provider served by
+// ollama.com itself: a local Ollama daemon publishes no plan, and the
+// balance endpoint is not part of its API.
+func pollsOllamaCloud(pc config.ProviderConfig) bool {
 	if pc.Type != "ollama" {
 		return false
 	}
@@ -89,125 +50,6 @@ func PollsUsage(pc config.ProviderConfig) bool {
 		return false
 	}
 	return u.Hostname() == ollamaCloudHost
-}
-
-// Poll answers name's plan usage as of now: the reading cached a moment ago,
-// or a fresh request when the minute has passed.
-//
-// A failed poll returns the last good reading beside the error, if there is
-// one: a provider whose endpoint broke has not forgotten its usage, and a
-// meter is better showing a stale number than an empty one. Inside the hold
-// after a 429 the cached error is the answer, so a retry storm cannot begin.
-func (p *UsagePoller) Poll(ctx context.Context, name string, pc config.ProviderConfig) (*schema.UsageReading, error) {
-	if !PollsUsage(pc) {
-		return nil, fmt.Errorf("provider %q publishes no usage reading", name)
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	now := p.now()
-	if p.entries == nil {
-		p.entries = make(map[string]*usagePollEntry)
-	}
-	entry := p.entries[name]
-	if entry == nil {
-		entry = &usagePollEntry{}
-		p.entries[name] = entry
-	}
-	if now.Before(entry.nextPoll) {
-		return entry.reading, entry.err
-	}
-
-	// The ordinary hold is applied before the request, so a poll that fails
-	// does not leave the next call free to try again at once.
-	entry.nextPoll = now.Add(usagePollInterval)
-	reading, retryAfter, err := p.fetch(ctx, name, pc, now)
-	switch {
-	case err != nil:
-		entry.err = err
-		if retryAfter > 0 {
-			entry.nextPoll = now.Add(retryAfter)
-		}
-		return entry.reading, entry.err
-	case reading == nil:
-		// A 2xx that named nothing this build can read is not an empty
-		// reading: it is the endpoint answering in a shape we do not know.
-		entry.err = fmt.Errorf("provider %q: balance answer carried no balance or window", name)
-		return entry.reading, entry.err
-	}
-	entry.reading = reading
-	entry.err = nil
-	return reading, nil
-}
-
-// fetch performs one request. It returns the reading, the hold a 429 asked for,
-// and the error the attempt reported.
-func (p *UsagePoller) fetch(ctx context.Context, name string, pc config.ProviderConfig, now time.Time) (*schema.UsageReading, time.Duration, error) {
-	key, err := ResolveAPIKey(pc)
-	if err != nil {
-		return nil, 0, fmt.Errorf("provider %q: %w", name, err)
-	}
-	endpoint := strings.TrimRight(strings.TrimSpace(pc.BaseURL), "/") + ollamaBalancePath
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, 0, fmt.Errorf("provider %q: balance request: %w", name, err)
-	}
-	req.Header.Set("Authorization", "Bearer "+key)
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := p.httpClient().Do(req)
-	if err != nil {
-		return nil, 0, fmt.Errorf("provider %q: balance request: %w", name, err)
-	}
-	defer resp.Body.Close()
-
-	switch {
-	case resp.StatusCode == http.StatusTooManyRequests:
-		return nil, retryAfterOf(resp.Header), fmt.Errorf("provider %q: balance endpoint is rate limited", name)
-	case resp.StatusCode < 200 || resp.StatusCode > 299:
-		return nil, 0, fmt.Errorf("provider %q: balance endpoint answered %s", name, resp.Status)
-	}
-	reading, err := ollamaReading(name, resp.Body, now)
-	if err != nil {
-		return nil, 0, fmt.Errorf("provider %q: %w", name, err)
-	}
-	return reading, 0, nil
-}
-
-func (p *UsagePoller) now() time.Time {
-	if p.Now != nil {
-		return p.Now()
-	}
-	return time.Now()
-}
-
-// httpClient is the client every poll shares. It is called with p.mu held.
-func (p *UsagePoller) httpClient() *http.Client {
-	if p.Client != nil {
-		return p.Client
-	}
-	if p.client == nil {
-		p.client = &http.Client{Timeout: usagePollTimeout}
-	}
-	return p.client
-}
-
-// retryAfterOf reads a 429's Retry-After as a second count. A missing, unparsable
-// or negative value leaves the ordinary minute in place.
-func retryAfterOf(h http.Header) time.Duration {
-	raw := strings.TrimSpace(h.Get("Retry-After"))
-	if raw == "" {
-		return 0
-	}
-	secs, err := strconv.Atoi(raw)
-	if err != nil || secs <= 0 {
-		return 0
-	}
-	hold := time.Duration(secs) * time.Second
-	if hold < usagePollInterval {
-		hold = usagePollInterval
-	}
-	return hold
 }
 
 // ollamaReading turns one /api/balance body into a reading. Each part is read

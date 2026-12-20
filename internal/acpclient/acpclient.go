@@ -113,6 +113,15 @@ type Host interface {
 	// by the session's service.
 	ProbeProvider(ctx context.Context, name string, pc config.ProviderConfig) ([]schema.ModelInfo, error)
 
+	// ProviderUsage answers the plan usage the session's host reports for the
+	// configured providers. provider names one provider; empty asks about every
+	// one of them, in name order. A provider with no reader and no response
+	// reading is left out; a failed poll is an error sentence beside the last
+	// good reading, when there is one.
+	//
+	// ACP: config/provider_usage (exists). Any ACP client is served it.
+	ProviderUsage(ctx context.Context, provider string) (acpwire.ProviderUsageResult, error)
+
 	// CanProbeModel reports whether ProbeModel can tell anything about a model
 	// of pc: false when pc's client cannot be built or cannot probe a model.
 	//

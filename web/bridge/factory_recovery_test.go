@@ -296,6 +296,130 @@ func TestFactoryAdvanceRetriesFailedSpawn(t *testing.T) {
 	}
 }
 
+// TestFactoryRecoveryNeverStartedNotWedged pins that an item with no effect,
+// worker or pull request is never moved into recovering by an observation error,
+// and that one already wedged there clears back to queued. A forge 503 raised a
+// recovery decision on six never-started items, which both retry and
+// attestation refused while it stood.
+func TestFactoryRecoveryNeverStartedNotWedged(t *testing.T) {
+	now := time.Now().UTC()
+	recovery := &FactoryDecision{ID: "decision-1", Kind: "recovery", Reason: "forge API returned 503", CreatedAt: now}
+	for _, tc := range []struct {
+		name     string
+		state    string
+		decision *FactoryDecision
+		effects  []FactoryEffect
+		obsError string
+		want     string
+	}{
+		{
+			name:     "queued item on forge 503 stays queued",
+			state:    "queued",
+			obsError: "forge API returned 503",
+			want:     "queued",
+		},
+		{
+			name:     "wedged never-started item clears to queued",
+			state:    "recovering",
+			decision: recovery,
+			want:     "queued",
+		},
+		{
+			name:     "recovering item with effects settles via factoryStateAfterRecovery",
+			state:    "recovering",
+			decision: recovery,
+			effects:  []FactoryEffect{{ID: "implement-1", Kind: "implement", Status: "completed", Outcome: &FactoryOutcome{EffectID: "implement-1", Confirmed: true}}},
+			want:     "implementing",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := OpenFactoryStore(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			i, err := s.Create(factoryReq(), now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			i, err = s.Update(i.ID, "seed-state", i.Version, json.RawMessage(`{"kind":"seed"}`), func(dst *FactoryItem) error {
+				dst.State = tc.state
+				dst.Decision = tc.decision
+				dst.Effects = tc.effects
+				return nil
+			}, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fx := &recoveryEffects{observation: FactoryObservation{Error: tc.obsError}}
+			c := NewFactoryController(s, fx, time.Now)
+			if err := c.Recover(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			got, err := s.Get(i.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.State != tc.want || got.Decision != nil {
+				t.Fatalf("state=%q decision=%+v, want state %q and no decision", got.State, got.Decision, tc.want)
+			}
+		})
+	}
+}
+
+// TestFactoryRecoveryNeverStartedNoChurnWhileForgeDown pins that a never-started
+// item already in recovering is returned unchanged by an observation error: the
+// decision and version are not rewritten on every pass while the forge is down,
+// and the clean pass then clears it back to queued.
+func TestFactoryRecoveryNeverStartedNoChurnWhileForgeDown(t *testing.T) {
+	now := time.Now().UTC()
+	recovery := &FactoryDecision{ID: "decision-1", Kind: "recovery", Reason: "forge API returned 503", CreatedAt: now}
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	created, err := s.Create(factoryReq(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i, err := s.Update(created.ID, "seed-state", created.Version, json.RawMessage(`{"kind":"seed"}`), func(dst *FactoryItem) error {
+		dst.State = "recovering"
+		dst.Decision = recovery
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fx := &recoveryEffects{observation: FactoryObservation{Error: "forge API returned 503"}}
+	c := NewFactoryController(s, fx, time.Now)
+	if err := c.Recover(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Get(i.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != "recovering" || got.Version != i.Version {
+		t.Fatalf("state=%q version=%d, want recovering at version %d", got.State, got.Version, i.Version)
+	}
+	if got.Decision == nil || got.Decision.Kind != "recovery" || got.Decision.Reason != recovery.Reason {
+		t.Fatalf("decision=%+v, want the original recovery decision unchanged", got.Decision)
+	}
+	// The next clean pass clears the wedged never-started item back to queued.
+	fx.observation = FactoryObservation{}
+	if err := c.Recover(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.Get(i.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != "queued" || got.Decision != nil {
+		t.Fatalf("after the clean pass: state=%q decision=%+v, want queued and no decision", got.State, got.Decision)
+	}
+}
+
 func TestFactoryRecoveryParkedAndStopped(t *testing.T) {
 	i := loopItem()
 	i.State = "stopping"

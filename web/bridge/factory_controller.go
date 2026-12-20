@@ -5084,16 +5084,57 @@ func (c *FactoryController) pollDelay() time.Duration {
 	if delay <= 0 {
 		delay = 15 * time.Second
 	}
+	now := c.now()
 	pause := factoryLockedRead(&c.obsMu, func() time.Time { return c.obs.pauseUntil })
 	// A rate limit pause holds off the forge, not the scheduler: the tick
 	// still runs at least once a minute for what does not need the forge.
-	if until := pause.Sub(c.now()); until > delay {
+	if until := pause.Sub(now); until > delay {
 		delay = until
 		if delay > time.Minute {
 			delay = time.Minute
 		}
 	}
+	// A provider capacity cooldown or timed pause lifting before the delay
+	// wakes the scheduler then, with a one-second floor so a lift at once
+	// never tight-loops the poll.
+	if next, ok := c.nextProviderWake(now); ok {
+		if wake := next.Sub(now); wake < delay {
+			if wake < time.Second {
+				wake = time.Second
+			}
+			delay = wake
+		}
+	}
 	return delay
+}
+
+// nextProviderWake is the earliest provider pause or capacity cooldown lift
+// strictly after now, or false when none is upcoming.
+func (c *FactoryController) nextProviderWake(now time.Time) (time.Time, bool) {
+	if c == nil {
+		return time.Time{}, false
+	}
+	c.obsMu.Lock()
+	defer c.obsMu.Unlock()
+	var next time.Time
+	found := false
+	consider := func(until time.Time) {
+		if !until.After(now) {
+			return
+		}
+		if !found || until.Before(next) {
+			next, found = until, true
+		}
+	}
+	for _, p := range c.obs.providers {
+		if p != nil {
+			consider(p.until)
+		}
+	}
+	for _, until := range c.obs.routeCapacityUntil {
+		consider(until)
+	}
+	return next, found
 }
 func (c *FactoryController) internalUpdate(i FactoryItem, tag string, mutate func(*FactoryItem) error) (FactoryItem, error) {
 	raw, _ := json.Marshal(map[string]any{"internal": tag, "version": i.Version})

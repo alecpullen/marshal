@@ -376,7 +376,7 @@ func (c *FactoryController) factoryProviderHold(i FactoryItem) (string, time.Tim
 		switch {
 		case e.Delegated != nil && e.Delegated.State == factoryDelegatedPrepared:
 			// A continuation is sent when the pause lifts.
-		case e.Status == "prepared" && (e.Kind == "implement" || e.Kind == "describe" || e.Kind == "review"):
+		case e.Status == "prepared" && factoryProviderTurnSteps[e.Kind]:
 		case e.Status == "prepared" || e.Status == "dispatched":
 			return "", time.Time{}, false
 		}

@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -240,5 +241,139 @@ func TestPooledItemFailsOverAfterPrimaryTimedLimit(t *testing.T) {
 	clock.advance(5*time.Minute + time.Second)
 	if provider, until, waiting := c.providerWait(getItem(t, store, item.ID)); waiting {
 		t.Fatalf("the pooled item still waits on %q until %s after the earlier pause lifted", provider, until)
+	}
+}
+
+// schedulePreparedResumeItem journals a started item whose newest effect is a
+// prepared resume bound to its live implementer.
+func schedulePreparedResumeItem(t *testing.T, s *FactoryStore, name, model string, now time.Time) FactoryItem {
+	t.Helper()
+	req := factoryReq()
+	req.RequestID = "create-" + name
+	req.Title = name
+	req.Config.TargetBranch = "main"
+	req.Config.ImplementerRouting = factoryModelRouting(model, "")
+	created, err := s.Create(req, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := FactoryWorker{AgentID: "implementer-" + name, SessionID: "session-" + name, Role: "implementer", SpawnEffectID: created.ID + "-1"}
+	item, err := s.Update(created.ID, "shape-"+created.ID, created.Version, json.RawMessage(`{"shape":true}`), func(dst *FactoryItem) error {
+		dst.State = "implementing"
+		dst.Branch = "marshal/factory/" + created.ID
+		dst.BaseSHA = "base"
+		dst.ApprovedAt = now
+		dst.Approvals = []FactoryApproval{{Revision: 1, Plan: req.Plan, Spec: req.Spec, PlanHash: FactoryPlanHash(req.Plan, req.Spec), Config: req.Config, ApprovedAt: now}}
+		dst.Grants = []FactoryGrant{{ID: "initial", AdditionalRounds: 5}}
+		dst.Workers = []FactoryWorker{w}
+		dst.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, ImplementEffectID: created.ID + "-2", BaseSHA: "base", StartedAt: now}}
+		dst.Effects = []FactoryEffect{
+			{ID: created.ID + "-1", Kind: "spawn", Status: "completed", WorkerRole: "implementer", ApprovalRevision: 1, CreatedAt: now, Outcome: &FactoryOutcome{EffectID: created.ID + "-1", Confirmed: true, Worker: &w}},
+			{ID: created.ID + "-2", Kind: "implement", Status: "completed", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1, ExpectedBase: "base", Worker: &w, CreatedAt: now, Outcome: &FactoryOutcome{EffectID: created.ID + "-2", Confirmed: true}},
+			{ID: created.ID + "-3", Kind: "resume", Status: "prepared", WorkerRole: "implementer", ApprovalRevision: 1, Worker: &w, CreatedAt: now},
+		}
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return item
+}
+
+// TestFactoryProviderHoldCoversPreparedSpawnAndResume pins the hold reporting
+// for every prepared step a provider is spent on: a prepared spawn or resume on
+// a paused provider reports waiting on the provider in both the queue and the
+// status.
+func TestFactoryProviderHoldCoversPreparedSpawnAndResume(t *testing.T) {
+	r := newHoldRig(t, 2)
+	limit := &FactoryProviderLimitedError{Provider: "ollama-cloud", Cause: errors.New("HTTP 429")}
+	r.c.pauseProvider("other", limit)
+
+	spawn := r.spawnPrepared("prepared-spawn", "ollama-cloud/glm-4.6")
+	if provider, until, ok := r.c.factoryProviderHold(r.get(spawn.ID)); !ok || provider != "ollama-cloud" || until.IsZero() {
+		t.Fatalf("a prepared spawn's hold is %q until %s (%v), want ollama-cloud", provider, until, ok)
+	}
+
+	resume := schedulePreparedResumeItem(t, r.s, "prepared-resume", "ollama-cloud/glm-4.6", r.clock.at)
+	r.c.pauseProvider(resume.ID, limit)
+	if provider, _, ok := r.c.factoryProviderHold(r.get(resume.ID)); !ok || provider != "ollama-cloud" {
+		t.Fatalf("a prepared resume's hold is %q (%v), want ollama-cloud", provider, ok)
+	}
+
+	for _, id := range []string{spawn.ID, resume.ID} {
+		item := r.get(id)
+		found := false
+		for _, entry := range r.c.Queue().Items {
+			if entry.ItemID == id && entry.Waiting == "provider" && entry.Provider == "ollama-cloud" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("the queue does not report %s waiting on the provider: %+v", id, r.c.Queue().Items)
+		}
+		on, _ := r.c.factoryWaitingOn(item, r.clock.at)
+		if on != contract.FactoryWaitingProvider {
+			t.Fatalf("the item %s waits on %q, want provider", id, on)
+		}
+	}
+}
+
+// schedulePollItem journals a checking item whose CI poll interval is seconds.
+func schedulePollItem(t *testing.T, s *FactoryStore, seconds int, now time.Time) FactoryItem {
+	t.Helper()
+	req := factoryReq()
+	req.RequestID = "poll"
+	req.Title = "poll"
+	req.Config.CIPollSeconds = seconds
+	created, err := s.Create(req, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := s.Update(created.ID, "approve", created.Version, json.RawMessage(`{"approve":true}`), func(dst *FactoryItem) error {
+		dst.State = "checking"
+		dst.Approvals = []FactoryApproval{{Revision: 1, Plan: req.Plan, Spec: req.Spec, PlanHash: FactoryPlanHash(req.Plan, req.Spec), Config: req.Config, ApprovedAt: now}}
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return item
+}
+
+// TestPollDelayClampsToProviderCooldownAndPause pins the scheduler's wakeup:
+// pollDelay returns the earliest upcoming provider pause or capacity cooldown
+// lift, even while a forge rate limit is active, with a one-second floor.
+func TestPollDelayClampsToProviderCooldownAndPause(t *testing.T) {
+	clock := &safeClock{at: time.Date(2026, 12, 13, 2, 0, 0, 0, time.UTC)}
+
+	// A provider capacity cooldown lifts in 5s, earlier than the 60s CI poll.
+	s, err := OpenFactoryStore(filepath.Join(t.TempDir(), "factory"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	schedulePollItem(t, s, 60, clock.at)
+	c := NewFactoryController(s, nil, clock.now)
+	c.coolProviderRoute("alpha", 5*time.Second)
+	if got := c.pollDelay(); got != 5*time.Second {
+		t.Fatalf("pollDelay with a 5s capacity cooldown is %s, want 5s", got)
+	}
+
+	// A timed provider pause lifting in 8s beats a 50s forge rate limit.
+	c.obsMu.Lock()
+	c.obs.routeCapacityUntil = nil
+	c.obs.pauseUntil = clock.at.Add(50 * time.Second)
+	c.obs.providers = map[string]*factoryProviderPause{"beta": {until: clock.at.Add(8 * time.Second)}}
+	c.obsMu.Unlock()
+	if got := c.pollDelay(); got != 8*time.Second {
+		t.Fatalf("pollDelay with an 8s provider pause and a 50s forge pause is %s, want 8s", got)
+	}
+
+	// A lift 100ms away is clamped to the one-second floor.
+	c.obsMu.Lock()
+	c.obs.providers = map[string]*factoryProviderPause{"beta": {until: clock.at.Add(100 * time.Millisecond)}}
+	c.obsMu.Unlock()
+	if got := c.pollDelay(); got != time.Second {
+		t.Fatalf("pollDelay with a lift 100ms away is %s, want the 1s floor", got)
 	}
 }

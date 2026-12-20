@@ -604,6 +604,11 @@ String _nowLine(
   Map<String, String> titles,
 ) {
   final item = order.item;
+  // A pause holds the item's next step, and the bridge's words say who paused
+  // it and why. That replaces what the item was doing, but a decision the
+  // person has to answer keeps its own question on the card.
+  final paused = order.pauseWords;
+  if (paused != null && group != FloorWaitGroup.you) return paused;
   switch (group) {
     case FloorWaitGroup.ready:
       final need = _unmergedNeedOf(item);

@@ -356,7 +356,7 @@ func newTurnManagerFor(manager *SessionManager, log *slog.Logger, notify NotifyF
 					}
 					return rt.State.InteractionState(), true
 				},
-				SetEffort:        rt.SetSessionEffort,
+				SetEffort: rt.SetSessionEffort,
 				ApplyTurnRoute: func(r acpwire.TurnRouting) (func(), error) {
 					return rt.SetSessionTurnRoute(r.Model, r.Thinking)
 				},
@@ -899,6 +899,7 @@ func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify Not
 		Marshal: srv.marshalClient,
 	})
 	registerTranscript(srv, turns, sheets, manager.Service)
+	registerRecall(srv, manager.Service)
 	registerRequests(srv, requests)
 
 	// The settings manager serves the user's and the session's config, the

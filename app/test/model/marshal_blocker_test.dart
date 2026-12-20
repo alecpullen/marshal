@@ -555,7 +555,7 @@ void main() {
       now: now,
     ).retry!;
 
-    fixture..serve('local', '/api/factory/items/item-1', {
+    fixture.serve('local', '/api/factory/items/item-1', {
       'item': blockedItem().toJson(),
     });
     fixture.bridges['local']!.reply(

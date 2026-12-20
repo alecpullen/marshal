@@ -626,9 +626,18 @@ class BridgeClient {
     return Recipe.fromJson(_object(response));
   }
 
-  /// POST /api/recipes/{name}/run: starts the recipe where [run] says.
-  Future<void> runRecipe(String name, RecipeRun run) =>
-      _post('/api/recipes/${Uri.encodeComponent(name)}/run', run);
+  /// POST /api/recipes/{name}/run: starts the recipe where [run] says, and
+  /// answers the agent it spawned (empty when the bridge names none).
+  Future<String> runRecipe(String name, RecipeRun run) async {
+    final response = await _send(
+      Request(
+        method: 'POST',
+        path: '/api/recipes/${Uri.encodeComponent(name)}/run',
+        body: run,
+      ),
+    );
+    return _object(response)['agentId'] as String? ?? '';
+  }
 
   /// GET /api/watches: every watch the bridge's sources report.
   Future<List<WatchInfo>> watches() =>
